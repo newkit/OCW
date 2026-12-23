@@ -527,6 +527,19 @@ pub fn wrapped(line: &StatusLine, fields: &[Field], inner: f32) -> usize {
     lines
 }
 
+/// How a row is laid out: one that fits must not wrap. The panel is as
+/// wide as its widest row, and rounded to whole pixels that can be a
+/// fraction too narrow for that very row: its last field (the ride's time
+/// on an upright phone) went to a line the panel's height did not count,
+/// and pushed the weather's credit over the panel's lower edge.
+pub fn row_wrap(line: &StatusLine, fields: &[Field], inner: f32) -> FlexWrap {
+    if row_width(line, fields) <= inner {
+        FlexWrap::NoWrap
+    } else {
+        FlexWrap::Wrap
+    }
+}
+
 /// The rows' height (UI px) at `inner` UI px.
 pub fn rows_height(line: &StatusLine, rows: &[Vec<Field>], inner: f32) -> f32 {
     let lines: usize = rows
@@ -804,7 +817,22 @@ pub(crate) fn update(
         set_display(&mut n, line.is_some());
     }
     for (r, mut n) in &mut nodes.p1() {
-        set_display(&mut n, !fields_in(r.0).is_empty());
+        let fields = fields_in(r.0);
+        set_display(&mut n, !fields.is_empty());
+        let wrap = line
+            .as_ref()
+            .map_or(FlexWrap::Wrap, |l| row_wrap(l, fields, inner));
+        if n.flex_wrap != wrap {
+            n.flex_wrap = wrap;
+        }
+        // A row that wraps is as high as its lines: the panel around it
+        // measured one line only, and its lower lines ran over the edge.
+        let height = px(line
+            .as_ref()
+            .map_or(ROW_H, |l| rows_height(l, &[fields.to_vec()], inner)));
+        if n.min_height != height {
+            n.min_height = height;
+        }
     }
     for (s, mut n) in &mut nodes.p2() {
         set_display(&mut n, fields_in(s.row).contains(&s.field));
@@ -1264,5 +1292,48 @@ pub(crate) mod tests {
             }
             assert!(r[1].contains(&Field::Grade), "{css}: {r:?}");
         }
+    }
+
+    /// Regression (a phone's picture, 2026-12-23): a row that fits its
+    /// panel stays one line whatever the panel's width is rounded to; one
+    /// that does not fit wraps. In the app's own layout: the slots' rows.
+    #[test]
+    fn a_row_that_fits_never_wraps() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Units>()
+            .init_resource::<HudStatus>()
+            .insert_resource(full_view())
+            .insert_resource(crate::hud::TopPanelWidth(503.0))
+            .insert_resource(crate::hud_fit::HudLayout::of(Vec2::new(402.0, 760.0), 1.0))
+            .add_systems(Startup, |mut c: Commands| {
+                c.spawn(Node::default()).with_children(spawn);
+            })
+            .add_systems(Update, update);
+        let wraps = |app: &mut App| {
+            app.update();
+            let mut q = app.world_mut().query::<(&StatusRow, &Node)>();
+            let mut v: Vec<_> = q
+                .iter(app.world())
+                .filter(|(_, n)| n.display == Display::Flex)
+                .map(|(r, n)| (r.0, n.flex_wrap, n.min_height))
+                .collect();
+            v.sort_by_key(|(r, _, _)| *r);
+            v
+        };
+        assert_eq!(
+            wraps(&mut app),
+            [
+                (1, FlexWrap::NoWrap, px(ROW_H)),
+                (2, FlexWrap::NoWrap, px(ROW_H))
+            ]
+        );
+        // A narrow desktop window: its one row wraps, and is as high as its
+        // three lines.
+        app.insert_resource(crate::hud_fit::HudLayout::of(Vec2::new(900.0, 700.0), 1.0));
+        let three = px(3.0 * ROW_H + 2.0 * ROW_GAP);
+        assert_eq!(wraps(&mut app), [(0, FlexWrap::Wrap, three)]);
+        app.insert_resource(crate::hud::TopPanelWidth(4000.0));
+        assert_eq!(wraps(&mut app), [(0, FlexWrap::NoWrap, px(ROW_H))]);
     }
 }

@@ -1630,6 +1630,11 @@ impl KeyHelp {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HudDetails(pub bool);
 
+/// A made-up credit line in the top panel (`dev.hud_credit TEXT`, tests and
+/// pictures: a real one needs a weather provider's data).
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeCredit(pub Option<String>);
+
 /// F1 and "?" toggle the key help (not while the console or the menu is
 /// open).
 fn key_help_keys(
@@ -1688,6 +1693,7 @@ fn update_hud(
     touch: Option<Res<crate::touch_hud::TouchHud>>,
     details: Option<Res<HudDetails>>,
     help: Option<ResMut<KeyHelp>>,
+    fake_credit: Option<Res<FakeCredit>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut big: Query<(&mut Text, &mut Node), (With<HudText>, Without<HudSmallText>)>,
     mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
@@ -1768,7 +1774,13 @@ fn update_hud(
             format!("{keys} | {} | F1: keys", app_keys.0)
         }
     });
-    let lines = small_lines(&view, keys, details, compact);
+    let mut lines = small_lines(&view, keys, details, compact);
+    if let Some(c) = fake_credit.as_deref().and_then(|c| c.0.as_deref()) {
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        lines.push_str(c);
+    }
     let (_, lines) = panel_text(panel_px(&panel, &windows), "", &lines);
     set_text(&mut small, &mut small_node, &lines);
 }
