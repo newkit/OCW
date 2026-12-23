@@ -459,8 +459,9 @@ fn touch_steer(world: &mut World) {
     // H2) – in the ride, not in flight (a finger there turns the unicorn).
     let navi = world
         .get_resource::<ocw_render::navi_map::NaviMapInfo>()
-        // Hidden: its tab (a tap shows screen 1 again).
-        .and_then(|i| i.rect.or(i.tab))
+        // No room beside the junction picker: the slim bar. Hidden: its
+        // tab (a tap shows screen 1 again).
+        .and_then(|i| i.rect.or(i.bar.map(|b| b.screen)).or(i.tab))
         .filter(|_| ride_input && crate::riding(world) && crate::god::not_flying(world))
         .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h));
     zones.excluded.extend(navi);

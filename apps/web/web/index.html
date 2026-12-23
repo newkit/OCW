@@ -751,6 +751,7 @@
         for (const b of hud.buttons || []) boxes.push(b);
         for (const b of hud.zone_bands || []) boxes.push(b);
         if (mp.shown && mp.rect) boxes.push(mp.rect);
+        if (mp.bar) boxes.push(mp.bar);
         for (const id of ["ocw-devices-show", "ocw-devices", "ocw-preview-bar"]) {
           const e = document.getElementById(id);
           if (e && !e.hidden && getComputedStyle(e).display !== "none") {

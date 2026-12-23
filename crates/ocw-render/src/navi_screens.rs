@@ -1350,6 +1350,9 @@ pub struct NaviShown {
     pub text: String,
     /// The climb ahead (scanned every [`SCAN_M`] or [`SCAN_S`]).
     pub climb: Option<Climb>,
+    /// The slim bar's values while it stands in for the navi
+    /// ([`crate::navi_bar`]).
+    pub bar: Vec<NaviField>,
 }
 
 /// The road ahead is scanned for a climb again after this way (m) or this
@@ -1411,20 +1414,23 @@ pub fn update_screens(
     // A crash or a hit (damage on): the rider's crash, the widget's loss.
     let hit = view.damage.as_ref().is_some_and(|d| d.loss.is_some())
         || (view.damage.is_some() && local.is_some_and(|l| l.crash.is_some()));
-    let visible = show.0 && info.rect.is_some();
+    // The slim bar counts as the navi: N and the switches go on.
+    let visible = show.0 && (info.rect.is_some() || info.bar.is_some());
     screens.update(now_s, visible, hit, climb, rider_m);
     let screen = screens.shown(visible);
+    let from = FieldSource {
+        view: &view,
+        track,
+        climb: climb.as_ref(),
+        totals: &totals,
+        units,
+    };
+    let bar = match (screen, info.bar) {
+        (Some(s), Some(b)) => crate::navi_bar::bar_fields(s, screens.config(), &from, b.fit.cells),
+        _ => Vec::new(),
+    };
     let text = screen
-        .and_then(|s| {
-            let from = FieldSource {
-                view: &view,
-                track,
-                climb: climb.as_ref(),
-                totals: &totals,
-                units,
-            };
-            screen_view(s, screens.config(), &from)
-        })
+        .and_then(|s| screen_view(s, screens.config(), &from))
         .map(|s| s.text())
         .unwrap_or_default();
     let now = NaviShown {
@@ -1432,6 +1438,7 @@ pub fn update_screens(
         automatic: screens.switched() && visible,
         text,
         climb,
+        bar,
     };
     shown.set_if_neq(now);
 }

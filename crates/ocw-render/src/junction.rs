@@ -15,7 +15,14 @@ impl Plugin for JunctionPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_overlay).add_systems(
             Update,
-            (update_overlay, update_notice, place_notice, place_fan),
+            (
+                // With the navi's layout: the picker and the full navi
+                // never share a frame on an upright phone.
+                update_overlay.after(crate::navi_map::MapFitSet),
+                update_notice,
+                place_notice,
+                place_fan,
+            ),
         );
     }
 }
@@ -32,6 +39,16 @@ const ARROW_LEN: f32 = 92.0;
 /// The arms pointing down (sharp turns, a way back) are this much of an
 /// arm.
 const DOWN_ARM: f32 = 0.7;
+
+/// The overlay appears within this distance, or within [`LOOKAHEAD_S`] of
+/// riding, whichever is larger (spec 2.2.1).
+pub const LOOKAHEAD_M: f64 = 150.0;
+pub const LOOKAHEAD_S: f64 = 10.0;
+
+/// How far before a junction the overlay appears at `speed` (m/s).
+pub fn lookahead_m(speed: f64) -> f64 {
+    LOOKAHEAD_M.max(LOOKAHEAD_S * speed)
+}
 
 /// The overlay's distance from the window's bottom (px).
 const BOTTOM: f32 = 6.0;
