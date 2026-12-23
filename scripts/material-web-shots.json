@@ -95,17 +95,6 @@
    "rider": "bea"
   },
   {
-   "name": "bf-truss",
-   "description": "Karlsruhe: a steel truss bridge from the side",
-   "world": "blackforest",
-   "near": "7400,-14247",
-   "commands": [
-    "camera.orbit 75 4 22",
-    "time 2026-06-15 12:30"
-   ],
-   "rider": "cy"
-  },
-  {
    "name": "bf-arches",
    "description": "Bad Wildbad: a stone bridge of three arches",
    "world": "blackforest",
