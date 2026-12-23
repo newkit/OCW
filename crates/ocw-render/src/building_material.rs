@@ -93,17 +93,7 @@ impl BuildingLook {
     /// window styles of `styles`.
     pub fn new(styles: &BuildingStyles) -> Self {
         let mut means = [Vec4::ONE; 16];
-        for l in [
-            Layer::RoofTiles,
-            Layer::Plaster,
-            Layer::Timber,
-            Layer::RoofSlates,
-            Layer::Metal,
-            Layer::Brick,
-            Layer::Stone,
-            Layer::Concrete,
-            Layer::Glass,
-        ] {
+        for l in Layer::TEXTURED.into_iter().chain([Layer::Glass]) {
             let c = l.fallback_colour();
             means[l as usize] = Vec4::new(c[0], c[1], c[2], 1.0);
         }

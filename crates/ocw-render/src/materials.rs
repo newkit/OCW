@@ -656,6 +656,16 @@ mod tests {
         }
     }
 
+    /// The texture layers in the order of the library's list, each with its
+    /// material of the shipped manifest (realism stage TX1).
+    #[test]
+    fn every_layer_has_its_material() {
+        for (i, l) in crate::house_style::Layer::TEXTURED.into_iter().enumerate() {
+            assert_eq!(l as usize, i);
+            assert_eq!(l.material_id(), Some(BUILDING_IDS[i]), "{l:?}");
+        }
+    }
+
     #[test]
     fn layers_become_one_array_in_layer_major_order() {
         let (a, b) = (tex(TexFormat::Bc3Srgb, 8, 1), tex(TexFormat::Bc3Srgb, 8, 2));

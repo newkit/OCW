@@ -1,0 +1,102 @@
+{
+ "format": 1,
+ "name": "neutral-key0-table-one",
+ "look": {
+  "tonemapper": "KhronosPbrNeutral",
+  "key": 0.0,
+  "carrier": "table",
+  "exposure": 0.0415,
+  "grade": {
+   "lightness": [
+    0.0,
+    0.13796,
+    0.0919,
+    0.03454,
+    0.0157,
+    0.0438,
+    0.06343,
+    0.00513,
+    -0.03588,
+    -0.09166,
+    -0.00017
+   ],
+   "gain_by_lightness": [
+    -0.34732,
+    0.06727,
+    0.53509,
+    0.39747,
+    0.07239,
+    -0.07515,
+    -0.34902,
+    -0.78129
+   ],
+   "gain_by_chroma": [
+    0.15764,
+    0.04851,
+    0.07109,
+    -0.06758,
+    -0.03973,
+    -0.02239,
+    -0.02862
+   ],
+   "gain_by_hue": [
+    -0.16225,
+    -0.20534,
+    -0.18965,
+    0.05337,
+    0.13216,
+    0.12111,
+    0.04561,
+    0.0232,
+    0.0411,
+    -0.03316,
+    -0.16963,
+    -0.205
+   ],
+   "turn_by_hue": [
+    0.00431,
+    0.07864,
+    0.08812,
+    0.00303,
+    -0.07471,
+    -0.04432,
+    0.00245,
+    -0.0181,
+    -0.11109,
+    -0.16022,
+    -0.15246,
+    -0.08715
+   ],
+   "tint": [
+    -0.00536,
+    0.00174
+   ]
+  }
+ },
+ "scene_exposure": {},
+ "scene_exposure_if_free": {
+  "snow-forest": -0.113,
+  "snow-hill": -0.209,
+  "green-hills": -0.046,
+  "snow-dusk": 0.041,
+  "snowfall": 0.546,
+  "dry-summit": -0.344,
+  "village-low-sun": 0.433
+ },
+ "sample_scores": {
+  "original/snow-forest": 3.459,
+  "original/snow-hill": 5.676,
+  "original/green-hills": 2.576,
+  "original/snow-dusk": 4.219,
+  "original/snowfall": 6.864,
+  "original/dry-summit": 3.173,
+  "original/village-low-sun": 7.244,
+  "textured/snow-forest": 4.3,
+  "textured/snow-hill": 4.816,
+  "textured/green-hills": 1.189,
+  "textured/snow-dusk": 5.029,
+  "textured/snowfall": 6.597,
+  "textured/dry-summit": 2.168,
+  "textured/village-low-sun": 6.641
+ }
+}

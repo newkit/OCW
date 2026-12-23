@@ -117,6 +117,7 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
            ("hdr-shot", "python3 scripts/test_hdr_shot.py"),
            ("colour-grade", "python3 scripts/test_colour_grade.py"),
+           ("colour-fit", "python3 scripts/test_colour_fit.py"),
            ("look-diff", "python3 scripts/test_look_diff.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
