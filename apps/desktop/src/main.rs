@@ -22,6 +22,7 @@ mod connection;
 mod devices;
 mod ghost;
 mod god;
+mod graphics_memory;
 mod home;
 mod icon;
 mod input;
@@ -1026,6 +1027,7 @@ fn main() -> AppExit {
             photos::PhotosPlugin,
             restart::RestartPlugin,
             surface::SurfaceGuardPlugin,
+            graphics_memory::GraphicsMemoryPlugin,
             video::VideoPlugin,
             worlds::WorldsPlugin,
             menu::MenuPlugin,
