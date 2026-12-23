@@ -223,7 +223,7 @@ fn wood(
         u * t.cos() + v * t.sin()
     };
     let len = a.distance(b);
-    let bark = wrap.map(|w| w.piece(crate::bark::girth_radius(ra, rb, len), len));
+    let bark = wrap.map(|w| w.piece(crate::bark::girth_radius(ra, rb, len), len, a.y <= foot_y));
     let code = |turn: f32, along: f32| bark.map_or(0.0, |b| b.code(turn, along));
     // The vertices of a ring, and the side it starts at.
     let (ring, first) = match bark {

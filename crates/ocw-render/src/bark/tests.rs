@@ -54,7 +54,10 @@ fn same(a: &MeshArrays, b: &MeshArrays) -> bool {
 fn a_code_comes_back_whole() {
     for layer in 0..15 {
         for i in 0..1024 {
-            let (around, along) = (i as f32 / 128.0, (1023 - i) as f32 / 32.0);
+            let (around, along) = (
+                i as f32 / AROUND_PER_PICTURE,
+                (1023 - i) as f32 / ALONG_PER_PICTURE,
+            );
             let code = encode(layer, around, along);
             assert!(code >= LAYER_STEP && code < 16_777_216.0);
             assert_eq!(decode(code), Some((layer, around, along)));
@@ -89,6 +92,8 @@ fn the_shader_has_the_same_numbers() {
     assert_eq!(number("ALONG_PER_PICTURE"), ALONG_PER_PICTURE);
     // The coordinate round the wood stays within its layer's stretch.
     assert!(ALONG_STEPS / AROUND_PER_PICTURE + 0.5 < number("SPREAD"));
+    assert!(src.contains(&format!("const BIRCH: u32 = {}u;", FOOT_LAYER + 1)));
+    assert_eq!(BARK_IDS[FOOT_LAYER], "birch_bark");
     // The uniform's layers hold every picture.
     assert!(BARK_IDS.len() < 16);
 }
@@ -109,14 +114,46 @@ fn a_picture_keeps_its_size_on_every_wood() {
             assert!(k < WHOLE_FROM || k.fract() == 0.0);
         }
     }
-    // Along it: a trunk and a level limb of one tree.
+    // As high as wide: a trunk, a level limb and a twig of one tree.
     let w = Wrap::of(Species::Beech, &at(0.0, 1.0)).unwrap();
-    for (r, len) in [(0.45, 20.0), (0.08, 3.0)] {
-        let p = w.piece(r, len);
+    for (r, len) in [(0.45, 20.0), (0.08, 3.0), (0.03, 3.0)] {
+        let p = w.piece(r, len, len > 10.0);
         let along = |m: f32| decode(p.code(0.0, m)).unwrap().2;
-        let picture = 2.0 / (along(2.0) - along(0.0));
-        assert!((picture / w.size_m - 1.0).abs() < 0.05, "{picture}");
+        let high = 2.0 / (along(2.0) - along(0.0));
+        let wide = std::f32::consts::TAU * r / repeats(r, w.size_m);
+        assert!((high / wide - 1.0).abs() < 0.05, "{high} x {wide}");
     }
+    // The tallest trunk with the smallest picture still fits the code.
+    let tall = Wrap::of(Species::Larch, &at(0.0, 1.0)).unwrap();
+    let p = tall.piece(0.4, 30.0, true);
+    let (a, b) = (decode(p.code(0.0, 29.0)), decode(p.code(0.0, 30.0)));
+    assert!(b.unwrap().2 > a.unwrap().2 + 0.5);
+}
+
+/// The sizes the meshes are made with are the library's.
+#[test]
+fn the_sizes_are_the_librarys() {
+    let m = ocw_assets::materials::MaterialManifest::shipped().unwrap();
+    for (id, size) in BARK_IDS.into_iter().zip(SIZES_M) {
+        assert_eq!(m.get(id).expect(id).size_m, size, "{id}");
+    }
+}
+
+/// A birch's trunk starts its picture at the ground, where the shader makes
+/// it dark; its branches never do.
+#[test]
+fn a_birch_is_dark_at_the_foot_only() {
+    let a = at(4.0, 1.0);
+    let m = drawn(Species::Birch, &a, &BARE, Detail::Near);
+    let mut feet = 0;
+    for (p, uv) in m.positions.iter().zip(&m.uvs) {
+        if let Some((_, _, along)) = decode(uv[1]) {
+            let height = p[1] - a.base.y;
+            assert_eq!(along < 0.9, height < 0.9, "{along} at {height} m");
+            feet += usize::from(along == 0.0);
+        }
+    }
+    assert!(feet > 5);
 }
 
 /// Bark changes no shape: the near model of every species has the same
@@ -192,7 +229,7 @@ fn no_picture_runs_backwards_over_the_last_side() {
     }
     // Round a trunk the picture closes: whole pictures.
     let w = Wrap::of(Species::NorwaySpruce, &at(0.0, 2.0)).unwrap();
-    let p = w.piece(0.36, 20.0);
+    let p = w.piece(0.36, 20.0, true);
     let turns = decode(p.code(1.0, 0.0)).unwrap().1 - decode(p.code(0.0, 0.0)).unwrap().1;
     assert_eq!(turns, 2.0);
 }

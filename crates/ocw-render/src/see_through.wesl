@@ -211,7 +211,8 @@ fn fragment(
             let xy = maps::normal_xy(textureSampleGrad(bark_normal, bark_sampler, uv, slot, duv1 * flip, duv2 * flip));
             let t = 1.0 - smoothstep(mode.y, mode.z, away);
             let c = pbr_input.material.base_color;
-            let detail = clamp(c.rgb * a.rgb / max(l.rgb, vec3<f32>(0.02)), vec3<f32>(0.0), vec3<f32>(1.0));
+            let part = a.rgb / max(l.rgb, vec3<f32>(0.02));
+            let detail = clamp(c.rgb * part * bark::foot(layer, in.uv.y, part.g), vec3<f32>(0.0), vec3<f32>(1.0));
             pbr_input.material.base_color = vec4<f32>(mix(c.rgb, detail, t), c.a);
             pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, clamp(a.a, 0.5, 1.0), t);
             pbr_input.N = bark::relief(normalize(pbr_input.N), xy * mode.w * t, dp1, dp2, duv1, duv2);

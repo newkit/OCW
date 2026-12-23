@@ -8,19 +8,21 @@
 //! [`LAYER_STEP`]) is *no bark*: crowns, leaves, small plants and the far
 //! models are drawn as they were, and no vertex got bigger.
 //!
-//! **Scale.** Along the wood a picture always has its real size. Round it a
-//! picture has to fit a whole number of times, else its two edges meet in a
-//! line; that number is chosen for the wood's girth ([`repeats`]), at most a
-//! third off the real size. Wood thinner than that takes a part of the
-//! picture, and the line lies on its underside. So a level limb shows the
-//! bark of its trunk at the same scale.
+//! **Scale.** Round the wood a picture has to fit a whole number of times,
+//! else its two edges meet in a line; that number is chosen for the wood's
+//! girth ([`repeats`]), and the picture is as much higher as it is wider, at
+//! most a third off its real size and never stretched one way. A whole
+//! picture round a branch would be far too fine: thinner wood takes the part
+//! of the picture its girth has in reality, at the real size, and the line
+//! lies on its underside. So a level limb shows the bark of its trunk.
 //!
 //! **Colour.** The picture is divided by its own mean and multiplied by the
 //! trunk's colour of today (`bark_colour`): it brings the detail, never the
 //! colour, and beyond [`FADE_M`] the plain colour is all there is.
 //!
 //! **Variety.** Every tree starts its picture at another place round the
-//! trunk and at another height ([`Wrap::of`]).
+//! trunk and at another height ([`Wrap::of`]); a birch starts at its foot,
+//! which the shader darkens ([`FOOT_LAYER`]).
 //!
 //! The browser draws the wood plain ([`BARK`]): its texture set has no bark
 //! yet, and the ring's extra vertex would cost for nothing.
@@ -45,7 +47,7 @@ pub const ALONG_STEPS: f32 = 1024.0;
 pub const LAYER_STEP: f32 = 1024.0 * 1024.0;
 /// A picture's part each step is.
 pub const AROUND_PER_PICTURE: f32 = 128.0;
-pub const ALONG_PER_PICTURE: f32 = 32.0;
+pub const ALONG_PER_PICTURE: f32 = 24.0;
 /// The most pictures round a trunk.
 pub const MAX_REPEATS: f32 = 6.0;
 /// Wood with less girth than this share of a picture takes a part of one.
@@ -63,7 +65,12 @@ pub const NORMAL_STRENGTH: f32 = 0.9;
 /// The real width of a picture (m), in [`BARK_IDS`] order: the meshes are
 /// made without the library, so it is known here (a test compares it with
 /// the library's list).
-pub const SIZES_M: [f32; BARK_IDS.len()] = [1.2, 1.0, 2.0, 1.5, 1.0, 2.0, 2.0, 1.0, 1.0];
+pub const SIZES_M: [f32; BARK_IDS.len()] = [1.2, 1.4, 2.0, 1.4, 1.2, 1.1, 2.0, 1.2, 1.3];
+
+/// The birch (index in [`BARK_IDS`]): dark and rough at the foot, which no
+/// repeating picture can show. Its trunks start their picture at the ground,
+/// every other piece of birch wood at least one picture up.
+pub const FOOT_LAYER: usize = 4;
 
 /// The bark of a species (index in [`BARK_IDS`]); `None`: no wood to see.
 pub fn layer_of(sp: Species) -> Option<usize> {
@@ -158,14 +165,22 @@ impl Wrap {
     }
 
     /// For one piece of wood: `radius_m` its radius where it counts
-    /// ([`GIRTH_AT_M`]), `length_m` how long it is (another start for each).
-    pub fn piece(&self, radius_m: f32, length_m: f32) -> Piece {
+    /// ([`GIRTH_AT_M`]), `length_m` how long it is (another start for each),
+    /// `stands` whether it is a trunk on the ground.
+    pub fn piece(&self, radius_m: f32, length_m: f32, stands: bool) -> Piece {
         let own = fract_hash(length_m);
         let start = |v: f32| (v + own).fract();
+        let around = repeats(radius_m, self.size_m);
+        let up = match (self.layer == FOOT_LAYER, stands) {
+            (true, true) => 0.0,
+            (true, false) => 1.0 + start(self.start.y),
+            _ => start(self.start.y),
+        };
         Piece {
-            wrap: *self,
-            around: repeats(radius_m, self.size_m),
-            start: Vec2::new(start(self.start.x), start(self.start.y)),
+            layer: self.layer,
+            around,
+            picture_m: std::f32::consts::TAU * radius_m.max(1e-3) / around.max(1e-3),
+            start: Vec2::new(start(self.start.x), up),
         }
     }
 }
@@ -173,9 +188,11 @@ impl Wrap {
 /// One piece of wood with its bark.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
-    wrap: Wrap,
+    layer: usize,
     /// Pictures round it.
     around: f32,
+    /// How wide and high a picture is on it (m).
+    picture_m: f32,
     start: Vec2,
 }
 
@@ -184,9 +201,9 @@ impl Piece {
     /// `along_m` along it.
     pub fn code(&self, turn: f32, along_m: f32) -> f32 {
         encode(
-            self.wrap.layer,
+            self.layer,
             self.start.x + turn * self.around,
-            self.start.y + along_m / self.wrap.size_m,
+            self.start.y + along_m / self.picture_m,
         )
     }
 }
@@ -286,7 +303,10 @@ pub fn draw_wood(
         let want = GIRTH_AT_M.min(len / 2.0);
         let k = along.iter().position(|a| *a >= want).unwrap_or(0).max(1);
         let s = (want - along[k - 1]) / (along[k] - along[k - 1]).max(1e-6);
-        let piece = wrap.piece(radii[k - 1] + (radii[k] - radii[k - 1]) * s, len);
+        let radius = radii[k - 1] + (radii[k] - radii[k - 1]) * s;
+        let low = |q: &[f32; 3]| q[1] < 0.05;
+        let stands = p.positions[t.first..][..t.sides].iter().any(low);
+        let piece = wrap.piece(radius, len, stands);
         let mid = t.first + (t.rings / 2) * t.sides;
         let start = seam((0..t.sides).map(|j| p.normals[mid + j][1]));
         let b = m.positions.len() as u32;
