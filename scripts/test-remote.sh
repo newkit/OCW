@@ -543,6 +543,15 @@ EOF
   status - 2 10 0 - 3
   check "$(P)" marge "pick disk: unknown free space counts as room"
   check "$(OCW_DASHBOARD_URL=file://$d/none P)" marge "pick disk: no dashboard: the first candidate"
+  # A small machine without a GPU (paris): any normal job, never pictures,
+  # perf runs or world builds. (The status names it like the third one here.)
+  printf '[[machine]]\nname = "marge"\nos = "linux"\nhost = "marge.invalid"\nram_gb = 32\n[[machine]]\nname = "ocw-ibg-build"\nos = "linux"\nhost = "x.invalid"\nram_gb = 16\nno_gpu = true\n' >"$d/machines.toml"
+  status 100 3 100 9 100 0
+  small() { P -v "$@" marge ocw-ibg-build; }
+  check "$(small)" ocw-ibg-build "pick small: a normal job goes there"
+  check "$(small --no-slow-link)/$(grep -c '^ocw-ibg-build: left out (no GPU)' "$d/err")" marge/1 "pick small: no pictures without a GPU"
+  check "$(small --long)" marge "pick small: no perf runs without a GPU"
+  check "$(small --heavy)/$(grep -c '^ocw-ibg-build: left out (16 GB of memory)' "$d/err")" marge/1 "pick small: no world builds with 16 GB"
   status 100 0 10 0 80 0
   warn() { python3 scripts/disk_room.py warn "$1" 2>&1; }
   check "$(warn leela | grep -c "^remote.sh: warning: leela's disk is low (10 GB free")" 1 "disk warning: a low machine"

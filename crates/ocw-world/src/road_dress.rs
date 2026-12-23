@@ -22,6 +22,80 @@ use crate::graph::{Oneway, RoadClass};
 use crate::package::{Bytes, TileKey};
 use crate::road_surface::RoadSurface;
 
+/// The verge starts this far below the road surface (a lip; the
+/// surface of a crossing road at a junction covers it).
+pub const SHOULDER_STEP_M: f32 = 0.03;
+/// Narrowest verge (m).
+pub const SHOULDER_MIN_M: f32 = 0.4;
+/// Horizontal metres of verge per metre the ground lies below the edge.
+pub const SHOULDER_SLOPE: f32 = 1.5;
+/// The verge goes at most this deep below the edge (at its widest,
+/// [`SHOULDER_MIN_M`] + [`SHOULDER_SLOPE`] × this); a wall below its outer
+/// edge takes the rest of the drop.
+pub const SHOULDER_MAX_DROP_M: f32 = 1.5;
+/// The verge ends this far under the terrain surface.
+pub const SHOULDER_SINK_M: f32 = 0.04;
+/// Along a strip its verge widens by at most this much per metre (J6,
+/// §4.8.8 Rule; where the ground asks for more, the verge slopes steeper
+/// for a few metres).
+pub const VERGE_WIDEN: f32 = 0.3;
+
+/// The drawn verge beside a road edge (spec 4.8.3 *Road edge into the
+/// terrain*): from the lip ([`SHOULDER_STEP_M`] below the edge) straight
+/// down to `outer_y`, `width` out. The renderer meshes it, the parked cars
+/// stand on it (spec 14 Phase 18, 18B).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Verge {
+    pub width: f32,
+    pub outer_y: f32,
+    /// The terrain at its outer edge.
+    pub ground_y: f32,
+}
+
+/// The verge at a road edge drawn at `top_y`; `ground(d)` is the terrain's
+/// height `d` metres out from the edge (`None` at the edge: no verge),
+/// `narrow` keeps it at its narrowest (1: junction zones), `width` gives
+/// another width than its own.
+pub fn verge(
+    top_y: f32,
+    ground: impl Fn(f32) -> Option<f32>,
+    narrow: f32,
+    width: Option<f32>,
+) -> Option<Verge> {
+    let g0 = ground(0.0)?;
+    let drop = (top_y - g0).clamp(0.0, SHOULDER_MAX_DROP_M);
+    let width =
+        width.unwrap_or(SHOULDER_MIN_M + SHOULDER_SLOPE * drop * (1.0 - narrow.clamp(0.0, 1.0)));
+    let g = ground(width).unwrap_or(g0);
+    // Down to the ground, at most as deep as the widest verge goes; the
+    // wall below takes the rest.
+    let deepest = top_y - SHOULDER_MAX_DROP_M - SHOULDER_SINK_M;
+    Some(Verge {
+        width,
+        outer_y: (g - SHOULDER_SINK_M)
+            .max(deepest)
+            .min(top_y - SHOULDER_STEP_M),
+        ground_y: g,
+    })
+}
+
+/// Smooths a verge's widths `w` at the metres `cum` along it, its ends kept
+/// (J6: the outer edge runs on without steps; each point moves with those
+/// up to [`VERGE_SMOOTH`] on).
+pub fn smooth_verge(cum: &[f32], w: &mut [f32]) {
+    for _ in 0..VERGE_SMOOTH {
+        let prev = w.to_vec();
+        for i in 1..w.len().saturating_sub(1) {
+            let (l0, l1) = (cum[i] - cum[i - 1], cum[i + 1] - cum[i]);
+            w[i] =
+                0.5 * prev[i] + 0.5 * (prev[i - 1] * l1 + prev[i + 1] * l0) / (l0 + l1).max(1e-6);
+        }
+    }
+}
+
+/// The passes of [`smooth_verge`].
+pub const VERGE_SMOOTH: usize = 4;
+
 /// Section tag of the road dress.
 pub const ROAD_DRESS_TAG: &[u8; 4] = b"RDRS";
 /// Layout version inside the section.

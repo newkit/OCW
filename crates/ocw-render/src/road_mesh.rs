@@ -36,23 +36,10 @@ use crate::package::MeshArrays;
 pub const EDGE_DEPTH_M: f32 = 2.0;
 /// Deepest retaining wall drawn under a road edge (m).
 pub const MAX_WALL_M: f32 = 40.0;
-/// The shoulder starts this far below the road surface (a lip; the
-/// surface of a crossing road at a junction covers it).
-pub const SHOULDER_STEP_M: f32 = 0.03;
-/// Narrowest shoulder (m).
-pub const SHOULDER_MIN_M: f32 = 0.4;
-/// Horizontal metres of shoulder per metre the ground lies below the edge.
-pub const SHOULDER_SLOPE: f32 = 1.5;
-/// The verge goes at most this deep below the edge (at its widest,
-/// [`SHOULDER_MIN_M`] + [`SHOULDER_SLOPE`] × this); a wall below its outer
-/// edge takes the rest of the drop ([`Shoulder`]).
-pub const SHOULDER_MAX_DROP_M: f32 = 1.5;
-/// The shoulder ends this far under the terrain surface.
-pub const SHOULDER_SINK_M: f32 = 0.04;
-/// Along a strip its verge widens by at most this much per metre (J6,
-/// §4.8.8 Rule; where the ground asks for more, the verge slopes steeper
-/// for a few metres).
-pub const VERGE_WIDEN: f32 = 0.3;
+pub use ocw_world::road_dress::{
+    SHOULDER_MAX_DROP_M, SHOULDER_MIN_M, SHOULDER_SINK_M, SHOULDER_SLOPE, SHOULDER_STEP_M,
+    VERGE_WIDEN,
+};
 /// The skirt hangs this far below the shoulder's outer edge.
 pub const SKIRT_M: f32 = 0.3;
 /// Overlays (crossings) lie this far above the road surface.
@@ -166,23 +153,18 @@ pub fn shoulder_sized(
     narrow: f32,
     width: Option<f32>,
 ) -> Shoulder {
-    let lip = top.y - SHOULDER_STEP_M;
-    let Some(g0) = ground(top.x, top.z) else {
+    let at = |d: f32| {
+        let o = top + out * d;
+        ground(o.x, o.z)
+    };
+    let Some(v) = ocw_world::road_dress::verge(top.y, at, narrow, width) else {
         return Shoulder {
             width: SHOULDER_MIN_M,
-            outer_y: lip - 0.1,
+            outer_y: top.y - SHOULDER_STEP_M - 0.1,
             bottom_y: top.y - EDGE_DEPTH_M,
         };
     };
-    let drop = (top.y - g0).clamp(0.0, SHOULDER_MAX_DROP_M);
-    let width =
-        width.unwrap_or(SHOULDER_MIN_M + SHOULDER_SLOPE * drop * (1.0 - narrow.clamp(0.0, 1.0)));
-    let o = top + out * width;
-    let g = ground(o.x, o.z).unwrap_or(g0);
-    // Down to the ground, at most as deep as the widest verge goes; the
-    // wall below takes the rest.
-    let deepest = top.y - SHOULDER_MAX_DROP_M - SHOULDER_SINK_M;
-    let outer_y = (g - SHOULDER_SINK_M).max(deepest).min(lip);
+    let (width, outer_y, g) = (v.width, v.outer_y, v.ground_y);
     let bottom_y = (outer_y.min(g) - SKIRT_M)
         .max(top.y - MAX_WALL_M)
         .min(outer_y - SKIRT_M);
@@ -1515,14 +1497,7 @@ fn corner_outer(tops: &[Vec3], out: &[Vec3], sh: &[Shoulder], corner: bool) -> V
     let cum = lengths2(&inner);
     // The widths smoothed along the corner, the ends kept.
     let mut w: Vec<f32> = (0..n).map(|i| sh[i].width).collect();
-    for _ in 0..4 {
-        let prev = w.clone();
-        for i in 1..n - 1 {
-            let (l0, l1) = (cum[i] - cum[i - 1], cum[i + 1] - cum[i]);
-            w[i] =
-                0.5 * prev[i] + 0.5 * (prev[i - 1] * l1 + prev[i + 1] * l0) / (l0 + l1).max(1e-6);
-        }
-    }
+    ocw_world::road_dress::smooth_verge(&cum, &mut w);
     let mut q: Vec<Vec2> = (0..n)
         .map(|i| inner[i] + Vec2::new(out[i].x, out[i].z) * w[i])
         .collect();

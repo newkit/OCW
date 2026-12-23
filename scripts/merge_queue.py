@@ -19,7 +19,8 @@ or leela while marge is out) and a branch waits, it starts `run-batch`:
     commits the landing commit;
   * pass: the pre-push guard, the push to main, windows-catchup.sh add, an
     event `landed` per branch (merge commit, main sha, spec numbers),
-    GC=1 remote-gc.sh --branch for every landed branch and the batch branch;
+    GC=1 remote-gc.sh --branch for every landed branch and the batch branch
+    (detached: the next batch does not wait for the clean-up);
     a push refused because main moved: the landing commit is dropped,
     origin/main merged, the batch checked again;
   * a check that ran out of disk space (merge_check exit 75) is no failure:
@@ -382,6 +383,15 @@ class Hooks:
             except subprocess.TimeoutExpired:
                 return 124
 
+    def start_gc(self, branches: list, log: Path) -> int:
+        """The clean-up of landed branches, detached (`merge_queue.py gc`): it
+        copies test output and deletes checkouts on every machine, up to 20
+        minutes a branch, and the next batch must not wait for it."""
+        subprocess.Popen([sys.executable, str(self.repo / "scripts" / "merge_queue.py"), "gc", "--log", str(log), *branches],
+                         cwd=str(self.repo), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+
 
 class Ctx:
     def __init__(self, repo: Path, qdir: Path, worktrees: Path, hooks=None, remote: str | None = "origin",
@@ -742,8 +752,7 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
         q.event("landed", branch=br, batch=n, sha=msha, main=sha, spec=nums)
     _drop(q, batch["landed"])
     gclog = q.logs / ("batch-%d-gc.log" % n)
-    batch["gc"] = {b: _safe(batch, "remote-gc " + b, ctx.hooks.remote_gc, b, gclog)
-                   for b in batch["landed"] + [batch["branch"]]}
+    batch["gc"] = _safe(batch, "remote-gc", ctx.hooks.start_gc, batch["landed"] + [batch["branch"]], gclog)
     batch["state"] = "landed"
     _remove_worktree(ctx, wt, batch["branch"])
 
@@ -793,6 +802,9 @@ def main(argv=None) -> int:
     rm.add_argument("branch")
     rm.add_argument("--force", action="store_true", help="also from a running batch's list (the batch goes on)")
     sub.add_parser("run-batch", help="assemble, check and land one batch (the dashboard starts it)")
+    gc = sub.add_parser("gc", help="clean up landed branches on the build machines (a landed batch starts it by itself)")
+    gc.add_argument("--log", required=True)
+    gc.add_argument("branches", nargs="+", metavar="BRANCH")
     bd = sub.add_parser("bisect-done", help="resolve a held batch: CULPRITs rejected, the rest back to the queue")
     bd.add_argument("batch", type=int)
     bd.add_argument("culprits", nargs="*")
@@ -846,6 +858,9 @@ def main(argv=None) -> int:
             return 2
         print("merge-queue: %s removed" % a.branch)
         return 0
+    if a.cmd == "gc":
+        hooks = Hooks(main_checkout())
+        return 0 if all([hooks.remote_gc(b, Path(a.log)) == 0 for b in a.branches]) else 1
     if a.cmd == "run-batch":
         repo = main_checkout()
         b = run_batch(Ctx(repo, qdir, default_worktrees(repo)))

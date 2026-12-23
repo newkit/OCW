@@ -110,13 +110,13 @@ class ThirdLinuxMachineTest(unittest.TestCase):
     """ocw-ibg-build, the big builder with a slow link to deb, as a third Linux machine."""
 
     def test_it_is_a_linux_candidate_and_last_in_the_fixed_order(self):
-        self.assertEqual(mc.LINUX, ("marge", "leela", "ocw-ibg-build"))
+        self.assertEqual(mc.LINUX, ("marge", "leela", "ocw-ibg-build", "paris"))
         self.assertEqual(mc.platform("ocw-ibg-build"), "linux")
         st = {n: {"online": True, "enabled": True, "queue": {"used": 1, "waiting": 0}} for n in mc.LINUX}
         yes = lambda n: True  # noqa: E731
-        self.assertEqual(mc.available(st, yes)[1], ["marge", "leela", "ocw-ibg-build"])  # ties: the fixed order
+        self.assertEqual(mc.available(st, yes)[1], ["marge", "leela", "ocw-ibg-build", "paris"])  # ties: the fixed order
         st["marge"]["queue"]["used"] = 3
-        self.assertEqual(mc.available(st, yes)[1], ["leela", "ocw-ibg-build", "marge"])  # least busy first
+        self.assertEqual(mc.available(st, yes)[1], ["leela", "ocw-ibg-build", "paris", "marge"])  # least busy first
 
     def test_nightly_prefers_the_heavy_machine_on_equal_load(self):
         st = {n: {"online": True, "enabled": True, "queue": {"used": 0, "waiting": 0}} for n in mc.LINUX}
@@ -141,7 +141,7 @@ class ThirdLinuxMachineTest(unittest.TestCase):
         self.assertEqual(sorted(x for ps in p.values() for x in ps), ["lint", "tests-a", "tests-b", "voice", "wasm"])
 
     def test_the_voice_clippy_runs_on_either_voice_host(self):
-        self.assertEqual(mc.VOICE_HOSTS, ["marge", "ocw-ibg-build"])
+        self.assertEqual(mc.VOICE_HOSTS, ["marge", "ocw-ibg-build", "paris"])
         p = mc.plan(False, ["ocw-ibg-build", "leela"])
         self.assertIn("voice", p["ocw-ibg-build"])
         p = mc.plan(False, ["leela", "ocw-ibg-build"])
@@ -149,7 +149,7 @@ class ThirdLinuxMachineTest(unittest.TestCase):
 
     def test_a_merge_slot_of_the_third_machine_is_taken_when_the_others_are_busy(self):
         st = _st(**{"marge": (True, []), "leela": (True, []), "ocw-ibg-build": (False, [])})
-        self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build"])
+        self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build", "paris"])
 
 
 def _st(**kw):

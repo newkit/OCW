@@ -55,12 +55,15 @@ pub mod plan;
 pub mod routing;
 pub mod rules;
 pub mod signals;
+pub mod stand;
 pub mod world;
 
 #[cfg(test)]
 mod bus_tests;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod stand_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
