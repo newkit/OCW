@@ -232,6 +232,43 @@ fn the_laser_pointer_selects_in_the_desktop_menu() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// Spec 3.2 H3: the navi's screens and fields set in the menu by each
+/// device – N then shows exactly those, also after a restart with the
+/// saved `ocw.toml` text.
+#[test]
+fn the_navi_shows_what_the_menu_was_told_to() {
+    use ocw_ui::settings::{UserSettings, memory::MemoryStore};
+    for via in Via::ALL {
+        let dir = temp(&format!("navi-{via:?}"));
+        let mem = MemoryStore::default();
+        let start = || {
+            let mut app = app(&dir);
+            let (us, warnings) = UserSettings::load(Some(Box::new(mem.clone())));
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let lines = us.startup_commands(Platform::Desktop);
+            app.insert_resource(us);
+            // As `main` does at the start.
+            let mut console = app.world_mut().resource_mut::<ConsoleState>();
+            for l in lines {
+                console.queue(l);
+            }
+            app.update();
+            app
+        };
+        let mut first = start();
+        let mut problems = menu_walk::set_up_navi(&mut first, via);
+        problems.extend(menu_walk::check_navi(&mut first));
+        drop(first);
+        problems.extend(
+            menu_walk::check_navi(&mut start())
+                .into_iter()
+                .map(|p| format!("after the restart: {p}")),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(problems.is_empty(), "{via:?}: {problems:#?}");
+    }
+}
+
 /// The commands not run without arguments in the walk, and why.
 const SKIP: &[(&str, &str)] = &[
     ("signin", "opens the browser for the accounts server"),

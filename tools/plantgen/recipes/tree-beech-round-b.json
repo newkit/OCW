@@ -1,0 +1,24 @@
+{
+  "id": "flora/close/tree-beech-round-b",
+  "species": "Beech",
+  "variant": "b",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "European Beech",
+  "seed": 1207,
+  "recipe": {},
+  "matches": "flora/tree-beech-round-c",
+  "triangles": {
+    "wood": 800,
+    "foliage": 1440
+  },
+  "lumps": {
+    "spread": 1.6,
+    "leaf": 0.35,
+    "flat": 0.45
+  }
+}

@@ -129,7 +129,7 @@ fn plan_blocks(world: &mut World) {
 
 /// What [`draw`] made the lines for: the camera's altitude band and
 /// point, the names' and blocks' revisions, the worlds.
-type Drawn = Option<(i32, (i64, i64), u64, u64, usize, Option<String>)>;
+type Drawn = Option<(i32, (i64, i64), u64, u64, u64, Option<String>)>;
 
 /// The view's lines into [`GlobeMarks::far_roads`].
 fn draw(world: &mut World, mut last: Local<Drawn>) {
@@ -149,9 +149,9 @@ fn draw(world: &mut World, mut last: Local<Drawn>) {
         .get_resource::<GlobeNames>()
         .map_or(0, |n| n.store.revision());
     let blocks_rev = world.resource::<GlobeRoads>().blocks.revision();
-    let (n_worlds, ridden) = {
+    let (listed, ridden) = {
         let m = &world.resource::<StreamedWorldsMenu>().0;
-        (m.globe_worlds().len(), m.riding.clone())
+        (m.revision, m.riding.clone())
     };
     // The lines are made again when the camera moved a quarter of the
     // view, changed its altitude by a quarter, or something came.
@@ -161,7 +161,7 @@ fn draw(world: &mut World, mut last: Local<Drawn>) {
         (view.lat / cell).round() as i64,
         (view.lon / cell).round() as i64,
     );
-    let key = Some((band, at, names_rev, blocks_rev, n_worlds, ridden));
+    let key = Some((band, at, names_rev, blocks_rev, listed, ridden));
     if *last == key {
         return;
     }
@@ -338,7 +338,11 @@ mod tests {
         None
     }
 
-    fn opened(_: &mut World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
+    fn opened(
+        _: &mut World,
+        spec: &str,
+        start: Option<ocw_worldstore::world_list::StartAt>,
+    ) -> Result<String, String> {
         Ok(format!("{spec} {start:?}"))
     }
 

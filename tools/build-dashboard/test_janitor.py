@@ -100,6 +100,17 @@ class DecisionTest(unittest.TestCase):
         names = {a["path"].split("/")[0] for a in p["actions"]}
         self.assertFalse(names & {"OCW-worktree-agent-young", "OCW-worktree-agent-busy", "OCW"})
 
+    def test_loose_checkouts_after_a_day_or_on_a_full_disk_after_an_hour(self):
+        def loose(name, gb, idle_h, **kw):
+            return dict(co("OCW-x", gb, idle_h), name=name, cls="loose", suffix=name, **kw)
+        cs = [co("OCW", 30, 0.1), loose("old-HEAD", 10, 25), loose("day-HEAD", 40, 5), loose("new-HEAD", 40, 0.5),
+              dict(loose("task-HEAD", 40, 90), busy=True), loose("proc-HEAD", 40, 90, open=True)]
+        p = j.plan_machine({"now": NOW, "disk": disk(70), "checkouts": cs}, FACTS, NOW, LIM)
+        self.assertEqual([(a["op"], a["path"], a["cls"]) for a in p["actions"]],
+                         [("loose|old-HEAD", "old-HEAD/target", "loose")])
+        p = j.plan_machine({"now": NOW, "disk": disk(95), "checkouts": cs}, FACTS, NOW, LIM)
+        self.assertEqual([(a["op"], a["level"]) for a in p["actions"]], [("loose|old-HEAD", 0), ("loose|day-HEAD", 90)])
+
     def test_low_free_space_also_deletes_merged_recent_builds(self):
         facts = rules.make_facts(["main", "merge-hud", "fix-open"], merged=["main", "merge-hud"], own=["merge-hud"],
                                  worktrees=["main"])
@@ -378,7 +389,7 @@ class LoopTest(unittest.TestCase):
             sent.append(script)
             return ""
         ops = ["target|OCW-worktree-agent-%d" % i for i in range(90)]
-        res = j.run_ops(ssh, m, ops + ["target|OCW-HEAD", "target|OCW"])
+        res = j.run_ops(ssh, m, ops + ["checkout|OCW-HEAD", "target|OCW"])
         self.assertEqual(len(sent), 3)
         self.assertEqual(len(res), 90)                 # the unsafe ops never left
         self.assertEqual(res[ops[0]]["result"], "failed")  # no answer = failed

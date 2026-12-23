@@ -1665,6 +1665,12 @@ pub fn kept_root_routes(
     if ocw_world::manifest::sha256(&bytes) != sha {
         return None;
     }
+    if super::grid::earth::is_earth_root(&bytes) {
+        // An earth root (spec 4.7.5 *E4e – built*): the region at the
+        // spec's start.
+        let start = super::grid::source_of(spec).and_then(|s| s.start);
+        return super::grid::earth::kept_earth_routes(&bytes, start);
+    }
     let opened =
         ocw_world::grid::root::open_root(&bytes, &TrustStore::default(), 0, UnsignedPolicy::Warn)
             .ok()?;

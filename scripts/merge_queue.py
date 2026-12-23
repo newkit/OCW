@@ -22,6 +22,10 @@ or leela while marge is out) and a branch waits, it starts `run-batch`:
     GC=1 remote-gc.sh --branch for every landed branch and the batch branch;
     a push refused because main moved: the landing commit is dropped,
     origin/main merged, the batch checked again;
+  * a check that ran out of disk space (merge_check exit 75) is no failure:
+    it runs once more, on a machine with room (OCW_DISK_FULL names the full
+    ones); again 75, the batch ends `machine-problem`, its branches go back
+    to the queue and the dashboard waits before the next batch;
   * fail: the check runs once more (a flaky test; only the units without a
     pass run again, by the pass records of *Only what changed*); failing
     again, the batch is "failed-needs-bisect": nothing lands, its branches
@@ -38,7 +42,8 @@ State in the main checkout's test-output/merge-queue/ ($OCW_MERGE_QUEUE_DIR):
                  rejected, sha, ...}); batches/N.json every batch
   events.jsonl   the notifications: queued, removed, batch-started, rejected
                  (reason, log), check-failed, needs-bisect, landed (sha, spec),
-                 batch-requeued, batch-error, batch-ended – read by the
+                 batch-requeued, batch-error, batch-ended,
+                 machine-problem – read by the
                  coordinator, the feature agents and the dashboard
   logs/          batch-N-BRANCH.log (a conflict), batch-N-check-K.log, ...
 
@@ -67,6 +72,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import merge_check  # noqa: E402
 import spec_version  # noqa: E402
 
 ROOT = HERE.parent
@@ -297,7 +303,7 @@ def snapshot(qdir: Path, now: float | None = None, alive=pid_alive, recent_days:
             return False
 
     backoff = 0.0
-    if b and b.get("state") == "error" and b.get("ended_ts"):
+    if b and b.get("state") in ("error", "machine-problem") and b.get("ended_ts"):
         backoff = b["ended_ts"] + ERROR_BACKOFF_S
     held = {}
     for e in entries:
@@ -327,18 +333,21 @@ class Hooks:
         if shutil.which("git-lfs"):
             git(wt, "lfs", "pull")
 
-    def merge_check(self, wt: Path, log: Path) -> int:
+    def merge_check(self, wt: Path, log: Path, full=()) -> int:
+        """full: machines whose disk ran full in this batch's check."""
+        env = dict(os.environ)
+        if full:
+            env["OCW_DISK_FULL"] = " ".join(sorted(set(env.get("OCW_DISK_FULL", "").split()) | set(full)))
         with open(log, "w") as f:
             try:
                 return subprocess.run([str(wt / "scripts" / "merge-check.sh"), "--merge"], cwd=str(wt), stdout=f,
-                                      stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT_S).returncode
+                                      stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT_S, env=env).returncode
             except subprocess.TimeoutExpired:
                 f.write("\nmerge-queue: the check took more than %d s: stopped\n" % CHECK_TIMEOUT_S)
                 return 124
 
     def failing_parts(self, wt: Path) -> list:
         try:
-            import merge_check
             rec = merge_check.read_record(merge_check.tree_hash(wt), merge_check.records_dir(wt)) or {}
             return [p["part"] for p in rec.get("parts") or [] if p.get("exit")]
         except Exception:  # noqa: BLE001 – informational only
@@ -454,22 +463,47 @@ def order_spec(ctx: Ctx, wt: Path, batch_id: int, merged: list) -> list:
     return groups
 
 
-def check_with_retry(ctx: Ctx, wt: Path, batch: dict, tag: str) -> bool:
-    """The merge check, and once more when it fails (a flaky test: the second
-    run repeats only the units without a recorded pass)."""
-    for attempt in (1, 2):
-        log = ctx.queue.logs / ("batch-%d-check-%s%d.log" % (batch["id"], tag, attempt))
+def full_machines(log: Path) -> list:
+    """The machines merge_check named as out of disk space in its log."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    return sorted({m for l in lines if l.startswith(merge_check.MACHINE_PROBLEM)
+                   for m in l[len(merge_check.MACHINE_PROBLEM):].split()})
+
+
+def check_with_retry(ctx: Ctx, wt: Path, batch: dict, tag: str) -> str:
+    """"pass", "fail" or "machine". The merge check, and once more when it
+    fails (a flaky test: the second run repeats only the units without a
+    recorded pass). A full disk is not a failure: the check runs once more
+    elsewhere, and again full, the batch is not judged ("machine")."""
+    runs, failures, full, retried = 0, 0, set(), False
+    while failures < 2:
+        runs += 1
+        log = ctx.queue.logs / ("batch-%d-check-%s%d.log" % (batch["id"], tag, runs))
         batch.setdefault("check_logs", []).append(str(log))
         batch["state"] = "checking"
         ctx.queue.write_batch(batch)
-        rc = ctx.hooks.merge_check(wt, log)
+        rc = ctx.hooks.merge_check(wt, log, sorted(full))
         if rc == 0:
-            return True
+            return "pass"
+        branches = [b for b, _ in batch.get("merged_shas", [])]
+        if rc == merge_check.EXIT_MACHINE:
+            machines = full_machines(log)
+            full.update(machines)
+            ctx.queue.event("machine-problem", batch=batch["id"], reason="disk full", machines=machines,
+                            again=not retried, log=str(log), branches=branches)
+            if retried:
+                return "machine"
+            retried = True
+            continue
+        failures += 1
         parts = ctx.hooks.failing_parts(wt)
         batch.setdefault("failed_parts", []).append(parts)
-        ctx.queue.event("check-failed", batch=batch["id"], attempt=attempt, exit=rc, parts=parts, log=str(log),
-                        branches=[b for b, _ in batch.get("merged_shas", [])])
-    return False
+        ctx.queue.event("check-failed", batch=batch["id"], attempt=failures, exit=rc, parts=parts, log=str(log),
+                        branches=branches)
+    return "fail"
 
 
 def _head_subject(wt: Path) -> str:
@@ -650,7 +684,15 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
     groups = order_spec(ctx, wt, n, merged)
 
     for attempt in range(1, PUSH_TRIES + 1):
-        if not check_with_retry(ctx, wt, batch, "" if attempt == 1 else "main%d-" % attempt):
+        result = check_with_retry(ctx, wt, batch, "" if attempt == 1 else "main%d-" % attempt)
+        if result == "machine":
+            batch["state"] = "machine-problem"
+            _set_state(q, batch["merged"], "waiting")
+            q.event("batch-requeued", batch=n, branches=batch["merged"],
+                    reason="the check ran out of disk space twice: free space on the build machines")
+            _remove_worktree(ctx, wt, batch["branch"])
+            return
+        if result == "fail":
             batch["state"] = "failed-needs-bisect"
             _set_state(q, batch["merged"], "bisect", n)
             q.write_batch(batch)
@@ -712,7 +754,6 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
 
 
 def check_record_ok(tree: str, root: Path) -> bool:
-    import merge_check
     rec = merge_check.read_record(tree, merge_check.records_dir(root))
     return bool(rec) and rec.get("exit") == 0
 

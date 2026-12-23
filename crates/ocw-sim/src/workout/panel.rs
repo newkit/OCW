@@ -111,6 +111,13 @@ pub struct WorkoutPanel {
     pub blocks: Vec<ProfileBlock>,
     /// Elapsed fraction of the whole workout (0–1).
     pub progress: f32,
+    /// The step (0 = the first), its target (W) and the time left in it and
+    /// in the workout (s; `None` once finished): the navi's workout fields
+    /// and laps (spec 3.2 H3).
+    pub step: usize,
+    pub target_w: Option<f64>,
+    pub step_left_s: Option<f64>,
+    pub left_s: Option<f64>,
 }
 
 impl WorkoutPanel {
@@ -171,6 +178,10 @@ impl WorkoutPanel {
             } else {
                 0.0
             },
+            step: s.index,
+            target_w: s.target_w.filter(|_| s.state != RunState::Finished),
+            step_left_s: (s.state != RunState::Finished).then_some(s.step_left_s),
+            left_s: (s.state != RunState::Finished).then_some((s.total_s - s.elapsed_s).max(0.0)),
         }
     }
 }
@@ -257,6 +268,10 @@ mod tests {
             ]
         );
         assert_eq!(p.progress, 0.0);
+        assert_eq!(
+            (p.step, p.target_w, p.step_left_s, p.left_s),
+            (0, Some(120.0), Some(20.0), Some(120.0))
+        );
         for _ in 0..(25 * 8) {
             run.advance(0.125, 200.0);
         }

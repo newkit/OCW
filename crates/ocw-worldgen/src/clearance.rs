@@ -22,6 +22,24 @@
 //!   short), listed with its place – what the solve could not meet (fixed
 //!   heights, a road too short to climb out of its way within its grade).
 //!
+//! - **Without a junction, the smaller way dips under** (decided in chat
+//!   2026-12-21; spec 4.8.6 *Rule: crossings without a junction*): two
+//!   ways crossing without a shared node and without `bridge`, `tunnel`
+//!   or `layer` ([`Separation::Untagged`]) never meet at one height. The
+//!   order [`over_rank`] decides which passes over – motorway and main
+//!   roads, then the other roads, then tracks, then cycle and foot paths
+//!   (OSM's tags win wherever they separate the two) – and the lower way
+//!   gets a *dip* row ([`Clearance::dip`]): its headroom and the
+//!   underpass deck's depth ([`underpass_depth_m`]) under the upper road,
+//!   at the crossing and under both edges of the upper carriageway. The
+//!   height solve lowers the lower way with gentle ramps (cycle and foot
+//!   paths at most [`crate::surface_solve::DIP_GRADE`]) and lets the
+//!   upper road rise only within its cap; the builder draws the upper
+//!   road on a short deck over the opening ([`underpass_spans`]) – a
+//!   tunnel only where the natural terrain covers the lower way over the
+//!   whole width ([`dip_kind`]). What cannot reach its headroom is
+//!   listed (`crossing.short`), never faked.
+//!
 //! The headroom of every edge comes from its traffic rules
 //! ([`ocw_world::traffic::EdgeRules`]: `maxheight`, and whether a street
 //! admits motor vehicles): read from the OSM ways during the build
@@ -34,9 +52,10 @@ use ocw_world::graph::{RoadClass, RoadGraph};
 use ocw_world::junction::plan::{PlannedCrossing, Separation};
 use ocw_world::traffic::{Country, EdgeContext, EdgeRules, TrafficData};
 
-use crate::bridges::{choose_structure, deck_thickness_m, max_span_m};
+use crate::bridges::{ABUTMENT_M, choose_structure, deck_thickness_m, max_span_m};
 use crate::osm::{OsmData, Way};
-use crate::surface_solve::Clearance;
+use crate::profile::MAX_GRADE;
+use crate::surface_solve::{Clearance, DIP_GRADE, DIP_STEEPER, MAIN_CAP_M};
 
 /// The headroom under a road over a road for motor traffic (m; 4.8.10
 /// B3: "clearance at grade-separated crossings (4.5 m)").
@@ -118,11 +137,217 @@ pub fn structure_depth_m(g: &RoadGraph, e: usize) -> f64 {
     if !edge.bridge {
         return SLAB_M;
     }
-    let len = edge.length_m().max(1.0);
-    let (structure, material, _) = choose_structure(None, edge.class, len);
+    deck_depth_m(edge.class, edge.length_m())
+}
+
+/// The depth under the surface of a deck `len` metres long carrying a
+/// road of `class` without bridge tags, as [`crate::bridges::make_bridges`]
+/// builds it (m).
+pub fn deck_depth_m(class: RoadClass, len: f64) -> f64 {
+    let len = len.max(1.0);
+    let (structure, material, _) = choose_structure(None, class, len);
     let bays = (len / max_span_m(structure, material)).ceil().max(1.0);
     deck_thickness_m(structure, material, len / bays)
         + f64::from(ocw_world::bridges::DECK_TOP_BELOW_M)
+}
+
+// --- crossings without a junction: the smaller way dips under ---------------
+
+/// The order of the ways at a crossing without a junction (decided
+/// 2026-12-21, rule 2): the group – motorway and main roads (3), the
+/// other roads (2), tracks (1), cycle and foot paths (0) – then the class
+/// inside it. The higher passes over.
+pub fn over_rank(c: RoadClass) -> (u8, u8) {
+    use RoadClass::*;
+    let group = match c {
+        Trunk | Primary | Secondary | Tertiary => 3,
+        Unclassified | Residential | Service => 2,
+        Track => 1,
+        Cycleway | Path => 0,
+    };
+    let class = match c {
+        Trunk => 9,
+        Primary => 8,
+        Secondary => 7,
+        Tertiary => 6,
+        Unclassified => 5,
+        Residential => 4,
+        Service => 3,
+        Track => 2,
+        Cycleway => 1,
+        Path => 0,
+    };
+    (group, class)
+}
+
+/// The sine of the angle between edges `a` and `b` at `sa` and `sb`
+/// metres along them (1: at right angles; at least [`MIN_SIN`]).
+pub fn crossing_sin(g: &RoadGraph, (a, sa): (usize, f64), (b, sb): (usize, f64)) -> f64 {
+    let dir = |e: usize, s: f64| {
+        let pts = &g.edges[e].points;
+        let len = g.edges[e].length_m();
+        let p = crate::surface_solve::point_along(pts, (s - 1.0).clamp(0.0, len));
+        let q = crate::surface_solve::point_along(pts, (s + 1.0).clamp(0.0, len));
+        let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+        let l = dx.hypot(dz).max(1e-9);
+        [dx / l, dz / l]
+    };
+    let (u, v) = (dir(a, sa), dir(b, sb));
+    (u[0] * v[1] - u[1] * v[0]).abs().max(MIN_SIN)
+}
+
+/// The most oblique crossing an underpass is planned for (sin 15°): the
+/// opening of a more oblique one is as long as at 15°.
+pub const MIN_SIN: f64 = 0.26;
+/// The opening reaches this far beyond the lower way's conformed corridor
+/// on each side, before the abutment (m; the terrain cut of a clean build).
+pub const OPENING_MARGIN_M: f64 = 0.5;
+/// An underpass deck is at most this long (m): longer, it is listed as
+/// the deck the builder would need (a very oblique crossing).
+pub const MAX_UNDERPASS_M: f64 = 60.0;
+
+/// The half length of the underpass deck along the upper road: the lower
+/// way's carriageway and the corridor the terrain is conformed to
+/// ([`crate::package::conform_m`]) and [`OPENING_MARGIN_M`], across the
+/// upper road at the crossing's angle, and an abutment beyond
+/// ([`ABUTMENT_M`]).
+pub fn underpass_half_m(g: &RoadGraph, upper: (usize, f64), lower: (usize, f64)) -> f64 {
+    let low = &g.edges[lower.0];
+    let (shoulder, _) = crate::package::conform_m(low.class);
+    let open = low.width_m / 2.0 + shoulder + OPENING_MARGIN_M;
+    (open / crossing_sin(g, upper, lower) + ABUTMENT_M).min(MAX_UNDERPASS_M / 2.0)
+}
+
+/// The depth of the underpass deck the upper road crosses on (m).
+pub fn underpass_depth_m(g: &RoadGraph, upper: (usize, f64), lower: (usize, f64)) -> f64 {
+    deck_depth_m(
+        g.edges[upper.0].class,
+        2.0 * underpass_half_m(g, upper, lower),
+    )
+}
+
+/// How the lower way passes under at a crossing without a junction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DipKind {
+    /// Under a short deck (or culvert) with walls: the upper road's opening.
+    Underpass,
+    /// Under terrain that covers it over the whole width of the upper road
+    /// (a hill, rock or an embankment): a tunnel is allowed there.
+    Tunnel,
+}
+
+/// The cover a tunnel needs over the lower way's headroom (m): the roof
+/// slab.
+pub const TUNNEL_COVER_M: f64 = SLAB_M;
+
+/// Whether the lower way at a dip crossing may be a tunnel (rule 6 of
+/// 2026-12-21): only where the **natural ground** (`ground`: the DEM, not
+/// a deck or the roads' conformed terrain) lies at least its headroom and
+/// [`TUNNEL_COVER_M`] above the lower way's surface over the whole
+/// opening under the upper road (every metre of the lower way within
+/// [`underpass_half_m`] of the crossing). A bridge deck alone is no
+/// cover: under it the ground is the ground beneath.
+pub fn dip_kind(
+    g: &RoadGraph,
+    upper: (usize, f64),
+    lower: (usize, f64),
+    headroom_m: f64,
+    ground: impl Fn([f64; 2]) -> Option<f64>,
+) -> DipKind {
+    let low = &g.edges[lower.0];
+    let up = &g.edges[upper.0];
+    let sin = crossing_sin(g, upper, lower);
+    let half = (up.width_m / 2.0 + OPENING_MARGIN_M) / sin;
+    let len = low.length_m();
+    let steps = (2.0 * half).ceil().max(1.0) as usize;
+    for k in 0..=steps {
+        let s = lower.1 - half + 2.0 * half * k as f64 / steps as f64;
+        if !(0.0..=len).contains(&s) {
+            continue;
+        }
+        let p = crate::surface_solve::point_along(&low.points, s);
+        let (Some(gr), Some(h)) = (ground(p), low.height_at(s)) else {
+            return DipKind::Underpass;
+        };
+        if gr < h + headroom_m + TUNNEL_COVER_M {
+            return DipKind::Underpass;
+        }
+    }
+    DipKind::Tunnel
+}
+
+/// A dip gets its deck only where the two ways lie this far apart at
+/// least (m: the slab and a metre of opening); closer, the roads are
+/// drawn as solved and the crossing is listed short.
+pub const MIN_OPENING_M: f64 = SLAB_M + 1.0;
+
+/// The stretches of upper road the builder puts on an underpass deck,
+/// one per dip crossing of `crossings` whose separation on `g`'s
+/// (solved) heights leaves an opening (at least [`SLAB_M`] and a metre):
+/// `(edge, from m, to m)`, [`underpass_half_m`] each side of the crossing
+/// – continued onto the next edge where the upper road is split at a
+/// vertex of two edges, cut at a junction.
+pub fn underpass_spans(g: &RoadGraph, crossings: &[PlannedCrossing]) -> Vec<(usize, f64, f64)> {
+    let adj = g.adjacency();
+    let mut out: Vec<(usize, f64, f64)> = Vec::new();
+    for c in crossings
+        .iter()
+        .filter(|c| c.separation == Separation::Untagged)
+    {
+        let Some((up, low)) = upper_lower(g, c) else {
+            continue;
+        };
+        let (Some(hu), Some(hl)) = (
+            g.edges[up.0].height_at(up.1),
+            g.edges[low.0].height_at(low.1),
+        ) else {
+            continue;
+        };
+        if hu - hl < MIN_OPENING_M {
+            continue;
+        }
+        let half = underpass_half_m(g, up, low);
+        let len = g.edges[up.0].length_m();
+        out.push((up.0, (up.1 - half).max(0.0), (up.1 + half).min(len)));
+        // Beyond a plain split of the upper road: on along the next edge.
+        for (over, at_from) in [(half - up.1, true), (up.1 + half - len, false)] {
+            if over <= 0.5 {
+                continue;
+            }
+            let e = &g.edges[up.0];
+            let v = if at_from { e.from } else { e.to };
+            let list = &adj[v.0 as usize];
+            if list.len() != 2 {
+                continue;
+            }
+            let Some(&next) = list.iter().find(|&&o| o != up.0) else {
+                continue;
+            };
+            let n = &g.edges[next];
+            if n.bridge || n.tunnel {
+                continue;
+            }
+            let nl = n.length_m();
+            if n.from == v {
+                out.push((next, 0.0, over.min(nl)));
+            } else {
+                out.push((next, (nl - over).max(0.0), nl));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    out
+}
+
+/// The separation a crossing needs (m): the lower way's headroom and the
+/// upper structure – the deck of a bridge, the slab of a tunnel's roof or
+/// a layer, the underpass deck where the lower way dips.
+fn need_m(g: &RoadGraph, c: &PlannedCrossing, up: (usize, f64), low: (usize, f64), h: f64) -> f64 {
+    if c.separation == Separation::Untagged {
+        h + underpass_depth_m(g, up, low)
+    } else {
+        required_m(g, up.0, h)
+    }
 }
 
 /// The surface-to-surface separation a crossing needs (m): the lower
@@ -132,18 +357,29 @@ pub fn required_m(g: &RoadGraph, upper: usize, headroom_m: f64) -> f64 {
 }
 
 /// The crossing's (upper, lower) ends, each (edge, metres along it).
-/// Two bridges (or two tunnels) on one OSM layer have no upper road in
+/// Without a junction and without tags the order of [`over_rank`] decides
+/// (a tie: the higher, as below). Two bridges (or two tunnels) on one OSM layer have no upper road in
 /// the plan ([`PlannedCrossing::upper`] `None`), yet one of them passes
 /// over the other: the one whose surface is higher there on `g`'s heights
 /// (the reference profiles before the solve, the solved ones after it;
 /// on a tie the heavier class, then the lower edge index) – so the solve
 /// keeps them the clearance apart instead of letting them meet, and the
 /// measurement asks the same of the finished graph.
-fn upper_lower(g: &RoadGraph, c: &PlannedCrossing) -> Option<((usize, f64), (usize, f64))> {
-    if c.separation == Separation::Untagged {
-        return None;
-    }
-    let u = c.upper.or_else(|| Some(higher_of(g, c)))?;
+pub fn upper_lower(g: &RoadGraph, c: &PlannedCrossing) -> Option<((usize, f64), (usize, f64))> {
+    let u = match (c.separation, c.upper) {
+        // No junction and no tags: the order of 2026-12-21.
+        (Separation::Untagged, _) => {
+            let [(a, _), (b, _)] = c.edges;
+            let (ra, rb) = (over_rank(g.edges[a].class), over_rank(g.edges[b].class));
+            match ra.cmp(&rb) {
+                std::cmp::Ordering::Greater => a,
+                std::cmp::Ordering::Less => b,
+                std::cmp::Ordering::Equal => higher_of(g, c),
+            }
+        }
+        (_, Some(u)) => u,
+        (_, None) => higher_of(g, c),
+    };
     Some(if c.edges[0].0 == u {
         (c.edges[0], c.edges[1])
     } else {
@@ -177,8 +413,9 @@ pub enum CloseKind {
     /// higher ([`upper_lower`]); before 2026-12-21 the solve had no row
     /// for them.
     SameLayer,
-    /// Neither bridge, tunnel nor layer (`crossing.untagged`, a data
-    /// error): drawn at whatever height the roads have.
+    /// Neither bridge, tunnel nor layer (`crossing.untagged`): the smaller
+    /// way dips under (2026-12-21); close, it could not reach its headroom
+    /// (`crossing.short`).
     Untagged,
 }
 
@@ -187,7 +424,7 @@ impl CloseKind {
         match self {
             CloseKind::Separated => "separated (bridge, tunnel or layer)",
             CloseKind::SameLayer => "two bridges or tunnels on one layer",
-            CloseKind::Untagged => "untagged (no bridge, tunnel or layer)",
+            CloseKind::Untagged => "untagged, the smaller way dipping under (crossing.short)",
         }
     }
 }
@@ -197,7 +434,7 @@ impl CloseKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CloseCrossing {
     pub at: [f64; 2],
-    /// The upper and the lower edge (untagged: the higher one is upper).
+    /// The upper and the lower edge (untagged: by [`over_rank`]).
     pub upper: usize,
     pub lower: usize,
     /// The surfaces' separation there (m; negative: the upper road lies
@@ -226,21 +463,13 @@ pub fn close_crossings(
             (_, None) => CloseKind::SameLayer,
             _ => CloseKind::Separated,
         };
-        let ((up, su), (low, sl)) = match upper_lower(g, c) {
-            Some(x) => x,
-            None => {
-                let u = higher_of(g, c);
-                if c.edges[0].0 == u {
-                    (c.edges[0], c.edges[1])
-                } else {
-                    (c.edges[1], c.edges[0])
-                }
-            }
+        let Some(((up, su), (low, sl))) = upper_lower(g, c) else {
+            continue;
         };
         let (Some(hu), Some(hl)) = (g.edges[up].height_at(su), g.edges[low].height_at(sl)) else {
             continue;
         };
-        let need = required_m(g, up, headroom[low]);
+        let need = need_m(g, c, (up, su), (low, sl), headroom[low]);
         if hu - hl < need - TOLERANCE_M {
             out.push(CloseCrossing {
                 at: c.at,
@@ -255,24 +484,93 @@ pub fn close_crossings(
     out
 }
 
-/// One clearance row per separated crossing with an upper road; `headroom`
-/// by edge index ([`of_osm`], [`of_package`], [`by_class`]).
+/// One clearance row per crossing without a shared vertex – separated by
+/// OSM (the upper road from the tags, or the higher of two bridges or
+/// tunnels on one layer) or untagged (a dip: the order of [`over_rank`],
+/// three rows: the crossing and both edges of the upper carriageway);
+/// `headroom` by edge index ([`of_osm`], [`of_package`], [`by_class`]).
 pub fn of_crossings(
     g: &RoadGraph,
     crossings: &[PlannedCrossing],
     headroom: &[f64],
 ) -> Vec<Clearance> {
-    crossings
-        .iter()
-        .filter_map(|c| {
-            let (upper, lower) = upper_lower(g, c)?;
-            Some(Clearance {
-                upper,
-                lower,
-                min_m: required_m(g, upper.0, headroom[lower.0]),
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for c in crossings {
+        let Some((upper, lower)) = upper_lower(g, c) else {
+            continue;
+        };
+        let min_m = need_m(g, c, upper, lower, headroom[lower.0]);
+        let dip = c.separation == Separation::Untagged;
+        // A dip that its ramps cannot reach (the two ways meet at a shared
+        // vertex a few metres away) gets no rows: it is listed short as it
+        // is (`crossing.short`), and the solve is not pulled at for nothing.
+        if dip && dip_reach_m(g, upper, lower) < min_m {
+            continue;
+        }
+        out.push(Clearance {
+            upper,
+            lower,
+            min_m,
+            dip,
+        });
+        // A dip keeps its headroom under both edges of the upper
+        // carriageway too (the opening's floor, not only its middle).
+        if dip {
+            let off =
+                (g.edges[upper.0].width_m / 2.0 + OPENING_MARGIN_M) / crossing_sin(g, upper, lower);
+            let len = g.edges[lower.0].length_m();
+            for s in [lower.1 - off, lower.1 + off] {
+                if (0.0..=len).contains(&s) {
+                    out.push(Clearance {
+                        upper,
+                        lower: (lower.0, s),
+                        min_m,
+                        dip,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The most two ways crossing without a junction can be apart at the
+/// crossing where they also share a vertex: each rising from it at its
+/// steepest ramp – a cycle or foot path at [`DIP_GRADE`] (or its own
+/// grade there and [`DIP_STEEPER`]), the others at their class limit
+/// ([`MAX_GRADE`]); the upper road no more than twice its cap at the dip.
+/// Infinite where they share none.
+pub fn dip_reach_m(g: &RoadGraph, upper: (usize, f64), lower: (usize, f64)) -> f64 {
+    let (eu, el) = (&g.edges[upper.0], &g.edges[lower.0]);
+    let ramp = |e: usize, from: bool, d: f64| {
+        let edge = &g.edges[e];
+        if !matches!(edge.class, RoadClass::Path | RoadClass::Cycleway) {
+            return MAX_GRADE * d;
+        }
+        let len = edge.length_m();
+        let (a, b) = if from { (0.0, d) } else { (len - d, len) };
+        let own = match (edge.height_at(a), edge.height_at(b)) {
+            (Some(ha), Some(hb)) if d > 0.0 => ((hb - ha) / d).abs(),
+            _ => 0.0,
+        };
+        DIP_GRADE.max(own + DIP_STEEPER) * d
+    };
+    let mut best = f64::INFINITY;
+    for (vu, fu) in [(eu.from, true), (eu.to, false)] {
+        for (vl, fl) in [(el.from, true), (el.to, false)] {
+            if vu != vl {
+                continue;
+            }
+            let du = if fu { upper.1 } else { eu.length_m() - upper.1 };
+            let dl = if fl { lower.1 } else { el.length_m() - lower.1 };
+            // The upper road is capped at the dip ([`MAIN_CAP_M`] within
+            // [`crate::surface_solve::DIP_CAP_M`]): it gives at most the
+            // cap at the crossing and the cap at the shared vertex.
+            let up = ramp(upper.0, fu, du.max(0.0)).min(2.0 * MAIN_CAP_M);
+            best = best.min(up + ramp(lower.0, fl, dl.max(0.0)));
+        }
+    }
+    best
 }
 
 /// A crossing whose clearance is short.
@@ -317,7 +615,7 @@ pub fn shortfalls(
         ) else {
             continue;
         };
-        let need = required_m(g, up.0, headroom[low.0]);
+        let need = need_m(g, c, up, low, headroom[low.0]);
         if hu - hl < need - TOLERANCE_M {
             out.push(Shortfall {
                 at: c.at,
@@ -400,15 +698,41 @@ mod tests {
         assert!(shortfalls(&over(CLEARANCE_M + d), &c, &h).is_empty());
     }
 
+    /// 2026-12-21: an untagged crossing is a dip – the primary passes
+    /// over the street, which needs its 4.5 m and the underpass deck;
+    /// three dip rows (the crossing and both edges of the carriageway);
+    /// 3 m apart it is short (`crossing.short`).
     #[test]
-    fn untagged_crossings_have_no_clearance_row() {
+    fn untagged_crossings_are_dips_by_the_order() {
         let mut g = over(3.0);
         g.edges[0].bridge = false;
         let c = crossings(&g, |_| 0);
         assert_eq!(c[0].separation, Separation::Untagged);
         let h = by_class(&g);
-        assert!(of_crossings(&g, &c, &h).is_empty());
-        assert!(shortfalls(&g, &c, &h).is_empty());
+        let rows = of_crossings(&g, &c, &h);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let need = CLEARANCE_M + underpass_depth_m(&g, (0, 100.0), (1, 100.0));
+        for r in &rows {
+            assert!(r.dip);
+            assert_eq!((r.upper.0, r.lower.0), (0, 1));
+            assert!((r.min_m - need).abs() < 1e-9);
+        }
+        let s = shortfalls(&g, &c, &h);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].how, Separation::Untagged);
+        assert!((s[0].short_m() - (need - 3.0)).abs() < 1e-6);
+        // The order, not the heights: the street 3 m above the primary
+        // still passes under it.
+        let mut h2 = g.clone();
+        h2.edges[1].profile.fill(6.0);
+        let rows = of_crossings(&h2, &c, &h);
+        assert_eq!((rows[0].upper.0, rows[0].lower.0), (0, 1));
+        // The underpass deck: the street's corridor and the abutments.
+        let spans = underpass_spans(&g, &c);
+        assert_eq!(spans.len(), 1);
+        let half = underpass_half_m(&g, (0, 100.0), (1, 100.0));
+        assert!((spans[0].2 - spans[0].1 - 2.0 * half).abs() < 1e-9);
+        assert!((half - (2.5 + 4.0 + OPENING_MARGIN_M + ABUTMENT_M)).abs() < 1e-9);
     }
 
     /// Q8 (c): the headroom by the lower way's class – 4.5 m under a

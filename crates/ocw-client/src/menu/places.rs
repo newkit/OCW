@@ -369,6 +369,7 @@ pub fn place_row(info: &PlacesInfo, p: &Place, value: Option<String>) -> Row {
     let pick = StartPick::at(&info.worlds, info.listed, p.lat, p.lon);
     let (why, confirm) = match &pick.place {
         PickPlace::Built { .. } => (None, Some(Activate::Ask(go_line(p)))),
+        PickPlace::NoRoad { .. } => (Some("no road near"), Some(Activate::Disabled)),
         PickPlace::NotBuilt => (Some(NOT_BUILT), Some(Activate::Disabled)),
         PickPlace::Unknown => (Some(NOT_LOADED), Some(Activate::Disabled)),
     };
