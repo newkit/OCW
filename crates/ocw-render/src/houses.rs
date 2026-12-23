@@ -2147,6 +2147,9 @@ pub struct HousePart {
 pub struct HouseMeshes {
     /// Per [`NEAR_CHUNK_M`] chunk with buildings.
     pub near: Vec<HousePart>,
+    /// In place of `near`: what its chunks are made of near a camera
+    /// ([`crate::package::TileLook::lean`], [`crate::lazy_houses`]).
+    pub near_lazy: Option<NearHouses>,
     pub mid: Option<HousePart>,
     pub far: Option<HousePart>,
 }
@@ -2162,13 +2165,140 @@ impl HouseMeshes {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.triangles() == [0, 0, 0]
+        self.triangles() == [0, 0, 0] && self.near_lazy.is_none()
     }
 }
 
 /// Parts drawn on top of an outline they do not cover sit this far inside
 /// their own walls (no z-fighting where their walls meet the outline's).
 pub const PART_INSET_M: f32 = 0.05;
+
+/// Building `j` of `buildings` as what is drawn of it: itself, its parts,
+/// or itself with the parts on top.
+fn draw_building(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    j: usize,
+    lod: Lod,
+    m: &mut MeshArrays,
+    origin: Vec3,
+) {
+    let windows = &crate::house_style::STYLES.windows;
+    let b = &buildings[j];
+    let parts = specs.parts.get(j).map(Vec::as_slice).unwrap_or(&[]);
+    let whole = b.parts.cover && parts.len() == b.parts.list.len() && !parts.is_empty();
+    if !whole {
+        let site = specs.site(j);
+        house_arrays_inset(b, &specs.specs[j], site, lod, 0.0, windows, m, origin);
+    }
+    let extra = if whole { 0.0 } else { PART_INSET_M };
+    for (k, (p, h)) in b.parts.list.iter().zip(parts).enumerate() {
+        let site = specs.part_site(j, k);
+        house_arrays_inset(p, h, site, lod, extra, windows, m, origin);
+    }
+}
+
+/// The ground height a group of buildings is placed at.
+fn mean_y<'a>(list: impl Iterator<Item = &'a Building>) -> f32 {
+    let (s, c) = list.fold((0.0, 0), |(s, c), b| (s + b.base_y, c + 1));
+    s / c.max(1) as f32
+}
+
+/// The buildings of each near chunk, with the point its mesh is placed at
+/// (`tile_origin` and `size` as [`tile_houses`]'s).
+fn near_chunks(
+    buildings: &[Building],
+    tile_origin: [f32; 2],
+    size: f32,
+) -> Vec<([f32; 3], Vec<u32>)> {
+    let n = (size / NEAR_CHUNK_M).ceil().max(1.0) as usize;
+    let chunk_of = |b: &Building| {
+        let c = centroid(&b.outline);
+        let i = (((c.x - tile_origin[0]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
+        let k = (((c.y - tile_origin[1]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
+        k * n + i
+    };
+    let mut chunks: Vec<Vec<u32>> = vec![Vec::new(); n * n];
+    for (j, b) in buildings.iter().enumerate() {
+        chunks[chunk_of(b)].push(j as u32);
+    }
+    chunks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(ci, list)| {
+            let (i, k) = (ci % n, ci / n);
+            let origin = [
+                tile_origin[0] + (i as f32 + 0.5) * NEAR_CHUNK_M,
+                mean_y(list.iter().map(|&j| &buildings[j as usize])),
+                tile_origin[1] + (k as f32 + 0.5) * NEAR_CHUNK_M,
+            ];
+            (origin, list)
+        })
+        .collect()
+}
+
+/// The near mesh of the buildings `list`, placed at `origin`.
+fn near_part(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    (origin, list): &([f32; 3], Vec<u32>),
+) -> HousePart {
+    let mut mesh = MeshArrays::default();
+    for &j in list {
+        let at = Vec3::from(*origin);
+        draw_building(buildings, specs, j as usize, Lod::Near, &mut mesh, at);
+    }
+    mesh.shrink_to_fit();
+    HousePart {
+        origin: *origin,
+        mesh,
+    }
+}
+
+/// A tile's near houses not meshed: what a phone keeps to make each chunk
+/// near a camera ([`crate::lazy_houses`]); the same meshes as
+/// [`HouseMeshes::near`].
+pub struct NearHouses {
+    buildings: Vec<Building>,
+    specs: TileSpecs,
+    chunks: Vec<([f32; 3], Vec<u32>)>,
+}
+
+impl NearHouses {
+    /// `None` without buildings.
+    pub fn new(
+        buildings: Vec<Building>,
+        specs: TileSpecs,
+        tile_origin: [f32; 2],
+        size: f32,
+    ) -> Option<Self> {
+        let chunks = near_chunks(&buildings, tile_origin, size);
+        (!chunks.is_empty()).then_some(Self {
+            buildings,
+            specs,
+            chunks,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Where chunk `i` is placed.
+    pub fn origin(&self, i: usize) -> [f32; 3] {
+        self.chunks[i].0
+    }
+
+    /// Chunk `i`, meshed now.
+    pub fn part(&self, i: usize) -> HousePart {
+        near_part(&self.buildings, &self.specs, &self.chunks[i])
+    }
+}
 
 /// The meshes of a tile's houses: near chunks, the merged mid and far
 /// meshes (see the module docs). `tile_origin` is the tile's corner,
@@ -2180,73 +2310,37 @@ pub fn tile_houses(
     tile_origin: [f32; 2],
     size: f32,
 ) -> HouseMeshes {
-    let windows = &crate::house_style::STYLES.windows;
+    let near = near_chunks(buildings, tile_origin, size)
+        .iter()
+        .map(|c| near_part(buildings, specs, c))
+        .collect();
+    HouseMeshes {
+        near,
+        ..mid_and_far(buildings, specs, tile_origin, size)
+    }
+}
+
+/// [`tile_houses`] without the near chunks.
+pub fn mid_and_far(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    tile_origin: [f32; 2],
+    size: f32,
+) -> HouseMeshes {
     if buildings.is_empty() {
         return HouseMeshes::default();
     }
-    let n = (size / NEAR_CHUNK_M).ceil().max(1.0) as usize;
-    let chunk_of = |b: &Building| {
-        let c = centroid(&b.outline);
-        let i = (((c.x - tile_origin[0]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
-        let k = (((c.y - tile_origin[1]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
-        k * n + i
-    };
-    let mean_y = |list: &mut dyn Iterator<Item = &Building>| {
-        let (s, c) = list.fold((0.0, 0), |(s, c), b| (s + b.base_y, c + 1));
-        s / c.max(1) as f32
-    };
-    // Each building as what is drawn of it.
-    let draw = |j: usize, lod: Lod, m: &mut MeshArrays, origin: Vec3| {
-        let b = &buildings[j];
-        let parts = specs.parts.get(j).map(Vec::as_slice).unwrap_or(&[]);
-        let whole = b.parts.cover && parts.len() == b.parts.list.len() && !parts.is_empty();
-        if !whole {
-            let site = specs.site(j);
-            house_arrays_inset(b, &specs.specs[j], site, lod, 0.0, windows, m, origin);
-        }
-        let extra = if whole { 0.0 } else { PART_INSET_M };
-        for (k, (p, h)) in b.parts.list.iter().zip(parts).enumerate() {
-            let site = specs.part_site(j, k);
-            house_arrays_inset(p, h, site, lod, extra, windows, m, origin);
-        }
-    };
-    let mut chunks: Vec<Vec<usize>> = vec![Vec::new(); n * n];
-    for (j, b) in buildings.iter().enumerate() {
-        chunks[chunk_of(b)].push(j);
-    }
-    let mut out = HouseMeshes::default();
-    for (ci, list) in chunks.iter().enumerate() {
-        if list.is_empty() {
-            continue;
-        }
-        let (i, k) = (ci % n, ci / n);
-        let y = mean_y(&mut list.iter().map(|&j| &buildings[j]));
-        let origin = Vec3::new(
-            tile_origin[0] + (i as f32 + 0.5) * NEAR_CHUNK_M,
-            y,
-            tile_origin[1] + (k as f32 + 0.5) * NEAR_CHUNK_M,
-        );
-        let mut mesh = MeshArrays::default();
-        for &j in list {
-            draw(j, Lod::Near, &mut mesh, origin);
-        }
-        mesh.shrink_to_fit();
-        out.near.push(HousePart {
-            origin: origin.to_array(),
-            mesh,
-        });
-    }
     let centre = Vec3::new(
         tile_origin[0] + size / 2.0,
-        mean_y(&mut buildings.iter()),
+        mean_y(buildings.iter()),
         tile_origin[1] + size / 2.0,
     );
     let mut mid = MeshArrays::default();
     let mut far = MeshArrays::default();
     for (j, b) in buildings.iter().enumerate() {
-        draw(j, Lod::Mid, &mut mid, centre);
+        draw_building(buildings, specs, j, Lod::Mid, &mut mid, centre);
         if outline_area(&b.outline) >= FAR_MIN_AREA_M2 {
-            draw(j, Lod::Far, &mut far, centre);
+            draw_building(buildings, specs, j, Lod::Far, &mut far, centre);
         }
     }
     let part = |mut mesh: MeshArrays| {
@@ -2256,9 +2350,11 @@ pub fn tile_houses(
             mesh,
         })
     };
-    out.mid = part(mid);
-    out.far = part(far);
-    out
+    HouseMeshes {
+        mid: part(mid),
+        far: part(far),
+        ..HouseMeshes::default()
+    }
 }
 
 #[cfg(test)]

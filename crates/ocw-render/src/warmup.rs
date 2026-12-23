@@ -264,6 +264,7 @@ pub fn specimen_mesh(s: &Specimen) -> Mesh {
             Vec::new()
         },
         indices: vec![0, 1, 2, 0, 2, 3],
+        packed: None,
     };
     let mut m = arrays.mesh();
     if !has(Normal) {

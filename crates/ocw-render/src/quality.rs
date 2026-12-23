@@ -753,7 +753,7 @@ impl RoadBounds {
         let all = || {
             meshes
                 .iter()
-                .flat_map(|m| &m.positions)
+                .flat_map(|m| m.places())
                 .copied()
                 .map(Vec3::from)
         };

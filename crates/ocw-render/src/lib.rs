@@ -54,6 +54,7 @@ pub mod inspect_hud;
 pub mod junction;
 pub mod junction_mesh;
 pub mod late;
+pub mod lazy_houses;
 pub mod lazy_scan;
 pub mod light_look;
 pub mod lod;
