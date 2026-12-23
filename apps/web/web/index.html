@@ -340,11 +340,13 @@
     #ocw-start footer { margin-top: 32px; font-size: 14px; color: #aab4c3; }
     #ocw-start a { color: #88c0d0; }
     /* Above the HUD's height profile (bottom left), clear of the route
-       label (bottom centre) and the devices panel (bottom right). */
+       label (bottom centre) and the devices panel (bottom right); in the
+       ride placed by the HUD's own size (placePreviewBar). */
     #ocw-preview-bar { position: fixed; left: calc(12px + var(--safe-left)); bottom: calc(98px + var(--safe-bottom));
       font: 12px system-ui, sans-serif; color: #c3cbd8; background: rgba(10, 13, 18, 0.6);
-      border-radius: 4px; padding: 2px 8px; white-space: nowrap; max-width: calc(100% - 16px);
-      overflow: hidden; text-overflow: ellipsis; }
+      border-radius: 4px; padding: 2px 8px; box-sizing: border-box;
+      max-width: calc(100% - 24px - var(--safe-left) - var(--safe-right)); }
+    #ocw-preview-bar .osm span { white-space: nowrap; }
     #ocw-preview-bar a { color: #88c0d0; text-decoration: none; }
     #ocw-preview-bar[hidden] { display: none; }
     /* The workshop and the dressing room show no ride HUD (4C, v7.96). */
@@ -923,10 +925,35 @@
         if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable)) return "text";
         return "";
       };
+      // The preview's line stands between the height profile and the box
+      // of the echo test and the voice notices (the app draws that 120 UI
+      // px above the lower edge). A phone's HUD is smaller, its box lower:
+      // the line at a fixed height covered it (2026-12-23).
+      const VOICE_BOX_UP = 120;
+      const placePreviewBar = () => {
+        const bar = document.getElementById("ocw-preview-bar");
+        if (!bar || bar.hidden) return;
+        // The map's credit is always there in full (its licence): where the
+        // line is too long for the screen, "Browser preview" goes, and what
+        // is still too long takes a second line.
+        const lead = bar.querySelector(".lead");
+        lead.hidden = false;
+        bar.style.whiteSpace = "nowrap";
+        bar.style.maxWidth = "none";
+        lead.hidden = bar.getBoundingClientRect().width > innerWidth - insets.left - insets.right - 24;
+        bar.style.whiteSpace = bar.style.maxWidth = "";
+        const hud = parse("hudLayout");
+        const p = hud.profile;
+        if (!p || !hud.ui_scale) { bar.style.bottom = ""; return; }
+        const below = innerHeight - p[1];
+        const room = insets.bottom + VOICE_BOX_UP * hud.ui_scale - below - bar.getBoundingClientRect().height;
+        bar.style.bottom = `${Math.round(below + Math.max(1, room / 2))}px`;
+      };
       let controlsHidden = false;
       let turnUntil = 0;
       const tips = () => {
         if (!riding) return;
+        placePreviewBar();
         let steer = {};
         try { steer = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { steer = {}; }
         let menu = {};
@@ -1505,8 +1532,9 @@
     // The preview's line in the ride (B8a): back to the rides, the credits.
     function previewBar() {
       const bar = document.getElementById("ocw-preview-bar");
-      const osm = query.has("world") ? " · © OpenStreetMap contributors" : "";
-      bar.innerHTML = `Browser preview · <a href="./">Rides</a> · <a href="credits.html">Credits</a>${osm}`;
+      bar.innerHTML = `<span class="lead">Browser preview · </span><a href="./">Rides</a> · <a href="credits.html">Credits</a>`
+        + `<span class="osm"> · <span>© OpenStreetMap contributors</span></span>`;
+      bar.querySelector(".osm").hidden = !query.has("world");
       bar.hidden = false;
     }
 

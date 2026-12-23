@@ -137,12 +137,24 @@ impl Plugin for VoiceHudPlugin {
         app.init_resource::<VoiceHud>()
             .init_resource::<FakeSpeaking>()
             .add_systems(Startup, spawn_panel)
-            .add_systems(Update, (update_panel, speaking_markers));
+            .add_systems(Update, (update_panel, place_panel, speaking_markers));
     }
 }
 
 #[derive(Component)]
-struct Panel;
+pub(crate) struct Panel;
+
+/// A text of the panel (its width follows the panel's).
+#[derive(Component)]
+struct PanelText;
+
+/// The two meters: one under the other, side by side on a phone.
+#[derive(Component)]
+struct Meters;
+
+/// A meter's bar.
+#[derive(Component)]
+struct MeterBar;
 
 #[derive(Component)]
 struct StatusLine;
@@ -163,15 +175,51 @@ struct SpeakingMarker(RiderId);
 
 const LIVE: Color = Color::srgb(0.45, 1.0, 0.55);
 
+/// The panel's place at the lower left, above the profile, its largest
+/// width and its side padding (UI px; `placePreviewBar` in the browser
+/// page's `index.html` keeps its line under [`PANEL_BOTTOM`]).
+const PANEL_LEFT: f32 = 12.0;
+const PANEL_BOTTOM: f32 = 120.0;
+const PANEL_W: f32 = 420.0;
+const PANEL_PAD: f32 = 10.0;
+/// The gap to the junction fan and the navi, and the least width beside
+/// them (UI px).
+const PANEL_GAP: f32 = 8.0;
+const PANEL_MIN_W: f32 = 240.0;
+/// A meter's length, and beside the other one on a phone (UI px).
+const METER_W: f32 = 140.0;
+const METER_W_COMPACT: f32 = 70.0;
+/// How high the panel is reckoned when looking for what is beside it.
+const PANEL_REACH: f32 = 130.0;
+
+/// The panel's distance from the lower edge and its largest width (UI px)
+/// in a UI area of `ui` UI px: left of the junction fan's box `fan`
+/// (`crate::junction::fan_box`) – also while the fan does not show, so the
+/// panel never jumps. An upright phone has no room there: the panel stands
+/// above the fan, left of the navi (`navi`), or above both.
+pub fn panel_place(ui: Vec2, fan: Rect, navi: Option<Rect>) -> (f32, f32) {
+    let beside = |x: f32| (x - PANEL_GAP - PANEL_LEFT).min(PANEL_W);
+    if beside(fan.min.x) >= PANEL_MIN_W || ui.x > ui.y {
+        return (PANEL_BOTTOM, beside(fan.min.x).max(PANEL_MIN_W));
+    }
+    let foot = fan.min.y - PANEL_GAP;
+    let whole = (ui.x - 2.0 * PANEL_LEFT).min(PANEL_W);
+    match navi.filter(|n| n.min.y < foot && n.max.y > foot - PANEL_REACH) {
+        Some(n) if beside(n.min.x) >= PANEL_MIN_W => (ui.y - foot, beside(n.min.x)),
+        Some(n) => (ui.y - (n.min.y - PANEL_GAP), whole),
+        None => (ui.y - foot, whole),
+    }
+}
+
 fn spawn_panel(mut commands: Commands) {
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                bottom: px(120),
-                left: px(12),
-                max_width: px(420),
-                padding: UiRect::axes(px(10), px(6)),
+                bottom: px(PANEL_BOTTOM),
+                left: px(PANEL_LEFT),
+                max_width: px(PANEL_W),
+                padding: UiRect::axes(px(PANEL_PAD), px(6)),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexStart,
                 row_gap: px(2),
@@ -186,6 +234,7 @@ fn spawn_panel(mut commands: Commands) {
         .with_children(|p| {
             p.spawn((
                 Text::new(""),
+                PanelText,
                 TextFont {
                     font_size: 13.0.into(),
                     ..default()
@@ -205,6 +254,7 @@ fn spawn_panel(mut commands: Commands) {
             .with_children(|e| {
                 e.spawn((
                     Text::new(""),
+                    PanelText,
                     TextFont {
                         font_size: 14.0.into(),
                         ..default()
@@ -212,49 +262,129 @@ fn spawn_panel(mut commands: Commands) {
                     TextColor(LIVE),
                     EchoLine,
                 ));
-                for (label, echo) in [("mic ", false), ("echo", true)] {
-                    e.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: px(6),
+                e.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        column_gap: px(10),
                         ..default()
-                    })
-                    .with_children(|row| {
-                        row.spawn((
-                            Text::new(label),
-                            TextFont {
-                                font_size: 12.0.into(),
-                                ..default()
-                            },
-                            TextColor(Color::srgb(0.85, 0.85, 0.85)),
-                        ));
-                        row.spawn((
-                            Node {
-                                width: px(140),
-                                height: px(8),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.15)),
-                        ))
-                        .with_children(|bar| {
-                            bar.spawn((
-                                Node {
-                                    width: Val::Percent(0.0),
-                                    height: Val::Percent(100.0),
-                                    ..default()
-                                },
-                                BackgroundColor(if echo {
-                                    Color::srgb(0.4, 0.75, 1.0)
-                                } else {
-                                    LIVE
-                                }),
-                                MeterFill(echo),
-                            ));
-                        });
-                    });
-                }
+                    },
+                    Meters,
+                ))
+                .with_children(|m| {
+                    spawn_meter(m, "mic ", false);
+                    spawn_meter(m, "echo", true);
+                });
             });
         });
+}
+
+/// A level meter with its label: the input (false) or the echo (true).
+fn spawn_meter(parent: &mut ChildSpawnerCommands, label: &str, echo: bool) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: px(6),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                Text::new(label),
+                TextFont {
+                    font_size: 12.0.into(),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.85, 0.85, 0.85)),
+            ));
+            row.spawn((
+                Node {
+                    width: px(METER_W),
+                    height: px(8),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.15)),
+                MeterBar,
+            ))
+            .with_children(|bar| {
+                bar.spawn((
+                    Node {
+                        width: Val::Percent(0.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(if echo {
+                        Color::srgb(0.4, 0.75, 1.0)
+                    } else {
+                        LIVE
+                    }),
+                    MeterFill(echo),
+                ));
+            });
+        });
+}
+
+/// Puts the panel at its place ([`panel_place`]) every frame.
+#[allow(clippy::type_complexity)] // a Bevy system: disjoint UI queries
+fn place_panel(
+    layout: Option<Res<crate::hud_fit::HudLayout>>,
+    scale: Option<Res<UiScale>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    safe: Option<Res<crate::safe_area::SafeArea>>,
+    boxes: Option<Res<crate::hud::HudBoxes>>,
+    navi: Option<Res<crate::navi_map::NaviMapInfo>>,
+    mut nodes: ParamSet<(
+        Query<&mut Node, With<Panel>>,
+        Query<&mut Node, With<PanelText>>,
+        Query<&mut Node, With<Meters>>,
+        Query<&mut Node, With<MeterBar>>,
+    )>,
+) {
+    let Some(layout) = layout else {
+        return;
+    };
+    let k = scale.map_or(1.0, |s| s.0).max(0.1);
+    let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    let ui_rect = |[x, y, w, h]: [f32; 4]| {
+        let min = (Vec2::new(x, y) - off) / k;
+        Rect::from_corners(min, min + Vec2::new(w, h) / k)
+    };
+    let profile = boxes.and_then(|b| b.profile).map(ui_rect);
+    let navi = navi
+        .and_then(|n| n.rect.or(n.bar.as_ref().map(|b| b.screen)))
+        .map(ui_rect);
+    let fan = crate::junction::fan_box(layout.ui_px, profile);
+    let (bottom, width) = panel_place(layout.ui_px, fan, navi);
+    for mut n in &mut nodes.p0() {
+        if n.bottom != px(bottom) || n.max_width != px(width) {
+            n.bottom = px(bottom);
+            n.max_width = px(width);
+        }
+    }
+    // The lines break inside the padding by themselves: measured at the
+    // panel's own width a long line was counted one row too few, and the
+    // meters stood below the box (under the browser page's footer line).
+    let text = px(width - 2.0 * PANEL_PAD);
+    for mut n in &mut nodes.p1() {
+        if n.max_width != text {
+            n.max_width = text;
+        }
+    }
+    let (way, meter) = if layout.compact {
+        (FlexDirection::Row, px(METER_W_COMPACT))
+    } else {
+        (FlexDirection::Column, px(METER_W))
+    };
+    for mut n in &mut nodes.p3() {
+        if n.width != meter {
+            n.width = meter;
+        }
+    }
+    for mut n in &mut nodes.p2() {
+        if n.flex_direction != way {
+            n.flex_direction = way;
+        }
+    }
 }
 
 #[allow(clippy::type_complexity)] // a Bevy system
@@ -388,6 +518,54 @@ mod tests {
         assert!((meter_fraction(0.001) - 0.0).abs() < 1e-6, "-60 dB");
         assert!((meter_fraction(0.0316) - 0.5).abs() < 0.01, "-30 dB");
         assert!(meter_fraction(0.1) > meter_fraction(0.01));
+    }
+
+    /// The panel never lies on the junction fan or the navi (a phone's
+    /// picture, 2026-12-23: the echo test's text on the street's name):
+    /// upright it stands above the fan, sideways and on the desktop left
+    /// of it, there above the browser page's footer line.
+    #[test]
+    fn the_panel_keeps_clear_of_the_junction_fan_and_the_navi() {
+        use crate::hud_fit::HudLayout;
+        for (w, h) in [
+            (320.0, 568.0),
+            (360.0, 640.0),
+            (390.0, 763.0),
+            (402.0, 781.0),
+            (430.0, 839.0),
+            (667.0, 375.0),
+            (756.0, 381.0),
+            (814.0, 409.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+        ] {
+            let l = HudLayout::of(Vec2::new(w, h), 1.0);
+            let ui = l.ui_px;
+            let ps = crate::hud::profile_size(ui, l.compact);
+            let profile = Rect::new(12.0, ui.y - 80.0, 28.0 + ps.x, ui.y - 12.0);
+            let fan = crate::junction::fan_box(ui, Some(profile));
+            // The navi right above the fan: a small one, a wide one, none.
+            for navi_w in [Some(150.0), Some(ui.x * 0.7), None] {
+                let navi = navi_w.map(|n| {
+                    let right = ui.x - 12.0;
+                    Rect::new(right - n, fan.min.y - 60.0, right, fan.min.y - 8.0)
+                });
+                let (bottom, width) = panel_place(ui, fan, navi);
+                let foot = ui.y - bottom;
+                let panel = Rect::new(PANEL_LEFT, foot - 110.0, PANEL_LEFT + width, foot);
+                let what = format!("{w} x {h}, navi {navi_w:?}: {panel:?}");
+                assert!(panel.intersect(fan).is_empty(), "{what} fan {fan:?}");
+                assert!(panel.intersect(profile).is_empty(), "{what}");
+                assert!(panel.max.x <= ui.x - 12.0 + 0.1, "{what}");
+                assert!(width >= PANEL_MIN_W, "{what}");
+                if h > w
+                    && let Some(n) = navi
+                {
+                    assert!(panel.intersect(n).is_empty(), "{what} navi {n:?}");
+                }
+                assert!(bottom >= PANEL_BOTTOM, "{what}");
+            }
+        }
     }
 
     /// The lips' speaking state (Phase 4 Q24): from the call's speaking

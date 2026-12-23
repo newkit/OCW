@@ -421,6 +421,13 @@ pub struct HudBoxes {
     pub profile: Option<[f32; 4]>,
     /// The touch steering's first-ride tip (`crate::touch_hud`).
     pub touch_tip: Option<[f32; 4]>,
+    /// The small lines in the top panel (the providers' credits).
+    pub credit: Option<[f32; 4]>,
+    /// The box of the echo test and the voice notices, lower left
+    /// (`crate::voice`).
+    pub voice_box: Option<[f32; 4]>,
+    /// The junction fan's panel (`crate::junction`), near a junction.
+    pub junction_fan: Option<[f32; 4]>,
     /// The big line's and the small lines' count.
     pub big_lines: usize,
     pub small_lines: usize,
@@ -453,6 +460,9 @@ fn measure_hud(
         Has<HudTopRight>,
         Has<ProfilePanel>,
         Has<crate::touch_hud::TipPanel>,
+        Has<HudSmallText>,
+        Has<crate::voice::Panel>,
+        Has<crate::junction::Overlay>,
     )>,
     big: Query<&Text, (With<HudText>, Without<HudSmallText>)>,
     small: Query<&Text, (With<HudSmallText>, Without<HudText>)>,
@@ -490,8 +500,11 @@ fn measure_hud(
             break;
         }
     }
-    for (c, t, v, top, right, profile, tip) in &nodes {
-        if !(top || right || profile || tip) || !v.get() || c.size().x <= 0.0 {
+    for (c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+        if !(top || right || profile || tip || credit || voice || fan)
+            || !v.get()
+            || c.size().x <= 0.0
+        {
             continue;
         }
         let inv = c.inverse_scale_factor();
@@ -504,6 +517,12 @@ fn measure_hud(
             out.top_right = r;
         } else if tip {
             out.touch_tip = r;
+        } else if credit {
+            out.credit = r;
+        } else if voice {
+            out.voice_box = r;
+        } else if fan {
+            out.junction_fan = r;
         } else {
             out.profile = r;
         }
