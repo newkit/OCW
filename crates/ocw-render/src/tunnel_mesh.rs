@@ -24,6 +24,7 @@
 //! the vertex colours hides the repetition.
 
 use bevy::prelude::*;
+use ocw_world::looks::surfaces;
 use ocw_world::tunnels::{
     self as tn, AxisSample, BOX_ROOF_M, CROWN_M, GALLERY_PILLAR_STEP_M, GALLERY_ROOF_M,
     GALLERY_SLAB_M, SectionKind, WALL_M,
@@ -346,7 +347,7 @@ fn vault_colour(l: f32, h: f32, half: f32, road_half: f32) -> [f32; 4] {
     let band = LIGHT_BAND_M as f32;
     if h <= band + 0.01 {
         // The painted band, a little dirty at the foot.
-        let v = 0.70 + 0.08 * (h / band);
+        let v = surfaces::TUNNEL_BAND + 0.08 * (h / band);
         return [v, v * 0.99, v * 0.95, 1.0];
     }
     if h <= band + 0.09 {
@@ -356,7 +357,7 @@ fn vault_colour(l: f32, h: f32, half: f32, road_half: f32) -> [f32; 4] {
     let up = ((h - band) / (CROWN_M as f32 - band)).clamp(0.0, 1.0);
     let over_lanes = (1.0 - (l.abs() / road_half.max(0.5)).min(1.0)).powf(0.7);
     let soot = 0.35 * up * up + 0.22 * over_lanes * up;
-    let v = 0.47 * (1.0 - soot);
+    let v = surfaces::TUNNEL_CONCRETE * (1.0 - soot);
     let _ = half;
     [v * 1.02, v, v * 0.96, 1.0]
 }
@@ -851,7 +852,7 @@ fn tube_segment(
 
 /// The galleries' concrete (vertex colour, linear, times the texture's
 /// grain): as light as the tube's painted lower band.
-pub const GALLERY_CONCRETE: f32 = 0.76;
+pub const GALLERY_CONCRETE: f32 = surfaces::GALLERY_CONCRETE;
 /// The soot near the slab's valley edge and on its edge face (factor).
 pub const GALLERY_EDGE_SOOT: f32 = 0.66;
 

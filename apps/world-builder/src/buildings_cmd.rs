@@ -10,7 +10,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use ocw_render::house_site::{BuriedCount, OpeningKind, measure_package};
+use ocw_render::house_check::measure_package;
+use ocw_render::house_site::{BuriedCount, OpeningKind};
 use ocw_world::WorldPackage;
 use ocw_worldgen::lint::{Case, LintReport, Place};
 
