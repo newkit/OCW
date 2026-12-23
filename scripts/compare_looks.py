@@ -45,11 +45,11 @@ FIT_SCENES = Path(cg.ROOT, "scripts/colour-fit-scenes.toml")
 EDITS = "snow-*,green-hills,dry-summit,village-low-sun"
 MORE = "forest-road,town-noon,coast,teide,rain,golden-hour,night"
 # set: scene file, shots, with textures
-SETS = {"more": (cg.SCENES, MORE, True), "dark": (FIT_SCENES, "moonlight", True),
+SETS = {"more": (cg.SCENES, MORE, True), "dark": (FIT_SCENES, "moonlight-ride", True),
         "edits": (cg.SCENES, EDITS, False), "edits-textured": (cg.SCENES, EDITS, True)}
 TITLES = {"today": "Today", "tony": "TonyMcMapface + table", "agx": "AgX + table",
           "neutral": "Khronos PBR Neutral + table", "edit": "The user's edit"}
-# The drawing order of a capture's own corner texts, left out of the numbers.
+# The tonemapper whose table slot takes a baked look.
 SLOT = "BlenderFilmic"
 
 

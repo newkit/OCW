@@ -323,6 +323,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
 	python3 scripts/test_colour_fit.py
+	python3 scripts/test_compare_looks.py
 	python3 scripts/test_look_diff.py
 
 fmt: ## Format all code
@@ -738,6 +739,7 @@ fit-colour: ## Fit the colour grade to the user's graded pictures (spec 11.4.5):
 test-colour-scripts: ## Unit tests of the colour reference test (colour_grade.py; numpy and Pillow for the pixel tests)
 	python3 scripts/test_colour_grade.py
 	python3 scripts/test_colour_fit.py
+	python3 scripts/test_compare_looks.py
 
 # The look-regression suite (spec 11.4 *Look suite*, realism plan T3): the
 # fixed shots of scripts/look-shots.toml rendered for two trees on one GPU

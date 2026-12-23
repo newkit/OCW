@@ -409,8 +409,9 @@ pub(crate) mod tests {
             assert!(t.at(i, i, i)[1] >= t.at(i - 1, i - 1, i - 1)[1]);
         }
         // Values of the emulator (scripts/hdr_shot.py) at this place.
-        let got = t.at(40, 32, 24);
-        println!("{got:?}");
+        for (got, want) in t.at(40, 32, 24).iter().zip([0.896_92, 0.234_45, 0.085_78]) {
+            assert!((got - want).abs() < 2e-4, "{got} instead of {want}");
+        }
     }
 
     #[test]
