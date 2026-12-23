@@ -437,8 +437,16 @@ pub fn near_cascades() -> bevy::light::CascadeShadowConfig {
     .build()
 }
 
-/// No cloud dome ([`RenderSwitches::no_sky`]).
-fn no_clouds(fx: Option<ResMut<crate::weather::WeatherFx>>) {
+/// No cloud dome and no sky dome ([`RenderSwitches::no_sky`]).
+fn no_clouds(
+    fx: Option<ResMut<crate::weather::WeatherFx>>,
+    sky: Option<ResMut<crate::sky::SkySettings>>,
+) {
+    if let Some(mut s) = sky
+        && s.dome
+    {
+        s.dome = false;
+    }
     if let Some(mut fx) = fx
         && fx.clouds
     {

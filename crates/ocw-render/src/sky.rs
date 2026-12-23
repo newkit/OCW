@@ -44,7 +44,9 @@ pub enum SkyMode {
     /// Bevy's atmosphere (sky, sun disc, aerial perspective; needs compute
     /// shaders).
     Atmosphere,
-    /// One sky colour from the light model (fallback for weak GPUs).
+    /// The sky from the CPU's small table ([`crate::sky_dome`]), or one
+    /// colour from the light model (`sky.dome off`): for GPUs without
+    /// compute shaders and weak ones.
     Simple,
 }
 
@@ -91,6 +93,10 @@ pub struct SkySettings {
     /// distance fades into blue and the haze glows towards the sun; `false`
     /// is the distance fog of `legacy_fog` (comparisons).
     pub atmospheric_fog: bool,
+    /// Without Bevy's atmosphere the sky is drawn from the CPU's table
+    /// ([`crate::sky_dome`], `sky.dome on|off`); `false`: the one flat
+    /// colour of before (comparisons).
+    pub dome: bool,
 }
 
 impl Default for SkySettings {
@@ -103,6 +109,7 @@ impl Default for SkySettings {
             legacy_fog: true,
             land_haze: 1.0,
             atmospheric_fog: true,
+            dome: true,
         }
     }
 }
@@ -198,7 +205,7 @@ pub struct BikeLamp {
 
 /// The current exposure (eased between frames).
 #[derive(Resource, Default)]
-struct ExposureState(Option<f32>);
+pub(crate) struct ExposureState(Option<f32>);
 
 pub struct SkyPlugin;
 
@@ -304,7 +311,7 @@ type LampAssets = (
 );
 
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-fn apply_sky(
+pub(crate) fn apply_sky(
     view: Option<Res<RideView>>,
     settings: Res<SkySettings>,
     time: Res<Time>,
@@ -1409,7 +1416,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sky.mode")
-            .about("How the sky is drawn: atmosphere (physically based) or simple (one colour; setting display.sky)")
+            .about("How the sky is drawn: atmosphere (physically based) or simple (a small table made on the CPU; setting display.sky)")
             .arg(Arg::new("mode").value_parser(["atmosphere", "simple"])),
         |world, m| {
             let mut s = world.resource_mut::<SkySettings>();
@@ -1484,6 +1491,19 @@ fn register_commands(app: &mut App) {
                 "atmospheric fog {}",
                 if s.atmospheric_fog { "on" } else { "off" }
             ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("sky.dome")
+            .about("The simple sky (sky.mode simple, and every GPU without compute shaders): on (default) the sky's colours by direction, off one flat colour as before (comparisons); without an argument: what runs")
+            .arg(Arg::new("mode").value_parser(["on", "off"])),
+        |world, m| {
+            let mut s = world.resource_mut::<SkySettings>();
+            if let Some(mode) = m.get_one::<String>("mode") {
+                s.dome = mode == "on";
+            }
+            Ok(format!("sky dome {}", if s.dome { "on" } else { "off" }))
         },
     ))
     .console_command(ConsoleCommand::new(

@@ -100,6 +100,7 @@ pub mod see_through;
 pub mod shader_ready;
 pub mod sharing;
 pub mod sky;
+pub mod sky_dome;
 pub mod stamp;
 pub mod status_line;
 pub mod status_signs;
@@ -671,6 +672,8 @@ impl Plugin for OcwRenderPlugins {
         .add_plugins(echo_tag::EchoTagPlugin)
         // The ride frame's rebase at a zone seam (spec 4.7.5 E3 part 2).
         .add_plugins(drawn::DrawnFramePlugin)
+        // The sky where the atmosphere cannot run (realism plan L1).
+        .add_plugins(sky_dome::SkyDomePlugin)
         .add_plugins((
             sky::SkyPlugin,
             night_sky::NightSkyPlugin,
