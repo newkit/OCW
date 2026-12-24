@@ -228,16 +228,23 @@ class UiTest:
         self.pump(0.5)
 
     def gps_line(self):
-        """The HUD's GPS line on a route with a geographic origin (spec 3.40)."""
-        st = self.wait_console(lambda s: s.get("gps"))
-        gps = st.get("gps") or ""
-        self.check("hud: the GPS line shows (lat, lon, altitude)",
-                   "° N" in gps and "° E" in gps and gps.endswith(" m"), gps)
+        """The HUD's GPS line on a route with a geographic origin (spec 3.40):
+        a debug aid since the status line, shown with the HUD details only
+        (spec 3.2 *The status line*, `hud.details`)."""
+        st = self.wait_console(lambda s: "gps" in s)
+        self.check("hud: no GPS line without the HUD details", "gps" in st and st["gps"] is None,
+                   st.get("gps"))
+        # `rider.gps` prints the position with or without the line.
         self.console("rider.gps")
         st = self.wait_console(lambda s: any("° N" in l for l in s.get("log", [])))
         self.check("console: rider.gps prints the position",
                    any("° N" in l for l in st.get("log", [])), st.get("log", [])[-3:])
         self.console("console close")
+        self.console("hud.details on")
+        st = self.wait_console(lambda s: s.get("gps"))
+        gps = st.get("gps") or ""
+        self.check("hud: with the HUD details the GPS line shows (lat, lon, altitude)",
+                   "° N" in gps and "° E" in gps and gps.endswith(" m"), gps)
         self.console("hud.gps off")
         st = self.wait_console(lambda s: s.get("gps") is None)
         self.check("hud: hud.gps off hides the line", st.get("gps") is None, st.get("gps"))
@@ -245,6 +252,9 @@ class UiTest:
         st = self.wait_console(lambda s: s.get("gps"))
         self.check("hud: hud.gps on shows it again", bool(st.get("gps")), st.get("gps"))
         self.shot("gps")
+        self.console("hud.details off")
+        st = self.wait_console(lambda s: s.get("gps") is None)
+        self.check("hud: hud.details off hides the line again", st.get("gps") is None, st.get("gps"))
 
     def hold(self, name, seconds):
         """Holds a key down for `seconds` (the flight's + climbs while held)."""
@@ -470,11 +480,14 @@ class UiTest:
         -unicorn-menu."""
         self.cdp.eval("document.getElementById('ocw-canvas').focus()")
         # The package's geographic origin reaches the browser's route ride
-        # (spec 3.40): the HUD's GPS line while riding.
+        # (spec 3.40): the HUD's GPS line while riding (with the HUD details).
+        self.console("hud.details on")
         st = self.wait_console(lambda s: s.get("gps"), timeout=5.0)
         gps = st.get("gps") or ""
         self.check("hud: the GPS line on the package's route (its geographic origin)",
                    "° N" in gps and "° E" in gps, gps)
+        self.console("hud.details off")
+        self.console("console close")
         g = self.god()
         self.check("unicorn: riding before G", g and not g.get("active"), g)
         self.key("g")
@@ -580,6 +593,12 @@ class UiTest:
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
         self.pump(0.3)
         line = lambda: float(self.steer().get("line_m") or 0.0)  # noqa: E731
+        # The open Devices panel lies over the right half and takes the taps
+        # on it: collapsed to its button for the zones, opened again after.
+        panel_open = self.devices_panel_state().get("visible")
+        if panel_open:
+            cdp.eval("document.getElementById('ocw-devices-hide').click()")
+            self.pump(0.3)
         l0 = line()
         self.tap(w * 0.8, h * 0.6)
         l1 = line()
@@ -622,12 +641,35 @@ class UiTest:
         page = cdp.eval("[visualViewport ? visualViewport.scale : 1, scrollX, scrollY]")
         self.check("touch: a two-finger pinch does not steer", abs(l4 - l3) < 1e-3, f"{l3:.3f} → {l4:.3f}")
         self.check("touch: the page does not zoom or scroll", page == [1, 0, 0], page)
+        # A tap on the navi shows its next screen and never steers (spec 3.2),
+        # though it lies in the right half between faster and slower.
+        navi = lambda: json.loads(cdp.eval("window.ocw.hudMap()") or "{}")  # noqa: E731
+        first = navi()
+        rect, was = first.get("rect"), first.get("screen")
+        if rect:
+            at = (rect[0] + rect[2] / 2, rect[1] + 20)
+            self.tap(*at)
+            l5, now = line(), navi().get("screen")
+            self.check("touch: a tap on the navi shows its next screen and does not steer",
+                       now != was and abs(l5 - l4) < 1e-3 and w / 2 < at[0] and at[1] < h * 0.75,
+                       f"{was} → {now}, line {l4:.3f} → {l5:.3f}, at {at}")
+            # Round the screens, back to the one it showed.
+            for _ in range(12):
+                now = navi()
+                if now.get("screen") == was or not now.get("rect"):
+                    break
+                self.tap(now["rect"][0] + now["rect"][2] / 2, now["rect"][1] + 20)
+        else:
+            self.check("touch: a tap on the navi shows its next screen and does not steer", False, first)
         # A key hides the hints again.
         self.key("Shift")
         st = self.steer()
         self.check("touch: a key hides the hints", not st.get("shown"), st)
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         self.pump(0.2)
+        if panel_open:
+            cdp.eval("document.getElementById('ocw-devices-show').click()")
+            self.pump(0.3)
 
     # ------------------------------------------------------------ the part
 
@@ -1060,11 +1102,16 @@ class UiTest:
         self.console("strava.record stop")
         self.pump(0.5)
         saved = json.loads(cdp.eval("JSON.stringify(window.ocwActivitiesStub)") or "[]")
-        self.check("activities: with a folder the FIT file goes to its own subfolder <date> <place>/",
-                   len(saved) == 1 and saved[0]["name"].count("/") == 1
-                   and saved[0]["name"].split("/")[0][:2] == "20"
-                   and saved[0]["name"].split("/")[1].startswith("OCW 20")
-                   and saved[0]["size"] > 100, saved)
+        # The FIT file and its GPX file (spec 3.2.4a, *the GPX file beside
+        # every FIT file*), both in the recording's own subfolder.
+        paths = [f["name"].split("/") for f in saved]
+        self.check("activities: with a folder the FIT and GPX files go to their own subfolder <date> <place>/",
+                   len(saved) == 2 and all(len(p) == 2 for p in paths)
+                   and len({p[0] for p in paths}) == 1 and paths[0][0][:2] == "20"
+                   and all(p[1].startswith("OCW 20") for p in paths)
+                   and sorted(p[1].rsplit(".", 1)[-1] for p in paths) == ["fit", "gpx"]
+                   and len({p[1].rsplit(".", 1)[0] for p in paths}) == 1
+                   and all(f["size"] > 100 for f in saved), saved)
         self.shot("strava-recording-saved-to-folder")
         self.check("activities: the folder writer makes subfolders",
                    cdp.eval("typeof window.ocwActivities.choose === 'function'"), None)
