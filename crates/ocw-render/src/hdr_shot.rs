@@ -190,7 +190,7 @@ pub struct NotFinite {
 /// light); `None`: all fine.
 pub fn not_finite(data: &[u8], width: u32) -> Option<NotFinite> {
     let mut found: Option<NotFinite> = None;
-    for (i, px) in data.chunks_exact(PIXEL).enumerate() {
+    for (i, px) in data.as_chunks::<PIXEL>().0.iter().enumerate() {
         // A half float's exponent all ones: infinite, or NaN with any bit
         // of the fraction set.
         let magnitude = |c: usize| u16::from_le_bytes([px[2 * c], px[2 * c + 1]]) & 0x7fff;
