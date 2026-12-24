@@ -52,6 +52,7 @@ mod place_kerbs_tests;
 mod place_markings_tests;
 mod places_cmd;
 mod plants_cmd;
+mod profile_causes_cmd;
 mod quality_cmd;
 mod recipe_cmd;
 mod road_blocks_cmd;
@@ -935,6 +936,24 @@ enum Cmd {
         #[arg(long, default_value_t = 100.0)]
         step: f64,
     },
+    /// Diagnostics: every too-steep stretch of a region's solved roads
+    /// (`.ocwroads`) with its own profile's and the raw elevation data's
+    /// grade there, and the ways far from their ground (TSV).
+    ProfileCauses {
+        #[command(flatten)]
+        src: SourceArgs,
+        /// The region's solved roads.
+        #[arg(long)]
+        roads: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Only the profiles (ground, own, solved) around this lat,lon.
+        #[arg(long, value_parser = parse_latlon)]
+        around: Option<(f64, f64)>,
+        /// … within this many metres.
+        #[arg(long, default_value_t = 60.0)]
+        radius: f64,
+    },
     /// Diagnostics: the OSM areas (land use, water, buildings) that contain
     /// a point and the waterways near it, with their land class.
     Areas {
@@ -985,6 +1004,7 @@ enum Cmd {
         list_incomplete: bool,
     },
     /// Validate a world package: where does the terrain show through roads?
+    /// A region's solved roads (`.ocwroads`): their profiles' check only.
     Check {
         #[arg(long, default_value = "data/pilot/liechtenstein.ocwpkg")]
         world: PathBuf,
@@ -2921,13 +2941,22 @@ fn prepared_graph(
         // OSM's incline on bridges, tunnels and the ramps joining them: a
         // ramp mapped as falling from a deck is never solved climbing.
         let inclines = stage("inclines", || {
-            ocw_worldgen::inclines::of_osm(&graph, osm, |la, lo| proj.project(la, lo))
+            ocw_worldgen::inclines::checked_of_osm(&graph, osm, |la, lo| proj.project(la, lo))
         });
+        let (inclines, doubted) = inclines;
         if log {
             println!(
                 "inclines: {} edge(s) on or at bridges and tunnels held to their OSM incline",
                 inclines.len()
             );
+            for (r, m) in &doubted {
+                let e = &graph.edges[r.edge];
+                let (lat, lon) = proj.unproject(e.points[0]);
+                println!(
+                    "  incline left out, the terrain runs {m:.0} m against it: w{} {:?} edge {}, {lat:.5},{lon:.5}",
+                    e.osm_way, e.class, r.edge
+                );
+            }
         }
         // Touching roads at one height (W2c junction heights): the solve
         // without them (the base), the touching pairs on its heights and the
@@ -2963,12 +2992,13 @@ fn prepared_graph(
                     &solve_options(proj),
                     |e| layers.get(&osm_way[e]).copied().unwrap_or(0),
                     &walls,
+                    &ground,
                 )
             });
             if log {
                 let c = jh::counts(&out.pairs);
                 println!(
-                    "junction heights: {} touching pairs, {} with a step over {} m after the solve without them ({}); {} levelled by {} rows ({} OSM wall lines); base {:.1} s",
+                    "junction heights: {} touching pairs, {} with a step over {} m after the solve without them ({}); {} levelled by {} rows ({} of them over {} m on level ground; {} OSM wall lines); base {:.1} s",
                     c.pairs,
                     c.steps,
                     jh::STEP_M,
@@ -2981,6 +3011,8 @@ fn prepared_graph(
                         .filter(|p| p.verdict() == jh::Verdict::Level)
                         .count(),
                     out.rows,
+                    out.level_ground,
+                    jh::MAX_STEP_M,
                     walls.len(),
                     out.base.seconds,
                 );
@@ -3014,6 +3046,21 @@ fn prepared_graph(
         });
         if log {
             println!("{}", dips.summary());
+            for s in &dips.list {
+                let (lat, lon) = proj.unproject(s.at);
+                let (u, l) = (&graph.edges[s.upper], &graph.edges[s.lower]);
+                println!(
+                    "  dip {lat:.6},{lon:.6} (x {:.1} z {:.1}): way {} {:?} under way {} {:?}{}, {:.2} m apart",
+                    s.at[0],
+                    s.at[1],
+                    l.osm_way,
+                    l.class,
+                    u.osm_way,
+                    u.class,
+                    u.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+                    s.gap_m
+                );
+            }
             for s in dips.short.iter().take(20) {
                 let (lat, lon) = proj.unproject(s.at);
                 let (u, l) = (&graph.edges[s.upper], &graph.edges[s.lower]);
@@ -3041,6 +3088,9 @@ fn prepared_graph(
             });
         }
         check(ss::STAGE, &graph);
+        stage("check: roads at their terrain", || {
+            check_terrain(&graph, &spans, proj, &ground)
+        });
         if log {
             stage("check: heights solved", quality_cmd::heights_solved);
         }
@@ -3382,6 +3432,83 @@ fn package_time_zone(given: Option<String>, origin: (f64, f64)) -> Result<String
     ocw_sky::Zone::get(&zone).map(|z| z.id().to_owned())
 }
 
+/// Stops the build when a way that is no bridge, tunnel or detected deck
+/// lies far from its terrain (spec 4.3 *Roads stay at their terrain*,
+/// [`ocw_worldgen::terrain_check`]).
+fn check_terrain(
+    g: &ocw_world::graph::RoadGraph,
+    spans: &[ocw_worldgen::bridges::Span],
+    proj: &ocw_world::geo::Projection,
+    ground: &(impl Fn([f64; 2]) -> Option<f64> + Sync),
+) {
+    use ocw_worldgen::terrain_check as tc;
+    let decks: Vec<(usize, f64, f64)> = spans.iter().map(|s| (s.edge, s.from_m, s.to_m)).collect();
+    let far = tc::check(g, &decks, ground);
+    if far.is_empty() {
+        println!(
+            "terrain check: no way outside a bridge or tunnel over {} m from its terrain",
+            tc::FAR_M
+        );
+        return;
+    }
+    eprintln!(
+        "terrain check: {} way(s) outside a bridge or tunnel over {} m from their terrain (the ground within {} m):",
+        far.len(),
+        tc::FAR_M,
+        tc::AROUND_M
+    );
+    for f in far.iter().take(40) {
+        let e = &g.edges[f.edge];
+        let (lat, lon) =
+            proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, f.at_m));
+        eprintln!(
+            "  {:+.1} m: w{} {:?}{} edge {} at {:.0} of {:.0} m, height {:.1}, ground {:.1} – {:.1}, {lat:.5},{lon:.5}",
+            f.off_m(),
+            e.osm_way,
+            e.class,
+            e.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+            f.edge,
+            f.at_m,
+            e.length_m(),
+            f.height_m,
+            f.ground_m[0],
+            f.ground_m[1]
+        );
+    }
+    if tc::stops() {
+        eprintln!("the build stops here (OCW_TERRAIN_CHECK=list only lists them)");
+        std::process::exit(1);
+    }
+}
+
+/// The stored road profiles' check (spec 4.3 *Grade limits*): too steep,
+/// kinks, humps, with the worst places.
+fn print_profile_check(g: &ocw_world::graph::RoadGraph, proj: &ocw_world::geo::Projection) {
+    let c = ocw_worldgen::profile_check::check(g);
+    println!("{}", c.summary());
+    for (what, v, unit, scale) in [
+        ("too steep", &c.too_steep, "%", 100.0),
+        ("kink", &c.kinks, "points", 100.0),
+        ("hump", &c.humps, "cm", 100.0),
+    ] {
+        for f in v.iter().take(5) {
+            let e = &g.edges[f.edge];
+            let (lat, lon) =
+                proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, f.at_m));
+            println!(
+                "  {what} {:+.1} {unit}: w{} {:?}{} edge {} at {:.0} of {:.0} m, {lat:.5},{lon:.5}",
+                f.value * scale,
+                e.osm_way,
+                e.class,
+                e.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+                f.edge,
+                f.at_m,
+                e.length_m()
+            );
+        }
+    }
+}
+
 /// The build log of the joint height solve (spec 4.8.10 B3, W3): the
 /// summary, each block, and the stretches whose source is steeper than
 /// their class allows (listed with their place, never silently).
@@ -3391,6 +3518,7 @@ fn print_solve(
     proj: &ocw_world::geo::Projection,
 ) {
     println!("{}", st.summary());
+    print_profile_check(g, proj);
     for b in &st.blocks {
         println!(
             "  block {:?}: {} own + {} context roads, {} unknowns, {} rows, L {} non-zeros, {} iterations ({} factorisations){}, residual {:.1e} m, {:.2} s (rows {:.2} s, QP {:.2} s)",
@@ -6610,6 +6738,51 @@ fn dem_tiles(
 }
 
 /// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
+/// `profile-causes`: [`profile_causes_cmd::run`] on a roads file.
+fn profile_causes(
+    src: &SourceArgs,
+    roads: &std::path::Path,
+    out: &std::path::Path,
+    around: Option<((f64, f64), f64)>,
+) {
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    let r = roads_cmd::read(roads).unwrap_or_else(|e| fail(e));
+    let proj = r.pkg.projection();
+    let Some(g) = &r.pkg.graph else {
+        fail(format!("{}: no road graph", roads.display()))
+    };
+    let mut near = Region {
+        min_lat: f64::INFINITY,
+        min_lon: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        polygon: Polygon::default(),
+        origin: None,
+        kind: Default::default(),
+    };
+    let mut add = |p: [f64; 2], m: f64| {
+        for (dx, dz) in [(-m, -m), (m, m), (-m, m), (m, -m)] {
+            let (la, lo) = proj.unproject([p[0] + dx, p[1] + dz]);
+            near.min_lat = near.min_lat.min(la);
+            near.max_lat = near.max_lat.max(la);
+            near.min_lon = near.min_lon.min(lo);
+            near.max_lon = near.max_lon.max(lo);
+        }
+    };
+    let around = around.map(|((la, lo), m)| (proj.project(la, lo), m));
+    for &v in &g.vertices {
+        add(v, 0.0);
+    }
+    let dem = load_dem(src, &near);
+    if let Err(e) = profile_causes_cmd::run(g, &proj, &dem, out, around) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    println!("profile-causes: {}", out.display());
+}
+
 fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
     let dem = load_dem(src, bbox);
     let srtm = Dem::from_hgt(dem.tiles.clone());
@@ -6845,6 +7018,13 @@ fn main() {
             }
         }
         Cmd::DemDiff { src, bbox, step } => dem_diff(&src, &bbox, step),
+        Cmd::ProfileCauses {
+            src,
+            roads,
+            out,
+            around,
+            radius,
+        } => profile_causes(&src, &roads, &out, around.map(|p| (p, radius))),
         Cmd::ImageryCells {
             world,
             crs,
@@ -7136,6 +7316,16 @@ fn main() {
             obstacles(&world, &pbf, out, key.as_ref(), ObstacleMode::Lamps);
             print_stage_profile(None);
         }
+        Cmd::Check { world, .. } if world.extension().is_some_and(|x| x == "ocwroads") => {
+            // A region's solved roads: only their profiles' check.
+            let r = roads_cmd::read(&world).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+            if let Some(g) = &r.pkg.graph {
+                print_profile_check(g, &r.pkg.projection());
+            }
+        }
         Cmd::Check { world, peak } => {
             let bytes = std::fs::read(&world).unwrap_or_else(|e| {
                 eprintln!("{}: {e}", world.display());
@@ -7147,6 +7337,9 @@ fn main() {
             });
             print_sections(&bytes);
             println!("tiles: {} ({} m grid)", pkg.tiles.len(), pkg.spacing_m());
+            if let Some(g) = &pkg.graph {
+                print_profile_check(g, &pkg.projection());
+            }
             if let Some(l) = &pkg.landuse {
                 println!(
                     "land use: {} tiles at {} cells/side: {}; {} water-level vertices",

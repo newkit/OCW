@@ -2002,6 +2002,11 @@ pub(crate) mod tests {
                 // Cars all the way (spec 4.7.5 *Road traffic on a lean
                 // network*).
                 road_traffic: ocw_core::traffic::RoadTraffic::Busy,
+                // Wednesday 10 June 2026, 17:30 in Vaduz: how many cars
+                // drive follows the place's time of day, and their seed the
+                // session's start. On the computer's own clock the road
+                // was empty in most runs at night.
+                real_epoch_ms: Some(1_781_105_400_000),
                 ..Default::default()
             },
         );

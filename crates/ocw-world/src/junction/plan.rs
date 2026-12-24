@@ -1086,6 +1086,194 @@ pub const PLAN_CLUSTER_EDGE_M: [f64; 3] = [40.0, 20.0, 12.0];
 const DISC_ROOM_M: f64 = 0.1;
 /// … and is at least this wide (m).
 const DISC_MIN_M: f64 = 0.4;
+/// A W2b cluster's surface is made only where one surface follows its
+/// roads: the best quadratic through the roads' own heights at its nodes
+/// (members, the edges inside, every arm up to its mouth – what the height
+/// solve holds on it) misses none by more than this (m); else the next
+/// level's smaller cluster is tried. One quadratic over 15 junctions of
+/// Puerto de la Cruz's old town (13 m of relief over 100 m) lifted them
+/// by 4 m in the height solve, and Calle Valois climbed 5.2 m over its
+/// last 15 m to them (2026-12-21).
+pub const SURFACE_FIT_M: f64 = 0.5;
+
+/// The positions of profile samples `0 ..= n − 1` along `points` (every
+/// [`crate::graph::PROFILE_STEP_M`], the last at the end) and their arcs.
+fn sample_points(points: &[P2], n: usize) -> (Vec<P2>, Vec<f64>) {
+    let len: f64 = points.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+    let arcs: Vec<f64> = (0..n)
+        .map(|i| {
+            if i + 1 == n && n > 1 {
+                len
+            } else {
+                (i as f64 * crate::graph::PROFILE_STEP_M).min(len)
+            }
+        })
+        .collect();
+    let mut pos = Vec::with_capacity(n);
+    let (mut k, mut walked) = (0usize, 0.0f64);
+    for &s in &arcs {
+        while k + 2 < points.len() && walked + norm(sub(points[k + 1], points[k])) < s {
+            walked += norm(sub(points[k + 1], points[k]));
+            k += 1;
+        }
+        let (a, b) = (points[k], points[(k + 1).min(points.len() - 1)]);
+        let l = norm(sub(b, a));
+        let t = if l > 1e-12 {
+            ((s - walked) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        pos.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    (pos, arcs)
+}
+
+/// The nodes a surface over `members` holds – each member at the mean of
+/// its roads' ends, the interior samples of the edges `inner`, every arm's
+/// (edge, its `from` end at the surface, mouth m from its own vertex)
+/// samples up to its mouth – as positions and the roads' own heights.
+pub fn surface_nodes(
+    g: &RoadGraph,
+    adjacency: &[Vec<usize>],
+    members: &[u32],
+    inner: &[usize],
+    arms: &[(usize, bool, f64)],
+) -> Vec<(P2, f64)> {
+    let mut out = Vec::new();
+    for &m in members {
+        let (mut s, mut k) = (0.0, 0.0);
+        for &ei in &adjacency[m as usize] {
+            let e = &g.edges[ei];
+            let h = if e.from.0 == m {
+                e.profile.first()
+            } else {
+                e.profile.last()
+            };
+            if let Some(h) = h {
+                s += h;
+                k += 1.0;
+            }
+        }
+        if k > 0.0 {
+            out.push((g.vertices[m as usize], s / k));
+        }
+    }
+    let usable = |ei: usize| {
+        let e = &g.edges[ei];
+        e.from != e.to && e.profile.len() >= 2 && e.points.len() >= 2
+    };
+    for &ei in inner {
+        if !usable(ei) {
+            continue;
+        }
+        let e = &g.edges[ei];
+        let n = e.profile.len();
+        let (pos, _) = sample_points(&e.points, n);
+        out.extend(
+            pos.into_iter()
+                .zip(e.profile.iter().copied())
+                .take(n - 1)
+                .skip(1),
+        );
+    }
+    for &(ei, at_from, mouth_m) in arms {
+        if !usable(ei) || inner.contains(&ei) {
+            continue;
+        }
+        let e = &g.edges[ei];
+        let n = e.profile.len();
+        let (pos, arcs) = sample_points(&e.points, n);
+        let len = arcs[n - 1];
+        for k in 1..n - 1 {
+            let i = if at_from { k } else { n - 1 - k };
+            let d = if at_from { arcs[i] } else { len - arcs[i] };
+            if d > mouth_m + 1e-6 {
+                break;
+            }
+            out.push((pos[i], e.profile[i]));
+        }
+    }
+    out
+}
+
+/// The largest miss (m) of the least-squares surface – a quadratic one,
+/// else a plane – through `nodes` around `p0`. Deterministic: the normal
+/// equations by Gaussian elimination in a fixed order (only `+ - * /`),
+/// a little damping on the terms the nodes leave open (nodes in a line).
+pub fn surface_fit_m(quadratic: bool, p0: P2, nodes: &[(P2, f64)]) -> f64 {
+    let k = if quadratic { 6 } else { 3 };
+    if nodes.len() <= 1 {
+        return 0.0;
+    }
+    // Coordinates scaled to the nodes' extent (about ±1).
+    let mut r = 1.0f64;
+    for &(p, _) in nodes {
+        r = r.max((p[0] - p0[0]).abs()).max((p[1] - p0[1]).abs());
+    }
+    let basis = |p: P2| -> [f64; 6] {
+        let (u, w) = ((p[0] - p0[0]) / r, (p[1] - p0[1]) / r);
+        [1.0, u, w, u * u, u * w, w * w]
+    };
+    let h0 = nodes[0].1;
+    let mut a = [[0.0f64; 7]; 6];
+    for &(p, h) in nodes {
+        let b = basis(p);
+        for i in 0..k {
+            for j in 0..k {
+                a[i][j] += b[i] * b[j];
+            }
+            a[i][6] += b[i] * (h - h0);
+        }
+    }
+    let damp = 1e-6 * nodes.len() as f64;
+    for (i, row) in a.iter_mut().enumerate().take(k).skip(1) {
+        row[i] += damp;
+    }
+    for c in 0..k {
+        let mut piv = c;
+        for rr in c + 1..k {
+            if a[rr][c].abs() > a[piv][c].abs() {
+                piv = rr;
+            }
+        }
+        a.swap(c, piv);
+        if a[c][c].abs() < 1e-12 {
+            continue;
+        }
+        for rr in 0..k {
+            if rr != c {
+                let f = a[rr][c] / a[c][c];
+                if f != 0.0 {
+                    let pivot = a[c];
+                    for (x, y) in a[rr][c..].iter_mut().zip(&pivot[c..]) {
+                        *x -= f * y;
+                    }
+                }
+            }
+        }
+    }
+    let coef: Vec<f64> = (0..k)
+        .map(|i| {
+            if a[i][i].abs() < 1e-12 {
+                0.0
+            } else {
+                a[i][6] / a[i][i]
+            }
+        })
+        .collect();
+    nodes
+        .iter()
+        .map(|&(p, h)| {
+            let b = basis(p);
+            let mut f = 0.0;
+            for i in 0..k {
+                f += coef[i] * b[i];
+            }
+            (h - h0 - f).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
 /// Junctions at most this far apart (m) lie in one W2b cluster wherever
 /// it is made (an arm this short has no room for its mouth).
 pub const PLAN_LINK_M: f64 = 10.0;
