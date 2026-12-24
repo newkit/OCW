@@ -42,6 +42,7 @@ pub mod obstacles;
 pub mod occupancy;
 pub mod ortho;
 pub mod package;
+pub mod passages;
 pub mod patch;
 pub mod path;
 pub mod photo;
