@@ -3261,6 +3261,13 @@ pub struct JunctionSet {
     /// Per edge: the higher roads its edges snap to where they run side
     /// by side (R3 / R11, W2c (2), [`beside`]); made at its first use.
     beside: Vec<OnceLock<Option<Arc<beside::Partners>>>>,
+    /// Per edge: the room the walls on its two sides ask of it …
+    ledge_wants: Vec<OnceLock<Arc<Vec<[f64; 2]>>>>,
+    /// … what it needs beside roads at another height …
+    ledge_needs: Vec<OnceLock<Arc<Vec<Vec<ledge::Need>>>>>,
+    /// … and how far its drawn edges move in for the wall between them
+    /// (spec 4.8.6, [`ledge`]); made at their first use.
+    ledges: Vec<OnceLock<Option<Arc<ledge::Cuts>>>>,
     /// The stored places' lookups (spec 4.8.10 W2c (2b-3)): the ridden
     /// height on a place's surface ([`JunctionSet::place_height`]); made at
     /// its first use.
@@ -3284,6 +3291,9 @@ impl Clone for JunctionSet {
             plan_at: self.plan_at.clone(),
             conformed: self.conformed.clone(),
             beside: self.beside.clone(),
+            ledge_wants: self.ledge_wants.clone(),
+            ledge_needs: self.ledge_needs.clone(),
+            ledges: self.ledges.clone(),
             places: self.places.clone(),
         }
     }
@@ -3317,6 +3327,9 @@ impl JunctionSet {
                 .map(|_| [OnceLock::new(), OnceLock::new()])
                 .collect(),
             beside: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            ledge_wants: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            ledge_needs: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            ledges: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
             places: OnceLock::new(),
         }
     }
@@ -3403,6 +3416,9 @@ impl JunctionSet {
             clear(c);
         }
         clear(&mut self.beside);
+        clear(&mut self.ledge_wants);
+        clear(&mut self.ledge_needs);
+        clear(&mut self.ledges);
     }
 
     /// Calls `f` once for every vertex of `g`, block by block
@@ -5235,8 +5251,9 @@ fn plain_row(pts: &[[f32; 3]], i: usize, half: f32) -> [[f32; 3]; 2] {
 impl JunctionSet {
     /// Shapes a strip of edge `ei` (its points as the package has them):
     /// trimmed at the mouths, re-heighted along blended side arms, mitred
-    /// at way splits. `None`: the strip is unchanged; an empty result: it
-    /// lies inside a junction surface.
+    /// at way splits, narrowed beside a road at another height ([`ledge`]).
+    /// `None`: the strip is unchanged; an empty result: it lies inside a
+    /// junction surface.
     pub fn shape_strip(
         &self,
         g: &RoadGraph,
@@ -5244,6 +5261,324 @@ impl JunctionSet {
         pts: &[[f32; 3]],
         half: f32,
     ) -> Option<Shaped> {
+        let shaped = self.shape_whole(g, ei, pts, half);
+        self.narrow(g, ei, pts, half, shaped)
+    }
+
+    /// The strip `pts` of edge `ei` with nothing but its edges moved in for
+    /// the walls beside it ([`ledge`]): the road as drawn from afar. `None`:
+    /// no wall beside it.
+    pub fn narrowed(
+        &self,
+        g: &RoadGraph,
+        ei: usize,
+        pts: &[[f32; 3]],
+        half: f32,
+    ) -> Option<Shaped> {
+        self.narrow(g, ei, pts, half, None)
+    }
+
+    /// `shaped` (`None`: the strip `pts` as it is) with its edges moved in
+    /// for the walls beside it ([`ledge`]).
+    fn narrow(
+        &self,
+        g: &RoadGraph,
+        ei: usize,
+        pts: &[[f32; 3]],
+        half: f32,
+        shaped: Option<Shaped>,
+    ) -> Option<Shaped> {
+        if pts.len() < 2 || shaped.as_ref().is_some_and(|sh| sh.points.len() < 2) {
+            return shaped;
+        }
+        let Some(cuts) = self.ledge(g, ei) else {
+            return shaped;
+        };
+        let e = &g.edges[ei];
+        let cum = cumulative(&e.points);
+        let on: &[[f32; 3]] = shaped.as_ref().map_or(pts, |sh| &sh.points);
+        let s: Vec<f64> = on.iter().map(|q| project(e, &cum, *q)).collect();
+        if !cuts.any_within(s[0], s[s.len() - 1]) {
+            return shaped;
+        }
+        let mut sh = shaped.unwrap_or_else(|| Shaped {
+            points: pts.to_vec(),
+            rows: (0..pts.len()).map(|i| plain_row(pts, i, half)).collect(),
+            cut_m: [0.0; 2],
+            junction_end: [false; 2],
+        });
+        let back = s[s.len() - 1] < s[0];
+        if back {
+            for r in &mut sh.rows {
+                r.swap(0, 1);
+            }
+        }
+        (sh.points, sh.rows) = ledge::apply(
+            cuts,
+            f64::from(half),
+            &sh.points,
+            &sh.rows,
+            &s,
+            sh.junction_end,
+        );
+        if back {
+            for r in &mut sh.rows {
+                r.swap(0, 1);
+            }
+        }
+        Some(sh)
+    }
+
+    /// The height at which edge `ei` is drawn and ridden at `p`, `s` metres
+    /// from its `from` end: a place's, a junction surface's or conformed
+    /// end's, else its own profile's.
+    fn road_height(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> f64 {
+        self.place_height(g, ei, s, p)
+            .or_else(|| self.drawn_height(g, ei, s, p))
+            .unwrap_or_else(|| height(&g.edges[ei], s))
+    }
+
+    /// The stretches of edge `ei` drawn whole: its junction surfaces'
+    /// mouths, its runs in places and its ends lying on another arm of a
+    /// junction without a surface ([`Self::conformed_end`]).
+    fn drawn_whole(&self, g: &RoadGraph, ei: usize) -> Vec<(f64, f64)> {
+        let l = g.edges[ei].length_m();
+        let m = self.mouths(g, ei);
+        let mut whole: Vec<(f64, f64)> = self
+            .place_runs(g, ei)
+            .iter()
+            .map(|r| (r.s0, r.s1))
+            .collect();
+        if m[0] > 0.0 {
+            whole.push((0.0, m[0]));
+        }
+        if m[1] > 0.0 {
+            whole.push((l - m[1], l));
+        }
+        // A fork without a surface: its arms take each other's height there
+        // and are one road surface, with no step to stand a wall on.
+        for (k, v) in [g.edges[ei].from, g.edges[ei].to].into_iter().enumerate() {
+            if self.degree[v.0 as usize] < 3 {
+                continue;
+            }
+            let on = self.adjacency[v.0 as usize]
+                .iter()
+                .filter_map(|&a| {
+                    self.conformed_end(g, a, usize::from(g.edges[a].from != v))?;
+                    let over = self.over_roads(g, a, v.0 as usize);
+                    let on = a == ei || over.contains(&ei);
+                    on.then(|| conform_reach(g, &over) + f64::from(CONFORM_TURN_M))
+                })
+                .fold(0.0, f64::max)
+                .min(l);
+            if on > 0.0 {
+                whole.push(if k == 0 { (0.0, on) } else { (l - on, l) });
+            }
+        }
+        whole
+    }
+
+    /// How edges `lower` and `upper` lie beside each other at `p`
+    /// ([`ledge::Beside`]); `None`: not beside each other there.
+    pub fn beside_at(
+        &self,
+        g: &RoadGraph,
+        lower: usize,
+        upper: usize,
+        p: P2,
+    ) -> Option<ledge::Beside> {
+        let mouth = |e: usize, s: f64| ledge::off(&self.drawn_whole(g, e), s);
+        ledge::beside_at(
+            g,
+            &|e, s, p| self.road_height(g, e, s, p),
+            &|e, s| self.edge_span(g, e, s),
+            &mouth,
+            [lower, upper],
+            p,
+        )
+    }
+
+    /// What edge `ei` needs beside the roads at another height along it
+    /// ([`ledge::needs`]), by sample; empty: nothing.
+    pub fn ledge_needs(&self, g: &RoadGraph, ei: usize) -> Arc<Vec<Vec<ledge::Need>>> {
+        let Some(slot) = self.ledge_needs.get(ei) else {
+            return Default::default();
+        };
+        let drawn = |e: usize, s: f64, p: P2| self.road_height(g, e, s, p);
+        slot.get_or_init(|| {
+            let roads = ledge::Roads {
+                g,
+                grid: self.grid(g),
+                band: &self.side,
+                degree: &self.degree,
+                heights: &drawn,
+            };
+            let whole = |e: usize| self.drawn_whole(g, e);
+            let wants = |e: usize| -> Arc<Vec<[f64; 2]>> {
+                let make = || Arc::new(ledge::wants(&roads, e));
+                self.ledge_wants
+                    .get(e)
+                    .map_or_else(make, |c| c.get_or_init(make).clone())
+            };
+            Arc::new(ledge::needs(&roads, &wants, &whole, ei))
+        })
+        .clone()
+    }
+
+    /// The drawn edges [left, right], row by row, of the roads lower than and
+    /// beside `edges` in the strip of `reach` metres round the square `lo` –
+    /// `hi`: what the walls and verges of a tile's roads end at where the
+    /// lower road is drawn by the next tile.
+    pub fn lower_roads_round(
+        &self,
+        g: &RoadGraph,
+        edges: &[u32],
+        [lo, hi]: [P2; 2],
+        reach: f64,
+    ) -> Vec<Vec<[[f32; 3]; 2]>> {
+        let inside = |p: P2, m: f64| (0..2).all(|k| p[k] >= lo[k] - m && p[k] <= hi[k] + m);
+        let mut lower = std::collections::BTreeSet::new();
+        for &ei in edges {
+            let needs = self.ledge_needs(g, ei as usize);
+            if needs.is_empty() {
+                continue;
+            }
+            let e = &g.edges[ei as usize];
+            let cum = cumulative(&e.points);
+            let step = cum.last().copied().unwrap_or(0.0) / (needs.len() - 1).max(1) as f64;
+            for (i, l) in needs.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+                let c = frame_at(&e.points, &cum, step * i as f64).0;
+                if inside(c, reach) && !inside(c, -reach) {
+                    lower.extend(l.iter().filter(|x| x.up_m < 0.0).map(|x| x.other as usize));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for ei in lower {
+            let e = &g.edges[ei];
+            let half = (0.5 * e.width_m) as f32;
+            // The strip's points as the package samples them.
+            let pts: Vec<[f32; 3]> = sample_along(&e.points)
+                .into_iter()
+                .map(|(q, s)| [q[0] as f32, height(e, s) as f32, q[1] as f32])
+                .collect();
+            let plain = || (0..pts.len()).map(|i| plain_row(&pts, i, half)).collect();
+            let pieces: Vec<Vec<[[f32; 3]; 2]>> = if self.has_places() {
+                self.shape_strip_pieces(g, ei, &pts, half)
+                    .map(|l| l.into_iter().map(|sh| sh.rows).collect())
+            } else {
+                self.shape_strip(g, ei, &pts, half).map(|sh| vec![sh.rows])
+            }
+            .unwrap_or_else(|| vec![plain()]);
+            for rows in pieces {
+                // The rows round the square, one more at each end.
+                let near = |r: &[[f32; 3]; 2]| {
+                    let c = [0, 2].map(|k| 0.5 * f64::from(r[0][k] + r[1][k]));
+                    inside(c, reach) && !inside(c, 0.0)
+                };
+                let mut run: Vec<[[f32; 3]; 2]> = Vec::new();
+                for w in rows.windows(2) {
+                    if near(&w[0]) || near(&w[1]) {
+                        if run.is_empty() {
+                            run.push(w[0]);
+                        }
+                        run.push(w[1]);
+                    } else if !run.is_empty() {
+                        out.push(std::mem::take(&mut run));
+                    }
+                }
+                if !run.is_empty() {
+                    out.push(run);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every stretch of a road beside a higher one, with the room made for
+    /// the wall between them and what is missing ([`ledge::stretches`]).
+    pub fn ledge_stretches(&self, g: &RoadGraph) -> Vec<ledge::Stretch> {
+        (0..g.edges.len())
+            .flat_map(|ei| ledge::stretches(&g.edges[ei], ei, &self.ledge_needs(g, ei)))
+            .collect()
+    }
+
+    /// How far the drawn edges of edge `ei` move in for the walls beside it
+    /// (spec 4.8.6 *Rule: the wall stands beside the lower road*); `None`:
+    /// no road at another height runs beside it.
+    pub fn ledge(&self, g: &RoadGraph, ei: usize) -> Option<&ledge::Cuts> {
+        self.ledges
+            .get(ei)?
+            .get_or_init(|| {
+                let needs = self.ledge_needs(g, ei);
+                let e = &g.edges[ei];
+                let ends = [e.from, e.to].map(|v| self.ledge_beyond(g, ei, v));
+                if needs.is_empty() && ends.iter().all(Vec::is_empty) {
+                    return None;
+                }
+                // Drawn whole: the junction surfaces' mouths and the places
+                // (asked for only where an edge moves).
+                let moves = needs.iter().flatten().any(|n| n.cut_m > 0.0)
+                    || ends.iter().any(|l| !l.is_empty());
+                let whole = if moves {
+                    self.drawn_whole(g, ei)
+                } else {
+                    Vec::new()
+                };
+                ledge::cuts(e, &needs, &ends, &whole).map(Arc::new)
+            })
+            .as_deref()
+    }
+
+    /// The needs of the same road beyond edge `ei`'s end at `v` (way splits
+    /// only), so its edge moves on both sides of the split alike.
+    fn ledge_beyond(&self, g: &RoadGraph, ei: usize, v: VertexId) -> Vec<ledge::Beyond> {
+        let mut out = Vec::new();
+        let (mut at, mut from, mut gone) = (v, ei, 0.0);
+        // Whether the walk leaves `ei` against its direction.
+        let back = v == g.edges[ei].from;
+        for _ in 0..8 {
+            let adj = &self.adjacency[at.0 as usize];
+            if self.degree[at.0 as usize] != 2 || adj.len() != 2 {
+                break;
+            }
+            let next = if adj[0] == from { adj[1] } else { adj[0] };
+            let x = &g.edges[next];
+            if next == ei || next == from || x.from == x.to {
+                break;
+            }
+            let starts = x.from == at;
+            // `ei` runs into its `to` end, so a road starting there runs
+            // the same way; at its `from` end the other way round.
+            let same = starts != back;
+            out.extend(
+                ledge::beyond(x, &self.ledge_needs(g, next), starts, same)
+                    .into_iter()
+                    .map(|(d, k, c)| (d + gone, k, c)),
+            );
+            gone += x.length_m();
+            if gone > ledge::ON_M {
+                break;
+            }
+            at = if starts { x.to } else { x.from };
+            from = next;
+        }
+        out
+    }
+
+    /// How far the drawn and rideable carriageway of edge `ei` reaches
+    /// [left, right] of its centre line `s` metres from its `from` end (m):
+    /// half its width, less where a wall beside it needs the room
+    /// ([`Self::ledge`]).
+    pub fn edge_span(&self, g: &RoadGraph, ei: usize, s: f64) -> [f64; 2] {
+        let half = 0.5 * g.edges[ei].width_m;
+        match self.ledge(g, ei) {
+            Some(c) => c.at(s).map(|x| half - x),
+            None => [half; 2],
+        }
+    }
+
+    fn shape_whole(&self, g: &RoadGraph, ei: usize, pts: &[[f32; 3]], half: f32) -> Option<Shaped> {
         if pts.len() < 2 {
             return None;
         }
@@ -5840,6 +6175,7 @@ impl JunctionSet {
 pub mod alongside;
 pub mod beside;
 pub mod fixtures;
+pub mod ledge;
 pub mod place;
 pub mod placed;
 pub mod plan;

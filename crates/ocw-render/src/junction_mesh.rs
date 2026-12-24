@@ -346,7 +346,13 @@ pub struct ShapedTile<'a> {
     /// … and the crossings of this tile's strips that lie on a place, as
     /// painted (`place_mesh::settle_zebras`).
     pub crossings: Vec<crate::place_mesh::PlaceCrossing>,
+    /// The next tiles' roads that lie lower beside this one's, near the
+    /// border: the walls end at their edges too (spec 4.8.6).
+    pub lower_round: Vec<Vec<[[f32; 3]; 2]>>,
 }
+
+/// How far round a tile the next tiles' lower roads are looked at (m).
+const LOWER_ROUND_M: f64 = 12.0;
 
 /// A mini-roundabout's painted disc (J3): its radius, from the narrowest
 /// road there (m).
@@ -429,6 +435,11 @@ pub fn shape_tile<'a>(
         graph: Some(g),
         places: Vec::new(),
         crossings: Vec::new(),
+        lower_round: {
+            let lo = [f64::from(key.x) * size, f64::from(key.z) * size];
+            let square = [lo, [lo[0] + size, lo[1] + size]];
+            pj.set.lower_roads_round(g, edges, square, LOWER_ROUND_M)
+        },
     };
     let placed = pj.set.has_places();
     // The look of each edge from its strip here (the patches' arms).
@@ -754,6 +765,12 @@ pub fn tile_carriageways(
     for (k, d) in t.places.iter().enumerate() {
         let sf = &d.surface;
         ways.add_mesh(&sf.vertices, &sf.triangles, lift, first_place + k as u32);
+    }
+    let first_round = first_place + t.places.len() as u32;
+    for (k, rows) in t.lower_round.iter().enumerate() {
+        let up = |q: [f32; 3]| Vec3::from(q) + Vec3::Y * lift;
+        let edges: Vec<[Vec3; 2]> = rows.iter().map(|r| r.map(up)).collect();
+        ways.add_edges(&edges, first_round + k as u32);
     }
     (ways, first_patch, first_place)
 }

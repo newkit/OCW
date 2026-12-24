@@ -403,10 +403,10 @@ fn junctions_beside_the_riding_line() {
     let line = h.client.riding_line();
     let limit = h.client.lateral_limit();
     let st = h.server_state();
-    let want = (line + 1.0).clamp(-limit, limit);
+    let want = limit.clamp(line + 1.0);
     assert!(
         (st.lateral_offset - want).abs() < 0.5,
-        "{} vs {want} (line {line}, limit {limit})",
+        "{} vs {want} (line {line}, limit {limit:?})",
         st.lateral_offset
     );
 }

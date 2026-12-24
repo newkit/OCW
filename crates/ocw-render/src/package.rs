@@ -1079,8 +1079,18 @@ pub fn tile_road_meshes(
         }
     }
     // The far roads of the headset level (spec 14I): from the strips as
-    // the package has them (the junction surfaces are not drawn from afar).
-    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &ctx);
+    // the package has them (the junction surfaces are not drawn from afar),
+    // as narrow beside a wall as they are near (4.8.6).
+    let narrowed: Vec<Option<ocw_world::junction::Shaped>> = match (junctions, pkg.graph.as_ref()) {
+        (Some(pj), Some(g)) => pj
+            .strip_edges(g, tile.key, &tile.roads)
+            .into_iter()
+            .zip(&tile.roads)
+            .map(|(e, s)| pj.set.narrowed(g, e?, &s.points, s.width_m / 2.0))
+            .collect(),
+        _ => Vec::new(),
+    };
+    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &narrowed, &ctx);
     meshes
 }
 
