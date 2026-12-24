@@ -3860,12 +3860,14 @@ The coming light grid (global illumination: indirect light from the sky and from
 | Open land | noon | 0 % / 0 % |
 | The same | dusk | −1 % / −2 % |
 | Inside a bored tunnel | noon | 0 % / 0 % |
-@@MOUTH@@
+| Road before a tunnel's mouth, between trees | noon | −1 % / −1 % |
+| The same | dusk | −5 % / −14 % |
 
 - *Against the exact light* (the 12 reference places, all surfaces, as a share of today's flat light, root mean square): flat light 0.678, hemisphere light 0.429, grid 0.028; no place above 0.068.
 - *As drawn* (the shader's arithmetic on the real surfaces): behind a house the wall gets 1.15 times the flat light where the exact light is 1.10, the underside of a bridge deck 0.41 where it is 0.35 – no light leaks through.
 - *Costs at 1440p* (Radeon RX 7700S, High, the grid switched on and off in turns in one run, the machine busy with other work, so ± 0.3 ms): **0.1 – 0.5 ms** of the graphics card's time standing (town, forest, valley) and −0.2 – +0.25 ms riding; the aim was 0.2 – 0.4 ms. Uploads while riding 26 – 29 MB/s. Memory about 20 MB beside a texture of 2.8 MB, in the browser 9 – 13 MB and 0.7 MB. To be measured again on a quiet machine before it becomes the default.
-@@BROWSER@@
+- *In the browser* (Chromium, WebGPU, 1600 × 900, the same machine): frame time 24.7 → 25.7 ms under the bridge and 25.9 → 25.3 ms on the forest road (medians, no measurable difference); shown 13 – 15 s after switching it on at about 38 frames a second.
+- *Uploads are the part to improve:* the light is blended and sent every frame, so with no frame limit (over 100 frames a second) and much of the light still changing they reached 125 MB/s standing in the valley. Blending 30 times a second would about halve them at 60.
 - **Bored tunnels do not change:** their walls are drawn unlit with the lamps' light painted in. Their mouths and the road before them do.
 
 **Left for later stages.** GI4: riders, bikes, cars and the lit parts of galleries still get the hemisphere light, so a rider under a bridge is too bright against the road. GI5, shade painted into colours that now counts twice: `FAR_CROWN_SHADE`, the canopy's colour in the far colour map, the plants' shade per vertex (`flora.rs`, `shade_scale`), the painted shade in `building.wesl`. The near ground's shade under trees (`CANOPY_SHADE`) is already taken out as far as the grid counts, and `OWN_SHADE` goes with the hemisphere light it belongs to. GI7: WebGL 2, phones, VR.
