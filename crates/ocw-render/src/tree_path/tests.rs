@@ -679,6 +679,15 @@ fn the_near_and_the_far_mesh_cross_fade() {
         let d = d as f32;
         put(&mut app, cam, Vec3::new(d, 2.0, 0.0));
         app.update();
+        // The near mesh is built on another thread, and this ride takes a
+        // tenth of a second: wait for it, a busy machine is no fault.
+        while app
+            .world()
+            .get::<crate::vegetation::LazyBuild>(near)
+            .is_some_and(|b| !b.is_finished())
+        {
+            std::thread::yield_now();
+        }
         if app.world().get::<Mesh3d>(near).is_none() {
             assert!(d > NEAR_FADE_M.end + 15.0, "{d} m: no near mesh yet");
             continue;
