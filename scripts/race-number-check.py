@@ -188,8 +188,14 @@ def main():
             console(f'riders.select "{rider}"', 1500)
             console(character, 1000)
             console(kit, 1000)
+            # A build before the fix takes no input for a rider made with
+            # the workshop open until the page is loaded again.
+            pg.reload()
+            wait(lambda s: s.get("open") and s.get("rider"), 120)
             i = open_designer()
             check("the designer has a race number row", i >= 0, (state().get("picker") or {}).get("rows"))
+            if i < 0:
+                sys.exit("race-number-check: the designer did not open")
             shot("1-open", f"{a.label}: the jersey designer as it opens, {rider}, no race number ({a.input}, {size})")
 
             if a.input == "keys":
@@ -252,7 +258,7 @@ def main():
                 reveal(f"row:{i}")
             shot("3-saved", f"{a.label}: the jersey designer after the change, race number {saved() or 'none'}")
             console("workshop back", 600)
-            console("workshop orbit 180", 2500)
+            pg.wait_for_timeout(2500)
             shot("4-back", f"{a.label}: {rider}'s back with race number {saved() or 'none'}")
             pg.reload()
             wait(lambda s: s.get("open") and s.get("rider"), 120)

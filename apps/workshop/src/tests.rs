@@ -455,6 +455,24 @@ fn a_race_number_pressed_on_the_keys_is_kept_over_a_reload() {
     assert_eq!(race_number(&again), 427);
 }
 
+/// A rider made and taken while the workshop is open (it always is, in
+/// this app) can be dressed: without a garage the scene took no input at
+/// all any more, for good.
+#[test]
+fn a_rider_made_with_the_workshop_open_gets_a_race_number() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    run(&mut app, "riders.add \"Emil Rouleur\"");
+    run(&mut app, "riders.select \"Emil Rouleur\"");
+    frames(&mut app, 3);
+    press_number(&mut app, "58");
+    assert_eq!(race_number(&app), 58);
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 10);
+    assert_eq!(race_number(&again), 58);
+}
+
 /// Signed in, the race number goes up with the account's rider and is not
 /// taken back by its answer.
 #[test]

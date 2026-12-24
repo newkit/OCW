@@ -2308,6 +2308,16 @@ fn workshop_input(
         || ocw_client::riders::Rider::default().name,
         |r| r.riding.name.clone(),
     );
+    // A rider made or taken in Settings → Riders with the workshop open has
+    // no garage yet: without an account nothing brings one, and the scene
+    // took no input any more (bug 2026-12-24, 4C *Race number*).
+    if st.wallet.get(&name).is_none() && !st.wallet.is_account() {
+        let bike = riders.as_ref().map_or_else(
+            || ocw_client::riders::Rider::default().bike(),
+            |r| r.riding.bike(),
+        );
+        st.wallet.garage(&name, bike);
+    }
     let Some(g) = st.wallet.get(&name).cloned() else {
         // The rider's garage is not there yet (the account's rider still
         // on its way, the browser's `?open=mirror` after a reload): the
