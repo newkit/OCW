@@ -877,12 +877,9 @@ fn the_textures_fit() {
     ] {
         assert!(bevy + count(s) + 1 < GROUND_TEXTURES, "{name}");
     }
-    for (name, s) in [
-        ("vehicles", include_str!("../traffic/vehicle.wesl")),
-        ("ambient", include_str!("../pbr_ambient.wesl")),
-    ] {
-        assert_eq!(count(s), 0, "{name}");
-    }
+    assert_eq!(count(include_str!("../pbr_ambient.wesl")), 0);
+    // The vehicles' picture sheets: one array for all of them, five left.
+    assert_eq!(count(include_str!("../traffic/vehicle.wesl")), 1);
     // The riders' fabric has two of its own; in the workshop, with its
     // environment map, two are left.
     assert_eq!(bevy + count(include_str!("../gear.wesl")) + 2, 14);

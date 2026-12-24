@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Before / after pictures of the road vehicles' materials (spec 14 Phase 18,
+18E *Materials*, realism plan TX30): every place stands still and saves the
+same view with `traffic.look plain` (one flat colour a part, as before the
+materials) and `full`, with the light grid shown in both.
+
+    scripts/remote.sh leela run 'scripts/vehicle-shots.py [--only GLOB,...]'
+        a GPU build machine, High, 2560x1440: OUT/PLACE-{before,after}.png
+        and both joined, OUT/PLACE-compare.png
+
+OUT: --out, default test-output/vehicle-materials. Each place has its own
+seeded rider and vehicles; the worlds are cached as by light-grid-shots.py."""
+
+import argparse
+import fnmatch
+import importlib.util
+import math
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("light_grid_shots", ROOT / "scripts/light-grid-shots.py")
+grid = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(grid)
+BF, LI, CLEAR = grid.BF, grid.LI, grid.CLEAR
+
+TOWN, NARROW = "-2430,2220", "48.9410,8.4075"
+NOON = "2026-06-21 13:20"
+STATES = [("before", "plain"), ("after", "full")]
+
+
+def look(eye, at, fov):
+    """The camera commands that put the eye at `eye` and look at `at` (metres
+    right of the rider, ahead of them, over the road): `camera.orbit` looks
+    at the rider or, from behind, up to 6 m ahead of them."""
+    (r, a, h), (tr, ta, th) = eye, at
+    dist = math.dist((r, a, h), (0, 0, 0))
+    yaw = math.atan2(r, -a)
+    ahead = 6 * max(0, math.cos(yaw))
+
+    def bearing(x, z, y):
+        x, z, y = x - r, z - a, y - h
+        return math.degrees(math.atan2(x, z)), math.degrees(math.atan2(y, math.hypot(x, z)))
+
+    (b0, p0), (b1, p1) = bearing(0, ahead, 1), bearing(tr, ta, th)
+    turn = (b1 - b0 + 180) % 360 - 180
+    return [f"camera.orbit {math.degrees(yaw):.1f} {math.degrees(math.asin(h / dist)):.1f} {dist:.2f}",
+            f"camera.aim {turn:.1f} {p1 - p0:.1f}", f"camera.fov {fov}"]
+
+
+# place, what it shows, world, start, commands (camera, vehicles), local
+# time, weather commands. (The demo's vehicle: 1.8 m right, 14 m ahead.)
+FRONT = look((6.2, 20.0, 1.7), (1.8, 14.0, 0.8), 38)
+# (`camera.aim` turns up to 60 degrees: the vehicle 6 m ahead.)
+REAR = look((5.4, -0.6, 1.7), (1.8, 6.0, 0.8), 40)
+PLACES = [
+    ("car-sun", "A car in the sun", LI, TOWN, ["traffic.demo car 23", *FRONT], NOON, CLEAR),
+    ("car-rear-sun", "A car from behind in the sun", LI, TOWN, ["traffic.demo car 7 --at 6", *REAR], NOON, CLEAR),
+    ("van-sun", "A van in the sun", LI, TOWN,
+     ["traffic.demo van 12", *look((6.6, 21.5, 1.8), (1.8, 14.0, 1.1), 40)], NOON, CLEAR),
+    ("lorry-sun", "An articulated lorry in the sun", LI, TOWN,
+     ["traffic.demo lorry 2", *look((9.5, 27.0, 2.4), (1.8, 15.5, 1.7), 48)], NOON, CLEAR),
+    ("lorry-rear-sun", "A lorry from behind in the sun", LI, TOWN,
+     ["traffic.demo lorry 16 --at 14", *look((7.0, -2.0, 1.9), (1.8, 11.0, 1.6), 46)], NOON, CLEAR),
+    ("bus-sun", "A bus in the sun", LI, TOWN,
+     ["traffic.demo bus 5", *look((8.5, 25.0, 2.2), (1.8, 15.0, 1.5), 48)], NOON, CLEAR),
+    ("motorbike-sun", "A motorbike in the sun", LI, TOWN,
+     ["traffic.demo motorbike 3", *look((4.6, 17.0, 1.5), (1.8, 14.0, 0.7), 34)], NOON, CLEAR),
+    ("tractor-sun", "A tractor in the sun", LI, TOWN,
+     ["traffic.demo tractor 4", *look((6.4, 20.0, 1.8), (1.8, 14.0, 1.2), 42)], NOON, CLEAR),
+    ("car-shade", "A car in a narrow street in the shade", BF, NARROW,
+     ["traffic.demo car 41", *FRONT], "2026-06-21 07:30", CLEAR),
+    ("car-wet", "A car in the rain", LI, TOWN, ["traffic.demo car 23", *FRONT], NOON, ["weather rain"]),
+    ("car-night", "A car at night with its lamps", LI, TOWN, ["traffic.demo car 18 --at 6", *REAR],
+     "2026-06-21 23:20", CLEAR),
+    ("bus-night", "A bus at night, its windows lit", LI, TOWN,
+     ["traffic.demo bus 5", *look((8.5, 25.0, 2.2), (1.8, 15.0, 1.5), 48)], "2026-06-21 23:20", CLEAR),
+    ("street-parked", "A street in Vaduz with parked cars", LI, TOWN,
+     ["traffic.demo parked", *look((-2.6, 34.0, 1.9), (2.0, 21.0, 0.8), 42)], NOON, CLEAR),
+]
+
+
+def scene(place, raw):
+    name, title, world, start, commands, local, weather = place
+    at = [f"1={c}" for c in commands]
+    first, then = grid.light(local, weather)
+    # Twice: the world is still loading.
+    for t in (4.0, 8.0):
+        at += [f"{t:g}={c}" for c in first] + [f"{t + 0.7:g}={c}" for c in then]
+    t = float(grid.LOAD_S + grid.GRID_S)
+    for state, look in STATES:
+        at.append(f"{t:g}=traffic.look {look}")
+        # (The materials' pipelines are built at the first switch.)
+        t += 3
+        at += [f"{t:g}=light.grid", f"{t:g}=traffic.look",
+               f"{t + 0.5:g}=screenshot {raw}/{name}-{state}.png"]
+        t += 1.5
+    at += grid.stay(start, 4.0, t)
+    return grid.base(name, title, world, start, 0) | {"at": at, "video": 1, "warmup": t + 1}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--only", default="*", help="places (globs, comma-separated)")
+    p.add_argument("--out", default="test-output/vehicle-materials")
+    a = p.parse_args()
+    chosen = [q for q in PLACES if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
+    if not chosen:
+        sys.exit("no such place")
+    out = (ROOT / a.out).resolve()
+    raw = out / "raw"
+    shutil.rmtree(raw, ignore_errors=True)
+    raw.mkdir(parents=True)
+    rel = os.path.relpath(raw, ROOT)
+    (raw / "scenes.toml").write_text(grid.look_suite.scenes_toml([scene(q, rel) for q in chosen]))
+    env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
+               OCW_TEST_OUTPUT="off", OCW_FLASH_CHECK="off")
+    cache = env.setdefault("OCW_SCENES_WORLD_CACHE", str(Path.home() / ".cache/ocw-look/worlds"))
+    Path(cache).mkdir(parents=True, exist_ok=True)
+    rc = subprocess.run(["scripts/render-scenes.sh", "--scenes", f"{rel}/scenes.toml", "--out", rel],
+                        cwd=ROOT, env=env).returncode
+    made = []
+    for f in sorted(raw.glob("*.png")):
+        # Without the time stamp and the build label (48 px above, below).
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(f), "-vf",
+                        "crop=2560:1440:0:48", "-pix_fmt", "rgb24", str(out / f.name)], check=True)
+        made.append(out / f.name)
+    for f in made:
+        b = f.with_name(f.name.replace("-after", "-before"))
+        if f.stem.endswith("-after") and b.exists():
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(b), "-i", str(f),
+                            "-filter_complex", "hstack", "-pix_fmt", "rgb24",
+                            str(out / f.name.replace("-after", "-compare"))], check=True)
+    for log in sorted(raw.glob("*.log")):
+        for line in log.read_text(errors="replace").splitlines():
+            if "light grid o" in line or "vehicles' materials" in line or "wgpu error" in line:
+                print(f"{log.stem}: {line.strip()[:300]}")
+    want = 2 * len(chosen)
+    print(f"vehicle materials: {len(made)} of {want} in {out}")
+    sys.exit(rc or (0 if len(made) >= want else 1))
+
+
+if __name__ == "__main__":
+    main()

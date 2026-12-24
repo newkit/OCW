@@ -22,7 +22,7 @@ use bevy::window::ExitCondition;
 use ocw_render::gear::{GearExtension, GearLook, GearMaterial};
 use ocw_render::hemisphere::HemisphereLight;
 use ocw_render::sky::SkyView;
-use ocw_render::traffic::models::{VehicleGlow, VehicleMaterial};
+use ocw_render::traffic::models::{Dressed, VehicleGlow, VehicleMaterial};
 use ocw_render::{OcwRenderPlugins, RideView};
 
 /// Pixels a square.
@@ -71,7 +71,12 @@ fn setup(
     });
     let vehicle = vehicles.add(VehicleMaterial {
         base: base.clone(),
-        extension: VehicleGlow { level: Vec4::ZERO },
+        // (As before their materials: one colour, nothing mirrored.)
+        extension: VehicleGlow {
+            level: Vec4::ZERO,
+            dressed: Dressed::Plain,
+            ..default()
+        },
     });
     let plain = plain.add(base);
     for (i, n) in NORMALS.into_iter().enumerate() {
