@@ -165,14 +165,14 @@ def main():
         sys.exit(0 if good else 1)
 
 
-def launch(pw, name):
+def launch(pw, name, mute_browser):
     if name == "webkit":
-        return pw.webkit.launch()
+        return mute_browser(pw.webkit.launch())
     import web_browser
-    return pw.chromium.launch(
+    return mute_browser(pw.chromium.launch(
         executable_path=web_browser.find(), env=web_browser.browser_env(),
         args=[*web_browser.MUTE_FLAGS, "--ignore-gpu-blocklist", "--no-proxy-server", "--password-store=basic",
-              "--use-fake-device-for-media-stream", "--use-angle=vulkan", "--enable-features=Vulkan"])
+              "--use-fake-device-for-media-stream", "--use-angle=vulkan", "--enable-features=Vulkan"]))
 
 
 def ride(sync_playwright, mute_browser, root, label, query, a):
@@ -181,7 +181,7 @@ def ride(sync_playwright, mute_browser, root, label, query, a):
     samples, lines = [], []
     t0 = time.time()
     with sync_playwright() as pw:
-        browser = mute_browser(launch(pw, a.browser))
+        browser = launch(pw, a.browser, mute_browser)
         ctx = browser.new_context(viewport={"width": 430, "height": 932}, screen={"width": 430, "height": 932},
                                   device_scale_factor=3, is_mobile=True, has_touch=True, user_agent=UA)
         pg = ctx.new_page()
