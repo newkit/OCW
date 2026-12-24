@@ -366,7 +366,7 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
         TrafficDemo::Parked => {
             let set: Vec<_> = (0..7u32)
                 .map(|i| {
-                    let c = if i == 4 {
+                    let c = if i == 1 {
                         VehicleClass::Van
                     } else {
                         VehicleClass::Car

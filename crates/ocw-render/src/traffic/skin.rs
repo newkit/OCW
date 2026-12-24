@@ -337,9 +337,8 @@ impl Builder {
             }
         }
         let crease = CREASE_DEG.to_radians().cos();
-        for i in 0..self.pos.len() {
+        for (i, &n) in flat.iter().enumerate() {
             let r = self.role(i);
-            let n = flat[i];
             let out = if round.contains(&r) {
                 faces
                     .get(&(r, key(self.pos[i])))

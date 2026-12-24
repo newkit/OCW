@@ -27,3 +27,10 @@ description = "The worst case: a rider and vehicles filling much of the picture"
 package = "pilot/liechtenstein.ocwpkg"
 args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
 cmds = ["traffic road off", "traffic.demo ahead", "camera.orbit 12 6 4"]
+
+[[scene]]
+name = "ab-vehicle-close"
+description = "The vehicles' worst case (`--set vehicles`): a bus over more than half of the picture"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo bus 5", "camera.orbit 169.2 4.1 24", "camera.aim 11.7 0", "camera.fov 35"]

@@ -7,6 +7,10 @@ materials) and `full`, with the light grid shown in both.
     scripts/remote.sh leela run 'scripts/vehicle-shots.py [--only GLOB,...]'
         a GPU build machine, High, 2560x1440: OUT/PLACE-{before,after}.png
         and both joined, OUT/PLACE-compare.png
+    make web && scripts/vehicle-shots.py --web [--gpu webgl2] [--only ...]
+        the materials in the browser app (it draws no road traffic of its
+        own, but the demo's): OUT/web-PLACE-{before,after}.png with
+        `light.grid` off and on, any error of the page in OUT/web.json
 
 OUT: --out, default test-output/vehicle-materials. Each place has its own
 seeded rider and vehicles; the worlds are cached as by light-grid-shots.py."""
@@ -25,9 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("light_grid_shots", ROOT / "scripts/light-grid-shots.py")
 grid = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(grid)
-BF, LI, CLEAR = grid.BF, grid.LI, grid.CLEAR
+LI, CLEAR = grid.LI, grid.CLEAR
 
-TOWN, NARROW = "-2430,2220", "48.9410,8.4075"
+TOWN = "-2430,2220"
 NOON = "2026-06-21 13:20"
 STATES = [("before", "plain"), ("after", "full")]
 
@@ -71,8 +75,8 @@ PLACES = [
      ["traffic.demo motorbike 3", *look((4.6, 17.0, 1.5), (1.8, 14.0, 0.7), 34)], NOON, CLEAR),
     ("tractor-sun", "A tractor in the sun", LI, TOWN,
      ["traffic.demo tractor 4", *look((6.4, 20.0, 1.8), (1.8, 14.0, 1.2), 42)], NOON, CLEAR),
-    ("car-shade", "A car in a narrow street in the shade", BF, NARROW,
-     ["traffic.demo car 41", *FRONT], "2026-06-21 07:30", CLEAR),
+    ("car-shade", "A car in the shade of a road bridge in Santa Cruz, Tenerife", grid.TF, "25453,-19461",
+     ["traffic.demo car 41 --at 6", *REAR], "2026-06-21 13:00", CLEAR),
     ("car-wet", "A car in the rain", LI, TOWN, ["traffic.demo car 23", *FRONT], NOON, ["weather rain"]),
     ("car-night", "A car at night with its lamps", LI, TOWN, ["traffic.demo car 18 --at 6", *REAR],
      "2026-06-21 23:20", CLEAR),
@@ -106,11 +110,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--only", default="*", help="places (globs, comma-separated)")
     p.add_argument("--out", default="test-output/vehicle-materials")
+    p.add_argument("--web", action="store_true", help="the browser app instead")
+    p.add_argument("--gpu", choices=["webgpu", "webgl2"], default="webgpu", help="--web: its build")
     a = p.parse_args()
     chosen = [q for q in PLACES if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not chosen:
         sys.exit("no such place")
     out = (ROOT / a.out).resolve()
+    if a.web:
+        out.mkdir(parents=True, exist_ok=True)
+        places = [(n, title, world, start, commands, [("light", local, weather)])
+                  for n, title, world, start, commands, local, weather in chosen]
+        sys.exit(0 if grid.web(places, out, grid.STATES, a.gpu) else 1)
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)

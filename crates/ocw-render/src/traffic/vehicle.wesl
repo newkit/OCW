@@ -354,7 +354,9 @@ fn fragment(
         if role == COAT {
             colour = own;
         } else if bus {
-            colour = mix(paint, vec3<f32>(0.78), select(mark, 0.0, is_glass));
+            // The operator's second colour: white, on a white bus a green.
+            let second = select(vec3<f32>(0.78), vec3<f32>(0.02, 0.20, 0.13), dot(paint, LUMA) > 0.45);
+            colour = mix(paint, second, select(mark, 0.0, is_glass));
         } else if role == PAINT {
             colour = paint * own;
         }
