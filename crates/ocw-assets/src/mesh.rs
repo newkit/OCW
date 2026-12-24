@@ -542,6 +542,7 @@ impl Parts {
                     .map(|n| inv.transform_vector3(*n).normalize().to_array())
                     .collect(),
                 indices: shape.indices,
+                uvs_b: Vec::new(),
                 targets: Vec::new(),
             });
         }

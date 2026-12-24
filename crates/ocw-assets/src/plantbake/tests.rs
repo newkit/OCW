@@ -84,8 +84,13 @@ fn empty_texels_have_the_colour_of_the_leaves_beside_them() {
 }
 
 #[test]
-fn drawn_barks_tile_and_come_out_the_same_every_time() {
-    for paint in [bark::birch, bark::date_palm] {
+fn drawn_pictures_tile_and_come_out_the_same_every_time() {
+    for (paint, across) in [
+        (bark::birch as fn(usize, f64, u64) -> Img, true),
+        (bark::date_palm, true),
+        // (A frond is never wider than its picture.)
+        (sprays::palm_frond, false),
+    ] {
         let img = paint(256, 1.2, 7);
         assert_eq!(img, paint(256, 1.2, 7), "the same input, the same picture");
         assert_ne!(img, paint(256, 1.2, 8), "the seed counts");
@@ -93,7 +98,7 @@ fn drawn_barks_tile_and_come_out_the_same_every_time() {
         let step = |a: usize, b: usize| -> f32 {
             (0..256)
                 .map(|k| {
-                    (img.at(a, k)[1] - img.at(b, k)[1]).abs()
+                    f32::from(u8::from(across)) * (img.at(a, k)[1] - img.at(b, k)[1]).abs()
                         + (img.at(k, a)[1] - img.at(k, b)[1]).abs()
                 })
                 .sum()
@@ -248,4 +253,64 @@ fn a_drawn_bark_is_the_same_everywhere() {
     let p = m.get("date_palm_bark").unwrap();
     let img = bark::date_palm(512, f64::from(p.size_m), 5);
     assert_eq!(&fingerprint(p, &img, 256)[..16], "2e43b6b1b2516df6");
+}
+
+/// A pattern is one texture: its brightness keeps its mean in every size
+/// and family (so a crown keeps its colour near and far), its slopes and
+/// its roughness come back.
+#[test]
+fn a_pattern_is_one_texture_that_keeps_its_mean() {
+    let m = PlantManifest::parse(crate::plants::SHIPPED).unwrap();
+    let p = m.get("crown_palm").unwrap();
+    let img = sprays::palm_frond(512, f64::from(p.size_m), 61);
+    let linear = |b: u8| {
+        let v = f32::from(b) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let want = crate::plants::PATTERN_LIGHT;
+    for family in Family::ALL {
+        let (t, normal) = textures(p, &img, 96, family).unwrap();
+        assert!(normal.is_none());
+        assert_eq!(t.meta(META_PATTERN), Some(PATTERN_LAYOUT));
+        assert_eq!(t.format, family.albedo());
+        for i in 0..5 {
+            let got = convert::decode_level(&t, i);
+            let n = (got.len() / 4) as f32;
+            let mean = |c: usize| got.chunks(4).map(|q| linear(q[c])).sum::<f32>() / n;
+            // (ETC2 has one colour ramp a block: less exact, on few phones.)
+            let off = if family == Family::Etc2 { 0.07 } else { 0.03 };
+            assert!(
+                (mean(0) / want - 1.0).abs() < off,
+                "{family:?} {i}: {}",
+                mean(0)
+            );
+            // Slopes to both sides alike.
+            assert!((mean(1) - 0.5).abs() < 0.03, "{family:?} {i}: {}", mean(1));
+            let rough = got.chunks(4).map(|q| f32::from(q[3])).sum::<f32>() / n / 255.0;
+            assert!((0.6..0.95).contains(&rough), "{rough}");
+        }
+    }
+}
+
+/// The frond is real size: a leaflet every few centimetres on each side of
+/// the rib, dark between them, none across the rib.
+#[test]
+fn a_palm_frond_has_its_leaflets_beside_the_rib() {
+    let (n, size) = (512usize, 1.15);
+    let img = sprays::palm_frond(n, size, 61);
+    for x in [0.30, 0.70] {
+        let x = (x * n as f64) as usize;
+        let mean = (0..n).map(|y| img.at(x, y)[0]).sum::<f32>() / n as f32;
+        let ups = (0..n)
+            .filter(|&y| img.at(x, y)[0] < 0.6 * mean && img.at(x, (y + 1) % n)[0] >= 0.6 * mean)
+            .count();
+        let every = size / ups as f64;
+        assert!((0.02..0.09).contains(&every), "one every {every} m");
+    }
+    let mid = (0..n).map(|y| img.at(n / 2, y)[0]);
+    assert!(mid.fold(1.0, f32::min) > 0.15, "the rib is whole");
 }

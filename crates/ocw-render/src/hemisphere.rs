@@ -24,14 +24,24 @@
 //! - **The night brightness** (`display.night_brightness`) stays the least
 //!   light from below as from above.
 //!
-//! [`Sources`] is the one place the sky's and the ground's light come in:
-//! the sky model (L1) or the light grid (GI3) can fill it instead.
+//! **Riders, bikes, vehicles, animals, aircraft** and whatever else has
+//! Bevy's own material or a shader built on it do not go through `lit`. For
+//! them Bevy's one ambient function (`pbr_ambient.wesl`, our version of it)
+//! does the same ([`Hemisphere::factor_free`]), with the same values in the
+//! globals every view binds ([`scene_globals`]): no material, binding,
+//! pipeline or draw call more, and a rider in the workshop, whose camera has
+//! an ambient light of its own, keeps the workshop's light.
+//!
+//! [`Sources`] is the one place the sky's and the ground's light come in.
+//! Near the rider the light grid ([`crate::light_grid`]) takes its place,
+//! where it is on.
 //!
 //! `light.hemisphere off` is the flat light of before, for comparisons.
 
 use std::f32::consts::PI;
 
 use bevy::prelude::*;
+use bevy::render::globals::{SCENE_GLOBALS, SceneGlobals};
 use ocw_sky::season::Ramp;
 use ocw_world::light::columns::GroundKind;
 use ocw_world::light::weather::{SurfaceWeather, linear};
@@ -39,6 +49,7 @@ use ocw_world::looks::ground_map::SatelliteMap;
 use ocw_world::package::{Tile, WorldPackage};
 
 use crate::RideView;
+use crate::terrain_shadow::{ShadowWindow, TerrainShadowMap};
 use crate::world_globals::WorldGlobals;
 
 /// How much of the twilight's blue the day's clear sky has: the light of
@@ -149,8 +160,18 @@ impl Hemisphere {
     /// there (`terrain_shadow::sky_light` in the shader).
     pub fn factor(&self, up: f32, sun: f32) -> Vec3 {
         let own_shade = 1.0 - OWN_SHADE * (-up).clamp(0.0, 1.0);
-        let below = self.ground + self.sun * sun * own_shade;
-        below.lerp(self.sky, 0.5 * up + 0.5)
+        self.lit(up, sun * own_shade)
+    }
+
+    /// [`Self::factor`] for a small thing that stands free (a rider, a
+    /// car): it shades next to nothing of the ground that lights it, so
+    /// without [`OWN_SHADE`] (`pbr_ambient::sky_light` in the shader).
+    pub fn factor_free(&self, up: f32, sun: f32) -> Vec3 {
+        self.lit(up, sun)
+    }
+
+    fn lit(&self, up: f32, sun: f32) -> Vec3 {
+        (self.ground + self.sun * sun).lerp(self.sky, 0.5 * up + 0.5)
     }
 }
 
@@ -377,6 +398,9 @@ impl Mean {
 pub struct HemisphereLight {
     /// `light.hemisphere off`.
     pub off: bool,
+    /// `light.hemisphere world`: the riders, vehicles and other free things
+    /// keep the flat light, as before they had this one.
+    pub world_only: bool,
     /// Written by the sky ([`crate::sky`]); `None`: no sky state, the flat
     /// light.
     pub sources: Option<Sources>,
@@ -453,6 +477,71 @@ pub(crate) fn update(
     }
 }
 
+/// What `pbr_ambient.wesl` reads (`globals.scene`): the sky's light (w: 1
+/// on), the ground's, the sun's on the ground; the mountains' shadow around
+/// the rider ([`ShadowWindow`]: its first node's x, z, 1 / the cell, 1 on),
+/// then its nodes, two in a vector.
+pub fn scene_globals(world: &WorldGlobals, shadow: Option<&ShadowWindow>) -> SceneGlobals {
+    let mut out = [Vec4::ZERO; SCENE_GLOBALS];
+    out[0] = world.sky_light.truncate().extend(1.0);
+    out[1] = world.ground_light;
+    out[2] = world.ground_sun;
+    if let Some(s) = shadow {
+        out[3] = Vec4::new(s.origin.x, s.origin.y, 1.0 / s.cell_m, 1.0);
+        for (v, two) in out[4..].iter_mut().zip(s.nodes.chunks(2)) {
+            let [a, b] = [two[0], two.get(1).copied().unwrap_or_default()];
+            *v = Vec4::new(a[0], a[1], b[0], b[1]);
+        }
+    }
+    SceneGlobals(out)
+}
+
+/// Hands the frame's light to the plain materials (after the world globals
+/// have it and the shadow's transform).
+pub(crate) fn share(
+    view: Option<Res<RideView>>,
+    world: Res<WorldGlobals>,
+    map: Res<TerrainShadowMap>,
+    light: Res<HemisphereLight>,
+    mut scene: ResMut<SceneGlobals>,
+) {
+    if light.world_only {
+        scene.set_if_neq(SceneGlobals::default());
+        return;
+    }
+    let window = view
+        .as_deref()
+        .and_then(crate::package::rider_position)
+        .and_then(|p| map.window(p));
+    scene.set_if_neq(scene_globals(&world, window.as_ref()));
+}
+
+/// The module of Bevy's ambient light.
+const BEVY_AMBIENT: &str = "bevy_pbr::render::pbr_ambient";
+
+/// Puts `pbr_ambient.wesl` in the place of Bevy's own, in the frame Bevy's
+/// arrives and before the renderer has seen it. (Not in the embedded files
+/// as the sky's shader: Bevy starts loading this one while its plugins are
+/// built, so which one is read would be a race.)
+pub(crate) fn replace_bevys_ambient_light(app: &mut App) {
+    app.init_resource::<SceneGlobals>()
+        .add_systems(PostUpdate, take_over.before(bevy::asset::AssetEventSystems));
+}
+
+fn take_over(shaders: Option<ResMut<Assets<Shader>>>, mut done: Local<bool>) {
+    let Some(mut shaders) = shaders.filter(|_| !*done) else {
+        return;
+    };
+    let bevys = shaders
+        .iter()
+        .find(|(_, s)| crate::shader_ready::registers(s, BEVY_AMBIENT))
+        .map(|(id, s)| (id, s.path.clone()));
+    if let Some((id, path)) = bevys {
+        let ours = Shader::from_wesl(include_str!("pbr_ambient.wesl"), path);
+        *done = shaders.insert(id, ours).is_ok();
+    }
+}
+
 pub(crate) fn register(app: &mut App) {
     use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
     app.init_resource::<HemisphereLight>()
@@ -460,18 +549,23 @@ pub(crate) fn register(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         clap::Command::new("light.hemisphere")
-            .about("The ambient light from the sky above and the ground below (spec 4.6.7): on (default) or off (the same from everywhere, for comparisons); without arguments: what it is now")
-            .arg(clap::Arg::new("state").value_parser(["on", "off"])),
+            .about("The ambient light from the sky above and the ground below (spec 4.6.7): on (default), off (the same from everywhere) or world (riders, vehicles and the like as with off), for comparisons; without arguments: what it is now")
+            .arg(clap::Arg::new("state").value_parser(["on", "off", "world"])),
         |world, m| {
             let mut light = world.resource_mut::<HemisphereLight>();
             if let Some(s) = m.get_one::<String>("state") {
                 light.off = s == "off";
+                light.world_only = s == "world";
             }
             let (h, g) = (light.now(), light.ground);
             let rgb = |c: Vec3| format!("{:.2} {:.2} {:.2}", c.x, c.y, c.z);
             Ok(format!(
                 "hemisphere light {}: facing up {}, sideways {}, down {} of the flat light; ground {} (linear), {:.0} % under trees",
-                if light.off { "off" } else { "on" },
+                match (light.off, light.world_only) {
+                    (true, _) => "off",
+                    (_, true) => "on for the world only",
+                    _ => "on",
+                },
                 rgb(h.factor(1.0, 1.0)),
                 rgb(h.factor(0.0, 1.0)),
                 rgb(h.factor(-1.0, 1.0)),
@@ -484,4 +578,4 @@ pub(crate) fn register(app: &mut App) {
 
 #[cfg(test)]
 #[path = "hemisphere/tests.rs"]
-mod tests;
+pub(crate) mod tests;

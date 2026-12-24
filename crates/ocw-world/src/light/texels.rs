@@ -102,6 +102,72 @@ impl Layout {
     }
 }
 
+/// A box of the texture that changed, to be written as it is: texels and
+/// the place of the first one, along x, height, z.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Patch {
+    pub at: [u32; 3],
+    pub size: [u32; 3],
+    pub texels: Vec<u32>,
+}
+
+/// What changed since it was last asked: per level and slice (z) the span of
+/// x from the first to behind the last.
+#[derive(Debug, Clone)]
+pub(crate) struct Dirty(Vec<Vec<[u32; 2]>>);
+
+const CLEAN: [u32; 2] = [u32::MAX, 0];
+
+impl Dirty {
+    /// Everything: the texture on the card may hold anything.
+    pub fn all(l: &Layout) -> Self {
+        let slices = vec![[0, l.probes[0]]; l.probes[2] as usize];
+        Self(vec![slices; l.levels as usize])
+    }
+
+    #[inline(always)]
+    pub fn add(&mut self, level: usize, cell: [u32; 3]) {
+        let s = &mut self.0[level][cell[2] as usize];
+        *s = [s[0].min(cell[0]), s[1].max(cell[0] + 1)];
+    }
+
+    /// The boxes, and nothing is dirty any more. A box is a level's whole
+    /// height over neighbouring slices.
+    pub fn take(&mut self, l: &Layout, texels: &[u32]) -> Vec<Patch> {
+        let [w, h, _] = l.size();
+        let rows = 6 * l.band();
+        let mut out = Vec::new();
+        for (level, slices) in self.0.iter_mut().enumerate() {
+            let mut z = 0;
+            for run in slices.chunk_by_mut(|a, b| (*a == CLEAN) == (*b == CLEAN)) {
+                let (from, n) = (z, run.len() as u32);
+                z += n;
+                if run[0] == CLEAN {
+                    continue;
+                }
+                let [x0, x1] = run
+                    .iter()
+                    .fold(CLEAN, |a, s| [a[0].min(s[0]), a[1].max(s[1])]);
+                run.fill(CLEAN);
+                let row = level as u32 * rows;
+                let mut cut = Vec::with_capacity(((x1 - x0) * rows * n) as usize);
+                for z in from..from + n {
+                    for y in row..row + rows {
+                        let line = ((z * h + y) * w) as usize;
+                        cut.extend_from_slice(&texels[line + x0 as usize..line + x1 as usize]);
+                    }
+                }
+                out.push(Patch {
+                    at: [x0, row, from],
+                    size: [x1 - x0, rows, n],
+                    texels: cut,
+                });
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,13 +14,15 @@
 //! beech copper, maple yellow and orange, larch gold, ash dull yellow-green.
 //! Vertex `uv.x` is the height above the foot: the tree material sways with
 //! it in the wind (spec §14 Phase 9 S4); `uv.y` is the place on the bark
-//! ([`crate::bark::encode`]), 0 on everything that has none.
+//! ([`crate::bark::encode`]) or the crown's leaf pattern ([`crate::crowns`]),
+//! 0 on everything that has none.
 
 use bevy::prelude::*;
 use ocw_sky::season::{LeafType, SeasonDay, Timing};
 use ocw_world::flora::Species;
 
 use crate::bark::Wrap;
+use crate::crowns::{self, Frond};
 use crate::package::MeshArrays;
 use ocw_world::looks::colour::{lin3, mix3, shade3};
 /// The looks of the species (pure, shared with the light geometry).
@@ -267,7 +269,8 @@ fn wood(
 /// A leaf blade (palm frond, banana leaf, agave leaf), both sides: from
 /// `root` along `dir` (horizontal part, unit) rising `up` and drooping by
 /// `droop` (m at the tip, quadratic), `length` long and `width` wide (the
-/// widest at `belly` of its length), in `segs` pieces.
+/// widest at `belly` of its length), in `segs` pieces; `frond`: a palm's,
+/// with its pattern.
 #[allow(clippy::too_many_arguments)]
 pub fn blade(
     m: &mut MeshArrays,
@@ -280,6 +283,7 @@ pub fn blade(
     segs: u32,
     foot_y: f32,
     colour: [f32; 3],
+    frond: Option<Frond>,
 ) {
     let colour = rgba(colour);
     let side = Vec3::Y.cross(dir).normalize_or(Vec3::X);
@@ -291,23 +295,25 @@ pub fn blade(
     // is one vertex (no zero-area triangle there).
     for flip in [false, true] {
         let b = m.positions.len() as u32;
+        let mut along = 0.0;
         for i in 0..=segs {
             let t = i as f32 / segs as f32;
             let c = at(t);
+            if i > 0 {
+                along += c.distance(at((i - 1) as f32 / segs as f32));
+            }
             let tangent = (at((t + 0.01).min(1.0)) - at((t - 0.01).max(0.0))).normalize_or(dir);
             let upper = tangent.cross(side).normalize_or(Vec3::Y);
             let nrm = if flip { upper } else { -upper };
             let w = width * (std::f32::consts::PI * t.powf(0.8)).sin().max(0.0) * 0.5;
             let tip = i == segs;
             let w = w.max(width * 0.05);
-            let points: &[Vec3] = if tip {
-                &[c]
-            } else {
-                &[c - side * w, c + side * w]
-            };
-            for p in points {
+            let points: &[f32] = if tip { &[0.0] } else { &[-w, w] };
+            for across in points {
+                let p = c + side * *across;
                 m.positions.push(p.to_array());
-                m.uvs.push([p.y - foot_y, 0.0]);
+                let code = frond.map_or(0.0, |f| f.code(*across, along));
+                m.uvs.push([p.y - foot_y, code]);
                 m.normals.push(nrm.to_array());
                 m.colors.push(colour);
             }
@@ -410,7 +416,8 @@ pub fn plant(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook, de
             Detail::Near => Wrap::of(sp, at),
             Detail::Far => None,
         };
-        generate_with(m, sp, at, look, detail, wrap.as_ref());
+        let leaves = crowns::layer_of(sp).ok();
+        generate_with(m, sp, at, look, detail, wrap.as_ref(), leaves);
     }
     upper_bark(m, from, sp, at.scale);
 }
@@ -433,12 +440,22 @@ fn upper_bark(m: &mut MeshArrays, from: usize, sp: Species, scale: f32) {
 }
 
 /// The generator of the plants (what the files in
-/// `artwork/3dmodels/flora/` were exported from): without bark.
+/// `artwork/3dmodels/flora/` were exported from): without bark and leaf
+/// patterns.
 pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook, detail: Detail) {
-    generate_with(m, sp, at, look, detail, None);
+    generate_with(m, sp, at, look, detail, None, None);
 }
 
-/// [`generate`] with the bark `wrap` on the plant's wood.
+/// Gives the crown part drawn from vertex `from` on its pattern.
+fn patterned(m: &mut MeshArrays, from: usize, leaves: Option<usize>) {
+    if let Some(layer) = leaves {
+        let code = crowns::code(layer);
+        m.uvs[from..].iter_mut().for_each(|uv| uv[1] = code);
+    }
+}
+
+/// [`generate`] with the bark `wrap` on the plant's wood and the pattern
+/// `leaves` ([`crowns::layer_of`]) on its crown.
 fn generate_with(
     m: &mut MeshArrays,
     sp: Species,
@@ -446,6 +463,7 @@ fn generate_with(
     look: &PlantLook,
     detail: Detail,
     wrap: Option<&Wrap>,
+    leaves: Option<usize>,
 ) {
     use Species::*;
     let s = at.scale;
@@ -459,6 +477,8 @@ fn generate_with(
     let turn = at.turn;
     let foot = base.y;
     let bare = leaf_type(sp) != LeafType::Evergreen && look.leaves < 0.12;
+    // (No leaves on bare twigs.)
+    let leaves = leaves.filter(|_| !bare || look.bloom > 0.3);
     match sp {
         NorwaySpruce | SilverFir | DouglasFir | Larch => {
             let trunk_top = if near { 0.55 * h } else { 0.3 * h };
@@ -476,6 +496,7 @@ fn generate_with(
             let (start, larch_k) = cone_shape(sp, look).unwrap_or((0.1, 1.0));
             let flat_top = sp == SilverFir && at.pick > 0.55;
             let colour = if sp == Larch && bare { twig() } else { crown };
+            let from = m.uvs.len();
             if !near {
                 let top = if flat_top { 0.94 } else { 1.0 };
                 // The flat underside and the cone, each with its own rim.
@@ -489,6 +510,7 @@ fn generate_with(
                     colour,
                     turn,
                 );
+                patterned(m, from, leaves);
                 return;
             }
             let tiers: u32 = match sp {
@@ -524,6 +546,7 @@ fn generate_with(
                     turn + i as f32 * 0.7,
                 );
             }
+            patterned(m, from, leaves);
         }
         ScotsPine | CanaryPine => {
             // A tall bare trunk, the crown of tufts up high.
@@ -540,6 +563,7 @@ fn generate_with(
                 wrap,
             );
             if !near {
+                let from = m.uvs.len();
                 blob(
                     m,
                     base,
@@ -551,6 +575,7 @@ fn generate_with(
                     crown,
                     turn,
                 );
+                patterned(m, from, leaves);
                 return;
             }
             let tufts = if sp == CanaryPine { 9 } else { 5 };
@@ -575,6 +600,7 @@ fn generate_with(
                     bark,
                     wrap,
                 );
+                let from = m.uvs.len();
                 if sp == CanaryPine {
                     // Long hanging needles: a drooping tuft.
                     let rr = r * (0.45 - 0.15 * k);
@@ -608,6 +634,7 @@ fn generate_with(
                         a,
                     );
                 }
+                patterned(m, from, leaves);
             }
         }
         MountainPine | GreenAlder | Tabaiba | Broom => {
@@ -639,6 +666,7 @@ fn generate_with(
             } else {
                 1.0
             };
+            let from = m.uvs.len();
             for i in 0..n {
                 let a = turn + i as f32 * 2.1;
                 let off = if n == 1 { 0.0 } else { 0.45 * r };
@@ -661,6 +689,7 @@ fn generate_with(
                     a,
                 );
             }
+            patterned(m, from, leaves);
         }
         Cardon => {
             let n = if near { 9 } else { 3 };
@@ -724,6 +753,7 @@ fn generate_with(
                     if near { 3 } else { 1 },
                     foot,
                     crown,
+                    None,
                 );
             }
             if near && at.pick > 0.85 {
@@ -785,6 +815,7 @@ fn generate_with(
                     if near { 4 } else { 2 },
                     foot,
                     colour,
+                    leaves.map(|_| Frond::new(s, h01(at.pick, i + 40))),
                 );
             }
             if !slender && near {
@@ -828,6 +859,7 @@ fn generate_with(
                     let tip = mid + (d2 * 0.55 * r + Vec3::Y * 0.2 * h) * s;
                     wood(m, mid, tip, 0.2 * s, 0.14 * s, 4, foot, bark, wrap);
                     // A tuft of stiff blue-green leaves at the tip.
+                    let from = m.uvs.len();
                     blob(
                         m,
                         base,
@@ -839,6 +871,7 @@ fn generate_with(
                         crown,
                         a,
                     );
+                    patterned(m, from, leaves);
                 }
             }
         }
@@ -867,10 +900,11 @@ fn generate_with(
                     2,
                     foot,
                     colour,
+                    None,
                 );
             }
         }
-        _ => broadleaf(m, sp, at, look, detail, crown, bark, wrap),
+        _ => broadleaf(m, sp, at, look, detail, crown, bark, wrap, leaves),
     }
 }
 
@@ -886,6 +920,7 @@ fn broadleaf(
     crown: [f32; 3],
     bark: [f32; 3],
     wrap: Option<&Wrap>,
+    pattern: Option<usize>,
 ) {
     let s = at.scale;
     let base = at.base;
@@ -967,6 +1002,7 @@ fn broadleaf(
         }
         CrownForm::Leaves { size, opacity } => (size, opacity),
     };
+    // (The pattern on leaves only: the haze of twigs above has none.)
     let from = m.colors.len();
     if !near {
         blob(
@@ -980,6 +1016,7 @@ fn broadleaf(
             crown,
             at.turn,
         );
+        patterned(m, from, pattern);
         set_opacity(m, from, opacity);
         return;
     }
@@ -1012,6 +1049,7 @@ fn broadleaf(
             a,
         );
     }
+    patterned(m, from, pattern);
     set_opacity(m, from, opacity);
 }
 

@@ -128,6 +128,9 @@ pub struct MaterialLibrary {
     /// The rider and bike layers (Phase 8 T6; `None`: an older library,
     /// riders and bikes keep their procedural detail only).
     pub gear: Option<GearLayers>,
+    /// The browser's patterns on the tree crowns (`CROWN_IDS`; the desktop
+    /// reads them with the bark, [`crate::bark`]).
+    pub crowns: Option<Handle<Image>>,
     pub credits: Vec<String>,
     pub dir: String,
     /// Whether the orthophoto corridor (spec §14 Phase 8 T7) is drawn with
@@ -225,6 +228,7 @@ impl MaterialLibrary {
                     sizes: std::array::from_fn(|i| l[i].size),
                     means: std::array::from_fn(|i| l[i].mean),
                 }),
+            crowns: None,
             credits: ocw_assets::materials::credits(manifest)
                 .iter()
                 .map(|c| c.line())
@@ -256,10 +260,20 @@ impl MaterialLibrary {
         }
     }
 
+    /// Takes a pack's textures (`normal`: none for the crowns' patterns).
+    pub fn put(&mut self, pack: &str, albedo: Handle<Image>, normal: Option<Handle<Image>>) {
+        if pack == ocw_assets::web_set::CROWN_PACK {
+            self.crowns = Some(albedo);
+        } else if let (Some(slot), Some(normal)) = (self.maps_mut(pack), normal) {
+            *slot = Some(Maps { albedo, normal });
+        }
+    }
+
     /// Every texture gone (their memory with the last material that lets
     /// go of them, [`sync_maps`]); the look stays.
     pub fn drop_maps(&mut self) {
         self.road = None;
+        self.crowns = None;
         self.sets.iter_mut().for_each(|s| s.maps = None);
         if let Some(b) = &mut self.buildings {
             b.maps = None;
@@ -419,7 +433,8 @@ fn load_library(
     };
     let t = std::time::Instant::now();
     // (The plants' pictures: `crate::bark`, where they are drawn.)
-    let own = |m: &Material| m.group != ocw_assets::materials::Group::Plant;
+    use ocw_assets::materials::Group;
+    let own = |m: &Material| !matches!(m.group, Group::Plant | Group::Crown);
     match ocw_assets::materials::load_library_of(&dir, own) {
         Ok(lib) => match library_resource(&lib, &mut images) {
             Ok(res) => {
@@ -805,7 +820,10 @@ mod tests {
         assert!(lib.maps_mut("ground-nowhere").is_none());
         assert!(lib.set_for(None).look_now().textured());
         assert!(lib.road.is_some() && lib.gear.as_ref().unwrap().maps.is_some());
+        lib.put("crowns", Handle::default(), None);
+        assert!(lib.crowns.is_some());
         lib.drop_maps();
+        assert!(lib.crowns.is_none());
         assert!(lib.road.is_none() && lib.buildings.as_ref().unwrap().maps.is_none());
         assert!(!lib.set_for(None).look_now().textured());
     }

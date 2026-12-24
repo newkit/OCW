@@ -85,19 +85,25 @@ pub(crate) fn nearest(eyes: &[Vec3], at: Vec3) -> f32 {
 /// Shows each rebuilt tile whose plants, close trees and ground detail near
 /// the cameras all have their meshes, and despawns its old one (after the
 /// systems that build them, in the same frame).
-#[allow(clippy::too_many_arguments)] // a Bevy system
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system
 pub(crate) fn finish_swaps(
     mut commands: Commands,
     mut streamer: ResMut<TileStreamer>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     children: Query<&Children>,
     plants: Query<(&GlobalTransform, &LazyPlants, Has<Mesh3d>)>,
-    ground: Query<(&GlobalTransform, &LazyGround)>,
+    ground: Query<(
+        &GlobalTransform,
+        &LazyGround,
+        Has<crate::ground_plants::RealPlants>,
+        Has<MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>>,
+    )>,
     close: Option<Res<ClosePlants>>,
     quality: Option<Res<crate::quality::RenderQuality>>,
-    (settings, ground_materials): (
+    (settings, ground_materials, real_plants): (
         Option<Res<GroundDetailSettings>>,
         Option<Res<GroundDetailMaterials>>,
+        Option<Res<crate::ground_plants::GroundPlants>>,
     ),
     headroom: Option<Res<MemoryHeadroom>>,
 ) {
@@ -111,15 +117,21 @@ pub(crate) fn finish_swaps(
         (Some(s), Some(_)) => crate::ground_detail::level(&preset, &s).1,
         _ => 0.0,
     };
+    let plants_m = real_plants.map_or(0.0, |p| p.range(&preset));
     let room = room_for_both(headroom.and_then(|h| h.0), 0);
     let waits = |e: Entity| {
         if let Ok((g, lazy, built)) = plants.get(e) {
-            let d = nearest(&eyes, g.transform_point(lazy.centre));
+            let d = nearest(&eyes, g.translation());
             let wanted = !lazy.capped && lazy.step(d, false) != LazyStep::Keep;
             return wanted && !built || close.as_ref().is_some_and(|c| c.waits(e));
         }
-        if let Ok((g, lazy)) = ground.get(e) {
-            return lazy.built.is_none() && nearest(&eyes, g.translation()) < ground_m;
+        if let Ok((g, lazy, real, plants)) = ground.get(e) {
+            let d = nearest(&eyes, g.translation());
+            return match lazy.built {
+                None => d < ground_m,
+                // Its real plants near the camera (spec 4.6.2).
+                Some(_) => plants && !real && crate::ground_plants::within(d, plants_m),
+            };
         }
         false
     };

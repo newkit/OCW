@@ -98,6 +98,12 @@ pub const BARK_IDS: [&str; 9] = [
     "slender_palm_bark",
 ];
 
+/// Closed crowns' patterns (realism plan TX5), in the order of the
+/// renderer's texture layers; entries of `assets/plants.toml` too. One
+/// picture holds all of a pattern ([`crate::plants::Kind::Pattern`]), so
+/// they have no normals of their own.
+pub const CROWN_IDS: [&str; 3] = ["crown_leaf", "crown_needle", "crown_palm"];
+
 /// Interior materials (spec 14 Phase 4, 4O): the workshop's oak floor. The
 /// renderer draws it from the copy shipped in the binary
 /// ([`crate::oak_floor`]), made from this entry's pinned sources.
@@ -116,6 +122,8 @@ pub enum Group {
     Interior,
     /// Bark ([`BARK_IDS`]).
     Plant,
+    /// Crowns' patterns ([`CROWN_IDS`]).
+    Crown,
 }
 
 /// One pinned source file.
@@ -361,7 +369,8 @@ impl MaterialManifest {
         }
     }
 
-    /// The shipped materials with the shipped plants' ([`BARK_IDS`]): what
+    /// The shipped materials with the shipped plants' ([`BARK_IDS`],
+    /// [`CROWN_IDS`]): what
     /// an app knows before any texture is loaded.
     pub fn shipped() -> Result<Self, Vec<String>> {
         let mut m = Self::parse(SHIPPED)?;
@@ -678,7 +687,8 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
 
 /// [`load_library`] with the textures of the `wanted` materials only: the
 /// app reads the plants' pictures apart, where they are drawn. The manifest
-/// (and so the credits) is whole.
+/// (and so the credits) is whole. The crowns' patterns are never among the
+/// textures ([`load_crowns`]).
 pub fn load_library_of(
     dir: &Path,
     wanted: impl Fn(&Material) -> bool,
@@ -688,34 +698,17 @@ pub fn load_library_of(
     let mut manifest = MaterialManifest::parse(&text)?;
     if let Ok(text) = std::fs::read_to_string(dir.join(PLANT_MANIFEST)) {
         let made = |m: &Material| {
-            dir.join(m.albedo_file()).is_file() && dir.join(m.normal_file()).is_file()
+            dir.join(m.albedo_file()).is_file()
+                && (m.group == Group::Crown || dir.join(m.normal_file()).is_file())
         };
         let plants = PlantManifest::parse(&text)?.materials();
         manifest.materials.extend(plants.into_iter().filter(made));
     }
     let mut errors = Vec::new();
     let mut materials = Vec::new();
-    for m in manifest.materials.iter().filter(|m| wanted(m)) {
-        let load = |name: String,
-                    want: &[crate::ktx2::TexFormat]|
-         -> Result<crate::ktx2::Texture, String> {
-            let bytes = std::fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
-            let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            if !want.contains(&t.format) || t.layers != 1 {
-                return Err(format!("{name}: {:?}, expected {want:?}", t.format));
-            }
-            if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
-                || t.levels.len() as u32 != crate::ktx2::full_chain(TEXTURE_SIZE, TEXTURE_SIZE)
-            {
-                return Err(format!(
-                    "{name}: {} × {} with {} levels, expected {TEXTURE_SIZE}² with a full mip chain",
-                    t.width,
-                    t.height,
-                    t.levels.len()
-                ));
-            }
-            Ok(t)
-        };
+    let drawn = |m: &&Material| m.group != Group::Crown && wanted(m);
+    for m in manifest.materials.iter().filter(drawn) {
+        let load = |name: String, want: &[crate::ktx2::TexFormat]| load_texture(dir, &name, want);
         // BC7; BC3 in a library of before realism plan E1.
         use crate::ktx2::TexFormat::{Bc3Srgb, Bc5, Bc7Srgb};
         let albedo = load(m.albedo_file(), &[Bc7Srgb, Bc3Srgb]);
@@ -745,6 +738,43 @@ pub fn load_library_of(
     } else {
         Err(errors)
     }
+}
+
+/// One texture of a library folder: the wanted format and size.
+fn load_texture(
+    dir: &Path,
+    name: &str,
+    want: &[crate::ktx2::TexFormat],
+) -> Result<crate::ktx2::Texture, String> {
+    let bytes = std::fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+    let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    if !want.contains(&t.format) || t.layers != 1 {
+        return Err(format!("{name}: {:?}, expected {want:?}", t.format));
+    }
+    if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
+        || t.levels.len() as u32 != crate::ktx2::full_chain(TEXTURE_SIZE, TEXTURE_SIZE)
+    {
+        return Err(format!(
+            "{name}: {} × {} with {} levels, expected {TEXTURE_SIZE}² with a full mip chain",
+            t.width,
+            t.height,
+            t.levels.len()
+        ));
+    }
+    Ok(t)
+}
+
+/// The crowns' patterns of a library folder, in [`CROWN_IDS`] order; `None`:
+/// not there (a library of before them).
+pub fn load_crowns(dir: &Path) -> [Option<crate::ktx2::Texture>; CROWN_IDS.len()] {
+    CROWN_IDS.map(|id| {
+        let name = format!("{id}.albedo.ktx2");
+        let t = load_texture(dir, &name, &[crate::ktx2::TexFormat::Bc7Srgb]).ok()?;
+        // (Never a plain picture: its colours would be read as slopes.)
+        t.meta(crate::plants::META_PATTERN)
+            .is_some_and(|v| v == crate::plants::PATTERN_LAYOUT)
+            .then_some(t)
+    })
 }
 
 /// The far colour of a material without a known mean.

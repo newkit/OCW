@@ -343,6 +343,9 @@ fn fragment(
     let fade_end = look.mode.w;
     // The land-use colour the materials stand for (the colour map).
     let colour_map = pbr_input.material.base_color.rgb;
+    // One over the canopy's shade in the ground's colour below: the light
+    // grid's light has that shade already (`terrain_shadow::ambient`).
+    var bare = 1.0;
     if look.mode.x > 0.5 && dist < fade_end {
         let N = normalize(in.world_normal);
         // Splat weights at the cell corners, the lookup warped by noise.
@@ -425,7 +428,8 @@ fn fragment(
             n = n + wi * s.n;
         }
         // The ground under the canopy gets less light (`ground::canopy_shade`).
-        albedo = albedo * mix(1.0, look.tile.y, clamp(wa.z, 0.0, 1.0));
+        let canopy = mix(1.0, look.tile.y, clamp(wa.z, 0.0, 1.0));
+        albedo = albedo * canopy;
         // Top-down projection: texture u = +x, image up (GL green) = -z.
         let strength = look.params.x;
         let nw = normalize(N + strength * terrain_shadow::pattern_back3(vec3<f32>(n.x, 0.0, -n.y) + tri_n));
@@ -433,6 +437,7 @@ fn fragment(
         pbr_input.material.base_color = vec4<f32>(mix(albedo, pbr_input.material.base_color.rgb, t), 1.0);
         pbr_input.material.perceptual_roughness = mix(clamp(rough, 0.3, 1.0), pbr_input.material.perceptual_roughness, t);
         pbr_input.N = normalize(mix(nw, pbr_input.N, t));
+        bare = mix(1.0 / max(canopy, 0.1), 1.0, t);
     }
 
     // The orthophoto corridor near the roads (`ortho::blend`, `ortho::apply`):
@@ -465,6 +470,7 @@ fn fragment(
             let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
             let detail = clamp(dot(base, lw) / max(dot(colour_map, lw), 0.01), 0.4, 2.2);
             pbr_input.material.base_color = vec4<f32>(mix(base, photo * detail, w * b.w), 1.0);
+            bare = mix(bare, 1.0, w * b.w);
         }
     }
 
@@ -490,6 +496,7 @@ fn fragment(
             c = mix(c, vec3<f32>(0.86, 0.89, 0.93), s);
             r = mix(r, 0.6, s);
             film = film * (1.0 - s);
+            bare = mix(bare, 1.0, s);
         }
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = r;
@@ -505,7 +512,7 @@ fn fragment(
     }
 
     var out: FragmentOutput;
-    out.color = wet::lit(pbr_input, film);
+    out.color = wet::lit_bare(pbr_input, film, bare);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

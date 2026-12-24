@@ -31,6 +31,15 @@ pub const BAKE_VERSION: u32 = 1;
 /// KTX2 metadata key of a sheet's covered share, 0 … 1: the texels with a
 /// coverage of at least one half, the same on every level.
 pub const META_COVERAGE: &str = "OCWcoverage";
+/// KTX2 metadata key of a pattern: what its channels hold
+/// ([`PATTERN_LAYOUT`]).
+pub const META_PATTERN: &str = "OCWpattern";
+/// A pattern's one texture, all of it linear (stored in the albedo format):
+/// red the brightness against [`PATTERN_LIGHT`], green and blue the relief's
+/// slope to the right and up (0.5: flat), alpha the roughness.
+pub const PATTERN_LAYOUT: &str = "light right up rough 1";
+/// The mean of a pattern's brightness.
+pub const PATTERN_LIGHT: f32 = 0.30;
 
 /// Who made the pictures without a source.
 pub const OWN_AUTHOR: &str = "Open Cycling World contributors";
@@ -48,7 +57,8 @@ pub enum Kind {
     /// [`SHEET_CELLS`] sprays with coverage in alpha, one to a cell, each
     /// growing up from the middle of its cell's lower edge.
     Sheet,
-    /// Tiles, closed (no holes): the surface of a crown.
+    /// Tiles, closed (no holes): the surface of a crown. Colourless, in one
+    /// texture ([`PATTERN_LAYOUT`]).
     Pattern,
 }
 
@@ -97,6 +107,9 @@ pub enum Recipe {
         /// How far the sprays turn from hanging straight down (degrees).
         turn: f32,
     },
+    /// Drawn: a palm frond's leaflets on both sides of its rib, which runs
+    /// up the middle of the picture; it tiles along the rib.
+    PalmFrond { seed: u64 },
 }
 
 fn one() -> f32 {
@@ -160,8 +173,9 @@ impl Plant {
     }
 
     /// The entry the app's material library shows for it. The files are its
-    /// source's; a drawn picture has none.
-    fn material(&self) -> Material {
+    /// source's; a drawn picture has none. `from`: the plant whose source it
+    /// uses.
+    fn material(&self, from: &Plant) -> Material {
         let s = self.sources.first();
         let file = |role: &str| {
             s.and_then(|s| s.files.get(role))
@@ -172,11 +186,14 @@ impl Plant {
                 })
         };
         let maybe = |role: &str| s.and_then(|s| s.files.get(role)).cloned();
-        let c = self.credit(self);
+        let c = self.credit(from);
         Material {
             id: self.id.clone(),
             name: self.name.clone(),
-            group: Group::Plant,
+            group: match self.kind {
+                Kind::Pattern => Group::Crown,
+                _ => Group::Plant,
+            },
             size_m: self.size_m,
             license: c.licence,
             source: c.source,
@@ -223,8 +240,19 @@ impl Plant {
             Recipe::SpruceSprays { .. } | Recipe::BeechSprays { .. } => {
                 &["albedo", "normal", "alpha", "roughness"]
             }
-            Recipe::Birch { .. } | Recipe::DatePalm { .. } | Recipe::Crown { .. } => &[],
+            Recipe::Birch { .. }
+            | Recipe::DatePalm { .. }
+            | Recipe::PalmFrond { .. }
+            | Recipe::Crown { .. } => &[],
         }
+    }
+
+    /// Drawn by our own code.
+    fn drawn(&self) -> bool {
+        matches!(
+            self.recipe,
+            Recipe::Birch { .. } | Recipe::DatePalm { .. } | Recipe::PalmFrond { .. }
+        )
     }
 }
 
@@ -270,23 +298,43 @@ impl PlantManifest {
         self.plants.iter().find(|p| p.id == id)
     }
 
-    /// The manifest with the shipped packs and their pictures only.
+    /// Whether the picture is in a pack; one that is not is only there to
+    /// make another of it.
+    pub fn packed(&self, p: &Plant) -> bool {
+        self.packs.iter().any(|k| k.plants.contains(&p.id))
+    }
+
+    /// The picture whose source `p` uses.
+    fn origin<'a>(&'a self, p: &'a Plant) -> &'a Plant {
+        match &p.recipe {
+            Recipe::Crown { of, .. } => self.get(of).unwrap_or(p),
+            _ => p,
+        }
+    }
+
+    /// The manifest with the shipped packs and their pictures only (and the
+    /// sheets these are made of).
     pub fn shipped(&self) -> Self {
         let packs: Vec<PlantPack> = self.packs.iter().filter(|p| p.shipped).cloned().collect();
-        let used = |p: &&Plant| packs.iter().any(|k| k.plants.contains(&p.id));
+        let made: Vec<&Plant> = (self.plants.iter())
+            .filter(|p| packs.iter().any(|k| k.plants.contains(&p.id)))
+            .collect();
+        let used = |p: &&Plant| (made.iter()).any(|m| m.id == p.id || self.origin(m).id == p.id);
         Self {
             plants: self.plants.iter().filter(used).cloned().collect(),
             packs,
         }
     }
 
-    /// The shipped barks as entries of the material library, in the order
-    /// of the renderer's layers ([`crate::materials::BARK_IDS`]).
+    /// The shipped barks and patterns as entries of the material library, in
+    /// the order of the renderer's layers ([`crate::materials::BARK_IDS`],
+    /// [`crate::materials::CROWN_IDS`]).
     pub fn materials(&self) -> Vec<Material> {
         crate::materials::BARK_IDS
             .iter()
+            .chain(&crate::materials::CROWN_IDS)
             .filter_map(|id| self.get(id))
-            .map(Plant::material)
+            .map(|p| p.material(self.origin(p)))
             .collect()
     }
 
@@ -325,7 +373,7 @@ impl PlantManifest {
             let kind = match p.recipe {
                 Recipe::Photo { .. } | Recipe::Birch { .. } | Recipe::DatePalm { .. } => Kind::Bark,
                 Recipe::SpruceSprays { .. } | Recipe::BeechSprays { .. } => Kind::Sheet,
-                Recipe::Crown { .. } => Kind::Pattern,
+                Recipe::Crown { .. } | Recipe::PalmFrond { .. } => Kind::Pattern,
             };
             if kind != p.kind {
                 errors.push(format!("{id}: its recipe makes a {kind:?}"));
@@ -340,7 +388,7 @@ impl PlantManifest {
                 errors.push(format!("{id}: {} sources for its recipe", p.sources.len()));
             }
             // Drawn by our own code: the entry says so, with the generator.
-            let own = matches!(p.recipe, Recipe::Birch { .. } | Recipe::DatePalm { .. });
+            let own = p.drawn();
             if p.own_work.as_deref() != own.then_some(OWN_WORK) {
                 errors.push(format!(
                     "{id}: `own_work` is {:?}, not {:?}",
@@ -371,12 +419,9 @@ impl PlantManifest {
 
     /// Credits of the pictures.
     pub fn credits(&self) -> Vec<Credit> {
-        self.plants
-            .iter()
-            .map(|p| match &p.recipe {
-                Recipe::Crown { of, .. } => p.credit(self.get(of).unwrap_or(p)),
-                _ => p.credit(p),
-            })
+        (self.plants.iter())
+            .filter(|p| self.packed(p))
+            .map(|p| p.credit(self.origin(p)))
             .collect()
     }
 }
@@ -423,7 +468,7 @@ fn check_source(id: &str, s: &Source, roles: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::materials::{BARK_IDS, MaterialManifest};
+    use crate::materials::{BARK_IDS, CROWN_IDS, MaterialManifest};
 
     fn shipped() -> PlantManifest {
         PlantManifest::parse(SHIPPED).unwrap()
@@ -455,17 +500,35 @@ mod tests {
             assert_eq!(n, 1, "{sp}");
         }
         assert!(m.plants.iter().all(|p| p.mean.is_some()));
-        // The barks are the renderer's layers, and only they are shipped.
-        let ids = |m: &PlantManifest| m.plants.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&m.shipped()), BARK_IDS);
-        assert_eq!(m.shipped().web_packs()[0].materials, BARK_IDS);
+        // The barks and the crowns' patterns are the renderer's layers, and
+        // only they are shipped; the sheets the patterns are made of come
+        // along, but are no pictures of their own there.
+        let shipped = m.shipped();
+        let made: Vec<_> = (shipped.plants.iter())
+            .filter(|p| shipped.packed(p))
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(made, [&BARK_IDS[..], &CROWN_IDS].concat());
+        assert_eq!(shipped.plants.len(), made.len() + 2);
+        assert_eq!(PlantManifest::parse(&shipped.to_toml()).unwrap(), shipped);
+        assert_eq!(shipped.credits().len(), made.len());
+        assert_eq!(shipped.web_packs()[0].materials, BARK_IDS);
+        assert_eq!(shipped.web_packs()[1], crate::web_set::crown_pack());
+        for id in CROWN_IDS {
+            let p = m.get(id).unwrap();
+            assert_eq!(p.kind, Kind::Pattern);
+            let mean = p.mean.unwrap();
+            assert!(mean.iter().all(|v| (v - PATTERN_LIGHT).abs() < 0.002));
+        }
         let all = MaterialManifest::shipped().unwrap();
+        let leaf = all.get("crown_leaf").unwrap();
+        assert!(leaf.group == Group::Crown && leaf.title == "Leaf Set 024");
         for id in BARK_IDS {
             let x = all.get(id).unwrap();
             assert!(x.group == Group::Plant && x.mean.is_some() && !x.source.is_empty());
         }
         let own = m.credits().into_iter().filter(|c| c.title == "own work");
-        assert!(own.map(|c| c.source).eq([OWN_WORK, OWN_WORK]));
+        assert!(own.map(|c| c.source).eq([OWN_WORK; 3]));
         assert!(OWN_WORK.ends_with(&format!("version {BAKE_VERSION}")));
         assert_eq!(m.credits().len(), m.plants.len());
     }

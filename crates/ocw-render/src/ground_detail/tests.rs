@@ -511,6 +511,7 @@ fn autumn_brings_leaves_and_snow_covers_the_small_bits() {
         &Params {
             density: 1.0,
             snow: true,
+            ..Params::FULL
         },
     );
     assert!(!lying.is_empty());
@@ -528,6 +529,7 @@ fn the_presets_draw_a_share_up_to_their_distance() {
             &Params {
                 density: q.ground_detail,
                 snow: false,
+                ..Params::FULL
             },
         )
         .len() as f32
@@ -558,7 +560,8 @@ fn the_presets_draw_a_share_up_to_their_distance() {
             None,
             &Params {
                 density: 0.0,
-                snow: false
+                snow: false,
+                ..Params::FULL
             }
         )
         .is_empty()
@@ -739,6 +742,7 @@ fn very_few_bits_on_the_road_and_none_where_the_wheels_run() {
     let lying = Params {
         density: 1.0,
         snow: true,
+        ..Params::FULL
     };
     assert!(!bits(&pkg, None, &lying).iter().any(|b| b.road));
 }
@@ -851,7 +855,7 @@ fn the_models_stay_low_poly() {
         assert_eq!(p.colors.len(), p.positions.len(), "{}", k.name());
     }
     // A forest road's 25 m chunk: a few thousand vertices.
-    let (solid, patches) = meshes(&all, Vec3::ZERO);
+    let (solid, patches) = meshes(&all, Vec3::ZERO, false);
     let per_m = (solid.positions.len() + patches.positions.len()) as f32 / 1400.0;
     assert!(per_m < 400.0, "{per_m} vertices per metre of road");
 }

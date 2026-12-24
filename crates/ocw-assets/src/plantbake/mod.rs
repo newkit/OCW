@@ -22,8 +22,8 @@ use crate::fetch::{self, Report};
 use crate::ktx2::{Texture, full_chain};
 use crate::materials::{META_ID, META_MEAN, TEXTURE_SIZE, sha256_hex};
 use crate::plants::{
-    BAKE_VERSION, Kind, META_COVERAGE, PLANT_MANIFEST, Plant, PlantManifest, Recipe, SHEET_CELLS,
-    Source,
+    BAKE_VERSION, Kind, META_COVERAGE, META_PATTERN, PATTERN_LAYOUT, PLANT_MANIFEST, Plant,
+    PlantManifest, Recipe, SHEET_CELLS, Source,
 };
 use crate::web_set::Family;
 
@@ -109,6 +109,7 @@ pub fn paint(
         }
         Recipe::Birch { seed } => bark::birch(DRAWN_PX, size, *seed),
         Recipe::DatePalm { seed } => bark::date_palm(DRAWN_PX, size, *seed),
+        Recipe::PalmFrond { seed } => sprays::palm_frond(DRAWN_PX, size, *seed),
         Recipe::SpruceSprays { seed } => {
             sprays::spruce(&sprays::spruce_twigs(&cutout(p, &files)?)?, size, *seed)
         }
@@ -309,14 +310,30 @@ fn stored_colour(p: &Plane) -> Vec<u8> {
         .collect()
 }
 
+/// A pattern's levels as its one texture holds them
+/// ([`crate::plants::PATTERN_LAYOUT`]).
+pub fn packed(l: &Levels) -> Vec<Plane> {
+    let light = |t: &[f32]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+    (l.colour.iter().zip(&l.normal))
+        .map(|(c, n)| {
+            let mut out = Plane::new(c.width, c.height, 4);
+            let from = c.data.chunks(4).zip(n.data.chunks(3));
+            for (o, (c, n)) in out.data.chunks_mut(4).zip(from) {
+                o.copy_from_slice(&[light(c), 0.5 + 0.5 * n[0], 0.5 + 0.5 * n[1], c[3]]);
+            }
+            out
+        })
+        .collect()
+}
+
 /// A picture as textures of `family`: albedo with roughness or coverage,
-/// and the normals.
+/// and the normals; a pattern is one texture ([`packed`]).
 pub fn textures(
     p: &Plant,
     img: &Img,
     px: u32,
     family: Family,
-) -> Result<(Texture, Texture), String> {
+) -> Result<(Texture, Option<Texture>), String> {
     let l = levels(p.kind, img, px);
     let id = (META_ID.to_owned(), p.id.clone());
     let [r, g, b] = l.mean;
@@ -327,14 +344,19 @@ pub fn textures(
     if let Some(c) = l.coverage {
         meta.push((META_COVERAGE.into(), format!("{c:.4}")));
     }
+    if p.kind == Kind::Pattern {
+        meta.push((META_PATTERN.into(), PATTERN_LAYOUT.into()));
+        let one = convert::encode_levels(&packed(&l), family.albedo(), meta, stored_colour)?;
+        return Ok((one, None));
+    }
     Ok((
         convert::encode_levels(&l.colour, family.albedo(), meta, stored_colour)?,
-        convert::encode_levels(
+        Some(convert::encode_levels(
             &l.normal,
             family.normal(),
             vec![id],
             convert::stored_normals,
-        )?,
+        )?),
     ))
 }
 
@@ -355,6 +377,9 @@ pub fn stamp(m: &PlantManifest, p: &Plant) -> String {
         && let Some(sheet) = m.get(of)
     {
         add(sheet);
+    }
+    if p.kind == Kind::Pattern {
+        s.push_str(&format!("{PATTERN_LAYOUT}\n"));
     }
     s
 }
@@ -378,7 +403,7 @@ pub fn bake(
 ) -> Result<Report, String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut report = Report::default();
-    for p in &m.plants {
+    for p in m.plants.iter().filter(|p| m.packed(p)) {
         if only.is_some_and(|o| !o.contains(&p.id)) {
             continue;
         }
@@ -387,16 +412,23 @@ pub fn bake(
         let (albedo_path, normal_path) = (out.join(p.albedo_file()), out.join(p.normal_file()));
         if std::fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp)
             && albedo_path.is_file()
-            && normal_path.is_file()
+            && (p.kind == Kind::Pattern || normal_path.is_file())
         {
             report.up_to_date.push(p.id.clone());
             continue;
         }
         let img = paint(m, p, cache, &mut report)?;
         let (albedo, normal) = textures(p, &img, TEXTURE_SIZE, Family::Bc)?;
+        // (A pattern's says its brightness; its texels hold slopes too.)
         fetch::check_mean(&p.id, p.mean, crate::materials::mean_of(&albedo))?;
         fetch::write_atomic(&albedo_path, &crate::ktx2::write(&albedo)?)?;
-        fetch::write_atomic(&normal_path, &crate::ktx2::write(&normal)?)?;
+        if let Some(normal) = normal {
+            fetch::write_atomic(&normal_path, &crate::ktx2::write(&normal)?)?;
+        } else if normal_path.is_file() {
+            // (Of a library made before patterns were one texture.)
+            let gone = std::fs::remove_file(&normal_path);
+            gone.map_err(|e| format!("{}: {e}", normal_path.display()))?;
+        }
         fetch::write_atomic(&stamp_path, stamp.as_bytes())?;
         eprintln!(
             "baked {} {}",

@@ -32,7 +32,7 @@ use glam::{IVec3, Vec3};
 use super::columns::{Columns, SolidKind};
 use super::map::LightMap;
 use super::probe::{Measured, Parts, Source, directions};
-use super::texels::{Layout, pack, unpack};
+use super::texels::{Dirty, Layout, Patch, pack, unpack};
 use super::trace::Lighting;
 
 /// The size and the care of a grid.
@@ -78,6 +78,14 @@ impl GridSpec {
         lift: 0.5,
     };
 
+    /// How far a level reaches below and above the rider, in its cells, where
+    /// ever its window is: that follows up to a cell late.
+    pub fn reach(&self) -> [Vec3; 2] {
+        let n = IVec3::from(self.probes).as_vec3();
+        let low = Vec3::new(n.x * 0.5, self.below as f32 + 0.5, n.z * 0.5) - 1.0;
+        [low, n - 3.0 - low]
+    }
+
     fn count(&self) -> usize {
         self.probes.iter().map(|&n| n as usize).product()
     }
@@ -102,7 +110,9 @@ pub const FASTEST: f32 = 0.6;
 const TAKE_OVER_S: f32 = 1.5;
 /// The sources' strength is added up anew from this change on (share).
 const STRENGTH_STEP: f32 = 0.004;
-/// Cells over which a level fades into the next, sideways and up.
+/// Cells over which a level fades into the next, sideways and up, as the
+/// rider moves: nothing jumps when the window does, and a probe new in it
+/// is not seen yet.
 pub const FADE: [f32; 3] = [4.0, 2.0, 4.0];
 /// Probes farther than this many cells above everything are "in the air".
 const NEAR_CELLS: f32 = 1.6;
@@ -305,8 +315,11 @@ pub struct LightGrid {
     // --- What is shown.
     layout: Layout,
     texels: Vec<u32>,
-    /// The slices (z) of the texture written since last asked.
-    dirty: u64,
+    /// Where the texture was written since last asked.
+    dirty: Dirty,
+    /// Where the rider is (map metres): the levels fade out around them, not
+    /// around their window, which moves a whole cell at a time.
+    middle: Vec3,
     mix: f32,
     /// The sky's mean and the key light the shown light was added up with.
     strength: Option<[[f32; 3]; 2]>,
@@ -341,7 +354,7 @@ impl LightGrid {
     /// With the probes moved by `phase` (0 – 1 cells): where the probes are
     /// must not matter.
     pub fn shifted(spec: GridSpec, phase: Vec3) -> Self {
-        assert!(spec.probes[2] <= 64 && spec.probes.iter().all(|&n| n >= 8));
+        assert!(spec.probes.iter().all(|&n| n >= 8));
         let layout = Layout {
             probes: spec.probes.map(|n| n as u32),
             levels: spec.cells.len() as u32,
@@ -373,7 +386,8 @@ impl LightGrid {
             idle: false,
             layout,
             texels: vec![0; layout.texels()],
-            dirty: !0,
+            dirty: Dirty::all(&layout),
+            middle: Vec3::ZERO,
             mix: 0.0,
             strength: None,
             moving: Vec::new(),
@@ -429,6 +443,7 @@ impl LightGrid {
             self.step(map, i, step);
         }
         self.started = true;
+        self.middle = p;
     }
 
     /// Moves level `i` by `step` probes; what is new starts with the light
@@ -507,7 +522,13 @@ impl LightGrid {
             l.min -= turns.as_ivec3() * l.n;
             l.phase += turns * turn - by;
         }
-        self.known.clear();
+        self.middle -= by;
+        // The same squares, counted from the new origin.
+        for (_, x, z, c) in &mut self.known {
+            let side = c.side_m();
+            *x -= (by.x / side).round() as i32;
+            *z -= (by.z / side).round() as i32;
+        }
         self.stale = true;
     }
 
@@ -804,6 +825,12 @@ impl LightGrid {
         }
     }
 
+    /// Whether every probe near something was measured since the start or the
+    /// last jump to another place.
+    pub fn filled(&self) -> bool {
+        self.filled
+    }
+
     /// Whether everything is measured under the present light.
     pub fn settled(&mut self) -> bool {
         if self.stale || self.queue.is_empty() && !self.idle {
@@ -852,7 +879,7 @@ impl LightGrid {
             there &= new == goal;
             self.layout
                 .put(&mut self.texels, i as u32, f as u32, cell, new);
-            self.dirty |= 1 << cell[2];
+            self.dirty.add(i, cell);
         }
         there
     }
@@ -928,6 +955,11 @@ impl LightGrid {
         self.mix
     }
 
+    /// Where the levels fade out around (map metres; [`GridSpec::reach`]).
+    pub fn middle(&self) -> Vec3 {
+        self.middle
+    }
+
     /// The texture's layout.
     pub fn layout(&self) -> Layout {
         self.layout
@@ -938,9 +970,11 @@ impl LightGrid {
         &self.texels
     }
 
-    /// The slices (bit z) written since the last call.
-    pub fn take_dirty(&mut self) -> u64 {
-        std::mem::take(&mut self.dirty)
+    /// The parts of the texture written since the last call (all of it the
+    /// first time). They belong to [`LightGrid::views`] of the same moment:
+    /// a step puts new probes in the place of old ones.
+    pub fn take_patches(&mut self) -> Vec<Patch> {
+        self.dirty.take(&self.layout, &self.texels)
     }
 
     /// The probes of `level` near `p` (at most `cells` away each way) that
@@ -994,8 +1028,9 @@ impl LightGrid {
         let (mut rgb, mut left) = ([0.0f32; 3], 1.0f32);
         for (i, v) in self.views().enumerate() {
             let u = (p + n * (lift * v.cell_m) - v.first) / v.cell_m;
-            let last = Vec3::from(self.spec.probes.map(|n| (n - 1) as f32));
-            let edge = u.min(last - u) / Vec3::from(FADE);
+            let c = (p + n * (lift * v.cell_m) - self.middle) / v.cell_m;
+            let [low, high] = self.spec.reach();
+            let edge = (c + low).min(high - c) / Vec3::from(FADE);
             let w = left * edge.min_element().clamp(0.0, 1.0);
             if w <= 0.0 {
                 continue;

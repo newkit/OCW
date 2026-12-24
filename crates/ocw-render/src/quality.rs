@@ -193,9 +193,32 @@ pub struct QualityPreset {
     /// in place of the basic ones near the camera (`None`: off). Desktop
     /// only ([`close_plants_for`]: never in the browser).
     pub close_plants: Option<ClosePlantLevel>,
+    /// The small plants beside the road are drawn as real plants up to this
+    /// far from the camera (m; spec 4.6.2 *Real plants near the camera*;
+    /// 0: never). Desktop only ([`ground_plants_on`]).
+    pub ground_plants_m: f32,
     /// Bark pictures on trunks and branches near the camera
     /// ([`crate::bark`]; never in the browser).
     pub bark: bool,
+    /// Leaf and needle patterns on the tree crowns ([`crate::crowns`]):
+    /// where they fade to the plain colour (from, to; m); `None`: plain.
+    /// Low draws them in the browser only ([`crown_fade_on`]).
+    pub crown_pattern: Option<[f32; 2]>,
+}
+
+/// The crowns' patterns on a desktop, and on a phone.
+pub const CROWN_FADE_M: [f32; 2] = [110.0, 250.0];
+pub const CROWN_FADE_PHONE_M: [f32; 2] = [40.0, 100.0];
+
+/// Where `preset` fades the crowns' patterns out in the `browser` or on the
+/// desktop. Phones and WebGL 2 run on Low in the browser and draw them; the
+/// desktop's Low is for the weakest cards and stays plain.
+pub fn crown_fade_on(preset: &QualityPreset, browser: bool) -> Option<[f32; 2]> {
+    if preset.level == QualityLevel::Low && !browser {
+        None
+    } else {
+        preset.crown_pattern
+    }
 }
 
 /// How the close plant models are drawn (spec 4.6.1, Q2 and T2): up to
@@ -234,6 +257,12 @@ pub fn close_plants_on(preset: &QualityPreset, wasm: bool) -> Option<ClosePlantL
     if wasm { None } else { preset.close_plants }
 }
 
+/// How far (m) `preset` draws the real ground plants in the browser
+/// (`wasm`: never, their files are not in that build) or on the desktop.
+pub fn ground_plants_on(preset: &QualityPreset, wasm: bool) -> f32 {
+    if wasm { 0.0 } else { preset.ground_plants_m }
+}
+
 impl QualityPreset {
     /// The numbers of `level`.
     pub const fn of(level: QualityLevel) -> Self {
@@ -260,7 +289,9 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
+                ground_plants_m: 15.0,
                 bark: true,
+                crown_pattern: Some(CROWN_FADE_M),
             },
             QualityLevel::Medium => Self {
                 level,
@@ -283,7 +314,9 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_500.0),
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
+                ground_plants_m: 12.0,
                 bark: true,
+                crown_pattern: Some(CROWN_FADE_M),
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -316,7 +349,10 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
+                // (The PC in front of the headset; not measured yet.)
+                crown_pattern: Some([60.0, 150.0]),
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -342,7 +378,9 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
+                crown_pattern: Some(CROWN_FADE_PHONE_M),
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -370,7 +408,9 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_000.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
+                crown_pattern: None,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
             // of 2026-12-09: 5 fps with Low, the far plants 170 MB / 3.7 M
@@ -403,7 +443,9 @@ impl QualityPreset {
                 sun_shadows: false,
                 road_near_m: Some(HEADSET_ROAD_NEAR_M),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
+                crown_pattern: None,
             },
         }
     }
@@ -818,17 +860,20 @@ pub fn far_tree_range(end: Option<f32>) -> VisibilityRange {
     VisibilityRange {
         start_margin: crate::vegetation::NEAR_FADE_M,
         end_margin: 0.85 * end..end,
-        use_aabb: true,
+        use_aabb: false,
     }
 }
 
 /// The visibility range of a chunk's near plants (the detailed models,
-/// vines, field stands): up to `vegetation::NEAR_FADE_M`.
+/// vines, field stands): up to `vegetation::NEAR_FADE_M`. Measured from the
+/// chunk's origin, as the shader's cross-fade is: the near and the far mesh
+/// of a chunk have different middles, and pixels neither of them drew would
+/// be holes.
 pub fn near_tree_range() -> VisibilityRange {
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: crate::vegetation::NEAR_FADE_M,
-        use_aabb: true,
+        use_aabb: false,
     }
 }
 
@@ -838,7 +883,7 @@ pub fn detail_plant_range() -> VisibilityRange {
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: crate::vegetation::DETAIL_FADE_M,
-        use_aabb: true,
+        use_aabb: false,
     }
 }
 

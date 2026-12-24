@@ -351,15 +351,17 @@ mod tests {
         assert!(road.contains(&format!(
             "select({ROAD_ROUGHNESS}, {VERGE_ROUGHNESS}, kind == 2u), wetness)"
         )));
-        for (name, src) in [
-            ("road", road),
-            ("ground", include_str!("ground.wesl")),
-            ("building", include_str!("building.wesl")),
+        let lit = "out.color = wet::lit(pbr_input, film);";
+        for (name, src, lit) in [
+            ("road", road, lit),
+            (
+                "ground",
+                include_str!("ground.wesl"),
+                "out.color = wet::lit_bare(pbr_input, film, bare);",
+            ),
+            ("building", include_str!("building.wesl"), lit),
         ] {
-            assert!(
-                src.contains("out.color = wet::lit(pbr_input, film);"),
-                "{name}"
-            );
+            assert!(src.contains(lit), "{name}");
         }
     }
 

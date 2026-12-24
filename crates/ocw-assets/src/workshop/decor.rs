@@ -1745,6 +1745,7 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
             colors: mesh.s.colours(),
             uvs: mesh.s.uv_list(),
             indices: mesh.s.indices,
+            uvs_b: Vec::new(),
             targets: Vec::new(),
         });
     }

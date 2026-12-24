@@ -319,6 +319,7 @@ impl Plugin for PackagePlugin {
                     crate::vegetation::lazy_plants,
                     crate::close_plants::close_plants,
                     crate::ground_detail::lazy_ground,
+                    crate::ground_plants::ground_plants,
                     crate::tile_swap::finish_swaps,
                 )
                     .chain()
@@ -340,6 +341,7 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        crate::ground_plants::register(app);
         app.add_plugins(crate::tree_path::TreePathPlugin);
         app.init_resource::<crate::close_plants::ClosePlants>()
             .add_systems(
@@ -2007,6 +2009,9 @@ pub(crate) struct TileStreamer {
     /// Loaded tiles to build again (the season or world set changed; the
     /// old meshes stay until the new ones are uploaded).
     stale: HashSet<TileId>,
+    /// The look of each member package now (the light grid's colours,
+    /// [`crate::light_grid`]).
+    pub(crate) looks: Arc<Vec<TileLook>>,
     /// The ride's off-road lines the loaded tiles' stands keep free
     /// ([`ride_lanes`]; world metres x, z).
     lanes: Arc<Vec<Vec<[f64; 2]>>>,
@@ -2566,6 +2571,8 @@ fn stream_tiles(
             )
         })
         .collect();
+    let looks = Arc::new(looks);
+    streamer.looks = looks.clone();
     let look = move |i: usize| looks.get(i).cloned().unwrap_or_default();
     let textured = library.is_some();
     // Packages came or went, the material library arrived or the season
@@ -5234,12 +5241,8 @@ mod tests {
                 )>();
                 q.iter(w)
                     .filter(|(l, _, _)| l.far)
-                    .map(|(l, g, built)| {
-                        (
-                            g.transform_point(l.centre)
-                                .distance(Vec3::new(260.0, 7.0, 50.0)),
-                            built,
-                        )
+                    .map(|(_, g, built)| {
+                        (g.translation().distance(Vec3::new(260.0, 7.0, 50.0)), built)
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .is_some_and(|(_, built)| built)

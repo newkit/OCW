@@ -177,6 +177,11 @@ pub fn draw_close(
             continue;
         }
         let b = m.positions.len() as u32;
+        // The crown's leaves or needles.
+        let pattern = crate::crowns::layer_of(sp)
+            .ok()
+            .filter(|_| is_crown)
+            .map_or(0.0, crate::crowns::code);
         for v in 0..p.positions.len() {
             let q = Vec3::from(p.positions[v]);
             let q = if size < 1.0 {
@@ -189,7 +194,7 @@ pub fn draw_close(
             m.normals.push((rot * Vec3::from(p.normals[v])).to_array());
             let uv = p.uvs.get(v).copied().unwrap_or([q.y, 0.0]);
             let h = if size < 1.0 { q.y } else { uv[0] };
-            m.uvs.push([h * s, 0.0]);
+            m.uvs.push([h * s, pattern]);
             let c = p
                 .colors
                 .get(v)
@@ -417,7 +422,7 @@ pub fn close_plants(
         } else {
             &mut trees
         };
-        let c = g.transform_point(lazy.centre);
+        let c = g.translation();
         // A chunk's trees lie within its half diagonal of its centre.
         if Vec2::new(c.x - eye.x, c.z - eye.z).length() > reach + crate::vegetation::CHUNK_REACH_M {
             continue;

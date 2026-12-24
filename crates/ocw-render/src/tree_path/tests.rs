@@ -628,6 +628,79 @@ fn far_meshes_are_tested_for_long_lines_of_sight_and_bare_crowns() {
     assert_eq!(how(&app, green), (true, None));
 }
 
+/// Through the app's systems: where a chunk's near and far mesh fade into
+/// each other (230 – 310 m) both are on the pipeline that shares the pixels
+/// between them – both were drawn in full, one over the other, although the
+/// text said they cross-fade (found in O4a) –, nearer and farther only one
+/// is seen and it is solid; and the shader does the sharing.
+#[test]
+fn the_near_and_the_far_mesh_cross_fade() {
+    use crate::vegetation::NEAR_FADE_M;
+    let mut app = app();
+    let trees = base(&mut app);
+    // All on one side of the chunk: the two levels are judged from the
+    // chunk's origin all the same, or neither would draw some pixels.
+    let plants = NearPlants {
+        plants: vec![plant(Species::NorwaySpruce, 80.0, 60.0, 1.0)],
+        ..Default::default()
+    };
+    let far_mesh = app
+        .world_mut()
+        .resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
+            let m = TreeArrays::of(plants.build_far());
+            m.components(&mut meshes, trees.clone(), "plants far")
+        });
+    let near = app
+        .world_mut()
+        .spawn((
+            LazyPlants::near(plants, trees.clone()),
+            GlobalTransform::IDENTITY,
+            crate::quality::near_tree_range(),
+        ))
+        .id();
+    let far = app
+        .world_mut()
+        .spawn((
+            FarTrees,
+            far_mesh,
+            MeshMaterial3d(trees.clone()),
+            GlobalTransform::IDENTITY,
+            crate::quality::far_tree_range(None),
+        ))
+        .id();
+    let range = |app: &App, e: Entity| app.world().get::<VisibilityRange>(e).unwrap().clone();
+    let (a, b) = (range(&app, near), range(&app, far));
+    assert!(!a.use_aabb && !b.use_aabb, "one distance for both");
+    assert_eq!(a.end_margin, b.start_margin);
+    let cam = camera(&mut app, Vec3::new(500.0, 2.0, 0.0));
+    let mut shared = 0;
+    // Riding towards it.
+    for d in (0..=500).rev() {
+        let d = d as f32;
+        put(&mut app, cam, Vec3::new(d, 2.0, 0.0));
+        app.update();
+        if app.world().get::<Mesh3d>(near).is_none() {
+            assert!(d > NEAR_FADE_M.end + 15.0, "{d} m: no near mesh yet");
+            continue;
+        }
+        let fades = d > NEAR_FADE_M.start && d < NEAR_FADE_M.end;
+        let (n, f) = (how(&app, near), how(&app, far));
+        if fades {
+            assert!(n.1.is_some(), "{d} m: the near trees by the twin");
+            assert!(!f.0, "{d} m: the far mesh tested whole");
+            shared += 1;
+        } else if d > NEAR_FADE_M.end + 15.0 || (150.0..NEAR_FADE_M.start - 15.0).contains(&d) {
+            assert_eq!((n, f), ((true, None), (true, None)), "{d} m");
+        }
+    }
+    assert_eq!(shared, 79);
+    let src = include_str!("../see_through.wesl");
+    let fragment = &src[src.find("@fragment").unwrap()..];
+    assert!(fragment.contains("visibility_range_dither(in.position, in.visibility_range_dither);"));
+    let vertex = &src[..src.find("@fragment").unwrap()];
+    assert!(vertex.contains("tested = tested || level != 0;"));
+}
+
 /// The rule for a mesh, and the browser's (no split crowns, no feet).
 #[test]
 fn a_mesh_is_drawn_solid_unless_something_in_it_needs_the_test() {

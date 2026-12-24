@@ -7,6 +7,9 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::ground_detail::{GroundDetailMode, GroundDetailSettings, LazyGround};
+use crate::ground_plants::{
+    GroundPlantMaterial, GroundPlantMaterials, GroundPlants, RealPlants, RealPlantsBuild, within,
+};
 use crate::quality::{QualityLevel, QualityPreset, RenderQuality, TileTrees};
 use crate::vegetation::{LazyBuild, LazyPlants};
 
@@ -33,6 +36,15 @@ fn ride(quality: QualityPreset) -> App {
     app.add_plugins((TransformPlugin, bevy::camera::visibility::VisibilityPlugin))
         .insert_resource(RenderQuality(quality))
         .insert_resource(crate::season::SeasonCache::new());
+    // The real plants of the ground detail (without the renderer's plugin).
+    app.init_asset::<GroundPlantMaterial>();
+    let (simple, real) = {
+        let m = app
+            .world_mut()
+            .resource_mut::<Assets<GroundPlantMaterial>>();
+        (m.reserve_handle(), m.reserve_handle())
+    };
+    app.insert_resource(GroundPlantMaterials { simple, real });
     app.world_mut().resource_mut::<GroundDetailSettings>().mode = GroundDetailMode::Full;
     let w = app.world_mut();
     let mut cams = w.query_filtered::<&mut Transform, With<Camera3d>>();
@@ -47,7 +59,11 @@ fn ride(quality: QualityPreset) -> App {
 
 /// Whether no tile, plant or ground chunk is being built or swapped.
 fn idle(app: &mut App) -> bool {
-    if count::<LazyBuild>(app) + count::<crate::ground_detail::GroundBuild>(app) > 0 {
+    if count::<LazyBuild>(app)
+        + count::<crate::ground_detail::GroundBuild>(app)
+        + count::<RealPlantsBuild>(app)
+        > 0
+    {
         return false;
     }
     let (drawn, known) = tiles(app);
@@ -88,7 +104,7 @@ fn drawn(app: &mut App) -> HashMap<Chunk, usize> {
         &InheritedVisibility,
     )>();
     for (g, l, mesh, v) in q.iter(w) {
-        if g.transform_point(l.centre).distance(eye) <= l.show_m {
+        if g.translation().distance(eye) <= l.show_m {
             let kind = if l.far { "far plants" } else { "near plants" };
             add(at(kind, g.translation()), usize::from(mesh && v.get()));
         }
@@ -108,6 +124,29 @@ fn drawn(app: &mut App) -> HashMap<Chunk, usize> {
         if g.translation().distance(eye) <= crate::ground_detail::FULL_LEVEL.1 {
             let on = l.built.is_some() && v.is_some_and(|v| v.get());
             add(at("ground detail", g.translation()), usize::from(on));
+        }
+    }
+    let range = w
+        .resource::<GroundPlants>()
+        .range(&w.resource::<RenderQuality>().0);
+    let mut q = w.query::<(
+        &GlobalTransform,
+        &LazyGround,
+        Option<&RealPlants>,
+        Has<bevy::mesh::MeshTag>,
+        Has<MeshMaterial3d<GroundPlantMaterial>>,
+        Option<&InheritedVisibility>,
+    )>();
+    for (g, l, real, room, solid, v) in q.iter(w) {
+        // The simple bits never make room for plants that are not there.
+        let there = real
+            .and_then(|r| r.child)
+            .is_some_and(|c| w.get::<Mesh3d>(c).is_some());
+        assert!(!room || there, "a chunk without its plants");
+        // (A chunk without a solid mesh has no plants in this season.)
+        if within(g.translation().distance(eye), range) {
+            let on = l.built.is_some() && (real.is_some() || !solid) && v.is_some_and(|v| v.get());
+            add(at("real plants", g.translation()), usize::from(on));
         }
     }
     let state = w.resource::<crate::close_plants::ClosePlants>().clone();
@@ -148,10 +187,8 @@ fn watch(app: &mut App, kinds: &[&str]) -> (Vec<String>, usize) {
         let n = before.iter().filter(|((kind, _), _)| kind == k).count();
         assert!(n > 0, "the scene has no {k}");
     }
-    assert!(
-        before.values().all(|n| *n == 1),
-        "all drawn once before: {before:?}"
-    );
+    let wrong: Vec<_> = before.iter().filter(|(_, n)| **n != 1).collect();
+    assert!(wrong.is_empty(), "all drawn once before: {wrong:?}");
     let old: Vec<(TileId, Entity)> = {
         let s = app.world().resource::<TileStreamer>();
         s.loaded.iter().map(|(id, e)| (*id, *e)).collect()
@@ -167,7 +204,13 @@ fn watch(app: &mut App, kinds: &[&str]) -> (Vec<String>, usize) {
     until(app, "every tile built again", |app| {
         // (Called after each update; the first call sees the old frame.)
         let now = drawn(app);
-        for kind in ["near plants", "far plants", "ground detail", "close tree"] {
+        for kind in [
+            "near plants",
+            "far plants",
+            "ground detail",
+            "real plants",
+            "close tree",
+        ] {
             let bad = |f: &dyn Fn(usize) -> bool| {
                 before
                     .keys()
@@ -213,7 +256,7 @@ fn assert_no_gap(wrong: &[String]) {
 fn a_season_change_never_leaves_a_frame_without_plants() {
     let mut app = ride(QualityPreset::of(QualityLevel::High));
     set_day(&mut app, 6, 21);
-    let mut kinds = vec!["near plants", "far plants", "ground detail"];
+    let mut kinds = vec!["near plants", "far plants", "ground detail", "real plants"];
     if !cfg!(target_arch = "wasm32") {
         kinds.push("close tree");
     }
@@ -372,4 +415,49 @@ fn two_tiles_are_held_only_with_room() {
     assert!(room_for_both(Some(30 * mb), 20 * mb));
     assert!(!room_for_both(Some(10 * mb), 20 * mb));
     assert!(!room_for_both(Some(mb), 0), "the guard's own margin");
+}
+
+/// The real plants come only near the camera, the simple bits make room for
+/// them only once they are there, and `ground_plants off` gives the old
+/// ground detail back: one material, one mesh a chunk, no mark.
+#[test]
+fn real_ground_plants_come_near_the_camera_and_go() {
+    let mut app = ride(QualityPreset::of(QualityLevel::High));
+    let count_chunks = |app: &mut App| {
+        let w = app.world_mut();
+        let mut q = w.query::<(
+            &GlobalTransform,
+            &LazyGround,
+            Has<MeshMaterial3d<GroundPlantMaterial>>,
+            Has<MeshMaterial3d<crate::see_through::SeeThroughMaterial>>,
+            Option<&RealPlants>,
+        )>();
+        let (mut plants, mut trees, mut real) = (0, 0, 0);
+        for (g, _, p, t, r) in q.iter(w) {
+            assert!(!(p && t), "one material a chunk");
+            plants += usize::from(p);
+            trees += usize::from(t);
+            if let Some(r) = r {
+                real += usize::from(r.child.is_some());
+                let d = g.translation().distance(Vec3::new(50.0, 7.0, 50.0));
+                assert!(d < 15.0 + 18.5 + 25.0, "{d} m away");
+            }
+        }
+        (plants, trees, real)
+    };
+    let (plants, trees, real) = count_chunks(&mut app);
+    assert!(plants > real && real > 0, "{plants} chunks, {real} near");
+    assert_eq!(trees, 0);
+    app.world_mut().resource_mut::<GroundPlants>().forced = Some(false);
+    app.update();
+    settle(&mut app);
+    let (plants, trees, real) = count_chunks(&mut app);
+    assert_eq!((plants, real), (0, 0));
+    assert!(trees > 0);
+    let w = app.world_mut();
+    assert_eq!(
+        w.query::<&bevy::mesh::MeshTag>().iter(w).count(),
+        0,
+        "no chunk makes room any more"
+    );
 }

@@ -20,6 +20,27 @@ struct TerrainShadow {
     pattern: vec4<f32>,
 }
 
+// The light grid (`light_grid.wesl`, `light_grid::LightGridUniform`).
+struct LightGrid {
+    // The drawn metres → the grid's (cos, sin, shift x, shift z).
+    frame: vec4<f32>,
+    // rgb: one over the flat ambient light; w: how much the grid counts
+    // (0: not at all).
+    share: vec4<f32>,
+    // rgb: the least light; w: how far off a surface it is read (cells).
+    floor: vec4<f32>,
+    // The probes along x, y, z; w: the levels.
+    size: vec4<f32>,
+    // The rider (the grid's metres), w: the layers of probes below them; the
+    // levels fade out around here.
+    middle: vec4<f32>,
+    // Per level: the first probe's place, w: one over the probes' distance.
+    first: array<vec4<f32>, 3>,
+    // Per level: the first probe's texel (x, row, slice), w: the row where
+    // the level begins.
+    wrap: array<vec4<f32>, 3>,
+}
+
 struct World {
     shadow: TerrainShadow,
     // The weather: x wetness, y puddles, z snow cover, w wind sway.
@@ -54,6 +75,8 @@ struct World {
     // frost lo, hi; 4-8 the cereal and maize calendars (lo, hi pairs);
     // 9 the high pastures' brown ramp a, b, the region's tree line (m).
     season: array<vec4<f32>, 10>,
+    // The light from the probes around the rider.
+    grid: LightGrid,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(120)

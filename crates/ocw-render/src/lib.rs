@@ -25,6 +25,7 @@ pub mod close_plants;
 pub mod colour;
 pub mod completion;
 pub mod console;
+pub mod crowns;
 pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
@@ -44,6 +45,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod ground_plants;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
@@ -59,6 +61,7 @@ pub mod junction_mesh;
 pub mod late;
 pub mod lazy_houses;
 pub mod lazy_scan;
+pub mod light_grid;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
@@ -653,12 +656,18 @@ impl Plugin for OcwRenderPlugins {
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.
         app.add_plugins(world_globals::WorldGlobalsPlugin);
+        // The light around the rider they all read (4.6.6).
+        app.add_plugins(light_grid::LightGridPlugin);
         // What the app holds (`perf memory`, the world-switch tests).
         app.add_plugins(memory::MemoryPlugin);
         app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            (see_through::SeeThroughPlugin, bark::BarkPlugin),
+            (
+                see_through::SeeThroughPlugin,
+                bark::BarkPlugin,
+                crowns::CrownPlugin,
+            ),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,

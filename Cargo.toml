@@ -289,6 +289,11 @@ lto = "thin"
 debug = false
 strip = "debuginfo"
 
+# The light grid's rays (spec 4.6.6) run on the page's one thread: for speed,
+# not for size (built for size it is 2.5 - 3.5 times slower).
+[profile.web-release.package.ocw-world]
+opt-level = 3
+
 # The public preview of the browser app (`make web-preview`, spec §14
 # Phase 10 B8a): the `web-release` profile for the smallest download –
 # opt-level "z", fat LTO and one codegen unit – then wasm-opt -Oz.

@@ -37,8 +37,9 @@ fn main() {
     files.sort();
     files.dedup();
     // The close plant models (spec 4.6.1, T1; Q3: the desktop first, the
-    // browser later if a measurement allows) are not embedded in the
-    // browser build: the library reports them missing there.
+    // browser later if a measurement allows) and the ground plants (4.6.2)
+    // are not embedded in the browser build: the library reports them
+    // missing there.
     let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("out dir"));
     let mut out = format!(
@@ -52,7 +53,7 @@ fn main() {
          pub static FILES: &[(&str, &[u8])] = &[\n",
     );
     for (n, f) in files.iter().enumerate() {
-        if wasm && f.starts_with("flora/close/") {
+        if wasm && (f.starts_with("flora/close/") || f.starts_with("flora/ground/")) {
             continue;
         }
         assert!(

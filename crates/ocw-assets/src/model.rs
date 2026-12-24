@@ -51,6 +51,11 @@ pub struct Primitive {
     /// Texture coordinates (glTF `TEXCOORD_0`); empty: none. The plants
     /// keep the height above the stem base in `u` (the wind sway).
     pub uvs: Vec<[f32; 2]>,
+    /// Picture coordinates (glTF `TEXCOORD_1`); empty: none. The ground
+    /// plants (spec 4.6.2 *Real plants near the camera*) keep them for the
+    /// pictures of a later stage: across the part and along it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uvs_b: Vec<[f32; 2]>,
     /// Morph targets (glTF `targets`, POSITION only): per target the
     /// offset of every vertex; empty: none. The faces' one target is the
     /// face's female end (spec 14 Phase 4, 4S F3; N8: baked on the CPU

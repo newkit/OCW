@@ -1,0 +1,293 @@
+# The real plants beside the road (spec 4.6.2 *Real plants near the camera*,
+# realism plan G1): a meadow, a forest's edge, open heights, Tenerife,
+# autumn, snow and a vineyard at a rider's height, near. The rider stands
+# (0 W), so two builds show the same picture:
+#
+#   OCW_APP=BUILD scripts/render-scenes.sh --scenes scripts/ground-plants-scenes.toml --out OUT
+
+[[scene]]
+name = "meadow"
+description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge with grass and dry stalks in June"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 11.055", "3=camera.orbit 60 10 4.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 58.0
+height_cm = 168.0
+ftp_w = 260
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#ECEFF1"
+kit = "chevrons"
+body_build = "slim"
+skin = 2
+hair = 3
+"""
+
+[[scene]]
+name = "roadside-shrub"
+description = "Liechtenstein, Vaduz - Malbun km 8.3: a small shrub, grass and dry stalks in June"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 8.275", "3=camera.orbit 60 10 4.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+hair = 5
+"""
+
+[[scene]]
+name = "forest-ferns"
+description = "Black Forest, Baden-Baden - Mummelsee km 17: the forest's edge with ferns in July"
+world = "blackforest-north"
+args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 17.355", "3=camera.orbit 45 10 5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+hair = 5
+"""
+
+[[scene]]
+name = "bilberry"
+description = "Liechtenstein, Vaduz - Malbun km 10.6: bilberry at the forest's edge in July"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 10.645", "3=camera.orbit 35 10 4.5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Cem Roller"
+
+[[rider]]
+name = "Cem Roller"
+weight_kg = 74.0
+height_cm = 186.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#7CB342"
+jersey_color = "#1565C0"
+helmet_color = "#212121"
+kit = "chevrons"
+body_build = "slim"
+skin = 4
+hair = 2
+"""
+
+[[scene]]
+name = "meadow-flowers"
+description = "Liechtenstein, Vaduz - Malbun km 7.3: daisies in a meadow verge in July"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 7.305", "3=camera.orbit 60 10 4.5", "4=time 2026-07-05 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-05 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+hair = 5
+"""
+
+[[scene]]
+name = "heights"
+description = "Liechtenstein, Vaduz - Malbun km 13.7 (1600 m): the open heights with heather in bloom at the end of August"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 13.725", "3=camera.orbit 60 10 4.5", "4=time 2026-08-28 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-28 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Cem Roller"
+
+[[rider]]
+name = "Cem Roller"
+weight_kg = 74.0
+height_cm = 186.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#7CB342"
+jersey_color = "#1565C0"
+helmet_color = "#212121"
+kit = "chevrons"
+body_build = "slim"
+skin = 4
+hair = 2
+"""
+
+[[scene]]
+name = "tenerife-dry"
+description = "Tenerife, Buenavista - Masca km 9.6: a dry verge"
+world = "tenerife"
+args = ["--world", "{world}", "--route", "Buenavista - Masca - Santiago del Teide", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 9.55", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 58.0
+height_cm = 168.0
+ftp_w = 260
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#ECEFF1"
+kit = "chevrons"
+body_build = "slim"
+skin = 2
+hair = 3
+"""
+
+[[scene]]
+name = "autumn"
+description = "Black Forest, Baden-Baden - Mummelsee km 17 on 30 October"
+world = "blackforest-north"
+args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 17.355", "3=camera.orbit 45 10 5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+hair = 5
+"""
+
+[[scene]]
+name = "snow"
+description = "Liechtenstein, Vaduz - Malbun km 13.7: heather out of lying snow"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 13.725", "3=camera.orbit 60 10 4.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7"]
+shot = 18
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 58.0
+height_cm = 168.0
+ftp_w = 260
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#ECEFF1"
+kit = "chevrons"
+body_build = "slim"
+skin = 2
+hair = 3
+"""
+
+[[scene]]
+name = "vineyard"
+description = "Black Forest, a road between the Ortenau vineyards in July"
+world = "blackforest-north"
+args = ["--world", "{world}", "--free-ride", "--start", "1780,-60780", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "3=camera.orbit 60 8 5.5", "4=time 2026-07-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-15 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Cem Roller"
+
+[[rider]]
+name = "Cem Roller"
+weight_kg = 74.0
+height_cm = 186.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#7CB342"
+jersey_color = "#1565C0"
+helmet_color = "#212121"
+kit = "chevrons"
+body_build = "slim"
+skin = 4
+hair = 2
+"""
+
+[[scene]]
+name = "ride-verge"
+description = "Liechtenstein, Vaduz - Malbun from km 10.98: a ride past a verge (the change of level, the flash check)"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 10.98", "3=camera.orbit 60 10 4.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
+video = 12
+warmup = 12
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 58.0
+height_cm = 168.0
+ftp_w = 260
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#ECEFF1"
+kit = "chevrons"
+body_build = "slim"
+skin = 2
+hair = 3
+"""

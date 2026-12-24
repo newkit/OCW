@@ -1,0 +1,31 @@
+# What the real plants beside the road cost (spec 4.6.2 *Real plants near the
+# camera*, realism plan G1): a meadow, a forest and a vineyard road, ridden
+# by two builds in turn:
+#
+#   scripts/test-perf.py --scenes scripts/ground-plants-perf.toml --app BUILD …
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "250", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false", "--no-neighbours", "--bots", "0"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "weather clear", "traffic road off", "traffic air off"]
+
+[[scene]]
+name = "gp-meadow"
+description = "A meadow road: Liechtenstein, Vaduz – Malbun from km 11"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--route", "Vaduz - Malbun"]
+cmds = ["teleport 11"]
+
+[[scene]]
+name = "gp-forest"
+description = "A forest road: the Black Forest, Baden-Baden – Mummelsee from km 16"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--route", "Baden-Baden - Mummelsee"]
+cmds = ["teleport 16"]
+
+[[scene]]
+name = "gp-vineyard"
+description = "A road between vineyards: the Ortenau foothills"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--free-ride", "--start", "1780,-60780"]
+cmds = []
