@@ -249,6 +249,51 @@ impl Units {
             Self::Imperial => (m / METRES_PER_FOOT, "ft"),
         }
     }
+
+    /// "12.4 km" / "7.7 mi" with `decimals` decimals.
+    pub fn distance_text(self, m: f64, decimals: usize) -> String {
+        let (v, u) = self.distance(m);
+        format!("{v:.decimals$} {u}")
+    }
+
+    /// "830 m" / "2723 ft": whole, never "-0".
+    pub fn height_text(self, m: f64) -> String {
+        let (v, u) = self.height(m);
+        format!("{} {u}", ocw_core::rounded(v, 0))
+    }
+
+    /// A short way ahead or apart: "350 m" (metric, always metres); in
+    /// imperial feet in 10 ft steps below 0.1 mi ("200 ft"), else miles
+    /// ("0.5 mi").
+    pub fn short_text(self, m: f64) -> String {
+        match self {
+            Self::Metric => format!("{m:.0} m"),
+            Self::Imperial if m.abs() < METRES_PER_MILE / 10.0 => {
+                let (ft, u) = self.height(m);
+                format!("{} {u}", ocw_core::rounded((ft / 10.0).round() * 10.0, 0))
+            }
+            Self::Imperial => self.distance_text(m, 1),
+        }
+    }
+
+    /// A place along a ride: "km 12.4" / "mile 7.7".
+    pub fn marker_text(self, m: f64) -> String {
+        let name = match self {
+            Self::Metric => "km",
+            Self::Imperial => "mile",
+        };
+        format!("{name} {:.1}", self.distance(m).0)
+    }
+
+    /// As [`Units::short_text`], with kilometres from 1000 m on ("350 m",
+    /// "1.4 km").
+    pub fn near_text(self, m: f64) -> String {
+        if self == Self::Metric && m.abs() >= 1000.0 {
+            self.distance_text(m, 1)
+        } else {
+            self.short_text(m)
+        }
+    }
 }
 
 /// Metres in a foot.
@@ -961,12 +1006,13 @@ pub fn profile_bars(profile: &ElevationProfile) -> Vec<Option<ProfileBarView>> {
 
 /// The profile caption: "next 1.5 km  +86 m  -12 m" (climbing and
 /// descending ahead).
-pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64) -> String {
+pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64, units: Units) -> String {
     let (up, down) = profile.ahead_gain_loss();
     format!(
-        "next {:.1} km  +{up:.0} m  {} m",
-        ahead_m / 1000.0,
-        ocw_core::rounded(-down, 0)
+        "next {}  +{}  {}",
+        units.distance_text(ahead_m, 1),
+        units.height_text(up),
+        units.height_text(-down)
     )
 }
 
@@ -1048,6 +1094,7 @@ fn update_profile(
     show: Res<ShowProfile>,
     ahead: Res<LookAhead>,
     layout: Option<Res<crate::hud_fit::HudLayout>>,
+    units: Res<Units>,
     mut chart: Query<
         &mut Node,
         (
@@ -1125,7 +1172,7 @@ fn update_profile(
         }
     }
     if let Ok(mut text) = caption.single_mut() {
-        let line = profile_caption(&profile, spec.ahead_m);
+        let line = profile_caption(&profile, spec.ahead_m, *units);
         if text.0 != line {
             text.0 = line;
         }
@@ -1367,7 +1414,7 @@ fn update_recording(
 }
 
 /// The GPS line: "47.12345° N  9.53210° E  812 m" (5 decimals ≈ 1 m).
-pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
+pub fn gps_line(lat: f64, lon: f64, altitude_m: f64, units: Units) -> String {
     fn coord(v: f64, pos: char, neg: char) -> String {
         // Round first, so a value that rounds to zero shows no "S" / "W".
         let r = (v * 1e5).round() / 1e5;
@@ -1375,10 +1422,10 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
         format!("{:.5}° {h}", r.abs())
     }
     format!(
-        "{}  {}  {} m",
+        "{}  {}  {}",
         coord(lat, 'N', 'S'),
         coord(lon, 'E', 'W'),
-        ocw_core::rounded(altitude_m, 0)
+        units.height_text(altitude_m)
     )
 }
 
@@ -1388,6 +1435,7 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
 /// spec 3.2).
 fn update_gps(
     view: Res<RideView>,
+    units: Res<Units>,
     show: Res<ShowGps>,
     details: Option<Res<HudDetails>>,
     mut shown: ResMut<HudGpsLine>,
@@ -1400,7 +1448,7 @@ fn update_gps(
     let line = view
         .position
         .filter(|_| show.0 && details.is_some_and(|d| d.0))
-        .map(|(lat, lon, alt)| gps_line(lat, lon, alt));
+        .map(|(lat, lon, alt)| gps_line(lat, lon, alt, *units));
     let display = if line.is_some() {
         Display::Flex
     } else {
@@ -1567,10 +1615,10 @@ pub fn flight_line(f: &crate::FlightView, units: Units) -> String {
     let (speed, unit) = units.speed(mps_to_kmh(f.speed_mps));
     let heading = ocw_sim::god::heading_deg(f.yaw);
     format!(
-        "{}  {} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
+        "{}  {}  ({} above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
         if f.leaving { "Landing" } else { "Flying" },
-        ocw_core::rounded(f.pos[1], 0),
-        f.height_m.max(0.0),
+        units.height_text(f.pos[1]),
+        units.height_text(f.height_m.max(0.0)),
         f.scale,
         compass(heading)
     )
@@ -2368,7 +2416,10 @@ mod tests {
         // The top of the climb is the top of the chart.
         let top = bars.iter().flatten().map(|b| b.level).fold(0.0, f64::max);
         assert!(top > 0.95, "{top}");
-        assert_eq!(profile_caption(&p, 1500.0), "next 1.5 km  +40 m  -11 m");
+        assert_eq!(
+            profile_caption(&p, 1500.0, Units::Metric),
+            "next 1.5 km  +40 m  -11 m"
+        );
     }
 
     #[test]
@@ -2398,6 +2449,7 @@ mod tests {
             .insert_resource(RideView::new(ramp()))
             .init_resource::<ShowProfile>()
             .init_resource::<LookAhead>()
+            .init_resource::<Units>()
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, (update_look_ahead, update_profile).chain());
         app.update();
@@ -2436,6 +2488,22 @@ mod tests {
             .0
             .clone();
         assert!(caption.starts_with("next 1.5 km  +23 m"), "{caption}");
+        // Imperial: the drawn caption in miles and feet; metric again after.
+        let drawn = |app: &mut App, units: Units| {
+            app.insert_resource(units);
+            app.update();
+            let w = app.world_mut();
+            w.query_filtered::<&Text, With<ProfileCaption>>()
+                .single(w)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let imperial = drawn(&mut app, Units::Imperial);
+        assert!(imperial.starts_with("next 0.9 mi  +77 ft  "), "{imperial}");
+        assert!(imperial.ends_with(" ft"), "{imperial}");
+        assert_eq!(drawn(&mut app, Units::Metric), caption);
+        let w = app.world_mut();
         let coloured = w
             .query::<(&ProfileBar, &BackgroundColor)>()
             .iter(w)
@@ -2803,6 +2871,7 @@ mod tests {
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
             .init_resource::<HudGpsLine>()
+            .init_resource::<Units>()
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, update_gps);
         app.update();
@@ -2833,6 +2902,13 @@ mod tests {
             state(&mut app),
             (Display::Flex, line.clone(), Some(line.clone()))
         );
+        // The altitude follows the units setting.
+        app.insert_resource(Units::Imperial);
+        app.update();
+        assert_eq!(state(&mut app).1, "47.13996° N  9.52151° E  1493 ft");
+        app.insert_resource(Units::Metric);
+        app.update();
+        assert_eq!(state(&mut app).1, line);
         // hud.gps off hides it, on shows it again.
         app.world_mut().resource_mut::<ShowGps>().0 = false;
         app.update();
@@ -2858,16 +2934,16 @@ mod tests {
     #[test]
     fn gps_line_hemispheres_and_rounding() {
         assert_eq!(
-            super::gps_line(47.123454, 9.532104, 812.4),
+            super::gps_line(47.123454, 9.532104, 812.4, Units::Metric),
             "47.12345° N  9.53210° E  812 m"
         );
         assert_eq!(
-            super::gps_line(-33.856785, -151.215296, -3.6),
+            super::gps_line(-33.856785, -151.215296, -3.6, Units::Metric),
             "33.85679° S  151.21530° W  -4 m"
         );
         // Rounds to zero: no southern / western hemisphere.
         assert_eq!(
-            super::gps_line(-0.000001, -0.000004, 0.0),
+            super::gps_line(-0.000001, -0.000004, 0.0, Units::Metric),
             "0.00000° N  0.00000° E  0 m"
         );
     }

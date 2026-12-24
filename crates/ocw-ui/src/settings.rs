@@ -9,8 +9,10 @@
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
+use ocw_client::gpx_host::GpxHostState;
 use ocw_client::settings::{Kind, SETTINGS, Scope, Settings, Value, applies, def};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
+use ocw_render::hud::Units;
 
 use crate::{Platform, UiPlatform};
 
@@ -173,7 +175,61 @@ impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UserSettings>();
         register_commands(app);
+        app.add_systems(
+            Update,
+            (sync_client_units, sync_menu_units).before(crate::RideViewSet),
+        );
     }
+}
+
+/// The units the HUD shows ([`Units`]) for the texts the client writes
+/// itself (notices, the route's progress, the event, the feed, damage).
+fn sync_client_units(world: &mut World) {
+    let units = units(world);
+    if crate::client(world).is_some_and(|c| c.units() != units)
+        && let Some(mut client) = crate::client_mut(world)
+    {
+        client.set_units(units);
+    }
+}
+
+/// The menus' shared state that words distances of its own.
+fn sync_menu_units(
+    units: Option<Res<Units>>,
+    streamed: Option<ResMut<crate::world_list::StreamedWorldsMenu>>,
+    preview: Option<ResMut<crate::gpx_preview::GpxPreviewMenu>>,
+    host: Option<ResMut<crate::gpx_host::GpxHostMenu>>,
+    calendar: Option<ResMut<crate::calendar::CalendarMenu>>,
+) {
+    let units = units.map_or_else(Units::default, |u| *u);
+    if let Some(mut m) = streamed
+        && (m.0.units != units || m.0.rooms.units != units)
+    {
+        m.0.units = units;
+        m.0.rooms.units = units;
+    }
+    if let Some(mut m) = preview
+        && m.state.preview().is_some_and(|p| p.units != units)
+        && let Some(p) = m.state.preview_mut()
+    {
+        p.units = units;
+    }
+    if let Some(mut m) = host
+        && matches!(&m.0, GpxHostState::Ready(p) if p.units != units)
+        && let GpxHostState::Ready(p) = &mut m.0
+    {
+        p.units = units;
+    }
+    if let Some(mut m) = calendar
+        && m.0.units != units
+    {
+        m.0.units = units;
+    }
+}
+
+/// The units the rider chose (metric without the HUD).
+pub fn units(world: &World) -> Units {
+    world.get_resource::<Units>().copied().unwrap_or_default()
 }
 
 fn platform(world: &World) -> Platform {

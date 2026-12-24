@@ -22,6 +22,7 @@
 //! offset; builds for `wasm32-unknown-unknown`.
 
 use ocw_fit::{Activity, MarkerKind, Record};
+use ocw_render::hud::Units;
 use serde::{Deserialize, Serialize};
 
 /// The file's `format` tag.
@@ -793,22 +794,22 @@ pub fn duration_label(s: u32) -> String {
     }
 }
 
+fn units(imperial: bool) -> Units {
+    if imperial {
+        Units::Imperial
+    } else {
+        Units::Metric
+    }
+}
+
 /// Distance as "42.1 km" (or "26.2 mi").
 pub fn distance_label(m: f64, imperial: bool) -> String {
-    if imperial {
-        format!("{:.1} mi", m / 1609.344)
-    } else {
-        format!("{:.1} km", m / 1000.0)
-    }
+    units(imperial).distance_text(m, 1)
 }
 
 /// Height as "512 m" (or "1680 ft").
 pub fn height_label(m: f64, imperial: bool) -> String {
-    if imperial {
-        format!("{:.0} ft", m / 0.3048)
-    } else {
-        format!("{m:.0} m")
-    }
+    units(imperial).height_text(m)
 }
 
 /// "3 rides, 82.4 km, 3:10:00, 1240 m" (or "no rides").

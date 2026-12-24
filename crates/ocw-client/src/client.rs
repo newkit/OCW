@@ -10,6 +10,7 @@
 //! `PathUpdate`s as corrections; other riders' paths come only from the
 //! server.
 
+use ocw_render::hud::Units;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -201,6 +202,8 @@ struct FreeRide {
 }
 
 pub struct ClientCore {
+    /// The units of the texts for the rider ([`ClientCore::set_units`]).
+    units: Units,
     route: Route,
     free: Option<FreeRide>,
     /// The own weight and the frame's curated profile (spec §2.5).
@@ -622,6 +625,7 @@ impl ClientCore {
             landing_ticks: Default::default(),
             sync: Default::default(),
             zone_frames: None,
+            units: Units::default(),
             route,
         }
     }
@@ -3236,25 +3240,16 @@ impl ClientCore {
             });
         }
         let p = own.route_progress(self.predictor.state().distance)?;
+        let done = self.units.distance(p.done_m).0;
+        let length = self.units.distance_text(p.length_m, 1);
         Some(if p.finished {
             format!("{} (finished)", plan.name)
         } else if !p.on_route {
             format!("{} (off the route)", plan.name)
         } else if plan.is_loop {
-            format!(
-                "{} lap {} {:.1} / {:.1} km",
-                plan.name,
-                p.lap + 1,
-                p.done_m / 1000.0,
-                p.length_m / 1000.0
-            )
+            format!("{} lap {} {done:.1} / {length}", plan.name, p.lap + 1)
         } else {
-            format!(
-                "{} {:.1} / {:.1} km",
-                plan.name,
-                p.done_m / 1000.0,
-                p.length_m / 1000.0
-            )
+            format!("{} {done:.1} / {length}", plan.name)
         })
     }
 
@@ -3302,6 +3297,19 @@ impl ClientCore {
         }
         let len = self.route.length();
         (self.route.is_loop() && len > 0.0).then(|| (d / len).floor().max(0.0) as u32)
+    }
+
+    /// The units of the texts the rider reads (setting `display.units`):
+    /// notices, the route's progress, the event, the feed, the damage.
+    pub fn set_units(&mut self, units: Units) {
+        self.units = units;
+        self.event.units = units;
+        self.collisions.units = units;
+        self.damage.units = units;
+    }
+
+    pub fn units(&self) -> Units {
+        self.units
     }
 
     /// The own rider's weight (kg).
@@ -3372,29 +3380,32 @@ impl ClientCore {
         let round = |m: f64| (m / 10.0).round() * 10.0;
         match own.turnaround_ahead(d) {
             Some((at, TurnReason::Boundary)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "End of region in {:.0} m - install the neighbouring package to ride on",
-                round(at - d)
+                "End of region in {} - install the neighbouring package to ride on",
+                self.units.short_text(round(at - d))
             )),
-            Some((at, TurnReason::Manual)) => Some(format!("U-turn in {:.0} m", round(at - d))),
+            Some((at, TurnReason::Manual)) => Some(format!(
+                "U-turn in {}",
+                self.units.short_text(round(at - d))
+            )),
             // The edge of what is built (spec 4.7.5 W3 (a), E5).
             Some((at, TurnReason::BuiltEdge)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "{BUILT_EDGE_NOTICE} – U-turn in {:.0} m",
-                round(at - d)
+                "{BUILT_EDGE_NOTICE} – U-turn in {}",
+                self.units.short_text(round(at - d))
             )),
             // Offline, at the edge of the tiles on the device (spec 4.7.4).
             Some((at, TurnReason::Uncached)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "End of the cached area in {:.0} m – you are offline",
-                round(at - d)
+                "End of the cached area in {} – you are offline",
+                self.units.short_text(round(at - d))
             )),
             _ => own
                 .dead_end_ahead(d)
                 .filter(|m| *m < DEAD_END_WARNING_M)
-                .map(|m| format!("Dead end in {:.0} m", round(m.max(0.0))))
+                .map(|m| format!("Dead end in {}", self.units.short_text(round(m.max(0.0)))))
                 // A live closure on the way ahead (spec 18E T13): only the
                 // cars are kept off.
                 .or_else(|| {
                     self.live_road
-                        .closure_ahead(own, own.network().fingerprint(), d)
+                        .closure_ahead(own, own.network().fingerprint(), d, self.units)
                 }),
         }
     }
@@ -8532,6 +8543,23 @@ mod tests {
             n.starts_with("End of the built world – not built yet – U-turn in"),
             "{n}"
         );
+        assert!(n.ends_with(" m"), "{n}");
+        // In imperial units the same notice, as the HUD draws it, says
+        // feet or miles.
+        h.client.set_units(Units::Imperial);
+        let mut view = ocw_render::RideView::new(Route::test_loop());
+        crate::view::fill(
+            &mut view,
+            &h.client,
+            h.time_s,
+            0.0,
+            0.0,
+            Default::default(),
+            false,
+        );
+        let drawn = view.notice.unwrap_or_default();
+        assert!(drawn.ends_with(" ft") || drawn.ends_with(" mi"), "{drawn}");
+        h.client.set_units(Units::Metric);
         let mut in_loop = false;
         for _ in 0..800 {
             h.ride(250.0, 0.25);
@@ -8867,6 +8895,10 @@ mod tests {
             "{:?}",
             h.client.route_status()
         );
+        h.client.set_units(Units::Imperial);
+        let status = h.client.route_status().unwrap();
+        assert!(status.starts_with("Grid route 0.0 / 0.7 mi"), "{status}");
+        h.client.set_units(Units::Metric);
         // At vertex 2 the route turns right (south): that is the default.
         let mut saw_route_arrow = false;
         for _ in 0..450 {

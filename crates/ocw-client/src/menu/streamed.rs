@@ -134,7 +134,7 @@ impl StartPick {
     }
 
     /// What the globe's bar says about it.
-    pub fn bar_text(&self) -> String {
+    pub fn bar_text(&self, units: ocw_render::hud::Units) -> String {
         let at = lat_lon_label(self.lat, self.lon);
         match &self.place {
             PickPlace::Built {
@@ -143,7 +143,7 @@ impl StartPick {
                 ..
             } => format!(
                 "{title}: start on {} ({}) - Ride from here",
-                road_label(r),
+                road_label(r, units),
                 at
             ),
             PickPlace::Built { title, .. } => {
@@ -168,14 +168,12 @@ pub fn lat_lon_label(lat: f64, lon: f64) -> String {
 }
 
 /// "Hauptstrasse, 40 m off" ("a road" when it has no name).
-pub fn road_label(r: &RoadNear) -> String {
+pub fn road_label(r: &RoadNear, units: ocw_render::hud::Units) -> String {
     let name = r.name.as_deref().unwrap_or("an unnamed road");
     if r.distance_m < 5.0 {
         name.to_owned()
-    } else if r.distance_m < 1000.0 {
-        format!("{name}, {:.0} m off", r.distance_m)
     } else {
-        format!("{name}, {:.1} km off", r.distance_m / 1000.0)
+        format!("{name}, {} off", units.near_text(r.distance_m))
     }
 }
 
@@ -210,7 +208,7 @@ pub fn pick_rows(p: &StartPick, rooms: &RoomsNow) -> Vec<Row> {
             let mut rows = vec![info_row(
                 START_POINT,
                 Some(match road {
-                    Some(r) => short_label(&road_label(r), 30),
+                    Some(r) => short_label(&road_label(r, rooms.units), 30),
                     None => at,
                 }),
             )];
@@ -246,6 +244,8 @@ pub fn pick_rows(p: &StartPick, rooms: &RoomsNow) -> Vec<Row> {
 /// now filled in).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StreamedWorlds {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     /// The site asked ("ocw-files.newk.it").
     pub host: String,
     pub state: ListState,
@@ -685,7 +685,11 @@ mod tests {
             pick_rows(&known, &Default::default())[0].value.as_deref(),
             Some("Hauptstrasse, 42 m off")
         );
-        assert!(known.bar_text().contains("Hauptstrasse"));
+        assert!(
+            known
+                .bar_text(ocw_render::hud::Units::Metric)
+                .contains("Hauptstrasse")
+        );
         // Paris: not built, no ride row.
         // Its roads known, none near: said, no ride.
         let none = StartPick {
@@ -698,7 +702,10 @@ mod tests {
         let r = pick_rows(&none, &Default::default());
         assert_eq!(r[1].confirm, Some(Activate::Disabled));
         assert!(r[1].value.as_deref().unwrap().contains("no road"));
-        assert!(none.bar_text().contains(NO_ROAD_NEAR));
+        assert!(
+            none.bar_text(ocw_render::hud::Units::Metric)
+                .contains(NO_ROAD_NEAR)
+        );
         let out = StartPick::at(s.worlds(), true, 48.86, 2.35);
         assert_eq!(out.place, PickPlace::NotBuilt);
         assert_eq!(out.ride_line(), None);
@@ -707,7 +714,10 @@ mod tests {
         assert_eq!(r[0].label, NOT_BUILT);
         assert_eq!(r[0].confirm, None);
         assert!(r.iter().all(|r| r.label != RIDE_FROM_HERE));
-        assert!(out.bar_text().starts_with("Not built yet"));
+        assert!(
+            out.bar_text(ocw_render::hud::Units::Metric)
+                .starts_with("Not built yet")
+        );
         // No list (offline, the last list not kept either): cannot tell.
         let unknown = StartPick::at(&[], false, lat, lon);
         assert_eq!(unknown.place, PickPlace::Unknown);
@@ -749,7 +759,10 @@ mod tests {
         let r = pick_rows(&p, &Default::default());
         assert_eq!(r[1].label, RIDE_FROM_HERE);
         assert!(!format!("{r:?}").contains("random"));
-        assert!(!p.bar_text().contains("random"));
+        assert!(
+            !p.bar_text(ocw_render::hud::Units::Metric)
+                .contains("random")
+        );
         assert!(
             page_query_at("", &pkg.spec, Some(StartAt::LatLon(42.5078, 1.5218)))
                 .ends_with("&free=1&at=42.507800,1.521800")

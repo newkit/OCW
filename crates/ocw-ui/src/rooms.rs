@@ -257,7 +257,7 @@ pub fn join(world: &mut World, room: &str, lat: f64, lon: f64) -> Result<String,
     }
     let pick = crate::start_pick::pick_at(world, lat, lon);
     let PickPlace::Built { spec, start, .. } = &pick.place else {
-        return Err(pick.bar_text());
+        return Err(pick.bar_text(crate::settings::units(world)));
     };
     let alone = (spec.clone(), *start);
     let name = {

@@ -190,7 +190,13 @@ impl LiveRoadClient {
     /// The note for a closure on the rider's way ahead: the path from
     /// distance `d` on, within [`CLOSURE_AHEAD_M`] (riders may still ride
     /// it – only the cars are kept off).
-    pub fn closure_ahead(&self, path: &RidePath, graph_hash: u64, d: f64) -> Option<String> {
+    pub fn closure_ahead(
+        &self,
+        path: &RidePath,
+        graph_hash: u64,
+        d: f64,
+        units: ocw_render::hud::Units,
+    ) -> Option<String> {
         let events = self.local(graph_hash, path.network());
         if !events.iter().any(|(e, _)| e.kind == LiveKind::Closed) {
             return None;
@@ -207,7 +213,8 @@ impl LiveRoadClient {
                     format!("Road closed: {road} - no cars here (live traffic data)")
                 } else {
                     format!(
-                        "Road closed ahead: {road} in {m:.0} m - no cars there (live traffic data)"
+                        "Road closed ahead: {road} in {} - no cars there (live traffic data)",
+                        units.short_text(m)
                     )
                 });
             }
@@ -345,17 +352,27 @@ mod tests {
             )
         };
         c.on_update(&closed(Dir::Both));
-        let note = c.closure_ahead(&path, 7, 0.0).expect("told");
+        let note = c
+            .closure_ahead(&path, 7, 0.0, ocw_render::hud::Units::Metric)
+            .expect("told");
         assert!(note.contains("TF-82") && note.contains("ahead"), "{note}");
         assert!(note.contains("1000 m"), "{note}");
         // On it.
-        let on = c.closure_ahead(&path, 7, 1100.0).expect("on it");
+        let on = c
+            .closure_ahead(&path, 7, 1100.0, ocw_render::hud::Units::Metric)
+            .expect("on it");
         assert!(on.starts_with("Road closed: TF-82"), "{on}");
         // The other direction, or another graph: nothing.
         c.on_update(&closed(Dir::Backward));
-        assert!(c.closure_ahead(&path, 7, 0.0).is_none());
+        assert!(
+            c.closure_ahead(&path, 7, 0.0, ocw_render::hud::Units::Metric)
+                .is_none()
+        );
         c.on_update(&closed(Dir::Forward));
-        assert!(c.closure_ahead(&path, 8, 0.0).is_none());
+        assert!(
+            c.closure_ahead(&path, 8, 0.0, ocw_render::hud::Units::Metric)
+                .is_none()
+        );
         // Spec 4.7.5 E1: a server whose graph numbers the edges its own way
         // (keyed road blocks joined in another order) names the edge by
         // its stable id too: the client finds it by the id, whatever the
@@ -366,7 +383,12 @@ mod tests {
         by_id.events[0].edge_id = Some(3);
         c.on_update(&by_id);
         let note = c
-            .closure_ahead(&path, net.fingerprint(), 0.0)
+            .closure_ahead(
+                &path,
+                net.fingerprint(),
+                0.0,
+                ocw_render::hud::Units::Metric,
+            )
             .expect("told by id");
         assert!(note.contains("1000 m"), "{note}");
         assert_eq!(c.events_on(&net)[0].0.edge, 2);

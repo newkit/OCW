@@ -58,6 +58,8 @@ pub const MAP_CAPTION: &str = "";
 /// What the preview shows of a finished import (both apps).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GpxPreview {
+    /// The units of the report.
+    pub units: ocw_render::hud::Units,
     /// The route's name (the GPX track's, edited by the rider).
     pub name: String,
     /// The GPX file's name.
@@ -121,6 +123,7 @@ impl GpxPreview {
             GapChoice::RideOn
         };
         Self {
+            units: Default::default(),
             parts,
             gap,
             name: imp.name.clone(),
@@ -135,7 +138,7 @@ impl GpxPreview {
             // one short line (the page keeps its height; the console's
             // report has the whole cut).
             cut: match &imp.cut {
-                Some(c) if c.parts.len() >= 2 => vec![gap_note(c)],
+                Some(c) if c.parts.len() >= 2 => vec![gap_note(c, ocw_render::hud::Units::Metric)],
                 Some(c) => c.lines(),
                 None => Vec::new(),
             },
@@ -175,16 +178,16 @@ impl GpxPreview {
     /// The report as the page's text.
     pub fn lines(&self) -> Vec<String> {
         let head = format!(
-            "{}, {:.0} m up, {:.0} % on roads; {}",
-            km(self.length_m),
-            self.climb_m,
+            "{}, {} up, {:.0} % on roads; {}",
+            km(self.length_m, self.units),
+            self.units.height_text(self.climb_m),
             self.on_road_pct,
             match self.off_road_parts {
                 0 => "no off-road part.".to_owned(),
                 n => format!(
                     "{n} off-road part{} ({}) in orange.",
                     if n == 1 { "" } else { "s" },
-                    km(self.off_road_m),
+                    km(self.off_road_m, self.units),
                 ),
             }
         );
@@ -231,21 +234,21 @@ impl GpxPreview {
 
 /// What the answer to *After a gap* does, in one line for the preview
 /// (spec 4.7.5 Q5 (c)).
-pub fn gap_note(c: &ocw_world::gpx_import::CoverageCut) -> String {
+pub fn gap_note(c: &ocw_world::gpx_import::CoverageCut, units: ocw_render::hud::Units) -> String {
     match c.choice {
         GapChoice::Part(k) => format!("only part {} of {} is ridden", k + 1, c.parts.len()),
         GapChoice::EndAtGap => format!(
             "the route ends where the track first leaves the built world, after {}",
-            km(c.leaves_at_m)
+            km(c.leaves_at_m, units)
         ),
         GapChoice::RideOn => match c.gaps.iter().find(|g| !g.bridged) {
             Some(g) => format!(
                 "no built road joins the gap after {}: the route ends there",
-                km(g.leaves_at_m)
+                km(g.leaves_at_m, units)
             ),
             None => format!(
                 "the {} not built yet between its parts are ridden on the built roads",
-                km(c.gaps.iter().map(|g| g.length_m()).sum())
+                km(c.gaps.iter().map(|g| g.length_m()).sum(), units)
             ),
         },
     }
@@ -338,7 +341,7 @@ pub fn preview_rows(p: &GpxPreview, typing: Option<&str>, a: &PreviewActions) ->
     }
     rows.push(Row {
         label: a.go_label.clone(),
-        value: Some(route_value(p.length_m, Some(p.climb_m))),
+        value: Some(route_value(p.length_m, Some(p.climb_m), p.units)),
         left: None,
         right: None,
         confirm: Some(a.go.clone()),
@@ -508,14 +511,14 @@ pub fn imported_line(key: &str) -> String {
 }
 
 /// The rider's imported routes: length, climb and *imported*.
-pub fn imported_rows(entries: &[ImportedEntry]) -> Vec<Row> {
+pub fn imported_rows(entries: &[ImportedEntry], units: ocw_render::hud::Units) -> Vec<Row> {
     entries
         .iter()
         .map(|r| Row {
             label: short_label(&r.name, 24),
             value: Some(format!(
                 "{}, imported",
-                route_value(r.length_m, Some(r.climb_m))
+                route_value(r.length_m, Some(r.climb_m), units)
             )),
             left: None,
             right: None,
@@ -541,6 +544,7 @@ mod tests {
 
     fn preview() -> GpxPreview {
         GpxPreview {
+            units: Default::default(),
             name: "Ada's strip ride".into(),
             file: "strip.gpx".into(),
             world: "Liechtenstein made-up strip".into(),
@@ -697,12 +701,15 @@ mod tests {
 
     #[test]
     fn imported_routes_are_listed_and_ride_on_choice() {
-        let r = imported_rows(&[ImportedEntry {
-            key: "adas-strip-ride".into(),
-            name: "Ada's strip ride".into(),
-            length_m: 12_400.0,
-            climb_m: 80.0,
-        }]);
+        let r = imported_rows(
+            &[ImportedEntry {
+                key: "adas-strip-ride".into(),
+                name: "Ada's strip ride".into(),
+                length_m: 12_400.0,
+                climb_m: 80.0,
+            }],
+            ocw_render::hud::Units::Metric,
+        );
         assert_eq!(r[0].value.as_deref(), Some("12.4 km, 80 m up, imported"));
         assert_eq!(
             r[0].confirm,

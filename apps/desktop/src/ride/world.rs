@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::menu::streamed::StreamedWorlds;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use ocw_render::hud::Units;
 use ocw_world::manifest::Attribution;
 use ocw_worldstore::discover::{Status, WorldEntry};
 
@@ -74,15 +75,17 @@ fn ask(label: impl Into<String>, value: impl Into<String>, line: String) -> Row 
 /// Shortens `s` to `max` characters (labels must fit the panel).
 pub use ocw_client::menu::pages::short_label as short;
 
-pub fn km(m: f64) -> String {
-    format!("{:.1} km", m / 1000.0)
+pub fn km(m: f64, units: Units) -> String {
+    units.distance_text(m, 1)
 }
 
 /// "12.4 km, 830 m up".
-pub fn route_value(r: &RouteInfo) -> String {
+pub fn route_value(r: &RouteInfo, units: Units) -> String {
     match r.climb_m {
-        Some(c) if c >= 1.0 => format!("{}, {:.0} m up", km(r.length_m), c),
-        _ => km(r.length_m),
+        Some(c) if c >= 1.0 => {
+            format!("{}, {} up", km(r.length_m, units), units.height_text(c))
+        }
+        _ => km(r.length_m, units),
     }
 }
 
@@ -246,7 +249,7 @@ pub fn rows_with(
                         if r.steps.is_empty() {
                             "streamed".to_string()
                         } else {
-                            km(super::setup::graph_route_length_m(r))
+                            km(super::setup::graph_route_length_m(r), c.units)
                         },
                         RideChoice::World {
                             world: w.spec.clone(),
@@ -585,7 +588,10 @@ pub fn info_text(c: &Catalog, tm: &TimeMachineInfo) -> String {
             }
             line(&mut out, format!("routes: {}", w.routes.len()));
             for r in &w.routes {
-                line(&mut out, format!("  {}: {}", r.name, route_value(r)));
+                line(
+                    &mut out,
+                    format!("  {}: {}", r.name, route_value(r, Units::Metric)),
+                );
             }
         }
     }

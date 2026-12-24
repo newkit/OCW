@@ -37,6 +37,8 @@ pub const MAIN_NAME: &str = "Public ride";
 /// The server's rooms as the menu knows them now.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoomsNow {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     /// The server's join info (`None`: not asked yet, no server, offline).
     pub info: Option<JoinInfo>,
     /// The room of that server ridden in now.
@@ -73,7 +75,7 @@ pub struct FittingRoom {
 impl FittingRoom {
     /// "Sunday ride, 3 riders, 1.2 km" (the room's start from the place);
     /// an older server's room says that the ride starts there.
-    pub fn value(&self) -> String {
+    pub fn value(&self, units: ocw_render::hud::Units) -> String {
         let name = if self.own {
             "your ride".to_owned()
         } else {
@@ -85,7 +87,7 @@ impl FittingRoom {
             Some(1) => ", 1 rider".into(),
             Some(n) => format!(", {n} riders"),
         };
-        let km = distance_label(self.distance_km);
+        let km = distance_label(self.distance_km, units);
         if self.distance_km < 0.05 {
             format!("{name}{riders}, here")
         } else if self.any_start {
@@ -169,7 +171,7 @@ pub fn ride_rows(
     let first = match fitting(rooms, spec, lat, lon) {
         Some(r) => row(
             WITH_OTHERS,
-            r.value(),
+            r.value(rooms.units),
             Activate::Ask(join_line(&r.id, lat, lon)),
         ),
         None => {
@@ -344,7 +346,10 @@ mod tests {
         };
         let r = fitting(&n, EARTH, HERE.0, HERE.1).unwrap();
         assert!(is_main(&r.id));
-        assert_eq!(r.value(), "Public ride, 4 riders, here");
+        assert_eq!(
+            r.value(ocw_render::hud::Units::Metric),
+            "Public ride, 4 riders, here"
+        );
         // Full, or on a route: not.
         for (k, v) in [("full", true.into()), ("route", "Malbun".into())] {
             let mut j = json.clone();
@@ -497,6 +502,9 @@ mod tests {
         n.riding = Some("tuesday".into());
         let r = fitting(&n, EARTH, HERE.0, HERE.1).unwrap();
         assert!(r.own);
-        assert_eq!(r.value(), "your ride, 8 riders, 1.2 km");
+        assert_eq!(
+            r.value(ocw_render::hud::Units::Metric),
+            "your ride, 8 riders, 1.2 km"
+        );
     }
 }

@@ -327,10 +327,14 @@ fn key(
 /// The HUD: the badge and the recording's notice, else the upload's.
 fn hud(
     time: Res<Time>,
-    s: Res<WebStrava>,
+    mut s: ResMut<WebStrava>,
     upload: Res<crate::ui::StravaNotice>,
     mut view: ResMut<RideView>,
+    units: Option<Res<ocw_render::hud::Units>>,
 ) {
+    if let Some(u) = units {
+        s.rec.units = *u;
+    }
     let now = time.elapsed_secs_f64();
     let rec = s.rec.elapsed_s(now);
     let msg = s.rec.notice(now).map(str::to_string).or_else(|| {
