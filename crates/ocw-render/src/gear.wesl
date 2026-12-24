@@ -81,9 +81,9 @@ fn sample_albedo(slot: u32, uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f
 
 fn sample_normal(slot: u32, uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec2<f32> {
 @if(BINDLESS)
-    return maps::normal_xy(textureSampleGrad(bindless_textures_2d_array[gear_indices[slot].normal], bindless_samplers_filtering[gear_indices[slot].albedo_sampler], uv, layer, gx, gy));
+    return maps::lean(textureSampleGrad(bindless_textures_2d_array[gear_indices[slot].normal], bindless_samplers_filtering[gear_indices[slot].albedo_sampler], uv, layer, gx, gy));
 @else
-    return maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, layer, gx, gy));
+    return maps::lean(textureSampleGrad(normal_array, array_sampler, uv, layer, gx, gy));
 }
 
 const KIND_PLAIN: u32 = 0u;
@@ -821,7 +821,7 @@ fn triplanar(lk: GearLook, slot: u32, layer: i32, p: vec3<f32>, nl: vec3<f32>, f
     let ny = sample_normal(slot, uvy, layer, f.l1.xz / size, f.l2.xz / size);
     let nz = sample_normal(slot, uvz, layer, f.l1.xy / size, f.l2.xy / size);
     let a = ax * w.x + ay * w.y + az * w.z;
-    // Slopes of the height per rest metre along each plane's axes.
+    // How the relief leans along each plane's axes (`maps::lean`).
     let g = vec3<f32>(0.0, nx.y, nx.x) * w.x + vec3<f32>(ny.x, 0.0, ny.y) * w.y
         + vec3<f32>(nz.x, nz.y, 0.0) * w.z;
     // Height in units of the repeat: slope × size.

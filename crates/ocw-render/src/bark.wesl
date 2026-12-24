@@ -1,6 +1,5 @@
 // Bark on trunks and branches (spec 4.6.1 *Bark*; `bark.rs` in Rust): where
-// a vertex lies on the bark, from its code in `TEXCOORD_0.y`, and the
-// relief of a picture on a surface.
+// a vertex lies on the bark, from its code in `TEXCOORD_0.y`.
 
 // `bark::encode`.
 const ALONG_STEPS: f32 = 1024.0;
@@ -46,14 +45,3 @@ fn foot(layer: u32, along: f32, light: f32) -> f32 {
     return mix(0.22, 1.0, smoothstep(0.4, 1.7, along + (light - 1.0) * 0.8));
 }
 
-// The normal `n` with the relief `xy` of a picture whose coordinates change
-// by `duv1` / `duv2` (image up = +v) where the place changes by `dp1` /
-// `dp2`: the cotangent frame, as on the houses.
-fn relief(n: vec3<f32>, xy: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
-    return normalize(n + (t * xy.x + b * xy.y) * inv);
-}

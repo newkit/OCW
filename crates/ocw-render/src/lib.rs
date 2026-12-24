@@ -93,6 +93,8 @@ pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod ragdoll;
+#[cfg(test)]
+mod relief;
 pub mod render_counts;
 pub mod riders;
 pub mod road_corners;

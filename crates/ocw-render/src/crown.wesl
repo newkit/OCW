@@ -121,10 +121,11 @@ fn waves(p: vec3<f32>) -> vec4<f32> {
     return out * 90.0;
 }
 
-// The slow change at `p`: xyz how much the surface leans, w how much
-// brighter it is (0 on average, both).
+// The slow change at `p`: xyz how the surface leans, w how much brighter it
+// is (0 on average, both). A bright place is a bulge: its sides lean away
+// from it, against the way it rises.
 fn clump(p: vec3<f32>) -> vec4<f32> {
-    return waves(p / CLUMP_M) * vec4<f32>(vec3<f32>(CLUMP_TILT), CLUMP_LIGHT);
+    return waves(p / CLUMP_M) * vec4<f32>(vec3<f32>(-CLUMP_TILT), CLUMP_LIGHT);
 }
 
 // How much stronger the picture's light and dark is drawn where a pixel is

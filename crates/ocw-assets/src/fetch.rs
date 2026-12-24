@@ -111,8 +111,32 @@ pub fn sources(
     pinned(&m.id, m.archive.as_deref(), &m.files(), cache, report)
 }
 
-/// The bytes of pinned files, by role: URLs, or members of `archive`.
+/// The bytes of pinned files, by role: URLs, or members of `archive`. A
+/// normal map that is not of the library's convention is refused
+/// ([`crate::relief`]).
 pub fn pinned(
+    id: &str,
+    archive: Option<&str>,
+    files: &[(&'static str, &SourceFile)],
+    cache: &Path,
+    report: &mut Report,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let out = unread(id, archive, files, cache, report)?;
+    // The one door every normal map comes through.
+    for (_, f) in files.iter().filter(|(role, _)| *role == "normal") {
+        let bytes = &out
+            .iter()
+            .find(|(role, _)| *role == "normal")
+            .expect("read")
+            .1;
+        let map = convert::decode_image(bytes, 3).map_err(|e| format!("{id} normal: {e}"))?;
+        crate::relief::check(&format!("{id} normal"), &f.file, &map)?;
+    }
+    Ok(out)
+}
+
+/// [`pinned`] without a look at what is in the files.
+pub(crate) fn unread(
     id: &str,
     archive: Option<&str>,
     files: &[(&'static str, &SourceFile)],
