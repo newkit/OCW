@@ -294,7 +294,15 @@ impl Build {
     fn wheel(&mut self, name: &str, parent: &str, centre: Vec3, side: f32, r: f32, w: f32) {
         let far = self.far();
         let p = self.part(name, parent, centre);
-        wheel(p, centre, side, r, w, if far { 6 } else { 12 }, !far);
+        wheel(
+            p,
+            centre,
+            side,
+            r,
+            w,
+            if far { 6 } else { WHEEL_SIDES },
+            !far,
+        );
     }
 
     fn finish(mut self, v: Vehicle) -> Model {
@@ -586,6 +594,10 @@ fn rod(p: &mut Parts, slot: &'static str, a: Vec3, b: Vec3, r: f32, sides: u32) 
     );
 }
 
+/// The sides of a near wheel (12 before its materials, realism plan TX30:
+/// the corners showed on the road).
+const WHEEL_SIDES: u32 = 20;
+
 /// A tyre about the X axis at `centre` (`side`: the outer face's sign of
 /// X), with a hub on the outer face when `hub`.
 fn wheel(p: &mut Parts, centre: Vec3, side: f32, r: f32, w: f32, sides: u32, hub: bool) {
@@ -599,7 +611,13 @@ fn wheel(p: &mut Parts, centre: Vec3, side: f32, r: f32, w: f32, sides: u32, hub
         "tyre",
     );
     if hub {
-        let hub = Lathe::new(centre, axis, Vec3::Y, 8);
+        // (The aircraft's small wheels keep their eight.)
+        let hub = Lathe::new(
+            centre,
+            axis,
+            Vec3::Y,
+            if sides < WHEEL_SIDES { 8 } else { sides },
+        );
         let rh = r * 0.62;
         hub.draw(
             p,
@@ -1010,7 +1028,7 @@ fn van(b: &mut Build) {
                     &upper,
                     face,
                     0.25,
-                    0.257,
+                    0.2522,
                     0.02,
                     0.93,
                     0.004,
@@ -1020,7 +1038,7 @@ fn van(b: &mut Build) {
                     &upper,
                     face,
                     0.47,
-                    0.477,
+                    0.4722,
                     0.02,
                     0.93,
                     0.004,
@@ -1032,8 +1050,8 @@ fn van(b: &mut Build) {
             b.root().slot("trim"),
             &upper,
             REAR,
-            0.497,
-            0.503,
+            0.4975,
+            0.5025,
             0.0,
             0.95,
             0.004,
@@ -1187,7 +1205,7 @@ fn lorry_cab(b: &mut Build, zf: f32, zb: f32, top: f32) -> [Vec3; 8] {
             &cab,
             RIGHT,
             0.5,
-            0.51,
+            0.504,
             0.1,
             0.92,
             lift,
@@ -1196,7 +1214,7 @@ fn lorry_cab(b: &mut Build, zf: f32, zb: f32, top: f32) -> [Vec3; 8] {
             b.root().slot("trim"),
             &cab,
             LEFT,
-            0.49,
+            0.496,
             0.5,
             0.1,
             0.92,
@@ -1655,15 +1673,23 @@ fn motorbike(b: &mut Build) {
     }
     {
         let p = b.on("wheel_front");
-        wheel(p, axle_f, 1.0, 0.31, 0.13, if far { 6 } else { 12 }, !far);
+        wheel(
+            p,
+            axle_f,
+            1.0,
+            0.31,
+            0.13,
+            if far { 6 } else { WHEEL_SIDES },
+            !far,
+        );
         if !far {
-            let hub = Lathe::new(axle_f, -Vec3::X, Vec3::Y, 8);
+            let hub = Lathe::new(axle_f, -Vec3::X, Vec3::Y, WHEEL_SIDES);
             hub.draw(
                 p,
                 &[
                     (0.065, 0.0, 0.0),
-                    (0.065, 0.18, 0.0),
-                    (0.077, 0.15, 0.0),
+                    (0.065, 0.1922, 0.0),
+                    (0.077, 0.1634, 0.0),
                     (0.077, 0.0, 0.0),
                 ],
                 |_, _| "rim",

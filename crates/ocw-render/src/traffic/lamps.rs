@@ -85,6 +85,14 @@ pub const TAG_BRAKE: u32 = 1 << 26;
 pub const TAG_LEFT: u32 = 1 << 27;
 pub const TAG_RIGHT: u32 = 1 << 28;
 pub const TAG_INTERIOR: u32 = 1 << 29;
+/// The vehicle's variant in the tag's highest two bits ([`variant`]).
+pub const VARIANT_SHIFT: u32 = 30;
+
+/// Which of four a vehicle of look seed `look` is: its number plate, its age
+/// (0: old, its paint dull), a lorry's box colour, how dirty it is.
+pub fn variant(look: u32) -> u32 {
+    ocw_sim::traffic::stand::mix(look, 0x7A6) >> 30
+}
 
 /// The instance tag of a vehicle: its paint (sRGB 0xRRGGBB) in the low 24
 /// bits and its lamps above.
@@ -148,8 +156,20 @@ pub enum Role {
     IndicatorRight = 5,
     /// A bus's windows: lit from inside at night.
     Interior = 6,
-    /// Metal (rims, chrome).
+    /// Bare metal (chrome, tanks, the engine).
     Metal = 7,
+    Glass = 8,
+    Tyre = 9,
+    Rim = 10,
+    /// Black plastic: bumpers, grilles, the underside.
+    Trim = 11,
+    Plate = 12,
+    /// A lorry's box or curtains.
+    Cargo = 13,
+    /// A bus's destination.
+    Sign = 14,
+    /// Painted in the model's own colour, not the vehicle's.
+    Coat = 15,
 }
 
 impl Role {
@@ -166,7 +186,14 @@ impl Role {
             "light_indicator" if x < 0.0 => Self::IndicatorLeft,
             "light_indicator" => Self::IndicatorRight,
             "glass" if bus => Self::Interior,
-            "chrome" | "rim" | "metal" => Self::Metal,
+            "glass" => Self::Glass,
+            "chrome" | "metal" => Self::Metal,
+            "rim" => Self::Rim,
+            "tyre" => Self::Tyre,
+            "trim" => Self::Trim,
+            "plate" => Self::Plate,
+            "livery" => Self::Cargo,
+            "body" => Self::Coat,
             _ => Self::Fixed,
         }
     }
@@ -367,7 +394,7 @@ mod tests {
     fn roles_from_slots_and_nodes() {
         assert_eq!(Role::of("body", 0.5, "body", false), Role::Paint);
         assert_eq!(Role::of("livery", 0.5, "livery", true), Role::Paint);
-        assert_eq!(Role::of("body", 0.5, "livery", true), Role::Fixed);
+        assert_eq!(Role::of("body", 0.5, "livery", true), Role::Coat);
         assert_eq!(
             Role::of("light_indicator", -0.8, "body", false),
             Role::IndicatorLeft
@@ -377,9 +404,9 @@ mod tests {
             Role::IndicatorRight
         );
         assert_eq!(Role::of("glass", 0.0, "livery", true), Role::Interior);
-        assert_eq!(Role::of("glass", 0.0, "body", false), Role::Fixed);
+        assert_eq!(Role::of("glass", 0.0, "body", false), Role::Glass);
         assert_eq!(Role::of("light_head", -0.5, "body", false), Role::Head);
-        assert_eq!(Role::of("rim", 0.5, "body", false), Role::Metal);
+        assert_eq!(Role::of("rim", 0.5, "body", false), Role::Rim);
     }
 
     #[test]

@@ -28,37 +28,142 @@
 //!   ([`crate::weather::spray::amount`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
+use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
+use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+    TextureViewDimension,
+};
 use bevy::shader::ShaderRef;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use ocw_assets::model::Model;
 use ocw_sim::traffic::VehicleClass;
 
 use super::lamps::{self, LampScene, LampState, Role};
 use super::lod::{self, Budget, Lod};
 use super::look::{PaletteRegion, VehicleModel, paint};
+use super::sheet::{self, PlateStyle, Sheet};
+use super::skin::{Builder, Dress, box_mesh, cone_mesh};
 use super::{TrafficDebug, VehicleView};
 use crate::RideView;
 use crate::camera::FollowCamera;
+use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use crate::quality::QualityLevel;
+use crate::weather::SceneLight;
 use crate::weather::spray::{SprayMaterial, SprayUniform, amount, plume_mesh};
 
 /// The vehicles' material: the standard PBR one with `vehicle.wesl`.
 pub type VehicleMaterial = ExtendedMaterial<StandardMaterial, VehicleGlow>;
 
-/// The lamps' brightness this frame (one uniform for every vehicle).
+/// What the vehicles' shader needs of this frame and place (one uniform for
+/// every vehicle), their picture sheets ([`super::sheet`]) and how much of
+/// their materials is drawn.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, PartialEq)]
+#[bind_group_data(Dressed)]
 pub struct VehicleGlow {
     /// x headlamps, y brake / tail, z indicators, w interior
     /// (display-referred emission).
     #[uniform(100)]
     pub level: Vec4,
+    /// The drawn sky the paint and the glass mirror (linear, as displayed):
+    /// low, away from the sun; w: how wet the vehicles are.
+    #[uniform(100)]
+    pub sky_away: Vec4,
+    /// Low, towards the sun; w and `sky_high`'s w: the direction to it
+    /// across the ground (x, z).
+    #[uniform(100)]
+    pub sky_sun: Vec4,
+    #[uniform(100)]
+    pub sky_high: Vec4,
+    /// x: the number plates' style ([`sheet::PlateStyle`]).
+    #[uniform(100)]
+    pub place: Vec4,
+    /// Per layer of the sheets ([`sheet::Sheet::scales`]).
+    #[uniform(100)]
+    pub scales: [Vec4; sheet::LAYERS],
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    pub sheet: Option<Handle<Image>>,
+    pub dressed: Dressed,
+}
+
+impl Default for VehicleGlow {
+    fn default() -> Self {
+        let sky = SceneLight::default().fog;
+        Self {
+            level: glow_levels(false),
+            sky_away: sky.extend(0.0),
+            sky_sun: sky.extend(0.0),
+            sky_high: high_sky(sky).extend(1.0),
+            place: Vec4::ZERO,
+            scales: [Vec4::ONE; sheet::LAYERS],
+            sheet: None,
+            dressed: Dressed::Fine,
+        }
+    }
+}
+
+/// How much of the vehicles' materials is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect, Default)]
+pub enum Dressed {
+    /// One flat colour a slot, as before there were materials
+    /// (`traffic.look plain`, for comparisons).
+    Plain,
+    /// The picture sheets, lacquer and glass that mirror the sky, dirt by
+    /// height: Low, phones, the headsets.
+    Simple,
+    /// And dirt in patches, metallic flakes, the inside behind the glass.
+    #[default]
+    Fine,
+}
+
+impl Dressed {
+    /// At a quality level.
+    pub fn at(level: QualityLevel) -> Self {
+        match level {
+            QualityLevel::High | QualityLevel::Medium | QualityLevel::Vr => Self::Fine,
+            QualityLevel::Low | QualityLevel::Quest1 | QualityLevel::Headset => Self::Simple,
+        }
+    }
+}
+
+impl From<&VehicleGlow> for Dressed {
+    fn from(g: &VehicleGlow) -> Self {
+        g.dressed
+    }
+}
+
+/// The sheets' size (texels a side) at a quality level; a browser takes half.
+pub fn sheet_px(level: QualityLevel) -> usize {
+    let px = match level {
+        QualityLevel::High => 1024,
+        QualityLevel::Medium | QualityLevel::Vr => 512,
+        QualityLevel::Low | QualityLevel::Quest1 | QualityLevel::Headset => 256,
+    };
+    if cfg!(target_arch = "wasm32") {
+        (px / 2).max(256)
+    } else {
+        px
+    }
+}
+
+/// The sky overhead from its colour at the horizon, where the drawn one is
+/// not known (the browser): bluer and darker.
+fn high_sky(low: Vec3) -> Vec3 {
+    low * Vec3::new(0.35, 0.52, 0.85)
 }
 
 impl MaterialExtension for VehicleGlow {
@@ -66,6 +171,26 @@ impl MaterialExtension for VehicleGlow {
         ShaderRef::Path(
             AssetPath::from_path_buf(embedded_path!("vehicle.wesl")).with_source("embedded"),
         )
+    }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(f) = descriptor.fragment.as_mut() {
+            let d = key.bind_group_data;
+            for (on, def) in [
+                (d != Dressed::Plain, "VEHICLE_SHEET"),
+                (d == Dressed::Fine, "VEHICLE_FINE"),
+            ] {
+                if on {
+                    f.shader_defs.push(def.into());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -112,8 +237,20 @@ impl Plugin for VehicleModelsPlugin {
             .init_resource::<TrafficDrawStats>()
             .add_systems(
                 PostUpdate,
-                sync_vehicles.before(TransformSystems::Propagate),
-            );
+                (sync_vehicles.before(TransformSystems::Propagate), dress).chain(),
+            )
+            .init_resource::<VehicleLook>()
+            .console_command(ConsoleCommand::new(
+                Permission::User,
+                clap::Command::new("traffic.look")
+                    .about("The road vehicles' materials (spec 18E): full (default) or plain (one flat colour a part, as before them) or none (no vehicles drawn), for comparisons")
+                    .arg(
+                        clap::Arg::new("look")
+                            .value_parser(["full", "plain", "none"])
+                            .help("full | plain | none (without: what it is)"),
+                    ),
+                look_command,
+            ));
     }
 }
 
@@ -165,6 +302,11 @@ struct ModelParts {
 pub struct VehicleAssets {
     models: HashMap<VehicleModel, ModelParts>,
     material: Option<Handle<VehicleMaterial>>,
+    /// What the sheets are drawn from, their size (0: the placeholder) and
+    /// the drawing of others under way.
+    sheets: Arc<Vec<Sheet>>,
+    sheet_px: usize,
+    drawing: Option<(usize, Task<Vec<u8>>)>,
     cone_material: Option<Handle<StandardMaterial>>,
     dot: Option<(
         Handle<Mesh>,
@@ -228,246 +370,14 @@ pub struct VehicleBody {
     pub id: u32,
 }
 
-/// A merged mesh under construction.
-#[derive(Default)]
-struct Builder {
-    pos: Vec<[f32; 3]>,
-    nor: Vec<[f32; 3]>,
-    col: Vec<[f32; 4]>,
-    uv: Vec<[f32; 2]>,
-    idx: Vec<u32>,
-}
-
-impl Builder {
-    fn add(
-        &mut self,
-        p: &ocw_assets::model::Primitive,
-        mat: &ocw_assets::model::Material,
-        xf: bevy::math::Affine3A,
-        shade: f32,
-        paint_slot: &str,
-        bus: bool,
-    ) {
-        let base = self.pos.len() as u32;
-        let painted = mat.name == paint_slot;
-        for (i, v) in p.positions.iter().enumerate() {
-            let w = xf.transform_point3(Vec3::from(*v));
-            self.pos.push(w.to_array());
-            let n = p.normals.get(i).map_or(Vec3::Y, |n| {
-                xf.transform_vector3(Vec3::from(*n)).normalize_or_zero()
-            });
-            self.nor.push(n.to_array());
-            let vc = p
-                .colors
-                .get(i)
-                .map_or([1.0; 4], |c| ocw_assets::model::shaded(*c, shade));
-            let c = if painted {
-                // The tag gives the colour; the vertex keeps the shading.
-                let s = (vc[0] + vc[1] + vc[2]) / 3.0;
-                let m = (mat.color[0] + mat.color[1] + mat.color[2]) / 3.0;
-                let k = if m > 0.02 { (s / m).min(1.5) } else { s };
-                [k, k, k, 1.0]
-            } else {
-                [
-                    vc[0] * mat.color[0],
-                    vc[1] * mat.color[1],
-                    vc[2] * mat.color[2],
-                    1.0,
-                ]
-            };
-            self.col.push(c);
-            let role = Role::of(&mat.name, w.x, paint_slot, bus);
-            self.uv
-                .push([role as u32 as f32, mat.roughness.clamp(0.04, 1.0)]);
-        }
-        self.idx.extend(p.indices.iter().map(|i| i + base));
-    }
-
-    fn quad(&mut self, corners: [Vec3; 4], n: Vec3, role: Role, colour: [f32; 4], rough: f32) {
-        let base = self.pos.len() as u32;
-        for c in corners {
-            self.pos.push(c.to_array());
-            self.nor.push(n.to_array());
-            self.col.push(colour);
-            self.uv.push([role as u32 as f32, rough]);
-        }
-        self.idx
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-
-    fn mesh(self) -> Mesh {
-        let mut m = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.pos);
-        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.nor);
-        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.col);
-        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv);
-        m.insert_indices(Indices::U32(self.idx));
-        m
-    }
-}
-
-/// An axis box (lo, hi) as six faces, counter-clockwise from outside.
-fn add_box(b: &mut Builder, lo: Vec3, hi: Vec3, role: Role, colour: [f32; 4]) {
-    let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
-    let (a, h) = (lo, hi);
-    let faces = [
-        // −Z (front), +Z (back), −X, +X, +Y, −Y.
-        (
-            [
-                c(h.x, a.y, a.z),
-                c(a.x, a.y, a.z),
-                c(a.x, h.y, a.z),
-                c(h.x, h.y, a.z),
-            ],
-            Vec3::NEG_Z,
-        ),
-        (
-            [
-                c(a.x, a.y, h.z),
-                c(h.x, a.y, h.z),
-                c(h.x, h.y, h.z),
-                c(a.x, h.y, h.z),
-            ],
-            Vec3::Z,
-        ),
-        (
-            [
-                c(a.x, a.y, a.z),
-                c(a.x, a.y, h.z),
-                c(a.x, h.y, h.z),
-                c(a.x, h.y, a.z),
-            ],
-            Vec3::NEG_X,
-        ),
-        (
-            [
-                c(h.x, a.y, h.z),
-                c(h.x, a.y, a.z),
-                c(h.x, h.y, a.z),
-                c(h.x, h.y, h.z),
-            ],
-            Vec3::X,
-        ),
-        (
-            [
-                c(a.x, h.y, a.z),
-                c(a.x, h.y, h.z),
-                c(h.x, h.y, h.z),
-                c(h.x, h.y, a.z),
-            ],
-            Vec3::Y,
-        ),
-        (
-            [
-                c(a.x, a.y, h.z),
-                c(a.x, a.y, a.z),
-                c(h.x, a.y, a.z),
-                c(h.x, a.y, h.z),
-            ],
-            Vec3::NEG_Y,
-        ),
-    ];
-    for (q, n) in faces {
-        b.quad(q, n, role, colour, 0.5);
-    }
-}
-
-/// The far impostor: a painted box in the model's bounds with dark
-/// windows, its headlamps at the front and its lamps at the back.
-fn box_mesh(lo: Vec3, hi: Vec3, class: VehicleClass) -> Mesh {
-    let mut b = Builder::default();
-    let wheel = 0.25f32.min((hi.y - lo.y) * 0.2);
-    add_box(
-        &mut b,
-        Vec3::new(lo.x, lo.y + wheel, lo.z),
-        hi,
-        Role::Paint,
-        [0.9, 0.9, 0.9, 1.0],
-    );
-    // A dark band of windows on top (not on lorries' boxes).
-    if !matches!(class, VehicleClass::Lorry) {
-        let y0 = lo.y + (hi.y - lo.y) * 0.62;
-        add_box(
-            &mut b,
-            Vec3::new(lo.x - 0.01, y0, lo.z + (hi.z - lo.z) * 0.2),
-            Vec3::new(hi.x + 0.01, hi.y - 0.08, hi.z - (hi.z - lo.z) * 0.12),
-            Role::Fixed,
-            [0.04, 0.05, 0.06, 1.0],
-        );
-    }
-    // Lamps: two at each end.
-    let y = lo.y + wheel + 0.35;
-    let w = (hi.x - lo.x) * 0.5;
-    for side in [-1.0f32, 1.0] {
-        let x = side * w * 0.72;
-        let q = |z: f32, d: f32| {
-            [
-                Vec3::new(x - 0.15 * d, y - 0.08, z),
-                Vec3::new(x + 0.15 * d, y - 0.08, z),
-                Vec3::new(x + 0.15 * d, y + 0.08, z),
-                Vec3::new(x - 0.15 * d, y + 0.08, z),
-            ]
-        };
-        b.quad(
-            q(lo.z - 0.02, -1.0),
-            Vec3::NEG_Z,
-            Role::Head,
-            [0.9, 0.9, 0.85, 1.0],
-            0.2,
-        );
-        b.quad(
-            q(hi.z + 0.02, 1.0),
-            Vec3::Z,
-            Role::Brake,
-            [0.5, 0.05, 0.03, 1.0],
-            0.2,
-        );
-    }
-    b.mesh()
-}
-
-/// Cones of light ahead of the headlamps (−Z): rings from the lamp to
-/// `length`, the brightness in the vertex colour fading to nothing.
-fn cone_mesh(lamps: &[Vec3], length: f32, radius: f32) -> Mesh {
-    let mut b = Builder::default();
-    const SEG: u32 = 10;
-    for &at in lamps {
-        let base = b.pos.len() as u32;
-        for ring in 0..3u32 {
-            let t = ring as f32 / 2.0;
-            let r = 0.08 + radius * t;
-            let z = at.z - length * t;
-            let y = at.y - 0.5 * t;
-            let k = (1.0 - t).powi(2) * 0.6;
-            for s in 0..SEG {
-                let a = s as f32 / SEG as f32 * std::f32::consts::TAU;
-                b.pos.push([at.x + r * a.cos(), y + r * 0.5 * a.sin(), z]);
-                b.nor.push([0.0, 1.0, 0.0]);
-                b.col.push([k, k * 0.95, k * 0.85, 1.0]);
-                b.uv.push([0.0, 0.0]);
-            }
-        }
-        for ring in 0..2u32 {
-            for s in 0..SEG {
-                let i0 = base + ring * SEG + s;
-                let i1 = base + ring * SEG + (s + 1) % SEG;
-                let j0 = i0 + SEG;
-                let j1 = i1 + SEG;
-                b.idx.extend([i0, j0, j1, i0, j1, i1]);
-            }
-        }
-    }
-    b.mesh()
-}
-
-fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> ModelParts {
+fn model_parts(
+    id: VehicleModel,
+    model: &Model,
+    sheets: &[Sheet],
+    meshes: &mut Assets<Mesh>,
+) -> ModelParts {
     let lod = model.node("lod1");
     let trailer_node = model.node("trailer");
-    let paint_slot = id.paint_slot();
-    let bus = id == VehicleModel::Bus;
     let shade = model.shade_scale();
     let mut near = Builder::default();
     let mut far = Builder::default();
@@ -477,6 +387,7 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
     let mut heads = Vec::new();
     let mut brakes = Vec::new();
     let kingpin = trailer_node.map(|t| Vec3::from(model.world(t).translation));
+    let dress = Dress::new(id, sheets, shade, kingpin);
     for (i, n) in model.nodes.iter().enumerate() {
         if model.under_named(i, |s| s.starts_with("col_")) {
             continue;
@@ -501,9 +412,8 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
                     p,
                     &model.materials[p.material],
                     world,
-                    shade,
-                    paint_slot,
-                    bus,
+                    Vec3::ZERO,
+                    &dress.far(),
                 );
             }
             continue;
@@ -513,14 +423,7 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
             let mut b = Builder::default();
             let local = bevy::math::Affine3A::from_translation(-pivot) * world;
             for p in &n.primitives {
-                b.add(
-                    p,
-                    &model.materials[p.material],
-                    local,
-                    shade,
-                    paint_slot,
-                    bus,
-                );
+                b.add(p, &model.materials[p.material], local, pivot, &dress);
             }
             // The doorway behind the leaf: dark, seen once it slides away.
             if !b.pos.is_empty() {
@@ -569,14 +472,19 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
             let pivot = Vec3::from(world.translation);
             let mut b = Builder::default();
             let local = bevy::math::Affine3A::from_translation(-pivot) * world;
+            let r = n
+                .primitives
+                .iter()
+                .flat_map(|p| &p.positions)
+                .map(|v| (local.transform_point3(Vec3::from(*v))).yz().length())
+                .fold(0.1f32, f32::max);
             for p in &n.primitives {
                 b.add(
                     p,
                     &model.materials[p.material],
                     local,
-                    shade,
-                    paint_slot,
-                    bus,
+                    pivot,
+                    &dress.wheel(r),
                 );
             }
             let radius = b
@@ -599,26 +507,12 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
         if on_trailer && let Some(k) = kingpin {
             let local = bevy::math::Affine3A::from_translation(-k) * world;
             for p in &n.primitives {
-                trailer.add(
-                    p,
-                    &model.materials[p.material],
-                    local,
-                    shade,
-                    paint_slot,
-                    bus,
-                );
+                trailer.add(p, &model.materials[p.material], local, k, &dress.trailer());
             }
             continue;
         }
         for p in &n.primitives {
-            near.add(
-                p,
-                &model.materials[p.material],
-                world,
-                shade,
-                paint_slot,
-                bus,
-            );
+            near.add(p, &model.materials[p.material], world, Vec3::ZERO, &dress);
         }
     }
     let (lo, hi) = model
@@ -693,11 +587,11 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
     ModelParts {
         near: meshes.add(near.mesh()),
         lod1: if far.pos.is_empty() {
-            meshes.add(box_mesh(lo, hi, class))
+            meshes.add(box_mesh(lo, hi, id))
         } else {
             meshes.add(far.mesh())
         },
-        boxed: meshes.add(box_mesh(lo, hi, class)),
+        boxed: meshes.add(box_mesh(lo, hi, id)),
         wheels,
         doors,
         trailer: kingpin
@@ -725,10 +619,16 @@ fn ensure_assets(
     if a.material.is_some() {
         return;
     }
+    let sheets = sheet::sheets();
     for m in VehicleModel::ALL {
         let model = ocw_assets::shipped::model(m.id());
-        a.models.insert(m, model_parts(m, &model, meshes));
+        a.models.insert(m, model_parts(m, &model, &sheets, meshes));
     }
+    let mut scales = [Vec4::ONE; sheet::LAYERS];
+    for s in &sheets {
+        scales[s.layer] = Vec4::from_array(s.scales());
+    }
+    a.sheets = Arc::new(sheets);
     a.material = Some(materials.add(ExtendedMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
@@ -736,7 +636,8 @@ fn ensure_assets(
             ..default()
         },
         extension: VehicleGlow {
-            level: glow_levels(false),
+            scales,
+            ..default()
         },
     }));
     a.cone_material = Some(standard.add(StandardMaterial {
@@ -983,6 +884,159 @@ fn root_transform(
     super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt)
 }
 
+/// How the road vehicles are drawn (`traffic.look`, for comparisons).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VehicleLook {
+    #[default]
+    Full,
+    /// Without their materials.
+    Plain,
+    /// Not at all (their cost).
+    None,
+}
+
+fn look_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, String> {
+    if let Some(v) = m.get_one::<String>("look") {
+        *world.resource_mut::<VehicleLook>() = match v.as_str() {
+            "plain" => VehicleLook::Plain,
+            "none" => VehicleLook::None,
+            _ => VehicleLook::Full,
+        };
+    }
+    let look = match world.resource::<VehicleLook>() {
+        VehicleLook::Full => "full",
+        VehicleLook::Plain => "plain",
+        VehicleLook::None => "none",
+    };
+    let px = world.resource::<VehicleAssets>().sheet_px;
+    Ok(format!(
+        "vehicles' materials: {} (sheets of {px} x {px} texels, {:.1} MB)",
+        look,
+        if px > 0 {
+            sheet::memory(px) as f64 / 1_048_576.0
+        } else {
+            0.0
+        }
+    ))
+}
+
+/// The sheets' array from its bytes ([`sheet::bytes`]).
+fn sheet_image(data: Vec<u8>, px: usize, mips: usize) -> Image {
+    Image {
+        data: Some(data),
+        texture_descriptor: TextureDescriptor {
+            label: Some("vehicle sheets"),
+            size: Extent3d {
+                width: px as u32,
+                height: px as u32,
+                depth_or_array_layers: sheet::LAYERS as u32,
+            },
+            mip_level_count: mips as u32,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rg8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        sampler: ImageSampler::Descriptor(ImageSamplerDescriptor {
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..default()
+        }),
+        texture_view_descriptor: Some(TextureViewDescriptor {
+            label: Some("vehicle sheets"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        }),
+        asset_usage: RenderAssetUsages::RENDER_WORLD,
+        ..default()
+    }
+}
+
+/// Undrawn sheets: every surface in its own colour.
+pub fn sheet_placeholder() -> Image {
+    let texel = [(sheet::NEUTRAL * 255.0).round() as u8, 0];
+    sheet_image(texel.repeat(sheet::LAYERS), 1, 1)
+}
+
+/// Dresses the vehicles for the frame: their sheets in the size of the
+/// quality level (drawn beside the ride), the sky they mirror, the rain on
+/// them, the region's number plates.
+#[allow(clippy::too_many_arguments)]
+fn dress(
+    view: Res<RideView>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
+    plain: Option<Res<VehicleLook>>,
+    light: Option<Res<SceneLight>>,
+    sky: Option<Res<crate::sky_dome::DrawnSky>>,
+    mut assets: ResMut<VehicleAssets>,
+    materials: Option<ResMut<Assets<VehicleMaterial>>>,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    let (Some(handle), Some(mut materials), Some(mut images)) =
+        (assets.material.clone(), materials, images)
+    else {
+        return;
+    };
+    let level = quality.map_or(Default::default(), |q| q.0.level);
+    let Some(now) = materials.get(&handle).map(|m| m.extension.clone()) else {
+        return;
+    };
+    let mut want = now.clone();
+    if want.sheet.is_none() {
+        want.sheet = Some(images.add(sheet_placeholder()));
+    }
+    let done = assets
+        .drawing
+        .as_mut()
+        .and_then(|(px, t)| check_ready(t).map(|d| (*px, d)));
+    if let Some((px, data)) = done {
+        assets.drawing = None;
+        assets.sheet_px = px;
+        want.sheet = Some(images.add(sheet_image(data, px, sheet::mips(px))));
+    }
+    let px = sheet_px(level);
+    if px != assets.sheet_px && assets.drawing.is_none() {
+        let sheets = assets.sheets.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move { sheet::bytes(&sheets, px) });
+        assets.drawing = Some((px, task));
+    }
+    want.dressed = if plain.is_some_and(|p| *p == VehicleLook::Plain) {
+        Dressed::Plain
+    } else {
+        Dressed::at(level)
+    };
+    if let Some((lat, lon, _)) = view.position {
+        want.place.x = PlateStyle::of(lat, lon) as u8 as f32;
+    }
+    let wet = view.weather.as_ref().map_or(0.0, |w| w.ground.wetness());
+    let fog = light.map_or(SceneLight::default().fog, |l| l.fog);
+    let (away, sun, high, towards) = match sky.and_then(|s| s.0) {
+        Some(s) => (s.away, s.sun, s.high, s.towards),
+        None => (fog, fog, high_sky(fog), Vec2::Y),
+    };
+    want.sky_away = away.extend(wet);
+    want.sky_sun = sun.extend(towards.x);
+    want.sky_high = high.extend(towards.y);
+    // The sky changes a little every frame: only what shows is handed on.
+    let shows = |a: Vec4, b: Vec4| (a - b).abs().max_element() > 0.01 * b.abs().max_element();
+    let sky_same = !shows(want.sky_away, now.sky_away)
+        && !shows(want.sky_sun, now.sky_sun)
+        && !shows(want.sky_high, now.sky_high);
+    if sky_same {
+        want.sky_away = now.sky_away;
+        want.sky_sun = now.sky_sun;
+        want.sky_high = now.sky_high;
+    }
+    if want != now
+        && let Some(mut m) = materials.get_mut(&handle)
+    {
+        m.extension = want;
+    }
+}
+
 /// What the vehicles' system reads of the scene.
 #[derive(SystemParam)]
 struct Scene<'w> {
@@ -994,6 +1048,7 @@ struct Scene<'w> {
     demo: Option<Res<'w, super::TrafficDemo>>,
     light: Option<Res<'w, crate::weather::SceneLight>>,
     fx: Option<Res<'w, crate::weather::WeatherFx>>,
+    look: Option<Res<'w, VehicleLook>>,
 }
 
 /// The assets the vehicles' system makes and changes.
@@ -1029,6 +1084,7 @@ fn sync_vehicles(
         demo,
         light,
         fx,
+        look,
     } = scene_in;
     let Stores {
         meshes,
@@ -1037,7 +1093,8 @@ fn sync_vehicles(
         spray: spray_materials,
     } = stores;
     // The moving vehicles, then the parked cars (18B).
-    let all: Vec<VehicleView> = if debug.boxes {
+    let hidden = debug.boxes || look.is_some_and(|l| *l == VehicleLook::None);
+    let all: Vec<VehicleView> = if hidden {
         Vec::new()
     } else {
         let demo = super::demo_vehicles(&view, demo.map_or_else(Default::default, |d| *d));
@@ -1048,7 +1105,7 @@ fn sync_vehicles(
             .copied()
             .collect()
     };
-    let moving = if debug.boxes { 0 } else { view.vehicles.len() };
+    let moving = if hidden { 0 } else { view.vehicles.len() };
     let list: &[VehicleView] = &all;
     // Gone: despawn.
     drawn.shown.retain(|id, s| {
@@ -1168,6 +1225,7 @@ fn sync_vehicles(
         let parts = &assets.models[&model];
         let tf = root_transform(v, parts, ground.as_deref());
         let colour = paint(model, v.look, region);
+        let variant = lamps::variant(v.look) << lamps::VARIANT_SHIFT;
         // A new vehicle (or an id that came back as another model).
         if drawn.shown.get(&v.id).is_some_and(|s| s.model != model)
             && let Some(old) = drawn.shown.remove(&v.id)
@@ -1261,7 +1319,7 @@ fn sync_vehicles(
         st.head += usize::from(l.head);
         st.brake += usize::from(l.brake);
         st.blinking += usize::from(v.indicator != super::Indicator::Off);
-        let tag = lamps::tag(colour, &l);
+        let tag = lamps::tag(colour, &l) | variant;
         if tag != s.tag || colour != s.paint {
             let mut ents = vec![s.body];
             ents.extend(s.wheels.iter().map(|w| w.0));
@@ -1387,12 +1445,13 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<VehicleMaterial>()
             .init_asset::<SprayMaterial>()
+            .init_asset::<Image>()
             .insert_resource(RideView::new(ocw_world::Route::test_loop()))
             .init_resource::<TrafficDebug>()
             .init_resource::<VehicleAssets>()
             .init_resource::<Drawn>()
             .init_resource::<TrafficDrawStats>()
-            .add_systems(PostUpdate, sync_vehicles);
+            .add_systems(PostUpdate, (sync_vehicles, dress).chain());
         app.insert_resource(TrafficDebug { boxes: false });
         app
     }
@@ -1848,12 +1907,89 @@ mod tests {
         assert_eq!(w.query::<&VehicleBody>().iter(w).count(), 0);
     }
 
+    /// Low, the phones' and the headsets' levels take the small set: no
+    /// patches, flakes or inside, sheets of at most 256 texels.
+    #[test]
+    fn the_materials_follow_the_quality_level() {
+        use QualityLevel::{Headset, High, Low, Medium, Quest1, Vr};
+        for l in [Low, Quest1, Headset] {
+            assert_eq!(Dressed::at(l), Dressed::Simple, "{l:?}");
+            assert_eq!(sheet_px(l), 256, "{l:?}");
+            assert!(sheet::memory(sheet_px(l)) < 2 << 20);
+        }
+        for l in [Medium, High, Vr] {
+            assert_eq!(Dressed::at(l), Dressed::Fine, "{l:?}");
+        }
+        assert!(sheet::memory(sheet_px(High)) < 32 << 20);
+    }
+
+    /// The first vehicle draws the sheets beside the ride: a plain texture
+    /// until they are there, `traffic.look none` draws no vehicle.
+    #[test]
+    fn the_sheets_are_drawn_beside_the_ride() {
+        let mut app = app();
+        app.init_resource::<VehicleLook>();
+        app.insert_resource(crate::quality::RenderQuality(
+            crate::quality::QualityPreset::of(QualityLevel::Low),
+        ));
+        app.world_mut().resource_mut::<RideView>().vehicles =
+            vec![vehicle(1, VehicleClass::Car, 1, -20.0)];
+        app.update();
+        let sheet_of = |app: &App| {
+            let a = app.world().resource::<VehicleAssets>();
+            let m = app.world().resource::<Assets<VehicleMaterial>>();
+            let e = &m.get(a.material.as_ref().unwrap()).unwrap().extension;
+            assert_eq!(e.dressed, Dressed::Simple);
+            let i = app.world().resource::<Assets<Image>>();
+            (a.sheet_px, i.get(e.sheet.as_ref().unwrap()).unwrap().size())
+        };
+        assert_eq!(sheet_of(&app), (0, UVec2::ONE));
+        for _ in 0..600 {
+            if sheet_of(&app).0 != 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            app.update();
+        }
+        assert_eq!(sheet_of(&app), (256, UVec2::splat(256)));
+        let shown = |app: &mut App| app.world().resource::<Drawn>().shown.len();
+        assert_eq!(shown(&mut app), 1);
+        app.insert_resource(VehicleLook::None);
+        app.update();
+        assert_eq!(shown(&mut app), 0);
+    }
+
+    /// Far away a vehicle is a box in its own paint, a lorry's load in the
+    /// colour it has near.
+    #[test]
+    fn the_far_boxes_keep_the_colours() {
+        for id in VehicleModel::ALL {
+            let m = box_mesh(Vec3::new(-1.0, 0.0, -4.0), Vec3::new(1.0, 3.0, 4.0), id);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                m.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("no roles");
+            };
+            let has = |r: Role| {
+                uv.iter()
+                    .any(|u| super::super::skin::decode(u[0]).0 == r as u32)
+            };
+            assert!(has(Role::Paint), "{id:?}");
+            let lorry = matches!(
+                id,
+                VehicleModel::RigidLorry | VehicleModel::ArticulatedLorry
+            );
+            assert_eq!(has(Role::Cargo), lorry, "{id:?}");
+        }
+    }
+
     #[test]
     fn every_model_has_its_parts() {
         let mut meshes = Assets::<Mesh>::default();
+        let sheets = sheet::sheets();
         for m in VehicleModel::ALL {
             let model = ocw_assets::shipped::model(m.id());
-            let p = model_parts(m, &model, &mut meshes);
+            let p = model_parts(m, &model, &sheets, &mut meshes);
             let wheels = p.wheels.len();
             let want = match m {
                 VehicleModel::Motorbike => 2,

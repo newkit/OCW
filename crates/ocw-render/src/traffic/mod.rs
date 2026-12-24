@@ -12,7 +12,9 @@ pub mod lamps;
 pub mod lod;
 pub mod look;
 pub mod models;
+pub mod sheet;
 pub mod signs;
+pub mod skin;
 
 use std::collections::BTreeMap;
 
@@ -336,7 +338,16 @@ pub enum TrafficDemo {
     /// All of them before the rider (`ahead`): on a free ride, whose path
     /// begins where the rider was put.
     Ahead,
+    /// One vehicle of a class ahead in the rider's lane, with
+    /// this look seed, so far ahead (m) (`car`, `van`, … `[SEED] [--at M]`).
+    One(VehicleClass, u32, u32),
+    /// Parked cars and a van close behind each other at the right edge
+    /// (`parked`).
+    Parked,
 }
+
+/// How far ahead of the rider the demo's single vehicle stands by itself (m).
+pub const DEMO_ONE_M: u32 = 14;
 
 /// The demo vehicles at the local rider on their way, in their lanes: the
 /// right lane drives the rider's way, the left lane against it.
@@ -346,24 +357,65 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
     };
     let d0 = rider.state.distance;
     let track = view.track(rider.id);
+    // (class, metres ahead, metres right of the centre line, look)
     let metres = match demo {
         TrafficDemo::Off => return Vec::new(),
+        TrafficDemo::One(c, look, at) => {
+            return demo_at(track, d0, &[(c, f64::from(at), 1.8, look)], false);
+        }
+        TrafficDemo::Parked => {
+            let set: Vec<_> = (0..7u32)
+                .map(|i| {
+                    let c = if i == 1 {
+                        VehicleClass::Van
+                    } else {
+                        VehicleClass::Car
+                    };
+                    (c, 7.0 + 6.2 * f64::from(i), 2.1, 101 + 37 * i)
+                })
+                .collect();
+            return demo_at(track, d0, &set, true);
+        }
         TrafficDemo::Around => [-5.0, 11.0, -3.0, 15.0],
         TrafficDemo::Ahead => [7.0, 26.0, 9.0, 17.0],
     };
     // (class, metres ahead of the rider, right lane?)
     let set = [
-        (VehicleClass::Car, metres[0], true),
-        (VehicleClass::Bus, metres[1], true),
-        (VehicleClass::Van, metres[2], false),
-        (VehicleClass::Lorry, metres[3], false),
+        (VehicleClass::Car, metres[0], 1.8, 7),
+        (VehicleClass::Bus, metres[1], 1.8, 18),
+        (VehicleClass::Van, metres[2], -1.8, 29),
+        (VehicleClass::Lorry, metres[3], -1.8, 40),
     ];
+    demo_at(track, d0, &set, false)
+}
+
+/// Vehicles standing on `track`: (class, metres from `d0`, metres right of
+/// the centre line, look); left of it they face the other way. They take the
+/// road's own slope: the terrain's beside a gallery or on a deck is another.
+fn demo_at(
+    track: &dyn ocw_world::Track,
+    d0: f64,
+    set: &[(VehicleClass, f64, f64, u32)],
+    parked: bool,
+) -> Vec<VehicleView> {
     set.iter()
         .enumerate()
-        .map(|(i, &(class, ahead, right))| {
-            let p = track.sample((d0 + ahead).max(0.0));
-            let lateral = if right { 1.8 } else { -1.8 };
+        .map(|(i, &(class, ahead, lateral, look))| {
+            let at = (d0 + ahead).max(0.0);
+            let p = track.sample(at);
+            let right = lateral >= 0.0;
             let pos = p.offset_position(lateral);
+            let (reach, half) = RoadUnder::reach(class);
+            let way = if right { 1.0 } else { -1.0 };
+            let rise = |d: f64| (track.sample((at + way * d).max(0.0)).position[1] - pos[1]) as f32;
+            let road = RoadUnder {
+                reach_m: reach as f32,
+                ahead: rise(reach),
+                behind: rise(-reach),
+                half_m: half as f32,
+                right: 0.0,
+                left: 0.0,
+            };
             let dir = if right {
                 p.direction
             } else {
@@ -372,7 +424,7 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
             VehicleView {
                 id: 900_001 + i as u32,
                 class,
-                look: 7 + 11 * i as u32,
+                look,
                 pos,
                 heading: dir,
                 lateral,
@@ -382,9 +434,9 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
                 indicator: Indicator::Off,
                 line: 0,
                 doors: false,
-                parked: false,
+                parked,
                 stand: None,
-                road: None,
+                road: Some(road),
             }
         })
         .collect()
@@ -395,6 +447,19 @@ fn demo_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, Strin
         world.insert_resource(match v.as_str() {
             "on" => TrafficDemo::Around,
             "ahead" => TrafficDemo::Ahead,
+            "parked" => TrafficDemo::Parked,
+            "car" | "van" | "lorry" | "bus" | "motorbike" | "tractor" => TrafficDemo::One(
+                match v.as_str() {
+                    "car" => VehicleClass::Car,
+                    "van" => VehicleClass::Van,
+                    "lorry" => VehicleClass::Lorry,
+                    "bus" => VehicleClass::Bus,
+                    "motorbike" => VehicleClass::Motorbike,
+                    _ => VehicleClass::Tractor,
+                },
+                m.get_one::<u32>("look").copied().unwrap_or(7),
+                m.get_one::<u32>("at").copied().unwrap_or(DEMO_ONE_M),
+            ),
             _ => TrafficDemo::Off,
         });
     }
@@ -431,11 +496,33 @@ impl Plugin for TrafficDebugPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 clap::Command::new("traffic.demo")
-                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), for pictures of vehicles on slopes and in the light")
+                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), one of a class before them (car, van, lorry, bus, motorbike, tractor with a look seed) or a row of parked cars (parked), for pictures of vehicles on slopes and in the light")
                     .arg(
                         clap::Arg::new("on")
-                            .value_parser(["on", "ahead", "off"])
-                            .help("on | ahead | off"),
+                            .value_parser([
+                                "on",
+                                "ahead",
+                                "car",
+                                "van",
+                                "lorry",
+                                "bus",
+                                "motorbike",
+                                "tractor",
+                                "parked",
+                                "off",
+                            ])
+                            .help("on | ahead | CLASS [LOOK] | parked | off"),
+                    )
+                    .arg(
+                        clap::Arg::new("look")
+                            .value_parser(clap::value_parser!(u32))
+                            .help("The look seed of a CLASS (its colour, plate and age)"),
+                    )
+                    .arg(
+                        clap::Arg::new("at")
+                            .long("at")
+                            .value_parser(clap::value_parser!(u32))
+                            .help("How far ahead a CLASS stands (m; 14)"),
                     ),
                 demo_command,
             ));
@@ -756,6 +843,32 @@ mod tests {
         assert!(colours.len() >= 6, "{}", colours.len());
         assert!(class_size(VehicleClass::Lorry).z > class_size(VehicleClass::Car).z * 2.0);
         assert!(class_size(VehicleClass::Motorbike).x < 1.0);
+    }
+
+    /// The demo's vehicles tilt with their road, not with the ground beside
+    /// it: along a grade they pitch, and they never lean.
+    #[test]
+    fn the_demo_vehicles_do_not_lean() {
+        let view = RideView::new(ocw_world::Route::test_loop());
+        assert!(
+            demo_vehicles(&view, TrafficDemo::Ahead).is_empty(),
+            "no rider"
+        );
+        let track = view.track(ocw_core::RiderId(0));
+        let set = [
+            (VehicleClass::Car, 5.0, 1.8, 7),
+            (VehicleClass::Van, 60.0, -1.8, 8),
+        ];
+        for d0 in [0.0, 300.0, 700.0] {
+            for v in demo_at(track, d0, &set, false) {
+                let r = v.road.expect("on the road");
+                let tilt = r.tilt(v.pos[1], 1.3, -1.3);
+                assert_eq!(tilt.roll, 0.0);
+                let p = track.sample(d0 + if v.lateral > 0.0 { 5.0 } else { 60.0 });
+                let up = p.grade as f32 * v.lateral.signum() as f32;
+                assert!((tilt.pitch.tan() - up).abs() < 0.03, "{tilt:?} {up}");
+            }
+        }
     }
 
     #[test]
