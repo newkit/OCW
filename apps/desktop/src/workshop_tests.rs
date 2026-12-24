@@ -941,7 +941,7 @@ fn the_cycling_glasses_are_bought_and_worn() {
     let c = &app.world().resource::<ClientState>().0;
     let me = c.rider_id().unwrap();
     assert_eq!(
-        ocw_render::riders::kit_variants(&c.rider_parts(me)),
+        ocw_render::riders::kit_variants(c.rider_parts(me)),
         vec![PAIRS[6].model]
     );
     // Free glasses again: the pair comes off and stays owned.
