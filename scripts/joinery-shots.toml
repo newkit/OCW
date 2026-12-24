@@ -75,7 +75,7 @@ title = "Puerto de la Cruz, Tenerife: a tall double door close by"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
 start = "-3067,-14211"
 date = "2026-06-15"
-at = ["16=camera.path key -3140.4 6.3 -14326.2 164 0", "16.2=camera.path key -3140.4 6.3 -14326.2 164 0", "16.4=camera.path play --seconds 100000"]
+at = ["16=camera.path key -3144.7 6.1 -14325 164 -3", "16.2=camera.path key -3144.7 6.1 -14325 164 -3", "16.4=camera.path play --seconds 100000"]
 presets = ["noon", "night"]
 
 [[region]]

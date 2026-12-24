@@ -422,30 +422,6 @@ mod tests {
         assert_eq!(house.matches("@binding(").count(), 4);
     }
 
-    /// The relief of a leaf leans the way it was drawn: with the screen's y
-    /// running down, `tangents` alone points left and down, `turned` puts it
-    /// right (twins of the shader's functions; slats were lit from below).
-    #[test]
-    fn a_slat_leans_up_whichever_way_the_screen_runs() {
-        let n = Vec3::Z;
-        for down in [1.0f32, -1.0] {
-            // A wall seen from the front: a pixel is 1 cm, u right, v up.
-            let (dp1, dp2) = (Vec3::X * 0.01, Vec3::Y * -0.01 * down);
-            let (duv1, duv2) = (dp1.truncate(), dp2.truncate());
-            let (p2, p1) = (dp2.cross(n), n.cross(dp1));
-            let t = (p2 * duv1.x + p1 * duv2.x).normalize();
-            let b = (p2 * duv1.y + p1 * duv2.y).normalize();
-            let turned = if dp1.cross(dp2).dot(n) < 0.0 {
-                -1.0
-            } else {
-                1.0
-            };
-            assert!((t * turned - Vec3::X).length() < 1e-5, "{t} {turned}");
-            assert!((b * turned - Vec3::Y).length() < 1e-5, "{b} {turned}");
-        }
-        assert!(include_str!("building.wesl").contains("turned(dp1, dp2, wall_n) * (tangents("));
-    }
-
     /// The sheets are two layers after the building materials; a library of
     /// before them, or none at all, draws plain shutters and doors.
     #[test]

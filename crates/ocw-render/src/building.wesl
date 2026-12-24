@@ -114,24 +114,6 @@ fn shutters_closed(seed: u32, cell: i32, storey: i32) -> bool {
     return unit(key) < 0.05 + 0.3 * b;
 }
 
-// The tangent frame of `n` from the derivatives of the position and of the
-// wall's metres: T along +u, B along +v (up the wall or slope).
-fn tangents(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> mat2x3<f32> {
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let tt = dp2perp * duv1.x + dp1perp * duv2.x;
-    let bb = dp2perp * duv1.y + dp1perp * duv2.y;
-    let inv = inverseSqrt(max(max(dot(tt, tt), dot(bb, bb)), 1e-12));
-    return mat2x3<f32>(tt * inv, bb * inv);
-}
-
-// -1 where the screen's derivatives give `tangents` pointing left and down
-// (they do wherever the screen's y runs down); a slat leaning the wrong way
-// is seen, unlike the grain of a wall (twin: `building_material`'s tests).
-fn turned(dp1: vec3<f32>, dp2: vec3<f32>, n: vec3<f32>) -> f32 {
-    return select(1.0, -1.0, dot(cross(dp1, dp2), n) < 0.0);
-}
-
 // Coverage of a box given its signed distance (negative inside), smoothed
 // over `aa` (anti-aliasing).
 fn cover(d: f32, aa: f32) -> f32 {
@@ -241,8 +223,16 @@ fn fragment(
         let t = smoothstep(look.mode.y, look.mode.z, dist);
         albedo = mix(tinted, tone, t);
         rough = mix(clamp(a.a, 0.35, 1.0), rough, t);
+        // Cotangent frame: T along +u, B along +v (up the wall or slope).
+        let dp2perp = cross(dp2, n);
+        let dp1perp = cross(n, dp1);
+        var tt = dp2perp * duv1.x + dp1perp * duv2.x;
+        var bb = dp2perp * duv1.y + dp1perp * duv2.y;
+        let inv = inverseSqrt(max(max(dot(tt, tt), dot(bb, bb)), 1e-12));
+        tt = tt * inv;
+        bb = bb * inv;
         // GL normal maps: green up = image up = +v here (up the wall).
-        let nw = normalize(n + look.mode.w * (tangents(n, dp1, dp2, duv1, duv2) * nt));
+        let nw = normalize(n + look.mode.w * (tt * nt.x + bb * nt.y));
         n = normalize(mix(nw, n, t));
     }
 
@@ -272,13 +262,10 @@ fn fragment(
         if storey >= 0.0 && storey < f32(levels) {
             let wall_n = normalize(in.world_normal);
             // The leaf of a shutter or a door at this pixel, if any: its
-            // picture is read once, below.
+            // picture is read once, below. Little is kept until then: every
+            // house pixel pays for the registers (spec 4.6).
             var leaf: joinery::Leaf;
-            var leaf_kind = 0u;
-            var leaf_layer = 0.0;
-            var leaf_tone = vec3<f32>(0.0);
-            var leaf_cover = 0.0;
-            var leaf_bare = 0.0;
+            leaf.share = 0.0;
             var is_door = 0.0;
             let in_door_bay = storey < 0.5 && door_bay > 0u && u32(cell + 0.5) + 1u == door_bay;
             if in_door_bay {
@@ -289,12 +276,8 @@ fn fragment(
                 n = normalize(mix(n, wall_n, is_door));
                 if is_door > 0.0 && door_kind > 0u {
                     // Under a low storey the door is as high as that.
-                    leaf = joinery::door(lu, lv, p2.w, min(p3.w, storey_h));
-                    leaf_kind = door_kind;
-                    leaf_layer = 1.0;
-                    leaf_tone = p3.rgb;
-                    leaf_cover = is_door;
-                    leaf_bare = look.door_bare[(door_kind - 1u) / 4u][(door_kind - 1u) % 4u];
+                    leaf = joinery::door(lu, lv, p2.w, min(p3.w, storey_h), door_kind, max(fw.x, fw.y));
+                    leaf.share *= is_door * fade;
                 }
             }
             var ww = p0.y;
@@ -328,12 +311,8 @@ fn fragment(
                     albedo = mix(albedo, p2.rgb, shutter * fade);
                     n = normalize(mix(n, wall_n, shutter));
                     if shutter > 0.0 && shutter_kind > 0u {
-                        leaf = joinery::shutter(lu, lv, ww, wh, sill, closed);
-                        leaf_kind = shutter_kind;
-                        leaf_layer = 0.0;
-                        leaf_tone = p2.rgb;
-                        leaf_cover = shutter;
-                        leaf_bare = 0.0;
+                        leaf = joinery::shutter(lu, lv, ww, wh, sill, closed, shutter_kind, max(fw.x, fw.y));
+                        leaf.share *= shutter * fade;
                     }
                 }
                 // Panes: dark, a little different behind each window
@@ -349,24 +328,25 @@ fn fragment(
                 emissive = light * look.facade.w * look.facade.z * glass * fade;
             }
             // Its picture over the plain colour, which is the picture's mean.
-            if leaf_kind > 0u && look.joinery.x > 0.5 {
-                let k = leaf_cover * fade * joinery::share(leaf, max(fw.x, fw.y));
-                if k > 0.0 {
-                    let at = joinery::place(leaf, leaf_kind - 1u);
-                    let to_sheet = joinery::scale(leaf);
-                    let sheet = i32(look.joinery.x + leaf_layer + 0.5);
-                    let g1 = duv1 * to_sheet;
-                    let g2 = duv2 * to_sheet;
-                    let texel = textureSampleGrad(albedo_array, array_sampler, at, sheet, g1, g2);
-                    let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, at, sheet, g1, g2));
-                    let c = joinery::colour(texel, leaf_tone, leaf_bare);
-                    albedo = mix(albedo, c.albedo, k);
-                    rough = mix(rough, texel.a, k);
-                    pane_share = max(pane_share, c.bare * k);
-                    let across = vec2<f32>(nt.x * leaf.side, nt.y);
-                    let relief = turned(dp1, dp2, wall_n) * (tangents(wall_n, dp1, dp2, duv1, duv2) * across);
-                    n = normalize(mix(n, normalize(wall_n + look.mode.w * relief), k));
+            if leaf.share > 0.0 && look.joinery.x > 0.5 {
+                let k = leaf.share;
+                let sheet = i32(look.joinery.x + select(0.0, 1.0, leaf.door > 0u) + 0.5);
+                let g1 = duv1 * leaf.scale;
+                let g2 = duv2 * leaf.scale;
+                let texel = textureSampleGrad(albedo_array, array_sampler, leaf.place, sheet, g1, g2);
+                let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, leaf.place, sheet, g1, g2));
+                var bare = 0.0;
+                if leaf.door > 0u {
+                    bare = look.door_bare[(leaf.door - 1u) / 4u][(leaf.door - 1u) % 4u];
                 }
+                let c = joinery::colour(texel, albedo, bare);
+                albedo = mix(albedo, c.albedo, k);
+                rough = mix(rough, texel.a, k);
+                pane_share = max(pane_share, c.bare * k);
+                // A wall with windows stands upright and its u runs along
+                // cross(normal, up) (a test of `houses`): no derivatives.
+                let x = nt.x * sign(leaf.scale.x);
+                n = normalize(n + look.mode.w * k * vec3<f32>(-wall_n.z * x, nt.y, wall_n.x * x));
             }
         }
     }

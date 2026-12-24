@@ -2854,6 +2854,25 @@ mod tests {
                 }
             }
         }
+        // A wall with windows stands upright, its u runs along
+        // cross(normal, up) and its v up: `building.wesl` lays the relief of
+        // shutters and doors by that (slats were lit from below).
+        for t in m.indices.chunks(3) {
+            let [i, j, k] = [t[0], t[1], t[2]].map(|i| i as usize);
+            let (_, _, w, ..) = decode_uv_b(m.uvs_b[i]);
+            if w == 0 || w == ROOF_DETAIL {
+                continue;
+            }
+            let normal = Vec3::from(m.normals[i]);
+            let along = normal.cross(Vec3::Y);
+            assert!((along.length() - 1.0).abs() < 1e-4, "{normal}");
+            for (a, b) in [(i, j), (j, k), (k, i)] {
+                let d = Vec3::from(m.positions[b]) - Vec3::from(m.positions[a]);
+                let (u, v) = (m.uvs[b][0] - m.uvs[a][0], m.uvs[b][1] - m.uvs[a][1]);
+                assert!(u * d.dot(along) >= -1e-4 && (v - d.y).abs() < 1e-3);
+                assert!((u.abs() - d.dot(along).abs()).abs() < 0.25 * u.abs() + 1e-3);
+            }
+        }
         // Every wall of one building has the same seed, buildings differ.
         let seeds: std::collections::BTreeSet<u32> = m
             .uvs_b

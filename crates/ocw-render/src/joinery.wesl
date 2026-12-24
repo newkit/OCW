@@ -15,69 +15,58 @@ const PAINT_LEAST: f32 = 0.25;
 // A door this wide (m) has two leaves, one the mirror of the other.
 const TWO_LEAVES: f32 = 1.5;
 
-// A leaf at a pixel.
+// The picture of a leaf at a pixel.
 struct Leaf {
-    // Where on it: 0 … 1 from the hinge, 0 … 1 from its top.
-    at: vec2<f32>,
-    // Its width and height (m).
-    size: vec2<f32>,
-    // 1: the hinge is on the left, -1: on the right.
-    side: f32,
+    // Where on its sheet.
+    place: vec2<f32>,
+    // Shares of the sheet per metre along the wall and up it; x is below 0
+    // where the hinge is on the right.
+    scale: vec2<f32>,
+    // How much of the picture is drawn, 0 … 1.
+    share: f32,
+    // The kind of a door, 0 for a shutter.
+    door: u32,
 }
 
 // Leaves left and right of a window `ww` wide, or closed in front of it;
-// `lu` from the window's middle, `lv` from its sill `sill`.
-fn shutter(lu: f32, lv: f32, ww: f32, wh: f32, sill: f32, closed: bool) -> Leaf {
-    var l: Leaf;
-    l.size = vec2<f32>(ww * 0.5, wh);
-    let right = lu > 0.0;
+// `lu` from the window's middle, `lv` from its storey's floor; a pixel is
+// `px` metres.
+fn shutter(lu: f32, lv: f32, ww: f32, wh: f32, sill: f32, closed: bool, kind: u32, px: f32) -> Leaf {
     var x = abs(lu) - ww * 0.5;
-    l.side = select(-1.0, 1.0, right);
+    var side = select(-1.0, 1.0, lu > 0.0);
     if closed {
         x = -x;
-        l.side = -l.side;
+        side = -side;
     }
-    l.at = vec2<f32>(x / l.size.x, 1.0 - (lv - sill) / wh);
-    return l;
+    let size = vec2<f32>(ww * 0.5, wh);
+    return on_sheet(vec2<f32>(x / size.x, 1.0 - (lv - sill) / wh), size, side, kind, 0u, px);
 }
 
 // The leaf or the two leaves of a door `w` wide and `h` high.
-fn door(lu: f32, lv: f32, w: f32, h: f32) -> Leaf {
-    var l: Leaf;
-    l.side = 1.0;
+fn door(lu: f32, lv: f32, w: f32, h: f32, kind: u32, px: f32) -> Leaf {
+    let y = 1.0 - lv / h;
     if w < TWO_LEAVES {
-        l.size = vec2<f32>(w, h);
-        l.at = vec2<f32>(lu / w + 0.5, 1.0 - lv / h);
-    } else {
-        l.size = vec2<f32>(w * 0.5, h);
-        l.side = select(1.0, -1.0, lu > 0.0);
-        l.at = vec2<f32>(1.0 - abs(lu) / l.size.x, 1.0 - lv / h);
+        return on_sheet(vec2<f32>(lu / w + 0.5, y), vec2<f32>(w, h), 1.0, kind, kind, px);
     }
+    let size = vec2<f32>(w * 0.5, h);
+    return on_sheet(vec2<f32>(1.0 - abs(lu) / size.x, y), size, select(1.0, -1.0, lu > 0.0), kind, kind, px);
+}
+
+// `at`: 0 … 1 from the hinge and from the top; `size` in metres; `side` 1:
+// the hinge is on the left, -1: on the right; the picture is cell `kind` - 1.
+fn on_sheet(at: vec2<f32>, size: vec2<f32>, side: f32, kind: u32, door_kind: u32, px: f32) -> Leaf {
+    let grid = vec2<f32>(f32(COLUMNS), f32(ROWS));
+    let picture = 1.0 / grid - 2.0 * GUTTER;
+    let cell = kind - 1u;
+    let corner = vec2<f32>(f32(cell % COLUMNS), f32(cell / COLUMNS)) / grid + GUTTER;
+    var l: Leaf;
+    l.place = corner + clamp(at, vec2<f32>(0.0), vec2<f32>(1.0)) * picture;
+    l.scale = vec2<f32>(side, -1.0) * picture / size;
+    // Less where the leaf is a few pixels wide: there the plain colour,
+    // which is the picture's mean.
+    l.share = smoothstep(5.0, 12.0, size.x / max(px, 1e-5));
+    l.door = door_kind;
     return l;
-}
-
-// How much of the picture is drawn where a pixel is `px` metres: less where
-// the leaf is a few pixels wide, there the plain colour, which is the
-// picture's mean.
-fn share(l: Leaf, px: f32) -> f32 {
-    return smoothstep(5.0, 12.0, l.size.x / max(px, 1e-5));
-}
-
-// The size of a picture on its sheet.
-fn picture() -> vec2<f32> {
-    return 1.0 / vec2<f32>(f32(COLUMNS), f32(ROWS)) - 2.0 * GUTTER;
-}
-
-// Where the picture of `cell` has the leaf's place.
-fn place(l: Leaf, cell: u32) -> vec2<f32> {
-    let corner = vec2<f32>(f32(cell % COLUMNS), f32(cell / COLUMNS))
-        / vec2<f32>(f32(COLUMNS), f32(ROWS)) + GUTTER;
-    return corner + clamp(l.at, vec2<f32>(0.0), vec2<f32>(1.0)) * picture();
-}
-
-// Shares of the sheet per metre along the wall and up it.
-fn scale(l: Leaf) -> vec2<f32> {
-    return vec2<f32>(l.side, -1.0) * picture() / l.size;
 }
 
 struct Look {
