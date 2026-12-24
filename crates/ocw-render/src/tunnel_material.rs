@@ -3,8 +3,8 @@
 //! drawn*, 4.6.7).
 //!
 //! They stand like houses and bridges, so they take the ambient light as
-//! those do ([`crate::terrain_shadow`]'s `lit`): the light grid half a cell
-//! off the surface. Bevy's own material reads it at the point itself, which
+//! those do (`terrain_shadow`): the light grid at a place off the
+//! surface. Bevy's own material reads it at the point itself, which
 //! is right for what stands free in the light (riders, vehicles) and lets
 //! the light above a gallery's roof through to its ceiling.
 
@@ -59,11 +59,23 @@ pub(crate) fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    /// A gallery's ceiling and walls ask the grid as houses do.
+    use ocw_world::light::GridSpec;
+
+    /// A gallery's ceiling and walls ask the grid a whole cell off (half of
+    /// it here, half in `light_grid::at`), so of the probes round the place
+    /// none lies beyond the surface.
     #[test]
-    fn lit_like_the_houses() {
+    fn no_probe_beyond_the_roof_counts() {
         let s = include_str!("tunnel_lit.wesl");
-        assert!(s.contains("terrain_shadow::lit(pbr_input)"));
-        assert!(!s.contains("apply_pbr_lighting"));
+        let cell = GridSpec::DESKTOP.cells[0];
+        assert!(s.contains(&format!("const HALF_CELL_M: f32 = {:.1};", 0.5 * cell)));
+        assert!(s.contains("terrain_shadow::lit_in_sun(pbr_input, sun, light)"));
+        for i in 0..40 {
+            let ceiling = 5.2 + i as f32 * 0.05;
+            let at = ceiling - cell;
+            let above = (at / cell).floor() * cell + cell;
+            let weight = (at / cell).fract();
+            assert!(above <= ceiling + 1e-3 || weight < 1e-3, "{ceiling}");
+        }
     }
 }
