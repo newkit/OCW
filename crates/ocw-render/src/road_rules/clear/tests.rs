@@ -311,3 +311,40 @@ fn a_parked_car_on_the_road_is_measured() {
     assert!(over(1.8) > 0);
     assert_eq!(over(HALF + 1.0), 0);
 }
+
+/// CG-3 near Llorts, Andorra (2026-12-24), made up: a main road and a
+/// cycleway 0.55 m lower, mapped so close that their widths overlap. Both
+/// are drawn narrower and the wall stands between them, its top flush with
+/// the asphalt: on neither road as drawn, but in the width of the road.
+/// The same ways with room between them, or at one height, are free.
+#[test]
+fn a_wall_in_the_room_a_road_was_narrowed_by_is_found() {
+    use ocw_world::junction::ledge::fixture::{Shape as Ways, world};
+    let close = Ways {
+        up_m: 0.55,
+        apart_m: 4.07,
+        upper: (RoadClass::Primary, 7.5),
+        lower: (RoadClass::Cycleway, 2.5),
+        twin: false,
+    };
+    let of = |s: &Ways| -> Vec<RuleFinding> {
+        let mut f = measure_clear(&world(s), None).findings;
+        f.retain(|f| f.key == NARROWED);
+        f
+    };
+    let f = of(&close);
+    assert!(!f.is_empty());
+    // 160 m beside each other at the full step, the wall 0.3 m thick.
+    let area: f32 = f.iter().map(|f| f.value).sum();
+    assert!((20.0..=250.0).contains(&area), "{area} m²: {f:?}");
+    assert!(f.iter().all(|f| f.other.and_then(Who::edge).is_some()));
+    for free in [
+        Ways {
+            apart_m: 12.0,
+            ..close
+        },
+        Ways { up_m: 0.0, ..close },
+    ] {
+        assert!(of(&free).is_empty(), "{free:?}: {:?}", of(&free));
+    }
+}

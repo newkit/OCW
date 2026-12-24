@@ -19,8 +19,9 @@
 //! over its own road, the tunnels' tubes, the street lamps, the posts,
 //! pylons and signs, the fences, walls, hedges and guard rails, the ground
 //! detail (rocks, shrubs, tufts), the plants' feet, the road dress of the
-//! road itself (another road's: `walls.on_road.dress`) and the parked
-//! vehicles. Left out, on purpose: the road barriers OSM maps on the way
+//! road itself (another road's: `walls.on_road.dress`), what stands in the
+//! room a road was narrowed by ([`NARROWED`]) and the parked vehicles.
+//! Left out, on purpose: the road barriers OSM maps on the way
 //! (gates, bollards; drawn only with `display.road_barriers`), the *Road
 //! closed* boards of a live closure (they leave a gap), moving traffic.
 
@@ -54,11 +55,17 @@ pub const LINE: &str = "clear.line";
 pub const DETAIL: &str = "clear.detail";
 pub const PLANT: &str = "clear.plant";
 pub const DRESS: &str = "clear.dress";
+/// A wall or verge in the room a road gave up for it
+/// ([`ocw_world::junction::ledge`]): beside the road as drawn, but within
+/// its width on the map – the profile above, as narrow as the drawing, does
+/// not see it.
+pub const NARROWED: &str = "clear.narrowed";
 pub const VEHICLE: &str = "clear.vehicle";
 
 /// Every class, in the report's order.
-pub const KEYS: [&str; 12] = [
-    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, LAMP, POST, LINE, DETAIL, PLANT, DRESS, VEHICLE,
+pub const KEYS: [&str; 13] = [
+    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, LAMP, POST, LINE, DETAIL, PLANT, DRESS, NARROWED,
+    VEHICLE,
 ];
 
 /// The profile starts this far above the drawn surface (m; as the
@@ -76,6 +83,11 @@ const DRESS_MAX_UP_M: f32 = 2.2;
 const TUNNEL_STEP_M: f64 = 2.0;
 /// A line obstacle's mesh reaches this far from its line (m).
 const LINE_REACH_M: f32 = 0.6;
+
+/// A road narrowed by less than this is drawn whole (m).
+const GIVEN_MIN_M: f64 = 0.05;
+/// What lies this little under a road's surface is flush with it (m).
+const FLUSH_M: f32 = 0.05;
 
 /// One thing in a way's profile.
 struct Hit {
@@ -435,6 +447,97 @@ fn dress(c: &Ctx<'_>, p: &Profile<'_>) -> Vec<Hit> {
     out
 }
 
+/// The strips the roads among `edges` were narrowed by for a wall beside
+/// them: from the drawn edge to the mapped one, at the road's height.
+fn given_room(g: &RoadGraph, pj: &PackageJunctions, edges: &[u32]) -> Tagged {
+    let mut out = Tagged::default();
+    for &ei in edges {
+        let e = &g.edges[ei as usize];
+        let len = e.length_m();
+        if e.tunnel || len <= 0.0 || pj.set.ledge(g, ei as usize).is_none() {
+            continue;
+        }
+        let half = e.width_m / 2.0;
+        let n = len.ceil().max(1.0) as usize;
+        // The drawn and the mapped edge, [left, right].
+        let row = |k: usize| {
+            let s = len * k as f64 / n as f64;
+            let (p, d) = ocw_world::tunnels::point_dir(&e.points, s);
+            let y = pj
+                .set
+                .drawn_height(g, ei as usize, s, p)
+                .or_else(|| e.height_at(s))
+                .unwrap_or(0.0) as f32
+                + crate::ROAD_SURFACE_LIFT_M;
+            let at = |l: f64| Vec3::new((p[0] - d[1] * l) as f32, y, (p[1] + d[0] * l) as f32);
+            let [l, r] = pj.set.edge_span(g, ei as usize, s);
+            [
+                [(l, at(-l)), (half, at(-half))],
+                [(r, at(r)), (half, at(half))],
+            ]
+        };
+        let mut a = row(0);
+        for k in 1..=n {
+            let b = row(k);
+            for side in 0..2 {
+                let ([p, q], [r, t]) = (a[side], b[side]);
+                if (q.0 - p.0).max(t.0 - r.0) < GIVEN_MIN_M {
+                    continue;
+                }
+                for v in [[p.1, q.1, r.1], [q.1, t.1, r.1]] {
+                    let up = (v[1] - v[0]).cross(v[2] - v[0]).y > 0.0;
+                    out.push(Tri {
+                        v: if up { v } else { [v[0], v[2], v[1]] },
+                        who: Who::Edge(ei),
+                        kind: Kind::Surface as u8,
+                    });
+                }
+            }
+            a = b;
+        }
+    }
+    out
+}
+
+/// The road dress – a wall, its top, a verge – standing in that room: up to
+/// the way's headroom over it, or flush with it (a wall's top between two
+/// strips of asphalt); where a road surface is drawn after all, the other
+/// classes look.
+fn narrowed(c: &Ctx<'_>, p: &Profile<'_>, room: &Tagged) -> Vec<Hit> {
+    let mut out = Vec::new();
+    if room.is_empty() {
+        return out;
+    }
+    let mut seen: HashSet<(i32, i32)> = HashSet::new();
+    for t in &c.own.index.tris {
+        if t.kind == Kind::Surface as u8 || t.kind == Kind::Crossing as u8 {
+            continue;
+        }
+        tri_samples(&t.v, |q, y| {
+            let g = ((q.x / STEP_M).round() as i32, (q.y / STEP_M).round() as i32);
+            let at = Vec3::new(q.x, y, q.y);
+            if seen.contains(&g) || !(c.keep)(at) {
+                return;
+            }
+            let mut on: Option<(Who, f32)> = None;
+            room.each_at(q, |r, h| {
+                let up = y - h;
+                if (-FLUSH_M..=p.headroom(r.who)).contains(&up) && on.is_none_or(|o| up < o.1) {
+                    on = Some((r.who, up));
+                }
+            });
+            let Some((on, up)) = on else { return };
+            let mut road = false;
+            p.each_at(q, |_, _| road = true);
+            if !road {
+                seen.insert(g);
+                out.push(Hit { at, up, on });
+            }
+        });
+    }
+    out
+}
+
 /// The parked cars of a world, for the sweep.
 pub fn parked_cars(pkg: &WorldPackage) -> Option<ParkedCars> {
     let graph = pkg.graph.clone()?;
@@ -696,6 +799,15 @@ pub(crate) fn clear(
         &plain("the road's own verge or wall"),
         out,
     );
+    if let (Some(g), Some(pj)) = (p.graph, pj) {
+        report(
+            NARROWED,
+            key,
+            narrowed(c, &p, &given_room(g, pj, edges)),
+            &plain("a wall or verge where the road was narrowed"),
+            out,
+        );
+    }
     if let Some(parked) = parked {
         report(
             VEHICLE,
