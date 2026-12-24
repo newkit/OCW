@@ -15,3 +15,4 @@ pub mod plants;
 pub mod region_look;
 pub mod season;
 pub mod surfaces;
+pub mod wall_look;

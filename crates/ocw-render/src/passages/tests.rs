@@ -204,7 +204,7 @@ fn the_openings_walls_are_lit_from_their_own_side() {
         [2.0, 0.0, 0.0],
     ]
     .map(Vec3::from);
-    wall_quad(&mut m, v, [[0.0; 2]; 4], [0.5; 3], 2.0);
+    wall_quad(&mut m, v, [0.0; 4], [[0.0; 2]; 4], [0.5; 3], 2.0);
     let mut sides = [0, 0];
     for t in m.indices.as_chunks::<3>().0 {
         let [a, b, c] = t.map(|i| Vec3::from(m.positions[i as usize]));

@@ -1660,9 +1660,25 @@ fn side_dress_run(
     // shoulder-coded at every point (one profile, decision 2026-12-18);
     // the skirt or wall hangs from a wall-coded copy of its outer row.
     let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
+    // Where a wall stands out of the ground it is one of stone or concrete
+    // (`road_walls`), with the points beside it, which end its quads.
+    let stands = |i: usize| !d.decks[i] && shoulders[i].wall_m() > crate::road_walls::STANDS_M;
+    let masonry: Vec<bool> = (0..n)
+        .map(|i| (i.saturating_sub(1)..(i + 2).min(n)).any(stands))
+        .collect();
+    let mark = |i: u32, below: f32| {
+        if masonry[i as usize] {
+            crate::road_walls::wall(below)
+        } else {
+            0.0
+        }
+    };
     let r2w = m.positions.len() as u32;
     for i in 0..nn {
-        recoded(m, r2 + i, wall_code);
+        let sh = shoulders[i as usize];
+        let v = recoded(m, r2 + i, wall_code) as usize;
+        m.uvs_b[v][1] = mark(i, 0.0);
+        m.uvs_b[(r3 + i) as usize][1] = mark(i, sh.outer_y - sh.bottom_y);
     }
     let mut coping = None;
     if ledges.contains(&true) {
@@ -1673,6 +1689,7 @@ fn side_dress_run(
                 let v = recoded(m, row + i, wall_code) as usize;
                 let c = look.wall_colour;
                 m.colors[v] = [c[0], c[1], c[2], m.colors[v][3]];
+                m.uvs_b[v][1] = mark(i, 0.0);
             }
         }
         for i in 0..nn - 1 {

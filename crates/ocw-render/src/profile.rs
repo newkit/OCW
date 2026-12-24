@@ -60,7 +60,9 @@ impl Category {
         match kind {
             "terrain" | "water" => Self::Terrain,
             "far terrain" | "far view" => Self::Far,
-            "roads" | "road overlays" | "bridges" | "lamps" | "obstacles" => Self::Roads,
+            "roads" | "road overlays" | "road walls" | "bridges" | "lamps" | "obstacles" => {
+                Self::Roads
+            }
             "plants near" | "plants far" | "plants close" | "ground detail" | "ground plants" => {
                 Self::Plants
             }

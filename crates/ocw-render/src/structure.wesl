@@ -1,4 +1,5 @@
-// The surfaces of bridges (spec 4.8.6 *Materials*; walls and portals later),
+// The surfaces of bridges (spec 4.8.6 *Materials*), of the walls beside the
+// roads (`road_walls.rs`) and of fences and gates (`obstacles.rs`),
 // drawn by the house shader (`building.wesl`): a mesh whose material code is
 // 256 or more (`bridge_look::STRUCTURE`). A house's wall is short enough to
 // repeat a 2 m picture; a viaduct is not. So each picture is laid anew where
@@ -14,6 +15,7 @@ const GALVANISED: u32 = 13u;
 const TIMBER: u32 = 2u;
 const STONE: u32 = 6u;
 const CONCRETE: u32 = 7u;
+const BASALT: u32 = 11u;
 
 // The concrete picture: two by two formwork panels, their joints at these
 // fractions of it and half a picture further.
@@ -109,7 +111,7 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
         let h = cell_hash(vec2<f32>(floor(start), row));
         l.uv.x = uv.x + unit(h);
         l.tone = l.tone * (0.92 + 0.16 * unit(pcg(h)));
-    } else if layer == STONE {
+    } else if layer == STONE || layer == BASALT {
         // Two of four layings, from place to place.
         let n = 4.0 * noise(uv * 0.45);
         let i = floor(n);
@@ -158,7 +160,7 @@ fn edge(layer: u32, coping: bool, at: f32, m: vec2<f32>, aa: f32) -> Edge {
         let far = smoothstep(0.08, 0.35, aa);
         let streak = mix(noise(vec2<f32>(m.x * 3.1, m.y * 0.4)), 0.5, far);
         e.tone = 1.0 - 0.36 * (1.0 - smoothstep(0.0, 0.15 + 0.95 * streak, at));
-    } else if layer == STONE {
+    } else if layer == STONE || layer == BASALT {
         let width = select(RING, COPING, coping);
         e.dressed = 1.0 - smoothstep(-aa, aa, at - width);
         var line = joint(at - width, aa);

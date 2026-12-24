@@ -108,7 +108,7 @@ impl Specimen {
         }
     }
 
-    /// A tree's.
+    /// A tree's, or one with a range.
     const fn tree(
         name: &'static str,
         material: SpecimenMaterial,
@@ -156,6 +156,14 @@ pub const SPECIMENS: &[Specimen] = &[
         "bridges",
         SpecimenMaterial::House,
         &[Normal, PackedColor, Uv0, Uv1],
+    ),
+    // With a range that fades: fences, gates and guard rails.
+    Specimen::tree(
+        "obstacles",
+        SpecimenMaterial::House,
+        &[Normal, PackedColor, Uv0, Uv1],
+        true,
+        false,
     ),
     Specimen::new("water", SpecimenMaterial::Water, &[Normal, Color, Uv0]),
     Specimen::new("far view", SpecimenMaterial::Far, &[Normal, Color, Uv0]),

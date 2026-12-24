@@ -27,6 +27,7 @@ use crate::looks::plants::{
     CrownForm, broadleaf_shape, cone_shape, crown_colour, crown_form, plant_look, twig,
 };
 use crate::looks::surfaces;
+use crate::looks::wall_look::{self, Stand, WallLooks};
 use crate::package::{TileKey, WorldPackage};
 use crate::passages::{AxisPoint, LowerWays, Passage, SIDE_M, deck_m};
 use crate::tunnels::{self, SectionKind, TunnelSections};
@@ -263,7 +264,8 @@ impl ShapesJob {
                 }
                 if let Some(g) = graph {
                     s.tunnels(pkg, g, look, o);
-                    s.passages(g, &ways, &passages, &near, look, o);
+                    let walls = WallLooks::of_tile(pkg, key, &near);
+                    s.passages(g, (&ways, &passages), &near, &walls, look, o);
                 }
             }
             8 => {
@@ -519,8 +521,10 @@ impl TileShapes {
                 .collect()
         });
         if let Some(g) = graph {
+            let near = crate::bridges::bridges_near(pkg, self.key);
+            let walls = WallLooks::of_tile(pkg, self.key, &near);
             for (l, _) in &ledges {
-                self.ledge(g, l, look, o);
+                self.ledge(g, l, &walls, look, o);
             }
         }
         for r in own.iter().chain(&tunnels) {
@@ -563,13 +567,19 @@ impl TileShapes {
 
     /// The walls between the road of `l` and the higher ones beside it (spec
     /// 4.8.6 *Rule: the wall stands beside the lower road*).
-    fn ledge(&mut self, g: &RoadGraph, l: &TileLedge, look: &LightLook, o: [f64; 2]) {
+    fn ledge(
+        &mut self,
+        g: &RoadGraph,
+        l: &TileLedge,
+        walls: &WallLooks,
+        look: &LightLook,
+        o: [f64; 2],
+    ) {
         let e = &g.edges[l.edge];
         let half = e.width_m / 2.0;
         let cum = crate::junction::cumulative(&e.points);
         let len = cum.last().copied().unwrap_or(0.0);
         let step = len / (l.needs.len().max(2) - 1) as f64;
-        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
         // The highest road on each side that room is made for.
         let up = |i: usize, side: usize| {
             l.needs[i]
@@ -595,6 +605,9 @@ impl TileShapes {
             if TileKey::containing(mid, f64::from(self.size)) != self.key {
                 continue;
             }
+            // Of what the drawn wall is built.
+            let wall = [mid[0], (a[1] + b[1]) / 2.0, mid[1]].map(|v| v as f32);
+            let wall = bytes(walls.at(wall, Stand::Road).colour);
             let class = g.edges[q.other as usize].class;
             let surface = crate::road_surface::RoadSurface::of_class(class);
             self.spans.push(Span {
@@ -603,9 +616,9 @@ impl TileShapes {
                 half: (WALL_M / 2.0) as f32,
                 down: Some([p.up_m as f32, q.up_m as f32]),
                 form: Form::Plain,
-                side: concrete,
+                side: wall,
                 top: road_colour(look, class, surface),
-                under: concrete,
+                under: wall,
             });
         }
     }
@@ -916,13 +929,13 @@ impl TileShapes {
     fn passages(
         &mut self,
         graph: &RoadGraph,
-        ways: &LowerWays,
-        passages: &[Passage],
+        (ways, passages): (&LowerWays, &[Passage]),
         bridges: &[&Bridge],
+        walls: &WallLooks,
         look: &LightLook,
         o: [f64; 2],
     ) {
-        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
+        let concrete = bytes(wall_look::deck().colour);
         let carried = |p: [f64; 2], y: f64| {
             bridges.iter().any(|b| {
                 b.points.windows(2).any(|w| {
@@ -955,6 +968,8 @@ impl TileShapes {
                 if TileKey::containing(mid, f64::from(self.size)) != self.key {
                     continue;
                 }
+                let wall = [mid[0], (w[0].y + w[1].y) / 2.0, mid[1]].map(|v| v as f32);
+                let wall = bytes(walls.at(wall, Stand::Road).colour);
                 let mut put = |l: f64, half: f64, down: [f64; 2], form: Form| {
                     let at = |a: &AxisPoint, y: f64| {
                         let q = a.at(l);
@@ -966,7 +981,7 @@ impl TileShapes {
                         half: half as f32,
                         down: Some(down.map(|d| d as f32)),
                         form,
-                        side: concrete,
+                        side: if form == Form::Plain { wall } else { concrete },
                         top: road,
                         under: concrete,
                     });

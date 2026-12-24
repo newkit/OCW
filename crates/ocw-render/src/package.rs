@@ -631,6 +631,9 @@ pub struct TileMeshes {
     pub houses: crate::houses::HouseMeshes,
     /// Bridge structures (section `BRDG`, spec §4.8.6).
     pub bridges: MeshArrays,
+    /// The walls beside the roads and under them, in stone and concrete
+    /// ([`crate::road_walls`]).
+    pub road_walls: MeshArrays,
     /// The buildings as camera-solid obstacles.
     pub solid: SolidFootprints,
     /// The tree crowns as obstacles of god mode's flight (spec §14 Phase
@@ -660,13 +663,21 @@ impl TileMeshes {
         let lamps = (self.lamps.lod.iter_mut())
             .flat_map(|c| c.near.iter_mut().chain(&mut c.far))
             .chain([&mut self.lamps.poles, &mut self.lamps.heads]);
-        let obstacles = self.obstacles.chunks.iter_mut().map(|c| &mut c.mesh);
-        [&mut self.terrain, &mut self.water, &mut self.bridges]
-            .into_iter()
-            .chain(houses)
-            .chain(lamps)
-            .chain(obstacles)
-            .for_each(MeshArrays::pack);
+        // (The hedges' are looked through once more, `tree_path`.)
+        let obstacles = (self.obstacles.chunks.iter_mut())
+            .filter(|c| c.surface == crate::obstacles::Surface::Built)
+            .map(|c| &mut c.mesh);
+        [
+            &mut self.terrain,
+            &mut self.water,
+            &mut self.bridges,
+            &mut self.road_walls,
+        ]
+        .into_iter()
+        .chain(houses)
+        .chain(lamps)
+        .chain(obstacles)
+        .for_each(MeshArrays::pack);
     }
 }
 
@@ -1749,6 +1760,7 @@ pub fn build_tile_meshes_with(
 /// What of a tile is made with the junction surfaces: its first half.
 pub(crate) struct TileRoadPart {
     roads: crate::road_mesh::RoadMeshes,
+    walls: MeshArrays,
     terrain: MeshArrays,
     lamps: crate::street_lamps::TileLamps,
     bridges: MeshArrays,
@@ -1770,6 +1782,13 @@ pub(crate) fn tile_road_part(
     let near = crate::bridges::bridges_near(pkg, key);
     let own = crate::bridges::own_bridges(pkg, key, keep);
     let mut roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
+    let walls = {
+        use ocw_world::looks::wall_look::{Stand, WallLooks};
+        let looks = WallLooks::of_tile(pkg, key, &near);
+        let at = |p: [f32; 3]| looks.at(p, Stand::Road);
+        crate::road_walls::paint_far(&mut roads.far, &at);
+        crate::road_walls::take(&mut roads.roads, &at)
+    };
     for m in [&mut roads.roads, &mut roads.overlays, &mut roads.far] {
         m.shrink_to_fit();
         if look.lean {
@@ -1785,6 +1804,7 @@ pub(crate) fn tile_road_part(
     let bridges = crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own);
     Some(TileRoadPart {
         roads,
+        walls,
         terrain,
         lamps,
         bridges,
@@ -1801,6 +1821,7 @@ pub(crate) fn build_tile_on_roads(
 ) -> Option<TileMeshes> {
     let TileRoadPart {
         roads,
+        walls,
         terrain,
         lamps,
         bridges,
@@ -1879,7 +1900,8 @@ pub(crate) fn build_tile_on_roads(
         !look.lazy_far_plants,
     );
     plants.crowns.shrink_to_fit();
-    let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
+    let obstacles =
+        crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground, look.season.as_deref());
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
     let colour_map = lu.map(|(lu, cells)| {
@@ -1929,6 +1951,7 @@ pub(crate) fn build_tile_on_roads(
         plants,
         houses,
         bridges,
+        road_walls: walls,
         solid,
         near_tint: look.near_tint,
         lamps,
@@ -2086,6 +2109,7 @@ pub fn tile_bytes(t: &TileMeshes) -> u64 {
         + t.roads_far.bytes()
         + t.water.bytes()
         + t.bridges.bytes()
+        + t.road_walls.bytes()
         + crate::vegetation::plant_bytes(&t.plants)
         + houses
         + lamps
@@ -3178,6 +3202,7 @@ fn upload_tile(
                 }
                 .insert(CameraInteraction::Solid);
             }
+            let walls = std::mem::take(&mut t.road_walls);
             // One box for the tile's road meshes: their ranges switch at the
             // same distance, to the same point.
             let road_bounds = crate::quality::RoadBounds::of([&t.roads, &t.roads_far, &t.overlays]);
@@ -3212,6 +3237,23 @@ fn upload_tile(
                         near,
                     )),
                 };
+                // The walls beside them, with the houses' material
+                // (`road_walls`): where the road is in full. No shadows, as
+                // the road they were part of; the far mesh has its own.
+                if !walls.is_empty() {
+                    let mesh = Mesh3d(crate::mesh_kind::add(meshes, walls.mesh(), "road walls"));
+                    match house {
+                        Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
+                        None => c.spawn((mesh, MeshMaterial3d(mat.clone()))),
+                    }
+                    .insert((
+                        NotShadowCaster,
+                        CameraInteraction::Solid,
+                        RoadLod::Near,
+                        road_range(&preset, RoadLod::Near),
+                        road_bounds.clone(),
+                    ));
+                }
                 if !t.roads_far.is_empty() {
                     let mesh = Mesh3d(crate::mesh_kind::add(
                         meshes,
@@ -3400,16 +3442,37 @@ fn upload_tile(
             }
             for chunk in obstacles.chunks {
                 let range = chunk.range();
-                let mut e = c.spawn((
-                    Mesh3d(crate::mesh_kind::add(
-                        meshes,
-                        chunk.mesh.mesh(),
-                        "obstacles",
-                    )),
-                    MeshMaterial3d(materials.vertex_coloured.clone()),
-                    Transform::from_translation(Vec3::from(chunk.origin)),
-                    range,
+                let at = Transform::from_translation(Vec3::from(chunk.origin));
+                if chunk.surface == crate::obstacles::Surface::Leaves {
+                    // Hedges: leaves, see-through like the trees.
+                    let trees = materials.trees.clone();
+                    c.spawn((
+                        crate::tree_path::TreeArrays::of(chunk.mesh).components(
+                            meshes,
+                            trees.clone(),
+                            "obstacles",
+                        ),
+                        MeshMaterial3d(trees),
+                        at,
+                        range,
+                        CameraInteraction::SeeThrough,
+                        TileDetail,
+                    ));
+                    continue;
+                }
+                let mesh = Mesh3d(crate::mesh_kind::add(
+                    meshes,
+                    chunk.mesh.mesh(),
+                    "obstacles",
                 ));
+                let mut e = match house {
+                    Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
+                    None => {
+                        let plain = materials.vertex_coloured.clone();
+                        c.spawn((mesh, MeshMaterial3d(plain)))
+                    }
+                };
+                e.insert((at, range));
                 if chunk.road {
                     e.insert((Visibility::Hidden, crate::obstacles::RoadBarrierMesh));
                 } else {
@@ -3721,12 +3784,15 @@ mod tests {
             .collect();
         assert!(!on_deck.is_empty());
         assert!(on_deck.iter().all(|&y| y >= 5.02 - 1e-3), "{on_deck:?}");
+        let mut walls = t.road_walls.positions.iter();
+        assert!(!walls.any(|q| (30.1..69.9).contains(&q[0])));
         // At x = 0 the road is 5 m above the terrain: a wall reaches down
         // to 0.3 m below the ground there (not a floating slab).
         let lowest = t
             .roads
             .positions
             .iter()
+            .chain(&t.road_walls.positions)
             .map(|q| q[1])
             .fold(f32::INFINITY, f32::min);
         assert!((lowest - (-0.3)).abs() < 0.05, "{lowest}");

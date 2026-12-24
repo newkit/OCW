@@ -28,6 +28,7 @@ use crate::carriageways::Carriageways;
 use crate::junction_mesh::PackageJunctions;
 use crate::package::MeshArrays;
 use crate::road_mesh::{DressEnd, DressLook, Kind, RoadContext, SideDress, code_b, vertex};
+use crate::road_walls;
 use crate::tunnel_cut::CutPiece;
 
 /// A road edge is looked at this often for a way passing under it (m).
@@ -307,14 +308,22 @@ impl TilePassages {
 }
 
 /// One wall-coded quad `v` (two points at one end, two at the other: a, b,
-/// then c, d), both faces, each lit from its own side.
-fn wall_quad(m: &mut MeshArrays, v: [Vec3; 4], uv: [[f32; 2]; 4], colour: [f32; 3], half: f32) {
+/// then c, d) with their marks ([`crate::road_walls`]), both faces, each lit
+/// from its own side.
+fn wall_quad(
+    m: &mut MeshArrays,
+    v: [Vec3; 4],
+    marks: [f32; 4],
+    uv: [[f32; 2]; 4],
+    colour: [f32; 3],
+    half: f32,
+) {
     let n = (v[2] - v[0]).cross(v[1] - v[0]).normalize_or_zero();
     let code = code_b(KERB_LAYER, Kind::Wall, 0);
     for (n, tris) in [(n, [[0, 2, 1], [1, 2, 3]]), (-n, [[0, 1, 2], [1, 3, 2]])] {
         let base = m.positions.len() as u32;
         for k in 0..4 {
-            vertex(m, v[k], n, colour, half, uv[k], [code, 0.0]);
+            vertex(m, v[k], n, colour, half, uv[k], [code, marks[k]]);
         }
         for t in tris {
             m.indices.extend(t.map(|i| base + i));
@@ -331,6 +340,7 @@ pub(crate) fn deck_face(m: &mut MeshArrays, d: &SideDress<'_>, r: &Run, look: &D
         wall_quad(
             m,
             [a, a - Vec3::Y * da, b, b - Vec3::Y * db],
+            [da, 0.0, db, 0.0].map(road_walls::deck_face),
             [
                 [e, r.along[i]],
                 [e + d.side * da, r.along[i]],
@@ -360,6 +370,7 @@ pub(crate) fn end_caps(
         wall_quad(
             m,
             [top, top.with_y(foot.y), outer, foot],
+            [0.0, top.y - foot.y, 0.0, outer.y - foot.y].map(road_walls::wall),
             [[0.0, top.y], [0.0, foot.y], [w, outer.y], [w, foot.y]],
             look.wall_colour,
             d.half,
@@ -499,7 +510,7 @@ pub fn opening_mesh(
                         colour,
                         half,
                         [v.x, v.z],
-                        [code_b(KERB_LAYER, Kind::Wall, 0), 0.0],
+                        [code_b(KERB_LAYER, Kind::Wall, 0), road_walls::underside()],
                     );
                 }
                 for k in 1..poly.len() as u32 - 1 {
@@ -513,6 +524,8 @@ pub fn opening_mesh(
         let at = sides(p, p.half + SIDE_M);
         let inner = sides(p, p.half + SIDE_M - 0.05);
         for side in 0..2 {
+            // Under the deck at each point.
+            let mut roofed = vec![false; n];
             let tops: Vec<Option<f32>> = (0..n)
                 .map(|i| {
                     let a = &p.axis[i];
@@ -525,6 +538,7 @@ pub fn opening_mesh(
                     if let Some(h) = under
                         && !deck(Vec3::new(q[0] as f32, h, q[1] as f32))
                     {
+                        roofed[i] = true;
                         return Some(h - deck_m(f64::from(h) - a.y, p.headroom) as f32);
                     }
                     let here = TileKey::containing(a.p, t.size) == t.key;
@@ -558,6 +572,11 @@ pub fn opening_mesh(
                 wall_quad(
                     m,
                     [v(qa, ta), v(qa, fa), v(qb, tb), v(qb, fb)],
+                    if roofed[i] || roofed[i + 1] {
+                        [road_walls::under_deck(); 4]
+                    } else {
+                        [0.0, ta - fa, 0.0, tb - fb].map(road_walls::wall)
+                    },
                     [[0.0, sa], [ta - fa, sa], [0.0, sb], [tb - fb, sb]],
                     colour,
                     half,
