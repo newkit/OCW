@@ -216,6 +216,14 @@ pub struct TileBuildPace {
     /// dropped (1: 5 × 5 tiles stay meshed around a 3 × 3 ring; 0: only
     /// the wanted ones – a phone's 9 tiles' meshes instead of up to 25).
     pub keep_margin: i32,
+    /// Frames after a tile's upload in which no tile beyond the urgent ring
+    /// is started: its meshes are on the heap twice more until the GPU has
+    /// taken them (as assets and as wgpu's staging copies, 40 MB in a town),
+    /// and the next build's most came on top (spec 10G *Where a phone's
+    /// memory goes*).
+    pub settle_frames: u32,
+    /// Tiles built for little memory ([`TileLook::lean`]).
+    pub lean: bool,
 }
 
 impl Default for TileBuildPace {
@@ -224,6 +232,8 @@ impl Default for TileBuildPace {
             urgent_ring: URGENT_RING,
             max_pending: MAX_PENDING_TILES,
             keep_margin: 1,
+            settle_frames: 0,
+            lean: false,
         }
     }
 }
@@ -235,8 +245,11 @@ impl TileBuildPace {
         urgent_ring: 0,
         max_pending: 1,
         keep_margin: 0,
+        settle_frames: 4,
+        lean: true,
     };
 }
+
 /// Loads the tiles of member `i` of the world set again (verified), for
 /// neighbours that come into range. Runs on a background task.
 pub type PackageLoader = Arc<dyn Fn(usize) -> Result<WorldPackage, String> + Send + Sync>;
@@ -302,6 +315,7 @@ impl Plugin for PackagePlugin {
                     crate::far_terrain::hide_far_under_near,
                     crate::far_view::update_far_view,
                     crate::far_view::far_view_visibility,
+                    crate::lazy_houses::lazy_houses,
                     crate::vegetation::lazy_plants,
                     crate::close_plants::close_plants,
                     crate::ground_detail::lazy_ground,
@@ -366,6 +380,8 @@ pub struct MeshArrays {
     /// faces; empty otherwise).
     pub uvs_b: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// The mesh made of them already ([`Self::pack`]); they are empty then.
+    pub(crate) packed: Option<Box<Mesh>>,
 }
 
 impl MeshArrays {
@@ -388,8 +404,60 @@ impl MeshArrays {
             .map(|u| f32::from(crate::road_mesh::decode_b(u[0]).0))
     }
 
-    /// The bytes of the arrays' data.
+    /// Gives back the room the arrays grew by (up to as much again as they
+    /// hold): the meshes of a tile wait finished while the rest of it is
+    /// built (spec 10G *Where a phone's memory goes*).
+    pub fn shrink_to_fit(&mut self) {
+        self.positions.shrink_to_fit();
+        self.normals.shrink_to_fit();
+        self.colors.shrink_to_fit();
+        self.uvs.shrink_to_fit();
+        self.uvs_b.shrink_to_fit();
+        self.indices.shrink_to_fit();
+    }
+
+    /// Nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.packed.is_none()
+    }
+
+    /// Makes the mesh of the arrays now ([`Self::mesh`] gives it then): its
+    /// vertices take 28 to 48 bytes instead of 48 to 64, so a finished part
+    /// of a phone's tile waits for the rest, and for its upload, in fewer
+    /// ([`TileLook::lean`]).
+    pub fn pack(&mut self) {
+        if !self.indices.is_empty() {
+            self.shrink_to_fit();
+            let m = std::mem::take(self).mesh();
+            self.packed = Some(Box::new(m));
+        }
+    }
+
+    /// [`Self::pack`] of a road's mesh ([`Self::road_mesh`]).
+    pub(crate) fn pack_road(&mut self) {
+        if !self.indices.is_empty() {
+            self.shrink_to_fit();
+            let m = std::mem::take(self).road_mesh();
+            self.packed = Some(Box::new(m));
+        }
+    }
+
+    /// The vertices' places, packed or not.
+    pub fn places(&self) -> &[[f32; 3]] {
+        match &self.packed {
+            Some(m) => match m.attribute(Mesh::ATTRIBUTE_POSITION) {
+                Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) => p,
+                _ => &[],
+            },
+            None => &self.positions,
+        }
+    }
+
+    /// The bytes of the arrays' (or the packed mesh's) data.
     pub fn bytes(&self) -> usize {
+        if let Some(m) = &self.packed {
+            return m.get_vertex_buffer_size() + m.get_index_buffer_bytes().map_or(0, <[u8]>::len);
+        }
         self.positions.len() * 12
             + self.normals.len() * 12
             + self.colors.len() * 16
@@ -401,6 +469,9 @@ impl MeshArrays {
     /// (the road's half width in metres, `road.wesl`) divided by
     /// [`ROAD_HALF_SCALE`] so the colours pack into 16 bits (10G).
     pub(crate) fn road_mesh(mut self) -> Mesh {
+        if let Some(m) = self.packed {
+            return *m;
+        }
         for c in &mut self.colors {
             c[3] = (c[3] / ROAD_HALF_SCALE).clamp(0.0, 1.0);
         }
@@ -416,16 +487,6 @@ impl MeshArrays {
         }
     }
 
-    /// Frees the arrays' spare capacity (meshes kept until uploaded).
-    pub fn shrink_to_fit(&mut self) {
-        self.positions.shrink_to_fit();
-        self.normals.shrink_to_fit();
-        self.colors.shrink_to_fit();
-        self.uvs.shrink_to_fit();
-        self.uvs_b.shrink_to_fit();
-        self.indices.shrink_to_fit();
-    }
-
     /// The mesh for the GPU only (`RenderAssetUsages::RENDER_WORLD`: no
     /// copy stays in the main world) in compact vertex formats (spec 14
     /// Phase 10, 10G *The first tiles' GPU memory*): the normals in 16-bit
@@ -436,6 +497,9 @@ impl MeshArrays {
     /// colour at all when there is none ([`Self::drop_white`]). The shaders
     /// read them as the same `vec3<f32>` / `vec4<f32>`.
     pub fn mesh(self) -> Mesh {
+        if let Some(m) = self.packed {
+            return *m;
+        }
         let mut m = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
@@ -536,7 +600,8 @@ pub fn pack_colors(c: &[[f32; 4]]) -> Option<bevy::mesh::VertexAttributeValues> 
 /// fewer than 65,536 vertices).
 pub fn indices(i: Vec<u32>, vertices: usize) -> Indices {
     if vertices <= usize::from(u16::MAX) + 1 {
-        Indices::U16(i.into_iter().map(|v| v as u16).collect())
+        // (By reference: collected in place, they kept the 32-bit room.)
+        Indices::U16(i.iter().map(|&v| v as u16).collect())
     } else {
         Indices::U32(i)
     }
@@ -547,6 +612,9 @@ pub struct TileMeshes {
     pub terrain: MeshArrays,
     /// Terrain colours from the land use (`None`: vertex colours only).
     pub colour_map: Option<ColourMap>,
+    /// The ground's mean colours for the light it sends back
+    /// ([`crate::hemisphere`]).
+    pub ground_colours: Option<crate::hemisphere::GroundColours>,
     /// Splat weights at the cell corners (with a material library).
     pub splat: Option<Splat>,
     pub roads: MeshArrays,
@@ -578,6 +646,28 @@ pub struct TileMeshes {
     /// What the tile keeps to place its near-field ground detail when a
     /// camera comes close (spec §4.6.2, `ground_detail`).
     pub ground_detail: crate::ground_detail::TileGroundDetail,
+}
+
+impl TileMeshes {
+    /// Packs what the build is done with ([`MeshArrays::pack`]; the roads
+    /// were packed when they were made).
+    fn pack(&mut self) {
+        self.terrain.drop_white();
+        let houses = (self.houses.near.iter_mut())
+            .chain(&mut self.houses.mid)
+            .chain(&mut self.houses.far)
+            .map(|p| &mut p.mesh);
+        let lamps = (self.lamps.lod.iter_mut())
+            .flat_map(|c| c.near.iter_mut().chain(&mut c.far))
+            .chain([&mut self.lamps.poles, &mut self.lamps.heads]);
+        let obstacles = self.obstacles.chunks.iter_mut().map(|c| &mut c.mesh);
+        [&mut self.terrain, &mut self.water, &mut self.bridges]
+            .into_iter()
+            .chain(houses)
+            .chain(lamps)
+            .chain(obstacles)
+            .for_each(MeshArrays::pack);
+    }
 }
 
 /// What the tile meshes are built for: with a material library, the far
@@ -619,6 +709,11 @@ pub struct TileLook {
     /// (a limited tree range, [`crate::vegetation::LazyPlants::far`]): the
     /// tile's build leaves them out.
     pub lazy_far_plants: bool,
+    /// Built for a phone's memory (spec 10G *Where a phone's memory goes*):
+    /// the finished parts wait packed ([`MeshArrays::pack`]) and the near
+    /// houses are made near a camera ([`crate::lazy_houses`]). The same
+    /// meshes.
+    pub lean: bool,
 }
 
 /// The renderer's [`TileLook::plant_thinning`] (the app sets it; 0 by
@@ -651,6 +746,12 @@ impl TileLook {
         self
     }
 
+    /// With [`TileLook::lean`] set.
+    pub fn with_lean(mut self, lean: bool) -> Self {
+        self.lean = lean;
+        self
+    }
+
     pub fn textured(&self) -> bool {
         self.palette.is_some()
     }
@@ -673,6 +774,7 @@ impl TileLook {
             plant_thinning: 0,
             lanes: Arc::default(),
             lazy_far_plants: false,
+            lean: false,
         }
     }
 
@@ -1202,7 +1304,9 @@ pub fn seasonal_tree_arrays(
         lin(0.17, 0.36, 0.14),
         lin(0.20, 0.38, 0.17),
     ];
-    let trunk = lin(0.35, 0.24, 0.15);
+    let trunk = rgba(crate::flora::bark_colour(
+        ocw_world::flora::Species::Unknown,
+    ));
     for &((base, s), class) in sites {
         let bits = (i64::from(base.x.to_bits()), i64::from(base.z.to_bits()));
         let pick = hash(bits.0, bits.1, 11);
@@ -1633,6 +1737,69 @@ pub fn build_tile_meshes_with(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> Option<TileMeshes> {
+    let roads = tile_road_part(pkg, key, keep, look, junctions)?;
+    build_tile_on_roads(pkg, key, keep, look, roads)
+}
+
+/// What of a tile is made with the junction surfaces: its first half.
+pub(crate) struct TileRoadPart {
+    roads: crate::road_mesh::RoadMeshes,
+    terrain: MeshArrays,
+    lamps: crate::street_lamps::TileLamps,
+    bridges: MeshArrays,
+}
+
+/// A tile's roads and what fits itself to them (the ground, the lamps, the
+/// bridges): all that asks for a junction surface. They are let go after
+/// it, before the houses and plants are made ([`build_now`]): in a town
+/// both take as much as the tile itself (spec 10G *Where a phone's memory
+/// goes*).
+pub(crate) fn tile_road_part(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    look: &TileLook,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> Option<TileRoadPart> {
+    let tile = pkg.tiles.get(&key)?;
+    let near = crate::bridges::bridges_near(pkg, key);
+    let own = crate::bridges::own_bridges(pkg, key, keep);
+    let mut roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
+    for m in [&mut roads.roads, &mut roads.overlays, &mut roads.far] {
+        m.shrink_to_fit();
+        if look.lean {
+            m.pack_road();
+        }
+    }
+    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    // The lamps stand on the ground as drawn (spec 4.6.1).
+    let ground = TileGround::new(pkg, key, Some(&terrain));
+    let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
+    // Each deck settled under the road surfaces drawn on it (no concrete
+    // on a road, 2026-12-21).
+    let bridges = crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own);
+    Some(TileRoadPart {
+        roads,
+        terrain,
+        lamps,
+        bridges,
+    })
+}
+
+/// The rest of a tile, on its roads and ground.
+pub(crate) fn build_tile_on_roads(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    look: &TileLook,
+    part: TileRoadPart,
+) -> Option<TileMeshes> {
+    let TileRoadPart {
+        roads,
+        terrain,
+        lamps,
+        bridges,
+    } = part;
     let tile = pkg.tiles.get(&key)?;
     let mut classed: Vec<(TreeSite, Option<LandClass>)> =
         ocw_world::trees::classed_tree_sites(pkg, tile)
@@ -1664,12 +1831,8 @@ pub fn build_tile_meshes_with(
         None => (None, Vec::new()),
     };
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
-    let near = crate::bridges::bridges_near(pkg, key);
-    let own = crate::bridges::own_bridges(pkg, key, keep);
-    let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
-    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
-    // The plants, the fields' stands, the lamps and the obstacles stand
-    // on the ground as drawn (spec §4.6.1).
+    // The plants, the fields' stands and the obstacles stand on the ground
+    // as drawn, like the lamps (spec 4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
     // Houses (spec §14 Phase 8 T4): the style of each on its site (the
     // drawn ground and the nearest road, spec 4.8.11), then its meshes in
@@ -1684,13 +1847,22 @@ pub fn build_tile_meshes_with(
             }
         })
         .unwrap_or_default();
-    let houses = kept.as_deref().map_or_else(Default::default, |b| {
-        let o = key.origin(f64::from(pkg.tile_size_m));
-        crate::houses::tile_houses(b, &specs, [o[0] as f32, o[1] as f32], pkg.tile_size_m)
-    });
     let solid = kept
         .as_deref()
         .map_or_else(SolidFootprints::default, |b| building_footprints(b, &specs));
+    let houses = kept.map_or_else(Default::default, |b| {
+        let o = key.origin(f64::from(pkg.tile_size_m));
+        let (o, size) = ([o[0] as f32, o[1] as f32], pkg.tile_size_m);
+        if look.lean {
+            let rest = crate::houses::mid_and_far(&b, &specs, o, size);
+            crate::houses::HouseMeshes {
+                near_lazy: crate::houses::NearHouses::new(b, specs, o, size),
+                ..rest
+            }
+        } else {
+            crate::houses::tile_houses(&b, &specs, o, size)
+        }
+    });
     let mut plants = crate::vegetation::tile_plants_with(
         pkg,
         key,
@@ -1702,24 +1874,31 @@ pub fn build_tile_meshes_with(
         !look.lazy_far_plants,
     );
     plants.crowns.shrink_to_fit();
-    let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
     let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
-    Some(TileMeshes {
+    let colour_map = lu.map(|(lu, cells)| {
+        colour_map_seasonal(
+            pkg,
+            tile,
+            lu,
+            cells,
+            look.palette.as_deref(),
+            satellite.as_ref(),
+            look.season.as_deref(),
+        )
+    });
+    let mut tile = TileMeshes {
         key,
         terrain,
-        colour_map: lu.map(|(lu, cells)| {
-            colour_map_seasonal(
-                pkg,
-                tile,
-                lu,
-                cells,
-                look.palette.as_deref(),
-                satellite.as_ref(),
-                look.season.as_deref(),
-            )
-        }),
+        ground_colours: crate::hemisphere::GroundColours::of(
+            pkg,
+            tile,
+            look.palette.as_deref(),
+            satellite.as_ref(),
+            look.season.as_deref(),
+        ),
+        colour_map,
         splat: lu.filter(|_| look.textured()).map(|(_, cells)| {
             let mix = look
                 .mix
@@ -1744,15 +1923,17 @@ pub fn build_tile_meshes_with(
         crowns: crate::flight_world::TreeCrowns::from_crowns(plants.crowns.clone()),
         plants,
         houses,
-        // Each deck settled under the road surfaces drawn on it (no
-        // concrete on a road, 2026-12-21).
-        bridges: crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own),
+        bridges,
         solid,
         near_tint: look.near_tint,
         lamps,
         obstacles,
         ground_detail,
-    })
+    };
+    if look.lean {
+        tile.pack();
+    }
+    Some(tile)
 }
 
 fn outline_centroid(outline: &[[f32; 2]]) -> [f64; 2] {
@@ -1835,6 +2016,17 @@ pub(crate) struct TileStreamer {
     /// average of [`tile_bytes`]; admitted at least as
     /// [`DEFAULT_TILE_COST`]).
     tile_cost: u64,
+    /// Frames until the next tile may start
+    /// ([`TileBuildPace::settle_frames`]).
+    settle: u32,
+}
+
+impl TileStreamer {
+    /// Something was uploaded: the next tile waits for it to leave the heap
+    /// ([`TileBuildPace::settle_frames`]).
+    pub(crate) fn settle_again(&mut self, pace: TileBuildPace) {
+        self.settle = pace.settle_frames;
+    }
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2162,16 +2354,18 @@ fn build_task(set: &Arc<WorldSet>, id: TileId, look: &TileLook) -> Task<Option<T
     AsyncComputeTaskPool::get().spawn(async move { build_now(&set, id, &look) })
 }
 
-/// The meshes of a tile, built on this thread.
-fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
+/// The meshes of a tile, built on this thread (public for
+/// `tests/tile_build_memory.rs`).
+#[doc(hidden)]
+pub fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
     let pkg = set.members()[i].package()?.clone();
-    let junctions = crate::junction_mesh::package_junctions(&pkg);
-    if set.has_seams() {
-        let keep = |q: [f64; 2]| set.draws(i, q);
-        build_tile_meshes_with(&pkg, key, Some(&keep), look, junctions.as_deref())
-    } else {
-        build_tile_meshes_with(&pkg, key, None, look, junctions.as_deref())
-    }
+    let kept = |q: [f64; 2]| set.draws(i, q);
+    let keep: Keep = if set.has_seams() { Some(&kept) } else { None };
+    let junctions = crate::junction_mesh::work_junctions(&pkg);
+    let roads = tile_road_part(&pkg, key, keep, look, junctions.as_ref());
+    // The surfaces made for this tile go before its houses and plants come.
+    drop(junctions);
+    build_tile_on_roads(&pkg, key, keep, look, roads?)
 }
 
 /// An urgent tile (after a jump) in this frame: natively the frame waits
@@ -2365,6 +2559,7 @@ fn stream_tiles(
             .with_season(season_day.clone(), snow)
             .with_plant_thinning(thinning)
             .with_lazy_far_plants(lazy_far)
+            .with_lean(pace.lean)
             .with_lanes(
                 lanes
                     .iter()
@@ -2423,12 +2618,18 @@ fn stream_tiles(
         .copied()
         .chain(streamer.ready.iter().map(|(id, _)| *id))
         .collect();
+    // The last tile's upload still on the heap: only urgent ones start.
+    let settling = streamer.settle > 0;
+    streamer.settle = streamer.settle.saturating_sub(1);
     let start = tiles_to_build(
         &rings,
         |id| streamer.loaded.contains_key(&id),
         &streamer.stale,
         &pending,
-        pace,
+        TileBuildPace {
+            max_pending: if settling { 0 } else { pace.max_pending },
+            ..pace
+        },
     );
     // A phone's memory (B7 *A tile crossing on a phone*): beyond the
     // rider's own tile only what the guard's budget leaves room for.
@@ -2693,8 +2894,8 @@ pub(crate) fn upload_tiles(
     // there too, the old one until then ([`crate::tile_swap`]): a few at a
     // time, the next ones wait here; where memory is short, at once.
     let both = crate::tile_swap::room_for_both(headroom.and_then(|h| h.0), streamer.tile_cost);
-    let max_swaps =
-        crate::tile_swap::MAX_SWAPS.min(pace.as_deref().copied().unwrap_or_default().max_pending);
+    let pace = pace.as_deref().copied().unwrap_or_default();
+    let max_swaps = crate::tile_swap::MAX_SWAPS.min(pace.max_pending);
     for i in 0..urgent.max(1) {
         let is_urgent = i < urgent;
         let next = streamer.ready.iter().position(|(id, _)| {
@@ -2753,6 +2954,7 @@ pub(crate) fn upload_tiles(
             id,
             t,
         );
+        streamer.settle = pace.settle_frames;
         // Spawned when the commands are applied: gone again if a world
         // switch came in between (`late`).
         if let Some(&e) = streamer.loaded.get(&id) {
@@ -2866,10 +3068,13 @@ fn upload_tile(
     }
     let terrain_mat = terrain.add(terrain_mat);
     let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
+    // The tile is drawn already and is only built again.
+    let again = streamer.loaded.contains_key(&id);
     let lamps = std::mem::take(&mut t.lamps);
     let obstacles = std::mem::take(&mut t.obstacles);
     let ground_detail = std::mem::take(&mut t.ground_detail);
     let detail_pkg = member.package().cloned();
+    let ground_colours = t.ground_colours.take();
     let parent = commands
         .spawn((
             frame_transform(&frame),
@@ -2891,7 +3096,7 @@ fn upload_tile(
                 NotShadowCaster,
                 CameraInteraction::Solid,
             ));
-            if !t.water.indices.is_empty() {
+            if !t.water.is_empty() {
                 c.spawn((
                     Mesh3d(crate::mesh_kind::add(meshes, t.water.mesh(), "water")),
                     MeshMaterial3d(materials.water.clone()),
@@ -2929,17 +3134,44 @@ fn upload_tile(
                     e.insert(NotShadowCaster);
                 }
             }
-            if !t.bridges.indices.is_empty() {
+            // A phone's near chunks: their meshes come near a camera, for the
+            // ones in range in this frame or right after it
+            // ([`crate::lazy_houses`]).
+            let lazy = houses.near_lazy.map(Arc::new);
+            let wait = if again {
+                0
+            } else {
+                crate::lazy_houses::AFTER_TILE_FRAMES + 1
+            };
+            for (chunk, houses) in lazy.iter().flat_map(|h| (0..h.len()).map(move |i| (i, h))) {
                 c.spawn((
-                    Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges")),
-                    MeshMaterial3d(mat.clone()),
+                    crate::lazy_houses::LazyHouses {
+                        houses: houses.clone(),
+                        chunk,
+                        wait,
+                        material: house.cloned().ok_or_else(|| mat.clone()),
+                    },
+                    Transform::from_translation(Vec3::from(houses.origin(chunk))),
+                    Visibility::default(),
+                    ranges[0].clone(),
                     CameraInteraction::Solid,
+                    TileDetail,
+                    crate::quality::HouseLod(0),
                 ));
+            }
+            if !t.bridges.is_empty() {
+                // With the houses' material (realism plan TX2b).
+                let mesh = Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges"));
+                match house {
+                    Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
+                    None => c.spawn((mesh, MeshMaterial3d(mat.clone()))),
+                }
+                .insert(CameraInteraction::Solid);
             }
             // One box for the tile's road meshes: their ranges switch at the
             // same distance, to the same point.
             let road_bounds = crate::quality::RoadBounds::of([&t.roads, &t.roads_far, &t.overlays]);
-            if !t.roads.indices.is_empty() {
+            if !t.roads.is_empty() {
                 let mesh = Mesh3d(crate::mesh_kind::add(
                     meshes,
                     std::mem::take(&mut t.roads).road_mesh(),
@@ -2970,7 +3202,7 @@ fn upload_tile(
                         near,
                     )),
                 };
-                if !t.roads_far.indices.is_empty() {
+                if !t.roads_far.is_empty() {
                     let mesh = Mesh3d(crate::mesh_kind::add(
                         meshes,
                         std::mem::take(&mut t.roads_far).road_mesh(),
@@ -2996,7 +3228,7 @@ fn upload_tile(
             }
             // Crossings, stop and give-way lines: blended over the road; over
             // the far roads the same mesh as much higher as they lie.
-            if let (Some(road), false) = (roads, t.overlays.indices.is_empty()) {
+            if let (Some(road), false) = (roads, t.overlays.is_empty()) {
                 let mesh = crate::mesh_kind::add(
                     meshes,
                     std::mem::take(&mut t.overlays).road_mesh(),
@@ -3104,14 +3336,14 @@ fn upload_tile(
             }
             // Street lamps (spec §14 Phase 9 S2): poles in the vertex
             // colours, the heads glowing at night.
-            if !lamps.poles.indices.is_empty() {
+            if !lamps.poles.is_empty() {
                 c.spawn((
                     Mesh3d(crate::mesh_kind::add(meshes, lamps.poles.mesh(), "lamps")),
                     MeshMaterial3d(materials.vertex_coloured.clone()),
                     TileDetail,
                 ));
             }
-            if let (Some(heads), false) = (lamp_heads, lamps.heads.indices.is_empty()) {
+            if let (Some(heads), false) = (lamp_heads, lamps.heads.is_empty()) {
                 c.spawn((
                     Mesh3d(crate::mesh_kind::add(meshes, lamps.heads.mesh(), "lamps")),
                     MeshMaterial3d(heads.clone()),
@@ -3126,7 +3358,7 @@ fn upload_tile(
                 let near = crate::lod::PROP.near_range();
                 let far = crate::lod::PROP.far_range(None);
                 for (range, [poles, heads]) in [(near, cell.near), (far, cell.far)] {
-                    if !poles.indices.is_empty() {
+                    if !poles.is_empty() {
                         c.spawn((
                             Mesh3d(crate::mesh_kind::add(meshes, poles.mesh(), "lamps")),
                             MeshMaterial3d(materials.vertex_coloured.clone()),
@@ -3135,7 +3367,7 @@ fn upload_tile(
                             TileDetail,
                         ));
                     }
-                    if let (Some(h), false) = (lamp_heads, heads.indices.is_empty()) {
+                    if let (Some(h), false) = (lamp_heads, heads.is_empty()) {
                         c.spawn((
                             Mesh3d(crate::mesh_kind::add(meshes, heads.mesh(), "lamps")),
                             MeshMaterial3d(h.clone()),
@@ -3176,6 +3408,9 @@ fn upload_tile(
             }
         })
         .id();
+    if let Some(c) = ground_colours {
+        commands.entity(parent).insert(c);
+    }
     if let Some(old) = streamer.loaded.insert(id, parent) {
         if both {
             commands.entity(parent).insert((
@@ -3266,6 +3501,7 @@ mod tests {
                 Vec::new()
             },
             indices: vec![0, 1, 2],
+            packed: None,
         };
         // A land-use terrain: white vertices, the colour map colours it.
         let mut terrain = arrays([1.0; 4], 1);
@@ -3431,14 +3667,9 @@ mod tests {
         assert!(min_y < 5.0 - 1.5);
     }
 
-    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
-    /// and the road strip on its deck has no skirt or shoulder hanging
-    /// below it; off the deck the road stands on a wall where the ground
-    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
-    #[test]
-    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+    /// `p` with a concrete bridge of 40 m on its road.
+    fn with_bridge(mut p: WorldPackage) -> WorldPackage {
         use ocw_world::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Railing};
-        let mut p = package();
         let key = TileKey { x: 0, z: 0 };
         p.bridges = Some(BTreeMap::from([(
             key,
@@ -3458,7 +3689,17 @@ mod tests {
                 rails: None,
             }],
         )]));
-        let t = build_tile_meshes(&p, key).unwrap();
+        p
+    }
+
+    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
+    /// and the road strip on its deck has no skirt or shoulder hanging
+    /// below it; off the deck the road stands on a wall where the ground
+    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
+    #[test]
+    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+        let key = TileKey { x: 0, z: 0 };
+        let t = build_tile_meshes(&with_bridge(package()), key).unwrap();
         assert!(!t.bridges.indices.is_empty());
         // Points 3 … 7 lie on the deck: nothing of the road hangs below it.
         let on_deck: Vec<f32> = t
@@ -4084,6 +4325,21 @@ mod tests {
         assert!(m.terrain.colors.iter().all(|c| *c == [1.0; 4]));
         assert_eq!(m.terrain.uvs.len(), m.terrain.positions.len());
         assert_eq!(m.terrain.uvs[120], [1.0, 1.0]);
+        // The light the ground sends back: the forest's under trees, with
+        // the floor's colour and not the dark canopy's of the colour map;
+        // the meadow's green.
+        let light = m.ground_colours.as_ref().unwrap();
+        let wood = light.around([10.0, 80.0]).unwrap();
+        let open = light.around([95.0, 95.0]).unwrap();
+        assert!(wood.trees > open.trees + 0.1, "{wood:?} {open:?}");
+        assert!(
+            open.albedo.y > open.albedo.z && open.albedo.y < 0.4,
+            "{open:?}"
+        );
+        let map = m.colour_map.as_ref().unwrap();
+        let canopy = ocw_world::light::weather::linear([map.data[(16 * 20 + 2) * 4]; 3])[0];
+        assert!(wood.albedo.x > 1.5 * canopy, "{wood:?} {canopy}");
+        assert_eq!(light.around([900.0, 50.0]), None);
         // Colour map: 20 × 20 with mips 10, 5, 2, 1.
         let map = m.colour_map.unwrap();
         assert_eq!((map.size, map.levels), (20, 5));
@@ -4211,6 +4467,54 @@ mod tests {
         for part in houses.near.into_iter().chain(houses.mid).chain(houses.far) {
             assert_eq!(attr_set(&part.mesh.mesh()), spec("houses"));
         }
+        // The bridges, in their formats too: other than the houses'.
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let bridges = build_tile_meshes(&with_bridge(package()), key)
+            .unwrap()
+            .bridges
+            .mesh();
+        let find =
+            |name: &str| specimen_mesh(SPECIMENS.iter().find(|s| s.name == name).expect(name));
+        assert_eq!(layout(&bridges), layout(&find("bridges")));
+        assert_ne!(layout(&bridges), layout(&find("houses")));
+    }
+
+    /// The bridges are drawn with the houses' one material (realism plan
+    /// TX2b): no material of their own, and their mesh is the same with and
+    /// without the library's textures.
+    #[test]
+    fn bridges_are_drawn_with_the_house_material() {
+        let mut app = stream_app(with_bridge(landuse_package()));
+        app.init_asset::<BuildingMaterial>();
+        let house = app
+            .world_mut()
+            .resource_mut::<Assets<BuildingMaterial>>()
+            .add(BuildingMaterial {
+                base: default(),
+                extension: crate::building_material::BuildingExtension::new(
+                    &crate::house_style::STYLES,
+                    None,
+                )
+                .into(),
+            });
+        app.insert_resource(HouseMaterial {
+            handle: house.clone(),
+            textured: false,
+            night: 0.0,
+        });
+        // A structure: the only meshes with this material that are neither
+        // a house's level nor moved to their chunk.
+        until(&mut app, "the bridge", |app| {
+            let w = app.world_mut();
+            w.query_filtered::<&MeshMaterial3d<BuildingMaterial>, Without<crate::quality::HouseLod>>()
+                .iter(w)
+                .any(|m| m.0 == house)
+        });
+        assert_eq!(app.world().resource::<Assets<BuildingMaterial>>().len(), 1);
     }
 
     #[test]
@@ -4332,6 +4636,7 @@ mod tests {
                 Box::new(IntoSystem::into_system(
                     crate::far_terrain::update_far_terrain,
                 )),
+                Box::new(IntoSystem::into_system(crate::lazy_houses::lazy_houses)),
                 Box::new(IntoSystem::into_system(crate::vegetation::lazy_plants)),
                 Box::new(IntoSystem::into_system(crate::ground_detail::lazy_ground)),
             ];
@@ -5040,6 +5345,176 @@ mod tests {
         until(&mut app, "the next tile with room", |app| {
             loaded(app).contains(&3)
         });
+    }
+
+    /// A phone starts the next tile only when the last one's upload is off
+    /// the heap, some frames later; a desktop at once.
+    #[test]
+    fn a_phone_lets_a_tile_s_upload_go_before_the_next_build() {
+        for (pace, frames) in [(TileBuildPace::PHONE, 4), (TileBuildPace::default(), 0)] {
+            let mut app = stream_app(forest_row(6));
+            app.insert_resource(StreamRadius(1)).insert_resource(pace);
+            ride_to(&mut app, 50.0);
+            // The desktop's urgent ring has the neighbour at once.
+            let mut quiet = 0;
+            until(&mut app, "the second tile started", |app| {
+                let s = app.world().resource::<TileStreamer>();
+                let on_its_way = s.building.len() + s.ready.len();
+                if s.loaded.len() == 1 && on_its_way == 0 {
+                    quiet += 1;
+                }
+                s.loaded.len() + on_its_way >= 2
+            });
+            assert!(quiet >= frames && (frames > 0 || quiet == 0), "{quiet}");
+        }
+    }
+
+    /// A tile built for a phone is the same tile: every mesh of it equals
+    /// the desktop's, the near houses made one by one too, and it waits for
+    /// its upload in much less.
+    #[test]
+    fn a_lean_tile_has_the_same_meshes_in_less_memory() {
+        let key = TileKey { x: 0, z: 0 };
+        let mut pkg = landuse_package();
+        let b = pkg.buildings.as_mut().unwrap().get_mut(&key).unwrap();
+        for i in 0..40u8 {
+            let mut h = b[0].clone();
+            let d = [f32::from(i % 8) * 20.0, f32::from(i / 8) * 30.0 + 10.0];
+            h.outline
+                .iter_mut()
+                .for_each(|p| *p = [p[0] + d[0], p[1] + d[1]]);
+            b.push(h);
+        }
+        let make = |lean| {
+            let look = TileLook::default().with_lean(lean);
+            build_tile_meshes_look(&pkg, key, None, &look).unwrap()
+        };
+        let (full, lean) = (make(false), make(true));
+        assert!(tile_bytes(&lean) * 10 < tile_bytes(&full) * 7, "in less");
+        let lazy = lean.houses.near_lazy.as_ref().unwrap();
+        assert!(lean.houses.near.is_empty() && !lean.houses.is_empty());
+        assert_eq!(lazy.len(), full.houses.near.len());
+        let near: Vec<_> = (0..lazy.len()).map(|i| lazy.part(i)).collect();
+        for (i, (a, b)) in full.houses.near.iter().zip(&near).enumerate() {
+            assert_eq!((a.origin, a.origin), (b.origin, lazy.origin(i)));
+        }
+        let bounds = |t: &TileMeshes| {
+            crate::quality::RoadBounds::of([&t.roads, &t.roads_far, &t.overlays]).aabb()
+        };
+        assert_eq!(bounds(&full), bounds(&lean));
+        let all = |mut t: TileMeshes, near: Vec<crate::houses::HousePart>| -> Vec<Mesh> {
+            t.terrain.drop_white();
+            let houses = near.into_iter().chain(t.houses.mid).chain(t.houses.far);
+            let mut out: Vec<Mesh> = [t.roads, t.roads_far, t.overlays]
+                .into_iter()
+                .map(MeshArrays::road_mesh)
+                .collect();
+            out.extend([t.terrain, t.water, t.bridges].map(MeshArrays::mesh));
+            out.extend(houses.map(|p| p.mesh.mesh()));
+            out.extend(t.obstacles.chunks.into_iter().map(|c| c.mesh.mesh()));
+            out.extend([t.lamps.poles.mesh(), t.lamps.heads.mesh()]);
+            out
+        };
+        let mut full = full;
+        let full_near = std::mem::take(&mut full.houses.near);
+        let (full, lean) = (all(full, full_near), all(lean, near));
+        assert_eq!(full.len(), lean.len());
+        for (i, (a, b)) in full.iter().zip(&lean).enumerate() {
+            let data = |m: &Mesh| (m.count_vertices(), m.create_packed_vertex_buffer_data());
+            assert_eq!(data(a), data(b), "mesh {i}");
+            let ix = |m: &Mesh| m.get_index_buffer_bytes().map(<[u8]>::to_vec);
+            assert_eq!(ix(a), ix(b), "mesh {i}");
+        }
+    }
+
+    /// A phone's houses: every chunk in range of the rider has its near
+    /// mesh in every frame, from the first one of its tile, the ones out of
+    /// range have none and lose it again; mid and far come with the tile. A
+    /// desktop's tile has all.
+    #[test]
+    fn a_phone_has_the_near_houses_that_can_be_seen() {
+        const N: usize = 5;
+        let mut pkg = forest_row(N as i32);
+        let size = 400.0;
+        pkg.tile_size_m = size;
+        let b = pkg.buildings.as_mut().unwrap();
+        let house = b[&TileKey { x: 0, z: 0 }][0].clone();
+        for x in 1..N as i32 {
+            let mut h = house.clone();
+            h.outline.iter_mut().for_each(|p| p[0] += x as f32 * size);
+            b.insert(TileKey { x, z: 0 }, vec![h]);
+        }
+        // Per near chunk of the tiles that are not new: how far from the
+        // rider, whether meshed.
+        let near = |app: &mut App, x: f32| -> Vec<(f32, bool)> {
+            let w = app.world_mut();
+            let chunks: Vec<(u8, Option<AssetId<Mesh>>, Vec3)> = w
+                .query::<(
+                    &crate::quality::HouseLod,
+                    Option<&Mesh3d>,
+                    &Transform,
+                    Option<&crate::lazy_houses::LazyHouses>,
+                )>()
+                .iter(w)
+                .filter(|q| q.3.is_none_or(|l| l.wait == 0) || q.1.is_some())
+                .map(|(l, m, t, _)| (l.0, m.map(|m| m.0.id()), t.translation))
+                .collect();
+            let meshes = w.resource::<Assets<Mesh>>();
+            let has = |m: Option<AssetId<Mesh>>| m.is_some_and(|m| meshes.contains(m));
+            assert!(chunks.iter().all(|c| c.0 == 0 || has(c.1)), "mid and far");
+            let near = chunks.iter().filter(|c| c.0 == 0);
+            near.map(|c| (c.2.distance(Vec3::new(x, 7.0, 50.0)), has(c.1)))
+                .collect()
+        };
+        let end = crate::houses::NEAR_END_M[1];
+        for (pace, all) in [
+            (TileBuildPace::PHONE, false),
+            (TileBuildPace::default(), true),
+        ] {
+            let mut app = stream_app(pkg.clone());
+            app.insert_resource(pace);
+            let check = |app: &mut App, x: f32| {
+                let chunks = near(app, x);
+                for &(d, meshed) in &chunks {
+                    assert!(meshed || d > end, "{d} m at {x}: no houses");
+                    if !all && d > end + crate::lazy_houses::DROP_M + 1.0 {
+                        assert!(!meshed, "{d} m at {x}: kept");
+                    }
+                }
+                chunks.len()
+            };
+            // (Two tiles to each side of the rider's; the last leg back at
+            // the middle has all five.)
+            for (x, tiles) in [(450.0, 4), (800.0, N), (620.0, 4), (990.0, N)] {
+                ride_to(&mut app, x);
+                app.update();
+                until(&mut app, "the tiles", |app| check(app, x) >= tiles);
+                for _ in 0..12 {
+                    app.update();
+                    check(&mut app, x);
+                }
+            }
+            let meshed = near(&mut app, 990.0).iter().filter(|c| c.1).count();
+            assert!(meshed >= 2 && (meshed == N) == all, "{meshed}");
+            // Built again (another season), a tile never stands without its
+            // houses: none of its chunks waits.
+            let waits = |app: &mut App| {
+                let w = app.world_mut();
+                let mut q = w.query::<&crate::lazy_houses::LazyHouses>();
+                q.iter(w).any(|l| l.wait > 0)
+            };
+            let old = {
+                let mut s = app.world_mut().resource_mut::<TileStreamer>();
+                s.stale = s.loaded.keys().copied().collect();
+                s.loaded.clone()
+            };
+            until(&mut app, "the tiles again", |app| {
+                assert!(!waits(app));
+                check(app, 990.0);
+                let s = app.world().resource::<TileStreamer>();
+                s.loaded.iter().all(|(id, e)| old.get(id) != Some(e))
+            });
+        }
     }
 
     /// The late helpers on their own: an insert into a despawned entity, a

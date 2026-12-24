@@ -61,6 +61,9 @@ pub mod mouth;
 pub mod neck;
 pub mod oak_floor;
 pub mod parts;
+#[cfg(feature = "tools")]
+pub mod plantbake;
+pub mod plants;
 pub mod pose;
 pub mod posters;
 pub mod props;
@@ -140,13 +143,21 @@ pub mod shipped {
             .unwrap_or_else(|e| panic!("shipped model: {e}"))
     }
 
+    /// [`model`] for a file that is only read to build another model from
+    /// it: not kept in the library.
+    fn source_model(id: &str) -> Arc<Model> {
+        crate::library::library()
+            .read(id)
+            .unwrap_or_else(|e| panic!("shipped model: {e}"))
+    }
+
     /// The helmets as parts at the head (spec §14 Phase 15 M3): each
     /// style's file `wear/helmet-*.glb`, its near or far shell.
     fn helmet_parts(detail: crate::rider::Detail) -> Vec<Model> {
         crate::helmet::Helmet::ALL
             .iter()
             .map(|h| {
-                let file = model(crate::kinds::id_of(crate::export::helmet_file(*h)));
+                let file = source_model(crate::kinds::id_of(crate::export::helmet_file(*h)));
                 crate::rider_split::helmet_part(&file, *h, detail)
                     .unwrap_or_else(|| panic!("shipped helmet {h:?}: no {detail:?} shell"))
             })
@@ -160,10 +171,10 @@ pub mod shipped {
     pub fn rider_model() -> &'static Model {
         static M: OnceLock<Model> = OnceLock::new();
         M.get_or_init(|| {
-            let base = model(crate::RIDER_ID);
+            let base = source_model(crate::RIDER_ID);
             let parts: Vec<Arc<Model>> = crate::rider_split::part_files()
                 .iter()
-                .map(|p| model(crate::kinds::id_of(&p.file)))
+                .map(|p| source_model(crate::kinds::id_of(&p.file)))
                 .collect();
             let helmets = helmet_parts(crate::rider::Detail::High);
             let refs: Vec<&Model> = parts
@@ -257,7 +268,7 @@ pub mod shipped {
     pub fn rider_low_model() -> &'static Model {
         static M: OnceLock<Model> = OnceLock::new();
         M.get_or_init(|| {
-            let base = model(crate::RIDER_LOW_ID);
+            let base = source_model(crate::RIDER_LOW_ID);
             let helmets = helmet_parts(crate::rider::Detail::Low);
             let refs: Vec<&Model> = helmets.iter().collect();
             crate::rider_split::merge(&base, &refs)

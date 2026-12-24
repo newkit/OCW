@@ -12,6 +12,7 @@ pub mod access;
 pub mod aids_hud;
 pub mod aircraft;
 pub mod autoshot;
+pub mod bark;
 pub mod barrier_cut;
 pub mod bridges;
 pub mod building_material;
@@ -21,6 +22,7 @@ pub mod camera_stick;
 pub mod capture;
 pub mod carriageways;
 pub mod close_plants;
+pub mod colour;
 pub mod completion;
 pub mod console;
 pub mod damage_hud;
@@ -46,6 +48,7 @@ pub mod ground_plants;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
+pub mod hemisphere;
 pub mod house_check;
 pub mod houses;
 pub mod hud;
@@ -55,6 +58,7 @@ pub mod inspect_hud;
 pub mod junction;
 pub mod junction_mesh;
 pub mod late;
+pub mod lazy_houses;
 pub mod lazy_scan;
 pub mod light_look;
 pub mod lod;
@@ -101,6 +105,7 @@ pub mod see_through;
 pub mod shader_ready;
 pub mod sharing;
 pub mod sky;
+pub mod sky_dome;
 pub mod stamp;
 pub mod status_line;
 pub mod status_signs;
@@ -643,6 +648,7 @@ impl Plugin for OcwRenderPlugins {
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::shader::load_shader_library!(app, "maps.wesl");
+        bevy::shader::load_shader_library!(app, "structure.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.
@@ -652,7 +658,7 @@ impl Plugin for OcwRenderPlugins {
         app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            see_through::SeeThroughPlugin,
+            (see_through::SeeThroughPlugin, bark::BarkPlugin),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,
@@ -671,6 +677,8 @@ impl Plugin for OcwRenderPlugins {
         .add_plugins(echo_tag::EchoTagPlugin)
         // The ride frame's rebase at a zone seam (spec 4.7.5 E3 part 2).
         .add_plugins(drawn::DrawnFramePlugin)
+        // The sky where the atmosphere cannot run (realism plan L1).
+        .add_plugins(sky_dome::SkyDomePlugin)
         .add_plugins((
             sky::SkyPlugin,
             night_sky::NightSkyPlugin,
@@ -744,6 +752,8 @@ impl Plugin for OcwRenderPlugins {
             shader_ready::ShaderLibraryPlugin,
             // `shot.hdr`: the picture before the tonemapper (spec 11.4).
             hdr_shot::HdrShotPlugin,
+            // The colour look of the ride views, `look.*` (spec 11.4.5).
+            colour::ColourPlugin,
         ));
     }
 }

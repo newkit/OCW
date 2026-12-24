@@ -45,11 +45,12 @@ pub mod pointer;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraProjection, Exposure, RenderTarget, SubCameraView};
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::math::Vec3A;
 use bevy::pbr::{AtmosphereSettings, DistanceFog};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::render::view::Msaa;
+use bevy::render::view::{ColorGrading, Msaa};
 use bevy::transform::TransformSystems;
 use ocw_xr::anchor::{world_eyes, world_from_anchor, world_head};
 use ocw_xr::controllers::ControllerState;
@@ -877,8 +878,9 @@ fn apply_mirror(
 
 /// The eyes (the cameras with `E`: [`EyeCamera`] here, WebXR's own eye
 /// marker in the browser) look like the chase camera: its fog, exposure,
-/// MSAA, far plane and atmosphere (set by the sky, the weather and the
-/// quality preset, which only know the follow camera).
+/// MSAA, far plane, atmosphere, tonemapper and grading (set by the sky, the
+/// weather, the quality preset and the colour look, which only know the
+/// follow camera).
 #[allow(clippy::type_complexity)]
 pub fn copy_camera_look<E: Component>(
     mut commands: Commands,
@@ -889,6 +891,8 @@ pub fn copy_camera_look<E: Component>(
             Option<&Msaa>,
             Has<AtmosphereSettings>,
             &Projection,
+            Option<&Tonemapping>,
+            Option<&ColorGrading>,
         ),
         (With<FollowCamera>, Without<E>),
     >,
@@ -900,18 +904,23 @@ pub fn copy_camera_look<E: Component>(
             Option<&Msaa>,
             Has<AtmosphereSettings>,
             &mut Projection,
+            Option<&Tonemapping>,
+            Option<&ColorGrading>,
         ),
         With<E>,
     >,
 ) {
-    let Ok((fog, exposure, msaa, atmosphere, projection)) = follow.single() else {
+    let Ok((fog, exposure, msaa, atmosphere, projection, tonemapping, grading)) = follow.single()
+    else {
         return;
     };
     let far = match projection {
         Projection::Perspective(p) => Some(p.far),
         _ => None,
     };
-    for (e, eye_fog, eye_exposure, eye_msaa, eye_atmosphere, mut p) in &mut eyes {
+    for (e, eye_fog, eye_exposure, eye_msaa, eye_atmosphere, mut p, eye_tonemapping, eye_grading) in
+        &mut eyes
+    {
         match (fog, eye_fog) {
             // The sky changes the fog's colour every frame.
             (Some(f), Some(mut ef)) => *ef = f.clone(),
@@ -932,6 +941,16 @@ pub fn copy_camera_look<E: Component>(
             && eye_msaa != Some(m)
         {
             commands.entity(e).insert(*m);
+        }
+        if let Some(t) = tonemapping
+            && eye_tonemapping != Some(t)
+        {
+            commands.entity(e).insert(*t);
+        }
+        if let Some(g) = grading
+            && eye_grading != Some(g)
+        {
+            commands.entity(e).insert(g.clone());
         }
         if atmosphere && !eye_atmosphere {
             commands.entity(e).insert(AtmosphereSettings::default());
@@ -999,6 +1018,44 @@ mod tests {
     }
 
     use super::*;
+
+    /// The eyes take the ride's tonemapper and grading, and only on a
+    /// change (spec 11.4.5 *Looks in the app*).
+    #[test]
+    fn the_eyes_have_the_rides_colour_look() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let follow = world
+            .spawn((
+                FollowCamera,
+                Projection::default(),
+                Tonemapping::default(),
+                ColorGrading::default(),
+            ))
+            .id();
+        let eye = world
+            .spawn((
+                EyeCamera(0),
+                Projection::default(),
+                Tonemapping::default(),
+                ColorGrading::default(),
+            ))
+            .id();
+        world
+            .run_system_once(copy_camera_look::<EyeCamera>)
+            .unwrap();
+        assert_eq!(world.get(eye), Some(&Tonemapping::TonyMcMapface));
+        let mut graded = ColorGrading::default();
+        graded.shadows.lift = 0.02;
+        world
+            .entity_mut(follow)
+            .insert((Tonemapping::BlenderFilmic, graded.clone()));
+        world
+            .run_system_once(copy_camera_look::<EyeCamera>)
+            .unwrap();
+        assert_eq!(world.get(eye), Some(&Tonemapping::BlenderFilmic));
+        assert_eq!(world.get(eye), Some(&graded));
+    }
 
     /// Main's layer test (14I W2): the eyes see the world and the VR layer,
     /// which is no layer main uses for something else.

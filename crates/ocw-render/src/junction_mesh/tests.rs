@@ -888,6 +888,65 @@ fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
     drop((v1, v2, graph));
 }
 
+/// The phone's heap map of 2026-12-23 (spec 10G *Where a phone's memory
+/// goes*): the junction surfaces of every tile ever built stayed in the
+/// package's shared junctions – 95 MB after two minutes in the Black
+/// Forest. A finished tile leaves none behind, and looks as before.
+#[test]
+fn a_finished_tile_leaves_no_junction_surfaces_behind() {
+    use ocw_world::junction::section::{FLAG_SETTLED, JunctionData, JunctionIndex, strip_edges_of};
+    let g = crossing([0.05, -0.04, 0.10, 0.0]);
+    let tiles = tiles(&g).into_iter().map(|(key, roads)| {
+        let tile = ocw_world::package::Tile {
+            key,
+            heights: vec![0.0; 4],
+            roads,
+        };
+        (key, tile)
+    });
+    let mut pkg = WorldPackage {
+        name: "Fixture".into(),
+        origin: (47.0, 9.0),
+        tile_size_m: SIZE as f32,
+        samples: 2,
+        tiles: tiles.collect(),
+        graph: Some(Arc::new(g.clone())),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes: vec![],
+        region: None,
+        time_zone: None,
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: None,
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    let index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
+    pkg.junctions = Some(Arc::new(JunctionData {
+        index: Some(Arc::new(index)),
+        strip_edges: Some(strip_edges_of(&pkg, &g)),
+        mini_roundabouts: None,
+        wire: None,
+    }));
+    let pkg = Arc::new(pkg);
+    let set = ocw_world::WorldSet::new("fixture", pkg.clone());
+    let look = crate::package::TileLook::default();
+    let kept = PackageJunctions::new(&pkg).unwrap();
+    for key in pkg.tiles.keys() {
+        let built = crate::package::build_now(&set, (0, *key), &look).expect("built");
+        let same = crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&kept))
+            .expect("built");
+        assert_eq!(built.roads.positions, same.roads.positions);
+    }
+    assert!(kept.set.made() > 0, "the tiles have junction surfaces");
+    let shared = package_junctions(&pkg).expect("junctions");
+    assert_eq!(shared.set.made(), 0, "gone with their tiles");
+}
+
 /// J3: a mini-roundabout (section `JMRB`) gets a disc on its junction
 /// surface: an overlay of the disc code round the vertex, at the patch's
 /// drawn heights (lifted as the other overlays), its radius from the

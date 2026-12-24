@@ -2691,6 +2691,7 @@ pub(crate) mod tests {
         let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
         let moved = index
             .rules
+            .make_mut()
             .iter_mut()
             .find_map(|(_, r)| match r {
                 StoredRule::Patch(p) => p.outline.first_mut(),

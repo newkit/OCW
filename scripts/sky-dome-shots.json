@@ -1,0 +1,34 @@
+{
+ "about": "The sky without compute shaders (spec 14 Phase 9, 9B; realism plan L1): fixed places, times and views for scripts/sky-dome-web-shots.py (the phone) and scripts/sky-dome-shots.sh (the desktop). near: where the free ride starts (X,Z in the grid's metres); look: camera.look, bearing and elevation in degrees.",
+ "worlds": {
+  "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
+  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+ },
+ "places": [
+  {
+   "name": "rhine",
+   "world": "liechtenstein",
+   "near": "-4150,-5600",
+   "rider": "Bea Climber",
+   "shots": [
+    {"name": "noon", "time": "2026-06-10 13:20", "weather": "clear", "look": "200 14"},
+    {"name": "noon-north", "time": "2026-06-10 13:20", "weather": "fair", "look": "20 14"},
+    {"name": "low-sun", "time": "2026-06-10 20:20", "weather": "clear", "look": "285 12"},
+    {"name": "low-sun-away", "time": "2026-06-10 20:20", "weather": "clear", "look": "110 12"},
+    {"name": "dusk", "time": "2026-06-10 21:50", "weather": "clear", "look": "312 12"},
+    {"name": "overcast", "time": "2026-06-10 13:20", "weather": "overcast", "look": "200 14"},
+    {"name": "night", "time": "2026-06-11 00:30", "weather": "clear", "look": "200 14"}
+   ]
+  },
+  {
+   "name": "teide",
+   "world": "tenerife",
+   "near": "-10919,5333",
+   "rider": "Cy Paceline",
+   "shots": [
+    {"name": "noon", "time": "2026-11-13 13:00", "weather": "clear", "look": "0 14"},
+    {"name": "sunset", "time": "2026-11-13 18:08", "weather": "clear", "look": "250 12"}
+   ]
+  }
+ ]
+}

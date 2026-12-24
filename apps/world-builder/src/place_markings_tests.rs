@@ -75,7 +75,7 @@ fn built(g: &RoadGraph, zebras: &[(usize, f32)]) -> Built {
     let (rec, _) = solve(g, &js, &surfaces, &p.places[0], &o);
     assert!(rec.solved());
     let mut index = JunctionIndex::of_set(g, &js, 0);
-    index.places = vec![rec];
+    index.places = vec![rec].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let pj = PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()));
@@ -160,7 +160,7 @@ fn the_split_paints_one_zebra_for_twins_and_none_cut() {
     let g = split();
     let b0 = built(&g, &[]);
     let run = |e: usize| {
-        let r = b0.pj.set.place_runs(&g, e);
+        let r = b0.pj.set.place_runs(e);
         assert_eq!(r.len(), 1, "edge {e}: {r:?}");
         (r[0].s0, r[0].s1)
     };

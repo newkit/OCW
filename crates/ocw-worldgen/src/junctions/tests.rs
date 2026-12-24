@@ -1772,8 +1772,8 @@ fn junction_passes_by_blocks_give_the_same_bytes() {
         crate::road_places::places_of_graph_in_blocks(&g, index, &dress, Some(block));
     assert!(!p_kept.is_empty());
     let (mut a, mut b) = (Vec::new(), Vec::new());
-    ocw_world::junction::place::write_places(&p_kept, &mut a);
-    ocw_world::junction::place::write_places(&p_blocks, &mut b);
+    ocw_world::junction::place::write_places(&p_kept.into(), &mut a);
+    ocw_world::junction::place::write_places(&p_blocks.into(), &mut b);
     assert!(a == b, "places bytes differ");
 }
 

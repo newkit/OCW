@@ -452,8 +452,9 @@ fn package() -> WorldPackage {
                     (1, StoredRule::Mitre),
                     (4, StoredRule::Mitre),
                     (5, StoredRule::Mitre),
-                ],
-                places: Vec::new(),
+                ]
+                .into(),
+                places: Default::default(),
             })),
             strip_edges: Some(StripEdges {
                 fingerprint: fp,
@@ -1282,7 +1283,7 @@ fn a_graph_part_keeps_the_whole_numbering_and_grows_by_appending() {
     let blocks = cut_graph(&g, &frame());
     let order: Vec<_> = blocks.keys().copied().collect();
     let mut part = GraphPart::new();
-    let mut before: Option<RoadGraph> = None;
+    let mut before: Option<Arc<RoadGraph>> = None;
     for (n, b) in order.iter().enumerate() {
         assert!(part.add(*b, &blocks[b], None).unwrap());
         assert!(!part.add(*b, &blocks[b], None).unwrap(), "once");

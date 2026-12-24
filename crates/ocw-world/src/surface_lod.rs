@@ -86,7 +86,20 @@ fn clean(points: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<[u32; 3]> {
         .copied()
         .filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0])
         .partition(flat);
-    let mut used: HashSet<(u32, u32)> = out.iter().flat_map(|t| edges(*t)).collect();
+    // Only the edges a sliver has matter, either way round.
+    let asked: HashSet<(u32, u32)> = slivers
+        .iter()
+        .flat_map(|t| edges(*t))
+        .flat_map(|(a, b)| [(a, b), (b, a)])
+        .collect();
+    let mut used: HashSet<(u32, u32)> = match slivers.is_empty() {
+        true => HashSet::new(),
+        false => out
+            .iter()
+            .flat_map(|t| edges(*t))
+            .filter(|e| asked.contains(e))
+            .collect(),
+    };
     // From the triangles with an area inwards through strings of slivers.
     while !slivers.is_empty() {
         let before = slivers.len();
@@ -119,13 +132,13 @@ fn chains(
     tris: &[[u32; 3]],
     pinned: &dyn Fn(u32) -> bool,
 ) -> Option<Vec<Vec<u32>>> {
-    let mut edges: HashMap<(u32, u32), ()> = HashMap::with_capacity(3 * tris.len());
+    let mut edges: Vec<(u32, u32)> = Vec::with_capacity(3 * tris.len());
     for t in tris {
-        for k in 0..3 {
-            if edges.insert((t[k], t[(k + 1) % 3]), ()).is_some() {
-                return None;
-            }
-        }
+        edges.extend((0..3).map(|k| (t[k], t[(k + 1) % 3])));
+    }
+    edges.sort_unstable();
+    if edges.windows(2).any(|e| e[0] == e[1]) {
+        return None;
     }
     let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut starts = Vec::new();
@@ -133,12 +146,13 @@ fn chains(
     for t in tris {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
-            if !edges.contains_key(&(b, a)) {
+            if edges.binary_search(&(b, a)).is_err() {
                 next.entry(a).or_default().push(b);
                 starts.push(a);
             }
         }
     }
+    drop(edges);
     let pins: Vec<u32> = {
         let mut p: Vec<u32> = starts
             .iter()

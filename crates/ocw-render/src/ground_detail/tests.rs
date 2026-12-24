@@ -850,6 +850,8 @@ fn the_models_stay_low_poly() {
         };
         assert!(v <= budget, "{}: {v} vertices", k.name());
         assert_eq!(s.uvs.len(), s.positions.len(), "{}", k.name());
+        // (No bark: `crate::bark`.)
+        assert!(s.uvs.iter().all(|uv| uv[1] == 0.0), "{}", k.name());
         assert_eq!(p.colors.len(), p.positions.len(), "{}", k.name());
     }
     // A forest road's 25 m chunk: a few thousand vertices.

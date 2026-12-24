@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use crate::convert::{self, Plane, SourceMaps};
 use crate::materials::{
-    CREDITS_FILE, LIBRARY_MANIFEST, Material, MaterialManifest, credits_markdown, verify,
+    CREDITS_FILE, LIBRARY_MANIFEST, Material, MaterialManifest, SourceFile, credits_markdown,
+    verify,
 };
+use crate::plants::PlantManifest;
 
 /// What a fetch did.
 #[derive(Debug, Default)]
@@ -106,18 +108,29 @@ pub fn sources(
     cache: &Path,
     report: &mut Report,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let archive = match &m.archive {
+    pinned(&m.id, m.archive.as_deref(), &m.files(), cache, report)
+}
+
+/// The bytes of pinned files, by role: URLs, or members of `archive`.
+pub fn pinned(
+    id: &str,
+    archive: Option<&str>,
+    files: &[(&'static str, &SourceFile)],
+    cache: &Path,
+    report: &mut Report,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let archive = match archive {
         Some(url) => Some(download(url, cache, report)?),
         None => None,
     };
     let mut out = Vec::new();
-    for (role, f) in m.files() {
+    for (role, f) in files {
         let bytes = match &archive {
             Some(a) => zip_member(a, &f.file)?,
             None => download(&f.file, cache, report)?,
         };
-        verify(&format!("{} {role} ({})", m.id, f.file), &bytes, &f.sha256)?;
-        out.push((role, bytes));
+        verify(&format!("{id} {role} ({})", f.file), &bytes, &f.sha256)?;
+        out.push((*role, bytes));
     }
     Ok(out)
 }
@@ -144,20 +157,23 @@ pub fn source_maps(files: &[(&'static str, Vec<u8>)]) -> Result<SourceMaps, Stri
 }
 
 /// The manifest's `mean` is what the converter computed.
-fn check_mean(m: &Material, made: Option<[f32; 3]>) -> Result<(), String> {
-    let (Some(want), Some(got)) = (m.mean, made) else {
+pub(crate) fn check_mean(
+    id: &str,
+    mean: Option<[f32; 3]>,
+    made: Option<[f32; 3]>,
+) -> Result<(), String> {
+    let (Some(want), Some(got)) = (mean, made) else {
         return Ok(());
     };
     if want.iter().zip(got).all(|(w, g)| (w - g).abs() < 0.002) {
         return Ok(());
     }
     Err(format!(
-        "{}: `mean` is {want:?}, the textures' is {got:?}: update assets/materials.toml",
-        m.id
+        "{id}: `mean` is {want:?}, the textures' is {got:?}: update the manifest"
     ))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
@@ -232,9 +248,11 @@ pub fn quality(m: &MaterialManifest, cache: &Path, only: &[String]) -> Result<St
     Ok(out)
 }
 
-/// Fetches and converts every material of `manifest` into `out`.
+/// Fetches and converts every material of `manifest` into `out`, and bakes
+/// the shipped ones of `plants`.
 pub fn fetch(
     manifest: &MaterialManifest,
+    plants: &PlantManifest,
     out: &Path,
     cache: &Path,
     only: Option<&[String]>,
@@ -259,17 +277,22 @@ pub fn fetch(
         let bc = crate::web_set::Family::Bc;
         let albedo = convert::encode_albedo(&convert::albedo_rough(&maps, size), &m.id, bc)?;
         let normal = convert::encode_normal(&convert::normals(&maps, size), &m.id, bc)?;
-        check_mean(m, crate::materials::mean_of(&albedo))?;
+        check_mean(&m.id, m.mean, crate::materials::mean_of(&albedo))?;
         write_atomic(&out.join(m.albedo_file()), &crate::ktx2::write(&albedo)?)?;
         write_atomic(&out.join(m.normal_file()), &crate::ktx2::write(&normal)?)?;
         write_atomic(&stamp_path, m.stamp().as_bytes())?;
         eprintln!("converted {}", m.id);
         report.converted.push(m.id.clone());
     }
+    let plants = plants.shipped();
+    let baked = crate::plantbake::bake(&plants, out, cache, only)?;
+    report.converted.extend(baked.converted);
+    report.up_to_date.extend(baked.up_to_date);
+    report.downloaded_bytes += baked.downloaded_bytes;
     write_atomic(&out.join(LIBRARY_MANIFEST), manifest.to_toml().as_bytes())?;
     write_atomic(
         &out.join(CREDITS_FILE),
-        credits_markdown(manifest).as_bytes(),
+        credits_markdown(manifest, &plants.credits()).as_bytes(),
     )?;
     Ok(report)
 }
@@ -284,6 +307,7 @@ mod tests {
         let m = MaterialManifest::parse(crate::materials::SHIPPED).unwrap();
         let mut m = m.materials[0].clone();
         m.mean = Some([0.1, 0.2, 0.05]);
+        let check_mean = |m: &Material, made| check_mean(&m.id, m.mean, made);
         assert!(check_mean(&m, Some([0.1005, 0.2, 0.05])).is_ok());
         assert!(
             check_mean(&m, Some([0.12, 0.2, 0.05]))

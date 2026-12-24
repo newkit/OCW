@@ -315,7 +315,7 @@ pub struct CellIndex {
     pub origin: P2,
     pub nx: usize,
     pub nz: usize,
-    pub cells: Vec<Vec<u32>>,
+    cells: super::lists::Lists,
 }
 
 impl CellIndex {
@@ -323,26 +323,27 @@ impl CellIndex {
         let origin = [lo[0] - 0.5, lo[1] - 0.5];
         let nx = ((hi[0] - origin[0]) / CELL_M).ceil().max(1.0) as usize + 1;
         let nz = ((hi[1] - origin[1]) / CELL_M).ceil().max(1.0) as usize + 1;
-        let mut cells = vec![Vec::new(); nx * nz];
-        for (ti, t) in triangles.iter().enumerate() {
-            let q = t.map(|i| xz(vertices[i as usize]));
-            let (mut a, mut b) = (q[0], q[0]);
-            for r in &q[1..] {
-                a = [a[0].min(r[0]), a[1].min(r[1])];
-                b = [b[0].max(r[0]), b[1].max(r[1])];
-            }
-            let cx = |x: f64, m: usize| {
-                (((x - origin[0]) / CELL_M).floor().max(0.0) as usize).min(m - 1)
-            };
-            let cz = |z: f64, m: usize| {
-                (((z - origin[1]) / CELL_M).floor().max(0.0) as usize).min(m - 1)
-            };
-            for x in cx(a[0], nx)..=cx(b[0], nx) {
-                for z in cz(a[1], nz)..=cz(b[1], nz) {
-                    cells[z * nx + x].push(ti as u32);
+        let cells = super::lists::Lists::new(nx * nz, |put| {
+            for (ti, t) in triangles.iter().enumerate() {
+                let q = t.map(|i| xz(vertices[i as usize]));
+                let (mut a, mut b) = (q[0], q[0]);
+                for r in &q[1..] {
+                    a = [a[0].min(r[0]), a[1].min(r[1])];
+                    b = [b[0].max(r[0]), b[1].max(r[1])];
+                }
+                let cx = |x: f64, m: usize| {
+                    (((x - origin[0]) / CELL_M).floor().max(0.0) as usize).min(m - 1)
+                };
+                let cz = |z: f64, m: usize| {
+                    (((z - origin[1]) / CELL_M).floor().max(0.0) as usize).min(m - 1)
+                };
+                for x in cx(a[0], nx)..=cx(b[0], nx) {
+                    for z in cz(a[1], nz)..=cz(b[1], nz) {
+                        put(z * nx + x, ti as u32);
+                    }
                 }
             }
-        }
+        });
         Self {
             origin,
             nx,
@@ -357,6 +358,6 @@ impl CellIndex {
         if x < 0.0 || z < 0.0 || x as usize >= self.nx || z as usize >= self.nz {
             return &[];
         }
-        &self.cells[z as usize * self.nx + x as usize]
+        self.cells.get(z as usize * self.nx + x as usize)
     }
 }

@@ -833,6 +833,8 @@ pub fn app_with_settings(
     let fetch_material = browser::fetch_material;
     #[cfg(not(target_arch = "wasm32"))]
     let fetch_material: materials::FetchFn = |_, _, _, _| {};
+    #[cfg(target_arch = "wasm32")]
+    app.insert_resource(ocw_render::colour::FetchTable(browser::fetch_colour_table));
     let switches = bisect.render_switches(cfg!(feature = "webgl2"));
     ocw_render::switches::install(&switches);
     app.insert_resource(switches);
@@ -940,9 +942,8 @@ pub fn app_with_settings(
     }
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
-    if let Some(guard) = memory::MemoryGuard::for_mode(memory) {
-        app.insert_resource(guard);
-    }
+    memory::install_limits(&mut app, memory);
+    memory::drop_unused_tonemapping(&mut app);
     app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
         app.insert_resource(size);

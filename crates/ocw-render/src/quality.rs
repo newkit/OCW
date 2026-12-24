@@ -197,6 +197,9 @@ pub struct QualityPreset {
     /// far from the camera (m; spec 4.6.2 *Real plants near the camera*;
     /// 0: never). Desktop only ([`ground_plants_on`]).
     pub ground_plants_m: f32,
+    /// Bark pictures on trunks and branches near the camera
+    /// ([`crate::bark`]; never in the browser).
+    pub bark: bool,
 }
 
 /// How the close plant models are drawn (spec 4.6.1, Q2 and T2): up to
@@ -268,6 +271,7 @@ impl QualityPreset {
                 road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
                 ground_plants_m: 15.0,
+                bark: true,
             },
             QualityLevel::Medium => Self {
                 level,
@@ -291,6 +295,7 @@ impl QualityPreset {
                 road_near_m: Some(1_500.0),
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
                 ground_plants_m: 12.0,
+                bark: true,
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -324,6 +329,7 @@ impl QualityPreset {
                 road_near_m: Some(1_100.0),
                 close_plants: None,
                 ground_plants_m: 0.0,
+                bark: false,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -350,6 +356,7 @@ impl QualityPreset {
                 road_near_m: Some(1_100.0),
                 close_plants: None,
                 ground_plants_m: 0.0,
+                bark: false,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -378,6 +385,7 @@ impl QualityPreset {
                 road_near_m: Some(1_000.0),
                 close_plants: None,
                 ground_plants_m: 0.0,
+                bark: false,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
             // of 2026-12-09: 5 fps with Low, the far plants 170 MB / 3.7 M
@@ -411,6 +419,7 @@ impl QualityPreset {
                 road_near_m: Some(HEADSET_ROAD_NEAR_M),
                 close_plants: None,
                 ground_plants_m: 0.0,
+                bark: false,
             },
         }
     }
@@ -769,7 +778,7 @@ impl RoadBounds {
         let all = || {
             meshes
                 .iter()
-                .flat_map(|m| &m.positions)
+                .flat_map(|m| m.places())
                 .copied()
                 .map(Vec3::from)
         };

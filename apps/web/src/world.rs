@@ -280,6 +280,19 @@ impl WorldOptions {
         self.lean_focus(remote).map(Some)
     }
 
+    /// The graph blocks the ride opens with.
+    pub fn roads_to_open(&self, remote: bool) -> RoadsToOpen {
+        if let Some(near) = self.lean_open(remote) {
+            return RoadsToOpen::Around(near);
+        }
+        match &self.route {
+            Some(r) if self.lean && !self.free_ride && !self.route_from_server => {
+                RoadsToOpen::Along(r.clone())
+            }
+            _ => RoadsToOpen::Whole,
+        }
+    }
+
     /// The far view's `lod.json` URL (spec 4.7.4 S-3b): `?farview=`, else
     /// beside a grid world's `grid.json`.
     pub fn far_view_index(&self) -> Option<String> {
@@ -709,6 +722,107 @@ pub fn world_ride_on(
     })
 }
 
+/// Which graph blocks of a grid zone a ride opens with (the next ones come
+/// as the rider nears them, [`grow_lean`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoadsToOpen {
+    /// Every block (a shared ride whose start or route the page does not
+    /// know before the Welcome).
+    Whole,
+    /// Those around a place (`None`: the start an earth's spec names).
+    Around(Option<[f64; 2]>),
+    /// Those along the zone's route of this name and around its start; the
+    /// whole zone for a route its list does not have (a library route, an
+    /// import).
+    Along(String),
+}
+
+/// A lean grid ride's zone, its graph part and – for a route ride – that
+/// it holds the route's blocks.
+pub type LeanOpened = (
+    ocw_worldstore::stream::grid::LeanZone,
+    ocw_world::grid::part::GraphPart,
+    bool,
+);
+
+/// Opens grid world `spec` with the graph blocks of `roads`.
+pub async fn open_grid<F, S>(
+    fetch: &F,
+    spec: &str,
+    params: &ocw_worldstore::stream::grid::IndexParams,
+    store: Option<&S>,
+    roads: &RoadsToOpen,
+    on_block: &mut dyn FnMut(&ocw_worldstore::stream::grid::BlockProgress),
+) -> Result<(ocw_worldstore::stream::grid::GridOpened, Option<LeanOpened>), String>
+where
+    F: ocw_worldstore::stream::RangeFetch,
+    S: ocw_worldstore::stream::ChunkStore,
+{
+    use ocw_worldstore::stream::grid;
+    match roads {
+        RoadsToOpen::Around(near) => {
+            grid::open_lean(fetch, spec, params, store, None, *near, on_block)
+                .await
+                .map(|(g, zone, part)| (g, Some((zone, part, false))))
+        }
+        RoadsToOpen::Along(route) => grid::route_open::open_route(
+            fetch,
+            spec,
+            params,
+            store,
+            None,
+            Some(route),
+            grid::LEAN_GROW_REACH_M,
+            on_block,
+        )
+        .await
+        .map(|o| (o.grid, o.lean.map(|(zone, part, _)| (zone, part, true)))),
+        RoadsToOpen::Whole => grid::open_base_expecting(fetch, spec, params, store, None, on_block)
+            .await
+            .map(|g| (g, None)),
+    }
+}
+
+/// Hands an opened grid to the page (the base, the version, a lean ride's
+/// part) and gives the driver that serves its tiles. The opened grid ends
+/// here: held beside the driver for the whole ride, its first package and
+/// road graph stayed under every graph that followed, with three copies of
+/// the zone's tile list (25 MB in the Black Forest, spec 10G *Where a
+/// phone's memory goes*).
+pub fn grid_driver<F, S>(
+    shared: &Mutex<StreamShared>,
+    opened: ocw_worldstore::stream::grid::GridOpened,
+    lean: Option<LeanOpened>,
+    fetch: F,
+    store: Option<S>,
+    config: ocw_worldstore::stream::driver::StreamConfig,
+    clock: Box<dyn Fn() -> f64 + Send + Sync>,
+) -> ocw_worldstore::stream::driver::StreamDriver<ocw_worldstore::stream::grid::GridFetch<F>, S>
+where
+    F: ocw_worldstore::stream::RangeFetch,
+    S: ocw_worldstore::stream::ChunkStore,
+{
+    let tiles = opened.fetch(fetch);
+    let world = opened.world_id();
+    let base = opened.base;
+    let driver = ocw_worldstore::stream::driver::StreamDriver::new(tiles, store, config, clock)
+        .with_known_base(
+            base.manifest.clone(),
+            base.trust.clone(),
+            base.file.clone(),
+            base.file_url.clone(),
+        );
+    let lean = lean.map(|(zone, part, routed)| (zone.blocks_only(), part, routed));
+    let mut s = shared.lock().expect("not poisoned");
+    s.progress.stage = Stage::FirstTiles;
+    s.base = Some(base);
+    s.grid = Some(world);
+    s.lean_zone = lean.as_ref().map(|(z, _, _)| Arc::new(z.clone()));
+    s.lean = lean;
+    drop(s);
+    driver
+}
+
 /// A free ride's course on a phone: the rings around its start (the
 /// base's per-tile parts are kept there; beyond, houses, trees and
 /// obstacles are left out – the terrain and the roads come with the
@@ -961,7 +1075,15 @@ struct LeanRide {
     /// Which blocks to hold (spec 4.7.5 E2: the blocks behind the rider
     /// are dropped, at most `BROWSER_MAX_BLOCKS`).
     feed: ocw_world::grid::feed::BlockFeed,
+    /// Where the rider was at the last look, and when (its speed).
+    last_at: Option<([f64; 2], f64)>,
+    /// A route ride: the blocks of its route are held for good.
+    routed: bool,
 }
+
+/// How many graph blocks beside its route's a route ride holds: those
+/// within reach of the rider (four at a corner of the blocks).
+const ROUTE_SPARE_BLOCKS: usize = 4;
 
 /// How often a lean ride looks for the graph blocks near the rider (s).
 const LEAN_CHECK_S: f64 = 3.0;
@@ -1161,7 +1283,7 @@ fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> 
     let lean = stream.shared.lock().expect("not poisoned").lean.take();
     let numbering = lean
         .as_ref()
-        .map(|(_, part)| Arc::new(part.numbering().clone()));
+        .map(|(_, part, _)| Arc::new(part.numbering().clone()));
     let mut ride = world_ride_on(
         base.package.base(),
         base.package.land_use(),
@@ -1170,7 +1292,7 @@ fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> 
         start,
         numbering,
     )?;
-    stream.lean = lean.map(|(zone, part)| {
+    stream.lean = lean.map(|(zone, part, routed)| {
         let (v, e) = part.size();
         info!(
             "world: a lean ride on {} of the zone's {} graph blocks ({v} vertices, {e} edges of {} / {})",
@@ -1180,13 +1302,19 @@ fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> 
             part.numbering().edge_count
         );
         LeanRide {
-            zone,
-            part,
             asked: BTreeSet::new(),
             last_s: f64::NEG_INFINITY,
-            feed: ocw_world::grid::feed::BlockFeed::new(
-                ocw_world::grid::feed::BROWSER_MAX_BLOCKS,
-            ),
+            // The route's blocks stay for the next lap; beside them the
+            // blocks around the rider.
+            last_at: None,
+            feed: ocw_world::grid::feed::BlockFeed::browser(if routed {
+                part.blocks().len().max(2) + ROUTE_SPARE_BLOCKS
+            } else {
+                ocw_world::grid::feed::BROWSER_MAX_BLOCKS
+            }),
+            routed,
+            zone,
+            part,
         }
     });
     // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
@@ -1543,7 +1671,7 @@ pub use ocw_worldstore::stream::progress::blocks_line;
 /// ride*, 4.7.5 E2): every [`LEAN_CHECK_S`] the blocks within
 /// `KEEP_REACH_M` of the rider that the ride does not have are asked for
 /// (the page's block task fetches and checks them) and the blocks behind
-/// that no path is on are dropped (`BlockFeed`: nobody within 10 km for 2
+/// that no path is on are dropped (`BlockFeed`: nobody within 5 km for 2
 /// minutes, at most `BROWSER_MAX_BLOCKS`); those that came are joined
 /// into the graph part, the resident package gets the new graph, and the
 /// client and the local server ride on (their paths rebased: every index
@@ -1552,7 +1680,12 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
     let Some(lean) = stream.lean.as_mut() else {
         return;
     };
-    let arrived = std::mem::take(&mut stream.shared.lock().expect("not poisoned").blocks_arrived);
+    // One block a frame: read together, the blocks that came at once all lay
+    // in the memory twice, as fetched and as read.
+    let arrived = {
+        let mut s = stream.shared.lock().expect("not poisoned");
+        (!s.blocks_arrived.is_empty()).then(|| s.blocks_arrived.remove(0))
+    };
     let mut gone_blocks = Vec::new();
     if now - lean.last_s >= LEAN_CHECK_S {
         lean.last_s = now;
@@ -1562,14 +1695,25 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
         if let Some(f) = focus {
             // The blocks the paths are on stay.
             let mut in_use = BTreeSet::new();
+            let mut waits = false;
             if let Some(session) = world.get_resource::<crate::plugin::Session>() {
                 let s = &session.0;
                 in_use.extend(s.client.edges_in_use());
+                if lean.routed {
+                    in_use.extend(s.client.route_edges());
+                    waits = s.client.waits_for_roads();
+                }
                 if let crate::session::ServerLink::Local(server) = &s.server {
                     in_use.extend(server.server().session().edges_in_use());
                 }
             }
             let pinned = lean.part.blocks_of_edges(in_use);
+            if let Some((p, t)) = lean.last_at.replace((f.centre, now))
+                && now > t
+            {
+                let d = (f.centre[0] - p[0]).hypot(f.centre[1] - p[1]);
+                lean.feed.keep_ahead(d / (now - t));
+            }
             let (want, gone) = lean.zone.plan(
                 &mut lean.feed,
                 now,
@@ -1579,7 +1723,28 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
                 &[],
                 &pinned,
             );
-            gone_blocks = gone;
+            let want = if waits {
+                // The server rides another route than the page was opened
+                // for: the next blocks from the rider outwards until its
+                // roads are here.
+                let next = ocw_worldstore::stream::grid::blocks_near(
+                    &lean.zone.zone,
+                    f.centre,
+                    f64::INFINITY,
+                );
+                next.unwrap_or_default()
+                    .into_iter()
+                    .filter(|i| !lean.asked.contains(i))
+                    .filter(|&i| {
+                        ocw_world::grid::GridBlock::parse(&lean.zone.zone.blocks[i].name)
+                            .is_some_and(|b| !lean.part.has(&b))
+                    })
+                    .take(ROUTE_SPARE_BLOCKS)
+                    .collect()
+            } else {
+                gone_blocks = gone;
+                want
+            };
             let want: Vec<usize> = want.into_iter().filter(|i| lean.asked.insert(*i)).collect();
             if !want.is_empty() {
                 info!(
@@ -1594,32 +1759,28 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             }
         }
     }
-    let mut bytes = Vec::new();
-    for (i, got) in arrived {
-        match got {
-            Ok(b) => bytes.push(b),
-            Err(e) => {
-                // Asked for again at the next look (offline, a failed fetch).
-                lean.asked.remove(&i);
-                warn!("world: graph block {}: {e}", lean.zone.zone.blocks[i].name);
-            }
-        }
-    }
-    if bytes.is_empty() && gone_blocks.is_empty() {
+    let bytes = arrived.and_then(|(i, got)| {
+        got.inspect_err(|e| {
+            // Asked for again at the next look (offline, a failed fetch).
+            lean.asked.remove(&i);
+            warn!("world: graph block {}: {e}", lean.zone.zone.blocks[i].name);
+        })
+        .ok()
+    });
+    if bytes.is_none() && gone_blocks.is_empty() {
         return;
     }
     let (Some(resident), Some(old)) = (stream.resident.as_mut(), stream.net.clone()) else {
         return;
     };
     let started = bevy::platform::time::Instant::now();
-    let blocks = match lean.zone.read(&bytes) {
+    let block = match bytes.map(|b| lean.zone.read_one(&b)).transpose() {
         Ok(b) => b,
         Err(e) => {
             warn!("world: graph blocks not read: {e}");
             return;
         }
     };
-    drop(bytes);
     let mut changed = false;
     if !gone_blocks.is_empty() {
         match ocw_world::grid::assemble::drop_part_blocks(
@@ -1639,19 +1800,21 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
                 .join(", ")
         );
     }
-    for b in &blocks {
-        if let Some(i) = lean
+    if let Some(b) = &block
+        && let Some(i) = lean
             .zone
             .zone
             .blocks
             .iter()
             .position(|z| z.name == b.block.name())
-        {
-            lean.asked.remove(&i);
-        }
-    }
-    match ocw_world::grid::assemble::grow_part_into(&mut lean.part, resident.streamed_mut(), blocks)
     {
+        lean.asked.remove(&i);
+    }
+    match ocw_world::grid::assemble::grow_part_into(
+        &mut lean.part,
+        resident.streamed_mut(),
+        block.into_iter().collect(),
+    ) {
         Ok((_, grew)) => changed |= grew,
         Err(e) => warn!("world: graph blocks not joined: {e}"),
     }
@@ -1940,51 +2103,24 @@ impl NativeGridDriver {
         let mut seen = |b: &grid::BlockProgress| {
             shared.lock().expect("not poisoned").progress.set_blocks(b);
         };
-        let (g, lean) = match opts.lean_open(remote) {
-            Some(near) => bevy::tasks::block_on(grid::open_lean(
-                &fetch,
-                &opts.spec,
-                &params,
-                Some(&store),
-                None,
-                near,
-                &mut seen,
-            ))
-            .map(|(g, z, p)| (g, Some((z, p))))?,
-            None => (
-                bevy::tasks::block_on(grid::open_base_expecting(
-                    &fetch,
-                    &opts.spec,
-                    &params,
-                    Some(&store),
-                    None,
-                    &mut seen,
-                ))?,
-                None,
-            ),
-        };
-        let base = g.base.clone();
+        let (g, lean) = bevy::tasks::block_on(open_grid(
+            &fetch,
+            &opts.spec,
+            &params,
+            Some(&store),
+            &opts.roads_to_open(remote),
+            &mut seen,
+        ))?;
         let t = std::sync::atomic::AtomicU64::new(0);
-        let d = ocw_worldstore::stream::driver::StreamDriver::new(
-            g.fetch(site()),
+        let d = grid_driver(
+            shared,
+            g,
+            lean,
+            site(),
             Some(store.clone()),
             config,
             Box::new(move || (t.fetch_add(5, std::sync::atomic::Ordering::Relaxed) + 5) as f64),
-        )
-        .with_known_base(
-            base.manifest.clone(),
-            base.trust.clone(),
-            base.file.clone(),
-            base.file_url.clone(),
         );
-        {
-            let mut s = shared.lock().expect("not poisoned");
-            s.progress.stage = Stage::FirstTiles;
-            s.base = Some(base);
-            s.grid = Some(g.world_id());
-            s.lean_zone = lean.as_ref().map(|(z, _)| Arc::new(z.clone()));
-            s.lean = lean;
-        }
         Ok(Self {
             driver: Mutex::new(d),
             blocks: fetch,

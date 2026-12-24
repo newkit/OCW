@@ -14,13 +14,14 @@ use bevy::prelude::*;
 /// Frames a patch waits for its texture.
 pub const WAIT_FRAMES: u32 = 120;
 
-/// A rectangle of an uncompressed 4-byte texture's first level.
+/// A rectangle of an uncompressed texture's first level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TexturePatch {
     pub image: AssetId<Image>,
     pub at: UVec2,
     pub size: UVec2,
-    /// The rows, `size.x * 4` bytes each, without padding.
+    /// The rows without padding, each `size.x` texels of the texture's
+    /// format (4 bytes; `Rgba16Float`: 8).
     pub data: Vec<u8>,
 }
 
@@ -30,7 +31,10 @@ pub struct TexturePatches(pub Vec<TexturePatch>);
 
 impl TexturePatches {
     pub fn push(&mut self, patch: TexturePatch) {
-        debug_assert_eq!(patch.data.len() as u32, patch.size.x * patch.size.y * 4);
+        debug_assert!(matches!(
+            patch.data.len() as u32 / (patch.size.x * patch.size.y).max(1),
+            4 | 8
+        ));
         self.0.push(patch);
     }
 }
@@ -122,7 +126,7 @@ fn write(
             &p.data,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(p.size.x * 4),
+                bytes_per_row: Some(p.data.len() as u32 / p.size.y.max(1)),
                 rows_per_image: Some(p.size.y),
             },
             Extent3d {

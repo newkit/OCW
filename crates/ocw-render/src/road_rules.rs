@@ -595,7 +595,7 @@ pub fn shaped_roads(
     let places_of = |e: usize| -> Vec<u32> {
         let mut v: Vec<u32> = pj
             .set
-            .place_runs(g, e)
+            .place_runs(e)
             .iter()
             .map(|r| r.place as u32)
             .collect();
@@ -2320,7 +2320,7 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
         let strips = crate::bridges::strips_around(pkg, c.key);
         let surfaces = match (pj, pkg.graph.as_deref()) {
             (Some(pj), Some(g)) if !own.is_empty() => {
-                crate::bridges::deck_surfaces(g, pj, c.key, &strips)
+                crate::bridges::deck_surfaces(g, pj, c.key, &strips, &own)
             }
             _ => Default::default(),
         };
@@ -2340,7 +2340,7 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
                 };
                 (
                     Who::Bridge(edge_index.get(&b.edge.0).copied().unwrap_or(u32::MAX)),
-                    crate::bridges::bridge_arrays(&[s.as_ref().unwrap_or(b)]),
+                    crate::bridges::bridge_arrays(&[(s.as_ref().unwrap_or(b), [0.0; 3])]),
                 )
             })
             .collect();

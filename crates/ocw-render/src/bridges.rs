@@ -1,50 +1,65 @@
 //! Bridge meshes (spec §4.8.6): the structures of a package's `BRDG`
-//! section, built by `ocw_world::bridges::bridge_mesh` and coloured here
-//! by material and part. [`bridge_colour`] is the one place that decides a
-//! bridge's look: a material library can replace it (textures per
-//! material and part) without touching the geometry.
+//! section, built by `ocw_world::bridges::bridge_mesh` and drawn here
+//! with the house material (`building.wesl`, `structure.wesl`; realism plan
+//! TX2b): every vertex carries its texture coordinates in metres, its
+//! material's layer and its colour. What a piece is made of is decided in
+//! [`ocw_world::looks::bridge_look`]; without a material library the same
+//! meshes show the plain colours.
 
-use ocw_world::bridges::{Bridge, bridge_mesh};
+use ocw_world::bridges::{Bridge, BridgePiece, bridge_mesh};
+use ocw_world::looks::bridge_look;
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
 use bevy::math::Vec2;
 
-pub use ocw_world::looks::surfaces::bridge_colour;
+pub use ocw_world::bridges::bridges_near;
 
-/// The meshes of `bridges`, in package metres.
-pub fn bridge_arrays(bridges: &[&Bridge]) -> MeshArrays {
+/// The meshes of `bridges` (each with the paint of its steel, linear), in
+/// package metres: colours with the share of rain and snow in the alpha,
+/// second coordinates with the material code ([`bridge_look::code`]) and no
+/// window style.
+pub fn bridge_arrays(bridges: &[(&Bridge, [f32; 3])]) -> MeshArrays {
     let mut m = MeshArrays::default();
-    for b in bridges {
+    for &(b, paint) in bridges {
+        let material = bridge_look::drawn_material(b, bridge_look::STONE_ON_SMALL_BRIDGES);
+        let turned;
+        let b = if material == b.material {
+            b
+        } else {
+            turned = Bridge {
+                material,
+                ..b.clone()
+            };
+            &turned
+        };
         let g = bridge_mesh(b);
         let base = m.positions.len() as u32;
+        for (i, &piece) in g.pieces.iter().enumerate() {
+            let finish = bridge_look::finish(piece, material);
+            let [r, gr, bl] = bridge_look::colour(piece, material, paint);
+            m.colors.push([r, gr, bl, bridge_look::exposure(b, &g, i)]);
+            m.uvs.push(bridge_look::place(&g, i, finish));
+            m.uvs_b.push([
+                f32::from(bridge_look::code(piece, finish)),
+                bridge_look::edge_cm(&g, i, finish),
+            ]);
+        }
         m.positions.extend_from_slice(&g.positions);
         m.normals.extend_from_slice(&g.normals);
-        m.colors
-            .extend(g.parts.iter().map(|&p| bridge_colour(b.material, p)));
-        m.indices.extend(g.indices.iter().map(|i| i + base));
+        // The deck's top (nearly all under the road) and underside last:
+        // the sides and parapets drawn before hide most of them, and the
+        // GPU shades only what is seen.
+        let late = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let (triangles, _) = g.indices.as_chunks::<3>();
+        let first = triangles.iter().filter(|t| !late(t));
+        let ordered = first.chain(triangles.iter().filter(|t| late(t))).flatten();
+        m.indices.extend(ordered.map(|i| i + base));
     }
     m
-}
-
-/// The bridges whose decks may reach into tile `key`: those of its tile and
-/// the eight around it (a bridge belongs to the tile of its middle).
-pub fn bridges_near(pkg: &WorldPackage, key: TileKey) -> Vec<&Bridge> {
-    let Some(t) = &pkg.bridges else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            if let Some(v) = t.get(&TileKey {
-                x: key.x + dx,
-                z: key.z + dz,
-            }) {
-                out.extend(v.iter());
-            }
-        }
-    }
-    out
 }
 
 /// A road surface lying on a deck may lie this far under the deck's own
@@ -90,19 +105,47 @@ const STRIP_OWNER: u32 = 1 << 30;
 /// surfaces and places ([`DECK_SURFACE_BELOW_M`]).
 pub const DECK_STRIP_BELOW_M: f32 = 0.3;
 
+/// A bridge looks at the road surfaces within this of its own width (m:
+/// the kerb and the railings' probes, a metre beyond it at most).
+const DECK_NEAR_M: f32 = 3.0;
+
+/// The box of `points`.
+fn box_of(points: impl Iterator<Item = Vec2>) -> [Vec2; 2] {
+    points.fold([Vec2::INFINITY, Vec2::NEG_INFINITY], |[lo, hi], p| {
+        [lo.min(p), hi.max(p)]
+    })
+}
+
 /// The drawn road surfaces near tile `key` a deck may carry: the stored
 /// places (as drawn, [`ocw_world::junction::JunctionSet::place_shown`]),
 /// the junction surfaces of the vertices of the edges reaching the tile
 /// and its neighbours (not those a place takes in) and the road strips
 /// `strips` (the package's, of the tile and its neighbours), lifted as
-/// drawn.
+/// drawn. Only those that come within [`DECK_NEAR_M`] of the box of one of
+/// the bridges `decks`: a surface elsewhere is never asked for, and is not
+/// made.
 pub fn deck_surfaces(
     g: &ocw_world::graph::RoadGraph,
     pj: &crate::junction_mesh::PackageJunctions,
     key: TileKey,
     strips: &[&ocw_world::package::RoadStrip],
+    decks: &[&Bridge],
 ) -> crate::carriageways::Carriageways {
     let lift = crate::ROAD_SURFACE_LIFT_M;
+    let boxes: Vec<[Vec2; 2]> = decks
+        .iter()
+        .map(|b| {
+            let r = Vec2::splat(b.width_m / 2.0 + DECK_NEAR_M);
+            let [lo, hi] = box_of(b.points.iter().map(|p| Vec2::new(p[0], p[2])));
+            [lo - r, hi + r]
+        })
+        .collect();
+    let near = |[lo, hi]: [Vec2; 2]| {
+        boxes
+            .iter()
+            .any(|[a, b]| lo.cmple(*b).all() && hi.cmpge(*a).all())
+    };
+    let v2 = |p: [f64; 2]| Vec2::new(p[0] as f32, p[1] as f32);
     let mut out = crate::carriageways::Carriageways::default();
     for (k, s) in strips.iter().enumerate() {
         let n = s.points.len();
@@ -110,6 +153,10 @@ pub fn deck_surfaces(
             continue;
         }
         let half = s.width_m / 2.0;
+        let [lo, hi] = box_of(s.points.iter().map(|p| Vec2::new(p[0], p[2])));
+        if !near([lo - half, hi + half]) {
+            continue;
+        }
         let edges: Vec<[bevy::math::Vec3; 2]> = (0..n)
             .map(|i| {
                 let (a, c) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(n - 1)]);
@@ -140,14 +187,24 @@ pub fn deck_surfaces(
     }
     let placed = pj.set.has_places();
     for v in vertices {
+        if pj.set.stored_box(g, v).is_some_and(|b| !near(b.map(v2))) {
+            continue;
+        }
         if let Some(p) = pj.set.own_patch(g, v) {
-            if placed && pj.set.patch_place(g, p.vertex).is_some() {
+            if placed && pj.set.patch_place(p.vertex).is_some() {
                 continue;
             }
             out.add_mesh(&p.vertices, &p.triangles, lift, v as u32);
         }
     }
     for i in places {
+        let away = pj
+            .set
+            .place_scan(i as usize)
+            .is_some_and(|p| !near([p.lo, p.hi].map(v2)));
+        if away {
+            continue;
+        }
         if let Some(sf) = pj.set.place_shown(g, i as usize) {
             out.add_mesh(&sf.vertices, &sf.triangles, lift, u32::MAX - i);
         }
@@ -336,19 +393,23 @@ pub fn tile_bridge_arrays(
 ) -> MeshArrays {
     let strips = strips_around(pkg, key);
     let surfaces = match (pj, pkg.graph.as_deref()) {
-        (Some(pj), Some(g)) if !own.is_empty() => deck_surfaces(g, pj, key, &strips),
+        (Some(pj), Some(g)) if !own.is_empty() => deck_surfaces(g, pj, key, &strips, own),
         _ => Default::default(),
     };
     let settled: Vec<Option<Bridge>> = own
         .iter()
         .map(|b| settled_deck(b, &surfaces, &own_strips(b, &strips)))
         .collect();
-    let refs: Vec<&Bridge> = own
+    let near = bridges_near(pkg, key);
+    let drawn: Vec<(&Bridge, [f32; 3])> = own
         .iter()
         .zip(&settled)
-        .map(|(b, s)| s.as_ref().unwrap_or(b))
+        .map(|(b, s)| {
+            let paint = bridge_look::paint(bridge_look::paint_seed(b, &near));
+            (s.as_ref().unwrap_or(b), paint)
+        })
         .collect();
-    bridge_arrays(&refs)
+    bridge_arrays(&drawn)
 }
 
 /// The road strips of tile `key` and its eight neighbours.
@@ -393,9 +454,7 @@ pub fn own_bridges<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_world::bridges::{
-        BridgeMaterial, BridgePart, BridgeSource, BridgeStructure, Pier, Railing,
-    };
+    use ocw_world::bridges::{BridgeMaterial, BridgeSource, BridgeStructure, Pier, Railing};
     use ocw_world::graph::EdgeId;
 
     fn bridge(material: BridgeMaterial) -> Bridge {
@@ -476,24 +535,148 @@ mod tests {
         }
     }
 
+    const PAINT: [f32; 3] = [0.1, 0.2, 0.15];
+
+    /// Every vertex reaches the renderer with its coordinates, its
+    /// material's code and its colour (realism plan TX2b) – for every
+    /// structure, material and railing; the codes and colours pack into 4
+    /// and 8 bytes.
     #[test]
-    fn bridges_are_coloured_by_material_and_part() {
+    fn every_bridge_vertex_has_its_coordinates_code_and_colour() {
+        for &structure in BridgeStructure::ALL {
+            for &material in BridgeMaterial::ALL {
+                for &railing in Railing::ALL {
+                    let b = Bridge {
+                        structure,
+                        railing,
+                        ..bridge(material)
+                    };
+                    let (g, m) = (bridge_mesh(&b), bridge_arrays(&[(&b, PAINT)]));
+                    let n = g.positions.len();
+                    assert_eq!((m.positions.len(), m.normals.len()), (n, n));
+                    assert_eq!((m.colors.len(), m.uvs.len(), m.uvs_b.len()), (n, n, n));
+                    for i in 0..n {
+                        let f = bridge_look::finish(g.pieces[i], material);
+                        // The mesh's own metres, turned or shifted at most.
+                        let [u, v] = g.uvs[i];
+                        let at = m.uvs[i];
+                        assert!(
+                            at == [u, v]
+                                || at == [v, u]
+                                || at == [u, v + bridge_look::CONCRETE_FOOT_M]
+                        );
+                        let code = f32::from(bridge_look::code(g.pieces[i], f));
+                        let edge = bridge_look::edge_cm(&g, i, f);
+                        assert_eq!(m.uvs_b[i], [code, edge]);
+                        let [r, gr, bl, a] = m.colors[i];
+                        assert_eq!(
+                            [r, gr, bl],
+                            bridge_look::colour(g.pieces[i], material, PAINT)
+                        );
+                        assert!(a == 0.0 || a == 1.0);
+                    }
+                    assert!(crate::package::pack_codes(&m.uvs_b).is_some());
+                    assert!(crate::package::pack_colors(&m.colors).is_some());
+                    // 12 + 8 + 8 + 8 + 4 bytes a vertex.
+                    let stride = m.mesh().get_mesh_vertex_buffer_layout(
+                        &mut bevy::mesh::MeshVertexBufferLayouts::default(),
+                    );
+                    assert_eq!(stride.0.layout().array_stride, 40);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiles_bridges_share_one_mesh() {
         let (a, b) = (bridge(BridgeMaterial::Stone), bridge(BridgeMaterial::Steel));
-        let m = bridge_arrays(&[&a, &b]);
-        assert_eq!(m.positions.len(), m.colors.len());
-        assert_eq!(m.positions.len(), m.normals.len());
+        let m = bridge_arrays(&[(&a, PAINT), (&b, PAINT)]);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
         // The second bridge's indices are offset past the first's vertices.
-        let one = bridge_arrays(&[&a]);
+        let one = bridge_arrays(&[(&a, PAINT)]);
         assert_eq!(m.indices.len(), 2 * one.indices.len());
-        assert_ne!(
-            bridge_colour(BridgeMaterial::Stone, BridgePart::Deck),
-            bridge_colour(BridgeMaterial::Wood, BridgePart::Deck)
-        );
-        assert_ne!(
-            bridge_colour(BridgeMaterial::Concrete, BridgePart::Deck),
-            bridge_colour(BridgeMaterial::Concrete, BridgePart::Railing)
-        );
+        assert_eq!(m.uvs[..one.uvs.len()], one.uvs[..]);
+        // Every triangle of the mesh once, the deck's top and underside
+        // after what hides them.
+        let g = bridge_mesh(&a);
+        let sorted = |i: &[u32]| {
+            let mut t = i.as_chunks::<3>().0.to_vec();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(sorted(&one.indices), sorted(&g.indices));
+        let hidden = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let triangles = one.indices.as_chunks::<3>().0;
+        let order: Vec<bool> = triangles.iter().map(hidden).collect();
+        assert!(order.is_sorted() && order.contains(&true) && order.contains(&false));
+    }
+
+    /// The shader knows the codes; it takes no texture of its own (WebGL 2:
+    /// 16 a shader, the houses' material is under it).
+    #[test]
+    fn the_shader_knows_the_codes_and_binds_nothing_more() {
+        use bridge_look::{BEAM, EDGE, Finish, STRUCTURE};
+        use ocw_world::looks::house_style::Layer;
+        let wesl = include_str!("structure.wesl");
+        for (name, n) in [
+            ("STRUCTURE", STRUCTURE / 256),
+            ("BEAM", BEAM / 256),
+            ("EDGE", EDGE / 256),
+            ("PAINTED", Finish::PAINTED),
+            ("GALVANISED", Finish::GALVANISED),
+            ("TIMBER", Layer::Timber as u16),
+            ("STONE", Layer::Stone as u16),
+            ("CONCRETE", Layer::Concrete as u16),
+        ] {
+            assert!(
+                wesl.contains(&format!("const {name}: u32 = {n}u;")),
+                "{name}"
+            );
+        }
+        // The steels' numbers are no layer of the library.
+        assert!(usize::from(Finish::GALVANISED) >= ocw_world::looks::house_style::LAYERS);
+        assert!(!wesl.contains("@binding") && !wesl.contains("texture"));
+        let house = include_str!("building.wesl");
+        // The look, two texture arrays and their sampler.
+        assert_eq!(house.matches("@binding(").count(), 4);
+        assert_eq!(house.matches("texture_2d_array<f32>").count(), 2);
+    }
+
+    /// The Black Forest's start of 2026-12-23: a tile with one bridge made
+    /// the junction surfaces of its nine tiles. Only those that reach the
+    /// bridge are made, and they are all there.
+    #[test]
+    fn a_bridge_asks_for_the_junction_surfaces_near_it_only() {
+        use ocw_world::junction::section::{FLAG_SETTLED, JunctionIndex};
+        use ocw_world::junction::{JunctionSet, fixtures};
+        let g = fixtures::crossing([0.05, -0.04, 0.10, 0.0]);
+        let index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
+        let index = std::sync::Arc::new(index);
+        let surfaces = |x: f32| {
+            let mut pj = crate::junction_mesh::PackageJunctions::of_graph(&g, 1000.0);
+            pj.set = JunctionSet::with_index(&g, Some(index.clone()));
+            let mut b = bridge(BridgeMaterial::Stone);
+            for (k, p) in b.points.iter_mut().enumerate() {
+                *p = [x + 5.0 * k as f32, 0.0, 0.0];
+            }
+            let out = deck_surfaces(&g, &pj, TileKey { x: 0, z: 0 }, &[], &[&b]);
+            (out.is_empty(), pj.set.made())
+        };
+        // (The roads' four ends are asked for: they have no surface.)
+        assert_eq!(surfaces(60.0), (true, 4), "60 m from the crossing");
+        assert_eq!(surfaces(-2.0), (false, 5), "on it");
+        // The box known without the surface is the surface's.
+        let set = JunctionSet::with_index(&g, Some(index.clone()));
+        let [lo, hi] = set.stored_box(&g, 0).expect("stored");
+        assert_eq!(set.made(), 0);
+        let p = set.own_patch(&g, 0).expect("a surface");
+        for k in 0..2 {
+            assert!((lo[k] - p.min[k]).abs() < 0.01, "{lo:?} {:?}", p.min);
+            assert!((hi[k] - p.max[k]).abs() < 0.01, "{hi:?} {:?}", p.max);
+        }
     }
 
     #[test]

@@ -142,7 +142,7 @@ fn a_ride_crosses_a_block_line_when_the_next_block_comes() {
         .iter()
         .position(|e| e.points[0] == [-1800.0, -500.0])
         .unwrap();
-    let ride = |g: RoadGraph| {
+    let ride = |g: Arc<RoadGraph>| {
         let net = Arc::new(RoadNetwork::new(g));
         let mut p = RidePath::start(net, start, 10.0, true, 0.0, 0);
         for d in [1000.0, 2000.0, 3000.0, 4000.0] {
@@ -222,7 +222,7 @@ fn junction_rules_are_stored_and_joined_by_vertex_key() {
         let rules: BTreeSet<u64> = ix
             .rules
             .iter()
-            .map(|(v, _)| n.vertex_key(VertexId(*v)).unwrap())
+            .map(|r| n.vertex_key(VertexId(r.0)).unwrap())
             .collect();
         assert_eq!(rules, want_rules, "order reversed: {order}");
         let minis: BTreeSet<u64> = j

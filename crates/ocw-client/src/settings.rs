@@ -627,7 +627,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.sky",
         kind: Kind::Choice(&["atmosphere", "simple"]),
         default: "atmosphere",
-        description: "Sky: physically based atmosphere, or one plain colour (for weak GPUs)",
+        description: "Atmosphere: physically based haze over the land and sunlight, or simple (for weak GPUs); the sky itself is the same",
         scope: Scope::Live,
         apply: Apply::Command("sky.mode {}"),
     },

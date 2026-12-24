@@ -36,15 +36,23 @@ fn main() {
     let mut pointers: Vec<String> = Vec::new();
     files.sort();
     files.dedup();
-    let mut out = String::from(
+    // The close plant models (spec 4.6.1, T1; Q3: the desktop first, the
+    // browser later if a measurement allows) and the ground plants (4.6.2)
+    // are not embedded in the browser build: the library reports them
+    // missing there.
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("out dir"));
+    let mut out = format!(
+        "/// The files are deflated: the browser holds the program's data in the\n\
+         /// memory it runs in, 12 MB of models as they are, 4 MB so (spec 10G\n\
+         /// *Where a phone's memory goes*).\n\
+         pub const PACKED: bool = {wasm};\n"
+    );
+    out.push_str(
         "/// Every model file of the manifest: (path in artwork/3dmodels, bytes).\n\
          pub static FILES: &[(&str, &[u8])] = &[\n",
     );
-    // The close plant models and the ground plants (spec 4.6.1, T1 and 4.6.2; Q3: the desktop first, the
-    // browser later if a measurement allows) are not embedded in the
-    // browser build: the library reports them missing there.
-    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
-    for f in &files {
+    for (n, f) in files.iter().enumerate() {
         if wasm && (f.starts_with("flora/close/") || f.starts_with("flora/ground/")) {
             continue;
         }
@@ -67,6 +75,15 @@ fn main() {
             );
             pointers.push(f.clone());
         }
+        let full = if wasm {
+            let raw = std::fs::read(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()));
+            let packed = out_dir.join(format!("model-{n}.z"));
+            std::fs::write(&packed, miniz_oxide::deflate::compress_to_vec_zlib(&raw, 9))
+                .unwrap_or_else(|e| panic!("{}: {e}", packed.display()));
+            packed
+        } else {
+            full
+        };
         writeln!(
             out,
             "    ({f:?}, include_bytes!({:?})),",
@@ -87,6 +104,6 @@ fn main() {
             pointers.join("\n  ")
         );
     }
-    let dest = PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("models.rs");
+    let dest = out_dir.join("models.rs");
     std::fs::write(&dest, out).unwrap_or_else(|e| panic!("{}: {e}", dest.display()));
 }

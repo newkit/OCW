@@ -159,6 +159,10 @@ def app_args(scene: dict, world: Path | None) -> list[str]:
     args = [expand(a, world) for a in scene["args"]]
     for c in scene["cmds"]:
         args += ["--cmd", expand(c, world)]
+    # OCW_SCENES_CMDS: more console commands for every scene, one a line
+    # (`look.table FILE`: the same shots in another look).
+    for c in os.environ.get("OCW_SCENES_CMDS", "").splitlines():
+        args += ["--cmd", c]
     for entry in scene["at"]:
         t, sep, cmd = str(entry).partition("=")
         if not sep:

@@ -210,23 +210,44 @@ pub struct Stitched {
 
 /// The carriageway triangles' boundary edges: (index of the triangle's
 /// first index in `m.indices`, the edge 0–2), by their positions.
+///
+/// The edges are sorted by a hash of their ends and only those with the
+/// same hash compared: 48 bytes a triangle, where a map by the ends took up
+/// to 200 – the most a town's tile held at once (spec 10G *Where a phone's
+/// memory goes*).
 fn boundary_edges(m: &MeshArrays, surface: &[usize]) -> Vec<(usize, usize)> {
-    let mut count: HashMap<EdgeKey, (u32, usize, usize)> = HashMap::new();
-    for &t in surface {
-        for k in 0..3 {
-            let a = key(m.positions[m.indices[t + k] as usize]);
-            let b = key(m.positions[m.indices[t + (k + 1) % 3] as usize]);
-            let e = if a <= b { (a, b) } else { (b, a) };
-            count.entry(e).or_insert((0, t, k)).0 += 1;
-        }
-    }
-    let mut out: Vec<(usize, usize)> = count
-        .into_values()
-        .filter(|c| c.0 == 1)
-        .map(|c| (c.1, c.2))
+    let ends = |i: u32| -> EdgeKey {
+        let (t, k) = (surface[i as usize / 3], i as usize % 3);
+        let a = key(m.positions[m.indices[t + k] as usize]);
+        let b = key(m.positions[m.indices[t + (k + 1) % 3] as usize]);
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    let mut edges: Vec<(u64, u32)> = (0..3 * surface.len() as u32)
+        .map(|i| (edge_hash(&ends(i)), i))
+        .collect();
+    edges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = edges
+        .chunk_by(|a, b| a.0 == b.0)
+        .flat_map(|same| {
+            same.iter().filter(move |a| {
+                same.len() == 1 || {
+                    let e = ends(a.1);
+                    same.iter().filter(|b| ends(b.1) == e).count() == 1
+                }
+            })
+        })
+        .map(|&(_, i)| (surface[i as usize / 3], i as usize % 3))
         .collect();
     out.sort_unstable();
     out
+}
+
+/// A hash of an edge's ends.
+fn edge_hash(e: &EdgeKey) -> u64 {
+    e.0.iter().chain(&e.1).fold(0u64, |h, &c| {
+        let h = (h ^ u64::from(c)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ (h >> 32)
+    })
 }
 
 /// Closes the open seams of the carriageway in `m` (see the module): the
@@ -534,6 +555,41 @@ mod tests {
             [[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1]],
             [[x0, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]],
         ]
+    }
+
+    /// The boundary of a sheet of triangles is its rim, each edge once –
+    /// also with one triangle lying double and -0.0 beside 0.0.
+    #[test]
+    fn the_boundary_edges_are_those_of_one_triangle() {
+        let mut m = MeshArrays::default();
+        let n = 12u32;
+        for z in 0..=n {
+            for x in 0..=n {
+                let zero = if x % 2 == 0 { -0.0 } else { 0.0 };
+                m.positions.push([x as f32, zero, z as f32]);
+            }
+        }
+        let at = |x: u32, z: u32| z * (n + 1) + x;
+        for z in 0..n {
+            for x in 0..n {
+                m.indices.extend([at(x, z), at(x, z + 1), at(x + 1, z)]);
+                m.indices
+                    .extend([at(x + 1, z), at(x, z + 1), at(x + 1, z + 1)]);
+            }
+        }
+        let all = |m: &MeshArrays| (0..m.indices.len()).step_by(3).collect::<Vec<_>>();
+        let rim = boundary_edges(&m, &all(&m));
+        assert_eq!(rim.len(), 4 * n as usize);
+        assert!(rim.is_sorted());
+        for &(t, k) in &rim {
+            let p = [k, (k + 1) % 3].map(|j| m.positions[m.indices[t + j] as usize]);
+            let on = |c: usize| p[0][c] == p[1][c] && (p[0][c] == 0.0 || p[0][c] == n as f32);
+            assert!(on(0) || on(2), "{p:?}");
+        }
+        // The first triangle twice: its edges on the rim are no boundary.
+        let first: [u32; 3] = m.indices[..3].try_into().unwrap();
+        m.indices.extend(first);
+        assert_eq!(boundary_edges(&m, &all(&m)).len(), 4 * n as usize - 2);
     }
 
     #[test]

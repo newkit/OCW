@@ -490,7 +490,7 @@ impl<'a> LampSpace<'a> {
             }
             // A drawn place takes this junction surface in: the place's
             // surface stands for it (not drawn itself).
-            if places && js.patch_place(g, p.vertex).is_some() {
+            if places && js.patch_place(p.vertex).is_some() {
                 continue;
             }
             let mut levels: Vec<Level> = p
@@ -518,11 +518,14 @@ impl<'a> LampSpace<'a> {
         layers: Option<&RoadLayers>,
         near: impl Fn([f64; 2], [f64; 2], f64) -> bool,
     ) {
-        for (i, rec) in js.stored_places().iter().enumerate() {
-            if !near(rec.centre, rec.centre, PLACE_REACH_M) {
+        for i in 0..js.place_count() {
+            if !js
+                .place_centre(i)
+                .is_some_and(|c| near(c, c, PLACE_REACH_M))
+            {
                 continue;
             }
-            let Some(surf) = js.place_surface(g, i) else {
+            let (Some(surf), Some(rec)) = (js.place_surface(g, i), js.stored_place(i)) else {
                 continue;
             };
             let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);

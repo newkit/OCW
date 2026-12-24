@@ -29,18 +29,18 @@ fn the_shader_has_the_same_fields() {
         fields(include_str!("../terrain_shadow.rs"), "TerrainShadowUniform"),
         fields(shader, "TerrainShadow")
     );
-    // 4 (shadow) + 5 + 10 (season) vectors.
+    // 4 (shadow) + 8 + 3 (sky light) + 10 (season) vectors.
     let g = WorldGlobals {
         weather: Vec4::new(0.25, 0.0, 0.0, 0.0),
         season: std::array::from_fn(|i| Vec4::splat(i as f32)),
         ..default()
     };
     let b = g.bytes();
-    assert_eq!(b.len(), 19 * 16);
+    assert_eq!(b.len(), 25 * 16);
     assert_eq!(b.len() as u64, WorldGlobals::min_size().get());
     let at = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     assert_eq!(at(4 * 4), 0.25, "the weather after the shadow");
-    assert_eq!(at(18 * 4), 9.0, "the last season vector");
+    assert_eq!(at(24 * 4), 9.0, "the last season vector");
 }
 
 /// Every shader that reads the globals reads them through the module, and
@@ -65,6 +65,33 @@ fn one_declaration_of_the_binding() {
     assert_eq!(declared, 1);
     // Terrain shadow, ground, road, building, water, trees (two).
     assert!(readers >= 7, "{readers}");
+}
+
+/// Every shader of this crate parses, without a GPU. A reserved word (`from`
+/// as a variable, TX2b) otherwise shows only as an error in the app's log
+/// and as houses and bridges that are not drawn.
+#[test]
+fn every_shader_parses() {
+    let mut open = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    let mut parsed = 0;
+    while let Some(dir) = open.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|x| x == "wesl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if let Err(e) = text.parse::<wgsl_parse::syntax::TranslationUnit>() {
+                    panic!("{}: {e}", path.display());
+                }
+                parsed += 1;
+            }
+        }
+    }
+    assert!(parsed >= 15, "{parsed}");
 }
 
 /// Regression (realism plan O5): while the camera moved every tree
@@ -95,6 +122,7 @@ fn camera_and_weather_change_no_material() {
         .add_systems(
             Update,
             (
+                crate::building_material::sync_house_material,
                 crate::weather::sync_surfaces,
                 crate::season::sync_season,
                 crate::water::follow_wind,

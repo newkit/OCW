@@ -380,7 +380,7 @@ fn plan_surfaces_are_stored_and_made_again_the_same() {
     write_junctions(&index, &mut bytes);
     let back = read_junctions(&bytes).unwrap();
     assert_eq!(back, index);
-    match back.get(0) {
+    match back.get(0).as_deref() {
         Some(StoredRule::Patch(p)) => assert!(p.by_plan),
         r => panic!("{r:?}"),
     }
@@ -416,7 +416,7 @@ fn a_record_without_the_plan_byte_still_reads() {
         at += 2 + len;
     }
     let back = read_junctions(&old).unwrap();
-    for (_, r) in &mut index.rules {
+    for (_, r) in index.rules.make_mut() {
         if let StoredRule::Patch(p) = r {
             p.by_plan = false;
         }
@@ -496,7 +496,7 @@ fn the_ride_takes_the_stored_surfaces_not_the_graphs() {
         stored.junctions().own_patch(&g, 0),
         computed.junctions().own_patch(&g, 0)
     );
-    index.rules.clear();
+    index.rules.make_mut().clear();
     let bare =
         crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index.clone())));
     assert!(bare.junctions().rule(&g, 0).is_none());
@@ -593,7 +593,7 @@ fn a_wide_roundabout_is_one_surface_round_its_island() {
     write_junctions(&index, &mut bytes);
     let back = read_junctions(&bytes).unwrap();
     assert_eq!(back, index);
-    match back.get(0) {
+    match back.get(0).as_deref() {
         Some(StoredRule::Patch(s)) => assert_eq!(s.holes.len(), 1),
         r => panic!("{r:?}"),
     }
@@ -660,4 +660,57 @@ fn junctions_on_short_edges_in_a_row_get_surfaces() {
     );
     assert!(without(&g).is_empty(), "{:?}", without(&g));
     assert!(check_surfaces(&g, "row") >= 1);
+}
+
+/// The edge grid finds what a look at every segment finds, and takes a few
+/// bytes per road, not a list per cell (spec 10G *Where a phone's memory
+/// goes*).
+#[test]
+fn the_edge_grid_finds_every_road_in_flat_lists() {
+    let n = 12u32;
+    let at = |i: u32| {
+        [
+            f64::from(i % n) * 70.0 - 300.0,
+            f64::from(i / n) * 55.0 - 200.0,
+        ]
+    };
+    let v: Vec<[f64; 2]> = (0..n * n).map(at).collect();
+    let roads = (0..n * n)
+        .filter(|i| i % n + 1 < n && i / n + 1 < n)
+        .flat_map(|i| [(i, i + 1), (i, i + n), (i, i + n + 1)])
+        .map(|(a, b)| Road::straight(&v, a, b, RoadClass::Residential, 5.0, |_| 0.0))
+        .collect();
+    let g = graph(&v, roads);
+    let grid = EdgeGrid::new(&g);
+    let cell = |x: f64| (x / GRID_CELL_M).floor() as i64;
+    for (x, z, w) in [
+        (0.0, 0.0, 5.0),
+        (-300.0, -200.0, 60.0),
+        (111.0, 90.0, 0.5),
+        (900.0, 0.0, 9.0),
+    ] {
+        let (min, max) = ([x - w, z - w], [x + w, z + w]);
+        let want: Vec<usize> = (0..g.edges.len())
+            .filter(|&e| {
+                g.edges[e].points.windows(2).any(|s| {
+                    (0..2).all(|k| {
+                        let (a, b) = (s[0][k].min(s[1][k]), s[0][k].max(s[1][k]));
+                        cell(a) <= cell(max[k]) && cell(b) >= cell(min[k])
+                    })
+                })
+            })
+            .collect();
+        assert_eq!(grid.near(min, max), want, "{x} {z}");
+    }
+    let cells: usize = grid.edges.len();
+    assert!(
+        grid.bytes() <= 16 * cells + 8,
+        "{} for {cells}",
+        grid.bytes()
+    );
+    assert!(
+        EdgeGrid::new(&RoadGraph::default())
+            .near([0.0; 2], [9.0; 2])
+            .is_empty()
+    );
 }
