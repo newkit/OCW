@@ -1,0 +1,141 @@
+# Reliefs in low sun from the side (spec 4.6 *Which way a relief goes*): walls,
+# roads and stone from so near that single bumps show, in the look suite's
+# format (scripts/look-shots.toml says what the keys mean).
+#
+#   scripts/test-look.sh --shots scripts/relief-shots.toml --base REF --head REF
+
+[render]
+window = "1920x1080"
+hud = false
+fps = 25
+# (The light grid takes up to 17 s of real time until it is shown.)
+warmup = 40
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+seed = 20261225
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+place_at = [4, 8]
+
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+[[region]]
+name = "plaster"
+title = "Triesenberg, Liechtenstein: a plastered wall close by"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+at = ["1=character --body b --hair 2 --hair-colour #4E342E --skin 3", "1.2=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "15=camera.fov 14", "16=camera.path key -819 878.8 4605.5 8 -7", "16.2=camera.path key -819 878.8 4605.5 8 -7", "16.4=camera.path play --seconds 100000"]
+presets = ["afternoon"]
+
+[[region]]
+name = "timber"
+title = "Triesenberg, Liechtenstein: a timber upper floor close by"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+at = ["1=character --body b --hair 2 --hair-colour #4E342E --skin 3", "1.2=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "15=camera.fov 14", "16=camera.path key -819 878.8 4605.5 6 9", "16.2=camera.path key -819 878.8 4605.5 6 9", "16.4=camera.path play --seconds 100000"]
+presets = ["afternoon"]
+
+[[region]]
+name = "stone-house"
+title = "Ordino, Andorra: a rubble stone house close by"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "-5407,-1554"
+date = "2026-06-15"
+at = ["1=character --body b --hair 2 --hair-colour #4E342E --skin 3", "1.2=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "15=camera.fov 14", "16=camera.path key -5429 1293 -1582.5 357 -2", "16.2=camera.path key -5429 1293 -1582.5 357 -2", "16.4=camera.path play --seconds 100000"]
+presets = ["morning", "noon"]
+
+[[region]]
+name = "stone-bridge"
+title = "Bad Wildbad, Black Forest: the rubble wall of a bridge"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "22826,1020"
+date = "2026-06-15"
+at = ["1=character --body b --hair 2 --hair-colour #4E342E --skin 3", "1.2=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "15=camera.fov 14"]
+camera = "-55 0 13"
+presets = ["afternoon"]
+
+[[region]]
+name = "cobbles"
+title = "Vaduz, Liechtenstein: cobbles below the castle"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-2219,2091"
+date = "2026-06-15"
+at = ["1=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "1.2=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
+camera = "125 28 3.5"
+presets = ["evening"]
+
+[[region]]
+name = "asphalt"
+title = "Vaduz, Liechtenstein: a worn street with potholes"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-2430,2220"
+date = "2026-06-15"
+at = ["1=character --body b --hair short --hair-colour #C9A063 --skin 1", "1.2=kit.design --pattern band --jersey #F57C00 --second #FFFFFF --shorts #141416 --socks #F57C00", "2=road.damage horrible", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
+camera = "125 28 3.5"
+presets = ["evening"]
+
+[[region]]
+name = "cracked"
+title = "Envalira, Andorra: a cracked asphalt track"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "9900,-500"
+date = "2026-06-15"
+at = ["1=character --body a --hair short --hair-colour #3B2A20 --skin 4", "1.2=kit.design --pattern band --jersey #F4F4F4 --second #C62828 --shorts #141416 --socks #141416", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
+camera = "125 28 3.5"
+presets = ["evening"]
+
+[[region]]
+name = "gravel"
+title = "Above Vaduz, Liechtenstein: a gravel forest track"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-1156,-921"
+date = "2026-06-15"
+at = ["1=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "1.2=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
+camera = "125 28 3.5"
+presets = ["evening"]
+
+[[region]]
+name = "castle-wall"
+title = "Vaduz, Liechtenstein: the walls beside the castle road"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-2219,2091"
+date = "2026-06-15"
+at = ["1=character --body b --hair short --hair-colour #C9A063 --skin 1", "1.2=kit.design --pattern band --jersey #F57C00 --second #FFFFFF --shorts #141416 --socks #F57C00"]
+camera = "165 5 6.5"
+presets = ["afternoon"]
+
+[[region]]
+name = "lane-wall"
+title = "Masca, Tenerife: a wall beside the road"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start = "-19700,-4900"
+date = "2026-06-15"
+at = ["1=character --body a --hair short --hair-colour #3B2A20 --skin 4", "1.2=kit.design --pattern band --jersey #F4F4F4 --second #C62828 --shorts #141416 --socks #141416"]
+camera = "150 8 9"
+presets = ["afternoon"]
+
+[[preset]]
+name = "morning"
+time = "09:30"
+weather = "clear"
+
+[[preset]]
+name = "noon"
+time = "12:30"
+weather = "clear"
+
+[[preset]]
+name = "afternoon"
+time = "17:00"
+weather = "clear"
+
+[[preset]]
+name = "evening"
+time = "19:15"
+weather = "clear"
