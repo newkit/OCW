@@ -15,10 +15,11 @@
 //!
 //! A model's layer has its views as cells ([`View`]), each in the model's
 //! own metres ([`Sheet::uv`]): the picture is laid on it along the axis the
-//! surface faces. A door's line is where the door of that model is; the
-//! cars' window frames follow the glass of the file ([`Greenhouse`]).
+//! surface faces. A door's line is where the door of that model is
+//! ([`BodyLines`]); a car's windows, pillars and lamps are parts of its file.
 
 use ocw_assets::model::Model;
+use ocw_assets::vehicles::{BodyLines, Vehicle};
 
 use super::look::VehicleModel;
 
@@ -537,9 +538,11 @@ impl Greenhouse {
         if lo >= hi {
             return None;
         }
+        // (Curved panes end at many heights: the lowest and the highest
+        // third.)
         let at = |y: f32| {
             let mut e = [f32::MAX, f32::MIN, 0.0, y];
-            for p in glass.iter().filter(|p| (p[1] - y).abs() < 0.01) {
+            for p in glass.iter().filter(|p| (p[1] - y).abs() < 0.3 * (hi - lo)) {
                 e[0] = e[0].min(p[2]);
                 e[1] = e[1].max(p[2]);
                 e[2] = e[2].max(p[0].abs());
@@ -557,12 +560,6 @@ impl Greenhouse {
         let (f, t) = (self.foot, self.top);
         [[f[0], f[3]], [f[1], f[3]], [t[1], t[3]], [t[0], t[3]]]
     }
-
-    /// Its outline from the front (or behind).
-    fn front(&self) -> [[f32; 2]; 4] {
-        let (f, t) = (self.foot, self.top);
-        [[-f[2], f[3]], [f[2], f[3]], [t[2], t[3]], [-t[2], t[3]]]
-    }
 }
 
 /// What a model's layer is drawn from: the file's size, wheels and glass.
@@ -575,6 +572,8 @@ pub struct Sheet {
     /// The wheels' places from the side: z, y, radius.
     wheels: Vec<[f32; 3]>,
     house: Option<Greenhouse>,
+    /// Where a car's and the van's doors, lamps and edges are.
+    lines: Option<BodyLines>,
 }
 
 impl Sheet {
@@ -634,6 +633,10 @@ impl Sheet {
             hi,
             wheels,
             house: if car { Greenhouse::of(&glass) } else { None },
+            lines: Vehicle::ALL
+                .into_iter()
+                .find(|v| v.file().strip_suffix(".glb") == Some(id.id()))
+                .and_then(Vehicle::lines),
         }
     }
 
@@ -836,251 +839,206 @@ impl Draw<'_> {
         );
     }
 
-    /// The painted frame round a car's windows on `v`, the seals and the
-    /// glass in it: `panes` are inside `outline`.
-    fn windows(&mut self, v: View, outline: &[[f32; 2]; 4], panes: &[Vec<[f32; 2]>]) {
-        let mut p = self.view(v);
-        p.poly(outline, -0.03, OTHER);
-        for q in panes {
-            // The rubber seal is black glass.
-            p.poly(q, -0.018, Ink(Some(0.25), Some(0.0)));
-            p.poly(q, 0.0, OWN);
-        }
-    }
-
+    /// A car's lines (its windows, lamps and grille are the file's own
+    /// parts).
     fn car(&mut self) {
         let s = self.s.clone();
-        let Some(h) = s.house else { return };
-        let (foot, top) = (h.foot, h.top);
-        let (y0, y1) = (foot[3], top[3]);
-        let up = y1 - y0;
-        // Along the greenhouse at the share `k` of its height.
-        let at = |z0: f32, z1: f32, k: f32| z0 + (z1 - z0) * k;
-        let (lo, hi) = (0.07, 0.90);
-        let row = |k: f32| y0 + up * k;
-        let front_edge = |k: f32| at(foot[0], top[0], k);
-        let rear_edge = |k: f32| at(foot[1], top[1], k);
-        let b = foot[0] + 0.50 * (foot[1] - foot[0]);
+        let Some(l) = s.lines else { return };
+        let [a, b, c] = l.doors;
+        let sill = l.nose[1];
         let saloon = s.model == VehicleModel::Saloon;
-        let c = if saloon { 0.10 } else { 0.26 };
-        let panes = [
-            vec![
-                [front_edge(lo) + 0.17, row(lo)],
-                [b - 0.035, row(lo)],
-                [b - 0.035, row(hi)],
-                [front_edge(hi) + 0.09, row(hi)],
-            ],
-            vec![
-                [b + 0.035, row(lo)],
-                [rear_edge(lo) - c - 0.06, row(lo)],
-                [rear_edge(hi) - c, row(hi)],
-                [b + 0.035, row(hi)],
-            ],
-        ];
-        self.windows(View::Side, &h.side(), &panes);
-        let sill = s.lo[1] + 0.27;
-        let r = s.wheels.first().map_or(0.3, |w| w[2]);
-        let (zf, zr) = (
-            s.wheels.iter().map(|w| w[0]).fold(f32::MAX, f32::min),
-            s.wheels.iter().map(|w| w[0]).fold(f32::MIN, f32::max),
-        );
         {
             let mut p = self.view(View::Side);
             // Darker towards the ground: less sky reaches there.
             let all = p.all();
             p.shade(all, |_, y| {
-                0.78 + 0.22 * ((y - sill) / 0.35).clamp(0.0, 1.0)
+                0.80 + 0.20 * ((y - sill) / 0.35).clamp(0.0, 1.0)
             });
-            // The black sill.
-            p.rect(
-                [s.lo[2] - 0.1, s.lo[1] - 0.1, s.hi[2] + 0.1, sill + 0.035],
-                0.0,
-                Ink(Some(0.6), Some(1.0)),
-            );
-            // A crease under the windows, lit above and shaded below.
-            let cy = y0 - 0.17;
-            p.line(&[[zf - 0.35, cy], [zr + 0.45, cy + 0.03]], 0.012, EDGE);
-            p.line(
-                &[[zf - 0.35, cy - 0.016], [zr + 0.45, cy + 0.014]],
-                0.018,
-                Ink(Some(0.68), None),
-            );
-            // The doors.
-            let a = front_edge(0.0) + 0.24;
-            let bottom = sill + 0.06;
+            // The doors: from the sill up over the shoulder; the rear one
+            // goes round the arch.
+            let (low, top) = (sill + 0.035, l.belt + 0.03);
             p.gap(&[
-                [a, y0],
-                [a - 0.02, bottom + 0.12],
-                [a + 0.06, bottom],
-                [b - 0.03, bottom],
-                [b, bottom + 0.05],
-                [b, y0],
+                [a + 0.03, top],
+                [a, l.crease],
+                [a, low + 0.10],
+                [a + 0.06, low],
+                [b - 0.03, low],
+                [b, low + 0.04],
+                [b, top],
             ]);
-            let arch = zr - r - 0.13;
-            p.gap(&[
-                [b, bottom + 0.05],
-                [b + 0.04, bottom],
-                [arch - 0.03, bottom],
-                [arch + 0.06, bottom + 0.32],
-                [zr - 0.02, y0 - 0.17],
-                [zr - 0.02, y0],
-            ]);
-            for z in [b - 0.24, zr - 0.29] {
-                let r = [z, y0 - 0.115, z + 0.18, y0 - 0.08];
-                p.rect([r[0] - 0.01, r[1] - 0.015, r[2] + 0.01, r[3]], 0.015, GAP);
-                p.rect(r, 0.012, Ink(Some(0.98), None));
+            let r = l.arch + 0.035;
+            let mut rear = vec![[b, low + 0.04], [b + 0.04, low], [c - r - 0.04, low]];
+            for k in 0..=6 {
+                let t = 0.12 + 0.95 * k as f32 / 6.0;
+                rear.push([c - r * t.cos(), s.wheels[0][1] + r * t.sin()]);
             }
-            // The wing's gap to the bumpers, the filler flap, the marker.
-            p.gap(&[[zf - r - 0.10, sill + 0.08], [s.lo[2] + 0.12, sill + 0.17]]);
-            p.gap(&[[zr + r + 0.10, sill + 0.08], [s.hi[2] - 0.10, sill + 0.22]]);
-            let f = [zr + 0.10, y0 - 0.20, zr + 0.26, y0 - 0.06];
-            p.frame(f, 0.03, 0.008, GAP);
+            let (z, y) = (rear[rear.len() - 1][0], rear[rear.len() - 1][1]);
+            rear.push([z + 0.10, (y + 0.10).min(l.crease)]);
+            rear.push([z + 0.13, top]);
+            p.gap(&rear);
+            // The shadow round the handles.
+            for z in [b - 0.175, c - 0.20] {
+                let y = l.crease + 0.030;
+                p.rect([z - 0.085, y - 0.03, z + 0.085, y + 0.022], 0.02, SOFT_GAP);
+            }
+            // The wings' gaps to the bumpers, the filler flap.
+            let f = -c - l.arch;
+            p.gap(&[[f + 0.02, sill + 0.10], [f - 0.10, l.nose[3] - 0.01]]);
+            let f = c + l.arch;
+            p.gap(&[[f - 0.02, sill + 0.10], [f + 0.10, l.tail[3] - 0.01]]);
+            p.frame(
+                [c + 0.10, l.crease - 0.02, c + 0.25, l.crease + 0.10],
+                0.03,
+                0.008,
+                GAP,
+            );
         }
-        // The front: the windscreen in its pillars, wipers, the lower grille
-        // and the bonnet's gap.
-        let screen = |inset: f32| {
-            vec![
-                [-foot[2] + 0.07 + inset, y0 + 0.02],
-                [foot[2] - 0.07 - inset, y0 + 0.02],
-                [top[2] - 0.05, y1 - 0.055],
-                [-top[2] + 0.05, y1 - 0.055],
-            ]
-        };
-        self.windows(View::Front, &h.front(), &[screen(0.0)]);
         {
             let mut p = self.view(View::Front);
-            for (x, d) in [(-0.62, 0.55), (0.02, 0.5)] {
-                p.line(
-                    &[[x, y0 + 0.03], [x + d, y0 + 0.075]],
-                    0.014,
-                    Ink(Some(0.08), Some(0.0)),
-                );
-            }
-            let w = s.hi[0].min(foot[2]);
-            let y = s.lo[1] + 0.21;
-            p.rect([-w, s.lo[1], w, y], 0.0, Ink(Some(0.6), Some(1.0)));
+            wipers(&mut p, l.belt - 0.02);
+            // The bonnet's edge over the lamps, the grille, the opening
+            // under the bumper with its fog lamps.
+            let w = l.half * 0.93;
             p.gap(&[
-                [-w * 0.95, y0 - 0.17],
-                [0.0, y0 - 0.15],
-                [w * 0.95, y0 - 0.17],
+                [-w, l.nose[4] + 0.02],
+                [0.0, l.nose[4] + 0.03],
+                [w, l.nose[4] + 0.02],
             ]);
             slats(
                 &mut p,
-                [-0.27, s.lo[1] + 0.35, 0.27, y0 - 0.12],
-                0.022,
+                [-l.lamps[0], l.nose[3], l.lamps[0], l.nose[4]],
+                0.030,
                 true,
             );
+            slats(
+                &mut p,
+                [-l.lamps[0], l.nose[1], l.lamps[0], l.nose[2]],
+                0.040,
+                true,
+            );
+            for x in [-0.80f32, 0.80] {
+                let x = x * l.half;
+                let y = 0.5 * (l.nose[1] + l.nose[2]);
+                p.disc([x, y], 0.052, Ink(Some(0.25), Some(1.0)));
+                p.disc([x, y], 0.036, Ink(Some(1.0), Some(0.0)));
+            }
         }
-        let hatch = !saloon;
-        self.windows(
-            View::Rear,
-            &h.front(),
-            &[screen(if hatch { 0.05 } else { 0.0 })
-                .into_iter()
-                .map(|q| [q[0], q[1] + if q[1] < y0 + 0.1 { 0.03 } else { 0.0 }])
-                .collect()],
-        );
         {
             let mut p = self.view(View::Rear);
-            let w = foot[2];
-            let low = s.lo[1] + 0.50;
+            let w = l.lamps[1];
+            // The tailgate or the boot lid between the lamps, its handle.
+            let low = if saloon {
+                l.tail[3] - 0.10
+            } else {
+                l.tail[2] + 0.02
+            };
             p.gap(&[
-                [-w * 0.72, y0 + 0.02],
-                [-w * 0.70, low + 0.05],
-                [-w * 0.60, low],
-                [w * 0.60, low],
-                [w * 0.70, low + 0.05],
-                [w * 0.72, y0 + 0.02],
+                [-w - 0.02, l.tail[6]],
+                [-w - 0.02, low + 0.05],
+                [-w + 0.04, low],
+                [w - 0.04, low],
+                [w + 0.02, low + 0.05],
+                [w + 0.02, l.tail[6]],
             ]);
-            p.rect([-0.32, y0 - 0.09, 0.32, y0 - 0.07], 0.005, GAP);
-            // The brake lamp up at the window, unlit.
+            let y = l.tail[4] - 0.015;
+            p.rect([-0.30, y, 0.30, y + 0.022], 0.005, GAP);
+            // The bumper's lower part, reflectors at its ends.
             p.rect(
-                [-0.14, y1 - 0.045, 0.14, y1 - 0.025],
-                0.005,
-                Ink(Some(0.25), Some(0.0)),
+                [-w, l.tail[0], w, l.tail[1] + 0.05],
+                0.03,
+                Ink(Some(0.55), Some(1.0)),
             );
-            if hatch {
+            if !saloon {
                 p.line(
-                    &[[0.0, y0 + 0.05], [0.34, y0 + 0.07]],
+                    &[[0.0, l.belt + 0.09], [0.34, l.belt + 0.11]],
                     0.016,
                     Ink(Some(0.08), Some(0.0)),
                 );
             }
-            p.rect(
-                [-w, s.lo[1], w, s.lo[1] + 0.2],
-                0.0,
-                Ink(Some(0.55), Some(1.0)),
-            );
         }
         // From above: the bonnet and its creases, the roof's seams.
         let mut p = self.view(View::Top);
-        let nose = s.lo[2] + 0.16;
+        let nose = s.lo[2] + 0.24;
+        let half = l.half;
         for x in [-1.0f32, 1.0] {
             p.gap(&[
-                [foot[0] - 0.05, x * foot[2] * 0.93],
-                [nose + 0.2, x * foot[2] * 0.88],
-                [nose, x * foot[2] * 0.70],
-                [nose, 0.0],
+                [l.foot[0] + 0.12, x * half * 0.90],
+                [nose + 0.32, x * half * 0.88],
+                [nose + 0.10, x * half * 0.76],
             ]);
             p.line(
                 &[
-                    [foot[0] - 0.05, x * foot[2] * 0.58],
-                    [nose + 0.1, x * foot[2] * 0.42],
+                    [l.foot[0] + 0.05, x * half * 0.60],
+                    [nose + 0.1, x * half * 0.42],
                 ],
                 0.03,
                 Ink(Some(0.9), None),
             );
-            let e = x * (top[2] - 0.10);
-            p.line(&[[top[0] + 0.02, e], [top[1] - 0.02, e]], 0.018, SOFT_GAP);
+            let e = x * (l.roof_half - 0.09);
+            p.line(
+                &[[l.roof[0] + 0.14, e], [l.roof[1] - 0.10, e]],
+                0.016,
+                SOFT_GAP,
+            );
         }
-        // The vents before the windscreen; a sunroof on some shapes.
-        p.rect(
-            [foot[0] - 0.05, -foot[2], foot[0] + 0.1, foot[2]],
-            0.0,
+        // The vents before the windscreen; a glass roof on one shape.
+        p.fill(
+            [l.foot[0] - 0.1, -half, l.foot[0] + 0.3, half],
             Ink(Some(0.4), Some(1.0)),
+            |z, x| (z - l.foot[0] - 0.26 * (x / half).powi(2)).abs() - 0.055,
         );
         if s.model == VehicleModel::Suv {
-            let r = [top[0] + 0.25, -0.42, top[0] + 1.15, 0.42];
+            let r = [l.roof[0] + 0.28, -0.42, l.roof[0] + 1.20, 0.42];
             p.rect(r, 0.05, Ink(Some(0.35), Some(1.0)));
             p.frame(r, 0.05, 0.014, GAP);
         }
         if saloon {
+            // The boot lid's front gap.
             p.gap(&[
-                [foot[1] + 0.04, -foot[2] * 0.85],
-                [s.hi[2] - 0.12, -foot[2] * 0.85],
-                [s.hi[2] - 0.12, foot[2] * 0.85],
-                [foot[1] + 0.04, foot[2] * 0.85],
+                [l.foot[1] + 0.06, -half * 0.70],
+                [l.foot[1] + 0.09, 0.0],
+                [l.foot[1] + 0.06, half * 0.70],
             ]);
         }
         // An aerial on the roof.
         p.rect(
-            [top[1] - 0.28, -0.03, top[1] - 0.14, 0.03],
+            [l.roof[1] - 0.32, -0.03, l.roof[1] - 0.18, 0.03],
             0.02,
             Ink(Some(0.3), Some(1.0)),
         );
     }
 
+    /// The van's lines (its sliding door and the gap between the rear doors
+    /// are parts of the file: only the right side has the one).
     fn van(&mut self) {
         let s = self.s.clone();
+        let Some(l) = s.lines else { return };
+        let [a, b, c] = l.doors;
         {
             let mut p = self.view(View::Side);
             let all = p.all();
-            p.shade(all, |_, y| 0.76 + 0.24 * ((y - 0.3) / 0.5).clamp(0.0, 1.0));
-            // The cab door and its handle.
+            p.shade(all, |_, y| 0.78 + 0.22 * ((y - 0.3) / 0.5).clamp(0.0, 1.0));
+            // The cab door.
             p.gap(&[
-                [-1.62, 2.12],
-                [-1.72, 1.15],
-                [-1.72, 0.62],
-                [-1.42, 0.40],
-                [-0.94, 0.40],
-                [-0.94, 2.28],
+                [a + 0.02, l.belt + 0.05],
+                [a, l.crease],
+                [a, 0.50],
+                [a + 0.06, 0.40],
+                [b - 0.02, 0.40],
+                [b, 0.44],
+                [b, 2.27],
+                [l.roof[0] + 0.32, 2.27],
             ]);
-            p.rect([-1.14, 1.07, -0.98, 1.12], 0.015, GAP);
-            p.rect([-1.13, 1.08, -0.99, 1.11], 0.01, Ink(Some(0.95), None));
-            // The load space: a rubbing strip, pressed panels, the rail.
-            p.rect([-0.9, 0.62, 2.58, 0.74], 0.02, Ink(Some(0.75), Some(1.0)));
-            for (a, b) in [(-0.62, 0.02), (0.36, 1.20), (1.36, 2.36)] {
-                let r = [a, 1.30, b, 2.18];
+            // The load space: a rubbing strip, pressed panels.
+            for r in [
+                [b + 0.10, 0.62, c - l.arch - 0.08, 0.73],
+                [c + l.arch + 0.08, 0.62, 2.50, 0.73],
+                [a + 0.04, 0.62, b - 0.04, 0.73],
+            ] {
+                p.rect(r, 0.02, Ink(Some(0.75), Some(1.0)));
+            }
+            for (a, b) in [(-0.68, 0.24), (0.54, 1.40), (1.56, 2.42)] {
+                let r = [a, 1.42, b, 2.14];
                 p.frame(r, 0.08, 0.018, Ink(Some(0.62), None));
                 p.frame(
                     [r[0] + 0.02, r[1] - 0.02, r[2] + 0.02, r[3] - 0.02],
@@ -1089,68 +1047,55 @@ impl Draw<'_> {
                     EDGE,
                 );
             }
-            p.rect([0.24, 1.14, 2.5, 1.18], 0.01, GAP);
-            p.rect([-0.9, 0.27, 2.62, 0.36], 0.0, Ink(Some(0.6), Some(1.0)));
-            p.gap(&[[-0.94, 2.33], [2.6, 2.33]]);
+            p.gap(&[[b, 2.33], [2.52, 2.33]]);
         }
         {
-            // The glass is the whole sloped front: the frame round it.
             let mut p = self.view(View::Front);
-            p.rect([-1.1, 1.05, 1.1, 2.5], 0.0, OTHER);
-            let pane = [[-0.9, 1.20], [0.9, 1.20], [0.84, 2.20], [-0.84, 2.20]];
-            p.poly(&pane, -0.03, Ink(Some(0.22), Some(0.0)));
-            p.poly(&pane, 0.0, OWN);
-            for x in [-0.75, 0.05] {
-                p.line(
-                    &[[x, 1.21], [x + 0.62, 1.27]],
-                    0.018,
-                    Ink(Some(0.08), Some(0.0)),
-                );
-            }
-            // The paint below keeps its colour (G was for the glass).
-            p.rect([-1.1, s.lo[1], 1.1, 1.05], 0.0, OWN);
-            p.gap(&[[-0.9, 0.93], [0.0, 0.95], [0.9, 0.93]]);
-            slats(&mut p, [-0.35, 0.57, 0.35, 0.75], 0.03, true);
-            p.rect([-0.98, 0.2, 0.98, 0.5], 0.03, Ink(Some(0.7), Some(1.0)));
+            wipers(&mut p, l.nose[6] + 0.24);
+            let w = l.half * 0.90;
+            p.gap(&[
+                [-w, l.nose[4] + 0.02],
+                [0.0, l.nose[4] + 0.03],
+                [w, l.nose[4] + 0.02],
+            ]);
+            slats(
+                &mut p,
+                [-l.lamps[0], l.nose[3], l.lamps[0], l.nose[4]],
+                0.045,
+                true,
+            );
+            slats(
+                &mut p,
+                [-l.lamps[0], l.nose[1], l.lamps[0], l.nose[2]],
+                0.05,
+                true,
+            );
         }
         {
             let mut p = self.view(View::Rear);
             for x in [-1.0f32, 1.0] {
                 p.frame(
                     [
-                        (x * 0.90).min(0.05 * x),
-                        1.30,
-                        (x * 0.90).max(0.05 * x),
-                        2.22,
+                        (x * 0.80).min(0.08 * x),
+                        1.40,
+                        (x * 0.80).max(0.08 * x),
+                        2.16,
                     ],
                     0.06,
                     0.016,
                     Ink(Some(0.6), None),
                 );
-                for y in [0.72, 1.24, 2.12] {
-                    p.rect(
-                        [
-                            (x * 0.97).min(x * 0.87),
-                            y,
-                            (x * 0.97).max(x * 0.87),
-                            y + 0.08,
-                        ],
-                        0.01,
-                        SOFT_GAP,
-                    );
-                }
             }
-            p.rect([0.05, 1.02, 0.22, 1.08], 0.015, GAP);
-            p.rect([-1.0, 0.25, 1.0, 0.52], 0.0, Ink(Some(0.7), Some(1.0)));
-            p.gap(&[[-0.93, 2.30], [0.93, 2.30]]);
+            p.gap(&[[-0.90, 2.31], [0.90, 2.31]]);
+            p.gap(&[[-0.93, 0.56], [0.93, 0.56]]);
         }
         let mut p = self.view(View::Top);
         // The roof's ribs.
         for k in 0..6 {
-            let z = -0.7 + 0.58 * k as f32;
-            p.rect([z, -0.85, z + 0.05, 0.85], 0.02, EDGE);
+            let z = -0.7 + 0.52 * k as f32;
+            p.rect([z, -0.72, z + 0.05, 0.72], 0.02, EDGE);
             p.rect(
-                [z + 0.05, -0.85, z + 0.09, 0.85],
+                [z + 0.05, -0.72, z + 0.09, 0.72],
                 0.02,
                 Ink(Some(0.66), None),
             );
@@ -1482,6 +1427,17 @@ fn stripe(p: &mut Pen, z0: f32, z1: f32, y0: f32, y1: f32) {
         p.fill([z0, y0, z1, y1], OTHER, |z, y| {
             (z - z0 - at * len + slant * (y - y0)).abs() - 0.5 * w * len
         });
+    }
+}
+
+/// Two wipers at the foot of a windscreen, `y` high.
+fn wipers(p: &mut Pen, y: f32) {
+    for (x, d) in [(-0.60, 0.55), (0.02, 0.5)] {
+        p.line(
+            &[[x, y + 0.035], [x + d, y + 0.085]],
+            0.014,
+            Ink(Some(0.08), Some(0.0)),
+        );
     }
 }
 
@@ -1934,31 +1890,32 @@ mod tests {
         assert!(data == bytes(&sheets, px));
     }
 
-    /// The window frames come from the file: a car's glass keeps most of its
-    /// side, and its pillars and roof edge are painted.
+    /// The lines come from the shape: a car's front door ends at the pillar
+    /// between its windows, and nothing is drawn as a frame on the glass.
     #[test]
-    fn a_car_has_pillars_and_windows() {
+    fn a_cars_door_gaps_are_at_its_pillar() {
         let sheets = sheets();
-        let px = 512;
+        let px = 1024;
         let data = bytes(&sheets, px);
         let layer = data.len() / LAYERS;
         for s in sheets.iter().filter(|s| s.house.is_some()) {
             let h = s.house.unwrap();
+            let l = s.lines.unwrap();
             let g = |z: f32, y: f32| {
                 let [u, v] = s.uv(View::Side, [0.0, y, z]);
                 let (x, y) = ((u * px as f32) as usize, (v * px as f32) as usize);
-                data[s.layer * layer + 2 * (y * px + x) + 1]
+                &data[s.layer * layer + 2 * (y * px + x)..][..2]
             };
+            let [a, b, _] = l.doors;
+            let y = 0.5 * (l.nose[1] + l.crease);
+            assert!(g(b, y)[0] < 80, "{:?}: the gap at the pillar", s.model);
+            assert!(g(0.5 * (a + b), y)[0] > 150, "{:?}: the door", s.model);
+            // The pillar of the file is there too, between two windows.
+            assert!(h.foot[0] < b && b < h.foot[1], "{:?}", s.model);
             let mid = 0.5 * (h.foot[3] + h.top[3]);
-            let front = 0.5 * (h.foot[0] + h.top[0]);
-            assert!(g(front + 0.03, mid) > 200, "{:?}: the A pillar", s.model);
-            assert!(g(front + 0.5, mid) < 50, "{:?}: the front window", s.model);
-            assert!(g(0.9, mid) < 50, "{:?}: the rear window", s.model);
-            assert!(
-                g(0.5, h.top[3] - 0.01) > 200,
-                "{:?}: the roof's edge",
-                s.model
-            );
+            for z in [b - 0.4, b + 0.5] {
+                assert!(g(z, mid)[1] < 50, "{:?}: a clear window", s.model);
+            }
         }
     }
 }

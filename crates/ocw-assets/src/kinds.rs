@@ -111,9 +111,9 @@ impl Kind {
             Kind::Prop => (1_500, Some(300)),
             Kind::Plant => (2_000, Some(200)),
             Kind::Workshop => (10_000, None),
-            // The largest class's (lorry, bus, airliner); the validator
+            // The largest class's (car, van; far: the same); the validator
             // checks each file against its class ([`VehicleClass::budget`]).
-            Kind::Vehicle => (3_000, Some(400)),
+            Kind::Vehicle => (3_800, Some(720)),
         }
     }
 
@@ -222,7 +222,7 @@ impl VehicleClass {
     /// Triangles near (the file without `lod1`) and in `lod1` (18B).
     pub fn budget(self) -> (usize, usize) {
         match self {
-            VehicleClass::Car | VehicleClass::Van => (2_000, 300),
+            VehicleClass::Car | VehicleClass::Van => (3_800, 720),
             VehicleClass::Lorry | VehicleClass::Bus => (3_000, 400),
             VehicleClass::Motorbike => (1_500, 250),
             VehicleClass::Tractor => (2_000, 300),

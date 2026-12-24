@@ -108,7 +108,7 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   | plant in `flora/close/` | 2 500 | – |
   | plant in `flora/ground/`: `grass-…` / `fern-…` / `shrub-…` | 60 / 120 / 200 | – |
   | workshop piece | 10 000 | – |
-  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 3 000 / 1 500 / 2 000 | 300 / 400 / 250 / 300 |
+  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 3 800 / 3 000 / 1 500 / 2 000 | 720 / 400 / 250 / 300 |
   | vehicle: airliner / small plane, glider / helicopter / balloon / UFO | 3 000 / 1 500 / 2 500 / 1 000 / 1 500 | 300 / 200 / 300 / 150 / 200 |
 
   Textures (later): at most 1024², power of two, embedded. The validator

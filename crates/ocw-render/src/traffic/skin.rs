@@ -7,10 +7,10 @@
 //! (dirt). The files stay as they are: they have flat faces and no picture
 //! coordinates.
 //!
-//! **Rounded in the light:** the files' faces are flat. Paint and tyres get
-//! the mean normal of the faces that meet at less than [`CREASE_DEG`], so a
-//! car's shoulders are round and a lorry's box keeps its edges; window panes
-//! bulge a little ([`PANE_BULGE`]). Bright sky then runs over a body as it
+//! **Rounded in the light:** the files' faces are flat. Everything gets the
+//! mean normal of the faces that meet at less than [`CREASE_DEG`], so a car's
+//! shoulders and its curved windows are round and a lorry's box keeps its
+//! edges; flat window panes bulge a little ([`PANE_BULGE`]). Bright sky then runs over a body as it
 //! does over a real one.
 
 use std::collections::HashMap;
@@ -306,9 +306,9 @@ impl Builder {
 
     /// The normals the light sees ([`CREASE_DEG`], [`PANE_BULGE`]).
     fn round(&mut self) {
-        let round = [Role::Paint, Role::Coat, Role::Tyre].map(|r| r as u32);
         let glass = [Role::Glass, Role::Interior].map(|r| r as u32);
         let key = |p: [f32; 3]| p.map(|c| (c * 2000.0).round() as i32);
+        let way = |n: Vec3| n.to_array().map(|c| (c * 50.0).round() as i32);
         let flat: Vec<Vec3> = self.nor.iter().map(|n| Vec3::from(*n)).collect();
         // The faces at a place, by their area.
         let mut faces: HashMap<(u32, [i32; 3]), Vec<Vec3>> = HashMap::new();
@@ -317,7 +317,7 @@ impl Builder {
             let area = 0.5 * (b - a).cross(c - a).length();
             for &i in t {
                 let r = self.role(i as usize);
-                if round.contains(&r) {
+                if r != Role::Fixed as u32 {
                     faces
                         .entry((r, key(self.pos[i as usize])))
                         .or_default()
@@ -325,37 +325,52 @@ impl Builder {
                 }
             }
         }
-        // The middle and the reach of a pane: what faces the same way.
-        let mut panes: HashMap<[i32; 3], (Vec3, Vec3)> = HashMap::new();
+        let crease = CREASE_DEG.to_radians().cos();
+        let mean = |i: usize, r: u32| {
+            faces
+                .get(&(r, key(self.pos[i])))
+                .into_iter()
+                .flatten()
+                .filter(|f| f.normalize_or_zero().dot(flat[i]) > crease)
+                .sum::<Vec3>()
+                .normalize_or(flat[i])
+        };
+        // The middle and the reach of a pane: what faces the same way; and
+        // whether it is one of a curved window's.
+        let mut panes: HashMap<[i32; 3], (Vec3, Vec3, bool)> = HashMap::new();
         for (i, p) in self.pos.iter().enumerate() {
-            if glass.contains(&self.role(i)) {
-                let e = panes
-                    .entry(flat[i].to_array().map(|c| (c * 50.0).round() as i32))
-                    .or_insert((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)));
+            let r = self.role(i);
+            if glass.contains(&r) {
+                let e = panes.entry(way(flat[i])).or_insert((
+                    Vec3::splat(f32::MAX),
+                    Vec3::splat(f32::MIN),
+                    false,
+                ));
                 e.0 = e.0.min(Vec3::from(*p));
                 e.1 = e.1.max(Vec3::from(*p));
+                e.2 |= mean(i, r).dot(flat[i]) < 0.9999;
             }
         }
-        let crease = CREASE_DEG.to_radians().cos();
-        for (i, &n) in flat.iter().enumerate() {
-            let r = self.role(i);
-            let out = if round.contains(&r) {
-                faces
-                    .get(&(r, key(self.pos[i])))
-                    .into_iter()
-                    .flatten()
-                    .filter(|f| f.normalize_or_zero().dot(n) > crease)
-                    .sum::<Vec3>()
-            } else if glass.contains(&r)
-                && let Some((lo, hi)) = panes.get(&n.to_array().map(|c| (c * 50.0).round() as i32))
-            {
-                let half = (0.5 * (*hi - *lo)).max(Vec3::splat(0.05));
-                n + PANE_BULGE * (Vec3::from(self.pos[i]) - 0.5 * (*lo + *hi)) / half
-            } else {
-                n
-            };
-            self.nor[i] = out.normalize_or(n).to_array();
-        }
+        let out: Vec<[f32; 3]> = flat
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let r = self.role(i);
+                if r == Role::Fixed as u32 {
+                    return n;
+                }
+                match panes.get(&way(n)) {
+                    Some((lo, hi, false)) if glass.contains(&r) => {
+                        let half = (0.5 * (*hi - *lo)).max(Vec3::splat(0.05));
+                        (n + PANE_BULGE * (Vec3::from(self.pos[i]) - 0.5 * (*lo + *hi)) / half)
+                            .normalize_or(n)
+                    }
+                    _ => mean(i, r),
+                }
+            })
+            .map(|n| n.to_array())
+            .collect();
+        self.nor = out;
     }
 
     pub fn mesh(mut self) -> Mesh {
@@ -608,6 +623,36 @@ mod tests {
                 assert_eq!(role == Role::Fixed, plain, "{id:?}: {}", m.name);
             }
         }
+    }
+
+    /// A curved window is round across its facets, a flat one bulges.
+    #[test]
+    fn curved_windows_join_and_flat_ones_bulge() {
+        let (x, z) = (Vec3::X, Vec3::Z);
+        let mut b = Builder::default();
+        b.quad(
+            [-x, -x + z, z, Vec3::ZERO],
+            Vec3::Y,
+            Role::Glass,
+            [1.0; 4],
+            0.1,
+        );
+        b.round();
+        assert!(Vec3::from(b.nor[0]).x < -0.02, "leans out: {:?}", b.nor[0]);
+        let (s, c) = 12f32.to_radians().sin_cos();
+        let (n, e) = (Vec3::new(s, c, 0.0), Vec3::new(c, -s, 0.0));
+        let mut b = Builder::default();
+        b.quad(
+            [-x, -x + z, z, Vec3::ZERO],
+            Vec3::Y,
+            Role::Glass,
+            [1.0; 4],
+            0.1,
+        );
+        b.quad([Vec3::ZERO, z, z + e, e], n, Role::Glass, [1.0; 4], 0.1);
+        b.round();
+        assert!((Vec3::from(b.nor[3]) - Vec3::from(b.nor[4])).length() < 1e-5);
+        assert_eq!(Vec3::from(b.nor[0]), Vec3::Y);
     }
 
     /// The box's edges stay sharp, the car's shoulders are round.
