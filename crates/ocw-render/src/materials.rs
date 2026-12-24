@@ -412,7 +412,9 @@ fn load_library(
         return;
     };
     let t = std::time::Instant::now();
-    match ocw_assets::materials::load_library(&dir) {
+    // (The plants' pictures: `crate::bark`, where they are drawn.)
+    let own = |m: &Material| m.group != ocw_assets::materials::Group::Plant;
+    match ocw_assets::materials::load_library_of(&dir, own) {
         Ok(lib) => match library_resource(&lib, &mut images) {
             Ok(res) => {
                 info!(

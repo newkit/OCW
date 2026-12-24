@@ -212,22 +212,33 @@ pub fn crown_colour(sp: Species, look: &PlantLook, shade: f32, hue: f32) -> [f32
     c
 }
 
-/// The bark colour of a species (linear).
+/// The bark colour of a species (linear): the mean colour of its real bark
+/// (`assets/plants.toml`), near and far, with the bark pictures and without
+/// them. A Scots pine's lower trunk ([`upper_bark_colour`]).
 pub fn bark_colour(sp: Species) -> [f32; 3] {
     use Species::*;
     match sp {
-        Beech | Ash | SycamoreMaple => lin3(0.45, 0.44, 0.41),
+        NorwaySpruce | SilverFir | DouglasFir => lin3(0.36, 0.31, 0.27),
+        Larch => lin3(0.42, 0.37, 0.33),
+        Beech | Ash | SycamoreMaple => lin3(0.48, 0.48, 0.45),
         Birch => lin3(0.86, 0.85, 0.80),
-        ScotsPine => lin3(0.50, 0.32, 0.20),
-        CanaryPine => lin3(0.38, 0.29, 0.22),
+        ScotsPine => lin3(0.41, 0.35, 0.30),
+        CanaryPine => lin3(0.41, 0.30, 0.23),
         Eucalyptus => lin3(0.70, 0.66, 0.58),
-        DatePalm => lin3(0.44, 0.35, 0.24),
-        SlenderPalm => lin3(0.52, 0.47, 0.40),
+        DatePalm => lin3(0.47, 0.42, 0.37),
+        SlenderPalm => lin3(0.62, 0.57, 0.52),
         DragonTree => lin3(0.58, 0.55, 0.48),
         Banana => lin3(0.40, 0.48, 0.20),
         Cardon | PricklyPear | Agave | Tabaiba => lin3(0.42, 0.40, 0.33),
-        _ => lin3(0.35, 0.25, 0.17),
+        // Oak and the other grey-brown barks.
+        _ => lin3(0.40, 0.37, 0.33),
     }
+}
+
+/// The bark colour (linear) towards the crown, where it differs from the
+/// lower trunk's [`bark_colour`]: a Scots pine turns orange-brown.
+pub fn upper_bark_colour(sp: Species) -> Option<[f32; 3]> {
+    (sp == Species::ScotsPine).then(|| lin3(0.50, 0.32, 0.20))
 }
 
 /// Below this many leaves a deciduous crown is bare: only its twigs.
