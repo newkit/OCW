@@ -22,7 +22,7 @@ use bevy::window::ExitCondition;
 use ocw_render::gear::{GearExtension, GearLook, GearMaterial};
 use ocw_render::hemisphere::HemisphereLight;
 use ocw_render::sky::SkyView;
-use ocw_render::traffic::models::{Dressed, VehicleGlow, VehicleMaterial};
+use ocw_render::traffic::models::{Dressed, VehicleGlow, VehicleMaterial, sheet_placeholder};
 use ocw_render::{OcwRenderPlugins, RideView};
 
 /// Pixels a square.
@@ -71,10 +71,12 @@ fn setup(
     });
     let vehicle = vehicles.add(VehicleMaterial {
         base: base.clone(),
-        // (As before their materials: one colour, nothing mirrored.)
+        // (The drawn material on undrawn sheets: a part of role 0 mirrors
+        // nothing. `Dressed::Plain` takes the faces' normals, not these.)
         extension: VehicleGlow {
             level: Vec4::ZERO,
-            dressed: Dressed::Plain,
+            dressed: Dressed::Fine,
+            sheet: Some(images.add(sheet_placeholder())),
             ..default()
         },
     });
@@ -126,6 +128,15 @@ fn setup(
             RenderLayers::layer(LAYER),
             Tonemapping::None,
             DebandDither::Disabled,
+            // The walls' shader reads the fog every ride camera has
+            // (`wet.wesl`); this one begins far behind them.
+            DistanceFog {
+                falloff: FogFalloff::Linear {
+                    start: 1.0e6,
+                    end: 2.0e6,
+                },
+                ..default()
+            },
             Msaa::Off,
         ));
         if i == 1 {

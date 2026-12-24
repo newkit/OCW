@@ -956,7 +956,7 @@ fn sheet_image(data: Vec<u8>, px: usize, mips: usize) -> Image {
 }
 
 /// Undrawn sheets: every surface in its own colour.
-fn sheet_placeholder() -> Image {
+pub fn sheet_placeholder() -> Image {
     let texel = [(sheet::NEUTRAL * 255.0).round() as u8, 0];
     sheet_image(texel.repeat(sheet::LAYERS), 1, 1)
 }
