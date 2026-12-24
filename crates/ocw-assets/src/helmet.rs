@@ -1431,6 +1431,7 @@ mod tests {
             items.extend([f.features, f.lips, f.lip_lower, f.jaw]);
         }
         items.extend([opt::GLASSES_SPORT, opt::GLASSES_ROUND, CAP, HEAD]);
+        items.extend(opt::GLASSES_PAIRS);
         let mut clips = Vec::new();
         for h in Helmet::ALL {
             let shell = shell(h);
@@ -1621,7 +1622,10 @@ mod tests {
                 .collect()
         };
         let mut clips = Vec::new();
-        for g in [opt::GLASSES_SPORT, opt::GLASSES_ROUND] {
+        for g in [opt::GLASSES_SPORT, opt::GLASSES_ROUND]
+            .into_iter()
+            .chain(opt::GLASSES_PAIRS)
+        {
             let glasses = node_tris(m, g, None);
             let hits = edges(&face)
                 .iter()

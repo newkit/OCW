@@ -99,6 +99,7 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             eyes: small(r, EYE_COLOURS.len()),
             hairline: r.coin().then(|| r.pick(&Hairline::ALL)),
             lens: r.some_rgb(),
+            glasses_frame: r.some_rgb(),
             face_slider: small(r, usize::from(ocw_core::character::FACE_SLIDER_MALE) + 1),
             lip_makeup: small(r, ocw_core::character::LIP_MAKEUP.len() + 1),
             eyeliner: small(r, ocw_core::character::EYELINERS.len() + 1),
@@ -133,7 +134,7 @@ mod tests {
         let l = fields("RiderLook");
         assert!(l.iter().any(|f| f == "hairline"), "{l:?}");
         // The reserved number 27 is no field.
-        assert_eq!(l.len(), 41, "{l:?}");
+        assert_eq!(l.len(), 42, "{l:?}");
         assert!(fields("NoSuchMessage").is_empty());
     }
 

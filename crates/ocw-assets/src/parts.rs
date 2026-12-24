@@ -49,11 +49,13 @@ pub enum Slot {
     Gloves,
     Helmet,
     Cap,
+    /// Cycling glasses (4C, `ocw_core::glasses`): looks only.
+    Glasses,
 }
 
 impl Slot {
     /// The kit slots (the character corner's paid slots), in list order.
-    pub const KIT: [Slot; 7] = [
+    pub const KIT: [Slot; 8] = [
         Slot::Jersey,
         Slot::Shorts,
         Slot::Socks,
@@ -61,6 +63,7 @@ impl Slot {
         Slot::Gloves,
         Slot::Helmet,
         Slot::Cap,
+        Slot::Glasses,
     ];
 
     /// Every slot, in list order (LB / RB step through them in this order).
@@ -111,6 +114,7 @@ impl Slot {
             Self::Gloves => "gloves",
             Self::Helmet => "helmet",
             Self::Cap => "cap",
+            Self::Glasses => ocw_core::glasses::SLOT,
         }
     }
 
@@ -141,6 +145,7 @@ impl Slot {
             Self::Gloves => "Gloves",
             Self::Helmet => "Helmet",
             Self::Cap => "Cap",
+            Self::Glasses => "Glasses",
         }
     }
 
@@ -850,6 +855,36 @@ pub const BRANDS: &[&str] = &[
     "Poron",
     "Chiba",
     "MET",
+    // Glasses (4C *Cycling glasses*).
+    "Oakley",
+    "Sutro",
+    "Encoder",
+    "Holbrook",
+    "Frogskins",
+    "Flak",
+    "KOO",
+    "Demos",
+    "Spectro",
+    "Supernova",
+    "Smith",
+    "Wildcat",
+    "100%",
+    "Speedcraft",
+    "Hypercraft",
+    "Slendale",
+    "Sweet Protection",
+    "Ronin",
+    "Elicit",
+    "Aspire",
+    "Rydon",
+    "Alba Optics",
+    "Pit Viper",
+    "Alpina",
+    "Defey",
+    "uvex",
+    "sportstyle",
+    "Van Rysel",
+    "Decathlon",
 ];
 
 /// Researched brands that are plain words and so not on [`BRANDS`]
@@ -963,9 +998,11 @@ pub fn validate(cat: &Catalogue, sources: &Sources, today: (i32, u32, u32)) -> V
                 ));
             }
             // Comfort items have no effect (spec 4C).
-            if matches!(p.slot, Slot::Gloves | Slot::Cap) && (p.aero != 0 || p.efficiency != 0) {
+            if matches!(p.slot, Slot::Gloves | Slot::Cap | Slot::Glasses)
+                && (p.aero != 0 || p.efficiency != 0)
+            {
                 err(format!(
-                    "{at}: gloves and caps are comfort items without effect classes"
+                    "{at}: gloves, caps and glasses are comfort items without effect classes"
                 ));
             }
             for c in &p.covers {
@@ -2036,6 +2073,13 @@ mod tests {
             ("helmet.aero-road.top", 268),
             ("helmet.tt.top", 500),
             ("cap.cotton.entry", 30),
+            ("glasses.budget.entry", 40),
+            ("glasses.retro.mid", 120),
+            ("glasses.casual.mid", 121),
+            ("glasses.twin-half.upper", 180),
+            ("glasses.shield-half.upper", 175),
+            ("glasses.shield-rimless.upper", 185),
+            ("glasses.shield-full.top", 196),
         ] {
             assert_eq!(price(id), Some(h), "{id}");
         }
@@ -2051,6 +2095,38 @@ mod tests {
         }
         assert!(brand_in("Kask Bambino Pro").is_some());
         assert!(brand_in("Time-trial helmet").is_none());
+    }
+
+    /// The cycling glasses (4C *Cycling glasses*): one item per pair of the
+    /// shared table with its name and model, looks only, priced, and
+    /// without a link in the catalogue or in their price sources.
+    #[test]
+    fn the_glasses_are_the_shared_table_priced_and_without_links() {
+        use ocw_core::glasses::{BASE_PART, PAIRS, Pair};
+        let (c, s) = shipped();
+        let items = c.kit(Slot::Glasses);
+        assert_eq!(items[0].id, BASE_PART);
+        assert_eq!(items.len(), PAIRS.len() + 1);
+        for (p, pair) in items[1..].iter().zip(&PAIRS) {
+            assert_eq!(Pair::of_part(&p.id), Some(pair), "{}", p.id);
+            assert_eq!((p.name.as_str(), p.model.as_str()), (pair.name, pair.model));
+            assert!(p.hearts > 0 && !p.free, "{}", p.id);
+            assert_eq!((p.rolling, p.aero, p.efficiency), (0, 0, 0));
+            for g in &s.get(p.sources.as_deref().unwrap()).unwrap().groups {
+                for r in &g.refs {
+                    assert_eq!(r.url, None, "{}: {}", p.id, r.product);
+                    let text = format!("{} {}", r.via, r.note.as_deref().unwrap_or(""));
+                    assert!(!text.contains("http") && !text.contains("www."));
+                    assert!(brand_in(&r.brand).is_some() || r.brand == "Rose");
+                }
+            }
+        }
+        for word in ["http", "www.", ".com", ".de/"] {
+            assert!(
+                !crate::shipped::PARTS.contains(word),
+                "{word} in parts.toml"
+            );
+        }
     }
 
     #[test]

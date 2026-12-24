@@ -789,7 +789,9 @@ pub fn hair_colour_name(c: Rgb) -> Option<&'static str> {
 /// What grey hair turns to (the grey share blends towards it).
 pub const GREY: Rgb = Rgb(0xC4C2BE);
 
-/// Glasses (free, spec 4C): none, the sport wrap, round frames.
+/// Glasses (free, spec 4C): none, the sport wrap, round frames. The pairs
+/// that cost hearts are kit items ([`crate::glasses`]) worn over this
+/// choice.
 pub const GLASSES: [&str; 3] = ["None", "Sport wrap", "Round"];
 
 /// The lenses of the glasses (free, the dressing room's glasses picker,
@@ -1020,6 +1022,10 @@ pub struct Character {
     /// The glasses' lens tint ([`LENSES`] or any colour; `None`: the
     /// glasses' own – dark on the sport wrap, clear on round frames).
     pub lens: Option<Rgb>,
+    /// The frame colour of the glasses that cost hearts
+    /// ([`crate::glasses`]; `None`: the colour the pair comes with). The
+    /// free glasses keep their own frames.
+    pub glasses_frame: Option<Rgb>,
     /// The face's place on the female-to-male slider (4S F3): 0 the
     /// female end … [`FACE_SLIDER_MALE`] the male end (the default, every
     /// face as drawn before).
@@ -1056,6 +1062,7 @@ impl Default for Character {
             eyes: 0,
             hairline: None,
             lens: None,
+            glasses_frame: None,
             face_slider: FACE_SLIDER_MALE,
             lip_makeup: 0,
             eyeliner: 0,
@@ -1101,6 +1108,7 @@ impl Character {
             eyes: pick(self.eyes, EYE_COLOURS.len(), d.eyes),
             hairline: self.hairline,
             lens: self.lens.map(|c| Rgb::from_wire(c.0)),
+            glasses_frame: self.glasses_frame.map(|c| Rgb::from_wire(c.0)),
             face_slider: self.face_slider.min(FACE_SLIDER_MALE),
             lip_makeup: pick(self.lip_makeup, LIP_MAKEUP.len() + 1, 0),
             eyeliner: pick(self.eyeliner, EYELINERS.len() + 1, 0),

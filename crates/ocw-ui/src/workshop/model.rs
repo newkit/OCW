@@ -562,6 +562,7 @@ impl Workshop {
                         | C::Eyes
                         | C::Age
                         | C::Glasses
+                        | C::GlassesFrame
                         | C::Skin
                         | C::FaceSlider
                         | C::Lips
@@ -649,6 +650,10 @@ impl Workshop {
             ..ctx.look
         };
         self.picker = match self.dress.slot() {
+            MirrorSlot::Char(picker::CharSlot::Glasses) => Some(Picker::glasses(
+                picker::glasses_rows(ctx.cat, ctx.garage),
+                &look,
+            )),
             MirrorSlot::Char(c) => Some(Picker::character(c, &look)),
             MirrorSlot::Kit(slot) => Some(Picker::kit(
                 slot,
@@ -696,6 +701,10 @@ impl Workshop {
         if let Some(row) = row {
             if let Kind::Free(f) = row.kind {
                 character = f.apply(character);
+                // The free glasses instead of a worn pair (4C).
+                if let picker::Free::Glasses(_) = f {
+                    kit.retain(|(s, _)| *s != Slot::Glasses);
+                }
             } else if let Some(part) = row.part.as_deref().and_then(|id| ctx.cat.get(id))
                 && part.slot.is_kit()
             {
@@ -1376,6 +1385,10 @@ impl Workshop {
             && let Some(page) = p.bench
         {
             p.refresh(bench::rows(ctx.cat, ctx.garage, page));
+        } else if let Some(p) = &mut self.picker
+            && p.character == Some(picker::CharSlot::Glasses)
+        {
+            p.refresh(picker::glasses_rows(ctx.cat, ctx.garage));
         } else if let (Some(p), Some(bike)) = (&mut self.picker, bike)
             && p.character.is_none()
             && !p.is_designer()
@@ -2446,6 +2459,7 @@ pub(crate) mod tests {
                 slot,
                 MirrorSlot::Char(
                     picker::CharSlot::Glasses
+                        | picker::CharSlot::GlassesFrame
                         | picker::CharSlot::Hair
                         | picker::CharSlot::HairColour
                         | picker::CharSlot::Greying
@@ -2473,6 +2487,7 @@ pub(crate) mod tests {
                 MirrorSlot::Kit(Slot::Helmet | Slot::Cap)
                     | MirrorSlot::Char(
                         picker::CharSlot::Glasses
+                            | picker::CharSlot::GlassesFrame
                             | picker::CharSlot::Hair
                             | picker::CharSlot::HairColour
                             | picker::CharSlot::Greying

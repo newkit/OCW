@@ -130,6 +130,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             eyes,
             hairline,
             lens,
+            glasses_frame,
             face_slider,
             lip_makeup,
             eyeliner,
@@ -174,6 +175,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             face_shape: (face != 0).then_some(u32::from(face)),
             hairline: hairline.map(ocw_core::Hairline::wire),
             lens_rgb: lens.map(|c| c.0),
+            glasses_frame_rgb: glasses_frame.map(|c| c.0),
             body_type: Some(base.legacy_wire()),
             body_kind: (base.legacy_wire() != base.wire()).then_some(base.wire()),
             appearance_age: Some(age.wire()),
@@ -219,7 +221,8 @@ pub fn snapshot_look(l: &ocw_core::RiderLook) -> v1::RiderLook {
 /// slider and the make-up (4S F3: the fullest look 137 bytes; it was 128,
 /// which a server before F3 still applies – there only a look with nearly
 /// every field set falls back to the default); the hair style, fringe and
-/// tie of 4S F4 add up to 9 bytes (the fullest look 146).
+/// tie of 4S F4 add up to 9 bytes (the fullest look 146), the frame colour
+/// of the cycling glasses (4C) 6 (152).
 pub const MAX_LOOK_BYTES: usize = 160;
 
 /// A look a client sent (Hello, BikeChange), as the server takes it
@@ -292,6 +295,7 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         eyes: small(l.eye_colour, d.eyes),
         hairline: l.hairline.and_then(ocw_core::Hairline::from_wire),
         lens: l.lens_rgb.map(ocw_core::Rgb::from_wire),
+        glasses_frame: l.glasses_frame_rgb.map(ocw_core::Rgb::from_wire),
         // The face's slider and the make-up (4S F3); an older app's look
         // has none: the face as drawn before, no make-up.
         face_slider: small(l.face_slider, d.face_slider),
@@ -365,6 +369,7 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             face_shape: _,
             hairline: _,
             lens_rgb: _,
+            glasses_frame_rgb: _,
             face_slider: _,
             lip_makeup: _,
             eyeliner: _,
@@ -3440,6 +3445,39 @@ mod tests {
         assert_eq!(character(&older).lens, None);
     }
 
+    /// The frame colour of the glasses that cost hearts (4C *Cycling
+    /// glasses*) crosses the wire in `glasses_frame_rgb` (47); a look
+    /// without it (an older app's) has the pair's own frame, and an older
+    /// app that skips the field reads the rest of the look as before.
+    #[test]
+    fn the_glasses_frame_round_trips_and_older_looks_have_the_pairs_own() {
+        for frame in [None, Some(ocw_core::Rgb(0xD81E3A))] {
+            let look = ocw_core::RiderLook {
+                character: ocw_core::Character {
+                    glasses_frame: frame,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let wire = v1::RiderLook::from(look);
+            assert_eq!(wire.glasses_frame_rgb, frame.map(|c| c.0));
+            let bytes = prost::Message::encode_to_vec(&wire);
+            let back: v1::RiderLook = prost::Message::decode(bytes.as_slice()).unwrap();
+            assert_eq!(look_from_client(&back).character.glasses_frame, frame);
+            let older = v1::RiderLook {
+                glasses_frame_rgb: None,
+                ..wire
+            };
+            assert_eq!(
+                character(&older),
+                ocw_core::Character {
+                    glasses_frame: None,
+                    ..look.character.validated()
+                }
+            );
+        }
+    }
+
     /// The hairline (4N Q36 (c)) crosses the wire in `hairline` (37) only
     /// when it was picked by hand; a look without the field – an older
     /// app's, or one following the age – shows the age's proposal, and an
@@ -3525,6 +3563,7 @@ mod tests {
                 hairline: Some(Hairline::Both),
                 face: (ocw_core::character::FACES.len() - 1) as u8,
                 lens: rgb,
+                glasses_frame: rgb,
                 face_slider: 0,
                 lip_makeup: ocw_core::character::LIP_MAKEUP.len() as u8,
                 eyeliner: ocw_core::character::EYELINERS.len() as u8,

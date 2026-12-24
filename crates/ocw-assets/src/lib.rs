@@ -42,6 +42,7 @@ pub mod faces;
 #[cfg(feature = "tools")]
 pub mod fetch;
 pub mod figure;
+pub mod glasses;
 pub mod glb;
 pub mod hair;
 pub mod hair_swing;

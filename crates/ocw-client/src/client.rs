@@ -882,7 +882,7 @@ impl ClientCore {
             rider_weight_kg: Some(self.profile.rider_mass_kg as f32),
             // Only the profile's id: the server has its own table (§2.5).
             bike_profile: Some(self.profile.bike.id().into()),
-            look: Some(self.look.into()),
+            look: Some(sent_look(self.look, &self.parts).into()),
             // Part ids only: the server has its own catalogue (4G).
             parts: self.parts.clone(),
             damage: self.carried.clone(),
@@ -5116,7 +5116,12 @@ impl ClientCore {
             self.refresh_physics();
         }
         self.look = look;
-        encode(&ocw_protocol::bike_change(bike_id, bike, look, parts))
+        encode(&ocw_protocol::bike_change(
+            bike_id,
+            bike,
+            sent_look(look, parts),
+            parts,
+        ))
     }
 
     /// [`Self::change_bike`] with the bike's condition from the garage
@@ -5131,7 +5136,7 @@ impl ClientCore {
         damage: Option<v1::DamageState>,
     ) -> Vec<u8> {
         let _ = self.change_bike(bike_id, bike, look, parts);
-        let mut m = ocw_protocol::bike_change(bike_id, bike, look, parts);
+        let mut m = ocw_protocol::bike_change(bike_id, bike, sent_look(look, parts), parts);
         if let Some(v1::client_message::Msg::BikeChange(b)) = &mut m.msg {
             b.damage = damage;
         }
@@ -5378,6 +5383,17 @@ impl ClientCore {
             out.push(view(id, u, false));
         }
         out
+    }
+}
+
+/// The look as it goes to the server for a rider wearing `parts`: with a
+/// pair of cycling glasses the free glasses closest to it, for apps that
+/// do not know the pair and for a pair the server refuses (4C *Cycling
+/// glasses*; `ocw_core::glasses::sent`).
+fn sent_look(look: RiderLook, parts: &[String]) -> RiderLook {
+    RiderLook {
+        character: ocw_core::glasses::sent(look.character, parts),
+        ..look
     }
 }
 
@@ -10482,6 +10498,55 @@ mod tests {
         h.ride(200.0, 1.0);
         let view = h.client.view(h.time_s, 1.0);
         assert!(view.iter().find(|r| r.id == oid).unwrap().parts.is_empty());
+    }
+
+    /// The cycling glasses (spec 14 Phase 4, 4C *Cycling glasses*): worn as
+    /// a part, so the others draw the pair in its frame colour; the look
+    /// sent with it carries the free glasses closest to it in the pair's
+    /// lens, for apps that do not know the pair – the rider's own choice is
+    /// untouched and goes out again when the pair comes off.
+    #[test]
+    fn cycling_glasses_reach_the_others_with_free_ones_for_older_apps() {
+        use ocw_core::glasses::PAIRS;
+        let mut h = Harness::new(0, true);
+        let conn = h.server.connect();
+        let frame = Some(ocw_core::Rgb(0x1E88E5));
+        let look = RiderLook {
+            character: ocw_core::Character {
+                glasses: 0,
+                glasses_frame: frame,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let casual = vec!["glasses.casual.mid".to_string()];
+        let mut other = ClientCore::new(route(), "Bea Climber", RiderProfile::default())
+            .with_look(look)
+            .with_parts(&casual);
+        for reply in h.server.handle(conn, &other.hello()) {
+            other.on_server_message(&reply, 0.0);
+        }
+        let oid = other.rider_id().unwrap();
+        let seen = |h: &mut Harness| {
+            h.ride(200.0, 1.0);
+            let view = h.client.view(h.time_s, 1.0);
+            let o = view.iter().find(|r| r.id == oid).expect("the other rider");
+            (o.parts.clone(), o.look.unwrap().character)
+        };
+        let (parts, c) = seen(&mut h);
+        assert_eq!(parts, casual);
+        assert_eq!((c.glasses, c.lens), (2, Some(PAIRS[2].lens)));
+        assert_eq!(c.glasses_frame, frame);
+        // Another pair on the road, then none: the rider's own choice.
+        let shield = vec!["glasses.shield-full.top".to_string()];
+        let m = other.change_bike("road", ProfileId::Road, look, &shield);
+        h.server.handle(conn, &m);
+        let (parts, c) = seen(&mut h);
+        assert_eq!((parts, c.glasses), (shield, 1));
+        let m = other.change_bike_with_damage("road", ProfileId::Road, look, &[], None);
+        h.server.handle(conn, &m);
+        let (parts, c) = seen(&mut h);
+        assert_eq!((parts, c), (Vec::new(), look.character));
     }
 
     /// Others see your look (spec §14 Phase 4, 4C, W4): the character goes

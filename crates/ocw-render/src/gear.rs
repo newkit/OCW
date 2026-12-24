@@ -601,9 +601,24 @@ pub fn surface(
     // The lens chosen in the dressing room (4C, v7.96) on the glasses
     // (not the time-trial visor or a bike's lamp): its tint; a light lens
     // shows the eyes, a dark one is a sunglass lens, a mirror lens shines.
+    // The cycling glasses that cost hearts (4C) come with their own lens
+    // and frame colour.
+    let pair = ocw_core::glasses::Pair::of_node(node);
+    if let Some(p) = pair
+        && slot == "glasses_frame"
+        && colours.glasses_frame.is_none()
+    {
+        base = crate::riders::rgb(p.frame);
+    }
+    let own = pair.map(|p| {
+        (
+            crate::riders::rgb(p.lens),
+            ocw_core::character::lens_mirrored(p.lens),
+        )
+    });
     if node.starts_with("glasses")
         && matches!(slot, "lens" | "lens_clear")
-        && let Some((tint, mirrored)) = colours.lens
+        && let Some((tint, mirrored)) = colours.lens.or(own)
     {
         let [r, g, b, _] = tint.to_srgba().to_u8_array();
         let light = ocw_core::character::lens_light(ocw_core::Rgb(
@@ -1258,6 +1273,26 @@ mod tests {
         );
         assert!(!smoke.clear, "round sunglasses");
         assert_eq!(smoke.plain_material().alpha_mode, AlphaMode::Opaque);
+        // The cycling glasses: their own lens and frame, or the chosen.
+        for p in &ocw_core::glasses::PAIRS {
+            let own = surface("lens", p.node, model, &with(None));
+            let same = surface("lens", p.node, model, &with(Some(p.lens)));
+            assert_eq!(own.key(false), same.key(false), "{}", p.kind);
+            assert_eq!(surface("lens", p.node, model, &with(blue)).base, m.base);
+            let frame = |c| {
+                let look = RiderLook {
+                    character: ocw_core::Character {
+                        glasses_frame: c,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                surface("glasses_frame", p.node, model, &colours(&look)).base
+            };
+            assert_eq!(frame(None), crate::riders::rgb(p.frame), "{}", p.kind);
+            let red = Rgb(0xD81E3A);
+            assert_eq!(frame(Some(red)), crate::riders::rgb(red));
+        }
         // Not the visor of the time-trial helmet, not a lamp's lens.
         let visor = surface("lens", "helmet_tt", model, &with(blue));
         assert_eq!(

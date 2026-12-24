@@ -6,6 +6,7 @@
 pub mod audio_env;
 pub mod bike;
 pub mod character;
+pub mod glasses;
 pub mod hearts;
 pub mod kit;
 pub mod looks;
