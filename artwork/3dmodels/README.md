@@ -19,7 +19,7 @@ share-alike, non-commercial or no-derivatives licences, never brands.
 |---|---|---|
 | `bikes/` | `bike` | one bike per physics profile, with `lod1`; named bikes on a profile's frame – `bike-road-aero-newkit`, the "newk it" bike (the user's own design and brand, used with permission; spec 14 Phase 15, 15Q) |
 | `riders/` | `rider` | the rider (`rider-body`) and its far model (`rider-body-low`) |
-| `wear/` | `wearable` | helmets, the status signs of spec §2.6 (headphones, VR headset, the X over a muted mouth), later glasses and caps, worn at an anchor |
+| `wear/` | `wearable` | helmets, the status signs of spec §2.6 (headphones, VR headset, the X over a muted mouth), the riders' heads and the seven pairs of cycling glasses (`glasses-*`), later caps, worn at an anchor |
 | `parts/<slot>/` | `part` | catalogue parts by workshop slot (later, M3) |
 | `props/` | `prop` | the point obstacles (`bollard-round`, `post-hexagonal`, `pylon-pyramid`, `block-concrete-box`, `gate-swing`, `barrier-lift-arm`, `barrier-cycle-staggered`, `barrier-post-hexagonal` for any other barrier), the street lamps (`lamp-street-arm-main` 8 m, `-road` 6 m, `-path` 4.5 m) – drawn by the game from these files (spec 15H MX); the phone of the status signs (held in the hand: its origin is its centre) |
 | `flora/` | `plant` | at least three shape variants per plant species, each with `lod1` |

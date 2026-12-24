@@ -814,6 +814,10 @@ pub fn tile_thumb(
     use ocw_render::thumbs::{RiderThumb, ThumbKey};
     let shot = thumb_shot(attr)?;
     let mut kit = kit.to_vec();
+    // The free glasses' pictures without a worn pair of cycling glasses.
+    if attr == Attr::Glasses {
+        kit.retain(|k| ocw_core::glasses::Pair::of_model(k).is_none());
+    }
     // The face's pictures without the helmet (4N Q28: the hair as it is).
     if matches!(
         shot,

@@ -273,7 +273,8 @@ parity_rows! {
          "RiderLook.skin_tone", "RiderLook.face_shape", "RiderLook.hairline",
          "RiderLook.lens_rgb", "RiderLook.body_kind", "RiderLook.kit_cut",
          "RiderLook.face_slider", "RiderLook.lip_makeup", "RiderLook.eyeliner",
-         "RiderLook.hair_style", "RiderLook.fringe", "RiderLook.hair_tie"] => look;
+         "RiderLook.hair_style", "RiderLook.fringe", "RiderLook.hair_tie",
+         "RiderLook.glasses_frame_rgb"] => look;
     parity_crash_and_down: "crash / down", ["RiderUpdate.crash"] => crash;
     parity_bump_wobble: "soft bump (wobble)", ["RiderUpdate.bump"] => bump;
     parity_damage: "damage drawn on bike and rider", ["RiderUpdate.damage"] => damage;

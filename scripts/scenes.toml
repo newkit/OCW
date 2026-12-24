@@ -12083,3 +12083,297 @@ kit = "chevrons"
 """
 at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi status", "3.5=dev.damage rear_wheel 45", "3.6=dev.damage rider 52"]
 shot = 30
+
+# Cycling glasses (4C Cycling glasses): the seven pairs that cost hearts, each
+# on another made-up rider, and the same riders in the free sport wrap; the
+# picker; on the road. Written by scripts/glasses-scenes.py.
+
+[[scene]]
+name = "glasses-budget-front"
+description = "Cycling glasses (4C): Ada Rider, from the front - fair skin, auburn ponytail, the free road helmet: the entry-level shield, smoke lens, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.budget.entry", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-budget-threeq"
+description = "Cycling glasses (4C): Ada Rider, three-quarter - fair skin, auburn ponytail, the free road helmet: the entry-level shield, smoke lens, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.budget.entry", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-budget-side"
+description = "Cycling glasses (4C): Ada Rider, from the side - fair skin, auburn ponytail, the free road helmet: the entry-level shield, smoke lens, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.budget.entry", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-budget-before"
+description = "Cycling glasses (4C): Ada Rider, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-retro-front"
+description = "Cycling glasses (4C): Cyd Sprinter, from the front - brown skin, short boxed beard, the aero road helmet: the retro square shield, mirror gold, cream"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape normal --face square --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "1.4=kit.design --pattern stripes --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.retro.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-retro-threeq"
+description = "Cycling glasses (4C): Cyd Sprinter, three-quarter - brown skin, short boxed beard, the aero road helmet: the retro square shield, mirror gold, cream"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape normal --face square --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "1.4=kit.design --pattern stripes --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.retro.mid", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-retro-side"
+description = "Cycling glasses (4C): Cyd Sprinter, from the side - brown skin, short boxed beard, the aero road helmet: the retro square shield, mirror gold, cream"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape normal --face square --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "1.4=kit.design --pattern stripes --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.retro.mid", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-retro-before"
+description = "Cycling glasses (4C): Cyd Sprinter, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape normal --face square --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "1.4=kit.design --pattern stripes --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-casual-front"
+description = "Cycling glasses (4C): Eve Tourer, from the front - light brown skin, black bob, the red fedora: the casual sunglasses, brown"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-casual-threeq"
+description = "Cycling glasses (4C): Eve Tourer, three-quarter - light brown skin, black bob, the red fedora: the casual sunglasses, brown"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-casual-side"
+description = "Cycling glasses (4C): Eve Tourer, from the side - light brown skin, black bob, the red fedora: the casual sunglasses, brown"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-casual-before"
+description = "Cycling glasses (4C): Eve Tourer, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-half-front"
+description = "Cycling glasses (4C): Finn Gravel, from the front - fair skin, blond, stubble, the light helmet: the half-frame shield, mirror blue, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape slim --face long --age 30s --hair short-textured --hair-colour blond --skin 3 --beard stubble --glasses 2", "1.4=kit.design --pattern chevrons --jersey #3949AB --second #F2F2EE --helmet #E53935", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-half.upper", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-half-threeq"
+description = "Cycling glasses (4C): Finn Gravel, three-quarter - fair skin, blond, stubble, the light helmet: the half-frame shield, mirror blue, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape slim --face long --age 30s --hair short-textured --hair-colour blond --skin 3 --beard stubble --glasses 2", "1.4=kit.design --pattern chevrons --jersey #3949AB --second #F2F2EE --helmet #E53935", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-half.upper", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-half-side"
+description = "Cycling glasses (4C): Finn Gravel, from the side - fair skin, blond, stubble, the light helmet: the half-frame shield, mirror blue, black"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape slim --face long --age 30s --hair short-textured --hair-colour blond --skin 3 --beard stubble --glasses 2", "1.4=kit.design --pattern chevrons --jersey #3949AB --second #F2F2EE --helmet #E53935", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-half.upper", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-half-before"
+description = "Cycling glasses (4C): Finn Gravel, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape slim --face long --age 30s --hair short-textured --hair-colour blond --skin 3 --beard stubble --glasses 2", "1.4=kit.design --pattern chevrons --jersey #3949AB --second #F2F2EE --helmet #E53935", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-twin-half-front"
+description = "Cycling glasses (4C): Jo Baroudeur, from the front - very dark skin, boxer braids, the free road helmet: the twin-lens half frame, mirror red, its frame in red"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-twin-half-threeq"
+description = "Cycling glasses (4C): Jo Baroudeur, three-quarter - very dark skin, boxer braids, the free road helmet: the twin-lens half frame, mirror red, its frame in red"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-twin-half-side"
+description = "Cycling glasses (4C): Jo Baroudeur, from the side - very dark skin, boxer braids, the free road helmet: the twin-lens half frame, mirror red, its frame in red"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-twin-half-before"
+description = "Cycling glasses (4C): Jo Baroudeur, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-rimless-front"
+description = "Cycling glasses (4C): Bea Climber, from the front - tan skin, greying low bun, the light helmet: the rimless shield, rose"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape slim --face round --face-slider 1 --age 50s --hair low-bun --hair-colour light-brown --skin 8 --glasses 2", "1.4=kit.design --pattern stripes --jersey #D81B60 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-rimless.upper", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-rimless-threeq"
+description = "Cycling glasses (4C): Bea Climber, three-quarter - tan skin, greying low bun, the light helmet: the rimless shield, rose"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape slim --face round --face-slider 1 --age 50s --hair low-bun --hair-colour light-brown --skin 8 --glasses 2", "1.4=kit.design --pattern stripes --jersey #D81B60 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-rimless.upper", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-rimless-side"
+description = "Cycling glasses (4C): Bea Climber, from the side - tan skin, greying low bun, the light helmet: the rimless shield, rose"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape slim --face round --face-slider 1 --age 50s --hair low-bun --hair-colour light-brown --skin 8 --glasses 2", "1.4=kit.design --pattern stripes --jersey #D81B60 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-rimless.upper", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-rimless-before"
+description = "Cycling glasses (4C): Bea Climber, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b --shape slim --face round --face-slider 1 --age 50s --hair low-bun --hair-colour light-brown --skin 8 --glasses 2", "1.4=kit.design --pattern stripes --jersey #D81B60 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-full-front"
+description = "Cycling glasses (4C): Gus Climber, from the front - dark skin, grey moustache, the aero road helmet: the full-frame shield, mirror green, white"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.shield-full.top", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-full-threeq"
+description = "Cycling glasses (4C): Gus Climber, three-quarter - dark skin, grey moustache, the aero road helmet: the full-frame shield, mirror green, white"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.shield-full.top", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-full-side"
+description = "Cycling glasses (4C): Gus Climber, from the side - dark skin, grey moustache, the aero road helmet: the full-frame shield, mirror green, white"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "1.8=workshop.buy glasses.shield-full.top", "4=camera.closeup face 90 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-shield-full-before"
+description = "Cycling glasses (4C): Gus Climber, from the front, in the free sport wrap (as before the new pairs)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "glasses-picker"
+description = "Cycling glasses (4C): the dressing room's glasses - Ada Rider, None, Sport wrap and Round, then the seven pairs (all free here: the desktop's local ride is Training mode; the prices in hearts: make test-workshop-web), the retro shield focused"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "2.2=workshop open", "2.8=workshop.dress face glasses", "7=workshop right", "7.4=workshop right", "7.8=workshop right"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "glasses-picker-worn"
+description = "Cycling glasses (4C): the dressing room's glasses - Jo Baroudeur wears the twin-lens half frame, owned and marked"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "2.4=workshop open", "3=workshop.dress face glasses"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "glasses-frame-picker"
+description = "Cycling glasses (4C): the dressing room's frame colours - Jo Baroudeur with the twin-lens half frame"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "2.4=workshop open", "3=workshop.dress face frame-colour"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "glasses-ride"
+description = "Cycling glasses (4C): Finn Gravel on the Hills route in the half-frame shield, from the front at riding distance"
+args = ["--route", "hills", "--bots", "4", "--power", "220"]
+riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body a --shape slim --face long --age 30s --hair short-textured --hair-colour blond --skin 3 --beard stubble --glasses 2", "1.4=kit.design --pattern chevrons --jersey #3949AB --second #F2F2EE --helmet #E53935", "1.6=workshop.buy helmet.light.top", "1.8=workshop.buy glasses.shield-half.upper", "4=camera.orbit 165 6 2.6"]
+shot = 10
+video = 8
+warmup = 6
+pick = false

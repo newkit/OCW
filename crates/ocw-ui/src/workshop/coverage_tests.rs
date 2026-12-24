@@ -54,14 +54,24 @@ fn every_rider_option_of_the_check_is_in_the_lists() {
     let rider = ocw_client::riders::Rider::default();
     // The kit: each catalogue item a row of its slot's picker.
     for slot in Slot::KIT {
+        // The glasses' picker is one: the free ones and the pairs (4C).
+        let glasses = slot == Slot::Glasses;
         assert!(
-            MirrorSlot::ALL.contains(&MirrorSlot::Kit(slot)),
+            MirrorSlot::ALL.contains(&slot_of(slot.id()).unwrap()),
             "{slot:?} in the dressing room"
         );
-        let rows: BTreeSet<String> = picker::kit_rows(cat, g, slot)
-            .into_iter()
-            .filter_map(|r| r.part)
-            .collect();
+        let mut rows: BTreeSet<String> = if glasses {
+            picker::glasses_rows(cat, g)
+        } else {
+            picker::kit_rows(cat, g, slot)
+        }
+        .into_iter()
+        .filter_map(|r| r.part)
+        .collect();
+        if glasses {
+            // The base item is the free choice, three rows of their own.
+            assert!(rows.insert(ocw_core::glasses::BASE_PART.into()));
+        }
         let items: Vec<_> = all
             .iter()
             .filter(|e| e.category == slot.id() && e.list.starts_with("catalogue"))

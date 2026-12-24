@@ -140,7 +140,7 @@ impl Field {
                 "The women's cut: a jersey that follows the waist and bib shorts with women's straps. Auto: the women's cut on the feminine bodies. For every body."
             }
             Self::Lens => {
-                "Standard: the glasses' own (dark on the sport wrap, clear on round frames); a dark lens makes sunglasses, the mirror lenses shine."
+                "Standard: the glasses' own (dark on the sport wrap, clear on round frames, each cycling pair its own); a dark lens makes sunglasses, the mirror lenses shine."
             }
         }
     }

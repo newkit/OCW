@@ -174,6 +174,17 @@ pub mod opt {
     pub const FACE_JAW: &str = "face_jaw_soft";
     pub const GLASSES_SPORT: &str = "glasses_sport";
     pub const GLASSES_ROUND: &str = "glasses_round";
+    /// The cycling glasses (4C *Cycling glasses*, `ocw_core::glasses::PAIRS`
+    /// in order, built by `crate::glasses`): the kit slot `glasses`.
+    pub const GLASSES_PAIRS: [&str; 7] = {
+        let mut out = [""; 7];
+        let mut i = 0;
+        while i < 7 {
+            out[i] = ocw_core::glasses::PAIRS[i].node;
+            i += 1;
+        }
+        out
+    };
     /// The race number's paper plates on the hips (spec §14 Phase 8 T6),
     /// on the pelvis: shown when the look has a race number.
     pub const HIP_NUMBER: [&str; 2] = ["hip_number_l", "hip_number_r"];
@@ -1052,6 +1063,41 @@ pub const VARIANTS: &[Variant] = &[
             opt::GLOVE_WINTER_CUFF[1],
         ],
     ),
+    var(
+        ocw_core::glasses::PAIRS[0].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[0]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[1].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[1]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[2].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[2]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[3].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[3]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[4].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[4]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[5].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[5]],
+    ),
+    var(
+        ocw_core::glasses::PAIRS[6].model,
+        ocw_core::glasses::SLOT,
+        &[opt::GLASSES_PAIRS[6]],
+    ),
 ];
 
 /// The kit variant `id`.
@@ -1072,8 +1118,8 @@ pub fn base_nodes(slot: &str) -> &'static [&'static str] {
 }
 
 /// The kit slots of the variants.
-pub const KIT_SLOTS: [&str; 7] = [
-    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap",
+pub const KIT_SLOTS: [&str; 8] = [
+    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses",
 ];
 
 /// Every optional node: shown only when the look chooses it.
@@ -1181,8 +1227,9 @@ pub fn hair_nodes(i: u8) -> &'static [&'static str] {
 
 /// The optional nodes shown for a look: the kit `variants` (rider variant
 /// ids of the worn items; slots without one wear the base item) and the
-/// character's hair, face and glasses (a TT helmet's visor replaces the
-/// glasses, and no cap is worn under it: its brim would cut through the
+/// character's hair, face and glasses (the cycling glasses of the kit are
+/// worn instead of the character's free ones; a TT helmet's visor replaces
+/// all glasses, and no cap is worn under it: its brim would cut through the
 /// visor, spec §2.6 v3.40). The kit patterns are drawn by the renderer's gear shader
 /// (spec §14 Phase 8 T6, `ocw_core::kit`): the chest band and sash nodes
 /// of W4 stay in the model for older apps but are never shown.
@@ -1259,8 +1306,8 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
         out.retain(|n| *n != CAP);
     }
     if out.contains(&HELMET_AERO) {
-        out.retain(|n| *n != CAP);
-    } else {
+        out.retain(|n| *n != CAP && !opt::GLASSES_PAIRS.contains(n));
+    } else if !out.iter().any(|n| opt::GLASSES_PAIRS.contains(n)) {
         out.extend(match c.glasses {
             1 => Some(opt::GLASSES_SPORT),
             2 => Some(opt::GLASSES_ROUND),
@@ -2868,6 +2915,15 @@ pub fn build(detail: Detail) -> Model {
             }
         }
     });
+    // The cycling glasses (4C): `crate::glasses`; like the free ones not
+    // drawn on the far rider.
+    for (k, node) in opt::GLASSES_PAIRS.into_iter().enumerate() {
+        opt_node(&mut m, node, head, |p| {
+            if hi {
+                *p = crate::glasses::build(k, skull);
+            }
+        });
+    }
     // Head wear: road helmet, lightweight and aero road helmets, the
     // time-trial helmet, the cotton cap.
     let dome = |rx: f32, ry: f32, rz: f32, c: Vec3, bands: u32| -> Vec<Ring> {
@@ -3282,6 +3338,8 @@ mod tests {
             + all_face_nodes()
                 .skip(1)
                 .flat_map(|f| [f.features].into_iter().chain(f.beards).chain(f.moustaches))
+                // (And the cycling glasses, 4C: one pair is worn.)
+                .chain(opt::GLASSES_PAIRS)
                 .map(|n| triangles(&m, &[m.node(n).unwrap()]))
                 .sum::<usize>();
         // (v-next: the two free hats, about 1 900 more; one helmet is
@@ -3372,6 +3430,26 @@ mod tests {
         let v = visible(&ch, &[]);
         assert!(!v.iter().any(|n| n.starts_with("hair_")));
         assert!(v.contains(&opt::BEARD[3]) && v.contains(&opt::GLASSES_ROUND));
+        // The cycling glasses replace the free ones, whatever they are;
+        // under the visor none are drawn.
+        for pair in &ocw_core::glasses::PAIRS {
+            for free in 0..ocw_core::character::GLASSES.len() as u8 {
+                let ch = ocw_core::Character { glasses: free, ..c };
+                let glasses = |kit: &[&str]| -> Vec<&str> {
+                    visible(&ch, kit)
+                        .into_iter()
+                        .filter(|n| n.starts_with("glasses"))
+                        .collect()
+                };
+                assert_eq!(glasses(&[pair.model]), [pair.node]);
+                assert_eq!(glasses(&[pair.model, "helmet-light"]), [pair.node]);
+                assert!(glasses(&["helmet-tt", pair.model]).is_empty());
+                assert_eq!(
+                    glasses(&["helmet-tt", pair.model, HELMET_HIDDEN]),
+                    [pair.node]
+                );
+            }
+        }
         let none = ocw_core::Character { glasses: 0, ..c };
         assert!(!visible(&none, &[]).iter().any(|n| n.starts_with("glasses")));
     }
