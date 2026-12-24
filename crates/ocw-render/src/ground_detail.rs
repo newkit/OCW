@@ -275,6 +275,9 @@ pub struct Bit {
     /// The real plant drawn instead of it near the camera (spec 4.6.2
     /// *Real plants near the camera*; `None`: a stone, a leaf …).
     pub plant: Option<GroundPlant>,
+    /// How much a heather blooms (0 – 1; its [`Self::colour`] has it in):
+    /// the real plant shows it on its tips.
+    pub bloom: f32,
     /// Patches: the rim's points (radius share, height over `pos`, and the
     /// height over `pos` of the inner ring at [`INNER`] of the way).
     pub ring: [[f32; 3]; RING],
@@ -300,6 +303,9 @@ pub struct SeasonFx {
     /// Meadow flowers in bloom (0 – 1): from late spring to late summer.
     /// Only the real plants near the camera show them.
     pub flower: f32,
+    /// Heather in bloom (0 – 1): August and September
+    /// ([`crate::ground_plants::heather_bloom`]).
+    pub heather: f32,
 }
 
 impl SeasonFx {
@@ -318,6 +324,7 @@ impl SeasonFx {
         fall: 0.0,
         snow: 0.0,
         flower: 1.0,
+        heather: 0.0,
     };
 
     pub fn of(day: Option<&SeasonDay>, alt_m: f64) -> Self {
@@ -343,6 +350,7 @@ impl SeasonFx {
             fall: d.leaf_fall(alt_m),
             snow: d.snow(alt_m),
             flower: crate::ground_plants::bloom(&d.state(alt_m)),
+            heather: crate::ground_plants::heather_bloom(&d.state(alt_m)),
         }
     }
 }
@@ -713,7 +721,20 @@ pub fn colour(k: Kind, p: &Place, s: &SeasonFx, h: f32) -> [f32; 3] {
             let c = crate::season::alpine_grass(straw, 1.0, russet(p), h);
             return c.map(|v| v * shade);
         }
-        Kind::Fern => mix3([0.24, 0.44, 0.15], [0.56, 0.36, 0.16], 1.0 - s.green),
+        // The dark green of the wood they stand in; they turn brown with
+        // the leaves, before the grass.
+        Kind::Fern => mix3(
+            [0.20, 0.32, 0.15],
+            [0.35, 0.28, 0.20],
+            s.fall.max(1.0 - s.green),
+        ),
+        Kind::Shrub if crate::ground_plants::is_heath(p) => {
+            // Heather: a dark grey-green, with its flowers' share in August
+            // and September.
+            let green = mix3([0.20, 0.28, 0.16], [0.28, 0.27, 0.18], 1.0 - s.green);
+            let c = crate::ground_plants::heather_in_bloom(lin3(green), s.heather);
+            return c.map(|v| v * shade);
+        }
         Kind::Shrub => match p.region {
             FloraRegion::Tenerife => [0.44, 0.48, 0.34],
             _ => mix3([0.20, 0.33, 0.14], [0.40, 0.33, 0.20], 1.0 - s.green),
@@ -1078,6 +1099,12 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 }
                             }
                             let pos = Vec3::new(at.x, y as f32, at.z);
+                            let plant = crate::ground_plants::plant_of(
+                                kind,
+                                &place,
+                                &fx,
+                                crate::ground_plants::chance(pos, 0),
+                            );
                             out.push(Bit {
                                 kind,
                                 pos,
@@ -1087,12 +1114,11 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 colour: colour(kind, &place, &fx, shade),
                                 ring,
                                 road: false,
-                                plant: crate::ground_plants::plant_of(
-                                    kind,
-                                    &place,
-                                    &fx,
-                                    crate::ground_plants::chance(pos, 0),
-                                ),
+                                plant,
+                                bloom: match plant {
+                                    Some(GroundPlant::Heather) => fx.heather,
+                                    _ => 0.0,
+                                },
                             });
                         }
                     }
@@ -1164,6 +1190,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 ring: [[0.0; 3]; RING],
                                 road: true,
                                 plant: None,
+                                bloom: 0.0,
                             });
                         }
                     }

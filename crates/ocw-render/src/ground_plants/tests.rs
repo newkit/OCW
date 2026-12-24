@@ -25,6 +25,7 @@ fn bit(kind: Kind, plant: GroundPlant, i: u32) -> Bit {
         colour: crate::ground_detail::colour(kind, &p, &SeasonFx::SUMMER, 0.5),
         road: false,
         plant: Some(plant),
+        bloom: 0.0,
         ring: [[0.0; 3]; crate::ground_detail::RING],
     }
 }
@@ -104,6 +105,74 @@ fn flowers_bloom_in_open_summer_meadows_only() {
     assert_eq!(flowers(LandClass::Meadow, AlpineRhine, 300.0), 0, "October");
     assert_eq!(flowers(LandClass::Forest, AlpineRhine, 170.0), 0);
     assert_eq!(flowers(LandClass::Meadow, Tenerife, 170.0), 0);
+}
+
+/// Heather blooms in August and September, only its tips, and the simple bit
+/// far away has the same mean colour.
+#[test]
+fn heather_blooms_in_late_summer() {
+    let model = ocw_sky::season::SeasonModel::for_place(47.14, 9.52);
+    let at = |alt: f64, day: f64| SeasonFx::of(Some(&model.day(day)), alt).heather;
+    for alt in [900.0, 1_600.0] {
+        assert_eq!(at(alt, 180.0), 0.0, "{alt} m, end of June");
+        assert!(at(alt, 240.0) > 0.9, "{alt} m, end of August");
+        assert!(at(alt, 258.0) > 0.3, "{alt} m, mid-September");
+        assert_eq!(at(alt, 320.0), 0.0, "{alt} m, mid-November");
+        assert_eq!(at(alt, 20.0), 0.0, "{alt} m, January");
+    }
+    let p = place(FloraRegion::AlpineRhine, LandClass::Meadow, 1_600.0);
+    let colour = |bloom| {
+        let s = SeasonFx {
+            heather: bloom,
+            ..SeasonFx::SUMMER
+        };
+        crate::ground_detail::colour(Kind::Shrub, &p, &s, 0.5)
+    };
+    let (green, full) = (colour(0.0), colour(1.0));
+    assert!(
+        green[1] > green[0] && full[0] > full[1],
+        "{green:?} {full:?}"
+    );
+    let (leaf, tips) = heather_parts(full, 1.0);
+    for i in 0..3 {
+        assert!((leaf[i] - green[i]).abs() < 1e-4, "{leaf:?} {green:?}");
+        assert!((tips[i] - HEATHER_FLOWER[i]).abs() < 1e-4, "{tips:?}");
+    }
+    // The files' flowers are the same colour.
+    for m in GroundPlant::Heather.models() {
+        let petal = m.materials.iter().find(|m| m.name == "petal").unwrap();
+        for (file, ours) in petal.color.iter().zip(HEATHER_FLOWER) {
+            assert!((file - ours).abs() < 1e-3);
+        }
+    }
+    // Out of bloom they are twigs like the others.
+    let (leaf, tips) = heather_parts(green, 0.0);
+    assert_eq!(leaf, tips);
+}
+
+/// Snow lies on top of a real shrub, its foot stays dark: the drawn mesh has
+/// parts on both sides of the shader's heights (its `uv.x`), a small and a
+/// big one.
+#[test]
+fn a_shrubs_foot_stays_out_of_the_snow() {
+    let shader = include_str!("../ground_plants.wesl");
+    assert!(shader.contains(&format!("const SNOW_FROM_M: f32 = {SNOW_FROM_M:?};")));
+    assert!(shader.contains(&format!("const SNOW_FULL_M: f32 = {SNOW_FULL_M:?};")));
+    // (The small shrub stands on bare stems.)
+    for plant in [GroundPlant::Heather, GroundPlant::Bilberry] {
+        for size in [0.3, 0.6] {
+            let mut b = bit(Kind::Shrub, plant, 1);
+            b.size = size;
+            let m = real_mesh(&[b], Vec3::ZERO);
+            let share = |f: &dyn Fn(f32) -> bool| {
+                m.uvs.iter().filter(|uv| f(uv[0])).count() as f32 / m.uvs.len() as f32
+            };
+            let half = (SNOW_FROM_M + SNOW_FULL_M) / 2.0;
+            let (foot, top) = (share(&|h| h < half), share(&|h| h > half));
+            assert!(foot > 0.1, "{plant:?} {size}: {foot} dark");
+            assert!(top > 0.15, "{plant:?} {size}: {top} white");
+        }
+    }
 }
 
 /// The mean colour over the triangles' area (its luminance), the area seen
@@ -244,6 +313,7 @@ fn the_mark_is_on_the_plants_alone() {
         .collect();
     bits.push(Bit {
         plant: None,
+        bloom: 0.0,
         ..bit(Kind::Rock, GroundPlant::Fern, 30)
     });
     let (plain, _) = crate::ground_detail::meshes(&bits, Vec3::ZERO, false);

@@ -24,8 +24,8 @@ use ocw_world::{RidePath, RoadNetwork, TileKey, Track};
 /// How far a camera sees a plant as a plant (m).
 const FAR_M: f32 = 14.0;
 /// Nearer than this a plant is out of the picture's bottom (m).
-const NEAR_M: f32 = 1.0;
-const YAWS: [f32; 8] = [35.0, 60.0, 90.0, 120.0, -35.0, -60.0, -90.0, -120.0];
+const NEAR_M: f32 = 2.0;
+const YAWS: [f32; 6] = [35.0, 45.0, 60.0, -35.0, -45.0, -60.0];
 
 /// The plants of one tile.
 fn plants(pkg: &Arc<WorldPackage>, key: TileKey) -> Vec<Bit> {
@@ -127,13 +127,13 @@ fn run() -> Result<(), String> {
             for b in &near {
                 let to = b.pos + Vec3::Y * 0.15 - eye;
                 let dist = to.length();
-                // (The picture is about 80° wide and 50° high.)
+                // (The middle of the picture, clear of its edges.)
                 let flat = look.with_y(0.0).normalize_or_zero();
                 let side = to.with_y(0.0).normalize_or_zero().dot(flat);
                 let down = (to.y / dist).asin() - look.y.asin();
                 if !(NEAR_M..FAR_M).contains(&dist)
-                    || side < 38f32.to_radians().cos()
-                    || down.abs() > 24f32.to_radians()
+                    || side < 30f32.to_radians().cos()
+                    || down.abs() > 17f32.to_radians()
                 {
                     continue;
                 }

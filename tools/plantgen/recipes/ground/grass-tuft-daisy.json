@@ -30,8 +30,8 @@
   "heads": {
     "count": 3,
     "petals": 8,
-    "size": 0.8,
-    "stem": 0.006,
+    "size": 0.62,
+    "stem": 0.016,
     "colour": [
       0.9047,
       0.8796,

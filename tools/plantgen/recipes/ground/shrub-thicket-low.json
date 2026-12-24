@@ -20,20 +20,20 @@
     "radius": 0.75
   },
   "stems": {
-    "triangles": 42,
+    "triangles": 18,
     "fat": 1.2
   },
   "core": {
     "lumps": 2,
-    "size": 0.8
+    "size": 0.95
   },
   "leaves": {
     "kind": "kite",
-    "count": 48,
-    "length": 0.27,
-    "width": 0.38,
+    "count": 78,
+    "length": 0.19,
+    "width": 0.36,
     "rise": 0.35,
-    "pull": 0.85
+    "pull": 0.84
   },
   "colour": [
     0.0331,

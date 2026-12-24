@@ -17,9 +17,9 @@
 // - `flower`: some of its flowers on their stems, over blades of a grass;
 // - `fern`: its fronds, each pinna a triangle (every few pinnae one);
 // - `shrub`: its stems, its leaves gathered into folded leaves of two
-//   triangles (`leaves.kind = "kite"`) round a small dark core
-//   that hides what lies behind, or short upright shoots of three (`"spike"`,
-//   heather) out of a low dome (`cushion`).
+//   triangles (`leaves.kind = "kite"`) round a dark core that hides what
+//   lies behind, or thin upright twigs (`"twig"`, heather; some in flower)
+//   out of a low, uneven dome (`cushion`, also bilberry's core).
 //
 // A plant is made for a bit of ground detail of the size `size_m` (its
 // height, `ocw_render::ground_detail::Kind::size`) and drawn scaled by the
@@ -321,7 +321,7 @@ function flower(recipe, rnd) {
     const bend = add(mul(add(foot, c), 0.5), [c[0] * -0.08, 0, c[2] * -0.08])
     const a0 = rnd() * Math.PI
     const side = [Math.cos(a0), 0, Math.sin(a0)]
-    strip(plant, 'leaf', { path: [foot, bend, c], side: [side, side, side], half: [0, 0, 0] }, { segs: 1, taper: () => recipe.heads.stem * f.top, shade: (t) => lerp(0.7, 1, t) })
+    strip(plant, 'leaf', { path: [foot, bend, c], side: [side, side, side], half: [0, 0, 0] }, { segs: 1, tip: false, taper: () => recipe.heads.stem * f.top, shade: (t) => lerp(0.7, 1, t) })
     const n = recipe.heads.petals
     const white = recipe.heads.colour,
       eye = recipe.heads.eye
@@ -468,56 +468,73 @@ function shrub(recipe, rnd) {
       const far = own.reduce((m, p) => Math.max(m, Math.hypot(p[0], p[2])), 0)
       return lerp(0.85, 1.05, far / radius)
     })
-    const rings = [0, 0.8].map((h, k) =>
+    // Three uneven rings: a rough outline, no ball.
+    const rings = [0, 0.45, 1].map((h, k) =>
       reach.map((far, i) => {
         const a = ((i + k * 0.5) / q.sides) * Math.PI * 2
         const up = h * 1.05
-        // (Drawn in at the ground: the lowest shoots hang over it.)
-        const out = Math.cos(up) * far * (h ? 1 : 0.68)
-        const d = [Math.cos(a) * out, Math.sin(up), Math.sin(a) * out]
-        return plant.vertex('leaf_core', dome(d), add(d, mul(UP, 0.35)), lerp(0.32, 0.55, Math.sin(up)), [0.5, d[1]])
+        const rough = 1 + (rnd() - 0.5) * q.rough
+        // (Drawn in at the ground: the lowest twigs hang over it.)
+        const out = Math.cos(up) * far * rough * (h ? 1 : 0.8)
+        const d = [Math.cos(a) * out, Math.sin(up) * rough, Math.sin(a) * out]
+        const n = add([Math.cos(a) * 0.7, 0, Math.sin(a) * 0.7], mul(UP, 0.8 + h * 0.6))
+        return { p: dome(d), n, g: (q.shade ?? 1) * lerp(0.5, 0.95, Math.sin(up)), v: clamp(d[1], 0, 1) }
       }),
     )
-    const cap = plant.vertex('leaf_core', dome(UP), UP, 0.6, [0.5, 1])
+    const cap = { p: dome(UP), n: UP, g: 0.95 * (q.shade ?? 1), v: 1 }
+    // Every face with a shade of its own: mottled like foliage, not smooth.
+    const face = (...c) => {
+      const g = 0.72 + 0.56 * rnd()
+      plant.tri('leaf_core', ...c.map((c) => plant.vertex('leaf_core', c.p, c.n, c.g * g * (0.85 + 0.3 * rnd()), [0.5, c.v])))
+    }
     for (let i = 0; i < q.sides; i++) {
       const j = (i + 1) % q.sides
-      const [a, b] = rings
-      plant.tri('leaf_core', a[i], a[j], b[i])
-      plant.tri('leaf_core', a[j], b[j], b[i])
-      plant.tri('leaf_core', b[i], b[j], cap)
+      for (const [a, b] of [rings.slice(0, 2), rings.slice(1, 3)]) {
+        face(a[i], a[j], b[i])
+        face(a[j], b[j], b[i])
+      }
+      face(rings[2][i], rings[2][j], cap)
     }
   }
-  for (const group of kmeans(pts, o.count, recipe.seed + 1)) {
+  const groups = kmeans(pts, o.count, recipe.seed + 1)
+  // Over a cushion they lie evenly: each at its group's bearing, their
+  // heights in the groups' order.
+  const ways = new Map()
+  if (q) {
+    const at = groups.map((g) => [g, mul(g.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / g.length)])
+    at.sort((a, b) => a[1][1] - b[1][1])
+    at.forEach(([g, m], i) => {
+      const h = 0.04 + (0.94 * (i + 0.5)) / at.length
+      const out = Math.sqrt(1 - h * h) / Math.max(1e-6, Math.hypot(m[0], m[2]))
+      ways.set(g, [m[0] * out, h, m[2] * out])
+    })
+  }
+  for (const group of groups) {
+    const way = ways.get(group)
     let m = mul(group.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / group.length)
     // On the outside of its group: the crown's skin is what one sees.
     const far = group.reduce((a, p) => (len(sub(p, mid)) > len(sub(a, mid)) ? p : a), group[0])
     m = add(mul(m, 0.45), mul(far, 0.55))
     // Drawn in a little, so that the big leaves hang together.
     m = add(mid, mul(sub(m, mid), o.pull ?? 1))
+    if (q) m = mul(dome(way), 1.05 + 0.25 * rnd())
     const outward = norm([m[0], (m[1] - mid[1]) * 0.7, m[2]])
     const j = 0.82 + 0.36 * rnd()
     const high = clamp(m[1] / top, 0, 1),
       wide = clamp(Math.hypot(m[0], m[2]) / radius, 0, 1)
     const g = j * (0.72 + 0.34 * high + 0.12 * wide)
     const jitter = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5]
-    if (o.kind === 'spike') {
-      // A short upright shoot: three sides that meet in its tip.
-      // Rooted in the cushion, the way the group lies from the middle.
-      const way = norm([m[0] / radius, Math.max(0.08, m[1] / top), m[2] / radius])
-      const base = mul(dome(way), 0.75)
-      const tip = add(base, mul(norm(add(add(way, mul(UP, o.rise)), mul(jitter, 0.5))), o.length * top * j))
-      const axis = norm(sub(tip, base))
-      const w = o.width * top
-      const u = norm(cross(axis, [0.2, 0.1, 1])),
-        v = cross(axis, u)
-      const a0 = rnd() * 6.283
-      const ring = [0, 1, 2, 3].map((i) => {
-        const a = a0 + (i / 3) * Math.PI * 2
-        const d = add(mul(u, Math.cos(a)), mul(v, Math.sin(a)))
-        return plant.vertex('leaf', add(base, mul(d, w)), add(add(d, mul(UP, 0.7)), mul(outward, 0.4)), g * 0.8, [i / 3, 0])
-      })
-      const t = plant.vertex('leaf', tip, add(mul(UP, 0.8), outward), g * 1.35, [0.5, 1])
-      for (let i = 0; i < 3; i++) plant.tri('leaf', ring[i], ring[i + 1], t)
+    if (o.kind === 'twig') {
+      // A thin upright twig rooted in the cushion: one triangle. Some carry the flowers (`petal`: the
+      // app gives them their colour while the plant blooms).
+      const slot = way[1] > 0.3 && rnd() < o.flowers ? 'petal' : 'leaf'
+      const base = mul(dome(way), 0.88)
+      const axis = norm(add(add(mul(way, 0.55), mul(UP, o.rise)), mul(jitter, 0.7)))
+      const turn = rnd() * 6.283
+      const across = mul(norm(cross(axis, [Math.cos(turn), 0.1, Math.sin(turn)])), o.width * top)
+      const side = add(mul([way[0], 0, way[2]], 0.7), mul(UP, 0.8))
+      const t = plant.vertex(slot, add(base, mul(axis, o.length * top * j)), add(mul(UP, 0.8), outward), g * 1.25, [0.5, 1])
+      plant.tri(slot, plant.vertex(slot, sub(base, across), side, g * 0.75, [0, 0]), plant.vertex(slot, add(base, across), side, g * 0.75, [1, 0]), t)
     } else {
       // A leaf folded along its middle.
       const axis = norm(add(add(outward, mul(UP, o.rise)), mul(jitter, 0.9)))
@@ -591,8 +608,9 @@ function build(recipe) {
   for (const name of Object.keys(SLOTS)) {
     const s = plant.slots[name]
     if (!s) continue
-    const leafy = name === 'leaf' || name === 'leaf_core'
-    const k = leafy ? (recipe.shade ?? 1) / (name === 'leaf' ? mean : 1) / SHADE_SCALE : 1 / SHADE_SCALE
+    // (Heather's flowers are twigs of another colour.)
+    const leafy = name === 'leaf' || name === 'leaf_core' || (name === 'petal' && !!recipe.petal)
+    const k = leafy ? (recipe.shade ?? 1) / (name === 'leaf_core' ? 1 : mean) / SHADE_SCALE : 1 / SHADE_SCALE
     const out = { P: [], N: [], C: [], U: [], V: [], I: s.I }
     s.P.forEach((p, i) => {
       const y = Math.max(0, p[1]) * sy
@@ -615,7 +633,7 @@ function build(recipe) {
     }
     vertices += s.P.length
     prims.push(out)
-    mats.push({ name, color: SLOTS[name].color ?? recipe.colour, roughness: SLOTS[name].roughness })
+    mats.push({ name, color: (name === 'petal' && recipe.petal) || (SLOTS[name].color ?? recipe.colour), roughness: SLOTS[name].roughness })
   }
   const extras = {
     ocw: {

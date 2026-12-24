@@ -78,6 +78,15 @@ pub const FLOWER_SHARE: f32 = 0.07;
 pub const HEATH_BLACK_FOREST_M: f64 = 850.0;
 pub const HEATH_ALPS_M: f64 = 1_300.0;
 
+/// Lying snow leaves a real plant's foot free up to this height (m) and
+/// covers it from the second one (the shader's constants).
+pub const SNOW_FROM_M: f32 = 0.03;
+pub const SNOW_FULL_M: f32 = 0.18;
+/// Heather's flowers (linear; the `petal` slot of its files has the same)
+/// and their share of a plant in full bloom.
+pub const HEATHER_FLOWER: [f32; 3] = [0.319, 0.117, 0.223];
+pub const HEATHER_FLOWER_SHARE: f32 = 0.35;
+
 /// A plant with models of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroundPlant {
@@ -158,6 +167,39 @@ pub fn bloom(s: &ocw_sky::season::State) -> f32 {
     up * (1.0 - over) * (1.0 - cold)
 }
 
+/// How much heather blooms (0 – 1): from the end of the summer's warmth
+/// (about 10 August) through September, a little shorter high up.
+pub fn heather_bloom(s: &ocw_sky::season::State) -> f32 {
+    let open = (s.cdd / 40.0).clamp(0.0, 1.0);
+    let over = ((s.cdd - 350.0) / 200.0).clamp(0.0, 1.0);
+    open * (1.0 - over)
+}
+
+/// The mean colour (linear) of a heather whose twigs are `green`.
+pub fn heather_in_bloom(green: [f32; 3], bloom: f32) -> [f32; 3] {
+    let k = HEATHER_FLOWER_SHARE * bloom;
+    [0, 1, 2].map(|i| green[i] + (HEATHER_FLOWER[i] - green[i]) * k)
+}
+
+/// The colours of its twigs and of its flowering tips, back from its mean
+/// colour.
+fn heather_parts(mean: [f32; 3], bloom: f32) -> ([f32; 3], [f32; 3]) {
+    let k = HEATHER_FLOWER_SHARE * bloom;
+    let green = [0, 1, 2].map(|i| ((mean[i] - HEATHER_FLOWER[i] * k) / (1.0 - k)).max(0.0));
+    let tips = [0, 1, 2].map(|i| green[i] + (HEATHER_FLOWER[i] - green[i]) * bloom);
+    (green, tips)
+}
+
+/// Whether the low shrubs of a place are heather: open land high up.
+pub fn is_heath(p: &Place) -> bool {
+    let from_m = match p.region {
+        FloraRegion::Tenerife => return false,
+        FloraRegion::BlackForest => HEATH_BLACK_FOREST_M,
+        _ => HEATH_ALPS_M,
+    };
+    p.class != LandClass::Forest && p.alt_m >= from_m
+}
+
 /// The real plant for a bit of `kind` at `p` in the season `s`; `h` its
 /// chance. `None`: it has none.
 pub fn plant_of(kind: Kind, p: &Place, s: &SeasonFx, h: f32) -> Option<GroundPlant> {
@@ -169,10 +211,6 @@ pub fn plant_of(kind: Kind, p: &Place, s: &SeasonFx, h: f32) -> Option<GroundPla
             | LandClass::Orchard
             | LandClass::Vineyard
     );
-    let heath_m = match p.region {
-        FloraRegion::BlackForest => HEATH_BLACK_FOREST_M,
-        _ => HEATH_ALPS_M,
-    };
     Some(match kind {
         Kind::Tuft => {
             let flowers = open && p.region != FloraRegion::Tenerife;
@@ -186,7 +224,7 @@ pub fn plant_of(kind: Kind, p: &Place, s: &SeasonFx, h: f32) -> Option<GroundPla
         Kind::Fern => GroundPlant::Fern,
         Kind::Shrub if p.region == FloraRegion::Tenerife => GroundPlant::SmallShrub,
         Kind::Shrub if p.class == LandClass::Forest => GroundPlant::Bilberry,
-        Kind::Shrub if p.alt_m >= heath_m => GroundPlant::Heather,
+        Kind::Shrub if is_heath(p) => GroundPlant::Heather,
         Kind::Shrub => GroundPlant::SmallShrub,
         _ => return None,
     })
@@ -212,10 +250,18 @@ pub fn add_plant(m: &mut MeshArrays, b: &Bit, origin: Vec3) {
     // over the ground as in the model.
     let slope = Vec2::new(b.normal.x, b.normal.z) / -b.normal.y.max(0.3);
     let slope = slope.clamp_length_max(MAX_SLOPE);
+    let (leaf, tips) = match b.plant {
+        Some(GroundPlant::Heather) => {
+            let (green, tips) = heather_parts(b.colour, b.bloom);
+            (green, Some(tips))
+        }
+        _ => (b.colour, None),
+    };
     for p in &model.nodes[0].primitives {
         let mat = &model.materials[p.material];
-        let tint = match mat.name.as_str() {
-            "leaf" | "leaf_core" => b.colour,
+        let tint = match (mat.name.as_str(), tips) {
+            ("leaf" | "leaf_core", _) => leaf,
+            ("petal", Some(tips)) => tips,
             _ => [mat.color[0], mat.color[1], mat.color[2]],
         };
         let first = m.positions.len() as u32;

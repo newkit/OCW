@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""The GPU cost of one thing, measured inside one run (spec 4.6.2, realism
+plan G1): `scripts/ground-plants-ab.toml` switches the real ground plants, the
+simple bits and no ground detail in turn; this compares neighbouring
+stretches of the run's frames, so that the GPU's clock and other work on the
+machine move both sides alike.
+
+    scripts/perf_ab.py --at            the --at arguments for scripts/test-perf.py
+    scripts/perf_ab.py RUN-FOLDER ...  the medians and differences of runs
+                                       (folders with frames.json)
+"""
+
+import json
+import os
+import statistics
+import sys
+
+# The states in turn, each STRETCH_S long from START_S on.
+STATES = [
+    ("real", ["ground_detail auto", "ground_plants auto"]),
+    ("simple", ["ground_plants off"]),
+    ("none", ["ground_detail off"]),
+]
+START_S, STRETCH_S, ROUNDS = 24.0, 4.0, 8
+# Left out after each switch: the chunks are built again.
+SETTLE_S = 1.5
+
+
+def stretches():
+    """(start, state) of every stretch."""
+    n = len(STATES)
+    return [(START_S + STRETCH_S * i, STATES[i % n][0]) for i in range(n * ROUNDS)]
+
+
+def at_args():
+    cmds = dict(STATES)
+    out = []
+    for t, state in stretches():
+        out += [arg for c in cmds[state] for arg in ("--at", f"{t:g}={c}")]
+    return out
+
+
+def compare(frames, column="total"):
+    """The median of `column` (ms) per state, and the median over the rounds
+    of (state - next state) with its spread (half the middle half)."""
+    names = frames["frame_columns"]
+    time = {f[names.index("index")]: f[names.index("t_s")] for f in frames["frames"]}
+    k = frames["gpu"]["columns"].index(column)
+    rows = [(time[g[0]], g[k]) for g in frames["gpu"]["frames"] if g[0] in time and g[k] is not None]
+    med = []
+    for t, state in stretches():
+        own = [v for s, v in rows if t + SETTLE_S <= s < t + STRETCH_S]
+        med.append((state, statistics.median(own) if own else None))
+    per_state = {
+        s: statistics.median([v for n, v in med if n == s and v is not None])
+        for s, _ in STATES
+        if any(n == s and v is not None for n, v in med)
+    }
+    diffs = {}
+    for (a, _), (b, _) in zip(STATES, STATES[1:]):
+        d = [x - y for (s, x), (u, y) in zip(med, med[1:]) if s == a and u == b and None not in (x, y)]
+        if len(d) >= 2:
+            q = statistics.quantiles(d, n=4)
+            diffs[f"{a} - {b}"] = (statistics.median(d), (q[2] - q[0]) / 2, len(d))
+    return per_state, diffs
+
+
+def main(argv):
+    if argv == ["--at"]:
+        # (One argument a line: the commands have spaces.)
+        print("\n".join(at_args()))
+        return 0
+    if not argv or argv[0].startswith("-"):
+        print(__doc__)
+        return 2
+    for run in argv:
+        with open(os.path.join(run, "frames.json"), encoding="utf-8") as f:
+            frames = json.load(f)
+        print(os.path.basename(os.path.normpath(run)))
+        for column in ("total", "opaque"):
+            per_state, diffs = compare(frames, column)
+            print(f"  {column}: " + ", ".join(f"{s} {v:.2f} ms" for s, v in per_state.items()))
+            for name, (d, spread, n) in diffs.items():
+                print(f"    {name}: {d:+.2f} ms (± {spread:.2f}, {n} rounds)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -20,25 +20,27 @@
     "radius": 0.75
   },
   "stems": {
-    "triangles": 36,
-    "fat": 1.3
-  },
-  "core": {
-    "lumps": 2,
-    "size": 0.85
+    "triangles": 18,
+    "fat": 1.2
   },
   "leaves": {
     "kind": "kite",
-    "count": 60,
-    "length": 0.27,
-    "width": 0.32,
-    "rise": 0.5,
-    "pull": 0.86
+    "count": 75,
+    "length": 0.2,
+    "width": 0.36,
+    "rise": 0.6
   },
   "colour": [
     0.0331,
     0.0887,
     0.0176,
     1
-  ]
+  ],
+  "cushion": {
+    "sides": 6,
+    "radius": 0.7,
+    "height": 0.7,
+    "rough": 0.4,
+    "shade": 0.95
+  }
 }

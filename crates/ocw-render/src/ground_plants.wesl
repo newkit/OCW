@@ -32,6 +32,10 @@ struct GroundPlantFade {
     wet: vec4<f32>,
 }
 
+// `ground_plants::SNOW_FROM_M`, `SNOW_FULL_M`.
+const SNOW_FROM_M: f32 = 0.03;
+const SNOW_FULL_M: f32 = 0.18;
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> plants: GroundPlantFade;
 
@@ -163,7 +167,12 @@ fn fragment(
     let snow = max(world.wind.w, season_snow(in.world_position.y));
     if snow > 0.0 {
         let up = normalize(in.world_normal).y;
-        let s = smoothstep(0.05, 0.45, up) * snow * 0.85;
+        var s = smoothstep(0.05, 0.45, up) * snow * 0.85;
+        // A real shrub's normals all lean up (soft light), so its foot is
+        // told by its height: twigs show under the snow on top.
+        if plants.level.x > 0.5 {
+            s = s * smoothstep(SNOW_FROM_M, SNOW_FULL_M, in.uv.x);
+        }
         let c = mix(pbr_input.material.base_color.rgb, vec3<f32>(0.85, 0.88, 0.92), s);
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
     }

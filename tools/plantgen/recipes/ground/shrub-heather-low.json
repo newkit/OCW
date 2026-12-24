@@ -16,15 +16,16 @@
     "c": 63
   },
   "fit": {
-    "height": 0.9,
-    "radius": 0.75
+    "height": 0.72,
+    "radius": 0.82
   },
   "leaves": {
-    "kind": "spike",
-    "count": 60,
-    "width": 0.075,
-    "length": 0.62,
-    "rise": 1.1
+    "kind": "twig",
+    "count": 158,
+    "width": 0.036,
+    "length": 0.4,
+    "rise": 0.9,
+    "flowers": 0.5
   },
   "colour": [
     0.0331,
@@ -33,8 +34,15 @@
     1
   ],
   "cushion": {
-    "sides": 6,
-    "radius": 0.78,
-    "height": 0.5
-  }
+    "sides": 8,
+    "radius": 0.88,
+    "height": 0.72,
+    "rough": 0.3
+  },
+  "petal": [
+    0.319,
+    0.117,
+    0.223,
+    1
+  ]
 }
