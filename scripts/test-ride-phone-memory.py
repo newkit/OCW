@@ -79,14 +79,16 @@ def verdict(samples):
 
 
 # Where the regions' free rides start: roads the pictures show too.
-REGION_START = {"liechtenstein": "-2430,2220", "blackforest": "9922,-5069", "tenerife": None}
+REGION_START = {"liechtenstein": "-2430,2220", "blackforest": "9922,-5069", "tenerife": None,
+                # A start in a dense village: the fullest start of the three maps.
+                "blackforest-village": "2001,45648"}
 REGION_ROUTE = {"tenerife": "Las Cañadas (TF-21)"}
 
 
 def region_query(name, materials):
     """The page options of a phone's ride on a streamed region."""
     with open(os.path.join(HERE, "material-web-shots.json")) as f:
-        world = json.load(f)["worlds"][name]
+        world = json.load(f)["worlds"][name.split("-")[0]]
     with open(os.path.join(ROOT, "crates/ocw-worldstore/keys/preview-roots.json")) as f:
         root = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
     q = {"world": world, "trust-root": root, "gpu": "webgl2", "quality": "low", "bots": 1, "power": 400,

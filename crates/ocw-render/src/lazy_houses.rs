@@ -27,6 +27,13 @@ pub const NOW_M: f32 = 15.0;
 pub const AHEAD_M: f32 = 90.0;
 /// Its mesh goes when a camera is this far beyond its range.
 pub const DROP_M: f32 = 170.0;
+/// How many frames after a tile that was not there before its near houses
+/// come. A tile's meshes are on the heap twice in its own frame (the mesh
+/// and the copy on its way to the graphics card): with the near houses in
+/// it too, a dense village was the fullest moment of the page (Black
+/// Forest, 219 MB of heap, 2026-12-24). A tile built again gets them in its
+/// first frame: its houses were drawn a frame ago.
+pub const AFTER_TILE_FRAMES: u8 = 2;
 
 /// A near chunk of a tile's houses, on its entity (which has the chunk's
 /// place and visibility range); [`lazy_houses`] gives it its mesh.
@@ -34,6 +41,8 @@ pub const DROP_M: f32 = 170.0;
 pub struct LazyHouses {
     pub houses: Arc<NearHouses>,
     pub chunk: usize,
+    /// Frames until it may be made, with this one ([`AFTER_TILE_FRAMES`]).
+    pub wait: u8,
     /// The houses' material; without it the tile's vertex-coloured one.
     pub material: Result<Handle<BuildingMaterial>, Handle<StandardMaterial>>,
 }
@@ -60,7 +69,8 @@ pub fn step(d: f32, end: f32, built: bool) -> HouseStep {
 
 /// Makes and drops the near chunks around the cameras and the rider (after
 /// a teleport the camera follows a frame later). It runs after the tiles'
-/// upload: a new tile has its near houses in its first frame.
+/// upload: a tile built again has its near houses in its first frame, a new
+/// one [`AFTER_TILE_FRAMES`] later.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn lazy_houses(
     mut commands: Commands,
@@ -69,9 +79,9 @@ pub(crate) fn lazy_houses(
     view: Option<Res<crate::RideView>>,
     pace: Option<Res<TileBuildPace>>,
     mut streamer: ResMut<TileStreamer>,
-    chunks: Query<(
+    mut chunks: Query<(
         Entity,
-        &LazyHouses,
+        &mut LazyHouses,
         &Transform,
         &VisibilityRange,
         Has<Mesh3d>,
@@ -88,8 +98,14 @@ pub(crate) fn lazy_houses(
         .and_then(crate::package::rider_position)
         .map(|p| Vec2::new(p[0] as f32, p[1] as f32));
     let mut now = Vec::new();
-    let mut ahead: Option<(f32, Entity, &LazyHouses)> = None;
-    for (e, lazy, at, range, built, parent) in &chunks {
+    let mut ahead: Option<(f32, Entity)> = None;
+    for (e, mut lazy, at, range, built, parent) in &mut chunks {
+        if lazy.wait > 0 {
+            lazy.wait -= 1;
+            if lazy.wait > 0 {
+                continue;
+            }
+        }
         // From the tile's own transform: the global one of a tile that came
         // in this frame is not there yet.
         let tile = parent.and_then(|p| tiles.get(p.parent()).ok());
@@ -97,8 +113,8 @@ pub(crate) fn lazy_houses(
         let d = crate::tile_swap::nearest(&eyes, at)
             .min(rider.map_or(f32::INFINITY, |p| p.distance(at.xz())));
         match step(d, range.end_margin.end, built) {
-            HouseStep::Now => now.push((e, lazy)),
-            HouseStep::Ahead if ahead.is_none_or(|a| d < a.0) => ahead = Some((d, e, lazy)),
+            HouseStep::Now => now.push(e),
+            HouseStep::Ahead if ahead.is_none_or(|a| d < a.0) => ahead = Some((d, e)),
             HouseStep::Drop => {
                 commands.entity(e).try_remove::<(
                     Mesh3d,
@@ -110,14 +126,17 @@ pub(crate) fn lazy_houses(
         }
     }
     if now.is_empty() {
-        now.extend(ahead.map(|(_, e, lazy)| (e, lazy)));
+        now.extend(ahead.map(|(_, e)| e));
     }
     if now.is_empty() {
         return;
     }
     // Their upload, too, is off the heap before the next tile is built.
     streamer.settle_again(pace.as_deref().copied().unwrap_or_default());
-    for (e, lazy) in now {
+    for e in now {
+        let Ok((_, lazy, ..)) = chunks.get(e) else {
+            continue;
+        };
         let mesh = lazy.houses.part(lazy.chunk).mesh.mesh();
         let mesh = Mesh3d(crate::mesh_kind::add(&mut meshes, mesh, "houses near"));
         let mut e = commands.entity(e);

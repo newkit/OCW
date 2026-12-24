@@ -3053,6 +3053,8 @@ fn upload_tile(
     }
     let terrain_mat = terrain.add(terrain_mat);
     let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
+    // The tile is drawn already and is only built again.
+    let again = streamer.loaded.contains_key(&id);
     let lamps = std::mem::take(&mut t.lamps);
     let obstacles = std::mem::take(&mut t.obstacles);
     let ground_detail = std::mem::take(&mut t.ground_detail);
@@ -3116,14 +3118,21 @@ fn upload_tile(
                     e.insert(NotShadowCaster);
                 }
             }
-            // A phone's near chunks: their meshes come near a camera, in this
-            // frame for the ones in range ([`crate::lazy_houses`]).
+            // A phone's near chunks: their meshes come near a camera, for the
+            // ones in range in this frame or right after it
+            // ([`crate::lazy_houses`]).
             let lazy = houses.near_lazy.map(Arc::new);
+            let wait = if again {
+                0
+            } else {
+                crate::lazy_houses::AFTER_TILE_FRAMES + 1
+            };
             for (chunk, houses) in lazy.iter().flat_map(|h| (0..h.len()).map(move |i| (i, h))) {
                 c.spawn((
                     crate::lazy_houses::LazyHouses {
                         houses: houses.clone(),
                         chunk,
+                        wait,
                         material: house.cloned().ok_or_else(|| mat.clone()),
                     },
                     Transform::from_translation(Vec3::from(houses.origin(chunk))),
@@ -5401,13 +5410,20 @@ mod tests {
             h.outline.iter_mut().for_each(|p| p[0] += x as f32 * size);
             b.insert(TileKey { x, z: 0 }, vec![h]);
         }
-        // Per near chunk: how far from the rider, whether meshed.
+        // Per near chunk of the tiles that are not new: how far from the
+        // rider, whether meshed.
         let near = |app: &mut App, x: f32| -> Vec<(f32, bool)> {
             let w = app.world_mut();
             let chunks: Vec<(u8, Option<AssetId<Mesh>>, Vec3)> = w
-                .query::<(&crate::quality::HouseLod, Option<&Mesh3d>, &Transform)>()
+                .query::<(
+                    &crate::quality::HouseLod,
+                    Option<&Mesh3d>,
+                    &Transform,
+                    Option<&crate::lazy_houses::LazyHouses>,
+                )>()
                 .iter(w)
-                .map(|(l, m, t)| (l.0, m.map(|m| m.0.id()), t.translation))
+                .filter(|q| q.3.is_none_or(|l| l.wait == 0) || q.1.is_some())
+                .map(|(l, m, t, _)| (l.0, m.map(|m| m.0.id()), t.translation))
                 .collect();
             let meshes = w.resource::<Assets<Mesh>>();
             let has = |m: Option<AssetId<Mesh>>| m.is_some_and(|m| meshes.contains(m));
@@ -5446,6 +5462,24 @@ mod tests {
             }
             let meshed = near(&mut app, 990.0).iter().filter(|c| c.1).count();
             assert!(meshed >= 2 && (meshed == N) == all, "{meshed}");
+            // Built again (another season), a tile never stands without its
+            // houses: none of its chunks waits.
+            let waits = |app: &mut App| {
+                let w = app.world_mut();
+                let mut q = w.query::<&crate::lazy_houses::LazyHouses>();
+                q.iter(w).any(|l| l.wait > 0)
+            };
+            let old = {
+                let mut s = app.world_mut().resource_mut::<TileStreamer>();
+                s.stale = s.loaded.keys().copied().collect();
+                s.loaded.clone()
+            };
+            until(&mut app, "the tiles again", |app| {
+                assert!(!waits(app));
+                check(app, 990.0);
+                let s = app.world().resource::<TileStreamer>();
+                s.loaded.iter().all(|(id, e)| old.get(id) != Some(e))
+            });
         }
     }
 
