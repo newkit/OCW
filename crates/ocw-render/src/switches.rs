@@ -160,10 +160,13 @@ pub struct ShadowFix {
     /// `near`: the shadows reach [`NEAR_SHADOW_M`] (fewer casters drawn
     /// into the map).
     pub near: bool,
+    /// `wide`: the one map covers a wide view to its far corners, as before
+    /// [`crate::shadow_fit`] (to compare).
+    pub wide: bool,
 }
 
 impl ShadowFix {
-    /// `hw2x2`, `near`, `hw2x2,near`, `all`, `none` (`None`: a word it
+    /// `hw2x2`, `near`, `wide`, `hw2x2,near`, `all`, `none` (`None`: a word it
     /// does not know).
     pub fn parse(value: &str) -> Option<Self> {
         let mut f = Self::default();
@@ -171,10 +174,12 @@ impl ShadowFix {
             match w {
                 "hw2x2" => f.hw2x2 = true,
                 "near" => f.near = true,
+                "wide" => f.wide = true,
                 "all" => {
                     f = Self {
                         hw2x2: true,
                         near: true,
+                        wide: false,
                     }
                 }
                 "none" | "0" => f = Self::default(),
@@ -185,7 +190,7 @@ impl ShadowFix {
     }
 
     pub fn any(&self) -> bool {
-        self.hw2x2 || self.near
+        self.hw2x2 || self.near || self.wide
     }
 
     /// As the address names it ("hw2x2,near").
@@ -196,6 +201,9 @@ impl ShadowFix {
         }
         if self.near {
             w.push("near");
+        }
+        if self.wide {
+            w.push("wide");
         }
         w.join(",")
     }

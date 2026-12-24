@@ -183,6 +183,7 @@ impl BotRider {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: true,
+            start_at: None,
             rides_earth: true,
         };
         // Exactly the profile the server will use for this hello.
@@ -1011,6 +1012,7 @@ mod tests {
             reason: "protocol version 0 not supported".into(),
             auth: false,
             name_taken: false,
+            full: false,
         })));
         b.on_message(&reject, 0.5);
         assert!(b.report().closed.unwrap().contains("rejected"));

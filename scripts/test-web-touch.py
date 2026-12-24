@@ -317,6 +317,17 @@ def main():
                 lines.append(f"[{label}] wait: {e}")
             pg.wait_for_timeout(2500)
 
+        def clear_of_navi(x, y):
+            """(x, y), moved off the navi if it is there: a tap on the navi
+            shows its next screen and never steers (spec 3.2), and it is
+            taller on some of its screens and with the controls hidden."""
+            r = json.loads(pg.evaluate("window.ocw.hudMap()") or "{}").get("rect")
+            if r and r[0] - 8 <= x <= r[0] + r[2] + 8 and r[1] - 8 <= y <= r[1] + r[3] + 8:
+                if r[1] - 16 > quarter_zones(size, insets)[0] + 8:
+                    return x, r[1] - 16
+                return max(r[0] - 24, w / 2 + max(w * 0.06, 24) + 8), y
+            return x, y
+
         def centre(r):
             return ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
 
@@ -429,7 +440,7 @@ def main():
               {"overlaps": on_l, "boxes": boxes_l, "buttons": btn_l})
         shot("left-handed")
         l_before = line()
-        tap(w * 0.78, h * 0.55)
+        tap(*clear_of_navi(w * 0.78, h * 0.55))
         check(f"{label}: … and the right half still steers right", line() - l_before > 0.3, f"{l_before:.3f} → {line():.3f}")
         tap(w * 0.22, h * 0.55)
         pg.evaluate("window.ocw.console('set controls.touch_hand right')")
@@ -479,8 +490,16 @@ def main():
         st5 = steer()
         check(f"{label}: … to 0, and a hold never brakes", watts() == 0.0 and not st5.get("braking"), st5)
         # The half between: steering, no power.
-        tap(*mid_right)
+        tap(*clear_of_navi(*mid_right))
         l2 = line()
+        if l2 - l0 > 0.53:
+            # A loaded test machine can stretch a tap past 250 ms (a short
+            # hold of the same side): back to the line, once more.
+            lines.append(f"[{label}] the tap on the right was no tap (a slow frame: {l0:.3f} → {l2:.3f}): again")
+            tap(*mid_left)
+            l0 = line()
+            tap(*clear_of_navi(*mid_right))
+            l2 = line()
         check(f"{label}: a tap in the half between steers (+0.5 m) and changes no power",
               abs(l2 - l0 - 0.5) < 0.03 and watts() == 0.0, f"line {l0:.3f} → {l2:.3f}, {watts()} W")
         tap(*mid_left)
@@ -489,7 +508,7 @@ def main():
         # ---- haptics (spec 3.2.3 Haptics, TS6) ----------------------------
         can_vibrate = pg.evaluate("typeof navigator.vibrate === 'function'")
         v0, h0 = pg.evaluate("window.__vib.length"), steer().get("haptic_pulses") or 0
-        tap(*mid_right)
+        tap(*clear_of_navi(*mid_right))
         v1, st_h = pg.evaluate("window.__vib.slice()"), steer()
         check(f"{label}: a steering tap is a 10 ms pulse", (st_h.get("haptic_pulses") or 0) > h0
               and st_h.get("haptic_last_ms") == 10, {k: st_h.get(k) for k in ("haptics", "haptic_pulses", "haptic_last_ms")})
@@ -508,19 +527,34 @@ def main():
         pg.wait_for_timeout(300)
         summary[label]["haptics"] = {"vibrate_api": can_vibrate, "calls": pg.evaluate("window.__vib.slice()")}
         if full:
-            # No extra power left: slower lowers the virtual trainer's
-            # power (10 W), never a stop; the top adds again.
-            r5 = float(steer().get("power_w") or 0)
+            # The soft lock at 0 W (spec 3.2 *Soft lock at 0 W*): with no
+            # extra power, slower takes the virtual trainer's power down
+            # without braking; held, it stops at 0 W; pressed again while
+            # moving it brakes; the top adds again.
+            total = lambda: float(steer().get("power_w") or 0)  # noqa: E731
+            pg.evaluate("window.ocw.console('sim.power 200')")
+            pg.wait_for_timeout(4000)
+            r5 = total()
             tap(*bottom)
             st6 = steer()
-            r6 = float(st6.get("power_w") or 0)
+            r6 = total()
             check(f"{label}: slower with no extra power left lowers the virtual power, no brake",
                   not st6.get("braking") and watts() == 0.0 and r6 < r5 and "stop" not in (st6.get("power_flash") or ""),
                   f"{r5} → {r6} W, {st6}")
             shot("slower-virtual")
+            hold(bottom[0], bottom[1], 1.6)
+            st_lock = steer()
+            check(f"{label}: … held, it stops at 0 W and does not brake",
+                  total() == 0.0 and watts() == 0.0 and not st_lock.get("braking"), st_lock)
+            st_brake = hold(bottom[0], bottom[1], 0.6)
+            check(f"{label}: … pressed again while moving it brakes, at 0 W",
+                  st_brake.get("braking") and float(st_brake.get("power_w") or 0) == 0.0, st_brake)
             tap(*top)
             st7 = steer()
-            check(f"{label}: the top adds again", not st7.get("braking") and watts() > 0, st7)
+            check(f"{label}: the top adds again", not st7.get("braking") and total() > 0, st7)
+            # Virtual power again for the steps below (never down to the
+            # brake or the reverse).
+            pg.evaluate("window.ocw.console('sim.power 200')")
             tap(*bottom)
             tap(*bottom)
             tap(*bottom)
@@ -573,9 +607,13 @@ def main():
               and not (hud().get("chevrons") or []) and sc.get("controls_hidden"),
               {k: st.get(k) for k in ("controls_hidden", "hints_drawn", "buttons", "shown")})
         check(f"{label}: … with the note the first time", st.get("toast") == "Controls hidden – they still work", st.get("toast"))
-        opacity = pg.evaluate("getComputedStyle(document.getElementById('ocw-devices-show')).opacity")
-        check(f"{label}: … the page's Devices button is not drawn either, no screen tip",
-              opacity == "0" and not sc.get("tip"), {"opacity": opacity, "tip": sc.get("tip")})
+        # The page's Devices button is one of the row's now: it stays, like
+        # the console button (spec 3.2.3 *The Devices button in the row*).
+        dev, con = dom_box("#ocw-devices-show"), st.get("console_button")
+        check(f"{label}: … the page's Devices button stays in the row, no screen tip",
+              dev and con and abs(dev[1] - con[1]) < 0.6 and pg.evaluate(
+                  "getComputedStyle(document.getElementById('ocw-devices-show')).opacity") == "1"
+              and not sc.get("tip"), {"devices": dev, "console": con, "tip": sc.get("tip")})
         check(f"{label}: … and the zones are still on", st.get("power") and st.get("active"), st)
         shot("controls-hidden-note")
         pg.wait_for_timeout(4300)
@@ -595,7 +633,7 @@ def main():
             lines.append(f"[{label}] the tap at the bottom was no tap (a slow frame): again")
             tap(*bottom)
         check(f"{label}: … the bottom slower", abs(watts() - pb - 15) < 0.6, f"{watts()} W")
-        tap(*mid_right)
+        tap(*clear_of_navi(*mid_right))
         # (A tap is +0.5 m; stretched past 250 ms by a slow frame it is a
         # short hold of the same side.)
         check(f"{label}: … the right side steers", 0.1 < line() - lb < 0.6, f"{lb:.3f} → {line():.3f}")

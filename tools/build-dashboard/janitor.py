@@ -9,8 +9,9 @@ fills up:
 * routine pass: once a day (`OCW_JANITOR_ROUTINE_H`, default 24; 0 = never)
   on every enabled, reachable machine – everything the rules allow;
 * when the checkouts' disk is above 75 % or has less than 40 GB free
-  (`OCW_JANITOR_FREE_GB`): a pass at once (at most one an hour per machine,
-  also on machines disabled for building), which besides the rules sweeps
+  (`OCW_JANITOR_FREE_GB`): a pass at once (at most one an hour per machine;
+  above 90 % already after 10 minutes when the disk was not above 90 % at the
+  last pass or that pass freed something; also on machines disabled for building), which besides the rules sweeps
   the main checkout's `target/`: build units (cargo's `<crate>-<hash>`
   artefacts: fingerprint, deps files, build-script output) unused for 3 days
   that a newer unit of the same crate has replaced, plus incremental session
@@ -59,6 +60,7 @@ LEVEL_ALERT = 92.0    # % used: red banner
 SWEEP_AGE_S = 3 * 86400
 PASS_INTERVAL_S = 600.0
 PRESSURE_INTERVAL_S = 3600.0   # a full disk: at most one pass an hour per machine
+URGENT_INTERVAL_S = 600.0      # a disk newly above 90 %, or one the last pass could free something on
 ROUTINE_H = 24.0               # the routine pass: once a day per machine
 FREE_MIN_GB = 40.0             # less free space than this counts like > 75 %
 MODES = ("off", "dry-run", "on")
@@ -455,6 +457,18 @@ class Janitor:
     def routine_due(self, name: str, now: float) -> bool:
         return self.routine_s > 0 and now - (self.visited.get(name) or 0) >= self.routine_s
 
+    def pressure_wait(self, name: str, st: dict) -> float:
+        """The time between two passes on a full disk: an hour; above 90 %
+        only URGENT_INTERVAL_S when the last pass saw 90 % or less (parallel
+        builds fill 65 GB within an hour) or freed something. A disk that
+        stays above 90 % with nothing to free, or a failed pass: an hour."""
+        wait = min(PRESSURE_INTERVAL_S, self.routine_s or PRESSURE_INTERVAL_S)
+        last = self.results.get(name) or {}
+        if (level_for(st.get("disk_pct")) >= LEVEL_LRU and not last.get("error")
+                and ((last.get("level") or 0) < LEVEL_LRU or (last.get("freed") or 0) > 0)):
+            wait = min(wait, URGENT_INTERVAL_S)
+        return wait
+
     def pick(self, states: list):
         """(machine, why) of the next pass or (None, None): the online
         machine whose checkout disk is fullest above 75 % and that had no
@@ -467,7 +481,7 @@ class Janitor:
             if not st.get("online") or name not in self.machines:
                 continue
             seen = self.visited.get(name) or 0
-            if self.pressure(st) and now - seen >= min(PRESSURE_INTERVAL_S, self.routine_s or PRESSURE_INTERVAL_S):
+            if self.pressure(st) and now - seen >= self.pressure_wait(name, st):
                 full.append(((st.get("disk_pct") or 0, -seen), name))
             elif st.get("enabled", True) and self.routine_due(name, now):
                 routine.append((seen, name))

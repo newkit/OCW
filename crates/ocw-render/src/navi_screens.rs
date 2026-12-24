@@ -44,6 +44,7 @@ use crate::RideView;
 use crate::hud::{LookAhead, Units};
 use crate::hud_icons::{HudIcons, Icon};
 use crate::navi_config::{MAX_FIELDS, NaviConfig, NaviValue, OWN_SCREENS};
+use crate::navi_unit::{self, CELL, EM, GROUND, LABEL, TopRow, UnitPlace, VALUE};
 
 // ---------------------------------------------------------------------
 // The screens and their cycle (pure)
@@ -839,7 +840,7 @@ impl FieldSource<'_> {
     fn height(&self, m: Option<f64>) -> (String, &'static str) {
         m.map_or((NONE.into(), ""), |m| {
             let (h, u) = self.units.height(m);
-            (format!("{h:.0}"), u)
+            (ocw_core::rounded(h, 0), u)
         })
     }
 
@@ -874,7 +875,7 @@ impl FieldSource<'_> {
         let f = |icon: Icon, value: String, unit: &str| {
             NaviField::new(v.label(), Some(icon), value, unit)
         };
-        let whole = |x: Option<f64>| x.map_or(NONE.into(), |x| format!("{x:.0}"));
+        let whole = |x: Option<f64>| x.map_or(NONE.into(), |x| ocw_core::rounded(x, 0));
         // A bump is no climb: dashes.
         let climb = self.climb.filter(|c| c.gain_m >= 5.0);
         let workout = view.workout.as_ref();
@@ -910,7 +911,7 @@ impl FieldSource<'_> {
                 let x = local.zip(kg).map(|(l, kg)| l.power_w / kg);
                 f(
                     Icon::Power,
-                    x.map_or(NONE.into(), |x| format!("{x:.1}")),
+                    x.map_or(NONE.into(), |x| ocw_core::rounded(x, 1)),
                     "W/kg",
                 )
             }
@@ -936,13 +937,12 @@ impl FieldSource<'_> {
             V::HeartAvg => f(Icon::Heart, whole(totals.average_heart_rate_bpm()), "bpm"),
             V::Energy => f(Icon::Energy, whole(Some(totals.energy_j / 1000.0)), "kJ"),
             V::Gradient => {
-                let g = local.zip(self.track).map(|(l, t)| {
-                    let g = t.sample(l.state.distance).grade * 100.0;
-                    if g.abs() < 0.05 { 0.0 } else { g }
-                });
+                let g = local
+                    .zip(self.track)
+                    .map(|(l, t)| t.sample(l.state.distance).grade * 100.0);
                 f(
                     Icon::Grade,
-                    g.map_or(NONE.into(), |g| format!("{g:.1}")),
+                    g.map_or(NONE.into(), |g| ocw_core::rounded(g, 1)),
                     "%",
                 )
             }
@@ -983,9 +983,9 @@ impl FieldSource<'_> {
             V::RideTime => f(Icon::Time, format_time(view.elapsed_s), ""),
             V::Clock => f(
                 Icon::Clock,
-                view.sky.as_ref().map_or(NONE.into(), |s| {
-                    format!("{:02}:{:02}", s.sky.local.hour, s.sky.local.minute)
-                }),
+                view.sky
+                    .as_ref()
+                    .map_or(NONE.into(), |s| s.sky.local.hh_mm()),
                 "",
             ),
             V::Temperature => self.temperature(),
@@ -1018,7 +1018,7 @@ impl FieldSource<'_> {
             Units::Metric => (w.state.temperature_c, "°C"),
             Units::Imperial => (w.state.temperature_c * 1.8 + 32.0, "°F"),
         };
-        NaviField::new(label, Some(icon), format!("{t:.0}"), u)
+        NaviField::new(label, Some(icon), ocw_core::rounded(t, 0), u)
     }
 
     /// The wind at the rider with its arrow relative to the heading.
@@ -1109,12 +1109,17 @@ pub fn screen_view(
 // Bevy: the fields panel in the navi's bezel
 // ---------------------------------------------------------------------
 
+/// The row over every screen ([`navi_unit::TopRow`]): the screen's title
+/// ("RIDE 2/5"), the place's clock, the lights of the gradient.
+#[derive(Component)]
+pub struct ScreenTitle;
+#[derive(Component)]
+pub struct ScreenClock;
+#[derive(Component, Clone, Copy)]
+pub struct Light(pub usize);
 /// The field screens' panel (in place of the map screen).
 #[derive(Component)]
 pub struct FieldsPanel;
-/// The screen's title ("Ride  2/5").
-#[derive(Component)]
-pub struct ScreenTitle;
 /// The grid of fields.
 #[derive(Component)]
 pub struct FieldGrid;
@@ -1143,12 +1148,6 @@ pub struct DeviceLine;
 #[derive(Component)]
 pub struct DeviceText;
 
-/// The panel's colours.
-const PANEL_BG: Color = Color::srgb(0.06, 0.07, 0.08);
-const LABEL: Color = Color::srgb(0.66, 0.71, 0.74);
-const VALUE: Color = Color::WHITE;
-const CELL_BG: Color = Color::srgb(0.11, 0.12, 0.14);
-
 /// The values' font of a screen with `fields` fields in `columns` columns
 /// (at the navi's full width): the fewer, the bigger.
 pub fn value_font(fields: usize, columns: usize) -> f32 {
@@ -1166,7 +1165,18 @@ pub fn value_font(fields: usize, columns: usize) -> f32 {
 pub const VALUE_FONT: f32 = 30.0;
 pub const LABEL_FONT: f32 = 11.5;
 pub const UNIT_FONT: f32 = 12.0;
-pub const TITLE_FONT: f32 = 12.0;
+/// The title and the clock.
+pub const TITLE_FONT: f32 = 12.5;
+/// The top row: the line of text, the lights under it.
+pub const TITLE_H: f32 = 15.0;
+pub const LIGHT_H: f32 = 4.0;
+const LIGHT_GAP: f32 = 2.0;
+/// The top row's height (UI px).
+pub const TOP_H: f32 = TITLE_H + LIGHT_GAP + LIGHT_H;
+/// The least font of a value beside its unit (UI px; [`navi_unit::unit_place`]).
+pub const VALUE_WITH_UNIT_MIN: f32 = 12.0;
+/// The least font of a name with its unit behind it.
+pub const NAME_WITH_UNIT_MIN: f32 = 8.0;
 /// The label's icon (UI px).
 pub const CELL_ICON: f32 = 13.0;
 
@@ -1180,6 +1190,118 @@ fn text(size: f32, c: Color) -> impl Bundle {
         TextColor(c),
         TextLayout::no_wrap(),
     )
+}
+
+/// Spawns the top row into the navi's bezel `d`: on every screen, over the
+/// banner, as on the unit in VR.
+pub fn spawn_top(d: &mut ChildSpawnerCommands) {
+    d.spawn((
+        Node {
+            height: px(TOP_H),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            row_gap: px(LIGHT_GAP),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|t| {
+        t.spawn(Node {
+            height: px(TITLE_H),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(TITLE_PAD)),
+            ..default()
+        })
+        .with_children(|r| {
+            r.spawn((text(TITLE_FONT, LABEL), ScreenTitle));
+            r.spawn((text(TITLE_FONT, VALUE), ScreenClock));
+        });
+        t.spawn(Node {
+            height: px(LIGHT_H),
+            flex_shrink: 0.0,
+            column_gap: px(3),
+            padding: UiRect::horizontal(px(TITLE_PAD)),
+            ..default()
+        })
+        .with_children(|r| {
+            for i in 0..navi_unit::LIGHTS {
+                r.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0),
+                        border_radius: BorderRadius::all(px(1.5)),
+                        ..default()
+                    },
+                    BackgroundColor(navi_unit::LIGHT_OFF),
+                    Light(i),
+                ));
+            }
+        });
+    });
+}
+
+/// The top row's inner margin (each side).
+const TITLE_PAD: f32 = 2.0;
+
+/// The font of the title and the clock on a screen `width` UI px wide: both
+/// with at least two characters between them.
+pub fn title_font(top: &TopRow, width: f32) -> f32 {
+    // At least "STATUS 5/5  ☼ 14:00", so that the size is the same on every
+    // standard screen.
+    let chars = (top.title.chars().count() + top.clock.chars().count() + 2).max(19) as f32;
+    let fit = (width - 2.0 * TITLE_PAD) / (chars * EM);
+    (fit.min(TITLE_FONT) * 2.0).floor() / 2.0
+}
+
+/// Fills the top row: only what changed.
+#[allow(clippy::type_complexity)] // a Bevy system: disjoint UI queries
+pub fn draw_top(
+    shown: Res<NaviShown>,
+    info: Res<crate::navi_map::NaviMapInfo>,
+    mut texts: ParamSet<(
+        Query<(&mut Text, &mut TextFont), With<ScreenTitle>>,
+        Query<(&mut Text, &mut TextFont), With<ScreenClock>>,
+    )>,
+    mut lights: Query<(&Light, &mut BackgroundColor)>,
+) {
+    if info.rect.is_none() || shown.screen.is_none() {
+        return;
+    }
+    let top = &shown.top;
+    let size = title_font(top, screen_width(shown.screen, &info));
+    let set = |t: &mut Mut<Text>, f: &mut Mut<TextFont>, s: &str| {
+        if t.0 != s {
+            t.0 = s.to_string();
+        }
+        if f.font_size != FontSize::Px(size) {
+            f.font_size = size.into();
+        }
+    };
+    for (mut t, mut f) in &mut texts.p0() {
+        set(&mut t, &mut f, &top.title);
+    }
+    for (mut t, mut f) in &mut texts.p1() {
+        set(&mut t, &mut f, &top.clock);
+    }
+    for (l, mut bg) in &mut lights {
+        let c = top.lights.color(l.0);
+        if bg.0 != c {
+            bg.0 = c;
+        }
+    }
+}
+
+/// The width of screen `screen` (UI px): the map's, the Status screen's more
+/// where there is room (the damage widget's words and effects).
+pub fn screen_width(screen: Option<NaviScreen>, info: &crate::navi_map::NaviMapInfo) -> f32 {
+    let w = info.map[0].max(1.0);
+    if screen == Some(NaviScreen::Status) {
+        status_width(w, info.max_w)
+    } else {
+        w
+    }
 }
 
 /// Spawns the fields panel into the navi's bezel `d` (hidden until a
@@ -1198,12 +1320,11 @@ pub fn spawn_panel(d: &mut ChildSpawnerCommands) {
             display: Display::None,
             ..default()
         },
-        BackgroundColor(PANEL_BG),
+        BackgroundColor(GROUND),
         FieldsPanel,
         Pickable::IGNORE,
     ))
     .with_children(|p| {
-        p.spawn((text(TITLE_FONT, LABEL), ScreenTitle));
         // The Status screen's damage widget first (spec 3.2: the rider's
         // and the bike's condition with the parts and their effects).
         p.spawn((
@@ -1268,7 +1389,7 @@ pub fn spawn_panel(d: &mut ChildSpawnerCommands) {
                         display: Display::None,
                         ..default()
                     },
-                    BackgroundColor(CELL_BG),
+                    BackgroundColor(CELL),
                     Cell(i),
                 ))
                 .with_children(|c| {
@@ -1313,7 +1434,7 @@ pub fn spawn_panel(d: &mut ChildSpawnerCommands) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(CELL_BG),
+            BackgroundColor(CELL),
             DeviceLine,
         ))
         .with_children(|c| {
@@ -1346,6 +1467,8 @@ pub struct NaviShown {
     pub screen: Option<NaviScreen>,
     /// Shown by an automatic switch.
     pub automatic: bool,
+    /// The row over the screen.
+    pub top: TopRow,
     /// The field screen as text ("" on the Map).
     pub text: String,
     /// The climb ahead (scanned every [`SCAN_M`] or [`SCAN_S`]).
@@ -1437,9 +1560,11 @@ pub fn update_screens(
         .and_then(|s| screen_view(s, screens.config(), &from))
         .map(|s| s.text())
         .unwrap_or_default();
+    let automatic = screens.switched() && visible;
     let now = NaviShown {
         screen,
-        automatic: screens.switched() && visible,
+        automatic,
+        top: navi_unit::top_row(&screens, screen, automatic, &from),
         text,
         climb,
         bar,
@@ -1457,7 +1582,11 @@ pub fn draw_screens(
     shown: Res<NaviShown>,
     info: Res<crate::navi_map::NaviMapInfo>,
     icons: Option<Res<HudIcons>>,
-    room: Option<ResMut<crate::damage_hud::WidgetRoom>>,
+    (room, brief, heart): (
+        Option<ResMut<crate::damage_hud::WidgetRoom>>,
+        Option<ResMut<crate::damage_hud::WidgetBrief>>,
+        Option<Res<crate::heart_hud::HeartState>>,
+    ),
     mut nodes: ParamSet<(
         Query<&mut Node, With<FieldsPanel>>,
         Query<&mut Node, With<crate::navi_map::Screen>>,
@@ -1469,9 +1598,8 @@ pub fn draw_screens(
         Query<(&CellIcon, &mut ImageNode, &mut Node, &mut UiTransform)>,
     )>,
     mut texts: ParamSet<(
-        Query<&mut Text, With<ScreenTitle>>,
         Query<(&CellLabel, &mut Text, &mut TextFont)>,
-        Query<(&CellValue, &mut Text, &mut TextFont)>,
+        Query<(&CellValue, &mut Text, &mut TextFont, &mut TextColor)>,
         Query<(&CellUnit, &mut Text, &mut TextFont)>,
         Query<&mut Text, With<DeviceText>>,
     )>,
@@ -1489,14 +1617,7 @@ pub fn draw_screens(
     for mut n in &mut nodes.p1() {
         set_display(&mut n, !fields_on);
     }
-    let (w, h) = (info.map[0].max(1.0), info.map[1].max(1.0));
-    // The Status screen grows to the left where there is room (the
-    // damage widget's words and effects).
-    let w = if screen == Some(NaviScreen::Status) {
-        status_width(w, info.max_w)
-    } else {
-        w
-    };
+    let (w, h) = (screen_width(screen, &info), info.map[1].max(1.0));
     // The damage widget's room: the panel's inside.
     if let Some(mut r) = room {
         let inner = (w - 10.0).max(0.0);
@@ -1528,32 +1649,34 @@ pub fn draw_screens(
         totals: &totals,
         units,
     };
-    let Some(sv) = screen_view(screen, screens.config(), &from) else {
+    let Some(mut sv) = screen_view(screen, screens.config(), &from) else {
         return;
     };
-    // The sizes follow the navi's width (smaller on a phone).
-    let k = (w / crate::navi_map::MAP_W).clamp(0.55, 1.2);
-    let (cols, cell_w) = grid(w, sv.columns);
-    let value_font = if sv.columns >= 3 && cols < 3 {
-        // Three columns put in two (a narrow navi).
-        VALUE_FONT
-    } else {
-        value_font(sv.fields.len(), cols)
-    } * k;
-    let all = screens.screens();
-    let at = all.iter().position(|s| *s == screen).unwrap_or(0);
-    let auto = if shown.automatic { "  AUTO" } else { "" };
-    for mut t in &mut texts.p0() {
-        let s = format!(
-            "{}  {}/{}{auto}",
-            screen.title().to_uppercase(),
-            at + 1,
-            all.len()
-        );
-        if t.0 != s {
-            t.0 = s;
+    // The size of the values goes by the fields the screen has, also where
+    // the column is too short for all of them.
+    let fields = sv.fields.len();
+    if screen != NaviScreen::Status {
+        sv.fit(w, info.max_h.max(h));
+    }
+    if screen == NaviScreen::Status {
+        let chars = sv.device.as_ref().map_or(0, |d| d.chars().count());
+        let parts = StatusParts::fitting(w, info.max_h.max(h), view.damage.as_ref(), chars);
+        if !parts.device {
+            sv.device = None;
+        }
+        if !parts.weather {
+            sv.fields.clear();
+        }
+        if let Some(mut b) = brief
+            && b.0 == parts.groups
+        {
+            b.0 = !parts.groups;
         }
     }
+    // The sizes follow the navi's width (smaller on a phone).
+    let k = navi_scale(w);
+    let (_, cell_w) = grid(w, sv.columns);
+    let value_font = screen_value_font(w, sv.columns, fields);
     for (c, mut n) in &mut nodes.p5() {
         let on = c.0 < sv.fields.len();
         set_display(&mut n, on);
@@ -1563,7 +1686,7 @@ pub fn draw_screens(
     }
     for mut n in &mut nodes.p2() {
         set_display(&mut n, !sv.bars.is_empty());
-        let bh = px((96.0 * k).round());
+        let bh = px(profile_height(w));
         if n.height != bh {
             n.height = bh;
         }
@@ -1588,40 +1711,50 @@ pub fn draw_screens(
         }
     }
     let cell_in = cell_w - 10.0;
-    for (l, mut t, mut font) in &mut texts.p1() {
-        let s = sv.fields.get(l.0).map_or("", |f| f.label);
+    let rising = heart.is_some_and(|h| h.rising());
+    let cells: Vec<CellText> = sv
+        .fields
+        .iter()
+        .map(|f| cell_text(f, value_font, k, cell_in))
+        .collect();
+    let set = |t: &mut Mut<Text>, font: &mut Mut<TextFont>, s: &str, size: f32| {
         if t.0 != s {
             t.0 = s.to_string();
         }
-        let size = label_font(s, cell_in);
         if !matches!(font.font_size, FontSize::Px(p) if (p - size).abs() < 0.1) {
             font.font_size = size.into();
         }
-    }
-    for (v, mut t, mut font) in &mut texts.p2() {
-        let s = sv.fields.get(v.0).map_or("", |f| f.value.as_str());
-        if t.0 != s {
-            t.0 = s.to_string();
+    };
+    // A cell this screen does not have keeps no text of the last one.
+    let clear = |t: &mut Mut<Text>| {
+        if !t.0.is_empty() {
+            t.0.clear();
         }
-        // A long value (the ride time, "calm") shrinks to its cell, the
-        // unit beside it.
-        let unit = sv.fields.get(v.0).map_or("", |f| f.unit.as_str());
-        let size = value_size(s, unit, value_font, unit_size(k, cell_in), cell_in);
-        if !matches!(font.font_size, FontSize::Px(p) if (p - size).abs() < 0.1) {
-            font.font_size = size.into();
-        }
-    }
-    for (u, mut t, mut font) in &mut texts.p3() {
-        let s = sv.fields.get(u.0).map_or("", |f| f.unit.as_str());
-        if t.0 != s {
-            t.0 = s.to_string();
-        }
-        let size = unit_size(k, cell_in);
-        if !matches!(font.font_size, FontSize::Px(p) if (p - size).abs() < 0.1) {
-            font.font_size = size.into();
+    };
+    for (l, mut t, mut font) in &mut texts.p0() {
+        match cells.get(l.0) {
+            Some(c) => set(&mut t, &mut font, &c.name, c.name_font),
+            None => clear(&mut t),
         }
     }
-    for mut t in &mut texts.p4() {
+    for (v, mut t, mut font, mut color) in &mut texts.p1() {
+        if let Some((c, f)) = cells.get(v.0).zip(sv.fields.get(v.0)) {
+            set(&mut t, &mut font, &f.value, c.value_font);
+            let want = navi_unit::value_color(f.label, rising);
+            if color.0 != want {
+                color.0 = want;
+            }
+        } else {
+            clear(&mut t);
+        }
+    }
+    for (u, mut t, mut font) in &mut texts.p2() {
+        match cells.get(u.0) {
+            Some(c) => set(&mut t, &mut font, &c.unit, c.unit_font),
+            None => clear(&mut t),
+        }
+    }
+    for mut t in &mut texts.p3() {
         let s = sv.device.as_deref().unwrap_or("");
         if t.0 != s {
             t.0 = s.to_string();
@@ -1632,7 +1765,7 @@ pub fn draw_screens(
         let icon = field.and_then(|f| f.icon);
         let handle = icon.and_then(|ic| icons.as_ref().and_then(|h| h.get(ic)).cloned());
         // A narrow cell keeps its label and leaves the icon out.
-        let room = field.is_some_and(|f| icon_fits(f.label, cell_in));
+        let room = cells.get(i.0).is_some_and(|c| icon_fits(&c.name, cell_in));
         set_display(&mut n, handle.is_some() && room);
         if let Some(h) = handle
             && img.image != h
@@ -1651,12 +1784,59 @@ pub fn draw_screens(
 /// (three only where they are wide enough) and a cell's width.
 pub fn grid(w: f32, columns: usize) -> (usize, f32) {
     let inner = w - 10.0;
-    let cell = |c: usize| ((inner - 4.0 * (c as f32 - 1.0)) / c as f32).floor();
+    // Never the whole width exactly: with a pixel ratio like 2.625 the
+    // layout's sum came out a hair over it, the two columns became one and
+    // the lower values were cut (a phone held sideways, 2026-12-23).
+    let cell = |c: usize| {
+        let room = (inner - 4.0 * (c as f32 - 1.0)) / c as f32;
+        room.floor().min(room - 0.05)
+    };
     let c = columns.max(1);
     if c >= 3 && cell(c) < 60.0 {
         (2, cell(2))
     } else {
         (c, cell(c))
+    }
+}
+
+/// A field's texts in its cell, and their fonts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellText {
+    /// The name, with the unit where it stands there.
+    pub name: String,
+    pub name_font: f32,
+    pub value_font: f32,
+    /// The unit beside the value ("": it stands behind the name, or
+    /// nowhere).
+    pub unit: String,
+    pub unit_font: f32,
+}
+
+/// The texts of field `f` in a cell with `room` UI px, its value at most
+/// `most` px, on a navi of scale `k`: a long value (the ride time, "calm")
+/// shrinks to its cell; a unit that would make it small stands behind the
+/// name ([`navi_unit::unit_place`], the same rule as on the unit in VR).
+pub fn cell_text(f: &NaviField, most: f32, k: f32, room: f32) -> CellText {
+    let unit_font = unit_size(k, room);
+    let font = |chars: usize, unit: bool| {
+        let unit = if unit { f.unit.as_str() } else { "" };
+        value_size(chars, unit, most, unit_font, room)
+    };
+    let with_unit = navi_unit::name_text(f.label, &f.unit, UnitPlace::Name);
+    let fits = label_font(&with_unit, room) >= NAME_WITH_UNIT_MIN;
+    let place = navi_unit::unit_place(&f.value, &f.unit, font, fits, VALUE_WITH_UNIT_MIN);
+    let name = navi_unit::name_text(f.label, &f.unit, place);
+    let beside = place == UnitPlace::Value;
+    CellText {
+        name_font: label_font(&name, room),
+        name,
+        value_font: font(f.value.chars().count(), beside),
+        unit: if beside {
+            f.unit.clone()
+        } else {
+            String::new()
+        },
+        unit_font,
     }
 }
 
@@ -1677,14 +1857,15 @@ pub fn unit_size(k: f32, room: f32) -> f32 {
     (UNIT_FONT * k).max(if room < 50.0 { 8.0 } else { 9.0 })
 }
 
-/// The value's font: `font`, or as large as the value fits beside its unit.
-pub fn value_size(value: &str, unit: &str, font: f32, unit_font: f32, room: f32) -> f32 {
+/// The font of a value of `chars` characters: `font`, or as large as the
+/// value fits beside its unit.
+fn value_size(chars: usize, unit: &str, font: f32, unit_font: f32, room: f32) -> f32 {
     let unit_w = if unit.is_empty() {
         0.0
     } else {
         3.0 + unit.chars().count() as f32 * unit_font * 0.6
     };
-    let chars = value.chars().count().max(1) as f32;
+    let chars = chars.max(1) as f32;
     let fit = (room - unit_w) / (chars * 0.6);
     ((font.min(fit) * 2.0).floor() / 2.0).max(8.0)
 }
@@ -1699,32 +1880,163 @@ pub fn status_width(map_w: f32, max_w: f32) -> f32 {
     STATUS_W.min(max_w).max(map_w)
 }
 
-/// The Status screen's height (UI px) `width` wide: the title, the damage
+/// What the Status screen shows where its column is short (a phone held
+/// sideways with damage on): nothing is cut off, the least important parts
+/// are left out as a whole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatusParts {
+    /// The device line.
+    pub device: bool,
+    /// The line of part groups ("Frame ok"); the notes name the damaged
+    /// parts either way.
+    pub groups: bool,
+    /// The weather's row (the status line has it too).
+    pub weather: bool,
+}
+
+impl StatusParts {
+    pub const ALL: Self = Self {
+        device: true,
+        groups: true,
+        weather: true,
+    };
+
+    /// The most that fits `room` UI px of height: without the device line,
+    /// then without the part groups, then without the weather. Without
+    /// damage there is nothing to leave out.
+    pub fn fitting(
+        width: f32,
+        room: f32,
+        damage: Option<&crate::damage_hud::DamageWidgetView>,
+        device_chars: usize,
+    ) -> Self {
+        let mut p = Self::ALL;
+        if damage.is_none() {
+            return p;
+        }
+        for less in [
+            |p: &mut Self| p.device = false,
+            |p: &mut Self| p.groups = false,
+            |p: &mut Self| p.weather = false,
+        ] {
+            if status_height(width, damage, device_chars, p) <= room {
+                break;
+            }
+            less(&mut p);
+        }
+        p
+    }
+}
+
+/// The Status screen's height (UI px) `width` wide: the damage
 /// widget (damage on; its notes wrapped), the weather's row and the
-/// device line of `device_chars` characters – for the fit test.
+/// device line of `device_chars` characters, as far as `parts` has them.
 pub fn status_height(
     width: f32,
     damage: Option<&crate::damage_hud::DamageWidgetView>,
     device_chars: usize,
+    parts: StatusParts,
 ) -> f32 {
     let inner = width - 10.0;
-    let title = TITLE_FONT * 1.2 + 4.0;
-    let widget = damage.map_or(0.0, |d| crate::damage_hud::wrapped_height(d, inner) + 4.0);
-    let row = 6.0 + LABEL_FONT * 1.2 + VALUE_FONT * 0.72 * 1.2 + 4.0;
+    let widget = damage.map_or(0.0, |d| {
+        let h = if parts.groups {
+            crate::damage_hud::wrapped_height(d, inner)
+        } else {
+            crate::damage_hud::wrapped_height(&d.brief(), inner)
+        };
+        h + 4.0
+    });
+    let row = if parts.weather {
+        6.0 + LABEL_FONT * 1.2 + VALUE_FONT * 0.72 * 1.2 + 4.0
+    } else {
+        0.0
+    };
     let per_line = ((inner - 10.0) / (11.0 * 0.6)).floor().max(1.0);
     let device_lines = (device_chars as f32 / per_line).ceil().max(1.0);
-    let device = 6.0 + LABEL_FONT * 1.2 + device_lines * 11.0 * 1.2;
-    10.0 + title + widget + row + device
+    let device = if parts.device {
+        6.0 + LABEL_FONT * 1.2 + device_lines * 11.0 * 1.2
+    } else {
+        0.0
+    };
+    10.0 + widget + row + device
 }
 
-/// The height (UI px) of a screen of `fields` fields `width` wide – for the
-/// fit test (the panel grows where the map's height is too little).
+/// The scale of what a navi screen `width` UI px wide shows (1 at the
+/// navi's full width).
+fn navi_scale(width: f32) -> f32 {
+    (width / crate::navi_map::MAP_W).clamp(0.55, 1.2)
+}
+
+/// The values' font on a screen `width` wide with `fields` fields in
+/// `columns` columns.
+fn screen_value_font(width: f32, columns: usize, fields: usize) -> f32 {
+    let (cols, _) = grid(width, columns);
+    let font = if columns >= 3 && cols < 3 {
+        // Three columns put in two (a narrow navi).
+        VALUE_FONT
+    } else {
+        value_font(fields, cols)
+    };
+    font * navi_scale(width)
+}
+
+/// The height of the Climb screen's profile on a screen `width` wide.
+fn profile_height(width: f32) -> f32 {
+    (96.0 * navi_scale(width)).round()
+}
+
+/// The height (UI px) of a screen of `fields` fields `width` wide (the
+/// panel grows where the map's height is too little).
 pub fn fields_height(width: f32, fields: usize) -> f32 {
-    let k = (width / crate::navi_map::MAP_W).clamp(0.55, 1.2);
     let columns = if fields <= 2 { 1 } else { 2 };
-    let rows = fields.div_ceil(columns) as f32;
-    let cell = 6.0 + LABEL_FONT * 1.2 + value_font(fields, columns) * k * 1.2;
-    10.0 + TITLE_FONT * 1.2 + 4.0 + rows * cell + (rows - 1.0) * 4.0
+    grid_height(width, columns, fields, fields)
+}
+
+/// The height (UI px) of the first `shown` of `fields` fields in `columns`
+/// columns, with the panel's padding.
+fn grid_height(width: f32, columns: usize, fields: usize, shown: usize) -> f32 {
+    let (cols, _) = grid(width, columns);
+    let rows = shown.div_ceil(cols) as f32;
+    let name = (LABEL_FONT * 1.2).max(CELL_ICON);
+    let cell = 6.0 + name + screen_value_font(width, columns, fields) * 1.2;
+    10.0 + rows * cell + (rows - 1.0).max(0.0) * 4.0
+}
+
+impl ScreenView {
+    /// The height (UI px) of this field screen (not the Status screen:
+    /// [`status_height`]) `width` wide, its values as large as with
+    /// `fields` fields.
+    fn height(&self, width: f32, fields: usize) -> f32 {
+        let profile = if self.bars.is_empty() {
+            0.0
+        } else {
+            profile_height(width) + 4.0
+        };
+        profile + grid_height(width, self.columns, fields, self.fields.len())
+    }
+
+    /// Leaves out as a whole what has no room in `room` UI px of height (a
+    /// phone), as [`StatusParts`] does for the Status screen: on Climb the
+    /// gradient first (the status line and the lights at the top show it),
+    /// so the way and the time to the top share a row, then the profile; on
+    /// a screen of fields its last row, then the one before.
+    pub fn fit(&mut self, width: f32, room: f32) {
+        let fields = self.fields.len();
+        let (cols, _) = grid(width, self.columns);
+        if !self.bars.is_empty() && self.height(width, fields) > room {
+            if fields > cols {
+                self.fields
+                    .retain(|f| f.label != NaviValue::Gradient.label());
+            }
+            if self.height(width, fields) > room {
+                self.bars.clear();
+            }
+        }
+        while self.fields.len() > cols && self.height(width, fields) > room {
+            let rows = self.fields.len().div_ceil(cols);
+            self.fields.truncate((rows - 1) * cols);
+        }
+    }
 }
 
 /// Adds the navi screens' resources and systems (the drawing only where
@@ -1782,7 +2094,7 @@ pub(crate) mod tests {
             .insert_resource(full_view())
             .add_systems(
                 Update,
-                (update_screens, draw_screens)
+                (update_screens, draw_screens, draw_top)
                     .chain()
                     .after(crate::navi_map::MapFitSet),
             );
@@ -1790,7 +2102,10 @@ pub(crate) mod tests {
         app.world_mut()
             .commands()
             .spawn(Node::default())
-            .with_children(spawn_panel);
+            .with_children(|d| {
+                spawn_top(d);
+                spawn_panel(d);
+            });
         for s in NaviScreen::DEFAULT {
             app.world_mut().resource_mut::<NaviScreens>().choose(s);
             app.update();
@@ -1801,16 +2116,18 @@ pub(crate) mod tests {
                 .single(w)
                 .unwrap()
                 .display;
+            // The top row is on every screen, the map's too.
+            let title = w
+                .query_filtered::<&Text, With<ScreenTitle>>()
+                .single(w)
+                .unwrap();
+            let at = NaviScreen::DEFAULT.iter().position(|x| *x == s).unwrap() + 1;
+            assert_eq!(title.0, format!("{} {at}/5", s.title().to_uppercase()));
             if s == NaviScreen::Map {
                 assert_eq!(panel, Display::None);
                 continue;
             }
             assert_eq!(panel, Display::Flex, "{s:?}");
-            let title = w
-                .query_filtered::<&Text, With<ScreenTitle>>()
-                .single(w)
-                .unwrap();
-            assert!(title.0.starts_with(&s.title().to_uppercase()), "{title:?}");
             let cells = w
                 .query::<(&Cell, &Node)>()
                 .iter(w)
@@ -2105,40 +2422,77 @@ pub(crate) mod tests {
                     let (cols, cell) = grid(w, sv.columns);
                     assert!(cell * cols as f32 + 4.0 * (cols - 1) as f32 <= w - 9.0);
                     for f in &sv.fields {
-                        let unit = unit_size(k, cell - 10.0);
-                        let size = value_size(&f.value, &f.unit, VALUE_FONT * k, unit, cell - 10.0);
-                        let wide = f.value.chars().count() as f32 * size * 0.6
-                            + if f.unit.is_empty() {
-                                0.0
-                            } else {
-                                3.0 + f.unit.chars().count() as f32 * unit * 0.6
-                            };
-                        assert!(wide <= cell - 9.5, "{w} {s:?}: {f:?} {wide} of {cell}");
-                        let l = label_font(f.label, cell - 10.0);
-                        assert!(f.label.chars().count() as f32 * l * 0.6 <= cell - 9.5);
-                        assert!(l >= 7.0, "{w}: {} readable", f.label);
+                        let c = cell_text(f, VALUE_FONT * k, k, cell - 10.0);
+                        check_cell(&c, f, cell - 10.0, &format!("{w} {s:?} {u:?}"));
                     }
                 }
                 // Every value there is, in the two columns of 4, 6 and 8
                 // fields and in the one of 1 and 2.
                 for (cols, fields) in [(2, 4), (2, 6), (2, 8), (1, 1), (1, 2)] {
                     let (cols, cell) = grid(w, cols);
-                    let (room, unit) = (cell - 10.0, unit_size(k, cell - 10.0));
                     for value in NaviValue::ALL {
                         let f = from.field(value, 190);
-                        let size =
-                            value_size(&f.value, &f.unit, value_font(fields, cols) * k, unit, room);
-                        let mut wide = f.value.chars().count() as f32 * size * 0.6;
-                        if !f.unit.is_empty() {
-                            wide += 3.0 + f.unit.chars().count() as f32 * unit * 0.6;
-                        }
-                        assert!(wide <= room + 0.5, "{w} {fields}: {f:?} {wide} of {room}");
-                        let l = label_font(f.label, room);
-                        assert!(l >= 7.0, "{w}: {} readable", f.label);
+                        let c = cell_text(&f, value_font(fields, cols) * k, k, cell - 10.0);
+                        check_cell(&c, &f, cell - 10.0, &format!("{w} {fields} {u:?}"));
                     }
                 }
             }
         }
+    }
+
+    /// The texts of a cell fit and can be read; the unit is on the screen,
+    /// except where the value would be too small beside it.
+    fn check_cell(c: &CellText, f: &NaviField, room: f32, what: &str) {
+        let wide = |s: &str, font: f32| s.chars().count() as f32 * font * 0.6;
+        let mut value = wide(&f.value, c.value_font);
+        if !c.unit.is_empty() {
+            value += 3.0 + wide(&c.unit, c.unit_font);
+        }
+        assert!(value <= room + 0.5, "{what}: {c:?} {value} of {room}");
+        assert!(wide(&c.name, c.name_font) <= room + 0.5, "{what}: {c:?}");
+        assert!(c.name_font >= 7.0, "{what}: {c:?} readable");
+        // A phone's small cell: at least as large as the names, short
+        // values larger (they were 8 px beside "km/h").
+        let short = f.value.chars().count() <= 5;
+        let least = if short { 12.0 } else { 8.0 };
+        assert!(c.value_font >= least, "{what}: {c:?} {f:?} readable");
+        let shown = !c.unit.is_empty() || c.name != f.label;
+        assert!(shown || f.unit.is_empty() || room < 50.0, "{what}: {c:?}");
+    }
+
+    /// The title and the clock fit beside each other at every width of the
+    /// navi, at a size that can be read.
+    #[test]
+    fn the_title_and_the_clock_fit() {
+        let mut screens = NaviScreens::default();
+        let all = "map,ride,climb,totals,status,own1,own2,own3,own4,own5,own6,own7,own8";
+        screens.configure(|c| c.set_screens(all)).unwrap();
+        for w in [120.0f32, 139.0, 156.0, 200.0, 240.0, 340.0] {
+            for s in screens.screens() {
+                for automatic in [false, true] {
+                    let top = TopRow {
+                        title: navi_unit::title(&screens, Some(s), automatic),
+                        clock: "☼ 23:59".into(),
+                        ..default()
+                    };
+                    let f = title_font(&top, w);
+                    let chars = top.title.chars().count() + top.clock.chars().count() + 1;
+                    assert!(chars as f32 * f * EM <= w - 4.0, "{w}: {top:?} at {f}");
+                    assert!(f >= 8.5, "{w}: {top:?} at {f}");
+                }
+            }
+        }
+        // Standard screens: one size.
+        let size = |title: &str, w| {
+            let top = TopRow {
+                title: title.into(),
+                clock: "● 14:00".into(),
+                ..default()
+            };
+            title_font(&top, w)
+        };
+        assert_eq!(size("RIDE 2/5", 139.0), size("STATUS 5/5", 139.0));
+        assert_eq!(size("MAP 1/5", 240.0), TITLE_FONT);
     }
 
     /// Each screen's fields from a ride view: route and free ride,
@@ -2404,6 +2758,57 @@ pub(crate) mod tests {
             units: Units::Metric,
         };
         assert_eq!(from.field(NaviValue::Riders, 190).text(), "Riders 1 near");
+    }
+
+    /// A short column on a phone: parts leave as a whole, in order.
+    #[test]
+    fn a_short_field_screen_leaves_parts_out() {
+        let field = |v: NaviValue| NaviField::new(v.label(), None, "7.6".into(), "");
+        let climb = || ScreenView {
+            fields: [NaviValue::Gradient, NaviValue::ToTop, NaviValue::TopIn]
+                .map(field)
+                .to_vec(),
+            columns: 3,
+            bars: vec![(0.5, GradeBand::Hard); BARS],
+            ..Default::default()
+        };
+        let names = |s: &ScreenView| s.fields.iter().map(|f| f.label).collect::<Vec<_>>();
+        for w in [121.0, 139.0, 156.0] {
+            let full = climb().height(w, 3);
+            let mut last = 4;
+            for room in (90..400).rev().map(|r| r as f32) {
+                let mut s = climb();
+                s.fit(w, room);
+                assert!(s.height(w, 3) <= room, "{w} in {room}: {s:?}");
+                let parts = s.fields.len() + usize::from(!s.bars.is_empty());
+                assert_eq!(parts == 4, room >= full, "{w} in {room}");
+                assert!(parts <= last);
+                last = parts;
+                if parts < 4 {
+                    assert_eq!(names(&s), ["To the top", "Top in"], "{w} in {room}");
+                }
+            }
+            assert_eq!(last, 2, "{w}: the profile left last");
+        }
+        // The desktop's three side by side: no row to save, the profile goes.
+        let mut s = climb();
+        s.fit(240.0, 100.0);
+        assert_eq!((s.fields.len(), s.bars.len()), (3, 0));
+        // Eight fields: whole rows from the end.
+        let all = || ScreenView {
+            fields: NaviValue::ALL[..8].iter().map(|v| field(*v)).collect(),
+            columns: 2,
+            ..Default::default()
+        };
+        for room in (90..400).map(|r| r as f32) {
+            let mut s = all();
+            s.fit(156.0, room);
+            assert!(
+                s.fields.len() % 2 == 0 && s.height(156.0, 8) <= room,
+                "{room}"
+            );
+            assert_eq!(s.fields[..], all().fields[..s.fields.len()]);
+        }
     }
 
     #[test]

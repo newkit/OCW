@@ -175,15 +175,22 @@ pub fn with_token(world: &World, server: &str, hello: Vec<u8>) -> Vec<u8> {
 }
 
 /// The hello for a link's room (spec 6.2 *Rooms*: `room=` of the link;
-/// none: the server's room `main`).
+/// none: the server's room `main`) and its start place (`at=`, spec 4.7.5
+/// *A start picked in a room*).
 pub fn with_room(link: &JoinLink, hello: Vec<u8>) -> Vec<u8> {
     use ocw_protocol::v1::client_message::Msg as C;
-    let Some(room) = &link.room else {
+    if link.room.is_none() && link.start.is_none() {
         return hello;
-    };
+    }
     match ocw_protocol::decode_client(&hello) {
         Ok(C::Hello(mut h)) => {
-            h.room = Some(room.clone());
+            if link.room.is_some() {
+                h.room.clone_from(&link.room);
+            }
+            h.start_at = link.start.map(|p| {
+                let (lat_deg, lon_deg) = p.lat_lon();
+                ocw_protocol::v1::PlaceOnEarth { lat_deg, lon_deg }
+            });
             ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(h)))
         }
         _ => hello,
@@ -195,6 +202,11 @@ pub fn room(world: &World) -> Option<String> {
     world
         .get_resource::<Rejoin>()
         .and_then(|r| r.link.as_ref()?.room.clone())
+}
+
+/// The link of the server the ride is on, if it is on one.
+pub fn link(world: &World) -> Option<&JoinLink> {
+    world.get_resource::<Rejoin>()?.link.as_ref()
 }
 
 /// The server the ride is on, for the console and the token list.
@@ -585,9 +597,24 @@ mod tests {
         assert_eq!(decode(&with_room(&link, hello.clone())).room, None);
         link.room = Some("sunday-ride".into());
         assert_eq!(
-            decode(&with_room(&link, hello)).room.as_deref(),
+            decode(&with_room(&link, hello.clone())).room.as_deref(),
             Some("sunday-ride")
         );
+        // And the place picked in it (spec 4.7.5 *A start picked in a
+        // room*), in `main` too.
+        link.start = ocw_protocol::join::LinkPlace::new(47.14, 9.52);
+        for l in [
+            link.clone(),
+            JoinLink {
+                room: None,
+                ..link.clone()
+            },
+        ] {
+            let h = decode(&with_room(&l, hello.clone()));
+            assert_eq!(h.room, l.room);
+            let p = h.start_at.unwrap();
+            assert!((p.lat_deg - 47.14).abs() < 1e-5 && (p.lon_deg - 9.52).abs() < 1e-5);
+        }
         assert_eq!(room(&world), None);
         joined_link(&mut world, &link);
         assert_eq!(room(&world).as_deref(), Some("sunday-ride"));

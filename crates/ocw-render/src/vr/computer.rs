@@ -39,16 +39,16 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::text::LineHeight;
 use ocw_map::style::{Palette, Shade};
-use ocw_world::GradeBand;
 use ocw_xr::computer::{self, BarMount, ComputerSetup, MIN_FONT_PX, Placement};
 
 use super::VR_LAYER;
 use super::computer_view::{self as cv, ComputerSource, ComputerView, Redraw, Urgent};
 use crate::RideView;
-use crate::hud::{LookAhead, Units, band_color};
+use crate::hud::{LookAhead, Units};
 use crate::hud_icons::HudIcons;
 use crate::navi_map::{MapViewer, NaviMapFrame, NaviMapLabels, NaviMapMaterial};
 use crate::navi_screens::{FieldSource, NaviScreens, NaviShown, RideTotals};
+use crate::navi_unit::{self, CELL, GROUND, LABEL, UnitPlace, VALUE};
 use crate::riders::{Avatar, AvatarRig};
 
 /// The model file (`ocw_assets::computer::FILE` without `.glb`).
@@ -108,9 +108,33 @@ struct ComputerUnit;
 #[derive(Component)]
 struct ComputerArm;
 
-/// The unit's lamps (the model's `computer_led` material).
+/// The seven lamps on the unit's housing (the model's `computer_led`
+/// slot, one mesh): each vertex has its lamp's colour ([`lamp_colors`]).
 #[derive(Resource)]
-struct LedMaterial(Handle<StandardMaterial>);
+struct LampMesh(Handle<Mesh>);
+
+/// The lamps' vertex colours: the same lights as in the screen's top row,
+/// from the rider's left. The lamps lie side by side along the unit's width
+/// with gaps between them, so a vertex's place across says its lamp.
+fn lamp_colors(mesh: &Mesh, lights: &navi_unit::Lights) -> Vec<[f32; 4]> {
+    let Some(at) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|a| a.as_float3())
+    else {
+        return Vec::new();
+    };
+    let (lo, hi) = at
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+    let n = navi_unit::LIGHTS;
+    at.iter()
+        .map(|p| {
+            let share = (p[0] - lo) / (hi - lo).max(1e-6);
+            let i = ((share * n as f32) as usize).min(n - 1);
+            LinearRgba::from(lights.color(i)).to_f32_array()
+        })
+        .collect()
+}
 
 /// Where the unit was placed (to redo it only on a change), and the
 /// layout's pixels per degree there.
@@ -132,9 +156,11 @@ struct ScreenMaterials {
     map: Option<Handle<NaviMapMaterial>>,
 }
 
-/// The map's arrow and compass.
+/// The map's arrow and compass, and the banner's arrow (drawn again for
+/// another turn).
 #[derive(Resource)]
 struct MapMarks {
+    turn: Handle<Image>,
     arrow: Handle<Image>,
     compass: Handle<Image>,
 }
@@ -168,12 +194,6 @@ pub fn plugin(app: &mut App) {
                 .before(bevy::transform::TransformSystems::Propagate),
         );
 }
-
-const BG: Color = Color::srgb(0.035, 0.05, 0.045);
-const CELL_BG: Color = Color::srgb(0.09, 0.115, 0.11);
-const TURN_DAY: Color = Color::srgb(0.05, 0.36, 0.25);
-const TURN_NIGHT: Color = Color::srgb(0.04, 0.20, 0.15);
-const LED_OFF: Color = Color::srgb(0.1, 0.12, 0.12);
 
 /// A text of the screen: on one line, no taller than its font.
 fn text(s: &str, px: f32, color: Color) -> impl Bundle + use<> {
@@ -254,8 +274,8 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
         ..default()
     };
     s.spawn(row(cv::TOP_H)).with_children(|r| {
-        r.spawn((text("", MIN_FONT_PX, cv::DIM), Slot::Title));
-        r.spawn((text("", MIN_FONT_PX, cv::FG), Slot::Clock));
+        r.spawn((text("", MIN_FONT_PX, LABEL), Slot::Title));
+        r.spawn((text("", MIN_FONT_PX, VALUE), Slot::Clock));
     });
     s.spawn(Node {
         justify_content: JustifyContent::Center,
@@ -264,14 +284,14 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
         ..row(cv::LED_H)
     })
     .with_children(|r| {
-        for i in 0..cv::LEDS {
+        for i in 0..navi_unit::LIGHTS {
             r.spawn((
                 Node {
                     width: px(70),
                     height: percent(100),
                     ..default()
                 },
-                BackgroundColor(LED_OFF),
+                BackgroundColor(navi_unit::LIGHT_OFF),
                 Slot::Led(i),
             ));
         }
@@ -284,7 +304,7 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
         Slot::StatusRow,
     ))
     .with_children(|r| {
-        r.spawn((text("", MIN_FONT_PX, cv::DIM), Slot::Status));
+        r.spawn((text("", MIN_FONT_PX, LABEL), Slot::Status));
     });
     s.spawn((
         Node {
@@ -301,12 +321,12 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
             ..default()
         };
         r.spawn(part()).with_children(|p| {
-            p.spawn((text("", 80.0, cv::FG), Slot::Speed));
-            p.spawn((text("", MIN_FONT_PX, cv::DIM), Slot::SpeedUnit));
+            p.spawn((text("", 80.0, VALUE), Slot::Speed));
+            p.spawn((text("", MIN_FONT_PX, LABEL), Slot::SpeedUnit));
         });
         r.spawn(part()).with_children(|p| {
-            p.spawn((text("", 80.0, cv::FG), Slot::Power));
-            p.spawn(text("W", MIN_FONT_PX, cv::DIM));
+            p.spawn((text("", 80.0, VALUE), Slot::Power));
+            p.spawn(text("W", MIN_FONT_PX, LABEL));
         });
     });
     s.spawn((
@@ -316,20 +336,22 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
             border_radius: BorderRadius::all(px(12)),
             ..row(cv::BANNER_H)
         },
-        BackgroundColor(TURN_DAY),
+        BackgroundColor(navi_unit::TURN_DAY),
         Slot::TurnRow,
     ))
     .with_children(|r| {
         r.spawn((
-            text("↑", cv::ARROW_FONT, Color::WHITE),
-            UiTransform::default(),
+            Node {
+                width: px(cv::ARROW_FONT),
+                height: px(cv::ARROW_FONT),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            ImageNode::default(),
             Slot::Arrow,
         ));
         r.spawn((text("", cv::DISTANCE_FONT, Color::WHITE), Slot::Distance));
-        r.spawn((
-            text("", MIN_FONT_PX, Color::srgb(0.86, 0.93, 0.89)),
-            Slot::Street,
-        ));
+        r.spawn((text("", MIN_FONT_PX, navi_unit::STREET), Slot::Street));
     });
     if let Some(map) = map {
         spawn_map(s, map);
@@ -394,7 +416,7 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
                     border_radius: BorderRadius::all(px(10)),
                     ..hidden()
                 },
-                BackgroundColor(CELL_BG),
+                BackgroundColor(CELL),
                 Slot::Cell(i),
             ))
             .with_children(|c| {
@@ -413,11 +435,11 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
                             flex_shrink: 0.0,
                             ..hidden()
                         },
-                        ImageNode::default().with_color(cv::DIM),
+                        ImageNode::default().with_color(LABEL),
                         UiTransform::default(),
                         Slot::CellIcon(i),
                     ));
-                    l.spawn((text("", MIN_FONT_PX, cv::DIM), Slot::CellLabel(i)));
+                    l.spawn((text("", MIN_FONT_PX, LABEL), Slot::CellLabel(i)));
                 });
                 c.spawn(Node {
                     align_items: AlignItems::Baseline,
@@ -425,8 +447,8 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
                     ..default()
                 })
                 .with_children(|v| {
-                    v.spawn((text("", 76.0, cv::FG), Slot::CellValue(i)));
-                    v.spawn((text("", MIN_FONT_PX, cv::DIM), Slot::CellUnit(i)));
+                    v.spawn((text("", 76.0, VALUE), Slot::CellValue(i)));
+                    v.spawn((text("", MIN_FONT_PX, LABEL), Slot::CellUnit(i)));
                 });
             });
         }
@@ -439,7 +461,7 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
                 flex_shrink: 0.0,
                 ..hidden()
             },
-            text("", MIN_FONT_PX, cv::FG),
+            text("", MIN_FONT_PX, VALUE),
             Slot::Line(i),
         ));
     }
@@ -507,7 +529,7 @@ fn spawn_map(s: &mut ChildSpawnerCommands<'_>, map: &Handle<NaviMapMaterial>) {
                     border_radius: BorderRadius::all(px(12)),
                     ..hidden()
                 },
-                text("", MIN_FONT_PX, cv::FG),
+                text("", MIN_FONT_PX, VALUE),
                 BackgroundColor(Color::NONE),
                 Slot::Name(i),
             ));
@@ -535,7 +557,7 @@ fn spawn_map(s: &mut ChildSpawnerCommands<'_>, map: &Handle<NaviMapMaterial>) {
                 bottom: px(10),
                 ..default()
             },
-            text("", MIN_FONT_PX, cv::FG),
+            text("", MIN_FONT_PX, VALUE),
             Slot::ScaleText,
         ));
         m.spawn((
@@ -544,7 +566,7 @@ fn spawn_map(s: &mut ChildSpawnerCommands<'_>, map: &Handle<NaviMapMaterial>) {
                 bottom: px(6),
                 ..on_map(100.0, 8.0)
             },
-            BackgroundColor(cv::FG),
+            BackgroundColor(VALUE),
             Slot::ScaleBar,
         ));
     });
@@ -582,7 +604,7 @@ fn setup(
             Camera {
                 order: -10,
                 is_active: false,
-                clear_color: ClearColorConfig::Custom(BG),
+                clear_color: ClearColorConfig::Custom(GROUND),
                 ..default()
             },
             RenderTarget::Image(image.clone().into()),
@@ -597,6 +619,7 @@ fn setup(
         })
     });
     let marks = MapMarks {
+        turn: images.add(crate::navi_map::turn_icon(0)),
         arrow: images.add(crate::navi_map::arrow_icon()),
         compass: images.add(crate::navi_map::compass_icon()),
     };
@@ -640,7 +663,7 @@ fn setup(
             if let Some(p) = m.position(ocw_assets::computer::SCREEN_ANCHOR) {
                 screen_at = p;
             }
-            for (mesh, slot, color) in meshes_of(m) {
+            for (mut mesh, slot, color) in meshes_of(m) {
                 let mut mat = StandardMaterial {
                     base_color: Color::srgba(color[0], color[1], color[2], color[3]),
                     perceptual_roughness: 0.5,
@@ -653,15 +676,21 @@ fn setup(
                 }
                 let is_led = slot == "computer_led";
                 if is_led {
-                    mat.emissive = LinearRgba::rgb(0.2, 0.9, 1.6);
+                    // Unlit like the screen: the same colours in the sun
+                    // and at night (a glow strong enough to see by day
+                    // washed them out).
+                    mat.base_color = Color::WHITE;
+                    mat.unlit = true;
+                    let off = lamp_colors(&mesh, &navi_unit::Lights::default());
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, off);
                 }
-                let h = materials.add(mat);
+                let mesh = meshes.add(mesh);
                 if is_led {
-                    led = Some(h.clone());
+                    led = Some(mesh.clone());
                 }
                 commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(h),
+                    Mesh3d(mesh),
+                    MeshMaterial3d(materials.add(mat)),
                     Transform::default(),
                     RenderLayers::layer(VR_LAYER),
                     bevy::light::NotShadowCaster,
@@ -672,7 +701,7 @@ fn setup(
         Err(e) => warn!("VR bike computer: no model ({e}); the screen only"),
     }
     if let Some(h) = led {
-        commands.insert_resource(LedMaterial(h));
+        commands.insert_resource(LampMesh(h));
     }
     // The live screen: unlit (it glows like a backlit display), over the
     // window, its picture's top toward the nose (−Z).
@@ -949,13 +978,14 @@ fn show_screen(
         Option<Res<RideTotals>>,
     ),
     (frame, labels): (Option<Res<NaviMapFrame>>, Option<Res<NaviMapLabels>>),
-    (icons, marks, led, screen_materials): (
+    (mut images, icons, marks, led, screen_materials): (
+        ResMut<Assets<Image>>,
         Option<Res<HudIcons>>,
         Option<Res<MapMarks>>,
-        Option<Res<LedMaterial>>,
+        Option<Res<LampMesh>>,
         Option<Res<ScreenMaterials>>,
     ),
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     map_materials: Option<ResMut<Assets<NaviMapMaterial>>>,
     mut cams: Query<&mut Camera, With<ScreenCamera>>,
     mut nodes: Query<SlotParts>,
@@ -1008,8 +1038,15 @@ fn show_screen(
                     .map(|(f, l)| (f, l.0.as_slice())),
             };
             let new = cv::computer_view(&from, &mut names);
-            let band = new.band;
-            let lamp = draws.0.view.as_ref().is_none_or(|v| v.band != band);
+            let old = draws.0.view.as_ref();
+            let lamps = old.is_none_or(|v| v.top.lights != new.top.lights);
+            let deg = |v: &ComputerView| v.turn.as_ref().map(|t| t.deg);
+            let turned = deg(&new).filter(|d| old.and_then(deg) != Some(*d));
+            if let (Some(deg), Some(m)) = (turned, &marks)
+                && let Some(mut i) = images.get_mut(&m.turn)
+            {
+                i.data = crate::navi_map::turn_icon(deg).data;
+            }
             if draws.0.take(new) {
                 let v = draws.0.view.as_ref().expect("taken");
                 let pictures = Pictures {
@@ -1026,12 +1063,13 @@ fn show_screen(
                     mat.base = f.base.clone();
                     mat.route = f.route.clone();
                 }
-                // The unit's lamp in the gradient's colour.
-                if lamp
+                // The housing's lamps show the same lights.
+                if lamps
                     && let Some(h) = led
-                    && let Some(mut m) = materials.get_mut(&h.0)
+                    && let Some(mut m) = meshes.get_mut(&h.0)
                 {
-                    m.emissive = LinearRgba::from(band_lit(band)) * 2.0;
+                    let c = lamp_colors(&m, &v.top.lights);
+                    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, c);
                 }
             }
         }
@@ -1042,10 +1080,6 @@ fn show_screen(
             c.is_active = on;
         }
     }
-}
-
-fn band_lit(band: Option<GradeBand>) -> Color {
-    band.map_or(Color::srgb(0.3, 0.3, 0.3), |b| band_color(b, false))
 }
 
 /// The banner now: the ride's message; else the open page's controls (the
@@ -1068,7 +1102,7 @@ fn banner(
         .as_ref()
         .or(view.app_message.as_ref())
         .or(view.strava_message.as_ref())
-        .map(|m| cv::fit(m, 40));
+        .map(|m| navi_unit::fit(m, 40));
     toast_text(shown_hint, ride)
 }
 
@@ -1132,14 +1166,10 @@ fn look_of(slot: Slot, v: &ComputerView, l: &cv::Layout, pictures: &Pictures) ->
         Color::srgb(0.08, 0.08, 0.1)
     };
     match slot {
-        Slot::Title => Look::text(&v.title),
-        Slot::Clock => Look::text(&v.clock),
+        Slot::Title => Look::text(&v.top.title),
+        Slot::Clock => Look::text(&v.top.clock),
         Slot::Led(i) => Look {
-            back: Some(if i < v.leds {
-                band_lit(v.band)
-            } else {
-                LED_OFF
-            }),
+            back: Some(v.top.lights.color(i)),
             ..default()
         },
         Slot::StatusRow => Look::on(v.status.is_some()),
@@ -1158,11 +1188,11 @@ fn look_of(slot: Slot, v: &ComputerView, l: &cv::Layout, pictures: &Pictures) ->
             }
         }
         Slot::TurnRow => Look {
-            back: Some(if v.night { TURN_NIGHT } else { TURN_DAY }),
+            back: Some(navi_unit::turn_ground(v.night)),
             ..Look::on(v.turn.is_some())
         },
         Slot::Arrow => Look {
-            turn_deg: v.turn.as_ref().map(|t| t.deg as f32),
+            image: pictures.marks.map(|p| p.turn.clone()),
             ..default()
         },
         Slot::Distance => {
@@ -1275,7 +1305,7 @@ fn look_of(slot: Slot, v: &ComputerView, l: &cv::Layout, pictures: &Pictures) ->
             None => Look::text(""),
         },
         Slot::CellUnit(i) => match body.cells.get(i).zip(l.cells.get(i)) {
-            Some((c, b)) if !b.unit_up => Look::text(&c.unit),
+            Some((c, b)) if b.unit == UnitPlace::Value => Look::text(&c.unit),
             _ => Look::text(""),
         },
         Slot::CellValue(i) => match body.cells.get(i).zip(l.cells.get(i)) {
@@ -1608,6 +1638,202 @@ mod tests {
         assert_eq!(slot_text(&mut app, Slot::Title), "");
         assert_eq!(slot_text(&mut app, Slot::CellValue(0)), "32.4");
         assert_eq!(slot_text(&mut app, Slot::CellValue(1)), "245");
+    }
+
+    /// The navi on the screen and the unit in VR are the same device (spec
+    /// 3.2 *One device*): as drawn, every screen, layout and value has the
+    /// same name, number and unit on both, and the same title, clock,
+    /// lights and colours.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one app, every screen
+    fn the_navi_and_the_unit_show_the_same() {
+        use crate::navi_config::{LAYOUTS, NaviValue};
+        use crate::navi_map::{NaviMapInfo, ShowMap};
+        use crate::navi_screens::{
+            Cell, CellLabel, CellUnit, CellValue, Light, NaviScreens, ScreenClock, ScreenTitle,
+            draw_screens, draw_top, spawn_panel, spawn_top, update_screens,
+        };
+        let mut view = crate::status_line::tests::full_view();
+        view.sky = Some(crate::sky::SkyView {
+            sky: ocw_sky::Sky::at(1_782_907_200_000, &ocw_sky::Zone::utc(), (47.1, 9.5), 0.0),
+            hud: String::new(),
+        });
+        view.rider_mass_kg = Some(70.0);
+        view.position = Some((47.1, 9.5, 1234.4));
+        view.climbing_m = Some(1049.0);
+        let mut app = app(view);
+        app.insert_resource(NaviMapInfo {
+            rect: Some([0.0, 0.0, 254.0, 350.0]),
+            map: [240.0, 264.0],
+            max_h: 600.0,
+            max_w: 400.0,
+            ..default()
+        })
+        .insert_resource(ShowMap(true))
+        .insert_resource(Units::Metric)
+        .add_systems(
+            Update,
+            (draw_screens, draw_top).chain().after(update_screens),
+        );
+        app.world_mut()
+            .commands()
+            .spawn(Node::default())
+            .with_children(|d| {
+                spawn_top(d);
+                spawn_panel(d);
+            });
+        run(&mut app, 2.0);
+        // "Speed km/h" + "32.4" and "Speed" + "32.4" + "km/h" read the same.
+        fn read(cells: Vec<(String, String, String)>) -> Vec<(String, String)> {
+            let one = |(name, value, unit): (String, String, String)| {
+                (format!("{name} {unit}").trim_end().to_string(), value)
+            };
+            cells.into_iter().map(one).collect()
+        }
+        fn on_screen(app: &mut App) -> Vec<(String, String)> {
+            let w = app.world_mut();
+            let mut on: Vec<usize> = w
+                .query::<(&Cell, &Node)>()
+                .iter(w)
+                .filter(|(_, n)| n.display == Display::Flex)
+                .map(|(c, _)| c.0)
+                .collect();
+            on.sort_unstable();
+            let mut q = w.query::<(
+                &Text,
+                Option<&CellLabel>,
+                Option<&CellValue>,
+                Option<&CellUnit>,
+            )>();
+            let mut cells = vec![(String::new(), String::new(), String::new()); on.len()];
+            for (t, l, v, u) in q.iter(w) {
+                let at = |i: usize| on.iter().position(|x| *x == i);
+                if let Some(i) = l.and_then(|l| at(l.0)) {
+                    cells[i].0 = t.0.clone();
+                }
+                if let Some(i) = v.and_then(|v| at(v.0)) {
+                    cells[i].1 = t.0.clone();
+                }
+                if let Some(i) = u.and_then(|u| at(u.0)) {
+                    cells[i].2 = t.0.clone();
+                }
+            }
+            read(cells)
+        }
+        fn in_vr(app: &mut App) -> Vec<(String, String)> {
+            let n = (0..cv::MAX_CELLS)
+                .filter(|i| {
+                    let w = app.world_mut();
+                    let mut q = w.query::<(&Slot, &Node)>();
+                    q.iter(w)
+                        .any(|(s, n)| *s == Slot::Cell(*i) && n.display == Display::Flex)
+                })
+                .count();
+            let cell = |app: &mut App, i| {
+                (
+                    slot_text(app, Slot::CellLabel(i)),
+                    slot_text(app, Slot::CellValue(i)),
+                    slot_text(app, Slot::CellUnit(i)),
+                )
+            };
+            read((0..n).map(|i| cell(app, i)).collect())
+        }
+        let check = |app: &mut App, what: &str| {
+            // Until the unit looked at the ride again.
+            run(app, 0.6);
+            let (screen, vr) = (on_screen(app), in_vr(app));
+            assert!(!vr.is_empty(), "{what}");
+            // With damage the unit has the rider's and the bike's condition
+            // as fields (the navi has the damage widget) and no room for the
+            // rain.
+            let damage = what.contains("damage");
+            let vr_fields = if damage { &vr[2..] } else { &vr[..] };
+            assert_eq!(&screen[..vr_fields.len()], vr_fields, "{what}");
+            if damage {
+                let v = app.world().resource::<RideView>();
+                let d = v.damage.as_ref().unwrap();
+                for (m, name, cell) in [(&d.rider, "Rider %", &vr[0]), (&d.bike, "Bike %", &vr[1])]
+                {
+                    assert_eq!(cell.0, name);
+                    assert_eq!(cell.1, format!("{}{}", m.status.icon(), m.pct));
+                }
+            } else {
+                assert_eq!(screen.len(), vr.len(), "{what}");
+            }
+            let title = slot_text(app, Slot::Title);
+            let clock = slot_text(app, Slot::Clock);
+            assert_eq!(clock, "☼ 12:00");
+            let w = app.world_mut();
+            let mut q = w.query::<(&Text, Has<ScreenTitle>, Has<ScreenClock>)>();
+            for (t, is_title, is_clock) in q.iter(w) {
+                if is_title {
+                    assert_eq!(t.0, title, "{what}");
+                }
+                if is_clock {
+                    assert_eq!(t.0, clock, "{what}");
+                }
+            }
+            let mut q = w.query::<(&Light, &BackgroundColor)>();
+            let mut lights: Vec<_> = q.iter(w).map(|(l, c)| (l.0, c.0)).collect();
+            lights.sort_by_key(|l| l.0);
+            let mut q = w.query::<(&Slot, &BackgroundColor)>();
+            let mut leds: Vec<_> = q
+                .iter(w)
+                .filter_map(|(s, c)| match s {
+                    Slot::Led(i) => Some((*i, c.0)),
+                    _ => None,
+                })
+                .collect();
+            leds.sort_by_key(|l| l.0);
+            assert_eq!(lights.len(), navi_unit::LIGHTS);
+            assert_eq!(lights, leds, "{what}");
+            // The seven lamps on the housing too, left to right (the model
+            // builds them in that order).
+            let mesh = w.resource::<LampMesh>().0.clone();
+            let mesh = w.resource::<Assets<Mesh>>().get(&mesh).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(lamps)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("the lamps have their colours");
+            };
+            assert_eq!(lamps.len() % navi_unit::LIGHTS, 0);
+            for (i, lamp) in lamps.chunks(lamps.len() / navi_unit::LIGHTS).enumerate() {
+                let want = LinearRgba::from(lights[i].1).to_f32_array();
+                assert!(lamp.iter().all(|c| *c == want), "{what}: lamp {i}");
+            }
+        };
+        for units in [Units::Metric, Units::Imperial] {
+            app.insert_resource(units);
+            // Every value there is, in every layout, on an own screen.
+            app.world_mut()
+                .resource_mut::<NaviScreens>()
+                .configure(|c| c.set_screens("own1, map, ride, climb, totals, status"))
+                .unwrap();
+            for n in LAYOUTS {
+                for from in (0..NaviValue::ALL.len()).step_by(n) {
+                    let words: Vec<&str> = (from..from + n)
+                        .map(|i| NaviValue::ALL[i % NaviValue::ALL.len()].word())
+                        .collect();
+                    let words = words.join(", ");
+                    let mut s = app.world_mut().resource_mut::<NaviScreens>();
+                    s.configure(|c| c.set_fields(NaviScreen::Own(1), &words))
+                        .unwrap();
+                    s.choose(NaviScreen::Own(1));
+                    check(&mut app, &format!("{units:?} own: {words}"));
+                }
+            }
+            for s in &NaviScreen::DEFAULT[1..] {
+                app.world_mut().resource_mut::<NaviScreens>().choose(*s);
+                let what = match s {
+                    NaviScreen::Status => "damage".to_string(),
+                    s => format!("{units:?} {s:?}"),
+                };
+                check(&mut app, &what);
+            }
+            let damage = app.world_mut().resource_mut::<RideView>().damage.take();
+            check(&mut app, "Status, nothing to hurt");
+            app.world_mut().resource_mut::<RideView>().damage = damage;
+        }
     }
 
     /// The status row says the voice call (spec 7.1.13): the panel's

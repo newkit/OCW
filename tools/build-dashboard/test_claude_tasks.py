@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import claude_tasks as ct  # noqa: E402
+import job_models as jm  # noqa: E402
 
 A = "aa822ba7b91d3a262"
 B = "a3b9cf0b40cbf0ccc"
@@ -300,6 +301,110 @@ class Cutover(unittest.TestCase):
             lines = ct.text_lines(tasks.status(self.MACHINES, 2, now=NOW), NOW)
         self.assertTrue(lines[0].startswith("Claude tasks: Not ready for the cutover"))
         self.assertTrue(any("still running: remote run on marge" in x for x in lines))
+
+
+def said(model, t="2026-11-15T12:00:00Z"):
+    """An assistant line as Claude Code writes it."""
+    return json.dumps({"parentUuid": "x", "message": {"model": model, "id": "m", "content": [
+        {"type": "tool_use", "name": "Agent", "input": {"model": "opus"}}]}, "type": "assistant", "timestamp": t},
+        separators=(",", ":")) + "\n"
+
+
+class JobModels(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.sub = self.root / "-h-OCW" / "s1" / "subagents"
+        self.sub.mkdir(parents=True)
+        self.now = 0.0
+        self.idx = jm.ModelIndex(self.root, clock=lambda: self.now)
+
+    def agent(self, aid, meta=None, lines=None):
+        if meta is not None:
+            (self.sub / ("agent-%s.meta.json" % aid)).write_text(json.dumps(meta))
+        if lines is not None:
+            (self.sub / ("agent-%s.jsonl" % aid)).write_text(lines)
+
+    def test_readable_names(self):
+        for raw, name in [("claude-opus-5-6", "Opus 5.6"), ("claude-sonnet-5-6", "Sonnet 5.6"),
+                          ("claude-fable-5-2", "Fable 5.2"), ("claude-haiku-5-5-20260101", "Haiku 5.5"),
+                          ("claude-opus-5", "Opus 5"), ("opus", "Opus"), ("claude-nova-1", "claude-nova-1"),
+                          ("inherit", None), ("<synthetic>", None), ("", None), (None, None)]:
+            self.assertEqual(jm.model_name(raw), name, raw)
+
+    def test_meta_transcript_both_neither(self):
+        self.agent(A, meta={"model": "opus"})
+        self.agent(B, lines=said("claude-sonnet-5-6"))
+        self.agent(C, meta={"model": "opus"}, lines=said("claude-opus-5-6"))
+        self.agent("a111111111111111f", meta={"model": "inherit"}, lines='{"type":"user"}\n')
+        self.assertEqual(self.idx.agent_model(A), "opus")
+        self.assertEqual(self.idx.agent_model(B[:8]), "claude-sonnet-5-6")
+        self.assertEqual(self.idx.agent_model(C), "claude-opus-5-6")
+        self.assertIsNone(self.idx.agent_model("a111111111111111f"))
+        self.assertIsNone(self.idx.agent_model("ffffffff"))
+        self.assertIsNone(self.idx.agent_model("dashboar"))
+
+    def test_a_changed_model_counts_and_only_new_bytes_are_read(self):
+        first = said("claude-sonnet-5-6") + said("<synthetic>")
+        self.agent(A, lines=first)
+        self.assertEqual(self.idx.agent_model(A), "claude-sonnet-5-6")
+        more = said("claude-opus-5-6")
+        with open(self.sub / ("agent-%s.jsonl" % A), "a") as f:
+            f.write(more + said("claude-fable-5-2")[:40])  # a line still being written
+        self.now += 10
+        self.assertEqual(self.idx.agent_model(A), "claude-opus-5-6")
+        self.assertEqual(self.idx.bytes_read, len(first) + len(more) + 40)
+        with open(self.sub / ("agent-%s.jsonl" % A), "a") as f:
+            f.write(said("claude-fable-5-2")[40:])
+        self.now += 10
+        self.assertEqual(self.idx.agent_model(A), "claude-fable-5-2")
+
+    def test_a_large_transcript_is_read_from_its_tail(self):
+        self.agent(A, lines=said("claude-opus-5-6") + ("x" * 999 + "\n") * 600 + said("claude-sonnet-5-6"))
+        self.assertEqual(self.idx.agent_model(A), "claude-sonnet-5-6")
+        self.assertLessEqual(self.idx.bytes_read, jm.TAIL + 1)
+
+    def test_a_short_id_of_two_agents_is_not_guessed(self):
+        self.agent("abcdef0000000000a", lines=said("claude-opus-5-6"))
+        self.agent("abcdef1111111111a", lines=said("claude-sonnet-5-6"))
+        self.assertIsNone(self.idx.agent_model("abcdef"))
+
+    def test_the_coordinator_model_at_the_jobs_start(self):
+        (self.root / "-h-OCW" / "s1.jsonl").write_text(
+            said("claude-opus-5-6", "2026-11-15T10:00:00.000Z") + said("claude-fable-5-2", "2026-11-15T11:00:00Z"))
+        at = lambda s: self.idx.coordinator_model(epoch(s))  # noqa: E731
+        self.assertEqual(at("2026-11-15T10:05:00Z"), "claude-opus-5-6")
+        self.assertEqual(at("2026-11-15T11:00:02Z"), "claude-fable-5-2")
+        self.assertIsNone(at("2026-11-15T09:00:00Z"))   # before the session
+        self.assertIsNone(at("2026-11-15T13:00:00Z"))   # silent for too long
+        # A second session with another model at the same time: unknown.
+        (self.root / "-h-OCW" / "s2.jsonl").write_text(said("claude-sonnet-5-6", "2026-11-15T10:01:00Z"))
+        self.assertIsNone(at("2026-11-15T10:05:00Z"))
+
+    def test_a_renamed_branch_finds_its_agent(self):
+        self.idx.set_worktrees([{"path": "~/OCW/.claude/worktrees/agent-" + A, "branch": "merge/x"},
+                                {"path": "~/OCW", "branch": "main"}, {"path": "~/OCW-rooms", "branch": "rooms"}])
+        self.assertEqual(self.idx.branch_agent("merge-x"), A)
+        self.assertEqual(self.idx.branch_agent("merge/x"), A)
+        self.assertIsNone(self.idx.branch_agent("rooms"))
+        self.assertIsNone(self.idx.branch_agent("main"))
+        self.assertIsNone(self.idx.branch_agent(None))
+
+    def test_the_tasks_carry_the_model(self):
+        log = self.root / "log"
+        write_log(log, EVENTS)
+        self.agent(A, lines=said("claude-opus-5-6"))
+        tasks = ct.ClaudeTasks(log, [], task_glob=str(self.root / "none"))
+        tasks.models = self.idx
+        tasks.refresh(NOW)
+        st = tasks.status([], now=NOW)
+        by_id = {t["id_short"]: t for t in st["running"] + st["recent"]}
+        self.assertEqual(by_id[A[:8]]["model"], "Opus 5.6")
+        self.assertEqual(by_id[A[:8]]["model_id"], "claude-opus-5-6")
+        self.assertNotIn("model", by_id[B[:8]])
+        lines = "\n".join(ct.text_lines(st, NOW))
+        self.assertIn("Realistic vegetation and crops – Opus 5.6, running", lines)
 
 
 if __name__ == "__main__":

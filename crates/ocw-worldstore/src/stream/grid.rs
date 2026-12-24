@@ -1380,17 +1380,39 @@ pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
     reach_m: f64,
     on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    open_lean_around(fetch, spec, params, keep, expect, &[at], reach_m, on_block).await
+}
+
+/// [`open_lean_at`] round several places (a shared ride's start and the
+/// place the rider picked, spec 4.7.5 *A start picked in a room*).
+#[allow(clippy::too_many_arguments)]
+pub async fn open_lean_around<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+    places: &[LeanAt],
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&BlockProgress),
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
     // An earth ride without a place: its start (spec 4.7.5 *E4c – built*).
-    let at = match (at, &version.earth) {
-        (LeanAt::Middle, Some(e)) => LeanAt::LatLon(e.start.0, e.start.1),
-        (a, _) => a,
-    };
-    let near = at.in_zone(&zone)?;
-    let want = blocks_near(&zone, near, reach_m)?;
+    let mut want = Vec::new();
+    for at in places {
+        let at = match (*at, &version.earth) {
+            (LeanAt::Middle, Some(e)) => LeanAt::LatLon(e.start.0, e.start.1),
+            (a, _) => a,
+        };
+        for i in blocks_near(&zone, at.in_zone(&zone)?, reach_m)? {
+            if !want.contains(&i) {
+                want.push(i);
+            }
+        }
+    }
     let mut done = BlockProgress::of(&zone, want.clone());
     on_block(&done);
     let lean = LeanZone {

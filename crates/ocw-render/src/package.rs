@@ -1103,6 +1103,7 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
             style: &style,
             dead_ends: &[],
             clip: None,
+            passages: None,
         },
     )
     .roads
@@ -1129,6 +1130,8 @@ pub fn tile_road_meshes(
     let dead_ends = pkg.graph.as_ref().map_or_else(Vec::new, |g| {
         crate::road_ends::tile_dead_ends(g, tile.key, f64::from(pkg.tile_size_m))
     });
+    let passages =
+        junctions.and_then(|pj| crate::passages::TilePassages::of_tile(pkg, pj, tile.key));
     let ctx = crate::road_mesh::RoadContext {
         colours,
         ground: &ground,
@@ -1136,6 +1139,7 @@ pub fn tile_road_meshes(
         style,
         dead_ends: &dead_ends,
         clip: None,
+        passages: passages.as_ref(),
     };
     let mut meshes = match (junctions, pkg.graph.as_ref()) {
         (Some(pj), Some(g)) => {
@@ -1172,6 +1176,7 @@ pub fn tile_road_meshes(
             meshes.roads.append(m.roads);
             meshes.overlays.append(m.overlays);
             meshes.far.append(m.far);
+            crate::road_mesh::open_joints(&mut meshes.roads, &open, &tile.roads, &ctx);
         }
     }
     meshes

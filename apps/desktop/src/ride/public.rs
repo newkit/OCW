@@ -61,9 +61,19 @@ impl Default for PublicFetcher {
     }
 }
 
-/// GET `url` (https, or http on this computer: a local test server's
-/// `--join-http`), at most [`public::MAX_JOIN_INFO_BYTES`].
+/// GET `url` ([`fetch_status`]); an answer that is not a 200 is an error.
 fn fetch_https(url: &str) -> Result<String, String> {
+    match fetch_status(url)? {
+        (200..=299, text) => Ok(text),
+        (status, _) => Err(format!(
+            "join info {url} not fetched: http status: {status}"
+        )),
+    }
+}
+
+/// GET `url` (https, or http on this computer: a local test server's
+/// `--join-http`): the status and at most [`public::MAX_JOIN_INFO_BYTES`].
+pub fn fetch_status(url: &str) -> Result<(u16, String), String> {
     use std::io::Read;
     if !url.starts_with("https://") && !public::valid_manifest_url(url) {
         return Err(format!("{url}: not an https:// URL"));
@@ -72,6 +82,7 @@ fn fetch_https(url: &str) -> Result<String, String> {
         .timeout_global(Some(std::time::Duration::from_secs(
             public::FETCH_TIMEOUT_S,
         )))
+        .http_status_as_error(false)
         .user_agent(concat!("OpenCyclingWorld/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
@@ -80,13 +91,14 @@ fn fetch_https(url: &str) -> Result<String, String> {
         .header("Cache-Control", "no-store")
         .call()
         .map_err(|e| format!("join info {url} not fetched: {e}"))?;
+    let status = resp.status().as_u16();
     let mut text = String::new();
     resp.into_body()
         .into_reader()
         .take(public::MAX_JOIN_INFO_BYTES)
         .read_to_string(&mut text)
         .map_err(|e| format!("join info {url}: {e}"))?;
-    Ok(text)
+    Ok((status, text))
 }
 
 /// What the background step found.
@@ -108,7 +120,59 @@ enum Outcome {
 
 /// The background step in progress.
 #[derive(Resource)]
-struct Task(Mutex<Receiver<Outcome>>);
+struct Task {
+    outcome: Mutex<Receiver<Outcome>>,
+    /// The join info asked: the server's, or its room's.
+    url: String,
+    /// The room and the place in it the rider picked.
+    pick: Option<Pick>,
+}
+
+/// A room of the public server and where to start in it (degrees; spec
+/// 3.2.1 *Riding with others at a place*).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    pub room: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Pick {
+    /// The room's link with the place in it.
+    fn link(&self, link: &str) -> Result<String, String> {
+        let mut l = ocw_protocol::join::JoinLink::parse(link)?;
+        if !ocw_client::menu::rooms::is_main(&self.room) {
+            l.room = Some(self.room.clone());
+        }
+        l.start = ocw_protocol::join::LinkPlace::new(self.lat, self.lon);
+        Ok(l.to_link())
+    }
+}
+
+/// How the join of a room went ([`start_room`]; `None`: under way).
+pub fn joined(world: &World) -> Option<Result<(), String>> {
+    use ocw_client::join::JoinState;
+    if world.contains_resource::<Task>() {
+        return None;
+    }
+    let info = &world.get_resource::<JoinUi>()?.info;
+    match info.public.as_ref().map(|p| &p.state) {
+        Some(PublicState::Failed(e)) => return Some(Err(e.clone())),
+        Some(PublicState::Missing { why, .. }) => return Some(Err(why.clone())),
+        _ => {}
+    }
+    match &info.flow.state {
+        JoinState::Connecting { .. } | JoinState::Loading { .. } => None,
+        JoinState::Joined { .. } => Some(Ok(())),
+        JoinState::Failed { why, .. } => Some(Err(why.message())),
+        JoinState::Idle => Some(Err("not joined".into())),
+    }
+}
+
+/// Joins `pick`'s room of the public server at its place (`room.join`).
+pub fn start_room(world: &mut World, pick: Pick) -> Result<String, String> {
+    start_with(world, false, Some(pick))
+}
 
 /// The public server's join info URL (`net.public_server`; without the
 /// settings – tests – the built-in default).
@@ -508,6 +572,10 @@ fn grid_stream(info: JoinInfo, root: String, plan: &JoinWorld) -> Outcome {
 
 /// `join public` / `join.public [--download]`.
 pub fn start(world: &mut World, download: bool) -> Result<String, String> {
+    start_with(world, download, None)
+}
+
+fn start_with(world: &mut World, download: bool, pick: Option<Pick>) -> Result<String, String> {
     let url = url(world).ok_or(
         "no public server: net.public_server is off (set net.public_server default to offer it again)",
     )?;
@@ -546,7 +614,11 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
         .get_resource::<Time>()
         .map_or(0, |t| t.elapsed_secs_f64() as u64);
     let (tx, rx) = channel();
-    let task_url = url.clone();
+    let task_url = pick.as_ref().map_or_else(
+        || url.clone(),
+        |p| ocw_client::room_wait::poll_url(&url, &p.room, None),
+    );
+    let asked = task_url.clone();
     std::thread::Builder::new()
         .name("ocw-public-join".into())
         .spawn(move || {
@@ -569,7 +641,11 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
             let _ = tx.send(outcome);
         })
         .map_err(|e| format!("cannot start: {e}"))?;
-    world.insert_resource(Task(Mutex::new(rx)));
+    world.insert_resource(Task {
+        outcome: Mutex::new(rx),
+        url: asked,
+        pick,
+    });
     let host = public::host_of(&url).to_owned();
     if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
         p.state = if download {
@@ -591,7 +667,7 @@ fn pump(world: &mut World) {
     let Some(task) = world.get_resource::<Task>() else {
         return;
     };
-    let got = task.0.lock().expect("not poisoned").try_recv();
+    let got = task.outcome.lock().expect("not poisoned").try_recv();
     let outcome = match got {
         Ok(Outcome::Progress(w, line)) => {
             if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
@@ -614,7 +690,9 @@ fn pump(world: &mut World) {
             Outcome::Failed("finding the public server stopped".into())
         }
     };
-    world.remove_resource::<Task>();
+    let Some(Task { url, pick, .. }) = world.remove_resource::<Task>() else {
+        return;
+    };
     let state = match outcome {
         Outcome::Join(_) | Outcome::Stream(..) => {
             if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
@@ -635,13 +713,16 @@ fn pump(world: &mut World) {
                 }
                 _ => unreachable!("matched above"),
             };
-            let msg = match ocw_ui::join::join_line(world, &info.link, "") {
+            let link = match &pick {
+                Some(p) => p.link(&info.link),
+                None => Ok(info.link.clone()),
+            };
+            let went = link.and_then(|l| ocw_ui::join::join_line(world, &l, ""));
+            let msg = match went {
                 Ok(m) => {
                     // A rejoin fetches this join info again (spec 6.2
                     // *Rejoin*: a new certificate after a restart).
-                    if let Some(u) = url(world) {
-                        crate::reconnect::joined_by_info(world, &u, &info);
-                    }
+                    crate::reconnect::joined_by_info(world, &url, &info);
                     m
                 }
                 Err(e) => {

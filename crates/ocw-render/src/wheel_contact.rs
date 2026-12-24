@@ -747,6 +747,7 @@ fn tyres_touch_the_junction_surface(
         style: &style,
         dead_ends: &[],
         clip: None,
+        passages: None,
     };
     let (mut centre, mut beside) = (0.0f32, 0.0f32);
     let pj = crate::junction_mesh::PackageJunctions::of_graph(&g, 1000.0);

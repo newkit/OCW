@@ -18,7 +18,7 @@ use ocw_client::menu::model::{Action, ItemKind, Page, Platform};
 use ocw_client::menu::pages::{self as sub, Activate};
 use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::menu::{MenuFit, MenuPointer, MenuPointerEvent, MenuTouch, MenuView};
-use ocw_render::navi_screens::NaviScreen;
+use ocw_render::navi_screens::{NaviScreen, NaviShown};
 
 use crate::menu::{MenuState, sub_rows};
 use ocw_render::vr::VrSession;
@@ -1577,13 +1577,39 @@ pub fn check_vr_computer(app: &mut App) -> Vec<String> {
         s.set(Input::LeftGrip, InputValue::Value(1.0));
         s.set(Input::RightGrip, InputValue::Value(1.0));
     };
-    // What the unit shows: its title and the fields' names.
+    // What the unit shows: its title and the fields' names. The navi on the
+    // screen is the same device: the same top row, fields and values.
+    let differ = std::cell::RefCell::new(Vec::new());
+    // (The unit is drawn at most four times a second, so a running value –
+    // the average speed – is the navi's again at its next picture.)
+    let difference = |app: &App| {
+        let v = app.world().resource::<ScreenDraws>().0.view.as_ref()?;
+        let navi = app.world().resource::<NaviShown>();
+        let texts: Vec<String> = v.body.cells.iter().map(|c| c.text()).collect();
+        (navi.screen.is_some() && (navi.top != v.top || navi.text != texts.join(" | "))).then(
+            || {
+                format!(
+                    "the navi {:?} {:?}, the unit {:?} {texts:?}",
+                    navi.top, navi.text, v.top
+                )
+            },
+        )
+    };
     let shows = |app: &mut App| {
         app.update();
         let v = app.world().resource::<ScreenDraws>().0.view.clone();
+        let mut other = difference(app);
+        for _ in 0..60 {
+            if other.is_none() {
+                break;
+            }
+            app.update();
+            other = difference(app);
+        }
+        differ.borrow_mut().extend(other);
         v.map_or((String::new(), Vec::new()), |v| {
             let names = v.body.cells.iter().map(|c| c.label.clone()).collect();
-            (v.title, names)
+            (v.top.title, names)
         })
     };
     let mut out = Vec::new();
@@ -1655,6 +1681,35 @@ pub fn check_vr_computer(app: &mut App) -> Vec<String> {
     check(app, "a grip in the menu", want[4]);
     vr_press(app, |s| s.set(Input::Menu, InputValue::Button(true)));
     check(app, "the menu closed", want[4]);
+    out.extend(differ.into_inner());
+    out.extend(check_clock(app));
+    out
+}
+
+/// The clock over the screens is the time of the place, on the navi and on
+/// the unit in VR: set with the time machine's `time`, it says that minute.
+/// Returns the problems.
+fn check_clock(app: &mut App) -> Vec<String> {
+    use ocw_render::vr::computer::ScreenDraws;
+    let mut out = Vec::new();
+    for (time, want) in [
+        ("14:00", "☼ 14:00"),
+        ("14:01", "☼ 14:01"),
+        ("23:30", "● 23:30"),
+    ] {
+        run(app, &format!("time 2026-07-01 {time}"), Permission::Admin);
+        for _ in 0..100 {
+            app.update();
+        }
+        let navi = app.world().resource::<NaviShown>().top.clock.clone();
+        let view = &app.world().resource::<ScreenDraws>().0.view;
+        let vr = view.as_ref().map(|v| v.top.clock.clone());
+        if navi != want || vr.as_deref() != Some(want) {
+            out.push(format!(
+                "at {time}: the navi says {navi:?}, the unit {vr:?}"
+            ));
+        }
+    }
     out
 }
 
@@ -1663,7 +1718,7 @@ pub fn check_vr_computer(app: &mut App) -> Vec<String> {
 /// the chosen fields, then the hidden navi. Returns the problems.
 pub fn check_navi(app: &mut App) -> Vec<String> {
     use ocw_render::navi_map::{NaviMapInfo, ShowMap};
-    use ocw_render::navi_screens::{NaviShown, update_screens};
+    use ocw_render::navi_screens::update_screens;
     // The walk's apps have no window: the navi's model runs as if there
     // were room for it.
     app.insert_resource(NaviMapInfo {
@@ -1732,6 +1787,15 @@ pub fn check_navi(app: &mut App) -> Vec<String> {
         let fields: Vec<&str> = shown.text.split(" | ").filter(|t| !t.is_empty()).collect();
         let fits = fields.len() == labels.len()
             && fields.iter().zip(labels).all(|(f, l)| f.starts_with(l));
+        // The row over the screen says which one it is.
+        let title = shown.top.title.clone();
+        let named = screen.map_or(title.is_empty(), |s| {
+            title.starts_with(&s.title().to_uppercase())
+                && title.contains(&format!("{}/3", n % 4 + 1))
+        });
+        if !named {
+            out.push(format!("N pressed {} times: the title {title:?}", n + 1));
+        }
         if shown.screen != screen || !fits {
             out.push(format!(
                 "N pressed {} times: {:?} with {fields:?}, not {screen:?} with {labels:?}",

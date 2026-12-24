@@ -43,6 +43,10 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+# The app's own empty config, data and activities (spec 11.4; the drive.sh
+# runs below name a config of their own each).
+. scripts/lib-test-folders.sh
+own_test_folders "$work/folders"
 
 [ -d "$SRC/$WORLD" ] || { echo "no published world $SRC/$WORLD" >&2; exit 2; }
 key=${OCW_PREVIEW_SIGNING_KEY:-$KEYS/web-preview-2026.key}

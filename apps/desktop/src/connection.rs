@@ -438,7 +438,9 @@ pub fn with_stepped_server<R>(world: &World, f: impl FnOnce(&mut SteppedServer) 
     }
 }
 
-/// The local servers' configuration with the place on the globe.
+/// The local servers' configuration with the place on the globe. A number
+/// in `OCW_AIR_SEED` gives every run the same simulated aircraft (pictures
+/// to compare, scripts/air-lights-scenes.toml); else each session has its own.
 fn local_config_at(
     args: &Args,
     start_m: f64,
@@ -449,6 +451,9 @@ fn local_config_at(
         bot_power,
         geo_origin: geo.map(|p| p.origin()),
         geo_projection: geo,
+        air_seed: std::env::var("OCW_AIR_SEED")
+            .ok()
+            .and_then(|v| v.trim().parse().ok()),
         ..ocw_server::local::local_config(args.bots, start_m)
     }
 }

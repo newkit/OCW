@@ -1,0 +1,9 @@
+# A street with a long name on the navi's banner ("Avenida del Mayorazgo de
+# Franchy", La Orotava): the device stays as wide as its map (spec 3.2 *One
+# device*).
+#   scripts/grid-world-shots.sh ocw-two-pass/tenerife-main-20261221/site 47932 --list scripts/two-pass/shots/navi-long-street.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:long-street-map:40:fay:--free-ride --start=-848.4,-11643.8 --power 200 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 0.6=time+2026-06-10+17:30 --at 3=hud.navi+map
+shot:long-street-ride:40:gus:--free-ride --start=-848.4,-11643.8 --power 200 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 0.6=time+2026-06-10+17:30 --at 3=hud.navi+ride
+shot:long-street-up:40:bea:--free-ride --start=-848.4,-11643.8 --power 200 --window 430x932 --at 0.5=set+display.navi_auto+off --at 0.6=time+2026-06-10+17:30 --at 3=hud.navi+map
+shot:long-street-side:40:cy:--free-ride --start=-848.4,-11643.8 --power 200 --window 932x430 --at 0.5=set+display.navi_auto+off --at 0.6=time+2026-06-10+17:30 --at 3=hud.navi+map

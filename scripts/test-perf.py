@@ -211,14 +211,22 @@ def result_name(name, close="auto"):
     return name if close == "auto" else f"{name}-close-{close}"
 
 
+def own_folders(work):
+    """The run's own empty config, data and activities folder under `work`:
+    never the account's settings, rides and photos (spec 11.4)."""
+    dirs = {"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
+            "OCW_ACTIVITIES_DIR": os.path.join(work, "Activities", "OCW")}
+    for d in dirs.values():
+        os.makedirs(d)
+    return dirs
+
+
 def run_app(a, args, log_path, timeout, riders=None):
     """Runs the app once on the chosen display; its exit code."""
     env = dict(os.environ)
     work = tempfile.mkdtemp(prefix="ocw-perf-")
-    env.update({"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
-                "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"), "WGPU_BACKEND": "vulkan"})
-    os.makedirs(env["OCW_CONFIG_DIR"])
-    os.makedirs(env["OCW_DATA_DIR"])
+    env.update({**own_folders(work), "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"),
+                "WGPU_BACKEND": "vulkan"})
     if riders:
         with open(os.path.join(env["OCW_CONFIG_DIR"], "riders.toml"), "w") as f:
             f.write(riders)

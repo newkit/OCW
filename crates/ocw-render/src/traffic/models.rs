@@ -1739,6 +1739,7 @@ mod tests {
                 style: &style,
                 dead_ends: &[],
                 clip: None,
+                passages: None,
             },
         )
         .roads;

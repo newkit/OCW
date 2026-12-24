@@ -18,6 +18,9 @@ Every successful `shot`/`video` run is also archived in the git-ignored
 with one row per run in `test-output/index.md` (date, commit, mode, window
 system, app arguments, links). `OCW_TEST_OUTPUT=DIR` changes the folder,
 `OCW_TEST_OUTPUT=off` disables it. CI uploads `test-output/` as an artifact.
+Every run has its own empty config, data and activities folder unless you name
+one (`OCW_CONFIG_DIR`, `OCW_DATA_DIR`, `OCW_ACTIVITIES_DIR`, `OCW_HOME`): never
+the account's own (`scripts/lib-test-folders.sh`, spec 11.4).
 `OCW_FEATURES=voice` builds the app with extra cargo features (voice needs
 `CC=clang-21 CXX=clang++-21` on Linux, spec §7).
 Every run shows the FPS counter (top right: the real, wall-clock render rate,

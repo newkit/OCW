@@ -114,7 +114,8 @@ ram_gb = 8
 display = "wayland"
 notes = "Reference machine for the §3.1.1 spike (close to the §15 minimum spec)."
 
-# A big headless Linux builder with everything on a large disk and a slow link to deb.
+# A big headless Linux builder with everything on a large disk and a slow link to deb
+# (like ct5000: repo_path on the large disk, heavy, no_gpu, slow_link).
 # [[machine]]
 # name = "linux-big"
 # os = "linux"
@@ -127,6 +128,7 @@ notes = "Reference machine for the §3.1.1 spike (close to the §15 minimum spec
 # display = "headless"
 # slow_link = true
 # heavy = true
+# no_gpu = true
 
 [[machine]]
 name = "windows"

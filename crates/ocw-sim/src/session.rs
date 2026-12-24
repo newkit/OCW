@@ -2010,6 +2010,65 @@ impl Session {
         true
     }
 
+    /// Starts a client rider at the road nearest `p` (x, z) instead of the
+    /// ride's start (spec 4.7.5 *A start picked in a room*): standing on
+    /// the riding line, heading the way the road allows, a ghost for the
+    /// first seconds as every joining rider. Only in a free ride, not in an
+    /// event, not as a unicorn, and only with a road within `reach_m`.
+    pub fn start_rider_at(&mut self, id: RiderId, p: [f64; 2], reach_m: f64) -> Result<(), String> {
+        let r = self.riders.get(&id).ok_or("no such rider")?;
+        if r.control != Control::Client {
+            return Err("only riders choose their start".into());
+        }
+        if r.god.is_some() {
+            return Err("land the unicorn first".into());
+        }
+        if self.in_event(id) {
+            return Err("everyone in an event starts at its start".into());
+        }
+        let Some((net, _)) = self.free.as_ref().filter(|_| self.plan.is_none()) else {
+            return Err("everyone on a route starts at its start".into());
+        };
+        if !(p[0].is_finite() && p[1].is_finite()) {
+            return Err("not a place".into());
+        }
+        let far = || format!("no road within {:.0} km", reach_m / 1000.0);
+        let (edge, offset, forward) = net.start_near(p).ok_or_else(far)?;
+        let q = net.geometry(edge).point_at(offset);
+        if (q[0] - p[0]).hypot(q[2] - p[1]) > reach_m {
+            return Err(far());
+        }
+        let net = net.clone();
+        let tick = self.tick;
+        let r = self.riders.get_mut(&id).expect("checked");
+        let next = r.path.as_ref().map_or(0, RidePath::next_index);
+        let d = r.state.distance;
+        let mut path = RidePath::start(net, edge, offset, forward, d, next);
+        path.extend(d, &mut |j| j.default);
+        let line = ride::line(&path, d);
+        let (steering, avoid) = start_steering(Control::Client, false, 0.0, line);
+        r.state = RiderState {
+            distance: d,
+            lateral_offset: line,
+            ..Default::default()
+        };
+        r.line_m = line;
+        r.steering = steering;
+        r.avoid = avoid;
+        r.path = Some(path);
+        r.path_reset = true;
+        r.path_changed = None;
+        r.route_left = None;
+        r.turns.clear();
+        r.last_u_turn_s = None;
+        r.off_road = None;
+        r.crash = None;
+        r.bump = None;
+        r.joined_tick = tick;
+        r.solid = false;
+        Ok(())
+    }
+
     /// Puts rider `id` on the road graph from the terrain (spec §14 Phase
     /// 13A, [`crate::offroad::road_join`]): a new path from the join along
     /// the travel, the rider where they were beside the centre line.

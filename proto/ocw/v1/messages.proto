@@ -62,7 +62,19 @@ message Heartbeat {}
 // standing, in the first free place of the start formation, on a new path
 // (RiderUpdate.restarts counts up), and answers with a DevCommandResult
 // (refused during an event the rider rides in, or as a unicorn).
-message RideRestart {}
+message RideRestart {
+  // Where to restart instead (World -> Where to ride: a place picked for
+  // the room ridden now, spec 3.2.1 *Riding with others at a place*): as
+  // Hello.start_at. Only to servers whose Welcome.starts_at_place is set;
+  // an older server restarts at its start.
+  PlaceOnEarth start_at = 1;
+}
+
+// A place in degrees (WGS 84).
+message PlaceOnEarth {
+  double lat_deg = 1;
+  double lon_deg = 2;
+}
 
 // The rider's *Live traffic data* (spec 14 Phase 18, 18A, 18D, T13; Q5):
 // sent when `traffic.live_road` changes, and again after every Welcome
@@ -725,6 +737,13 @@ message Hello {
   // and no vehicles from a server that opened only the blocks around its
   // start.
   bool traffic_edge_ids = 20;
+  // Where the rider wants to start in a free ride (a place picked in World
+  // -> Where to ride, spec 3.2.1 *Riding with others at a place*): the
+  // server puts the rider on the road nearest it when one is within 3 km
+  // and the place within the room's bound (4.7.5 W5 (c)), else at the
+  // ride's start. Absent (every older client): the ride's start. An older
+  // server ignores it.
+  PlaceOnEarth start_at = 21;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1738,6 +1757,10 @@ message Welcome {
   // The server's side of the connection asks a silent path at a steady
   // pace (as Hello.probes_silent_path). False from older servers.
   bool probes_silent_path = 37;
+  // The server starts a rider at the place they name (Hello.start_at,
+  // RideRestart.start_at): a free ride on the globe. False from older
+  // servers.
+  bool starts_at_place = 38;
 }
 
 enum ClockMode {
@@ -1782,6 +1805,9 @@ message Reject {
   // The hello's name is held by another rider on this server (4N Q8 /
   // Q22: names are unique, no suffixes): choose another and join again.
   bool name_taken = 3;
+  // The room has its most riders (`ocw-server --max-riders`): ride alone or
+  // in another room, or try again later.
+  bool full = 4;
 }
 
 message DevCommandResult {

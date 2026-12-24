@@ -7,6 +7,8 @@
 use bevy::prelude::*;
 use bevy::text::Justify;
 
+use crate::hud::RideKeys;
+use crate::touch_hud::TouchHud;
 use crate::{JunctionView, RideView};
 
 pub struct JunctionPlugin;
@@ -232,7 +234,7 @@ pub fn fan_geometry_beside(window: Vec2, ui_scale: f32, left: Option<Rect>) -> F
 }
 
 #[derive(Component)]
-struct Overlay;
+pub(crate) struct Overlay;
 
 #[derive(Component)]
 struct Fan;
@@ -241,11 +243,37 @@ struct Fan;
 struct Label;
 
 /// The exit keys above the fan (spec 3.2.5: "Del/Q  < exit >  PgDn/E").
-#[derive(Component)]
-struct KeyHint;
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct KeyHint;
 
 #[derive(Component)]
 struct NoticeText;
+
+/// The exit keys over the fan now: "" where the rider steers by touch or
+/// has no keyboard in use ([`TouchHud::key_hints`]; a tap on an arrow
+/// chooses it).
+pub fn exit_keys<'a>(keys: Option<&'a RideKeys>, touch: Option<&TouchHud>) -> &'a str {
+    match keys {
+        _ if touch.is_some_and(|t| !t.key_hints()) => "",
+        Some(k) => &k.junction,
+        None => crate::hud::JUNCTION_KEYS,
+    }
+}
+
+/// The exit keys' font and their gap to the fan (UI px).
+const HINT_FONT: f32 = 14.0;
+const HINT_GAP: f32 = 2.0;
+
+/// The height the exit keys `text` take over the fan (UI px; 0: none):
+/// the navi above the fan keeps clear of it on a phone
+/// ([`crate::navi_map::fit_map_compact`]).
+pub fn hint_height(text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let wide = text.chars().count() as f32 * HINT_FONT * crate::navi_unit::EM;
+    HINT_GAP + (wide / WIDTH).ceil() * HINT_FONT * 1.2
+}
 
 /// The notice's box (hidden while there is no notice).
 #[derive(Component)]
@@ -330,14 +358,14 @@ fn spawn_overlay(mut commands: Commands) {
                     position_type: PositionType::Absolute,
                     left: px(0),
                     width: px(WIDTH),
-                    bottom: px(HEIGHT + 2.0),
+                    bottom: px(HEIGHT + HINT_GAP),
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
                 children![(
                     Text::new(""),
                     TextFont {
-                        font_size: 14.0.into(),
+                        font_size: HINT_FONT.into(),
                         ..default()
                     },
                     TextColor(Color::srgba(0.95, 0.95, 0.95, 0.85)),
@@ -571,8 +599,8 @@ fn update_overlay(
     mut hint_text: HintText,
     mut shown: Local<Option<Vec<FanArrow>>>,
     hud: Option<Res<crate::hud::ShowHud>>,
-    keys: Option<Res<crate::hud::RideKeys>>,
-    touch: Option<Res<crate::touch_hud::TouchHud>>,
+    keys: Option<Res<RideKeys>>,
+    touch: Option<Res<TouchHud>>,
 ) {
     let (Ok(mut vis), Ok(fan)) = (overlay.single_mut(), fan.single()) else {
         return;
@@ -592,13 +620,11 @@ fn update_overlay(
         }
     }
     if let Ok(mut t) = hint_text.single_mut() {
-        // Not once locked (nothing to choose), nor while the touch hints
-        // show (a tap on an arrow chooses it).
-        let touching = touch.is_some_and(|t| t.shown);
-        let hint = match (&keys, j.locked || touching) {
-            (_, true) => String::new(),
-            (Some(k), false) => k.junction.clone(),
-            (None, false) => crate::hud::JUNCTION_KEYS.to_string(),
+        // Not once locked (nothing to choose).
+        let hint = if j.locked {
+            String::new()
+        } else {
+            exit_keys(keys.as_deref(), touch.as_deref()).to_string()
         };
         if t.0 != hint {
             t.0 = hint;

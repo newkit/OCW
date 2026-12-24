@@ -22,6 +22,11 @@ if [ -z "$app" ]; then
   app=target/debug/ocw-desktop
 fi
 status=0
+# The app's own empty config, data and activities (spec 11.4).
+folders=$(mktemp -d)
+trap 'rm -rf "$folders"' EXIT
+. scripts/lib-test-folders.sh
+own_test_folders "$folders"
 timeout "${OCW_RELAUNCH_TIMEOUT:-1500}" xvfb-run -a -s "-screen 0 1280x720x24" \
   env -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan "WGPU_ADAPTER_NAME=${WGPU_ADAPTER_NAME:-llvmpipe}" \
   "RUST_LOG=${RUST_LOG:-info,wgpu=warn,naga=warn}" \

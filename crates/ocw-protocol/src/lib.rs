@@ -1699,7 +1699,27 @@ pub fn route_edges_from_wire(m: &v1::RouteEdges) -> Result<ocw_world::GraphRoute
 /// Restart the ride at the session's start place (spec 6.1 *Restart on a
 /// server*; only to servers whose `Welcome.ride_restart` is set).
 pub fn ride_restart() -> v1::ClientMessage {
-    client_message(v1::client_message::Msg::Restart(v1::RideRestart {}))
+    client_message(v1::client_message::Msg::Restart(v1::RideRestart {
+        start_at: None,
+    }))
+}
+
+/// What a server says when it did not start a rider at the place they
+/// named (a `DevCommandResult` that is not ok): one of these, then why.
+pub const NOT_MOVED: &str = "not moved: ";
+pub const STARTS_AT_START: &str = "you start at the ride's start: ";
+
+/// Whether `message` is one of them.
+pub fn is_place_note(message: &str) -> bool {
+    message.starts_with(NOT_MOVED) || message.starts_with(STARTS_AT_START)
+}
+
+/// A Restart at a place (degrees; spec 4.7.5 *A start picked in a room*;
+/// only to servers whose `Welcome.starts_at_place` is set).
+pub fn ride_restart_at(lat_deg: f64, lon_deg: f64) -> v1::ClientMessage {
+    client_message(v1::client_message::Msg::Restart(v1::RideRestart {
+        start_at: Some(v1::PlaceOnEarth { lat_deg, lon_deg }),
+    }))
 }
 
 /// The world clock message for session time `t` (s).

@@ -196,6 +196,7 @@ fn ctx<'a>(
         style,
         dead_ends: &[],
         clip: None,
+        passages: None,
     }
 }
 

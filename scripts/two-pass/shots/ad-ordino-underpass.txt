@@ -1,0 +1,20 @@
+# Andorra, Ordino: Cami de Santa Bàrbara (OSM way 24493526, tunnel=yes, 16 m) under the Travessia d'Ordino beside a
+# roundabout (spec 4.8.6 *Rule: a way under a road stays open*): from the east and the west at rider height, from above, close up
+# from below and beside, and rides through:
+#   scripts/grid-world-shots.sh ocw-two-pass/andorra-2pass/site 47893 --list scripts/two-pass/shots/ad-ordino-underpass.txt
+# The stills are taken from a fixed camera (camera.path: X Y Z HEADING PITCH), nothing stands in front of the opening.
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:east:16:cy:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5412+1289.1+-1527+290+-3 --at 2=camera.path+key+-5412+1289.1+-1527+290+-3 --at 2.5=camera.path+play+--seconds+600
+shot:west:16:dee:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5455+1285.3+-1543+111+2 --at 2=camera.path+key+-5455+1285.3+-1543+111+2 --at 2.5=camera.path+play+--seconds+600
+shot:above:16:bea:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5431+1316+-1509+0+-50 --at 2=camera.path+key+-5431+1316+-1509+0+-50 --at 2.5=camera.path+play+--seconds+600
+shot:oblique:16:eli:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5405+1297.5+-1519+295+-15 --at 2=camera.path+key+-5405+1297.5+-1519+295+-15 --at 2.5=camera.path+play+--seconds+600
+shot:east-close:16:cy:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5418+1287.6+-1529.5+290+-25 --at 2=camera.path+key+-5418+1287.6+-1529.5+290+-25 --at 2.5=camera.path+play+--seconds+600
+shot:west-side:16:bea:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-5452+1290+-1536+100+-12 --at 2=camera.path+key+-5452+1290+-1536+100+-12 --at 2.5=camera.path+play+--seconds+600
+# The free ride's own direction on way 24493528 is west, away from the opening: the ride from the west turns round first
+# (rider.gps in the log says where it heads).
+video:ride-from-west:26:fay:--free-ride --start -5460,-1544 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.7=ride.uturn --at 0.6=rider.gps --at 3=rider.gps --at 8=rider.gps --at 12=rider.gps --at 18=rider.gps
+video:ride-from-east:16:gus:--free-ride --start -5413,-1525 --power 60 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.6=rider.gps --at 3=rider.gps --at 8=rider.gps --at 12=rider.gps --at 18=rider.gps
+# A second place: way 24374064 (secondary, tunnel=yes, 187 m, open for 16 m in the middle) under way 122383863; before, that road's
+# retaining wall stood right across it.
+shot:second:16:gus:--free-ride --start -9829,-4316.6 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-9797.2+1592.1+-4311.3+112+0 --at 2=camera.path+key+-9797.2+1592.1+-4311.3+112+0 --at 2.5=camera.path+play+--seconds+600
+video:second-ride:16:ada:--free-ride --start -9829,-4316.6 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.6=rider.gps --at 3=rider.gps --at 8=rider.gps --at 12=rider.gps

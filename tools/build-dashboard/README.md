@@ -39,6 +39,8 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.31.0 | 2026-12-24 | **Jobs and agents show the Claude model they run with** (spec 11.2.1): a small label ("Opus 5.6") on every agent of the Claude tasks and on every running or waiting job of an agent's checkout or of the main checkout; `model` / `model_id` in `/api/status`, the model in `--once`; nothing where it is not known. The unit is unchanged. |
+| 1.30.0 | 2026-12-23 | **Work landed on `realism` counts as finished in the cleanup, and a fast-filling disk gets its emergency pass sooner** (spec 11.2 *Disk – one rule set*): a branch contained in `main` or `realism` on origin (`OCW_GC_INTEGRATION_BRANCHES`) is merged, the reason names the branch, the integration branches are never finished and a branch without commits of its own stays protected; above 90 % the janitor's next pass of a machine comes after 10 minutes instead of an hour when the last pass saw 90 % or less or freed something. The unit is unchanged. |
 | 1.29.0 | 2026-12-22 | **The janitor also clears the `target/` of loose checkouts** (spec 11.2 *Disk – one rule set*): folders `remote.sh` made next to the main checkout under another name (`swipe-before-HEAD`, `main-tree-HEAD`), which no inventory listed (54 GB on leela, 140 GB on marge). Proof is the folder's `.ocw-sync/` and no `.git`; only the `target/` goes, after 24 h idle (`OCW_GC_LOOSE_IDLE_H`; 1 h on a full disk), never while a task or a process uses it, checked twice on the machine. `remote-gc.sh --selftest` shows the rule on a scratch folder | no |
 | 1.28.2 | 2026-12-22 | **The size cap covers `<repo>-HEAD` and works on Windows** (spec 11.2 *Warm checkouts stay small*): a `target/` above `OCW_GC_WARM_MAX_GB` (80 GB) in the release / deploy checkout goes once it was idle for `OCW_GC_TARGET_IDLE_H`; the Windows deletion script no longer refuses the `target/` of the fixed checkouts (Win11Builder's disk ran full with 168 GB in `OCW-HEAD/target`) | no |
 | 1.28.1 | 2026-12-21 | **The merge queue notes each landed merge for the Windows catch-up**: the batch called `windows-catchup.sh add` with its tip, the spec-only landing commit, which `add` skipped as "changes no Rust code" (and the exit code was dropped), so `pending.txt` stayed empty; now every landed branch's merge commit is noted and a failing `add` is an event `catchup-failed` (`scripts/merge_queue.py`). | no |
@@ -318,6 +320,33 @@ the coordinator thread; git at most every 2 min.
 - The cutover check of the coordinator's move (`docs/MIGRATE-DEB-USER.md`) is
   still in `/api/status` (`claude_tasks.cutover`) but no longer on the page
   (1.4.1; the move is done).
+
+## Models
+
+`job_models.py`: which Claude model each agent and job runs with, as a small
+label on the page ("Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"; an
+unknown id as it is), `model` / `model_id` in `/api/status` and in `--once`.
+
+- **An agent** (a Claude task; a job in its checkout): `message.model` of the
+  latest assistant line of its transcript
+  (`~/.claude/projects/*OCW*/*/subagents/agent-<id>.jsonl`), else the
+  `model` of its `agent-<id>.meta.json` (an alias like `opus` shows as
+  "Opus"; `inherit` as nothing). A short id that fits two agents: nothing.
+- **A job's agent:** the agent worktree that has the job's branch (the remote
+  checkout is named after it), or the agent id in the checkout's name. A
+  branch checked out elsewhere (the merge queue's batches, a removed
+  worktree) and `--no-coordinator` (no worktree list): nothing.
+- **A job of the main checkout** (the coordinator's): the model of the main
+  session's last line at or before the job's start, at most 30 min before it;
+  two sessions with different models in that time: nothing. A run started in
+  the main checkout by something else while a session is active gets the
+  session's model too.
+- Other checkouts (nightly, …) and main-checkout processes without a start:
+  nothing.
+- **Reading:** an agent's transcript from its last 256 KiB on first sight,
+  then only what was appended, stat'ed at most every 5 s; the main sessions'
+  lines come from the dashboard's transcript reader (`--once`: their last
+  4 MiB). `--no-context` turns it off.
 
 ## Agents on the coordinator
 

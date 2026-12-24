@@ -19,6 +19,9 @@ export SCCACHE_DIR=${SCCACHE_DIR:-$real_home/.cache/sccache}
 export PATH=$CARGO_HOME/bin:$PATH
 export OCW_AUDIO=off
 unset OCW_HOME OCW_CONFIG_DIR OCW_DATA_DIR OCW_ACTIVITIES_DIR
+# These runs are about where the app finds its folders: a scratch HOME
+# instead of folders of their own (scripts/lib-test-folders.sh).
+export OCW_TEST_FOLDERS=home
 drive=.claude/skills/run-ocw/drive.sh
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 

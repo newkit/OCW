@@ -2185,7 +2185,9 @@ Look down at the **bike computer** on the out-front mount ahead of the bar:
 it has the **navi's screens** – Map, Ride, Climb, Totals, Status and your own
 ones, with the fields, the order and the automatic switching of *Settings →
 Display → HUD → Navi screens* – with the clock, the next turn, speed and power
-always there and the messages over the bottom. **A short press of the left
+always there and the messages over the bottom. It is the same device as the
+navi on the screen, which has the clock and the gradient's lights at its top
+too. **A short press of the left
 grip shows the next screen**, after the last one only speed, power and the
 elevation profile, then the first again. *Settings → Display → HUD → VR
 headset → Bike computer size / tilt* (`vr computer size 275`, `vr computer

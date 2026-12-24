@@ -8,10 +8,12 @@
 //!   [`MIN_PX`] pixels big – an airliner at cruise is a lit dot with its
 //!   trail, not nothing; no new textures (the WebGL 2 budget, the iPhone's
 //!   memory).
-//! - **Lights:** the navigation lights (red left, green right, white
-//!   tail), the red beacon and the white strobes flash at dusk and at
-//!   night as glowing dots of a few pixels, the balloon's burner when it
-//!   fires.
+//! - **Lights** ([`crate::air_lights`]): the steady position lights (red
+//!   left, green right, white tail) from dusk on, the flashing red beacon
+//!   and white strobes day and night, as faint or bright as their candela
+//!   at that distance: all of them one mesh of soft points. The lamp
+//!   lenses on the model go on and off with them; the balloon's burner is
+//!   a dot when it fires.
 //! - **Moving parts:** propellers and rotors spin with the aircraft's
 //!   rotor speed; an airliner's gear is down near the ground only.
 //! - **Contrails:** one ribbon mesh for all trails, facing the camera,
@@ -37,6 +39,7 @@ use ocw_sim::air::upper::Contrail;
 use ocw_sim::air::{AirKind, AircraftNow, Heard};
 
 use crate::RideView;
+use crate::air_lights::{self, Cover, Eye, Glow, Lamp, LampSpot};
 use crate::camera::FollowCamera;
 
 /// What the sky's aircraft are this frame (written by the client, spec
@@ -58,7 +61,7 @@ pub struct AirView {
 
 /// Never smaller than this on the screen (px).
 pub const MIN_PX: f32 = 3.0;
-/// The light dots' size on the screen (px).
+/// The size on the screen (px) of the UFO's lights and a balloon's burner.
 pub const DOT_PX: f32 = 2.2;
 
 /// How much an aircraft of `size_m` is enlarged at `dist` m with `focal`
@@ -99,7 +102,7 @@ impl Plugin for AircraftPlugin {
             .init_resource::<Planes>()
             .add_systems(
                 PostUpdate,
-                (sync_aircraft, contrails)
+                (sync_aircraft, air_glows, contrails)
                     .chain()
                     .before(TransformSystems::Propagate),
             )
@@ -195,60 +198,14 @@ fn update_credit(
     }
 }
 
-/// A lamp of an aircraft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Lamp {
-    Red,
-    Green,
-    White,
-    Beacon,
-    Strobe,
-    Burner,
-}
-
-impl Lamp {
-    fn of(name: &str) -> Option<Self> {
-        Some(match name {
-            "light_nav_l" => Self::Red,
-            "light_nav_r" => Self::Green,
-            "light_tail" => Self::White,
-            "light_beacon" => Self::Beacon,
-            n if n.starts_with("light_strobe") => Self::Strobe,
-            "light_burner" => Self::Burner,
-            _ => return None,
-        })
-    }
-
-    fn color(self) -> LinearRgba {
-        match self {
-            Self::Red | Self::Beacon => LinearRgba::rgb(30.0, 1.0, 0.6),
-            Self::Green => LinearRgba::rgb(0.8, 24.0, 4.0),
-            Self::White | Self::Strobe => LinearRgba::rgb(24.0, 24.0, 22.0),
-            Self::Burner => LinearRgba::rgb(40.0, 16.0, 3.0),
-        }
-    }
-
-    /// On at time `t` (s): the beacon 1 Hz, strobes a double flash every
-    /// 1.2 s, the rest steady.
-    fn lit(self, t: f64, phase: f64) -> bool {
-        let t = t + phase;
-        match self {
-            Self::Beacon => (t * 1.0).fract() < 0.12,
-            Self::Strobe => {
-                let f = (t / 1.2).fract();
-                f < 0.04 || (0.1..0.14).contains(&f)
-            }
-            _ => true,
-        }
-    }
-}
-
 /// A mesh part with its slot colour.
 #[derive(Clone)]
 struct Part {
     mesh: Handle<Mesh>,
     slot: String,
     color: [f32; 4],
+    /// A lamp's lens: on and off with its light.
+    lamp: Option<Lamp>,
 }
 
 /// A spinning part: its pivot in the model and its axis.
@@ -367,7 +324,7 @@ struct KindModel {
     far: Vec<Part>,
     gear: Vec<Leg>,
     spinners: Vec<Spinner>,
-    lamps: Vec<(Vec3, Lamp)>,
+    lamps: Vec<LampSpot>,
     /// The model's largest extent (m).
     size_m: f32,
 }
@@ -377,8 +334,10 @@ struct AirModels {
     /// By model id ([`AircraftNow::model_id`]).
     kinds: HashMap<&'static str, KindModel>,
     materials: HashMap<(String, [u32; 4], bool), Handle<StandardMaterial>>,
-    dot: Option<Handle<Mesh>>,
-    dots: HashMap<Lamp, Handle<StandardMaterial>>,
+    /// The burner's dot.
+    dot: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    /// The lights' points.
+    glow: Option<Handle<Mesh>>,
     trail: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
 }
 
@@ -386,6 +345,7 @@ struct AirModels {
 struct Planes {
     roots: HashMap<u64, Entity>,
     trail: Option<Entity>,
+    glow: Option<Entity>,
 }
 
 #[derive(Component)]
@@ -468,12 +428,29 @@ fn disc_material(alpha: f32) -> StandardMaterial {
     }
 }
 
+/// A balloon's burner as a dot.
 #[derive(Component)]
 struct Dot {
-    lamp: Lamp,
     owner: u64,
     at: Vec3,
 }
+
+/// A lamp's lens on the model, with its material off and on.
+#[derive(Component)]
+struct Lens {
+    lamp: Lamp,
+    owner: u64,
+    off: Handle<StandardMaterial>,
+    on: Handle<StandardMaterial>,
+}
+
+/// About the size of a lens (m): farther than this shows on a pixel only
+/// the light's point is drawn.
+const LENS_M: f32 = 0.2;
+
+/// The mesh of all aircraft's lights.
+#[derive(Component)]
+struct LightGlow;
 
 #[derive(Component)]
 struct TrailRibbon;
@@ -602,8 +579,13 @@ fn kind_model(id: &str, model: &Model, meshes: &mut Assets<Mesh>) -> KindModel {
     for (i, n) in model.nodes.iter().enumerate() {
         let far = lod.is_some_and(|l| model.is_below(i, l));
         if !far && let Some(l) = Lamp::of(&n.name) {
-            let p = model.world(i).translation;
-            out.lamps.push((Vec3::from(p), l));
+            let at = Vec3::from(model.world(i).translation);
+            let cover = match l {
+                Lamp::Strobe if at.x < -0.5 => Cover::Left,
+                Lamp::Strobe if at.x > 0.5 => Cover::Right,
+                _ => Cover::All,
+            };
+            out.lamps.push(LampSpot { at, lamp: l, cover });
         }
         if n.primitives.is_empty() {
             continue;
@@ -628,12 +610,19 @@ fn kind_model(id: &str, model: &Model, meshes: &mut Assets<Mesh>) -> KindModel {
             }
             _ => world,
         };
+        let lamp = Lamp::of(&n.name);
         for p in &n.primitives {
             let mat = &model.materials[p.material];
+            let lens = ocw_assets::slots::LIGHTS.contains(&mat.name.as_str());
+            if lens && far {
+                // Smaller than a pixel there: the light's point is enough.
+                continue;
+            }
             let part = Part {
                 mesh: meshes.add(mesh_of(p, xf, shade)),
                 slot: mat.name.clone(),
                 color: mat.color,
+                lamp: lamp.filter(|_| lens),
             };
             match &group {
                 Group::Body => out.near.push(part),
@@ -659,6 +648,7 @@ fn kind_model(id: &str, model: &Model, meshes: &mut Assets<Mesh>) -> KindModel {
     if let Some((lo, hi)) = model.near_bounds() {
         out.size_m = (hi - lo).max_element().max(1.0);
     }
+    add_lights(id, model, lod, &mut out.lamps);
     for (k, s) in spinners.iter_mut().enumerate() {
         if radius[k] > 0.1 {
             let cone = if s.axis == Vec3::Y { 0.05 } else { 0.0 };
@@ -671,6 +661,79 @@ fn kind_model(id: &str, model: &Model, meshes: &mut Assets<Mesh>) -> KindModel {
         .collect();
     out.gear = legs.into_iter().filter(|l| !l.parts.is_empty()).collect();
     out
+}
+
+/// The height of a triangle where the vertical line through `at` (a little
+/// off the model's middle, where its edges run) meets it.
+fn height_in([a, b, c]: [Vec3; 3], at: Vec3) -> Option<f32> {
+    let p = Vec2::new(at.x + 0.013, at.z + 0.017);
+    let [a2, b2, c2] = [a, b, c].map(|v| Vec2::new(v.x, v.z));
+    let area = (b2 - a2).perp_dot(c2 - a2);
+    if area.abs() < 1.0e-6 {
+        return None;
+    }
+    let u = (b2 - p).perp_dot(c2 - p) / area;
+    let v = (c2 - p).perp_dot(a2 - p) / area;
+    let w = 1.0 - u - v;
+    (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some(u * a.y + v * b.y + w * c.y)
+}
+
+/// The lights the model file has no lens for: the beacon's twin on the
+/// belly of an airliner or a helicopter (its one on the top hides behind
+/// the fuselage from the ground), a small plane's strobes at its wing tips
+/// and a helicopter's at its tail.
+fn add_lights(id: &str, model: &Model, lod: Option<usize>, lamps: &mut Vec<LampSpot>) {
+    let at = |lamps: &[LampSpot], l| lamps.iter().find(|s| s.lamp == l).map(|s| s.at);
+    let small = id.contains("plane-");
+    if !small && let Some(b) = lamps.iter_mut().find(|s| s.lamp == Lamp::Beacon) {
+        b.cover = Cover::Top;
+        let top = b.at;
+        // Straight down through the fuselage (no gear, no far model).
+        let mut low = top.y;
+        for (i, n) in model.nodes.iter().enumerate() {
+            if lod.is_some_and(|l| model.is_below(i, l))
+                || model.under_named(i, |s| s.starts_with("gear_"))
+            {
+                continue;
+            }
+            let w = model.world(i);
+            for p in &n.primitives {
+                let at = |k: u32| w.transform_point3(Vec3::from(p.positions[k as usize]));
+                for t in p.indices.as_chunks::<3>().0 {
+                    if let Some(y) = height_in([at(t[0]), at(t[1]), at(t[2])], top) {
+                        low = low.min(y);
+                    }
+                }
+            }
+        }
+        lamps.push(LampSpot {
+            at: Vec3::new(top.x, low - 0.1, top.z),
+            lamp: Lamp::Beacon,
+            cover: Cover::Belly,
+        });
+    }
+    if at(lamps, Lamp::Strobe).is_some() {
+        return;
+    }
+    if small {
+        for (tip, cover) in [(Lamp::Red, Cover::Left), (Lamp::Green, Cover::Right)] {
+            if let Some(at) = at(lamps, tip) {
+                lamps.push(LampSpot {
+                    at,
+                    lamp: Lamp::Strobe,
+                    cover,
+                });
+            }
+        }
+    } else if id.contains("helicopter")
+        && let Some(tail) = at(lamps, Lamp::White)
+    {
+        lamps.push(LampSpot {
+            at: tail + Vec3::Y * 0.25,
+            lamp: Lamp::Strobe,
+            cover: Cover::All,
+        });
+    }
 }
 
 /// A made-up airline's or owner's colour (no real company).
@@ -699,9 +762,9 @@ fn material(
     materials: &mut Assets<StandardMaterial>,
     slot: &str,
     color: [f32; 4],
+    lit: bool,
 ) -> Handle<StandardMaterial> {
-    let lamp = ocw_assets::slots::LIGHTS.contains(&slot);
-    let key = (slot.to_string(), color.map(f32::to_bits), lamp);
+    let key = (slot.to_string(), color.map(f32::to_bits), lit);
     models
         .materials
         .entry(key)
@@ -712,7 +775,7 @@ fn material(
                 base_color: base,
                 metallic: s.map_or(0.0, |s| s.metallic),
                 perceptual_roughness: s.map_or(0.6, |s| s.roughness),
-                emissive: if lamp {
+                emissive: if lit {
                     base.to_linear() * 3.0
                 } else {
                     LinearRgba::BLACK
@@ -738,29 +801,19 @@ fn ensure_models(
             models.kinds.insert(id, kind_model(id, &m, meshes));
         }
     }
-    models.dot = Some(meshes.add(Sphere::new(1.0).mesh().ico(1).expect("ico sphere")));
-    for l in [
-        Lamp::Red,
-        Lamp::Green,
-        Lamp::White,
-        Lamp::Beacon,
-        Lamp::Strobe,
-        Lamp::Burner,
-    ] {
-        let h = materials.add(dot_material(l));
-        models.dots.insert(l, h);
-    }
+    models.dot = Some((
+        meshes.add(Sphere::new(1.0).mesh().ico(1).expect("ico sphere")),
+        materials.add(burner_material()),
+    ));
 }
 
-/// A light dot's material: unlit, so it draws its base colour – which
-/// must be the lamp's bright colour (HDR, for the bloom), not black (the
-/// dots were dark until v6.96: an unlit material ignores its emissive);
-/// the emissive for the lit paths.
-fn dot_material(l: Lamp) -> StandardMaterial {
-    let c = l.color();
+/// The burner's dot: unlit, so it draws its base colour – which must be
+/// the bright one (the dots were dark until v6.96: an unlit material
+/// ignores its emissive).
+fn burner_material() -> StandardMaterial {
+    let [r, g, b] = Lamp::Burner.rgb();
     StandardMaterial {
-        base_color: Color::linear_rgb(c.red / 4.0, c.green / 4.0, c.blue / 4.0),
-        emissive: c,
+        base_color: Color::linear_rgb(10.0 * r, 10.0 * g, 10.0 * b),
         unlit: true,
         fog_enabled: false,
         ..default()
@@ -840,10 +893,25 @@ fn sync_aircraft(
             Without<Dot>,
         ),
     >,
-    mut dots: Query<
-        (&Dot, &mut Transform, &mut Visibility),
-        (Without<Plane>, Without<Spin>, Without<GearPart>),
-    >,
+    (mut dots, mut lenses): (
+        Query<
+            (&Dot, &mut Transform, &mut Visibility),
+            (Without<Plane>, Without<Spin>, Without<GearPart>),
+        >,
+        Query<
+            (
+                &Lens,
+                &mut MeshMaterial3d<StandardMaterial>,
+                &mut Visibility,
+            ),
+            (
+                Without<Dot>,
+                Without<GearPart>,
+                Without<Blades>,
+                Without<Disc>,
+            ),
+        >,
+    ),
 ) {
     let list = view.air.as_ref().map_or(&[][..], |a| &a.aircraft[..]);
     // Gone: despawn.
@@ -862,15 +930,11 @@ fn sync_aircraft(
     let Some((eye, focal)) = eye_and_focal(&cams) else {
         return;
     };
-    let sun = view
-        .sky
-        .as_ref()
-        .map_or(30.0, |s| s.sky.sun.elevation_deg as f32);
-    let night = sun < 6.0;
-    let t = time.elapsed_secs_f64();
+    let dark = position_lights_on(&view);
+    let (t, frame) = (time.elapsed_secs_f64(), time.delta_secs_f64());
     let mut info: HashMap<u64, (&AircraftNow, f32)> = HashMap::new();
     for a in list {
-        let pos = Vec3::new(a.pos[0] as f32, a.pos[1] as f32, a.pos[2] as f32);
+        let pos = place(a);
         let km = models
             .kinds
             .get(a.model_id())
@@ -918,16 +982,28 @@ fn sync_aircraft(
             .collect();
         let mut part = |commands: &mut Commands, p: &Part, range: &VisibilityRange| {
             let c = paint(a.kind, &p.slot, p.color, a.look);
-            let m = material(&mut models, &mut materials, &p.slot, c);
-            commands
-                .spawn((
-                    Mesh3d(p.mesh.clone()),
-                    MeshMaterial3d(m),
-                    Transform::default(),
-                    range.clone(),
-                    NotShadowCaster,
-                ))
-                .id()
+            let off = material(&mut models, &mut materials, &p.slot, c, false);
+            let mut e = commands.spawn((
+                Mesh3d(p.mesh.clone()),
+                MeshMaterial3d(off.clone()),
+                Transform::default(),
+                range.clone(),
+                NotShadowCaster,
+            ));
+            if let Some(lamp) = p.lamp {
+                let on = material(&mut models, &mut materials, &p.slot, c, true);
+                let owner = a.id;
+                e.insert((
+                    Visibility::default(),
+                    Lens {
+                        lamp,
+                        owner,
+                        off,
+                        on,
+                    },
+                ));
+            }
+            e.id()
         };
         for p in &km.near {
             kids.push(part(&mut commands, p, &near_range));
@@ -1016,21 +1092,19 @@ fn sync_aircraft(
                 );
             }
         }
-        let dot_mesh = models.dot.clone().expect("dot mesh");
-        for (at, lamp) in &km.lamps {
-            let mat = models.dots.get(lamp).cloned().expect("dot material");
+        let (dot_mesh, dot_mat) = models.dot.clone().expect("dot");
+        for l in km.lamps.iter().filter(|l| l.lamp == Lamp::Burner) {
             kids.push(
                 commands
                     .spawn((
                         Mesh3d(dot_mesh.clone()),
-                        MeshMaterial3d(mat),
-                        Transform::from_translation(*at).with_scale(Vec3::splat(0.4)),
+                        MeshMaterial3d(dot_mat.clone()),
+                        Transform::from_translation(l.at).with_scale(Vec3::splat(0.4)),
                         Visibility::Hidden,
                         NotShadowCaster,
                         Dot {
-                            lamp: *lamp,
                             owner: a.id,
-                            at: *at,
+                            at: l.at,
                         },
                     ))
                     .id(),
@@ -1094,26 +1168,239 @@ fn sync_aircraft(
         let Some((a, scale)) = info.get(&d.owner) else {
             continue;
         };
-        let pos = Vec3::new(a.pos[0] as f32, a.pos[1] as f32, a.pos[2] as f32);
-        let phase = (a.id % 1000) as f64 / 997.0;
-        let on = match d.lamp {
-            Lamp::Burner => a.burner,
-            l => {
-                night
-                    && l.lit(t, phase)
-                    && !(a.kind == AirKind::Glider || a.kind == AirKind::Balloon)
-            }
-        };
-        vis.set_if_neq(if on {
+        vis.set_if_neq(if a.burner {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
-        if on {
-            let dist = eye.distance(pos).max(1.0);
-            let r = (DOT_PX * dist / focal).max(if d.lamp == Lamp::Burner { 0.8 } else { 0.25 });
+        if a.burner {
+            let r = (DOT_PX * eye.distance(place(a)).max(1.0) / focal).max(0.8);
             *tf = Transform::from_translation(d.at).with_scale(Vec3::splat(r / scale));
         }
+    }
+    for (l, mut mat, mut vis) in &mut lenses {
+        let Some((a, _)) = info.get(&l.owner) else {
+            continue;
+        };
+        let on = match l.lamp {
+            Lamp::Burner => a.burner,
+            lamp => lamp_share(lamp, a, dark, t, frame) > 0.0,
+        };
+        let want = if on { &l.on } else { &l.off };
+        if mat.0 != *want {
+            mat.0 = want.clone();
+        }
+        let big = l.lamp == Lamp::Burner || LENS_M * focal >= eye.distance(place(a));
+        vis.set_if_neq(if big {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Where an aircraft is.
+fn place(a: &AircraftNow) -> Vec3 {
+    Vec3::new(a.pos[0] as f32, a.pos[1] as f32, a.pos[2] as f32)
+}
+
+/// Whether the position lights are on: from dusk to dawn.
+fn position_lights_on(view: &RideView) -> bool {
+    view.sky
+        .as_ref()
+        .is_some_and(|s| s.sky.sun.elevation_deg < 6.0)
+}
+
+/// The share of the frame's time (`frame` s up to `t`) `lamp` of aircraft
+/// `a` is on: the beacon and the strobes flash day and night, the position
+/// lights are steady when it is `dark`.
+fn lamp_share(lamp: Lamp, a: &AircraftNow, dark: bool, t: f64, frame: f64) -> f32 {
+    match air_lights::blink(lamp, a.model_id(), a.id) {
+        Some(b) => b.share(t, frame),
+        None => (dark && lamp != Lamp::Burner) as u8 as f32,
+    }
+}
+
+/// What the lights of the sky's aircraft are seen by.
+struct Air<'a> {
+    eye: Vec3,
+    /// Pixels per radian.
+    focal: f32,
+    sight: Eye,
+    visibility_m: f32,
+    /// The base (scene height, m) and cover of a cloud layer.
+    clouds: Option<(f32, f32)>,
+    dark: bool,
+    t: f64,
+    frame: f64,
+    kinds: &'a HashMap<&'static str, KindModel>,
+}
+
+impl Air<'_> {
+    /// The points of aircraft `a`, drawn at `tf`.
+    fn glows(&self, a: &AircraftNow, tf: &Transform, out: &mut Vec<Glow>) {
+        let Some(km) = self.kinds.get(a.model_id()) else {
+            return;
+        };
+        for l in km.lamps.iter().filter(|l| l.lamp != Lamp::Burner) {
+            let share = lamp_share(l.lamp, a, self.dark, self.t, self.frame);
+            if share <= 0.0 {
+                continue;
+            }
+            let at = tf.transform_point(l.at);
+            let to_eye = self.eye - at;
+            let dist = to_eye.length().max(1.0);
+            let cd = air_lights::intensity_cd(
+                l,
+                a.kind == AirKind::Helicopter,
+                tf.rotation.inverse() * to_eye,
+            );
+            if cd <= 0.0 {
+                continue;
+            }
+            let through =
+                air_lights::transmission(at, self.eye, self.visibility_m) * self.cloud_gap(at.y);
+            let mag = air_lights::magnitude(cd, dist, through);
+            let blink = air_lights::blink(l.lamp, a.model_id(), a.id);
+            let flash = blink.as_ref().map(|b| (b, share));
+            let Some(p) = air_lights::shown(l.lamp, mag, self.sight, flash) else {
+                continue;
+            };
+            let radius_m = p.radius_px * dist / self.focal;
+            // In front of its lens, so that the wing it stands on does not
+            // cut it; what is really before it still hides it.
+            let toward = (radius_m + 0.3).min(0.5 * dist);
+            out.push(Glow {
+                at: at + to_eye / dist * toward,
+                radius_m,
+                rgb: l.lamp.rgb().map(|c| c * p.value),
+                glare: p.glare(),
+            });
+        }
+    }
+
+    /// The share of the light a cloud layer between the eye and height `y`
+    /// lets through: nothing when it is overcast.
+    fn cloud_gap(&self, y: f32) -> f32 {
+        match self.clouds {
+            Some((base, cover)) if (self.eye.y < base) != (y < base) => {
+                1.0 - ((cover - 0.6) / 0.35).clamp(0.0, 1.0)
+            }
+            _ => 1.0,
+        }
+    }
+}
+
+/// The lights of all aircraft in one mesh, rebuilt every frame: one draw
+/// call, whatever flies.
+#[allow(clippy::too_many_arguments)]
+fn air_glows(
+    mut commands: Commands,
+    time: Res<Time>,
+    view: Res<RideView>,
+    pollution: Option<Res<crate::night_sky::LightPollution>>,
+    clouds: Option<Res<crate::weather::clouds::CloudState>>,
+    mut models: ResMut<AirModels>,
+    mut planes: ResMut<Planes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    cams: Query<(&Camera, &GlobalTransform, &Projection), With<FollowCamera>>,
+    exposure: Query<&bevy::camera::Exposure, With<FollowCamera>>,
+    roots: Query<&Transform, With<Plane>>,
+    mut drawn: Query<&mut Visibility, With<LightGlow>>,
+) {
+    let list = view.air.as_ref().map_or(&[][..], |a| &a.aircraft[..]);
+    let mut glows = Vec::new();
+    let mut facing = Quat::IDENTITY;
+    if let Some((eye, focal)) = eye_and_focal(&cams).filter(|_| !list.is_empty()) {
+        facing = cams.iter().next().map_or(facing, |c| c.1.rotation());
+        let sky = view.sky.as_ref().map(|s| &s.sky);
+        let (limit, ev100) = sky.map_or((-4.5, ocw_sky::light::DAY_EV100), |s| {
+            let limit = ocw_sky::night::limiting_magnitude(
+                s.sun.elevation_deg,
+                s.moon.elevation_deg,
+                s.moon.illuminated,
+                pollution.map_or(0.0, |p| f64::from(p.0)),
+            );
+            (limit, s.light.ev100)
+        });
+        let weather = view.weather.as_ref().map(|w| &w.state);
+        let ground = clouds.and_then(|c| c.ground_y);
+        let air = Air {
+            eye,
+            focal,
+            sight: Eye {
+                limit,
+                ev100: exposure.iter().next().map_or(ev100, |e| e.ev100),
+            },
+            visibility_m: weather
+                .map_or(ocw_weather::state::CLEAR_VISIBILITY_M, |w| w.visibility_m()),
+            clouds: weather.and_then(|w| {
+                let base = ground? + crate::weather::clouds::layer_shape(w).0;
+                // Ice clouds are thin.
+                (w.cloud_type != ocw_weather::CloudType::Cirrus).then_some((base, w.cloud_cover))
+            }),
+            dark: position_lights_on(&view),
+            t: time.elapsed_secs_f64(),
+            frame: time.delta_secs_f64(),
+            kinds: &models.kinds,
+        };
+        for a in list {
+            if let Some(tf) = planes.roots.get(&a.id).and_then(|e| roots.get(*e).ok()) {
+                air.glows(a, tf, &mut glows);
+            }
+        }
+    }
+    if let Some(mut v) = planes.glow.and_then(|e| drawn.get_mut(e).ok()) {
+        v.set_if_neq(if glows.is_empty() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+    if glows.is_empty() {
+        return;
+    }
+    let (pos, col, idx) = air_lights::glow_mesh(&glows, facing);
+    let n = pos.len();
+    let handle = models
+        .glow
+        .get_or_insert_with(|| {
+            meshes.add(Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            ))
+        })
+        .clone();
+    if let Some(mut m) = meshes.get_mut(&handle) {
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; n]);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+        m.insert_indices(Indices::U32(idx));
+    }
+    if planes.glow.is_none() {
+        let material = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            cull_mode: None,
+            double_sided: true,
+            fog_enabled: false,
+            ..default()
+        });
+        planes.glow = Some(
+            commands
+                .spawn((
+                    Mesh3d(handle),
+                    MeshMaterial3d(material),
+                    Transform::default(),
+                    NoFrustumCulling,
+                    NotShadowCaster,
+                    LightGlow,
+                    Visibility::default(),
+                ))
+                .id(),
+        );
     }
 }
 
@@ -1322,30 +1609,13 @@ mod tests {
         );
     }
 
-    /// The light dots are bright: an unlit material draws its base colour
-    /// only, so that must be the lamp's colour, far above 1 (HDR) in its
-    /// main channel – they were black dots until v6.96.
+    /// The burner's dot is bright: an unlit material draws its base
+    /// colour only – it was black until v6.96.
     #[test]
-    fn the_light_dots_are_bright() {
-        for l in [
-            Lamp::Red,
-            Lamp::Green,
-            Lamp::White,
-            Lamp::Beacon,
-            Lamp::Strobe,
-            Lamp::Burner,
-        ] {
-            let m = dot_material(l);
-            assert!(m.unlit);
-            let b = m.base_color.to_linear();
-            let max = b.red.max(b.green).max(b.blue);
-            assert!(max >= 5.0, "{l:?}: base {b:?}");
-            assert!(m.emissive.red.max(m.emissive.green).max(m.emissive.blue) >= 20.0);
-        }
-        let red = dot_material(Lamp::Red).base_color.to_linear();
-        assert!(red.red > 10.0 * red.green, "red stays red");
-        let green = dot_material(Lamp::Green).base_color.to_linear();
-        assert!(green.green > 5.0 * green.red, "green stays green");
+    fn the_burners_dot_is_bright() {
+        let m = burner_material();
+        assert!(m.unlit);
+        assert!(m.base_color.to_linear().red >= 5.0);
     }
 
     use ocw_sim::air::Mission;
@@ -1415,12 +1685,7 @@ mod tests {
     }
 
     #[test]
-    fn lamps_flash_and_the_budget_follows_the_quality() {
-        assert!(Lamp::Red.lit(0.5, 0.0));
-        let flashes = (0..1000)
-            .filter(|i| Lamp::Beacon.lit(f64::from(*i) * 0.01, 0.0))
-            .count();
-        assert!((80..160).contains(&flashes), "{flashes}");
+    fn the_budget_follows_the_quality() {
         use crate::quality::QualityLevel as Q;
         assert_eq!(budget(Q::High), (30, true));
         assert_eq!(budget(Q::Low), (10, true));
@@ -1558,18 +1823,36 @@ mod tests {
             match k {
                 AirKind::Airliner => {
                     assert!(!m.gear.is_empty());
-                    assert!(m.lamps.iter().any(|l| l.1 == Lamp::Red));
-                    assert!(m.lamps.iter().any(|l| l.1 == Lamp::Strobe));
                     // Red on the left wing tip, green on the right.
-                    let red = m.lamps.iter().find(|l| l.1 == Lamp::Red).unwrap().0;
-                    let green = m.lamps.iter().find(|l| l.1 == Lamp::Green).unwrap().0;
+                    let at = |k| m.lamps.iter().find(|l| l.lamp == k).unwrap().at;
+                    let (red, green) = (at(Lamp::Red), at(Lamp::Green));
                     assert!(red.x < -10.0 && green.x > 10.0);
                     assert!(m.size_m > 30.0);
                 }
                 AirKind::SmallPlane => assert_eq!(m.spinners.len(), 1),
                 AirKind::Helicopter => assert_eq!(m.spinners.len(), 2),
-                AirKind::Balloon => assert!(m.lamps.iter().any(|l| l.1 == Lamp::Burner)),
+                AirKind::Balloon => assert!(m.lamps.iter().any(|l| l.lamp == Lamp::Burner)),
                 AirKind::Glider => assert!(m.spinners.is_empty()),
+            }
+            // The powered ones have a beacon and a strobe seen from every
+            // side, gliders and balloons none.
+            let count = |l| m.lamps.iter().filter(|s| s.lamp == l).count();
+            let (beacons, strobes) = match k {
+                AirKind::Airliner => (2, 2),
+                AirKind::SmallPlane => (1, 2),
+                AirKind::Helicopter => (2, 1),
+                AirKind::Glider | AirKind::Balloon => (0, 0),
+            };
+            assert_eq!(
+                (count(Lamp::Beacon), count(Lamp::Strobe)),
+                (beacons, strobes),
+                "{id}"
+            );
+            if beacons == 2 {
+                let y = |c| m.lamps.iter().find(|s| s.cover == c).unwrap().at.y;
+                let (top, low) = (y(Cover::Top), y(Cover::Belly));
+                assert!(top - low > 1.0, "{id}: {top} {low}");
+                assert!(y(Cover::Belly) > 0.0, "{id}: above the ground");
             }
         }
     }
@@ -1664,5 +1947,185 @@ mod tests {
         };
         let wheel = left.transform() * Vec3::new(0.0, -1.9, 0.0);
         assert!(wheel.x > -2.0 && (wheel.y - 2.5).abs() < 0.01, "{wheel}");
+    }
+
+    /// The sky over a runway at 500 m: one airliner flying away from the
+    /// camera to the left, so that its left side is seen; stepped frame by
+    /// frame like the app.
+    struct Stage(App);
+
+    impl Stage {
+        fn new(clock: &str, kind: AirKind, dist: f64, frame_ms: u64) -> Self {
+            use bevy::time::TimeUpdateStrategy;
+            let mut view = RideView::new(ocw_world::Route::test_loop());
+            view.sky = Some(crate::sky::tests::sky_at(clock));
+            // Ahead of the camera (−Z), flying to the left (−X): its left
+            // side towards the eye.
+            let mut a = plane(kind, [-80.0, 0.0, 0.0], 0.0);
+            a.pos = [0.0, 100.0, -dist];
+            view.air = Some(AirView {
+                aircraft: vec![a],
+                ..Default::default()
+            });
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
+                .init_asset::<Mesh>()
+                .init_asset::<StandardMaterial>()
+                .insert_resource(view)
+                .insert_resource(TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_millis(frame_ms),
+                ))
+                .add_plugins(AircraftPlugin);
+            app.world_mut().spawn((
+                FollowCamera,
+                Camera::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Transform::from_xyz(0.0, 100.0, 0.0),
+            ));
+            app.update();
+            app.update();
+            Self(app)
+        }
+
+        /// The points drawn now: colours (their middles).
+        fn points(&mut self) -> Vec<[f32; 3]> {
+            let w = self.0.world_mut();
+            let mut q = w.query_filtered::<(&Mesh3d, &Visibility), With<LightGlow>>();
+            let Ok((mesh, vis)) = q.single(w) else {
+                return Vec::new();
+            };
+            if *vis == Visibility::Hidden {
+                return Vec::new();
+            }
+            let mesh = w.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("coloured points");
+            };
+            c.iter()
+                .step_by(air_lights::GLOW_VERTICES)
+                .map(|c| [c[0], c[1], c[2]])
+                .collect()
+        }
+
+        /// Whether the lenses of `lamp` glow now.
+        fn lens(&mut self, lamp: Lamp) -> bool {
+            let w = self.0.world_mut();
+            let mut q = w.query::<(&Lens, &MeshMaterial3d<StandardMaterial>)>();
+            let on: Vec<bool> = q
+                .iter(w)
+                .filter(|(l, _)| l.lamp == lamp)
+                .map(|(_, m)| {
+                    let m = w.resource::<Assets<StandardMaterial>>().get(&m.0).unwrap();
+                    m.emissive.red.max(m.emissive.green) > 0.5
+                })
+                .collect();
+            assert!(!on.is_empty() && on.iter().all(|o| *o == on[0]));
+            on[0]
+        }
+    }
+
+    fn is_red(c: &[f32; 3]) -> bool {
+        c[0] > 5.0 * c[1]
+    }
+    fn is_green(c: &[f32; 3]) -> bool {
+        c[1] > 5.0 * c[0]
+    }
+    fn is_white(c: &[f32; 3]) -> bool {
+        c[1] > 0.9 * c[0] && c[2] > 0.8 * c[0]
+    }
+
+    /// The user, 2026-12-23, on a phone: "planes have currently a steady
+    /// position light, but in the reality its blinking". As drawn, at 20,
+    /// 30 and 60 fps, over a minute: the strobes and the beacon flash at
+    /// their rate, dark between the flashes, the red position light is
+    /// steady, the green one on the far side is not seen, and the lenses on
+    /// the model go on and off with the points.
+    #[test]
+    fn the_drawn_lights_flash_and_the_position_light_is_steady() {
+        assert_eq!(
+            AirKind::Airliner.model_ids()[0],
+            "vehicles/airliner-twinjet"
+        );
+        for ms in [50, 33, 17] {
+            let mut s = Stage::new("night", AirKind::Airliner, 150.0, ms);
+            let (mut white, mut red) = (Vec::new(), Vec::new());
+            let frames = 60_000 / ms;
+            for _ in 0..frames {
+                s.0.update();
+                let p = s.points();
+                assert!(!p.iter().any(is_green), "the far side's");
+                let w = p.iter().any(is_white);
+                assert_eq!(w, s.lens(Lamp::Strobe), "the lens with its light");
+                let reds: Vec<f32> = p.iter().filter(|c| is_red(c)).map(|c| c[0]).collect();
+                assert!(!reds.is_empty(), "the position light is steady");
+                // The beacon (top and belly) beside the wing tip's.
+                assert_eq!(reds.len() > 1, s.lens(Lamp::Beacon), "{p:?}");
+                assert!(s.lens(Lamp::Red) && s.lens(Lamp::White));
+                white.push(w);
+                red.push(reds.len() > 1);
+            }
+            let starts = |v: &[bool]| v.windows(2).filter(|w| !w[0] && w[1]).count();
+            let (strobes, beacons) = (starts(&white), starts(&red));
+            assert!((85..=100).contains(&strobes), "{ms} ms: {strobes}");
+            assert!((55..=65).contains(&beacons), "{ms} ms: {beacons}");
+            let dark = white.iter().filter(|w| !**w).count();
+            assert!(dark * 10 > white.len() * 7, "dark between the flashes");
+        }
+    }
+
+    /// Far away a light is fainter, not a dot of the same strength; by day
+    /// the position lights are off and only a near flash shows.
+    #[test]
+    fn the_drawn_lights_follow_the_distance_and_the_day() {
+        let brightest = |clock: &str, kind, dist, pick: fn(&[f32; 3]) -> bool| {
+            let mut s = Stage::new(clock, kind, dist, 33);
+            let mut best = 0.0f32;
+            for _ in 0..90 {
+                s.0.update();
+                for c in s.points().iter().filter(|c| pick(c)) {
+                    best = best.max(c[0].max(c[1]));
+                }
+            }
+            best
+        };
+        let strobe = |clock, d| brightest(clock, AirKind::Airliner, d, is_white);
+        let (near, mid, far) = (
+            strobe("night", 500.0),
+            strobe("night", 3_000.0),
+            strobe("night", 10_000.0),
+        );
+        assert!(near >= mid && mid > far && far > 0.2, "{near} {mid} {far}");
+        // The steady red (between the beacon's flashes) at night: strong
+        // near by, a clear point at 3 km, a faint one at 10 km (before: 7.5
+        // at each); at dusk gone from 3 km on.
+        let steady = |clock: &str, dist| {
+            let mut s = Stage::new(clock, AirKind::Airliner, dist, 33);
+            (0..90).fold(f32::MAX, |least, _| {
+                s.0.update();
+                let p = s.points();
+                least.min(p.iter().filter(|c| is_red(c)).map(|c| c[0]).sum())
+            })
+        };
+        let reds = [500.0, 3_000.0, 10_000.0].map(|d| steady("night", d));
+        assert!((1.2..=2.0).contains(&reds[0]), "{reds:?}");
+        assert!((0.35..=0.8).contains(&reds[1]), "{reds:?}");
+        assert!((0.05..=0.25).contains(&reds[2]), "{reds:?}");
+        assert!(steady("dusk", 500.0) > 0.0);
+        assert_eq!(steady("dusk", 3_000.0), 0.0);
+        assert!(strobe("dusk", 3_000.0) > 0.2);
+        assert!(strobe("noon", 300.0) > 0.3);
+        assert_eq!(strobe("noon", 5_000.0), 0.0);
+        let mut day = Stage::new("noon", AirKind::Airliner, 150.0, 33);
+        assert!(!day.lens(Lamp::Red) && !day.lens(Lamp::White));
+        // Without lights: gliders and balloons.
+        for k in [AirKind::Glider, AirKind::Balloon] {
+            assert_eq!(brightest("night", k, 300.0, |_| true), 0.0);
+        }
+        for k in [AirKind::Helicopter, AirKind::SmallPlane] {
+            assert!(brightest("night", k, 1_000.0, is_white) > 0.5);
+            assert!(brightest("night", k, 1_000.0, is_red) > 0.2);
+        }
     }
 }

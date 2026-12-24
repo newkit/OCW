@@ -24,9 +24,10 @@
 //! **Mobile** (the compact HUD, a phone): row 1 the weather, the wind,
 //! the speed and the power (and the damage icons where they fit); row 2
 //! the road name, then the compact fields (gradient, cadence, heart rate,
-//! time) – those that do not fit the width are left out (the navi's
-//! screens show them, stage H2). Climbed and the distances are on the navi
-//! on a phone.
+//! time). What does not fit the width is left out as a whole, always in the
+//! same order ([`LEAVE_1`], row 2 from its end); the navi's screens show
+//! it (stage H2). Each is one line, never two. Climbed and the distances
+//! are on the navi on a phone.
 //!
 //! The model is pure ([`status_line`], [`rows`]); the Bevy part fills a
 //! fixed set of slots per row.
@@ -83,8 +84,8 @@ impl Field {
         Field::Power,
         Field::Damage,
     ];
-    /// … and its second (the compact fields drop out from the end when
-    /// they do not fit; the damage icons come here when row 1 is full).
+    /// … and its second (the fields drop out from the end when they do
+    /// not fit; the damage icons come here when row 1 is full).
     pub const MOBILE_2: [Field; 6] = [
         Field::Damage,
         Field::Road,
@@ -311,7 +312,7 @@ pub fn status_line(view: &RideView, units: Units, mobile: bool) -> Option<Status
     items.push(item(Field::Speed, format!("{speed:.1}"), unit));
     // The power with the keys' part on a trainer and the reverse.
     let mut power_unit = "W".to_string();
-    if view.key_power_w.abs() >= 0.5 {
+    if view.key_power_w.abs() > 0.5 {
         power_unit.push_str(&format!(" {:+.0} keys", view.key_power_w));
     }
     if local.power_w <= -0.5 {
@@ -319,13 +320,12 @@ pub fn status_line(view: &RideView, units: Units, mobile: bool) -> Option<Status
     }
     items.push(item(
         Field::Power,
-        format!("{:.0}", local.power_w),
+        ocw_core::rounded(local.power_w, 0),
         &power_unit,
     ));
     let track = view.track(local.id);
     let g = track.sample(local.state.distance).grade * 100.0;
-    let g = if g.abs() < 0.05 { 0.0 } else { g };
-    items.push(item(Field::Grade, format!("{g:.1}"), "%"));
+    items.push(item(Field::Grade, ocw_core::rounded(g, 1), "%"));
     items.push(item(
         Field::Cadence,
         local
@@ -375,7 +375,7 @@ pub fn status_line(view: &RideView, units: Units, mobile: bool) -> Option<Status
         weather = Some(weather_icon(w.state.condition(), night));
         items.push(item(
             Field::Weather,
-            format!("{:.0}", w.state.temperature_c),
+            ocw_core::rounded(w.state.temperature_c, 0),
             "°C",
         ));
         if let Some(rw) = &w.rider_wind {
@@ -445,9 +445,14 @@ pub fn item_width(line: &StatusLine, item: &Item) -> f32 {
     icon + chars(&item.value) * font * 0.6 + unit
 }
 
+/// What leaves the phone's first row, in this order, while it is too wide
+/// (a large HUD, the power with the keys' part): the damage icons (they go
+/// to the second row), the wind, the weather. The speed and the power stay.
+pub const LEAVE_1: [Field; 3] = [Field::Damage, Field::Wind, Field::Weather];
+
 /// The fields of each row (desktop: one row in its order, which wraps in
-/// a narrow panel – [`wrapped`]; phone: two rows, the compact fields that
-/// do not fit `inner` UI px left out).
+/// a narrow panel – [`wrapped`]; phone: two rows, each one line: what does
+/// not fit `inner` UI px left out in a fixed order).
 pub fn rows(line: &StatusLine, mobile: bool, inner: f32) -> Vec<Vec<Field>> {
     if !mobile {
         return vec![
@@ -462,20 +467,20 @@ pub fn rows(line: &StatusLine, mobile: bool, inner: f32) -> Vec<Vec<Field>> {
         .into_iter()
         .filter(|f| line.has(*f))
         .collect();
-    let damage_low = one.contains(&Field::Damage) && width(&one) > inner;
-    if damage_low {
-        one.retain(|f| *f != Field::Damage);
+    for leaves in LEAVE_1 {
+        if width(&one) <= inner {
+            break;
+        }
+        one.retain(|f| *f != leaves);
     }
-    let mut two = Vec::new();
-    for f in Field::MOBILE_2 {
-        if !line.has(f) || (f == Field::Damage && !damage_low) {
-            continue;
-        }
-        two.push(f);
-        let optional = !matches!(f, Field::Road | Field::Damage);
-        if optional && width(&two) > inner {
-            two.pop();
-        }
+    let damage_low = line.has(Field::Damage) && !one.contains(&Field::Damage);
+    let mut two: Vec<Field> = Field::MOBILE_2
+        .into_iter()
+        .filter(|f| line.has(*f) && (*f != Field::Damage || damage_low))
+        .collect();
+    // From the end: the time first, the road's name last.
+    while !two.is_empty() && width(&two) > inner {
+        two.pop();
     }
     vec![one, two]
 }
@@ -525,6 +530,19 @@ pub fn wrapped(line: &StatusLine, fields: &[Field], inner: f32) -> usize {
         }
     }
     lines
+}
+
+/// How a row is laid out: one that fits must not wrap. The panel is as
+/// wide as its widest row, and rounded to whole pixels that can be a
+/// fraction too narrow for that very row: its last field (the ride's time
+/// on an upright phone) went to a line the panel's height did not count,
+/// and pushed the weather's credit over the panel's lower edge.
+pub fn row_wrap(line: &StatusLine, fields: &[Field], inner: f32) -> FlexWrap {
+    if row_width(line, fields) <= inner {
+        FlexWrap::NoWrap
+    } else {
+        FlexWrap::Wrap
+    }
 }
 
 /// The rows' height (UI px) at `inner` UI px.
@@ -804,7 +822,22 @@ pub(crate) fn update(
         set_display(&mut n, line.is_some());
     }
     for (r, mut n) in &mut nodes.p1() {
-        set_display(&mut n, !fields_in(r.0).is_empty());
+        let fields = fields_in(r.0);
+        set_display(&mut n, !fields.is_empty());
+        let wrap = line
+            .as_ref()
+            .map_or(FlexWrap::Wrap, |l| row_wrap(l, fields, inner));
+        if n.flex_wrap != wrap {
+            n.flex_wrap = wrap;
+        }
+        // A row that wraps is as high as its lines: the panel around it
+        // measured one line only, and its lower lines ran over the edge.
+        let height = px(line
+            .as_ref()
+            .map_or(ROW_H, |l| rows_height(l, &[fields.to_vec()], inner)));
+        if n.min_height != height {
+            n.min_height = height;
+        }
     }
     for (s, mut n) in &mut nodes.p2() {
         set_display(&mut n, fields_in(s.row).contains(&s.field));
@@ -1252,6 +1285,26 @@ pub(crate) mod tests {
         for row in &r {
             assert!(!row.contains(&Field::Climbed) && !row.contains(&Field::Distance));
         }
+        // Narrower and narrower: parts leave in one order and never come
+        // back, every row fits, the speed and the power stay.
+        let long = longest(true);
+        let mut last = usize::MAX;
+        for inner in (205..900).rev().map(|w| w as f32) {
+            let r = rows(&long, true, inner);
+            for row in &r {
+                assert!(row_width(&long, row) <= inner, "{inner}: {row:?}");
+            }
+            assert!(r[0].ends_with(&[Field::Speed, Field::Power]) || r[0].contains(&Field::Damage));
+            let order: Vec<Field> = Field::MOBILE_2
+                .into_iter()
+                .filter(|f| *f != Field::Damage || r[1].contains(f))
+                .collect();
+            assert!(order.starts_with(&r[1]), "{inner}: from the end {r:?}");
+            // (The damage icons change rows once.)
+            let n = r.concat().iter().filter(|f| **f != Field::Damage).count();
+            assert!(n <= last, "{inner}: {r:?}");
+            last = n;
+        }
         // The phone's rows at 430 and 360 CSS px each fit one line.
         for css in [430.0f32, 360.0] {
             let lay = crate::hud_fit::HudLayout::of(Vec2::new(css, css * 2.1), 1.0);
@@ -1264,5 +1317,48 @@ pub(crate) mod tests {
             }
             assert!(r[1].contains(&Field::Grade), "{css}: {r:?}");
         }
+    }
+
+    /// Regression (a phone's picture, 2026-12-23): a row that fits its
+    /// panel stays one line whatever the panel's width is rounded to; one
+    /// that does not fit wraps. In the app's own layout: the slots' rows.
+    #[test]
+    fn a_row_that_fits_never_wraps() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Units>()
+            .init_resource::<HudStatus>()
+            .insert_resource(full_view())
+            .insert_resource(crate::hud::TopPanelWidth(503.0))
+            .insert_resource(crate::hud_fit::HudLayout::of(Vec2::new(402.0, 760.0), 1.0))
+            .add_systems(Startup, |mut c: Commands| {
+                c.spawn(Node::default()).with_children(spawn);
+            })
+            .add_systems(Update, update);
+        let wraps = |app: &mut App| {
+            app.update();
+            let mut q = app.world_mut().query::<(&StatusRow, &Node)>();
+            let mut v: Vec<_> = q
+                .iter(app.world())
+                .filter(|(_, n)| n.display == Display::Flex)
+                .map(|(r, n)| (r.0, n.flex_wrap, n.min_height))
+                .collect();
+            v.sort_by_key(|(r, _, _)| *r);
+            v
+        };
+        assert_eq!(
+            wraps(&mut app),
+            [
+                (1, FlexWrap::NoWrap, px(ROW_H)),
+                (2, FlexWrap::NoWrap, px(ROW_H))
+            ]
+        );
+        // A narrow desktop window: its one row wraps, and is as high as its
+        // three lines.
+        app.insert_resource(crate::hud_fit::HudLayout::of(Vec2::new(900.0, 700.0), 1.0));
+        let three = px(3.0 * ROW_H + 2.0 * ROW_GAP);
+        assert_eq!(wraps(&mut app), [(0, FlexWrap::Wrap, three)]);
+        app.insert_resource(crate::hud::TopPanelWidth(4000.0));
+        assert_eq!(wraps(&mut app), [(0, FlexWrap::NoWrap, px(ROW_H))]);
     }
 }

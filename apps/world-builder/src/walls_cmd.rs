@@ -15,6 +15,15 @@
 //!   for the holes, I14, and the road rules): a wall standing on another
 //!   piece's carriageway, not hidden under a third road's surface.
 //!
+//! And the other way round, **the ways under other roads** (decision
+//! 2026-12-23, spec 4.8.6 *Rule: a way under a road stays open*): the
+//! clear profile of every way that passes under another road, swept
+//! through everything drawn there (`ocw_render::passages::
+//! measure_passages`: road dress, bridges, tunnels, terrain). A passage
+//! with something standing in it fails; decks lower than the headroom,
+//! roads lying on each other, forks and serpentines with one leg over the
+//! other and twin tunnels standing in each other are listed.
+//!
 //! Beside them, a count of the roads that cross without a shared OSM node
 //! yet lie closer than the clearance (the lower way's headroom and the
 //! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
@@ -35,6 +44,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
 use ocw_render::road_rules::{RuleReport, Who, measure_concrete, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
@@ -61,6 +71,10 @@ pub struct Walls {
     /// sidewalks – what is left lies on roads overlapping at different
     /// heights, pending with the walls ([`DRESS_PENDING`]).
     pub concrete: RuleReport,
+    /// The ways passing under other roads: what stands in their clear
+    /// profile, and how many there are.
+    pub passages: RuleReport,
+    pub passage_count: usize,
     /// Bridges in the package, and whether any has stored railing runs
     /// (section `BRRL`: built with the railing clip of 2026-12-20).
     pub bridges: usize,
@@ -79,7 +93,17 @@ impl Walls {
     /// a road dress wall only with `strict` (pending, [`DRESS_PENDING`]).
     pub fn fails(&self, strict: bool) -> bool {
         !self.structures.is_empty()
+            || self.passages_of(CLOSED) > 0
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
+    }
+
+    /// The passages' findings of a kind.
+    pub fn passages_of(&self, key: &str) -> usize {
+        self.passages
+            .findings
+            .iter()
+            .filter(|f| f.key == key)
+            .count()
     }
 
     /// The places where a bridge deck as drawn lies on a road surface.
@@ -167,7 +191,12 @@ fn describe(pkg: &WorldPackage, w: Who) -> String {
             if e.bridge { " bridge" } else { "" },
             if e.tunnel { " tunnel" } else { "" }
         ),
-        None => format!("{w:?}"),
+        None => match (w, pkg.graph.as_deref()) {
+            (Who::Bridge(b), Some(g)) if g.edges.get(b as usize).is_some() => {
+                format!("the bridge of way {}", g.edges[b as usize].osm_way)
+            }
+            _ => format!("{w:?}"),
+        },
     }
 }
 
@@ -184,7 +213,10 @@ fn surface(c: &StructureConflict) -> String {
 /// Measures `pkg`: the bridges' structures, then the road dress's walls.
 pub fn measure(pkg: &WorldPackage) -> Walls {
     let bridges = pkg.bridges.as_ref();
+    let (passages, passage_count) = measure_passages(pkg, None);
     Walls {
+        passages,
+        passage_count,
         structures: structure_conflicts(pkg),
         dress: measure_walls(pkg, None),
         concrete: measure_concrete(pkg, None),
@@ -202,6 +234,8 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
         structures: Vec::new(),
         dress: RuleReport::default(),
         concrete: RuleReport::default(),
+        passages: RuleReport::default(),
+        passage_count: 0,
         bridges: 0,
         clipped: false,
         close: Vec::new(),
@@ -255,6 +289,19 @@ fn close_line(w: &Walls) -> String {
     )
 }
 
+/// The line of the ways under other roads.
+fn passages_line(w: &Walls) -> String {
+    format!(
+        "ways under roads: {} place(s) closed of {} passages; {} with a deck lower than the headroom, {} with the roads on each other, {} fork(s) or serpentine(s) with one arm over the other, {} tunnel(s) in each other (listed)",
+        w.passages_of(CLOSED),
+        w.passage_count,
+        w.passages_of(LOW),
+        w.passages_of(NO_GAP),
+        w.passages_of(FORK),
+        w.passages_of(TUBES)
+    )
+}
+
 /// The report of `pkg` (named `name`): the counts by kind, then the first
 /// `list` cases with their coordinates.
 pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> String {
@@ -295,6 +342,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
         );
     }
     let _ = writeln!(out, "  {}", close_line(w));
+    let _ = writeln!(out, "  {}", passages_line(w));
     if w.rebuild_needed() {
         let _ = writeln!(
             out,
@@ -317,6 +365,27 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             surface(c),
             c.hit.edge_m,
         );
+    }
+    for key in [CLOSED, NO_GAP, FORK, TUBES, LOW] {
+        for f in w
+            .passages
+            .findings
+            .iter()
+            .filter(|f| f.key == key)
+            .take(list)
+        {
+            let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
+            let _ = writeln!(
+                out,
+                "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {key}: {} – {}",
+                f.at[0],
+                f.at[2],
+                f.tile.x,
+                f.tile.z,
+                f.note,
+                describe(pkg, f.who)
+            );
+        }
     }
     for f in w.dress.findings.iter().take(list) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
@@ -406,8 +475,9 @@ pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
-        "{}: {} wall(s) stand on a road – no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        "{}: {} place(s) where something stands in a way under a road, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
         world.display(),
+        w.passages_of(CLOSED),
         w.structures.len()
             + if strict {
                 w.dress.findings.len() + w.concrete.findings.len()
@@ -441,6 +511,7 @@ pub fn enforce(world: &Path) {
             w.dress.tiles,
             close_line(&w)
         );
+        println!("  {}", passages_line(&w));
         let (dn, da) = w.dress_on_road();
         println!(
             "  concrete on roads (pending, {DRESS_PENDING}): bridge decks {} places, road dress {dn} places, {da:.1} m²",
@@ -459,6 +530,25 @@ pub fn enforce(world: &Path) {
 /// The walls on roads (I25) as lint findings, for the build's last check.
 pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
     let w = measure(pkg);
+    // (A deck lower than the headroom is the heights' `crossing.clearance`
+    // / `crossing.short`: not counted twice.)
+    for f in w.passages.findings.iter().filter(|f| f.key != LOW) {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: f.key.into(),
+            amount: 1.0,
+            case: Case {
+                value: f64::from(f.value),
+                at: [f.at[0], f.at[2]],
+                osm: f
+                    .other
+                    .and_then(|o| o.edge())
+                    .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+                    .map_or(0, |e| e.osm_way),
+                note: f.note.clone(),
+            },
+            place: Place::Point,
+        });
+    }
     for c in &w.structures {
         r.found.push(ocw_worldgen::lint::Found {
             key: "walls.on_road".into(),
@@ -564,6 +654,8 @@ mod tests {
             structures: vec![railing_on_road()],
             dress: RuleReport::default(),
             concrete: RuleReport::default(),
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 1,
             clipped: false,
             close: Vec::new(),
@@ -590,6 +682,8 @@ mod tests {
             structures: Vec::new(),
             dress,
             concrete: RuleReport::default(),
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 0,
             clipped: false,
             close: Vec::new(),
@@ -599,6 +693,34 @@ mod tests {
         assert!(!w.rebuild_needed());
         assert!(!w.fails(false));
         assert!(w.fails(true));
+    }
+
+    /// The underpass beside a roundabout, made up as the one of the report
+    /// of 2026-12-23: open, the package passes; something in its clear
+    /// profile fails it, with the place and both ways in the report.
+    #[test]
+    fn a_closed_underpass_fails_the_package() {
+        use ocw_world::passages::fixture::{Shape, world};
+        let pkg = world(&Shape::default());
+        let mut w = measure(&pkg);
+        assert_eq!(w.passage_count, 1);
+        assert!(!w.fails(false), "{}", report_text("w", &pkg, &w, 9));
+        w.passages
+            .findings
+            .push(ocw_render::road_rules::RuleFinding {
+                key: CLOSED,
+                at: [500.0, 100.0, 500.0],
+                value: 5.0,
+                samples: 4,
+                tile: TileKey { x: 0, z: 0 },
+                who: Who::Edge(3),
+                other: Some(Who::Edge(1)),
+                note: "way 2 Residential tunnel under way 4: road dress wall".into(),
+            });
+        assert!(w.fails(false));
+        let text = report_text("w", &pkg, &w, 9);
+        assert!(text.contains("1 place(s) closed of 1 passages"), "{text}");
+        assert!(text.contains("way 2 Residential tunnel under way 4"));
     }
 
     /// Concrete on a road (decision 2026-12-21): a bridge deck or a verge
@@ -629,6 +751,8 @@ mod tests {
             structures: Vec::new(),
             dress: RuleReport::default(),
             concrete,
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 1,
             clipped: true,
             close: Vec::new(),

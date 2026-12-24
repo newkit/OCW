@@ -229,6 +229,40 @@ class Scenes(unittest.TestCase):
             self.assertEqual(doc["active"], "Ada Rider")
             self.assertIn(doc["rider"][0]["bike"], {"road", "road-aero", "road-climbing", "gravel"})
 
+    def test_a_run_has_its_own_empty_folders(self):
+        """Regression (2026-12-22): the app got no activities folder of its
+        own, so its ride photos landed in the account's ~/Activities/OCW."""
+        import types
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app.sh")
+            with open(app, "w") as f:
+                f.write("#!/bin/sh\n"
+                        'for v in "$OCW_CONFIG_DIR" "$OCW_DATA_DIR" "$OCW_ACTIVITIES_DIR"; do\n'
+                        '  echo "$v|$([ -d "$v" ] && ls "$v" | tr "\\n" " ")"\ndone\n')
+            os.chmod(app, 0o755)
+            # xvfb-run stands in as a script that runs the app.
+            xvfb = os.path.join(d, "xvfb-run")
+            with open(xvfb, "w") as f:
+                f.write("#!/bin/sh\nshift 3\nexec \"$@\"\n")
+            os.chmod(xvfb, 0o755)
+            log = os.path.join(d, "log")
+            a = types.SimpleNamespace(gpu_kind="software", size="64x64", app=app)
+            old = dict(os.environ)
+            try:
+                os.environ["PATH"] = d + os.pathsep + old["PATH"]
+                os.environ["OCW_ACTIVITIES_DIR"] = os.path.join(d, "the-accounts-own")
+                self.assertEqual(self.tp.run_app(a, [], log, 30, riders="x"), 0)
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+            with open(log) as f:
+                rows = [line.rstrip("\n").split("|") for line in f]
+        self.assertEqual([r[1].strip() for r in rows], ["riders.toml", "", ""])
+        self.assertEqual(len({r[0] for r in rows}), 3)
+        for path, _ in rows:
+            self.assertIn("ocw-perf-", path)
+            self.assertFalse(os.path.exists(path), "removed after the run")
+
     def test_the_close_plant_level_can_be_forced(self):
         import types
         self.assertEqual(self.tp.result_name("hills"), "hills")

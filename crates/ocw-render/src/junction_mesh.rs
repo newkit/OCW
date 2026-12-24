@@ -64,6 +64,9 @@ pub struct PackageJunctions {
     place_home: Arc<HashMap<TileKey, Vec<u32>>>,
     /// … and by every tile their outline reaches (the terrain under them).
     place_tiles: Arc<HashMap<TileKey, Vec<u32>>>,
+    /// The ways near each tile, for those passing under its roads
+    /// ([`crate::passages`]).
+    pub passages: Arc<ocw_world::passages::PassageIndex>,
 }
 
 impl PackageJunctions {
@@ -169,6 +172,7 @@ impl PackageJunctions {
             bands: Arc::new(bands),
             place_home: Default::default(),
             place_tiles: Default::default(),
+            passages: Arc::new(ocw_world::passages::PassageIndex::new(g, size)),
         }
     }
 
@@ -187,6 +191,7 @@ impl PackageJunctions {
             bands: self.bands.clone(),
             place_home: self.place_home.clone(),
             place_tiles: self.place_tiles.clone(),
+            passages: self.passages.clone(),
         }
     }
 
@@ -836,6 +841,12 @@ pub fn shaped_meshes_far(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, far: bool) -
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
+    // The openings of the ways passing under (spec 4.8.6): appended below,
+    // after the seams, which leave them as they are.
+    let mut openings = crate::package::MeshArrays::default();
+    if let Some(t) = ctx.passages {
+        crate::passages::opening_mesh(&mut openings, t, &ways, ctx);
+    }
     // (Before the seams' own tables: they are the build's largest moment.)
     drop(ways);
     if far {
@@ -846,6 +857,7 @@ pub fn shaped_meshes_far(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, far: bool) -
     // closed: the same vertices on both sides (no hairline cracks, bug
     // 2026-12-21, `road_seams`).
     crate::road_seams::stitch(&mut out.roads);
+    out.roads.append(openings);
     out
 }
 

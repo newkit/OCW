@@ -400,6 +400,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
     };
     let near = crate::bridges::bridges_near(pkg, key);
     let deck = |p: [f32; 3]| crate::bridges::on_deck(&near, p);
+    let passages = pj.and_then(|pj| crate::passages::TilePassages::of_tile(pkg, pj, key));
     let ctx = RoadContext {
         colours: None,
         ground: &ground,
@@ -407,6 +408,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
         style,
         dead_ends: &[],
         clip: None,
+        passages: passages.as_ref(),
     };
     let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
     match (pj, pkg.graph.as_ref()) {
@@ -561,6 +563,12 @@ pub fn shaped_roads(
                 .into_iter()
                 .map(|l| (who, l)),
         );
+    }
+    // The openings of the ways passing under (spec 4.8.6).
+    if let Some(p) = ctx.passages {
+        let mut pm = MeshArrays::default();
+        crate::passages::opening_mesh(&mut pm, p, &ways, ctx);
+        out.index.add(&pm, |_| Who::Joint);
     }
     for c in &t.crossings {
         if c.kind != ocw_world::road_dress::CrossingKind::Zebra {
@@ -2352,12 +2360,13 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
 /// A detector run on each tile: its context, the package's junctions, the
 /// findings.
 #[cfg(not(target_arch = "wasm32"))]
-type Detect<'a> = dyn Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a;
+pub(crate) type Detect<'a> =
+    dyn Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a;
 
 /// Meshes `pkg`'s tiles (all, or `tiles`) as both apps draw them, row by
 /// row on all cores, and runs `detect` on each tile with its neighbours.
 #[cfg(not(target_arch = "wasm32"))]
-fn measure_with(
+pub(crate) fn measure_with(
     pkg: &WorldPackage,
     tiles: Option<&BTreeSet<TileKey>>,
     detect: &Detect<'_>,

@@ -27,6 +27,7 @@ use crate::looks::plants::{
 };
 use crate::looks::surfaces;
 use crate::package::{TileKey, WorldPackage};
+use crate::passages::{AxisPoint, LowerWays, Passage, SIDE_M, deck_m};
 use crate::tunnels::{self, SectionKind, TunnelSections};
 
 /// The colours of the day the renderer draws a tile with
@@ -150,6 +151,9 @@ pub struct TileShapes {
     pub(crate) crowns: Vec<Crown>,
 }
 
+/// The walls beside a way under a road (m; a near cell's side).
+const WALL_M: f64 = 1.0;
+
 /// The pieces of [`ShapesJob`]: rows of land-use cells, buildings, plants.
 const ROWS: usize = 16;
 const HOUSES: usize = 64;
@@ -238,11 +242,24 @@ impl ShapesJob {
             7 => {
                 let key = s.key;
                 let near = crate::bridges::bridges_near(pkg, key);
+                let (ways, passages) = graph.map_or_else(Default::default, |g| {
+                    crate::passages::tile_passages(
+                        g,
+                        pkg.look.tunnels.as_ref(),
+                        crate::passages::Stretches::All,
+                        key,
+                        f64::from(s.size),
+                    )
+                });
                 for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
-                    s.bridge(b, &near, look, o);
+                    // As drawn: no pier or abutment in a way under it.
+                    let own = |e: u32| graph.is_some_and(|g| g.edges[e as usize].id == b.edge);
+                    let off = crate::bridge_clip::off_the_ways(b, &ways, &own);
+                    s.bridge(off.as_ref().unwrap_or(b), &near, look, o);
                 }
                 if let Some(g) = graph {
                     s.tunnels(pkg, g, look, o);
+                    s.passages(g, &ways, &passages, &near, look, o);
                 }
             }
             8 => {
@@ -693,8 +710,14 @@ impl TileShapes {
                 under: part(p),
             });
         };
-        for (s, l) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])] {
-            block(s, l, half + 0.3, BridgePiece::Abutment);
+        for (k, (s, l)) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])]
+            .into_iter()
+            .enumerate()
+        {
+            // (Left out: its foot lies over the deck.)
+            if b.abutment_foot_y[k] < b.at(s).0[1] {
+                block(s, l, half + 0.3, BridgePiece::Abutment);
+            }
         }
         for p in &b.piers {
             block(
@@ -809,6 +832,87 @@ impl TileShapes {
                     top: road,
                     under: bytes([under; 3]),
                 });
+            }
+        }
+    }
+
+    /// The decks over the ways passing under other roads and the walls
+    /// beside them (spec 4.8.6 *Rule: a way under a road stays open*), as
+    /// `ocw_render::passages` draws them. (A tunnel's roofed stretch has
+    /// its tube, a bridge its deck.)
+    fn passages(
+        &mut self,
+        graph: &RoadGraph,
+        ways: &LowerWays,
+        passages: &[Passage],
+        bridges: &[&Bridge],
+        look: &LightLook,
+        o: [f64; 2],
+    ) {
+        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
+        let carried = |p: [f64; 2], y: f64| {
+            bridges.iter().any(|b| {
+                b.points.windows(2).any(|w| {
+                    let (d, t, beyond) = axis(w[0], w[1], p[0] as f32, p[1] as f32);
+                    let deck = w[0][1] + (w[1][1] - w[0][1]) * t;
+                    d.abs() <= b.width_m / 2.0 + KERB_M
+                        && beyond <= 0.5
+                        && (f64::from(deck) - y).abs() < 1.5
+                })
+            })
+        };
+        for p in passages.iter().filter(|p| !p.fork) {
+            let half = p.half + SIDE_M;
+            let road = p.over.first().map_or(concrete, |&e| {
+                let class = graph.edges[e as usize].class;
+                let surface = crate::road_surface::RoadSurface::of_class(class);
+                road_colour(look, class, surface)
+            });
+            // The upper road over an axis point and its deck's thickness.
+            let over = |a: &AxisPoint| {
+                let y = ways.over(a.p, a.y, SIDE_M)?;
+                let open = a.covered && !a.roofed && !carried(a.p, y);
+                open.then(|| (y, deck_m(y - a.y, p.headroom)))
+            };
+            for w in p.axis.windows(2) {
+                let (Some((ya, da)), Some((yb, db))) = (over(&w[0]), over(&w[1])) else {
+                    continue;
+                };
+                let mid = [0, 1].map(|k| (w[0].p[k] + w[1].p[k]) / 2.0);
+                if TileKey::containing(mid, f64::from(self.size)) != self.key {
+                    continue;
+                }
+                let mut put = |l: f64, half: f64, down: [f64; 2], form: Form| {
+                    let at = |a: &AxisPoint, y: f64| {
+                        let q = a.at(l);
+                        local([q[0] as f32, y as f32, q[1] as f32], o)
+                    };
+                    self.spans.push(Span {
+                        a: at(&w[0], ya),
+                        b: at(&w[1], yb),
+                        half: half as f32,
+                        down: Some(down.map(|d| d as f32)),
+                        form,
+                        side: concrete,
+                        top: road,
+                        under: concrete,
+                    });
+                };
+                let deck = Form::Deck {
+                    road: half as f32,
+                    colour: road,
+                };
+                put(0.0, half, [da, db], deck);
+                // The walls, as thick as a cell; none where another way
+                // runs beside this one in the same opening.
+                for side in [-1.0, 1.0] {
+                    let q = w[0].at(side * half);
+                    if !ways.beside(q, w[0].y, p.edge) {
+                        let l = side * (half + WALL_M / 2.0);
+                        let down = [ya - w[0].y, yb - w[1].y];
+                        put(l, WALL_M / 2.0, down, Form::Plain);
+                    }
+                }
             }
         }
     }

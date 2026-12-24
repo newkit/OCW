@@ -47,6 +47,9 @@ pub const LOCK_LEAD_M: f64 = 2.0;
 pub const LOCK_LEAD_S: f64 = 0.25;
 /// How long a refused exit change shows in the notice line (s).
 pub const JUNCTION_NOTE_S: f64 = 2.5;
+/// How long the line why the rider did not start at their picked place
+/// shows (s).
+const PLACE_NOTE_S: f64 = 10.0;
 
 /// How much earlier than the server the prediction locks at `speed`.
 pub fn lock_lead_m(speed: f64) -> f64 {
@@ -375,6 +378,12 @@ pub struct ClientCore {
     dev_commands: bool,
     /// The server restarts rides (`Welcome.ride_restart`, spec 6.1).
     ride_restart: bool,
+    /// The server starts a rider at a place they name
+    /// (`Welcome.starts_at_place`), the place the hello names, and why the
+    /// server did not put the rider there, with when it said so.
+    starts_at_place: bool,
+    start_at: Option<(f64, f64)>,
+    place_note: Option<(String, f64)>,
     /// Each rider's restarts in the last snapshot (`RiderUpdate.restarts`):
     /// a change is a jump to the start, drawn as a teleport.
     restarts: BTreeMap<RiderId, u32>,
@@ -571,6 +580,9 @@ impl ClientCore {
             echo_hidden: None,
             dev_commands: false,
             ride_restart: false,
+            starts_at_place: false,
+            start_at: None,
+            place_note: None,
             restarts: BTreeMap::new(),
             restarted: false,
             climbing: ocw_fit::Ascent::new(),
@@ -890,6 +902,9 @@ impl ClientCore {
             // The native transport says so itself (`NetClient`).
             probes_silent_path: false,
             traffic_edge_ids: true,
+            start_at: self
+                .start_at
+                .map(|(lat_deg, lon_deg)| v1::PlaceOnEarth { lat_deg, lon_deg }),
             rides_earth: true,
         })))
     }
@@ -898,6 +913,13 @@ impl ClientCore {
     /// join link or page; none or `main`: the server's own room).
     pub fn set_room(&mut self, room: Option<String>) {
         self.room = room.filter(|r| !r.is_empty() && r != "main");
+    }
+
+    /// Where the hello asks to start in a free ride (degrees; a place
+    /// picked in Where to ride, spec 4.7.5 *A start picked in a room*);
+    /// none: at the ride's start.
+    pub fn set_start_at(&mut self, place: Option<(f64, f64)>) {
+        self.start_at = place;
     }
 
     /// The room the hello names (none: `main`).
@@ -1274,6 +1296,7 @@ impl ClientCore {
                 self.echo_bot = w.echo_bot && w.own_echo;
                 self.dev_commands = w.dev_commands;
                 self.ride_restart = w.ride_restart;
+                self.starts_at_place = w.starts_at_place;
                 // A rejoin (spec 6.2) keeps the rider and its restarts on the
                 // server: the count seen before the drop stays, so its first
                 // snapshot is no restart. Otherwise the own ride has not
@@ -1325,6 +1348,10 @@ impl ClientCore {
                 })
             }
             S::Reject(r) => Some(Notice::Rejected(r.reason)),
+            S::DevResult(r) if !r.ok && ocw_protocol::is_place_note(&r.message) => {
+                self.place_note = Some((r.message.clone(), self.clock_s));
+                Some(Notice::CommandResult(r.message))
+            }
             S::DevResult(r) => Some(Notice::CommandResult(if r.ok {
                 r.message
             } else {
@@ -3338,6 +3365,12 @@ impl ClientCore {
         if let Some(n) = self.junction_note() {
             return Some(n);
         }
+        // Not started at the place the rider picked: why.
+        if let Some((n, at)) = &self.place_note
+            && self.clock_s - at < PLACE_NOTE_S
+        {
+            return Some(n.clone());
+        }
         // Beyond the room's bound (spec 4.7.5 E2 part 2): the roads end
         // ahead (a U-turn) – the server says why.
         if let Some(n) = &self.room_bound {
@@ -4952,6 +4985,23 @@ impl ClientCore {
             );
         }
         Ok(encode(&ocw_protocol::ride_restart()))
+    }
+
+    /// Whether the server moves the rider to a place they name
+    /// ([`Self::restart_at_message`]).
+    pub fn starts_at_place(&self) -> bool {
+        self.restart_supported() && self.starts_at_place
+    }
+
+    /// The encoded Restart at a place (degrees; another place picked for
+    /// the room ridden now, spec 3.2.1 *Riding with others at a place*):
+    /// answered as [`Self::restart_message`].
+    pub fn restart_at_message(&self, lat: f64, lon: f64) -> Result<Vec<u8>, String> {
+        self.restart_message()?;
+        if !self.starts_at_place {
+            return Err("this ride's riders all start at its start".into());
+        }
+        Ok(encode(&ocw_protocol::ride_restart_at(lat, lon)))
     }
 
     /// The own Echo rider (from the last snapshot; only its owner gets it).
@@ -7081,6 +7131,7 @@ mod tests {
             reason: "full".into(),
             auth: false,
             name_taken: false,
+            full: false,
         })));
         assert_eq!(
             c.on_server_message(&reject, 0.0),

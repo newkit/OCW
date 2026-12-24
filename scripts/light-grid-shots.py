@@ -63,6 +63,12 @@ PLACES = [
     ("meadow", "Open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
      ["camera.orbit 200 9 14"],
      [("noon", "2026-06-15 13:20", CLEAR), ("dusk", "2026-06-15 21:50", CLEAR)]),
+    # Ways under roads without a bridge of the map (spec 4.8.6 *Rule: a way
+    # under a road stays open*), along the road as the rider sees it.
+    ("underpass", "The road under the first bridge in Santa Cruz, Tenerife", TF, "25418,-19489",
+     [], [("noon", "2026-06-21 13:00", CLEAR)]),
+    ("underpass-ordino", "Before the underpass beside the roundabout in Ordino, Andorra", AD, "-5413,-1525",
+     [], [("noon", "2026-06-21 13:30", CLEAR)]),
 ]
 # ride, what it shows, world, start (lat,lon), local time, watts, commands
 # before the ride, seconds

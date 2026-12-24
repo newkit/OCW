@@ -397,6 +397,13 @@ pub trait TileFeed: Send + Sync + std::fmt::Debug {
     fn resident_blocks(&self) -> Vec<crate::grid::GridBlock> {
         Vec::new()
     }
+    /// Whether the graph blocks round `p` are held, so the road nearest it
+    /// is the zone's nearest (spec 4.7.5 *A start picked in a room*).
+    /// `false`: they are on their way – the next [`TileFeed::regrow`]
+    /// with `p` among its places asks for them at once.
+    fn has_roads_at(&self, _p: [f64; 2]) -> bool {
+        true
+    }
 }
 
 /// Cell size of the edge index (m).

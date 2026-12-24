@@ -130,6 +130,16 @@ pub struct JoinInfo {
     /// route are the room's. None: the server's room `main`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
+    /// The riders in this room now, whether it takes no more
+    /// (`--max-riders`) and whether a joining rider may start at a place
+    /// of their own (`Hello.start_at`, spec 4.7.5 *A start picked in a
+    /// room*). Left out when 0 / false, as by every older server.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riders: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_start: bool,
     /// The rooms besides `main` that run now (in the main join info only;
     /// none: the field is left out, as by every older server).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -208,6 +218,16 @@ pub struct JoinRoom {
     pub state: String,
     /// The riders in it now.
     pub riders: usize,
+    /// It takes no more riders, and riders may start at a place of their
+    /// own (see [`JoinInfo::full`], [`JoinInfo::any_start`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_start: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl JoinInfo {
@@ -849,8 +869,35 @@ mod tests {
             )),
             room: None,
             rooms: Vec::new(),
+            riders: 0,
+            full: false,
+            any_start: false,
         }
         .with_query()
+    }
+
+    /// Riders, a full ride and own start places (spec 4.7.5 *A start
+    /// picked in a room*): said when so, else left out as before.
+    #[test]
+    fn riders_full_and_start_places_are_said_only_when_so() {
+        let text = |i: &JoinInfo| serde_json::to_value(i).unwrap();
+        let v = text(&info());
+        for k in ["riders", "full", "any_start"] {
+            assert!(v.get(k).is_none(), "{k}");
+        }
+        let mut i = info();
+        (i.riders, i.full, i.any_start) = (4, true, true);
+        i.rooms = vec![JoinRoom {
+            id: "tuesday".into(),
+            full: true,
+            any_start: true,
+            ..Default::default()
+        }];
+        let v = text(&i);
+        assert_eq!(v["riders"], 4);
+        assert_eq!((&v["full"], &v["any_start"]), (&true.into(), &true.into()));
+        assert_eq!(v["rooms"][0]["full"], true);
+        assert_eq!(v["rooms"][0]["any_start"], true);
     }
 
     #[test]

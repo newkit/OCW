@@ -22,6 +22,17 @@ pub use bike::{
 pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character, Hairline};
 pub use kit::{Finish, KitCut, KitDesign};
 
+/// `x` with `decimals` decimals for a display: a value that rounds to zero
+/// has no minus ("0", "0.0", never "-0"). Every rounded value of the HUD,
+/// the navi and the VR bike computer that can be negative goes through it.
+pub fn rounded(x: impl Into<f64>, decimals: usize) -> String {
+    let s = format!("{:.*}", decimals, x.into());
+    match s.strip_prefix('-') {
+        Some(zero) if zero.bytes().all(|b| matches!(b, b'0' | b'.')) => zero.to_owned(),
+        _ => s,
+    }
+}
+
 /// Physics tick rate on client and server (spec §5.2).
 pub const SIM_TICK_HZ: u32 = 50;
 /// Length of one physics tick in seconds.
@@ -143,6 +154,24 @@ pub fn mps_to_kmh(mps: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_that_rounds_to_zero_has_no_minus() {
+        for (x, d, want) in [
+            (-0.3, 0, "0"),
+            (-0.0, 0, "0"),
+            (-0.04, 1, "0.0"),
+            (-0.06, 1, "-0.1"),
+            (-0.6, 0, "-1"),
+            (-10.0, 0, "-10"),
+            (-12.54, 1, "-12.5"),
+            (0.4, 0, "0"),
+            (812.4, 0, "812"),
+        ] {
+            assert_eq!(rounded(x, d), want, "{x}");
+        }
+        assert_eq!(rounded(-0.2f32, 0), "0");
+    }
 
     #[test]
     fn broadcast_divides_tick_rate() {

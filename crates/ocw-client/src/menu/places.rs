@@ -27,6 +27,7 @@ use ocw_world::places::PlaceKind;
 use ocw_worldstore::world_list::ListedWorld;
 
 use super::pages::{Activate, Page, Row, info_row, open_row, short_label};
+use super::rooms::{RoomsNow, fitting};
 use super::streamed::{PickPlace, StartPick, lat_lon_label};
 
 /// `place.go "NAME" LAT LON`: ride from the road nearest the place.
@@ -316,6 +317,11 @@ pub fn go_line(p: &Place) -> String {
     )
 }
 
+/// The line that rides from `p` in the server's room `room`.
+pub fn go_line_with(p: &Place, room: &str) -> String {
+    format!("{} --room {room}", go_line(p))
+}
+
 /// What the page knows to list places.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlacesInfo {
@@ -333,6 +339,8 @@ pub struct PlacesInfo {
     /// there at all.
     pub worlds: Vec<ListedWorld>,
     pub listed: bool,
+    /// The server's rooms (a place near one offers it).
+    pub rooms: RoomsNow,
     /// Name files still coming (the search may find more).
     pub loading: bool,
     pub about: AboutPlace,
@@ -387,6 +395,30 @@ pub fn place_row(info: &PlacesInfo, p: &Place, value: Option<String>) -> Row {
     }
 }
 
+/// A place's rows: with a room of the server open there, *NAME, with
+/// others* (the room, its riders and distance) before the place's own row,
+/// *NAME, alone*; else its row only.
+pub fn place_rows(info: &PlacesInfo, p: &Place, value: Option<String>) -> Vec<Row> {
+    let pick = StartPick::at(&info.worlds, info.listed, p.lat, p.lon);
+    let mut alone = place_row(info, p, value);
+    let PickPlace::Built { spec, .. } = &pick.place else {
+        return vec![alone];
+    };
+    let Some(room) = fitting(&info.rooms, spec, p.lat, p.lon) else {
+        return vec![alone];
+    };
+    let name = short_label(&p.name, 17);
+    alone.label = format!("{name}, alone");
+    let with = Row {
+        label: format!("{name}, with others"),
+        value: Some(room.value()),
+        left: None,
+        right: None,
+        confirm: Some(Activate::Ask(go_line_with(p, &room.id))),
+    };
+    vec![with, alone]
+}
+
 /// The rows of *Where to ride* (after a globe pick's): the search (and
 /// its results), the featured, recent and near pages, *About this place*
 /// and *Download for offline* (4.7.5 O1) – no worlds (O2).
@@ -416,7 +448,7 @@ pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
         out.extend(
             info.results
                 .iter()
-                .map(|p| place_row(info, p, Some(p.detail.clone()))),
+                .flat_map(|p| place_rows(info, p, Some(p.detail.clone()))),
         );
     }
     out.push(open_row(
@@ -458,7 +490,7 @@ pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
 pub fn featured_rows(info: &PlacesInfo) -> Vec<Row> {
     featured()
         .iter()
-        .map(|p| place_row(info, p, Some(p.detail.clone())))
+        .flat_map(|p| place_rows(info, p, Some(p.detail.clone())))
         .collect()
 }
 
@@ -472,7 +504,7 @@ pub fn recent_rows(info: &PlacesInfo) -> Vec<Row> {
     }
     info.recent
         .iter()
-        .map(|p| place_row(info, p, None))
+        .flat_map(|p| place_rows(info, p, None))
         .collect()
 }
 
@@ -493,8 +525,8 @@ pub fn near_rows(info: &PlacesInfo) -> Vec<Row> {
     }
     info.near
         .iter()
-        .map(|(p, d)| {
-            place_row(
+        .flat_map(|(p, d)| {
+            place_rows(
                 info,
                 p,
                 Some(format!("{}, {}", p.detail, distance_label(*d))),

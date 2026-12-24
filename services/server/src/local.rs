@@ -76,6 +76,8 @@ pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
         driver_manners: Default::default(),
         traffic_access: crate::ClockAccess::Anyone,
         air_seed: None,
+        // Riding alone: no limit.
+        max_riders: None,
     }
 }
 
@@ -461,6 +463,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                start_at: None,
                 rides_earth: false,
             }))))
             .unwrap();
@@ -506,6 +509,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            start_at: None,
             rides_earth: false,
         }))));
         let welcome = s.drain();
@@ -556,6 +560,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            start_at: None,
             rides_earth: false,
         })))
     }

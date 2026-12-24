@@ -32,6 +32,8 @@ const CUTTING_M: f32 = 0.35;
 const CUTTING_SIDE_M: f32 = 0.5;
 /// Height of the way through a house a road goes through (m).
 const PASSAGE_M: f32 = 4.5;
+/// A deck closes a cutting under it from this height over its floor (m).
+const HEADROOM_M: f32 = 1.5;
 /// "Up to the sky" of a void (m).
 const SKY: f32 = 1.0e5;
 
@@ -769,6 +771,21 @@ impl Mix {
                 ..*s
             })
             .collect();
+        // A cutting is open up to the deck over it, no further.
+        let deck = |v: &Solid| {
+            solids
+                .iter()
+                .filter(|s| s.kind == SolidKind::Slab && s.lo > v.lo + HEADROOM_M)
+                .min_by(|a, b| a.lo.total_cmp(&b.lo))
+                .copied()
+        };
+        let open = |s: &Solid| s.kind == SolidKind::Void && s.hi > SKY / 4.0;
+        if let Some(i) = solids.iter().position(open)
+            && let Some(d) = deck(&solids[i])
+        {
+            solids[i].hi = d.lo;
+            solids[i].under = d.under;
+        }
         solids.sort_by(|a, b| {
             let first = |s: &Solid| u8::from(s.kind != SolidKind::Void);
             (first(a), a.lo)

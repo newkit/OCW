@@ -188,6 +188,40 @@ pub fn classify(key: &str) -> Option<Class> {
         // No wall, railing or pillar on a road surface (decision
         // 2026-12-20, `world-builder walls-check`).
         "walls.on_road" => safety("I25", "wall_on_road", "m", "bridges (bridge_clip)", Fail),
+        // Every way under another road stays open (decision 2026-12-23,
+        // `ocw_render::passages`): something stands in its clear profile.
+        "passage.closed" => safety(
+            "I25",
+            "passage_closed",
+            "place",
+            "openings (ocw-render passages)",
+            Fail,
+        ),
+        // … or the two roads lie on each other where they cross: the
+        // heights' part of the rule, not the openings'.
+        "passage.no_gap" => safety(
+            "I25",
+            "passage_no_gap",
+            "place",
+            "heights (surface_solve, clearance)",
+            Pending("4.8.6 Q1"),
+        ),
+        // … or two arms of one fork lie over each other.
+        "passage.fork" => safety(
+            "I25",
+            "passage_fork",
+            "place",
+            "heights (surface_solve)",
+            Pending("4.8.6 Q1"),
+        ),
+        // … or the tube of a twin tunnel stands in a tunnel.
+        "passage.tubes" => safety(
+            "I25",
+            "passage_tubes",
+            "place",
+            "tunnels (tunnel_mesh)",
+            Pending("4.8.6 Q1"),
+        ),
         // The road dress's walls on another road: roads lying on each
         // other at different heights (I18), pending until 4.8.6 Q1.
         "walls.on_road.dress" => safety(
@@ -797,9 +831,13 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 55] = [
+const KEYS: [&str; 59] = [
     "plants.on_road",
     "walls.on_road",
+    "passage.closed",
+    "passage.no_gap",
+    "passage.fork",
+    "passage.tubes",
     "walls.on_road.dress",
     "concrete.on_road",
     "concrete.on_road.dress",

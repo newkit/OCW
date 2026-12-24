@@ -169,6 +169,10 @@ pub struct WorldOptions {
     /// `?at=LAT,LON`: where the ride starts, in degrees (a place picked in
     /// a world whose metres are not known before it is open).
     pub at: Option<(f64, f64)>,
+    /// `?pick=LAT,LON`: the place picked for a ride in a server's room
+    /// (spec 4.7.5 *A start picked in a room*): its graph blocks are
+    /// loaded beside the ride's start's, the hello names it.
+    pub pick: Option<(f64, f64)>,
     /// A grid zone's free ride loads only the graph blocks around the
     /// rider (`?lean=0`: the whole zone, as before).
     pub lean: bool,
@@ -206,6 +210,7 @@ impl WorldOptions {
             library: None,
             near: None,
             at: None,
+            pick: None,
             lean: true,
         }
     }
@@ -241,6 +246,9 @@ impl WorldOptions {
     /// Where a free ride starts in the metres of `pkg`: `?near=`, `?at=`,
     /// or the place an earth's spec names (`#LAT,LON`).
     pub fn start_place(&self, pkg: &WorldPackage) -> Option<[f64; 2]> {
+        if let Some((lat, lon)) = self.pick {
+            return Some(pkg.projection().project(lat, lon));
+        }
         self.near.or_else(|| {
             let named = || ocw_worldstore::stream::grid::source_of(&self.spec)?.start;
             let (lat, lon) = self.at.or_else(named)?;
@@ -282,8 +290,8 @@ impl WorldOptions {
 
     /// The graph blocks the ride opens with.
     pub fn roads_to_open(&self, remote: bool) -> RoadsToOpen {
-        if let Some(near) = self.lean_open(remote) {
-            return RoadsToOpen::Around(near);
+        if let Some(at) = self.lean_places(remote) {
+            return RoadsToOpen::Around(at);
         }
         match &self.route {
             Some(r) if self.lean && !self.free_ride && !self.route_from_server => {
@@ -291,6 +299,18 @@ impl WorldOptions {
             }
             _ => RoadsToOpen::Whole,
         }
+    }
+
+    /// The places whose graph blocks a lean ride opens with
+    /// ([`Self::lean_open`], and the place picked for a room).
+    pub fn lean_places(&self, remote: bool) -> Option<Vec<ocw_worldstore::stream::grid::LeanAt>> {
+        use ocw_worldstore::stream::grid::LeanAt;
+        let mut at = vec![match self.lean_open(remote)? {
+            Some(p) => LeanAt::Local(p),
+            None => LeanAt::Middle,
+        }];
+        at.extend(self.pick.map(|(lat, lon)| LeanAt::LatLon(lat, lon)));
+        Some(at)
     }
 
     /// The far view's `lod.json` URL (spec 4.7.4 S-3b): `?farview=`, else
@@ -729,8 +749,8 @@ pub enum RoadsToOpen {
     /// Every block (a shared ride whose start or route the page does not
     /// know before the Welcome).
     Whole,
-    /// Those around a place (`None`: the start an earth's spec names).
-    Around(Option<[f64; 2]>),
+    /// Those around these places (the start, and a place picked for a room).
+    Around(Vec<ocw_worldstore::stream::grid::LeanAt>),
     /// Those along the zone's route of this name and around its start; the
     /// whole zone for a route its list does not have (a library route, an
     /// import).
@@ -760,11 +780,18 @@ where
 {
     use ocw_worldstore::stream::grid;
     match roads {
-        RoadsToOpen::Around(near) => {
-            grid::open_lean(fetch, spec, params, store, None, *near, on_block)
-                .await
-                .map(|(g, zone, part)| (g, Some((zone, part, false))))
-        }
+        RoadsToOpen::Around(at) => grid::open_lean_around(
+            fetch,
+            spec,
+            params,
+            store,
+            None,
+            at,
+            grid::LEAN_START_REACH_M,
+            on_block,
+        )
+        .await
+        .map(|(g, zone, part)| (g, Some((zone, part, false)))),
         RoadsToOpen::Along(route) => grid::route_open::open_route(
             fetch,
             spec,
@@ -1079,6 +1106,9 @@ struct LeanRide {
     last_at: Option<([f64; 2], f64)>,
     /// A route ride: the blocks of its route are held for good.
     routed: bool,
+    /// Another place the ride goes to (home metres): its blocks are held,
+    /// too ([`WorldStream::roads_ready`]).
+    place: Option<[f64; 2]>,
 }
 
 /// How many graph blocks beside its route's a route ride holds: those
@@ -1135,6 +1165,25 @@ impl WorldStream {
     }
 
     /// One line on the streaming state.
+    /// Whether the ride holds the roads round `p` (home metres); from the
+    /// first ask on their blocks are loaded and held beside the rider's.
+    pub fn roads_ready(&mut self, p: [f64; 2]) -> bool {
+        use ocw_worldstore::stream::grid::{LEAN_START_REACH_M, blocks_near};
+        let Some(lean) = self.lean.as_mut() else {
+            return true;
+        };
+        if lean.place != Some(p) {
+            lean.place = Some(p);
+            lean.last_s = f64::NEG_INFINITY;
+        }
+        let names = lean.zone.grid_blocks();
+        blocks_near(&lean.zone.zone, p, LEAN_START_REACH_M).is_ok_and(|v| {
+            v.into_iter()
+                .filter_map(|i| names.get(i).copied().flatten())
+                .all(|b| lean.part.has(&b))
+        })
+    }
+
     pub fn status_line(&self, wasm_memory: Option<u64>) -> String {
         let Some(r) = &self.resident else {
             return "world streaming: loading".into();
@@ -1315,6 +1364,7 @@ fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> 
             routed,
             zone,
             part,
+            place: None,
         }
     });
     // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
@@ -1693,6 +1743,8 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             .get_resource::<RideView>()
             .and_then(ocw_render::flight_world::stream_focus);
         if let Some(f) = focus {
+            let mut round = vec![f.centre];
+            round.extend(lean.place);
             // The blocks the paths are on stay.
             let mut in_use = BTreeSet::new();
             let mut waits = false;
@@ -1719,7 +1771,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
                 now,
                 &lean.part,
                 &lean.asked,
-                &[f.centre],
+                &round,
                 &[],
                 &pinned,
             );

@@ -53,6 +53,7 @@ fn ctx_with<'a>(
         style,
         dead_ends: &[],
         clip: None,
+        passages: None,
     }
 }
 

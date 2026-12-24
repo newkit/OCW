@@ -1708,7 +1708,7 @@ fn register_commands(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn close(a: Vec3, b: Vec3) -> bool {
@@ -2354,13 +2354,15 @@ mod tests {
         assert!(!k.moon && k.lux > 10_000.0);
     }
 
-    fn sky_at(elevation_target: &str) -> SkyView {
+    pub(crate) fn sky_at(elevation_target: &str) -> SkyView {
         let zone = ocw_sky::Zone::get("Europe/Vaduz").unwrap();
         let (ms, _) = zone
             .instant(
                 (2026, 6, 21),
                 match elevation_target {
                     "noon" => (13, 23, 0),
+                    // The sun about 4° down.
+                    "dusk" => (21, 57, 0),
                     _ => (23, 50, 0),
                 },
             )
