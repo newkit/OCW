@@ -125,6 +125,13 @@ fn tangents(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2:
     return mat2x3<f32>(tt * inv, bb * inv);
 }
 
+// -1 where the screen's derivatives give `tangents` pointing left and down
+// (they do wherever the screen's y runs down); a slat leaning the wrong way
+// is seen, unlike the grain of a wall (twin: `building_material`'s tests).
+fn turned(dp1: vec3<f32>, dp2: vec3<f32>, n: vec3<f32>) -> f32 {
+    return select(1.0, -1.0, dot(cross(dp1, dp2), n) < 0.0);
+}
+
 // Coverage of a box given its signed distance (negative inside), smoothed
 // over `aa` (anti-aliasing).
 fn cover(d: f32, aa: f32) -> f32 {
@@ -357,7 +364,7 @@ fn fragment(
                     rough = mix(rough, texel.a, k);
                     pane_share = max(pane_share, c.bare * k);
                     let across = vec2<f32>(nt.x * leaf.side, nt.y);
-                    let relief = tangents(wall_n, dp1, dp2, duv1, duv2) * across;
+                    let relief = turned(dp1, dp2, wall_n) * (tangents(wall_n, dp1, dp2, duv1, duv2) * across);
                     n = normalize(mix(n, normalize(wall_n + look.mode.w * relief), k));
                 }
             }

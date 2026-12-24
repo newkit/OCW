@@ -75,7 +75,7 @@ title = "Puerto de la Cruz, Tenerife: a tall double door close by"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
 start = "-3067,-14211"
 date = "2026-06-15"
-at = ["16=camera.path key -3095.5 4.6 -14321.5 259 1", "16.2=camera.path key -3095.5 4.6 -14321.5 259 1", "16.4=camera.path play --seconds 100000"]
+at = ["16=camera.path key -3140.4 6.3 -14326.2 164 0", "16.2=camera.path key -3140.4 6.3 -14326.2 164 0", "16.4=camera.path play --seconds 100000"]
 presets = ["noon", "night"]
 
 [[region]]
@@ -84,10 +84,10 @@ title = "Ettlingen on the Rhine plain: a smooth front door close by"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "2611,-7010"
 date = "2026-06-15"
-at = ["16=camera.path key 2618 133.6 -7009.4 307 1", "16.2=camera.path key 2618 133.6 -7009.4 307 1", "16.4=camera.path play --seconds 100000"]
+at = ["16=camera.path key 2626.7 133.9 -7027.9 127 0", "16.2=camera.path key 2626.7 133.9 -7027.9 127 0", "16.4=camera.path play --seconds 100000"]
 presets = ["noon"]
 
-# --- the whole street
+# --- the whole street; the camera stands still where the rider rolls downhill
 
 [[region]]
 name = "bf-street"
@@ -104,7 +104,7 @@ title = "Triesenberg, Liechtenstein: houses along the street"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-809,4580"
 date = "2026-06-15"
-camera = "0 4 7"
+at = ["16=camera.path key -807.6 876.3 4617.4 325 5", "16.2=camera.path key -807.6 876.3 4617.4 325 5", "16.4=camera.path play --seconds 100000"]
 presets = ["noon", "low", "rain", "night"]
 
 [[region]]
@@ -113,7 +113,7 @@ title = "Triesenberg, Liechtenstein: a big house across the street"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-809,4580"
 date = "2026-06-15"
-camera = "270 4 7"
+at = ["16=camera.path key -816.9 876.6 4615.5 55 4", "16.2=camera.path key -816.9 876.6 4615.5 55 4", "16.4=camera.path play --seconds 100000"]
 presets = ["noon"]
 
 [[region]]
@@ -131,7 +131,7 @@ title = "Puerto de la Cruz, Tenerife: a street of the town"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
 start = "-3067,-14211"
 date = "2026-06-15"
-camera = "0 4 7"
+at = ["16=camera.path key -3126.8 5.6 -14329.3 254 2", "16.2=camera.path key -3126.8 5.6 -14329.3 254 2", "16.4=camera.path play --seconds 100000"]
 presets = ["noon", "rain"]
 
 [[region]]
@@ -140,7 +140,7 @@ title = "Ettlingen on the Rhine plain: a lane of the old town"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "2611,-7010"
 date = "2026-06-15"
-camera = "0 4 7"
+at = ["16=camera.path key 2625.2 133.2 -7021.9 37 1", "16.2=camera.path key 2625.2 133.2 -7021.9 37 1", "16.4=camera.path play --seconds 100000"]
 presets = ["noon"]
 
 [[preset]]
@@ -167,6 +167,7 @@ weather = "clear"
 [video]
 name = "ride-li"
 region = "li-street"
+camera = "20 6 7"
 preset = "noon"
 seconds = 16
 warmup = 14

@@ -37,7 +37,7 @@ struct Spot {
 const PLAIN: Spot = Spot {
     h: 0.0,
     g: 1.0,
-    rough: 0.5,
+    rough: 0.62,
     bare: false,
 };
 
@@ -290,7 +290,7 @@ fn modern_door(x: f64, y: f64) -> Spot {
         return Spot::glass(pane);
     }
     let mut s = PLAIN;
-    s.rough = 0.46;
+    s.rough = 0.55;
     if x < 0.615 {
         let t = (y - 0.25) / 0.33;
         let to_groove = (t - t.round()).abs() * 0.33;
