@@ -24,6 +24,10 @@
 //! roads lying on each other, forks and serpentines with one leg over the
 //! other and twin tunnels standing in each other are listed.
 //!
+//! And everything else (*Rule: nothing obstructs the road*, 2026-12-24):
+//! the clear profile of every rideable way swept through all that is drawn
+//! or collided there ([`crate::clear_cmd`]).
+//!
 //! Beside them, a count of the roads that cross without a shared OSM node
 //! yet lie closer than the clearance (the lower way's headroom and the
 //! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
@@ -47,6 +51,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::clear_cmd::Clear;
 use ocw_render::junction_mesh::PackageJunctions;
 use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
 use ocw_render::road_rules::{RuleFinding, RuleReport, Who, measure_concrete, measure_walls};
@@ -323,7 +328,7 @@ fn piece(w: Who) -> &'static str {
 
 /// A piece for the report: an edge's OSM way, class, width and height
 /// there.
-fn describe(pkg: &WorldPackage, w: Who) -> String {
+pub(crate) fn describe(pkg: &WorldPackage, w: Who) -> String {
     match w
         .edge()
         .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
@@ -687,10 +692,28 @@ pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
         "{}",
         report_text(&world.display().to_string(), &pkg, &w, list)
     );
+    let clear = Clear::measure(&pkg);
+    print!("{}", clear.text(&pkg, list));
     println!("  checked in {:.1} s", t.elapsed().as_secs_f64());
-    if w.fails(strict) && !report_only {
+    if report_only {
+        return;
+    }
+    if clear.failing() > 0 {
+        obstructed(world, &clear);
+    }
+    if w.fails(strict) {
         refuse(world, &w, strict);
     }
+}
+
+/// Refuses a package with something in a road's clear profile.
+fn obstructed(world: &Path, clear: &Clear) -> ! {
+    eprintln!(
+        "{}: {} place(s) where something stands in a road's clear profile – nothing may obstruct a road (spec 4.8.6; world-builder walls-check)",
+        world.display(),
+        clear.failing()
+    );
+    std::process::exit(1);
 }
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
@@ -717,6 +740,12 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
 /// a road is refused (exit 1) with its first cases.
 pub fn enforce(world: &Path) {
     let pkg = crate::read_package(world);
+    let clear = Clear::measure(&pkg);
+    if clear.failing() > 0 {
+        eprint!("{}", clear.text(&pkg, 10));
+        obstructed(world, &clear);
+    }
+    print!("  {}", clear.text(&pkg, 0));
     let w = measure(&pkg);
     if !w.fails(false) {
         println!(
@@ -749,6 +778,7 @@ pub fn enforce(world: &Path) {
 
 /// The walls on roads (I25) as lint findings, for the build's last check.
 pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
+    Clear::measure(pkg).lint(pkg, r);
     let w = measure(pkg);
     // (A deck lower than the headroom is the heights' `crossing.clearance`
     // / `crossing.short`: not counted twice.)
