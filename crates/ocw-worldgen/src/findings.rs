@@ -193,6 +193,7 @@ pub const CLEAR_OPEN: &[(&str, &str)] = &[
         "clear.bridge",
         "4.8.6 stage 4 (own verges, tubes, railings)",
     ),
+    ("clear.in_tunnel", "4.8.6 stage 7 (the insides of tunnels)"),
     ("clear.post", "4.8.6 stage 5 (posts, hedges, lamps)"),
     ("clear.line", "4.8.6 stage 5 (posts, hedges, lamps)"),
     ("clear.lamp", "4.8.6 stage 5 (posts, hedges, lamps)"),

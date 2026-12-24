@@ -16,7 +16,8 @@
 //!
 //! **What is swept**, one key each ([`KEYS`]): the terrain (less the cuts
 //! at portals and openings), the water, the houses, a bridge's structure
-//! over its own road, the tunnels' tubes, the street lamps, the posts,
+//! over its own road, the tunnels' tubes, what stands
+//! inside them ([`IN_TUNNEL`]), the street lamps, the posts,
 //! pylons and signs, the fences, walls, hedges and guard rails, the ground
 //! detail (rocks, shrubs, tufts), the plants' feet, the road dress of the
 //! road itself (another road's: `walls.on_road.dress`), what stands in the
@@ -49,6 +50,10 @@ pub const WATER: &str = "clear.water";
 pub const BUILDING: &str = "clear.building";
 pub const BRIDGE: &str = "clear.bridge";
 pub const TUNNEL: &str = "clear.tunnel";
+/// Plants, ground detail and objects inside a tunnel's roofed stretches,
+/// from wall to wall and portal to portal (the tube is wider and higher
+/// than the way's profile, and `plants-check` leaves its road out).
+pub const IN_TUNNEL: &str = "clear.in_tunnel";
 pub const LAMP: &str = "clear.lamp";
 pub const POST: &str = "clear.post";
 pub const LINE: &str = "clear.line";
@@ -63,9 +68,9 @@ pub const NARROWED: &str = "clear.narrowed";
 pub const VEHICLE: &str = "clear.vehicle";
 
 /// Every class, in the report's order.
-pub const KEYS: [&str; 13] = [
-    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, LAMP, POST, LINE, DETAIL, PLANT, DRESS, NARROWED,
-    VEHICLE,
+pub const KEYS: [&str; 14] = [
+    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, IN_TUNNEL, LAMP, POST, LINE, DETAIL, PLANT, DRESS,
+    NARROWED, VEHICLE,
 ];
 
 /// The profile starts this far above the drawn surface (m; as the
@@ -383,6 +388,78 @@ fn in_tunnel(near: &Near<'_>, g: &RoadGraph, who: Who) -> bool {
     }
 }
 
+/// The insides of the tunnels' roofed stretches near a tile.
+struct Tubes<'a> {
+    /// The edge, its axis and sections.
+    tubes: Vec<(u32, &'a crate::passages::Structure)>,
+    /// The axis pieces (tube, piece) per cell of [`TUBE_CELL_M`].
+    cells: HashMap<(i32, i32), Vec<(usize, usize)>>,
+}
+
+/// The cells of [`Tubes`] (m).
+const TUBE_CELL_M: f64 = 8.0;
+/// How far a plant beside a tube is looked for (m).
+const TUBE_REACH_M: f64 = 6.0;
+
+impl<'a> Tubes<'a> {
+    fn new(tubes: Vec<(u32, &'a crate::passages::Structure)>) -> Self {
+        let g = |v: f64| (v / TUBE_CELL_M).floor() as i32;
+        let mut cells: HashMap<(i32, i32), Vec<(usize, usize)>> = HashMap::new();
+        for (ti, (_, (samples, _))) in tubes.iter().enumerate() {
+            for (k, w) in samples.windows(2).enumerate() {
+                let r = w[0].half + TUBE_REACH_M;
+                let lo = [0, 1].map(|i| g(w[0].p[i].min(w[1].p[i]) - r));
+                let hi = [0, 1].map(|i| g(w[0].p[i].max(w[1].p[i]) + r));
+                for x in lo[0]..=hi[0] {
+                    for z in lo[1]..=hi[1] {
+                        cells.entry((x, z)).or_default().push((ti, k));
+                    }
+                }
+            }
+        }
+        Self { tubes, cells }
+    }
+
+    /// Whether something standing at `foot` (x, y, z) and `height` metres
+    /// high reaches into a tube: the tunnel and how high over its road it
+    /// begins there. `reach(lo, hi)`: how far it reaches to the side
+    /// between these heights over its foot (m).
+    fn holds(
+        &self,
+        foot: [f64; 3],
+        height: f64,
+        reach: &dyn Fn(f64, f64) -> f64,
+    ) -> Option<(Who, f32)> {
+        use ocw_world::tunnels::{BOX_ROOF_M, GALLERY_ROOF_M, SectionKind, roof_height};
+        let c = [foot[0], foot[2]].map(|v| (v / TUBE_CELL_M).floor() as i32);
+        self.cells.get(&(c[0], c[1]))?.iter().find_map(|&(ti, k)| {
+            let (ei, (samples, secs)) = &self.tubes[ti];
+            let (a, b) = (&samples[k], &samples[k + 1]);
+            let d = [b.p[0] - a.p[0], b.p[1] - a.p[1]];
+            let len2 = d[0] * d[0] + d[1] * d[1];
+            let q = [foot[0] - a.p[0], foot[2] - a.p[1]];
+            let t = (q[0] * d[0] + q[1] * d[1]) / len2.max(1e-9);
+            if len2 < 1e-9 || !(0.0..=1.0).contains(&t) {
+                return None;
+            }
+            let side = (q[1] * d[0] - q[0] * d[1]).abs() / len2.sqrt();
+            let s = a.s + (b.s - a.s) * t;
+            let kind = secs.iter().find(|x| x.from <= s && s <= x.to)?.kind;
+            let roof = match kind {
+                SectionKind::Bored => roof_height(side, a.half),
+                SectionKind::Box => BOX_ROOF_M,
+                SectionKind::Gallery { .. } => GALLERY_ROOF_M,
+                // No roof: a road like any other.
+                SectionKind::Open => return None,
+            };
+            let road = a.road_y + (b.road_y - a.road_y) * t - foot[1];
+            let (lo, hi) = (road + f64::from(FOOT_M), road + roof);
+            (hi >= 0.0 && lo <= height && side - reach(lo, hi) < a.half)
+                .then(|| (Who::Edge(*ei), (lo.max(0.0) - road) as f32))
+        })
+    }
+}
+
 /// The terrain in the profiles of the tile's own surfaces: on a tunnel's
 /// road up to its headroom, on any other however high it lies over it.
 fn terrain(
@@ -691,6 +768,8 @@ pub(crate) fn clear(
         }
     }
     report(TUNNEL, key, hits, &plain("a tunnel's wall or portal"), out);
+    let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&cuts.tunnels).collect());
+    let mut in_tunnel: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
 
     let mut hits = Vec::new();
     for l in [&m.lamps.poles, &m.lamps.heads] {
@@ -711,6 +790,26 @@ pub(crate) fn clear(
         .filter(|o| !o.road && o.level != Some(ocw_assets::props::Level::Lod1))
     {
         p.mesh(&chunk.mesh, Vec3::from(chunk.origin), FOOT_M, &mut hits);
+        if inside_of.cells.is_empty() {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for t in chunk.mesh.indices.as_chunks::<3>().0 {
+            let v =
+                t.map(|i| Vec3::from(chunk.mesh.positions[i as usize]) + Vec3::from(chunk.origin));
+            tri_samples(&v, |q, y| {
+                let g = ((q.x / STEP_M).round() as i32, (q.y / STEP_M).round() as i32);
+                let at = Vec3::new(q.x, y, q.y);
+                if !seen.contains(&g)
+                    && let Some((on, up)) =
+                        inside_of.holds(at.to_array().map(f64::from), 0.0, &|_, _| 0.0)
+                {
+                    seen.insert(g);
+                    let l = in_tunnel.entry("post, fence or wall".into()).or_default();
+                    l.push(Hit { at, up, on });
+                }
+            });
+        }
     }
     let stored = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(&key));
     let line = |h: &Hit| {
@@ -755,7 +854,12 @@ pub(crate) fn clear(
             solid: &m.ground_detail.solid,
             season: None,
             // A bit's reach (a rock's: 1 m) less the margin at the edge.
-            keep: &|x, z| p.beside(Vec2::new(x as f32, z as f32), 0.75),
+            keep: &|x, z| {
+                p.beside(Vec2::new(x as f32, z as f32), 0.75)
+                    || inside_of
+                        .holds([x, 0.0, z], f64::INFINITY, &|_, _| 1.0)
+                        .is_some()
+            },
             roads: m.ground_detail.roads.as_deref(),
         },
         &crate::ground_detail::Params::STANDING,
@@ -764,6 +868,13 @@ pub(crate) fn clear(
         .iter()
         .filter(|b| !b.road && b.kind.reach(b.size) > 0.0)
     {
+        let reach = f64::from(b.kind.reach(b.size));
+        if let Some((on, up)) =
+            inside_of.holds(b.pos.to_array().map(f64::from), reach, &|_, _| reach)
+        {
+            let l = in_tunnel.entry(b.kind.name().into()).or_default();
+            l.push(Hit { at: b.pos, up, on });
+        }
         let mut one = Vec::new();
         let (solid, _) = crate::ground_detail::meshes(std::slice::from_ref(b), Vec3::ZERO);
         p.mesh(&solid, Vec3::ZERO, FOOT_M, &mut one);
@@ -774,7 +885,20 @@ pub(crate) fn clear(
     // The plants' feet (their crowns over the lanes: `plants-check`); the
     // trees OSM maps stand where they are mapped.
     let mut hits: BTreeMap<&str, Vec<Hit>> = BTreeMap::new();
-    for (t, _) in ocw_world::road_clear::tile_all(pkg, key)
+    let plants = ocw_world::road_clear::tile_all(pkg, key);
+    // Inside a tunnel the mapped ones too: they stand on the hill over it.
+    for (t, _) in &plants {
+        let reach = |lo: f64, hi: f64| t.shape.crown_within(lo, hi).max(t.shape.trunk_m);
+        if let Some((on, up)) = inside_of.holds(t.foot, t.shape.height_m, &reach) {
+            let l = in_tunnel.entry(t.source.label().into()).or_default();
+            let at = Vec3::from(t.foot.map(|v| v as f32));
+            l.push(Hit { at, up, on });
+        }
+    }
+    for (what, hits) in in_tunnel {
+        report(IN_TUNNEL, key, hits, &|_| what.clone(), out);
+    }
+    for (t, _) in plants
         .into_iter()
         .filter(|(t, mapped)| !mapped && t.shape.height_m > f64::from(FOOT_M))
     {

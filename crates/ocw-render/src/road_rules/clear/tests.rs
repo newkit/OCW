@@ -4,6 +4,7 @@ use ocw_world::buildings::{Building, BuildingKind, Roof};
 use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
 use ocw_world::obstacles::{LineObstacle, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER};
 use ocw_world::passages::fixture::{AT, LOWER_Y, Shape, world as cutting};
+use ocw_world::road_clear::Source;
 
 use super::*;
 
@@ -347,4 +348,74 @@ fn a_wall_in_the_room_a_road_was_narrowed_by_is_found() {
     ] {
         assert!(of(&free).is_empty(), "{free:?}: {:?}", of(&free));
     }
+}
+
+/// The upper end of the Steg tunnel (Liechtenstein, 2026-12-24), made up:
+/// a tree stands inside the tube, and a post between its wall and the
+/// road. `plants-check` leaves a tube's road out; the check does not, from
+/// wall to wall. Neither counts beside the tube or on the hill over it.
+#[test]
+fn a_tree_and_a_post_inside_a_tunnel_are_found() {
+    use ocw_world::tunnels::SectionKind;
+    let shape = |angle_deg: f64| Shape {
+        angle_deg,
+        tunnel: Some(SectionKind::Box),
+        ..Shape::default()
+    };
+    // What stands in the tube, by its name, without the verge's own tufts.
+    let inside = |pkg: &WorldPackage, what: &str| {
+        let f = measure_clear(pkg, None).findings;
+        f.iter()
+            .filter(|f| f.key == IN_TUNNEL && f.note.contains(what))
+            .count()
+    };
+    let free = world(&shape(60.0));
+    assert_eq!(
+        inside(&free, "post") + inside(&free, Source::StoredTrunk.label()),
+        0
+    );
+    let with_post = |right: f64| {
+        let mut pkg = free.clone();
+        let at = street(&shape(60.0), 0.0, right);
+        obstacles(&mut pkg)
+            .points
+            .push(post(ObstacleKind::Bollard, 0, at));
+        inside(&pkg, "post")
+    };
+    assert_eq!(with_post(HALF + 0.5), 1);
+    assert_eq!(with_post(HALF + 3.0), 0);
+
+    // A tree of the grid standing in the tube, for some street through it.
+    let side = ocw_world::trees::cells_per_side(1000.0);
+    let tree = (3..15).find_map(|k| {
+        let s = shape(f64::from(k) * 10.0);
+        let dir = s.dir();
+        (0..side * side).find_map(|i| {
+            let mut cells = vec![0; side * side];
+            cells[i] = LandClass::Forest.code() + 1;
+            let p = ocw_world::trees::trunks_from_cells(KEY, 1000.0, &cells)[0].0;
+            let d = [p[0] - AT[0], p[1] - AT[1]];
+            let along = d[0] * dir[0] + d[1] * dir[1];
+            let right = d[1] * dir[0] - d[0] * dir[1];
+            (along.abs() < 6.0 && right.abs() < HALF).then_some((s, cells))
+        })
+    });
+    let (s, cells) = tree.expect("a tree of the grid in the tube");
+    let mut pkg = world(&s);
+    obstacles(&mut pkg).set_tree_cells(&cells);
+    assert_eq!(inside(&pkg, Source::StoredTrunk.label()), 1);
+
+    // By height: a trunk on the hill over the roof, one beside the wall.
+    let g = pkg.graph.as_deref().expect("roads");
+    let edges = [ocw_world::passages::fixture::UNDER as u32];
+    let (_, structures) = crate::passages::tunnel_structures(&pkg, &edges);
+    let tubes = Tubes::new(edges.into_iter().zip(&structures).collect());
+    let at = |right: f64, up: f64| {
+        let [x, z] = street(&s, 0.0, right);
+        let foot = [f64::from(x), LOWER_Y + up, f64::from(z)];
+        tubes.holds(foot, 12.0, &|_, _| 0.3).is_some()
+    };
+    let wall = g.edges[edges[0] as usize].width_m / 2.0 + 1.0;
+    assert!(at(0.0, 0.0) && at(wall - 0.1, 0.0) && at(0.0, -3.0));
+    assert!(!at(0.0, 5.5) && !at(wall + 0.5, 0.0) && !at(0.0, -13.0));
 }
