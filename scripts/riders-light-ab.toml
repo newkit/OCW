@@ -34,3 +34,10 @@ description = "The vehicles' worst case (`--set vehicles`): a bus over more than
 package = "pilot/liechtenstein.ocwpkg"
 args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
 cmds = ["traffic road off", "traffic.demo bus 5", "camera.orbit 169.2 4.1 24", "camera.aim 11.7 0", "camera.fov 35"]
+
+[[scene]]
+name = "ab-motorbikes"
+description = "Eight motorbikes between cars before the rider (`--set vehicles`, realism plan VS1)"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo street", "camera.orbit 24.2 43.8 3.04", "camera.aim 3.6 4", "camera.fov 42"]

@@ -742,6 +742,8 @@ impl Draw<'_> {
                     p.rect([z, 0.6, z + 0.05, 2.9], 0.0, Ink(Some(0.95), Some(0.0)));
                 }
             }
+            // (Behind a visor and a tinted screen: dark.)
+            VehicleModel::Motorbike => p.rect(all, 0.0, Ink(Some(0.22), Some(0.0))),
             _ => {
                 let Some(h) = s.house else {
                     // A van's or a lorry's cab, a tractor's.
@@ -808,6 +810,10 @@ impl Draw<'_> {
             layer: self.layer,
         };
         let all = p.all();
+        if s.model == VehicleModel::Motorbike {
+            p.rect(all, 0.0, Ink(Some(0.22), Some(0.0)));
+            return;
+        }
         let (y0, y1, w) = match (s.house, s.model) {
             (Some(h), _) => (h.foot[3], h.top[3], h.top[2]),
             (_, VehicleModel::Bus) => (1.2, 2.8, 1.1),
@@ -1401,24 +1407,47 @@ impl Draw<'_> {
     }
 
     fn motorbike(&mut self) {
+        let wheels = self.s.wheels.clone();
         let mut p = self.view(View::Side);
-        // Tank, fairing and tail: a stripe and their edges.
-        p.fill([-0.95, 0.6, 0.95, 1.15], OTHER, |z, y| {
-            (y - (0.86 - 0.12 * z)).abs() - 0.022
+        // A wide and a thin stripe along the tank and round the tail.
+        for (y0, w) in [(0.905, 0.024), (0.878, 0.006)] {
+            p.fill([-0.40, 0.8, 0.11, 1.0], OTHER, |z, y| {
+                (y - (y0 - 0.16 * (z + 0.2) * (z + 0.2) - 0.05 * z)).abs() - 0.5 * w
+            });
+        }
+        p.fill([0.52, 0.76, 0.92, 0.9], OTHER, |z, y| {
+            (y - (0.790 + 0.12 * (z - 0.52))).abs() - 0.007
         });
-        p.gap(&[[-0.40, 0.79], [0.0, 0.79]]);
-        p.gap(&[[-0.80, 0.80], [-0.56, 0.86]]);
-        // The engine: cooling fins over the round clutch cover.
-        slats(&mut p, [-0.3, 0.45, 0.2, 0.62], 0.02, false);
-        // (The exhaust lies before its lower half.)
-        p.ring([-0.12, 0.40], 0.05, 0.01, GAP);
-        // The seat's seam.
-        p.line(&[[0.05, 0.84], [0.60, 0.84]], 0.008, Ink(Some(1.0), None));
+        // The tank's seam, the side panel's fastener.
+        p.gap(&[[-0.36, 0.785], [0.10, 0.795]]);
+        p.disc([0.30, 0.655], 0.009, GAP);
+        // Bolts round the engine's covers, on the right and on the left.
+        for (c, r, n) in [([-0.01, 0.317], 0.083, 9), ([-0.13, 0.330], 0.066, 7)] {
+            for k in 0..n {
+                let (s, co) = (std::f32::consts::TAU * k as f32 / n as f32).sin_cos();
+                p.disc([c[0] + r * co, c[1] + r * s], 0.006, GAP);
+            }
+        }
+        // The brake discs' holes.
+        for [z, y, _] in wheels {
+            for (r, n) in [(0.120, 22), (0.142, 26)] {
+                for k in 0..n {
+                    let (s, co) = (std::f32::consts::TAU * k as f32 / n as f32).sin_cos();
+                    p.disc([z + r * co, y + r * s], 0.0052, GAP);
+                }
+            }
+        }
+        // The seat's seam and piping.
+        p.line(
+            &[[0.10, 0.822], [0.40, 0.826], [0.72, 0.868]],
+            0.006,
+            Ink(Some(1.0), None),
+        );
         let mut p = self.view(View::Top);
-        p.disc([-0.22, 0.0], 0.04, Ink(Some(1.0), None));
-        p.ring([-0.22, 0.0], 0.045, 0.01, GAP);
+        // Round the filler cap; the seat's quilting.
+        p.ring([-0.205, 0.0], 0.046, 0.008, GAP);
         for k in 0..6 {
-            let z = 0.1 + 0.08 * k as f32;
+            let z = 0.20 + 0.09 * k as f32;
             p.line(&[[z, -0.13], [z, 0.13]], 0.008, SOFT_GAP);
         }
     }
@@ -1594,20 +1623,11 @@ fn wheel(p: &mut Pen, kind: usize) {
             }
             p.disc([0.0; 2], 0.13, Ink(Some(0.45), None));
         }
-        // A motorbike's: six thin spokes, a big drilled disc.
+        // A motorbike's: its spokes and discs are shapes, only the tyre's wall
+        // is drawn.
         _ => {
-            p.disc([0.0; 2], 0.56, hole);
-            p.disc([0.0; 2], 0.44, Ink(Some(0.55), Some(0.0)));
-            for k in 0..24 {
-                p.disc(spoke(TAU * k as f32 / 24.0, 0.38), 0.02, hole);
-            }
-            p.disc([0.0; 2], 0.30, hole);
-            for k in 0..6 {
-                let a = TAU * k as f32 / 6.0;
-                p.line(&[spoke(a, 0.08), spoke(a, 0.57)], 0.06, OWN);
-            }
-            p.ring([0.0; 2], 0.59, 0.06, Ink(Some(0.9), Some(0.0)));
-            p.disc([0.0; 2], 0.11, OWN);
+            p.ring([0.0; 2], 0.735, 0.012, SOFT_GAP);
+            p.ring([0.0; 2], 0.86, 0.010, SOFT_GAP);
         }
     }
 }

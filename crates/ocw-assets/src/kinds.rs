@@ -113,7 +113,7 @@ impl Kind {
             Kind::Workshop => (10_000, None),
             // The largest class's (lorry, bus, airliner); the validator
             // checks each file against its class ([`VehicleClass::budget`]).
-            Kind::Vehicle => (3_000, Some(400)),
+            Kind::Vehicle => (9_000, Some(500)),
         }
     }
 
@@ -160,7 +160,7 @@ pub const ROAD_NODES: [&str; 13] = [
 ];
 
 /// A motorbike's nodes: two wheels, one head and one brake lamp, four
-/// indicators, the rider placeholder and the collision box.
+/// indicators, the rider and the collision box.
 pub const MOTORBIKE_NODES: [&str; 10] = [
     "wheel_front",
     "wheel_rear",
@@ -224,7 +224,7 @@ impl VehicleClass {
         match self {
             VehicleClass::Car | VehicleClass::Van => (2_000, 300),
             VehicleClass::Lorry | VehicleClass::Bus => (3_000, 400),
-            VehicleClass::Motorbike => (1_500, 250),
+            VehicleClass::Motorbike => (9_000, 500),
             VehicleClass::Tractor => (2_000, 300),
             VehicleClass::Airliner => (3_000, 300),
             VehicleClass::SmallPlane | VehicleClass::Glider => (1_500, 200),
@@ -457,7 +457,7 @@ mod tests {
         }
         assert_eq!(VehicleClass::Car.budget(), (2_000, 300));
         assert_eq!(VehicleClass::Bus.budget(), (3_000, 400));
-        assert_eq!(VehicleClass::Motorbike.budget(), (1_500, 250));
+        assert_eq!(VehicleClass::Motorbike.budget(), (9_000, 500));
         assert_eq!(VehicleClass::Balloon.budget(), (1_000, 150));
         assert_eq!(VehicleClass::Ufo.budget(), (1_500, 200));
         assert!(VehicleClass::parse("tank").is_none());

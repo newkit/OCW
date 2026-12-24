@@ -344,6 +344,9 @@ pub enum TrafficDemo {
     /// Parked cars and a van close behind each other at the right edge
     /// (`parked`).
     Parked,
+    /// A summer weekend's street before the rider: motorbikes between cars
+    /// and a van, in both lanes (`street`).
+    Street,
 }
 
 /// How far ahead of the rider the demo's single vehicle stands by itself (m).
@@ -375,6 +378,32 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
                 })
                 .collect();
             return demo_at(track, d0, &set, true);
+        }
+        TrafficDemo::Street => {
+            use VehicleClass::{Car, Motorbike, Van};
+            // (Class, metres ahead, look; to the right, to the left.)
+            let right = [
+                (Motorbike, 9.0, 3),
+                (Motorbike, 14.0, 12),
+                (Car, 21.0, 23),
+                (Motorbike, 27.5, 21),
+                (Van, 35.0, 12),
+                (Motorbike, 42.5, 34),
+            ];
+            let left = [
+                (Motorbike, 11.5, 45),
+                (Car, 18.0, 41),
+                (Motorbike, 24.0, 58),
+                (Motorbike, 28.5, 66),
+                (Car, 35.0, 7),
+                (Motorbike, 41.5, 70),
+            ];
+            let set: Vec<_> = right
+                .map(|(c, at, look)| (c, at, if c == Motorbike { 1.6 } else { 1.8 }, look))
+                .into_iter()
+                .chain(left.map(|(c, at, look)| (c, at, -1.8, look)))
+                .collect();
+            return demo_at(track, d0, &set, false);
         }
         TrafficDemo::Around => [-5.0, 11.0, -3.0, 15.0],
         TrafficDemo::Ahead => [7.0, 26.0, 9.0, 17.0],
@@ -448,6 +477,7 @@ fn demo_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, Strin
             "on" => TrafficDemo::Around,
             "ahead" => TrafficDemo::Ahead,
             "parked" => TrafficDemo::Parked,
+            "street" => TrafficDemo::Street,
             "car" | "van" | "lorry" | "bus" | "motorbike" | "tractor" => TrafficDemo::One(
                 match v.as_str() {
                     "car" => VehicleClass::Car,
@@ -496,7 +526,7 @@ impl Plugin for TrafficDebugPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 clap::Command::new("traffic.demo")
-                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), one of a class before them (car, van, lorry, bus, motorbike, tractor with a look seed) or a row of parked cars (parked), for pictures of vehicles on slopes and in the light")
+                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), one of a class before them (car, van, lorry, bus, motorbike, tractor with a look seed) or a row of parked cars (parked) or motorbikes between cars in both lanes (street), for pictures of vehicles on slopes and in the light")
                     .arg(
                         clap::Arg::new("on")
                             .value_parser([
@@ -509,9 +539,10 @@ impl Plugin for TrafficDebugPlugin {
                                 "motorbike",
                                 "tractor",
                                 "parked",
+                                "street",
                                 "off",
                             ])
-                            .help("on | ahead | CLASS [LOOK] | parked | off"),
+                            .help("on | ahead | CLASS [LOOK] | parked | street | off"),
                     )
                     .arg(
                         clap::Arg::new("look")

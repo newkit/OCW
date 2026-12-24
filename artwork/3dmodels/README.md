@@ -108,7 +108,7 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   | plant in `flora/close/` | 2 500 | – |
   | plant in `flora/ground/`: `grass-…` / `fern-…` / `shrub-…` | 60 / 120 / 200 | – |
   | workshop piece | 10 000 | – |
-  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 3 000 / 1 500 / 2 000 | 300 / 400 / 250 / 300 |
+  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 3 000 / 9 000 / 2 000 | 300 / 400 / 500 / 300 |
   | vehicle: airliner / small plane, glider / helicopter / balloon / UFO | 3 000 / 1 500 / 2 500 / 1 000 / 1 500 | 300 / 200 / 300 / 150 / 200 |
 
   Textures (later): at most 1024², power of two, embedded. The validator
@@ -133,8 +133,9 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   aircraft the navigation lights `light_nav_l` (red, left), `light_nav_r`
   (green, right), `light_tail`, `light_beacon`, plus `prop` or `rotor_main`
   and `rotor_tail`; the balloon `light_burner`, the UFO at least eight
-  `light_rim_<n>`; the motorbike its rider placeholder `rider` (the rider's
-  kit slots). Every `light_*` node is a lens drawn only in the lamp slots
+  `light_rim_<n>`; the motorbike its rider `rider` (the slots `jersey`,
+  `accent`, `shorts`, `helmet`, `helmet_detail`, `glove`, `shoe`: the game gives
+  each rider a kit by the vehicle's seed). Every `light_*` node is a lens drawn only in the lamp slots
   `light_head`, `light_brake`, `light_indicator`, `light_nav_red`,
   `light_nav_green`, `light_white`, `light_glow` (the game lights them).
   The paint slot `body` (a bus: `livery`) is the colour the game varies per

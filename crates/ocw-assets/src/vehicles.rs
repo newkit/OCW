@@ -5,7 +5,8 @@
 //! winglets), a small high-wing plane, a glider, a light and a medium
 //! transport helicopter, a hot-air balloon and a flying saucer. The
 //! airliners and the medium helicopter are detailed from the user's own
-//! apron photos (18G, `vehicles/aircraft.rs`, `docs/reference/aircraft.md`).
+//! apron photos (18G, `vehicles/aircraft.rs`, `docs/reference/aircraft.md`);
+//! the motorbike and its rider are in `vehicles/motorbike.rs`.
 //!
 //! All are our own generic shapes – no makes, no logos, no copies of a
 //! real model – in the game's low-poly style: flat-shaded boxes, lofts
@@ -25,7 +26,7 @@
 //! `light_indicator_fl/fr/rl/rr`; aircraft `light_nav_l/r`, `light_tail`,
 //! `light_beacon`, `light_strobe_l/r`; the burner, the UFO's rim); the
 //! moving parts `rotor_main`, `rotor_tail`, `prop`, `door_*`, `trailer`,
-//! `gear_*`; the rider placeholder `rider`; `lod1`; the collision boxes
+//! `gear_*`; the motorbike's `rider`; `lod1`; the collision boxes
 //! `col_box*` (road vehicles); the paint slot `body` the game varies (a
 //! bus: its made-up operator's `livery`).
 
@@ -41,6 +42,7 @@ use crate::model::{Model, Node, srgb};
 use crate::slots;
 
 mod aircraft;
+mod motorbike;
 
 /// The folder of the files.
 pub const DIR: &str = "vehicles/";
@@ -159,7 +161,7 @@ impl Vehicle {
             Vehicle::LorryRigid => lorry_rigid,
             Vehicle::LorryArticulated => lorry_articulated,
             Vehicle::BusCity => bus,
-            Vehicle::MotorbikeTouring => motorbike,
+            Vehicle::MotorbikeTouring => motorbike::motorbike,
             Vehicle::TractorFarm => tractor,
             Vehicle::AirlinerTwinjet => |b| aircraft::airliner(b, &aircraft::AIRLINER_SHARKLET),
             Vehicle::AirlinerTwinjetSplitWinglet => {
@@ -1656,215 +1658,6 @@ fn bus(b: &mut Build) {
             v3(x * 1.08, 0.78, 6.318),
             v3(0.1, 0.06, 0.012),
             Vec3::Z,
-        );
-    });
-}
-
-// ---------------------------------------------------------------------
-// The motorbike and its rider.
-
-fn motorbike(b: &mut Build) {
-    let far = b.far();
-    b.paint("body", 0x2B4F7A);
-    let head = v3(0.0, 0.98, -0.5);
-    let axle_f = v3(0.0, 0.31, -0.725);
-    if !far {
-        b.node("wheel_front", ROOT, axle_f);
-    }
-    {
-        let p = b.on("wheel_front");
-        wheel(
-            p,
-            axle_f,
-            1.0,
-            0.31,
-            0.13,
-            if far { 6 } else { WHEEL_SIDES },
-            !far,
-        );
-        if !far {
-            let hub = Lathe::new(axle_f, -Vec3::X, Vec3::Y, WHEEL_SIDES);
-            hub.draw(
-                p,
-                &[
-                    (0.065, 0.0, 0.0),
-                    (0.065, 0.1922, 0.0),
-                    (0.077, 0.1634, 0.0),
-                    (0.077, 0.0, 0.0),
-                ],
-                |_, _| "rim",
-                "rim",
-            );
-        }
-    }
-    let axle_r = v3(0.0, 0.31, 0.725);
-    b.wheel("wheel_rear", ROOT, axle_r, 1.0, 0.31, 0.17);
-    let p = b.root();
-    // The engine, the frame, the tank, the seat, the tail, the fairing.
-    cuboid(p, all("metal"), v3(0.0, 0.45, -0.05), v3(0.18, 0.16, 0.25));
-    let tank = slab(-0.5, 0.05, 0.76, 0.16, -0.42, -0.02, 1.0, 0.11);
-    hexa(p, all("body"), &tank);
-    let seat = slab(0.0, 0.62, 0.79, 0.15, 0.06, 0.58, 0.88, 0.13);
-    hexa(p, all("trim"), &seat);
-    let tail = slab(0.5, 0.92, 0.72, 0.1, 0.55, 0.88, 0.86, 0.07);
-    hexa(p, all("body"), &tail);
-    let fairing = slab(-0.9, -0.55, 0.7, 0.2, -0.8, -0.58, 1.12, 0.14);
-    hexa(p, all("body"), &fairing);
-    let screen = slab(-0.8, -0.74, 1.1, 0.13, -0.7, -0.64, 1.34, 0.11);
-    hexa(p, all("glass"), &screen);
-    if !far {
-        sides(|x| {
-            rod(
-                p,
-                "chrome",
-                axle_f + Vec3::X * (x * 0.08),
-                head + v3(x * 0.08, 0.0, 0.03),
-                0.025,
-                6,
-            );
-            rod(
-                p,
-                "trim",
-                axle_r + Vec3::X * (x * 0.1),
-                v3(x * 0.1, 0.42, 0.15),
-                0.03,
-                4,
-            );
-            cuboid(
-                p,
-                all("trim"),
-                v3(x * 0.3, 1.2, -0.56),
-                v3(0.05, 0.03, 0.015),
-            );
-            cuboid(
-                p,
-                all("trim"),
-                v3(x * 0.2, 0.42, 0.12),
-                v3(0.04, 0.015, 0.05),
-            );
-        });
-        rod(p, "trim", head, v3(0.0, 0.76, 0.2), 0.035, 6);
-        rod(
-            p,
-            "trim",
-            v3(-0.33, 1.03, -0.48),
-            v3(0.33, 1.03, -0.48),
-            0.016,
-            6,
-        );
-        rod(
-            p,
-            "metal",
-            v3(0.17, 0.3, -0.05),
-            v3(0.2, 0.46, 0.88),
-            0.05,
-            8,
-        );
-        let guard = slab(-0.92, -0.54, 0.63, 0.07, -0.88, -0.56, 0.67, 0.07);
-        hexa(p, all("body"), &guard);
-        cuboid(p, all("plate"), v3(0.0, 0.66, 0.95), v3(0.1, 0.06, 0.005));
-    }
-    b.lamp(
-        "light_head",
-        ROOT,
-        "light_head",
-        v3(0.0, 0.93, -0.905),
-        v3(0.09, 0.06, 0.015),
-        -Vec3::Z,
-    );
-    b.lamp(
-        "light_brake",
-        ROOT,
-        "light_brake",
-        v3(0.0, 0.8, 0.932),
-        v3(0.07, 0.035, 0.014),
-        Vec3::Z,
-    );
-    sides(|x| {
-        let side = lr(x);
-        b.lamp(
-            &format!("light_indicator_f{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * 0.17, 0.92, -0.8),
-            v3(0.03, 0.02, 0.025),
-            -Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_indicator_r{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * 0.13, 0.78, 0.9),
-            v3(0.03, 0.02, 0.025),
-            Vec3::Z,
-        );
-    });
-    rider(b, v3(0.0, 0.88, 0.25));
-}
-
-/// The rider placeholder (18B: our generic kit; tinted by the rider-look
-/// slots `jersey`, `shorts`, `helmet`, `glove`, `shoe`), seated at
-/// `seat`, leaning to the bars.
-fn rider(b: &mut Build, seat: Vec3) {
-    let far = b.far();
-    let p = b.part("rider", ROOT, seat);
-    let torso = slab(0.1, 0.38, 0.92, 0.17, -0.16, 0.08, 1.42, 0.2);
-    hexa(p, all("jersey"), &torso);
-    let n = if far { 4 } else { 6 };
-    let helmet = Lathe::new(
-        v3(0.0, 1.43, -0.15),
-        Vec3::Y,
-        Vec3::Z,
-        if far { 5 } else { 10 },
-    );
-    helmet.draw(
-        p,
-        &[
-            (0.0, 0.0, 0.0),
-            (0.02, 0.11, 0.0),
-            (0.12, 0.15, 0.0),
-            (0.24, 0.12, 0.0),
-            (0.3, 0.0, 0.0),
-        ],
-        |_, _| "helmet",
-        "helmet",
-    );
-    if far {
-        sides(|x| {
-            rod(
-                p,
-                "shorts",
-                v3(x * 0.2, 0.92, -0.2),
-                v3(x * 0.2, 0.5, 0.08),
-                0.06,
-                n,
-            );
-        });
-        return;
-    }
-    cuboid(
-        p,
-        ["glass", "glass", "glass", "glass", "helmet", "glass"],
-        v3(0.0, 1.56, -0.28),
-        v3(0.09, 0.045, 0.03),
-    );
-    sides(|x| {
-        let shoulder = v3(x * 0.2, 1.36, -0.04);
-        let elbow = v3(x * 0.27, 1.17, -0.27);
-        let hand = v3(x * 0.31, 1.04, -0.47);
-        rod(p, "jersey", shoulder, elbow, 0.055, n);
-        rod(p, "jersey", elbow, hand, 0.045, n);
-        cuboid(p, all("glove"), hand, v3(0.04, 0.045, 0.05));
-        let hip = v3(x * 0.13, 0.95, 0.2);
-        let knee = v3(x * 0.2, 0.92, -0.2);
-        let ankle = v3(x * 0.2, 0.5, 0.08);
-        rod(p, "shorts", hip, knee, 0.075, n);
-        rod(p, "shorts", knee, ankle, 0.06, n);
-        cuboid(
-            p,
-            all("shoe"),
-            ankle + v3(0.0, -0.04, -0.04),
-            v3(0.045, 0.05, 0.11),
         );
     });
 }

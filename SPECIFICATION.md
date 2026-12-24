@@ -11747,7 +11747,7 @@ The candidates:
   | prop | 1 500 | 300 |
   | plant | 2 000 | 200, plus a billboard |
   | workshop piece | 10 000 | — |
-  | vehicle (v6.80, 18G; per class `extras.ocw.class`) | car, van 2 000; lorry, bus 3 000; motorbike 1 500; tractor 2 000; airliner 3 000; small plane, glider 1 500; helicopter 2 500; balloon 1 000; UFO 1 500 | 300; 400; 250; 300; 300; 200; 300; 150; 200 |
+  | vehicle (v6.80, 18G; per class `extras.ocw.class`) | car, van 2 000; lorry, bus 3 000; motorbike 9 000 (with its rider; v-next, before 1 500); tractor 2 000; airliner 3 000; small plane, glider 1 500; helicopter 2 500; balloon 1 000; UFO 1 500 | 300; 400; 500; 300; 300; 200; 300; 150; 200 |
 
   Textures: at most 1024², power of two, base colour sRGB, embedded in the `.glb`.
 - **Deterministic files:**
@@ -12754,7 +12754,7 @@ Total for heart rate on the desktop (A1 – A4): about **2.5 – 3.5 agent days*
   - node names `wheel_fl`, `wheel_fr`, `wheel_rl`, `wheel_rr` (and `wheel_r2_*` for lorries; spun and steered), `rotor_main`, `rotor_tail`, `prop`, `door_*` (buses), `light_head_l/r`, `light_brake_l/r`, `light_indicator_*`, LOD nodes `lod1`, collision proxies `col_box`;
   - paint slots `body` (varied per vehicle by its look seed from a palette of real-world car colours: many greys, whites, blacks, a few colours), `glass`, `tyre`, `chrome`, `bulb` (emissive at night), `reflector`, `livery` (buses: a made-up local operator's colours, no real company);
   - **no brands or real makes** (generic shapes, no logos, made-up names only on buses and lorries – like the rest of the project);
-  - budgets: car / van 2,000 near / 300 far, lorry / bus 3,000 / 400, motorbike 1,500 (rider included, wearing our generic kit) / 250, tractor 2,000 / 300, airliner 3,000 / 300, small plane / glider 1,500 / 200, helicopter 2,500 / 300, balloon 1,000 / 150, UFO 1,500 / 200; textures ≤ 512²;
+  - budgets: car / van 2,000 near / 300 far, lorry / bus 3,000 / 400, motorbike 9,000 (rider included; v-next, before 1,500) / 500 (before 250), tractor 2,000 / 300, airliner 3,000 / 300, small plane / glider 1,500 / 200, helicopter 2,500 / 300, balloon 1,000 / 150, UFO 1,500 / 200; textures ≤ 512²;
   - **Blender-proof:** every file passes `make test-blender` (15M, the round trip) and the validator; made by our generator or in Blender, licensed like the code.
 
 #### 18C – Aircraft and UFOs (*Built*: T2's data v6.77, T8's simulated aircraft v6.88, T9's UFOs v6.96, T10's live aircraft v6.98 (18J), live and simulated together v7.99 (Q13 (c)))
