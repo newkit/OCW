@@ -68,6 +68,7 @@ ocw-assets = [
     "artwork/textures/**",
     "assets/materials.toml",
     "assets/plants.toml",
+    "assets/building-styles.toml",
     "assets/parts.toml",
     "assets/parts-sources.toml",
     "crates/ocw-render/assets/fonts/**",

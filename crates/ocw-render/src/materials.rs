@@ -26,6 +26,7 @@ use bevy::render::render_resource::{
     TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension,
 };
 use clap::Command;
+use ocw_assets::joinery::SHEET_IDS;
 use ocw_assets::ktx2::TexFormat;
 use ocw_assets::materials::{
     BUILDING_IDS, GEAR_IDS, GROUND_IDS, Library, Loaded, Material, MaterialManifest, ROAD_IDS,
@@ -214,6 +215,7 @@ impl MaterialLibrary {
                 .ok()
                 .map(|l| BuildingLayers {
                     maps: None,
+                    sheets: SHEET_IDS.iter().all(|id| find(id).is_ok()),
                     sizes: std::array::from_fn(|i| l[i].size),
                     means: std::array::from_fn(|i| l[i].mean),
                     colours: std::array::from_fn(|i| l[i].colour),
@@ -298,6 +300,10 @@ impl MaterialLibrary {
 #[derive(Clone)]
 pub struct BuildingLayers {
     pub maps: Option<Maps>,
+    /// The sheets of shutters and doors (`ocw_assets::joinery`) are layers
+    /// of the maps too, after the building materials. A library of before
+    /// them has none.
+    pub sheets: bool,
     /// Repeat sizes (m).
     pub sizes: [f32; crate::house_style::LAYERS],
     /// Mean albedo of the pictures (linear RGB): the shader divides by it.
@@ -620,11 +626,9 @@ pub fn library_resource(
             .ok()
     };
     if let Some(b) = &mut res.buildings {
-        b.maps = optional(
-            &BUILDING_IDS,
-            ["building albedo", "building normal"],
-            "houses",
-        );
+        let sheets: &[&str] = if b.sheets { &SHEET_IDS } else { &[] };
+        let ids: Vec<&str> = BUILDING_IDS.iter().chain(sheets).copied().collect();
+        b.maps = optional(&ids, ["building albedo", "building normal"], "houses");
     }
     if let Some(g) = &mut res.gear {
         g.maps = optional(

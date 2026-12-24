@@ -38,3 +38,15 @@ What we took from them for T1 / T2:
   centre line stays the generated marking.
 - **Farmland:** brown soil mixed with meadow in patches (fields are green
   most of the season).
+
+## Shutters and front doors (realism plan TX29a, 2026-12-23)
+
+Read from the two photos of Malbun above (spec 4.6 *Shutters and doors*):
+
+- **All kinds side by side, painted as often as brown:** red panelled ones on
+  a guest house, blue ones with slats on a block of flats, dark brown ones on
+  a white chalet. So the style `alpine` mixes slats, panels and boards.
+- **Not drawn yet:** the red and the blue; every house of a window style
+  still has that style's one shutter colour.
+- **Front doors** cannot be made out; panels, boards and smooth ones are a
+  guess.
