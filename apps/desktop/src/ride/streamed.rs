@@ -60,6 +60,7 @@ fn insert_source(world: &mut World) {
     if world.contains_resource::<WorldListSource>() {
         return;
     }
+    world.insert_resource(rooms_source());
     let url = list_url(world);
     if cfg!(test) {
         world.insert_resource(ocw_ui::world_list::offline_source(&url, open));
@@ -244,6 +245,62 @@ pub fn cached_keys(c: &Catalog) -> Vec<String> {
 }
 
 /// The ride switches `world.open` asked for (tests).
+/// The public server's rooms for Where to ride (spec 3.2.1 *Riding with
+/// others at a place*).
+fn rooms_source() -> ocw_ui::rooms::RoomsSource {
+    ocw_ui::rooms::RoomsSource {
+        url: Arc::new(super::public::url),
+        fetch: Arc::new(|url, inbox| {
+            let to = inbox.clone();
+            let spawned = std::thread::Builder::new()
+                .name("ocw-rooms".into())
+                .spawn(move || {
+                    let got = if cfg!(test) {
+                        Err(format!("{url}: connection refused"))
+                    } else {
+                        super::public::fetch_status(&url)
+                    };
+                    if let Ok(mut g) = to.lock() {
+                        *g = Some(got);
+                    }
+                });
+            if let Err(e) = spawned
+                && let Ok(mut g) = inbox.lock()
+            {
+                *g = Some(Err(format!("cannot start: {e}")));
+            }
+        }),
+        join: |world, j| {
+            super::public::start_room(
+                world,
+                super::public::Pick {
+                    room: j.room.clone(),
+                    lat: j.lat,
+                    lon: j.lon,
+                },
+            )
+        },
+        joined: super::public::joined,
+        riding: |world, _| {
+            let link = crate::reconnect::link(world)?;
+            let info = world
+                .get_resource::<ocw_ui::world_list::StreamedWorldsMenu>()?
+                .0
+                .rooms
+                .info
+                .as_ref()?;
+            let server = ocw_protocol::join::JoinLink::parse(&info.link).ok()?;
+            (server.server_spec() == link.server_spec()).then(|| {
+                link.room
+                    .clone()
+                    .unwrap_or_else(|| public::MAIN_ROOM.to_owned())
+            })
+        },
+        // A shared ride on the desktop has its zone's whole graph.
+        roads_ready: |_, _, _| true,
+    }
+}
+
 #[cfg(test)]
 #[derive(Resource, Default)]
 pub struct Opened(pub Vec<String>);

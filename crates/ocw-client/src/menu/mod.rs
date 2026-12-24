@@ -40,6 +40,7 @@ pub mod offline_area;
 pub mod places;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;
+pub mod rooms;
 pub mod routes;
 pub mod sharing;
 pub mod start;

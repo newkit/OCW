@@ -26,6 +26,7 @@
 use ocw_worldstore::world_list::{ListedWorld, NO_ROAD_NEAR, StartAt, locate};
 
 use super::pages::{Activate, Row, info_row, short_label};
+use super::rooms::{RoomsNow, ride_rows};
 
 /// `world.open SPEC`: ride the streamed world `SPEC` (a free ride).
 pub const OPEN_COMMAND: &str = "world.open";
@@ -194,8 +195,10 @@ pub fn open_line_at(spec: &str, start: Option<StartAt>) -> String {
 }
 
 /// The rows of a picked point, above the list: where it is and *Ride
-/// from here* (inside a built world), or *Not built yet* (no ride).
-pub fn pick_rows(p: &StartPick) -> Vec<Row> {
+/// from here* (inside a built world) – or, with a room of the server open
+/// there, *Ride here with others* and *Ride here alone*
+/// ([`super::rooms`]) –, or *Not built yet* (no ride).
+pub fn pick_rows(p: &StartPick, rooms: &RoomsNow) -> Vec<Row> {
     let at = lat_lon_label(p.lat, p.lon);
     match &p.place {
         PickPlace::Built {
@@ -203,22 +206,27 @@ pub fn pick_rows(p: &StartPick) -> Vec<Row> {
             title,
             start,
             road,
-        } => vec![
-            info_row(
+        } => {
+            let mut rows = vec![info_row(
                 START_POINT,
                 Some(match road {
                     Some(r) => short_label(&road_label(r), 30),
                     None => at,
                 }),
-            ),
-            Row {
-                label: RIDE_FROM_HERE.into(),
-                value: Some(short_label(title, 30)),
-                left: None,
-                right: None,
-                confirm: Some(Activate::Ask(open_line_at(spec, *start))),
-            },
-        ],
+            )];
+            let alone = open_line_at(spec, *start);
+            match ride_rows(rooms, spec, (p.lat, p.lon), title, alone.clone()) {
+                Some(two) => rows.extend(two),
+                None => rows.push(Row {
+                    label: RIDE_FROM_HERE.into(),
+                    value: Some(short_label(title, 30)),
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Ask(alone)),
+                }),
+            }
+            rows
+        }
         PickPlace::NoRoad { .. } => vec![
             info_row(START_POINT, Some(at)),
             Row {
@@ -247,6 +255,8 @@ pub struct StreamedWorlds {
     pub riding: Option<String>,
     /// The point picked on the globe, if any (its rows come first).
     pub pick: Option<StartPick>,
+    /// The server's rooms: a pick near one offers it ([`super::rooms`]).
+    pub rooms: RoomsNow,
     /// The last list that was loaded – this run's or the one kept on this
     /// device (the globe still draws those worlds offline).
     pub last: Vec<ListedWorld>,
@@ -326,7 +336,20 @@ pub fn page_query(query: &str, spec: &str) -> String {
 /// ride: a server, its room and a join link (which would take the page
 /// back to that ride and its place) are left behind.
 pub fn page_query_at(query: &str, spec: &str, start: Option<StartAt>) -> String {
-    const DROP: [&str; 16] = [
+    let mut parts = own_options(query);
+    parts.push(format!("world={}", encode(spec)));
+    parts.push("free=1".into());
+    match start {
+        Some(StartAt::Local([x, z])) => parts.push(format!("near={x:.0},{z:.0}")),
+        Some(StartAt::LatLon(lat, lon)) => parts.push(format!("at={lat:.6},{lon:.6}")),
+        None => {}
+    }
+    format!("?{}", parts.join("&"))
+}
+
+/// The page's options that are not of the ride it shows.
+fn own_options(query: &str) -> Vec<String> {
+    const DROP: [&str; 18] = [
         "world",
         "route",
         "route-from-server",
@@ -341,24 +364,77 @@ pub fn page_query_at(query: &str, spec: &str, start: Option<StartAt>) -> String 
         "server",
         "cert-hash",
         "together",
+        "pick",
+        "alone",
         "farview",
         "lean",
     ];
-    let mut parts: Vec<String> = query
+    query
         .trim_start_matches('?')
         .split('&')
         .filter(|kv| !kv.is_empty())
         .filter(|kv| !DROP.contains(&kv.split('=').next().unwrap_or_default()))
         .map(str::to_owned)
-        .collect();
-    parts.push(format!("world={}", encode(spec)));
-    parts.push("free=1".into());
-    match start {
-        Some(StartAt::Local([x, z])) => parts.push(format!("near={x:.0},{z:.0}")),
-        Some(StartAt::LatLon(lat, lon)) => parts.push(format!("at={lat:.6},{lon:.6}")),
-        None => {}
+        .collect()
+}
+
+/// The browser's page that joins `room` of the server at a picked place
+/// (`together=1&room=ID&pick=LAT,LON`): the page fetches the room's join
+/// info and opens its world, the hello names the place. `alone`: the ride
+/// alone there (what `world.open` would open), for the page's *Ride here
+/// alone* when the room is gone or full by then ([`alone_query`]).
+pub fn room_query(
+    query: &str,
+    room: &str,
+    (lat, lon): (f64, f64),
+    alone: Option<(&str, Option<StartAt>)>,
+) -> String {
+    let mut parts = own_options(query);
+    parts.push("together=1".into());
+    if !super::rooms::is_main(room) {
+        parts.push(format!("room={}", encode(room)));
+    }
+    parts.push(format!("pick={lat:.6},{lon:.6}"));
+    if let Some((spec, start)) = alone {
+        let ride = page_query_at("", spec, start);
+        parts.push(format!("alone={}", encode(ride.trim_start_matches('?'))));
     }
     format!("?{}", parts.join("&"))
+}
+
+/// The ride alone of a [`room_query`] page (`None`: not one; index.html's
+/// `aloneQuery`, the same rule).
+pub fn alone_query(query: &str) -> Option<String> {
+    let alone = query
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("alone="))
+        .and_then(decode)?;
+    let ride: Vec<&str> = alone
+        .split('&')
+        .filter(|kv| matches!(kv.split('=').next(), Some("world" | "free" | "near" | "at")))
+        .collect();
+    if !ride.iter().any(|kv| kv.starts_with("world=")) {
+        return None;
+    }
+    let mut parts = own_options(query);
+    parts.extend(ride.into_iter().map(str::to_owned));
+    Some(format!("?{}", parts.join("&")))
+}
+
+/// `decodeURIComponent` (`None`: not valid).
+fn decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut it = s.bytes();
+    while let Some(b) = it.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [it.next()?, it.next()?];
+        out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `encodeURIComponent`.
@@ -395,7 +471,11 @@ pub fn value(s: &StreamedWorlds, w: &ListedWorld) -> String {
 /// The rows: a picked point's first ([`pick_rows`]), then one per world,
 /// or the state of the list.
 pub fn rows(s: &StreamedWorlds) -> Vec<Row> {
-    let mut out = s.pick.as_ref().map(pick_rows).unwrap_or_default();
+    let mut out = s
+        .pick
+        .as_ref()
+        .map(|p| pick_rows(p, &s.rooms))
+        .unwrap_or_default();
     out.extend(list_rows(s));
     out
 }
@@ -602,7 +682,7 @@ mod tests {
             });
         }
         assert_eq!(
-            pick_rows(&known)[0].value.as_deref(),
+            pick_rows(&known, &Default::default())[0].value.as_deref(),
             Some("Hauptstrasse, 42 m off")
         );
         assert!(known.bar_text().contains("Hauptstrasse"));
@@ -615,7 +695,7 @@ mod tests {
             ..p.clone()
         };
         assert_eq!((none.ride_line(), none.rideable()), (None, false));
-        let r = pick_rows(&none);
+        let r = pick_rows(&none, &Default::default());
         assert_eq!(r[1].confirm, Some(Activate::Disabled));
         assert!(r[1].value.as_deref().unwrap().contains("no road"));
         assert!(none.bar_text().contains(NO_ROAD_NEAR));
@@ -631,7 +711,7 @@ mod tests {
         // No list (offline, the last list not kept either): cannot tell.
         let unknown = StartPick::at(&[], false, lat, lon);
         assert_eq!(unknown.place, PickPlace::Unknown);
-        assert_eq!(pick_rows(&unknown).len(), 1);
+        assert_eq!(pick_rows(&unknown, &Default::default()).len(), 1);
         // The browser's page of the pick starts near the point.
         assert_eq!(
             page_query_at(
@@ -666,7 +746,7 @@ mod tests {
             line,
             format!("world.open \"{}\" --at 42.507800,1.521800", pkg.spec)
         );
-        let r = pick_rows(&p);
+        let r = pick_rows(&p, &Default::default());
         assert_eq!(r[1].label, RIDE_FROM_HERE);
         assert!(!format!("{r:?}").contains("random"));
         assert!(!p.bar_text().contains("random"));

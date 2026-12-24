@@ -63,6 +63,9 @@ pub const ACTIVE_RING: i32 = 1;
 pub const PREFETCH_RING: i32 = ACTIVE_RING + 2;
 /// How often the block feed looks at the riders (s of session time).
 pub const BLOCK_CHECK_S: f64 = 3.0;
+/// The roads at a place are known when every graph block within this of it
+/// is held (m; [`TileFeed::has_roads_at`]).
+pub const ROADS_AT_M: f64 = 500.0;
 
 /// The maps of the riders' physics a lean world fills (shared with the
 /// [`ocw_world::RoadNetwork`] built with them).
@@ -777,6 +780,27 @@ impl TileFeed for LeanGrid {
 
     fn resident_blocks(&self) -> Vec<GridBlock> {
         self.blocks()
+    }
+
+    fn has_roads_at(&self, p: [f64; 2]) -> bool {
+        let mut st = self.lock();
+        let Some(b) = st.blocks.as_mut() else {
+            return true;
+        };
+        let near = |g: &GridBlock| {
+            let (lo, hi) = g.rect_in(&b.frame);
+            let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.0);
+            let dz = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.0);
+            dx.hypot(dz) <= ROADS_AT_M && b.feed.bound.allows_rect(lo, hi)
+        };
+        let missing: Vec<usize> = (0..b.names.len())
+            .filter(|&i| b.names[i].is_some_and(|g| near(&g) && !b.part.has(&g)))
+            .collect();
+        if missing.iter().any(|i| !b.asked.contains(i)) {
+            // Asked for at the next look, which is the next tick's.
+            b.last_s = f64::NEG_INFINITY;
+        }
+        missing.is_empty()
     }
 
     fn regrow(

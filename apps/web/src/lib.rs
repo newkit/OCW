@@ -306,6 +306,19 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 Some(p) => w.at = Some(p),
                 None => bad(),
             },
+            // `pick=LAT,LON`: where the rider starts in a server's room
+            // (spec 4.7.5 *A start picked in a room*); `alone=` is the
+            // ride there without the room, for the page's cards.
+            ("pick", w) => match ocw_worldstore::stream::grid::parse_lat_lon(value) {
+                Some(p) => {
+                    config.start_at = Some(p);
+                    if let Some(w) = w {
+                        w.pick = Some(p);
+                    }
+                }
+                None => bad(),
+            },
+            ("alone", _) => {}
             // `lean=0`: the whole zone's graph as before (A/B).
             ("lean", Some(w)) => w.lean = value != "0",
             ("tiles", Some(w)) => match value.parse::<i32>() {
@@ -622,7 +635,7 @@ pub fn web_join(text: &str) -> Result<(RemoteOptions, ocw_protocol::join::JoinLi
 /// link's world and route replace the page's; its other options stay.
 pub fn join_query(query: &str, link: &str) -> Result<String, String> {
     let (_, l) = web_join(link)?;
-    let mut drop = vec!["server", "cert-hash", "join"];
+    let mut drop = vec!["server", "cert-hash", "join", "pick", "alone"];
     if l.world.is_some() {
         drop.extend(["world", "route", "route-from-server", "free"]);
     } else if l.route.is_some() {
@@ -660,6 +673,8 @@ pub fn public_query(query: &str) -> String {
             "route",
             "route-from-server",
             "free",
+            "pick",
+            "alone",
         ],
     );
     out.push("together=1".into());
@@ -674,7 +689,16 @@ pub fn leave_query(query: &str) -> String {
         .trim_start_matches('?')
         .split('&')
         .any(|p| p.split_once('=').map_or(p, |(k, _)| k) == "route-from-server");
-    let mut drop = vec!["server", "cert-hash", "join"];
+    // `together` and its room would join again.
+    let mut drop = vec![
+        "server",
+        "cert-hash",
+        "join",
+        "together",
+        "room",
+        "pick",
+        "alone",
+    ];
     if server_route {
         drop.extend(["route", "route-from-server"]);
     }
@@ -1705,6 +1729,8 @@ pub fn start() {
         .unwrap_or_else(|| world::WorldOptions::new(""))
         .list_trust();
     app.insert_resource(ui::world_list_source(page.join_info(), trust));
+    // Riding with others at a picked place (3.2.1).
+    app.insert_resource(ui::rooms_source(page.join_info().map(str::to_owned)));
     // Its globe's place and road names (spec 4.7.5 E4).
     app.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
         browser::FarViewFetch,

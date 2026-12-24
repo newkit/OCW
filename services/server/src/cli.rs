@@ -469,6 +469,13 @@ pub struct Args {
     /// The most rooms besides `main` at once (spec 6.2 *Rooms*).
     #[arg(long, default_value_t = ocw_server::rooms::DEFAULT_MAX_ROOMS)]
     pub max_rooms: usize,
+    /// The most riders in each room at once, `main` too (default: no
+    /// limit). A full room refuses new riders – one who comes back after a
+    /// lost connection still gets in – and the join info says it is full,
+    /// so the apps offer to ride alone (spec 3.2.1 *Riding with others at
+    /// a place*).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub max_riders: Option<u32>,
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:47800";
@@ -873,6 +880,13 @@ fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net:
         }),
         state: s.state.word().to_owned(),
         riders: s.riders,
+        full: is_full(args, s.riders),
+        // A free ride on the globe (its start is a place there), as
+        // `GameServer::starts_at_place` says for the room itself.
+        any_start: s
+            .world
+            .as_ref()
+            .is_some_and(|w| w.place.is_some() && w.route.is_none()),
     }
 }
 
@@ -1245,6 +1259,7 @@ pub fn run(args: &Args, extras: Extras) {
         photo_gap_s: Some(ocw_world::photo_share::GAP_S / args.photo_time_scale.max(1.0)),
         bots: args.bots,
         start_m: 0.0,
+        max_riders: args.max_riders.map(|n| n as usize),
         allow_local_events: false,
         voice,
         clock_access: args.time_control,
@@ -1321,7 +1336,7 @@ pub fn run(args: &Args, extras: Extras) {
     let join = start_join(&args, routes);
     if let Some(n) = &net {
         if let Some(board) = &join {
-            board.set(&join_info(&args, n, &join_world, None));
+            board.set(&open_info(&args, n, &join_world, None, &server));
         }
         if let Some(o) = observer.as_mut() {
             o.page(&page_info(&args, n, &join_world));
@@ -1351,6 +1366,7 @@ pub fn run(args: &Args, extras: Extras) {
         .collect();
     let mut rooms_opened = 0u64;
     let mut join_rooms: Vec<ocw_server::net::JoinRoom> = Vec::new();
+    let mut main_riders = 0;
     loop {
         let started = Instant::now();
         let late = if args.fast {
@@ -1384,15 +1400,7 @@ pub fn run(args: &Args, extras: Extras) {
         }
         if join_changed && let Some(n) = &net {
             if let Some(board) = &join {
-                let mut main = join_info(&args, n, &join_world, None);
-                main.rooms = join_rooms.clone();
-                board.set(&main);
-                board.set_rooms(
-                    &rooms
-                        .iter()
-                        .map(|r| join_info(&args, n, &r.world, Some(&r.spec.id)))
-                        .collect::<Vec<_>>(),
-                );
+                publish_join(&args, n, board, (&join_world, &server), &rooms, &join_rooms);
             }
             if let Some(o) = observer.as_mut() {
                 o.page(&page_info(&args, n, &join_world));
@@ -1498,17 +1506,11 @@ pub fn run(args: &Args, extras: Extras) {
             let listed = room_statuses(&rooms, &room_loads, &room_failures);
             if let (Some(board), Some(n)) = (&join, &net) {
                 let list = join_rooms_of(&args, &listed);
-                if list != join_rooms {
+                let riders = server.connections().count();
+                if list != join_rooms || riders != main_riders {
                     join_rooms = list;
-                    let mut main = join_info(&args, n, &join_world, None);
-                    main.rooms = join_rooms.clone();
-                    board.set(&main);
-                    board.set_rooms(
-                        &rooms
-                            .iter()
-                            .map(|r| join_info(&args, n, &r.world, Some(&r.spec.id)))
-                            .collect::<Vec<_>>(),
-                    );
+                    main_riders = riders;
+                    publish_join(&args, n, board, (&join_world, &server), &rooms, &join_rooms);
                 }
             }
         }
@@ -2147,6 +2149,48 @@ fn manifest_url(template: Option<&str>, world: &JoinWorld, in_room: bool) -> Opt
     Some(u)
 }
 
+/// A room's join info with what its riders make of it now: how many they
+/// are, whether it is full, whether they may start at a place of their own.
+fn open_info(
+    args: &Args,
+    net: &NetServer,
+    world: &JoinWorld,
+    room: Option<&str>,
+    server: &GameServer,
+) -> ocw_server::net::JoinInfo {
+    let mut info = join_info(args, net, world, room);
+    info.riders = server.connections().count();
+    info.full = is_full(args, info.riders);
+    info.any_start = server.starts_at_place();
+    info
+}
+
+/// Whether a room with `riders` takes no more (`--max-riders`).
+fn is_full(args: &Args, riders: usize) -> bool {
+    args.max_riders.is_some_and(|max| riders >= max as usize)
+}
+
+/// Publishes the join info of `main` (its world and server) with the list
+/// of the rooms, and that of every open room.
+fn publish_join(
+    args: &Args,
+    net: &NetServer,
+    board: &ocw_server::net::JoinBoard,
+    (world, server): (&JoinWorld, &GameServer),
+    rooms: &[Room],
+    list: &[ocw_server::net::JoinRoom],
+) {
+    let mut main = open_info(args, net, world, None, server);
+    main.rooms = list.to_vec();
+    board.set(&main);
+    board.set_rooms(
+        &rooms
+            .iter()
+            .map(|r| open_info(args, net, &r.world, Some(&r.spec.id), &r.server))
+            .collect::<Vec<_>>(),
+    );
+}
+
 /// The join info of this server now: the public WebTransport URL, the
 /// hashes, the voice URL, the world.
 fn join_info(
@@ -2190,7 +2234,7 @@ fn join_info(
             room,
         ),
         room: room.map(str::to_owned),
-        rooms: Vec::new(),
+        ..Default::default()
     }
     .with_query()
 }

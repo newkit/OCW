@@ -441,6 +441,9 @@ impl RecentJoins {
     /// Puts `link` at the front (the same server once: host and port).
     pub fn push(&mut self, link: &JoinLink, world: &str) {
         let spec = link.server_spec();
+        // A place picked for one ride is not the next one's.
+        let mut link = link.clone();
+        link.start = None;
         self.entries
             .retain(|e| !JoinLink::parse(&e.link).is_ok_and(|l| l.server_spec() == spec));
         self.entries.insert(
@@ -556,6 +559,7 @@ mod tests {
             reason: "sign in first".into(),
             auth: true,
             name_taken: false,
+            full: false,
         })));
         assert!(f.on_message(&reject).is_none());
         assert!(f.status_line(0.0).unwrap().contains("Settings -> Account"));
