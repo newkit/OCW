@@ -576,6 +576,11 @@ fn register_commands(app: &mut App) {
             let mut c = rider.character();
             let before = c;
             crate::character::apply(&mut c, m, rider.weight_kg, rider.height_cm)?;
+            // Free glasses chosen: a worn pair of cycling glasses comes off
+            // (4C; it stays owned).
+            if m.contains_id("glasses") {
+                take_off_glasses(world)?;
+            }
             if c == before {
                 return Ok(c.summary());
             }
@@ -1281,6 +1286,32 @@ fn set_character(world: &mut World, c: ocw_core::Character) -> Result<(), String
     };
     if saved && p.path.is_some() {
         p.save()?;
+    }
+    Ok(())
+}
+
+/// Takes off the worn cycling glasses (4C), if any: into the owned items,
+/// as `workshop.unequip glasses`; signed in through the account.
+fn take_off_glasses(world: &mut World) -> Result<(), String> {
+    let (name, _) = rider(world);
+    let slot = Slot::Glasses;
+    let bike = match world.resource::<WorkshopState>().wallet.get(&name) {
+        Some(g) if g.kit.contains_key(slot.id()) => g.active.clone(),
+        _ => return Ok(()),
+    };
+    if let Some(r) = via_account(world, "taking it off", false, |_| {
+        Ok(Action::Unequip {
+            bike: bike.clone(),
+            slot: slot.id().into(),
+        })
+    }) {
+        return r.map(|_| ());
+    }
+    let mut s = world.resource_mut::<WorkshopState>();
+    s.wallet.unequip(&name, &bike, slot)?;
+    s.save()?;
+    if s.scene.is_none() {
+        apply_bike(world);
     }
     Ok(())
 }
@@ -2749,6 +2780,15 @@ pub fn injury_card(rider: f64) -> Vec<String> {
     ]
 }
 
+/// The glasses' card under a time-trial helmet.
+const TT_VISOR: &str = "Under the time-trial helmet the visor replaces the glasses.";
+
+/// Whether the worn helmet has a visor in the glasses' place.
+fn tt_visor(g: &Garage) -> bool {
+    g.kit_on(cat(), Slot::Helmet)
+        .is_some_and(|h| h.model == "helmet-tt")
+}
+
 fn picker_view(
     p: &picker::Picker,
     g: &Garage,
@@ -2836,7 +2876,8 @@ fn picker_view(
                 "Confirm or a click applies; everyone sees it.".into(),
             ]
         }
-        _ if p.character.is_some() => {
+        // (The glasses' picker goes on with the pairs of the catalogue.)
+        _ if p.character.is_some() && focused.is_none() => {
             let f = p.preview_free();
             let mut d = vec![
                 f.map_or_else(String::new, picker::Free::caption),
@@ -2861,11 +2902,17 @@ fn picker_view(
                     ));
                 }
             }
-            if f.is_some_and(|f| matches!(f, picker::Free::Glasses(_)))
-                && g.kit_on(cat(), Slot::Helmet)
-                    .is_some_and(|h| h.model == "helmet-tt")
-            {
-                d.push("Under the time-trial helmet the visor replaces the glasses.".into());
+            if f.is_some_and(|f| matches!(f, picker::Free::Glasses(_))) && tt_visor(g) {
+                d.push(TT_VISOR.into());
+            }
+            if p.character == Some(picker::CharSlot::GlassesFrame) {
+                d.push(match picker::worn_glasses(cat(), g) {
+                    Some(pair) => format!("On your {}.", pair.name),
+                    None => {
+                        "For the cycling glasses that cost hearts; Sport wrap and Round keep theirs."
+                            .into()
+                    }
+                });
             }
             d
         }
@@ -2873,6 +2920,13 @@ fn picker_view(
             picker::colour_name(p.preview_paint().flatten()),
             "Paint is free (special designs come later).".into(),
         ],
+        (Slot::Glasses, Some(f)) => {
+            let mut d = picker::detail(cat(), f, equipped, None);
+            if tt_visor(g) {
+                d.push(TT_VISOR.into());
+            }
+            d
+        }
         (_, Some(f)) => {
             let ph = bike.map(|b| picker::CardPhysics::of(cat(), g, b, f));
             let mut d = picker::detail(cat(), f, equipped, ph.as_ref());
@@ -3045,6 +3099,15 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
                 );
             }
             picker::Kind::Free(picker::Free::HairColour(c)) => row.swatch = Some(c),
+            // The cycling glasses' frame (4C; the first: the worn pair's
+            // own, else the commonest black).
+            picker::Kind::Free(picker::Free::GlassesFrame(c)) => {
+                row.swatch = Some(c.unwrap_or_else(|| {
+                    picker::worn_glasses(ctx.cat, ctx.garage)
+                        .unwrap_or(&ocw_core::glasses::PAIRS[0])
+                        .frame
+                }));
+            }
             picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
                 row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
             }

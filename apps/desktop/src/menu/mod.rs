@@ -592,6 +592,7 @@ mod tests {
     /// cut, trimmed and thinned, several off-road parts.
     fn gpx_preview() -> ocw_client::gpx_host::GpxHostState {
         ocw_client::gpx_host::GpxHostState::Ready(Box::new(ocw_client::gpx_host::GpxPreview {
+            units: Default::default(),
             name: "Bea's very long morning ride over all the passes".into(),
             file: "bea-morning-ride-over-the-passes.gpx".into(),
             world: "Liechtenstein made-up strip".into(),

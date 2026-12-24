@@ -1104,7 +1104,7 @@ fn register_builtin_commands(app: &mut App) {
         {
             Some((lat, lon, alt)) => Ok(format!(
                 "{}\n{lat:.6}, {lon:.6}",
-                crate::hud::gps_line(lat, lon, alt)
+                crate::hud::gps_line(lat, lon, alt, crate::hud::Units::Metric)
             )),
             None => Err("no GPS position (this route has no geographic origin)".into()),
         },

@@ -71,6 +71,8 @@ pub mod live_road;
 pub mod menu;
 pub mod motion;
 pub mod netmeter;
+#[cfg(test)]
+mod units_tests;
 // The frame-time recorder (spec 11.4.2 S5).
 /// The bike stand's part tiles (spec §14 Phase 4, 4G *Tiles*).
 pub mod part_tiles;

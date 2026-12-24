@@ -20,6 +20,10 @@
 //!   far (spec 14 Phase 15 M3: the rider files hold no helmet; the shells
 //!   come from these files only, [`helmet_part`]).
 //!
+//! - `wear/glasses-<kind>.glb`: the cycling glasses (4C, `crate::glasses`),
+//!   at the head; the free sport wrap and round frames stay in the rider
+//!   file.
+//!
 //! (N8 named them `hair/<id>.glb`, `face/…`, `rider-a|b|c.glb`; the file
 //! contract of Phase 15, 15H, puts every wearable in `wear/<name>.glb`.)
 //!
@@ -61,6 +65,11 @@ pub const HAND_BUDGET: usize = 700;
 /// A face shape's file (4N Q35): the face, the lips, the blink lids,
 /// both lines and the softer jaw.
 pub const FACE_BUDGET: usize = 2_100;
+
+/// A pair of the cycling glasses (4C): what the free sport wrap and round
+/// frames in the rider file have together (52 + 158), which are not drawn
+/// with it, so the heaviest look stays as it was.
+pub const GLASSES_BUDGET: usize = 216;
 
 /// `hair_side_part` → `side-part`, `moustache_classic` → `classic`.
 fn stem(node: &str, prefix: &str) -> String {
@@ -137,11 +146,17 @@ pub fn part_files() -> Vec<PartFile> {
         file: format!("wear/{}.glb", n.replace('_', "-")),
         node: n,
     });
+    // The cycling glasses (4C).
+    let glasses = opt::GLASSES_PAIRS.iter().map(|n| PartFile {
+        file: format!("wear/{}.glb", n.replace('_', "-")),
+        node: n,
+    });
     hair.chain(moustache)
         .chain(beard)
         .chain(faces)
         .chain(body)
         .chain(hands)
+        .chain(glasses)
         .collect()
 }
 
@@ -164,6 +179,8 @@ pub fn budget(node: &str) -> usize {
         HAIR_BUDGET
     } else if crate::rider::hand::of_node(node).is_some() {
         HAND_BUDGET
+    } else if opt::GLASSES_PAIRS.contains(&node) {
+        GLASSES_BUDGET
     } else {
         BODY_PART_BUDGET
     }
@@ -433,8 +450,9 @@ mod tests {
         // Hair, bare hair, moustaches, beards, the face shapes with the
         // facial hair of the six after Classic (4S F3: Oval and Heart), the
         // bodies' shoulders (the chests are the torso's own shape), hands;
-        // 4S F4: eight more hair styles and the fringe, each bare too.
-        assert_eq!(files.len(), 29 + 29 + 5 + 7 + 7 + 6 * 12 + 5 + 12);
+        // 4S F4: eight more hair styles and the fringe, each bare too;
+        // 4C: the seven cycling glasses.
+        assert_eq!(files.len(), 29 + 29 + 5 + 7 + 7 + 6 * 12 + 5 + 12 + 7);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);
@@ -529,7 +547,15 @@ mod tests {
         // One helmet is worn at a time (Phase 15 M3: from its file).
         let helmet = most(&helmet_nodes());
         assert!(helmet > 0);
-        let rest = base.triangles() + face + most(&moustaches) + most(&beards) + body + hands;
+        // One pair of glasses: a cycling pair is worn instead of the free
+        // ones, which are both in the rider file (4C).
+        let free: usize = [opt::GLASSES_SPORT, opt::GLASSES_ROUND]
+            .map(tris)
+            .iter()
+            .sum();
+        let glasses = most(&opt::GLASSES_PAIRS).max(free) - free;
+        let rest =
+            base.triangles() + face + most(&moustaches) + most(&beards) + body + hands + glasses;
         let heaviest = (rest + under + helmet).max(rest + bare);
         let hair = if rest + under + helmet >= rest + bare {
             under

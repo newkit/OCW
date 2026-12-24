@@ -6,6 +6,40 @@
 use crate::route::{Route, RoutePoint};
 use crate::surface::Surface;
 
+/// How far a road's drawn and rideable carriageway reaches either side of
+/// its centreline (m): half its width, less beside a wall that needs the
+/// room (spec 4.8.6 *Rule: the wall stands beside the lower road*).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoadSpan {
+    pub left: f64,
+    pub right: f64,
+}
+
+impl RoadSpan {
+    /// A road `width_m` wide, whole.
+    pub fn of_width(width_m: f64) -> Self {
+        let half = width_m / 2.0;
+        Self {
+            left: half,
+            right: half,
+        }
+    }
+
+    pub fn width(&self) -> f64 {
+        self.left + self.right
+    }
+
+    /// Its middle, right of the centreline (m).
+    pub fn mid(&self) -> f64 {
+        (self.right - self.left) / 2.0
+    }
+
+    /// Whether `lateral` (m right of the centreline) lies on it.
+    pub fn holds(&self, lateral: f64) -> bool {
+        lateral >= -self.left && lateral <= self.right
+    }
+}
+
 /// A 1D track: everything is a function of the distance along it.
 pub trait Track {
     /// Centreline position, direction and gradient at `distance`.
@@ -16,6 +50,11 @@ pub trait Track {
     fn surface_at(&self, distance: f64) -> Surface;
     /// Road width at `distance`, in metres.
     fn road_width_at(&self, distance: f64) -> f64;
+    /// The carriageway at `distance` as drawn and rideable, seen in the
+    /// riding direction: [`Track::road_width_at`], narrower beside a wall.
+    fn road_span_at(&self, distance: f64) -> RoadSpan {
+        RoadSpan::of_width(self.road_width_at(distance))
+    }
     /// The road under `distance` as the riding line needs it (spec 5.2.1
     /// *Riding line*, [`crate::riding_line`]): by default a two-way road
     /// of [`Track::road_width_at`] in right-hand traffic; free-ride paths

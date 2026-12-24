@@ -872,6 +872,95 @@ fn the_red_fedora_is_picked_free_and_worn() {
     );
 }
 
+/// The cycling glasses in the dressing room (spec 4C *Cycling glasses*):
+/// the glasses' picker goes on after the three free ones with the pairs
+/// that cost hearts – locked below their price, on the rider in the mirror
+/// when focused, bought with the dialog, worn and kept in the wallet; the
+/// frame takes its colour; the server and the other riders get the pair,
+/// older apps the free glasses closest to it; choosing free glasses takes
+/// the pair off again without losing it.
+#[test]
+fn the_cycling_glasses_are_bought_and_worn() {
+    use ocw_core::glasses::PAIRS;
+    let mut app = app();
+    let price = i64::from(cat().get("glasses.shield-full.top").unwrap().hearts);
+    run(&mut app, &format!("hearts.grant {}", price - 1 - START));
+    to_mirror(&mut app);
+    shift_tab(&mut app);
+    frames(&mut app, 40);
+    let glasses = |app: &App| view(app).picker.expect("the glasses' picker");
+    while !view(&app)
+        .picker
+        .is_some_and(|p| p.title.starts_with("Glasses"))
+    {
+        tap(&mut app, KeyCode::Tab);
+        frames(&mut app, 5);
+    }
+    let p = glasses(&app);
+    assert_eq!(p.rows.len(), 3 + PAIRS.len());
+    let k = p
+        .rows
+        .iter()
+        .position(|r| r.left.starts_with(PAIRS[6].name))
+        .expect("the full-frame shield");
+    assert!(
+        p.rows[k].locked && p.rows[k].right.contains("needs 1 ♥ more"),
+        "{:?}",
+        p.rows[k]
+    );
+    run(&mut app, "hearts.grant 1");
+    for _ in p.focus..k {
+        tap(&mut app, KeyCode::ArrowRight);
+    }
+    let v = view(&app);
+    assert_eq!(
+        v.rider.as_ref().unwrap().kit,
+        vec![PAIRS[6].model, "helmet-off"],
+        "on the bare head"
+    );
+    assert!(
+        v.picker
+            .unwrap()
+            .detail
+            .iter()
+            .any(|l| l.contains("Looks only"))
+    );
+    tap(&mut app, KeyCode::Enter);
+    tap(&mut app, KeyCode::ArrowUp);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(balance(&app), 0, "paid");
+    let p = glasses(&app);
+    assert!(p.rows[k].chosen && !p.rows[1].chosen, "worn");
+    run(&mut app, "character --glasses-frame #D8402A");
+    for _ in 0..4 {
+        tap(&mut app, KeyCode::Escape);
+    }
+    frames(&mut app, 10);
+    assert!(!view(&app).open);
+    let c = &app.world().resource::<ClientState>().0;
+    let me = c.rider_id().unwrap();
+    assert_eq!(
+        ocw_render::riders::kit_variants(&c.rider_parts(me)),
+        vec![PAIRS[6].model]
+    );
+    // Free glasses again: the pair comes off and stays owned.
+    run(&mut app, "character --glasses 2");
+    frames(&mut app, 10);
+    let c = &app.world().resource::<ClientState>().0;
+    assert!(c.rider_parts(me).is_empty(), "{:?}", c.rider_parts(me));
+    let g = app.world().resource::<WorkshopState>();
+    let g = g.wallet.get("Rider").unwrap();
+    assert!(!g.kit.contains_key("glasses"));
+    assert!(g.items.iter().any(|i| i.part == "glasses.shield-full.top"));
+    let riding = &app.world().resource::<RiderProfiles>().riding;
+    assert_eq!(riding.character().glasses, 1);
+    assert_eq!(
+        riding.character().glasses_frame,
+        Some(ocw_core::Rgb(0xD8402A))
+    );
+}
+
 /// The Christmas hat (spec 4C *Free kit items*): taken with the console
 /// line the picker's Wear sends, free, worn; the server rides with it and
 /// the other riders' view draws it.

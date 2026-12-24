@@ -528,6 +528,15 @@ pub fn hand() -> Vec<Example> {
                     .join(", ")
             ),
         ),
+        ex(
+            C,
+            rider,
+            "glasses_frame",
+            s("#D81E3A"),
+            "The frame colour of cycling glasses that cost hearts; default: none (the colour the \
+             pair comes with); \"#RRGGBB\""
+                .into(),
+        ),
         ex(C, rider, "kit_second", s("#FDD835"), colour("The kit's second colour")),
         ex(C, rider, "kit_third", s("#1E1E22"), colour("The kit's third colour")),
         ex(

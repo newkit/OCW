@@ -8411,6 +8411,78 @@ mod auth_tests {
         );
     }
 
+    /// The cycling glasses (spec 14 Phase 4, 4C *Cycling glasses*): a pair
+    /// the account does not own is refused like a helmet – the others get
+    /// the rider without it, in the free glasses the look carries –, an
+    /// owned one goes to everyone; the physics is the same either way.
+    #[test]
+    fn cycling_glasses_are_worn_only_when_owned() {
+        const PAIR: &str = "glasses.shield-full.top";
+        let garages = std::sync::Arc::new(FakeGarages::default());
+        garages.owned.lock().unwrap().insert(
+            "acc_42".into(),
+            Owned {
+                parts: Default::default(),
+                profiles: ["road".to_string()].into(),
+            },
+        );
+        let mut s = GameServer::new(
+            Route::test_loop(),
+            ServerConfig {
+                auth: Some(verifier()),
+                ownership: Some(Ownership(garages.clone())),
+                ..ServerConfig::default()
+            },
+        );
+        let (signed, _) = join(&mut s, Some(token(600, |_| {})));
+        let (other, _) = join(&mut s, None);
+        let look = ocw_core::RiderLook {
+            character: ocw_core::glasses::sent(
+                ocw_core::Character {
+                    glasses: 0,
+                    glasses_frame: Some(ocw_core::Rgb(0xD8402A)),
+                    ..Default::default()
+                },
+                &[PAIR],
+            ),
+            ..Default::default()
+        };
+        let change = encode(&client_message(C::BikeChange(v1::BikeChange {
+            bike_id: "b".into(),
+            bike_profile: "road".into(),
+            look: Some(look.into()),
+            parts: vec![PAIR.into()],
+            damage: None,
+        })));
+        let rider = s.riders[&signed];
+        let worn = |s: &GameServer, r: RiderId| {
+            s.session()
+                .rider_build(r)
+                .map(|b| b.parts.clone())
+                .unwrap_or_default()
+        };
+        let before = s.session().rider_profile(rider).unwrap();
+        for c in [signed, other] {
+            s.handle(c, &change);
+        }
+        assert_eq!(worn(&s, rider), Vec::<String>::new(), "refused");
+        assert_eq!(worn(&s, s.riders[&other]), Vec::<String>::new());
+        let shown = s.session().look(rider).unwrap();
+        assert_eq!(shown.character.glasses, 1, "the free sport wrap instead");
+        // Bought meanwhile: worn, and nothing in the physics changes.
+        garages
+            .owned
+            .lock()
+            .unwrap()
+            .get_mut("acc_42")
+            .unwrap()
+            .parts
+            .insert(PAIR.into());
+        s.handle(signed, &change);
+        assert_eq!(worn(&s, rider), vec![PAIR.to_string()]);
+        assert_eq!(s.session().rider_profile(rider).unwrap(), before);
+    }
+
     /// A server with a credit key (spec 14 Phase 4, 4O Q19): a signed-in
     /// rider's ride goes to the credit sink when they leave – the work of
     /// real power, not that of virtual power, never an anonymous rider's.

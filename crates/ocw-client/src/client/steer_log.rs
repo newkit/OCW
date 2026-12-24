@@ -127,7 +127,7 @@ impl ClientCore {
             free: self.is_free_ride(),
             route: !self.is_free_ride() || own.is_some_and(|p| p.plan().is_some()),
             off_route: self.on_route().map(|on| !on),
-            limit: self.lateral_limit(),
+            limit: self.lateral_limit().half,
             calibrating: steerer.calibrating(),
         }
     }

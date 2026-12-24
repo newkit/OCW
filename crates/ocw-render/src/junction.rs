@@ -417,10 +417,10 @@ fn spawn_overlay(mut commands: Commands) {
 }
 
 /// The line under the arrows: distance, street of the selected exit, icons.
-pub fn label(j: &JunctionView) -> String {
+pub fn label(j: &JunctionView, units: crate::hud::Units) -> String {
     let e = &j.exits[j.selected];
     let mut s = if j.distance_m > 0.5 {
-        format!("{:.0} m  {}", j.distance_m, e.name)
+        format!("{}  {}", units.short_text(j.distance_m), e.name)
     } else {
         e.name.clone()
     };
@@ -601,6 +601,7 @@ fn update_overlay(
     hud: Option<Res<crate::hud::ShowHud>>,
     keys: Option<Res<RideKeys>>,
     touch: Option<Res<TouchHud>>,
+    units: Option<Res<crate::hud::Units>>,
 ) {
     let (Ok(mut vis), Ok(fan)) = (overlay.single_mut(), fan.single()) else {
         return;
@@ -614,7 +615,7 @@ fn update_overlay(
     };
     vis.set_if_neq(Visibility::Inherited);
     if let Ok(mut t) = label_text.single_mut() {
-        let l = label(j);
+        let l = label(j, units.map_or_else(Default::default, |u| *u));
         if t.0 != l {
             t.0 = l;
         }
@@ -861,12 +862,16 @@ mod tests {
         let mut j = view();
         j.route = Some(2);
         j.default = 2;
-        assert!(label(&j).ends_with("[leaves the route]"), "{}", label(&j));
+        assert!(
+            label(&j, crate::hud::Units::Metric).ends_with("[leaves the route]"),
+            "{}",
+            label(&j, crate::hud::Units::Metric)
+        );
         let (route_arrow, _) = arrow_style(&j, 2);
         let (plain, _) = arrow_style(&j, 0);
         assert_ne!(route_arrow, plain);
         j.selected = 2;
-        assert!(label(&j).ends_with("[route]"));
+        assert!(label(&j, crate::hud::Units::Metric).ends_with("[route]"));
         assert_eq!(arrow_style(&j, 2).0, ROUTE_COLOUR);
         assert_ne!(fan_key(&j), fan_key(&view()));
         // Locked: green as always.
@@ -1059,10 +1064,13 @@ mod tests {
     #[test]
     fn label_shows_distance_street_and_icons() {
         let mut j = view();
-        assert_eq!(label(&j), "85 m  Talstrasse  [dead end]  [steep]");
+        assert_eq!(
+            label(&j, crate::hud::Units::Metric),
+            "85 m  Talstrasse  [dead end]  [steep]"
+        );
         j.selected = 2;
         j.distance_m = 0.0;
-        assert_eq!(label(&j), "Landstrasse");
+        assert_eq!(label(&j, crate::hud::Units::Metric), "Landstrasse");
     }
 
     #[test]

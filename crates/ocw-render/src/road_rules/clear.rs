@@ -149,13 +149,9 @@ impl<'a> Profile<'a> {
     /// Whether a road surface lies within about `r` of `p`.
     fn beside(&self, p: Vec2, r: f32) -> bool {
         let mut on = false;
-        (0..=16).any(|i| {
+        (0..=8).any(|i| {
             let a = i as f32 * std::f32::consts::FRAC_PI_4;
-            let d = if i == 16 {
-                0.0
-            } else {
-                r * (1.0 - 0.5 * (i / 8) as f32)
-            };
+            let d = if i == 8 { 0.0 } else { r };
             self.each_at(p + Vec2::from_angle(a) * d, |_, _| on = true);
             on
         })
@@ -659,7 +655,7 @@ pub(crate) fn clear(
             keep: &|x, z| p.beside(Vec2::new(x as f32, z as f32), 0.75),
             roads: m.ground_detail.roads.as_deref(),
         },
-        &crate::ground_detail::Params::FULL,
+        &crate::ground_detail::Params::STANDING,
     );
     for b in bits
         .iter()

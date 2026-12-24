@@ -511,6 +511,7 @@ fn autumn_brings_leaves_and_snow_covers_the_small_bits() {
         &Params {
             density: 1.0,
             snow: true,
+            ..Params::FULL
         },
     );
     assert!(!lying.is_empty());
@@ -528,6 +529,7 @@ fn the_presets_draw_a_share_up_to_their_distance() {
             &Params {
                 density: q.ground_detail,
                 snow: false,
+                ..Params::FULL
             },
         )
         .len() as f32
@@ -558,7 +560,8 @@ fn the_presets_draw_a_share_up_to_their_distance() {
             None,
             &Params {
                 density: 0.0,
-                snow: false
+                snow: false,
+                ..Params::FULL
             }
         )
         .is_empty()
@@ -739,6 +742,7 @@ fn very_few_bits_on_the_road_and_none_where_the_wheels_run() {
     let lying = Params {
         density: 1.0,
         snow: true,
+        ..Params::FULL
     };
     assert!(!bits(&pkg, None, &lying).iter().any(|b| b.road));
 }
@@ -1016,7 +1020,7 @@ fn nothing_standing_reaches_over_a_lower_road_beside_the_verge() {
         });
         (on.count(), all.iter().filter(tall).count())
     };
-    let space = ocw_world::road_clear::RoadSpace::for_structures(&pkg, KEY);
+    let space = ocw_world::road_clear::RoadSpace::for_detail(&pkg, KEY);
     let (bare, _) = over(None);
     assert!(bare > 10, "{bare} would stand on the lower road");
     let (on, all) = over(Some(&space));

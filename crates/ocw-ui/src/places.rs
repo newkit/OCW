@@ -135,7 +135,11 @@ pub fn go_in(world: &mut World, p: &Place, room: Option<&str>) -> Result<String,
         None => alone,
     });
     let Some(line) = line else {
-        let why = format!("{}: {}", p.name, pick.bar_text());
+        let why = format!(
+            "{}: {}",
+            p.name,
+            pick.bar_text(crate::settings::units(world))
+        );
         crate::world_list::say(world, why.clone());
         return Err(why);
     };
@@ -291,7 +295,16 @@ pub fn info(world: &World) -> PlacesInfo {
         .map(|(la, lo)| places::near(&files, la, lo))
         .unwrap_or_default();
     let about = about(world, here, &files, &worlds);
+    let units = crate::settings::units(world);
+    let mut about = about;
+    about.units = units;
+    let mut rooms = world
+        .get_resource::<StreamedWorldsMenu>()
+        .map(|m| m.0.rooms.clone())
+        .unwrap_or_default();
+    rooms.units = units;
     PlacesInfo {
+        units,
         query,
         typing,
         results,
@@ -302,10 +315,7 @@ pub fn info(world: &World) -> PlacesInfo {
         listed,
         loading,
         about,
-        rooms: world
-            .get_resource::<StreamedWorldsMenu>()
-            .map(|m| m.0.rooms.clone())
-            .unwrap_or_default(),
+        rooms,
     }
 }
 

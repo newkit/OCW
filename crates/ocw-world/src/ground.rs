@@ -616,6 +616,7 @@ impl Track for OffRoadTrack {
     fn line_layout(&self, _distance: f64) -> crate::riding_line::RoadLayout {
         crate::riding_line::RoadLayout {
             width_m: OFF_ROAD_WIDTH_M,
+            cut_m: [0.0; 2],
             kind: crate::riding_line::WayKind::None,
             keep_left: false,
         }

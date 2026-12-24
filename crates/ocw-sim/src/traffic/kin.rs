@@ -132,6 +132,15 @@ pub fn step_len(net: &RoadNetwork, step: &Step) -> f64 {
     net.geometry(step.edge as usize).length()
 }
 
+/// Metres from the `from` vertex of the edge of `step`, `s` metres into it.
+pub fn along_edge(net: &RoadNetwork, step: &Step, s: f64) -> f64 {
+    if step.forward {
+        s
+    } else {
+        step_len(net, step) - s
+    }
+}
+
 /// The desired speed at `pos`: the step's speed, lowered ahead of curves,
 /// turns and lower limits so the vehicle brakes for them comfortably
 /// (`v_c² + 2 b d`, the speed from which it can still slow to `v_c`).

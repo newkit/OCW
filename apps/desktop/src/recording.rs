@@ -485,7 +485,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
         return Ok(if keep {
             Ended::Nothing
         } else {
-            Ended::Short(rule.short_note())
+            Ended::Short(rule.short_note(ocw_ui::settings::units(world)))
         });
     };
     let written = world

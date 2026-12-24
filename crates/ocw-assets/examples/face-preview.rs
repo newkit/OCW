@@ -10,8 +10,9 @@
 //! nodes; `… -- OUT_DIR shapes` writes every face shape (4N Q35 (b)) with
 //! a few looks – bare, bearded, with glasses, under a helmet, the eyes
 //! closed by a blink (Q33 (b)) – one picture per view
-//! (`shape-<id>-<look>-<front|three-quarter|side>.png`). Made-up looks
-//! only.
+//! (`shape-<id>-<look>-<front|three-quarter|side>.png`); `… -- OUT_DIR
+//! glasses` the cycling glasses (4C), each on another face, with a road
+//! helmet and bare. Made-up looks only.
 
 use glam::Vec3;
 use ocw_assets::model::Model;
@@ -96,6 +97,12 @@ fn triangles(m: &Model, c: &Character, helmet: bool) -> Vec<Tri> {
     triangles_blink(m, c, helmet, 0.0)
 }
 
+/// The cycling glasses (4C) as worn kit; `Character::glasses` 10 + k
+/// stands for pair k in this example.
+fn pair_of(c: &Character) -> Option<&'static ocw_core::glasses::Pair> {
+    ocw_core::glasses::PAIRS.get(usize::from(c.glasses).checked_sub(10)?)
+}
+
 /// [`triangles`] with the blink lids closed by `closed` (0 … 1).
 fn triangles_blink(m: &Model, c: &Character, helmet: bool, closed: f32) -> Vec<Tri> {
     let mut m = m.clone();
@@ -108,8 +115,14 @@ fn triangles_blink(m: &Model, c: &Character, helmet: bool, closed: f32) -> Vec<T
     }
     let m = &m;
     let head = m.node(HEAD).expect("head");
-    let variants: &[&str] = if helmet { &[] } else { &[rider::HELMET_OFF] };
-    let shown = rider::visible(c, variants);
+    let mut variants: Vec<&str> = if helmet {
+        Vec::new()
+    } else {
+        vec![rider::HELMET_OFF]
+    };
+    let pair = pair_of(c);
+    variants.extend(pair.map(|p| p.model));
+    let shown = rider::visible(c, &variants);
     let optional = rider::optional();
     let skin = linear(c.skin_colour());
     let mut out = Vec::new();
@@ -138,6 +151,10 @@ fn triangles_blink(m: &Model, c: &Character, helmet: bool, closed: f32) -> Vec<T
                 "skin_line" => linear(c.skin_line_colour()),
                 "lips" => linear(c.lip_colour()),
                 "iris" => linear(c.eye_colour()),
+                "glasses_frame" => linear(pair.map_or(Rgb(0x1B1D21), |p| p.frame)),
+                "lens" if pair.is_some() && node.name.starts_with("glasses") => {
+                    linear(pair.expect("a pair").lens)
+                }
                 _ => Vec3::new(mat.color[0], mat.color[1], mat.color[2]),
             };
             let hair = matches!(mat.name.as_str(), "hair" | "facial_hair");
@@ -424,6 +441,30 @@ fn shapes(m: &Model, dir: &str) {
     }
 }
 
+/// Every pair of the cycling glasses (4C) on another face, bare and
+/// under a helmet.
+fn glasses(m: &Model, dir: &str) {
+    use ocw_core::character::FACES;
+    for (k, p) in ocw_core::glasses::PAIRS.iter().enumerate() {
+        for (what, helmet) in [("bare", false), ("helmet", true)] {
+            let c = Character {
+                face: (k % FACES.len()) as u8,
+                glasses: 10 + k as u8,
+                skin: (k * 2 + 1) as u8,
+                ..Default::default()
+            };
+            for (view, at) in [
+                ("front", (180.0, 0.0)),
+                ("three-quarter", (140.0, -4.0)),
+                ("side", (90.0, 0.0)),
+            ] {
+                let path = format!("{dir}/glasses-{}-{what}-{view}.png", p.kind);
+                picture(m, &c, helmet, 0.0, at, &path);
+            }
+        }
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     std::fs::create_dir_all(&dir).expect("the output folder");
@@ -443,6 +484,10 @@ fn main() {
     }
     if std::env::args().nth(2).as_deref() == Some("shapes") {
         shapes(&m, &dir);
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("glasses") {
+        glasses(&m, &dir);
         return;
     }
     println!(

@@ -143,6 +143,7 @@ fn a_full_look_fills_every_wire_field() {
             eyes: 5,
             hairline: Some(Hairline::Both),
             lens: Some(Rgb(0x2F6FD6)),
+            glasses_frame: Some(Rgb(0xD81E3A)),
             face_slider: 3,
             lip_makeup: 2,
             eyeliner: 1,

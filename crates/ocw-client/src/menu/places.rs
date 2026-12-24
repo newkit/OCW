@@ -19,6 +19,7 @@
 //! `world.open SPEC --start X,Z`, a free ride from the road nearest it. A
 //! place outside every built area is listed dimmed, "not built yet".
 
+use ocw_render::hud::Units;
 use std::sync::Arc;
 
 use ocw_world::area_index::{AreaIndex, sort_key};
@@ -297,7 +298,15 @@ pub fn place_at(indices: &[Arc<NameIndex>], lat: f64, lon: f64) -> Option<(Place
 }
 
 /// "2.1 km" / "800 m".
-pub fn distance_label(km: f64) -> String {
+pub fn distance_label(km: f64, units: Units) -> String {
+    if units == Units::Imperial {
+        let m = km * 1000.0;
+        return if km < 10.0 {
+            units.near_text(m)
+        } else {
+            units.distance_text(m, 0)
+        };
+    }
     if km < 1.0 {
         format!("{:.0} m", (km * 1000.0 / 10.0).round() * 10.0)
     } else if km < 10.0 {
@@ -325,6 +334,8 @@ pub fn go_line_with(p: &Place, room: &str) -> String {
 /// What the page knows to list places.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlacesInfo {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     /// The search text (empty: no search).
     pub query: String,
     /// The search row's value while typing (with the cursor).
@@ -351,6 +362,8 @@ pub struct PlacesInfo {
 /// 4.7.5 E6 part 2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AboutPlace {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     pub position: Option<(f64, f64)>,
     /// The named place there and how far.
     pub place: Option<(String, f64)>,
@@ -411,7 +424,7 @@ pub fn place_rows(info: &PlacesInfo, p: &Place, value: Option<String>) -> Vec<Ro
     alone.label = format!("{name}, alone");
     let with = Row {
         label: format!("{name}, with others"),
-        value: Some(room.value()),
+        value: Some(room.value(info.rooms.units)),
         left: None,
         right: None,
         confirm: Some(Activate::Ask(go_line_with(p, &room.id))),
@@ -519,7 +532,7 @@ pub fn near_rows(info: &PlacesInfo) -> Vec<Row> {
             Some(if info.loading {
                 "names loading ...".into()
             } else {
-                format!("within {NEAR_KM:.0} km")
+                format!("within {}", info.units.distance_text(NEAR_KM * 1000.0, 0))
             }),
         )];
     }
@@ -529,7 +542,7 @@ pub fn near_rows(info: &PlacesInfo) -> Vec<Row> {
             place_rows(
                 info,
                 p,
-                Some(format!("{}, {}", p.detail, distance_label(*d))),
+                Some(format!("{}, {}", p.detail, distance_label(*d, info.units))),
             )
         })
         .collect()
@@ -547,7 +560,11 @@ pub fn about_rows(a: &AboutPlace) -> Vec<Row> {
                     if *d < 0.5 {
                         short_label(n, 30)
                     } else {
-                        format!("{}, {} away", short_label(n, 22), distance_label(*d))
+                        format!(
+                            "{}, {} away",
+                            short_label(n, 22),
+                            distance_label(*d, a.units)
+                        )
                     }
                 })
                 .or_else(dash),
@@ -666,8 +683,8 @@ mod tests {
         assert_eq!(p.name, "Musterstadt");
         assert!(d < 0.1);
         assert!(place_at(&f, 10.0, 10.0).is_none());
-        assert_eq!(distance_label(2.13), "2.1 km");
-        assert_eq!(distance_label(0.8), "800 m");
+        assert_eq!(distance_label(2.13, Units::Metric), "2.1 km");
+        assert_eq!(distance_label(0.8, Units::Metric), "800 m");
     }
 
     /// The recent places round trip through the setting, newest first,
@@ -786,6 +803,7 @@ mod tests {
             n[0]
         );
         let a = AboutPlace {
+            units: Units::Metric,
             position: Some((48.8005, 8.3005)),
             place: Some(("Musterstadt".into(), 0.1)),
             area_path: Some("Germany › Baden-Württemberg".into()),

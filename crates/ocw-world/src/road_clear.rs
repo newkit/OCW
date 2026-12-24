@@ -428,6 +428,11 @@ fn edge_segs(
             .map(|t| tunnel_surface(e, index, t))
             .unwrap_or_default();
     }
+    carriageway_segs(e, index)
+}
+
+/// The segments of an edge's whole carriageway, tunnel or not.
+fn carriageway_segs(e: &crate::graph::Edge, index: u32) -> Vec<Seg> {
     let half = e.width_m / 2.0 + EDGE_M;
     let hs = crate::lamps::edge_heights(e);
     e.points
@@ -980,6 +985,29 @@ pub struct SurfaceHit {
 }
 
 impl RoadSpace {
+    /// The space for what lies loose on the ground of tile `key` (rocks,
+    /// shrubs, tufts): [`Self::for_structures`] and the tunnels' roads, in
+    /// whose cut portals and shallow tubes a rock of the ground above
+    /// would hang ([`Self::carriageway_hit`]'s heights tell the two apart).
+    pub fn for_detail(pkg: &WorldPackage, key: TileKey) -> Self {
+        let mut s = Self::for_structures(pkg, key);
+        if let (Some(ix), Some(g)) = (graph_index(pkg), pkg.graph.as_deref())
+            && let Some((edges, _)) = ix.tiles.get(&key)
+        {
+            for &i in edges {
+                let Some(e) = g.edges.get(i as usize).filter(|e| e.tunnel) else {
+                    continue;
+                };
+                for sg in carriageway_segs(e, i) {
+                    let at = s.segs.len() as u32;
+                    s.enter_seg(sg.a, sg.b, sg.half + MAX_REACH_M, at);
+                    s.segs.push(sg);
+                }
+            }
+        }
+        s
+    }
+
     /// The nearest carriageway (a graph edge's width, without the kerb's
     /// lip [`EDGE_M`]), junction surface or stored place (a square drawn
     /// as one surface) whose edge lies less than `r`

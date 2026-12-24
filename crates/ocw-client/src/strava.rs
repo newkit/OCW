@@ -156,6 +156,8 @@ pub enum Outcome {
 
 /// The Strava recording of a ride.
 pub struct StravaRecording {
+    /// The units of its notices.
+    pub units: ocw_render::hud::Units,
     /// The automatic API upload is set up (`strava.toml` or the
     /// environment); without it the recording is uploaded in the browser.
     pub api: bool,
@@ -182,6 +184,7 @@ pub struct StravaRecording {
 impl StravaRecording {
     pub fn new(api: bool, route: impl Into<String>) -> Self {
         Self {
+            units: Default::default(),
             api,
             waits: false,
             auto: true,
@@ -273,9 +276,10 @@ impl StravaRecording {
             Some(f) => {
                 let saved = folder.map_or_else(|| "saved".to_string(), |f| format!("saved to {f}"));
                 let text = format!(
-                    "Strava recording {saved}: {}, {:.1} km",
+                    "Strava recording {saved}: {}, {}",
                     crate::history::hms(game_s - since),
-                    f.activity.records.last().map_or(0.0, |r| r.distance_m) / 1000.0
+                    self.units
+                        .distance_text(f.activity.records.last().map_or(0.0, |r| r.distance_m), 1)
                 );
                 if self.api && self.auto {
                     self.say(format!("{text}. {UPLOADS_AUTOMATICALLY}."), game_s);

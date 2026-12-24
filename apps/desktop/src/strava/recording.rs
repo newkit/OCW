@@ -254,7 +254,15 @@ fn strava_key(
     }
 }
 
-fn show_in_hud(time: Res<Time>, s: Res<StravaRec>, view: Option<ResMut<RideView>>) {
+fn show_in_hud(
+    time: Res<Time>,
+    mut s: ResMut<StravaRec>,
+    view: Option<ResMut<RideView>>,
+    units: Option<Res<ocw_render::hud::Units>>,
+) {
+    if let Some(u) = units {
+        s.0.units = *u;
+    }
     let Some(mut view) = view else {
         return;
     };

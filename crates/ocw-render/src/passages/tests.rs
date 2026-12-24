@@ -402,7 +402,7 @@ fn a_crossing_without_a_riders_height_is_listed() {
 
 /// The upper road comes down along the street's edge until it lies on the
 /// lane: its wall there is the matter of roads lying on each other (4.8.6
-/// Q1), not of the opening; the same wall without that road closes the way.
+/// Q2), not of the opening; the same wall without that road closes the way.
 #[test]
 fn a_wall_of_a_road_lying_on_the_lane_is_told_apart() {
     use ocw_world::graph::RoadClass;

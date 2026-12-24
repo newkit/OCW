@@ -1015,7 +1015,17 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             .chain(history_text)
             .chain(trust_text)
             .collect(),
-        items: menu.labels(),
+        items: menu
+            .labels()
+            .into_iter()
+            .map(|l| {
+                if l == ocw_client::menu::model::RACE_LABEL {
+                    ocw_client::menu::model::race_label(crate::settings::units(world))
+                } else {
+                    l
+                }
+            })
+            .collect(),
         focused: menu.focus(),
         hint: crate::regions::globe_hint(world)
             .filter(|_| matches!(page, Page::Sub(p) if crate::regions::with_globe(p)))

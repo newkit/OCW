@@ -27,7 +27,7 @@ const START_M: f32 = 0.02;
 /// … if that surface lies level with the verge's top, within this (m): a
 /// junction's mouth, the same road going on. A road lying lower under the
 /// verge's start – two mapped ways overlapping at different heights (4.8.6
-/// Q1) – is one it reaches over: the verge ends at once and the lower
+/// Q2) – is one it reaches over: the verge ends at once and the lower
 /// road shows (decision 2026-12-21: no concrete on a road surface).
 pub const START_LEVEL_M: f32 = 0.2;
 
@@ -119,6 +119,77 @@ impl Carriageways {
                 let (t, owner) = self.tris[id as usize];
                 height_in(t, p).map(|y| (owner, y))
             })
+    }
+
+    /// The first edge of a lower road out from `from` along `out`, at most
+    /// `width` away: how far out (m) and its height. Surfaces `from` starts
+    /// on level (a junction's arms) and those a rider passes under
+    /// (`most` m or more below) are none.
+    pub fn lower_edge(
+        &self,
+        owner: Owner,
+        from: Vec3,
+        out: Vec3,
+        width: f32,
+        most: f32,
+    ) -> Option<(f32, f32)> {
+        let (o, d) = (from.xz(), out.xz().normalize_or_zero());
+        if self.is_empty() || d == Vec2::ZERO {
+            return None;
+        }
+        let start: Vec<Owner> = self
+            .at(o + d * START_M)
+            .filter(|&(_, h)| (h - from.y).abs() <= CLEAR_M)
+            .map(|(w, _)| w)
+            .collect();
+        let low = |t: f32| {
+            self.at(o + d * t)
+                .filter(|&(w, h)| {
+                    w != owner && !start.contains(&w) && h < from.y - CLEAR_M && h > from.y - most
+                })
+                .map(|(_, h)| h)
+                .max_by(f32::total_cmp)
+        };
+        let n = (width / STEP_M).ceil() as u32;
+        let mut prev = 0.0;
+        for k in 0..=n {
+            let t = (START_M + k as f32 * STEP_M).min(width);
+            let Some(mut h) = low(t) else {
+                prev = t;
+                continue;
+            };
+            if k == 0 {
+                return Some((0.0, h));
+            }
+            let mut hi = t;
+            for _ in 0..REFINE {
+                let mid = 0.5 * (prev + hi);
+                match low(mid) {
+                    Some(x) => (hi, h) = (mid, x),
+                    None => prev = mid,
+                }
+            }
+            return Some((prev, h));
+        }
+        None
+    }
+
+    /// The lowest height `width` metres out from `from` along `out` of the
+    /// surfaces `from` starts on level: a verge there lies under them.
+    pub fn level_height(&self, owner: Owner, from: Vec3, out: Vec3, width: f32) -> Option<f32> {
+        let (o, d) = (from.xz(), out.xz().normalize_or_zero());
+        if self.is_empty() || d == Vec2::ZERO {
+            return None;
+        }
+        let start: Vec<Owner> = self
+            .at(o + d * START_M)
+            .filter(|&(w, h)| w != owner && (h - from.y).abs() <= START_LEVEL_M)
+            .map(|(w, _)| w)
+            .collect();
+        self.at(o + d * width)
+            .filter(|(w, _)| start.contains(w))
+            .map(|(_, h)| h)
+            .reduce(f32::min)
     }
 
     /// How far out from `from` along `out` (horizontal, unit) a verge of
@@ -234,7 +305,7 @@ mod tests {
             3.0
         );
         // … but one starting over a road 1.3 m lower (two ways lying on
-        // each other, 4.8.6 Q1) ends at once: no verge on that road
+        // each other, 4.8.6 Q2) ends at once: no verge on that road
         // (decision 2026-12-21).
         let w = c.reach(1, Vec3::new(50.0, 101.3, 6.0), -Vec3::Z, 3.0, &dress);
         assert!(w < 0.05, "{w}");

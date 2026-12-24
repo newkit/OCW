@@ -757,12 +757,21 @@ pub struct Params {
     pub density: f32,
     /// Lying snow: only rocks and shrubs.
     pub snow: bool,
+    /// Only what stands up ([`Kind::reach`]): for the check of the roads'
+    /// clear profile.
+    pub standing: bool,
 }
 
 impl Params {
     pub const FULL: Params = Params {
         density: 1.0,
         snow: false,
+        standing: false,
+    };
+    /// All that stands up.
+    pub const STANDING: Params = Params {
+        standing: true,
+        ..Self::FULL
     };
 }
 
@@ -941,7 +950,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                     let fx = SeasonFx::of(ctx.season, alt);
                     let m = mix(&place, &fx);
                     for kind in Kind::ALL {
-                        if p.snow && kind.small() {
+                        if (p.snow && kind.small()) || (p.standing && kind.reach(1.0) == 0.0) {
                             continue;
                         }
                         if kind == Kind::Gravel && narrow {
@@ -1111,7 +1120,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                     // Q5): across this side's half of the carriageway,
                     // mostly near the edge, never in the wheel tracks or
                     // a lane's middle; not in junctions.
-                    if narrow {
+                    if narrow || p.standing {
                         continue;
                     }
                     let leaves = road_leaves(pkg, mx, mz, alt, &fx);
@@ -1630,7 +1639,7 @@ pub fn tile_detail(
         solid: solid.clone(),
         season,
         chunks,
-        roads: Some(Arc::new(ocw_world::road_clear::RoadSpace::for_structures(
+        roads: Some(Arc::new(ocw_world::road_clear::RoadSpace::for_detail(
             pkg, key,
         ))),
     }
@@ -2071,7 +2080,11 @@ pub fn lazy_ground(
                 continue;
             };
             let chunk = lazy.chunk.clone();
-            let p = Params { density, snow };
+            let p = Params {
+                density,
+                snow,
+                ..Params::FULL
+            };
             let task =
                 AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
             commands

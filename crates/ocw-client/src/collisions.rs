@@ -31,6 +31,8 @@ struct Seen {
 /// Collision state of the client.
 #[derive(Debug, Clone, Default)]
 pub struct CollisionClient {
+    /// The units of the feed's places.
+    pub units: ocw_render::hud::Units,
     mode: Mode,
     access: Option<ocw_protocol::ClockAccess>,
     chaotic_bots: bool,
@@ -92,7 +94,7 @@ impl CollisionClient {
                 .is_none_or(|t| (start - t).abs() > 1.0);
             if new {
                 self.reported.insert(id, start);
-                let km = f64::from(u.distance_cm) / 100_000.0;
+                let at = self.units.marker_text(f64::from(u.distance_cm) / 100.0);
                 let line = match (Some(id) == own, c.kind) {
                     (true, collide::ContactKind::Slide) => {
                         "You slid out on the slippery road".to_owned()
@@ -100,21 +102,21 @@ impl CollisionClient {
                     // Wet leaves in a corner (spec 4.6.2 Q6).
                     (true, collide::ContactKind::Leaves) => "You slipped on wet leaves".to_owned(),
                     (false, collide::ContactKind::Leaves) => {
-                        format!("{} slipped on wet leaves at km {km:.1}", u.display_name)
+                        format!("{} slipped on wet leaves at {at}", u.display_name)
                     }
                     (true, _) => format!("You crashed ({})", c.kind.label()),
                     (false, collide::ContactKind::Slide) => {
-                        format!("{} slid out at km {km:.1}", u.display_name)
+                        format!("{} slid out at {at}", u.display_name)
                     }
                     // Into the world (spec §14 Phase 12 K3): what was hit.
                     (false, collide::ContactKind::World(_) | collide::ContactKind::RoadEdge) => {
                         format!(
-                            "{} crashed into the {} at km {km:.1}",
+                            "{} crashed into the {} at {at}",
                             u.display_name,
                             c.kind.label()
                         )
                     }
-                    (false, _) => format!("{} crashed at km {km:.1}", u.display_name),
+                    (false, _) => format!("{} crashed at {at}", u.display_name),
                 };
                 self.feed.push_back((now_s, line));
                 while self.feed.len() > FEED_LINES {

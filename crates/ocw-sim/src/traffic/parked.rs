@@ -755,6 +755,11 @@ impl ParkedCars {
                         continue;
                     }
                     let at = (here + (unit_f(key(h, 3, 4, 5)) - 0.5) * 0.4).clamp(0.0, len);
+                    // Not beside a wall: the road is narrower there.
+                    let span = net.edge_span(e, at);
+                    if [span.left, span.right][usize::from(side > 0.0)] < w / 2.0 - 0.01 {
+                        continue;
+                    }
                     let pt = g.point_at(at);
                     let (a, b) = (
                         g.point_at((at - 1.0).max(0.0)),

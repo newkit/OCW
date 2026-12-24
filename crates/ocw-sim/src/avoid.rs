@@ -103,8 +103,8 @@ pub struct Me {
     pub speed: f64,
     /// The rider's own line (the autodrive target the rider chose).
     pub lane_m: f64,
-    /// Largest offset either side ([`crate::physics::lateral_limit`]).
-    pub limit_m: f64,
+    /// How far across the road it may be ([`crate::physics::road_limit`]).
+    pub limit: crate::physics::Lateral,
     pub road_width_m: f64,
     /// The road's grip under the rider (S6; 1 = dry, also when the weather
     /// does not affect the physics).
@@ -215,7 +215,7 @@ fn in_line(o: &Other, lane: f64, extra: f64) -> bool {
 /// Whether the line at `lane` is free from just behind to the look-ahead,
 /// and nobody rides beside between the rider and it.
 fn free(lane: f64, me: &Me, others: &[Other], ahead_m: f64) -> bool {
-    if lane.abs() > me.limit_m + 1e-9 {
+    if !me.limit.holds(lane, 1e-9) {
         return false;
     }
     let (lo, hi) = (me.lateral_m.min(lane), me.lateral_m.max(lane));
@@ -239,7 +239,7 @@ fn free(lane: f64, me: &Me, others: &[Other], ahead_m: f64) -> bool {
 /// that it would have to pass again at once (a rider riding the line
 /// ahead at the same pace does not keep the others out of it).
 fn free_to_return(lane: f64, me: &Me, others: &[Other], caution: f64) -> bool {
-    if lane.abs() > me.limit_m + 1e-9 || alongside_near(lane, me, others) {
+    if !me.limit.holds(lane, 1e-9) || alongside_near(lane, me, others) {
         return false;
     }
     let (lo, hi) = (me.lateral_m.min(lane), me.lateral_m.max(lane));
@@ -356,17 +356,11 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
             }
         }
     }
-    let mut target_m = state
-        .pass_m
-        .unwrap_or(me.lane_m)
-        .clamp(-me.limit_m, me.limit_m);
+    let mut target_m = me.limit.clamp(state.pass_m.unwrap_or(me.lane_m));
     if let Some(g) = me.gap {
         // An offset from the line (autodrive's ← / →) eases into the gap
         // as the line does.
-        target_m = g
-            .gate
-            .apply(g.distance, target_m)
-            .clamp(-me.limit_m, me.limit_m);
+        target_m = me.limit.clamp(g.gate.apply(g.distance, target_m));
     }
     // The virtual brake: never closer than the wheel gap to a rider ahead
     // in the way (where the rider is or steers to).
@@ -400,7 +394,7 @@ mod tests {
             lateral_m: lateral,
             speed,
             lane_m: lateral,
-            limit_m: 2.4,
+            limit: 2.4.into(),
             road_width_m: 6.0,
             grip: 1.0,
             gap: None,
@@ -465,7 +459,7 @@ mod tests {
         let at_gap = |lateral: f64| Me {
             lateral_m: lateral,
             lane_m: 0.3,
-            limit_m: 2.9,
+            limit: 2.9.into(),
             road_width_m: 7.0,
             gap: Some(GapAhead {
                 gate,
@@ -552,7 +546,7 @@ mod tests {
         let me = Me {
             lateral_m: 2.6,
             lane_m: 1.75,
-            limit_m: 2.9,
+            limit: 2.9.into(),
             road_width_m: 7.0,
             ..me(2.6, 8.0)
         };
@@ -610,7 +604,7 @@ mod tests {
         // On a narrow road the other side is tried.
         let narrow = Me {
             road_width_m: 4.0,
-            limit_m: 1.4,
+            limit: 1.4.into(),
             ..me(0.0, 10.0)
         };
         let mut st = AvoidState::default();
@@ -638,7 +632,7 @@ mod tests {
         assert!((p.target_m - (0.2 - 1.15)).abs() < 1e-9, "{p:?}");
         // Blocked everywhere: stops at the wheel gap behind it.
         let narrow = Me {
-            limit_m: 0.3,
+            limit: 0.3.into(),
             road_width_m: 5.0,
             ..me(0.0, 6.0)
         };
@@ -657,7 +651,7 @@ mod tests {
             lateral_m: -0.07,
             speed: 7.07,
             lane_m: -0.07,
-            limit_m: 2.0,
+            limit: 2.0.into(),
             road_width_m: 6.0,
             grip: 1.0,
             gap: None,
