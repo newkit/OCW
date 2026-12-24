@@ -1,0 +1,35 @@
+{
+  "id": "flora/ground/fern-fronds-lady",
+  "species": "Lady fern",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "Lady Fern",
+  "kind": "fern",
+  "size_m": 0.5,
+  "seeds": {
+    "a": 41,
+    "b": 42,
+    "c": 43
+  },
+  "fit": {
+    "height": 0.58,
+    "radius": 0.85
+  },
+  "fronds": {
+    "count": 6,
+    "pairs": 8,
+    "reach": 1.0,
+    "fill": 0.92,
+    "stem": 0.008
+  },
+  "colour": [
+    0.0467,
+    0.162,
+    0.0194,
+    1
+  ]
+}

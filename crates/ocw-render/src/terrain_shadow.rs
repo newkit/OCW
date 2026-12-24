@@ -321,6 +321,7 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::ground::GroundExtension>,
                     sync::<crate::far_terrain::FarExtension>,
                     sync::<crate::see_through::SeeThroughFade>,
+                    sync::<crate::ground_plants::GroundPlantFade>,
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
                     sync::<crate::water::WaterExtension>,

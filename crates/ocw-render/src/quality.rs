@@ -193,6 +193,10 @@ pub struct QualityPreset {
     /// in place of the basic ones near the camera (`None`: off). Desktop
     /// only ([`close_plants_for`]: never in the browser).
     pub close_plants: Option<ClosePlantLevel>,
+    /// The small plants beside the road are drawn as real plants up to this
+    /// far from the camera (m; spec 4.6.2 *Real plants near the camera*;
+    /// 0: never). Desktop only ([`ground_plants_on`]).
+    pub ground_plants_m: f32,
     /// Bark pictures on trunks and branches near the camera
     /// ([`crate::bark`]; never in the browser).
     pub bark: bool,
@@ -234,6 +238,12 @@ pub fn close_plants_on(preset: &QualityPreset, wasm: bool) -> Option<ClosePlantL
     if wasm { None } else { preset.close_plants }
 }
 
+/// How far (m) `preset` draws the real ground plants in the browser
+/// (`wasm`: never, their files are not in that build) or on the desktop.
+pub fn ground_plants_on(preset: &QualityPreset, wasm: bool) -> f32 {
+    if wasm { 0.0 } else { preset.ground_plants_m }
+}
+
 impl QualityPreset {
     /// The numbers of `level`.
     pub const fn of(level: QualityLevel) -> Self {
@@ -260,6 +270,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
+                ground_plants_m: 15.0,
                 bark: true,
             },
             QualityLevel::Medium => Self {
@@ -283,6 +294,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_500.0),
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
+                ground_plants_m: 12.0,
                 bark: true,
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
@@ -316,6 +328,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
@@ -342,6 +355,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
@@ -370,6 +384,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_000.0),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
@@ -403,6 +418,7 @@ impl QualityPreset {
                 sun_shadows: false,
                 road_near_m: Some(HEADSET_ROAD_NEAR_M),
                 close_plants: None,
+                ground_plants_m: 0.0,
                 bark: false,
             },
         }

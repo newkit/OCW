@@ -306,13 +306,47 @@ pub fn is_close_plant(file: &str) -> bool {
     file.starts_with(CLOSE_PLANTS)
 }
 
+/// The folder of the small plants beside the road (spec 4.6.2 *Real plants
+/// near the camera*): grass, stalks, ferns, low shrubs, drawn instead of
+/// the simple bits of `ocw_render::ground_detail` near the camera.
+pub const GROUND_PLANTS: &str = "flora/ground/";
+
+/// The triangle budget of a ground plant by the function its file name
+/// begins with: grass (stalks and flowers too), ferns, shrubs.
+pub const GROUND_PLANT_BUDGETS: [(&str, usize); 3] =
+    [("grass-", 60), ("fern-", 120), ("shrub-", 200)];
+
+/// Whether `file` is a ground plant's model (`flora/ground/<name>.glb`).
+pub fn is_ground_plant(file: &str) -> bool {
+    file.starts_with(GROUND_PLANTS)
+}
+
+/// Whether `file` is made by tools/plantgen for the levels near the camera
+/// ([`CLOSE_PLANTS`], [`GROUND_PLANTS`]): one level without `lod1`, not in
+/// the browser build.
+pub fn is_near_plant(file: &str) -> bool {
+    is_close_plant(file) || is_ground_plant(file)
+}
+
+/// The triangle budget of a plant file near the camera (`None`: a basic
+/// model, or a ground plant of an unknown function).
+pub fn near_plant_budget(file: &str) -> Option<usize> {
+    if is_close_plant(file) {
+        return Some(CLOSE_PLANT_BUDGET);
+    }
+    let name = file.strip_prefix(GROUND_PLANTS)?;
+    GROUND_PLANT_BUDGETS
+        .iter()
+        .find(|(f, _)| name.starts_with(f))
+        .map(|b| b.1)
+}
+
 /// The triangle budgets (near, `lod1`) of the file `file` of `kind`: the
 /// kind's, or a close plant's (no `lod1`).
 pub fn budget_of(kind: Kind, file: &str) -> (usize, Option<usize>) {
-    if kind == Kind::Plant && is_close_plant(file) {
-        (CLOSE_PLANT_BUDGET, None)
-    } else {
-        kind.budget()
+    match near_plant_budget(file) {
+        Some(near) if kind == Kind::Plant => (near, None),
+        _ => kind.budget(),
     }
 }
 
@@ -325,7 +359,7 @@ pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
         return Err("a model file ends in `.glb`".into());
     };
     let parts: Vec<&str> = stem.split('/').collect();
-    let depth = if kind == Kind::Part || is_close_plant(file) {
+    let depth = if kind == Kind::Part || is_near_plant(file) {
         3
     } else {
         2
@@ -334,7 +368,10 @@ pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
         let want = if kind == Kind::Part {
             format!("{}/<slot>/<name>.glb", kind.dir())
         } else if kind == Kind::Plant {
-            format!("{0}/<name>.glb or {0}/close/<name>.glb", kind.dir())
+            format!(
+                "{0}/<name>.glb, {0}/close/<name>.glb or {0}/ground/<name>.glb",
+                kind.dir()
+            )
         } else {
             format!("{}/<name>.glb", kind.dir())
         };

@@ -44,6 +44,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod ground_plants;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;

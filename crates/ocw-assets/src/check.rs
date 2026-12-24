@@ -601,10 +601,15 @@ pub const GROUND_TOLERANCE_M: f32 = 0.05;
 
 /// Whether the bounds look like an upright model lying on its back
 /// (exported without "+Y up"): kinds that are taller than deep (riders,
-/// plants) much flatter in Y than in Z.
-pub fn lies_on_its_back(kind: Kind, lo: Vec3, hi: Vec3) -> bool {
+/// plants) much flatter in Y than in Z. Not for the ground plants: a fern
+/// or a heather is wider than high (their heights are checked by
+/// `tests/ground_plants.rs`).
+pub fn lies_on_its_back(file: &str, kind: Kind, lo: Vec3, hi: Vec3) -> bool {
     let size = hi - lo;
-    matches!(kind, Kind::Rider | Kind::Plant) && size.y < 0.5 * size.z && size.z > 0.05
+    matches!(kind, Kind::Rider | Kind::Plant)
+        && !crate::kinds::is_ground_plant(file)
+        && size.y < 0.5 * size.z
+        && size.z > 0.05
 }
 
 /// Checks a manifest entry alone.
@@ -863,18 +868,21 @@ pub fn check_model(e: &Entry, m: &Model, bytes: usize) -> Vec<Finding> {
     let (near, far) = kind.budget();
     // A face shape's file (4N Q35 (b): the face with its lips, blink lids,
     // lines and jaw) has its own budget; a rider wears one.
-    let close_plant = kind == Kind::Plant && kinds::is_close_plant(&e.file);
+    let near_plant = (kind == Kind::Plant)
+        .then(|| kinds::near_plant_budget(&e.file))
+        .flatten();
     let near = if kind == Kind::Wearable && e.file.starts_with("wear/face-") {
         crate::rider_split::FACE_BUDGET
-    } else if close_plant {
-        // A close plant model (spec 4.6.1, T1): its far levels are the
-        // basic model's, so it has no `lod1`.
-        kinds::CLOSE_PLANT_BUDGET
+    } else if let Some(budget) = near_plant {
+        // A close plant model (spec 4.6.1, T1) or a ground plant (4.6.2):
+        // its far levels are the basic model's or the simple bit, so it has
+        // no `lod1`.
+        budget
     } else {
         near
     };
     let lod1 = m.node(bike_nodes::LOD1);
-    if kind.needs_lod1() && lod1.is_none() && !close_plant {
+    if kind.needs_lod1() && lod1.is_none() && near_plant.is_none() {
         out.error(
             "lod.missing",
             Target::Node("lod1".into()),
@@ -1029,7 +1037,7 @@ pub fn check_model(e: &Entry, m: &Model, bytes: usize) -> Vec<Finding> {
                 );
             }
         }
-        if lies_on_its_back(kind, lo, hi) {
+        if lies_on_its_back(out.file, kind, lo, hi) {
             out.warn(
                 "bounds.on-its-back",
                 Target::File,
@@ -1331,20 +1339,32 @@ mod tests {
         assert!(codes(&check(&e, &m, 1000)).contains(&"bounds.scale"));
         // A plant on its back: 1 m deep, 10 cm high.
         assert!(lies_on_its_back(
+            "test.glb",
             Kind::Plant,
             Vec3::new(-0.1, 0.0, -0.5),
             Vec3::new(0.1, 0.1, 0.5)
         ));
         assert!(!lies_on_its_back(
+            "test.glb",
             Kind::Plant,
             Vec3::new(-0.1, 0.0, -0.1),
             Vec3::new(0.1, 1.0, 0.1)
         ));
         assert!(!lies_on_its_back(
+            "test.glb",
             Kind::Bike,
             Vec3::new(-0.1, 0.0, -0.5),
             Vec3::new(0.1, 0.1, 0.5)
         ));
+    }
+
+    #[test]
+    fn a_low_wide_ground_plant_does_not_lie_on_its_back() {
+        let (lo, hi) = (Vec3::new(-0.4, 0.0, -0.45), Vec3::new(0.4, 0.29, 0.45));
+        let lies = |file, kind| lies_on_its_back(file, kind, lo, hi);
+        assert!(!lies("flora/ground/fern-fronds-lady-a.glb", Kind::Plant));
+        assert!(lies("flora/tree-beech-round-a.glb", Kind::Plant));
+        assert!(lies("riders/rider-body.glb", Kind::Rider));
     }
 
     #[test]

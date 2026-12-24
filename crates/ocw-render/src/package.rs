@@ -319,6 +319,7 @@ impl Plugin for PackagePlugin {
                     crate::vegetation::lazy_plants,
                     crate::close_plants::close_plants,
                     crate::ground_detail::lazy_ground,
+                    crate::ground_plants::ground_plants,
                     crate::tile_swap::finish_swaps,
                 )
                     .chain()
@@ -340,6 +341,7 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        crate::ground_plants::register(app);
         app.add_plugins(crate::tree_path::TreePathPlugin);
         app.init_resource::<crate::close_plants::ClosePlants>()
             .add_systems(

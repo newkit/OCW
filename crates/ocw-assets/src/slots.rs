@@ -69,7 +69,7 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 127] = [
+pub const ALL: [Slot; 129] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
@@ -137,6 +137,11 @@ pub const ALL: [Slot; 127] = [
     // default, its vertex colours the shading), bark per species, `dry`
     // parts (dead fronds, stalks) by their vertex colours.
     slot("leaf", Tint::Fixed, 0x3F6B2C, 0.0, 0.85),
+    // The ground plants (spec 4.6.2 *Real plants near the camera*): the dark
+    // inside of a low shrub (tinted like `leaf`), a flower's petals and eye
+    // (by their vertex colours).
+    slot("leaf_core", Tint::Fixed, 0x3F6B2C, 0.0, 0.95),
+    slot("petal", Tint::Fixed, 0xFFFFFF, 0.0, 0.8),
     slot("needle", Tint::Fixed, 0x2B4A2E, 0.0, 0.85),
     slot("bark", Tint::Fixed, 0x5A4636, 0.0, 0.9),
     slot("dry", Tint::Fixed, 0xFFFFFF, 0.0, 0.9),

@@ -1,0 +1,52 @@
+{
+  "id": "flora/ground/grass-tuft-daisy",
+  "species": "Oxeye daisy",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "Oxeye Daisy",
+  "kind": "flower",
+  "size_m": 0.28,
+  "seeds": {
+    "a": 21,
+    "b": 22
+  },
+  "fit": {
+    "height": 1.2,
+    "radius": 0.5
+  },
+  "grass": {
+    "preset": "Meadow Fescue",
+    "height": 0.8
+  },
+  "blades": {
+    "count": 7,
+    "segs": 2,
+    "half": 0.024
+  },
+  "heads": {
+    "count": 3,
+    "petals": 8,
+    "size": 0.62,
+    "stem": 0.016,
+    "colour": [
+      0.9047,
+      0.8796,
+      0.7913
+    ],
+    "eye": [
+      0.807,
+      0.4342,
+      0.0152
+    ]
+  },
+  "colour": [
+    0.0742,
+    0.1812,
+    0.0242,
+    1
+  ]
+}

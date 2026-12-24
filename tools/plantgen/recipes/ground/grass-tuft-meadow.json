@@ -1,0 +1,33 @@
+{
+  "id": "flora/ground/grass-tuft-meadow",
+  "species": "Grass tuft",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "Meadow Fescue",
+  "kind": "grass",
+  "size_m": 0.28,
+  "seeds": {
+    "a": 11,
+    "b": 12,
+    "c": 13
+  },
+  "fit": {
+    "height": 1.0,
+    "radius": 0.5
+  },
+  "blades": {
+    "count": 14,
+    "segs": 2,
+    "half": 0.022
+  },
+  "colour": [
+    0.0742,
+    0.1812,
+    0.0242,
+    1
+  ]
+}

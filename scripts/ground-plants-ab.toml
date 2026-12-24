@@ -1,0 +1,36 @@
+# What the real plants beside the road cost the GPU (spec 4.6.2 *Real plants
+# near the camera*, realism plan G1), to a tenth of a millisecond: the rider
+# stands beside a verge with many plants, and one run draws in turn the real
+# plants, the simple bits and no ground detail at all, 4 s each, again and
+# again; `scripts/perf_ab.py RUN-FOLDER` compares neighbouring stretches (a
+# busy machine or the GPU's clock moves both alike):
+#
+#   mapfile -t at < <(scripts/perf_ab.py --at)
+#   scripts/test-perf.py --scenes scripts/ground-plants-ab.toml --app BUILD --runs 1 --seconds 125 \
+#     --uncapped --beside-work --no-pictures "${at[@]}"
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "0", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false", "--no-neighbours", "--bots", "0"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "time pause", "weather clear", "traffic road off", "traffic air off"]
+
+[[scene]]
+name = "ab-meadow"
+description = "A meadow verge: Liechtenstein, Vaduz – Malbun km 11.03"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--route", "Vaduz - Malbun"]
+cmds = ["teleport 11.03"]
+
+[[scene]]
+name = "ab-forest"
+description = "A forest's edge with ferns: the Black Forest, Baden-Baden – Mummelsee km 17.33"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--route", "Baden-Baden - Mummelsee"]
+cmds = ["teleport 17.33"]
+
+[[scene]]
+name = "ab-vineyard"
+description = "A road between vineyards: the Ortenau foothills"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--free-ride", "--start", "1780,-60780"]
+cmds = []
