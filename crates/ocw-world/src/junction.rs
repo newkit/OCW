@@ -185,7 +185,7 @@ pub(crate) fn tri_height(t: [[f64; 3]; 3], p: P2, tol: f64) -> Option<f64> {
 // --- edge polylines -----------------------------------------------------------
 
 /// Horizontal cumulative lengths of an edge's points.
-fn cumulative(points: &[P2]) -> Vec<f64> {
+pub(crate) fn cumulative(points: &[P2]) -> Vec<f64> {
     let mut out = Vec::with_capacity(points.len());
     let mut s = 0.0;
     for (i, p) in points.iter().enumerate() {
@@ -219,7 +219,7 @@ pub fn frame_at(points: &[P2], cum: &[f64], s: f64) -> (P2, P2) {
 }
 
 /// Profile height at `s` from the `from` vertex.
-fn height(e: &Edge, s: f64) -> f64 {
+pub(crate) fn height(e: &Edge, s: f64) -> f64 {
     e.height_at(s).unwrap_or(0.0)
 }
 
@@ -4892,7 +4892,7 @@ pub fn strip_reversed(e: &Edge, pts: &[[f32; 3]]) -> bool {
 }
 
 /// Distance along the edge of the point nearest to `p`.
-fn project(e: &Edge, cum: &[f64], p: [f32; 3]) -> f64 {
+pub(crate) fn project(e: &Edge, cum: &[f64], p: [f32; 3]) -> f64 {
     let p0 = [f64::from(p[0]), f64::from(p[2])];
     // Projection onto the edge, extrapolated past its ends (the strips reach
     // a little beyond a region-border cut).
@@ -5375,7 +5375,7 @@ impl JunctionSet {
         let l = g.edges[ei].length_m();
         let m = self.mouths(g, ei);
         let mut whole: Vec<(f64, f64)> = self
-            .place_runs(g, ei)
+            .place_runs(ei)
             .iter()
             .map(|r| (r.s0, r.s1))
             .collect();

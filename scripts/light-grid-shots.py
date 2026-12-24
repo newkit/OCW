@@ -70,6 +70,12 @@ PLACES = [
     ("underpass-ordino", "A rider in the underpass beside the roundabout in Ordino, Andorra", AD, "-5428,-1533",
      ["camera.path key -5412 1289.1 -1527 290 -3", "camera.path key -5412 1289.1 -1527 290 -3",
       "camera.path play --seconds 600"], [("noon", "2026-06-21 13:30", CLEAR)]),
+    # Two roads beside each other at different heights (spec 4.8.6 *Rule: the
+    # wall stands beside the lower road*), from the lower one.
+    ("twin-carriageways", "The lower of the twin carriageways in Andorra la Vella", AD, "-6700,3",
+     [], [("noon", "2026-06-21 12:00", CLEAR)]),
+    ("llorts-cycleway", "The cycleway beside and under the CG-3 near Llorts, Andorra", AD, "-5998,-5647",
+     [], [("noon", "2026-06-21 12:00", CLEAR)]),
 ]
 # ride, what it shows, world, start (lat,lon), local time, watts, commands
 # before the ride, seconds
