@@ -525,6 +525,7 @@ fn wanted(
 /// Takes what the engine made, tells the shaders where it is and gives the
 /// next order. After a rebase of the drawn world ([`crate::drawn`]), before
 /// the frame goes to the render world.
+#[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn drive(
     (view, world, streamer, photo, mountains, generation): Around,
     (device, quality, phone, headset, step): Machine,

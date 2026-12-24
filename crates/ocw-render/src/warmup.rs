@@ -56,6 +56,8 @@ pub enum SpecimenMaterial {
     /// The tiles' vertex-coloured standard material (bridges, the props
     /// without a material of their own).
     VertexColoured,
+    /// Galleries, portals and wing walls ([`crate::tunnel_material`]).
+    Tunnel,
     /// Rain, snow and hail (`precipitation.wesl`).
     Precipitation,
     /// The spray behind the wheels on a wet road (`spray.wesl`).
@@ -187,6 +189,11 @@ pub const SPECIMENS: &[Specimen] = &[
         "plain, coded",
         SpecimenMaterial::VertexColoured,
         &[Normal, Uv0, Uv1],
+    ),
+    Specimen::new(
+        "galleries",
+        SpecimenMaterial::Tunnel,
+        &[Normal, PackedColor, Uv0],
     ),
     Specimen::new(
         "precipitation",
@@ -390,6 +397,7 @@ fn warm_up(
     mut far: Option<ResMut<Assets<crate::far_terrain::FarMaterial>>>,
     mut precip: Option<ResMut<Assets<crate::weather::precipitation::PrecipMaterial>>>,
     mut spray: Option<ResMut<Assets<crate::weather::spray::SprayMaterial>>>,
+    mut tunnel: Option<ResMut<Assets<crate::tunnel_material::TunnelLitMaterial>>>,
     library: Option<Res<crate::shader_ready::ShaderLibrary>>,
     paths: Option<Res<crate::tree_path::TreeMaterials>>,
 ) {
@@ -441,6 +449,10 @@ fn warm_up(
                 }),
                 SpecimenMaterial::Far => far.as_deref_mut().map(|a| {
                     let m = a.add(crate::far_terrain::far_material());
+                    commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                }),
+                SpecimenMaterial::Tunnel => tunnel.as_deref_mut().map(|a| {
+                    let m = a.add(crate::tunnel_material::tunnel_lit_material(None));
                     commands.spawn((tag, mesh, MeshMaterial3d(m)))
                 }),
                 SpecimenMaterial::Precipitation => precip.as_deref_mut().map(|a| {

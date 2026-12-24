@@ -530,6 +530,7 @@ pub fn scene_globals(
 /// Hands the frame's light to the plain materials and the light grid's place
 /// to all (after the world globals have the light and the shadow's transform
 /// and the grid has moved: its texels go to the card in this frame too).
+#[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn share(
     view: Option<Res<RideView>>,
     world: Res<WorldGlobals>,

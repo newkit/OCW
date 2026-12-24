@@ -494,7 +494,7 @@ fn a_riders_six_sides_get_the_grids_light() {
         let at = Vec3::new(x, Y + 1.2, z);
         let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
         let u = settled(&mut e, &mut card, &pkg, &feed, at);
-        let exact = Tracer::new(e.map(), light.clone());
+        let exact = Tracer::new(e.map(), light);
         let (mut off, mut got_sum, mut far_sum) = ([0.0f32; 2], 0.0, 0.0);
         for (i, (p, n)) in sides(at).into_iter().enumerate() {
             let local = e.map().local(p.as_dvec3().to_array());
@@ -873,6 +873,7 @@ fn the_textures_fit() {
         ("trees", include_str!("../see_through.wesl")),
         ("water", include_str!("../water.wesl")),
         ("far", include_str!("../far.wesl")),
+        ("galleries", include_str!("../tunnel_lit.wesl")),
     ] {
         assert!(bevy + count(s) + 1 < GROUND_TEXTURES, "{name}");
     }

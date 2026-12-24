@@ -353,7 +353,10 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::ground_plants::GroundPlantFade>,
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
-                    sync::<crate::water::WaterExtension>,
+                    (
+                        sync::<crate::water::WaterExtension>,
+                        sync::<crate::tunnel_material::TunnelLit>,
+                    ),
                     (
                         share_uniform,
                         crate::hemisphere::share.after(crate::light_grid::drive),

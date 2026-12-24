@@ -1636,6 +1636,28 @@ mod tests {
         assert!(var.sqrt() > 4.0, "{}", var.sqrt());
     }
 
+    /// The pipeline warm-up's specimen has the lit parts' vertex layout.
+    #[test]
+    fn the_warm_up_specimen_has_the_galleries_layout() {
+        let secs = [Section {
+            from: 0.0,
+            to: 100.0,
+            kind: SectionKind::Gallery { hill_right: false },
+        }];
+        let lit = tunnel_meshes(&axis(100.0), &secs, 9).lit.mesh();
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let specimen = crate::warmup::SPECIMENS
+            .iter()
+            .find(|s| s.name == "galleries")
+            .map(crate::warmup::specimen_mesh)
+            .unwrap();
+        assert_eq!(layout(&lit), layout(&specimen));
+    }
+
     #[test]
     fn meshes_are_deterministic() {
         let ax = axis(500.0);
