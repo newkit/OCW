@@ -56,8 +56,9 @@ pub const DEFAULT_ON: bool = false;
 /// The thread's share of a frame's time, and its bounds (ms).
 const THREAD_SHARE: f32 = 0.35;
 const THREAD_MS: [f32; 2] = [2.0, 8.0];
-/// … until the grid is filled.
-const FILL_MS: f32 = 12.0;
+/// … until the grid is filled: nearly all of a frame, however long that is.
+const FILL_SHARE: f32 = 0.9;
+const FILL_MS: [f32; 2] = [12.0, 60.0];
 /// Without threads: of every frame, and until the grid is filled.
 const BROWSER_MS: f32 = 1.5;
 const BROWSER_FILL_MS: f32 = 3.0;
@@ -606,7 +607,7 @@ fn drive(
             let filled = grid.shown.as_ref().is_some_and(|s| s.mix > 0.0);
             let ms = match (runner.threaded(), filled) {
                 (true, true) => (dt * 1000.0 * THREAD_SHARE).clamp(THREAD_MS[0], THREAD_MS[1]),
-                (true, false) => FILL_MS,
+                (true, false) => (dt * 1000.0 * FILL_SHARE).clamp(FILL_MS[0], FILL_MS[1]),
                 (false, true) => BROWSER_MS,
                 (false, false) => BROWSER_FILL_MS,
             };

@@ -44,6 +44,8 @@ PLACES = [
      [("noon", "2026-06-21 13:00", CLEAR), ("dusk", "2026-06-21 21:00", CLEAR)]),
     ("tunnel", "Inside the mouth of the tunnel to Steg, Liechtenstein", LI, "47.11594,9.56015",
      ["camera.orbit 165 5 7"], [("noon", "2026-06-21 13:20", CLEAR)]),
+    ("tunnel-mouth", "Before the lower portal of the tunnel to Steg, Liechtenstein", LI, "47.11624,9.55930",
+     ["camera.orbit 12 7 11"], [("noon", "2026-06-21 13:20", CLEAR), ("dusk", "2026-06-21 21:10", CLEAR)]),
     ("gorge", "A gorge road in Andorra", AD, "42.56638,1.59373",
      ["camera.orbit 160 6 8"], [("noon", "2026-06-21 13:30", CLEAR)]),
     ("street", "A narrow street, northern Black Forest", BF, "48.9410,8.4075",
@@ -171,14 +173,22 @@ def web(places, out):
             lines = []
             pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
             pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
-            where = {"at": start} if "." in start else {"near": start}
             q = {"gpu": "webgpu", "quality": "high", "bots": 0, "power": 0, "world": world,
-                 "trust-root": key, "name": "Ada Rider", "free": 1, **where}
+                 "trust-root": key, "name": "Ada Rider", "free": 1, "near": start}
             pg.goto(f"http://127.0.0.1:{httpd.server_address[1]}/?" + urllib.parse.urlencode(q))
 
             def say(*commands, pg=pg):
                 for c in commands:
                     pg.evaluate("(c) => window.ocw.console(c)", c)
+
+            def draw(seconds, frames, pg=pg):
+                # Frames drawn, not only time: a page that loads draws few.
+                pg.wait_for_timeout(seconds * 1000)
+                last = pg.evaluate("window.ocwFrames || 0") + frames
+                for _ in range(1200):
+                    if pg.evaluate("window.ocwFrames || 0") >= last:
+                        break
+                    pg.wait_for_timeout(100)
 
             riding = False
             for _ in range(480):
@@ -188,23 +198,26 @@ def web(places, out):
                 if riding:
                     break
             say("view auto off", "traffic road off", "traffic air off", "traffic ufo off", "hud off", *camera)
-            pg.wait_for_timeout(20000)
+            draw(30, 300)
             say(f"time {local}", "time pause", *weather)
-            pg.wait_for_timeout(5000)
+            draw(5, 120)
             r = {"place": name, "riding": bool(riding), "frames": {}}
             for state, switch in STATES:
-                if "." not in start:
-                    say("teleport.xz " + start.replace(",", " "))
                 say(f"light.grid {switch}")
-                pg.wait_for_timeout(15000 if switch == "on" else 2000)
-                if "." not in start:
-                    say("teleport.xz " + start.replace(",", " "))
-                    pg.wait_for_timeout(700)
+                draw(2, 60)
+                say("light.grid")
+                # Until the grid is measured and shown, two minutes at most.
+                for k in range(120 if switch == "on" else 0):
+                    if any("counts 100 %" in x for x in lines[-20:]):
+                        r["shown_after_s"] = 2 + k
+                        break
+                    pg.wait_for_timeout(1000)
+                    say("light.grid")
+                draw(12, 60)
                 pg.screenshot(path=str(out / f"web-{name}-{state}.png"))
                 r["frames"][state] = pg.evaluate(shots.FRAMES_JS, 10)
-                say("light.grid")
             pg.wait_for_timeout(500)
-            r["light"] = [x for x in lines if "light grid o" in x][-2:]
+            r["light"] = [x for x in lines if "light grid o" in x][-1:]
             r["errors"] = [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation", x)
                            and "openid-configuration" not in x][:5]
             (out / f"web-{name}.log").write_text("\n".join(lines) + "\n")
@@ -244,7 +257,8 @@ def main():
     out = (ROOT / a.out).resolve()
     if a.web:
         out.mkdir(parents=True, exist_ok=True)
-        sys.exit(0 if web(chosen, out) else 1)
+        # The browser starts at local metres only.
+        sys.exit(0 if web([q for q in chosen if "." not in q[3]], out) else 1)
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)

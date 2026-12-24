@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 11.72 – December 2026
 | Version | Change |
 |---|---|
+| next | **The light grid is drawn: under bridges, in shaded streets and under trees the indirect light is measured instead of assumed; off by default until its pictures are approved** (realism plan stage GI3, 2026-12-24; 4.6.6 *The light grid drawn*). Desktop and browser WebGPU; `light.grid on` shows it. Under a bridge the picture gets 20 % darker at noon and about half as bright at dusk, a shaded street a quarter to two fifths darker, open land stays; 0.1 – 0.5 ms a frame at 1440p. |
 | next | **The browser app takes between about a half and a fifth of the memory it took on phones when riding streamed maps: 182 MB instead of 345 in Liechtenstein, 232 instead of 748 in the Black Forest, 165 instead of 801 on Tenerife over ten minutes, and graphics memory at most 70 MB instead of 96** (realism plan stage M1, 2026-12-23; 14 Phase 10, 10G *Where a phone's memory goes*). The road data of the map lay in the page up to four times, junction surfaces were kept for good, a route ride read the whole region, a bridge made the surfaces of nine tiles, and the engine held tens of MB of empty tables. Nothing visible changes, and the desktop builds its tiles about a quarter faster; the map in the corner now shows the roads ahead on long rides (it kept those of the start). New: `make test-ride-phone-regions` (`-long`), a measuring build that says what holds the page's memory (`scripts/web-heap-map.py`). A ride through dense Black Forest villages is still over the budget: 261 MB instead of 619, graphics 102 instead of 154. Not confirmed on a real iPhone yet. |
 | next | **The desktop's sky is as deep and blue as it should be: it was 1.3 – 1.7 stops too bright and too pale by day, and brown in the dusk** (realism plan stage L1b, 2026-12-24; 14 Phase 9, 9B *The desktop's sky (v-next)*). A flat colour shone through Bevy's atmosphere. Now nothing is behind it, and the sky everyone sees is the one of phones and headsets; the atmosphere keeps the haze over the land and the sunlight. At sunset and in the dusk the hills' haze and the water take the drawn sky's colours, the light line along the ridges is gone, a full moon lights the sky. The ground keeps its brightness. For comparisons `sky.dome off` and `sky.backing on`. |
 | next | **Bark, leaf and needle pictures for the trees: nine barks, spruce and beech branches and two crown patterns, made by our own offline tool from CC0 photographs** (realism plan stage TX14, 2026-12-23; 4.6 *Plant pictures (v-next)*). `assets/plants.toml` pins the sources and says how each picture is made; `scripts/fetch-materials.sh` makes the barks with the other materials for every install and the browser's set. Birch and date palm are drawn by our own code. The app does not draw them yet (stages TX4a, TX5, TX16). |
@@ -3739,7 +3740,7 @@ Also: a build-out never stands in a zebra or a junction mouth (its taper moves a
 - **Q6 (decided 2026-12-11) – Steering by hand: the build-out is the road edge, the island nose a kerb hit.** Slide along it, a wall hit above 30 degrees; the nose is a kerb hit with damage on and a push aside without. Not chosen: (b) nothing solid (as K3 Q7 today), (c) everything solid, a crash.
 - **Q7 (decided 2026-12-11) – Farm tracks and paths: the track bends round the trunk without a kerb, at least 2.0 m on tracks and 1.5 m on paths.** 25 % of the trunk cases; a grass or gravel ring of 0.6 m. Not chosen: (b) leave these trees out, (c) a pit and kerb as in town.
 
-#### 4.6.6 The light's geometry, the reference and the light grid (global illumination, stages GI0 – GI2, v-next)
+#### 4.6.6 The light's geometry, the reference and the light grid (global illumination, stages GI0 – GI3, v-next)
 
 The coming light grid (global illumination: indirect light from the sky and from what the sun lights) sends rays through a simple copy of the world, not through the render meshes. This section is that copy, the ray and the exact answers the grid is tested against. Pure code in `ocw_world::light`, no Bevy, also in the browser; the game does not use it yet.
 
@@ -3784,7 +3785,7 @@ The coming light grid (global illumination: indirect light from the sky and from
 
 **Tests (11.4):** `ocw_world::light::tests` – rays against flat ground, slopes, houses and random boxes computed by hand; light under a bridge and in a tunnel; crowns by their depth; a roof of steps does not shade itself; a white courtyard keeps all its light, a closed box is dark; snow; no seam between tiles and blocks; the memory limit; the same map on every platform (a checksum). `ortho::tests::a_cells_colour_is_the_photos_mean`. `tests/light_reference.rs` traces the places' maps again and finds the table's light.
 
-**The light grid (stage GI2, v-next).** Probes round the rider that measure the indirect light by rays through the column map, on the CPU (`light::grid`, `light::probe`, `light::texels`; pure Rust, no threads, no clock of its own). Nothing is drawn with it yet: GI3 puts it on the graphics card.
+**The light grid (stage GI2, v-next).** Probes round the rider that measure the indirect light by rays through the column map, on the CPU (`light::grid`, `light::probe`, `light::texels`; pure Rust, no threads, no clock of its own). GI3 (below) draws it.
 
 - **Levels:** desktop 48 × 16 × 48 probes 2, 8 and 32 m apart (96, 384 and 1,536 m wide), browser 32 × 12 × 32 at 2 and 8 m (64 and 256 m). They follow the rider by whole cells; the arrays wrap round, so only the probes that are new are touched, and these start with the coarser level's light. In tunnels and deep in the ground they start dark. A probe inside something solid measures at the nearest open place within a cell.
 - **Six directions a probe** (east, west, up, down, south, north), each in two parts: what the sky gives and what the sun or moon gives, as shares of their strength. So clouds before the sun, dusk and moonlight need no ray, only a new sum; lamps (GI6) can come as a third part.
@@ -3793,7 +3794,7 @@ The coming light grid (global illumination: indirect light from the sky and from
 - **The sky's directions count** (the clear sky is brighter at the horizon and round the sun, the overcast one overhead): `Sky::clear` / `Sky::cloudy`, two exponentials for a ray that meets nothing. The limits below hold with it too (measured against the path tracer).
 - **Shown light:** what the graphics card gets follows the measured light in 0.4 s and changes in a second by at most 0.6 of the brighter of the two. Until everything near is measured for the first time the flat ambient light stays (`mix()` = 0), then the grid takes over in 1.5 s.
 - **Work by a budget:** `work` (a number of probes) or `work_while` (asked before every probe, for a budget by the clock). While riding the most urgent come first: new ones of the coarser levels with few rays, then by distance, new ones before those that only lack a bounce, empty air last. With too small a budget the outer probes keep the coarser level's light. For threads: `batch` gives 16 probes, `measure` only reads the grid, `apply` writes; what comes out does not depend on where the work was cut or on the number of threads.
-- **For the shader:** one 3D texture, RGB9E5, x and z repeating: 48 × 324 × 48 texels (2.8 MB) on the desktop, 32 × 168 × 32 (0.66 MB) in the browser; along y one band per level and direction, with a repeated texel at both ends. `views()` gives each level's place, `take_dirty()` the slices to upload, `shade()` is the reference for the shader: three reads a level, weighed by the squared normal; a level fades into the next over 4 cells (2 upwards), the coarsest into the far field's light. Surfaces read half a cell off along their normal, so never from the probes behind them; riders and other small things read at their own place.
+- **For the shader:** one 3D texture, RGB9E5, x and z repeating: 48 × 324 × 48 texels (2.8 MB) on the desktop, 32 × 168 × 32 (0.66 MB) in the browser; along y one band per level and direction, with a repeated texel at both ends. `views()` gives each level's place, `take_patches()` the changed boxes to upload, `shade()` is the reference for the shader: three reads a level, weighed by the squared normal; a level fades into the next over 4 cells (2 upwards), the coarsest into the far field's light. Surfaces read half a cell off along their normal, so never from the probes behind them; riders and other small things read at their own place.
 - **The geometry in pieces, for the browser:** `ShapesJob` and `ColumnsJob` make a tile's shapes and squares in steps (the longest 1 – 5 ms on a desktop core, tree sites and plants; roughly twice that in a browser, not measured there).
 
 *Accuracy* against the reference table, all 96 surfaces, the probes at four different places against the map each: 368 of 384 readings are within the aim on the desktop, 363 in the browser; the root mean square is 0.42 and 0.49 of the limit. The aim was 10 % where the reference is above 0.3 of today's value, 3 % of today's below that. The ride test holds the same limits after 300 m at 10 m/s with 200 probes in a tenth of a second while the 1 m blocks come late and go.
@@ -3829,12 +3830,47 @@ The coming light grid (global illumination: indirect light from the sky and from
 | Showing it (`blend`) | 1 – 3 % | 0.5 – 0.7 % | 0.8 – 1.3 % |
 
 - So the desktop needs one background thread, the browser about 2 ms a frame on the main thread or a worker; 1 ms a frame is enough in streets and open land, in the forest the light at the rider is then off by 10 % in the mean. The first fill takes 3 – 7 s at 1 ms a frame in the browser.
-- The WebAssembly numbers are for `ocw-world` built at `opt-level = 3`; the size-optimised preview build is 2.5 – 3.5 times slower. GI3 should build this crate at 3 for the browser (the example grew by 15 KB).
+- The WebAssembly numbers are for `ocw-world` built at `opt-level = 3`; the size-optimised preview build is 2.5 – 3.5 times slower. The browser app builds this crate at 3 since GI3.
 
 - Memory: 9.6 MB on the desktop, 2.2 MB in the browser, the texture's copy included, beside the column map (4 – 7 and 3 – 4 MB, whose own limits of 12 and 6 MB stay).
 - Native builds and WebAssembly give the same grid: after a 20 m ride to each of the 12 places over 99.9 % of the texels are identical on x86-64, on Apple silicon and in V8, the farthest off by 0.4 %. Stated tolerance: 0.5 %.
 
 **Tests (11.4):** `light::tests::grid` – open ground by hand; no light through floor, walls and ceiling of a closed chamber; a house keeps its two sides apart; standing still nothing changes; time and weather change it no faster than the limit; a cloud costs no ray; the same grid however the work is cut and by however many threads; ridden there or started there; flat light until it is filled; a new map origin moves nothing; the texture shows what the probes hold; memory limits. `tests/light_grid.rs` – the 12 reference places, started there and after the ride. `examples/light_grid.rs` measures accuracy and costs, `examples/light.mjs` runs it in a browser's engine.
+
+**The light grid drawn (stage GI3, v-next).** The grid's light replaces the hemisphere's (4.6.7) on the ground, roads, walls, houses, plants and bridges, on the desktop and in the browser on WebGPU, at Medium and High. **It is off until the user has seen the pictures** (Q-GI3 (a): at its physically right strength, not a softened one): the constant `DEFAULT_ON` in `ocw_render::light_grid` is the default, the console's `light.grid on | off | PERCENT` switches it (the percentage blends it with the hemisphere light) and `light.grid` alone says what it does. WebGL 2, phones and PC VR keep the hemisphere light (GI7).
+
+- **One place in the shaders:** `terrain_shadow::lit()` takes the ambient light from `light_grid::shade()` (`light_grid.wesl`), the shader's twin of the grid's own `shade()`: three reads of the 3D texture a level, two levels at most, half a cell off along the normal. Where the grid ends it goes over into the hemisphere light. The sun, its shadows, lamps and fog stay as they are; exposure and colour grade are not touched.
+- **No jump when the grid moves:** the levels fade into each other round the rider's exact place, not round the middle of their window. A window moves by whole cells (2, 8, 32 m), so with the fade tied to it a wall's share of the finer level jumped by up to a quarter at each step. The reference `shade()` has the same change.
+- **Data:** the texture and its sampler are bindings of the shared world materials, the places of the levels stand in the world's shared buffer (now 576 bytes), so no material changes while riding. Only the boxes that changed are copied to the texture (`take_patches()`), never the whole texture after the first time. The ground shader now uses **16 of the 16 textures a stage may have on the smallest WebGPU devices: none is left**; a later stage that needs one has to pack two into one.
+- **Work:** the desktop measures on one background thread with at most 35 % of its time (2 – 8 ms at a time) and, until the grid is first filled, 90 % (12 – 60 ms). The browser measures on the main thread, 1.5 ms a frame, 3 ms until filled. Until then the hemisphere light stays, then the grid comes in over 1.5 s. Captured videos measure a fixed number of probes a frame, so two runs give the same picture.
+
+*How much darker or brighter the picture gets* (mean luminance as displayed, whole picture / its lower half; High, 2560 × 1440, same camera, rider and time):
+
+| Place | Light | Grid against the hemisphere light |
+|---|---|---|
+| Under a road bridge, Santa Cruz | noon | −21 % / −20 % |
+| The same | dusk | −44 % / −57 % |
+| Narrow street in the shade, northern Black Forest | morning | −27 % / −39 % |
+| The same, half in the sun | noon | +9 % / +4 % |
+| Street below Vaduz castle | noon | −2 % / −2 % |
+| The same | evening | −1 % / −5 % |
+| Forest road | noon | −3 % / −4 % |
+| The same | overcast | −12 % / −14 % |
+| Gorge road, Andorra | noon | −1 % / 0 % |
+| Open land | noon | 0 % / 0 % |
+| The same | dusk | −1 % / −2 % |
+| Inside a bored tunnel | noon | 0 % / 0 % |
+@@MOUTH@@
+
+- *Against the exact light* (the 12 reference places, all surfaces, as a share of today's flat light, root mean square): flat light 0.678, hemisphere light 0.429, grid 0.028; no place above 0.068.
+- *As drawn* (the shader's arithmetic on the real surfaces): behind a house the wall gets 1.15 times the flat light where the exact light is 1.10, the underside of a bridge deck 0.41 where it is 0.35 – no light leaks through.
+- *Costs at 1440p* (Radeon RX 7700S, High, the grid switched on and off in turns in one run, the machine busy with other work, so ± 0.3 ms): **0.1 – 0.5 ms** of the graphics card's time standing (town, forest, valley) and −0.2 – +0.25 ms riding; the aim was 0.2 – 0.4 ms. Uploads while riding 26 – 29 MB/s. Memory about 20 MB beside a texture of 2.8 MB, in the browser 9 – 13 MB and 0.7 MB. To be measured again on a quiet machine before it becomes the default.
+@@BROWSER@@
+- **Bored tunnels do not change:** their walls are drawn unlit with the lamps' light painted in. Their mouths and the road before them do.
+
+**Left for later stages.** GI4: riders, bikes, cars and the lit parts of galleries still get the hemisphere light, so a rider under a bridge is too bright against the road. GI5, shade painted into colours that now counts twice: `FAR_CROWN_SHADE`, the canopy's colour in the far colour map, the plants' shade per vertex (`flora.rs`, `shade_scale`), the painted shade in `building.wesl`. The near ground's shade under trees (`CANOPY_SHADE`) is already taken out as far as the grid counts, and `OWN_SHADE` goes with the hemisphere light it belongs to. GI7: WebGL 2, phones, VR.
+
+**Tests (11.4):** `light_grid::tests` (`ocw-render`, a twin of the shader on the CPU) – the shader's levels and weights are the grid's; no light through a house wall or a bridge deck as drawn; the picture does not jump when the grid moves; no line at the grid's edge; a switch changes no material; no more than 16 textures. `scripts/light-grid-shots.py` makes the pictures (stills, `--ride`, `--web`).
 
 #### 4.6.7 The hemisphere sky light (realism plan stage L2, v-next)
 
