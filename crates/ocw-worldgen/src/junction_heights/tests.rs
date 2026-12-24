@@ -365,6 +365,7 @@ fn all_rows(ps: &[Pair]) -> Vec<Level> {
             p.samples.iter().map(|s| Level {
                 a: (p.minor, s.s_minor),
                 b: (p.major, s.s_major),
+                over: false,
             })
         })
         .collect()
@@ -519,6 +520,7 @@ fn solve_bounded(g: &mut RoadGraph) -> Outcome {
         &Options::default(),
         no_layers,
         &Walls::default(),
+        &|_| None,
     );
     assert!(
         out.stats.blocks.iter().all(|b| b.solved),
@@ -546,5 +548,375 @@ fn the_bounded_solve_without_pairs_is_the_plain_solve() {
     solve(&mut b, &[]);
     for (x, y) in a.edges.iter().zip(&b.edges) {
         assert_eq!(x.profile, y.profile);
+    }
+}
+
+/// Two carriageways of one street whose profiles lie 3 m apart (Punta de la
+/// Carretera, Puerto de la Cruz, 2026-12-22): on level ground the step is
+/// the profiles' own and is levelled, at the ground's height; on a
+/// terrace of 3 m (the ground makes the step) it stays.
+#[test]
+fn a_step_over_2_m_on_level_ground_is_levelled_and_a_terrace_stays() {
+    use crate::surface_solve::{Inputs, Options};
+    let two = || {
+        let mut g = empty();
+        for (z, h) in [(0.0, 20.0), (6.0, 23.0)] {
+            road(
+                &mut g,
+                vec![[0.0, z], [200.0, z]],
+                [None, None],
+                RoadClass::Residential,
+                5.0,
+                move |_| h,
+            );
+        }
+        g
+    };
+    let run = |ground: &(dyn Fn(P2) -> Option<f64> + Sync)| {
+        let mut g = two();
+        let out = super::solve(
+            &mut g,
+            &Inputs::default(),
+            &Options::default(),
+            no_layers,
+            &Walls::default(),
+            &|p| ground(p),
+        );
+        let h = |e: usize| g.edges[e].height_at(100.0).unwrap();
+        (out.level_ground, h(0), h(1))
+    };
+    let (n, a, b) = run(&|_| Some(21.0));
+    assert_eq!(n, 1);
+    assert!((a - b).abs() < 0.05, "{a} {b}");
+    assert!((a - 21.0).abs() < 0.1, "{a}");
+    let (n, a, b) = run(&|p| Some(if p[1] < 3.0 { 20.0 } else { 23.0 }));
+    assert_eq!(n, 0);
+    assert!((b - a - 3.0).abs() < 0.05, "{a} {b}");
+}
+
+/// Punta de la Carretera (2026-12-22): two carriageways side by side for
+/// 40 m, 3 m apart in their own profiles on level ground. Levelled there,
+/// each returned to its own height within two samples (its height weighed
+/// as much beside the rows as anywhere): 8.7 % on a level street here, 27 %
+/// on the climbing one. Its own height is loose near the rows now, so the
+/// metre and a half fades over some 40 m.
+#[test]
+fn a_levelled_street_returns_to_its_own_height_gently() {
+    use crate::surface_solve::{Inputs, Options};
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[-150.0, 0.0], [150.0, 0.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 20.0,
+    );
+    let b = road(
+        &mut g,
+        vec![[-150.0, 60.0], [-20.0, 6.0], [20.0, 6.0], [150.0, 60.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 23.0,
+    );
+    let out = super::solve(
+        &mut g,
+        &Inputs::default(),
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+        &|_| Some(21.0),
+    );
+    assert_eq!(out.level_ground, 1);
+    let e = &g.edges[b];
+    let at = |s: f64| e.height_at(s).unwrap();
+    let mid = 0.5 * e.length_m();
+    let other = g.edges[0].height_at(150.0).unwrap();
+    assert!((at(mid) - other).abs() < 0.05, "{} {other}", at(mid));
+    let steepest = (0..(e.length_m() / 5.0) as usize - 1)
+        .map(|i| (at(i as f64 * 5.0 + 5.0) - at(i as f64 * 5.0)).abs() / 5.0)
+        .fold(0.0, f64::max);
+    println!("steepest {steepest:.3}: {:?}", e.profile);
+    assert!(steepest < 0.08, "{steepest:.3}: {:?}", e.profile);
+    // Far from the rows it is at its own height.
+    assert!((at(0.0) - 23.0).abs() < 0.1, "{}", at(0.0));
+}
+
+/// The same street climbing 10 % (2026-12-23): one half's own profile comes
+/// down 3 m in 5 m to fit the other's height further on. That bend only
+/// joins two heights that contradict each other; the solve kept it as the
+/// road's shape, at the levelled height too (28 % and 30 % over 5 m on the
+/// start of the route Puerto de la Cruz - Teide).
+#[test]
+fn a_levelled_street_climbs_evenly_and_not_with_its_own_bends() {
+    use crate::surface_solve::{Inputs, Options};
+    let mut g = empty();
+    let climb = |s: f64| 20.0 + 0.1 * s;
+    road(
+        &mut g,
+        vec![[-100.0, 0.0], [100.0, 0.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        climb,
+    );
+    road(
+        &mut g,
+        vec![[-100.0, 6.0], [100.0, 6.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |s| climb(s) + 3.0 * ((105.0 - s) / 5.0).clamp(0.0, 1.0),
+    );
+    let out = super::solve(
+        &mut g,
+        &Inputs::default(),
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+        &|p| Some(climb(p[0] + 100.0)),
+    );
+    assert_eq!(out.level_ground, 1);
+    for e in &g.edges {
+        let at = |s: f64| e.height_at(s).unwrap();
+        let grades: Vec<f64> = (0..39)
+            .map(|i| (at(i as f64 * 5.0 + 5.0) - at(i as f64 * 5.0)) / 5.0)
+            .collect();
+        let most = grades.iter().fold(0.0, |a: f64, g| a.max((g - 0.1).abs()));
+        println!("off the climb {most:.3}: {grades:.2?}");
+        assert!(most < 0.04, "{most:.3}: {grades:.2?}");
+    }
+}
+
+/// Punta de la Carretera (2026-12-23): a street climbing 12 % through two
+/// junctions 1.3 m apart. The short edge between them makes the street
+/// before and the street after two roads; their bands reach each other's
+/// ends, so the last 6 m were levelled with the junction's height: a flat
+/// step in the climb, and 20 % on either side of it.
+#[test]
+fn a_street_going_on_behind_a_short_edge_is_not_levelled_with_it() {
+    let mut g = empty();
+    let climb = |x: f64| 20.0 + 0.12 * x;
+    g.vertices = vec![[60.0, 0.0], [61.3, 0.0]];
+    let (a, b) = (0, 1);
+    let r = RoadClass::Residential;
+    let before = road(
+        &mut g,
+        vec![[0.0, 0.0], [60.0, 0.0]],
+        [None, Some(a)],
+        r,
+        5.0,
+        climb,
+    );
+    road(
+        &mut g,
+        vec![[60.0, 0.0], [61.3, 0.0]],
+        [Some(a), Some(b)],
+        r,
+        5.0,
+        |s| climb(60.0 + s),
+    );
+    let after = road(
+        &mut g,
+        vec![[61.3, 0.0], [120.0, 0.0]],
+        [Some(b), None],
+        r,
+        5.0,
+        |s| climb(61.3 + s),
+    );
+    // The side roads that make them junctions.
+    road(
+        &mut g,
+        vec![[60.0, 0.0], [60.0, 50.0]],
+        [Some(a), None],
+        r,
+        5.0,
+        |_| climb(60.0),
+    );
+    road(
+        &mut g,
+        vec![[61.3, 0.0], [61.3, -50.0]],
+        [Some(b), None],
+        r,
+        5.0,
+        |_| climb(61.3),
+    );
+    let ps = pairs(&g, no_layers, &Walls::default());
+    let one = |p: &Pair| (p.minor.min(p.major), p.minor.max(p.major)) == (before, after);
+    assert!(!ps.iter().any(one), "{ps:?}");
+    let n = ps.iter().map(|p| p.samples.len()).max().unwrap_or(0);
+    assert!(n <= 4, "{n} samples: {ps:?}");
+}
+
+/// A road passing in front of another's open end still touches it.
+#[test]
+fn a_road_across_another_ones_end_touches_it() {
+    let mut g = empty();
+    let r = RoadClass::Residential;
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [60.0, 0.0]],
+        [None, None],
+        r,
+        5.0,
+        |_| 20.0,
+    );
+    road(
+        &mut g,
+        vec![[62.6, -40.0], [62.6, 40.0]],
+        [None, None],
+        r,
+        5.0,
+        |_| 21.0,
+    );
+    let ps = pairs(&g, no_layers, &Walls::default());
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    assert!((ps[0].max_dh() - 1.0).abs() < 1e-6);
+}
+
+/// The start of the route Puerto de la Cruz - Teide (2026-12-23): a street
+/// of two halves climbs 10 % to a main road whose eased profile lies 2.2 m
+/// above the ground. One half's own profile is 2.2 m above the ground all
+/// the way, the other's 1.2 m below it until its last metres. Levelled with
+/// each other, both returned to their own as steeply as they may; now they
+/// climb from the ground at the bottom evenly to the main road at the top.
+#[test]
+fn two_halves_of_a_street_climb_evenly_to_a_main_road_off_its_ground() {
+    use crate::surface_solve::{Inputs, Options};
+    let mut g = empty();
+    let climb = |x: f64| 20.0 + 0.1 * x;
+    let (x, r) = (150.0, RoadClass::Residential);
+    g.vertices = vec![[x, 0.0], [x, 6.0]];
+    let top = climb(x) + 2.2;
+    let p = RoadClass::Primary;
+    road(
+        &mut g,
+        vec![[x, -150.0], [x, 0.0]],
+        [None, Some(0)],
+        p,
+        7.0,
+        |_| top,
+    );
+    road(
+        &mut g,
+        vec![[x, 0.0], [x, 6.0]],
+        [Some(0), Some(1)],
+        p,
+        7.0,
+        |_| top,
+    );
+    road(
+        &mut g,
+        vec![[x, 6.0], [x, 150.0]],
+        [Some(1), None],
+        p,
+        7.0,
+        |_| top,
+    );
+    let above = |s: f64| climb(s) + 2.2 * (s / 40.0).min(1.0);
+    let below = |s: f64| climb(s) - 1.2 * (s / 40.0).min(1.0) + 3.4 * ((s - 130.0) / 20.0).max(0.0);
+    let halves = [
+        road(
+            &mut g,
+            vec![[0.0, 0.0], [x, 0.0]],
+            [None, Some(0)],
+            r,
+            5.0,
+            above,
+        ),
+        road(
+            &mut g,
+            vec![[0.0, 6.0], [x, 6.0]],
+            [None, Some(1)],
+            r,
+            5.0,
+            below,
+        ),
+    ];
+    let out = super::solve(
+        &mut g,
+        &Inputs::default(),
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+        &|p| Some(climb(p[0])),
+    );
+    assert_eq!(out.level_ground, 1);
+    for e in halves {
+        let at = |s: f64| g.edges[e].height_at(s).unwrap();
+        let grades: Vec<f64> = (0..29)
+            .map(|i| (at(i as f64 * 5.0 + 5.0) - at(i as f64 * 5.0)) / 5.0)
+            .collect();
+        let most = grades.iter().copied().fold(0.0, f64::max);
+        println!("steepest {most:.3}: {grades:.2?}");
+        // (The street's 10 %, the main road's 2.2 m and the last metres.)
+        assert!(most < 0.17, "{most:.3}: {grades:.2?}");
+        assert!((at(50.0) - climb(50.0)).abs() < 0.9, "{}", at(50.0));
+    }
+}
+
+/// The same street, but only one half reaches the main road that lies 2.2 m
+/// above the ground; the other ends beside it. The main road's height
+/// arrived on the one half only, the solve levelled the other with it where
+/// they touch, and that one climbed 26 % and then ran flat (Punta de la
+/// Carretera again): the new heights are equal across the street.
+#[test]
+fn new_heights_are_equal_across_a_street() {
+    let mut g = empty();
+    let climb = |x: f64| 20.0 + 0.1 * x;
+    let (x, r, p) = (150.0, RoadClass::Residential, RoadClass::Primary);
+    g.vertices = vec![[x, 0.0]];
+    let top = climb(x) + 2.2;
+    for (line, ends) in [
+        (vec![[x, -150.0], [x, 0.0]], [None, Some(0)]),
+        (vec![[x, 0.0], [x, 150.0]], [Some(0), None]),
+    ] {
+        road(&mut g, line, ends, p, 7.0, |_| top);
+    }
+    let above = |s: f64| climb(s) + 2.2 * (s / 40.0).min(1.0);
+    let below = |s: f64| climb(s) - 0.8 * (s / 40.0).min(1.0);
+    let halves = [
+        road(
+            &mut g,
+            vec![[0.0, 0.0], [x, 0.0]],
+            [None, Some(0)],
+            r,
+            5.0,
+            above,
+        ),
+        road(
+            &mut g,
+            vec![[0.0, 6.0], [135.0, 6.0]],
+            [None, None],
+            r,
+            5.0,
+            below,
+        ),
+    ];
+    let ground = |p: P2| Some(climb(p[0]));
+    let mut ps = pairs(&g, no_layers, &Walls::default());
+    super::mark_level_ground(&g, &mut ps, &ground);
+    let rows = levels(&ps);
+    assert!(rows.iter().any(|l| l.over));
+    let loose = super::reground::stretches(&g, &rows, &ground);
+    let mut new: Vec<Vec<f64>> = g.edges.iter().map(|e| e.profile.clone()).collect();
+    super::reground::reground(&g, &mut new, &loose, &rows, &ground);
+    let main = new[0].clone();
+    assert_eq!(main, g.edges[0].profile, "the main road keeps its height");
+    for (e, p) in g.edges.iter_mut().zip(new) {
+        e.profile = p;
+    }
+    let at = |e: usize, s: f64| g.edges[e].height_at(s).unwrap();
+    assert!((at(halves[0], x) - top).abs() < 1e-6);
+    for l in &rows {
+        let dh = at(l.a.0, l.a.1) - at(l.b.0, l.b.1);
+        assert!(dh.abs() < 0.1, "{dh:.2} m apart at {:.0} m", l.a.1);
+    }
+    for (e, n) in [(halves[0], 30), (halves[1], 27)] {
+        let most = (0..n)
+            .map(|i| (at(e, i as f64 * 5.0 + 5.0) - at(e, i as f64 * 5.0)) / 5.0)
+            .fold(0.0, f64::max);
+        assert!(most < 0.15, "{most:.3}");
     }
 }
