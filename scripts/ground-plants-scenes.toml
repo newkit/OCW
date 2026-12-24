@@ -7,11 +7,11 @@
 
 [[scene]]
 name = "meadow"
-description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge in June"
+description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge with grass and dry stalks in June"
 world = "liechtenstein"
 args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
+at = ["1=time pause", "2=teleport 11.055", "3=camera.orbit 60 10 4.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Ada Rider"
@@ -32,12 +32,12 @@ hair = 3
 """
 
 [[scene]]
-name = "forest-ferns"
-description = "Black Forest, Baden-Baden - Mummelsee km 7: the forest's edge with ferns and bilberry in July"
-world = "blackforest-north"
-args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+name = "roadside-shrub"
+description = "Liechtenstein, Vaduz - Malbun km 8.3: a small shrub, grass and dry stalks in June"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
+at = ["1=time pause", "2=teleport 8.275", "3=camera.orbit 60 10 4.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Bea Climber"
@@ -58,12 +58,64 @@ hair = 5
 """
 
 [[scene]]
-name = "heights"
-description = "Black Forest, Titisee - Feldberg km 12 (1230 m): the open heights with heather in August"
-world = "blackforest"
-args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+name = "forest-ferns"
+description = "Black Forest, Baden-Baden - Mummelsee km 17: the forest's edge with ferns in July"
+world = "blackforest-north"
+args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 12", "3=camera.orbit 60 8 5.5", "4=time 2026-08-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-10 11:00", "9=time pause", "9=weather clear"]
+at = ["1=time pause", "2=teleport 17.355", "3=camera.orbit 45 10 5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+hair = 5
+"""
+
+[[scene]]
+name = "bilberry"
+description = "Black Forest, Baden-Baden - Mummelsee km 16: bilberry at the forest's edge in July"
+world = "blackforest-north"
+args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 15.965", "3=camera.orbit 45 10 5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
+shot = 18
+riders = """
+active = "Cem Roller"
+
+[[rider]]
+name = "Cem Roller"
+weight_kg = 74.0
+height_cm = 186.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#7CB342"
+jersey_color = "#1565C0"
+helmet_color = "#212121"
+kit = "chevrons"
+body_build = "slim"
+skin = 4
+hair = 2
+"""
+
+[[scene]]
+name = "heights"
+description = "Liechtenstein, Vaduz - Malbun km 13.7 (1600 m): the open heights with heather in August"
+world = "liechtenstein"
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 13.725", "3=camera.orbit 60 10 4.5", "4=time 2026-08-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-10 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Cem Roller"
@@ -85,11 +137,11 @@ hair = 2
 
 [[scene]]
 name = "tenerife-dry"
-description = "Tenerife, Buenavista - Masca km 9: a dry verge"
+description = "Tenerife, Buenavista - Masca km 9.6: a dry verge"
 world = "tenerife"
 args = ["--world", "{world}", "--route", "Buenavista - Masca - Santiago del Teide", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 9", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear"]
+at = ["1=time pause", "2=teleport 9.55", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Ada Rider"
@@ -111,11 +163,11 @@ hair = 3
 
 [[scene]]
 name = "autumn"
-description = "Black Forest, Baden-Baden - Mummelsee km 7 on 30 October"
+description = "Black Forest, Baden-Baden - Mummelsee km 17 on 30 October"
 world = "blackforest-north"
 args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear"]
+at = ["1=time pause", "2=teleport 17.3", "3=camera.orbit 60 8 5.5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Bea Climber"
@@ -137,11 +189,11 @@ hair = 5
 
 [[scene]]
 name = "snow"
-description = "Liechtenstein, Vaduz - Malbun km 11 in lying snow"
+description = "Liechtenstein, Vaduz - Malbun km 13.7: heather out of lying snow"
 world = "liechtenstein"
 args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7"]
+at = ["1=time pause", "2=teleport 13.725", "3=camera.orbit 60 10 4.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7"]
 shot = 18
 riders = """
 active = "Ada Rider"

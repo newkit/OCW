@@ -21,15 +21,20 @@
   },
   "leaves": {
     "kind": "spike",
-    "count": 58,
-    "width": 0.034,
-    "root": 0.64,
-    "pull": 1
+    "count": 60,
+    "width": 0.075,
+    "length": 0.62,
+    "rise": 1.1
   },
   "colour": [
     0.0331,
     0.0887,
     0.0176,
     1
-  ]
+  ],
+  "cushion": {
+    "sides": 6,
+    "radius": 0.78,
+    "height": 0.5
+  }
 }

@@ -17,8 +17,9 @@
 // - `flower`: some of its flowers on their stems, over blades of a grass;
 // - `fern`: its fronds, each pinna a triangle (every few pinnae one);
 // - `shrub`: its stems, its leaves gathered into folded leaves of two
-//   triangles (`leaves.kind = "kite"`) or upright shoots of three
-//   (`"spike"`, heather) round a small dark core that hides what lies behind.
+//   triangles (`leaves.kind = "kite"`) round a small dark core
+//   that hides what lies behind, or short upright shoots of three (`"spike"`,
+//   heather) out of a low dome (`cushion`).
 //
 // A plant is made for a bit of ground detail of the size `size_m` (its
 // height, `ocw_render::ground_detail::Kind::size`) and drawn scaled by the
@@ -456,6 +457,36 @@ function shrub(recipe, rnd) {
   // The leaves: one for each group of the generator's.
   const o = recipe.leaves
   const radius = Math.max(...pts.map((p) => Math.hypot(p[0], p[2])))
+  // A cushion (heather): one low dome instead of the lumps, as wide each way
+  // as the plant grew, closed to the ground.
+  const q = recipe.cushion
+  const dome = (d) => [d[0] * radius * q.radius, d[1] * top * q.height, d[2] * radius * q.radius]
+  if (q) {
+    const reach = [...Array(q.sides)].map((_, i) => {
+      const a = (i / q.sides) * Math.PI * 2
+      const own = pts.filter((p) => Math.cos(Math.atan2(p[2], p[0]) - a) > Math.cos(Math.PI / q.sides))
+      const far = own.reduce((m, p) => Math.max(m, Math.hypot(p[0], p[2])), 0)
+      return lerp(0.85, 1.05, far / radius)
+    })
+    const rings = [0, 0.8].map((h, k) =>
+      reach.map((far, i) => {
+        const a = ((i + k * 0.5) / q.sides) * Math.PI * 2
+        const up = h * 1.05
+        // (Drawn in at the ground: the lowest shoots hang over it.)
+        const out = Math.cos(up) * far * (h ? 1 : 0.68)
+        const d = [Math.cos(a) * out, Math.sin(up), Math.sin(a) * out]
+        return plant.vertex('leaf_core', dome(d), add(d, mul(UP, 0.35)), lerp(0.32, 0.55, Math.sin(up)), [0.5, d[1]])
+      }),
+    )
+    const cap = plant.vertex('leaf_core', dome(UP), UP, 0.6, [0.5, 1])
+    for (let i = 0; i < q.sides; i++) {
+      const j = (i + 1) % q.sides
+      const [a, b] = rings
+      plant.tri('leaf_core', a[i], a[j], b[i])
+      plant.tri('leaf_core', a[j], b[j], b[i])
+      plant.tri('leaf_core', b[i], b[j], cap)
+    }
+  }
   for (const group of kmeans(pts, o.count, recipe.seed + 1)) {
     let m = mul(group.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / group.length)
     // On the outside of its group: the crown's skin is what one sees.
@@ -470,10 +501,11 @@ function shrub(recipe, rnd) {
     const g = j * (0.72 + 0.34 * high + 0.12 * wide)
     const jitter = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5]
     if (o.kind === 'spike') {
-      // An upright shoot from low in the plant to where the group is: three
-      // sides that meet in its tip.
-      const tip = add(m, mul(jitter, 0.06 * top))
-      const base = [tip[0] * o.root, Math.max(0, tip[1] * o.root - 0.35 * top), tip[2] * o.root]
+      // A short upright shoot: three sides that meet in its tip.
+      // Rooted in the cushion, the way the group lies from the middle.
+      const way = norm([m[0] / radius, Math.max(0.08, m[1] / top), m[2] / radius])
+      const base = mul(dome(way), 0.75)
+      const tip = add(base, mul(norm(add(add(way, mul(UP, o.rise)), mul(jitter, 0.5))), o.length * top * j))
       const axis = norm(sub(tip, base))
       const w = o.width * top
       const u = norm(cross(axis, [0.2, 0.1, 1])),
@@ -482,9 +514,9 @@ function shrub(recipe, rnd) {
       const ring = [0, 1, 2, 3].map((i) => {
         const a = a0 + (i / 3) * Math.PI * 2
         const d = add(mul(u, Math.cos(a)), mul(v, Math.sin(a)))
-        return plant.vertex('leaf', add(base, mul(d, w)), add(add(d, mul(UP, 0.7)), mul(outward, 0.4)), g * 0.55, [i / 3, 0])
+        return plant.vertex('leaf', add(base, mul(d, w)), add(add(d, mul(UP, 0.7)), mul(outward, 0.4)), g * 0.8, [i / 3, 0])
       })
-      const t = plant.vertex('leaf', tip, add(mul(UP, 0.8), outward), g * 1.45, [0.5, 1])
+      const t = plant.vertex('leaf', tip, add(mul(UP, 0.8), outward), g * 1.35, [0.5, 1])
       for (let i = 0; i < 3; i++) plant.tri('leaf', ring[i], ring[i + 1], t)
     } else {
       // A leaf folded along its middle.

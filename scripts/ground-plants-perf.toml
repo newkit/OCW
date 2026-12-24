@@ -18,10 +18,10 @@ cmds = ["teleport 11"]
 
 [[scene]]
 name = "gp-forest"
-description = "A forest road: the Black Forest, Baden-Baden – Mummelsee from km 7"
+description = "A forest road: the Black Forest, Baden-Baden – Mummelsee from km 16"
 package = "blackforest/blackforest-north.ocwpkg"
 args = ["--route", "Baden-Baden - Mummelsee"]
-cmds = ["teleport 7"]
+cmds = ["teleport 16"]
 
 [[scene]]
 name = "gp-vineyard"
