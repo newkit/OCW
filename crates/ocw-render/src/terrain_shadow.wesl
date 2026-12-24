@@ -26,7 +26,7 @@ import bevy_pbr::render::{
     shadows,
 };
 import ocw_render::world_globals::world;
-@if(LIGHT_GRID)
+@if(APP_VIEW_TEXTURE)
 import ocw_render::light_grid;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(121)
@@ -118,7 +118,7 @@ fn sky_light(n: vec3<f32>, sun: f32) -> vec3<f32> {
 // (`ground.wesl`'s under the trees): the grid finds that shade by itself.
 fn ambient(p: vec3<f32>, surface: vec3<f32>, n: vec3<f32>, sun: f32, bare: f32) -> vec3<f32> {
     var light = sky_light(n, sun);
-@if(LIGHT_GRID) {
+@if(APP_VIEW_TEXTURE) {
     let grid = light_grid::at(p, surface, n);
     light = mix(light, grid.rgb * bare, grid.a);
 }

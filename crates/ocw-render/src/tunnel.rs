@@ -348,6 +348,8 @@ struct Structure {
     samples: Vec<ocw_world::tunnels::AxisSample>,
     sections: Vec<ocw_world::tunnels::Section>,
     entities: Vec<Entity>,
+    /// Where its lamps light the riders.
+    lamps: Vec<crate::tunnel_lamps::Piece>,
 }
 
 /// The materials of tunnels (one set for all).
@@ -467,6 +469,12 @@ impl Tunnels {
     /// (the old ones go in the same frame).
     pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
         self.cut = self.cut.moved(f);
+        for p in self.structures.values_mut().flat_map(|s| &mut s.lamps) {
+            p.ends = p.ends.map(|e| {
+                let [x, z] = f.apply([f64::from(e.x), f64::from(e.z)]);
+                Vec3::new(x as f32, e.y, z as f32)
+            });
+        }
         self.scanned_at = None;
     }
 
@@ -482,6 +490,16 @@ impl Tunnels {
         let mut v = self.stretches.clone();
         v.extend(self.galleries.iter().copied());
         v
+    }
+
+    /// Where the lamps of the tunnels nearest to `at` light the riders, for
+    /// the shaders.
+    pub fn lamp_light(&self, at: Vec3) -> [Vec4; crate::tunnel_lamps::VECTORS] {
+        let all = self
+            .structures
+            .values()
+            .flat_map(|s| s.lamps.iter().copied());
+        crate::tunnel_lamps::vectors(all, at)
     }
 
     /// The package tunnels drawn near the rider (tests, logs).
@@ -802,12 +820,14 @@ fn update_tunnels(
                 );
             }
             let entities = spawn_meshes(&mut commands, &mut meshes, &mats, m);
+            let lamps = crate::tunnel_lamps::pieces(&samples, &sections, portals);
             tunnels.structures.insert(
                 key,
                 Structure {
                     samples,
                     sections,
                     entities,
+                    lamps,
                 },
             );
         }

@@ -1040,11 +1040,7 @@ fn sync_vehicles(
     let all: Vec<VehicleView> = if debug.boxes {
         Vec::new()
     } else {
-        let demo = if demo.is_some_and(|d| d.0) {
-            super::demo_vehicles(&view)
-        } else {
-            Vec::new()
-        };
+        let demo = super::demo_vehicles(&view, demo.map_or_else(Default::default, |d| *d));
         view.vehicles
             .iter()
             .chain(&view.parked)

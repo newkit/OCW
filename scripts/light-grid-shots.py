@@ -7,6 +7,9 @@ GI3): every place stands still and saves the same view with `light.grid off`
         a GPU build machine, High, 2560x1440: OUT/PLACE-LIGHT-{before,after}.png
     scripts/remote.sh leela run 'scripts/light-grid-shots.py --ride [--only ...]'
         OUT/ride-NAME-{before,after}.mp4
+    scripts/light-grid-shots.py --riders [--ride | --web] [--only ...]
+        stage GI4: the grid lights the world in both pictures, `before` the
+        riders, bikes and vehicles without it (`light.grid world`)
     make web && scripts/light-grid-shots.py --web [--only ...]
         the browser app on WebGPU at High in headless Chromium, the first
         light of each place: OUT/web-PLACE-{before,after}.png, the frame times
@@ -69,6 +72,34 @@ RIDES = [
 ]
 STATES = [("before", "off"), ("after", "on")]
 SEED = 20261224
+# What riders and vehicles look like in the grid's light (`--riders`, stage
+# GI4). `cars`: a car, a van, a lorry and a bus ahead of the rider.
+CARS = "traffic.demo ahead"
+RIDER_STATES = [("before", "world"), ("after", "on")]
+RIDER_PLACES = [
+    ("rider-bridge", "A rider under a road bridge in Santa Cruz, Tenerife", TF, "25453,-19461",
+     ["camera.orbit 165 5 5"],
+     [("noon", "2026-06-21 13:00", CLEAR), ("dusk", "2026-06-21 21:00", CLEAR)]),
+    ("cars-bridge", "Cars, a lorry and a bus under the road bridge in Santa Cruz", TF, "25453,-19461",
+     ["camera.orbit 12 8 8", CARS],
+     [("noon", "2026-06-21 13:00", CLEAR), ("dusk", "2026-06-21 21:00", CLEAR)]),
+    ("rider-street", "A rider in a narrow street in the shade, northern Black Forest", BF, "48.9410,8.4075",
+     ["camera.orbit 165 5 5"], [("morning", "2026-06-21 07:30", CLEAR)]),
+    ("cars-street", "Cars in the narrow street in the shade", BF, "48.9410,8.4075",
+     ["camera.orbit 12 8 8", CARS], [("morning", "2026-06-21 07:30", CLEAR)]),
+    ("rider-forest", "A rider on a forest road, northern Black Forest", BF, "6831,8577",
+     ["camera.orbit 160 6 5"],
+     [("noon", "2026-06-21 13:25", CLEAR), ("overcast", "2026-06-21 13:25", GREY)]),
+    ("cars-forest", "Cars on the forest road", BF, "6831,8577",
+     ["camera.orbit 12 8 8", CARS], [("overcast", "2026-06-21 13:25", GREY)]),
+    ("rider-tunnel-mouth", "A rider before the lower portal of the tunnel to Steg, Liechtenstein", LI,
+     "47.11624,9.55930", ["camera.orbit 12 7 6"],
+     [("noon", "2026-06-21 13:20", CLEAR), ("dusk", "2026-06-21 21:10", CLEAR)]),
+    ("rider-open", "A rider on open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
+     ["camera.orbit 200 9 6"], [("noon", "2026-06-15 13:20", CLEAR)]),
+    ("cars-open", "Cars on open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
+     ["camera.orbit 12 8 8", CARS], [("noon", "2026-06-15 13:20", CLEAR)]),
+]
 # Game seconds: the world loads; the grid is measured and shown.
 LOAD_S, GRID_S = 26, 14
 
@@ -104,9 +135,11 @@ def base(name, title, world, start, power):
     }
 
 
-def still(place, raw):
+def still(place, raw, states):
     name, title, world, start, camera, lights = place
     at = [f"1={c}" for c in camera]
+    # The state of each light that starts the grid anew.
+    measured = {(label, next(st for st, sw in states if sw != "off")) for label, _, _ in lights}
     t = 4.0
     for k, (label, local, weather) in enumerate(lights):
         first, then = light(local, weather)
@@ -115,9 +148,11 @@ def still(place, raw):
         for again in ([t, t + 4] if k == 0 else [t]):
             at += [f"{again:g}={c}" for c in first] + [f"{again + 0.7:g}={c}" for c in then]
         t += LOAD_S if k == 0 else 12
-        for state, switch in STATES:
+        for state, switch in states:
             at.append(f"{t:g}=light.grid {switch}")
-            t += GRID_S if switch == "on" else 1.0
+            # From off the grid is measured first; between `world` and `on`
+            # only the switch changes.
+            t += 1.0 if switch == "off" else GRID_S if (label, state) in measured else 1.5
             at += [f"{t:g}=light.grid", f"{t:g}=rider.gps", f"{t:g}=rider.state",
                    f"{t + 0.5:g}=screenshot {raw}/{name}-{label}-{state}.png"]
             t += 1.5
@@ -140,7 +175,7 @@ def ride(r, state, switch):
         "at": at, "video": seconds, "warmup": LOAD_S}
 
 
-def web(places, out):
+def web(places, out, states):
     """The same in the browser app (WebGPU); whether no page had an error."""
     import importlib.util
     import json
@@ -202,12 +237,12 @@ def web(places, out):
             say(f"time {local}", "time pause", *weather)
             draw(5, 120)
             r = {"place": name, "riding": bool(riding), "frames": {}}
-            for state, switch in STATES:
+            for state, switch in states:
                 say(f"light.grid {switch}")
                 draw(2, 60)
                 say("light.grid")
                 # Until the grid is measured and shown, two minutes at most.
-                for k in range(120 if switch == "on" else 0):
+                for k in range(0 if switch == "off" else 120):
                     if any("counts 100 %" in x for x in lines[-20:]):
                         r["shown_after_s"] = 2 + k
                         break
@@ -249,8 +284,11 @@ def main():
     p.add_argument("--out", default="test-output/light-grid")
     p.add_argument("--ride", action="store_true", help="the rides' videos")
     p.add_argument("--web", action="store_true", help="the browser app (WebGPU) instead")
+    p.add_argument("--riders", action="store_true",
+                   help="the grid's light on riders and vehicles: `light.grid world` against `on`")
     a = p.parse_args()
-    chosen = [q for q in (RIDES if a.ride else PLACES)
+    states = RIDER_STATES if a.riders else STATES
+    chosen = [q for q in (RIDES if a.ride else RIDER_PLACES if a.riders else PLACES)
               if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not chosen:
         sys.exit("no such place")
@@ -258,13 +296,13 @@ def main():
     if a.web:
         out.mkdir(parents=True, exist_ok=True)
         # The browser starts at local metres only.
-        sys.exit(0 if web([q for q in chosen if "." not in q[3]], out) else 1)
+        sys.exit(0 if web([q for q in chosen if "." not in q[3]], out, states) else 1)
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
     rel = os.path.relpath(raw, ROOT)
-    scenes = ([ride(r, *s) for r in chosen for s in STATES] if a.ride
-              else [still(q, rel) for q in chosen])
+    scenes = ([ride(r, *s) for r in chosen for s in states] if a.ride
+              else [still(q, rel, states) for q in chosen])
     (raw / "scenes.toml").write_text(look_suite.scenes_toml(scenes))
     env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
                OCW_TEST_OUTPUT="off")

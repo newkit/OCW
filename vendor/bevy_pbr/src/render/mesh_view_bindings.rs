@@ -71,6 +71,23 @@ use {crate::MESH_PIPELINE_VIEW_LAYOUT_SAFE_MAX_TEXTURES, bevy_utils::once, traci
 pub const TONEMAPPING_LUT_TEXTURE_BINDING_INDEX: u32 = 18;
 pub const TONEMAPPING_LUT_SAMPLER_BINDING_INDEX: u32 = 19;
 
+/// OCW: a 3D texture of the app's own that every view binds
+/// (`mesh_view_bindings::app_view_texture` in the shaders, where the shader
+/// def [`APP_VIEW_TEXTURE_DEF`] is set). In the render world before
+/// [`MeshPipelineSystems`](crate::MeshPipelineSystems) in `RenderStartup`,
+/// or not at all: then nothing is bound and no pipeline differs from Bevy's.
+#[derive(Resource, Clone)]
+pub struct AppViewTexture {
+    pub view: TextureView,
+    pub sampler: Sampler,
+}
+
+/// OCW: its bindings.
+pub const APP_VIEW_TEXTURE_BINDING_INDEX: u32 = 39;
+pub const APP_VIEW_SAMPLER_BINDING_INDEX: u32 = 40;
+/// OCW: set for every mesh pipeline when there is an [`AppViewTexture`].
+pub const APP_VIEW_TEXTURE_DEF: &str = "APP_VIEW_TEXTURE";
+
 #[derive(Clone)]
 pub struct MeshPipelineViewLayout {
     pub main_layout: BindGroupLayoutDescriptor,
@@ -250,6 +267,7 @@ fn layout_entries(
         irradiance_volume_entries,
         clustered_decal_entries,
         is_oit_supported,
+        app_view_texture,
     }: &MeshPipelineViewLayoutParams,
 ) -> [Vec<BindGroupLayoutEntry>; 2] {
     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
@@ -493,6 +511,20 @@ fn layout_entries(
         ));
     }
 
+    // OCW: the app's own texture
+    if app_view_texture {
+        entries = entries.extend_with_indices((
+            (
+                APP_VIEW_TEXTURE_BINDING_INDEX,
+                texture_3d(TextureSampleType::Float { filterable: true }),
+            ),
+            (
+                APP_VIEW_SAMPLER_BINDING_INDEX,
+                sampler(SamplerBindingType::Filtering),
+            ),
+        ));
+    }
+
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
         binding_array_entries = binding_array_entries.extend_with_indices((
@@ -533,6 +565,8 @@ struct MeshPipelineViewLayoutParams {
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
     is_oit_supported: bool,
+    /// OCW: there is an [`AppViewTexture`].
+    app_view_texture: bool,
 }
 
 /// Stores the view layouts entries for creating bind group layouts of pipeline keys.
@@ -545,6 +579,7 @@ pub fn init_mesh_pipeline_view_layouts(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     render_adapter: Res<RenderAdapter>,
+    app_view_texture: Option<Res<AppViewTexture>>,
 ) {
     let clustered_forward_buffer_binding_type =
         render_device.get_supported_read_only_binding_type(CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT);
@@ -572,6 +607,7 @@ pub fn init_mesh_pipeline_view_layouts(
                 &render_device,
                 false,
             ),
+            app_view_texture: app_view_texture.is_some(),
         }),
     };
 
@@ -579,6 +615,11 @@ pub fn init_mesh_pipeline_view_layouts(
 }
 
 impl MeshPipelineViewLayouts {
+    /// OCW: whether the views bind an [`AppViewTexture`].
+    pub fn has_app_view_texture(&self) -> bool {
+        self.params.app_view_texture
+    }
+
     /// Get view bind group layout for the given key.
     pub fn get_view_layout(&self, layout_key: MeshPipelineViewLayoutKey) -> MeshPipelineViewLayout {
         let mut entries = layout_entries(layout_key, &self.params);
@@ -672,10 +713,11 @@ pub fn prepare_mesh_view_bind_groups(
             Has<ScreenSpaceTransmission>,
         ),
     )>,
-    (images, fallback_image, fallback_image_zero): (
+    (images, fallback_image, fallback_image_zero, app_view_texture): (
         Res<RenderAssets<GpuImage>>,
         Res<FallbackImage>,
         Res<FallbackImageZero>,
+        Option<Res<AppViewTexture>>,
     ),
     globals_buffer: Res<GlobalsBuffer>,
     tonemapping_luts: Res<TonemappingLuts>,
@@ -912,6 +954,16 @@ pub fn prepare_mesh_view_bind_groups(
                     .map(|img| (&img.texture_view, &img.sampler))
                     .unwrap_or((&fallback_image.d2.texture_view, &fallback_image.d2.sampler));
                 entries = entries.extend_with_indices(((37, dfg_view), (38, dfg_sampler)));
+            }
+
+            // OCW: the app's own texture
+            if mesh_pipeline.view_layouts.has_app_view_texture()
+                && let Some(app) = app_view_texture.as_deref()
+            {
+                entries = entries.extend_with_indices((
+                    (APP_VIEW_TEXTURE_BINDING_INDEX, &app.view),
+                    (APP_VIEW_SAMPLER_BINDING_INDEX, &app.sampler),
+                ));
             }
 
             let environment_map_bind_group_entries =

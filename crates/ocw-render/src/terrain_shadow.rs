@@ -341,6 +341,7 @@ impl Plugin for TerrainShadowPlugin {
         crate::hemisphere::replace_bevys_ambient_light(app);
         app.init_resource::<TerrainShadowMap>()
             .init_resource::<crate::world_globals::WorldGlobals>()
+            .init_resource::<crate::light_grid::LightGridUniform>()
             .add_systems(Update, update_map)
             .add_systems(Update, (sun_sees_proxies, update_proxy).after(update_map))
             .add_systems(
@@ -353,7 +354,11 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
                     sync::<crate::water::WaterExtension>,
-                    (share_uniform, crate::hemisphere::share).chain(),
+                    (
+                        share_uniform,
+                        crate::hemisphere::share.after(crate::light_grid::drive),
+                    )
+                        .chain(),
                 )
                     // The texture (its bind groups) and its transform (in
                     // the globals) must change in the same frame: the

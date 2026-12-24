@@ -3488,6 +3488,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
         if cfg!(feature = "area_light_luts") {
             shader_defs.push("AREA_LIGHT_LUTS".into());
         }
+        // OCW: the app's own texture in every view.
+        if self.view_layouts.has_app_view_texture() {
+            shader_defs.push(APP_VIEW_TEXTURE_DEF.into());
+        }
 
         let bind_group_layout = self.get_view_layout(key.into());
         let mut bind_group_layout = vec![

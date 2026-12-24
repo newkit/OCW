@@ -460,8 +460,13 @@ fn the_globals_carry_the_light_and_the_nodes() {
         ..default()
     };
     let (_, w) = ridge([4000.0, 1000.0], &ocw_world::world_set::Frame::IDENTITY);
-    let g = scene_globals(&world, Some(&w)).0;
-    assert_eq!(g[0], Vec4::new(0.9, 1.0, 1.2, 1.0));
+    let grid = LightGridUniform {
+        middle: Vec4::new(3.0, 4.0, 5.0, 6.0),
+        ..default()
+    };
+    let lamps = std::array::from_fn(|i| Vec4::splat(i as f32));
+    let g = scene_globals(&world, Some(&w), &grid, &lamps, FreeLight::Grid).0;
+    assert_eq!(g[0], Vec4::new(0.9, 1.0, 1.2, 2.0));
     assert_eq!([g[1], g[2]], [world.ground_light, world.ground_sun]);
     assert_eq!(g[3], Vec4::new(3850.0, 850.0, 1.0 / 50.0, 1.0));
     for (n, node) in w.nodes.iter().enumerate() {
@@ -469,8 +474,11 @@ fn the_globals_carry_the_light_and_the_nodes() {
         let got = if n % 2 == 1 { two.zw() } else { two.xy() };
         assert_eq!(got.to_array(), *node, "node {n}");
     }
+    assert_eq!(g[GRID_AT..LAMPS_AT], grid.vectors());
+    assert_eq!(g[LAMPS_AT..LAMPS_AT + lamps.len()], lamps);
     // No mountains: the sun is everywhere.
-    assert_eq!(scene_globals(&world, None).0[3].w, 0.0);
+    let off = scene_globals(&world, None, &grid, &lamps, FreeLight::Flat).0;
+    assert_eq!([off[0].w, off[3].w], [0.0; 2]);
 }
 
 /// `pbr_ambient.wesl` is Bevy's function with the light on it, says what
@@ -493,7 +501,12 @@ fn the_ambient_shader_follows_the_twins() {
             ocw_world::terrain_shadow::MIN_SOFT_M
         ),
         "globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p)".into(),
-        "return mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
+        "var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
+        format!(
+            "if globals.scene[0].w > {}.5 {{",
+            FreeLight::Hemisphere as u8
+        ),
+        "let grid = light_grid::at(p, vec3<f32>(0.0), n);".into(),
         "return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);".into(),
         "lights.ambient_color.a > 0.0".into(),
         "return (diffuse_ambient + specular_ambient * specular_occlusion) * light * occlusion;"
@@ -502,7 +515,8 @@ fn the_ambient_shader_follows_the_twins() {
         assert!(s.contains(&line), "{line}");
     }
     let nodes = crate::terrain_shadow::WINDOW_NODES.pow(2);
-    assert!(4 + nodes.div_ceil(2) <= SCENE_GLOBALS);
+    assert!(4 + nodes.div_ceil(2) <= GRID_AT);
+    const { assert!(LAMPS_AT + tunnel_lamps::VECTORS <= SCENE_GLOBALS) };
     let globals = include_str!("../../../../vendor/bevy_render/src/globals.wesl");
     assert!(globals.contains(&format!("scene: array<vec4<f32>, {SCENE_GLOBALS}>")));
     let world = include_str!("../terrain_shadow.wesl");
@@ -561,6 +575,7 @@ fn only_the_rides_ambient_light_is_shared_out() {
         .insert_resource(GlobalAmbientLight::default())
         .init_resource::<TerrainShadowMap>()
         .init_resource::<SceneGlobals>()
+        .init_resource::<LightGridUniform>()
         .add_plugins(crate::console::ConsoleCorePlugin)
         .add_plugins(SkyPlugin)
         .add_systems(PostUpdate, share);
@@ -583,13 +598,18 @@ fn only_the_rides_ambient_light_is_shared_out() {
         app.update();
         app.update();
     };
-    // The world alone: the riders' is off, the walls keep theirs.
+    // The world alone: the riders' is off, the walls keep theirs, and the
+    // light grid's place, which the walls read there too.
+    let place = Vec4::splat(7.0);
+    app.world_mut().resource_mut::<LightGridUniform>().size = place;
+    assert_eq!(g[0].w, FreeLight::Grid as u8 as f32);
     switch(&mut app, "world");
-    assert_eq!(scene(&app), [Vec4::ZERO; SCENE_GLOBALS]);
+    let g = scene(&app);
+    assert_eq!((g[0].w, g[GRID_AT + 3]), (0.0, place));
     assert!(app.world().resource::<WorldGlobals>().sky_light.z > 1.1);
     // The switch takes it from both.
     switch(&mut app, "off");
     let g = scene(&app);
-    assert_eq!([g[0], g[2]], [Vec4::ONE, Vec4::ZERO]);
+    assert_eq!([g[0], g[2]], [Vec3::ONE.extend(2.0), Vec4::ZERO]);
     assert_eq!(g[1].truncate(), Vec3::ONE);
 }

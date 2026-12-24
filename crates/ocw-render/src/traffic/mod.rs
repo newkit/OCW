@@ -324,30 +324,44 @@ impl Default for TrafficDebug {
     }
 }
 
-/// The dev switch `traffic.demo on` (route rides): a fixed set of cars, a
-/// van, a bus and a lorry standing in both lanes around the local rider,
-/// for pictures of how they sit on a grade (the car-slope fix).
+/// The dev switch `traffic.demo`: a fixed set of cars, a van, a bus and a
+/// lorry standing in both lanes, for pictures of how they sit on a grade and
+/// in the light.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TrafficDemo(pub bool);
+pub enum TrafficDemo {
+    #[default]
+    Off,
+    /// Around the local rider (`on`).
+    Around,
+    /// All of them before the rider (`ahead`): on a free ride, whose path
+    /// begins where the rider was put.
+    Ahead,
+}
 
-/// The demo vehicles around the local rider on the route, in their lanes:
-/// the right lane drives the route's way, the left lane against it.
-pub fn demo_vehicles(view: &RideView) -> Vec<VehicleView> {
+/// The demo vehicles at the local rider on their way, in their lanes: the
+/// right lane drives the rider's way, the left lane against it.
+pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
     let Some(rider) = view.riders.iter().find(|r| r.is_local) else {
         return Vec::new();
     };
     let d0 = rider.state.distance;
+    let track = view.track(rider.id);
+    let metres = match demo {
+        TrafficDemo::Off => return Vec::new(),
+        TrafficDemo::Around => [-5.0, 11.0, -3.0, 15.0],
+        TrafficDemo::Ahead => [7.0, 26.0, 9.0, 17.0],
+    };
     // (class, metres ahead of the rider, right lane?)
     let set = [
-        (VehicleClass::Car, -5.0, true),
-        (VehicleClass::Bus, 11.0, true),
-        (VehicleClass::Van, -3.0, false),
-        (VehicleClass::Lorry, 15.0, false),
+        (VehicleClass::Car, metres[0], true),
+        (VehicleClass::Bus, metres[1], true),
+        (VehicleClass::Van, metres[2], false),
+        (VehicleClass::Lorry, metres[3], false),
     ];
     set.iter()
         .enumerate()
         .map(|(i, &(class, ahead, right))| {
-            let p = view.route.sample((d0 + ahead).max(0.0));
+            let p = track.sample((d0 + ahead).max(0.0));
             let lateral = if right { 1.8 } else { -1.8 };
             let pos = p.offset_position(lateral);
             let dir = if right {
@@ -378,15 +392,18 @@ pub fn demo_vehicles(view: &RideView) -> Vec<VehicleView> {
 
 fn demo_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, String> {
     if let Some(v) = m.get_one::<String>("on") {
-        world.insert_resource(TrafficDemo(v == "on"));
+        world.insert_resource(match v.as_str() {
+            "on" => TrafficDemo::Around,
+            "ahead" => TrafficDemo::Ahead,
+            _ => TrafficDemo::Off,
+        });
     }
     Ok(format!(
-        "traffic demo: {}",
-        if world.get_resource::<TrafficDemo>().is_some_and(|d| d.0) {
-            "on"
-        } else {
-            "off"
-        }
+        "traffic demo: {:?}",
+        world
+            .get_resource::<TrafficDemo>()
+            .copied()
+            .unwrap_or_default()
     ))
 }
 
@@ -414,11 +431,11 @@ impl Plugin for TrafficDebugPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 clap::Command::new("traffic.demo")
-                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider on a route ride, for pictures of vehicles on slopes")
+                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), for pictures of vehicles on slopes and in the light")
                     .arg(
                         clap::Arg::new("on")
-                            .value_parser(["on", "off"])
-                            .help("on | off"),
+                            .value_parser(["on", "ahead", "off"])
+                            .help("on | ahead | off"),
                     ),
                 demo_command,
             ));

@@ -34,7 +34,7 @@
 //!
 //! [`Sources`] is the one place the sky's and the ground's light come in.
 //! Near the rider the light grid ([`crate::light_grid`]) takes its place,
-//! where it is on.
+//! where it is on, for the world and for the free things alike.
 //!
 //! `light.hemisphere off` is the flat light of before, for comparisons.
 
@@ -49,7 +49,9 @@ use ocw_world::looks::ground_map::SatelliteMap;
 use ocw_world::package::{Tile, WorldPackage};
 
 use crate::RideView;
+use crate::light_grid::{GridLight, LightGridUniform, VECTORS};
 use crate::terrain_shadow::{ShadowWindow, TerrainShadowMap};
+use crate::tunnel_lamps;
 use crate::world_globals::WorldGlobals;
 
 /// How much of the twilight's blue the day's clear sky has: the light of
@@ -477,13 +479,42 @@ pub(crate) fn update(
     }
 }
 
-/// What `pbr_ambient.wesl` reads (`globals.scene`): the sky's light (w: 1
-/// on), the ground's, the sun's on the ground; the mountains' shadow around
-/// the rider ([`ShadowWindow`]: its first node's x, z, 1 / the cell, 1 on),
-/// then its nodes, two in a vector.
-pub fn scene_globals(world: &WorldGlobals, shadow: Option<&ShadowWindow>) -> SceneGlobals {
+/// Where the light grid's place and size begin in `globals.scene`
+/// (`light_grid.wesl`).
+pub const GRID_AT: usize = 32;
+
+/// Where the tunnels' lamp-lit pieces begin ([`crate::tunnel_lamps`]).
+pub const LAMPS_AT: usize = GRID_AT + VECTORS;
+
+/// What of the light riders, vehicles and other free things get
+/// (`globals.scene[0].w`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreeLight {
+    /// The flat one.
+    Flat = 0,
+    /// The sky's and the ground's.
+    Hemisphere = 1,
+    /// The light grid's too.
+    Grid = 2,
+}
+
+/// What `pbr_ambient.wesl` reads (`globals.scene`): the sky's light (w:
+/// [`FreeLight`]), the ground's, the sun's on the ground; the mountains'
+/// shadow around the rider ([`ShadowWindow`]: its first node's x, z, 1 / the
+/// cell, 1 on), then its nodes, two in a vector. From [`GRID_AT`] on the
+/// light grid ([`LightGridUniform`]), which the world's own materials read
+/// there too, and then the lamp-lit tunnels ([`crate::tunnel_lamps`]).
+pub fn scene_globals(
+    world: &WorldGlobals,
+    shadow: Option<&ShadowWindow>,
+    grid: &LightGridUniform,
+    lamps: &[Vec4; tunnel_lamps::VECTORS],
+    free: FreeLight,
+) -> SceneGlobals {
     let mut out = [Vec4::ZERO; SCENE_GLOBALS];
-    out[0] = world.sky_light.truncate().extend(1.0);
+    out[GRID_AT..GRID_AT + VECTORS].copy_from_slice(&grid.vectors());
+    out[LAMPS_AT..LAMPS_AT + lamps.len()].copy_from_slice(lamps);
+    out[0] = world.sky_light.truncate().extend(free as u8 as f32);
     out[1] = world.ground_light;
     out[2] = world.ground_sun;
     if let Some(s) = shadow {
@@ -496,24 +527,39 @@ pub fn scene_globals(world: &WorldGlobals, shadow: Option<&ShadowWindow>) -> Sce
     SceneGlobals(out)
 }
 
-/// Hands the frame's light to the plain materials (after the world globals
-/// have it and the shadow's transform).
+/// Hands the frame's light to the plain materials and the light grid's place
+/// to all (after the world globals have the light and the shadow's transform
+/// and the grid has moved: its texels go to the card in this frame too).
 pub(crate) fn share(
     view: Option<Res<RideView>>,
     world: Res<WorldGlobals>,
     map: Res<TerrainShadowMap>,
     light: Res<HemisphereLight>,
+    grid: Res<LightGridUniform>,
+    switch: Option<Res<GridLight>>,
+    tunnels: Option<Res<crate::tunnel::Tunnels>>,
     mut scene: ResMut<SceneGlobals>,
 ) {
-    if light.world_only {
-        scene.set_if_neq(SceneGlobals::default());
-        return;
-    }
-    let window = view
-        .as_deref()
-        .and_then(crate::package::rider_position)
-        .and_then(|p| map.window(p));
-    scene.set_if_neq(scene_globals(&world, window.as_ref()));
+    let free = if light.world_only {
+        FreeLight::Flat
+    } else if switch.is_some_and(|s| s.world_only) {
+        FreeLight::Hemisphere
+    } else {
+        FreeLight::Grid
+    };
+    let at = view.as_deref().and_then(crate::package::rider_position);
+    let window = at.and_then(|p| map.window(p));
+    let lamps = match (tunnels, view.as_deref().and_then(RideView::local)) {
+        // Only the grid's light ends at them.
+        (Some(t), Some(l)) if grid.share.w > 0.0 => {
+            let p = view
+                .as_deref()
+                .map(|v| v.track(l.id).sample(l.state.distance).position);
+            t.lamp_light(crate::to_vec3(p.unwrap_or_default()))
+        }
+        _ => [Vec4::ZERO; tunnel_lamps::VECTORS],
+    };
+    scene.set_if_neq(scene_globals(&world, window.as_ref(), &grid, &lamps, free));
 }
 
 /// The module of Bevy's ambient light.
