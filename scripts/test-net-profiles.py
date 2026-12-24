@@ -28,6 +28,7 @@ import datetime
 import glob
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -59,7 +60,24 @@ def row(profile, who, net, verdict):
         "PASS" if not fails else "FAIL: " + "; ".join(fails))
 
 
+def run_to_end(cmd):
+    """Runs CMD; when this script is ended meanwhile, CMD gets a TERM and the
+    time to stop its own children (subprocess.run would KILL it, and its
+    relays would stay)."""
+    p = subprocess.Popen(cmd)
+    try:
+        return p.wait()
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--out", default="test-output/web")
     p.add_argument("--seconds", type=float, default=60.0)
@@ -84,10 +102,10 @@ def main():
             cmd += ["--video", str(a.video)]
         print(f"== {profile}: {' '.join(cmd[2:])}", flush=True)
         before = set(glob.glob(os.path.join(a.out, f"web-mp-*-{profile}.json")))
-        r = subprocess.run(cmd)
+        rc = run_to_end(cmd)
         after = sorted(set(glob.glob(os.path.join(a.out, f"web-mp-*-{profile}.json"))) - before)
         summary = json.load(open(after[-1])) if after else {"ok": False, "error": "no summary"}
-        summary["exit"] = r.returncode
+        summary["exit"] = rc
         summary["file"] = after[-1] if after else None
         runs[profile] = summary
         print(f"== {profile}: {'PASS' if summary.get('ok') else 'FAIL'}", flush=True)
