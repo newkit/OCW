@@ -630,8 +630,10 @@ mod tests {
                 while !s.load(Ordering::SeqCst) {
                     net.pump(&mut game);
                     let out = game.tick();
-                    net.broadcast(&game, &out);
+                    // Counted before the welcome leaves: the app may be back
+                    // in the ride before this thread runs again.
                     j.store(game.joined().len() as u32, Ordering::SeqCst);
+                    net.broadcast(&game, &out);
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 net.shutdown();
