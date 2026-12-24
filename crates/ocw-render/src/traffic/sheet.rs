@@ -650,6 +650,27 @@ impl Sheet {
         Map::new(view.cell(), a, b)
     }
 
+    /// The view a face at `p` with the normal `n` takes: as [`View::of`],
+    /// but the walls of a car's wheel housings take the side's arch, not the
+    /// lamps and openings of the nose and the tail far before them.
+    pub fn view_at(&self, n: [f32; 3], glass: bool, p: [f32; 3]) -> View {
+        let v = View::of(n, glass);
+        let end = match v {
+            View::Front => p[2] - self.lo[2],
+            View::Rear => self.hi[2] - p[2],
+            _ => return v,
+        };
+        let over_a_wheel = self
+            .wheels
+            .iter()
+            .any(|w| (p[2] - w[0]).abs() < w[2] * 1.4 && p[1] < w[1] + w[2] * 1.4);
+        if self.lines.is_some() && !glass && end > 0.35 && over_a_wheel {
+            View::Side
+        } else {
+            v
+        }
+    }
+
     /// Where the point `p` (model metres) of a face in `view` lies.
     pub fn uv(&self, view: View, p: [f32; 3]) -> [f32; 2] {
         let m = self.map(view);
@@ -1018,17 +1039,23 @@ impl Draw<'_> {
             let mut p = self.view(View::Side);
             let all = p.all();
             p.shade(all, |_, y| 0.78 + 0.22 * ((y - 0.3) / 0.5).clamp(0.0, 1.0));
-            // The cab door.
-            p.gap(&[
-                [a + 0.02, l.belt + 0.05],
-                [a, l.crease],
-                [a, 0.50],
+            // The cab door: down behind the windscreen's foot, back round
+            // the wheel's arch to the sill.
+            let (r, zc) = (l.arch + 0.05, -c);
+            let hub = s.wheels[0][1];
+            let mut door = vec![[zc - 0.02, l.belt + 0.02]];
+            for k in 0..=6 {
+                let t = std::f32::consts::FRAC_PI_2 * (1.0 - 0.94 * k as f32 / 6.0);
+                door.push([zc + r * t.cos(), hub + r * t.sin()]);
+            }
+            door.extend([
                 [a + 0.06, 0.40],
                 [b - 0.02, 0.40],
                 [b, 0.44],
                 [b, 2.27],
                 [l.roof[0] + 0.32, 2.27],
             ]);
+            p.gap(&door);
             // The load space: a rubbing strip, pressed panels.
             for r in [
                 [b + 0.10, 0.62, c - l.arch - 0.08, 0.73],
@@ -1892,6 +1919,22 @@ mod tests {
 
     /// The lines come from the shape: a car's front door ends at the pillar
     /// between its windows, and nothing is drawn as a frame on the glass.
+    #[test]
+    fn a_wheel_housing_shows_no_lamps() {
+        for s in sheets().iter().filter(|s| s.lines.is_some()) {
+            // The rear housing's wall looks forward like the bumper does.
+            let [z, y, r] = s
+                .wheels
+                .iter()
+                .copied()
+                .fold([0.0; 3], |a, w| if w[0] > a[0] { w } else { a });
+            let wall = [0.8, y, z + r * 1.1];
+            assert_eq!(s.view_at([0.0, 0.0, -1.0], false, wall), View::Side);
+            let bumper = [0.8, y, s.lo[2] + 0.1];
+            assert_eq!(s.view_at([0.0, 0.0, -1.0], false, bumper), View::Front);
+        }
+    }
+
     #[test]
     fn a_cars_door_gaps_are_at_its_pillar() {
         let sheets = sheets();

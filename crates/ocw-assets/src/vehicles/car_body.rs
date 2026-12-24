@@ -1012,34 +1012,29 @@ fn house(b: &mut Build, s: &BodySpec, d: &Detail) {
         return;
     }
     if s.spoiler {
-        // The roof's lip over the rear window: it goes on with the roof's
-        // line and falls back under its edge.
-        let z = h.back[1] - h.back_bow[1];
-        let w = h.w[1] * 0.94;
-        let (y, y1) = (roof(w, z - 0.04), roof(w, z + 0.10) - 0.018);
-        let (m, m1) = (roof(0.0, z - 0.04), roof(0.0, z + 0.10) - 0.018);
-        // Per side: over it, its edge, under it.
-        let (a, b0) = (v3(0.0, m + 0.004, z - 0.02), v3(0.0, m1 - 0.012, z + 0.235));
-        let (c, e) = (
-            v3(w, y + 0.004, z - 0.06),
-            v3(w * 0.97, y1 - 0.012, z + 0.155),
-        );
-        let down = |p: Vec3, by: f32| p - Vec3::Y * by;
-        both(b.root().slot("body"), [e, c, a, b0]);
-        both(
-            b.root().slot("body"),
-            [down(e, 0.028), e, b0, down(b0, 0.028)],
-        );
-        both(b.root().slot("body"), [down(c, 0.07), c, e, down(e, 0.028)]);
-        both(
-            b.root().slot("trim"),
+        // The roof's lip over the rear window: it leaves the roof at its last
+        // row, goes on with its fall and hangs back over the glass.
+        let at = |k: f32| {
+            let (x, z) = (k * h.w[1], h.back[1] - h.back_bow[1] * (k / 0.93).powi(2));
+            let e = z - 0.05;
+            let fall = (roof(x, e - 0.20) - roof(x, e)) / 0.20;
+            let reach = 0.21 - 0.05 * (k / 0.93).powi(2);
+            let tip = v3(x * 0.985, roof(x, e) - fall * reach - 0.006, e + reach);
             [
-                down(c, 0.07),
-                down(e, 0.028),
-                down(b0, 0.028),
-                down(a, 0.07),
-            ],
-        );
+                v3(x, roof(x, e), e),
+                tip,
+                tip - Vec3::Y * 0.028,
+                v3(x, roof(x, z) - 0.034, z),
+            ]
+        };
+        for w in d.screen.windows(2) {
+            let (p, q) = (at(w[0]), at(w[1]));
+            for (r, slot) in ["body", "body", "trim"].into_iter().enumerate() {
+                both(b.root().slot(slot), [p[r], p[r + 1], q[r + 1], q[r]]);
+            }
+        }
+        let e = at(d.screen[d.screen.len() - 1]);
+        both(b.root().slot("body"), [e[3], e[0], e[1], e[2]]);
     }
     if s.rails {
         // The rails on the roof: a bar on three feet.

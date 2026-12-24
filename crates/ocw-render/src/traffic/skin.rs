@@ -260,7 +260,7 @@ impl Builder {
                             (d.sheet, model)
                         };
                         let glass = matches!(role, Role::Glass | Role::Interior);
-                        let v = View::of(n.to_array(), glass);
+                        let v = s.view_at(n.to_array(), glass, q.to_array());
                         (s.layer, s.uv(v, q.to_array()))
                     }
                 }

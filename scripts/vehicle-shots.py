@@ -83,8 +83,9 @@ PLACES = [
     ("van-night", "A van at night with its lamps", LI, TOWN, ["traffic.demo van 9 --at 7", *VAN_REAR],
      NIGHT, CLEAR),
     ("car-front-night", "A car's head lamps at night", LI, TOWN, ["traffic.demo car 24", *FRONT], NIGHT, CLEAR),
-    ("car-far", "A car's second level of detail, 170 m away through a long lens", LI, TOWN,
-     ["traffic.demo car 23 --at 170", *look((2.6, 1.0, 1.7), (1.8, 170.0, 0.8), 5)], NOON, CLEAR),
+    # (The near model reaches 150 m; the camera at most 80 m from the rider.)
+    ("car-far", "A car's second level of detail, 157 m away through a long lens", LI, TOWN,
+     ["traffic.demo car 23 --at 78", *look((1.0, -79.0, 3.0), (3.0, 78.0, 0.8), 6)], NOON, CLEAR),
     ("car-sun", "A car in the sun", LI, TOWN, ["traffic.demo car 23", *FRONT], NOON, CLEAR),
     ("car-rear-sun", "A car from behind in the sun", LI, TOWN, ["traffic.demo car 7 --at 6", *REAR], NOON, CLEAR),
     ("van-sun", "A van in the sun", LI, TOWN,
