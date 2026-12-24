@@ -2,7 +2,7 @@
 # Two riders in their own cycling glasses (spec 14 Phase 4, 4C *Cycling
 # glasses*): ocw-server on this machine and two apps joined over QUIC, so
 # the second rider's pair, lens and frame colour come through the server.
-# A picture from the front and a short video; made-up riders. On marge or
+# A picture from the front; made-up riders. On marge or
 # leela (GPU), Wayland. Output: DIR (default test-output/glasses-two).
 set -u
 cd "$(dirname "$0")/.."
@@ -36,9 +36,9 @@ b=(--power 160 --at "1=character --body a --shape slim --face long --hair short-
 a=(--power 160 --at "1=character --body b --face oval --face-slider 1 --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses-frame #E53935"
    --at "1.2=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE"
    --at "1.4=workshop.buy glasses.shield-full.top"
-   --at "0.5=hud off" --at "0.5=hud.profile off" --at "6=camera.orbit 168 5 3.2")
-OCW_CONFIG_DIR=$work/b OCW_DATA_DIR=$work/b/data drive shot-wayland "$out/other.jpg" 90 -- "${join[@]}" "${b[@]}" &
+   --at "0.5=hud off" --at "0.5=hud.profile off" --at "6=camera.orbit 165 6 7")
+OCW_CONFIG_DIR=$work/b OCW_DATA_DIR=$work/b/data drive shot-wayland "$work/other.jpg" 90 -- "${join[@]}" "${b[@]}" &
 pids+=("$!")
 sleep 4
 OCW_CONFIG_DIR=$work/a OCW_DATA_DIR=$work/a/data drive shot-wayland "$out/two-riders.jpg" 25 -- "${join[@]}" "${a[@]}"
-grep -hE "console:|refus" "$out/two-riders.log" "$out/other.log" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | tail -20
+grep -hE "console:|refus" "$out/two-riders.log" "$work/other.log" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | tail -20

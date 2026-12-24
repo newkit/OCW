@@ -12086,7 +12086,7 @@ shot = 30
 
 # Cycling glasses (4C Cycling glasses): the seven pairs that cost hearts, each
 # on another made-up rider, and the same riders in the free sport wrap; the
-# picker with the prices; on the road. Written by scripts/glasses-scenes.py.
+# picker; on the road. Written by scripts/glasses-scenes.py.
 
 [[scene]]
 name = "glasses-budget-front"
@@ -12342,10 +12342,10 @@ pick = false
 
 [[scene]]
 name = "glasses-picker"
-description = "Cycling glasses (4C): the dressing room's glasses - Ada Rider, 150 hearts left: None, Sport wrap and Round free, the seven pairs with their prices, the retro shield focused"
+description = "Cycling glasses (4C): the dressing room's glasses - Ada Rider, None, Sport wrap and Round, then the seven pairs (all free here: the desktop's local ride is Training mode; the prices in hearts: make test-workshop-web), the retro shield focused"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
-at = ["1=hearts.grant -850", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "2.2=workshop open", "2.8=workshop.dress face glasses", "7=workshop right", "7.4=workshop right", "7.8=workshop right"]
+at = ["1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair ponytail --hair-colour auburn --skin 2 --lips rose --glasses 2", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "2.2=workshop open", "2.8=workshop.dress face glasses", "7=workshop right", "7.4=workshop right", "7.8=workshop right"]
 shot = 12
 pick = false
 

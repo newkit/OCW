@@ -3,8 +3,8 @@
 Phase 4, 4C Cycling glasses): seven made-up riders - women and men, skin
 tones, hair, helmets - each with one of the pairs that cost hearts, close
 up from the front, three-quarter and from the side; the same riders in the
-free sport wrap (the same places before); the dressing room's picker with
-the prices; two riders on the road and a short ride video."""
+free sport wrap (the same places before); the dressing room's picker
+and a short ride video."""
 
 R = [
     # pair id, key, name, kg, cm, bike, character, kit, parts, frame, text
@@ -78,7 +78,7 @@ DAY = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off"]
 print("""
 # Cycling glasses (4C Cycling glasses): the seven pairs that cost hearts, each
 # on another made-up rider, and the same riders in the free sport wrap; the
-# picker with the prices; on the road. Written by scripts/glasses-scenes.py.""")
+# picker; on the road. Written by scripts/glasses-scenes.py.""")
 for r in R:
     for v, yaw, pitch, vt in V:
         scene(f"glasses-{r[1]}-{v}", f"{r[2]}, {vt} - {r[-1]}", '"--bots", "0", "--power", "150"', r,
@@ -87,9 +87,9 @@ for r in R:
           '"--bots", "0", "--power", "150"', r,
           DAY + dressed(r, pair=False) + ["4=camera.closeup face 180 0 0.38"], "shot = 9\npick = false")
 r = R[0]
-scene("glasses-picker", f"the dressing room's glasses - {r[2]}, 150 hearts left: None, Sport wrap and Round free, the seven pairs with their prices, the retro shield focused",
+scene("glasses-picker", f"the dressing room's glasses - {r[2]}, None, Sport wrap and Round, then the seven pairs (all free here: the desktop's local ride is Training mode; the prices in hearts: make test-workshop-web), the retro shield focused",
       '"--bots", "0", "--power", "0"', r,
-      dressed(r, pair=False, hearts=-850) + ["2.2=workshop open", "2.8=workshop.dress face glasses", "7=workshop right", "7.4=workshop right", "7.8=workshop right"],
+      dressed(r, pair=False) + ["2.2=workshop open", "2.8=workshop.dress face glasses", "7=workshop right", "7.4=workshop right", "7.8=workshop right"],
       "shot = 12\npick = false")
 r = R[4]
 scene("glasses-picker-worn", f"the dressing room's glasses - {r[2]} wears the twin-lens half frame, owned and marked",
