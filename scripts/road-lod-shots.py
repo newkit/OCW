@@ -123,7 +123,8 @@ def run(a, s, name, video, args):
     os.makedirs(data)
     with open(os.path.join(cfg, "riders.toml"), "w") as f:
         f.write(riders_toml(s["rider"]))
-    env = dict(os.environ, OCW_CONFIG_DIR=cfg, OCW_DATA_DIR=data, OCW_APP=a.app, OCW_SIZE=a.size,
+    env = dict(os.environ, OCW_CONFIG_DIR=cfg, OCW_DATA_DIR=data,
+               OCW_ACTIVITIES_DIR=os.path.join(work, "Activities", "OCW"), OCW_APP=a.app, OCW_SIZE=a.size,
                OCW_AUDIO="off", OCW_FPS="0")
     env.setdefault("OCW_SHOT_TIMEOUT", "900")  # --frames on three presets takes over 5 minutes
     out = os.path.join(a.out, name)
