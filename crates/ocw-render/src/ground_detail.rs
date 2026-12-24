@@ -229,12 +229,6 @@ impl Kind {
         }
     }
 
-    /// How far it may hang over a road's edge (m): soft plants a hand, a
-    /// rock not at all.
-    fn overhang(self) -> f32 {
-        if self == Kind::Rock { 0.0 } else { 0.2 }
-    }
-
     /// Size range (m: the radius of stones and patches, the height of
     /// plants, the length of twigs and leaves).
     fn size(self) -> (f32, f32) {
@@ -762,6 +756,14 @@ pub struct Params {
     pub standing: bool,
 }
 
+/// What stands up keeps this far off a road beyond its own reach (m): in a
+/// bend and at an end the road is drawn a little wider than its line's
+/// half width.
+const ROAD_SLACK_M: f64 = 0.15;
+/// … and off a road up to this far under its ground (m): the headroom in a
+/// tunnel and a big rock's own height.
+const ROAD_UNDER_M: f64 = 6.0;
+
 impl Params {
     pub const FULL: Params = Params {
         density: 1.0,
@@ -1052,11 +1054,17 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                             // the height of its own ground: the verge of an
                             // upper road runs down to the road beside it
                             // (spec 4.8.6 *Rule: nothing obstructs the road*).
-                            let over = f64::from(kind.reach(size) - kind.overhang());
+                            let over = f64::from(kind.reach(size)) + ROAD_SLACK_M;
                             if kind.reach(size) > 0.0
                                 && ctx.roads.is_some_and(|r| {
-                                    r.carriageway_hit([x, z], over, y - 4.5, y + 1.0, &|_| false)
-                                        .is_some()
+                                    r.carriageway_hit(
+                                        [x, z],
+                                        over,
+                                        y - ROAD_UNDER_M,
+                                        y + 1.0,
+                                        &|_| false,
+                                    )
+                                    .is_some()
                                 })
                             {
                                 continue;

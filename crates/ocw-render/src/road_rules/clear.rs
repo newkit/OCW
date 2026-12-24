@@ -57,7 +57,12 @@ pub const IN_TUNNEL: &str = "clear.in_tunnel";
 pub const LAMP: &str = "clear.lamp";
 pub const POST: &str = "clear.post";
 pub const LINE: &str = "clear.line";
+/// The verge's rocks.
 pub const DETAIL: &str = "clear.detail";
+/// The verge's shrubs, ferns, tufts and stalks. They keep off the roads'
+/// lines and junction surfaces like the rocks; where a corner is drawn
+/// rounded, wider than its line, a leaf may still hang over it.
+pub const VERGE: &str = "clear.verge";
 pub const PLANT: &str = "clear.plant";
 pub const DRESS: &str = "clear.dress";
 /// A wall or verge in the room a road gave up for it
@@ -68,9 +73,9 @@ pub const NARROWED: &str = "clear.narrowed";
 pub const VEHICLE: &str = "clear.vehicle";
 
 /// Every class, in the report's order.
-pub const KEYS: [&str; 14] = [
-    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, IN_TUNNEL, LAMP, POST, LINE, DETAIL, PLANT, DRESS,
-    NARROWED, VEHICLE,
+pub const KEYS: [&str; 15] = [
+    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, IN_TUNNEL, LAMP, POST, LINE, DETAIL, VERGE, PLANT,
+    DRESS, NARROWED, VEHICLE,
 ];
 
 /// The profile starts this far above the drawn surface (m; as the
@@ -879,7 +884,12 @@ pub(crate) fn clear(
         let (solid, _) = crate::ground_detail::meshes(std::slice::from_ref(b), Vec3::ZERO);
         p.mesh(&solid, Vec3::ZERO, FOOT_M, &mut one);
         let name = format!("{} {:.2} m big", b.kind.name(), b.size);
-        report(DETAIL, key, one, &|_| name.clone(), out);
+        let class = if b.kind == crate::ground_detail::Kind::Rock {
+            DETAIL
+        } else {
+            VERGE
+        };
+        report(class, key, one, &|_| name.clone(), out);
     }
 
     // The plants' feet (their crowns over the lanes: `plants-check`); the

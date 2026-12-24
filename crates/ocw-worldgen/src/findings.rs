@@ -197,6 +197,7 @@ pub const CLEAR_OPEN: &[(&str, &str)] = &[
     ("clear.post", "4.8.6 stage 5 (posts, hedges, lamps)"),
     ("clear.line", "4.8.6 stage 5 (posts, hedges, lamps)"),
     ("clear.lamp", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.verge", "4.8.6 stage 5 (posts, hedges, lamps)"),
     ("clear.narrowed", "4.8.6 stage 6 (ways too close together)"),
     ("clear.vehicle", "4.8.6 Q3 (parked vehicles)"),
 ];
