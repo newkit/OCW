@@ -19,6 +19,11 @@ use crate::world_globals::WithGlobals;
 /// The base's colours and picture in the world's light.
 pub type TunnelLitMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<TunnelLit>>;
 
+/// So much lower than itself a place takes its light where its vertex
+/// colour's alpha is 0 (m; 1: at its own height): the top of a gallery's
+/// wall, which the light above the roof would reach.
+pub const LOWER_M: f32 = 2.0;
+
 /// Nothing of its own but the mountains' shadow.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct TunnelLit {
@@ -69,6 +74,8 @@ mod tests {
         let s = include_str!("tunnel_lit.wesl");
         let cell = GridSpec::DESKTOP.cells[0];
         assert!(s.contains(&format!("const HALF_CELL_M: f32 = {:.1};", 0.5 * cell)));
+        assert!(s.contains(&format!("const LOWER_M: f32 = {:.1};", super::LOWER_M)));
+        assert_eq!(super::LOWER_M, cell);
         assert!(s.contains("terrain_shadow::lit_in_sun(pbr_input, sun, light)"));
         for i in 0..40 {
             let ceiling = 5.2 + i as f32 * 0.05;

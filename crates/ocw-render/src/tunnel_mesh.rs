@@ -888,8 +888,15 @@ fn gallery_segment(
             [b.s as f32 / tm, (h0 + l0) / tm],
             [b.s as f32 / tm, (h1 + l1) / tm],
         ];
-        let (x, y) = (scale(ca, f), scale(cb, f));
-        bl.quad(v, uv, [x, x, y, y]);
+        // The wall's top takes its light from lower down, not through the
+        // roof ([`crate::tunnel_material::LOWER_M`]).
+        let wall = l0 == l1 && h0.min(h1) < roof;
+        let lit = |c: [f32; 4], h: f32| {
+            let low = wall && h == roof;
+            let c = scale(c, f);
+            [c[0], c[1], c[2], if low { 0.0 } else { 1.0 }]
+        };
+        bl.quad(v, uv, [lit(ca, h0), lit(ca, h1), lit(cb, h0), lit(cb, h1)]);
     };
     // The hill-side wall (inner face) and the slab: underside, edge, top.
     let wall = sg * half;
@@ -1634,6 +1641,30 @@ mod tests {
             .sum::<f64>()
             / px.len() as f64;
         assert!(var.sqrt() > 4.0, "{}", var.sqrt());
+    }
+
+    /// The hill-side wall says how much lower its light is taken: nothing at
+    /// its foot, all at its top; nothing else does.
+    #[test]
+    fn a_gallerys_wall_takes_its_light_from_below_the_roof() {
+        for hill_right in [true, false] {
+            let secs = [Section {
+                from: 0.0,
+                to: 100.0,
+                kind: SectionKind::Gallery { hill_right },
+            }];
+            let lit = tunnel_meshes(&axis(100.0), &secs, 9).lit;
+            let low: Vec<_> = (lit.positions.iter().zip(&lit.normals).zip(&lit.colors))
+                .filter(|(_, c)| c[3] < 1.0)
+                .collect();
+            assert!(!low.is_empty());
+            for ((p, n), c) in low {
+                assert_eq!(c[3], 0.0);
+                assert!((p[1] - 100.0 - GALLERY_ROOF_M as f32).abs() < 1e-3, "{p:?}");
+                assert!(n[2].abs() > 0.99, "upright: {n:?}");
+                assert_eq!(p[2] > 0.0, hill_right);
+            }
+        }
     }
 
     /// The pipeline warm-up's specimen has the lit parts' vertex layout.
