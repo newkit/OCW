@@ -670,7 +670,7 @@ pub(crate) fn clear(
 
     // The plants' feet (their crowns over the lanes: `plants-check`); the
     // trees OSM maps stand where they are mapped.
-    let mut hits = Vec::new();
+    let mut hits: BTreeMap<&str, Vec<Hit>> = BTreeMap::new();
     for (t, _) in ocw_world::road_clear::tile_all(pkg, key)
         .into_iter()
         .filter(|(t, mapped)| !mapped && t.shape.height_m > f64::from(FOOT_M))
@@ -681,10 +681,13 @@ pub(crate) fn clear(
             t.foot[2] as f32,
         );
         if let Some((on, up)) = p.holds(q, FOOT_M) {
-            hits.push(Hit { at: q, up, on });
+            let l = hits.entry(t.source.label()).or_default();
+            l.push(Hit { at: q, up, on });
         }
     }
-    report(PLANT, key, hits, &plain("plant"), out);
+    for (source, hits) in hits {
+        report(PLANT, key, hits, &plain(source), out);
+    }
 
     report(
         DRESS,

@@ -181,18 +181,22 @@ fn road_rule(
 /// decided 2026-12-24; `ocw_render::road_rules::clear`) that are listed
 /// only, with the stage they wait for; every other one fails the build.
 pub const CLEAR_OPEN: &[(&str, &str)] = &[
-    ("clear.terrain", "counted first"),
-    ("clear.water", "counted first"),
-    ("clear.building", "counted first"),
-    ("clear.bridge", "counted first"),
-    ("clear.tunnel", "counted first"),
-    ("clear.lamp", "counted first"),
-    ("clear.post", "counted first"),
-    ("clear.line", "counted first"),
-    ("clear.detail", "counted first"),
-    ("clear.plant", "counted first"),
-    ("clear.dress", "counted first"),
-    ("clear.vehicle", "counted first"),
+    ("clear.building", "4.8.13 (buildings in the road, stage 2)"),
+    ("clear.water", "4.8.6 stage 3 (water and terrain)"),
+    ("clear.terrain", "4.8.6 stage 3 (water and terrain)"),
+    ("clear.dress", "4.8.6 stage 4 (own verges, tubes, railings)"),
+    (
+        "clear.tunnel",
+        "4.8.6 stage 4 (own verges, tubes, railings)",
+    ),
+    (
+        "clear.bridge",
+        "4.8.6 stage 4 (own verges, tubes, railings)",
+    ),
+    ("clear.post", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.line", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.lamp", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.vehicle", "4.8.6 Q3 (parked vehicles)"),
 ];
 
 /// The class of a lint check key, `None` for keys that are no finding
@@ -872,7 +876,7 @@ pub fn accept(
 
 /// Every class name with its class (for [`accept`]).
 const KEYS: [&str; 61] = [
-    "clear.water",
+    "clear.detail",
     "plants.on_road",
     "walls.on_road",
     "passage.closed",
