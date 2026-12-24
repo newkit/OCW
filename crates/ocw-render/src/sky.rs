@@ -1121,6 +1121,25 @@ pub fn daylight_at_rider(view: Option<&RideView>, tunnels: Option<&crate::tunnel
     }
 }
 
+/// [`daylight_at_rider`] of every rider (the tunnels are known on the
+/// local rider's track: for the riders on it, the others are outside).
+pub fn daylight_at_riders<'a>(
+    view: &'a RideView,
+    tunnels: Option<&'a crate::tunnel::Tunnels>,
+) -> impl Iterator<Item = (ocw_core::RiderId, f32)> + 'a {
+    let local_track = view
+        .local()
+        .map(|l| view.track(l.id) as *const dyn ocw_world::Track);
+    view.riders.iter().map(move |r| {
+        let same = local_track.is_some_and(|t| std::ptr::addr_eq(t, view.track(r.id) as *const _));
+        let daylight = match tunnels {
+            Some(t) if same => crate::tunnel::daylight_share(&t.stretches, r.state.distance),
+            _ => 1.0,
+        };
+        (r.id, daylight)
+    })
+}
+
 /// The glow materials of the lamps, by colour and kind.
 #[derive(Default)]
 struct GlowMaterials(std::collections::HashMap<([u32; 3], GlowKind), Handle<StandardMaterial>>);
@@ -1180,22 +1199,10 @@ fn bike_lamps(
     let on_of: HashMap<ocw_core::RiderId, bool> = view
         .as_ref()
         .map(|v| {
-            let local_track = v
-                .local()
-                .map(|l| v.track(l.id) as *const dyn ocw_world::Track);
-            v.riders
-                .iter()
-                .map(|r| {
-                    let same = local_track
-                        .is_some_and(|t| std::ptr::addr_eq(t, v.track(r.id) as *const _));
-                    let daylight = match tunnels.as_deref() {
-                        Some(t) if same => {
-                            crate::tunnel::daylight_share(&t.stretches, r.state.distance)
-                        }
-                        _ => 1.0,
-                    };
+            daylight_at_riders(v, tunnels.as_deref())
+                .map(|(id, daylight)| {
                     (
-                        r.id,
+                        id,
                         rider_lamps_on(settings.lights, light.as_ref(), daylight),
                     )
                 })

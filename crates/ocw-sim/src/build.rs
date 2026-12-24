@@ -73,11 +73,11 @@ pub const KIT_AERO_RANGE: i32 = 4;
 /// The rider's kit slots (spec §14 Phase 4, 4C): apparel catalogue parts.
 /// Body, skin, face and hair are free choices of the look and never change
 /// the physics; nor do the glasses (looks only, weight not counted).
-pub const KIT_SLOTS: [&str; 8] = [
-    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses",
+pub const KIT_SLOTS: [&str; 9] = [
+    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses", "lens",
 ];
 /// The kit slots whose real weights count (spec 4C: light shoes, light
-/// helmets); clothing, gloves, caps and glasses are comfort items without effect.
+/// helmets); clothing, gloves, caps, glasses and lenses are comfort items without effect.
 pub const KIT_WEIGHT_SLOTS: [&str; 2] = ["shoes", "helmet"];
 
 /// Largest speed difference of a build against its profile on flat asphalt
@@ -1217,8 +1217,8 @@ mod tests {
         // + the "newk it" frameset (v7.15) + the folding bike's 10 base
         // parts (v7.17) + the two free hats, the red fedora and the
         // Christmas hat, + the free glasses and the seven cycling glasses
-        // (4C *Cycling glasses*).
-        assert_eq!(table.parts().len(), 140);
+        // (4C *Cycling glasses*) + their free and the self-tinting lens.
+        assert_eq!(table.parts().len(), 142);
         for profile in ProfileId::ALL {
             for slot in table.slots() {
                 assert!(table.base(slot, profile).is_some(), "{slot} {profile:?}");
@@ -1680,10 +1680,10 @@ aero = -9
         let ids: Vec<String> = t()
             .parts()
             .iter()
-            .filter(|p| p.slot == "glasses")
+            .filter(|p| p.slot == "glasses" || p.slot == "lens")
             .map(|p| p.id.clone())
             .collect();
-        assert_eq!(ids.len(), 8);
+        assert_eq!(ids.len(), 10);
         for id in &ids {
             the_hat_changes_nothing(id);
         }

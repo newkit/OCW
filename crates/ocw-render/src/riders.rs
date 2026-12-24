@@ -46,7 +46,13 @@ impl Plugin for RidersPlugin {
             .init_resource::<RiderBudget>()
             .add_systems(
                 PostUpdate,
-                (sync_riders, ghost_casts_no_shadow, animate, lod_shadows)
+                (
+                    sync_riders,
+                    ghost_casts_no_shadow,
+                    animate,
+                    lod_shadows,
+                    crate::lens::tint_lenses,
+                )
                     .chain()
                     .before(TransformSystems::Propagate),
             );
@@ -436,6 +442,10 @@ pub struct AvatarColours {
     /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
+    /// The self-tinting lens (4C) instead, if worn.
+    pub self_tint: Option<gear::LensTint>,
+    /// How much of the open sky the glasses reflect (0 in a tunnel).
+    pub open_sky: f32,
     /// The cycling glasses' frame (4C; `None`: the pair's own).
     pub glasses_frame: Option<Color>,
     /// How far the hair thins (4N Q36 (c): the hairline as drawn,
@@ -570,6 +580,8 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
             .validated()
             .lens
             .map(|c| (rgb(c), ocw_core::character::lens_mirrored(c))),
+        self_tint: None,
+        open_sky: 1.0,
         glasses_frame: character.validated().glasses_frame.map(rgb),
         hairline: character.hairline_shown().thinning(),
         gloved_tips: false,
@@ -1827,7 +1839,19 @@ fn spawn_model(
                 ChildOf(e),
             ));
             match material(&m.name, &node.name, m.color, is_far) {
-                PartMaterial::Gear(h) => part.insert(MeshMaterial3d(h)),
+                PartMaterial::Gear(h) => {
+                    if let Some(avatar) = owner
+                        && gear::is_lens(&m.name, &node.name)
+                    {
+                        part.insert(crate::lens::GlassesLens {
+                            avatar,
+                            slot: m.name.clone(),
+                            node: node.name.clone(),
+                            model_color: m.color,
+                        });
+                    }
+                    part.insert(MeshMaterial3d(h))
+                }
                 PartMaterial::Plain(h) => {
                     let rear = m.name == "light_rear";
                     if let Some(avatar) = owner
@@ -1863,6 +1887,8 @@ fn spawn_avatar(
     let mut colours = avatar_colours(id, is_local, built.look.as_ref());
     colours.kit.name = built.name;
     colours.gloved_tips = ocw_assets::rider::hand::covers_fingertips(&built.kit);
+    // Dark until `crate::lens` knows the light where the rider is.
+    colours.self_tint = crate::lens::worn(&built.kit).then_some(gear::LensTint::Level(1.0));
     if tier == AvatarTier::Cheap {
         return spawn_cheap(
             commands, lib, meshes, materials, id, is_local, built, &colours, transform,
@@ -1905,6 +1931,12 @@ fn spawn_avatar(
         .id();
     if let Some(m) = &fitted {
         commands.entity(root).insert(AvatarModel(m.clone()));
+    }
+    // Whose glasses mirror the sky and tint with the light (4C).
+    if !ghost {
+        commands
+            .entity(root)
+            .insert(crate::lens::LensColours(colours));
     }
     let sway = commands
         .spawn((Transform::default(), Visibility::default(), ChildOf(root)))
@@ -1990,7 +2022,7 @@ fn spawn_avatar(
         &hand_hidden,
         None,
         Some(&character),
-        None,
+        (!ghost).then_some(root),
         |slot, node, c, is_far| lib.material(materials, slot, node, c, &colours, ghost, is_far),
     );
     // The body height: the whole rider scaled about the hips.
@@ -2461,7 +2493,7 @@ pub fn show_hands(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ocw_world::Route;
 
     use super::*;
@@ -3027,7 +3059,7 @@ mod tests {
         assert_eq!(counts(&mut app), before);
     }
 
-    fn rider(id: u32, bike: ProfileId, is_local: bool) -> crate::RiderView {
+    pub(crate) fn rider(id: u32, bike: ProfileId, is_local: bool) -> crate::RiderView {
         crate::RiderView {
             id: RiderId(id),
             name: format!("r{id}"),
@@ -3055,7 +3087,7 @@ mod tests {
     }
 
     /// A headless app with the riders plugin and a fixed 20 ms time step.
-    fn app(view: RideView) -> App {
+    pub(crate) fn app(view: RideView) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()

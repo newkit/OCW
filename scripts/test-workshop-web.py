@@ -59,6 +59,8 @@ LOOKS = {
 # A pair every signed-out rider can pay after the other purchases: part id
 # and price (assets/parts.toml).
 GLASSES = ("glasses.budget.entry", 40)
+# The self-tinting lens for them.
+LENS = ("lens.self-tinting.mid", 30)
 
 
 def in_venv():
@@ -234,6 +236,19 @@ def main():
               GLASSES[0] in (s["wallet"].get("kit") or []) and s["wallet"]["balance"] == before - GLASSES[1],
               f"{before} → {s['wallet']} log {s.get('log', [])[-4:]}")
         shot(pg, gpu, "glasses-bought", f"The entry-level shield bought for {GLASSES[1]} hearts, marked as equipped (the retro shield still previewed): {look['rider']}")
+        # The self-tinting lens (4C): its page with the price, bought if the
+        # balance allows it, the lens clear and dark on the rider.
+        console(pg, "workshop.dress face lens", 3000)
+        console(pg, "workshop right", 1200)
+        shot(pg, gpu, "lens", f"The dressing room's lens page: the self-tinting lens for {LENS[1]} hearts, half clear and half dark in its tile: {look['rider']}")
+        before = state(pg)["wallet"]["balance"]
+        s = console(pg, f"workshop.buy {LENS[0]}", 2500)
+        owned = LENS[0] in (s["wallet"].get("kit") or [])
+        paid = before - s["wallet"]["balance"]
+        check(f"{gpu}: signed out, the self-tinting lens costs {LENS[1]} hearts",
+              (owned and paid == LENS[1]) if before >= LENS[1] else (not owned and paid == 0),
+              f"{before} → {s['wallet']} log {s.get('log', [])[-4:]}")
+        shot(pg, gpu, "lens-2", "The same page some seconds later: the lens on the rider at another point of its way")
         # The page again: everything kept in the browser's storage.
         pg.reload()
         t = wait(pg, lambda t: t.get("open") and t.get("wallet"))

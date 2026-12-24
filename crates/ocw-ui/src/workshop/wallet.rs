@@ -2312,6 +2312,34 @@ mod tests {
         );
     }
 
+    /// The self-tinting lens (4C): 30 hearts once, then on every pair –
+    /// changing the glasses keeps it in –, and off to the fixed colours
+    /// and on again for nothing; a workshop saved before it existed has
+    /// the fixed lens.
+    #[test]
+    fn the_self_tinting_lens_is_bought_once_for_every_pair() {
+        use ocw_core::glasses::{LENS_BASE_PART, SELF_TINTING_PART};
+        let mut w = wallet();
+        let start = w.balance("Ann");
+        let lens = |w: &Wallet| {
+            let g = w.get("Ann").unwrap();
+            g.kit_on(cat(), Slot::Lens).unwrap().id.clone()
+        };
+        assert_eq!(lens(&w), LENS_BASE_PART);
+        let r = w.buy(cat(), "Ann", "road", SELF_TINTING_PART).unwrap();
+        assert_eq!((r.paid, w.balance("Ann")), (30, start - 30));
+        for pair in ["glasses.budget.entry", "glasses.casual.mid"] {
+            w.buy(cat(), "Ann", "road", pair).unwrap();
+            assert_eq!(lens(&w), SELF_TINTING_PART, "{pair}");
+        }
+        let paid = w.balance("Ann");
+        w.unequip("Ann", "road", Slot::Lens).unwrap();
+        assert_eq!(lens(&w), LENS_BASE_PART);
+        w.equip(cat(), "Ann", "road", r.item).unwrap();
+        assert_eq!(lens(&w), SELF_TINTING_PART);
+        assert_eq!(w.balance("Ann"), paid, "bought once");
+    }
+
     /// The Christmas hat (spec 4C *Free kit items*): free like the red
     /// fedora – taken for 0 ♥, worn in place of the fedora, both kept.
     #[test]

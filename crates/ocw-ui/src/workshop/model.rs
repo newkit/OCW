@@ -569,7 +569,7 @@ impl Workshop {
                         | C::Eyeliner
                         | C::Fringe
                         | C::HairTie
-                )
+                ) | MirrorSlot::Kit(Slot::Lens)
             )
     }
 
@@ -698,6 +698,15 @@ impl Workshop {
                 (!p.is_base()).then(|| (s, p.model.clone()))
             })
             .collect();
+        // A fixed lens chosen on the colour row: without the self-tinting
+        // one, which it replaces (4C).
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.character == Some(picker::CharSlot::Glasses) && p.on_swatches())
+        {
+            kit.retain(|(s, _)| *s != Slot::Lens);
+        }
         if let Some(row) = row {
             if let Kind::Free(f) = row.kind {
                 character = f.apply(character);
@@ -708,6 +717,14 @@ impl Workshop {
             } else if let Some(part) = row.part.as_deref().and_then(|id| ctx.cat.get(id))
                 && part.slot.is_kit()
             {
+                // A lens is shown in glasses: the sport wrap for a rider
+                // without any.
+                if part.slot == Slot::Lens
+                    && character.glasses == 0
+                    && !kit.iter().any(|(s, _)| *s == Slot::Glasses)
+                {
+                    character.glasses = 1;
+                }
                 kit.retain(|(s, _)| *s != part.slot);
                 if !part.is_base() {
                     kit.push((part.slot, part.model.clone()));
@@ -2476,7 +2493,7 @@ pub(crate) mod tests {
                         | picker::CharSlot::Eyeliner
                         | picker::CharSlot::Fringe
                         | picker::CharSlot::HairTie
-                )
+                ) | MirrorSlot::Kit(Slot::Lens)
             );
             assert_eq!(w.helmet_off(), bare, "{slot:?}");
             world.step(&mut w, &[Act::Confirm]);
@@ -2484,7 +2501,7 @@ pub(crate) mod tests {
             assert_eq!(w.helmet_off(), bare, "{slot:?} picker");
             let face = matches!(
                 slot,
-                MirrorSlot::Kit(Slot::Helmet | Slot::Cap)
+                MirrorSlot::Kit(Slot::Helmet | Slot::Cap | Slot::Lens)
                     | MirrorSlot::Char(
                         picker::CharSlot::Glasses
                             | picker::CharSlot::GlassesFrame
@@ -2606,6 +2623,11 @@ pub(crate) mod tests {
         );
         for (i, s) in Section::Character.slots().iter().enumerate() {
             world.step(&mut w, &[Act::Tab(i)]);
+            // (The self-tinting lens is bought: a kit slot, last.)
+            if *s == MirrorSlot::Kit(Slot::Lens) {
+                assert_eq!(w.picker.as_ref().unwrap().slot, Slot::Lens);
+                continue;
+            }
             let MirrorSlot::Char(c) = s else {
                 panic!("{s:?}")
             };
