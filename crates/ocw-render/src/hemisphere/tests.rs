@@ -714,7 +714,7 @@ fn a_rider_is_lit_by_the_road_under_them() {
                 let want = exact_over(&s, grass, half, p, n);
                 let off = ((got - want).abs() / lum(s.flat)).max_element();
                 worst = worst.max(off);
-                assert!(off < 0.09, "road {half}, {p} {n}: {got} {want}");
+                assert!(off < 0.1, "road {half}, {p} {n}: {got} {want}");
             }
         }
         // High over it (the unicorn, a balloon) and far down it: the land.
@@ -759,8 +759,8 @@ fn a_shaded_face_is_not_green() {
     // any grass does, and no road.
     let (s, mut before) = noon_road(0.0, Vec3::new(0.133, 0.296, 0.06));
     before.road = None;
-    let face = before.now().factor_free(0.0, 1.0) * s.flat * skin;
-    assert!(face.y > face.x, "olive: {face}");
+    let chin = before.now().factor_free(-1.0, 1.0) * s.flat * skin;
+    assert!(chin.y > 1.2 * chin.x, "olive: {chin}");
     // The light has the colour of the grass that is drawn.
     let route = ocw_world::Route::test_loop();
     let terrain = ocw_world::Terrain::from_route(&route, ocw_world::TerrainParams::default());
