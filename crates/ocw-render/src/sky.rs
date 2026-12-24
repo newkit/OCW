@@ -426,7 +426,9 @@ pub(crate) fn apply_sky(
     let ambient_now = (light.ambient + moonlight.ambient) * diffuse;
     if let Some(mut a) = ambient {
         let brightness = ambient_now + flash * crate::weather::FLASH_AMBIENT;
-        let color = linear(ambient_rgb);
+        // No alpha: the ride's ambient light, which the sky and the ground
+        // share out (`pbr_ambient.wesl`); other scenes' own light stays flat.
+        let color = linear(ambient_rgb).with_alpha(0.0);
         if a.brightness != brightness || a.color != color {
             a.brightness = brightness;
             a.color = color;

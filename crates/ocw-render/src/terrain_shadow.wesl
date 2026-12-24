@@ -19,6 +19,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, calculate_diffuse_color, calculate_F0_dielectric},
     pbr_lighting as lighting,
     pbr_lighting::{LAYER_BASE, LAYER_CLEARCOAT},
+    pbr_ambient,
     mesh_view_bindings as view_bindings,
     mesh_view_types,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
@@ -193,6 +194,7 @@ fn lit(pbr: PbrInput) -> vec4<f32> {
 fn lit_in_sun(pbr: PbrInput, v: f32, light: vec3<f32>) -> vec4<f32> {
     var input = pbr;
     input.diffuse_occlusion = input.diffuse_occlusion * light;
+    pbr_ambient::sky_light_is_in();
     let n = view_bindings::lights.n_directional_lights;
     var casts = false;
     if n > 0u {

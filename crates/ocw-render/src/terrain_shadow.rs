@@ -237,12 +237,80 @@ impl TerrainShadowMap {
     }
 }
 
+/// Nodes per side of a [`ShadowWindow`] (`pbr_ambient.wesl`).
+pub const WINDOW_NODES: usize = 7;
+
+/// The shadow lines around the rider, for the materials without the texture
+/// ([`crate::hemisphere::scene_globals`]): three cells to each side, 150 m
+/// (300 m in the browser). On the texture's own nodes, so the same point gets the
+/// same answer; beyond them the nearest node counts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowWindow {
+    /// The first node in the drawn metres (x, z).
+    pub origin: Vec2,
+    pub cell_m: f32,
+    /// Height of the line and the penumbra's half height (m), row by row.
+    pub nodes: [[f32; 2]; WINDOW_NODES * WINDOW_NODES],
+}
+
+impl ShadowWindow {
+    /// The nodes of `lines` around `p`; `frame`: the drawn metres → the
+    /// lines' own.
+    pub fn around(lines: &ShadowLines, frame: &ocw_world::world_set::Frame, p: [f64; 2]) -> Self {
+        let half = (WINDOW_NODES / 2) as f64;
+        let c = lines.cell_m;
+        let q = frame.apply(p);
+        let node = [0, 1].map(|a| lines.origin[a] + ((q[a] - lines.origin[a]) / c).round() * c);
+        let mid = frame.inverse().apply(node);
+        let from = [mid[0] - half * c, mid[1] - half * c];
+        // Beyond the world nothing shades (`terrain_sun`).
+        let open = [-1.0e5, ocw_world::terrain_shadow::MIN_SOFT_M as f32];
+        Self {
+            origin: Vec2::new(from[0] as f32, from[1] as f32),
+            cell_m: c as f32,
+            nodes: std::array::from_fn(|n| {
+                let (i, k) = ((n % WINDOW_NODES) as f64, (n / WINDOW_NODES) as f64);
+                lines
+                    .at(frame.apply([from[0] + i * c, from[1] + k * c]))
+                    .unwrap_or(open)
+            }),
+        }
+    }
+
+    /// How much of the sun a point sees past the mountains (0 … 1;
+    /// `sun_past_mountains` in the shader).
+    pub fn sun(&self, p: Vec3) -> f32 {
+        let last = (WINDOW_NODES - 1) as f32;
+        let at = ((Vec2::new(p.x, p.z) - self.origin) / self.cell_m)
+            .clamp(Vec2::ZERO, Vec2::splat(last));
+        let i = at.as_uvec2().min(UVec2::splat(WINDOW_NODES as u32 - 2));
+        let t = at - i.as_vec2();
+        let node = |x: u32, z: u32| {
+            Vec2::from(self.nodes[(i.y + z) as usize * WINDOW_NODES + (i.x + x) as usize])
+        };
+        let a = node(0, 0).lerp(node(1, 0), t.x);
+        let b = node(0, 1).lerp(node(1, 1), t.x);
+        let line = a.lerp(b, t.y);
+        ocw_world::terrain_shadow::visibility(p.y, line.x, line.y)
+    }
+}
+
+impl TerrainShadowMap {
+    /// The shown lines around `p` (drawn metres); `None`: nothing shades.
+    pub fn window(&self, p: [f64; 2]) -> Option<ShadowWindow> {
+        let lines = self.lines.as_deref()?;
+        (self.uniform.params.x > 0.5).then(|| ShadowWindow::around(lines, &self.shown_frame, p))
+    }
+}
+
 pub struct TerrainShadowPlugin;
 
 impl Plugin for TerrainShadowPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "terrain_shadow.wesl");
         crate::wet::register(app);
+        // `lit` tells Bevy's ambient light that it has the sky's already.
+        crate::hemisphere::replace_bevys_ambient_light(app);
         app.init_resource::<TerrainShadowMap>()
             .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(Update, update_map)
@@ -256,7 +324,7 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
                     sync::<crate::water::WaterExtension>,
-                    share_uniform,
+                    (share_uniform, crate::hemisphere::share).chain(),
                 )
                     // The texture (its bind groups) and its transform (in
                     // the globals) must change in the same frame: the

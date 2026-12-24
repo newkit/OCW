@@ -1,0 +1,93 @@
+// Bevy 0.20.1's `bevy_pbr/render/pbr_ambient.wesl` (MIT OR Apache-2.0) with
+// the hemisphere sky light (spec 4.6.7 *Riders, vehicles and everything with
+// Bevy's own material*; `hemisphere` in Rust): Bevy adds the flat ambient
+// light of `lights.ambient_color` to every material here, so here everything
+// that does not go through `terrain_shadow::lit` – riders, bikes, vehicles,
+// animals, aircraft, signs – gets the light of the sky above and the ground
+// below. The values are the world globals' (`hemisphere::scene_globals`), in
+// the globals every view binds: no material has a binding or a pipeline more.
+
+import package::render::{
+    pbr_lighting::{EnvBRDFApprox, F_AB},
+    mesh_view_bindings::{globals, lights},
+};
+
+// `ocw_world::terrain_shadow::{MIN_SOFT_M, BIAS_M}`.
+const MIN_SOFT_M: f32 = 3.0;
+const BIAS_M: f32 = 3.0;
+// `terrain_shadow::WINDOW_NODES`: nodes per side.
+const WINDOW_NODES: i32 = 7;
+
+// The caller has the hemisphere light in the occlusion already.
+var<private> has_sky_light: bool = false;
+
+// Called by `terrain_shadow::lit` before Bevy's lighting: the world's own
+// materials take it by themselves (their undersides shade the ground,
+// `OWN_SHADE`, and wet surfaces need it too).
+fn sky_light_is_in() {
+    has_sky_light = true;
+}
+
+// A node of the mountains' shadow around the rider: the height above which
+// a point is in the sun, and the penumbra's half height (m).
+fn shadow_node(i: i32, k: i32) -> vec2<f32> {
+    let n = k * WINDOW_NODES + i;
+    let two = globals.scene[4 + n / 2];
+    return select(two.xy, two.zw, (n & 1) == 1);
+}
+
+// How much of the sun a point sees past the mountains (0 … 1), as
+// `terrain_shadow::terrain_sun`, from the nodes around the rider
+// (`scene[3]`: the first one's x, z, 1 / their distance, 1 on); beyond them
+// the nearest one counts.
+fn sun_past_mountains(p: vec3<f32>) -> f32 {
+    let w = globals.scene[3];
+    if w.w < 0.5 {
+        return 1.0;
+    }
+    let last = f32(WINDOW_NODES - 1);
+    let at = clamp((p.xz - w.xy) * w.z, vec2<f32>(0.0), vec2<f32>(last));
+    let i = min(vec2<i32>(at), vec2<i32>(WINDOW_NODES - 2));
+    let t = at - vec2<f32>(i);
+    let a = mix(shadow_node(i.x, i.y), shadow_node(i.x + 1, i.y), t.x);
+    let b = mix(shadow_node(i.x, i.y + 1), shadow_node(i.x + 1, i.y + 1), t.x);
+    let line = mix(a, b, t.y);
+    let soft = max(line.y, MIN_SOFT_M);
+    return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);
+}
+
+// How much of the flat ambient light a small free thing gets, by colour
+// (`Hemisphere::factor_free`). Only in the ride's views: their ambient light
+// has no alpha (`sky::apply_sky`); the workshop, the portraits, the globe
+// and the Studio's models have an ambient light of their own and keep it.
+fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    if has_sky_light || globals.scene[0].w < 0.5 || lights.ambient_color.a > 0.0 {
+        return vec3<f32>(1.0);
+    }
+    let below = globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p);
+    return mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
+}
+
+/// A precomputed `NdotV` is provided because it is computed regardless,
+/// but `world_normal` and the view vector `V` are provided separately for more advanced uses.
+fn ambient_light(
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    V: vec3<f32>,
+    NdotV: f32,
+    diffuse_color: vec3<f32>,
+    specular_color: vec3<f32>,
+    perceptual_roughness: f32,
+    occlusion: vec3<f32>,
+) -> vec3<f32> {
+    let diffuse_ambient = EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));
+    let specular_ambient = EnvBRDFApprox(specular_color, F_AB(perceptual_roughness, NdotV));
+
+    // No real world material has specular values under 0.02, so we use this range as a
+    // "pre-baked specular occlusion" that extinguishes the fresnel term, for artistic control.
+    // See: https://google.github.io/filament/Filament.md.html#specularocclusion
+    let specular_occlusion = saturate(dot(specular_color, vec3(50.0 * 0.33)));
+
+    let light = lights.ambient_color.rgb * sky_light(world_normal, world_position.xyz);
+    return (diffuse_ambient + specular_ambient * specular_occlusion) * light * occlusion;
+}

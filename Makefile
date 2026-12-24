@@ -699,7 +699,7 @@ test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SC
 test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255), also through every tonemapper and grade of the fitter; writes $(HDR_SHOT_OUT)
 	mkdir -p $(HDR_SHOT_OUT)
 	python3 scripts/colour_fit.py test-table $(HDR_SHOT_OUT)/table.ktx2
-	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) OCW_HDR_TABLE=$(abspath $(HDR_SHOT_OUT))/table.ktx2 $(CARGO) test -p ocw-render --test hdr_shot_gpu --test colour_look_gpu -- --ignored --test-threads=1
+	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) OCW_HDR_TABLE=$(abspath $(HDR_SHOT_OUT))/table.ktx2 $(CARGO) test -p ocw-render --test hdr_shot_gpu --test colour_look_gpu --test sky_light_gpu -- --ignored --test-threads=1
 	python3 scripts/hdr_shot.py compare $(HDR_SHOT_OUT)/synthetic.ocwhdr
 	python3 scripts/hdr_shot.py compare-all --table BlenderFilmic=$(HDR_SHOT_OUT)/table.ktx2 $(HDR_SHOT_OUT)/chart-*.ocwhdr
 
