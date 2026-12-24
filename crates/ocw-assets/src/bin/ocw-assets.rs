@@ -15,6 +15,8 @@
 //! ocw-assets materials fetch [--manifest assets/materials.toml] [--out assets/materials]
 //! ocw-assets materials validate [--manifest assets/materials.toml] [DIR]
 //! ocw-assets materials credits [--manifest assets/materials.toml]
+//! ocw-assets materials relief [--manifest assets/materials.toml]
+//! ocw-assets materials domes DIR
 //! ocw-assets materials workshop-floor [--manifest assets/materials.toml] [--out artwork/textures]
 //! ocw-assets parts validate [--file assets/parts.toml] [--sources assets/parts-sources.toml]
 //! ocw-assets parts reprice [--file assets/parts.toml] [--sources assets/parts-sources.toml]
@@ -744,6 +746,21 @@ enum MaterialsCmd {
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
     },
+    /// Which way every source's relief goes (`ocw_assets::relief`): how well
+    /// its green goes up the picture, and its hollows are the dark places.
+    Relief {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
+        #[arg(long)]
+        cache: Option<PathBuf>,
+    },
+    /// Turn a COPY of a library folder into a test of the shaders: every
+    /// material one even colour with round domes for a relief. Run the app
+    /// with OCW_MATERIALS=DIR and a low sun: each dome must be bright on the
+    /// sun's side.
+    Domes { dir: PathBuf },
     /// Pictures of the shutters and front doors for review
     /// (`ocw_assets::joinery`), in some houses' colours.
     Joinery {
@@ -970,6 +987,12 @@ fn read_manifest(
     })
 }
 
+/// `ocw-assets materials domes`.
+fn domes(dir: &std::path::Path) -> Result<usize, String> {
+    let lib = ocw_assets::materials::load_library(dir).map_err(|e| e.join("\n"))?;
+    ocw_assets::relief::dome_library(&lib.manifest, dir)
+}
+
 fn materials(cmd: MaterialsCmd) -> ExitCode {
     use ocw_assets::materials;
     match cmd {
@@ -1157,6 +1180,38 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                 }
             }
         }
+        MaterialsCmd::Relief {
+            manifest,
+            plants,
+            cache,
+        } => {
+            let (mut m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
+                (Ok(m), Ok(p)) => (m, p),
+                (Err(c), _) | (_, Err(c)) => return c,
+            };
+            m.materials.extend(plants.materials());
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            match ocw_assets::relief::report(&m, &cache) {
+                Ok(table) => {
+                    print!("{table}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        MaterialsCmd::Domes { dir } => match domes(&dir) {
+            Ok(n) => {
+                println!("{n} materials of {} are domes now", dir.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         MaterialsCmd::Joinery { out } => match joinery(&out) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

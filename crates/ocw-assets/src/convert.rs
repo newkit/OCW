@@ -4,7 +4,8 @@
 //! - `<id>.albedo.ktx2`: BC7 sRGB, albedo in RGB (ambient occlusion baked
 //!   in, softened), roughness in alpha;
 //! - `<id>.normal.ktx2`: BC5, the tangent-space normal's x and y (OpenGL
-//!   convention: +y = up in the image); z is rebuilt in the shader.
+//!   convention: +y = up in the image, [`crate::relief`] refuses any other;
+//!   the shaders' `maps::lean`); z is rebuilt in the shader.
 //!
 //! Both at [`SIZE`] (the library's texture size) with a full mip chain (albedo averaged in linear light,
 //! normals renormalised per level). BC5 comes from `texpresso` (pure Rust,

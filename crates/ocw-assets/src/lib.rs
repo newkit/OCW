@@ -69,6 +69,8 @@ pub mod pose;
 pub mod posters;
 pub mod props;
 pub mod pylon;
+#[cfg(feature = "tools")]
+pub mod relief;
 pub mod rider;
 pub mod rider_split;
 pub mod slots;

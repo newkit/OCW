@@ -230,7 +230,7 @@ fn fragment(
             let flip = vec2<f32>(1.0, -1.0);
             let uv = in.uv * flip;
             let a = textureSampleGrad(bark_albedo, bark_sampler, uv, slot, duv1 * flip, duv2 * flip);
-            let xy = maps::normal_xy(textureSampleGrad(bark_normal, bark_sampler, uv, slot, duv1 * flip, duv2 * flip));
+            let xy = maps::lean(textureSampleGrad(bark_normal, bark_sampler, uv, slot, duv1 * flip, duv2 * flip));
             let t = 1.0 - smoothstep(mode.y, mode.z, away);
             let n = normalize(pbr_input.N);
             // (Flat towards the trunk's outline: a relief seen along the
@@ -241,7 +241,8 @@ fn fragment(
             let detail = clamp(c.rgb * part * bark::foot(layer, in.uv.y, part.g), vec3<f32>(0.0), vec3<f32>(1.0));
             pbr_input.material.base_color = vec4<f32>(mix(c.rgb, detail, t), c.a);
             pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.7, 1.0, a.a), t);
-            pbr_input.N = bark::relief(n, xy * mode.w * t * face, dp1, dp2, duv1, duv2);
+            let grow = maps::along(n, dp1, dp2, duv1 * flip, duv2 * flip);
+            pbr_input.N = normalize(n + grow * (xy * mode.w * t * face));
         }
     }
     // The water film on the leaves (`wet::lit`).
@@ -288,7 +289,8 @@ fn fragment(
                 pbr_input.N = normalize(n + terrain_shadow::pattern_back3(lean));
             } else {
                 colour *= max(mix(1.0, a.r / l.y, t), 0.0);
-                pbr_input.N = bark::relief(n, xy, dp1, dp2, duv1, duv2);
+                // (The pattern leans right and up, as these coordinates grow.)
+                pbr_input.N = normalize(n + maps::along(n, dp1, dp2, duv1, duv2) * xy);
             }
             rough = mix(rough, mix(crown::DRY_ROUGH, 1.0, a.a), min(t, 1.0));
         }

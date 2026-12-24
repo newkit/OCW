@@ -829,21 +829,16 @@ fn fragment(
     if kind == 4u && abs(u) - half < look.crossing_colour.w {
         lay = 6u;
     }
-    // Cotangent frame: T along +u (across), B along +v (along the road).
-    let dp2perp = cross(dp2, geo_n);
-    let dp1perp = cross(geo_n, dp1);
-    var T = dp2perp * duv1.x + dp1perp * duv2.x;
-    var B = dp2perp * duv1.y + dp1perp * duv2.y;
-    let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
-    T = T * inv;
-    B = B * inv;
+    // T towards +u (across), B towards +v (along the road).
+    let strip = maps::along(geo_n, dp1, dp2, duv1, duv2);
+    let T = strip[0];
+    let B = strip[1];
     if look.mode.x > 0.5 && kind != 5u && dist < look.mode.z {
         let s = look.sizes[lay / 4u][lay % 4u];
         let uv = in.uv / s;
         let a = textureSampleGrad(albedo_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s);
-        let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s));
-        // GL normal maps: green up = image up = -v.
-        let nw = normalize(geo_n + look.mode.w * (T * nt.x - B * nt.y));
+        let nt = maps::lean(textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s));
+        let nw = normalize(geo_n + look.mode.w * (strip * nt));
         let t = smoothstep(look.mode.y, look.mode.z, dist);
         albedo = mix(a.rgb * look.tints[lay].rgb, albedo, t);
         rough = mix(clamp(a.a, 0.3, 1.0), rough, t);
@@ -932,8 +927,9 @@ fn fragment(
         let d = (abs(u) - 0.8) / 0.28;
         let g = exp(-d * d) * wear;
         albedo = albedo * (1.0 - 0.18 * loose.y * g) * (1.0 + 0.08 * loose.y * (1.0 - g));
+        // Hollows: their sides lean towards the middle.
         let tilt = loose.y * 0.6 * (2.0 * d * g) * sign(u);
-        N = normalize(N + T * tilt);
+        N = normalize(N - T * tilt);
     }
     // Tracks: grass between the wheel ruts.
     if kind == 0u && ((extra >> 4u) & 1u) == 1u {

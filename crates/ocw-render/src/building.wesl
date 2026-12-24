@@ -205,11 +205,11 @@ fn fragment(
             uv = laid.uv;
         }
         var a = textureSampleGrad(albedo_array, array_sampler, uv, i32(layer), g1, g2);
-        var nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2));
+        var nt = maps::lean(textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2));
         if is_structure {
             if laid.other > 0.2 {
                 let a2 = textureSampleGrad(albedo_array, array_sampler, laid.uv2, i32(layer), g1, g2);
-                let n2 = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, laid.uv2, i32(layer), g1, g2));
+                let n2 = maps::lean(textureSampleGrad(normal_array, array_sampler, laid.uv2, i32(layer), g1, g2));
                 let k = structure::border(laid.other, a.g, a2.g);
                 a = mix(a, a2, k);
                 nt = mix(nt, n2, k);
@@ -223,16 +223,8 @@ fn fragment(
         let t = smoothstep(look.mode.y, look.mode.z, dist);
         albedo = mix(tinted, tone, t);
         rough = mix(clamp(a.a, 0.35, 1.0), rough, t);
-        // Cotangent frame: T along +u, B along +v (up the wall or slope).
-        let dp2perp = cross(dp2, n);
-        let dp1perp = cross(n, dp1);
-        var tt = dp2perp * duv1.x + dp1perp * duv2.x;
-        var bb = dp2perp * duv1.y + dp1perp * duv2.y;
-        let inv = inverseSqrt(max(max(dot(tt, tt), dot(bb, bb)), 1e-12));
-        tt = tt * inv;
-        bb = bb * inv;
-        // GL normal maps: green up = image up = +v here (up the wall).
-        let nw = normalize(n + look.mode.w * (tt * nt.x + bb * nt.y));
+        // (The gradients the picture is read with.)
+        let nw = normalize(n + look.mode.w * (maps::along(n, dp1, dp2, g1, g2) * nt));
         n = normalize(mix(nw, n, t));
     }
 
@@ -334,7 +326,7 @@ fn fragment(
                 let g1 = duv1 * leaf.scale;
                 let g2 = duv2 * leaf.scale;
                 let texel = textureSampleGrad(albedo_array, array_sampler, leaf.place, sheet, g1, g2);
-                let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, leaf.place, sheet, g1, g2));
+                let nt = maps::lean(textureSampleGrad(normal_array, array_sampler, leaf.place, sheet, g1, g2));
                 var bare = 0.0;
                 if leaf.door > 0u {
                     bare = look.door_bare[(leaf.door - 1u) / 4u][(leaf.door - 1u) % 4u];
@@ -345,8 +337,8 @@ fn fragment(
                 pane_share = max(pane_share, c.bare * k);
                 // A wall with windows stands upright and its u runs along
                 // cross(normal, up) (a test of `houses`): no derivatives.
-                let x = nt.x * sign(leaf.scale.x);
-                n = normalize(n + look.mode.w * k * vec3<f32>(-wall_n.z * x, nt.y, wall_n.x * x));
+                let l = nt * sign(leaf.scale);
+                n = normalize(n + look.mode.w * k * vec3<f32>(-wall_n.z * l.x, l.y, wall_n.x * l.x));
             }
         }
     }
