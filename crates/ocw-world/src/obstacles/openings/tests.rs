@@ -335,18 +335,20 @@ fn a_gate_beside_a_gate_way() {
 /// both walls keep their length.
 #[test]
 fn a_gate_at_a_paths_edge_closes_the_path() {
+    // As stored there: the path 1.8 m wide, the walls' ends 1.97 m apart.
     let walls = [
         line(ObstacleKind::Wall, &[[20.0, 100.0], [50.0, 100.0]]),
-        line(ObstacleKind::Wall, &[[52.4, 100.3], [90.0, 100.3]]),
+        line(ObstacleKind::Wall, &[[51.97, 100.0], [90.0, 100.0]]),
     ];
     let road = PointObstacle {
-        flags: ROAD_BARRIER,
+        flags: ROAD_BARRIER | ON_ROAD,
+        width_m: 1.8,
         ..gate(50.1, 100.0, 0.3)
     };
     let r = holds(&world(&[road], &walls));
     let t = &r.tiles[&T0];
     assert_eq!(t.lines, walls);
-    assert!((t.points[0].width_m - 2.419).abs() < 0.01);
+    assert!((t.points[0].width_m - 1.97).abs() < 0.01);
     ends_meet(&r, 2);
     // Off the road it opens the wall it stands in, as everywhere.
     let r = holds(&world(&[gate(50.1, 100.0, 0.3)], &walls));

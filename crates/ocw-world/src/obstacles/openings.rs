@@ -794,7 +794,7 @@ impl Barriers {
         let want = g.width.min(2.0 * g.max_half);
         let mut r = want / 2.0;
         let most = (r * BEND_GROW).min(g.max_half);
-        let near = self.near(g.c, g.c, most.max(g.width / 2.0 + ROAD_ENDS_M), g.tile);
+        let near = self.near(g.c, g.c, most.max(g.width + ROAD_ENDS_M), g.tile);
         let (mut cuts, mut exits) = self.opening_at(g, &near, r);
         let mut feet = opposite(&exits, g.c);
         // At a bend the chord is shorter than the gate: a wider opening.
@@ -952,7 +952,8 @@ impl Barriers {
             .filter(|p| to_g(p) <= ON_LINE_M)
             .min_by(|a, b| to_g(a).total_cmp(&to_g(b)))?;
         let back = unit(sub(exit.1, own))?;
-        let reach = g.width / 2.0 + ROAD_ENDS_M;
+        // The whole road and the cut's margin on its far side.
+        let reach = g.width + ROAD_ENDS_M;
         near.iter()
             .filter(|&&l| l != exit.0 && self.lines[l].kind != ObstacleKind::GateLine)
             .flat_map(|&l| ends(l))
