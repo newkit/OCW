@@ -71,6 +71,7 @@ OCW_PACKAGE=ocw-studio .claude/skills/run-ocw/drive.sh video-wayland /tmp/glide.
 OCW_HDR=1 .claude/skills/run-ocw/drive.sh shot-wayland /tmp/ocw.png 8
 scripts/hdr_shot.py info /tmp/ocw.ocwhdr     # header and value range
 scripts/hdr_shot.py compare /tmp/ocw.ocwhdr  # emulated against the screenshot
+scripts/hdr_shot.py check /tmp/ocw.ocwhdr    # NaN or infinite pixels: count, place (a run with any fails)
 
 # Headless game server with test riders, simulated as fast as possible:
 .claude/skills/run-ocw/drive.sh server --bots 3 --seconds 10 --fast

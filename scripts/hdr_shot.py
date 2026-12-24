@@ -13,6 +13,10 @@
       --diff writes the differences × 64.
   hdr_shot.py compare-all [--table TONEMAPPER=FILE.ktx2] FILE.ocwhdr...
       The same for several captures, a line each.
+  hdr_shot.py check FILE.ocwhdr...
+      Pixels that are not a number or infinite: how many of each and where
+      (the picture's x,y from the top left). Exit 1 if there are any: one
+      such pixel spoils every mean, blur or fit over the picture.
 
 The emulator is an exact port of Bevy 0.20.1's tonemapping pass
 (`tonemapping_frag.wesl`, `tonemapping.wesl`): the whole `ColorGrading` (hue,
@@ -365,6 +369,43 @@ def compare(path, picture=None, luts=None, tables=None, ignore=()):
             "not_finite_pixels": lost}, made, shown
 
 
+def not_finite(rgba, places=8):
+    """The pixels of a capture whose light is NaN or infinite: None if there
+    are none, else their numbers, the rectangle they lie in (x, y, width,
+    height) and the first `places` of them (x, y)."""
+    rgb = rgba[..., :3]
+    y, x = np.nonzero(~np.isfinite(rgb).all(-1))
+    if not len(x):
+        return None
+    nan = np.isnan(rgb).any(-1)
+    return {
+        "pixels": len(x),
+        "nan": int(nan.sum()),
+        "infinite": int(len(x) - nan.sum()),
+        "box": [int(x.min()), int(y.min()), int(np.ptp(x)) + 1, int(np.ptp(y)) + 1],
+        "first": [[int(a), int(b)] for a, b in zip(x[:places], y[:places])],
+    }
+
+
+def check(files):
+    """Prints a line for every capture; the number of those with pixels that
+    are not finite."""
+    bad = 0
+    for f in files:
+        header, rgba = read(f)
+        lost = not_finite(rgba)
+        bad += lost is not None
+        if lost is None:
+            print(f"ok  {f}")
+            continue
+        x, y, w, h = lost["box"]
+        first = " ".join(f"{a},{b}" for a, b in lost["first"])
+        more = " ..." if lost["pixels"] > len(lost["first"]) else ""
+        print(f"BAD {f}: {lost['pixels']} of {header['width'] * header['height']} pixels are not finite "
+              f"({lost['nan']} NaN, {lost['infinite']} infinite), within {w}x{h} at {x},{y}: {first}{more}")
+    return bad
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="HDR captures (spec 11.4): read, emulate, compare")
     p.add_argument("--luts", metavar="DIR", help=f"Bevy's tables (default {LUTS})")
@@ -387,8 +428,11 @@ def main(argv=None):
     c.add_argument("--max", type=int, default=1)
     c.add_argument("--share", type=float, default=1.0)
     c.add_argument("--table", metavar="TONEMAPPER=FILE.ktx2", action="append", default=[], dest="tables")
+    sub.add_parser("check").add_argument("files", nargs="+")
     a = p.parse_args(argv)
 
+    if a.what == "check":
+        return 1 if check(a.files) else 0
     if a.what == "compare-all":
         bad = 0
         for f in a.files:
