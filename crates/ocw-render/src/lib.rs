@@ -12,6 +12,7 @@ pub mod access;
 pub mod aids_hud;
 pub mod aircraft;
 pub mod autoshot;
+pub mod bark;
 pub mod barrier_cut;
 pub mod bridges;
 pub mod building_material;
@@ -659,7 +660,7 @@ impl Plugin for OcwRenderPlugins {
         app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            see_through::SeeThroughPlugin,
+            (see_through::SeeThroughPlugin, bark::BarkPlugin),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,
