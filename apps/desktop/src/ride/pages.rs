@@ -4,6 +4,7 @@
 //! `ride.switch` / `ride.import-gpx` line; the menu pages them when they
 //! are many.
 
+use ocw_render::hud::Units;
 use std::path::PathBuf;
 
 use ocw_worldstore::discover::WorldEntry;
@@ -21,6 +22,8 @@ pub const SAVE_ROUTE_ROW: &str = "Save this route";
 /// switch or an import (not every frame).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalog {
+    /// The units of the lists' lengths.
+    pub units: Units,
     /// World → Change world (`ocw_worldstore::discover`).
     pub worlds: Vec<WorldEntry>,
     /// The streamed grid worlds this app knows (spec 4.7.4,
@@ -89,16 +92,27 @@ fn ask(label: impl Into<String>, value: impl Into<String>, line: String) -> Row 
     }
 }
 
+/// A setting's whole metres in the rider's units.
+fn metres(v: &str, units: Units) -> String {
+    v.parse::<f64>()
+        .map_or_else(|_| format!("{v} m"), |m| units.short_text(m))
+}
+
 /// Navi → GPX import's off-road rule (spec 2.7 Q3 (d)): two rows above
 /// the files, ← / → step `route.offroad_min_m` and `route.offroad_away_m`
 /// (the import matches with them and stores them with the route).
 pub fn off_road_rows(settings: &ocw_client::settings::Settings) -> Vec<Row> {
     use ocw_client::menu::pages::setting_row;
     use ocw_client::settings::{OFF_ROAD_AWAY, OFF_ROAD_MIN};
+    let units = settings
+        .get("display.units")
+        .ok()
+        .and_then(|v| v.to_string().parse::<Units>().ok())
+        .unwrap_or_default();
     let mut min = setting_row(settings, OFF_ROAD_MIN, "Off-road from");
-    min.value = min.value.map(|v| format!("{v} m of track"));
+    min.value = min.value.map(|v| format!("{} of track", metres(&v, units)));
     let mut away = setting_row(settings, OFF_ROAD_AWAY, "Away from roads");
-    away.value = away.value.map(|v| format!("{v} m"));
+    away.value = away.value.map(|v| metres(&v, units));
     vec![min, away]
 }
 
@@ -145,15 +159,15 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
             out.extend(
                 w.routes
                     .iter()
-                    .map(|r| ask(short(&r.name, 24), route_value(r), route(&r.name))),
+                    .map(|r| ask(short(&r.name, 24), route_value(r, c.units), route(&r.name))),
             );
             // The route library's (spec 2.7): kept ones ride at once, the
             // others are downloaded and checked when chosen.
-            out.extend(library_rows(&c.library_routes));
+            out.extend(library_rows(&c.library_routes, c.units));
             out.extend(c.user_routes.iter().map(|r| {
                 ask(
                     short(&r.name, 24),
-                    format!("{}, yours", km(r.length_m)),
+                    format!("{}, yours", km(r.length_m, c.units)),
                     route(&r.path.display().to_string()),
                 )
             }));
@@ -230,6 +244,7 @@ mod tests {
 
     fn catalog() -> Catalog {
         Catalog {
+            units: Default::default(),
             worlds: Vec::new(),
             grids: Vec::new(),
             current: None,

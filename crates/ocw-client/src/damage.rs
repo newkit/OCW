@@ -50,6 +50,8 @@ pub struct RecentHit {
 /// Damage state of the client.
 #[derive(Debug, Clone, Default)]
 pub struct DamageClient {
+    /// The units of the effects' lines.
+    pub units: ocw_render::hud::Units,
     on: bool,
     riders: BTreeMap<RiderId, Damage>,
     hit: Option<SeenHit>,
@@ -159,6 +161,7 @@ impl DamageClient {
                 bike: h.bike,
                 parts: h.parts,
             }),
+            self.units,
         ))
     }
 
@@ -295,20 +298,18 @@ pub fn rider_effect(d: &Damage) -> Option<String> {
 /// puncture: max 15 km/h, stop to repair", "drivetrain damaged: −4 %
 /// power", "handlebar bent: steering −20 %"; a part without an effect is
 /// named alone ("frame damaged").
-pub fn effect_labels(d: &Damage) -> Vec<String> {
+pub fn effect_labels(d: &Damage, units: ocw_render::hud::Units) -> Vec<String> {
     let mut out = Vec::new();
     let pct = |v: f64| (v * 100.0).round();
     let mending = matches!(d.stop, Some(s) if s.kind == StopKind::Puncture);
     for (i, wheel) in [Part::FrontWheel, Part::RearWheel].into_iter().enumerate() {
         let side = if i == 0 { "front" } else { "rear" };
         if d.flat[i] {
+            let (top, unit) = units.speed(damage::FLAT_MAX_MPS * 3.6);
             out.push(if mending {
                 format!("{side} puncture: mending")
             } else {
-                format!(
-                    "{side} puncture: max {:.0} km/h, stop to repair",
-                    damage::FLAT_MAX_MPS * 3.6
-                )
+                format!("{side} puncture: max {top:.0} {unit}, stop to repair")
             });
         }
         let c = d.part(wheel);
@@ -341,7 +342,11 @@ pub fn effect_labels(d: &Damage) -> Vec<String> {
 
 /// The widget of damage `d`; `hit`: the last hit, how long ago it was seen
 /// and what it took off.
-pub fn widget(d: &Damage, hit: Option<RecentHit>) -> DamageWidgetView {
+pub fn widget(
+    d: &Damage,
+    hit: Option<RecentHit>,
+    units: ocw_render::hud::Units,
+) -> DamageWidgetView {
     let recent = hit.filter(|h| (0.0..LOSS_S).contains(&h.age_s));
     let flash_at = |age: f64| {
         if age < FLASH_S {
@@ -406,7 +411,7 @@ pub fn widget(d: &Damage, hit: Option<RecentHit>) -> DamageWidgetView {
         rider_effect: rider_effect(d),
         parts,
         groups,
-        labels: effect_labels(d),
+        labels: effect_labels(d, units),
         loss: recent.and_then(|h| loss_text(h.rider, h.bike)),
         stop: d.stop_line(),
     }
@@ -738,7 +743,7 @@ mod tests {
         assert_eq!(state(&d, "Chain"), ("broken", Status::Critical));
         d.parts[Part::Cockpit.index()] = 0.7;
         assert_eq!(state(&d, "Bars"), ("damaged", Status::Warning));
-        let l = effect_labels(&d);
+        let l = effect_labels(&d, ocw_render::hud::Units::Metric);
         assert!(
             l.contains(&"rear puncture: max 15 km/h, stop to repair".into()),
             "{l:?}"
@@ -760,7 +765,10 @@ mod tests {
         assert!(l.contains(&"frame damaged".into()), "{l:?}");
         let mut dt = Damage::fresh();
         dt.parts[Part::Drivetrain.index()] = 0.5;
-        assert_eq!(effect_labels(&dt), ["drivetrain damaged: −6 % power"]);
+        assert_eq!(
+            effect_labels(&dt, ocw_render::hud::Units::Metric),
+            ["drivetrain damaged: −6 % power"]
+        );
         // The rider: no effect when bruised, the power loss when hurt or
         // injured, the limit after a medical stop.
         let mut r = Damage::fresh();

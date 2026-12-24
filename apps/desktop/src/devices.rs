@@ -43,6 +43,7 @@
 //! tests run the whole flow with a mock (and ANT+ with the simulated
 //! stick).
 
+use ocw_render::hud::Units;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -492,6 +493,8 @@ pub struct Devices {
     listed: Vec<Listed>,
     /// The latest messages for the Devices page.
     info: DevicesInfo,
+    /// The units of the readings on the device pages.
+    units: Units,
     /// The virtual trainer's power when it comes back.
     virtual_w: f64,
     /// Where the ANT+ network key is kept (`secrets.toml [ant]`).
@@ -543,6 +546,7 @@ impl Devices {
             })
             .collect();
         Self {
+            units: Units::default(),
             running: Mutex::new(Vec::new()),
             known,
             known_path,
@@ -1215,10 +1219,10 @@ impl Devices {
             parts.push(format!("{c:.0} rpm"));
         }
         if let Some(v) = r.wheel_rps {
-            parts.push(format!(
-                "{:.1} km/h",
-                ocw_devices::wheel_speed_mps(v, self.wheel_m) * 3.6
-            ));
+            let (speed, unit) = self
+                .units
+                .speed(ocw_devices::wheel_speed_mps(v, self.wheel_m) * 3.6);
+            parts.push(format!("{speed:.1} {unit}"));
         }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
@@ -1316,7 +1320,13 @@ fn poll_devices(
     mut console: ResMut<ConsoleState>,
     bridge: Option<ResMut<crate::bridge::Bridge>>,
     wheel_setting: Option<Res<ocw_ui::settings::UserSettings>>,
+    units: Option<Res<Units>>,
 ) {
+    if let Some(u) = units
+        && devices.units != *u
+    {
+        devices.units = *u;
+    }
     let mut events = Vec::new();
     for (i, r) in devices.running().iter().enumerate() {
         for e in r.handle.events.try_iter() {

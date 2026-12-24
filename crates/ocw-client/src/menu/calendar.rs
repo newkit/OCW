@@ -100,6 +100,8 @@ pub const STEP_MIN: i32 = 15;
 /// changes).
 #[derive(Debug, Clone, Default)]
 pub struct CalendarInfo {
+    /// The units of the snow line.
+    pub units: ocw_render::hud::Units,
     /// The world clock's local date and time of day (minutes).
     pub date: Option<Date>,
     pub minute: u16,
@@ -180,7 +182,7 @@ impl CalendarInfo {
             let day = model.day(f64::from(cal::day_of_year(d)));
             parts.push(match day.snow_line_m() {
                 Some(h) if h <= ocw_sky::season::MIN_ALT_M => "snow everywhere".into(),
-                Some(h) => format!("snow line {} m", thousands(h)),
+                Some(h) => format!("snow line {}", thousands(h, self.units)),
                 None => "no snow".into(),
             });
         }
@@ -191,13 +193,14 @@ impl CalendarInfo {
     }
 }
 
-/// "1,350".
-fn thousands(h: f64) -> String {
+/// "1,350 m" (or "4,430 ft").
+fn thousands(h: f64, units: ocw_render::hud::Units) -> String {
+    let (h, unit) = units.height(h);
     let n = (h / 10.0).round() as i64 * 10;
     if n.abs() >= 1000 {
-        format!("{},{:03}", n / 1000, (n % 1000).abs())
+        format!("{},{:03} {unit}", n / 1000, (n % 1000).abs())
     } else {
-        n.to_string()
+        format!("{n} {unit}")
     }
 }
 
@@ -620,7 +623,7 @@ pub fn season_rows(info: &CalendarInfo) -> Vec<Row> {
         .map(|s| {
             let d = y.season_date(s, today);
             let snow = match (&info.model, s) {
-                (Some(m), Season::Winter) if weak => winter_snow(m, d),
+                (Some(m), Season::Winter) if weak => winter_snow(m, d, info.units),
                 _ => None,
             };
             Row {
@@ -649,7 +652,7 @@ pub fn season_rows(info: &CalendarInfo) -> Vec<Row> {
 
 /// "snow above 3,450 m" on day `d` (the climatological snow line, below
 /// the highest summits of the worlds: 4,000 m), else `None`.
-fn winter_snow(model: &SeasonModel, d: Date) -> Option<String> {
+fn winter_snow(model: &SeasonModel, d: Date, units: ocw_render::hud::Units) -> Option<String> {
     let h = model
         .day(f64::from(cal::day_of_year(d)))
         .snow_line_m()
@@ -657,7 +660,7 @@ fn winter_snow(model: &SeasonModel, d: Date) -> Option<String> {
     Some(if h <= ocw_sky::season::MIN_ALT_M {
         "snow everywhere".into()
     } else {
-        format!("snow above {} m", thousands(h))
+        format!("snow above {}", thousands(h, units))
     })
 }
 
@@ -975,8 +978,8 @@ mod tests {
             zone.instant((2026, 3, 29), (2, 30, 0)).is_ok(),
             "the gap maps"
         );
-        assert_eq!(thousands(1349.0), "1,350");
-        assert_eq!(thousands(980.0), "980");
+        assert_eq!(thousands(1349.0, ocw_render::hud::Units::Metric), "1,350 m");
+        assert_eq!(thousands(980.0, ocw_render::hud::Units::Metric), "980 m");
     }
 
     /// The menu model on the calendar page: it opens on the day, the

@@ -36,7 +36,8 @@ fn refresh(world: &mut World) {
         if let Some(c) = client {
             rider_list::mark_no_data(&mut entries, &c.others_without_data_now());
         }
-        rider_list::rows(&entries, view.free_ride)
+        let units = world.get_resource::<ocw_render::hud::Units>();
+        rider_list::rows(&entries, view.free_ride, units.copied().unwrap_or_default())
     };
     let mut info = world.resource_mut::<RiderList>();
     if info.rows != rows {

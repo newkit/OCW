@@ -502,10 +502,12 @@ impl KeepRule {
 
     /// The note for a ride not kept: "Short ride – not saved (under 5 min
     /// and 1 km)."
-    pub fn short_note(&self) -> String {
+    pub fn short_note(&self, units: ocw_render::hud::Units) -> String {
         let min = self.min_duration_s / 60.0;
         let km = self.min_distance_m / 1000.0;
-        let distance = if self.min_distance_m >= 1000.0 {
+        let distance = if units == ocw_render::hud::Units::Imperial {
+            units.near_text(self.min_distance_m)
+        } else if self.min_distance_m >= 1000.0 {
             format!("{} km", trim(km))
         } else {
             format!("{} m", trim(self.min_distance_m))
@@ -986,7 +988,7 @@ mod tests {
         };
         assert!(only_time.keeps(10.0, 0.0), "0 m: nothing is under it");
         assert_eq!(
-            r.short_note(),
+            r.short_note(ocw_render::hud::Units::Metric),
             "Short ride – not saved (under 5 min and 1 km)."
         );
         assert_eq!(
@@ -994,7 +996,7 @@ mod tests {
                 min_duration_s: 90.0,
                 min_distance_m: 500.0
             }
-            .short_note(),
+            .short_note(ocw_render::hud::Units::Metric),
             "Short ride – not saved (under 1.5 min and 500 m)."
         );
     }
