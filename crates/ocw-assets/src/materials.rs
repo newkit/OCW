@@ -239,6 +239,14 @@ impl Material {
         self.archive.as_deref().unwrap_or(&f.file)
     }
 
+    /// Whether the relief that is too small to be seen from afar goes into
+    /// the roughness of the smaller levels (`convert::rough_levels`): the
+    /// ground, whose blades and pebbles shine one by one and whose slopes
+    /// do not. The roads, houses and fabrics keep their looks.
+    pub fn relief_in_roughness(&self) -> bool {
+        self.group == Group::Ground
+    }
+
     /// What the conversion depends on: a change re-converts the material.
     pub fn stamp(&self) -> String {
         let mut s = format!("converter {} size {}", CONVERTER_VERSION, TEXTURE_SIZE);
@@ -247,6 +255,9 @@ impl Material {
         }
         if let Some(by) = &self.own_work {
             s.push_str(&format!("\n{by}"));
+        }
+        if self.relief_in_roughness() {
+            s.push_str("\nrelief in the roughness 1");
         }
         s.push('\n');
         s
@@ -1087,6 +1098,20 @@ mod tests {
             ),
         ];
         assert_eq!(pins, want.map(|(r, h)| (r, h.to_owned())));
+    }
+
+    /// The ground's relief goes into its roughness from afar; the roads
+    /// (the worn asphalt stays as it is), houses and fabrics are not
+    /// converted again.
+    #[test]
+    fn only_the_ground_gets_rougher_from_afar() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap();
+        for x in &m.materials {
+            let ground = x.group == Group::Ground;
+            assert_eq!(x.relief_in_roughness(), ground, "{}", x.id);
+            assert_eq!(x.stamp().contains("relief in the roughness"), ground);
+        }
+        assert!(m.materials.iter().any(|x| x.relief_in_roughness()));
     }
 
     /// The rider and bike textures (Phase 8 T6) are pinned CC0 sources

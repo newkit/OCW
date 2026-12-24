@@ -373,7 +373,7 @@ mod build {
             for (fi, family) in families.iter().enumerate() {
                 for (si, px) in family.sizes().into_iter().enumerate() {
                     let (colour, normals) = pictures.at(px)?;
-                    let a = convert::encode_albedo(&colour, &m.id, *family)?;
+                    let a = fetch::encode_colour(m, &colour, &normals, *family)?;
                     let n = convert::encode_normal(&normals, &m.id, *family)?;
                     made.insert((m.id.clone(), fi, si, 0), a);
                     made.insert((m.id.clone(), fi, si, 1), n);

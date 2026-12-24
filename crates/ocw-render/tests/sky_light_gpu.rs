@@ -246,16 +246,28 @@ fn riders_and_cars_get_the_walls_light() {
     }
     let [ride, own] = c;
     println!("ride {ride:?}\nown {own:?}");
-    let h = app.world().resource::<HemisphereLight>().now();
+    let light = app.world().resource::<HemisphereLight>();
+    let (h, road) = (light.now(), light.road_now());
+    assert!(
+        road.half_m > 1.0,
+        "the route's road is under them: {road:?}"
+    );
+    // The squares' places: the road counts by the height over it.
+    let over = |k: usize, n: usize| {
+        let p = Vec3::new(n as f32 - 1.0, 1.5 - k as f32, 0.0);
+        h.factor_over(&road, p, NORMALS[n], 1.0)
+    };
     let wall = ride[0];
     assert!(wall[0].z > 1.05 * wall[0].x, "blue from above: {}", wall[0]);
     for (k, name) in MATERIALS.iter().enumerate().skip(1) {
-        // Up and sideways: the wall's light.
+        // Up: the wall's light.
         near(ride[k][0], wall[0], &format!("{name} up"));
-        near(ride[k][1], wall[1], &format!("{name} sideways"));
-        // Down: the twin's, without the shade an eave gives itself.
-        let down = ride[k][0] * h.factor_free(-1.0, 1.0) / h.factor_free(1.0, 1.0);
-        near(ride[k][2], down, &format!("{name} down"));
+        // Sideways and down: the twin's, with the road under it and without
+        // the shade an eave gives itself.
+        for (n, side) in [(1, "sideways"), (2, "down")] {
+            let want = ride[k][0] * over(k, n) / over(k, 0);
+            near(ride[k][n], want, &format!("{name} {side}"));
+        }
         // The workshop's camera: the same from everywhere, and white.
         for n in 1..3 {
             near(own[k][n], own[k][0], &format!("{name} in the workshop"));

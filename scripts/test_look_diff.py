@@ -317,6 +317,16 @@ class ShotList(unittest.TestCase):
         self.assertIn("--at", args)
         self.assertEqual(by["ride-bf"]["kinds"], ["video"])
 
+    def test_a_region_can_be_a_test_route(self):
+        import look_suite as ls  # noqa: PLC0415
+
+        data = ls.load(ls.ROOT / "scripts/ground-light-shots.toml")
+        by = {s["name"]: s["args"] for s in ls.all_scenes(data)}
+        face = by["hills-face-one"]
+        self.assertEqual(face[face.index("--route") + 1], "hills")
+        self.assertNotIn("--world", face)
+        self.assertIn("--world", by["meadow-one"])
+
     def test_noise_overrides_and_the_label_mask(self):
         import look_suite as ls  # noqa: PLC0415
 

@@ -221,18 +221,18 @@ fn the_ground_follows_the_rider_without_a_jump() {
         sources: Some(clear(30.0)),
         ..default()
     };
-    l.follow(MEADOW, [0.0, 0.0], 0.02);
+    l.follow(Some(MEADOW), None, [0.0, 0.0], 0.02);
     assert_eq!(l.ground, MEADOW, "the first place at once");
     let mut last = lum(l.now().factor(0.0, 1.0));
     let first = last;
     for i in 1..=400 {
-        l.follow(SNOW, [f64::from(i) * 0.2, 0.0], 0.02);
+        l.follow(Some(SNOW), None, [f64::from(i) * 0.2, 0.0], 0.02);
         let now = lum(l.now().factor(0.0, 1.0));
         assert!(now >= last && now - last < 0.03, "{i}: {last} {now}");
         last = now;
     }
     assert!(last > 1.5 * first, "{first} {last}");
-    l.follow(MEADOW, [5000.0, 0.0], 0.02);
+    l.follow(Some(MEADOW), None, [5000.0, 0.0], 0.02);
     assert_eq!(l.ground, MEADOW);
 }
 
@@ -465,7 +465,15 @@ fn the_globals_carry_the_light_and_the_nodes() {
         ..default()
     };
     let lamps = std::array::from_fn(|i| Vec4::splat(i as f32));
-    let g = scene_globals(&world, Some(&w), &grid, &lamps, FreeLight::Grid).0;
+    let road = RoadBelow {
+        at: Vec3::new(1.0, 2.0, 3.0),
+        dir: Vec2::X,
+        half_m: 3.5,
+        grade: 0.05,
+        ground: Vec3::splat(0.1),
+        sun: Vec3::splat(0.3),
+    };
+    let g = scene_globals(&world, Some(&w), &grid, &lamps, &road, FreeLight::Grid).0;
     assert_eq!(g[0], Vec4::new(0.9, 1.0, 1.2, 2.0));
     assert_eq!([g[1], g[2]], [world.ground_light, world.ground_sun]);
     assert_eq!(g[3], Vec4::new(3850.0, 850.0, 1.0 / 50.0, 1.0));
@@ -476,8 +484,10 @@ fn the_globals_carry_the_light_and_the_nodes() {
     }
     assert_eq!(g[GRID_AT..LAMPS_AT], grid.vectors());
     assert_eq!(g[LAMPS_AT..LAMPS_AT + lamps.len()], lamps);
+    assert_eq!(g[ROAD_AT..ROAD_AT + road::VECTORS], road.vectors());
     // No mountains: the sun is everywhere.
-    let off = scene_globals(&world, None, &grid, &lamps, FreeLight::Flat).0;
+    let none = RoadBelow::default();
+    let off = scene_globals(&world, None, &grid, &lamps, &none, FreeLight::Flat).0;
     assert_eq!([off[0].w, off[3].w], [0.0; 2]);
 }
 
@@ -500,7 +510,13 @@ fn the_ambient_shader_follows_the_twins() {
             "const MIN_SOFT_M: f32 = {:.1};",
             ocw_world::terrain_shadow::MIN_SOFT_M
         ),
-        "globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p)".into(),
+        "mix(globals.scene[1].rgb, globals.scene[ROAD].rgb, road)".into(),
+        "+ mix(globals.scene[2].rgb, globals.scene[ROAD + 1u].rgb, road) * sun_past_mountains(p);"
+            .into(),
+        format!("const ROAD: u32 = {ROAD_AT}u;"),
+        format!("const ROAD_NEAR_M: f32 = {:.1};", road::ALONG_M[0]),
+        format!("const ROAD_FAR_M: f32 = {:.1};", road::ALONG_M[1]),
+        format!("const ROAD_LEAST_M: f32 = {:.2};", road::LEAST_M),
         "var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
         format!(
             "if globals.scene[0].w > {}.5 {{",
@@ -516,7 +532,7 @@ fn the_ambient_shader_follows_the_twins() {
     }
     let nodes = crate::terrain_shadow::WINDOW_NODES.pow(2);
     assert!(4 + nodes.div_ceil(2) <= GRID_AT);
-    const { assert!(LAMPS_AT + tunnel_lamps::VECTORS <= SCENE_GLOBALS) };
+    const { assert!(ROAD_AT + road::VECTORS <= SCENE_GLOBALS) };
     let globals = include_str!("../../../../vendor/bevy_render/src/globals.wesl");
     assert!(globals.contains(&format!("scene: array<vec4<f32>, {SCENE_GLOBALS}>")));
     let world = include_str!("../terrain_shadow.wesl");
@@ -612,4 +628,195 @@ fn only_the_rides_ambient_light_is_shared_out() {
     let g = scene(&app);
     assert_eq!([g[0], g[2]], [Vec3::ONE.extend(2.0), Vec4::ZERO]);
     assert_eq!(g[1].truncate(), Vec3::ONE);
+}
+
+/// A road along x through the origin, `half_m` to each side, asphalt, and
+/// the open land beside it, at noon in June.
+fn noon_road(half_m: f32, land: Vec3) -> (Sources, HemisphereLight) {
+    let light = HemisphereLight {
+        sources: Some(clear(62.0)),
+        ground: Ground {
+            albedo: land,
+            trees: 0.0,
+        },
+        road: Some(Road {
+            at: Vec3::ZERO,
+            dir: Vec2::X,
+            grade: 0.0,
+            half_m,
+            albedo: Vec3::splat(0.04),
+        }),
+        ..default()
+    };
+    (clear(62.0), light)
+}
+
+/// What a white surface at `p` with the normal `n` gets of the sky and of
+/// the sunlit ground, added up over all directions.
+fn exact_over(s: &Sources, land: Vec3, half_m: f32, p: Vec3, n: Vec3) -> Vec3 {
+    let (rings, turns) = (400, 720);
+    let mut sum = Vec3::ZERO;
+    for i in 0..rings {
+        let y = -1.0 + (i as f32 + 0.5) * 2.0 / rings as f32;
+        for k in 0..turns {
+            let a = (k as f32 + 0.5) * std::f32::consts::TAU / turns as f32;
+            let r = (1.0 - y * y).sqrt();
+            let w = Vec3::new(r * a.cos(), y, r * a.sin());
+            let c = w.dot(n);
+            if c <= 0.0 {
+                continue;
+            }
+            let from = if y > 0.0 {
+                s.sky
+            } else {
+                let z = p.z - w.z * p.y / y;
+                let on_road = z.abs() < half_m;
+                (if on_road { Vec3::splat(0.04) } else { land }) * (s.sky + s.sun)
+            };
+            sum += from * c;
+        }
+    }
+    // The solid angle of a step over π.
+    sum * (4.0 / (rings * turns) as f32)
+}
+
+/// The road's share of the light from below against all directions added up:
+/// at a rider's chin, knee and pedal, in the middle and at the edge of the
+/// road, beside it and in the air.
+#[test]
+fn a_rider_is_lit_by_the_road_under_them() {
+    let grass = Ground::default().albedo;
+    let mut worst = 0.0f32;
+    for half in [1.5, 3.5] {
+        let (s, light) = noon_road(half, grass);
+        let (h, road) = (light.now(), light.road_now());
+        for (y, z) in [
+            (1.5, 0.0),
+            (0.5, 0.0),
+            (0.15, 0.5),
+            (1.5, half - 0.3),
+            (1.0, half + 1.5),
+            (40.0, 0.0),
+        ] {
+            let p = Vec3::new(4.0, y, z);
+            for n in [
+                Vec3::Y,
+                Vec3::NEG_Y,
+                Vec3::X,
+                Vec3::Z,
+                Vec3::NEG_Z,
+                Vec3::new(0.7, 0.0, 0.7),
+                Vec3::new(0.5, -0.7, 0.3),
+                Vec3::new(-0.4, -0.5, -0.6),
+            ] {
+                let n = n.normalize();
+                let got = h.factor_over(&road, p, n, 1.0) * s.flat;
+                let want = exact_over(&s, grass, half, p, n);
+                let off = ((got - want).abs() / lum(s.flat)).max_element();
+                worst = worst.max(off);
+                assert!(off < 0.09, "road {half}, {p} {n}: {got} {want}");
+            }
+        }
+        // High over it (the unicorn, a balloon) and far down it: the land.
+        assert!(road.share(Vec3::Y * 60.0, Vec3::NEG_Y) < 0.07);
+        assert_eq!(road.share(Vec3::new(61.0, 1.0, 0.0), Vec3::NEG_Y), 0.0);
+    }
+    println!("furthest from the exact light: {worst:.3} of the flat light");
+    // Up and down a hill the road is as near.
+    let hill = RoadBelow {
+        grade: 0.1,
+        half_m: 3.0,
+        dir: Vec2::X,
+        ..default()
+    };
+    let at = |x: f32, y: f32| hill.share(Vec3::new(x, y, 0.0), Vec3::NEG_Y);
+    assert!((at(20.0, 3.5) - at(0.0, 1.5)).abs() < 1e-4);
+}
+
+/// The fault of 2026-12-24: on a route without a world shaded faces were
+/// olive green. A shaded grey card on a road through grass stays grey within
+/// the green a lawn really gives, light skin stays redder than green, as
+/// under the exact light; also where the road is narrow and on bare grass.
+#[test]
+fn a_shaded_face_is_not_green() {
+    let grass = Ground::default().albedo;
+    let skin = Vec3::new(0.52, 0.32, 0.22);
+    for half in [0.0, 1.5, 3.5] {
+        let (s, light) = noon_road(half, grass);
+        let (h, road) = (light.now(), light.road_now());
+        for n in [Vec3::X, Vec3::Z, Vec3::NEG_Y, Vec3::new(0.6, -0.8, 0.0)] {
+            let card = h.factor_over(&road, Vec3::Y * 1.5, n, 1.0) * s.flat;
+            assert!(card.y < 1.55 * card.x, "{half} {n}: {card}");
+            let face = card * skin;
+            assert!(face.x > 1.05 * face.y, "{half} {n}: {face}");
+            // As green as the exact light makes it, no greener.
+            let want = exact_over(&s, grass, half, Vec3::Y * 1.5, n.normalize());
+            let (got, want) = (card.y / card.x, want.y / want.x);
+            assert!((got / want - 1.0).abs() < 0.06, "{half} {n}: {got} {want}");
+        }
+    }
+    // What was assumed: a third of the green light sent back, twice what
+    // any grass does, and no road.
+    let (s, mut before) = noon_road(0.0, Vec3::new(0.133, 0.296, 0.06));
+    before.road = None;
+    let face = before.now().factor_free(0.0, 1.0) * s.flat * skin;
+    assert!(face.y > face.x, "olive: {face}");
+    // The light has the colour of the grass that is drawn.
+    let route = ocw_world::Route::test_loop();
+    let terrain = ocw_world::Terrain::from_route(&route, ocw_world::TerrainParams::default());
+    let (min, max) = crate::route_bounds(&route);
+    let (_, middle) = crate::terrain::terrain_grids(&terrain, min, max);
+    assert_eq!(Vec3::from(middle.colors[0]), grass);
+}
+
+/// A shaded grey card and light skin 1.5 m over a road seven metres wide and
+/// over the open ground, on grass, red earth, sand and snow: as lit before
+/// (the land alone, on a route without a world the map's flat green), as lit
+/// now, and the exact light, in shares of the flat light (`--nocapture`).
+#[test]
+fn a_grey_card_over_grass_road_red_earth_and_snow() {
+    let skin = Vec3::new(0.52, 0.32, 0.22);
+    let grass = Ground::default().albedo;
+    let mut off = [0.0f32; 2];
+    for (name, was, land) in [
+        ("grass", Vec3::new(0.133, 0.296, 0.06), grass),
+        (
+            "red earth",
+            Vec3::new(0.25, 0.10, 0.05),
+            Vec3::new(0.25, 0.10, 0.05),
+        ),
+        (
+            "pale sand",
+            Vec3::new(0.42, 0.35, 0.25),
+            Vec3::new(0.42, 0.35, 0.25),
+        ),
+        (
+            "snow",
+            Vec3::new(0.80, 0.82, 0.85),
+            Vec3::new(0.80, 0.82, 0.85),
+        ),
+    ] {
+        for half in [0.0, 3.5] {
+            let (s, light) = noon_road(half, land);
+            let (_, old) = noon_road(0.0, was);
+            for (side, n) in [("side", Vec3::Z), ("down", Vec3::NEG_Y)] {
+                let p = Vec3::Y * 1.5;
+                let before = old.now().factor_free(n.y, 1.0);
+                let now = light.now().factor_over(&light.road_now(), p, n, 1.0);
+                let exact = exact_over(&s, land, half, p, n) / s.flat;
+                println!(
+                    "{name:9} road {:.0} m {side}: card {before:.2} -> {now:.2} (exact {exact:.2}); \
+                     skin {:.2} -> {:.2} (exact {:.2})",
+                    2.0 * half,
+                    before * s.flat / lum(s.flat) * skin,
+                    now * s.flat / lum(s.flat) * skin,
+                    exact * s.flat / lum(s.flat) * skin,
+                );
+                off[0] = off[0].max((before - exact).abs().max_element());
+                off[1] = off[1].max((now - exact).abs().max_element());
+            }
+        }
+    }
+    println!("furthest off: {:.2} -> {:.2}", off[0], off[1]);
+    assert!(off[1] < 0.12 && off[1] < 0.2 * off[0], "{off:?}");
 }
