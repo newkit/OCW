@@ -13,7 +13,7 @@
 //! and [`SIDE_M`] each side – is [`MIN_GAP_M`] or more below it
 //! ([`LowerWays::under`]). Whether the two ways are tagged (`tunnel`,
 //! `bridge`, `layer`) or not does not matter: the heights decide. Roads
-//! lying on each other with less between them are no passage (4.8.6 Q1).
+//! lying on each other with less between them are no passage (4.8.6 Q2).
 //!
 //! [`passages`] finds the stretches of the lower ways under an upper road:
 //! the axis there, for the walls beside the opening, the cut in the
@@ -454,7 +454,7 @@ impl LowerWays {
 
     /// Whether another road's carriageway, widened by `side`, lies over `p`
     /// between `low` and [`MIN_GAP_M`] above `y`: the two roads lie on each
-    /// other there, nothing can pass between them (4.8.6 Q1).
+    /// other there, nothing can pass between them (4.8.6 Q2).
     pub fn on_it(&self, p: [f64; 2], y: f64, low: f64, side: f64) -> bool {
         self.at(p, side)
             .any(|(_, h, _)| (low..MIN_GAP_M).contains(&(h - y)))

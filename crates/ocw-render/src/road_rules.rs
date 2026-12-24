@@ -2694,6 +2694,9 @@ pub fn zone_border(
 }
 
 #[cfg(test)]
+mod ledge_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

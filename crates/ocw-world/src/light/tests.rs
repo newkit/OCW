@@ -770,6 +770,44 @@ mod tiles {
         }
     }
 
+    /// Two roads beside each other at different heights (spec 4.8.6 *Rule:
+    /// the wall stands beside the lower road*): the light sees the wall
+    /// where it is drawn, beside the lower road's lanes and not in them.
+    #[test]
+    fn the_wall_between_two_roads_stands_beside_the_lower_one() {
+        use crate::junction::ledge::fixture::{LOWER, LOWER_Y, LOWER_Z, Shape, world};
+        let shape = Shape::default();
+        let p = world(&shape);
+        let g = p.graph.as_deref().unwrap();
+        let key = TileKey { x: 0, z: 0 };
+        let s = TileShapes::of(&p, key, Some(g), &LightLook::default()).unwrap();
+        let around = Around::new(&s, |_| None);
+        let mut m = LightMap::new(ORIGIN, SIZE as f32, Reach { far: 1, near: 2 });
+        let x = 450.0f32;
+        m.follow(Vec3::new(x, 0.0, LOWER_Z as f32));
+        assert!(m.put_far(key, Arc::new(around.far())));
+        for k in m.missing().1 {
+            if let Some(c) = around.block(k) {
+                m.put_near(k, Arc::new(c));
+            }
+        }
+        let set = crate::junction::JunctionSet::new(g);
+        // The lower road runs east: the upper one lies to its left.
+        let edge = set.edge_span(g, LOWER[0], 150.0)[0] as f32;
+        assert!(edge < 3.4, "it is narrower there: {edge}");
+        let from = [x + 0.5, LOWER_Y as f32 + 0.6, LOWER_Z as f32];
+        let wall = thin(&m, from, [0.0, 0.0, -1.0]).hit.expect("a wall");
+        assert!(
+            (wall.t - edge).abs() <= 1.0,
+            "at {} m, drawn at {edge}",
+            wall.t
+        );
+        // Over the wall the way is free.
+        let over = [x + 0.5, LOWER_Y as f32 + shape.up_m as f32 + 0.6, from[2]];
+        let far = thin(&m, over, [0.0, 0.0, -1.0]).hit;
+        assert!(far.is_none_or(|h| h.t > 12.0), "{far:?}");
+    }
+
     #[test]
     fn tiles_and_blocks_meet_without_a_seam() {
         let p = package();

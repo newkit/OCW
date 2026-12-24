@@ -2433,12 +2433,12 @@ impl ClientCore {
     }
 
     /// The lateral limit at the rider (road edge, or wild mode's).
-    fn lateral_limit(&self) -> f64 {
+    fn lateral_limit(&self) -> ocw_sim::physics::Lateral {
         if self.wild {
-            ocw_sim::physics::WILD_LIMIT_M
+            ocw_sim::physics::WILD_LIMIT_M.into()
         } else {
             let d = self.predictor.state().distance;
-            ocw_sim::physics::lateral_limit(self.track().road_width_at(d))
+            ocw_sim::physics::road_limit(self.track(), d)
         }
     }
 
@@ -2467,7 +2467,7 @@ impl ClientCore {
         }
         let limit = self.lateral_limit();
         let line = self.riding_line();
-        let t = (line + target_m).clamp(-limit, limit) - line;
+        let t = limit.clamp(line + target_m) - line;
         self.lateral_target = Some(t);
         self.lean = None;
         self.predictor.set_lateral_target(t);
@@ -2534,8 +2534,7 @@ impl ClientCore {
     /// mode's band).
     fn beside_road(&self) -> bool {
         let st = self.predictor.state();
-        let width = self.track().road_width_at(st.distance);
-        st.lateral_offset.abs() > ocw_sim::physics::lateral_limit(width) + 0.05
+        !ocw_sim::physics::road_limit(self.track(), st.distance).holds(st.lateral_offset, 0.05)
     }
 
     /// Ends autodrive's way back onto the road once the rider is on it.
@@ -2607,7 +2606,7 @@ impl ClientCore {
             let limit = self.lateral_limit();
             let line = self.riding_line();
             if let Some(t) = self.lateral_target {
-                self.lateral_target = Some((line + t).clamp(-limit, limit) - line);
+                self.lateral_target = Some(limit.clamp(line + t) - line);
             }
         }
     }
@@ -3972,15 +3971,14 @@ impl ClientCore {
                 ocw_sim::avoid::Other::rider(ahead, o.lateral_offset, o.lateral_offset, o.speed)
             });
         }
-        let width = self.track().road_width_at(me.distance);
         let left = self.free.as_ref().is_some_and(|f| f.net.keep_left);
         let plan = ocw_sim::avoid::plan(
             &ocw_sim::avoid::Me {
                 lateral_m: me.lateral_offset,
                 speed: me.speed,
                 lane_m: line + base,
-                limit_m: ocw_sim::physics::lateral_limit(width),
-                road_width_m: width,
+                limit: ocw_sim::physics::road_limit(self.track(), me.distance),
+                road_width_m: self.track().road_span_at(me.distance).width(),
                 grip: ocw_sim::weather::grip(self.predictor.weather(), self.track(), me),
                 gap: ocw_sim::avoid::GapAhead::on(self.track(), me.distance),
             },

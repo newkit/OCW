@@ -29,7 +29,7 @@ use ocw_protocol::v1;
 use ocw_protocol::vehicles::{change_from_wire, spawn_from_wire};
 use ocw_render::traffic::{Indicator, RoadUnder, VehicleCue, VehicleCueKind, VehicleView};
 use ocw_sim::traffic::{
-    Curves, EdgeRule, Motion, PlanChange, PlanFollower, Step, Tick, lateral_offset, world,
+    Curves, EdgeRule, Motion, PlanChange, PlanFollower, Step, Tick, lane_centre, world,
 };
 use ocw_world::RoadNetwork;
 use ocw_world::graph::EdgeId;
@@ -330,12 +330,11 @@ impl Inner {
         if !forward {
             h = [-h[0], -h[1]];
         }
-        let width = self.net.edge(e).width_m;
         let keep_left = self.net.keep_left;
         let rule = self.rule(e);
         // The lane, less T4's shift towards the centreline (passing a rider).
-        let lateral =
-            (lateral_offset(&rule, width, lane) - shift) * if keep_left { -1.0 } else { 1.0 };
+        let lateral = (lane_centre(&self.net, &rule, e, forward, s, lane) - shift)
+            * if keep_left { -1.0 } else { 1.0 };
         let right = [-h[1], h[0]];
         let q = [
             p[0] + right[0] * lateral + off[0],

@@ -799,6 +799,36 @@ pub fn strip_carriageways(
     c
 }
 
+/// Where a carriageway changes its width by more than this between two rows
+/// (m), its quad is laid in [`WEDGE_COLUMNS`] columns: the lane lines would
+/// run in a zigzag over two triangles.
+const WEDGE_M: f32 = 0.05;
+const WEDGE_COLUMNS: u32 = 8;
+
+/// The carriageway quad between the row whose left vertex is `a` and the
+/// next one, in columns.
+fn wedge(m: &mut MeshArrays, a: u32) {
+    let first = m.positions.len() as u32;
+    for row in [a, a + 2] {
+        for k in 0..=WEDGE_COLUMNS {
+            let t = k as f32 / WEDGE_COLUMNS as f32;
+            let code = m.uvs_b[row as usize][0];
+            let l = recoded(m, row, code) as usize;
+            let r = row as usize + 1;
+            for q in 0..3 {
+                m.positions[l][q] += (m.positions[r][q] - m.positions[l][q]) * t;
+            }
+            for q in 0..2 {
+                m.uvs[l][q] += (m.uvs[r][q] - m.uvs[l][q]) * t;
+            }
+        }
+    }
+    for k in 0..WEDGE_COLUMNS {
+        let (l0, l1) = (first + k, first + WEDGE_COLUMNS + 1 + k);
+        m.indices.extend([l0, l0 + 1, l1, l0 + 1, l1 + 1, l1]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn strip_mesh(
     m: &mut MeshArrays,
@@ -855,6 +885,13 @@ fn strip_mesh(
         }
     }
     for i in 0..n as u32 - 1 {
+        let q = [edges[i as usize], edges[i as usize + 1]];
+        if rows.is_some()
+            && ((q[1][1] - q[1][0]).length() - (q[0][1] - q[0][0]).length()).abs() > WEDGE_M
+        {
+            wedge(m, base + 2 * i);
+            continue;
+        }
         let (l0, r0, l1, r1) = (
             base + 2 * i,
             base + 2 * i + 1,
@@ -1135,6 +1172,124 @@ const BANK_M: f32 = 6.0;
 /// stays a wall).
 const BANK_GRADE: f32 = 0.9;
 
+/// A verge lying on a road it starts level with stays this far under it (m).
+const UNDER_ROAD_M: f32 = 0.05;
+/// A road this far below or more is passed over, not beside (m).
+const LEDGE_MOST_M: f32 = ocw_world::passages::MIN_GAP_M as f32 + 0.1;
+/// The wall's face stands this far off the lower road's edge (m): between
+/// its rows it does not reach onto that road.
+const LEDGE_OFF_M: f32 = 0.04;
+/// The least a wall between two roads is thick (m).
+const LEDGE_MIN_M: f32 = 0.02;
+/// A strip between two roads up to this wide is their wall's top (m) …
+const LEDGE_M: f32 = 0.45;
+/// … and from this width on a verge (between: something of both; m).
+const LEDGE_VERGE_M: f32 = 1.2;
+/// A step up to this high is a sloping kerb (m) …
+const LEDGE_KERB_M: f32 = 0.4;
+/// … and from this height on a wall (m).
+const LEDGE_WALL_M: f32 = 0.6;
+
+/// Where a wall's top turns into a verge it does so over this length (m) …
+const LEDGE_RAMP_M: f32 = 8.0;
+/// … and only where the strip is a verge's width for at least this long (m)
+/// or goes on as one: a short wide spot between two roads stays a wall.
+const LEDGE_LONG_M: f32 = 12.0;
+
+/// How far `x` is from `a` to `b` (0 – 1).
+fn share(x: f32, a: f32, b: f32) -> f32 {
+    ((x - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+/// The strips between two roads (their widths row by row, `None`: no lower
+/// road beside that row; `s`: the metres along them) where the lower road's
+/// edge jumps away by more than it runs on: that is another edge of it, past
+/// its corner. The strip ends at the near one there, or it would lie across
+/// the corner.
+fn off_corners(widths: &[Option<f32>], s: &[f32]) -> Vec<Option<f32>> {
+    let near = |i: usize, w: f32, j: Option<usize>| -> f32 {
+        let next = j.and_then(|j| Some((j, (*widths.get(j)?)?)));
+        match next {
+            Some((j, n)) if w > n + (s[i] - s[j]).abs() => n,
+            _ => w,
+        }
+    };
+    widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| w.map(|w| near(i, w, i.checked_sub(1)).min(near(i, w, Some(i + 1)))))
+        .collect()
+}
+
+/// How much of a verge the strips between two roads are, row by row, from
+/// their widths (`None`: no lower road beside that row) and the metres `s`
+/// along them.
+fn verge_share(widths: &[Option<f32>], s: &[f32]) -> Vec<f32> {
+    let mut v: Vec<f32> = widths
+        .iter()
+        .map(|w| w.map_or(1.0, |w| share(w, LEDGE_M, LEDGE_VERGE_M)))
+        .collect();
+    // Short wide spots, from narrow row to narrow row.
+    let mut i = 0;
+    while i < v.len() {
+        let wide = |k: usize| widths[k].is_some() && v[k] > 0.0;
+        if !wide(i) {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < v.len() && wide(i) {
+            i += 1;
+        }
+        // Past the lower road's end, or the strip's, the verge goes on.
+        let goes_on = |end: usize, next: Option<&Option<f32>>| {
+            v[end] >= 1.0 && next.is_none_or(Option::is_none)
+        };
+        let open = goes_on(from, from.checked_sub(1).and_then(|k| widths.get(k)))
+            || goes_on(i - 1, widths.get(i));
+        let full: f32 = (from + 1..i)
+            .filter(|&k| v[k] >= 1.0 && v[k - 1] >= 1.0)
+            .map(|k| s[k] - s[k - 1])
+            .sum();
+        if !open && full < LEDGE_LONG_M {
+            v[from..i].fill(0.0);
+        }
+    }
+    let mut ease = |i: usize, j: usize| {
+        if widths[i].is_some() && widths[j].is_some() {
+            v[i] = v[i].min(v[j] + (s[i] - s[j]).abs() / LEDGE_RAMP_M);
+        }
+    };
+    for i in 1..widths.len() {
+        ease(i, i - 1);
+    }
+    for i in (1..widths.len()).rev() {
+        ease(i - 1, i);
+    }
+    v
+}
+
+/// The shoulder `sh` of a road edge at height `top`, ending at the edge of
+/// a road `low` beside it: its foot goes down past that edge, whatever the
+/// ground does; a narrow one is the wall itself – level on top, straight
+/// down at the lower road – or for a small step a kerb sloping down to it.
+/// `verge`: how much of it stays a verge (0 – 1, [`verge_share`]). Whether
+/// it is a wall's or kerb's top.
+fn ledge(sh: &mut Shoulder, top: f32, low: f32, verge: f32) -> bool {
+    let lip = top - SHOULDER_STEP_M;
+    let wall = low + (lip - low) * share(top - low, LEDGE_KERB_M, LEDGE_WALL_M);
+    if sh.width < LEDGE_MIN_M {
+        // No room beside the road: straight down at its edge.
+        sh.width = LEDGE_MIN_M;
+        sh.outer_y = lip;
+        sh.bottom_y = low - SKIRT_M;
+        return true;
+    }
+    sh.outer_y = (wall + (sh.outer_y.max(low) - wall) * verge).min(lip);
+    sh.bottom_y = sh.bottom_y.min(low - SKIRT_M);
+    verge <= 0.0
+}
+
 /// Where a stretch of side dress ends: the edge's top, the verge's outer
 /// edge and the foot of the skirt or wall below it.
 pub(crate) type DressEnd = [Vec3; 3];
@@ -1289,8 +1444,18 @@ fn side_dress_run(
         }
     }
     // Cut back at other carriageways (spec 4.8.3, decision 2026-12-18): a
-    // verge or wall reaching over another road ends at its edge.
+    // verge or wall reaching over another road ends at its edge – where
+    // that road lies lower, on a wall (or a kerb) whose foot is that
+    // road's edge (spec 4.8.6 *Rule: the wall stands beside the lower
+    // road*).
+    let mut ledges = vec![false; n];
+    let mut beside = vec![false; n];
+    let mut lips: Vec<f32> = tops.iter().map(|t| t.y - SHOULDER_STEP_M).collect();
     if let Some(c) = ctx.clip {
+        // Per row: how far the shoulder may reach, and the lower road it
+        // ends at (how far out, its height).
+        let mut reach = vec![0.0f32; n];
+        let mut lower: Vec<Option<(f32, f32)>> = vec![None; n];
         for i in 0..n {
             let sh = shoulders[i];
             if d.decks[i] || sh.width <= 0.0 {
@@ -1298,10 +1463,64 @@ fn side_dress_run(
             }
             let lip = tops[i].y - SHOULDER_STEP_M;
             let dress_y = |t: f32| lip + (sh.outer_y - lip) * (t / sh.width).min(1.0);
-            let w = c.ways.reach(c.own, tops[i], outs[i], sh.width, &dress_y);
-            if w < sh.width - 1e-3 {
-                shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
+            reach[i] = c.ways.reach(c.own, tops[i], outs[i], sh.width, &dress_y);
+            // Something else may end it before (a road at its own height).
+            let far = sh.width.max(LEDGE_VERGE_M);
+            let most = if reach[i] < sh.width - 1e-3 {
+                (reach[i] + LEDGE_OFF_M).max(LEDGE_M)
+            } else {
+                far
+            };
+            lower[i] = c
+                .ways
+                .lower_edge(c.own, tops[i], outs[i], far, LEDGE_MOST_M)
+                .filter(|e| e.0 <= most)
+                .map(|(w, low)| ((w - LEDGE_OFF_M).max(0.0), low));
+        }
+        let mut s = vec![0.0f32; n];
+        for i in 1..n {
+            s[i] = s[i - 1] + (tops[i] - tops[i - 1]).with_y(0.0).length();
+        }
+        let widths: Vec<Option<f32>> = lower.iter().map(|l| l.map(|l| l.0)).collect();
+        let widths = off_corners(&widths, &s);
+        let verges = verge_share(&widths, &s);
+        for i in 0..n {
+            let sh = shoulders[i];
+            if d.decks[i] || sh.width <= 0.0 {
+                continue;
             }
+            if let (Some(w), Some((_, low))) = (widths[i], lower[i]) {
+                beside[i] = true;
+                shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
+                ledges[i] = ledge(&mut shoulders[i], tops[i].y, low, verges[i]);
+            } else if reach[i] < sh.width - 1e-3 {
+                shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(reach[i]));
+            }
+            // Starting level on another road it stays under that road,
+            // wherever the ground lies.
+            let sh = &mut shoulders[i];
+            if !ledges[i]
+                && let Some(h) = c.ways.level_height(c.own, tops[i], outs[i], sh.width)
+            {
+                lips[i] = lips[i].min(h - UNDER_ROAD_M);
+                sh.outer_y = sh.outer_y.min(h - UNDER_ROAD_M);
+                sh.bottom_y = sh.bottom_y.min(sh.outer_y - SKIRT_M);
+            }
+        }
+    }
+    // Where the lower road ends (or turns away) between two rows, the row
+    // past its end is no wider than the one beside it: the bank would cut
+    // across that road's corner.
+    let by: Vec<Option<f32>> = (0..n)
+        .map(|i| beside[i].then_some(shoulders[i].width))
+        .collect();
+    for i in 1..n - 1 {
+        let next = [by[i - 1], by[i + 1]]
+            .into_iter()
+            .flatten()
+            .reduce(f32::min);
+        if let Some(w) = next.filter(|&w| !beside[i] && !d.decks[i] && w < shoulders[i].width) {
+            shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
         }
     }
     // Cut back at the opening of a way passing under the road (spec 4.8.6
@@ -1309,7 +1528,7 @@ fn side_dress_run(
     if let Some(t) = ctx.passages {
         for i in 0..n {
             let sh = shoulders[i];
-            if d.decks[i] || sh.width <= 0.0 {
+            if d.decks[i] || sh.width <= 0.0 || ledges[i] {
                 continue;
             }
             let w = t.reach(tops[i], outs[i], sh.width, ctx.ground);
@@ -1349,11 +1568,7 @@ fn side_dress_run(
     let d = &SideDress { out: &outs, ..*d };
     let e0 = side * half;
     let lip_of = |i: usize| {
-        if d.decks[i] {
-            tops[i].y
-        } else {
-            tops[i].y - SHOULDER_STEP_M
-        }
+        if d.decks[i] { tops[i].y } else { lips[i] }
     };
     // Row 0: top; row 1: lip; row 2: shoulder outer; row 3: skirt bottom.
     for row in 0..4 {
@@ -1445,10 +1660,36 @@ fn side_dress_run(
     // shoulder-coded at every point (one profile, decision 2026-12-18);
     // the skirt or wall hangs from a wall-coded copy of its outer row.
     let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
-    face(m, si_row, r2, false);
     let r2w = m.positions.len() as u32;
     for i in 0..nn {
         recoded(m, r2 + i, wall_code);
+    }
+    let mut coping = None;
+    if ledges.contains(&true) {
+        // The top of a wall between two roads is the wall's own.
+        let top = m.positions.len() as u32;
+        for row in [si_row, r2] {
+            for i in 0..nn {
+                let v = recoded(m, row + i, wall_code) as usize;
+                let c = look.wall_colour;
+                m.colors[v] = [c[0], c[1], c[2], m.colors[v][3]];
+            }
+        }
+        for i in 0..nn - 1 {
+            let (a, b) = if ledges[i as usize] && ledges[i as usize + 1] {
+                (top + i, top + nn + i)
+            } else {
+                (si_row + i, r2 + i)
+            };
+            if side > 0.0 {
+                ribbon(m, a, b, 2, false);
+            } else {
+                ribbon(m, b, a, 2, false);
+            }
+        }
+        coping = Some((top, ledges));
+    } else {
+        face(m, si_row, r2, false);
     }
     face(m, r2w, r3, true);
     let ends = [0, n - 1].map(|i| {
@@ -1462,6 +1703,7 @@ fn side_dress_run(
     let rows = SideRows {
         top: r0,
         verge: [si_row, r2],
+        coping,
         wall: [r2w, r3],
         walk,
     };
@@ -1852,6 +2094,80 @@ mod tests {
                 passages: None,
             },
         )
+    }
+
+    /// Where the lower road jogs sideways, the wall's top does not lie across
+    /// its corner (a path beside a main road on Tenerife, 2026-12-24).
+    #[test]
+    fn a_walls_top_ends_at_the_near_edge_of_a_corner() {
+        let s: Vec<f32> = (0..6).map(|i| i as f32).collect();
+        let w = [
+            Some(0.28),
+            Some(0.27),
+            Some(0.25),
+            Some(1.43),
+            None,
+            Some(2.4),
+        ];
+        let cut = off_corners(&w, &s);
+        assert_eq!(cut, [w[0], w[1], w[2], Some(0.25), None, w[5]]);
+        // A road turning away gently is followed.
+        let w: Vec<Option<f32>> = (0..6).map(|i| Some(0.3 + 0.5 * i as f32)).collect();
+        assert_eq!(off_corners(&w, &s), w);
+    }
+
+    /// A short wide spot between two roads stays a wall; a long one turns
+    /// into a verge gently; rows without a lower road do not matter.
+    #[test]
+    fn a_walls_top_turns_into_a_verge_gently() {
+        let s: Vec<f32> = (0..40).map(|i| i as f32).collect();
+        let mut w = vec![Some(0.3); 40];
+        w[3..10].copy_from_slice(&[0.5, 0.8, 1.3, 1.25, 0.9, 0.8, 0.6].map(Some));
+        w[20..40].fill(Some(2.0));
+        w[39] = None;
+        let v = verge_share(&w, &s);
+        assert!(v[..20].iter().all(|&v| v == 0.0), "{v:?}");
+        assert!(v[35] == 1.0, "{v:?}");
+        for i in 0..38 {
+            assert!(
+                (v[i + 1] - v[i]).abs() <= 1.0 / LEDGE_RAMP_M + 1e-6,
+                "{v:?}"
+            );
+        }
+    }
+
+    /// Where a road narrows at a wall the lane lines run straight, not in a
+    /// zigzag over two triangles per row (Andorra la Vella, 2026-12-24).
+    #[test]
+    fn lane_lines_run_straight_where_the_road_narrows() {
+        let mut m = MeshArrays::default();
+        // 7 m wide, then 6 m a metre on (the left edge moves in).
+        for (x, left) in [(0.0, -3.5f32), (1.0, -2.5)] {
+            for (z, u) in [(left, -3.5f32), (3.5, 3.5)] {
+                vertex(
+                    &mut m,
+                    Vec3::new(x, 0.0, z),
+                    Vec3::Y,
+                    [1.0; 3],
+                    3.5,
+                    [u, x],
+                    [0.0; 2],
+                );
+            }
+        }
+        wedge(&mut m, 0);
+        let mut seen = 0;
+        for t in m.indices.as_chunks::<3>().0 {
+            // The triangle's middle: its u against the row's there.
+            let mean =
+                |f: &dyn Fn(usize) -> f32| t.iter().map(|&i| f(i as usize)).sum::<f32>() / 3.0;
+            let (x, z) = (mean(&|i| m.positions[i][0]), mean(&|i| m.positions[i][2]));
+            let left = -3.5 + x;
+            let u = -3.5 + 7.0 * (z - left) / (3.5 - left);
+            assert!((mean(&|i| m.uvs[i][0]) - u).abs() < 0.04, "{x} {z}");
+            seen += 1;
+        }
+        assert_eq!(seen, 2 * WEDGE_COLUMNS);
     }
 
     /// The defect "road above the ground" (Las Cañadas): on a flat plain

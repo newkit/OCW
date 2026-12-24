@@ -286,9 +286,9 @@ impl Predictor {
             SIM_DT,
         );
         let limit = if controls.wild {
-            physics::WILD_LIMIT_M
+            physics::WILD_LIMIT_M.into()
         } else {
-            physics::lateral_limit(route.road_width_at(state.distance))
+            physics::road_limit(route, state.distance)
         };
         crate::leaves::apply_wobble(state, slick, wobble, limit);
     }
@@ -391,12 +391,12 @@ impl Predictor {
                 1.0
             };
             let limit = if controls.wild {
-                physics::WILD_LIMIT_M
+                physics::WILD_LIMIT_M.into()
             } else {
-                physics::lateral_limit(route.road_width_at(state.distance))
+                physics::road_limit(route, state.distance)
             };
             state.distance += mine.ds * k;
-            state.lateral_offset = (state.lateral_offset + mine.dd * k).clamp(-limit, limit);
+            state.lateral_offset = limit.clamp(state.lateral_offset + mine.dd * k);
             if let Some(v) = mine.speed {
                 state.speed = v;
             }

@@ -912,6 +912,26 @@ impl RoadNetwork {
         &self.junctions
     }
 
+    /// The drawn and rideable carriageway of edge `edge`, `s` metres from
+    /// its `from` vertex, seen along the edge
+    /// ([`crate::junction::JunctionSet::edge_span`]).
+    pub fn edge_span(&self, edge: usize, s: f64) -> crate::track::RoadSpan {
+        let [left, right] = self.junctions.edge_span(&self.graph, edge, s);
+        crate::track::RoadSpan { left, right }
+    }
+
+    /// Whether a wall beside edge `edge` takes some of its width anywhere.
+    pub fn beside_a_wall(&self, edge: usize) -> bool {
+        self.junctions.ledge(&self.graph, edge).is_some()
+    }
+
+    /// The width a U-turn loop round the centreline of edge `edge` has at
+    /// `s` (m): twice the narrower side.
+    pub fn uturn_width(&self, edge: usize, s: f64) -> f64 {
+        let r = self.edge_span(edge, s);
+        2.0 * r.left.min(r.right)
+    }
+
     /// Height of the drawn road surface at `p` (x, z), a point on edge
     /// `edge`'s carriageway beside `s` metres from its `from` vertex: the
     /// stored place's or the junction's surface where one is drawn there

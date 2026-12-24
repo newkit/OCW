@@ -1310,7 +1310,8 @@ enum Cmd {
         /// Only report (exit 0 with cases).
         #[arg(long)]
         report_only: bool,
-        /// Also fail on the road dress's walls (pending, 4.8.6 Q1).
+        /// Also fail on the road dress's walls that have no room beside the
+        /// road (pending, 4.8.6 Q2).
         #[arg(long)]
         strict: bool,
     },

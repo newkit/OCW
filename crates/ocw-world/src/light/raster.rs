@@ -417,12 +417,14 @@ impl Points {
         let way = &mut self.way;
         let points = g.each(lo, hi, |at, x, z| {
             let (d, along, _) = axis(a, b, x, z);
+            // A wall beside it stands right at its edge.
+            let (half, wall) = s.reach(usize::from(d > 0.0), along);
             let d = d.abs();
-            if d > reach {
+            if d > half + if wall { 0.0 } else { CUTTING_SIDE_M } {
                 return;
             }
             let y = a[1] + (b[1] - a[1]) * along;
-            let share = d / s.half.max(0.1);
+            let share = d / half.max(0.1);
             if share <= 1.0 && share < way[at].share {
                 way[at] = Way {
                     share,

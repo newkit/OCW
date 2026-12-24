@@ -1313,7 +1313,14 @@ impl RidePath {
         }
     }
 
-    /// The road of a step as the riding line needs it.
+    /// Whether the road of a step is narrower somewhere for a wall beside it
+    /// ([`crate::junction::ledge`]): its line then changes along the step.
+    fn beside_a_wall(&self, s: &Step) -> bool {
+        matches!(s.seg, Segment::Edge { edge, .. } if self.net.beside_a_wall(edge))
+    }
+
+    /// The road of a step as the riding line needs it (whole: what a wall
+    /// takes of it is [`Track::line_layout`]'s).
     fn step_layout(&self, s: &Step) -> crate::riding_line::RoadLayout {
         if matches!(s.seg, Segment::Track(_)) {
             return crate::riding_line::RoadLayout::two_way(TRACK_WIDTH_M);
@@ -1603,7 +1610,10 @@ impl RidePath {
         let n = self.steps.len();
         let last = &self.steps[n - 1];
         let mut first = self.next_index();
-        let r = uturn_radius(self.net.edge(last.edge).width_m);
+        let r = uturn_radius(match last.seg {
+            Segment::Edge { edge, to_m, .. } => self.net.uturn_width(edge, to_m),
+            _ => self.net.edge(last.edge).width_m,
+        });
         let reach = uturn_reach(r) + 1.0;
         if let Segment::Edge { edge, from_m, to_m } = last.seg {
             let usable = (to_m - from_m).abs() - last.trim_start;
@@ -2226,8 +2236,32 @@ impl Track for RidePath {
         self.net.edge(self.step_at(distance).edge).width_m
     }
 
+    fn road_span_at(&self, distance: f64) -> crate::track::RoadSpan {
+        use crate::track::RoadSpan;
+        match self.locate(distance) {
+            None => RoadSpan::of_width(self.road_width_at(distance)),
+            Some((edge, forward, s)) => {
+                let r = self.net.edge_span(edge, s);
+                if forward {
+                    r
+                } else {
+                    RoadSpan {
+                        left: r.right,
+                        right: r.left,
+                    }
+                }
+            }
+        }
+    }
+
     fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
-        self.step_layout(self.step_at(distance))
+        let s = self.step_at(distance);
+        let mut l = self.step_layout(s);
+        if self.beside_a_wall(s) {
+            let (span, half) = (self.road_span_at(distance), l.width_m / 2.0);
+            l.cut_m = [half - span.left, half - span.right];
+        }
+        l
     }
 
     fn lines_at(&self, at: &[f64], out: &mut [f64]) {
@@ -2237,16 +2271,21 @@ impl Track for RidePath {
             while self.starts.get(k + 1).is_some_and(|start| *start <= d) {
                 k += 1;
             }
-            *out = self.steps[k].line_m;
+            *out = if self.beside_a_wall(&self.steps[k]) {
+                self.line_layout(d).line()
+            } else {
+                self.steps[k].line_m
+            };
         }
     }
 
     fn eased_line(&self, from: f64, to: f64) -> Option<f64> {
         let k = self.step_index_at(from);
         let here = &self.steps[k];
-        (k + 1..self.steps.len())
-            .take_while(|&i| self.starts[i] <= to)
-            .all(|i| self.steps[i].line_m.to_bits() == here.line_m.to_bits())
+        let same = |i: usize| self.steps[i].line_m.to_bits() == here.line_m.to_bits();
+        (k..self.steps.len())
+            .take_while(|&i| i == k || self.starts[i] <= to)
+            .all(|i| same(i) && !self.beside_a_wall(&self.steps[i]))
             .then_some(here.eased_m)
     }
 
@@ -2453,7 +2492,10 @@ fn make_step(
                 bulb(
                     *p.raw.last().expect("raw has points"),
                     p.raw_end_dir(),
-                    uturn_radius(net.edge(p.edge).width_m),
+                    uturn_radius(match p.seg {
+                        Segment::Edge { edge, to_m, .. } => net.uturn_width(edge, to_m),
+                        _ => net.edge(p.edge).width_m,
+                    }),
                 ),
                 p.edge,
             )

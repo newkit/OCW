@@ -16,7 +16,8 @@ use super::weather::bytes;
 use crate::bridges::{Bridge, BridgePiece, BridgeStructure, DECK_TOP_BELOW_M, KERB_M};
 use crate::buildings::{Building, RoofShape};
 use crate::flora::{Habit, Species};
-use crate::graph::RoadGraph;
+use crate::graph::{Edge, RoadGraph};
+use crate::junction::ledge::{TileLedge, tile_ledges};
 use crate::landuse::LandClass;
 use crate::looks::bridge_look;
 use crate::looks::colour::{linear, mix3};
@@ -49,12 +50,15 @@ pub struct LightLook {
 }
 
 /// A straight piece of a road or stream on the ground: from `a` to `b` (x,
-/// height, z), `half` wide to each side.
+/// height, z), `half` wide to each side, less what a wall beside it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Strip {
     pub a: [f32; 3],
     pub b: [f32; 3],
     pub half: f32,
+    /// What a wall beside the road takes of its [left, right] at `a` and `b`
+    /// (m; [`crate::junction::ledge`]).
+    pub cut: [[f32; 2]; 2],
     pub colour: [u8; 3],
     pub water: bool,
 }
@@ -505,13 +509,32 @@ impl TileShapes {
             }
             _ => Vec::new(),
         };
+        let ledges: Vec<(TileLedge, OnEdge)> = graph.map_or_else(Vec::new, |g| {
+            tile_ledges(g, self.key, f64::from(self.size))
+                .into_iter()
+                .map(|l| {
+                    let on = OnEdge::new(&g.edges[l.edge]);
+                    (l, on)
+                })
+                .collect()
+        });
+        if let Some(g) = graph {
+            for (l, _) in &ledges {
+                self.ledge(g, l, look, o);
+            }
+        }
         for r in own.iter().chain(&tunnels) {
             let colour = road_colour(look, r.class, r.surface);
             for w in r.points.windows(2) {
+                let cut = ledges
+                    .iter()
+                    .find_map(|(l, on)| on.cut(l, r.width_m, w[0], w[1]))
+                    .unwrap_or_default();
                 self.strips.push(Strip {
                     a: local(w[0], o),
                     b: local(w[1], o),
                     half: r.width_m / 2.0,
+                    cut,
                     colour,
                     water: false,
                 });
@@ -530,10 +553,60 @@ impl TileShapes {
                     a: local([w[0][0], w[0][1], w[0][2]], o),
                     b: local([w[1][0], w[1][1], w[1][2]], o),
                     half: (w[0][3] + w[1][3]) / 4.0,
+                    cut: [[0.0; 2]; 2],
                     colour: water,
                     water: true,
                 });
             }
+        }
+    }
+
+    /// The walls between the road of `l` and the higher ones beside it (spec
+    /// 4.8.6 *Rule: the wall stands beside the lower road*).
+    fn ledge(&mut self, g: &RoadGraph, l: &TileLedge, look: &LightLook, o: [f64; 2]) {
+        let e = &g.edges[l.edge];
+        let half = e.width_m / 2.0;
+        let cum = crate::junction::cumulative(&e.points);
+        let len = cum.last().copied().unwrap_or(0.0);
+        let step = len / (l.needs.len().max(2) - 1) as f64;
+        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
+        // The highest road on each side that room is made for.
+        let up = |i: usize, side: usize| {
+            l.needs[i]
+                .iter()
+                .filter(|n| n.side == side && n.given_m > 0.0 && !n.no_room())
+                .filter(|n| n.up_m > 0.0)
+                .max_by(|a, b| a.up_m.total_cmp(&b.up_m))
+        };
+        for (i, side) in (1..l.needs.len()).flat_map(|i| [(i, 0), (i, 1)]) {
+            let (Some(p), Some(q)) = (up(i - 1, side), up(i, side)) else {
+                continue;
+            };
+            let out = [-1.0, 1.0][side];
+            let at = |i: usize, up: f64| {
+                let s = step * i as f64;
+                let (c, d) = crate::junction::frame_at(&e.points, &cum, s);
+                let off = out * (half - l.cuts.at(s)[side] + WALL_M / 2.0);
+                let y = crate::junction::height(e, s) + up;
+                [(c[0] - d[1] * off), y, (c[1] + d[0] * off)]
+            };
+            let (a, b) = (at(i - 1, p.up_m), at(i, q.up_m));
+            let mid = [(a[0] + b[0]) / 2.0, (a[2] + b[2]) / 2.0];
+            if TileKey::containing(mid, f64::from(self.size)) != self.key {
+                continue;
+            }
+            let class = g.edges[q.other as usize].class;
+            let surface = crate::road_surface::RoadSurface::of_class(class);
+            self.spans.push(Span {
+                a: local(a.map(|v| v as f32), o),
+                b: local(b.map(|v| v as f32), o),
+                half: (WALL_M / 2.0) as f32,
+                down: Some([p.up_m as f32, q.up_m as f32]),
+                form: Form::Plain,
+                side: concrete,
+                top: road_colour(look, class, surface),
+                under: concrete,
+            });
         }
     }
 
@@ -1012,7 +1085,53 @@ impl TileShapes {
     }
 }
 
+/// Finds the places of a road's strips along its edge.
+struct OnEdge<'a> {
+    edge: &'a Edge,
+    cum: Vec<f64>,
+}
+
+impl<'a> OnEdge<'a> {
+    fn new(edge: &'a Edge) -> Self {
+        Self {
+            edge,
+            cum: crate::junction::cumulative(&edge.points),
+        }
+    }
+
+    /// The metres along the edge of a strip's point `p`; `None`: not its.
+    fn at(&self, p: [f32; 3]) -> Option<f64> {
+        let s = crate::junction::project(self.edge, &self.cum, p);
+        let c = crate::junction::frame_at(&self.edge.points, &self.cum, s).0;
+        let off = (c[0] - f64::from(p[0])).hypot(c[1] - f64::from(p[2]));
+        let up = crate::junction::height(self.edge, s) - f64::from(p[1]);
+        (off < 0.1 && up.abs() < 0.15).then_some(s)
+    }
+
+    /// What the walls of `l` take of a strip `width` wide from `a` to `b`
+    /// ([`Strip::cut`]); `None`: it is another road's.
+    fn cut(&self, l: &TileLedge, width: f32, a: [f32; 3], b: [f32; 3]) -> Option<[[f32; 2]; 2]> {
+        if (f64::from(width) - self.edge.width_m).abs() > 0.05 {
+            return None;
+        }
+        let (s, t) = (self.at(a)?, self.at(b)?);
+        Some([s, t].map(|at| {
+            let [left, right] = l.cuts.at(at).map(|c| c as f32);
+            if s <= t { [left, right] } else { [right, left] }
+        }))
+    }
+}
+
 impl Strip {
+    /// How wide it is on the `side` (0 left, 1 right) `along` it (0 – 1), and
+    /// whether a wall stands there.
+    #[inline]
+    pub(crate) fn reach(&self, side: usize, along: f32) -> (f32, bool) {
+        let [a, b] = self.cut.map(|c| c[side]);
+        let cut = a + (b - a) * along;
+        (self.half - cut, cut > 0.0)
+    }
+
     /// Distance of (x, z) from the axis, how far along (0 – 1) and the
     /// axis' height there.
     #[inline]

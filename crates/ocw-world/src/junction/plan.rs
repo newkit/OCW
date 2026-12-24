@@ -338,9 +338,14 @@ pub struct EdgeGrid {
 
 impl EdgeGrid {
     pub fn new(g: &RoadGraph) -> Self {
+        Self::of(g, |_| true)
+    }
+
+    /// The edges `keep` takes of `g`.
+    pub fn of(g: &RoadGraph, keep: impl Fn(usize) -> bool) -> Self {
         let mut at: Vec<((i32, i32), u32)> = Vec::new();
         let cell = |x: f64| (x / GRID_CELL_M).floor() as i32;
-        for (ei, e) in g.edges.iter().enumerate() {
+        for (ei, e) in g.edges.iter().enumerate().filter(|(i, _)| keep(*i)) {
             let first = at.len();
             for w in e.points.windows(2) {
                 let (x0, x1) = (cell(w[0][0].min(w[1][0])), cell(w[0][0].max(w[1][0])));
