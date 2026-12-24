@@ -141,6 +141,16 @@ parse_shot_args() {
   rm -f "$out"
 }
 
+# Fails the run when a capture before the tonemapper (`shot.hdr`) has pixels
+# that are not a number or infinite (spec 11.4 *HDR capture*): the app logs
+# how many and where. The files stay, to look at.
+hdr_check() {
+  if sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'HDR capture .*pixels are not finite' >&2; then
+    echo "a material draws pixels that are no light, see $log" >&2
+    exit 1
+  fi
+}
+
 # Checks the result and that the app ran on the expected window system.
 report() {
   local expected=$1 status=$2
@@ -159,6 +169,7 @@ report() {
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|rejected|ERROR|panicked" || true
+  hdr_check
 }
 
 # Parses OUT.mp4 [SECONDS] [-- args...] into $out, $seconds, $log, $shot,
@@ -238,6 +249,7 @@ encode_video() {
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$shot" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|capture finished|rejected|ERROR|panicked" || true
+  hdr_check
 }
 
 # Starts a headless weston; sets $runtime and $socket. Stopped on exit.

@@ -19,6 +19,12 @@
 //! (`run_if`), no texture or buffer exists; the buffer lives for the one
 //! capture.
 //!
+//! **Pixels that are no light.** A pixel that is not a number or infinite is
+//! a fault of a material, and one of them spoils every mean, blur or fit
+//! over the picture. The files are written all the same (to look at), but
+//! the capture logs an error with their count and place ([`not_finite`]),
+//! the header has them, and `drive.sh` fails the run.
+//!
 //! An effect that runs between the main passes and the tonemapper (bloom,
 //! auto exposure) has to order itself before [`HdrCopySet`], or the capture
 //! misses it.
@@ -162,6 +168,72 @@ fn section(s: &ColorGradingSection) -> Value {
         "gain": num(s.gain),
         "lift": num(s.lift),
     })
+}
+
+/// How many places of bad pixels the error and the header name.
+const PLACES: usize = 8;
+
+/// The pixels of a capture whose light is not a number or infinite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotFinite {
+    pub nan: usize,
+    pub infinite: usize,
+    /// The corners of the rectangle they lie in (pixels from the top left,
+    /// both inside).
+    pub min: UVec2,
+    pub max: UVec2,
+    /// The first few, row by row.
+    pub first: Vec<UVec2>,
+}
+
+/// Looks for them in RGBA half floats `width` pixels wide (alpha is no
+/// light); `None`: all fine.
+pub fn not_finite(data: &[u8], width: u32) -> Option<NotFinite> {
+    let mut found: Option<NotFinite> = None;
+    for (i, px) in data.as_chunks::<PIXEL>().0.iter().enumerate() {
+        // A half float's exponent all ones: infinite, or NaN with any bit
+        // of the fraction set.
+        let magnitude = |c: usize| u16::from_le_bytes([px[2 * c], px[2 * c + 1]]) & 0x7fff;
+        let worst = magnitude(0).max(magnitude(1)).max(magnitude(2));
+        if worst < 0x7c00 {
+            continue;
+        }
+        let i = i as u32;
+        let at = UVec2::new(i % width, i / width);
+        let f = found.get_or_insert_with(|| NotFinite {
+            nan: 0,
+            infinite: 0,
+            min: at,
+            max: at,
+            first: Vec::new(),
+        });
+        if worst > 0x7c00 {
+            f.nan += 1;
+        } else {
+            f.infinite += 1;
+        }
+        f.min = f.min.min(at);
+        f.max = f.max.max(at);
+        if f.first.len() < PLACES {
+            f.first.push(at);
+        }
+    }
+    found
+}
+
+impl std::fmt::Display for NotFinite {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let n = self.nan + self.infinite;
+        write!(
+            f,
+            "{n} pixels are not finite ({} NaN, {} infinite), from {},{} to {},{}:",
+            self.nan, self.infinite, self.min.x, self.min.y, self.max.x, self.max.y
+        )?;
+        for p in &self.first {
+            write!(f, " {},{}", p.x, p.y)?;
+        }
+        f.write_str(if n > self.first.len() { " …" } else { "" })
+    }
 }
 
 /// The commit in a build label (`Open Cycling World 0.2.16-ab12cd3 …`).
@@ -430,7 +502,8 @@ fn finish_shots(
     }
 }
 
-/// Writes both files, or none.
+/// Writes both files, or none. Bad pixels ([`not_finite`]) are an error in
+/// the log and a field of the header.
 fn write_pair(p: &Pending, image: &Image, frame: &HdrFrame) -> Result<(), String> {
     if image.size() != frame.facts.size {
         return Err(format!(
@@ -443,7 +516,18 @@ fn write_pair(p: &Pending, image: &Image, frame: &HdrFrame) -> Result<(), String
         .picture_path
         .file_name()
         .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-    let bytes = encode(&header(&frame.facts, &p.about, &picture), &frame.data)?;
+    let mut head = header(&frame.facts, &p.about, &picture);
+    if let Some(bad) = not_finite(&frame.data, frame.facts.size.x) {
+        // (`drive.sh` looks for these words.)
+        error!("HDR capture {}: {bad}", p.hdr_path.display());
+        head["not_finite"] = json!({
+            "nan": bad.nan,
+            "infinite": bad.infinite,
+            "min": bad.min.to_array(),
+            "max": bad.max.to_array(),
+        });
+    }
+    let bytes = encode(&head, &frame.data)?;
     let part = p.hdr_path.with_extension(format!("{EXTENSION}.part"));
     let written = std::fs::write(&part, bytes)
         .map_err(|e| format!("{}: {e}", part.display()))
