@@ -152,11 +152,12 @@ fn surfaces() -> Vec<Surface> {
         ),
         // (A retaining wall is the road's: v up it.)
         by_uv("retaining wall", WALL, wall_uv, Vec2::splat(0.8), Vec2::ONE),
-        // see_through.wesl: round the trunk and up it.
+        // see_through.wesl: round the trunk (its axis 2 m behind the bark
+        // looked at) and up it.
         by_uv(
             "bark",
             Vec3::Z,
-            |p| Vec2::new(p.x.atan2(p.z) * 0.8, p.y),
+            |p| Vec2::new(p.x.atan2(p.z + 2.0) * 2.0, p.y),
             UP_ONLY / 1.5,
             Vec2::ONE,
         ),
@@ -285,16 +286,19 @@ fn lit(s: &Surface, roll: f32, mirrored: bool, sun: Vec2) -> f32 {
     let toward = right * sun.x + up * sun.y;
     let light = (toward + s.n * 0.6).normalize();
     let (mut bright, mut dark) = ((0.0, 0.0), (0.0, 0.0));
-    let step = 0.004;
+    // Two repeats of the picture across, whatever its size on the surface.
+    let repeat = 0.01 / ((s.place)(right * 0.01) - (s.place)(Vec3::ZERO)).length();
+    let step = 0.002 * repeat;
     for j in 0..60 {
         for i in 0..60 {
-            let p = right * (0.05 * i as f32 - 1.5) + up * (0.05 * j as f32 - 1.5);
+            let at = |k: i32| (k as f32 / 30.0 - 1.0) * repeat;
+            let p = right * at(i) + up * at(j);
             let h = |p: Vec3| dome((s.place)(p)).0;
             if h(p) < 0.05 {
                 continue;
             }
             // Which way the dome rises: away from the sun on its sunny side.
-            let rise = (h(p + toward * step) - h(p - toward * step)) / (2.0 * step);
+            let rise = (h(p + toward * step) - h(p - toward * step)) / 0.004;
             let x = Pixel {
                 p,
                 n: s.n,
@@ -302,9 +306,9 @@ fn lit(s: &Surface, roll: f32, mirrored: bool, sun: Vec2) -> f32 {
                 dp2: up * -step,
             };
             let b = (s.shade)(&x).dot(light).max(0.0);
-            let into = if rise < -0.2 {
+            let into = if rise < -0.4 {
                 &mut bright
-            } else if rise > 0.2 {
+            } else if rise > 0.4 {
                 &mut dark
             } else {
                 continue;
