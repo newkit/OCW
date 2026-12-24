@@ -82,6 +82,10 @@ PLACES = [
 RIDES = [
     ("underpass", "Riding under two road bridges in Santa Cruz, Tenerife", TF,
      "25418,-19489", "2026-06-21 13:00", 220, [], 14),
+    ("twin-carriageways", "Riding the lower of the twin carriageways in Andorra la Vella", AD,
+     "-6700,3", "2026-06-21 12:00", 260, [], 14),
+    ("llorts-cycleway", "Riding the cycleway beside the CG-3 near Llorts, Andorra", AD,
+     "-5998,-5647", "2026-06-21 12:00", 260, [], 14),
 ]
 STATES = [("before", "off"), ("after", "on")]
 SEED = 20261224

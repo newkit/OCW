@@ -188,25 +188,46 @@ fn the_bank_does_not_cut_the_corner_where_the_lower_road_ends() {
     }
 }
 
-/// The road as drawn from afar is as narrow as near: nothing pops.
+/// The lower road's left edge (z) in `m` at `x`, where the upper road lies
+/// a metre above it.
+fn left_edge(m: &MeshArrays, x: f32) -> f32 {
+    let mut edge = f32::MAX;
+    for t in m.indices.as_chunks::<3>().0 {
+        if decode_b(m.uvs_b[t[0] as usize][0]).1 != Kind::Surface as u8 {
+            continue;
+        }
+        let v = t.map(|i| Vec3::from(m.positions[i as usize]));
+        if v.iter().any(|p| f64::from(p.y) > LOWER_Y + 0.5) {
+            continue;
+        }
+        let cut: Vec<f32> = (0..3)
+            .map(|k| (v[k], v[(k + 1) % 3]))
+            .filter(|(a, b)| (a.x <= x) != (b.x <= x))
+            .map(|(a, b)| a.z + (b.z - a.z) * (x - a.x) / (b.x - a.x))
+            .collect();
+        edge = cut.into_iter().fold(edge, f32::min);
+    }
+    edge
+}
+
+/// The road as drawn from afar is as narrow as near: nothing pops. (Its
+/// triangles are up to 150 m long, so it is measured across the road.)
 #[test]
 fn the_far_road_is_as_narrow_as_the_near_one() {
-    let s = Shape::default();
-    let pkg = world(&s);
-    let far = meshes(&pkg).far;
+    let pkg = world(&Shape::default());
+    let m = meshes(&pkg);
     let net = RoadNetwork::new(pkg.graph.clone().unwrap());
-    let want = LOWER_Z - net.edge_span(LOWER[0], 150.0).left;
-    let mut seen = 0;
-    for t in far.indices.as_chunks::<3>().0 {
-        let v = t.map(|i| Vec3::from(far.positions[i as usize]));
-        let c = (v[0] + v[1] + v[2]) / 3.0;
-        // The lower road's stretch under the wall's full height.
-        if v.iter().all(|p| (385.0..615.0).contains(&p.x)) && f64::from(c.z) > LOWER_Z - 3.0 {
-            seen += 1;
-            for p in v {
-                assert!(f64::from(p.z) > want - 0.3, "{p} beyond {want}");
-            }
-        }
+    let want = (LOWER_Z - net.edge_span(LOWER[0], 150.0).left) as f32;
+    // The lower road's stretch under the wall's full height, off its node.
+    for x in [387.3, 420.1, 455.7, 490.3, 510.9, 550.2, 580.6, 612.4] {
+        let (near, far) = (left_edge(&m.roads, x), left_edge(&m.far, x));
+        assert!(
+            (near - want).abs() < 0.05,
+            "near at {x}: {near}, not {want}"
+        );
+        assert!(
+            (far - near).abs() <= crate::road_far::FAR_EDGE_M + 0.01,
+            "far at {x}: {far}, near {near}"
+        );
     }
-    assert!(seen > 0);
 }

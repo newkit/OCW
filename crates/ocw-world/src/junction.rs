@@ -5374,11 +5374,7 @@ impl JunctionSet {
     fn drawn_whole(&self, g: &RoadGraph, ei: usize) -> Vec<(f64, f64)> {
         let l = g.edges[ei].length_m();
         let m = self.mouths(g, ei);
-        let mut whole: Vec<(f64, f64)> = self
-            .place_runs(ei)
-            .iter()
-            .map(|r| (r.s0, r.s1))
-            .collect();
+        let mut whole: Vec<(f64, f64)> = self.place_runs(ei).iter().map(|r| (r.s0, r.s1)).collect();
         if m[0] > 0.0 {
             whole.push((0.0, m[0]));
         }
