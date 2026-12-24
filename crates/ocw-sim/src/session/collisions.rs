@@ -373,17 +373,15 @@ impl Session {
         let tick = self.tick;
         let damage_on = self.damage_on();
         self.rules.stats.contacts += 1;
-        let width = self
-            .track(id)
-            .road_width_at(body_distance(&self.riders[&id]));
+        let road = physics::road_limit(self.track(id), body_distance(&self.riders[&id]));
         let r = self.riders.get_mut(&id).expect("listed");
         let limit = if r.wild {
-            physics::WILD_LIMIT_M
+            physics::WILD_LIMIT_M.into()
         } else {
-            physics::lateral_limit(width)
+            road
         };
         r.state.distance += resp.ds;
-        r.state.lateral_offset = (r.state.lateral_offset + resp.dd).clamp(-limit, limit);
+        r.state.lateral_offset = limit.clamp(r.state.lateral_offset + resp.dd);
         if let Some(v) = resp.speed {
             r.state.speed = v;
         }
@@ -563,8 +561,7 @@ impl Session {
         }
         let st = me.state;
         let my_path = me.path.clone();
-        let width = self.track(id).road_width_at(st.distance);
-        let limit = physics::lateral_limit(width);
+        let limit = physics::road_limit(self.track(id), st.distance);
         // The nearest other rider who can take part (bots first).
         let other = self
             .riders
@@ -579,7 +576,7 @@ impl Session {
             .map(|(o, _)| *o)
             .ok_or("no other rider to bump into (add bots: --bots N)")?;
         // Room on the right or the left.
-        let side = if st.lateral_offset + 0.5 <= limit {
+        let side = if limit.holds(st.lateral_offset + 0.5, 0.0) {
             1.0
         } else {
             -1.0
@@ -848,7 +845,7 @@ fn start_crash(r: &mut Rider, hit: Hit, tick: u64) {
 /// One tick of a crashed rider (12C): sliding to a stop while falling,
 /// lying still while down and remounting, then riding again from
 /// standstill. Returns whether the rider is still crashed.
-pub(super) fn crash_tick(r: &mut Rider, tick: u64, limit: f64) -> bool {
+pub(super) fn crash_tick(r: &mut Rider, tick: u64, limit: physics::Lateral) -> bool {
     let Some(c) = r.crash else {
         return false;
     };
@@ -858,8 +855,7 @@ pub(super) fn crash_tick(r: &mut Rider, tick: u64, limit: f64) -> bool {
             let fade = (1.0 - elapsed / collide::FALL_S).max(0.0);
             r.state.speed = c.speed * fade;
             r.state.distance += r.state.speed * SIM_DT;
-            r.state.lateral_offset =
-                (r.state.lateral_offset + c.slide * fade * SIM_DT).clamp(-limit, limit);
+            r.state.lateral_offset = limit.clamp(r.state.lateral_offset + c.slide * fade * SIM_DT);
             r.state.heading *= 0.9;
             r.state.turn_curvature = 0.0;
             true

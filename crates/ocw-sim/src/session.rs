@@ -1002,9 +1002,9 @@ impl Session {
         let d = r.state.distance;
         let track = self.track(id);
         let line = ride::line(track, d);
-        let limit = physics::lateral_limit(track.road_width_at(d));
+        let limit = physics::road_limit(track, d);
         let r = self.riders.get_mut(&id).expect("checked");
-        let lateral_offset = (line + lateral).clamp(-limit, limit);
+        let lateral_offset = limit.clamp(line + lateral);
         let lane = lateral_offset - line;
         r.lane = Some(lane);
         r.line_m = line;
@@ -1494,11 +1494,15 @@ impl Session {
             let restarts = o.restarts;
             let power = o.input.power_w;
             let cadence = o.input.cadence_rpm;
-            let width = match &o.path {
-                Some(p) => p.road_width_at(state.distance),
-                None => self.route.road_width_at(state.distance),
+            let span = match &o.path {
+                Some(p) => p.road_span_at(state.distance),
+                None => self.route.road_span_at(state.distance),
             };
-            let (behind, lateral) = echo_place(state.lateral_offset, width, overtake_left);
+            // Across the drawn road, from its middle.
+            let mid = span.mid();
+            let (behind, lateral) =
+                echo_place(state.lateral_offset - mid, span.width(), overtake_left);
+            let lateral = lateral + mid;
             let reset = o.path.is_some() && o.path_reset;
             let changed = o.path_changed;
             let path = o.path.clone();
@@ -1571,14 +1575,17 @@ impl Session {
             return false;
         };
         let d = r.state.distance;
-        let (width, line) = match &r.path {
-            Some(p) => (p.road_width_at(d), ride::line(p, d)),
-            None => (self.route.road_width_m(), ride::line(&self.route, d)),
+        let (limit, line) = match &r.path {
+            Some(p) => (physics::road_limit(p, d), ride::line(p, d)),
+            None => (
+                physics::road_limit(&self.route, d),
+                ride::line(&self.route, d),
+            ),
         };
         let r = self.riders.get_mut(&id).expect("checked");
         if r.control == Control::Client && seq > r.last_steer_seq {
             r.last_steer_seq = seq;
-            r.steering = Steering::Auto(ride::clamp_offset(target_m, line, width));
+            r.steering = Steering::Auto(ride::clamp_offset(target_m, line, limit));
             true
         } else {
             false
@@ -2273,7 +2280,7 @@ impl Session {
                 let t = crate::offroad::normalize(&mut rider.state, &t);
                 rider.off_road = Some(t.clone());
                 if rider.crash.is_some() {
-                    collisions::crash_tick(rider, tick, physics::WILD_LIMIT_M);
+                    collisions::crash_tick(rider, tick, physics::WILD_LIMIT_M.into());
                     continue;
                 }
                 let fx = if damage_on {
@@ -2363,15 +2370,11 @@ impl Session {
             if rider.crash.is_some() {
                 // Down after a crash (spec §14 Phase 12C): power has no
                 // effect; sliding to a stop, lying, remounting.
-                let width = match &rider.path {
-                    Some(p) => p.road_width_at(d),
-                    None => self.route.road_width_at(d),
-                };
                 // Down where they fell: off the road in wild mode.
-                let limit = if rider.wild {
-                    physics::WILD_LIMIT_M
-                } else {
-                    physics::lateral_limit(width)
+                let limit = match &rider.path {
+                    _ if rider.wild => physics::WILD_LIMIT_M.into(),
+                    Some(p) => physics::road_limit(p, d),
+                    None => physics::road_limit(&self.route, d),
                 };
                 collisions::crash_tick(rider, tick, limit);
                 continue;
@@ -2479,7 +2482,6 @@ impl Session {
                     rider.avoid = Default::default();
                     steering = Steering::Auto(lane + rider.mistake_drift);
                 } else {
-                    let width = track.road_width_at(d);
                     // Avoidance works across the road: the own line is
                     // the riding line plus autodrive's offset from it.
                     let line = rider.line_m;
@@ -2487,8 +2489,8 @@ impl Session {
                         lateral_m: rider.state.lateral_offset,
                         speed: rider.state.speed,
                         lane_m: line + lane,
-                        limit_m: physics::lateral_limit(width),
-                        road_width_m: width,
+                        limit: physics::road_limit(track, d),
+                        road_width_m: track.road_span_at(d).width(),
                         grip: crate::weather::grip(weather.as_ref(), track, &rider.state),
                         gap: avoid::GapAhead::on(track, d),
                     };
@@ -2530,9 +2532,9 @@ impl Session {
                 SIM_DT,
             );
             let limit = if rider.wild {
-                physics::WILD_LIMIT_M
+                physics::WILD_LIMIT_M.into()
             } else {
-                physics::lateral_limit(track.road_width_at(rider.state.distance))
+                physics::road_limit(track, rider.state.distance)
             };
             crate::leaves::apply_wobble(&mut rider.state, slick, &mut rider.leaf_wobble, limit);
             if leaf_slides
@@ -2939,14 +2941,17 @@ impl Session {
             r.turns.clear();
         }
         // The formation's offsets are from the riding line (spec 5.2.1).
-        let (line, width) = match &r.path {
-            Some(p) => (ride::line(p, distance), p.road_width_at(distance)),
-            None => (ride::line(&self.route, distance), self.route.road_width_m()),
+        let (line, span) = match &r.path {
+            Some(p) => (ride::line(p, distance), p.road_span_at(distance)),
+            None => (
+                ride::line(&self.route, distance),
+                self.route.road_span_at(distance),
+            ),
         };
         let rel = if r.lane.is_some() {
             rel
         } else {
-            formation_fit(rel, width, line)
+            formation_fit(rel, span.width(), line - span.mid())
         };
         r.state = RiderState {
             distance,

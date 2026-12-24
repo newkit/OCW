@@ -261,7 +261,8 @@ impl<'a> Contact<'a> {
         let (track, state, k) = (self.track, self.state, self.k);
         let d = state.distance + along * state.heading.cos() / self.scale;
         let lateral = state.lateral_offset + along * state.heading.sin() - 0.5 * k * along * along;
-        let beyond = lateral.abs() - track.road_width_at(d) / 2.0;
+        let span = track.road_span_at(d);
+        let beyond = (lateral - span.mid()).abs() - span.width() / 2.0;
         // The drawn surface (junction surfaces are not flat across, §4.8.8).
         let mut y = track.surface_height(d, lateral) as f32 + crate::ROAD_SURFACE_LIFT_M;
         if beyond <= -0.25 {

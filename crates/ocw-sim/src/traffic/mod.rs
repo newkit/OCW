@@ -728,7 +728,8 @@ impl TrafficSim {
                 continue;
             }
             let r = &self.rules[st.edge as usize];
-            let k = lateral_offset(r, net.edge(user.edge).width_m, v.lane) - v.shift;
+            let at = if st.forward { v.pos.s } else { len - v.pos.s };
+            let k = lane_centre(net, r, st.edge as usize, st.forward, at, v.lane) - v.shift;
             // The vehicle's lateral in its own right-hand frame, then the rider's.
             let lat = k
                 * side
@@ -873,7 +874,7 @@ impl TrafficSim {
         if !st.forward {
             h = [-h[0], -h[1]];
         }
-        let lateral = (lateral_offset(&self.rules[e], net.edge(e).width_m, v.lane) - v.shift)
+        let lateral = (lane_centre(net, &self.rules[e], e, st.forward, s, v.lane) - v.shift)
             * if net.keep_left { -1.0 } else { 1.0 };
         // Right of the heading (x east, z south): (−h.z, h.x).
         let right = [-h[1], h[0]];
@@ -1133,11 +1134,16 @@ impl TrafficSim {
             if ok && veh.pos.step != before && (veh.pass.is_some() || veh.shift != 0.0) {
                 // Keep the place across the road when the lane centre of
                 // the next edge lies elsewhere (another width).
-                let k = |st: Step| {
+                let k = |st: Step, end: bool| {
                     let e = st.edge as usize;
-                    lateral_offset(&self.rules[e], net.edge(e).width_m, veh.lane)
+                    let s = if st.forward == end {
+                        net.geometry(e).length()
+                    } else {
+                        0.0
+                    };
+                    lane_centre(net, &self.rules[e], e, st.forward, s, veh.lane)
                 };
-                let delta = k(veh.f.route[veh.pos.step]) - k(veh.f.route[before]);
+                let delta = k(veh.f.route[veh.pos.step], false) - k(veh.f.route[before], true);
                 veh.shift += delta;
                 veh.shift_to = f64::from((veh.shift_to + delta) as f32);
             }
@@ -2144,9 +2150,11 @@ impl TrafficSim {
         self.lane_k.clear();
         let side = if self.keep_left { -1.0 } else { 1.0 };
         for v in &self.vehicles {
-            let e = v.f.route[v.pos.step].edge as usize;
+            let st = v.f.route[v.pos.step];
+            let e = st.edge as usize;
+            let s = kin::along_edge(net, &st, v.pos.s);
             self.lane_k
-                .push(lateral_offset(&self.rules[e], net.edge(e).width_m, v.lane));
+                .push(lane_centre(net, &self.rules[e], e, st.forward, s, v.lane));
             let start = rels.len() as u32;
             if !self.users_by_edge.is_empty() {
                 let mut k = v.pos.step.saturating_sub(1);
@@ -2413,7 +2421,8 @@ impl TrafficSim {
         let e = st.edge as usize;
         let rule = &self.rules[e];
         let pr = self.passing[e];
-        let half = net.edge(e).width_m / 2.0;
+        let s = kin::along_edge(net, &st, v.pos.s);
+        let [on, half] = road_reach(net, e, st.forward, s);
         let two_way = rule.lanes_in(!st.forward) > 0;
         let k_lane = self.lane_k[i];
         let w2 = v.width / 2.0;
@@ -2432,7 +2441,7 @@ impl TrafficSim {
             shift_rate: v.shift_rate,
             wait: None,
         };
-        let k_floor = -half + around::EDGE_KEEP_M + w2;
+        let k_floor = -on + around::EDGE_KEEP_M + w2;
         // A rider in the lane coming towards it: over to the kerb.
         let k_now = k_lane - v.shift;
         let swerve = rels
@@ -3019,6 +3028,33 @@ impl TrafficSim {
 
 fn splitmix_k(h: u64) -> u64 {
     ocw_world::network::splitmix(h)
+}
+
+/// How far the drawn carriageway of edge `e` reaches from its centreline
+/// `s` metres from its `from` vertex, for traffic riding it `forward` or
+/// not (m): [to the oncoming side, to its own kerb side].
+pub fn road_reach(net: &RoadNetwork, e: usize, forward: bool, s: f64) -> [f64; 2] {
+    let r = net.edge_span(e, s);
+    if forward != net.keep_left {
+        [r.left, r.right]
+    } else {
+        [r.right, r.left]
+    }
+}
+
+/// [`lateral_offset`] on the road as it is drawn at `s` (metres from the
+/// `from` vertex): beside a wall the lanes lie across what is left of the
+/// carriageway (spec 4.8.6 *Rule: the wall stands beside the lower road*).
+pub fn lane_centre(
+    net: &RoadNetwork,
+    r: &EdgeRule,
+    e: usize,
+    forward: bool,
+    s: f64,
+    lane: u8,
+) -> f64 {
+    let [on, kerb] = road_reach(net, e, forward, s);
+    lateral_offset(r, on + kerb, lane) + (kerb - on) / 2.0
 }
 
 /// Metres right of the centreline of lane `lane` (0 = kerb side) in a

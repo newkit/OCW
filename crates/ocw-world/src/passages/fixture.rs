@@ -131,7 +131,6 @@ pub fn world(s: &Shape) -> WorldPackage {
     let g = roads(s);
     let d = s.dir();
     let up = LOWER_Y + s.gap_m - 0.08;
-    let n = 201u32;
     let height = |x: f64, z: f64| -> f64 {
         if let Some(h) = s.hill_m {
             return up + h;
@@ -144,6 +143,27 @@ pub fn world(s: &Shape) -> WorldPackage {
         let off = (lat - 5.5).max(on - 85.0).max(0.0);
         (LOWER_Y - s.fall * along - 0.08 + off).min(up)
     };
+    let mut pkg = package("Underpass", g, &height);
+    if let Some(kind) = s.tunnel {
+        let e = &pkg.graph.as_ref().expect("made with it").edges[UNDER];
+        pkg.look.tunnels = Some(TunnelSections {
+            edges: BTreeMap::from([(
+                e.id.0,
+                vec![Section {
+                    from: 0.0,
+                    to: e.length_m(),
+                    kind,
+                }],
+            )]),
+        });
+    }
+    pkg
+}
+
+/// A world of the roads `g` in one tile of 1 km, its ground `height` (x, z)
+/// every 5 m.
+pub fn package(name: &str, g: RoadGraph, height: &dyn Fn(f64, f64) -> f64) -> WorldPackage {
+    let n = 201u32;
     let heights = (0..n * n)
         .map(|i| height(f64::from(i % n) * 5.0, f64::from(i / n) * 5.0) as f32)
         .collect();
@@ -153,8 +173,8 @@ pub fn world(s: &Shape) -> WorldPackage {
         .filter(|(e, _)| !g.edges[*e].tunnel)
         .map(|(_, s)| s)
         .collect();
-    let mut pkg = WorldPackage {
-        name: "Underpass".into(),
+    WorldPackage {
+        name: name.into(),
         origin: (47.0, 9.0),
         tile_size_m: 1000.0,
         samples: n,
@@ -166,7 +186,7 @@ pub fn world(s: &Shape) -> WorldPackage {
                 roads,
             },
         )]),
-        graph: None,
+        graph: Some(g.into()),
         landuse: None,
         buildings: None,
         bridges: None,
@@ -180,20 +200,5 @@ pub fn world(s: &Shape) -> WorldPackage {
         traffic: None,
         aero: None,
         projection: None,
-    };
-    if let Some(kind) = s.tunnel {
-        let e = &g.edges[UNDER];
-        pkg.look.tunnels = Some(TunnelSections {
-            edges: BTreeMap::from([(
-                e.id.0,
-                vec![Section {
-                    from: 0.0,
-                    to: e.length_m(),
-                    kind,
-                }],
-            )]),
-        });
     }
-    pkg.graph = Some(g.into());
-    pkg
 }

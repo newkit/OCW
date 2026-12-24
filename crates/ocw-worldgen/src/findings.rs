@@ -204,7 +204,7 @@ pub fn classify(key: &str) -> Option<Class> {
             "passage_no_gap",
             "place",
             "heights (surface_solve, clearance)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
         // … or two arms of one fork lie over each other.
         "passage.fork" => safety(
@@ -212,7 +212,7 @@ pub fn classify(key: &str) -> Option<Class> {
             "passage_fork",
             "place",
             "heights (surface_solve)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
         // … or the tube of a twin tunnel stands in a tunnel.
         "passage.tubes" => safety(
@@ -220,34 +220,45 @@ pub fn classify(key: &str) -> Option<Class> {
             "passage_tubes",
             "place",
             "tunnels (tunnel_mesh)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
-        // The road dress's walls on another road: roads lying on each
-        // other at different heights (I18), pending until 4.8.6 Q1.
+        // A wall between two roads at different heights standing on the
+        // lower one although there is room beside it (4.8.6 *Rule: the
+        // wall stands beside the lower road*).
+        "walls.on_road.beside" => safety(
+            "I25",
+            "wall_beside_on_road",
+            "m",
+            "road dress (ocw_world junction::ledge)",
+            Fail,
+        ),
+        // The road dress's walls on another road without room for them:
+        // lanes lying on each other at different heights (I18), squares,
+        // mouths, forks – pending until 4.8.6 Q2.
         "walls.on_road.dress" => safety(
             "I25",
             "dress_wall_on_road",
             "m",
             "road dress (ocw-render road_rules::walls)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
         // No concrete on a road surface (decision 2026-12-21): what is
         // left of the bridge decks as drawn and the road dress's verges,
         // walls, kerbs and sidewalks on a road lies on roads overlapping
-        // at different heights – pending with the walls until 4.8.6 Q1.
+        // at different heights – pending with the walls until 4.8.6 Q2.
         "concrete.on_road" => safety(
             "I25",
             "deck_on_road",
             "m²",
             "bridge decks (ocw-render bridges::settled_deck)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
         "concrete.on_road.dress" => safety(
             "I25",
             "dress_on_road",
             "m²",
             "road dress (ocw-render road_rules::concrete)",
-            Pending("4.8.6 Q1"),
+            Pending("4.8.6 Q2"),
         ),
         _ if k.starts_with("occupancy.on_road.") || k.starts_with("lamp.foot.in_") => safety(
             "I2",
@@ -831,13 +842,14 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 59] = [
+const KEYS: [&str; 60] = [
     "plants.on_road",
     "walls.on_road",
     "passage.closed",
     "passage.no_gap",
     "passage.fork",
     "passage.tubes",
+    "walls.on_road.beside",
     "walls.on_road.dress",
     "concrete.on_road",
     "concrete.on_road.dress",

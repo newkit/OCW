@@ -1,0 +1,12 @@
+# Andorra: roads beside each other at different heights (spec 4.8.6 *Rule: the wall stands beside the lower road*), always from the
+# lower road: Andorra la Vella's twin carriageways (OSM ways 320312556 under 320312557, 1.4 m), the cycleway beside the CG-3 near
+# Llorts (1183358687 over 351920530, 1.2 to 2 m) and the slip road beside the same street further on (320312552 over
+# 1177337241, 1.3 m, twice); rides along the first two.
+#   scripts/grid-world-shots.sh ocw-two-pass/put-andorra-after/pieces/r0c0.ocwpkg 47911 --list scripts/two-pass/shots/ad-wall-beside-road.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:twin-carriageways:12:cy:--free-ride --start -6700,3 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off
+shot:llorts-cycleway:12:fay:--free-ride --start -5998,-5647 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off
+shot:slip-road:12:eli:--free-ride --start -6586,285 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off
+shot:slip-road-south:12:bea:--free-ride --start -6586,240 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off
+video:ride-llorts:16:gus:--free-ride --start -5998,-5647 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear
+video:ride-twin:16:dee:--free-ride --start -6700,3 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear

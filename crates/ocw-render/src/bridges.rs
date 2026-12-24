@@ -110,7 +110,7 @@ const SETTLE_STEP_M: f32 = 0.5;
 const STRIP_OWNER: u32 = 1 << 30;
 /// Another road's strip under a deck counts as lying on it only this far
 /// down (m): a road meeting the deck at its end. A road lower than this
-/// passes under the bridge or overlaps it (4.8.6 Q1): the deck stays. The
+/// passes under the bridge or overlaps it (4.8.6 Q2): the deck stays. The
 /// bridge's own road ([`own_strips`]) counts as far down as the junction
 /// surfaces and places ([`DECK_SURFACE_BELOW_M`]).
 pub const DECK_STRIP_BELOW_M: f32 = 0.3;

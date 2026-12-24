@@ -1388,7 +1388,10 @@ impl RidePath {
         let n = self.steps.len();
         let last = &self.steps[n - 1];
         let mut first = self.next_index();
-        let r = uturn_radius(self.net.edge(last.edge).width_m);
+        let r = uturn_radius(match last.seg {
+            Segment::Edge { edge, to_m, .. } => self.net.uturn_width(edge, to_m),
+            _ => self.net.edge(last.edge).width_m,
+        });
         let reach = uturn_reach(r) + 1.0;
         if let Segment::Edge { edge, from_m, to_m } = last.seg {
             let usable = (to_m - from_m).abs() - last.trim_start;
@@ -1984,6 +1987,24 @@ impl Track for RidePath {
         self.net.edge(self.step_at(distance).edge).width_m
     }
 
+    fn road_span_at(&self, distance: f64) -> crate::track::RoadSpan {
+        use crate::track::RoadSpan;
+        match self.locate(distance) {
+            None => RoadSpan::of_width(self.road_width_at(distance)),
+            Some((edge, forward, s)) => {
+                let r = self.net.edge_span(edge, s);
+                if forward {
+                    r
+                } else {
+                    RoadSpan {
+                        left: r.right,
+                        right: r.left,
+                    }
+                }
+            }
+        }
+    }
+
     fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
         let s = self.step_at(distance);
         if matches!(s.seg, Segment::Track(_)) {
@@ -1991,6 +2012,9 @@ impl Track for RidePath {
         }
         let e = self.net.edge(s.edge);
         let mut l = crate::riding_line::RoadLayout::of_edge(e, self.net.keep_left);
+        let span = self.road_span_at(distance);
+        let half = e.width_m / 2.0;
+        l.cut_m = [half - span.left, half - span.right];
         // A one-way edge ridden against its direction (a U-turn's way
         // back; `oneway:bicycle=no` edges are two-way in the graph) is
         // ridden as a two-way road.
@@ -2222,7 +2246,10 @@ fn make_step(
                 bulb(
                     *p.raw.last().expect("raw has points"),
                     p.raw_end_dir(),
-                    uturn_radius(net.edge(p.edge).width_m),
+                    uturn_radius(match p.seg {
+                        Segment::Edge { edge, to_m, .. } => net.uturn_width(edge, to_m),
+                        _ => net.edge(p.edge).width_m,
+                    }),
                 ),
                 p.edge,
             )
