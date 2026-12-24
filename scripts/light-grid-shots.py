@@ -67,8 +67,9 @@ PLACES = [
     # under a road stays open*), along the road as the rider sees it.
     ("underpass", "The road under the first bridge in Santa Cruz, Tenerife", TF, "25418,-19489",
      [], [("noon", "2026-06-21 13:00", CLEAR)]),
-    ("underpass-ordino", "Before the underpass beside the roundabout in Ordino, Andorra", AD, "-5413,-1525",
-     [], [("noon", "2026-06-21 13:30", CLEAR)]),
+    ("underpass-ordino", "A rider in the underpass beside the roundabout in Ordino, Andorra", AD, "-5428,-1533",
+     ["camera.path key -5412 1289.1 -1527 290 -3", "camera.path key -5412 1289.1 -1527 290 -3",
+      "camera.path play --seconds 600"], [("noon", "2026-06-21 13:30", CLEAR)]),
 ]
 # ride, what it shows, world, start (lat,lon), local time, watts, commands
 # before the ride, seconds
