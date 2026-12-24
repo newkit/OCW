@@ -88,3 +88,46 @@ impl Clear {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_worldgen::findings::{Gate, classify};
+
+    /// Rocks, shrubs and plants on a road fail a package; what is only
+    /// listed is a class of the check with the stage it waits for.
+    #[test]
+    fn every_class_is_a_gate_or_waits_for_a_stage() {
+        for (k, stage) in CLEAR_OPEN {
+            assert!(KEYS.contains(k), "{k}");
+            assert!(stage.starts_with("4.8."), "{k}: {stage}");
+        }
+        for k in KEYS {
+            let c = classify(k).expect(k);
+            assert_eq!(c.invariant, "I25");
+            assert_eq!(matches!(c.gate, Gate::Fail), open(k).is_none(), "{k}");
+        }
+        assert!(open("clear.detail").is_none() && open("clear.plant").is_none());
+    }
+
+    #[test]
+    fn a_find_of_a_gate_fails_and_a_listed_one_does_not() {
+        let find = |key| RuleFinding {
+            key,
+            at: [0.0; 3],
+            value: 1.0,
+            samples: 16,
+            tile: ocw_world::package::TileKey { x: 0, z: 0 },
+            who: ocw_render::road_rules::Who::Joint,
+            other: None,
+            note: String::new(),
+        };
+        let of = |key| {
+            let mut r = RuleReport::default();
+            r.findings.push(find(key));
+            Clear(r).failing()
+        };
+        assert_eq!(of("clear.detail"), 1);
+        assert_eq!(of("clear.building"), 0);
+    }
+}
