@@ -762,6 +762,7 @@ test-look-scripts: ## Unit tests of the look suite's scripts (look_diff.py, look
 test-perf-scripts: ## Unit tests of the frame-rate scripts (perf_baseline.py: medians, majority, bands, baselines)
 	python3 scripts/test_perf_scripts.py
 	python3 scripts/test_bench_summary.py
+	cd scripts && python3 test_perf_ab.py
 
 bench-tick: ## Tick, broadcast and client-view benches (realism plan T4b) on this machine: median / p95 µs at 50 / 200 / 500 riders into test-output/bench/DATE/ (compare: scripts/bench_summary.py compare BEFORE AFTER); BENCH_LABEL=name
 	scripts/bench-tick.sh
