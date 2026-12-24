@@ -572,6 +572,189 @@ print(json.dumps({"machines": [{"name": n, "online": True, "enabled": True, "que
   [ "$fail" = 0 ]
 ) || fail=1
 
+# The memory guard (spec 11.2 *Memory guard*; leela, 2026-12-24): the start
+# condition against made-up /proc files – the same answers as mem_room.py,
+# which pick-machine.sh asks –, the hold (no slot meanwhile, light runs
+# pass, giving up), the settings, and pick-machine.sh's choice.
+(
+  d=$(mktemp -d)
+  bg=""
+  trap 'for p in $bg; do kill $p 2>/dev/null || true; done; rm -rf "$d"' EXIT
+  sh_of() { awk -v n="$1" '$0 ~ "^read -r -d .. " n " " { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh; }
+  eval "$(sh_of mem_sh)"
+  ocw_d=$d/tasks ocw_f=$d/tasks/own.json ocw_proc=$d/proc ocw_light=0 ocw_mmin=-1 ocw_msp=10 ocw_mpm=10
+  mkdir -p "$d/tasks" "$d/proc/pressure"
+  meminfo() { # TOTAL_GB AVAILABLE_GB SWAP_GB SWAPFREE_GB PSI
+    awk -v t="$1" -v a="$2" -v s="$3" -v f="$4" 'BEGIN { k = 1048576; printf "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: %d kB\nSwapFree: %d kB\n", t * k, a * k, s * k, f * k }' >"$d/proc/meminfo"
+    printf 'some avg10=90.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=%s avg60=0.00 avg300=0.00 total=1\n' "$5" >"$d/proc/pressure/memory"
+  }
+  mem() { if ocw_mem; then echo room; else echo short; fi; }
+  py() { python3 - "$@" <<'EOF'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "scripts")
+import mem_room
+t, a, s, f, p, m = (float(x) for x in sys.argv[1:7])
+g = mem_room.GB
+print("short" if mem_room.short({"mem_total": t * g, "mem_used": (t - a) * g, "swap_total": s * g, "swap_used": (s - f) * g,
+                                 "mem_pressure": p}, None if m < 0 else m) else "room")
+EOF
+  }
+  while read -r t a s f p m want what; do
+    meminfo "$t" "$a" "$s" "$f" "$p"
+    ocw_mmin=-1; [ "$m" = -1 ] || ocw_mmin=$((m * 1024))
+    check "$(mem)/$(py "$t" "$a" "$s" "$f" "$p" "$m")" "$want/$want" "memory: $what (remote.sh / mem_room.py)"
+  done <<'EOF'
+30.6 2.4 12 0 0 -1 short leela at 18:24 on 2026-12-24, before the third run
+30.6 13 12 8.6 0 -1 room leela the evening after
+30.6 7 12 6 0 -1 room a fifth of the memory is free
+30.6 7 12 0.5 0 -1 short the same with the swap nearly full
+30.6 9.5 12 0.5 0 -1 room a full swap alone holds nothing back
+31 6 0 0 0 -1 short no swap: a fifth all the same
+31 7 0.95 0 0 -1 room a tiny swap does not count
+62 9 7 7 0 -1 room at most 8 GB for a big machine
+8 1.8 0 0 0 -1 short at least 2 GB for a small one
+30.6 20 12 12 35 -1 short memory pressure
+30.6 5 12 12 0 4 room mem_start_min_gb
+EOF
+  meminfo 30 7 0 0 0; ocw_mmin=-1
+  sleep 60 & live=$!; bg="$bg $live"
+  printf '{"v":1,"pid":%s,"state":"running","slot":1,"start":1,"since":%s,"light":0}\n' "$live" "$(date +%s)" >"$d/tasks/$live-1.json"
+  check "$(mem)" short "memory: a run that just started counts once more"
+  ocw_mem || true; check "$ocw_why" "7.0 GB of memory free, 12.0 GB needed, 1 other just started" "memory: the reason"
+  printf '{"v":1,"pid":%s,"state":"running","slot":1,"start":1,"since":%s,"light":0}\n' "$live" "$(($(date +%s) - 90))" >"$d/tasks/$live-1.json"
+  check "$(mem)" room "memory: ... for a minute"
+  rm -f "$d"/tasks/*.json
+
+  # The wait itself: slot_wait with the flock slots and the marker, moved
+  # into the scratch directory.
+  prelude="$(sh_of marker_sh; sh_of slot_take_flock; sh_of slot_fifo; sh_of mem_sh; sh_of slot_wait)"
+  prelude=${prelude//\/tmp\/ocw-tasks/$d/tasks}; prelude=${prelude//\/tmp\/ocw-build-slot-/$d/slot-}; prelude=${prelude//@SLOTS@/1}
+  waiter() { # NAME LIGHT WAIT_MIN: writes $d/NAME.got once it has the slot
+    bash -c "ocw_meta='\"light\":$2'; ocw_proc=$d/proc ocw_mpoll=0.2; $prelude
+      ocw_q=; ocw_light=$2; ocw_mmin=-1; ocw_msp=10; ocw_mpm=10; ocw_mwait=$3; ocw_slot; ocw_mark running \$ocw_n; echo \$ocw_n >$d/$1.got; sleep 1" 2>"$d/$1.err" &
+  }
+  until_file() { for _ in $(seq 80); do [ -s "$1" ] && return 0; sleep 0.1; done; return 1; }
+  if command -v flock >/dev/null; then
+    meminfo 30 1 0 0 0
+    waiter heavy 0 5; w=$!; bg="$bg $w"
+    until_file "$d/heavy.err" || true
+    check "$(grep -c '^remote.sh: this machine is short of memory (1.0 GB of memory free, 6.0 GB needed): waiting until there is room, at most 5 min$' "$d/heavy.err")" 1 "hold: says why it waits"
+    check "$(cat "$d"/tasks/*.json | grep -c '"state":"waiting".*"hold":"memory","why":"1.0 GB of memory free, 6.0 GB needed"')" 1 "hold: the marker says so"
+    check "$(flock -n "$d/slot-1.lock" true && echo free)" free "hold: no slot is held meanwhile"
+    sleep 1.1
+    waiter light 1 5; l=$!; bg="$bg $l"
+    check "$(until_file "$d/light.got" && cat "$d/light.got")/$([ -e "$d/heavy.got" ] || echo waits)" 1/waits "hold: a light run passes it"
+    wait "$l" || true
+    meminfo 30 20 0 0 0
+    check "$(until_file "$d/heavy.got" && cat "$d/heavy.got")" 1 "hold: starts when there is room"
+    check "$(grep -c '^remote.sh: got build slot 1 after' "$d/heavy.err")" 1 "hold: and says so"
+    wait "$w" || true
+    meminfo 30 1 0 0 0
+    rc=0; waiter gone 0 0; wait $! || rc=$?
+    check "$rc/$(grep -c '^remote.sh: gave up: still short of memory after 0 min' "$d/gone.err")/$([ -e "$d/gone.got" ] || echo not-run)" 75/1/not-run "hold: ends with exit 75 and a message after the longest wait"
+    check "$(find "$d/tasks" -name '*.json' | wc -l | tr -d ' ')" 0 "hold: no marker left"
+  fi
+
+  # Settings, light commands, world builds.
+  printf '[[machine]]\nname = "a"\nos = "linux"\nhost = "a.invalid"\n[[machine]]\nname = "b"\nos = "linux"\nhost = "b.invalid"\nmem_start_min_gb = 5\nmem_wait_max_min = 7\nmem_pressure_max = 20\njob_mem_max_gb = 12.5\njob_swap_max_gb = 1\n' >"$d/machines.toml"
+  export OCW_REMOTE_CONFIG="$d" OCW_BUILD_LOG=0
+  M() { scripts/remote.sh "$@" 2>&1; }
+  check "$(M a memory cargo test)" "starts with a fifth of the memory (2 to 8 GB) free, pressure up to 10 %, waits up to 60 min; ceiling 80 % of the memory, 2048 MB of swap" "settings: the defaults"
+  check "$(M b memory cargo test)" "starts with 5120 MB free, pressure up to 20 %, waits up to 7 min; ceiling 12800 MB, 1024 MB of swap" "settings: machines.toml"
+  check "$(OCW_REMOTE_MEM_MIN=500M OCW_REMOTE_MEM_WAIT=1 OCW_REMOTE_MEM_MAX=off M b memory cargo test)" "starts with 500 MB free, pressure up to 20 %, waits up to 1 min; ceiling off" "settings: per call"
+  check "$(OCW_REMOTE_MEM_MIN=lots M a memory cargo test | grep -c 'is not a size in GB')" 1 "settings: a wrong size is refused"
+  start() { M a memory "$1" | sed 's/ .*//; s/$//' | tr -d '\n'; M a memory "$1" | grep -q '^starts at once' && echo ' at once' || echo ' waits'; }
+  for c in 'ls -la target; df -h | tail -2' 'cargo fmt --all -- --check 2>&1 | tail -3' 'cd x && git log -1' 'test -f a || echo no'; do check "$(start "$c")" "starts at once" "light: $c"; done
+  for c in 'cargo test -p ocw-sim' 'echo $(cargo build)' 'cd x && ./run.sh' 'ls; make web' 'find . -exec cargo build \;' 'python3 a.py'; do check "$(start "$c")" "starts waits" "not light: $c"; done
+  check "$(OCW_REMOTE_DEPLOY=1 M a memory cargo build --release)" "starts at once; ceiling 80 % of the memory, 2048 MB of swap" "light: a deploy never waits for memory"
+  for c in 'target/release/world-builder package x' 'scripts/two-pass/step.sh x piece r0c0' 'scripts/build-tenerife.sh'; do check "$(M a memory "$c" | sed 's/.*; //')" "ceiling off" "no ceiling: $c"; done
+
+  # pick-machine.sh leaves a machine short of memory out.
+  mkdir "$d/api"; printf '[[machine]]\nname = "marge"\nos = "linux"\nhost = "m.invalid"\n[[machine]]\nname = "leela"\nos = "linux"\nhost = "l.invalid"\n' >"$d/machines.toml"
+  pick() { # MARGE_AVAILABLE_GB LEELA_AVAILABLE_GB (marge has two jobs, leela none)
+    python3 -c '
+import json, sys
+g = 1024 ** 3
+print(json.dumps({"machines": [{"name": n, "os": "linux", "online": True, "enabled": True, "disk_free": 99 * g, "mem_total": 30 * g,
+    "mem_used": (30 - float(a)) * g, "queue": {"used": j, "waiting": 0, "total": 2}} for n, a, j in (("marge", sys.argv[1], 2), ("leela", sys.argv[2], 0))]}))
+' "$1" "$2" >"$d/api/status"
+    OCW_DASHBOARD_URL="file://$d" scripts/pick-machine.sh -v marge leela 2>"$d/err"
+  }
+  check "$(pick 20 20)" leela "pick memory: both have room: the fewest jobs"
+  check "$(pick 20 2.3)/$(grep -c '^leela: .*skipped: 2.3 GB of memory free, 6.0 GB needed$' "$d/err")" marge/1 "pick memory: a short machine is not picked, -v says why"
+  check "$(pick 3 2.3)/$(grep -c 'every candidate is short of memory' "$d/err")" leela/1 "pick memory: all short: as usual, with a warning"
+  printf '[[machine]]\nname = "marge"\nos = "linux"\nhost = "m.invalid"\n[[machine]]\nname = "leela"\nos = "linux"\nhost = "l.invalid"\nmem_start_min_gb = 2\n' >"$d/machines.toml"
+  check "$(pick 20 2.3)" leela "pick memory: the machine's own mem_start_min_gb counts"
+  [ "$fail" = 0 ]
+) || fail=1
+
+# A whole run against a local stand-in for a machine: `ssh` runs the command
+# in a session of its own and, like sshd, never tells it that the connection
+# is gone. Regression (2026-12-24): a perf test went on for ten minutes on
+# leela after its remote.sh on deb had been ended – ssh lived on here, and
+# the run there. Now both end, with the whole process tree, also when
+# remote.sh gets a KILL; with and without user systemd there.
+if [ "$(uname)" = Linux ] && command -v setsid >/dev/null && command -v setpriv >/dev/null; then
+(
+  d=$(mktemp -d)
+  trap 'for f in "$d"/pid.*; do [ -e "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null || true; done; rm -rf "$d"' EXIT
+  mkdir -p "$d/bin" "$d/home/.cargo" "$d/config" "$d/tree" "$d/plain" "$d/tasks"
+  : >"$d/home/.cargo/env"
+  cat >"$d/bin/ssh" <<EOF
+#!/bin/bash
+while [ \$# -gt 0 ]; do case "\$1" in -i | -p | -o | -l) shift 2 ;; -*) shift ;; *) break ;; esac; done
+shift
+cmd="\$*"; cmd=\${cmd//\/tmp\/ocw-tasks/$d/tasks}; cmd=\${cmd//\/tmp\/ocw-build-slot-/$d/slot-}
+export HOME=$d/home OCW_WATCH_S=0.3
+[ -e $d/no-systemd ] && export PATH=$d/plain:\$PATH
+setsid -w bash -c "\$cmd"
+EOF
+  printf '#!/bin/sh\nexit 1\n' >"$d/plain/systemd-run"
+  chmod +x "$d/bin/ssh" "$d/plain/systemd-run"
+  printf '[[machine]]\nname = "box"\nos = "linux"\nhost = "box.invalid"\nuser = "u"\nidentity_file = "k"\nrepo_path = "%s/there/OCW"\nmem_start_min_gb = 0\n' "$d" >"$d/config/machines.toml"
+  (cd "$d/tree" && git init -q -b main && echo x >a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one)
+  export OCW_REMOTE_CONFIG="$d/config" OCW_REMOTE_TREE="$d/tree" OCW_BUILD_LOG=0 PATH="$d/bin:$PATH"
+  R() { scripts/remote.sh box run "$@"; }
+  alive() { local n=0 f; for f in "$d"/pid.*; do if [ -e "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null; then n=$((n + 1)); fi; done; echo $n; }
+  job="trap '' TERM; sleep 100 & echo \$! >$d/pid.a; setsid sleep 100 & echo \$! >$d/pid.b; python3 -c 'import signal, time; signal.signal(15, signal.SIG_IGN); time.sleep(100)' & echo \$! >$d/pid.c; wait; wait; sleep 100"
+  modes=plain
+  if systemd-run --user --scope --quiet true >/dev/null 2>&1; then modes="scope plain"
+  else echo "skip run: no user systemd here, only the plain path is tested"; fi
+  for mode in $modes; do
+    if [ $mode = plain ]; then : >"$d/no-systemd"; else rm -f "$d/no-systemd"; fi
+    rc=0; out=$(R 'echo "it'"'"'s $((1 + 1))"; cat; exit 7' 2>"$d/err") || rc=$?
+    check "$out/$rc" "it's 2/7" "run ($mode): output, quoting and exit code"
+    check "$(grep -c 'no user systemd on this machine: the job runs without a memory ceiling' "$d/err")" "$([ $mode = plain ] && echo 1 || echo 0)" "run ($mode): a missing ceiling is said once"
+    check "$(R 'grep SigIgn /proc/self/status' 2>/dev/null | tr -d '\t ')" "SigIgn:$(sed -n 's/^SigIgn:[ \t]*//p' /proc/self/status)" "run ($mode): the job ignores no signal it did not before"
+    R 'nohup sleep 100 >/dev/null 2>&1 & echo $! >'"$d/pid.d" >/dev/null 2>&1
+    sleep 1
+    check "$(alive)" 1 "run ($mode): what a finished run leaves in the background stays"
+    kill "$(cat "$d/pid.d")"; rm -f "$d/pid.d"
+    for sig in TERM KILL; do
+      rm -f "$d"/pid.*
+      scripts/remote.sh box run "$job" >/dev/null 2>&1 & client=$!
+      for _ in $(seq 100); do [ -s "$d/pid.c" ] && break; sleep 0.1; done
+      sleep 0.3
+      before=$(alive)
+      kill -$sig $client; wait $client 2>/dev/null || true
+      for _ in $(seq 160); do [ "$(alive)" = 0 ] && [ -z "$(find "$d/tasks" -name '*.json')" ] && break; sleep 0.1; done
+      check "$before/$(alive)" 3/0 "client gone ($mode, $sig): the run's whole process tree ends"
+      check "$(find "$d/tasks" -name '*.json' | wc -l | tr -d ' ')/$(flock -n "$d/slot-1.lock" true && echo free)" 0/free "client gone ($mode, $sig): marker and slot are free"
+    done
+    if [ $mode = scope ]; then
+      rc=0; OCW_REMOTE_MEM_MAX=60M R 'python3 -c "
+b = [bytearray(b\"x\" * (10 << 20)) for i in range(30)]
+print(\"not reached\")"; echo after' >"$d/out" 2>"$d/err" || rc=$?
+      check "$rc/$(cat "$d/out")/$(grep -c '^remote.sh: this job was ended for its memory: it passed its ceiling of 60 MB (and 60 MB of swap)' "$d/err")" 137//1 "ceiling: ends the whole job, with a clear message"
+      check "$(R 'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"' 2>/dev/null)" "$(awk '$1 == "MemTotal:" { printf "%d", int($2 * 0.8 / 1024) * 1048576 }' /proc/meminfo)" "ceiling: 80 % of the memory by default"
+      check "$(OCW_REMOTE_LABEL="world build x" R 'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"' 2>/dev/null)" max "ceiling: none for a world build"
+    fi
+  done
+  [ "$fail" = 0 ]
+) || fail=1
+fi
+
 # Machines enabled/disabled and build slots from the dashboard (v2.66):
 # config/build-machines.toml against a scratch config (OCW_REMOTE_CONFIG;
 # the hosts are .invalid, so nothing reaches a machine).

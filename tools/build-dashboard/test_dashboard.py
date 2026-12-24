@@ -197,9 +197,47 @@ LINUX_OUTPUT = (
 
 class TmpfsTest(unittest.TestCase):
     def test_tmp_pct_only_for_a_ram_backed_tmp(self):
-        self.assertEqual(d.parse_tmpfs(["tmpfs 16000000 9000000 7000000 57% /tmp"]), {"tmp_pct": 56.2})
+        self.assertEqual(d.parse_tmpfs(["tmpfs 16000000 9000000 7000000 57% /tmp"]), {"tmp_pct": 56.2, "tmp_used": 9000000 * 1024})
         self.assertEqual(d.parse_tmpfs([]), {})  # df -t tmpfs prints nothing for a disk
         self.assertIn("df -Pk -t tmpfs /tmp", d.LINUX_SCRIPT)
+
+
+class MemoryGuardTest(unittest.TestCase):
+    """spec 11.2 *Memory guard*: what the card and the queue say about it."""
+
+    def test_pressure(self):
+        self.assertEqual(d.parse_pressure(["some avg10=90.00 avg60=1.00 avg300=0.00 total=1",
+                                           "full avg10=35.50 avg60=1.00 avg300=0.00 total=1"]), {"mem_pressure": 35.5})
+        self.assertEqual(d.parse_pressure([]), {})
+        self.assertIn("/proc/pressure/memory", d.LINUX_SCRIPT)
+
+    def test_notes(self):
+        g = 1024 ** 3
+        self.assertEqual(d.memory_notes({"tmp_used": 11.7 * g, "swap_total": 12 * g, "swap_used": 11.9 * g}),
+                         ["/tmp is in memory and holds %s" % d.fmt_bytes(11.7 * g),
+                          "swap nearly full (%s of %s)" % (d.fmt_bytes(11.9 * g), d.fmt_bytes(12 * g))])
+        self.assertEqual(d.memory_notes({"tmp_used": 4 * g, "swap_total": 12 * g, "swap_used": 3 * g}), [])
+        self.assertEqual(d.memory_notes({"swap_total": 0.9 * g, "swap_used": 0.9 * g}), [])  # a tiny swap
+        self.assertEqual(d.memory_notes({}), [])
+
+    def test_a_full_poll_carries_them(self):
+        out = d.parse_linux(LINUX_OUTPUT.replace("@@df\n", "@@psimem\nfull avg10=1.50 avg60=0 avg300=0 total=1\n"
+                                                 "@@dftmp\ntmpfs 16000000 12000000 4000000 75% /tmp\n@@df\n", 1), "~/src/OCW")
+        self.assertEqual(out["mem_pressure"], 1.5)
+        self.assertEqual(out["memory_notes"], ["/tmp is in memory and holds %s" % d.fmt_bytes(12000000 * 1024)])
+        text = d.format_text(d.summarize([dict(out, name="box", os="linux", online=True)]))
+        self.assertIn("  memory: /tmp is in memory and holds", text)
+
+    def test_a_held_run_says_why(self):
+        m = json.loads(marker(2, 20, "waiting", command="cargo test"))
+        m.update(kind="normal", hold="memory", why="2.3 GB of memory free, 9.2 GB needed")
+        old = json.loads(marker(3, 30, "waiting"))  # a marker of an older remote.sh
+        ms = d.parse_marker_lines([json.dumps(m), json.dumps(old)])
+        self.assertEqual([(x["hold"], x["why"]) for x in ms], [("memory", "2.3 GB of memory free, 9.2 GB needed"), (None, None)])
+        live, _ = d.live_markers(ms, 100, {2: {"elapsed": 80}, 3: {"elapsed": 70}})
+        q = d.queue_from_markers(live)
+        self.assertEqual([(w.get("hold"), w.get("why")) for w in q["queued"]],
+                         [("memory", "2.3 GB of memory free, 9.2 GB needed"), (None, None)])
 
 
 class ProcTest(unittest.TestCase):

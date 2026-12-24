@@ -12,10 +12,12 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -259,6 +261,99 @@ class WebBrowser(unittest.TestCase):
         self.assertEqual(wb.find(p=pins, key="linux-x64", root=root, which=which), exe)
         os.environ["OCW_BROWSER"] = "/opt/my/chrome"
         self.assertEqual(wb.find(p=pins, key="linux-x64", root=root, which=lambda n: None), "/opt/my/chrome")
+
+
+class MultiplayerLeavesNothing(unittest.TestCase):
+    """Regression (2026-12-24): 44 `ocw-bot relay` processes were left on a
+    build machine, two per run with a network profile. Fake programs stand in
+    for the server, the relay, the bots and the browser; they write their PIDs."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        for sub in ("bin", "web", "pids", "out"):
+            (self.d / sub).mkdir()
+        for f in ("index.html", "ocw_web_bg.wasm"):
+            (self.d / "web" / f).write_text("x")
+        self.tool("bin/ocw-server", """
+info = sys.argv[sys.argv.index("--web-info-file") + 1]
+wt = sys.argv[sys.argv.index("--webtransport") + 1]
+json.dump({"url": "https://" + wt, "query": "", "cert_hash": "", "not_after_unix_s": 0}, open(info, "w"))
+print("listening (WebTransport)", flush=True)
+time.sleep(60)""")
+        self.tool("bin/ocw-bot", """
+print("ocw-bot relay: profile x", flush=True)
+time.sleep(60 if sys.argv[1] == "relay" else 0.1)  # bots and the verdict end by themselves""")
+        self.addCleanup(self.kill_left)
+
+    def tool(self, name, body):
+        p = self.d / name
+        p.write_text(f"#!{sys.executable}\nimport json, os, sys, time\n"
+                     f"open({str(self.d / 'pids')!r} + '/%s-%d' % (sys.argv[1].strip('-'), os.getpid()), 'w')\n{body}\n")
+        p.chmod(0o755)
+
+    def pids(self):
+        return {p.name: int(p.name.rsplit("-", 1)[1]) for p in (self.d / "pids").iterdir()}
+
+    def alive(self):
+        out = []
+        for name, pid in self.pids().items():
+            r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+            if r.stdout.strip() and not r.stdout.strip().startswith("Z"):
+                out.append(name)
+        return out
+
+    def kill_left(self):
+        for name in self.alive():
+            os.kill(self.pids()[name], signal.SIGKILL)
+
+    def start(self, script, *extra):
+        return subprocess.Popen([sys.executable, str(HERE / script), "--out", str(self.d / "out"), "--seconds", "1", *extra],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={**os.environ, "TMPDIR": str(self.d), "OCW_BROWSER": str(self.d / "chromium")})
+
+    def args(self):
+        return ["--bin", str(self.d / "bin"), "--dir", str(self.d / "web"), "--chromium", str(self.d / "chromium"),
+                "--net-profile", "drop-5s"]
+
+    def wait_for_relays(self):
+        for _ in range(200):
+            if sum(n.startswith("relay") for n in self.pids()) == 2:
+                return
+            time.sleep(0.05)
+        self.fail("the relays did not start: %s" % self.pids())
+
+    def test_the_relays_end_with_a_run(self):
+        # The browser cannot start: the run fails, its `finally` cleans up.
+        p = self.start("test-web-multiplayer.py", *self.args())
+        self.assertEqual(p.wait(timeout=60), 1)
+        self.assertEqual(sum(n.startswith("relay") for n in self.pids()), 2)
+        self.assertEqual(self.alive(), [])
+
+    def test_a_term_ends_them_too(self):
+        self.tool("chromium", "time.sleep(0 if '--version' in sys.argv else 60)")  # hangs like a loading browser
+        p = self.start("test-web-multiplayer.py", *self.args())
+        self.wait_for_relays()
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=60)
+        self.assertEqual([n for n in self.alive() if n.startswith(("relay", "server", "listen"))], [])
+
+    def test_the_relay_has_a_time_limit_and_the_outer_script_passes_the_term_on(self):
+        self.assertIn('"--seconds", str(RELAY_MAX_S + a.seconds)', (HERE / "test-web-multiplayer.py").read_text())
+        np = load("test_net_profiles", "test-net-profiles.py")
+        mark = self.d / "ended"
+        child = f"import signal,sys,time\nsignal.signal(15, lambda *_: sys.exit(open({str(mark)!r}, 'w').write('x')))\n" \
+                f"open({str(mark) + '.up'!r}, 'w')\ntime.sleep(60)"
+
+        def interrupt(*_):
+            raise SystemExit(143)
+        old = signal.signal(signal.SIGALRM, interrupt)
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        signal.alarm(2)
+        with self.assertRaises(SystemExit):
+            np.run_to_end([sys.executable, "-c", child])
+        self.assertTrue(mark.exists())
 
 
 class NoSound(unittest.TestCase):
