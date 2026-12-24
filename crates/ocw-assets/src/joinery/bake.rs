@@ -100,10 +100,14 @@ impl Spot {
 
 /// A raised panel in its groove, `d` m inside the frame's opening.
 fn panel(d: f64) -> Spot {
-    let down = -0.009 * smooth(d / 0.004);
-    let up = 0.008 * smooth((d - 0.010) / 0.032);
+    let down = -0.012 * smooth(d / 0.004);
+    let up = 0.011 * smooth((d - 0.012) / 0.032);
+    // Little light gets into the groove; without the sun on it the relief
+    // alone would not show.
+    let groove = 1.0 - smooth((d - 0.009) / 0.009);
     Spot {
         h: down + up,
+        g: 1.0 - 0.45 * groove,
         ..PLAIN
     }
 }

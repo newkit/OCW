@@ -29,7 +29,7 @@ pub const GUTTER: f32 = 1.0 / 128.0;
 pub const NEUTRAL: f32 = 0.4;
 /// Roughness of the roughest bare place and of the smoothest paint: between
 /// them a texel is part of both (the smaller sizes, a leaf far away).
-pub const BARE: [f32; 2] = [0.16, 0.42];
+pub const BARE: [f32; 2] = [0.16, 0.54];
 
 /// The shutters' cells ([`crate::joinery::SHEET_IDS`]'s first sheet), by the
 /// names of `ocw_world`'s `ShutterKind`; further cells are empty.

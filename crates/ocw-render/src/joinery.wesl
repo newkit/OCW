@@ -9,7 +9,7 @@ const GUTTER: f32 = 0.0078125;
 const NEUTRAL: f32 = 0.4;
 // Roughness: up to the first no paint (glass, steel), from the second on
 // all paint, between them part of both.
-const BARE: vec2<f32> = vec2<f32>(0.16, 0.42);
+const BARE: vec2<f32> = vec2<f32>(0.16, 0.54);
 // The least of its colour the paint keeps, however much glass and steel add.
 const PAINT_LEAST: f32 = 0.25;
 // A door this wide (m) has two leaves, one the mirror of the other.
