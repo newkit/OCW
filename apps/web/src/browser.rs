@@ -299,6 +299,18 @@ pub(crate) fn fetch_world_list(
     });
 }
 
+/// GETs a small text for [`ocw_ui::rooms`], fresh from the server.
+pub(crate) fn fetch_room_text(url: String, inbox: ocw_ui::rooms::TextInbox) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let got = get(&url, None, Some(web_sys::RequestCache::NoStore))
+            .await
+            .map(|r| (r.status, String::from_utf8_lossy(&r.body).into_owned()));
+        if let Ok(mut g) = inbox.lock() {
+            *g = Some(got);
+        }
+    });
+}
+
 /// The far view's files (spec 4.7.4 S-3b) with `fetch()`.
 pub struct FarViewFetch;
 
@@ -995,6 +1007,10 @@ fn loading_screen(loading: Option<Res<crate::loading::Loading>>, mut shown: Loca
         let _ = el.set_attribute("hidden", "");
     } else {
         let _ = el.remove_attribute("hidden");
+        let html = match (&loading.screen, crate::ui::page_query()) {
+            (LoadingScreen::Error(_), q) => format!("{html}{}", crate::ui::alone_link(&q)),
+            _ => html,
+        };
         el.set_inner_html(&html);
         let _ = el.set_attribute("class", class);
     }

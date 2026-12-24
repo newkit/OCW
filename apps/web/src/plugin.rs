@@ -2252,6 +2252,23 @@ mod tests {
             assert!(!lines.contains("first tiles: 0 of 0"), "{lines}");
             assert!(lines.contains("first tiles: after the roads"), "{lines}");
         }
+        // Joining a room from a picked place (`pick=`, spec 4.7.5 *A start
+        // picked in a room*): the blocks of the ride's start and of the
+        // place are there before the hello.
+        {
+            let picked = crate::world::WorldOptions {
+                shared: true,
+                pick: Some(pkg.projection().unproject([4900.0, 900.0])),
+                ..opts.clone()
+            };
+            let at = picked.start_place(&pkg).unwrap();
+            assert!((at[0] - 4900.0).abs() < 0.1 && (at[1] - 900.0).abs() < 0.1);
+            let stream = WorldStream::new(picked.clone(), SessionConfig::default());
+            NativeGridDriver::open(site, Default::default(), &picked, true, &stream.shared)
+                .unwrap();
+            let s = stream.shared.lock().unwrap();
+            assert_eq!(s.lean.as_ref().unwrap().1.blocks().len(), 2);
+        }
         app.insert_resource(driver);
         // Until the session is there (connected to its server).
         let start = std::time::Instant::now();

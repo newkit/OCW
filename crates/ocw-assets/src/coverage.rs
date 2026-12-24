@@ -367,7 +367,13 @@ pub fn rider_categories() -> Vec<&'static str> {
         .filter(|s| cat.kit(**s).len() > 1)
         .map(|s| s.id())
         .collect();
-    out.extend(["hair", "face", "moustache", "beard", "glasses", "body"]);
+    // (The glasses are both: three free choices and the cycling glasses of
+    // the catalogue, 4C – one button.)
+    for c in ["hair", "face", "moustache", "beard", "glasses", "body"] {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
     out
 }
 

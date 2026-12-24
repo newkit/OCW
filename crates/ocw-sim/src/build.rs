@@ -71,13 +71,13 @@ pub const KIT_EFFICIENCY_STEP: f64 = 0.001;
 /// Kit `aero` range: −4 … +4.
 pub const KIT_AERO_RANGE: i32 = 4;
 /// The rider's kit slots (spec §14 Phase 4, 4C): apparel catalogue parts.
-/// Body, skin, face, hair and glasses are free choices of the look and
-/// never change the physics.
-pub const KIT_SLOTS: [&str; 7] = [
-    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap",
+/// Body, skin, face and hair are free choices of the look and never change
+/// the physics; nor do the glasses (looks only, weight not counted).
+pub const KIT_SLOTS: [&str; 8] = [
+    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses",
 ];
 /// The kit slots whose real weights count (spec 4C: light shoes, light
-/// helmets); clothing, gloves and caps are comfort items without effect.
+/// helmets); clothing, gloves, caps and glasses are comfort items without effect.
 pub const KIT_WEIGHT_SLOTS: [&str; 2] = ["shoes", "helmet"];
 
 /// Largest speed difference of a build against its profile on flat asphalt
@@ -1216,8 +1216,9 @@ mod tests {
         // 99 + the 20 cranksets, cassettes and chains of the groupsets (v3.15)
         // + the "newk it" frameset (v7.15) + the folding bike's 10 base
         // parts (v7.17) + the two free hats, the red fedora and the
-        // Christmas hat (v-next).
-        assert_eq!(table.parts().len(), 132);
+        // Christmas hat, + the free glasses and the seven cycling glasses
+        // (4C *Cycling glasses*).
+        assert_eq!(table.parts().len(), 140);
         for profile in ProfileId::ALL {
             for slot in table.slots() {
                 assert!(table.base(slot, profile).is_some(), "{slot} {profile:?}");
@@ -1668,6 +1669,22 @@ aero = -9
     #[test]
     fn the_free_hats_change_nothing_in_the_physics() {
         for id in ["helmet.red-fedora.entry", "helmet.christmas-hat.entry"] {
+            the_hat_changes_nothing(id);
+        }
+    }
+
+    /// The cycling glasses (spec 4C *Cycling glasses*) are looks too, and
+    /// their weight does not count.
+    #[test]
+    fn the_glasses_change_nothing_in_the_physics() {
+        let ids: Vec<String> = t()
+            .parts()
+            .iter()
+            .filter(|p| p.slot == "glasses")
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids.len(), 8);
+        for id in &ids {
             the_hat_changes_nothing(id);
         }
     }

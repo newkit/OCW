@@ -88,7 +88,13 @@ pub(crate) fn build(app: &mut App) {
                 .about("Ride from the road nearest a place: place.go \"NAME\" LAT LON (World -> Where to ride)")
                 .arg(Arg::new("name").required(true))
                 .arg(Arg::new("lat").required(true).allow_negative_numbers(true))
-                .arg(Arg::new("lon").required(true).allow_negative_numbers(true)),
+                .arg(Arg::new("lon").required(true).allow_negative_numbers(true))
+                .arg(
+                    Arg::new("room")
+                        .long("room")
+                        .value_name("ID")
+                        .help("ride there in this room of the server"),
+                ),
             |world, m| {
                 let num = |k: &str| -> Result<f64, String> {
                     m.get_one::<String>(k)
@@ -97,7 +103,8 @@ pub(crate) fn build(app: &mut App) {
                         .map_err(|_| format!("{k}: not a number"))
                 };
                 let name = m.get_one::<String>("name").cloned().unwrap_or_default();
-                go(world, &Place::new(&name, "", num("lat")?, num("lon")?))
+                let place = Place::new(&name, "", num("lat")?, num("lon")?);
+                go_in(world, &place, m.get_one::<String>("room").map(String::as_str))
             },
         ))
         .console_command(ConsoleCommand::new(
@@ -111,6 +118,11 @@ pub(crate) fn build(app: &mut App) {
 /// Rides from the road nearest `p`: located in the listed worlds (as a
 /// globe pick), remembered as recent, then the world's `world.open`.
 pub fn go(world: &mut World, p: &Place) -> Result<String, String> {
+    go_in(world, p, None)
+}
+
+/// [`go`], in the server's room `room` (`room.join`, [`crate::rooms`]).
+pub fn go_in(world: &mut World, p: &Place, room: Option<&str>) -> Result<String, String> {
     if !(p.lat.is_finite() && p.lon.is_finite())
         || !(-90.0..=90.0).contains(&p.lat)
         || !(-180.0..=180.0).contains(&p.lon)
@@ -118,8 +130,16 @@ pub fn go(world: &mut World, p: &Place) -> Result<String, String> {
         return Err("place.go: LAT LON in degrees".into());
     }
     let pick = crate::start_pick::pick_at(world, p.lat, p.lon);
-    let Some(line) = pick.ride_line() else {
-        let why = format!("{}: {}", p.name, pick.bar_text());
+    let line = pick.ride_line().map(|alone| match room {
+        Some(r) => ocw_client::menu::rooms::join_line(r, p.lat, p.lon),
+        None => alone,
+    });
+    let Some(line) = line else {
+        let why = format!(
+            "{}: {}",
+            p.name,
+            pick.bar_text(crate::settings::units(world))
+        );
         crate::world_list::say(world, why.clone());
         return Err(why);
     };
@@ -275,7 +295,16 @@ pub fn info(world: &World) -> PlacesInfo {
         .map(|(la, lo)| places::near(&files, la, lo))
         .unwrap_or_default();
     let about = about(world, here, &files, &worlds);
+    let units = crate::settings::units(world);
+    let mut about = about;
+    about.units = units;
+    let mut rooms = world
+        .get_resource::<StreamedWorldsMenu>()
+        .map(|m| m.0.rooms.clone())
+        .unwrap_or_default();
+    rooms.units = units;
     PlacesInfo {
+        units,
         query,
         typing,
         results,
@@ -286,6 +315,7 @@ pub fn info(world: &World) -> PlacesInfo {
         listed,
         loading,
         about,
+        rooms,
     }
 }
 
@@ -342,7 +372,11 @@ fn about(
 pub fn where_rows(world: &World) -> Vec<Row> {
     let menu = world.get_resource::<StreamedWorldsMenu>();
     let mut out = menu
-        .and_then(|m| m.0.pick.as_ref().map(ocw_client::menu::streamed::pick_rows))
+        .and_then(|m| {
+            m.0.pick
+                .as_ref()
+                .map(|p| ocw_client::menu::streamed::pick_rows(p, &m.0.rooms))
+        })
         .unwrap_or_default();
     out.extend(places::where_rows(&info(world)));
     if let Some(m) = menu {

@@ -397,6 +397,13 @@ pub trait TileFeed: Send + Sync + std::fmt::Debug {
     fn resident_blocks(&self) -> Vec<crate::grid::GridBlock> {
         Vec::new()
     }
+    /// Whether the graph blocks round `p` are held, so the road nearest it
+    /// is the zone's nearest (spec 4.7.5 *A start picked in a room*).
+    /// `false`: they are on their way – the next [`TileFeed::regrow`]
+    /// with `p` among its places asks for them at once.
+    fn has_roads_at(&self, _p: [f64; 2]) -> bool {
+        true
+    }
 }
 
 /// Cell size of the edge index (m).
@@ -903,6 +910,26 @@ impl RoadNetwork {
     /// The junction surfaces of the graph (spec §4.8.8).
     pub fn junctions(&self) -> &crate::junction::JunctionSet {
         &self.junctions
+    }
+
+    /// The drawn and rideable carriageway of edge `edge`, `s` metres from
+    /// its `from` vertex, seen along the edge
+    /// ([`crate::junction::JunctionSet::edge_span`]).
+    pub fn edge_span(&self, edge: usize, s: f64) -> crate::track::RoadSpan {
+        let [left, right] = self.junctions.edge_span(&self.graph, edge, s);
+        crate::track::RoadSpan { left, right }
+    }
+
+    /// Whether a wall beside edge `edge` takes some of its width anywhere.
+    pub fn beside_a_wall(&self, edge: usize) -> bool {
+        self.junctions.ledge(&self.graph, edge).is_some()
+    }
+
+    /// The width a U-turn loop round the centreline of edge `edge` has at
+    /// `s` (m): twice the narrower side.
+    pub fn uturn_width(&self, edge: usize, s: f64) -> f64 {
+        let r = self.edge_span(edge, s);
+        2.0 * r.left.min(r.right)
     }
 
     /// Height of the drawn road surface at `p` (x, z), a point on edge

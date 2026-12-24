@@ -246,6 +246,21 @@ class LoopTest(unittest.TestCase):
         self.clock[0] += j.PRESSURE_INTERVAL_S
         self.assertIsNotNone(jan.tick(self.state(80)))
 
+    def test_a_disk_newly_above_90_does_not_wait_an_hour(self):
+        jan, _ = self.make("on", 85)
+        self.assertEqual(jan.tick(self.state(85))["level"], 75)
+        self.clock[0] += j.URGENT_INTERVAL_S
+        self.assertIsNone(jan.tick(self.state(89)), "below 90 %: still once an hour")
+        self.assertIsNotNone(jan.tick(self.state(98)), "the builds filled it since the last pass")
+
+    def test_above_90_again_at_once_only_while_passes_free_something(self):
+        jan, _ = self.make("on", 95)
+        for last, again in (({"level": 92, "freed": 5}, True), ({"level": 92, "freed": 0}, False),
+                            ({"error": "timeout"}, False), ({"level": 75, "freed": 0}, True)):
+            jan.results = {"m1": last}
+            jan.visited = {"m1": NOW - j.URGENT_INTERVAL_S}
+            self.assertEqual(jan.pick(self.state(95))[1] == "disk", again, last)
+
     def test_dry_run_deletes_nothing_and_logs_a_plan_once(self):
         jan, log = self.make("dry-run", 80)
         res = jan.tick(self.state(80))

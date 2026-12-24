@@ -10,6 +10,7 @@
 
 use ocw_core::{RiderId, SIM_DT};
 use ocw_protocol::EventInfo;
+use ocw_render::hud::Units;
 use ocw_render::{AnimCue, EventView, FINISH_CUE_S, FinishCue, ResultRow, ResultsView};
 use ocw_sim::event::{GHOST_SAMPLE_S, StartCall};
 use ocw_sim::{EventKind, EventPhase, GhostTrace, Standing};
@@ -66,6 +67,8 @@ pub enum GhostOutcome {
 
 #[derive(Debug, Default)]
 pub struct EventClient {
+    /// The units of the event's lines.
+    pub units: Units,
     info: Option<EventInfo>,
     /// The course id for ghosts.
     course: String,
@@ -142,8 +145,16 @@ pub fn start_line(go_unix_ms: i64, offset_s: i32, remaining_s: f64) -> String {
 }
 
 /// "1 lap (4.0 km)", "5.0 km".
-pub fn distance_label(length_m: f64, laps: Option<u32>) -> String {
-    ocw_server::distance_label(length_m, laps)
+pub fn distance_label(length_m: f64, laps: Option<u32>, units: Units) -> String {
+    if units == Units::Metric {
+        // The server's words, as before.
+        return ocw_server::distance_label(length_m, laps);
+    }
+    let d = units.distance_text(length_m, 1);
+    match laps {
+        Some(n) => format!("{n} lap{} ({d})", if n == 1 { "" } else { "s" }),
+        None => d,
+    }
 }
 
 /// The race mode in a line: "Profile mode: only the frame's profile
@@ -227,21 +238,23 @@ pub fn rules_lines(info: &EventInfo) -> Vec<String> {
 }
 
 /// The event's title: "Race - 2 laps (8.1 km)", "Group ride - 150 W".
-pub fn title(kind: &EventKind) -> String {
+pub fn title(kind: &EventKind, units: Units) -> String {
     match *kind {
         EventKind::GroupRide { target_w } => format!("Group ride - {target_w:.0} W"),
-        EventKind::Race { length_m, laps } => format!("Race - {}", distance_label(length_m, laps)),
+        EventKind::Race { length_m, laps } => {
+            format!("Race - {}", distance_label(length_m, laps, units))
+        }
         EventKind::TimeTrial { length_m, laps } => {
-            format!("Time trial - {}", distance_label(length_m, laps))
+            format!("Time trial - {}", distance_label(length_m, laps, units))
         }
     }
 }
 
 /// "Lap 2/3 | 1.23 km to go" (laps) or "1.23 km to go".
-pub fn to_go(kind: &EventKind, progress_m: f64) -> Option<String> {
+pub fn to_go(kind: &EventKind, progress_m: f64, units: Units) -> Option<String> {
     let length = kind.length_m()?;
     let left = (length - progress_m.max(0.0)).max(0.0);
-    let km = format!("{:.2} km to go", left / 1000.0);
+    let km = format!("{} to go", units.distance_text(left, 2));
     Some(match kind.laps() {
         Some(n) if n > 1 => {
             let lap_m = length / f64::from(n);
@@ -287,12 +300,12 @@ pub fn ghost_line(gap_s: f64) -> String {
 
 /// Group ride: where the rider is relative to the group's centre
 /// (`ahead_m` = rider − group, m).
-pub fn group_line(riders: usize, ahead_m: Option<f64>) -> String {
+pub fn group_line(riders: usize, ahead_m: Option<f64>, units: Units) -> String {
     let place = match ahead_m {
         None => String::new(),
         Some(a) if a.abs() <= IN_GROUP_M => " | in the group".into(),
-        Some(a) if a > 0.0 => format!(" | {a:.0} m ahead of the group"),
-        Some(a) => format!(" | {:.0} m behind the group", -a),
+        Some(a) if a > 0.0 => format!(" | {} ahead of the group", units.short_text(a)),
+        Some(a) => format!(" | {} behind the group", units.short_text(-a)),
     };
     format!("{riders} riders{place}")
 }
@@ -304,6 +317,7 @@ pub fn result_rows(
     kind: &EventKind,
     standings: &[Standing],
     own: Option<RiderId>,
+    units: Units,
 ) -> Vec<ResultRow> {
     let winner = standings.first().and_then(|s| s.finish_s);
     let length = kind.length_m().unwrap_or(0.0);
@@ -328,7 +342,10 @@ pub fn result_rows(
             (None, false) => (
                 s.position.to_string(),
                 "riding".into(),
-                format!("{:.2} km to go", (length - s.progress_m).max(0.0) / 1000.0),
+                format!(
+                    "{} to go",
+                    units.distance_text((length - s.progress_m).max(0.0), 2)
+                ),
             ),
         };
         ResultRow {
@@ -638,7 +655,7 @@ impl EventClient {
             countdown: call.map(StartCall::text),
             call,
             announcer: info.announcer,
-            title: title(&info.kind),
+            title: title(&info.kind, self.units),
             ..Default::default()
         };
         // The start pen (spec 6.2 *Start pen*): the start time and the
@@ -669,7 +686,8 @@ impl EventClient {
             EventKind::GroupRide { .. } => {
                 let ahead = (!others.is_empty())
                     .then(|| own_distance - others.iter().sum::<f64>() / others.len() as f64);
-                view.lines.push(group_line(others.len() + 1, ahead));
+                view.lines
+                    .push(group_line(others.len() + 1, ahead, self.units));
                 // A group ride with a duration (spec 6.2 Q2): the time
                 // left, then the distance ridden.
                 if let Some(d) = info.duration_s {
@@ -680,8 +698,10 @@ impl EventClient {
                         }
                         EventPhase::Finished => {
                             let ridden = mine.map_or(progress.max(0.0), |m| m.progress_m);
-                            view.lines
-                                .push(format!("Group ride over: {:.1} km ridden", ridden / 1000.0));
+                            view.lines.push(format!(
+                                "Group ride over: {} ridden",
+                                self.units.distance_text(ridden, 1)
+                            ));
                         }
                         _ => {}
                     }
@@ -726,7 +746,7 @@ impl EventClient {
                         view.lines.push(line);
                     }
                     let mut line = format!("Time {}", race_time(t.max(0.0)));
-                    if let Some(go) = to_go(&info.kind, progress) {
+                    if let Some(go) = to_go(&info.kind, progress, self.units) {
                         line.push_str(" | ");
                         line.push_str(&go);
                     }
@@ -760,14 +780,14 @@ impl EventClient {
                     view.results = Some(ResultsView {
                         title: format!(
                             "{} - {}",
-                            title(&info.kind),
+                            title(&info.kind, self.units),
                             if info.phase == EventPhase::Finished {
                                 "results"
                             } else {
                                 "provisional results"
                             }
                         ),
-                        rows: result_rows(&info.kind, &info.standings, own),
+                        rows: result_rows(&info.kind, &info.standings, own, self.units),
                         footer,
                     });
                 }
@@ -933,11 +953,23 @@ mod tests {
             "P1/3  leading by 2.0 s"
         );
         assert_eq!(position_line(&st, RiderId(9)), None);
-        assert_eq!(to_go(&RACE, 2950.0).unwrap(), "Lap 1/2 | 5.05 km to go");
-        assert_eq!(to_go(&RACE, 4100.0).unwrap(), "Lap 2/2 | 3.90 km to go");
-        assert_eq!(to_go(&RACE, 9000.0).unwrap(), "Lap 2/2 | 0.00 km to go");
-        assert_eq!(to_go(&TT, -5.0).unwrap(), "1.00 km to go");
-        assert_eq!(to_go(&EventKind::GroupRide { target_w: 1.0 }, 0.0), None);
+        assert_eq!(
+            to_go(&RACE, 2950.0, Units::Metric).unwrap(),
+            "Lap 1/2 | 5.05 km to go"
+        );
+        assert_eq!(
+            to_go(&RACE, 4100.0, Units::Metric).unwrap(),
+            "Lap 2/2 | 3.90 km to go"
+        );
+        assert_eq!(
+            to_go(&RACE, 9000.0, Units::Metric).unwrap(),
+            "Lap 2/2 | 0.00 km to go"
+        );
+        assert_eq!(to_go(&TT, -5.0, Units::Metric).unwrap(), "1.00 km to go");
+        assert_eq!(
+            to_go(&EventKind::GroupRide { target_w: 1.0 }, 0.0, Units::Metric),
+            None
+        );
         // The whole view while racing (2 s after GO).
         let mut c = EventClient::new("loop");
         c.on_state(
@@ -1032,7 +1064,7 @@ mod tests {
             standing(3, 3, 7000.0, None, Some(80.0)),
             dnf,
         ];
-        let rows = result_rows(&RACE, &st, Some(RiderId(1)));
+        let rows = result_rows(&RACE, &st, Some(RiderId(1)), Units::Metric);
         let cells: Vec<[&str; 4]> = rows
             .iter()
             .map(|r| {
@@ -1058,7 +1090,7 @@ mod tests {
         let many: Vec<Standing> = (1..=20)
             .map(|i| standing(i, i, 8000.0, Some(600.0 + f64::from(i)), None))
             .collect();
-        let rows = result_rows(&RACE, &many, Some(RiderId(15)));
+        let rows = result_rows(&RACE, &many, Some(RiderId(15)), Units::Metric);
         assert_eq!(rows.len(), RESULT_ROWS + 1);
         assert_eq!(rows.last().unwrap().position, "15");
         // The panel appears with the own finish and closes on Esc / A ...
@@ -1098,16 +1130,19 @@ mod tests {
 
     #[test]
     fn group_ride_shows_the_place_in_the_group() {
-        assert_eq!(group_line(5, Some(3.0)), "5 riders | in the group");
         assert_eq!(
-            group_line(5, Some(40.0)),
+            group_line(5, Some(3.0), Units::Metric),
+            "5 riders | in the group"
+        );
+        assert_eq!(
+            group_line(5, Some(40.0), Units::Metric),
             "5 riders | 40 m ahead of the group"
         );
         assert_eq!(
-            group_line(5, Some(-22.4)),
+            group_line(5, Some(-22.4), Units::Metric),
             "5 riders | 22 m behind the group"
         );
-        assert_eq!(group_line(1, None), "1 riders");
+        assert_eq!(group_line(1, None, Units::Metric), "1 riders");
         let mut c = EventClient::new("loop");
         c.on_state(
             Some(info(

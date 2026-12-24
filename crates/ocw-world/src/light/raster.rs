@@ -32,6 +32,8 @@ const CUTTING_M: f32 = 0.35;
 const CUTTING_SIDE_M: f32 = 0.5;
 /// Height of the way through a house a road goes through (m).
 const PASSAGE_M: f32 = 4.5;
+/// A deck closes a cutting under it from this height over its floor (m).
+const HEADROOM_M: f32 = 1.5;
 /// "Up to the sky" of a void (m).
 const SKY: f32 = 1.0e5;
 
@@ -415,12 +417,14 @@ impl Points {
         let way = &mut self.way;
         let points = g.each(lo, hi, |at, x, z| {
             let (d, along, _) = axis(a, b, x, z);
+            // A wall beside it stands right at its edge.
+            let (half, wall) = s.reach(usize::from(d > 0.0), along);
             let d = d.abs();
-            if d > reach {
+            if d > half + if wall { 0.0 } else { CUTTING_SIDE_M } {
                 return;
             }
             let y = a[1] + (b[1] - a[1]) * along;
-            let share = d / s.half.max(0.1);
+            let share = d / half.max(0.1);
             if share <= 1.0 && share < way[at].share {
                 way[at] = Way {
                     share,
@@ -769,6 +773,21 @@ impl Mix {
                 ..*s
             })
             .collect();
+        // A cutting is open up to the deck over it, no further.
+        let deck = |v: &Solid| {
+            solids
+                .iter()
+                .filter(|s| s.kind == SolidKind::Slab && s.lo > v.lo + HEADROOM_M)
+                .min_by(|a, b| a.lo.total_cmp(&b.lo))
+                .copied()
+        };
+        let open = |s: &Solid| s.kind == SolidKind::Void && s.hi > SKY / 4.0;
+        if let Some(i) = solids.iter().position(open)
+            && let Some(d) = deck(&solids[i])
+        {
+            solids[i].hi = d.lo;
+            solids[i].under = d.under;
+        }
         solids.sort_by(|a, b| {
             let first = |s: &Solid| u8::from(s.kind != SolidKind::Void);
             (first(a), a.lo)

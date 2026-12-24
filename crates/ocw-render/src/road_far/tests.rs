@@ -33,6 +33,7 @@ fn meshes(
             style: &st,
             dead_ends: dead,
             clip: None,
+            passages: None,
         },
     );
     m.make_far();

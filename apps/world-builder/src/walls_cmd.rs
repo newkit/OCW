@@ -15,6 +15,15 @@
 //!   for the holes, I14, and the road rules): a wall standing on another
 //!   piece's carriageway, not hidden under a third road's surface.
 //!
+//! And the other way round, **the ways under other roads** (decision
+//! 2026-12-23, spec 4.8.6 *Rule: a way under a road stays open*): the
+//! clear profile of every way that passes under another road, swept
+//! through everything drawn there (`ocw_render::passages::
+//! measure_passages`: road dress, bridges, tunnels, terrain). A passage
+//! with something standing in it fails; decks lower than the headroom,
+//! roads lying on each other, forks and serpentines with one leg over the
+//! other and twin tunnels standing in each other are listed.
+//!
 //! Beside them, a count of the roads that cross without a shared OSM node
 //! yet lie closer than the clearance (the lower way's headroom and the
 //! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
@@ -25,31 +34,162 @@
 //! `crossing.clearance`, the untagged ones short of their headroom its
 //! `crossing.short`).
 //!
-//! A package with a bridge structure on a road fails (exit 1); the road
-//! dress's walls are listed and fail only with `--strict` while they are
-//! pending ([`DRESS_PENDING`]). `check`, `verify` and `publish` run the
-//! same test, and `package` ends with it (`walls.on_road`, I25, a gate;
-//! `walls.on_road.dress`, pending; [`check`]); the build scripts run
-//! `walls-check` beside `plants-check`.
+//! A package with a bridge structure on a road fails (exit 1), and so does
+//! one with a road dress wall on a road where the rule of 4.8.6 *The wall
+//! stands beside the lower road* gives the room for it
+//! (`walls.on_road.beside`, [`Why::Open`]). Where that rule cannot – the
+//! ways' lanes lie on each other, a square lies on a road, a junction's
+//! mouth, a fork ([`Why`]) – the walls are listed by reason and fail only
+//! with `--strict` ([`DRESS_PENDING`]). `check`, `verify` and `publish` run
+//! the same test, and `package` ends with it (I25; [`check`]); the build
+//! scripts run `walls-check` beside `plants-check`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ocw_render::road_rules::{RuleReport, Who, measure_concrete, measure_walls};
+use ocw_render::junction_mesh::PackageJunctions;
+use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
+use ocw_render::road_rules::{RuleFinding, RuleReport, Who, measure_concrete, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
+use ocw_world::graph::{Edge, RoadGraph};
+use ocw_world::junction::JunctionSet;
+use ocw_world::junction::ledge::{ALONG_DEG, MAX_UP_M, Stretch};
 use ocw_world::road_layers::RoadLayers;
 use ocw_worldgen::clearance::{CloseCrossing, CloseKind};
 use ocw_worldgen::lint::{Case, LintReport, Place};
 
-/// The road dress's walls on a road are measured and listed but fail a
-/// package only with `--strict` until this is decided: they are roads
-/// lying on each other at different heights (twin carriageways, a path
-/// beside a road; 4.8.10 I18 `road.overlap`), which the one outline of
-/// 4.8.10 Q11 resolves – no wall can be cut there without leaving a step
-/// or a hole (counts on the test builds: spec 4.8.6 *Rule: no wall on a
-/// road*, Q1).
-pub const DRESS_PENDING: &str = "4.8.6 Q1";
+/// The road dress's walls that no narrowing puts beside the road ([`Why`])
+/// are measured and listed by reason but fail a package only with
+/// `--strict` until this is decided.
+pub const DRESS_PENDING: &str = "4.8.6 Q2";
+
+/// Why a wall of the road dress still stands on a road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    /// A square or a junction surface lies on or under a road: they are
+    /// drawn whole.
+    Surface,
+    /// The two ways are mapped so close that their lanes lie on each other
+    /// ([`ocw_world::junction::ledge::Need::no_room`]).
+    NoRoom,
+    /// Beside a junction surface's mouth or a square, where the road is
+    /// drawn whole.
+    Mouth,
+    /// The upper road is [`MAX_UP_M`] or more above: a way under a road
+    /// ([`NO_GAP`], [`FORK`]).
+    Under,
+    /// Two arms of one fork, or a way turning back on itself: their heights
+    /// are wrong there, as at [`FORK`].
+    Fork,
+    /// The roads come level there: a kerb's height ([`LEVEL_M`]).
+    Level,
+    /// The ways cross.
+    Cross,
+    /// None of these: the wall should stand beside the road; fails.
+    Open,
+}
+
+impl Why {
+    pub fn label(self) -> &'static str {
+        match self {
+            Why::Surface => "a square or junction surface at another height",
+            Why::NoRoom => "the ways' lanes lie on each other",
+            Why::Mouth => "at a junction's mouth",
+            Why::Under => "a way under a road without its headroom",
+            Why::Fork => "arms of one fork or a way turning back",
+            Why::Level => "roads coming level (a kerb's height)",
+            Why::Cross => "crossing ways",
+            Why::Open => "with room beside the road",
+        }
+    }
+}
+
+/// Near a mouth a road has not its full room yet (m).
+const MOUTH_M: f64 = 10.0;
+/// Up to this height the step between two roads is a low kerb (m).
+const LEVEL_M: f64 = 0.2;
+/// The heights of a fork's arms may be wrong this far from it (m).
+const FORK_M: f64 = 40.0;
+/// How far round a wall between two pieces their roads are looked for (m).
+const JOINT_M: f64 = 6.0;
+
+/// Why the wall `f` stands there, and how the roads lie (for the report).
+fn why(g: &RoadGraph, set: &JunctionSet, f: &RuleFinding) -> (Why, String) {
+    let p = [f.at[0], f.at[2]];
+    let lower = f.other.and_then(|o| o.edge());
+    if lower.is_none() || matches!(f.who, Who::Place(_) | Who::Patch(_)) {
+        return (Why::Surface, String::new());
+    }
+    let lower = lower.unwrap_or_default();
+    // A joint between pieces: the higher roads beside the lower one there.
+    let uppers: Vec<usize> = match f.who.edge() {
+        Some(e) => vec![e],
+        None => (0..g.edges.len())
+            .filter(|&e| e != lower && near(&g.edges[e], p, JOINT_M))
+            .collect(),
+    };
+    let mut out = (Why::Open, String::new());
+    for u in uppers {
+        let (l, h) = (&g.edges[lower], &g.edges[u]);
+        // The arms' common node, near the wall.
+        let fork = u == lower
+            || [l.from, l.to].into_iter().any(|v| {
+                let c = g.vertices[v.0 as usize];
+                (v == h.from || v == h.to) && (c[0] - p[0]).hypot(c[1] - p[1]) <= FORK_M
+            });
+        let Some(b) = set.beside_at(g, lower, u, p) else {
+            if fork && out.0 > Why::Fork {
+                out.0 = Why::Fork;
+            }
+            continue;
+        };
+        let needs = set.ledge_needs(g, lower);
+        let n = needs.len().saturating_sub(1).max(1) as f64;
+        let i = (b.s[0] / g.edges[lower].length_m().max(1e-9) * n).round() as usize;
+        let none = |mouth: bool| {
+            needs
+                .iter()
+                .skip(i.saturating_sub(3))
+                .take(7)
+                .flatten()
+                .any(|x| x.other as usize == u && x.no_room() && x.mouth == mouth)
+        };
+        let w = if b.angle_deg > ALONG_DEG {
+            Why::Cross
+        } else if b.up_m >= MAX_UP_M {
+            Why::Under
+        } else if none(false) {
+            Why::NoRoom
+        } else if none(true) || b.mouth_m <= MOUTH_M {
+            Why::Mouth
+        } else if fork {
+            Why::Fork
+        } else if b.up_m.abs() <= LEVEL_M {
+            Why::Level
+        } else {
+            Why::Open
+        };
+        let text = format!(
+            "{:.2} m higher, {:.0}°, edges {:.2} m apart as mapped, {:.2} m as drawn, {:.1} m from a mouth",
+            b.up_m, b.angle_deg, b.gap_m, b.drawn_m, b.mouth_m
+        );
+        if out.1.is_empty() || w < out.0 {
+            out = (w, text);
+        }
+    }
+    out
+}
+
+/// Whether `e` comes within `m` of `p`.
+fn near(e: &Edge, p: [f64; 2], m: f64) -> bool {
+    e.points.windows(2).any(|w| {
+        let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let (px, pz) = (p[0] - w[0][0], p[1] - w[0][1]);
+        let t = ((px * dx + pz * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+        (px - dx * t).hypot(pz - dz * t) <= m + 0.5 * e.width_m
+    })
+}
 
 /// What the check found in a package.
 pub struct Walls {
@@ -61,6 +201,10 @@ pub struct Walls {
     /// sidewalks – what is left lies on roads overlapping at different
     /// heights, pending with the walls ([`DRESS_PENDING`]).
     pub concrete: RuleReport,
+    /// The ways passing under other roads: what stands in their clear
+    /// profile, and how many there are.
+    pub passages: RuleReport,
+    pub passage_count: usize,
     /// Bridges in the package, and whether any has stored railing runs
     /// (section `BRRL`: built with the railing clip of 2026-12-20).
     pub bridges: usize,
@@ -72,14 +216,39 @@ pub struct Walls {
     /// Of the crossings: those without bridge, tunnel or layer, where the
     /// smaller way dips under (2026-12-21).
     pub untagged: usize,
+    /// The roads beside each other at different heights, with the room made
+    /// for the wall between them and what is missing (spec 4.8.6 *Rule: the
+    /// wall stands beside the lower road*).
+    pub beside: Vec<Stretch>,
+    /// Why each of `dress`'s walls stands there, and how the roads lie …
+    pub why: Vec<(Why, String)>,
+    /// … and why each of `concrete`'s faces lies there.
+    pub why_concrete: Vec<(Why, String)>,
 }
 
 impl Walls {
-    /// Whether the package fails: a bridge structure on a road always;
-    /// a road dress wall only with `strict` (pending, [`DRESS_PENDING`]).
+    /// The road dress's walls on a road where there is room beside it.
+    pub fn unexplained(&self) -> usize {
+        self.why.iter().filter(|w| w.0 == Why::Open).count()
+    }
+
+    /// Whether the package fails: a bridge structure on a road, or a road
+    /// dress wall with room beside the road, always; one without only with
+    /// `strict` (pending, [`DRESS_PENDING`]).
     pub fn fails(&self, strict: bool) -> bool {
         !self.structures.is_empty()
+            || self.unexplained() > 0
+            || self.passages_of(CLOSED) > 0
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
+    }
+
+    /// The passages' findings of a kind.
+    pub fn passages_of(&self, key: &str) -> usize {
+        self.passages
+            .findings
+            .iter()
+            .filter(|f| f.key == key)
+            .count()
     }
 
     /// The places where a bridge deck as drawn lies on a road surface.
@@ -167,7 +336,12 @@ fn describe(pkg: &WorldPackage, w: Who) -> String {
             if e.bridge { " bridge" } else { "" },
             if e.tunnel { " tunnel" } else { "" }
         ),
-        None => format!("{w:?}"),
+        None => match (w, pkg.graph.as_deref()) {
+            (Who::Bridge(b), Some(g)) if g.edges.get(b as usize).is_some() => {
+                format!("the bridge of way {}", g.edges[b as usize].osm_way)
+            }
+            _ => format!("{w:?}"),
+        },
     }
 }
 
@@ -184,12 +358,28 @@ fn surface(c: &StructureConflict) -> String {
 /// Measures `pkg`: the bridges' structures, then the road dress's walls.
 pub fn measure(pkg: &WorldPackage) -> Walls {
     let bridges = pkg.bridges.as_ref();
+    let (passages, passage_count) = measure_passages(pkg, None);
+    let dress = measure_walls(pkg, None);
+    let pj = PackageJunctions::new(pkg);
+    let roads = pj.as_ref().zip(pkg.graph.as_deref());
+    let concrete = measure_concrete(pkg, None);
+    let reasons = |r: &RuleReport| {
+        roads.map_or_else(Vec::new, |(pj, g)| {
+            r.findings.iter().map(|f| why(g, &pj.set, f)).collect()
+        })
+    };
+    let (why, why_concrete) = (reasons(&dress), reasons(&concrete));
     Walls {
+        passages,
+        passage_count,
         structures: structure_conflicts(pkg),
-        dress: measure_walls(pkg, None),
-        concrete: measure_concrete(pkg, None),
+        dress,
+        why,
+        why_concrete,
+        concrete,
         bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
         clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
+        beside: roads.map_or_else(Vec::new, |(pj, g)| pj.set.ledge_stretches(g)),
         ..close_crossings(pkg)
     }
 }
@@ -202,11 +392,16 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
         structures: Vec::new(),
         dress: RuleReport::default(),
         concrete: RuleReport::default(),
+        passages: RuleReport::default(),
+        passage_count: 0,
         bridges: 0,
         clipped: false,
         close: Vec::new(),
         crossings: 0,
         untagged: 0,
+        beside: Vec::new(),
+        why: Vec::new(),
+        why_concrete: Vec::new(),
     };
     let Some(g) = pkg.graph.as_deref() else {
         return w;
@@ -255,6 +450,32 @@ fn close_line(w: &Walls) -> String {
     )
 }
 
+/// The line of the ways under other roads.
+fn passages_line(w: &Walls) -> String {
+    format!(
+        "ways under roads: {} place(s) closed of {} passages; {} with a deck lower than the headroom, {} with the roads on each other, {} fork(s) or serpentine(s) with one arm over the other, {} tunnel(s) in each other (listed)",
+        w.passages_of(CLOSED),
+        w.passage_count,
+        w.passages_of(LOW),
+        w.passages_of(NO_GAP),
+        w.passages_of(FORK),
+        w.passages_of(TUBES)
+    )
+}
+
+/// The line of the roads beside each other at different heights.
+fn beside_line(w: &Walls) -> String {
+    let sum = |no_room: bool, mouth: bool| {
+        let l = w.beside.iter();
+        l.filter(|s| (s.no_room, s.no_room && s.mouth) == (no_room, mouth))
+            .fold((0, 0.0), |(n, m), s| (n + 1, m + s.to_m - s.from_m))
+    };
+    let ((n, m), (k, none), (j, mouth)) = (sum(false, false), sum(true, false), sum(true, true));
+    format!(
+        "roads beside each other at different heights: {n} stretch(es) ({m:.0} m) with the wall beside the lower road, {k} ({none:.0} m) whose lanes lie on each other, {j} ({mouth:.0} m) at a junction's mouth"
+    )
+}
+
 /// The report of `pkg` (named `name`): the counts by kind, then the first
 /// `list` cases with their coordinates.
 pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> String {
@@ -291,10 +512,32 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
     if !w.dress.findings.is_empty() {
         let _ = writeln!(
             out,
-            "  the road dress walls are pending ({DRESS_PENDING}: roads lying on each other at different heights); they fail only with --strict"
+            "  the road dress walls by reason: those with room beside the road fail, the others are pending ({DRESS_PENDING}) and fail only with --strict"
         );
     }
+    for (what, unit, r, why) in [
+        ("walls", "m", &w.dress, &w.why),
+        ("verges and wall tops", "m²", &w.concrete, &w.why_concrete),
+    ] {
+        let mut by: BTreeMap<Why, (usize, f64)> = BTreeMap::new();
+        for (f, (y, _)) in r.findings.iter().zip(why) {
+            if !matches!(f.who, Who::Bridge(_)) {
+                let e = by.entry(*y).or_default();
+                *e = (e.0 + 1, e.1 + f64::from(f.value));
+            }
+        }
+        for (y, (n, m)) in by {
+            let fails = if y == Why::Open && what == "walls" {
+                " – FAILS"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "    {what}, {}: {n} ({m:.1} {unit}){fails}", y.label());
+        }
+    }
     let _ = writeln!(out, "  {}", close_line(w));
+    let _ = writeln!(out, "  {}", passages_line(w));
+    let _ = writeln!(out, "  {}", beside_line(w));
     if w.rebuild_needed() {
         let _ = writeln!(
             out,
@@ -318,11 +561,32 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             c.hit.edge_m,
         );
     }
-    for f in w.dress.findings.iter().take(list) {
+    for key in [CLOSED, NO_GAP, FORK, TUBES, LOW] {
+        for f in w
+            .passages
+            .findings
+            .iter()
+            .filter(|f| f.key == key)
+            .take(list)
+        {
+            let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
+            let _ = writeln!(
+                out,
+                "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {key}: {} – {}",
+                f.at[0],
+                f.at[2],
+                f.tile.x,
+                f.tile.z,
+                f.note,
+                describe(pkg, f.who)
+            );
+        }
+    }
+    for (i, f) in w.dress.findings.iter().enumerate().take(list) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
         let _ = writeln!(
             out,
-            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {:.2} m of {} wall: {} – {} on {}",
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {:.2} m of {} wall: {} – {} on {}{}",
             f.at[0],
             f.at[2],
             f.tile.x,
@@ -331,7 +595,10 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             piece(f.who),
             f.note,
             describe(pkg, f.who),
-            f.other.map_or_else(String::new, |o| describe(pkg, o))
+            f.other.map_or_else(String::new, |o| describe(pkg, o)),
+            w.why
+                .get(i)
+                .map_or_else(String::new, |(y, t)| format!(" [{}; {t}]", y.label()))
         );
     }
     if let Some(g) = pkg.graph.as_deref() {
@@ -367,18 +634,40 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             );
         }
     }
-    for f in w.concrete.findings.iter().take(list) {
+    if !w.beside.is_empty() {
+        for s in w.beside.iter().filter(|s| s.no_room && !s.mouth).take(list) {
+            let (lat, lon) = proj.unproject(s.at);
+            let of = |e: u32| describe(pkg, Who::Edge(e));
+            let _ = writeln!(
+                out,
+                "  x {:.1} z {:.1} ({lat:.6},{lon:.6}): {} beside {} {:.2} m higher for {:.0} m: {:.2} m given, {:.2} m missing for the wall",
+                s.at[0],
+                s.at[1],
+                of(s.lower),
+                of(s.upper),
+                s.up_m,
+                s.to_m - s.from_m,
+                s.given_m,
+                s.short_m
+            );
+        }
+    }
+    for (i, f) in w.concrete.findings.iter().enumerate().take(list) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
         let _ = writeln!(
             out,
-            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {} – {} on {}",
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {} – {} on {}{}",
             f.at[0],
             f.at[2],
             f.tile.x,
             f.tile.z,
             f.note,
             describe(pkg, f.who),
-            f.other.map_or_else(String::new, |o| describe(pkg, o))
+            f.other.map_or_else(String::new, |o| describe(pkg, o)),
+            w.why_concrete
+                .get(i)
+                .filter(|_| !matches!(f.who, Who::Bridge(_)))
+                .map_or_else(String::new, |(y, t)| format!(" [{}; {t}]", y.label()))
         );
     }
     let n = w.structures.len() + w.dress.findings.len() + w.concrete.findings.len() + w.close.len();
@@ -406,13 +695,14 @@ pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
-        "{}: {} wall(s) stand on a road – no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        "{}: {} place(s) where something stands in a way under a road, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
         world.display(),
+        w.passages_of(CLOSED),
         w.structures.len()
             + if strict {
                 w.dress.findings.len() + w.concrete.findings.len()
             } else {
-                0
+                w.unexplained()
             },
         if w.rebuild_needed() {
             "; rebuild needed: the package was built before the railing clip (no section BRRL)"
@@ -430,7 +720,7 @@ pub fn enforce(world: &Path) {
     let w = measure(&pkg);
     if !w.fails(false) {
         println!(
-            "  walls on roads: no bridge structure ({} bridges); road dress walls (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles; {}",
+            "  walls on roads: no bridge structure ({} bridges), no road dress wall with room beside the road; without (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles; {}",
             w.bridges,
             w.dress.findings.len(),
             w.dress
@@ -441,6 +731,7 @@ pub fn enforce(world: &Path) {
             w.dress.tiles,
             close_line(&w)
         );
+        println!("  {}", passages_line(&w));
         let (dn, da) = w.dress_on_road();
         println!(
             "  concrete on roads (pending, {DRESS_PENDING}): bridge decks {} places, road dress {dn} places, {da:.1} m²",
@@ -459,6 +750,25 @@ pub fn enforce(world: &Path) {
 /// The walls on roads (I25) as lint findings, for the build's last check.
 pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
     let w = measure(pkg);
+    // (A deck lower than the headroom is the heights' `crossing.clearance`
+    // / `crossing.short`: not counted twice.)
+    for f in w.passages.findings.iter().filter(|f| f.key != LOW) {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: f.key.into(),
+            amount: 1.0,
+            case: Case {
+                value: f64::from(f.value),
+                at: [f.at[0], f.at[2]],
+                osm: f
+                    .other
+                    .and_then(|o| o.edge())
+                    .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+                    .map_or(0, |e| e.osm_way),
+                note: f.note.clone(),
+            },
+            place: Place::Point,
+        });
+    }
     for c in &w.structures {
         r.found.push(ocw_worldgen::lint::Found {
             key: "walls.on_road".into(),
@@ -476,9 +786,14 @@ pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
             place: Place::Point,
         });
     }
-    for f in &w.dress.findings {
+    for (i, f) in w.dress.findings.iter().enumerate() {
+        let y = w.why.get(i).map_or(Why::Surface, |w| w.0);
         r.found.push(ocw_worldgen::lint::Found {
-            key: "walls.on_road.dress".into(),
+            key: if y == Why::Open {
+                "walls.on_road.beside".into()
+            } else {
+                "walls.on_road.dress".into()
+            },
             amount: f64::from(f.value),
             case: Case {
                 value: f64::from(f.value),
@@ -557,18 +872,24 @@ mod tests {
     /// A package built before the railing clip (no runs stored, section
     /// `BRRL`) with a railing on a road says "rebuild needed"; one built
     /// with it fails plainly. A bridge structure always fails; a road
-    /// dress wall only with `--strict` (pending, 4.8.6 Q1).
+    /// dress wall without room beside the road only with `--strict` (pending,
+    /// 4.8.6 Q2), one with room always.
     #[test]
     fn an_old_package_needs_a_rebuild_and_dress_walls_fail_only_strict() {
         let mut w = Walls {
             structures: vec![railing_on_road()],
             dress: RuleReport::default(),
             concrete: RuleReport::default(),
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 1,
             clipped: false,
             close: Vec::new(),
             crossings: 0,
             untagged: 0,
+            beside: Vec::new(),
+            why: Vec::new(),
+            why_concrete: Vec::new(),
         };
         assert!(w.rebuild_needed());
         assert!(w.fails(false));
@@ -586,24 +907,60 @@ mod tests {
             other: Some(Who::Edge(2)),
             note: String::new(),
         });
-        let w = Walls {
+        let mut w = Walls {
             structures: Vec::new(),
             dress,
             concrete: RuleReport::default(),
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 0,
             clipped: false,
             close: Vec::new(),
             crossings: 0,
             untagged: 0,
+            beside: Vec::new(),
+            why: Vec::new(),
+            why_concrete: Vec::new(),
         };
         assert!(!w.rebuild_needed());
+        w.why = vec![(Why::NoRoom, String::new())];
         assert!(!w.fails(false));
         assert!(w.fails(true));
+        w.why = vec![(Why::Open, String::new())];
+        assert!(w.fails(false));
+    }
+
+    /// The underpass beside a roundabout, made up as the one of the report
+    /// of 2026-12-23: open, the package passes; something in its clear
+    /// profile fails it, with the place and both ways in the report.
+    #[test]
+    fn a_closed_underpass_fails_the_package() {
+        use ocw_world::passages::fixture::{Shape, world};
+        let pkg = world(&Shape::default());
+        let mut w = measure(&pkg);
+        assert_eq!(w.passage_count, 1);
+        assert!(!w.fails(false), "{}", report_text("w", &pkg, &w, 9));
+        w.passages
+            .findings
+            .push(ocw_render::road_rules::RuleFinding {
+                key: CLOSED,
+                at: [500.0, 100.0, 500.0],
+                value: 5.0,
+                samples: 4,
+                tile: TileKey { x: 0, z: 0 },
+                who: Who::Edge(3),
+                other: Some(Who::Edge(1)),
+                note: "way 2 Residential tunnel under way 4: road dress wall".into(),
+            });
+        assert!(w.fails(false));
+        let text = report_text("w", &pkg, &w, 9);
+        assert!(text.contains("1 place(s) closed of 1 passages"), "{text}");
+        assert!(text.contains("way 2 Residential tunnel under way 4"));
     }
 
     /// Concrete on a road (decision 2026-12-21): a bridge deck or a verge
     /// lying on a road surface is counted per part and fails only with
-    /// `--strict` (what is left lies on overlapping roads, 4.8.6 Q1).
+    /// `--strict` (what is left lies on overlapping roads, 4.8.6 Q2).
     #[test]
     fn concrete_on_a_road_is_counted_and_fails_only_strict() {
         let finding = |who, note: &str| ocw_render::road_rules::RuleFinding {
@@ -629,15 +986,55 @@ mod tests {
             structures: Vec::new(),
             dress: RuleReport::default(),
             concrete,
+            passages: RuleReport::default(),
+            passage_count: 0,
             bridges: 1,
             clipped: true,
             close: Vec::new(),
             crossings: 0,
             untagged: 0,
+            beside: Vec::new(),
+            why: Vec::new(),
+            why_concrete: Vec::new(),
         };
         assert_eq!(w.decks_on_road(), 1);
         assert_eq!(w.dress_on_road(), (1, 1.5));
         assert!(!w.fails(false));
         assert!(w.fails(true));
+    }
+
+    /// Two roads beside each other at different heights (Andorra la Vella's
+    /// twin carriageways, made up): with room the wall stands beside the
+    /// lower one and the package passes; mapped so close that the lanes lie
+    /// on each other, the walls are listed with that reason, and one that
+    /// had room fails.
+    #[test]
+    fn walls_between_roads_are_beside_them_or_listed_with_the_reason() {
+        use ocw_world::junction::ledge::fixture::{Shape, world};
+        let pkg = world(&Shape::default());
+        let w = measure(&pkg);
+        assert!(
+            w.dress.findings.is_empty(),
+            "{}",
+            report_text("w", &pkg, &w, 9)
+        );
+        assert!(!w.fails(true), "{}", report_text("w", &pkg, &w, 9));
+        assert!(w.beside.iter().any(|s| !s.no_room && s.given_m > 1.0));
+        let close = Shape {
+            apart_m: 3.0,
+            ..Shape::default()
+        };
+        let pkg = world(&close);
+        let w = measure(&pkg);
+        let text = report_text("w", &pkg, &w, 9);
+        assert!(!w.dress.findings.is_empty(), "{text}");
+        assert!(w.why.iter().any(|w| w.0 == Why::NoRoom), "{text}");
+        assert_eq!(w.unexplained(), 0, "{text}");
+        assert!(!w.fails(false) && w.fails(true), "{text}");
+        assert!(text.contains("the ways' lanes lie on each other"), "{text}");
+        let mut r = LintReport::default();
+        check(&pkg, &mut r);
+        assert!(r.found.iter().any(|f| f.key == "walls.on_road.dress"));
+        assert!(r.found.iter().all(|f| f.key != "walls.on_road.beside"));
     }
 }

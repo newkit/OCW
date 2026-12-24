@@ -39,6 +39,7 @@ pub mod setup;
 pub mod streamed;
 pub mod world;
 
+use ocw_render::hud::Units;
 use ocw_worldstore::world_list::StartAt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -84,6 +85,15 @@ pub struct CurrentWorld {
     pub projection: ocw_world::geo::Projection,
     /// What World → About this world shows.
     pub details: world::WorldDetails,
+}
+
+/// Keeps the lists' units (setting `display.units`).
+fn catalog_units(units: Option<Res<Units>>, catalog: Option<ResMut<RideCatalog>>) {
+    if let (Some(u), Some(mut c)) = (units, catalog)
+        && c.0.units != *u
+    {
+        c.0.units = *u;
+    }
 }
 
 /// The lists of the Ride and Navi pages, read when the menu opens.
@@ -561,6 +571,7 @@ impl Plugin for RidePlugin {
             .init_resource::<WorldMemo>()
             .init_resource::<SharedRestart>()
             .add_systems(Startup, refresh_catalog)
+            .add_systems(Update, catalog_units)
             .add_systems(Update, (finish_shared_restart, finish_grid_roots))
             // The switch despawns the old world's scene: in `PreUpdate`
             // (like the browser's `stream_world`), so no system of `Update`
@@ -1950,6 +1961,104 @@ mod tests {
         thread.join().unwrap();
         // Not in a shared ride: nothing to leave.
         assert!(run(&mut app, "leave").contains("not in a shared ride"));
+    }
+
+    /// Riding with others at a picked place on the desktop (spec 3.2.1,
+    /// 11.4.3 T4): `room.join` – the row's line – joins the public
+    /// server's room with the place in the hello; a room the server refuses
+    /// brings the menu back at the place with the reason and the ride
+    /// alone, the ride going on.
+    #[test]
+    fn a_pick_near_a_room_joins_it_or_says_why_not() {
+        use ocw_client::join::JoinState;
+        use ocw_client::menu::rooms::{ALONE, WITH_OTHERS};
+        let (mut app, _) = app("join-room");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Made-up Forest", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
+            streamed::open_for_tests,
+        ));
+        run(&mut app, "world.list-refresh");
+        app.update();
+        let (addr, fp, stop, thread) = crate::connection::tests::remote_server(1);
+        let info = format!(
+            r#"{{"join": "ocw://127.0.0.1:{}?cert={fp}", "riders": 1, "any_start": true}}"#,
+            addr.port()
+        );
+        let i = info.clone();
+        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
+            move |_: &str| Ok(i.clone()),
+        )));
+        app.world_mut()
+            .resource_mut::<ocw_ui::rooms::RoomsSource>()
+            .fetch = std::sync::Arc::new(move |_, inbox| {
+            *inbox.lock().unwrap() = Some(Ok((200, info.clone())));
+        });
+        let frame = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
+            easting0: 454_000.0,
+            northing0: 5_414_000.0,
+        };
+        let (lat, lon) = frame.unproject([-1250.0, 3400.0]);
+        // A room this server does not run.
+        run(&mut app, &format!("room.join gone {lat} {lon}"));
+        let rooms = |w: &World| {
+            w.resource::<ocw_ui::world_list::StreamedWorldsMenu>()
+                .0
+                .rooms
+                .clone()
+        };
+        assert!(update_until(&mut app, |w| rooms(w).failed.is_some()));
+        let why = rooms(app.world()).failed.unwrap().why;
+        assert!(why.contains("gone"), "{why}");
+        assert!(client(app.world()).rider_id().is_some(), "still riding");
+        assert!(app.world().resource::<Args>().server.is_none());
+        for _ in 0..4 {
+            app.update();
+        }
+        let items = app
+            .world()
+            .resource::<ocw_render::menu::MenuView>()
+            .items
+            .clone();
+        assert!(
+            items.iter().any(|i| i.starts_with(WITH_OTHERS)),
+            "{items:?}"
+        );
+        assert!(items.iter().any(|i| i.starts_with(ALONE)), "{items:?}");
+        // The server's own room.
+        run(&mut app, &format!("room.join main {lat} {lon}"));
+        assert!(
+            update_until(&mut app, |w| matches!(
+                join_state(w),
+                JoinState::Joined { .. }
+            )),
+            "{:?}",
+            join_state(app.world())
+        );
+        let start = crate::reconnect::link(app.world())
+            .and_then(|l| l.start)
+            .expect("the place in the hello")
+            .lat_lon();
+        assert!((start.0 - lat).abs() < 1e-4 && (start.1 - lon).abs() < 1e-4);
+        assert!(rooms(app.world()).failed.is_none());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
     }
 
     /// `join public` (spec 11.5): the Join page offers the public server

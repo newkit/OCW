@@ -8,6 +8,7 @@
 //! stage 3, `gpx_preview`).
 
 use super::pages::{Activate, Row, info_row, short_label};
+use ocw_render::hud::Units;
 
 /// The console command that rides a library route (both apps).
 pub const LIBRARY_COMMAND: &str = "ride.library-route";
@@ -33,15 +34,15 @@ pub struct LibraryEntry {
 }
 
 /// "12.4 km".
-pub fn km(m: f64) -> String {
-    format!("{:.1} km", m / 1000.0)
+pub fn km(m: f64, units: Units) -> String {
+    units.distance_text(m, 1)
 }
 
 /// "12.4 km, 830 m up" (no climb under 1 m).
-pub fn route_value(length_m: f64, climb_m: Option<f64>) -> String {
+pub fn route_value(length_m: f64, climb_m: Option<f64>, units: Units) -> String {
     match climb_m {
-        Some(c) if c >= 1.0 => format!("{}, {:.0} m up", km(length_m), c),
-        _ => km(length_m),
+        Some(c) if c >= 1.0 => format!("{}, {} up", km(length_m, units), units.height_text(c)),
+        _ => km(length_m, units),
     }
 }
 
@@ -61,16 +62,26 @@ fn ask(label: &str, value: String, line: String) -> Row {
 }
 
 /// The package's routes; `line` is the app's command that rides one.
-pub fn package_rows(routes: &[PackageRoute], line: impl Fn(&str) -> String) -> Vec<Row> {
+pub fn package_rows(
+    routes: &[PackageRoute],
+    line: impl Fn(&str) -> String,
+    units: Units,
+) -> Vec<Row> {
     routes
         .iter()
-        .map(|r| ask(&r.name, route_value(r.length_m, r.climb_m), line(&r.name)))
+        .map(|r| {
+            ask(
+                &r.name,
+                route_value(r.length_m, r.climb_m, units),
+                line(&r.name),
+            )
+        })
         .collect()
 }
 
 /// The library's routes: length, climb and *library* when kept,
 /// *download* when not.
-pub fn library_rows(entries: &[LibraryEntry]) -> Vec<Row> {
+pub fn library_rows(entries: &[LibraryEntry], units: Units) -> Vec<Row> {
     entries
         .iter()
         .map(|r| {
@@ -78,7 +89,7 @@ pub fn library_rows(entries: &[LibraryEntry]) -> Vec<Row> {
                 &r.name,
                 format!(
                     "{}, {}",
-                    route_value(r.length_m, Some(r.climb_m)),
+                    route_value(r.length_m, Some(r.climb_m), units),
                     if r.kept { "library" } else { "download" }
                 ),
                 library_line(&r.id),
@@ -102,10 +113,11 @@ pub fn route_rows(
     imported: &[super::gpx_preview::ImportedEntry],
     error: Option<&str>,
     import: bool,
+    units: Units,
 ) -> Vec<Row> {
-    let mut out = package_rows(package, line);
-    out.extend(library_rows(library));
-    out.extend(super::gpx_preview::imported_rows(imported));
+    let mut out = package_rows(package, line, units);
+    out.extend(library_rows(library, units));
+    out.extend(super::gpx_preview::imported_rows(imported, units));
     if out.is_empty() {
         out.push(info_row("No routes in this world", None));
     }
@@ -158,6 +170,7 @@ mod tests {
             &imported,
             Some("bent"),
             true,
+            Units::Metric,
         );
         let shown: Vec<String> = rows
             .iter()
@@ -179,7 +192,7 @@ mod tests {
             Some(Activate::Ask("ride.library-route \"w1/ada-climb\"".into()))
         );
         assert_eq!(
-            route_rows(&[], |n| n.into(), &[], &[], None, false)[0].label,
+            route_rows(&[], |n| n.into(), &[], &[], None, false, Units::Metric)[0].label,
             "No routes in this world"
         );
     }

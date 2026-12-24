@@ -132,6 +132,7 @@ mod tests {
 
     fn preview() -> GpxPreview {
         GpxPreview {
+            units: Default::default(),
             name: "Ada's dawn loop".into(),
             file: "dawn.gpx".into(),
             world: "Made-up Valley".into(),
@@ -163,6 +164,7 @@ mod tests {
     fn the_host_is_asked_what_a_gpx_with_a_gap_rides() {
         use ocw_world::gpx_import::GapChoice;
         let p = GpxPreview {
+            units: Default::default(),
             parts: vec!["0 – 12 km".into(), "30 – 48 km".into(), "51 – 60 km".into()],
             cut: vec![
                 "leaves the built world after 12 km near Fictown and comes back after 30 km near Madeupberg: the 18 km between are not built yet and ridden on the built roads".into(),
@@ -198,6 +200,7 @@ mod tests {
         );
         // Part 2 chosen: the row says so and steps on to part 3.
         let part = GpxHostState::Ready(Box::new(GpxPreview {
+            units: Default::default(),
             gap: GapChoice::Part(1),
             ..p
         }));

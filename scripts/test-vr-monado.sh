@@ -58,13 +58,17 @@ app_log=$out/ocw-desktop.log
 # Its socket and pid file are in the runtime directory: one of our own, or a
 # service systemd started for the account (no simulated headset) is in the way.
 runtime=$(mktemp -d)
+# The app's own empty config, data and activities (spec 11.4).
+folders=$(mktemp -d)
+. scripts/lib-test-folders.sh
+own_test_folders "$folders"
 chmod 700 "$runtime"
 export XDG_RUNTIME_DIR=$runtime
 sleep 3600 | XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 XRT_COMPOSITOR_LOG=debug "$service" > "$log" 2>&1 &
 svc=$!
 # A service that finds another one ends at once; the app would borrow that
 # one and lose the session with it.
-trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true; rm -rf "$runtime"' EXIT
+trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true; rm -rf "$runtime" "$folders"' EXIT
 sleep 2
 if grep -q "already running" "$log"; then
   echo "test-vr-monado: another monado-service runs on this machine; try again when it is gone"

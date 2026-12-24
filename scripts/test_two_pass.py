@@ -328,6 +328,15 @@ last_published"""
                              ["-1", "bf-north-20261218-p00", "bf-north-20261218-p09",
                               "bf-north-20261218-p12", "9"])
 
+    def test_last_published_without_publish_each(self):
+        # Without publish-each the driver sets no BASE: no "unbound variable".
+        with tempfile.TemporaryDirectory() as d:
+            code = f"""RUN={d}
+{bash_function("two-pass-build.sh", "last_published")}
+last_published"""
+            p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + code], capture_output=True, text=True)
+            self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "-1", ""))
+
     def test_grid_of_the_pieces_done(self):
         code = f"""pieces() {{ printf 'r0c0 1,2,3,4\nr0c1 5,6,7,8\nr1c0 9,10,11,12\nr1c1 a,b,c,d\n'; }}
 {bash_function("two-pass/step.sh", "grid_pieces")}

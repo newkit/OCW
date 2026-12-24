@@ -249,6 +249,51 @@ impl Units {
             Self::Imperial => (m / METRES_PER_FOOT, "ft"),
         }
     }
+
+    /// "12.4 km" / "7.7 mi" with `decimals` decimals.
+    pub fn distance_text(self, m: f64, decimals: usize) -> String {
+        let (v, u) = self.distance(m);
+        format!("{v:.decimals$} {u}")
+    }
+
+    /// "830 m" / "2723 ft": whole, never "-0".
+    pub fn height_text(self, m: f64) -> String {
+        let (v, u) = self.height(m);
+        format!("{} {u}", ocw_core::rounded(v, 0))
+    }
+
+    /// A short way ahead or apart: "350 m" (metric, always metres); in
+    /// imperial feet in 10 ft steps below 0.1 mi ("200 ft"), else miles
+    /// ("0.5 mi").
+    pub fn short_text(self, m: f64) -> String {
+        match self {
+            Self::Metric => format!("{m:.0} m"),
+            Self::Imperial if m.abs() < METRES_PER_MILE / 10.0 => {
+                let (ft, u) = self.height(m);
+                format!("{} {u}", ocw_core::rounded((ft / 10.0).round() * 10.0, 0))
+            }
+            Self::Imperial => self.distance_text(m, 1),
+        }
+    }
+
+    /// A place along a ride: "km 12.4" / "mile 7.7".
+    pub fn marker_text(self, m: f64) -> String {
+        let name = match self {
+            Self::Metric => "km",
+            Self::Imperial => "mile",
+        };
+        format!("{name} {:.1}", self.distance(m).0)
+    }
+
+    /// As [`Units::short_text`], with kilometres from 1000 m on ("350 m",
+    /// "1.4 km").
+    pub fn near_text(self, m: f64) -> String {
+        if self == Self::Metric && m.abs() >= 1000.0 {
+            self.distance_text(m, 1)
+        } else {
+            self.short_text(m)
+        }
+    }
 }
 
 /// Metres in a foot.
@@ -328,6 +373,9 @@ pub fn top_panel_left(ui_w: f32, panel_w: f32, room: f32) -> f32 {
 /// centres it as far as that leaves room ([`top_panel_left`]). On a
 /// narrow compact HUD (a phone in portrait, [`crate::hud_fit`]) the panel
 /// takes the whole width and the column moves below it, on the right.
+/// While the page's log is open, what stands where its buttons go moves
+/// below the row ([`below_log_buttons`]); for the page's Devices button
+/// after the row the panel moves aside ([`beside_devices`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
 fn fit_top_panel(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -339,6 +387,9 @@ fn fit_top_panel(
     mut column: Query<&mut Node, (With<HudTopRight>, Without<HudTopPanel>)>,
     mut width: ResMut<TopPanelWidth>,
     status: Option<Res<crate::status_line::HudStatus>>,
+    scale: Option<Res<UiScale>>,
+    touch: Option<Res<crate::touch_hud::TouchHud>>,
+    touch_layout: Option<Res<crate::touch_hud::TouchLayout>>,
 ) {
     /// The status line's widest row with the panel's padding (UI px).
     fn needed(status: Option<&crate::status_line::HudStatus>) -> f32 {
@@ -376,6 +427,42 @@ fn fit_top_panel(
         let pw = (p.size().x * p.inverse_scale_factor()).min(max);
         top_panel_left(ui_px, pw, room).round()
     });
+    let k = scale.as_deref().map_or(1.0, |s| s.0).max(0.1);
+    let off = crate::safe_area::ui_offset(Some(w), safe.as_deref());
+    let in_ui = |[x, y, bw, bh]: [f32; 4]| {
+        let min = (Vec2::new(x, y) - off) / k;
+        Rect::from_corners(min, min + Vec2::new(bw, bh) / k)
+    };
+    let touch = touch.as_deref().filter(|t| !t.menu_open);
+    let left_handed = touch.is_some_and(|t| t.left_handed);
+    let at = touch.and(touch_layout.as_deref());
+    let console = at.and_then(|l| l.console).map(in_ui);
+    let devices = at.and_then(|l| l.devices).map(in_ui);
+    // The console button while the page's log is open (UI px).
+    let log = console.filter(|_| touch.is_some_and(|t| t.console == Some(true)));
+    let make_room = |home: Rect| {
+        let below_log = log.and_then(|c| below_log_buttons(home, c, k, left_handed));
+        let below_devices = || {
+            let (c, d) = console.zip(devices)?;
+            let hit = clear_of_row(home, c, left_handed) && !d.intersect(home).is_empty();
+            hit.then_some(d.max.y + 6.0)
+        };
+        below_log.or_else(below_devices).unwrap_or(home.min.y)
+    };
+    let (left, panel_top) = match panel_size.single() {
+        Ok(p) if !narrow => {
+            let size = p.size() * p.inverse_scale_factor();
+            let min = Vec2::new(left, TOP_MARGIN_PX);
+            let home = Rect::from_corners(min, min + size);
+            let left = match console.zip(devices) {
+                Some((c, d)) => beside_devices(home, c, d, room, left_handed).round(),
+                None => left,
+            };
+            let home = Rect::new(left, home.min.y, left + size.x, home.max.y);
+            (left, make_room(home).round())
+        }
+        _ => (left, TOP_MARGIN_PX),
+    };
     for mut n in &mut panel {
         let want = Val::Px(max);
         if n.max_width != want {
@@ -385,9 +472,18 @@ fn fit_top_panel(
         if n.left != want {
             n.left = want;
         }
+        let want = px(panel_top);
+        if n.top != want {
+            n.top = want;
+        }
     }
     let top = match (narrow, panel_size.single()) {
-        (true, Ok(p)) => column_top_below(p.size().y * p.inverse_scale_factor()),
+        (true, Ok(p)) => {
+            let top = column_top_below(p.size().y * p.inverse_scale_factor());
+            let size = r.size() * r.inverse_scale_factor();
+            let right = ui_px - TOP_MARGIN_PX;
+            make_room(Rect::new(right - size.x, top, right, top + size.y))
+        }
         _ => TOP_MARGIN_PX,
     };
     for mut n in &mut column {
@@ -396,6 +492,64 @@ fn fit_top_panel(
             n.top = want;
         }
     }
+}
+
+/// `home` lies beyond the row's own buttons, on the far side of the console
+/// button: the row's place ([`crate::touch_hud::corner_row`]) does not
+/// depend on it, whatever its height.
+fn clear_of_row(home: Rect, console: Rect, left_handed: bool) -> bool {
+    if left_handed {
+        home.max.x <= console.min.x
+    } else {
+        home.min.x >= console.max.x
+    }
+}
+
+/// The left edge (UI px) of the top panel `home` with the page's Devices
+/// button at `devices`, right after the console button (a phone held
+/// sideways, the panel beside the row): it moves on just enough to stand
+/// clear of the button, a gap apart, where its room (`room`:
+/// [`top_panel_max_px`] from the left margin) allows, else it stays (and
+/// goes below the row). A panel over the row's own buttons stays too: the
+/// row stands below that one.
+pub fn beside_devices(
+    home: Rect,
+    console: Rect,
+    devices: Rect,
+    room: f32,
+    left_handed: bool,
+) -> f32 {
+    let gap = 6.0;
+    let in_line = home.min.y < devices.max.y && home.max.y > devices.min.y;
+    if !in_line || !clear_of_row(home, console, left_handed) {
+        return home.min.x;
+    }
+    let (left, fits) = if left_handed {
+        let left = home.min.x.min(devices.min.x - gap - home.width());
+        (left, left >= TOP_MARGIN_PX)
+    } else {
+        let left = home.min.x.max(devices.max.x + gap);
+        (left, left + home.width() <= TOP_MARGIN_PX + room)
+    };
+    if fits { left } else { home.min.x }
+}
+
+/// The top (UI px) of a box of the HUD that moves below the button row
+/// while the page's log is open, because its place `home` is where the log
+/// buttons go – on from the console button `console` to the screen's edge
+/// ([`crate::touch_hud::log_strip`]); `None` where it is not in the way.
+/// The row stays where it is, so the finger that opened the log can close
+/// it. Decided by `home`, never by where the box is now, so it does not
+/// jump back and forth.
+pub fn below_log_buttons(
+    home: Rect,
+    console: Rect,
+    ui_scale: f32,
+    left_handed: bool,
+) -> Option<f32> {
+    let strip = crate::touch_hud::log_strip(console, ui_scale, left_handed);
+    let hit = home.width() > 0.0 && home.height() > 0.0 && !strip.intersect(home).is_empty();
+    hit.then_some(console.max.y + 6.0)
 }
 
 /// Where the top-right column starts (UI px) below a top panel `panel_h`
@@ -421,6 +575,13 @@ pub struct HudBoxes {
     pub profile: Option<[f32; 4]>,
     /// The touch steering's first-ride tip (`crate::touch_hud`).
     pub touch_tip: Option<[f32; 4]>,
+    /// The small lines in the top panel (the providers' credits).
+    pub credit: Option<[f32; 4]>,
+    /// The box of the echo test and the voice notices, lower left
+    /// (`crate::voice`).
+    pub voice_box: Option<[f32; 4]>,
+    /// The junction fan's panel (`crate::junction`), near a junction.
+    pub junction_fan: Option<[f32; 4]>,
     /// The big line's and the small lines' count.
     pub big_lines: usize,
     pub small_lines: usize,
@@ -453,6 +614,9 @@ fn measure_hud(
         Has<HudTopRight>,
         Has<ProfilePanel>,
         Has<crate::touch_hud::TipPanel>,
+        Has<HudSmallText>,
+        Has<crate::voice::Panel>,
+        Has<crate::junction::Overlay>,
     )>,
     big: Query<&Text, (With<HudText>, Without<HudSmallText>)>,
     small: Query<&Text, (With<HudSmallText>, Without<HudText>)>,
@@ -490,8 +654,11 @@ fn measure_hud(
             break;
         }
     }
-    for (c, t, v, top, right, profile, tip) in &nodes {
-        if !(top || right || profile || tip) || !v.get() || c.size().x <= 0.0 {
+    for (c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+        if !(top || right || profile || tip || credit || voice || fan)
+            || !v.get()
+            || c.size().x <= 0.0
+        {
             continue;
         }
         let inv = c.inverse_scale_factor();
@@ -504,6 +671,12 @@ fn measure_hud(
             out.top_right = r;
         } else if tip {
             out.touch_tip = r;
+        } else if credit {
+            out.credit = r;
+        } else if voice {
+            out.voice_box = r;
+        } else if fan {
+            out.junction_fan = r;
         } else {
             out.profile = r;
         }
@@ -623,8 +796,8 @@ fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
 #[derive(Component)]
 struct HudText;
 
-#[derive(Component)]
-struct HudSmallText;
+#[derive(Component, Clone, Copy)]
+pub(crate) struct HudSmallText;
 
 /// The "REC" indicator row (top right, only while recording).
 #[derive(Component)]
@@ -833,9 +1006,14 @@ pub fn profile_bars(profile: &ElevationProfile) -> Vec<Option<ProfileBarView>> {
 
 /// The profile caption: "next 1.5 km  +86 m  -12 m" (climbing and
 /// descending ahead).
-pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64) -> String {
+pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64, units: Units) -> String {
     let (up, down) = profile.ahead_gain_loss();
-    format!("next {:.1} km  +{up:.0} m  -{down:.0} m", ahead_m / 1000.0)
+    format!(
+        "next {}  +{}  {}",
+        units.distance_text(ahead_m, 1),
+        units.height_text(up),
+        units.height_text(-down)
+    )
 }
 
 fn spawn_profile(parent: &mut ChildSpawnerCommands) {
@@ -916,6 +1094,7 @@ fn update_profile(
     show: Res<ShowProfile>,
     ahead: Res<LookAhead>,
     layout: Option<Res<crate::hud_fit::HudLayout>>,
+    units: Res<Units>,
     mut chart: Query<
         &mut Node,
         (
@@ -993,7 +1172,7 @@ fn update_profile(
         }
     }
     if let Ok(mut text) = caption.single_mut() {
-        let line = profile_caption(&profile, spec.ahead_m);
+        let line = profile_caption(&profile, spec.ahead_m, *units);
         if text.0 != line {
             text.0 = line;
         }
@@ -1235,7 +1414,7 @@ fn update_recording(
 }
 
 /// The GPS line: "47.12345° N  9.53210° E  812 m" (5 decimals ≈ 1 m).
-pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
+pub fn gps_line(lat: f64, lon: f64, altitude_m: f64, units: Units) -> String {
     fn coord(v: f64, pos: char, neg: char) -> String {
         // Round first, so a value that rounds to zero shows no "S" / "W".
         let r = (v * 1e5).round() / 1e5;
@@ -1243,10 +1422,10 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
         format!("{:.5}° {h}", r.abs())
     }
     format!(
-        "{}  {}  {:.0} m",
+        "{}  {}  {}",
         coord(lat, 'N', 'S'),
         coord(lon, 'E', 'W'),
-        altitude_m
+        units.height_text(altitude_m)
     )
 }
 
@@ -1256,6 +1435,7 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
 /// spec 3.2).
 fn update_gps(
     view: Res<RideView>,
+    units: Res<Units>,
     show: Res<ShowGps>,
     details: Option<Res<HudDetails>>,
     mut shown: ResMut<HudGpsLine>,
@@ -1268,7 +1448,7 @@ fn update_gps(
     let line = view
         .position
         .filter(|_| show.0 && details.is_some_and(|d| d.0))
-        .map(|(lat, lon, alt)| gps_line(lat, lon, alt));
+        .map(|(lat, lon, alt)| gps_line(lat, lon, alt, *units));
     let display = if line.is_some() {
         Display::Flex
     } else {
@@ -1435,10 +1615,10 @@ pub fn flight_line(f: &crate::FlightView, units: Units) -> String {
     let (speed, unit) = units.speed(mps_to_kmh(f.speed_mps));
     let heading = ocw_sim::god::heading_deg(f.yaw);
     format!(
-        "{}  {:.0} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
+        "{}  {}  ({} above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
         if f.leaving { "Landing" } else { "Flying" },
-        f.pos[1],
-        f.height_m.max(0.0),
+        units.height_text(f.pos[1]),
+        units.height_text(f.height_m.max(0.0)),
         f.scale,
         compass(heading)
     )
@@ -1553,6 +1733,11 @@ impl KeyHelp {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HudDetails(pub bool);
 
+/// A made-up credit line in the top panel (`dev.hud_credit TEXT`, tests and
+/// pictures: a real one needs a weather provider's data).
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeCredit(pub Option<String>);
+
 /// F1 and "?" toggle the key help (not while the console or the menu is
 /// open).
 fn key_help_keys(
@@ -1611,14 +1796,15 @@ fn update_hud(
     touch: Option<Res<crate::touch_hud::TouchHud>>,
     details: Option<Res<HudDetails>>,
     help: Option<ResMut<KeyHelp>>,
+    fake_credit: Option<Res<FakeCredit>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut big: Query<(&mut Text, &mut Node), (With<HudText>, Without<HudSmallText>)>,
     mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
 ) {
     let compact = layout.is_some_and(|l| l.compact);
-    // The keys are left out while the touch hints show: the rider steers
-    // by touch (a phone has no keys; a key brings them back).
-    let touching = touch.is_some_and(|t| t.shown);
+    // The keys are left out while the rider steers by touch and on a phone
+    // without a keyboard in use (a key brings them back).
+    let key_hints = touch.is_none_or(|t| t.key_hints());
     let details = details.is_some_and(|d| d.0);
     let (Ok((mut big, mut big_node)), Ok((mut small, mut small_node))) =
         (big.single_mut(), small.single_mut())
@@ -1683,7 +1869,7 @@ fn update_hud(
     } else {
         rk.plain.as_str()
     };
-    let keys = (help_shown && !touching).then(|| {
+    let keys = (help_shown && key_hints).then(|| {
         if rk.pad_active {
             // A pad is the active device: its camera line (spec 3.2.6 C4).
             rk.pad.clone()
@@ -1691,7 +1877,13 @@ fn update_hud(
             format!("{keys} | {} | F1: keys", app_keys.0)
         }
     });
-    let lines = small_lines(&view, keys, details, compact);
+    let mut lines = small_lines(&view, keys, details, compact);
+    if let Some(c) = fake_credit.as_deref().and_then(|c| c.0.as_deref()) {
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        lines.push_str(c);
+    }
     let (_, lines) = panel_text(panel_px(&panel, &windows), "", &lines);
     set_text(&mut small, &mut small_node, &lines);
 }
@@ -1828,6 +2020,88 @@ mod tests {
         assert!((top_panel_max_px(2560.0, 345.0, 1.0 / 1.5) - 1440.67).abs() < 0.01);
         // Never narrower than its minimum (the text wraps).
         assert_eq!(top_panel_max_px(400.0, 380.0, 1.0), TOP_PANEL_MIN_PX);
+    }
+
+    /// The page's log is open (its buttons stand on from the console
+    /// button in the button row): the bike computer of a phone held
+    /// sideways, and the top-right column of an upright one, make room
+    /// below the row; the row itself stays where it was before and after.
+    #[test]
+    fn the_hud_makes_room_for_the_log_buttons_and_the_row_stays() {
+        use crate::touch_hud::{CornerButton, corner_row, log_strip};
+        let hit = |a: Rect, b: Rect| !a.intersect(b).is_empty();
+        for (w, h) in [
+            (320.0f32, 568.0f32),
+            (360.0, 640.0),
+            (375.0, 667.0),
+            (390.0, 844.0),
+            (402.0, 874.0),
+            (430.0, 932.0),
+        ] {
+            for sideways in [false, true] {
+                for (size, left_handed) in [0.75f32, 1.0, 1.5]
+                    .into_iter()
+                    .flat_map(|s| [(s, false), (s, true)])
+                {
+                    let css = if sideways {
+                        Vec2::new(h, w)
+                    } else {
+                        Vec2::new(w, h)
+                    };
+                    let l = crate::hud_fit::HudLayout::of(css, size);
+                    let (ui, k) = (l.ui_px, l.ui_scale(size));
+                    let case = format!("{css} HUD {size} left-handed {left_handed}");
+                    // The two rows of a phone's status line.
+                    let pw = if l.narrow {
+                        ui.x - 2.0 * TOP_MARGIN_PX
+                    } else {
+                        500.0f32.min(ui.x * 0.94)
+                    };
+                    let left = top_panel_left(ui.x, pw, ui.x - 2.0 * TOP_MARGIN_PX);
+                    let panel = Rect::new(left, TOP_MARGIN_PX, left + pw, TOP_MARGIN_PX + 85.0);
+                    let col_top = if l.narrow {
+                        column_top_below(85.0)
+                    } else {
+                        TOP_MARGIN_PX
+                    };
+                    let column =
+                        Rect::new(ui.x - 72.0, col_top, ui.x - TOP_MARGIN_PX, col_top + 20.0);
+                    let home = if l.narrow { column } else { panel };
+                    let avoid = |r: Rect| if l.narrow { [panel, r] } else { [r, r] };
+                    let row = corner_row(ui, k, &avoid(home), left_handed, true);
+                    for (b, r) in &row {
+                        assert!(!hit(*r, panel) && !hit(*r, home), "{case}: {b:?}");
+                    }
+                    let console = row[2].1;
+                    assert_eq!(row[2].0, CornerButton::Console);
+                    let strip = log_strip(console, k, left_handed);
+                    let Some(top) = below_log_buttons(home, console, k, left_handed) else {
+                        assert!(!hit(strip, home), "{case}");
+                        continue;
+                    };
+                    let moved = Rect::new(home.min.x, top, home.max.x, top + home.height());
+                    // Clear of the whole line, not only of the buttons.
+                    assert!(moved.min.y >= console.max.y + 5.9, "{case}: {moved:?}");
+                    assert!(!hit(strip, moved), "{case}");
+                    assert_eq!(
+                        corner_row(ui, k, &avoid(moved), left_handed, true),
+                        row,
+                        "{case}: the row must not move"
+                    );
+                }
+            }
+        }
+        // The user's phone held sideways: the bike computer does move.
+        let l = crate::hud_fit::HudLayout::of(Vec2::new(874.0, 402.0), 1.0);
+        let left = top_panel_left(l.ui_px.x, 500.0, l.ui_px.x - 24.0);
+        let home = Rect::new(left, 12.0, left + 500.0, 97.0);
+        let row = corner_row(l.ui_px, l.fit, &[home], false, true);
+        assert_eq!(below_log_buttons(home, row[2].1, l.fit, false), Some(86.0));
+        assert_eq!(
+            below_log_buttons(Rect::default(), row[2].1, l.fit, false),
+            None,
+            "nothing there (an empty column)"
+        );
     }
 
     /// The status line stands centred at the top (H1, 2026-12-21): its
@@ -2142,7 +2416,10 @@ mod tests {
         // The top of the climb is the top of the chart.
         let top = bars.iter().flatten().map(|b| b.level).fold(0.0, f64::max);
         assert!(top > 0.95, "{top}");
-        assert_eq!(profile_caption(&p, 1500.0), "next 1.5 km  +40 m  -11 m");
+        assert_eq!(
+            profile_caption(&p, 1500.0, Units::Metric),
+            "next 1.5 km  +40 m  -11 m"
+        );
     }
 
     #[test]
@@ -2172,6 +2449,7 @@ mod tests {
             .insert_resource(RideView::new(ramp()))
             .init_resource::<ShowProfile>()
             .init_resource::<LookAhead>()
+            .init_resource::<Units>()
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, (update_look_ahead, update_profile).chain());
         app.update();
@@ -2210,6 +2488,22 @@ mod tests {
             .0
             .clone();
         assert!(caption.starts_with("next 1.5 km  +23 m"), "{caption}");
+        // Imperial: the drawn caption in miles and feet; metric again after.
+        let drawn = |app: &mut App, units: Units| {
+            app.insert_resource(units);
+            app.update();
+            let w = app.world_mut();
+            w.query_filtered::<&Text, With<ProfileCaption>>()
+                .single(w)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let imperial = drawn(&mut app, Units::Imperial);
+        assert!(imperial.starts_with("next 0.9 mi  +77 ft  "), "{imperial}");
+        assert!(imperial.ends_with(" ft"), "{imperial}");
+        assert_eq!(drawn(&mut app, Units::Metric), caption);
+        let w = app.world_mut();
         let coloured = w
             .query::<(&ProfileBar, &BackgroundColor)>()
             .iter(w)
@@ -2577,6 +2871,7 @@ mod tests {
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
             .init_resource::<HudGpsLine>()
+            .init_resource::<Units>()
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, update_gps);
         app.update();
@@ -2607,6 +2902,13 @@ mod tests {
             state(&mut app),
             (Display::Flex, line.clone(), Some(line.clone()))
         );
+        // The altitude follows the units setting.
+        app.insert_resource(Units::Imperial);
+        app.update();
+        assert_eq!(state(&mut app).1, "47.13996° N  9.52151° E  1493 ft");
+        app.insert_resource(Units::Metric);
+        app.update();
+        assert_eq!(state(&mut app).1, line);
         // hud.gps off hides it, on shows it again.
         app.world_mut().resource_mut::<ShowGps>().0 = false;
         app.update();
@@ -2632,16 +2934,16 @@ mod tests {
     #[test]
     fn gps_line_hemispheres_and_rounding() {
         assert_eq!(
-            super::gps_line(47.123454, 9.532104, 812.4),
+            super::gps_line(47.123454, 9.532104, 812.4, Units::Metric),
             "47.12345° N  9.53210° E  812 m"
         );
         assert_eq!(
-            super::gps_line(-33.856785, -151.215296, -3.6),
+            super::gps_line(-33.856785, -151.215296, -3.6, Units::Metric),
             "33.85679° S  151.21530° W  -4 m"
         );
         // Rounds to zero: no southern / western hemisphere.
         assert_eq!(
-            super::gps_line(-0.000001, -0.000004, 0.0),
+            super::gps_line(-0.000001, -0.000004, 0.0, Units::Metric),
             "0.00000° N  0.00000° E  0 m"
         );
     }

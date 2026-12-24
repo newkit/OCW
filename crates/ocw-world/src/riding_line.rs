@@ -82,6 +82,9 @@ pub enum WayKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoadLayout {
     pub width_m: f64,
+    /// What a wall beside the road takes off its [left, right] edge (m;
+    /// spec 4.8.6): its lanes lie across what is left.
+    pub cut_m: [f64; 2],
     pub kind: WayKind,
     /// Left-hand traffic (UK, Japan …): the line mirrors to the left.
     pub keep_left: bool,
@@ -93,6 +96,7 @@ impl RoadLayout {
     pub fn two_way(width_m: f64) -> Self {
         Self {
             width_m,
+            cut_m: [0.0; 2],
             kind: WayKind::Road { one_way: false },
             keep_left: false,
         }
@@ -110,21 +114,35 @@ impl RoadLayout {
         };
         Self {
             width_m: e.width_m,
+            cut_m: [0.0; 2],
             kind,
             keep_left,
         }
     }
 
-    /// The farthest any line goes from the centreline here (m): the
-    /// lateral limit less [`EDGE_ZONE_M`].
+    /// The width that is drawn and ridden (m).
+    fn drawn_m(&self) -> f64 {
+        (self.width_m - self.cut_m[0] - self.cut_m[1]).max(0.0)
+    }
+
+    /// The middle of the drawn road, right of the centreline (m).
+    pub fn mid(&self) -> f64 {
+        (self.cut_m[0] - self.cut_m[1]) / 2.0
+    }
+
+    /// The farthest any line goes from the middle ([`Self::mid`], the
+    /// centreline of a whole road) here (m): the lateral limit less
+    /// [`EDGE_ZONE_M`].
     pub fn cap(&self) -> f64 {
-        ((self.width_m.max(0.0) / 2.0 - EDGE_MARGIN_M).max(0.0) - EDGE_ZONE_M).max(0.0)
+        ((self.drawn_m() / 2.0 - EDGE_MARGIN_M).max(0.0) - EDGE_ZONE_M).max(0.0)
     }
 
     /// The line here (m from the centreline, positive = right), before
     /// smoothing.
     pub fn line(&self) -> f64 {
-        let w = self.width_m.max(0.0);
+        // The lanes as the whole road has them, across the drawn width.
+        let full = self.width_m.max(0.0);
+        let w = self.drawn_m();
         let half = w / 2.0;
         let cap = self.cap();
         let right = match self.kind {
@@ -132,7 +150,7 @@ impl RoadLayout {
             WayKind::CyclePath { two_way: true } => w / 4.0,
             WayKind::CyclePath { two_way: false } => 0.0,
             WayKind::Road { one_way: true } => {
-                let lanes = (w / LANE_WIDTH_M).floor();
+                let lanes = (full / LANE_WIDTH_M).floor();
                 if lanes >= 2.0 {
                     half - w / lanes / 2.0
                 } else {
@@ -140,8 +158,8 @@ impl RoadLayout {
                 }
             }
             WayKind::Road { one_way: false } => {
-                if w >= TWO_LANE_MIN_WIDTH_M {
-                    let per_side = (half / LANE_WIDTH_M).floor().max(1.0);
+                if full >= TWO_LANE_MIN_WIDTH_M {
+                    let per_side = (full / 2.0 / LANE_WIDTH_M).floor().max(1.0);
                     half - half / per_side / 2.0
                 } else {
                     NARROW_SHARE * half
@@ -149,7 +167,7 @@ impl RoadLayout {
             }
         };
         let line = right.min(cap);
-        if self.keep_left { -line } else { line }
+        self.mid() + if self.keep_left { -line } else { line }
     }
 }
 
@@ -189,12 +207,12 @@ pub fn riding_line(track: &dyn Track, distance: f64) -> f64 {
         track.lines_at(&at, &mut lines);
         eased(&lines)
     });
-    let cap = here.cap();
-    let line = smooth.clamp(-cap, cap);
+    let (cap, mid) = (here.cap(), here.mid());
+    let line = smooth.clamp(mid - cap, mid + cap);
     // Through the gap of a "Road closed" barrier on the road (spec 18D /
     // 18L, [`crate::closure_gates`]).
     match track.line_gate(distance) {
-        Some(g) => g.apply(distance, line).clamp(-cap, cap),
+        Some(g) => g.apply(distance, line).clamp(mid - cap, mid + cap),
         None => line,
     }
 }
@@ -207,6 +225,7 @@ mod tests {
     fn road(w: f64, one_way: bool) -> RoadLayout {
         RoadLayout {
             width_m: w,
+            cut_m: [0.0; 2],
             kind: WayKind::Road { one_way },
             keep_left: false,
         }
@@ -254,6 +273,7 @@ mod tests {
     fn cycle_paths_two_way_right_half_one_way_centre() {
         let path = |w: f64, two_way: bool| RoadLayout {
             width_m: w,
+            cut_m: [0.0; 2],
             kind: WayKind::CyclePath { two_way },
             keep_left: false,
         };

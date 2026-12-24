@@ -457,6 +457,150 @@ fn the_edge_fades_into_the_light_beyond() {
     assert_eq!(drawn(&off, &card, &far, p, Vec3::Y), want);
 }
 
+/// The six sides of a rider (or a car): where, and which way they face.
+fn sides(at: Vec3) -> [(Vec3, Vec3); 6] {
+    let to = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    to.map(|n| (at + n * 0.3, n))
+}
+
+/// The ambient light on a free thing (`pbr_ambient::sky_light`), in shares of
+/// the flat light.
+fn on_rider(u: &LightGridUniform, card: &Card, far: &Hemisphere, p: Vec3, n: Vec3) -> Vec3 {
+    let g = read(u, card, p, Vec3::ZERO, n);
+    far.factor_free(n.y, 1.0).lerp(g.xyz(), g.w)
+}
+
+/// Riders get the grid's own light at their place (`shade` without a lift)
+/// on each of their six sides: under the bridge, in the alley, at the walls
+/// and in the open. Under the bridge and in the alley that is near the exact
+/// light and far from the hemisphere's; in the open nothing much changes.
+#[test]
+fn a_riders_six_sides_get_the_grids_light() {
+    let (pkg, feed) = (Arc::new(town()), noon());
+    let far = beyond(&feed);
+    let light = lighting(&feed, feed.towards, Default::default(), &mut None);
+    let flat = lum(feed.flat.to_array());
+    for (what, x, z, most_dark) in [
+        ("bridge", 580.0, 512.0, 0.75),
+        ("alley", 465.0, 512.6, 0.85),
+        ("open", 500.0, 700.0, 1.2),
+    ] {
+        let at = Vec3::new(x, Y + 1.2, z);
+        let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
+        let u = settled(&mut e, &mut card, &pkg, &feed, at);
+        let exact = Tracer::new(e.map(), light);
+        let (mut off, mut got_sum, mut far_sum) = ([0.0f32; 2], 0.0, 0.0);
+        for (i, (p, n)) in sides(at).into_iter().enumerate() {
+            let local = e.map().local(p.as_dvec3().to_array());
+            let got = on_rider(&u, &card, &far, p, n);
+            let own = e.grid().shade(local, n, 0.0);
+            let own = Vec3::from(own.rgb).max(feed.floor) / feed.flat;
+            assert!(
+                (got - own).abs().max_element() < 0.02,
+                "{what} {n}: {got} {own}"
+            );
+            let [got, h] = [got, far.factor_free(n.y, 1.0)].map(|v| lum(v.to_array()));
+            let want = exact.on(local, n, 4096, i as u64).value() / flat;
+            println!("{what} {n}: exact {want:.2} hemisphere {h:.2} grid {got:.2}");
+            off[0] += (h - want).powi(2) / 6.0;
+            off[1] += (got - want).powi(2) / 6.0;
+            got_sum += got;
+            far_sum += h;
+        }
+        let [h, g] = off.map(f32::sqrt);
+        println!(
+            "{what}: rms hemisphere {h:.3}, grid {g:.3}, {:.2} of it",
+            got_sum / far_sum
+        );
+        assert!(g < 0.12, "{what}: {g}");
+        assert!(got_sum / far_sum < most_dark, "{what}");
+        if what == "open" {
+            assert!(got_sum / far_sum > 0.8, "{what}");
+        } else {
+            assert!(g < 0.5 * h, "{what}: {g} {h}");
+        }
+    }
+}
+
+/// Under the deck it is darker from above than from the sides, and near its
+/// edge the side towards the sunlit land gets more than the other: the
+/// light has a direction.
+#[test]
+fn a_rider_under_the_bridge_is_lit_from_the_open_side() {
+    let (pkg, feed) = (Arc::new(town()), noon());
+    let far = beyond(&feed);
+    // The deck runs along x from z = 507.5 to 516.5; the sun is in the south
+    // (+z).
+    let at = Vec3::new(580.0, Y + 1.2, 515.0);
+    let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
+    let u = settled(&mut e, &mut card, &pkg, &feed, at);
+    let side = |n: Vec3| lum(on_rider(&u, &card, &far, at + n * 0.3, n).to_array());
+    let [up, out, inwards] = [Vec3::Y, Vec3::Z, Vec3::NEG_Z].map(side);
+    println!("up {up:.2}, towards the edge {out:.2}, under the deck {inwards:.2}");
+    assert!(out > 1.3 * inwards, "{out} {inwards}");
+    assert!(up < 0.7 * out, "{up} {out}");
+}
+
+/// A rider at 12 m/s down the alley and on under the bridge, and a car that
+/// comes towards them out of the hemisphere's light beyond the grid: on no
+/// side does the light jump from one frame to the next, not when the grid
+/// moves by a cell.
+#[test]
+fn the_light_on_a_rider_does_not_jump() {
+    let (pkg, feed) = (Arc::new(town()), noon());
+    let far = beyond(&feed);
+    let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
+    let start = Vec3::new(470.0, Y + 1.2, 512.0);
+    settled(&mut e, &mut card, &pkg, &feed, start);
+    let (mut last, mut place, mut moved) = (Vec::new(), Vec4::ZERO, 0);
+    let (mut least, mut most, mut beyond_it) = (f32::MAX, 0.0f32, false);
+    for frame in 0..650 {
+        let at = start + Vec3::X * (frame as f32 * 0.2);
+        let shown = e.step(&order(&pkg, &feed, at, 1.0 / 60.0, Budget::Probes(96)));
+        card.write(&shown.patches);
+        let u = LightGridUniform::new(&shown, &SMALL, &Frame::IDENTITY, &feed, 1.0);
+        moved += u32::from(u.first[0] != place);
+        place = u.first[0];
+        let car = Vec3::new(790.0 - frame as f32 * 0.25, Y + 0.8, 509.5);
+        beyond_it |= read(&u, &card, car, Vec3::ZERO, Vec3::Y).w == 0.0;
+        let now: Vec<f32> = sides(at)
+            .into_iter()
+            .chain(sides(car))
+            .map(|(p, n)| lum(on_rider(&u, &card, &far, p, n).to_array()))
+            .collect();
+        for (i, (a, b)) in last.iter().zip(&now).enumerate() {
+            let step: f32 = a - b;
+            // 0.2 m a frame past a deck's edge: the light itself changes.
+            assert!(step.abs() < 0.06, "frame {frame}, side {i}: {a} {b}");
+        }
+        (least, most) = (least.min(now[2]), most.max(now[2]));
+        last = now;
+    }
+    assert!(moved > 60 && beyond_it, "{moved} {beyond_it}");
+    // It was a ride through the shade and out of it.
+    assert!(most > 1.5 * least, "{least} {most}");
+}
+
+/// Without the grid – off, or not on this card – the free things have the
+/// hemisphere light of before to the bit.
+#[test]
+fn without_the_grid_a_rider_is_lit_as_before() {
+    let far = beyond(&noon());
+    let card = Card::new(&SMALL);
+    let off = LightGridUniform::default();
+    for (p, n) in sides(Vec3::new(580.0, Y + 1.2, 512.0)) {
+        let want = far.factor_free(n.y, 1.0);
+        assert_eq!(on_rider(&off, &card, &far, p, n), want);
+    }
+}
+
 /// The 12 places with exact light (spec 4.6.6): the flat light, the
 /// hemisphere and the grid as drawn.
 #[test]
@@ -647,7 +791,7 @@ fn the_switch_turns_everything_on_and_off() {
         .insert_resource(PackageWorld::single(Arc::new(town())))
         .insert_resource(noon())
         .insert_resource(view);
-    let grid = |app: &App| app.world().resource::<WorldGlobals>().grid;
+    let grid = |app: &App| *app.world().resource::<LightGridUniform>();
     let say = |app: &mut App, c: &str| {
         app.world_mut()
             .resource_mut::<crate::console::ConsoleState>()
@@ -674,8 +818,15 @@ fn the_switch_turns_everything_on_and_off() {
     say(&mut app, "light.grid 40");
     app.update();
     assert_eq!(grid(&app).share.w, 0.4);
-    // The drawn world turns under it: only the frame changes.
+    // For comparisons the riders keep the hemisphere light.
+    say(&mut app, "light.grid world");
+    let state = |app: &App| {
+        let g = app.world().resource::<GridLight>();
+        (g.on, g.world_only)
+    };
+    assert_eq!(state(&app), (true, true));
     say(&mut app, "light.grid off");
+    assert_eq!(state(&app), (false, false));
     app.update();
     assert_eq!(grid(&app), LightGridUniform::default());
     assert!(app.world().resource::<GridLight>().runner.is_none());
@@ -709,25 +860,45 @@ fn only_strong_enough_cards_get_it() {
         ));
     }
     assert_eq!(parse_state("off"), Ok(Set::On(false)));
+    assert_eq!(parse_state("world"), Ok(Set::World));
     assert_eq!(parse_state("55%"), Ok(Set::Percent(55.0)));
     assert!(parse_state("120").is_err() && parse_state("much").is_err());
 }
 
-/// The ground's shader is the fullest: Bevy's view binds two shadow maps and
-/// a look-up table, the standard material six pictures.
+/// Textures on the smallest WebGPU device (16 a stage). Bevy's view binds two
+/// shadow maps, a look-up table and the grid, with an environment map two
+/// more; the standard material has six pictures. The ground's shader is the
+/// fullest: none is left. Riders, vehicles and everything with a material of
+/// Bevy's have six left, with an environment map four.
 #[test]
-fn the_grounds_textures_fit() {
+fn the_textures_fit() {
     let count = |s: &str| {
         s.lines()
-            .filter(|l| l.trim_start().starts_with("var ") && l.contains(": texture_"))
-            .count()
+            .filter(|l| l.contains("var ") && l.contains(": texture_"))
+            .count() as u32
     };
-    let own = count(include_str!("../ground.wesl"));
-    let shadow = count(include_str!("../terrain_shadow.wesl"));
-    let grid = count(include_str!("../light_grid.wesl"));
-    assert_eq!((own, shadow, grid), (5, 1, 1));
-    let bevy = 3 + 6;
-    assert_eq!((bevy + own + shadow + grid) as u32, GROUND_TEXTURES);
+    let bevy = 3 + 1 + 6;
+    assert_eq!(count(include_str!("../light_grid.wesl")), 0, "the view's");
+    assert_eq!(count(include_str!("../terrain_shadow.wesl")), 1);
+    let ground = bevy + count(include_str!("../ground.wesl")) + 1;
+    assert_eq!(ground, GROUND_TEXTURES);
+    for (name, s) in [
+        ("building", include_str!("../building.wesl")),
+        ("road", include_str!("../road.wesl")),
+        ("trees", include_str!("../see_through.wesl")),
+        ("water", include_str!("../water.wesl")),
+        ("far", include_str!("../far.wesl")),
+        ("galleries", include_str!("../tunnel_lit.wesl")),
+    ] {
+        assert!(bevy + count(s) + 1 < GROUND_TEXTURES, "{name}");
+    }
+    assert_eq!(count(include_str!("../pbr_ambient.wesl")), 0);
+    // The vehicles' picture sheets: one array for all of them, five left.
+    assert_eq!(count(include_str!("../traffic/vehicle.wesl")), 1);
+    // The riders' fabric has two of its own; in the workshop, with its
+    // environment map, two are left.
+    assert_eq!(bevy + count(include_str!("../gear.wesl")) + 2, 14);
+    assert_eq!(GROUND_TEXTURES - bevy, 6);
 }
 
 /// The shader says what [`read`] does, the surfaces ask it in one place, and
@@ -740,16 +911,55 @@ fn the_shader_follows_the_twin() {
         &format!("const FADE: vec3<f32> = vec3<f32>({a:.1}, {b:.1}, {c:.1});"),
         &format!("const LEAST: f32 = {LEAST:.2};"),
         "k = max(k - LEAST, vec3<f32>(0.0));",
-        &format!("@binding({})", gpu::TEXTURE),
-        &format!("@binding({})", gpu::SAMPLER),
+        "textureSampleLevel(app_view_texture, app_view_sampler, uvw, 0.0)",
         "let q = vec3<f32>(f.x * p.x + f.y * p.z + f.z, p.y, -f.y * p.x + f.x * p.z + f.w);",
         "let u = (q - first.xyz) * first.w + off;",
         "let edge = min(c + low, high - c) / FADE;",
         "let high = size - 3.0 - low;",
         "(wrap.w + 1.0 + row + 0.5) / height",
-        "max(rgb / max(there, 1e-6), world.grid.floor.rgb) * world.grid.share.rgb",
+        "max(rgb / max(there, 1e-6), globals.scene[FLOOR].rgb) * globals.scene[SHARE].rgb",
     ] {
         assert!(s.contains(line), "{line}");
+    }
+    // The fields stand where the shader takes them.
+    let u = LightGridUniform {
+        frame: Vec4::splat(1.0),
+        share: Vec4::splat(2.0),
+        floor: Vec4::splat(3.0),
+        size: Vec4::splat(4.0),
+        middle: Vec4::splat(5.0),
+        first: [6.0, 7.0, 8.0].map(Vec4::splat),
+        wrap: [9.0, 10.0, 11.0].map(Vec4::splat),
+    };
+    let v = u.vectors();
+    for (name, want) in [
+        ("FRAME", u.frame),
+        ("SHARE", u.share),
+        ("FLOOR", u.floor),
+        ("SIZE", u.size),
+        ("MIDDLE", u.middle),
+        ("FIRST", u.first[0]),
+        ("WRAP", u.wrap[0]),
+    ] {
+        let at = v.iter().position(|v| *v == want).unwrap() + crate::hemisphere::GRID_AT;
+        let line = format!("const {name}: u32 = {at}u;");
+        assert!(s.contains(&line), "{line}");
+    }
+    assert_eq!(v[6..8], u.first[1..]);
+    assert_eq!(v[9..], u.wrap[1..]);
+    // Our addition to Bevy is there under the name the shaders ask for.
+    let bevy = include_str!("../../../../vendor/bevy_pbr/src/render/mesh_view_bindings.wesl");
+    let ask = format!("@if({})", bevy::pbr::APP_VIEW_TEXTURE_DEF);
+    assert!(bevy.contains(&format!(
+        "{ask} {{\n@group(0) @binding({}) var app_view_texture: texture_3d<f32>;",
+        bevy::pbr::APP_VIEW_TEXTURE_BINDING_INDEX
+    )));
+    for user in [
+        include_str!("../terrain_shadow.wesl"),
+        include_str!("../pbr_ambient.wesl"),
+    ] {
+        assert!(user.contains(&format!("{ask}\nimport ocw_render::light_grid;")));
+        assert!(user.contains(&format!("{ask} {{")));
     }
     let t = include_str!("../terrain_shadow.wesl");
     assert!(t.contains("light = mix(light, grid.rgb * bare, grid.a);"));

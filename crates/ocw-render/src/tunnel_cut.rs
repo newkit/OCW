@@ -51,6 +51,19 @@ pub struct CutPiece {
     pub grade: f32,
 }
 
+impl CutPiece {
+    /// The piece moved by a rigid frame (package metres to home metres).
+    pub fn framed(&self, f: &ocw_world::world_set::Frame) -> Self {
+        let q = f.apply([f64::from(self.centre.x), f64::from(self.centre.z)]);
+        let d = f.turn([f64::from(self.direction.x), f64::from(self.direction.y)]);
+        Self {
+            centre: Vec3::new(q[0] as f32, self.centre.y, q[1] as f32),
+            direction: Vec2::new(d[0] as f32, d[1] as f32),
+            ..*self
+        }
+    }
+}
+
 /// The cut pieces (the uniform at binding 100 of the terrain material,
 /// [`crate::ground::GroundExtension`]).
 #[derive(Reflect, Debug, Clone, PartialEq)]
@@ -205,7 +218,7 @@ pub fn structure_cut_pieces<'a>(
     at: [f64; 2],
 ) -> Vec<CutPiece> {
     use ocw_world::tunnels::SectionKind;
-    let mut out: Vec<(f64, CutPiece)> = Vec::new();
+    let mut out: Vec<CutPiece> = Vec::new();
     for (samples, sections) in structures {
         let kind = |s: f64| {
             sections
@@ -282,11 +295,21 @@ pub fn structure_cut_pieces<'a>(
                 half_width: (a.half + CUT_MARGIN_M) as f32,
                 grade: ((b.road_y - a.road_y) / len) as f32,
             };
-            let dist = (f64::from(centre.x) - at[0]).hypot(f64::from(centre.z) - at[1]);
-            out.push((dist, piece));
+            out.push(piece);
             i = j;
         }
     }
+    nearest_pieces(out.into_iter(), at)
+}
+
+/// The [`MAX_CUT_PIECES`] of `pieces` nearest to `at` (x, z).
+pub fn nearest_pieces(pieces: impl Iterator<Item = CutPiece>, at: [f64; 2]) -> Vec<CutPiece> {
+    let mut out: Vec<(f64, CutPiece)> = pieces
+        .map(|p| {
+            let d = (f64::from(p.centre.x) - at[0]).hypot(f64::from(p.centre.z) - at[1]);
+            (d, p)
+        })
+        .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out.truncate(MAX_CUT_PIECES);
     out.into_iter().map(|(_, p)| p).collect()

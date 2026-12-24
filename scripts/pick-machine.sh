@@ -1,11 +1,11 @@
 #!/bin/sh
 # Print the least busy Linux build machine (CLAUDE.md "Pick the least busy
 # Linux build machine", user 2026-12-09): of the candidates (default: marge
-# leela ocw-ibg-build paris) the one that is enabled and online with the fewest jobs, counting
+# leela ct5000 ocw-ibg-build paris) the one that is enabled and online with the fewest jobs, counting
 # running and queued ones (the build dashboard's /api/status queue: used +
 # waiting), ties broken by the order given. Falls back to the first candidate
 # when the dashboard cannot be reached.
-#   scripts/pick-machine.sh            -> marge, leela, ocw-ibg-build or paris
+#   scripts/pick-machine.sh            -> marge, leela, ct5000, ocw-ibg-build or paris
 #   scripts/pick-machine.sh -v         -> also the jobs of each candidate (stderr)
 #   scripts/pick-machine.sh leela marge
 #   scripts/pick-machine.sh --long     -> for a long job (perf, video, bisect,
@@ -18,13 +18,14 @@
 #                                         regions; --long counts as heavy): on
 #                                         equal jobs a machine with `heavy =
 #                                         true` in machines.toml wins (the big
-#                                         32-core builder, ocw-ibg-build)
+#                                         builders: ct5000 before
+#                                         ocw-ibg-build, by the order above)
 #   scripts/pick-machine.sh --no-slow-link -> leave out machines with `slow_link
-#                                         = true` (ocw-ibg-build: ~20 MB/s up
-#                                         to deb): for runs whose pictures,
+#                                         = true` (ct5000, ocw-ibg-build:
+#                                         slow to and from deb): for runs whose pictures,
 #                                         videos or large test-output/ must
 #                                         come back to deb in bulk
-# A machine with `no_gpu = true` (paris) is left out by --no-slow-link and
+# A machine with `no_gpu = true` (ct5000, ocw-ibg-build, paris) is left out by --no-slow-link and
 # --long (pictures, videos, perf), one with less than 24 GB (`ram_gb`) by
 # --heavy and --long.
 # `slow_link`, `no_gpu`, `ram_gb` and `heavy` are read from machines.toml (remote.sh MACHINE
@@ -46,7 +47,7 @@ while :; do
     *) break ;;
   esac
 done
-[ $# -eq 0 ] && set -- marge leela ocw-ibg-build paris
+[ $# -eq 0 ] && set -- marge leela ct5000 ocw-ibg-build paris
 here=$(cd "$(dirname "$0")" && pwd)
 cands=""; heavyset=""
 for n in "$@"; do

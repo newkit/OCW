@@ -24,6 +24,16 @@ use ocw_world::junction::plan::Separation;
 use crate::clearance::{self, DipKind, Shortfall};
 use crate::osm::OsmData;
 
+/// One dip: where, which ways, and how far apart they came out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dip {
+    pub at: [f64; 2],
+    pub upper: usize,
+    pub lower: usize,
+    /// The upper road's surface over the lower way's (m).
+    pub gap_m: f64,
+}
+
 /// What the stage planned and found.
 #[derive(Debug, Clone, Default)]
 pub struct Dips {
@@ -39,6 +49,8 @@ pub struct Dips {
     pub short: Vec<Shortfall>,
     /// The upper roads' decks: (edge, from m, to m).
     pub spans: Vec<(usize, f64, f64)>,
+    /// Every dip, the widest gap first.
+    pub list: Vec<Dip>,
 }
 
 impl Dips {
@@ -87,6 +99,12 @@ pub fn of_crossings(
         };
         let gap = g.edges[up.0].height_at(up.1).unwrap_or(0.0)
             - g.edges[low.0].height_at(low.1).unwrap_or(0.0);
+        d.list.push(Dip {
+            at: crate::surface_solve::point_along(&g.edges[low.0].points, low.1),
+            upper: up.0,
+            lower: low.0,
+            gap_m: gap,
+        });
         if gap < clearance::MIN_OPENING_M {
             d.no_opening += 1;
             continue;
@@ -96,5 +114,10 @@ pub fn of_crossings(
             DipKind::Tunnel => d.tunnels += 1,
         }
     }
+    d.list.sort_by(|a, b| {
+        b.gap_m
+            .total_cmp(&a.gap_m)
+            .then((a.lower, a.upper).cmp(&(b.lower, b.upper)))
+    });
     d
 }

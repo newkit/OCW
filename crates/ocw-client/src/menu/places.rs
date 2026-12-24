@@ -19,6 +19,7 @@
 //! `world.open SPEC --start X,Z`, a free ride from the road nearest it. A
 //! place outside every built area is listed dimmed, "not built yet".
 
+use ocw_render::hud::Units;
 use std::sync::Arc;
 
 use ocw_world::area_index::{AreaIndex, sort_key};
@@ -27,6 +28,7 @@ use ocw_world::places::PlaceKind;
 use ocw_worldstore::world_list::ListedWorld;
 
 use super::pages::{Activate, Page, Row, info_row, open_row, short_label};
+use super::rooms::{RoomsNow, fitting};
 use super::streamed::{PickPlace, StartPick, lat_lon_label};
 
 /// `place.go "NAME" LAT LON`: ride from the road nearest the place.
@@ -296,7 +298,15 @@ pub fn place_at(indices: &[Arc<NameIndex>], lat: f64, lon: f64) -> Option<(Place
 }
 
 /// "2.1 km" / "800 m".
-pub fn distance_label(km: f64) -> String {
+pub fn distance_label(km: f64, units: Units) -> String {
+    if units == Units::Imperial {
+        let m = km * 1000.0;
+        return if km < 10.0 {
+            units.near_text(m)
+        } else {
+            units.distance_text(m, 0)
+        };
+    }
     if km < 1.0 {
         format!("{:.0} m", (km * 1000.0 / 10.0).round() * 10.0)
     } else if km < 10.0 {
@@ -316,9 +326,16 @@ pub fn go_line(p: &Place) -> String {
     )
 }
 
+/// The line that rides from `p` in the server's room `room`.
+pub fn go_line_with(p: &Place, room: &str) -> String {
+    format!("{} --room {room}", go_line(p))
+}
+
 /// What the page knows to list places.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlacesInfo {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     /// The search text (empty: no search).
     pub query: String,
     /// The search row's value while typing (with the cursor).
@@ -333,6 +350,8 @@ pub struct PlacesInfo {
     /// there at all.
     pub worlds: Vec<ListedWorld>,
     pub listed: bool,
+    /// The server's rooms (a place near one offers it).
+    pub rooms: RoomsNow,
     /// Name files still coming (the search may find more).
     pub loading: bool,
     pub about: AboutPlace,
@@ -343,6 +362,8 @@ pub struct PlacesInfo {
 /// 4.7.5 E6 part 2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AboutPlace {
+    /// The units of the distances.
+    pub units: ocw_render::hud::Units,
     pub position: Option<(f64, f64)>,
     /// The named place there and how far.
     pub place: Option<(String, f64)>,
@@ -387,6 +408,30 @@ pub fn place_row(info: &PlacesInfo, p: &Place, value: Option<String>) -> Row {
     }
 }
 
+/// A place's rows: with a room of the server open there, *NAME, with
+/// others* (the room, its riders and distance) before the place's own row,
+/// *NAME, alone*; else its row only.
+pub fn place_rows(info: &PlacesInfo, p: &Place, value: Option<String>) -> Vec<Row> {
+    let pick = StartPick::at(&info.worlds, info.listed, p.lat, p.lon);
+    let mut alone = place_row(info, p, value);
+    let PickPlace::Built { spec, .. } = &pick.place else {
+        return vec![alone];
+    };
+    let Some(room) = fitting(&info.rooms, spec, p.lat, p.lon) else {
+        return vec![alone];
+    };
+    let name = short_label(&p.name, 17);
+    alone.label = format!("{name}, alone");
+    let with = Row {
+        label: format!("{name}, with others"),
+        value: Some(room.value(info.rooms.units)),
+        left: None,
+        right: None,
+        confirm: Some(Activate::Ask(go_line_with(p, &room.id))),
+    };
+    vec![with, alone]
+}
+
 /// The rows of *Where to ride* (after a globe pick's): the search (and
 /// its results), the featured, recent and near pages, *About this place*
 /// and *Download for offline* (4.7.5 O1) – no worlds (O2).
@@ -416,7 +461,7 @@ pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
         out.extend(
             info.results
                 .iter()
-                .map(|p| place_row(info, p, Some(p.detail.clone()))),
+                .flat_map(|p| place_rows(info, p, Some(p.detail.clone()))),
         );
     }
     out.push(open_row(
@@ -458,7 +503,7 @@ pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
 pub fn featured_rows(info: &PlacesInfo) -> Vec<Row> {
     featured()
         .iter()
-        .map(|p| place_row(info, p, Some(p.detail.clone())))
+        .flat_map(|p| place_rows(info, p, Some(p.detail.clone())))
         .collect()
 }
 
@@ -472,7 +517,7 @@ pub fn recent_rows(info: &PlacesInfo) -> Vec<Row> {
     }
     info.recent
         .iter()
-        .map(|p| place_row(info, p, None))
+        .flat_map(|p| place_rows(info, p, None))
         .collect()
 }
 
@@ -487,17 +532,17 @@ pub fn near_rows(info: &PlacesInfo) -> Vec<Row> {
             Some(if info.loading {
                 "names loading ...".into()
             } else {
-                format!("within {NEAR_KM:.0} km")
+                format!("within {}", info.units.distance_text(NEAR_KM * 1000.0, 0))
             }),
         )];
     }
     info.near
         .iter()
-        .map(|(p, d)| {
-            place_row(
+        .flat_map(|(p, d)| {
+            place_rows(
                 info,
                 p,
-                Some(format!("{}, {}", p.detail, distance_label(*d))),
+                Some(format!("{}, {}", p.detail, distance_label(*d, info.units))),
             )
         })
         .collect()
@@ -515,7 +560,11 @@ pub fn about_rows(a: &AboutPlace) -> Vec<Row> {
                     if *d < 0.5 {
                         short_label(n, 30)
                     } else {
-                        format!("{}, {} away", short_label(n, 22), distance_label(*d))
+                        format!(
+                            "{}, {} away",
+                            short_label(n, 22),
+                            distance_label(*d, a.units)
+                        )
                     }
                 })
                 .or_else(dash),
@@ -634,8 +683,8 @@ mod tests {
         assert_eq!(p.name, "Musterstadt");
         assert!(d < 0.1);
         assert!(place_at(&f, 10.0, 10.0).is_none());
-        assert_eq!(distance_label(2.13), "2.1 km");
-        assert_eq!(distance_label(0.8), "800 m");
+        assert_eq!(distance_label(2.13, Units::Metric), "2.1 km");
+        assert_eq!(distance_label(0.8, Units::Metric), "800 m");
     }
 
     /// The recent places round trip through the setting, newest first,
@@ -754,6 +803,7 @@ mod tests {
             n[0]
         );
         let a = AboutPlace {
+            units: Units::Metric,
             position: Some((48.8005, 8.3005)),
             place: Some(("Musterstadt".into(), 0.1)),
             area_path: Some("Germany › Baden-Württemberg".into()),

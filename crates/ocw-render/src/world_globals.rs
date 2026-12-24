@@ -30,22 +30,20 @@
 
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
-use bevy::material::descriptor::{BindGroupLayoutDescriptor, RenderPipelineDescriptor};
+use bevy::material::descriptor::RenderPipelineDescriptor;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
 use bevy::render::render_resource::encase::UniformBuffer;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
-    BindingType, Buffer, BufferBindingType, BufferInitDescriptor, BufferUsages, SamplerBindingType,
-    ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureViewDimension,
-    UnpreparedBindingResource,
+    BindingType, Buffer, BufferBindingType, BufferInitDescriptor, BufferUsages, ShaderStages,
+    ShaderType, SpecializedMeshPipelineError, UnpreparedBindingResource,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
 use bevy::shader::ShaderRef;
 
-use crate::light_grid::{LightGridUniform, gpu};
 use crate::terrain_shadow::TerrainShadowUniform;
 
 /// The binding in the material's bind group (`world_globals.wesl`).
@@ -94,9 +92,6 @@ pub struct WorldGlobals {
     /// The season ([`crate::season::terrain_uniform`]): altitude ramps of
     /// the snow, the grass and the degree days, and the crop calendars.
     pub season: [Vec4; 10],
-    /// Where the light grid is and how bright its numbers count
-    /// ([`crate::light_grid`]; its texture is bound beside this buffer).
-    pub grid: LightGridUniform,
 }
 
 impl Default for WorldGlobals {
@@ -115,7 +110,6 @@ impl Default for WorldGlobals {
             ground_light: Vec3::ONE.extend(0.0),
             ground_sun: Vec4::ZERO,
             season: [Vec4::ZERO; 10],
-            grid: LightGridUniform::default(),
         }
     }
 }
@@ -206,11 +200,7 @@ fn layout_entry() -> BindGroupLayoutEntry {
 
 impl<E: MaterialExtension> AsBindGroup for WithGlobals<E> {
     type Data = E::Data;
-    type Param = (
-        SRes<WorldGlobalsBuffer>,
-        Option<SRes<gpu::GridTexture>>,
-        E::Param,
-    );
+    type Param = (SRes<WorldGlobalsBuffer>, E::Param);
 
     fn label() -> &'static str {
         E::label()
@@ -224,7 +214,7 @@ impl<E: MaterialExtension> AsBindGroup for WithGlobals<E> {
         &self,
         layout: &BindGroupLayout,
         render_device: &RenderDevice,
-        (globals, grid, inner): &mut SystemParamItem<'_, '_, Self::Param>,
+        (globals, inner): &mut SystemParamItem<'_, '_, Self::Param>,
         _force_no_bindless: bool,
         output: &mut BindGroupBuilder,
     ) -> Result<(), AsBindGroupError> {
@@ -234,20 +224,6 @@ impl<E: MaterialExtension> AsBindGroup for WithGlobals<E> {
             BINDING,
             UnpreparedBindingResource::Buffer(globals.buffer.clone()),
         ));
-        // There exactly where the layout has it ([`crate::light_grid::supported`]).
-        if let Some(grid) = grid {
-            output.push((
-                gpu::TEXTURE,
-                UnpreparedBindingResource::TextureView(TextureViewDimension::D3, grid.view.clone()),
-            ));
-            output.push((
-                gpu::SAMPLER,
-                UnpreparedBindingResource::Sampler(
-                    SamplerBindingType::Filtering,
-                    grid.sampler.clone(),
-                ),
-            ));
-        }
         Ok(())
     }
 
@@ -257,20 +233,7 @@ impl<E: MaterialExtension> AsBindGroup for WithGlobals<E> {
     ) -> Vec<BindGroupLayoutEntry> {
         let mut entries = E::bind_group_layout_entries(render_device, true);
         entries.push(layout_entry());
-        if crate::light_grid::supported(render_device) {
-            entries.extend(gpu::layout_entries());
-        }
         entries
-    }
-}
-
-/// The fragment shader reads the light grid where its texture is bound.
-fn read_light_grid(d: &mut RenderPipelineDescriptor) {
-    let bound = |l: &BindGroupLayoutDescriptor| l.entries.iter().any(|e| e.binding == gpu::TEXTURE);
-    if d.layout.iter().any(bound)
-        && let Some(f) = d.fragment.as_mut()
-    {
-        f.shader_defs.push(gpu::SHADER_DEF.into());
     }
 }
 
@@ -311,7 +274,6 @@ impl<E: MaterialExtension> MaterialExtension for WithGlobals<E> {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        read_light_grid(descriptor);
         E::specialize(
             pipeline,
             descriptor,

@@ -714,6 +714,100 @@ mod tiles {
         }
     }
 
+    /// A street under a road without a bridge of the package (spec 4.8.6
+    /// *Rule: a way under a road stays open*): open along its lane, the
+    /// deck over it, walls beside it. (The road's own bank filled it: a
+    /// rider under it stood in the dark.) The same whether the street is
+    /// tagged as a tunnel, runs in a cutting or on settled ground.
+    #[test]
+    fn a_street_under_a_road_is_open_and_has_a_roof() {
+        use crate::passages::fixture::{AT, GAP_M, LOWER_Y, Shape, world};
+        let square = Shape {
+            angle_deg: 90.0,
+            ..Shape::default()
+        };
+        for shape in [
+            square,
+            Shape {
+                tunnel: None,
+                ..square
+            },
+            Shape {
+                hill_m: Some(-0.5),
+                ..square
+            },
+        ] {
+            let p = world(&shape);
+            let key = TileKey { x: 0, z: 0 };
+            let look = LightLook::default();
+            let s = TileShapes::of(&p, key, p.graph.as_deref(), &look).unwrap();
+            let around = Around::new(&s, |_| None);
+            let mut m = LightMap::new(ORIGIN, SIZE as f32, Reach { far: 1, near: 2 });
+            m.follow(Vec3::new(AT[0] as f32, 0.0, AT[1] as f32));
+            assert!(m.put_far(key, Arc::new(around.far())));
+            for k in m.missing().1 {
+                if let Some(c) = around.block(k) {
+                    m.put_near(k, Arc::new(c));
+                }
+            }
+            let eye = LOWER_Y as f32 + 1.5;
+            let see = |x: f64, z: f64, d: [f32; 3]| {
+                thin(&m, [(AT[0] + x) as f32, eye, (AT[1] + z) as f32], d).hit
+            };
+            let up = see(0.3, 0.3, [0.0, 1.0, 0.0]).expect("a roof");
+            let deck = crate::passages::deck_m(GAP_M, 4.5) as f32;
+            assert_eq!(up.kind, HitKind::Under, "{shape:?}");
+            assert!((up.t - (GAP_M as f32 - 1.5 - deck)).abs() < 0.1, "{up:?}");
+            for side in [-1.0, 1.0] {
+                let wall = see(0.3, 0.3, [side, 0.0, 0.0]).expect("a wall");
+                assert_eq!(wall.kind, HitKind::Wall, "{shape:?} {side}");
+                assert!((2.0..5.0).contains(&wall.t), "{shape:?} {wall:?}");
+                let lane = see(0.3, 0.3, [0.0, 0.0, side]);
+                assert!(lane.is_none_or(|h| h.t > 30.0), "{shape:?} {lane:?}");
+            }
+            // Before the opening: the sky.
+            assert_eq!(see(0.3, 15.3, [0.0, 1.0, 0.0]), None, "{shape:?}");
+        }
+    }
+
+    /// Two roads beside each other at different heights (spec 4.8.6 *Rule:
+    /// the wall stands beside the lower road*): the light sees the wall
+    /// where it is drawn, beside the lower road's lanes and not in them.
+    #[test]
+    fn the_wall_between_two_roads_stands_beside_the_lower_one() {
+        use crate::junction::ledge::fixture::{LOWER, LOWER_Y, LOWER_Z, Shape, world};
+        let shape = Shape::default();
+        let p = world(&shape);
+        let g = p.graph.as_deref().unwrap();
+        let key = TileKey { x: 0, z: 0 };
+        let s = TileShapes::of(&p, key, Some(g), &LightLook::default()).unwrap();
+        let around = Around::new(&s, |_| None);
+        let mut m = LightMap::new(ORIGIN, SIZE as f32, Reach { far: 1, near: 2 });
+        let x = 450.0f32;
+        m.follow(Vec3::new(x, 0.0, LOWER_Z as f32));
+        assert!(m.put_far(key, Arc::new(around.far())));
+        for k in m.missing().1 {
+            if let Some(c) = around.block(k) {
+                m.put_near(k, Arc::new(c));
+            }
+        }
+        let set = crate::junction::JunctionSet::new(g);
+        // The lower road runs east: the upper one lies to its left.
+        let edge = set.edge_span(g, LOWER[0], 150.0)[0] as f32;
+        assert!(edge < 3.4, "it is narrower there: {edge}");
+        let from = [x + 0.5, LOWER_Y as f32 + 0.6, LOWER_Z as f32];
+        let wall = thin(&m, from, [0.0, 0.0, -1.0]).hit.expect("a wall");
+        assert!(
+            (wall.t - edge).abs() <= 1.0,
+            "at {} m, drawn at {edge}",
+            wall.t
+        );
+        // Over the wall the way is free.
+        let over = [x + 0.5, LOWER_Y as f32 + shape.up_m as f32 + 0.6, from[2]];
+        let far = thin(&m, over, [0.0, 0.0, -1.0]).hit;
+        assert!(far.is_none_or(|h| h.t > 12.0), "{far:?}");
+    }
+
     #[test]
     fn tiles_and_blocks_meet_without_a_seam() {
         let p = package();

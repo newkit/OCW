@@ -96,6 +96,10 @@ pub struct Rider {
     /// the glasses' own lens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<String>,
+    /// The frame colour of the glasses that cost hearts (4C *Cycling
+    /// glasses*; `#RRGGBB`; absent: the colour the pair comes with).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glasses_frame: Option<String>,
     /// The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
     /// `skin` above keeps the 12-step palette's nearest for older apps,
     /// and a file without `skin_tone` is migrated from it.
@@ -184,6 +188,7 @@ impl Default for Rider {
             hairline: None,
             facial_hair_color: None,
             lens: None,
+            glasses_frame: None,
             skin_tone: None,
             kit_second: None,
             kit_third: None,
@@ -365,6 +370,7 @@ impl Rider {
                 .unwrap_or(d.eyes),
             hairline: self.hairline.as_deref().and_then(ch::Hairline::parse),
             lens: self.lens.as_deref().and_then(ch::lens_parse),
+            glasses_frame: self.glasses_frame.as_deref().and_then(Rgb::parse),
             face_slider: self.face_slider.unwrap_or(d.face_slider),
             lip_makeup: self
                 .lip_color
@@ -410,6 +416,7 @@ impl Rider {
         self.hairline = c.hairline.map(|h| h.id().to_string());
         self.facial_hair_color = c.facial_hair_colour.map(|c| c.to_string());
         self.lens = c.lens.map(ch::lens_id);
+        self.glasses_frame = c.glasses_frame.map(|c| c.to_string());
         // The face's slider and the make-up (4S F3): only when set.
         self.face_slider = (c.face_slider != ch::FACE_SLIDER_MALE).then_some(c.face_slider);
         self.lip_color = (c.lip_makeup != 0).then(|| ch::makeup_id(&ch::LIP_MAKEUP, c.lip_makeup));
@@ -562,6 +569,7 @@ impl Rider {
             check(&mut self.lens, "lens", &|v| {
                 ch::lens_parse(v).map(ch::lens_id)
             });
+            check(&mut self.glasses_frame, "glasses frame colour", &colour);
             // The make-up (4S F3); "none" is the unset key.
             check(&mut self.lip_color, "lip colour", &|v| {
                 ch::makeup_parse(&ch::LIP_MAKEUP, v).map(|i| ch::makeup_id(&ch::LIP_MAKEUP, i))

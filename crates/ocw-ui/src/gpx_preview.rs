@@ -324,6 +324,7 @@ mod tests {
 
     fn preview() -> GpxPreview {
         GpxPreview {
+            units: Default::default(),
             name: "Bea's hill loop".into(),
             file: "loop.gpx".into(),
             world: "Made-up valley".into(),

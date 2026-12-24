@@ -7,6 +7,7 @@
 //! its icon: never colour alone). The app's menu page draws the rows.
 
 use ocw_core::RiderId;
+use ocw_render::hud::Units;
 use ocw_sim::damage::Status;
 
 /// One rider as the list needs it.
@@ -47,18 +48,9 @@ pub struct Row {
     pub echo: bool,
 }
 
-fn metres(m: f64) -> String {
-    let a = m.abs();
-    if a < 1000.0 {
-        format!("{a:.0} m")
-    } else {
-        format!("{:.1} km", a / 1000.0)
-    }
-}
-
 /// The rows: the own rider first, then the others nearest first; `free`
 /// rides compare straight-line distances (everyone on an own path).
-pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
+pub fn rows(entries: &[Entry], free: bool, units: Units) -> Vec<Row> {
     let me = entries.iter().find(|e| e.is_local);
     let gap = |e: &Entry| -> f64 {
         match me {
@@ -104,16 +96,16 @@ pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
         });
     };
     if let Some(m) = me {
-        push(m, format!("km {:.1}", m.along_m / 1000.0));
+        push(m, units.marker_text(m.along_m));
     }
     for e in others {
         let g = gap(e);
         let place = match (me, free) {
-            (None, _) => format!("km {:.1}", e.along_m / 1000.0),
-            (Some(_), true) => format!("{} away", metres(g)),
+            (None, _) => units.marker_text(e.along_m),
+            (Some(_), true) => format!("{} away", units.near_text(g.abs())),
             (Some(_), false) if g.abs() < 1.0 => "beside you".to_owned(),
-            (Some(_), false) if g > 0.0 => format!("{} ahead", metres(g)),
-            (Some(_), false) => format!("{} behind", metres(g)),
+            (Some(_), false) if g > 0.0 => format!("{} ahead", units.near_text(g.abs())),
+            (Some(_), false) => format!("{} behind", units.near_text(g.abs())),
         };
         push(e, place);
     }
@@ -260,9 +252,13 @@ mod tests {
             no_data: true,
             ..entry(6, "Cleo Sprinter", 12_000.0)
         };
-        let r = rows(&[silent], false);
+        let r = rows(&[silent], false, Units::Metric);
         assert_eq!(r[0].detail, "no data, km 12.0");
-        let r = rows(&[ahead.clone(), behind, me, flying, hurt], false);
+        let r = rows(
+            &[ahead.clone(), behind, me, flying, hurt],
+            false,
+            Units::Metric,
+        );
         let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
         // The own rider first, then by gap.
         assert_eq!(labels, ["Nils (you)", "Kim", "Bot 5", "Anna", "Bot 3"]);
@@ -298,12 +294,12 @@ mod tests {
             pos: [3_000.0, 0.0, 0.0],
             ..entry(3, "Far", 5_010.0)
         };
-        let r = rows(&[far, near, me], true);
+        let r = rows(&[far, near, me], true, Units::Metric);
         assert_eq!(r[1].label, "Near");
         assert_eq!(r[1].detail, "50 m away");
         assert_eq!(r[2].detail, "3.0 km away");
         // Without an own rider (spectating): by distance along.
-        let r = rows(&[entry(7, "A", 2_000.0)], false);
+        let r = rows(&[entry(7, "A", 2_000.0)], false, Units::Metric);
         assert_eq!(
             (r[0].detail.as_str(), summary(&r).as_str()),
             ("km 2.0", "1 rider")
@@ -356,7 +352,7 @@ mod tests {
             echo: true,
             ..entry(9, "Echo (voice test)", 999.0)
         };
-        let r = rows(&[me, echo], false);
+        let r = rows(&[me, echo], false, Units::Metric);
         assert_eq!(r[1].detail, "voice test, 1 m behind");
         assert!(r[1].echo && !r[0].echo);
         assert_eq!(summary(&r), "1 rider + your Echo");

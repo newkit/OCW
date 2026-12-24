@@ -40,6 +40,7 @@ pub mod offline_area;
 pub mod places;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;
+pub mod rooms;
 pub mod routes;
 pub mod sharing;
 pub mod start;
@@ -58,14 +59,12 @@ use model::Page;
 
 /// The ride status strip (power, speed, trainer and steering), shown in
 /// the workshop; the menu's top page has none (user, 2026-11-29).
-pub fn status_line(view: &RideView) -> String {
+pub fn status_line(view: &RideView, units: ocw_render::hud::Units) -> String {
     match view.local() {
-        Some(r) => format!(
-            "{:.0} W   {:.1} km/h   {}",
-            r.power_w,
-            mps_to_kmh(r.state.speed),
-            view.status
-        ),
+        Some(r) => {
+            let (speed, unit) = units.speed(mps_to_kmh(r.state.speed));
+            format!("{:.0} W   {speed:.1} {unit}   {}", r.power_w, view.status)
+        }
         None => view.status.clone(),
     }
 }

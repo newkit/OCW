@@ -41,6 +41,16 @@
 //!   road's class weight, so where fixed heights leave no room a limit
 //!   gives way, is listed with its place (`Stats::relaxed`) and the solve
 //!   never fails as infeasible.
+//! - **No humps from the rows themselves:** a surface that follows its
+//!   roads is held as one only where one fits them ([`SURFACE_FIT_M`]; the
+//!   junction plan makes no W2b cluster that misses, this is the guard);
+//!   a last interval shorter than [`MIN_INTERVAL_M`] before a vertex is
+//!   held on the line of its neighbours (a `short_end` row) instead of
+//!   being skipped by the curvature rows, and the junction rows reach
+//!   past it (`Model::near_idx`); a connecting road's curvature holds in
+//!   full, widened only to what its ramp between the roads it joins
+//!   needs ([`ramp_change`]). The stored profiles'
+//!   check ([`crate::profile_check`]) counts what is left.
 //! - **Blocks:** 16 × 16 km graph blocks solved in a fixed order (south to
 //!   north by rows of growing z, west to east inside a row), each with the
 //!   roads of a 1 km ring around it: those of blocks already solved fixed,
@@ -119,11 +129,17 @@ pub const CROSS_SLOPE_MAX: f64 = 0.08;
 /// A connecting road (both ends at junctions) is at most this long (m;
 /// R2, W2c (1)) …
 pub const CONNECTOR_MAX_M: f64 = 100.0;
-/// … and its grade and curvature limits (and its change of grade into a
-/// junction without a surface) weigh this much of the others':
-/// it becomes a steep ramp before the roads it joins leave their own
-/// profiles (listed as relaxed, never a step).
+/// … and its grade limit (and its change of grade into a junction without
+/// a surface) weighs this much of the others': it becomes a steep ramp
+/// before the roads it joins leave their own profiles (listed as relaxed,
+/// never a step: its curvature holds in full, widened only to what the
+/// ramp needs, [`ramp_change`]; on paths and tracks, which follow their
+/// terrain, the curvature gives way too).
 pub const CONNECTOR_YIELD: f64 = 1e-4;
+/// … except that its grade limit weighs this much: ten times its change of
+/// grade into a junction, so it bends at its ends before it gets steeper
+/// than its class in the middle, still far below every road it joins.
+pub const CONNECTOR_GRADE_YIELD: f64 = 1e-3;
 /// A side road at a junction without a surface is followed this far at
 /// most onto the through road's carriageway (m; R1, W2c (1)) …
 pub const MAX_ON_ROAD_M: f64 = 15.0;
@@ -135,6 +151,62 @@ pub const ON_ROAD_STEP_M: f64 = 0.25;
 pub const OWN_CHANGE_ALLOWANCE: f64 = 0.01;
 /// Minor ways' change of grade at a junction: 8 points per 5 m (Q3 (c)).
 pub const MINOR_CHANGE_PER_M: f64 = 0.08 / 5.0;
+/// The change of grade per metre (at least its class's) a connecting road
+/// of class `c`, `len` metres long, needs to climb `rise` metres between
+/// two level ends: a ramp bending at `κ` over its whole length climbs at
+/// most `κ·len²/4`, so `4·|rise|/len²` with a margin
+/// ([`RAMP_CHANGE_MARGIN`]). R2's steep ramp between two roads metres
+/// apart in height bends that fast and no faster: a step never. (With its
+/// curvature given way altogether, a clearance or a junction's rows put a
+/// step into it: a primary under a trunk bridge near Santiago del Teide
+/// fell 5 m in 5 m, 99 %.)
+///
+/// Such a ramp is twice as steep in its middle as on average. Where that
+/// is over its class's limit the road bends at its two ends instead and
+/// climbs evenly between: with `room` metres between the level surfaces at
+/// its ends and the grade limit `G` it climbs `G·(room − G/κ)`, so
+/// `κ = G²/(G·room − rise)`, at most [`RAMP_CHANGE_FULL`].
+///
+/// A street of an old town leaves the level carriageway of one road and
+/// meets the next one's: bending at what a ramp over its whole length
+/// needs it spent that length bending, and what it had to climb came out in
+/// the middle at twice the street's own grade (Calle Bélgica: 28 % on the
+/// ground, 53 % solved).
+pub fn ramp_change(c: RoadClass, len: f64, room: f64, rise: f64) -> f64 {
+    let own = change_limit(c);
+    if len <= 1e-3 {
+        return own;
+    }
+    let whole = own.max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len));
+    let Some(g) = grade_limit(c).filter(|_| bends_at_ends(c, len, rise)) else {
+        return whole;
+    };
+    let rise = RAMP_RISE_MARGIN * rise.abs();
+    let left = g * room - rise;
+    let ends = if left > 1e-6 {
+        (g * g / left).min(RAMP_CHANGE_FULL)
+    } else {
+        RAMP_CHANGE_FULL
+    };
+    whole.max(ends)
+}
+
+/// Whether a connecting road bends at its two ends and climbs evenly in
+/// between ([`ramp_change`]): where a ramp over its whole length would be
+/// steeper than its class's grade in its middle.
+pub fn bends_at_ends(c: RoadClass, len: f64, rise: f64) -> bool {
+    grade_limit(c).is_some_and(|g| 2.0 * RAMP_RISE_MARGIN * rise.abs() > g * len)
+}
+
+/// The margin on a connecting ramp's change of grade over its whole length
+/// ([`ramp_change`]).
+pub const RAMP_CHANGE_MARGIN: f64 = 1.5;
+/// The margin on a connecting road's rise ([`ramp_change`]).
+pub const RAMP_RISE_MARGIN: f64 = 1.25;
+/// A connecting road bends no faster than this for its class's grade
+/// (change of grade per metre: 15 points per 5 m, a kerb-side transition
+/// of 10 m from level to the class grade; [`ramp_change`]).
+pub const RAMP_CHANGE_FULL: f64 = 0.03;
 /// The smoothness weight of the deviation (relative to the class weight).
 pub const SMOOTH_WEIGHT: f64 = 10.0;
 /// The weight of a patch height point (relative to a path's own profile).
@@ -145,8 +217,17 @@ pub const SOFT_WEIGHT: f64 = 1e5;
 /// The penalty on a main road's deviation beyond its cap (relative to its
 /// class weight).
 pub const CAP_WEIGHT: f64 = 50.0;
-/// Intervals shorter than this carry no curvature row (m).
+/// Intervals shorter than this carry no curvature row (m); the sample
+/// before such an interval (a profile's short last one before its vertex)
+/// is held on the line through its neighbours instead ([`Kind::ShortEnd`]),
+/// and the rows at the vertex measure grades from the next sample on.
 const MIN_INTERVAL_M: f64 = 1.0;
+/// The weight of a short end's row ([`MIN_INTERVAL_M`]), like the
+/// junction heights' bound: above every road's own rows, so the sample
+/// next to a vertex is never the lever that lifts or drops a road's end
+/// (Calle Valois: 1.5 m above both its neighbours, 0.9 m from the
+/// junction, so a side road's first metres could climb).
+pub const SHORT_END_WEIGHT: f64 = HOLD_WEIGHT;
 /// Plane slopes are solved as `10 m × slope` (metres, like the heights).
 const SLOPE_SCALE: f64 = 10.0;
 /// A quadratic surface's curvatures are solved as `1000 m² × curvature`
@@ -159,6 +240,12 @@ const QUAD_WEIGHT: f64 = 1.0;
 const CHANGE_SCALE: f64 = 5.0;
 /// A constraint is reported as violated beyond this (m in the row's units).
 pub const VIOLATION_M: f64 = 0.01;
+/// A surface that follows its roads (a cluster's, a long fork's: W2b) is
+/// held as one surface only where one fits them
+/// ([`ocw_world::junction::plan::SURFACE_FIT_M`]: the plan makes no such
+/// cluster, this catches the rest); where one does not, its junctions are
+/// solved as junctions without a surface.
+pub const SURFACE_FIT_M: f64 = ocw_world::junction::plan::SURFACE_FIT_M;
 
 /// The weight of a road's own profile by class (the main road's priority,
 /// 4.8.8 Q1, as a weight: trunk / primary 100 times a path).
@@ -191,7 +278,7 @@ pub fn is_major(c: RoadClass) -> bool {
 }
 
 /// The classes capped along their whole length (Q2: the main road).
-fn capped_class(c: RoadClass) -> bool {
+pub(crate) fn capped_class(c: RoadClass) -> bool {
     matches!(
         c,
         RoadClass::Trunk | RoadClass::Primary | RoadClass::Secondary | RoadClass::Tertiary
@@ -457,6 +544,16 @@ pub struct Steep {
     pub limit: f64,
 }
 
+/// A surface one surface of its kind could not fit (not held as one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Uneven {
+    /// Its vertex (the first member).
+    pub vertex: u32,
+    pub members: usize,
+    /// The largest miss of the best fit (m).
+    pub off_m: f64,
+}
+
 /// A limit the solve could not hold (an elastic row relaxed).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Relaxed {
@@ -497,6 +594,11 @@ pub struct Stats {
     /// The largest deviation of any road from its own profile (m).
     pub moved_max_m: f64,
     pub source_steep: Vec<Steep>,
+    /// The surfaces that follow their roads (W2b clusters and long forks)
+    /// and how many of them one surface could not fit
+    /// ([`SURFACE_FIT_M`]): solved as junctions without a surface.
+    pub following_surfaces: usize,
+    pub uneven_surfaces: Vec<Uneven>,
     pub seconds: f64,
     /// The block-local solve's report (spec 4.7.5 E1).
     pub local: Option<crate::road_blocks::LocalReport>,
@@ -520,9 +622,15 @@ impl Stats {
             .collect();
         let unsolved = self.blocks.iter().filter(|b| !b.solved).count();
         format!(
-            "surface solve: {} samples, {} junction surfaces, {} blocks ({} at the iteration limit), {} unknowns, {} iterations, {:.1} s; main roads moved up to {:.3} m ({} samples beyond the {MAIN_CAP_M} m cap), any road up to {:.2} m; {} intervals steeper in the source than their class allows; rows violated by more than {VIOLATION_M} m: {}",
+            "surface solve: {} samples, {} junction surfaces ({} following their roads, {} of them too uneven for one surface: off by more than {SURFACE_FIT_M} m, up to {:.2} m), {} blocks ({} at the iteration limit), {} unknowns, {} iterations, {:.1} s; main roads moved up to {:.3} m ({} samples beyond the {MAIN_CAP_M} m cap), any road up to {:.2} m; {} intervals steeper in the source than their class allows; rows violated by more than {VIOLATION_M} m: {}",
             self.samples,
             self.junction_surfaces,
+            self.following_surfaces,
+            self.uneven_surfaces.len(),
+            self.uneven_surfaces
+                .iter()
+                .map(|u| u.off_m)
+                .fold(0.0, f64::max),
             self.blocks.len(),
             unsolved,
             self.unknowns(),
@@ -544,10 +652,10 @@ impl Stats {
 // --- geometry of the samples -------------------------------------------------
 
 /// The samples of one edge: arc lengths and positions.
-struct Samples {
-    arcs: Vec<f64>,
-    pos: Vec<[f64; 2]>,
-    len: f64,
+pub(crate) struct Samples {
+    pub(crate) arcs: Vec<f64>,
+    pub(crate) pos: Vec<[f64; 2]>,
+    pub(crate) len: f64,
 }
 
 fn seg_len(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -555,7 +663,7 @@ fn seg_len(a: [f64; 2], b: [f64; 2]) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
-fn samples_of(points: &[[f64; 2]], n: usize) -> Samples {
+pub(crate) fn samples_of(points: &[[f64; 2]], n: usize) -> Samples {
     let len: f64 = points.windows(2).map(|w| seg_len(w[0], w[1])).sum();
     let arcs: Vec<f64> = (0..n)
         .map(|i| {
@@ -692,6 +800,7 @@ enum Kind {
     ZeroLength,
     OnRoad,
     Incline,
+    ShortEnd,
     Dip,
 }
 
@@ -711,6 +820,7 @@ impl Kind {
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
             Kind::Incline => "incline",
+            Kind::ShortEnd => "short_end",
             Kind::Dip => "dip",
         }
     }
@@ -751,6 +861,10 @@ struct Model<'a> {
     /// Connecting roads (R2): both ends at a junction of three or more
     /// roads, at most [`CONNECTOR_MAX_M`] long.
     connector: Vec<bool>,
+    /// The change of grade per metre each road may make: its class's,
+    /// on a connecting road whose ends lie further apart in height than a
+    /// ramp of that can climb what its ramp needs ([`ramp_change`]).
+    max_change: Vec<f64>,
     decks_of: BTreeMap<usize, Vec<(f64, f64)>>,
     /// Per edge tagged with an incline: whether it rises from `from`.
     inclines_of: BTreeMap<usize, bool>,
@@ -805,6 +919,26 @@ impl Model<'_> {
             s.arcs[i]
         } else {
             s.len - s.arcs[i]
+        }
+    }
+
+    /// The sample the rows at a vertex measure grades from: the one next
+    /// to the vertex at the `at_from` end of `e`, or the one after it where
+    /// that lies within [`MIN_INTERVAL_M`] of the vertex (a short last
+    /// interval: its sample is held on the line, [`Kind::ShortEnd`]). Only
+    /// on roads with a grade limit: a path's or track's short last interval
+    /// keeps leaving it out of the vertex rows (a tunnel's straight line
+    /// through a junction row tilted the footpaths around its portal by up
+    /// to 83 m: Teno, 2026-12-22).
+    fn near_idx(&self, e: usize, at_from: bool) -> usize {
+        let i = self.idx(e, at_from, 1);
+        if self.n(e) > 2
+            && grade_limit(self.g.edges[e].class).is_some()
+            && self.dist(e, at_from, i) < MIN_INTERVAL_M
+        {
+            self.idx(e, at_from, 2)
+        } else {
+            i
         }
     }
 
@@ -981,7 +1115,7 @@ impl Model<'_> {
             }
             return;
         }
-        let (max_grade, max_change) = (grade_limit(edge.class), change_limit(edge.class));
+        let (max_grade, max_change) = (grade_limit(edge.class), self.max_change[e]);
         let structure = edge.bridge || edge.tunnel;
         let w = class_weight(edge.class);
         let decks = self.decks_of.get(&e);
@@ -1070,6 +1204,25 @@ impl Model<'_> {
                 });
             }
             if d0 < MIN_INTERVAL_M || d1 < MIN_INTERVAL_M {
+                // A short interval: the sample on the line through its
+                // neighbours, within the class's change of grade (the
+                // height a parabola of that curvature leaves there). Roads
+                // with a grade limit only, like [`Model::near_idx`].
+                if d0 + d1 > 1e-3 && max_grade.is_some() {
+                    let (a, b) = (d1 / (d0 + d1), d0 / (d0 + d1));
+                    let mut lin = Lin::default();
+                    lin.add(node, 1.0)
+                        .add(self.node(e, i - 1), -a)
+                        .add(self.node(e, i + 1), -b);
+                    let bnd = 0.5 * max_change * d0 * d1;
+                    rows.push(RowDef {
+                        lin,
+                        lo: -bnd,
+                        hi: bnd,
+                        kind: Kind::ShortEnd,
+                        owner,
+                    });
+                }
                 continue;
             }
             let mut lin = Lin::default();
@@ -1116,7 +1269,7 @@ impl Model<'_> {
     fn through_lin(&self, v: usize, a: usize, b: usize) -> Option<(Lin, f64, f64)> {
         let end = |e: usize| self.g.edges[e].from.0 as usize == v;
         let (fa, fb) = (end(a), end(b));
-        let (ia, ib) = (self.idx(a, fa, 1), self.idx(b, fb, 1));
+        let (ia, ib) = (self.near_idx(a, fa), self.near_idx(b, fb));
         let (da, db) = (self.dist(a, fa, ia), self.dist(b, fb, ib));
         if da < MIN_INTERVAL_M || db < MIN_INTERVAL_M {
             return None;
@@ -1192,7 +1345,7 @@ impl Model<'_> {
         // along their direction.
         let end = |e: usize| self.g.edges[e].from.0 as usize == v;
         let (fa, fb) = (end(a), end(b));
-        let (ia, ib) = (self.idx(a, fa, 1), self.idx(b, fb, 1));
+        let (ia, ib) = (self.near_idx(a, fa), self.near_idx(b, fb));
         let (da, db) = (self.dist(a, fa, ia), self.dist(b, fb, ib));
         if da + db < MIN_INTERVAL_M {
             return;
@@ -1205,7 +1358,7 @@ impl Model<'_> {
                 continue;
             }
             let fs = end(s);
-            let is = self.idx(s, fs, 1);
+            let is = self.near_idx(s, fs);
             let ds = self.dist(s, fs, is);
             if ds < MIN_INTERVAL_M {
                 continue;
@@ -1362,11 +1515,16 @@ impl Model<'_> {
                 on_plane(self.node(e, i), self.samples[e].pos[i], rows);
                 last = k;
             }
-            // C1 leaving the surface.
-            let (i0, i1) = (
-                self.idx(e, arm.at_from, last),
-                self.idx(e, arm.at_from, last + 1),
-            );
+            // C1 leaving the surface (from the next sample on where the
+            // one after the mouth is within a metre: a short last interval).
+            let i0 = self.idx(e, arm.at_from, last);
+            let mut i1 = self.idx(e, arm.at_from, last + 1);
+            if last + 2 < n
+                && (self.dist(e, arm.at_from, i1) - self.dist(e, arm.at_from, i0)).abs()
+                    < MIN_INTERVAL_M
+            {
+                i1 = self.idx(e, arm.at_from, last + 2);
+            }
             let d = (self.dist(e, arm.at_from, i1) - self.dist(e, arm.at_from, i0)).abs();
             if d < MIN_INTERVAL_M {
                 continue;
@@ -1380,11 +1538,22 @@ impl Model<'_> {
             if jp.kind == SurfaceKind::Quadratic {
                 mouths.push(p0);
             }
-            let bnd = CHANGE_SCALE * junction_change(self.g.edges[e].class, d);
+            let mut bnd = junction_change(self.g.edges[e].class, d);
+            let r = &self.refs[e];
+            if self.connector[e]
+                && bends_at_ends(
+                    self.g.edges[e].class,
+                    self.samples[e].len,
+                    r[r.len() - 1] - r[0],
+                )
+            {
+                // It leaves the surface as fast as it bends on.
+                bnd = bnd.max(self.max_change[e] * d);
+            }
             rows.push(RowDef {
                 lin,
-                lo: -bnd,
-                hi: bnd,
+                lo: -CHANGE_SCALE * bnd,
+                hi: CHANGE_SCALE * bnd,
                 kind: Kind::Junction,
                 owner,
             });
@@ -1557,6 +1726,81 @@ fn unplanned_through(m: &Model<'_>, v: usize) -> Option<[usize; 2]> {
         .iter()
         .any(|&s| s != a && s != b && rank(m.g.edges[s].class) > lo);
     (!outranked).then_some([a, b])
+}
+
+// --- surfaces that fit their roads ------------------------------------------------
+
+/// Whether surface `jp` follows its roads (W2b: a cluster, or a fork whose
+/// mouths lie far out – a quadratic surface).
+fn follows_roads(jp: &crate::surface_plan::JunctionPlan) -> bool {
+    jp.members.len() > 1 || jp.kind == SurfaceKind::Quadratic
+}
+
+/// The nodes surface `jp` holds (members, the samples of the edges inside
+/// and of every arm up to its mouth, as [`Model::plane_rows`] puts them
+/// on it), as positions and the roads' own heights there.
+fn surface_nodes(
+    g: &RoadGraph,
+    adj: &[Vec<usize>],
+    jp: &crate::surface_plan::JunctionPlan,
+) -> Vec<([f64; 2], f64)> {
+    let arms: Vec<(usize, bool, f64)> = jp
+        .arms
+        .iter()
+        .map(|a| (a.edge, a.at_from, a.mouth_m))
+        .collect();
+    ocw_world::junction::plan::surface_nodes(g, adj, &jp.members, &jp.inner, &arms)
+}
+
+/// The largest miss (m) of the best surface of `kind` through `nodes`
+/// around `p0` ([`ocw_world::junction::plan::surface_fit_m`]).
+pub fn surface_fit_m(kind: SurfaceKind, p0: [f64; 2], nodes: &[([f64; 2], f64)]) -> f64 {
+    ocw_world::junction::plan::surface_fit_m(kind == SurfaceKind::Quadratic, p0, nodes)
+}
+
+/// The plan without the surfaces that follow their roads but that one
+/// surface of their kind cannot fit ([`SURFACE_FIT_M`]; `None`: all fit),
+/// the number of surfaces that follow their roads, and those left out.
+fn fitting_plan(g: &RoadGraph, plan: &SurfacePlan) -> (Option<SurfacePlan>, usize, Vec<Uneven>) {
+    let mut following = 0;
+    let mut uneven = Vec::new();
+    if g.edges.iter().any(|e| e.profile.is_empty()) {
+        return (None, 0, uneven);
+    }
+    let adj = g.adjacency();
+    let keep: Vec<bool> = plan
+        .junctions
+        .iter()
+        .map(|jp| {
+            if !follows_roads(jp) {
+                return true;
+            }
+            following += 1;
+            let p0 = g.vertices[jp.vertex as usize];
+            let off = surface_fit_m(jp.kind, p0, &surface_nodes(g, &adj, jp));
+            if off > SURFACE_FIT_M {
+                uneven.push(Uneven {
+                    vertex: jp.vertex,
+                    members: jp.members.len(),
+                    off_m: off,
+                });
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    if uneven.is_empty() {
+        return (None, following, uneven);
+    }
+    let junctions = plan
+        .junctions
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(j, _)| j.clone())
+        .collect();
+    (Some(SurfacePlan { junctions }), following, uneven)
 }
 
 // --- the solve --------------------------------------------------------------------
@@ -1786,6 +2030,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         main_at: vec![[false; 2]; g.edges.len()],
         side_at: vec![[false; 2]; g.edges.len()],
         connector: vec![false; g.edges.len()],
+        max_change: Vec::new(),
         decks_of,
         inclines_of,
         ramps_of,
@@ -1853,6 +2098,27 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
                 && model.adj[e.to.0 as usize].len() >= 3
         })
         .collect();
+    // The level metres at a connecting road's two ends: up to the mouths of
+    // the surfaces it leaves.
+    let mut mouth_of: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
+    for arm in model.plan.junctions.iter().flat_map(|j| &j.arms) {
+        mouth_of.entry(arm.edge).or_default()[usize::from(!arm.at_from)] = arm.mouth_m;
+    }
+    model.max_change = g
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(e, edge)| {
+            let r = &model.refs[e];
+            if model.connector[e] && !r.is_empty() && grade_limit(edge.class).is_some() {
+                let len = model.samples[e].len;
+                let level: f64 = mouth_of.get(&e).map_or(0.0, |m| m[0] + m[1]);
+                ramp_change(edge.class, len, len - level, r[r.len() - 1] - r[0])
+            } else {
+                change_limit(edge.class)
+            }
+        })
+        .collect();
     Some(model)
 }
 
@@ -1861,6 +2127,15 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
 pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) -> Stats {
     let t0 = std::time::Instant::now();
     let g: &RoadGraph = graph;
+    // The surfaces that follow their roads, held only where one fits.
+    let (kept_plan, following, uneven) = match inputs.plan {
+        Some(p) => fitting_plan(g, p),
+        None => (None, 0, Vec::new()),
+    };
+    let inputs = &Inputs {
+        plan: kept_plan.as_ref().or(inputs.plan),
+        ..*inputs
+    };
     let Some(model) = crate::stages::time("solve: model and rows", || model(g, inputs)) else {
         // A graph without profiles: nothing to solve.
         return Stats::default();
@@ -1868,7 +2143,9 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
     let plan = model.plan;
     let mut stats = Stats {
         samples: model.refs.iter().map(Vec::len).sum(),
-        junction_surfaces: plan.junctions.len(),
+        junction_surfaces: plan.junctions.len() + uneven.len(),
+        following_surfaces: following,
+        uneven_surfaces: uneven,
         ..Default::default()
     };
     // Source steeper than the class allows (paths and tracks have no limit).

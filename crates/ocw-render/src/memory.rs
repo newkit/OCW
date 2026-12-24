@@ -218,6 +218,7 @@ pub fn census(world: &mut World) -> Census {
         + count::<crate::building_material::BuildingMaterial>(world)
         + count::<crate::far_terrain::FarMaterial>(world)
         + count::<crate::water::WaterMaterial>(world)
+        + count::<crate::tunnel_material::TunnelLitMaterial>(world)
         + count::<crate::gear::GearMaterial>(world)
         + count::<crate::see_through::SeeThroughMaterial>(world)
         + count::<crate::traffic::models::VehicleMaterial>(world);

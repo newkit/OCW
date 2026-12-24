@@ -148,6 +148,11 @@ fn my_voice_row(info: &VoiceMenuInfo) -> Row {
 
 /// The rows of a voice page.
 pub fn rows(page: Page, settings: &Settings, info: &VoiceMenuInfo) -> Vec<Row> {
+    let units = settings
+        .get("display.units")
+        .ok()
+        .and_then(|v| v.to_string().parse::<ocw_render::hud::Units>().ok())
+        .unwrap_or_default();
     let text = |key: &str| settings.get(key).map(|v| v.to_string()).unwrap_or_default();
     let on = |key: &str| {
         settings
@@ -225,7 +230,7 @@ pub fn rows(page: Page, settings: &Settings, info: &VoiceMenuInfo) -> Vec<Row> {
                 let line = format!("voice.select \"{}\" toggle", c.who);
                 let mut value = if c.selected { "[x]" } else { "[ ]" }.to_owned();
                 if let Some(d) = c.distance_m {
-                    value.push_str(&format!(" {d:.0} m"));
+                    value.push_str(&format!(" {}", units.short_text(d)));
                 }
                 if c.speaking {
                     value.push_str(" talking");

@@ -42,6 +42,7 @@ pub mod faces;
 #[cfg(feature = "tools")]
 pub mod fetch;
 pub mod figure;
+pub mod glasses;
 pub mod glb;
 pub mod hair;
 pub mod hair_swing;
@@ -69,6 +70,8 @@ pub mod pose;
 pub mod posters;
 pub mod props;
 pub mod pylon;
+#[cfg(feature = "tools")]
+pub mod relief;
 pub mod rider;
 pub mod rider_split;
 pub mod slots;

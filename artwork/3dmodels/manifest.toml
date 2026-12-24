@@ -2268,6 +2268,69 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/glasses-budget.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_budget")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-casual.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_casual")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-retro.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_retro")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-shield-full.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_shield_full")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-shield-half.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_shield_half")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-shield-rimless.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_shield_rimless")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/glasses-twin-half.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "glasses_twin_half")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/hair-afro.glb"
 kind = "wearable"
 anchor = "head"

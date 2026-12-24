@@ -100,7 +100,7 @@ const SETTLE_STEP_M: f32 = 0.5;
 const STRIP_OWNER: u32 = 1 << 30;
 /// Another road's strip under a deck counts as lying on it only this far
 /// down (m): a road meeting the deck at its end. A road lower than this
-/// passes under the bridge or overlaps it (4.8.6 Q1): the deck stays. The
+/// passes under the bridge or overlaps it (4.8.6 Q2): the deck stays. The
 /// bridge's own road ([`own_strips`]) counts as far down as the junction
 /// surfaces and places ([`DECK_SURFACE_BELOW_M`]).
 pub const DECK_STRIP_BELOW_M: f32 = 0.3;
@@ -377,6 +377,83 @@ pub fn settled_deck(
     })
 }
 
+/// `b` with a thinner deck where a way passing under it would lack its
+/// headroom (decision 2026-12-23, spec 4.8.6 *Rule: a way under a road
+/// stays open*): the underside keeps the way's headroom above its surface
+/// as far as [`DECK_MIN_M`](ocw_world::passages::DECK_MIN_M) of deck
+/// allows. `ways`: the roads around it. `None`: thick as it is.
+pub fn cleared_deck(b: &Bridge, ways: &ocw_world::passages::LowerWays) -> Option<Bridge> {
+    use ocw_world::bridges::{DECK_TOP_BELOW_M, KERB_M};
+    use ocw_world::passages::DECK_MIN_M;
+    if ways.is_empty() || b.points.len() < 2 {
+        return None;
+    }
+    let (len, half) = (b.length_m(), b.width_m / 2.0 + KERB_M);
+    let n = (len / SETTLE_STEP_M).ceil().max(1.0) as usize;
+    let mut deck = f64::from(b.deck_m);
+    for i in 0..=n {
+        let along = len * i as f32 / n as f32;
+        for k in -4..=4 {
+            let p = b.side_point(along, half * k as f32 / 4.0);
+            let top = f64::from(p[1] - DECK_TOP_BELOW_M);
+            if let Some(u) = ways.under_within([f64::from(p[0]), f64::from(p[2])], top, 0.0) {
+                deck = deck.min((u.gap - u.headroom).max(DECK_MIN_M));
+            }
+        }
+    }
+    let deck = deck as f32;
+    (deck < b.deck_m - 1e-3).then(|| Bridge {
+        deck_m: deck,
+        ..b.clone()
+    })
+}
+
+/// The roads around a bridge ([`cleared_deck`]).
+pub fn ways_under(
+    pkg: &WorldPackage,
+    pj: &crate::junction_mesh::PackageJunctions,
+    b: &Bridge,
+) -> ocw_world::passages::LowerWays {
+    let Some(g) = pkg.graph.as_deref() else {
+        return Default::default();
+    };
+    // (An abutment reaches a little beyond the deck.)
+    let r = f64::from(b.width_m / 2.0 + ocw_world::bridges::KERB_M) + 1.5;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &b.points {
+        for (k, v) in [f64::from(p[0]), f64::from(p[2])].into_iter().enumerate() {
+            lo[k] = lo[k].min(v - r);
+            hi[k] = hi[k].max(v + r);
+        }
+    }
+    if !(lo[0] <= hi[0] && lo[1] <= hi[1]) {
+        return Default::default();
+    }
+    pj.passages.ways_in(g, pkg.look.tunnels.as_ref(), lo, hi)
+}
+
+/// `b` as drawn: settled under the road surfaces on it, no pier or
+/// abutment in a way under it
+/// ([`off_the_ways`](ocw_world::bridge_clip::off_the_ways)), its deck
+/// thinned over the ways.
+pub fn drawn_bridge(
+    pkg: &WorldPackage,
+    pj: Option<&crate::junction_mesh::PackageJunctions>,
+    b: &Bridge,
+    surfaces: &crate::carriageways::Carriageways,
+    own: &[u32],
+) -> Option<Bridge> {
+    let s = settled_deck(b, surfaces, own);
+    let c = pj.zip(pkg.graph.as_deref()).and_then(|(pj, g)| {
+        let b = s.as_ref().unwrap_or(b);
+        let ways = ways_under(pkg, pj, b);
+        let own = |e: u32| g.edges[e as usize].id == b.edge;
+        let off = ocw_world::bridge_clip::off_the_ways(b, &ways, &own);
+        cleared_deck(off.as_ref().unwrap_or(b), &ways).or(off)
+    });
+    c.or(s)
+}
+
 /// A railing keeps this far from a road surface on the deck beyond its
 /// thickness (m; as the builder's `bridge_clip::RAIL_CLEAR_M`).
 const RAIL_CLEAR_M: f32 = 0.3;
@@ -384,7 +461,8 @@ const RAIL_CLEAR_M: f32 = 0.3;
 const RAIL_STEP_M: f32 = 0.25;
 
 /// The meshes of tile `key`'s own bridges (`own`) as drawn: each deck
-/// settled under the road surfaces on it ([`settled_deck`]).
+/// settled under the road surfaces on it ([`settled_deck`]) and clear of
+/// the ways under it ([`cleared_deck`]).
 pub fn tile_bridge_arrays(
     pkg: &WorldPackage,
     pj: Option<&crate::junction_mesh::PackageJunctions>,
@@ -398,7 +476,7 @@ pub fn tile_bridge_arrays(
     };
     let settled: Vec<Option<Bridge>> = own
         .iter()
-        .map(|b| settled_deck(b, &surfaces, &own_strips(b, &strips)))
+        .map(|b| drawn_bridge(pkg, pj, b, &surfaces, &own_strips(b, &strips)))
         .collect();
     let near = bridges_near(pkg, key);
     let drawn: Vec<(&Bridge, [f32; 3])> = own
@@ -476,6 +554,105 @@ mod tests {
             arches: vec![],
             rails: None,
         }
+    }
+
+    /// Decision 2026-12-23 (a way under a road stays open): a deck 0.8 m
+    /// thick over a street 5 m below gets thinner so that the street keeps
+    /// its 4.5 m; over one with room it stays, over one lower than its
+    /// headroom it keeps the least thickness.
+    #[test]
+    fn a_deck_leaves_the_way_under_it_its_headroom() {
+        use ocw_world::bridges::DECK_TOP_BELOW_M;
+        use ocw_world::junction::fixtures::{Road, graph};
+        let b = bridge(BridgeMaterial::Concrete);
+        let under = |y: f64| {
+            let v = [[20.0, -30.0], [20.0, 30.0]];
+            let street = Road::straight(
+                &v,
+                0,
+                1,
+                ocw_world::graph::RoadClass::Residential,
+                5.0,
+                move |_| y,
+            );
+            let g = graph(&v, vec![street]);
+            let ways = ocw_world::passages::LowerWays::new(
+                &g,
+                &g.adjacency(),
+                None,
+                Default::default(),
+                [0],
+                [-50.0; 2],
+                [50.0; 2],
+            );
+            cleared_deck(&b, &ways).map(|c| c.deck_m)
+        };
+        let top = 10.0 - f64::from(DECK_TOP_BELOW_M);
+        let d = under(top - 5.0).expect("thinner");
+        assert!((d - 0.5).abs() < 0.01, "{d}");
+        assert_eq!(under(top - 6.0), None);
+        let d = under(top - 4.0).expect("thinnest");
+        assert!(
+            (f64::from(d) - ocw_world::passages::DECK_MIN_M).abs() < 1e-3,
+            "{d}"
+        );
+        // A road lying on the deck passes over nothing.
+        assert_eq!(under(10.0), None);
+    }
+
+    /// Decision 2026-12-23: a pier or an abutment standing in the lane of a
+    /// way under the bridge is not drawn (111 places in Tenerife's
+    /// published world, most of them on the motorway); one beside it, on
+    /// the bridge's own road or under arches stays.
+    #[test]
+    fn no_pier_or_abutment_stands_in_the_way_under_a_bridge() {
+        use ocw_world::bridge_clip::off_the_ways;
+        use ocw_world::graph::RoadClass;
+        use ocw_world::junction::fixtures::{Road, graph};
+        let b = bridge(BridgeMaterial::Concrete);
+        let with = |x: f64, y: f64, own: bool, b: &Bridge| {
+            let v = [[x, -30.0], [x, 30.0]];
+            let g = graph(
+                &v,
+                vec![Road::straight(&v, 0, 1, RoadClass::Trunk, 7.5, move |_| y)],
+            );
+            let ways = ocw_world::passages::LowerWays::new(
+                &g,
+                &g.adjacency(),
+                None,
+                Default::default(),
+                [0],
+                [-50.0; 2],
+                [50.0; 2],
+            );
+            off_the_ways(b, &ways, &|_| own)
+        };
+        // The pier at 20 m, its foot at 0.
+        let c = with(22.0, 0.5, false, &b).expect("the pier goes");
+        assert!(c.piers.is_empty() && c.abutment_foot_y == b.abutment_foot_y);
+        assert_eq!(with(22.0, 0.5, true, &b), None);
+        assert_eq!(with(28.0, -1.0, false, &b), None);
+        // The abutment at the start, its foot at 5.
+        let c = with(3.0, 5.2, false, &b).expect("the abutment goes");
+        assert!(c.abutment_foot_y[0] > 10.0 && c.abutment_foot_y[1] == 5.0);
+        assert_eq!(c.piers, b.piers);
+        // Its foot on the ground 3 m above the way: it hung in the opening
+        // (found by the check in all four regions).
+        let c = with(3.0, 2.0, false, &b).expect("the abutment goes");
+        assert!(c.abutment_foot_y[0] > 10.0);
+        // Over the way's headroom it stays.
+        assert_eq!(with(3.0, -1.0, false, &b), None);
+        // Under arches the pier stays.
+        let arched = Bridge {
+            arches: vec![ocw_world::bridges::Arch {
+                from_m: 0.0,
+                to_m: 20.0,
+                spring_y: 2.0,
+                crown_y: 8.0,
+            }],
+            ..b.clone()
+        };
+        assert_eq!(with(22.0, 0.5, false, &arched), None);
     }
 
     /// Decision 2026-12-21 (no concrete on a road surface): a deck drawn

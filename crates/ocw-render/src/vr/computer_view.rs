@@ -3,9 +3,10 @@
 //! wide from the saddle.
 //!
 //! The screens, their order, their fields and the automatic switches are
-//! the desktop navi's own (one [`NaviScreens`], the same settings); only
-//! the drawing differs, because a headset shows about 14 to 25 pixels per
-//! degree: every text spans at least [`computer::LEGIBLE_DEG`]
+//! the desktop navi's own (one [`NaviScreens`], the same settings), and so
+//! are the top row, the lights, the next turn, the colours and where a unit
+//! stands ([`crate::navi_unit`]): it is the same device. Only the drawing
+//! differs, because a headset shows about 14 to 25 pixels per degree: every text spans at least [`computer::LEGIBLE_DEG`]
 //! ([`computer::MIN_FONT_PX`] of the layout), at most two fields side by
 //! side, whole words cut to what fits.
 //!
@@ -26,22 +27,20 @@ use ocw_map::labels::{PlaceLabel, navi_label_font, navi_labels_with};
 use ocw_map::navi::Banner;
 use ocw_map::style::{Shade, scale_bar};
 use ocw_map::view::NaviView;
-use ocw_world::{ElevationProfile, GradeBand, ProfileSpec, Track};
+use ocw_world::{ElevationProfile, ProfileSpec, Track};
 use ocw_xr::computer::{self, MIN_FONT_PX};
 
 use crate::RideView;
 use crate::damage_hud::{DamageWidgetView, status_color};
-use crate::heart_hud::PINK;
 use crate::hud::{Units, band_color, profile_bars};
 use crate::hud_icons::Icon;
 use crate::navi_config::NaviValue;
 use crate::navi_map::NaviMapFrame;
 use crate::navi_screens::{FieldSource, NaviField, NaviScreen, NaviScreens, screen_view};
+use crate::navi_unit::{self, EM, LABEL, TopRow, UnitPlace, VALUE, chars_in, fit};
 
 /// The height of a line of text (em).
 pub const LINE_EM: f32 = 1.05;
-/// Character width of the HUD's font (Fira Mono, em).
-const EM: f32 = 0.6;
 /// The layout's size (px).
 pub const W: f32 = computer::TEXTURE_PX.0 as f32;
 pub const H: f32 = computer::TEXTURE_PX.1 as f32;
@@ -66,7 +65,6 @@ pub const DISTANCE_FONT: f32 = 56.0;
 const VALUE_MAX: f32 = 170.0;
 /// Bars of a profile, and the most of everything the screen holds.
 pub const BARS: usize = 40;
-pub const LEDS: usize = 7;
 pub const MAX_CELLS: usize = crate::navi_config::MAX_FIELDS;
 pub const MAX_LINES: usize = 6;
 pub const MAX_DOTS: usize = 8;
@@ -77,25 +75,6 @@ pub const MAX_NAMES: usize = 3;
 /// [`MIN_FONT_PX`]).
 pub const MAP_K: f32 = (W - 2.0 * PAD) / crate::navi_map::MAP_W;
 pub const NAME_K: f32 = MIN_FONT_PX / 10.0;
-
-pub const FG: Color = Color::srgb(0.93, 0.95, 0.92);
-pub const DIM: Color = Color::srgb(0.66, 0.72, 0.70);
-
-/// How many characters of a font fit into `room` px.
-pub fn chars_in(room: f32, font: f32) -> usize {
-    (room / (font * EM) + 1e-3).floor().max(0.0) as usize
-}
-
-/// Cuts `s` to `n` characters (an ellipsis when cut).
-pub fn fit(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
 
 /// `s` in lines of at most `n` characters, broken between words, at most
 /// `most` lines (the last one cut).
@@ -115,12 +94,6 @@ pub fn wrap(s: &str, n: usize, most: usize) -> Vec<String> {
         out.push(rest);
     }
     out.into_iter().map(|l| fit(&l, n)).collect()
-}
-
-/// The sky's HUD clock ("☼ 18:42 x600", "◐ 21:40 paused") without the
-/// time machine's word.
-pub fn clock(hud: &str) -> String {
-    hud.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
 }
 
 /// The rider's and the bike's status in at most 11 characters: "R●100
@@ -179,9 +152,19 @@ impl CellView {
             unit: f.unit,
             icon: f.icon,
             turn_deg: f.turn_deg.unwrap_or(0.0),
-            color: FG,
+            color: VALUE,
             wide,
         }
+    }
+
+    /// "Speed 32.4 km/h", as [`NaviField::text`].
+    pub fn text(&self) -> String {
+        [&self.label, &self.value, &self.unit]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -203,7 +186,7 @@ impl TurnView {
             room -= distance.chars().count() as f32 * DISTANCE_FONT * EM + 14.0;
         }
         Self {
-            deg: (b.angle_deg.unwrap_or(0.0) / 5.0).round() as i32 * 5,
+            deg: navi_unit::turn_deg(b),
             street: fit(&b.street, chars_in(room, MIN_FONT_PX)),
             distance,
         }
@@ -354,8 +337,8 @@ pub struct Body {
 /// Everything the screen shows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ComputerView {
-    pub title: String,
-    pub clock: String,
+    /// The title, the clock, the lights: the navi's own.
+    pub top: TopRow,
     pub status: Option<String>,
     /// Speed with its unit and power, where the screen has not both.
     pub header: Option<(String, String, String)>,
@@ -363,9 +346,6 @@ pub struct ComputerView {
     pub night: bool,
     pub body: Body,
     pub toast: Option<String>,
-    pub band: Option<GradeBand>,
-    /// LEDs lit (1 per 2 % of gradient).
-    pub leds: usize,
 }
 
 /// Where the screen reads from.
@@ -394,26 +374,6 @@ pub fn body_height(status: bool, header: bool) -> f32 {
         h -= HEADER_H + GAP;
     }
     h
-}
-
-/// The title: "RIDE 2/5", by itself "CLIMB AUTO"; hidden nothing.
-pub fn title(screens: &NaviScreens, screen: Option<NaviScreen>, automatic: bool) -> String {
-    let Some(s) = screen else {
-        return String::new();
-    };
-    let name = s.title().to_uppercase();
-    if automatic {
-        return format!("{name} AUTO");
-    }
-    let all = screens.screens();
-    let at = all.iter().position(|x| *x == s).unwrap_or(0);
-    // "OWN 1 · 1/3", not "OWN 1 1/3".
-    let dot = if matches!(s, NaviScreen::Own(_)) {
-        "· "
-    } else {
-        ""
-    };
-    format!("{name} {dot}{}/{}", at + 1, all.len())
 }
 
 /// The elevation profile of the HUD in [`BARS`] bars and the rider's place
@@ -461,7 +421,7 @@ fn damage_body(d: &DamageWidgetView, body: &mut Body, room: usize) {
         .stop
         .iter()
         .map(|s| (s.clone(), warn))
-        .chain(d.rider_effect.iter().map(|e| (e.clone(), FG)))
+        .chain(d.rider_effect.iter().map(|e| (e.clone(), VALUE)))
         .collect();
     lines.extend(
         d.groups
@@ -480,8 +440,7 @@ pub fn computer_view(from: &ComputerSource, names: &mut BTreeSet<u32>) -> Comput
     let view = f.view;
     let config = from.screens.config();
     let mut out = ComputerView {
-        title: title(from.screens, from.screen, from.automatic),
-        clock: view.sky.as_ref().map(|s| clock(&s.hud)).unwrap_or_default(),
+        top: navi_unit::top_row(from.screens, from.screen, from.automatic, f),
         status: status_text(from.voice, from.link, view.damage.as_ref(), from.frame),
         toast: from.toast.clone(),
         night: from.map.is_some_and(|(m, _)| m.shade == Shade::Night),
@@ -491,20 +450,11 @@ pub fn computer_view(from: &ComputerSource, names: &mut BTreeSet<u32>) -> Comput
     let power = f.field(NaviValue::Power, config.max_heart_rate);
     let Some(local) = view.local() else {
         out.header = Some((speed.value, speed.unit, power.value));
-        out.body.lines.push(("Connecting".into(), FG));
+        out.body.lines.push(("Connecting".into(), VALUE));
         return out;
     };
     let imperial = f.units == Units::Imperial;
-    let banner = match &view.flight {
-        Some(fl) => crate::navi_map::flight_banner(fl, imperial),
-        None => crate::navi_map::make_banner(view, imperial),
-    };
-    out.turn = Some(TurnView::of(&banner));
-    if let Some(t) = f.track {
-        let grade = t.sample(local.state.distance).grade;
-        out.band = Some(GradeBand::of(grade));
-        out.leds = ((grade.abs() * 100.0 / 2.0).ceil() as usize).clamp(1, LEDS);
-    }
+    out.turn = Some(TurnView::of(&navi_unit::turn(view, f.units)));
     // Speed and power are always there: on the screen or over it.
     let own = match from.screen {
         None => true,
@@ -546,23 +496,22 @@ pub fn computer_view(from: &ComputerSource, names: &mut BTreeSet<u32>) -> Comput
                 .into_iter()
                 .enumerate()
                 .map(|(i, field)| {
-                    let heart = field.label == NaviValue::HeartRate.label();
-                    let mut c = CellView::of(field, single && (i == 0 || sv.columns == 1));
-                    if heart && from.heart_rising {
-                        c.color = Color::srgb(PINK[0], PINK[1], PINK[2]);
+                    let color = navi_unit::value_color(field.label, from.heart_rising);
+                    CellView {
+                        color,
+                        ..CellView::of(field, single && (i == 0 || sv.columns == 1))
                     }
-                    c
                 })
                 .collect();
             if s == NaviScreen::Status {
                 let n = chars_in(W - 2.0 * PAD - 12.0, MIN_FONT_PX);
                 let mut device = Vec::new();
                 if !from.link.is_empty() {
-                    device.push((fit(from.link, n), DIM));
+                    device.push((fit(from.link, n), LABEL));
                 }
                 let lines = if view.damage.is_some() { 1 } else { 2 };
                 if let Some(d) = &sv.device {
-                    device.extend(wrap(d, n, lines).into_iter().map(|l| (l, DIM)));
+                    device.extend(wrap(d, n, lines).into_iter().map(|l| (l, LABEL)));
                 }
                 if let Some(d) = &view.damage {
                     // Two rows of fields and the lines: the rain has its
@@ -586,19 +535,14 @@ pub struct CellBox {
     pub h: f32,
     pub value: f32,
     pub icon: bool,
-    /// The unit stands behind the label ("Speed km/h"), as it would make the
-    /// value small beside it.
-    pub unit_up: bool,
+    /// Beside the value, or behind the label ("Speed km/h").
+    pub unit: UnitPlace,
 }
 
 impl CellBox {
     /// The label as shown.
     pub fn label(&self, c: &CellView) -> String {
-        if self.unit_up {
-            format!("{} {}", c.label, c.unit)
-        } else {
-            c.label.clone()
-        }
+        navi_unit::name_text(&c.label, &c.unit, self.unit)
     }
 }
 
@@ -611,14 +555,15 @@ pub struct Layout {
     pub cells: Vec<CellBox>,
 }
 
-/// The font a value has beside its unit in `room` px, at most `most`.
-fn value_font(value: &str, unit: &str, room: f32, most: f32) -> f32 {
+/// The font a value of `chars` characters has beside its unit in `room` px,
+/// at most `most`.
+fn value_font(chars: usize, unit: &str, room: f32, most: f32) -> f32 {
     let unit_w = if unit.is_empty() {
         0.0
     } else {
         6.0 + unit.chars().count() as f32 * MIN_FONT_PX * EM
     };
-    let chars = value.chars().count().max(1) as f32;
+    let chars = chars.max(1) as f32;
     ((room - unit_w) / (chars * EM)).min(most).floor()
 }
 
@@ -660,23 +605,23 @@ pub fn layout(v: &ComputerView) -> Layout {
         for i in r {
             let c = &b.cells[*i];
             let most = ((row_h - LABEL_H - 6.0) / LINE_EM).min(VALUE_MAX);
-            let beside = value_font(&c.value, &c.unit, inner, most);
-            let alone = value_font(&c.value, "", inner, most);
-            let line = c.label.chars().count() + 1 + c.unit.chars().count();
-            let unit_up = !c.unit.is_empty()
-                && alone > beside * 1.2
-                && line as f32 * MIN_FONT_PX * EM <= inner + 0.5;
-            let label = if unit_up {
-                line
-            } else {
-                c.label.chars().count()
+            let font = |chars: usize, unit: bool| {
+                value_font(chars, if unit { &c.unit } else { "" }, inner, most)
             };
-            let label_w = label as f32 * MIN_FONT_PX * EM;
+            let label_px = |place| {
+                let label = navi_unit::name_text(&c.label, &c.unit, place);
+                label.chars().count() as f32 * MIN_FONT_PX * EM
+            };
+            let fits = label_px(UnitPlace::Name) <= inner + 0.5;
+            // (The value is never too small here: the unit is never left out.)
+            let unit = navi_unit::unit_place(&c.value, &c.unit, font, fits, 0.0);
+            let value = font(c.value.chars().count(), unit == UnitPlace::Value);
+            let label_w = label_px(unit);
             cells.push(CellBox {
                 w,
                 h: row_h,
-                value: if unit_up { alone } else { beside },
-                unit_up,
+                value,
+                unit,
                 icon: c.icon.is_some() && ICON_PX + 8.0 + label_w <= inner,
             });
         }

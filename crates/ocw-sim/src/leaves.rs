@@ -43,7 +43,7 @@ use ocw_world::Track;
 use ocw_world::leaves::LeafMap;
 
 use crate::collide::{ContactKind, Hit};
-use crate::physics::RiderState;
+use crate::physics::{Lateral, RiderState};
 use crate::weather::WeatherPhysics;
 
 /// Leaves per metre that make a full cover: a leaf every 2.5 m on each
@@ -187,13 +187,13 @@ pub fn wobble_lean(s: f64, speed: f64, distance: f64) -> f64 {
 
 /// Moves the rider in `state` by the change of the wobble since the last
 /// tick (`applied`: the sway already in its lateral offset, updated),
-/// within `limit` of the centre line.
-pub fn apply_wobble(state: &mut RiderState, s: f64, applied: &mut f64, limit: f64) {
+/// within `limit`.
+pub fn apply_wobble(state: &mut RiderState, s: f64, applied: &mut f64, limit: Lateral) {
     let w = wobble_offset(s, state.speed, state.distance);
     if w == 0.0 && *applied == 0.0 {
         return;
     }
-    state.lateral_offset = (state.lateral_offset + w - *applied).clamp(-limit, limit);
+    state.lateral_offset = limit.clamp(state.lateral_offset + w - *applied);
     *applied = w;
 }
 

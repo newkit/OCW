@@ -1,0 +1,169 @@
+# The aircraft's lights (spec 14 Phase 18, 18C *The aircraft's lights*): one
+# simulated airliner on its approach to Tenerife, the camera at a fixed place
+# to its front left (red and white lights), 500 m, 3 km and 10 km away, at
+# night, at dusk and by day. The world clock stands and OCW_AIR_SEED fixes
+# the traffic, so the same scene shows the same aircraft at the same place in
+# every build: render before (OCW_APP=PATH) and after.
+#
+#   OCW_AIR_SEED=7 scripts/render-scenes.sh --scenes scripts/air-lights-scenes.toml \
+#     --world tenerife=data/tenerife/tenerife.ocwpkg
+#
+# The phone's pictures: scripts/test-web-air-lights.py.
+
+[defaults]
+world = "tenerife"
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--world", "{world}", "--free-ride", "--start", "15000,-20000", "--bots", "0", "--power", "0"]
+
+[[scene]]
+name = "air-lights-night-500m-high"
+description = "An airliner 500 m away, at night, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-3km-high"
+description = "An airliner 3 km away, at night, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-10km-high"
+description = "An airliner 10 km away, at night, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -7100 -700 7000 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-500m-high"
+description = "An airliner 500 m away, at dusk, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-3km-high"
+description = "An airliner 3 km away, at dusk, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-10km-high"
+description = "An airliner 10 km away, at dusk, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -7100 -700 7000 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-noon-500m-high"
+description = "An airliner 500 m away, by day, High: its lights"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 13:00", "0.8=character --body c --hair afro --hair-colour #111111 --skin 14", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-500m-low"
+description = "An airliner 500 m away, at night, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-3km-low"
+description = "An airliner 3 km away, at night, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-10km-low"
+description = "An airliner 10 km away, at night, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -7100 -700 7000 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-500m-low"
+description = "An airliner 500 m away, at dusk, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-3km-low"
+description = "An airliner 3 km away, at dusk, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-10km-low"
+description = "An airliner 10 km away, at dusk, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -7100 -700 7000 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-noon-500m-low"
+description = "An airliner 500 m away, by day, Low: its lights"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 13:00", "0.8=character --body c --hair afro --hair-colour #111111 --skin 14", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "air-lights-night-500m-high-video"
+description = "Video: the same airliner's beacon and strobes flashing, 500m away, night, High"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -350 -120 335 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-night-3km-high-video"
+description = "Video: the same airliner's beacon and strobes flashing, 3km away, night, High"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-night-10km-high-video"
+description = "Video: the same airliner's beacon and strobes flashing, 10km away, night, High"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -7100 -700 7000 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-dusk-3km-low-video"
+description = "Video: the same airliner's beacon and strobes flashing, 3km away, dusk, Low"
+at = ["0.5=set display.quality low", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 21:25", "0.8=character --body a --hair short --hair-colour #1A1A1A --skin 11 --beard 2", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -2100 -550 2070 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-noon-150m-high-video"
+description = "Video: the same airliner's beacon and strobes flashing, 150 m away, noon, High"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 13:00", "0.8=character --body c --hair afro --hair-colour #111111 --skin 14", "4=air.follow pick airliner,arrival --below 900 --in 2", "4.2=air.follow key 0 -105 -30 105 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-moon-video"
+description = "Video: an airliner over the south coast of Tenerife under the moon, 1.5 km away from its right: green and white, against the moon and the planets"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-26 23:40", "0.8=character --body b --hair pixie --hair-colour #5A3825 --skin 7", "4=air.follow pick airliner,arrival --below 700 --in 2", "4.2=air.follow key 0 1400 -560 300 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false
+
+[[scene]]
+name = "air-lights-coast-video"
+description = "Video: an airliner on final at night over the dark coast, 1.5 km away from its left: red and white"
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "1=fps off", "0.5=weather clear wind=6 dir=300", "0.55=time pause", "0.6=time 2026-07-15 23:30", "0.8=character --body a --hair long --hair-colour #A1887F --skin 3", "4=air.follow pick airliner,arrival --below 300 --in 2", "4.2=air.follow key 0 -1450 -120 400 0 0 0", "6=time", "6.5=air"]
+video = 12
+warmup = 9
+pick = false

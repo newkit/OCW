@@ -41,6 +41,9 @@ pub enum Tint {
     Socks,
     Shoes,
     Gloves,
+    /// The frame of the cycling glasses (4C): `Character::glasses_frame`,
+    /// the pair's own colour when not chosen (`ocw_core::glasses`).
+    GlassesFrame,
     /// The middle and outer finger joints (spec §14 Phase 4, 4N, the
     /// hands): the gloves' colour under full and winter gloves, the skin
     /// out of fingerless mitts.
@@ -69,7 +72,7 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 129] = [
+pub const ALL: [Slot; 130] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
@@ -114,6 +117,8 @@ pub const ALL: [Slot; 129] = [
     slot("hair_tie", Tint::HairTie, 0x1A1614, 0.0, 0.55),
     // The round glasses' clear lenses (the renderer draws them see-through).
     slot("lens_clear", Tint::Fixed, 0xDDE8EE, 0.0, 0.06),
+    // The cycling glasses' frame (4C *Cycling glasses*): satin plastic.
+    slot("glasses_frame", Tint::GlassesFrame, 0x1B1D21, 0.0, 0.38),
     // The kit's variants (spec 4C): aero socks, race shoes, overshoes,
     // gloves and the padded back of gel gloves.
     slot("sock_aero", Tint::Socks, 0x1E1F22, 0.0, 0.75),
@@ -312,6 +317,7 @@ mod tests {
             Tint::Socks,
             Tint::Shoes,
             Tint::Gloves,
+            Tint::GlassesFrame,
             Tint::FingerTip,
         ] {
             assert!(ALL.iter().any(|s| s.tint == t), "{t:?}");

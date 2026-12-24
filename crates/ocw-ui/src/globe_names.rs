@@ -241,9 +241,10 @@ fn name_the_pick(world: &mut World, mut last: Local<LastNamed>) {
                     lon,
                 });
             }
-            info!(lat = p.lat, lon = p.lon, bar = %named.bar_text(), "start point named from the name index");
+            info!(lat = p.lat, lon = p.lon, bar = %named.bar_text(ocw_render::hud::Units::Metric), "start point named from the name index");
             world.resource_mut::<GlobeMarks>().snapped = Some((lat, lon));
-            world.resource_mut::<GlobeView>().bar = Some(named.bar_text());
+            world.resource_mut::<GlobeView>().bar =
+                Some(named.bar_text(ocw_render::hud::Units::Metric));
             world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(named);
         }
         NearRoad::None => {}
@@ -491,7 +492,7 @@ mod tests {
             .pick
             .clone()
             .unwrap();
-        let rows = pick_rows(&p);
+        let rows = pick_rows(&p, &Default::default());
         assert_eq!(rows[0].label, START_POINT);
         assert_eq!(rows[0].value.as_deref(), Some("Hauptstrasse, 120 m off"));
         assert!(

@@ -360,7 +360,16 @@ pub struct JoinInfo {
     /// them (a browser's rejoin connects to these, spec 6.2 *Rejoin*).
     pub webtransport: Option<String>,
     pub cert_hashes: Vec<String>,
+    /// This room's riders now, whether it takes no more, and whether a
+    /// joining rider may start at a place of their own (`riders`, `full`,
+    /// `any_start`; older servers say none of them).
+    pub riders: Option<usize>,
+    pub full: bool,
+    pub any_start: bool,
 }
+
+/// The id of the server's own room (spec 6.2 *Rooms*).
+pub const MAIN_ROOM: &str = "main";
 
 impl JoinInfo {
     /// Parses the join info; only values of the expected form are taken
@@ -490,7 +499,32 @@ impl JoinInfo {
                 .map(ocw_worldstore::catalogue::drop_legacy_port),
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
+            riders: riders_of(obj),
+            full: flag(obj, "full"),
+            any_start: flag(obj, "any_start"),
         })
+    }
+
+    /// The server's rooms with its own (`main`, first): what the main join
+    /// info says of itself and its `rooms[]`.
+    pub fn open_rooms(&self) -> Vec<RoomInfo> {
+        let main = RoomInfo {
+            id: MAIN_ROOM.into(),
+            title: None,
+            state: "open".into(),
+            start: self.start.clone(),
+            world: self.world.clone(),
+            world_version: self.world_version,
+            world_manifest: self.world_manifest.clone(),
+            route: self.route.clone(),
+            earth: self.earth_version.is_some() || self.earth_root_sha256.is_some(),
+            riders: self.riders,
+            full: self.full,
+            any_start: self.any_start,
+        };
+        std::iter::once(main)
+            .chain(self.rooms.iter().cloned())
+            .collect()
     }
 
     /// The manifest the world of `room` streams or downloads from: the
@@ -682,9 +716,47 @@ pub struct RoomInfo {
     pub world: Option<String>,
     pub world_version: Option<u64>,
     pub world_manifest: Option<String>,
+    /// What riders see it called.
+    pub title: Option<String>,
+    /// `open`, or `loading` (not open yet).
+    pub state: String,
+    /// The route it rides (`None`: a free ride).
+    pub route: Option<String>,
+    /// It rides the earth root (`earth_version`).
+    pub earth: bool,
+    /// See [`JoinInfo::riders`].
+    pub riders: Option<usize>,
+    pub full: bool,
+    pub any_start: bool,
+}
+
+fn flag(o: &serde_json::Map<String, serde_json::Value>, k: &str) -> bool {
+    o.get(k)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn riders_of(o: &serde_json::Map<String, serde_json::Value>) -> Option<usize> {
+    let n = o.get("riders")?.as_u64()?;
+    Some(usize::try_from(n).unwrap_or(usize::MAX).min(100_000))
 }
 
 impl RoomInfo {
+    /// Its name for people: the title, else the server's own room as the
+    /// public ride, else its id.
+    pub fn name(&self) -> String {
+        match &self.title {
+            Some(t) => t.clone(),
+            None if self.id == MAIN_ROOM => crate::menu::rooms::MAIN_NAME.into(),
+            None => self.id.clone(),
+        }
+    }
+
+    /// The grid zone it rides (`32N`).
+    pub fn grid_zone(&self) -> Option<String> {
+        self.world.as_deref().and_then(grid_zone)
+    }
+
     fn parse(v: &serde_json::Value) -> Option<Self> {
         let o = v.as_object()?;
         let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
@@ -711,6 +783,19 @@ impl RoomInfo {
                 .filter(|u| valid_manifest_url(u))
                 .map(ocw_worldstore::catalogue::drop_legacy_port),
             start: StartPlace::parse(o.get("start")),
+            title: text("title").and_then(|t| crate::room_wait::clean(t, 80)),
+            state: text("state")
+                .filter(|s| s.len() <= 20)
+                .unwrap_or("open")
+                .to_owned(),
+            // Any route makes it a route room, whatever its name.
+            route: text("route").filter(|r| !r.is_empty()).map(str::to_owned),
+            earth: ["earth_version", "earth_root_sha256"]
+                .iter()
+                .any(|k| text(k).is_some_and(|v| !v.is_empty())),
+            riders: riders_of(o),
+            full: flag(o, "full"),
+            any_start: flag(o, "any_start"),
         })
     }
 }

@@ -54,6 +54,11 @@
 #   debug build (faster rendering, e.g. for a client that records a real-time
 #   video). OCW_FPS=0 hides the FPS counter, which every run shows by default
 #   (the real render rate, also during --capture).
+#   Folders: every run has its own empty config, data and activities folder
+#   (removed at the end), but for those the caller names (OCW_CONFIG_DIR,
+#   OCW_DATA_DIR, OCW_ACTIVITIES_DIR, or OCW_HOME for all three): never the
+#   account's own settings, trainer, rides and photos (spec 11.4;
+#   scripts/lib-test-folders.sh; OCW_TEST_FOLDERS=home with a scratch HOME).
 set -euo pipefail
 # Scratch (frames of video runs, a weston runtime dir) lives on a disk, not in
 # the RAM-backed /tmp of the build machines, and is removed on exit (spec 11.2).
@@ -92,6 +97,12 @@ PKG=${OCW_PACKAGE:-ocw-desktop}
 if [ "${OCW_AUDIO:-off}" != on ]; then
   export OCW_AUDIO=off PULSE_SERVER=unix:/nonexistent/ocw-no-audio PIPEWIRE_REMOTE=ocw-no-audio
 fi
+# A run's own config, data and activities folders (spec 11.4).
+. "$(dirname "$0")/../../../scripts/lib-test-folders.sh"
+run_folders() {
+  mkscratch folders
+  own_test_folders "$scratch" || exit 2
+}
 # Debug (default) or release build of the app.
 case "${OCW_PROFILE:-debug}" in
   release) BUILD_FLAGS=(--release); APP=./target/release/$PKG ;;
@@ -326,6 +337,7 @@ ARCHIVE_APP_ARGS=()
 case "$cmd" in
   shot)
     parse_shot_args "$@"
+    run_folders
     cargo build -q "${BUILD_FLAGS[@]}" -p "$PKG" ${OCW_FEATURES:+--features "$OCW_FEATURES"}
     status=0
     timeout "${OCW_SHOT_TIMEOUT:-300}" xvfb-run -a -s "-screen 0 ${width}x${height}x24" \
@@ -335,6 +347,7 @@ case "$cmd" in
     ;;
   shot-wayland)
     parse_shot_args "$@"
+    run_folders
     cargo build -q "${BUILD_FLAGS[@]}" -p "$PKG" ${OCW_FEATURES:+--features "$OCW_FEATURES"}
     start_weston "${out%.*}.weston.log"
     status=0
@@ -344,6 +357,7 @@ case "$cmd" in
     ;;
   video)
     parse_video_args "$@"
+    run_folders
     cargo build -q "${BUILD_FLAGS[@]}" -p "$PKG" ${OCW_FEATURES:+--features "$OCW_FEATURES"}
     status=0
     timeout "${OCW_VIDEO_TIMEOUT:-1500}" xvfb-run -a -s "-screen 0 ${width}x${height}x24" \
@@ -353,6 +367,7 @@ case "$cmd" in
     ;;
   video-wayland)
     parse_video_args "$@"
+    run_folders
     cargo build -q "${BUILD_FLAGS[@]}" -p "$PKG" ${OCW_FEATURES:+--features "$OCW_FEATURES"}
     start_weston "${out%.*}.weston.log"
     status=0

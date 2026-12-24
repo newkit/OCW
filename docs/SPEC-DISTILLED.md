@@ -177,7 +177,7 @@ State words: **built**, **partly built**, **planned** (decided, not built yet), 
 - **Bike types:** road (standard, aero, climbing), TT, gravel, MTB, folding – each one curated physics profile. Speed differences capped (a few percent). The client sends only the profile id and weight. Built.
 - **Parts:** catalogue with researched prices in hearts, real weights, a small bounded physics effect; groupsets must fit; buy, equip, sell. Built.
 - **Hearts** earned by riding work and climbing; none for virtual power, bots or unicorn mode. Built.
-- **Who someone is costs nothing:** body, skin, face, hair, glasses are free; kit and parts cost hearts. Body choice is a shape, not a sex field; every item is offered to every body; female body shapes and styles built; half of bots and show riders are female. Built.
+- **Who someone is costs nothing:** body, skin, face, hair and simple glasses are free; kit, cycling sunglasses and parts cost hearts. Body choice is a shape, not a sex field; every item is offered to every body; female body shapes and styles built; half of bots and show riders are female. Built.
 - **Workshop scene:** repair stand, owned bikes on the wall, bench, a changing corner with a real mirror; decorated with made-up posters, medals and a photo wall from the rider's photos. Works with keys, mouse, pad and touch. Built.
 - **Character editor:** unique rider names, face, hair, ageing, randomise with locks, mouth moves when speaking. Built. Character extras (tattoos, earrings, prosthetics …): later.
 - **Account:** one account = one rider = one wallet; rider, kit and garage follow the account on every device; servers count only owned parts. Built.

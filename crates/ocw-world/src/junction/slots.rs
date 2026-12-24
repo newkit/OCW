@@ -61,7 +61,7 @@ impl<T> std::ops::Index<usize> for Slots<T> {
 
 /// The edges at each vertex, one list after the other.
 #[derive(Debug, Clone, Default)]
-pub(super) struct EdgesAt {
+pub(crate) struct EdgesAt {
     /// Where each vertex's list starts in `edges`, and the end.
     starts: Vec<u32>,
     edges: Vec<usize>,
@@ -99,6 +99,12 @@ impl std::ops::Index<usize> for EdgesAt {
     type Output = [usize];
     fn index(&self, v: usize) -> &[usize] {
         &self.edges[self.starts[v] as usize..self.starts[v + 1] as usize]
+    }
+}
+
+impl crate::graph::EdgesOf for EdgesAt {
+    fn at(&self, vertex: usize) -> &[usize] {
+        &self[vertex]
     }
 }
 

@@ -72,6 +72,10 @@ pub(crate) struct SideRows {
     pub top: u32,
     /// The verge's inner row (at the lip) and outer row.
     pub verge: [u32; 2],
+    /// Where the verge is the top of a wall between two roads (spec 4.8.6
+    /// *Rule: the wall stands beside the lower road*): its two rows again in
+    /// the wall's material (inner, then outer), and at which points.
+    pub coping: Option<(u32, Vec<bool>)>,
     /// The wall's upper row (the verge's outer edge) and its foot.
     pub wall: [u32; 2],
     /// The sidewalk: (inner, outer) vertex pairs.
@@ -449,7 +453,10 @@ fn strip(c: &mut Copier<'_>, s: &StripRows) {
                 .map(|i| c.vertex(i));
                 c.quad(v, flip);
             }
-            let [inner, outer] = side.verge;
+            let [inner, outer] = match &side.coping {
+                Some((top, at)) if at[a as usize] && at[b as usize] => [*top, top + s.n],
+                _ => side.verge,
+            };
             let width = |i: u32| (c.pos(outer + i) - c.pos(side.top + i)).xz().length();
             // None on a bridge deck.
             if width(a).max(width(b)) > 1e-3 {

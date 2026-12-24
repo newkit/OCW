@@ -27,6 +27,8 @@ import threading
 import time
 from pathlib import Path
 
+import job_models
+
 RUNNING_EVENTS = ("started", "resumed")
 DONE_EVENTS = ("reported", "merged", "abandoned")
 RECENT_S = 24 * 3600          # finished tasks shown behind the toggle
@@ -411,6 +413,7 @@ class ClaudeTasks:
         self.tasks: list = []
         self.wt: list = []
         self.at = None
+        self.models = None          # job_models.ModelIndex: which model a task runs with
 
     def refresh(self, now: float | None = None):
         now = time.time() if now is None else now
@@ -428,7 +431,15 @@ class ClaudeTasks:
             if w:
                 t["worktree"] = {k: w.get(k) for k in ("repo", "path", "sha", "subject", "commit_time", "ahead",
                                                        "merged", "new", "pushed")}
+            if self.models is not None and "activity" in t:  # the shown ones
+                # The log's short id is not always the agent's: its worktree's is.
+                raw = self.models.agent_model(t["full_id"] or (w and job_models.worktree_agent(w.get("path")))
+                                              or t["id_short"])
+                if raw:
+                    t.update(model=job_models.model_name(raw), model_id=raw)
             t.pop("full_id", None)  # the short id is what agents.jsonl shows
+        if self.models is not None:
+            self.models.set_worktrees(wts)
         with self.lock:
             self.tasks, self.wt, self.at = tasks, wts, now
 
@@ -466,15 +477,16 @@ def text_lines(st: dict, now: float | None = None) -> list:
         act = t.get("activity") or "?"
         if t.get("age_s") is not None:
             act += " (last activity %dm ago)" % (t["age_s"] // 60)
-        out.append("  [%s] %s – %s, %s, %s; branch %s%s%s" % (
-            t["id_short"] or t["key"], t["task"][:60], t["state"],
+        out.append("  [%s] %s – %s%s, %s, %s; branch %s%s%s" % (
+            t["id_short"] or t["key"], t["task"][:60], (t["model"] + ", ") if t.get("model") else "", t["state"],
             ("running %dh %02dm" % (t["running_s"] // 3600, t["running_s"] % 3600 // 60)) if t.get("running_s") else
             "last event %s" % t["last_event"], act, t["branch"],
             (", %s commit(s) not in main" % w["ahead"]) if w.get("ahead") is not None else "",
             (", %s, %s" % ("merged" if w.get("merged") else "not merged", w.get("pushed"))) if w else ""))
     if st.get("recent"):
         out.append("  finished in the last 24 h: " + ", ".join(
-            "%s %s" % (t["id_short"] or t["key"], t["state"]) for t in st["recent"]))
+            "%s %s%s" % (t["id_short"] or t["key"], t["state"], " (%s)" % t["model"] if t.get("model") else "")
+            for t in st["recent"]))
     wc = st.get("worktree_counts") or {}
     if wc:
         out.append("  worktrees: %d (%d branches merged into main, %d not merged, %d detached)" % (

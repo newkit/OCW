@@ -9,15 +9,17 @@
 //!   share of each frame's time; in the browser, which has no threads, for
 //!   [`BROWSER_MS`] of the frame.
 //! - **The graphics card** ([`gpu`]) has one 3D texture, made once and bound
-//!   by every world material beside the world globals; a step of the rider
-//!   or the light writes only the boxes of it that changed. Where the grid
-//!   is and how bright its numbers count is a part of the globals
-//!   ([`LightGridUniform`]), written in the same moment. So no material is
-//!   ever changed.
-//! - **The shader** (`light_grid.wesl`) reads it for `terrain_shadow::lit`
-//!   and `wet::lit`: three reads a level, half a cell off the surface. At
-//!   the coarsest level's edge and while the grid is being filled the
-//!   hemisphere light takes over, softly.
+//!   by every view; a step of the rider or the light writes only the boxes
+//!   of it that changed. Where the grid is and how bright its numbers count
+//!   ([`LightGridUniform`]) is a part of the globals every view binds
+//!   ([`crate::hemisphere::scene_globals`]), written in the same frame. So
+//!   no material binds or changes anything for it.
+//! - **The shader** (`light_grid.wesl`) reads it for the world
+//!   (`terrain_shadow::lit`, `wet::lit`: three reads a level, half a cell
+//!   off the surface) and for riders, bikes, vehicles, animals and whatever
+//!   else has Bevy's own material (`pbr_ambient::sky_light`: the same reads
+//!   at the point itself). At the coarsest level's edge and while the grid
+//!   is being filled the hemisphere light takes over, softly.
 //!
 //! **Where:** [`supported`] – a graphics API with 3D textures and enough
 //! texture units (WebGPU and native, not WebGL 2) – and at the levels Medium
@@ -35,7 +37,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy::render::render_resource::ShaderType;
 use bevy::render::renderer::RenderDevice;
 use ocw_sky::season::Ramp;
 use ocw_world::light::texels::Layout;
@@ -83,9 +84,9 @@ const EYES_M: f64 = 1.2;
 /// The tiles' look is compared every this many frames.
 const LOOK_EVERY: u32 = 30;
 
-/// What the shaders know of the grid (`world_globals.wesl`'s `LightGrid`,
-/// field by field).
-#[derive(Debug, Clone, Copy, PartialEq, ShaderType)]
+/// What the shaders know of the grid (`light_grid.wesl`'s places in
+/// `globals.scene`, field by field).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct LightGridUniform {
     /// The drawn metres → the map's (cos, sin, shift x, shift z).
     pub frame: Vec4,
@@ -123,7 +124,29 @@ impl Default for LightGridUniform {
     }
 }
 
+/// The vectors of a [`LightGridUniform`].
+pub const VECTORS: usize = 11;
+
 impl LightGridUniform {
+    /// Its fields in a row, as `light_grid.wesl` reads them.
+    pub fn vectors(&self) -> [Vec4; VECTORS] {
+        let [a, b, c] = self.first;
+        let [d, e, f] = self.wrap;
+        [
+            self.frame,
+            self.share,
+            self.floor,
+            self.size,
+            self.middle,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+        ]
+    }
+
     /// For `shown`, `frame` the drawn metres → the package's, under `feed`,
     /// counting `weight` (0 – 1).
     pub fn new(shown: &Shown, size: &Size, frame: &Frame, feed: &Feed, weight: f32) -> Self {
@@ -346,6 +369,9 @@ pub struct GridLight {
     pub on: bool,
     /// How much of the grid's light counts (0 – 1; `light.grid PERCENT`).
     pub strength: f32,
+    /// `light.grid world`: riders, vehicles and other free things keep the
+    /// hemisphere light, as before they had this one.
+    pub world_only: bool,
     /// Whether the graphics card can (known once there is one).
     supported: Option<bool>,
     runner: Option<Runner>,
@@ -376,6 +402,7 @@ impl Default for GridLight {
         Self {
             on: DEFAULT_ON,
             strength: 1.0,
+            world_only: false,
             supported: None,
             runner: None,
             scene: 0,
@@ -401,6 +428,7 @@ impl GridLight {
         *self = Self {
             on: self.on,
             strength: self.strength,
+            world_only: self.world_only,
             supported: self.supported,
             covered: self.covered,
             hurried: self.hurried,
@@ -439,9 +467,14 @@ impl GridLight {
     /// A line about it (`light.grid`).
     pub fn status(&self) -> String {
         let state = format!(
-            "light grid {}, {:.0} %",
+            "light grid {}, {:.0} %{}",
             if self.on { "on" } else { "off" },
-            self.strength * 100.0
+            self.strength * 100.0,
+            if self.world_only {
+                ", without riders and vehicles"
+            } else {
+                ""
+            }
         );
         if self.supported == Some(false) {
             return format!("{state}: not on this graphics card (WebGL 2, or too few textures)");
@@ -534,14 +567,16 @@ fn wanted(
 /// Takes what the engine made, tells the shaders where it is and gives the
 /// next order. After a rebase of the drawn world ([`crate::drawn`]), before
 /// the frame goes to the render world.
-fn drive(
+#[allow(clippy::too_many_arguments)] // a Bevy system
+pub(crate) fn drive(
     (view, world, streamer, photo, mountains, generation): Around,
     (device, quality, phone, headset, step): Machine,
     time: Res<Time>,
     feed: Res<Feed>,
     mut grid: ResMut<GridLight>,
     mut uploads: ResMut<gpu::Uploads>,
-    mut globals: ResMut<WorldGlobals>,
+    globals: Res<WorldGlobals>,
+    mut uniform: ResMut<LightGridUniform>,
 ) {
     let grid = &mut *grid;
     if grid.supported.is_none() {
@@ -557,7 +592,7 @@ fn drive(
         if grid.runner.is_some() {
             grid.stop();
         }
-        hand_over(&mut globals, LightGridUniform::default());
+        uniform.set_if_neq(LightGridUniform::default());
         return;
     };
     let size = Size::HERE;
@@ -698,13 +733,7 @@ fn drive(
         }
         _ => LightGridUniform::default(),
     };
-    hand_over(&mut globals, u);
-}
-
-fn hand_over(globals: &mut ResMut<WorldGlobals>, u: LightGridUniform) {
-    if globals.grid != u {
-        globals.grid = u;
-    }
+    uniform.set_if_neq(u);
 }
 
 /// After [`crate::world_globals`], before the materials.
@@ -717,18 +746,20 @@ impl Plugin for LightGridPlugin {
         app.init_resource::<GridLight>()
             .init_resource::<gpu::Uploads>()
             .init_resource::<Feed>()
+            .init_resource::<LightGridUniform>()
             .init_resource::<WorldGlobals>()
             .add_systems(PostUpdate, drive);
         gpu::build(app);
         app.console_command(ConsoleCommand::new(
             Permission::User,
             clap::Command::new("light.grid")
-                .about("The indirect light from the probes around the rider (spec 4.6.6: under bridges, in tunnels' mouths, gorges, narrow streets, forests): on, off or how much of it counts in percent (for comparisons); without arguments: what it does now")
+                .about("The indirect light from the probes around the rider (spec 4.6.6: under bridges, in tunnels' mouths, gorges, narrow streets, forests): on, off, how much of it counts in percent, or world (not on riders, vehicles and the like), for comparisons; without arguments: what it does now")
                 .arg(clap::Arg::new("state").value_parser(parse_state)),
             |world, m| {
                 let mut grid = world.resource_mut::<GridLight>();
                 match m.get_one::<Set>("state") {
-                    Some(Set::On(on)) => grid.on = *on,
+                    Some(Set::On(on)) => (grid.on, grid.world_only) = (*on, false),
+                    Some(Set::World) => (grid.on, grid.world_only) = (true, true),
                     Some(Set::Percent(p)) => {
                         grid.on = *p > 0.0;
                         grid.strength = if *p > 0.0 { p / 100.0 } else { 1.0 };
@@ -745,6 +776,7 @@ impl Plugin for LightGridPlugin {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Set {
     On(bool),
+    World,
     Percent(f32),
 }
 
@@ -752,13 +784,14 @@ fn parse_state(s: &str) -> Result<Set, String> {
     match s {
         "on" => Ok(Set::On(true)),
         "off" => Ok(Set::On(false)),
+        "world" => Ok(Set::World),
         _ => s
             .trim_end_matches('%')
             .parse::<f32>()
             .ok()
             .filter(|p| (0.0..=100.0).contains(p))
             .map(Set::Percent)
-            .ok_or_else(|| "on, off or 0 – 100".to_owned()),
+            .ok_or_else(|| "on, off, world or 0 – 100".to_owned()),
     }
 }
 

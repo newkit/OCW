@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use ocw_world::Track;
 
+use crate::tunnel_material::TunnelLitMaterial;
 use crate::world::SceneEntity;
 use crate::{Ground, RideView, to_vec3};
 
@@ -348,6 +349,8 @@ struct Structure {
     samples: Vec<ocw_world::tunnels::AxisSample>,
     sections: Vec<ocw_world::tunnels::Section>,
     entities: Vec<Entity>,
+    /// Where its lamps light the riders.
+    lamps: Vec<crate::tunnel_lamps::Piece>,
 }
 
 /// The materials of tunnels (one set for all).
@@ -358,11 +361,16 @@ struct TunnelMaterials {
     tube: Handle<StandardMaterial>,
     fittings: Handle<StandardMaterial>,
     glow: Handle<StandardMaterial>,
-    lit: Handle<StandardMaterial>,
+    /// The parts in daylight ([`crate::tunnel_material`]).
+    lit: Handle<TunnelLitMaterial>,
 }
 
 impl TunnelMaterials {
-    fn new(materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Self {
+    fn new(
+        materials: &mut Assets<StandardMaterial>,
+        lit: &mut Assets<TunnelLitMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
         let tex = images.add(crate::tunnel_mesh::tunnel_image());
         Self {
             legacy: materials.add(StandardMaterial {
@@ -398,14 +406,7 @@ impl TunnelMaterials {
                 double_sided: true,
                 ..default()
             }),
-            lit: materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(tex),
-                perceptual_roughness: 0.95,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            }),
+            lit: lit.add(crate::tunnel_material::tunnel_lit_material(Some(tex))),
         }
     }
 }
@@ -421,7 +422,6 @@ fn spawn_meshes(
         (m.tube, &mats.tube),
         (m.fittings, &mats.fittings),
         (m.glow, &mats.glow),
-        (m.lit, &mats.lit),
     ] {
         if arrays.indices.is_empty() {
             continue;
@@ -432,6 +432,17 @@ fn spawn_meshes(
                     SceneEntity,
                     Mesh3d(meshes.add(arrays.mesh())),
                     MeshMaterial3d(mat.clone()),
+                ))
+                .id(),
+        );
+    }
+    if !m.lit.indices.is_empty() {
+        out.push(
+            commands
+                .spawn((
+                    SceneEntity,
+                    Mesh3d(meshes.add(m.lit.mesh())),
+                    MeshMaterial3d(mats.lit.clone()),
                 ))
                 .id(),
         );
@@ -453,6 +464,9 @@ pub struct Tunnels {
     tubes: HashMap<[i64; 4], Vec<Entity>>,
     /// The package's tunnels near the rider by (member, edge).
     structures: HashMap<(usize, usize), Structure>,
+    /// The terrain cut out of the openings of ways passing under other
+    /// roads ([`crate::passages`]), by (member, tile), in home metres.
+    openings: HashMap<(usize, ocw_world::TileKey), Vec<crate::tunnel_cut::CutPiece>>,
     materials: Option<TunnelMaterials>,
     /// The tunnel lamps' light on the rider ([`TUNNEL_LIGHT_LM`]).
     light: Option<Entity>,
@@ -467,6 +481,13 @@ impl Tunnels {
     /// (the old ones go in the same frame).
     pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
         self.cut = self.cut.moved(f);
+        for p in self.structures.values_mut().flat_map(|s| &mut s.lamps) {
+            p.ends = p.ends.map(|e| {
+                let [x, z] = f.apply([f64::from(e.x), f64::from(e.z)]);
+                Vec3::new(x as f32, e.y, z as f32)
+            });
+        }
+        self.openings.clear();
         self.scanned_at = None;
     }
 
@@ -484,6 +505,16 @@ impl Tunnels {
         v
     }
 
+    /// Where the lamps of the tunnels nearest to `at` light the riders, for
+    /// the shaders.
+    pub fn lamp_light(&self, at: Vec3) -> [Vec4; crate::tunnel_lamps::VECTORS] {
+        let all = self
+            .structures
+            .values()
+            .flat_map(|s| s.lamps.iter().copied());
+        crate::tunnel_lamps::vectors(all, at)
+    }
+
     /// The package tunnels drawn near the rider (tests, logs).
     pub fn structure_count(&self) -> usize {
         self.structures.len()
@@ -494,7 +525,8 @@ pub struct TunnelPlugin;
 
 impl Plugin for TunnelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Tunnels>()
+        app.add_plugins(crate::tunnel_material::plugin)
+            .init_resource::<Tunnels>()
             .add_systems(Update, (update_tunnels, place_tunnel_light).chain());
     }
 }
@@ -623,8 +655,11 @@ fn package_tunnels_near(
                 .tunnels
                 .as_ref()
                 .is_some_and(|t| t.edges.contains_key(&e.id.0));
+            // Roads crossing over its open stretches: with stored sections
+            // the tiles' road meshes have the opening (`crate::passages`).
             let decks = ocw_world::tunnels::over_crossings(g, e, &sections)
                 .into_iter()
+                .filter(|_| !roads_drawn)
                 .map(|mut c| {
                     let p = m.frame.apply(c.p);
                     let q = m.frame.apply([c.p[0] + c.dir[0], c.p[1] + c.dir[1]]);
@@ -645,6 +680,52 @@ fn package_tunnels_near(
         }
     }
     out
+}
+
+/// Keeps `have` the terrain cuts of the openings ([`crate::passages::cuts`])
+/// of the tile at `at` (home metres) and the eight around it, of every
+/// package there; each tile's made once, as soon as it is loaded.
+fn openings_near(
+    set: &ocw_world::WorldSet,
+    at: [f64; 2],
+    have: &mut HashMap<(usize, ocw_world::TileKey), Vec<crate::tunnel_cut::CutPiece>>,
+) {
+    use ocw_world::TileKey;
+    let mut near = std::collections::HashSet::new();
+    for (mi, m) in set.members().iter().enumerate() {
+        let Some(pkg) = m.package() else {
+            continue;
+        };
+        let here = TileKey::containing(m.frame.invert(at), f64::from(pkg.tile_size_m));
+        let mut junctions = None;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let key = TileKey {
+                    x: here.x + dx,
+                    z: here.z + dz,
+                };
+                if !pkg.tiles.contains_key(&key) {
+                    continue;
+                }
+                near.insert((mi, key));
+                if have.contains_key(&(mi, key)) {
+                    continue;
+                }
+                let pj = junctions
+                    .get_or_insert_with(|| crate::junction_mesh::package_junctions(pkg))
+                    .as_deref();
+                let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+                let cuts = pj
+                    .and_then(|pj| crate::passages::TilePassages::of_tile(pkg, pj, key))
+                    .map_or_else(Vec::new, |t| crate::passages::cuts(&t, &ground))
+                    .into_iter()
+                    .map(|c| c.framed(&m.frame))
+                    .collect();
+                have.insert((mi, key), cuts);
+            }
+        }
+    }
+    have.retain(|k, _| near.contains(k));
 }
 
 /// Whether a structure is still within `radius` of `at`.
@@ -713,6 +794,7 @@ fn update_tunnels(
     mut tunnels: ResMut<Tunnels>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut lit: ResMut<Assets<TunnelLitMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(local) = view.local() else {
@@ -739,7 +821,7 @@ fn update_tunnels(
     };
     let mats = tunnels
         .materials
-        .get_or_insert_with(|| TunnelMaterials::new(&mut materials, &mut images))
+        .get_or_insert_with(|| TunnelMaterials::new(&mut materials, &mut lit, &mut images))
         .clone();
     let here = track.sample(d).position;
     let here2 = [here[0], here[2]];
@@ -802,12 +884,14 @@ fn update_tunnels(
                 );
             }
             let entities = spawn_meshes(&mut commands, &mut meshes, &mats, m);
+            let lamps = crate::tunnel_lamps::pieces(&samples, &sections, portals);
             tunnels.structures.insert(
                 key,
                 Structure {
                     samples,
                     sections,
                     entities,
+                    lamps,
                 },
             );
         }
@@ -823,13 +907,19 @@ fn update_tunnels(
             d - SCAN_BEHIND_M,
             d + SCAN_AHEAD_M,
         );
+        openings_near(&pkg.set, here2, &mut tunnels.openings);
         match &ground {
-            Some(g) => crate::tunnel_cut::structure_cut_pieces(
-                tunnels
-                    .structures
-                    .values()
-                    .map(|st| (st.samples.as_slice(), st.sections.as_slice())),
-                &|x, z| (g.0)(x, z),
+            Some(g) => crate::tunnel_cut::nearest_pieces(
+                crate::tunnel_cut::structure_cut_pieces(
+                    tunnels
+                        .structures
+                        .values()
+                        .map(|st| (st.samples.as_slice(), st.sections.as_slice())),
+                    &|x, z| (g.0)(x, z),
+                    here2,
+                )
+                .into_iter()
+                .chain(tunnels.openings.values().flatten().copied()),
                 here2,
             ),
             None => Vec::new(),

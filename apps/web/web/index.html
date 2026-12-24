@@ -72,7 +72,9 @@
     chooser (Chrome / Edge); without Web Bluetooth it says so and the ride
     uses virtual power. A transparent overlay (the ride shows through it);
     once a device connects it collapses to a small button, a click opens it
-    again (spec 3.2 Q2, 2026-11-19).
+    again (spec 3.2 Q2, 2026-11-19). On a touch device the button is an icon
+    in the ride's button row, right of ☰, the eye and the console button
+    (window.ocwDevicesRow; spec 3.2.3 *The Devices button in the row*).
     A world package: ?world=liechtenstein&route=vaduz-malbun (dev pages on
     localhost also: allow-unsigned=1, trust=dev, trust-root=HEX).
     The GPU (B7, ocw-gpu.js): ?gpu=webgl2 or ?gpu=webgpu choose the build;
@@ -141,7 +143,7 @@
        banner, placed by the page (placeTip) where it covers neither the
        first-ride tip nor the HUD, the chevrons or the menu and hide buttons: in
        portrait in the app's slot above the first-ride tip, in landscape at
-       the bottom between the height profile and the Devices button. */
+       the bottom beside the height profile. */
     #ocw-screen-tip { position: fixed; top: calc(8px + var(--safe-top)); left: 50%; pointer-events: none;
       transform: translateX(-50%); max-width: calc(100% - 16px - var(--safe-left) - var(--safe-right));
       box-sizing: border-box; display: flex; gap: 4px; align-items: center; flex-wrap: nowrap;
@@ -217,8 +219,27 @@
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* The touch controls hidden (spec 3.2.3, the eye button beside the
        menu button): the page's own on-screen button is not drawn either –
-       it still works – and the screen tips stay away. */
-    html.ocw-controls-hidden #ocw-devices-show { opacity: 0; }
+       it still works – and the screen tips stay away. In the button row it
+       stays, like the row's other buttons. */
+    html.ocw-controls-hidden #ocw-devices-show:not(.in-row) { opacity: 0; }
+    /* In the ride's button row (a touch device): an icon drawn like the
+       row's own buttons and the log's (the colours: ocw-log.js), placed and
+       sized by the app's row (devicesPanel). A shadow, not a border: a
+       border is cut to whole pixels. */
+    #ocw-devices-show svg { display: none; }
+    #ocw-devices-show.in-row { box-sizing: border-box; max-width: none; margin: 0; padding: 0; border: 0;
+      display: flex; align-items: center; justify-content: center; --line: rgba(255, 255, 255, 0.48);
+      background: rgba(0, 0, 0, 0.24); color: rgba(255, 255, 255, 0.9); text-shadow: none;
+      touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none; user-select: none; }
+    #ocw-devices-show.in-row[hidden] { display: none; }
+    #ocw-devices-show.in-row svg { display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 2.5;
+      stroke-linecap: round; stroke-linejoin: round; }
+    #ocw-devices-show.in-row span { display: none; }
+    #ocw-devices-show.in-row.connected { color: #a3d9a5; }
+    #ocw-devices-show.in-row[aria-expanded="true"], #ocw-devices-show.in-row:active { background: rgba(0, 0, 0, 0.6); }
+    #ocw-devices-show.in-row:focus-visible { outline: 2px solid #88c0d0; outline-offset: 1px; }
+    @media (hover: hover) { #ocw-devices-show.in-row:hover { --line: rgba(255, 255, 255, 0.75); } }
     html.ocw-controls-hidden #ocw-screen-tip { display: none; }
     /* The text bar (spec 3.2.3): while a text field of the in-game menu is
        typed into on a touch device, a tap into this field raises the
@@ -340,11 +361,13 @@
     #ocw-start footer { margin-top: 32px; font-size: 14px; color: #aab4c3; }
     #ocw-start a { color: #88c0d0; }
     /* Above the HUD's height profile (bottom left), clear of the route
-       label (bottom centre) and the devices panel (bottom right). */
+       label (bottom centre) and the devices panel (bottom right); in the
+       ride placed by the HUD's own size (placePreviewBar). */
     #ocw-preview-bar { position: fixed; left: calc(12px + var(--safe-left)); bottom: calc(98px + var(--safe-bottom));
       font: 12px system-ui, sans-serif; color: #c3cbd8; background: rgba(10, 13, 18, 0.6);
-      border-radius: 4px; padding: 2px 8px; white-space: nowrap; max-width: calc(100% - 16px);
-      overflow: hidden; text-overflow: ellipsis; }
+      border-radius: 4px; padding: 2px 8px; box-sizing: border-box;
+      max-width: calc(100% - 24px - var(--safe-left) - var(--safe-right)); }
+    #ocw-preview-bar .osm span { white-space: nowrap; }
     #ocw-preview-bar a { color: #88c0d0; text-decoration: none; }
     #ocw-preview-bar[hidden] { display: none; }
     /* The workshop and the dressing room show no ride HUD (4C, v7.96). */
@@ -379,7 +402,10 @@
     <div id="ocw-devices-list"></div>
     <div id="ocw-devices-msg" class="note"></div>
   </section>
-  <button id="ocw-devices-show" hidden>Devices</button>
+  <!-- The icon: a sensor and its radio waves (no Bluetooth logo: a trademark). -->
+  <button id="ocw-devices-show" type="button" hidden aria-label="Devices" aria-controls="ocw-devices"
+    aria-expanded="false"><svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="2.75"
+    fill="currentColor" stroke="none"/><path d="M9.4 18.6a6.5 6.5 0 0 1 0-9.2M18.6 9.4a6.5 6.5 0 0 1 0 9.2M5.5 22.5a12 12 0 0 1 0-17M22.5 5.5a12 12 0 0 1 0 17"/></svg><span>Devices</span></button>
   <div id="ocw-type-bar" hidden>
     <input id="ocw-type-input" type="text" placeholder="Tap here to type" aria-label="Text for the menu's field"
       autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done">
@@ -409,8 +435,8 @@
       <h2>Riding</h2>
       <ul>
         <li><b>Virtual power:</b> ↑ more power, ↓ brake; A autodrive, ← / → your line or lean. Free ride: Delete / Page Down (or Q / E) the junction's exit to the left / right.</li>
-        <li><b>Smart trainer, power meter, heart rate:</b> the Devices panel, bottom right (Web Bluetooth:
-          Chrome or Edge on Windows, macOS, ChromeOS and Android; on Linux behind a flag).</li>
+        <li><b>Smart trainer, power meter, heart rate:</b> the Devices panel, bottom right; on a phone or tablet the
+          sensor button at the top opens it (Web Bluetooth: Chrome or Edge on Windows, macOS, ChromeOS and Android; on Linux behind a flag).</li>
         <li><b>Menu:</b> Esc (or the gamepad's Start) – events, workouts, the time and weather machines,
           settings, screenshots and the ride's FIT file. The camera: mouse drag and wheel, Shift + arrows
           and + / −, the gamepad's right stick (LB + stick: zoom); C, the middle click or R3 reset it.</li>
@@ -738,8 +764,8 @@
       // that covers none of the app's boxes (window.ocw.hudLayout(): the
       // panels, the first-ride tip, the chevrons, the menu and hide
       // buttons; the Devices button): the app's slot above the first-ride tip
-      // (portrait), the bottom between the height profile and the Devices
-      // button (landscape), below the first-ride tip, the top.
+      // (portrait), the bottom beside the height profile (landscape), below
+      // the first-ride tip, the top.
       const tipBoxes = () => {
         let hud = {}, st = {}, mp = {};
         try { hud = JSON.parse((window.ocw && window.ocw.hudLayout && window.ocw.hudLayout()) || "{}"); } catch (e) { hud = {}; }
@@ -747,6 +773,7 @@
         try { mp = JSON.parse((window.ocw && window.ocw.hudMap && window.ocw.hudMap()) || "{}"); } catch (e) { mp = {}; }
         const boxes = [];
         for (const k of ["top_panel", "top_right", "profile", "touch_tip"]) if (hud[k]) boxes.push(hud[k]);
+        if (hud.console_button) boxes.push(hud.console_button);
         for (const c of hud.chevrons || []) boxes.push(c);
         for (const b of hud.buttons || []) boxes.push(b);
         for (const b of hud.zone_bands || []) boxes.push(b);
@@ -923,10 +950,35 @@
         if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable)) return "text";
         return "";
       };
+      // The preview's line stands between the height profile and the box
+      // of the echo test and the voice notices (the app draws that 120 UI
+      // px above the lower edge). A phone's HUD is smaller, its box lower:
+      // the line at a fixed height covered it (2026-12-23).
+      const VOICE_BOX_UP = 120;
+      const placePreviewBar = () => {
+        const bar = document.getElementById("ocw-preview-bar");
+        if (!bar || bar.hidden) return;
+        // The map's credit is always there in full (its licence): where the
+        // line is too long for the screen, "Browser preview" goes, and what
+        // is still too long takes a second line.
+        const lead = bar.querySelector(".lead");
+        lead.hidden = false;
+        bar.style.whiteSpace = "nowrap";
+        bar.style.maxWidth = "none";
+        lead.hidden = bar.getBoundingClientRect().width > innerWidth - insets.left - insets.right - 24;
+        bar.style.whiteSpace = bar.style.maxWidth = "";
+        const hud = parse("hudLayout");
+        const p = hud.profile;
+        if (!p || !hud.ui_scale) { bar.style.bottom = ""; return; }
+        const below = innerHeight - p[1];
+        const room = insets.bottom + VOICE_BOX_UP * hud.ui_scale - below - bar.getBoundingClientRect().height;
+        bar.style.bottom = `${Math.round(below + Math.max(1, room / 2))}px`;
+      };
       let controlsHidden = false;
       let turnUntil = 0;
       const tips = () => {
         if (!riding) return;
+        placePreviewBar();
         let steer = {};
         try { steer = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { steer = {}; }
         let menu = {};
@@ -1241,6 +1293,19 @@
       if (info.route_from_server === true) p.set("route-from-server", "1");
     }
 
+    // The ride alone at the place this page joins a room from (`alone=`;
+    // ocw_client::menu::streamed::alone_query, the same rule): offered
+    // when the room is not open or gone. "": not such a page.
+    function aloneQuery(q) {
+      const ride = new URLSearchParams(q.get("alone") || "");
+      if (!ride.get("world")) return "";
+      const p = new URLSearchParams(q);
+      for (const k of ["world", "route", "route-from-server", "join", "room", "at", "open", "return", "free",
+        "near", "start", "server", "cert-hash", "together", "pick", "alone", "farview", "lean"]) p.delete(k);
+      for (const k of ["world", "free", "near", "at"]) if (ride.has(k)) p.set(k, ride.get(k));
+      return "?" + p.toString();
+    }
+
     async function joinTogether() {
       showLoading(["Finding the public server …"]);
       // A hosted ride's room (spec 6.2 *Rooms*): that room's join info. A
@@ -1341,6 +1406,13 @@
       put("head", c.heading); put("about", c.about); put("big", c.big); put("small", c.small);
       put("count", c.waiting); put("lost", lost); put("note", c.note);
       const box = status.querySelector(".ocw-wait-links");
+      const alone = c.phase === "joining" ? "" : aloneQuery(new URLSearchParams(location.search));
+      if (alone) {
+        const a = document.createElement("a");
+        a.textContent = "Ride here alone";
+        a.href = alone;
+        box.appendChild(a);
+      }
       for (const k of c.links) {
         const a = document.createElement("a");
         a.textContent = k.label;
@@ -1355,7 +1427,7 @@
         }
         box.appendChild(a);
       }
-      box.hidden = !c.links.length;
+      box.hidden = !box.childElementCount;
       document.title = c.heading ? `${c.heading} – Open Cycling World` : document.title;
     }
 
@@ -1505,8 +1577,9 @@
     // The preview's line in the ride (B8a): back to the rides, the credits.
     function previewBar() {
       const bar = document.getElementById("ocw-preview-bar");
-      const osm = query.has("world") ? " · © OpenStreetMap contributors" : "";
-      bar.innerHTML = `Browser preview · <a href="./">Rides</a> · <a href="credits.html">Credits</a>${osm}`;
+      bar.innerHTML = `<span class="lead">Browser preview · </span><a href="./">Rides</a> · <a href="credits.html">Credits</a>`
+        + `<span class="osm"> · <span>© OpenStreetMap contributors</span></span>`;
+      bar.querySelector(".osm").hidden = !query.has("world");
       bar.hidden = false;
     }
 
@@ -1834,9 +1907,42 @@
       const msg = document.getElementById("ocw-devices-msg");
       const canvas = document.getElementById("ocw-canvas");
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-      const toggle = (on) => { panel.hidden = !on; show.hidden = on; canvas.focus(); };
+      const showText = show.querySelector("span"), showIcon = show.querySelector("svg");
+      // The ride's button row (spec 3.2.3 *The Devices button in the row*):
+      // the app says where it is (apps/web/src/console_button.rs) and keeps
+      // the slot after the console button free for this one. It stays an
+      // element of the page: a screen reader reads its label, and the
+      // chooser needs a real press on the page. In the row it always
+      // shows and opens and closes the panel; it steps aside for the
+      // log's buttons and under the ride's menu. No row (a mouse and a
+      // keyboard, the HUD off): the button at the bottom right.
+      let row = null;
+      const place = () => {
+        const at = row && row.devices;
+        show.classList.toggle("in-row", !!row);
+        const px = (v) => (row && at ? `${v}px` : "");
+        const [l, t, r, b] = at || [0, 0, 0, 0];
+        show.style.left = px(l);
+        show.style.top = px(t);
+        show.style.width = px(r - l);
+        show.style.height = px(b - t);
+        const k = row ? row.scale : 1;
+        show.style.borderRadius = px(10 * k);
+        show.style.boxShadow = at ? `inset 0 0 0 ${2 * k}px var(--line)` : "";
+        showIcon.style.width = showIcon.style.height = px(Math.min(28 * k, b - t - 4 * k - 4));
+        if (at) show.style.right = show.style.bottom = "auto";
+        else if (show.style.right === "auto") show.style.right = show.style.bottom = "";
+        show.hidden = row ? !at || row.covered : !panel.hidden;
+        show.setAttribute("aria-expanded", String(!panel.hidden));
+        show.title = row ? show.getAttribute("aria-label") : "";
+      };
+      const toggle = (on) => { panel.hidden = !on; place(); canvas.focus(); };
       document.getElementById("ocw-devices-hide").onclick = () => toggle(false);
-      show.onclick = () => toggle(true);
+      show.onclick = () => toggle(panel.hidden);
+      window.ocwDevicesRow = (json) => {
+        try { row = JSON.parse(json); } catch (e) { row = null; }
+        place();
+      };
       // Collapsed to the button once a device is connected (spec 3.2 Q2):
       // 2 s after the number of connected devices grows, so the row with
       // the device is seen first; opening it again stays open until the
@@ -1846,9 +1952,9 @@
       // Collapsed once for the voice status panel (below).
       let voiceCollapsed = false;
       window.ocwDevicesPanel = () => JSON.stringify({
-        expanded: !panel.hidden, collapsed: panel.hidden && !show.hidden,
+        expanded: !panel.hidden, collapsed: panel.hidden && !show.hidden, in_row: !!(row && row.devices),
         background: getComputedStyle(panel).backgroundColor,
-        button: show.textContent, connected, touch_first: touchFirst, bluetooth: hasBt,
+        button: showText.textContent, connected, touch_first: touchFirst, bluetooth: hasBt,
       });
       const hasBt = !!navigator.bluetooth;
       for (const b of panel.querySelectorAll("button[data-kind]")) {
@@ -1899,18 +2005,21 @@
       // and every browser there) can connect nothing: the panel starts
       // collapsed to its button, so it does not cover the ride (spec 3.2
       // *Phone layout*); a tap opens it.
-      if (!hasBt && touchFirst) toggle(false); else panel.hidden = false;
+      if (!hasBt && touchFirst) toggle(false); else { panel.hidden = false; place(); }
       const render = () => {
         // The in-game menu (B6) has the screen: the panel steps aside.
         let menu;
         try { menu = JSON.parse(window.ocw.menu() || "{}"); } catch (e) { menu = {}; }
-        panel.style.visibility = show.style.visibility = menu.open ? "hidden" : "";
+        panel.style.visibility = menu.open ? "hidden" : "";
+        // (In the row it goes and comes with it: place.)
+        show.style.visibility = menu.open && !row ? "hidden" : "";
         // The HUD's navigation map has the bottom right corner (spec
         // §3.2): the panel and its button step above it.
         let map;
         try { map = JSON.parse(window.ocw.hudMap ? window.ocw.hudMap() || "{}" : "{}"); } catch (e) { map = {}; }
         const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
-        if (panel.style.bottom !== above) panel.style.bottom = show.style.bottom = above;
+        if (panel.style.bottom !== above) panel.style.bottom = above;
+        if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
         // The voice status panel (spec 7.1.13) has the right edge under
         // the HUD's top-right lines. The first time the open panel would
         // meet it, the panel collapses to its button (as when a device
@@ -1949,7 +2058,12 @@
           : `Devices ● ${first.name}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
             : first.heart_rate_bpm != null ? ` ${Math.round(first.heart_rate_bpm)} bpm` : ""}`
             + (on.length > 1 ? ` +${on.length - 1}` : "");
-        if (show.textContent !== label) show.textContent = label;
+        if (showText.textContent !== label) {
+          showText.textContent = label;
+          show.setAttribute("aria-label", label.replace(" ●", ":"));
+          show.classList.toggle("connected", !!first);
+          place();
+        }
         const rows = [];
         if (j.virtual) rows.push(`<div class="dev">○ Virtual power ${Math.round(j.virtual_w)} W</div>`);
         for (const d of j.devices) {

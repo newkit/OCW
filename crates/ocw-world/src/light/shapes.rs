@@ -16,7 +16,8 @@ use super::weather::bytes;
 use crate::bridges::{Bridge, BridgePiece, BridgeStructure, DECK_TOP_BELOW_M, KERB_M};
 use crate::buildings::{Building, RoofShape};
 use crate::flora::{Habit, Species};
-use crate::graph::RoadGraph;
+use crate::graph::{Edge, RoadGraph};
+use crate::junction::ledge::{TileLedge, tile_ledges};
 use crate::landuse::LandClass;
 use crate::looks::bridge_look;
 use crate::looks::colour::{linear, mix3};
@@ -27,6 +28,7 @@ use crate::looks::plants::{
 };
 use crate::looks::surfaces;
 use crate::package::{TileKey, WorldPackage};
+use crate::passages::{AxisPoint, LowerWays, Passage, SIDE_M, deck_m};
 use crate::tunnels::{self, SectionKind, TunnelSections};
 
 /// The colours of the day the renderer draws a tile with
@@ -48,12 +50,15 @@ pub struct LightLook {
 }
 
 /// A straight piece of a road or stream on the ground: from `a` to `b` (x,
-/// height, z), `half` wide to each side.
+/// height, z), `half` wide to each side, less what a wall beside it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Strip {
     pub a: [f32; 3],
     pub b: [f32; 3],
     pub half: f32,
+    /// What a wall beside the road takes of its [left, right] at `a` and `b`
+    /// (m; [`crate::junction::ledge`]).
+    pub cut: [[f32; 2]; 2],
     pub colour: [u8; 3],
     pub water: bool,
 }
@@ -150,6 +155,9 @@ pub struct TileShapes {
     pub(crate) crowns: Vec<Crown>,
 }
 
+/// The walls beside a way under a road (m; a near cell's side).
+const WALL_M: f64 = 1.0;
+
 /// The pieces of [`ShapesJob`]: rows of land-use cells, buildings, plants.
 const ROWS: usize = 16;
 const HOUSES: usize = 64;
@@ -238,11 +246,24 @@ impl ShapesJob {
             7 => {
                 let key = s.key;
                 let near = crate::bridges::bridges_near(pkg, key);
+                let (ways, passages) = graph.map_or_else(Default::default, |g| {
+                    crate::passages::tile_passages(
+                        g,
+                        pkg.look.tunnels.as_ref(),
+                        crate::passages::Stretches::All,
+                        key,
+                        f64::from(s.size),
+                    )
+                });
                 for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
-                    s.bridge(b, &near, look, o);
+                    // As drawn: no pier or abutment in a way under it.
+                    let own = |e: u32| graph.is_some_and(|g| g.edges[e as usize].id == b.edge);
+                    let off = crate::bridge_clip::off_the_ways(b, &ways, &own);
+                    s.bridge(off.as_ref().unwrap_or(b), &near, look, o);
                 }
                 if let Some(g) = graph {
                     s.tunnels(pkg, g, look, o);
+                    s.passages(g, &ways, &passages, &near, look, o);
                 }
             }
             8 => {
@@ -488,13 +509,32 @@ impl TileShapes {
             }
             _ => Vec::new(),
         };
+        let ledges: Vec<(TileLedge, OnEdge)> = graph.map_or_else(Vec::new, |g| {
+            tile_ledges(g, self.key, f64::from(self.size))
+                .into_iter()
+                .map(|l| {
+                    let on = OnEdge::new(&g.edges[l.edge]);
+                    (l, on)
+                })
+                .collect()
+        });
+        if let Some(g) = graph {
+            for (l, _) in &ledges {
+                self.ledge(g, l, look, o);
+            }
+        }
         for r in own.iter().chain(&tunnels) {
             let colour = road_colour(look, r.class, r.surface);
             for w in r.points.windows(2) {
+                let cut = ledges
+                    .iter()
+                    .find_map(|(l, on)| on.cut(l, r.width_m, w[0], w[1]))
+                    .unwrap_or_default();
                 self.strips.push(Strip {
                     a: local(w[0], o),
                     b: local(w[1], o),
                     half: r.width_m / 2.0,
+                    cut,
                     colour,
                     water: false,
                 });
@@ -513,10 +553,60 @@ impl TileShapes {
                     a: local([w[0][0], w[0][1], w[0][2]], o),
                     b: local([w[1][0], w[1][1], w[1][2]], o),
                     half: (w[0][3] + w[1][3]) / 4.0,
+                    cut: [[0.0; 2]; 2],
                     colour: water,
                     water: true,
                 });
             }
+        }
+    }
+
+    /// The walls between the road of `l` and the higher ones beside it (spec
+    /// 4.8.6 *Rule: the wall stands beside the lower road*).
+    fn ledge(&mut self, g: &RoadGraph, l: &TileLedge, look: &LightLook, o: [f64; 2]) {
+        let e = &g.edges[l.edge];
+        let half = e.width_m / 2.0;
+        let cum = crate::junction::cumulative(&e.points);
+        let len = cum.last().copied().unwrap_or(0.0);
+        let step = len / (l.needs.len().max(2) - 1) as f64;
+        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
+        // The highest road on each side that room is made for.
+        let up = |i: usize, side: usize| {
+            l.needs[i]
+                .iter()
+                .filter(|n| n.side == side && n.given_m > 0.0 && !n.no_room())
+                .filter(|n| n.up_m > 0.0)
+                .max_by(|a, b| a.up_m.total_cmp(&b.up_m))
+        };
+        for (i, side) in (1..l.needs.len()).flat_map(|i| [(i, 0), (i, 1)]) {
+            let (Some(p), Some(q)) = (up(i - 1, side), up(i, side)) else {
+                continue;
+            };
+            let out = [-1.0, 1.0][side];
+            let at = |i: usize, up: f64| {
+                let s = step * i as f64;
+                let (c, d) = crate::junction::frame_at(&e.points, &cum, s);
+                let off = out * (half - l.cuts.at(s)[side] + WALL_M / 2.0);
+                let y = crate::junction::height(e, s) + up;
+                [(c[0] - d[1] * off), y, (c[1] + d[0] * off)]
+            };
+            let (a, b) = (at(i - 1, p.up_m), at(i, q.up_m));
+            let mid = [(a[0] + b[0]) / 2.0, (a[2] + b[2]) / 2.0];
+            if TileKey::containing(mid, f64::from(self.size)) != self.key {
+                continue;
+            }
+            let class = g.edges[q.other as usize].class;
+            let surface = crate::road_surface::RoadSurface::of_class(class);
+            self.spans.push(Span {
+                a: local(a.map(|v| v as f32), o),
+                b: local(b.map(|v| v as f32), o),
+                half: (WALL_M / 2.0) as f32,
+                down: Some([p.up_m as f32, q.up_m as f32]),
+                form: Form::Plain,
+                side: concrete,
+                top: road_colour(look, class, surface),
+                under: concrete,
+            });
         }
     }
 
@@ -693,8 +783,14 @@ impl TileShapes {
                 under: part(p),
             });
         };
-        for (s, l) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])] {
-            block(s, l, half + 0.3, BridgePiece::Abutment);
+        for (k, (s, l)) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])]
+            .into_iter()
+            .enumerate()
+        {
+            // (Left out: its foot lies over the deck.)
+            if b.abutment_foot_y[k] < b.at(s).0[1] {
+                block(s, l, half + 0.3, BridgePiece::Abutment);
+            }
         }
         for p in &b.piers {
             block(
@@ -813,6 +909,87 @@ impl TileShapes {
         }
     }
 
+    /// The decks over the ways passing under other roads and the walls
+    /// beside them (spec 4.8.6 *Rule: a way under a road stays open*), as
+    /// `ocw_render::passages` draws them. (A tunnel's roofed stretch has
+    /// its tube, a bridge its deck.)
+    fn passages(
+        &mut self,
+        graph: &RoadGraph,
+        ways: &LowerWays,
+        passages: &[Passage],
+        bridges: &[&Bridge],
+        look: &LightLook,
+        o: [f64; 2],
+    ) {
+        let concrete = bytes([surfaces::GALLERY_CONCRETE; 3]);
+        let carried = |p: [f64; 2], y: f64| {
+            bridges.iter().any(|b| {
+                b.points.windows(2).any(|w| {
+                    let (d, t, beyond) = axis(w[0], w[1], p[0] as f32, p[1] as f32);
+                    let deck = w[0][1] + (w[1][1] - w[0][1]) * t;
+                    d.abs() <= b.width_m / 2.0 + KERB_M
+                        && beyond <= 0.5
+                        && (f64::from(deck) - y).abs() < 1.5
+                })
+            })
+        };
+        for p in passages.iter().filter(|p| !p.fork) {
+            let half = p.half + SIDE_M;
+            let road = p.over.first().map_or(concrete, |&e| {
+                let class = graph.edges[e as usize].class;
+                let surface = crate::road_surface::RoadSurface::of_class(class);
+                road_colour(look, class, surface)
+            });
+            // The upper road over an axis point and its deck's thickness.
+            let over = |a: &AxisPoint| {
+                let y = ways.over(a.p, a.y, SIDE_M)?;
+                let open = a.covered && !a.roofed && !carried(a.p, y);
+                open.then(|| (y, deck_m(y - a.y, p.headroom)))
+            };
+            for w in p.axis.windows(2) {
+                let (Some((ya, da)), Some((yb, db))) = (over(&w[0]), over(&w[1])) else {
+                    continue;
+                };
+                let mid = [0, 1].map(|k| (w[0].p[k] + w[1].p[k]) / 2.0);
+                if TileKey::containing(mid, f64::from(self.size)) != self.key {
+                    continue;
+                }
+                let mut put = |l: f64, half: f64, down: [f64; 2], form: Form| {
+                    let at = |a: &AxisPoint, y: f64| {
+                        let q = a.at(l);
+                        local([q[0] as f32, y as f32, q[1] as f32], o)
+                    };
+                    self.spans.push(Span {
+                        a: at(&w[0], ya),
+                        b: at(&w[1], yb),
+                        half: half as f32,
+                        down: Some(down.map(|d| d as f32)),
+                        form,
+                        side: concrete,
+                        top: road,
+                        under: concrete,
+                    });
+                };
+                let deck = Form::Deck {
+                    road: half as f32,
+                    colour: road,
+                };
+                put(0.0, half, [da, db], deck);
+                // The walls, as thick as a cell; none where another way
+                // runs beside this one in the same opening.
+                for side in [-1.0, 1.0] {
+                    let q = w[0].at(side * half);
+                    if !ways.beside(q, w[0].y, p.edge) {
+                        let l = side * (half + WALL_M / 2.0);
+                        let down = [ya - w[0].y, yb - w[1].y];
+                        put(l, WALL_M / 2.0, down, Form::Plain);
+                    }
+                }
+            }
+        }
+    }
+
     /// Some plants from the `from`-th place of the tree grid on; whether
     /// there are more.
     fn plants(
@@ -908,7 +1085,53 @@ impl TileShapes {
     }
 }
 
+/// Finds the places of a road's strips along its edge.
+struct OnEdge<'a> {
+    edge: &'a Edge,
+    cum: Vec<f64>,
+}
+
+impl<'a> OnEdge<'a> {
+    fn new(edge: &'a Edge) -> Self {
+        Self {
+            edge,
+            cum: crate::junction::cumulative(&edge.points),
+        }
+    }
+
+    /// The metres along the edge of a strip's point `p`; `None`: not its.
+    fn at(&self, p: [f32; 3]) -> Option<f64> {
+        let s = crate::junction::project(self.edge, &self.cum, p);
+        let c = crate::junction::frame_at(&self.edge.points, &self.cum, s).0;
+        let off = (c[0] - f64::from(p[0])).hypot(c[1] - f64::from(p[2]));
+        let up = crate::junction::height(self.edge, s) - f64::from(p[1]);
+        (off < 0.1 && up.abs() < 0.15).then_some(s)
+    }
+
+    /// What the walls of `l` take of a strip `width` wide from `a` to `b`
+    /// ([`Strip::cut`]); `None`: it is another road's.
+    fn cut(&self, l: &TileLedge, width: f32, a: [f32; 3], b: [f32; 3]) -> Option<[[f32; 2]; 2]> {
+        if (f64::from(width) - self.edge.width_m).abs() > 0.05 {
+            return None;
+        }
+        let (s, t) = (self.at(a)?, self.at(b)?);
+        Some([s, t].map(|at| {
+            let [left, right] = l.cuts.at(at).map(|c| c as f32);
+            if s <= t { [left, right] } else { [right, left] }
+        }))
+    }
+}
+
 impl Strip {
+    /// How wide it is on the `side` (0 left, 1 right) `along` it (0 – 1), and
+    /// whether a wall stands there.
+    #[inline]
+    pub(crate) fn reach(&self, side: usize, along: f32) -> (f32, bool) {
+        let [a, b] = self.cut.map(|c| c[side]);
+        let cut = a + (b - a) * along;
+        (self.half - cut, cut > 0.0)
+    }
+
     /// Distance of (x, z) from the axis, how far along (0 – 1) and the
     /// axis' height there.
     #[inline]

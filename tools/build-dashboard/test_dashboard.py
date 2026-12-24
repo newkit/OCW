@@ -737,6 +737,31 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(t["prompt"], "fix the <m> shadow")
         self.assertEqual(t["agent"], "Fix shadow")
 
+    def test_jobs_carry_the_model_that_runs_them(self):
+        class Models:
+            def agent_model(self, ident):
+                return "claude-sonnet-5-6" if "aca62f4f05d964134".startswith(ident) else None
+
+            def coordinator_model(self, started=None):
+                return "claude-opus-5-6" if started == 100 else None
+
+            def branch_agent(self, branch):
+                return {"my-feature": "aca62f4f05d964134"}.get(branch)
+
+        def job(checkout, **kw):
+            return dict({"checkout": checkout, "command": "cargo test", "state": "running"}, **kw)
+
+        st = {"machines": [{"name": "marge", "os": "linux",
+                            "tasks": [job("agent aca62f4f", started=100), job("main", started=100),
+                                      job("main", started=None), job("OCW-merge", started=100),
+                                      job("agent ffffffff", started=100), job("my-feature"),
+                                      job("other-branch")],
+                            "queue": {"queued": [job("OCW-worktree-agent-aca62f4f05d964134", since=100)]}}]}
+        m = d.annotate_jobs(st, models=Models())["machines"][0]
+        self.assertEqual([t.get("model") for t in m["tasks"]], ["Sonnet 5.6", "Opus 5.6", None, None, None, "Sonnet 5.6", None])
+        self.assertEqual(m["queue"]["queued"][0]["model"], "Sonnet 5.6")
+        self.assertEqual(m["queue"]["queued"][0]["model_id"], "claude-sonnet-5-6")
+
     def test_short_agent_label_matches(self):
         info = self._index().for_job("agent aca62f4f", 0)
         self.assertEqual(info.get("agent"), "Fix shadow")

@@ -261,7 +261,8 @@ impl<'a> Contact<'a> {
         let (track, state, k) = (self.track, self.state, self.k);
         let d = state.distance + along * state.heading.cos() / self.scale;
         let lateral = state.lateral_offset + along * state.heading.sin() - 0.5 * k * along * along;
-        let beyond = lateral.abs() - track.road_width_at(d) / 2.0;
+        let span = track.road_span_at(d);
+        let beyond = (lateral - span.mid()).abs() - span.width() / 2.0;
         // The drawn surface (junction surfaces are not flat across, §4.8.8).
         let mut y = track.surface_height(d, lateral) as f32 + crate::ROAD_SURFACE_LIFT_M;
         if beyond <= -0.25 {
@@ -436,6 +437,8 @@ pub struct AvatarColours {
     /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
+    /// The cycling glasses' frame (4C; `None`: the pair's own).
+    pub glasses_frame: Option<Color>,
     /// How far the hair thins (4N Q36 (c): the hairline as drawn,
     /// `ocw_core::Hairline::thinning`): the receding front, the crown.
     pub hairline: (f32, f32),
@@ -472,7 +475,7 @@ pub struct KitColours {
     pub name: [u32; 4],
 }
 
-fn rgb(c: ocw_core::Rgb) -> Color {
+pub(crate) fn rgb(c: ocw_core::Rgb) -> Color {
     let [r, g, b] = c.channels();
     Color::srgb_u8(r, g, b)
 }
@@ -568,6 +571,7 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
             .validated()
             .lens
             .map(|c| (rgb(c), ocw_core::character::lens_mirrored(c))),
+        glasses_frame: character.validated().glasses_frame.map(rgb),
         hairline: character.hairline_shown().thinning(),
         gloved_tips: false,
         kit,
@@ -591,6 +595,7 @@ pub fn tint_color(slot: &str, model_color: [f32; 4], colours: &AvatarColours) ->
         Tint::Socks => colours.kit.socks.unwrap_or(model),
         Tint::Shoes => colours.kit.shoes.unwrap_or(model),
         Tint::Gloves => colours.kit.gloves.unwrap_or(model),
+        Tint::GlassesFrame => colours.glasses_frame.unwrap_or(model),
         Tint::Frame => colours.frame,
         Tint::Jersey => colours.jersey,
         Tint::Helmet => colours.helmet,
@@ -2174,6 +2179,7 @@ fn spawn_avatar(
             ocw_assets::rider::opt::GLASSES_ROUND,
         ]
         .iter()
+        .chain(&ocw_assets::rider::opt::GLASSES_PAIRS)
         .filter_map(|n| rider_model.node(n))
         .map(|i| rider_e[i])
         .filter(|e| *e != Entity::PLACEHOLDER)

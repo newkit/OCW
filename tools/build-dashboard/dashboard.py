@@ -43,6 +43,7 @@ import battery
 import battery_guard
 import build_machines
 import claude_tasks
+import job_models
 import coordinator
 import deploy_servers
 import fix_tests
@@ -61,7 +62,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.29.0"
+VERSION = "1.31.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1582,7 +1583,8 @@ class Dashboard:
         if watcher is not None and watcher.error:
             status["alerts"] = list(status.get("alerts") or []) + [{"level": "warn", "text": watcher.error}]
         return annotate_jobs(status, getattr(self, "prompts", None), getattr(self, "commits", None),
-                             getattr(self, "prompt_mask", None), getattr(self, "show_prompts", False))
+                             getattr(self, "prompt_mask", None), getattr(self, "show_prompts", False),
+                             models=getattr(self, "models", None))
 
     def states(self) -> list:
         """The build machines' states (the janitor's input): never a deploy server."""
@@ -1857,8 +1859,9 @@ def format_text(status: dict) -> str:
             lines.append("  slots: %d used of %d%s, %d waiting" % (
                 q["used"], q["total"], (" (" + held + ")") if held else "", q["waiting"]))
             for w in q.get("queued") or []:
-                lines.append("  queue: [%s] %s  (waiting %s)" % (
-                    w["checkout"], w.get("command") or "(command unknown)", fmt_dur(w.get("elapsed"))))
+                lines.append("  queue: [%s]%s %s  (waiting %s)" % (
+                    w["checkout"], " (%s)" % w["model"] if w.get("model") else "",
+                    w.get("command") or "(command unknown)", fmt_dur(w.get("elapsed"))))
                 if w.get("description"):
                     lines.append("         %s" % w["description"])
         k = m.get("kiosk")
@@ -1870,8 +1873,9 @@ def format_text(status: dict) -> str:
         if not tasks:
             lines.append("  no build tasks running")
         for g in tasks:
-            lines.append("  [%s] %s: %s  (%s)" % (g["checkout"], task_state(g), g["command"] or "(command unknown)",
-                                                 ", ".join(task_usage(g))))
+            lines.append("  [%s]%s %s: %s  (%s)" % (g["checkout"], " (%s)" % g["model"] if g.get("model") else "",
+                                                  task_state(g), g["command"] or "(command unknown)",
+                                                  ", ".join(task_usage(g))))
             if g.get("description"):
                 lines.append("      %s" % g["description"])
             for kd in g["kinds"]:
@@ -2374,8 +2378,11 @@ class PromptIndex:
     """Incremental reader of the transcripts: user prompts with their time and
     the prompt + description that started each agent."""
 
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, models=None):
         self.root = root or Path(os.environ.get("OCW_TRANSCRIPTS", str(Path.home() / ".claude" / "projects")))
+        self.models = models       # job_models.ModelIndex: gets the main sessions' assistant lines
+        if models is not None:
+            models.fed = True
         self.offsets = {}
         self.prompts = []          # (epoch, text), in file order
         self.pending = {}          # Agent tool_use id -> (description, prompt)
@@ -2467,6 +2474,8 @@ class PromptIndex:
                         data = fh.read()
                     end = data.rfind(b"\n") + 1   # only whole lines
                     for line in data[:end].splitlines():
+                        if self.models is not None:
+                            self.models.feed_main(f, line)
                         if b'"user"' in line or b'"attachment"' in line or b'"Agent"' in line:
                             try:
                                 self.feed(json.loads(line))
@@ -3250,9 +3259,26 @@ class CommitLog:
         return None
 
 
-def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompts: bool = False) -> dict:
+def job_model(models, checkout: str, started=None):
+    """The model id a job runs with: its agent's (agent checkout, or the
+    branch an agent's worktree has), the coordinator's session at its start
+    (main checkout), else None."""
+    if models is None:
+        return None
+    m = _CHECKOUT_AGENT.search(checkout or "")
+    if m:
+        return models.agent_model(m.group(1))
+    if checkout == "main":
+        return models.coordinator_model(started) if started is not None else None
+    aid = models.branch_agent(checkout)
+    return models.agent_model(aid) if aid else None
+
+
+def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompts: bool = False,
+                  models=None) -> dict:
     """Adds "description" and "description_detail" (what the job is trying
-    to achieve) to every task and queued run of the status, and with
+    to achieve) to every task and queued run of the status, "model" /
+    "model_id" where the Claude model running it is known, and with
     show_prompts the prompt it belongs to ("prompt", "agent")."""
     for m in status.get("machines") or []:
         jobs = list(m.get("tasks") or []) + list((m.get("queue") or {}).get("queued") or [])
@@ -3268,6 +3294,9 @@ def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompt
             # A process group without a command (no marker) has nothing to describe.
             info = describe_job(t.get("command"), m.get("name", ""), m.get("os", ""), agent, commit,
                                 t.get("label")) if t.get("command") or t.get("label") else {}
+            raw = job_model(models, checkout, started)
+            if raw:
+                info.update(model=job_models.model_name(raw), model_id=raw)
             if show_prompts and index is not None:
                 info.update(index.for_job(checkout, started))
             for k, v in info.items():
@@ -3464,6 +3493,8 @@ def main(argv=None) -> int:
     dash.world_quality = world_quality.WorldQuality(main_repo)
     # The merge queue (11.2 *Batched merges*): the dashboard starts the batches.
     dash.merge_queue = merge_queue_runner.MergeQueueRunner(main_repo, a.merge_queue, lambda: queue_machines(dash))
+    # Which Claude model each agent and job runs with (11.2.1).
+    dash.models = None if a.no_context else job_models.ModelIndex()
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3478,7 +3509,7 @@ def main(argv=None) -> int:
             with ThreadPoolExecutor(max_workers=max(1, len(builders))) as ex:
                 list(ex.map(dash.battery.poll, builders))
             add_battery(states, dash.battery)
-        status = annotate_jobs(summarize(states, dash.questions, None, dash.answers), mask=Masker([s for m in machines for s in m.secrets()], ()))
+        status = summarize(states, dash.questions, None, dash.answers)
         deploy_servers.add_status(status, servers)
         status["janitor"]["mode"] = a.janitor
         status["art"] = art_status(dash.art_log)
@@ -3495,8 +3526,11 @@ def main(argv=None) -> int:
         status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
+            dash.coordinator.tasks.models = dash.models
             dash.coordinator.tasks.refresh()
             add_coordinator(status, dash.coordinator, Masker([s for m in machines for s in m.secrets()], ()))
+        # After the tasks: they know which agent has which branch.
+        annotate_jobs(status, mask=Masker([s for m in machines for s in m.secrets()], ()), models=dash.models)
         add_agents(status, dash.build_machines)
         print(json.dumps(status, indent=2) if a.json else format_text(status))
         return 0
@@ -3520,6 +3554,7 @@ def main(argv=None) -> int:
         dash.battery.on_poll = dash.guard.safe_observe
         dash.battery.start()
     if dash.coordinator is not None:
+        dash.coordinator.tasks.models = dash.models
         dash.coordinator.start()
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
@@ -3532,7 +3567,7 @@ def main(argv=None) -> int:
     dash.prompt_mask = Masker([s for m in machines for s in m.secrets()], ())
     dash.show_prompts = a.show_prompts and not a.no_prompts
     if not a.no_context:
-        dash.prompts = PromptIndex()
+        dash.prompts = PromptIndex(models=dash.models)
         dash.commits = CommitLog(repo)
         threading.Thread(target=prompt_loop, args=(dash, dash.prompts, dash.commits), daemon=True).start()
     if not a.no_record:

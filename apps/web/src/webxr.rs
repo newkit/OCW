@@ -1331,7 +1331,7 @@ fn publish(
             "shown": vr.shown,
             "link": vr.link,
             "frame": vr.frame,
-            "title": screen.as_ref().and_then(|s| s.0.view.as_ref()).map(|v| v.title.as_str()),
+            "title": screen.as_ref().and_then(|s| s.0.view.as_ref()).map(|v| v.top.title.as_str()),
             "pictures": screen.as_ref().map(|s| s.0.pictures),
             "frames": screen.as_ref().map(|s| s.0.frames),
         },

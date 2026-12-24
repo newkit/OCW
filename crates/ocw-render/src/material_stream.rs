@@ -723,7 +723,7 @@ mod tests {
 
     /// The shaders read a normal's x and y in both layouts.
     #[test]
-    fn every_material_shader_decodes_normals_with_normal_xy() {
+    fn every_material_shader_reads_normals_through_maps() {
         for (name, src) in [
             ("ground", include_str!("ground.wesl")),
             ("road", include_str!("road.wesl")),
@@ -735,7 +735,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.contains("(normal_array") || l.contains(".normal],"))
             {
-                assert!(l.contains("maps::normal_xy("), "{name}: {l}");
+                assert!(l.contains("maps::lean("), "{name}: {l}");
             }
         }
     }

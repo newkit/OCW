@@ -54,16 +54,18 @@ pub fn hold_offset(track: &dyn Track, state: &RiderState) -> f64 {
     state.lateral_offset - line(track, state.distance)
 }
 
-/// An offset from the riding line `line` clamped so the target stays on
-/// a road `width_m` wide (within [`physics::lateral_limit`]).
-pub fn clamp_offset(offset: f64, line: f64, width_m: f64) -> f64 {
-    let limit = physics::lateral_limit(width_m);
-    (line + offset).clamp(-limit, limit) - line
+/// An offset from the riding line `line` clamped so the target stays
+/// within `limit` ([`physics::road_limit`]).
+pub fn clamp_offset(offset: f64, line: f64, limit: physics::Lateral) -> f64 {
+    limit.clamp(line + offset) - line
 }
 
 /// The surface under a rider: the road's, or grass beside it.
 pub fn surface(track: &dyn Track, state: &RiderState) -> Surface {
-    if state.lateral_offset.abs() <= track.road_width_at(state.distance) / 2.0 {
+    if track
+        .road_span_at(state.distance)
+        .holds(state.lateral_offset)
+    {
         track.surface_at(state.distance)
     } else {
         Surface::Grass
@@ -184,7 +186,7 @@ pub fn tick_here(
     };
     // A wild rider beside the road is not bound by its rules: neither its
     // slow-down before sharp turns nor the U-turn loop's steering.
-    let beside_road = controls.wild && state.lateral_offset.abs() > track.road_width_at(d) / 2.0;
+    let beside_road = controls.wild && !track.road_span_at(d).holds(state.lateral_offset);
     // Wet roads lower the cornering speed (v² ∝ the grip).
     let road_limit = track.speed_limit(d).filter(|_| !beside_road);
     let speed_limit = match &here.air {
@@ -220,9 +222,9 @@ pub fn tick_here(
     }
     physics::step(state, profile, power_w, &env, dt);
     let limit = if controls.wild {
-        physics::WILD_LIMIT_M
+        physics::WILD_LIMIT_M.into()
     } else {
-        physics::lateral_limit(track.road_width_at(state.distance))
+        physics::road_limit(track, state.distance)
     };
     // Through a U-turn loop (and on its run-up) the rider is steered along
     // the centreline, also when leaning: the loop is centred on it and only

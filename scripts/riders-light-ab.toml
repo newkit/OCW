@@ -1,0 +1,36 @@
+# What the light grid's light on riders, bikes and vehicles costs the GPU
+# (spec 4.6.7, realism plan GI4), to a hundredth of a millisecond: one run
+# switches in turn between the grid's light on them and the hemisphere light
+# (`light.grid on | world`; the world around has the grid in both), 4 s each;
+# `scripts/perf_ab.py --set riders-light RUN-FOLDER` compares neighbouring
+# stretches:
+#
+#   mapfile -t at < <(scripts/perf_ab.py --set riders-light --at)
+#   scripts/test-perf.py --scenes scripts/riders-light-ab.toml --app BUILD --runs 1 --seconds 142 \
+#     --size 2560x1440 --uncapped --beside-work --no-pictures "${at[@]}"
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "0", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false", "--no-neighbours"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "time pause", "weather clear", "traffic air off"]
+
+[[scene]]
+name = "ab-riders-town"
+description = "A town with traffic and six riders: Vaduz, the usual ride's view"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "6"]
+cmds = ["traffic road normal"]
+
+[[scene]]
+name = "ab-riders-close"
+description = "The worst case: a rider and vehicles filling much of the picture"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo ahead", "camera.orbit 12 6 4"]
+
+[[scene]]
+name = "ab-vehicle-close"
+description = "The vehicles' worst case (`--set vehicles`): a bus over more than half of the picture"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo bus 5", "camera.orbit 169.2 4.1 24", "camera.aim 11.7 0", "camera.fov 35"]

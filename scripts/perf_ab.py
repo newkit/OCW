@@ -5,9 +5,15 @@ simple bits and no ground detail in turn; this compares neighbouring
 stretches of the run's frames, so that the GPU's clock and other work on the
 machine move both sides alike.
 
-    scripts/perf_ab.py --at            the --at arguments for scripts/test-perf.py
-    scripts/perf_ab.py RUN-FOLDER ...  the medians and differences of runs
-                                       (folders with frames.json)
+    scripts/perf_ab.py [--set NAME] --at   the --at arguments for scripts/test-perf.py
+    scripts/perf_ab.py [--set NAME] RUN-FOLDER ...  the medians and
+                                       differences of runs (folders with
+                                       frames.json)
+
+`--set riders-light` compares riders and vehicles with and without the light
+grid's light instead (realism plan GI4, `scripts/riders-light-ab.toml`);
+`--set vehicles` the vehicles' materials, their flat colours and no vehicles
+at all (realism plan TX30, the same scenes).
 """
 
 import json
@@ -22,6 +28,14 @@ STATES = [
     ("none", ["ground_detail off"]),
 ]
 START_S, STRETCH_S, ROUNDS = 24.0, 4.0, 8
+# Other things to compare: their states and START_S, ROUNDS (the grid is
+# shown some 20 s after the start).
+SETS = {
+    "ground-plants": (STATES, START_S, ROUNDS),
+    "riders-light": ([("grid", ["light.grid on"]), ("hemisphere", ["light.grid world"])], 44.0, 12),
+    "vehicles": ([("full", ["traffic.look full"]), ("plain", ["traffic.look plain"]),
+                  ("none", ["traffic.look none"])], 44.0, 8),
+}
 # Left out after each switch: the chunks are built again.
 SETTLE_S = 1.5
 
@@ -66,6 +80,10 @@ def compare(frames, column="total"):
 
 
 def main(argv):
+    global STATES, START_S, ROUNDS
+    if argv[:1] == ["--set"] and argv[1:2] and argv[1] in SETS:
+        STATES, START_S, ROUNDS = SETS[argv[1]]
+        argv = argv[2:]
     if argv == ["--at"]:
         # (One argument a line: the commands have spaces.)
         print("\n".join(at_args()))

@@ -46,6 +46,42 @@ pub fn lateral_limit(road_width_m: f64) -> f64 {
     (road_width_m / 2.0 - EDGE_MARGIN_M).max(0.0)
 }
 
+/// How far across the road a rider may be: `half` metres either side of
+/// `mid` (m right of the centreline; 0 on a road drawn whole).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lateral {
+    pub mid: f64,
+    pub half: f64,
+}
+
+impl From<f64> for Lateral {
+    fn from(half: f64) -> Self {
+        Self { mid: 0.0, half }
+    }
+}
+
+impl Lateral {
+    pub fn clamp(&self, lateral: f64) -> f64 {
+        lateral.clamp(self.mid - self.half, self.mid + self.half)
+    }
+
+    /// Whether `lateral` is within it (`slack` m beyond allowed).
+    pub fn holds(&self, lateral: f64, slack: f64) -> bool {
+        (lateral - self.mid).abs() <= self.half + slack
+    }
+}
+
+/// The lateral limit on the carriageway drawn at `distance` of `track`:
+/// [`lateral_limit`] inside its edges, which stand off the walls beside it
+/// (spec 4.8.6 *Rule: the wall stands beside the lower road*).
+pub fn road_limit(track: &dyn ocw_world::Track, distance: f64) -> Lateral {
+    let span = track.road_span_at(distance);
+    Lateral {
+        mid: span.mid(),
+        half: lateral_limit(span.width()),
+    }
+}
+
 /// Moves the lateral offset towards `target` by at most
 /// `MAX_LATERAL_SPEED · dt` (steering is smooth, never a jump).
 pub fn steer(current: f64, target: f64, dt: f64) -> f64 {
@@ -153,18 +189,26 @@ const AUTO_LOOKAHEAD_S: f64 = 1.5;
 /// Applies `steering` for one tick: heading, lateral offset and progress
 /// along the road, and the curvature ridden (`turn_curvature`, absolute).
 /// `road_curvature` is the road's at the rider (1/m, positive = right),
-/// `limit` the largest offset either side ([`lateral_limit`], or
-/// [`WILD_LIMIT_M`] in wild mode). Returns whether the rider scrapes along
+/// `limit` how far across the road the rider may be ([`road_limit`], or
+/// [`WILD_LIMIT_M`] either side in wild mode). Returns whether the rider scrapes along
 /// the road edge (never in wild mode).
 pub fn apply_steering(
     state: &mut RiderState,
     steering: Steering,
     road_curvature: f64,
-    limit: f64,
+    limit: impl Into<Lateral>,
     wild: bool,
     dt: f64,
 ) -> bool {
-    steer_band(state, steering, road_curvature, limit, wild, false, dt)
+    steer_band(
+        state,
+        steering,
+        road_curvature,
+        limit.into(),
+        wild,
+        false,
+        dt,
+    )
 }
 
 /// [`apply_steering`] in wild mode on a track a rider may turn round on
@@ -181,7 +225,7 @@ pub fn apply_wild_steering_round(
         state,
         steering,
         road_curvature,
-        WILD_LIMIT_M,
+        WILD_LIMIT_M.into(),
         true,
         true,
         dt,
@@ -192,7 +236,7 @@ fn steer_band(
     state: &mut RiderState,
     steering: Steering,
     road_curvature: f64,
-    limit: f64,
+    limit: Lateral,
     wild: bool,
     round: bool,
     dt: f64,
@@ -208,7 +252,7 @@ fn steer_band(
         // heading to the road, autodrive and the lean do not steer.
         _ if v < 0.0 => road_curvature,
         Steering::Auto(target) => {
-            let error = target.clamp(-limit, limit) - state.lateral_offset;
+            let error = limit.clamp(target) - state.lateral_offset;
             let lookahead = (v * AUTO_LOOKAHEAD_S).max(4.0);
             let wanted = (error / lookahead)
                 .atan()
@@ -265,10 +309,11 @@ fn steer_band(
     };
     state.distance -= v * (1.0 - progress) * dt;
     let mut scraping = false;
-    if state.lateral_offset.abs() >= limit {
+    let across = state.lateral_offset - limit.mid;
+    if across.abs() >= limit.half {
         // At the edge: along it, no further outwards.
-        state.lateral_offset = state.lateral_offset.clamp(-limit, limit);
-        if state.heading * state.lateral_offset > 0.0 {
+        state.lateral_offset = limit.clamp(state.lateral_offset);
+        if state.heading * across > 0.0 {
             state.heading = 0.0;
             // Along the edge, not leaning away from it (the turn was stopped).
             if v > 0.1 {

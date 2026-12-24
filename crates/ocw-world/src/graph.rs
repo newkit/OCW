@@ -244,6 +244,30 @@ pub struct RoadGraph {
     pub boundary_vertices: BTreeSet<VertexId>,
 }
 
+/// The edges at each vertex of a road graph ([`RoadGraph::adjacency`], or
+/// what a caller keeps of it).
+pub trait EdgesOf {
+    fn at(&self, vertex: usize) -> &[usize];
+}
+
+impl EdgesOf for [Vec<usize>] {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.get(vertex).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl EdgesOf for Vec<Vec<usize>> {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.as_slice().at(vertex)
+    }
+}
+
+impl EdgesOf for std::collections::HashMap<usize, Vec<usize>> {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.get(&vertex).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl RoadGraph {
     /// Edge indices touching each vertex.
     pub fn adjacency(&self) -> Vec<Vec<usize>> {

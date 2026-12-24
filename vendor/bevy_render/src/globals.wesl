@@ -11,5 +11,5 @@ struct Globals {
     // WebGL2 structs must be 16 byte aligned.
     _webgl2_padding: f32,
     /// OCW: the app's own values for every view (`globals::SceneGlobals`).
-    scene: array<vec4<f32>, 32>,
+    scene: array<vec4<f32>, 64>,
 };

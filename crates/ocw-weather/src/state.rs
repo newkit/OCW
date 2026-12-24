@@ -382,7 +382,7 @@ impl WeatherState {
         }
         s += &format!(
             ", {:.0} °C, wind {:.0} m/s from {}",
-            self.temperature_c,
+            whole_degrees(self.temperature_c),
             self.wind_mps,
             compass(self.wind_from_deg)
         );
@@ -403,13 +403,35 @@ impl WeatherState {
 
     /// "rain 9 °C" (the HUD line, short).
     pub fn hud(&self) -> String {
-        format!("{} {:.0} °C", self.condition().label(), self.temperature_c)
+        format!(
+            "{} {:.0} °C",
+            self.condition().label(),
+            whole_degrees(self.temperature_c)
+        )
     }
+}
+
+/// A temperature in whole degrees for a text: never "-0".
+pub fn whole_degrees(t_c: f32) -> f32 {
+    t_c.round() + 0.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_text_says_minus_zero_degrees() {
+        for (t, want) in [(-0.4, " 0 °C"), (0.0, " 0 °C"), (-0.6, " -1 °C")] {
+            let w = WeatherState::default().with_temperature(t);
+            assert!(w.hud().ends_with(want), "{}", w.hud());
+            assert!(
+                w.summary().contains(&format!(",{want},")),
+                "{}",
+                w.summary()
+            );
+        }
+    }
     use crate::presets::preset;
 
     /// Easing towards a weather that differs only in its temperature (the

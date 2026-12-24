@@ -98,10 +98,12 @@ def main(argv=None):
     env = dict(os.environ)
     work = tempfile.mkdtemp(prefix="ocw-leak-")
     env.update({"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
+                "OCW_ACTIVITIES_DIR": os.path.join(work, "Activities", "OCW"),
                 "OCW_AUDIO": "off", "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"),
                 "WGPU_BACKEND": "vulkan"})
     os.makedirs(env["OCW_CONFIG_DIR"])
     os.makedirs(env["OCW_DATA_DIR"])
+    os.makedirs(env["OCW_ACTIVITIES_DIR"])
     w, h = a.size.split("x")
     log_path = os.path.join(a.out, "run.log")
     weston = None

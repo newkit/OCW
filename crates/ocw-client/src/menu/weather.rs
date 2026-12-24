@@ -287,7 +287,7 @@ pub fn rows(page: Page, w: &WeatherState) -> Vec<Row> {
                     "{:.0} m/s {}, {:.0} °C",
                     base.wind_mps,
                     ocw_weather::state::compass(base.wind_from_deg),
-                    base.temperature_c
+                    ocw_weather::state::whole_degrees(base.temperature_c)
                 );
                 out.push(open("Wind, temperature", air, Page::WeatherAir));
             }

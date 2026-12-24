@@ -80,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 15 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -oE 'OCW_GC_[A-Z0-9_]+' | sort -u | wc -l)" 15 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
@@ -552,6 +552,18 @@ EOF
   check "$(small --no-slow-link)/$(grep -c '^ocw-ibg-build: left out (no GPU)' "$d/err")" marge/1 "pick small: no pictures without a GPU"
   check "$(small --long)" marge "pick small: no perf runs without a GPU"
   check "$(small --heavy)/$(grep -c '^ocw-ibg-build: left out (16 GB of memory)' "$d/err")" marge/1 "pick small: no world builds with 16 GB"
+  # Two heavy machines (ct5000 takes over from ocw-ibg-build): on equal
+  # jobs the default order puts ct5000 first.
+  for n in ct5000 ocw-ibg-build; do
+    printf '[[machine]]\nname = "%s"\nos = "linux"\nhost = "x.invalid"\nheavy = true\n' "$n"
+  done >"$d/machines.toml"
+  python3 -c '
+import json
+q = {"used": 0, "waiting": 0, "total": 2}
+ns = ("marge", "leela", "ct5000", "ocw-ibg-build", "paris")
+print(json.dumps({"machines": [{"name": n, "online": True, "enabled": True, "queue": q} for n in ns]}))
+' >"$d/api/status"
+  check "$(P --heavy)/$(P --long)" ct5000/ct5000 "pick heavy: ct5000 before ocw-ibg-build on equal jobs"
   status 100 0 10 0 80 0
   warn() { python3 scripts/disk_room.py warn "$1" 2>&1; }
   check "$(warn leela | grep -c "^remote.sh: warning: leela's disk is low (10 GB free")" 1 "disk warning: a low machine"
