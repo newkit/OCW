@@ -8483,6 +8483,72 @@ mod auth_tests {
         assert_eq!(s.session().rider_profile(rider).unwrap(), before);
     }
 
+    /// The self-tinting lens (spec 14 Phase 4, 4C): refused without the
+    /// purchase – the others see the owned glasses in the fixed smoke the
+    /// look carries –, worn once it is owned, on any pair.
+    #[test]
+    fn the_self_tinting_lens_is_worn_only_when_owned() {
+        const PAIR: &str = "glasses.casual.mid";
+        const LENS: &str = ocw_core::glasses::SELF_TINTING_PART;
+        let garages = std::sync::Arc::new(FakeGarages::default());
+        garages.owned.lock().unwrap().insert(
+            "acc_42".into(),
+            Owned {
+                parts: [PAIR.to_string()].into(),
+                profiles: ["road".to_string()].into(),
+            },
+        );
+        let mut s = GameServer::new(
+            Route::test_loop(),
+            ServerConfig {
+                auth: Some(verifier()),
+                ownership: Some(Ownership(garages.clone())),
+                ..ServerConfig::default()
+            },
+        );
+        let (signed, _) = join(&mut s, Some(token(600, |_| {})));
+        let rider = s.riders[&signed];
+        let send = |s: &mut GameServer, parts: &[&str]| {
+            let look = ocw_core::RiderLook {
+                character: ocw_core::glasses::sent(Default::default(), parts),
+                ..Default::default()
+            };
+            let change = encode(&client_message(C::BikeChange(v1::BikeChange {
+                bike_id: "b".into(),
+                bike_profile: "road".into(),
+                look: Some(look.into()),
+                parts: parts.iter().map(|p| p.to_string()).collect(),
+                damage: None,
+            })));
+            s.handle(signed, &change);
+            let worn = s
+                .session()
+                .rider_build(rider)
+                .map(|b| b.parts.clone())
+                .unwrap_or_default();
+            (worn, s.session().look(rider).unwrap().character.lens)
+        };
+        let before = s.session().rider_profile(rider).unwrap();
+        let smoke = Some(ocw_core::glasses::SELF_TINTING_FIXED);
+        let (worn, lens) = send(&mut s, &[PAIR, LENS]);
+        assert!(!worn.iter().any(|p| p == LENS), "refused: {worn:?}");
+        assert_eq!(lens, smoke, "the fixed smoke instead");
+        garages
+            .owned
+            .lock()
+            .unwrap()
+            .get_mut("acc_42")
+            .unwrap()
+            .parts
+            .insert(LENS.into());
+        for parts in [vec![PAIR, LENS], vec![LENS]] {
+            let (mut worn, _) = send(&mut s, &parts);
+            worn.sort();
+            assert_eq!(worn, parts, "owned: on the pair and on the free ones");
+        }
+        assert_eq!(s.session().rider_profile(rider).unwrap(), before);
+    }
+
     /// A server with a credit key (spec 14 Phase 4, 4O Q19): a signed-in
     /// rider's ride goes to the credit sink when they leave – the work of
     /// real power, not that of virtual power, never an anonymous rider's.

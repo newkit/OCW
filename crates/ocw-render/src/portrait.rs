@@ -345,6 +345,7 @@ fn start_job(world: &mut World, req: PortraitRequest) {
                     layer(),
                     scale,
                     Some(&pose),
+                    crate::gear::LensTint::Level(crate::workshop::ROOM_TINT),
                     &mut meshes,
                     mesh_cache,
                     &mut materials,

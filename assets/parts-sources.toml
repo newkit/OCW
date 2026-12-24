@@ -927,6 +927,20 @@ refs = [
   { product = "Wildcat", brand = "Smith", eur = 210.00, kind = "R", via = "brand" },
 ]
 
+# The self-tinting lens (4C *Cycling glasses*): what the same pair costs
+# more with a photochromic lens than with a standard one, both prices from
+# the same shop (the Rydon's two: see its note). No links here either.
+[[source]]
+key = "apparel.lens.photochromic"
+checked = 2026-12-24
+refs = [
+  { product = "Hypercraft (surcharge)", brand = "100%", eur = 20.00, kind = "R", via = "brand", note = "179.90 against 159.90 EUR" },
+  { product = "Sutro Lite (surcharge)", brand = "Oakley", eur = 28.00, kind = "R", via = "BD", note = "225 against 197 EUR" },
+  { product = "Demos (surcharge)", brand = "KOO", eur = 30.00, kind = "R*", via = "Bobshop", note = "199.95 against 169.95 EUR" },
+  { product = "Radar EV Path (surcharge)", brand = "Oakley", eur = 40.00, kind = "R", via = "BD", note = "262 against 222 EUR" },
+  { product = "Rydon (surcharge)", brand = "Rudy Project", eur = 54.95, kind = "R*", via = "Rose", note = "204.90 EUR there against 149.95 EUR at Bobshop" },
+]
+
 # Typical weights (helmets size M, shoes pair EU 42):
 # weight apparel.jersey.thermal = 300 g – road.cc measured 285 g for the Gore C5 Thermo (size M)
 # weight apparel.jersey.aero = 120 g – typical for lightweight race jerseys (100–140 g), estimate

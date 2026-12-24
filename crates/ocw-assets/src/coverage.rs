@@ -377,12 +377,13 @@ pub fn rider_categories() -> Vec<&'static str> {
     out
 }
 
-/// The button of a rider category ([`rider_categories`], the fringe and
-/// eyeliner included): its [`crate::workshop::RIDER_SPOTS`] name.
+/// The button of a rider category ([`rider_categories`], the fringe,
+/// eyeliner and lens included): its [`crate::workshop::RIDER_SPOTS`] name.
 pub fn rider_button(category: &str) -> &str {
     match category {
         "fringe" => "hair",
         "eyeliner" => "face",
+        "lens" => "glasses",
         c => c,
     }
 }
@@ -445,8 +446,10 @@ pub fn rider_entries() -> Vec<Entry> {
                         let (col, gap) = resolve(v.nodes, near, low);
                         let vis = rider::visible(&base_char, &[v.id]);
                         used.extend(vis.iter().copied());
-                        let change =
-                            (vis == base_vis).then(|| format!("{}: no visible change", v.id));
+                        // (The self-tinting lens, 4C, changes the lens'
+                        // paint, not the nodes: `ocw-render`'s gear tests.)
+                        let change = (vis == base_vis && slot != Slot::Lens)
+                            .then(|| format!("{}: no visible change", v.id));
                         (format!("{} → {col}", v.id), gap, change)
                     }
                 }

@@ -24,7 +24,7 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, fog, lights},
     view_transformations::{frag_coord_to_ndc, position_ndc_to_view, direction_view_to_world},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
@@ -97,6 +97,7 @@ const KIND_PLASTIC: u32 = 9u;
 const KIND_PAD: u32 = 10u;
 const KIND_FLAKE: u32 = 11u;
 const KIND_HAIR: u32 = 12u;
+const KIND_LENS: u32 = 13u;
 // The hair's flow coordinate: the vertex colour's blue × this (m; Rust
 // twin: ocw_assets::hair::FLOW_SPAN).
 const HAIR_FLOW_SPAN: f32 = 0.5;
@@ -1000,6 +1001,43 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     return out;
 }
 
+// What a lens (KIND_LENS) sees in direction r (world): outdoors the sky
+// from the horizon's colour (the scene's fog: day, dusk, cloud and night as
+// they are) up to a deeper zenith, a ridge of hills, the ground and the
+// sun's glow; in a tunnel (sky 0) dark walls under a row of lamps; without
+// fog (the workshop, the pictures) a room with two bright windows. In
+// displayed units. No texture and no pass: a few sines per pixel of a lens.
+fn lens_world(r: vec3<f32>, sky: f32) -> vec3<f32> {
+    let round = atan2(r.z, r.x);
+@if(DISTANCE_FOG) {
+    let horizon = fog.base_color.rgb;
+    // A clear day's horizon is bluish: a blue zenith; under cloud a grey one.
+    let blue = clamp((horizon.b - horizon.r) / max(horizon.b, 0.001) * 3.0, 0.0, 1.0);
+    let zenith = horizon * mix(vec3<f32>(0.72), vec3<f32>(0.3, 0.5, 0.92), blue);
+    var c = mix(horizon * 1.1, zenith, smoothstep(0.0, 0.75, r.y));
+    let sun = lights.directional_lights[0].direction_to_light;
+    let light = lights.directional_lights[0].color.rgb * view.exposure;
+    c += min(light, vec3<f32>(2.0)) * 0.6 * pow(max(dot(r, sun), 0.0), 40.0);
+    let ridge = 0.05 + 0.035 * sin(round * 3.0 + 0.6) + 0.02 * sin(round * 7.0);
+    let ground = horizon * mix(vec3<f32>(0.2, 0.23, 0.15), vec3<f32>(0.3, 0.29, 0.27), smoothstep(0.05, 0.6, -r.y));
+    let hills = horizon * vec3<f32>(0.26, 0.32, 0.3);
+    c = mix(hills, c, smoothstep(ridge - 0.015, ridge + 0.015, r.y));
+    c = mix(ground, c, smoothstep(-0.03, 0.0, r.y));
+    let lamp = smoothstep(0.80, 0.9, r.y) * smoothstep(0.2, 0.5, abs(sin(r.z * 9.0)));
+    let tunnel = vec3<f32>(0.035, 0.033, 0.03) * (1.0 + r.y) + vec3<f32>(0.5, 0.42, 0.3) * lamp;
+    return mix(tunnel, c, sky);
+}
+@else {
+    var c = mix(vec3<f32>(0.05, 0.045, 0.04), vec3<f32>(0.17, 0.17, 0.18), smoothstep(-0.4, 0.5, r.y));
+    // Windows at two sides, each with its cross bar.
+    let across = sin(round * 2.0 + 0.8);
+    let pane = smoothstep(0.55, 0.62, across) * smoothstep(0.08, 0.13, r.y) * (1.0 - smoothstep(0.56, 0.62, r.y));
+    let bar = smoothstep(0.008, 0.022, abs(r.y - 0.34));
+    c = mix(c, vec3<f32>(0.85, 0.9, 1.0), pane * bar);
+    return c;
+}
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -1290,7 +1328,7 @@ fn fragment(
     } else if hair_flow {
         dhx = hair_dh.x;
         dhy = hair_dh.y;
-    } else if kind != KIND_PLAIN && kind != KIND_PAINT && kind != KIND_PLASTIC && fade > 0.0 {
+    } else if kind != KIND_PLAIN && kind != KIND_PAINT && kind != KIND_PLASTIC && kind != KIND_LENS && fade > 0.0 {
         let h0 = detail_height(kind, p, size, strength);
         dhx = (detail_height(kind, p + f.l1, size, strength) - h0) * fade;
         dhy = (detail_height(kind, p + f.l2, size, strength) - h0) * fade;
@@ -1352,8 +1390,24 @@ fn fragment(
     pbr_input.material.perceptual_roughness = clamp(rough, 0.04, 1.0);
     pbr_input.N = n;
 
+    // The self-tinting lens' picture: the rider's right half clear.
+    if kind == KIND_LENS && look.second.y > 0.5 && p.x > 0.0 {
+        pbr_input.material.base_color = look.third;
+    }
+
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    if kind == KIND_LENS {
+        // Over the eyes seen through the tint: what the lens mirrors, more
+        // of it at a grazing angle. A reflection covers what is behind it.
+        let nv = clamp(dot(n, pbr_input.V), 0.0, 1.0);
+        let r = reflect(-pbr_input.V, n);
+        let share = look.first.a + (1.0 - look.first.a) * pow(1.0 - nv, 5.0);
+        let mirror = lens_world(r, look.second.x) * mix(vec3<f32>(1.0), look.first.rgb, 1.0 - pow(1.0 - nv, 5.0));
+        let a = out.color.a * (1.0 - share);
+        let cover = max(a + share, 0.001);
+        out.color = vec4<f32>((out.color.rgb * a + mirror * share) / cover, cover);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
