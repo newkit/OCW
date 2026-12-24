@@ -70,8 +70,8 @@ const BROWSER_FILL_MS: f32 = 3.0;
 const BROWSER_COVER_MS: f32 = 8.0;
 /// Probes per frame in runs with a fixed step (pictures and videos: the
 /// same on every machine), about what the thread does in the time of one at
-/// 60 a second.
-const STEPPED_PROBES: usize = 48;
+/// 25 a second.
+const STEPPED_PROBES: usize = 96;
 /// The light goes back to the hemisphere's in this time before the grid
 /// starts anew in another package (s).
 const LEAVE_S: f32 = 1.0;
@@ -361,6 +361,8 @@ pub struct GridLight {
     shown: Option<Shown>,
     /// The start's cover hides the picture ([`GridLight::cover`]).
     covered: bool,
+    /// A picture waits for the light ([`GridLight::hurry`]).
+    hurried: bool,
     /// This platform, level and world are drawn with the grid.
     wanted: bool,
     /// Seconds since the last order.
@@ -384,6 +386,7 @@ impl Default for GridLight {
             shape: None,
             shown: None,
             covered: false,
+            hurried: false,
             wanted: false,
             waited: 0.0,
             sent: 0,
@@ -400,6 +403,7 @@ impl GridLight {
             strength: self.strength,
             supported: self.supported,
             covered: self.covered,
+            hurried: self.hurried,
             scene: self.scene,
             sent: self.sent,
             ..Self::default()
@@ -424,6 +428,12 @@ impl GridLight {
     /// longer then.
     pub fn cover(&mut self, covered: bool) {
         self.covered = covered;
+    }
+
+    /// Whether an automated run's picture waits for the light: it is
+    /// measured without regard to the frame rate then.
+    pub fn hurry(&mut self, hurried: bool) {
+        self.hurried = hurried;
     }
 
     /// A line about it (`light.grid`).
@@ -642,10 +652,11 @@ fn drive(
             let seen = grid.shown.as_ref().is_some_and(|s| s.mix > 0.0);
             let ms = match (runner.threaded(), ready) {
                 // (As long as a slow frame of software drawing.)
-                (true, false) if grid.covered || !seen => {
+                (true, false) if grid.covered || grid.hurried || !seen => {
                     (dt * 900.0).clamp(FILL_MS, 10.0 * FILL_MS)
                 }
                 (true, _) => (grid.waited * 1000.0 * THREAD_SHARE).min(THREAD_MS),
+                (false, false) if grid.hurried => FILL_MS,
                 (false, _) if grid.covered => BROWSER_COVER_MS,
                 (false, true) => BROWSER_MS,
                 // (A tenth of a slow frame: software drawing gets there

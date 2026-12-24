@@ -80,7 +80,10 @@ impl PictureGate {
     }
 }
 
-fn tick(mut gate: ResMut<PictureGate>, grid: Option<Res<GridLight>>, time: Res<Time<Real>>) {
+fn tick(mut gate: ResMut<PictureGate>, mut grid: Option<ResMut<GridLight>>, time: Res<Time<Real>>) {
+    if let Some(grid) = &mut grid {
+        grid.hurry(gate.holds());
+    }
     let ready = grid.as_deref().is_none_or(GridLight::in_pictures);
     match gate.frame(ready, time.delta_secs_f64()) {
         Said::Nothing => {}
