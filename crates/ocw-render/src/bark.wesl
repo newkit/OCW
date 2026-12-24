@@ -36,13 +36,14 @@ fn layer_of(uv: vec2<f32>) -> u32 {
 }
 
 // How light the bark `layer` is at `along` pictures (a birch's trunk starts
-// at the ground), `light` the picture against its mean: the dark foot ends
-// in a ragged edge that follows the picture.
+// at the ground or, on a slope, up to 1 m in it), `light` the picture
+// against its mean: the dark foot ends in a ragged edge that follows the
+// picture.
 fn foot(layer: u32, along: f32, light: f32) -> f32 {
     if layer != BIRCH {
         return 1.0;
     }
-    return mix(0.22, 1.0, smoothstep(0.15, 0.85, along + (light - 1.0) * 0.6));
+    return mix(0.22, 1.0, smoothstep(0.4, 1.7, along + (light - 1.0) * 0.8));
 }
 
 // The normal `n` with the relief `xy` of a picture whose coordinates change

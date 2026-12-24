@@ -219,7 +219,7 @@ fn a_birch_is_dark_at_the_foot_only() {
     for (p, uv) in m.positions.iter().zip(&m.uvs) {
         if let Some((_, _, along)) = decode(uv[1]) {
             let height = p[1] - a.base.y;
-            assert_eq!(along < 0.9, height < 0.9, "{along} at {height} m");
+            assert_eq!(along < 1.9, height < 1.9, "{along} at {height} m");
             feet += usize::from(along == 0.0);
         }
     }

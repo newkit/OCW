@@ -24,7 +24,7 @@ description = "Black Forest near the Mummelsee: the trunk of a Norway spruce fro
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
 at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:08", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:08", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -48,7 +48,7 @@ description = "Black Forest near the Mummelsee: the trunk of a beech from 6 m, a
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
 at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -72,7 +72,7 @@ description = "Black Forest near the Mummelsee: the trunk of a birch from 6 m, w
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18520,-74403"]
 at = ["5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:47", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:47", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -96,7 +96,7 @@ description = "Black Forest near the Mummelsee: the trunk of a Scots pine from 6
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18298,-75060"]
 at = ["5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:58", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:58", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/scots-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/scots-pine.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -120,7 +120,7 @@ description = "Black Forest near the Mummelsee: the trunk of a larch from 6 m, a
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18137,-74861"]
 at = ["5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:53", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:53", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/larch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/larch.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -144,7 +144,7 @@ description = "Baden-Baden: the trunk of an oak from 6 m, a rider beside it"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20922,-93248"]
 at = ["5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 14:22", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:22", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/oak-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/oak.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -168,7 +168,7 @@ description = "Tenerife, the wood above La Orotava: the trunk of a Canary pine f
 world = "tenerife"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3215,7857"]
 at = ["5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 13:56", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:56", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/canary-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/canary-pine.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -192,7 +192,7 @@ description = "Tenerife: the trunk of a date palm from 6 m, a rider beside it"
 world = "tenerife"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-7016,-10488"]
 at = ["5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:57", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:57", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/date-palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/date-palm.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -216,7 +216,7 @@ description = "Tenerife: the trunk of a slender palm from 6 m, a rider beside it
 world = "tenerife"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-4064,-10848"]
 at = ["5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 11:51", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 11:51", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/palm.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -240,7 +240,7 @@ description = "Black Forest near the Mummelsee: the same beech in the rain"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
 at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-wet.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -264,7 +264,7 @@ description = "Black Forest near the Mummelsee: the same spruce in January, snow
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
 at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:08", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:08", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce-snow.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -288,7 +288,7 @@ description = "Black Forest near the Mummelsee: the beech's limbs from below, in
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
 at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2027-01-20 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-limbs-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-limbs.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -312,7 +312,7 @@ description = "Baden-Baden: a road with a row of trees (lime, maple, oak, beech)
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20960,-93212"]
 at = ["5=camera.path key 20973.0 163.3 -93190.5 326 4", "5=camera.path key 20973.0 163.3 -93190.5 326 4", "6=camera.path play --seconds 100000", "4=time 2026-06-15 10:45", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 10:45", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenue-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenue.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -336,7 +336,7 @@ description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
 at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -360,7 +360,7 @@ description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest roa
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
 at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-wet.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -384,7 +384,7 @@ description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest roa
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
 at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-snow.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -408,7 +408,7 @@ description = "Black Forest, Baden-Baden – Mummelsee km 9: single trees and th
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
 at = ["2=teleport 9", "3=camera.orbit 20 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/road-far-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/road-far.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -432,7 +432,7 @@ description = "Tenerife, the wood above La Orotava: Canary pines from 20 to 400 
 world = "tenerife"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3214,7865"]
 at = ["5=camera.path key -3214.3 1778.3 7865.3 354 -3", "5=camera.path key -3214.3 1778.3 7865.3 354 -3", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:30", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:30", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/wood-far-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/wood-far.png"]
-shot = 31
+shot = 36
 riders = """
 active = "Eli Grinder"
 

@@ -78,7 +78,7 @@ pub const SIZES_M: [f32; BARK_IDS.len()] = [1.2, 1.4, 2.0, 1.4, 1.2, 1.1, 2.0, 1
 
 /// The birch (index in [`BARK_IDS`]): dark and rough at the foot, which no
 /// repeating picture can show. Its trunks start their picture at the ground,
-/// every other piece of birch wood at least one picture up.
+/// every other piece of birch wood at least two pictures up.
 pub const FOOT_LAYER: usize = 4;
 
 /// The bark of a species (index in [`BARK_IDS`]), as `assets/plants.toml`
@@ -185,7 +185,7 @@ impl Wrap {
         let around = repeats(radius_m, self.size_m);
         let up = match (self.layer == FOOT_LAYER, stands) {
             (true, true) => 0.0,
-            (true, false) => 1.0 + start(self.start.y),
+            (true, false) => 2.0 + start(self.start.y),
             _ => start(self.start.y),
         };
         Piece {
