@@ -55,7 +55,7 @@ fn own(at: [f32; 2], k: u64) -> f32 {
 /// The wood of the fence that begins at `at`: between fresh brown and the
 /// silver grey of old wood.
 pub(super) fn fence_wood(at: [f32; 2]) -> [f32; 3] {
-    let old = 0.2 + 0.55 * own(at, 31);
+    let old = 0.4 + 0.55 * own(at, 31);
     mix3(lin3(0.45, 0.33, 0.22), lin3(0.50, 0.46, 0.40), old)
 }
 

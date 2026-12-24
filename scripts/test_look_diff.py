@@ -315,6 +315,13 @@ class ShotList(unittest.TestCase):
         self.assertIn("active = ", night["riders"])
         args = rs.app_args(night, None)
         self.assertIn("--at", args)
+        # A place in metres (`start`) or in degrees (`start_at`).
+        data = ls.load()
+        self.assertIn("--start", by["bf-noon"]["args"])
+        place = {k: v for k, v in data["region"][0].items() if k != "start"}
+        scene = ls.scene_for(data, {**place, "start_at": "47.1,9.5"}, data["preset"][0], "x")
+        self.assertNotIn("--start", scene["args"])
+        self.assertEqual(scene["args"][scene["args"].index("--start-at") + 1], "47.1,9.5")
         self.assertEqual(by["ride-bf"]["kinds"], ["video"])
 
     def test_noise_overrides_and_the_label_mask(self):

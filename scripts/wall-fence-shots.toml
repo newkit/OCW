@@ -4,6 +4,8 @@
 # close by at riding distance, in the regions' materials, one wet, one in
 # snow, one at dusk, and a ride past a wall for the flash check.
 #
+# `start_at` is a place in degrees (the finder's), `start` one in metres.
+#
 #   scripts/test-look.sh --shots scripts/wall-fence-shots.toml --base REF --head REF
 
 [render]
@@ -48,7 +50,7 @@ presets = ["noon"]
 name = "wall-tenerife"
 title = "Tenerife: a low mapped wall of dry stone beside a lane"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
-start = "28.36377,-16.84299"
+start_at = "28.36377,-16.84299"
 date = "2026-06-15"
 camera = "150 6 8"
 presets = ["noon", "rain"]
@@ -57,7 +59,7 @@ presets = ["noon", "rain"]
 name = "wall-blackforest"
 title = "Black Forest north: a mapped stone wall beside a road"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.69640,8.17207"
+start_at = "48.69640,8.17207"
 date = "2026-06-15"
 camera = "150 6 8"
 presets = ["noon"]
@@ -78,7 +80,7 @@ presets = ["noon", "rain"]
 name = "fence-blackforest"
 title = "Black Forest north: a wooden fence along a street"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.79768,8.29758"
+start_at = "48.79768,8.29758"
 date = "2026-06-15"
 camera = "150 6 7"
 presets = ["noon"]
@@ -89,7 +91,7 @@ presets = ["noon"]
 name = "hedge-blackforest"
 title = "Black Forest north: a hedge along a residential street"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.78623,8.20603"
+start_at = "48.78623,8.20603"
 date = "2026-06-15"
 camera = "150 6 8"
 presets = ["noon"]
@@ -98,7 +100,7 @@ presets = ["noon"]
 name = "hedge-winter"
 title = "Black Forest north: the hedge in January"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.78623,8.20603"
+start_at = "48.78623,8.20603"
 date = "2026-01-15"
 camera = "150 6 8"
 presets = ["noon"]
@@ -109,7 +111,7 @@ presets = ["noon"]
 name = "rail-blackforest"
 title = "Black Forest north: a guard rail beside a road in the hills"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.70945,8.32717"
+start_at = "48.70945,8.32717"
 date = "2026-06-15"
 camera = "150 6 8"
 presets = ["noon"]
@@ -118,7 +120,7 @@ presets = ["noon"]
 name = "rail-winter"
 title = "Black Forest north: the guard rail in snow"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "48.70945,8.32717"
+start_at = "48.70945,8.32717"
 date = "2026-01-15"
 camera = "150 6 8"
 presets = ["snow"]
