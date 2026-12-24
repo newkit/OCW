@@ -104,7 +104,7 @@ fn drawn(app: &mut App) -> HashMap<Chunk, usize> {
         &InheritedVisibility,
     )>();
     for (g, l, mesh, v) in q.iter(w) {
-        if g.transform_point(l.centre).distance(eye) <= l.show_m {
+        if g.translation().distance(eye) <= l.show_m {
             let kind = if l.far { "far plants" } else { "near plants" };
             add(at(kind, g.translation()), usize::from(mesh && v.get()));
         }

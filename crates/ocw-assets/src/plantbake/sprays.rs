@@ -1,7 +1,7 @@
 //! Leaf and needle sheets: sprays put together from photographed twigs
 //! and leaves, and the closed crown patterns made of many sprays.
 
-use super::canvas::{A, Img, Rng, Sprite, Stamp, Texel};
+use super::canvas::{A, Img, Rng, Sprite, Stamp, Texel, fbm, hash};
 use crate::plants::SHEET_CELLS;
 
 /// Texels of a sheet as it is put together (shrunk afterwards).
@@ -10,7 +10,7 @@ pub const SHEET_PX: usize = 2048;
 const MARGIN: f64 = 0.02;
 /// Mean of the neutral pictures (linear): room for the bright leaves
 /// above it, and fine enough steps below.
-pub const NEUTRAL: f32 = 0.30;
+pub const NEUTRAL: f32 = crate::plants::PATTERN_LIGHT;
 /// How much of the leaves' own colour differences stays in the neutral
 /// picture: a brown twig is to stay darker, not to turn purple on an
 /// autumn crown.
@@ -446,6 +446,92 @@ pub fn crown(sprays: &Img, from_m: f64, size_m: f64, turn_deg: f64, seed: u64) -
         }
     }
     // No bright and dark patches that show how it repeats.
+    super::bark::flatten(&mut out, 0.9);
+    neutral(&mut out);
+    out
+}
+
+/// Leaflets of a palm frond on each side of its rib and metre.
+const LEAFLETS_PER_M: f64 = 28.0;
+
+/// A palm frond from above, `size_m` wide: the rib up the middle, narrow
+/// folded leaflets slanting forward on both sides, dark between them. It
+/// tiles along the rib (and across, where a frond never gets).
+pub fn palm_frond(px: usize, size_m: f64, seed: u64) -> Img {
+    let count = (LEAFLETS_PER_M * size_m).round() as i64;
+    let node = size_m / count as f64;
+    let deep = f64::from(NEUTRAL) * 0.16;
+    let mut out = Img::new(px, px);
+    for py in 0..px {
+        // Along the rib, towards the tip.
+        let along = size_m - (py as f64 + 0.5) / px as f64 * size_m;
+        for ix in 0..px {
+            let x = (ix as f64 + 0.5) / px as f64 * size_m - size_m / 2.0;
+            let (side, d) = (if x < 0.0 { 0i64 } else { 1 }, x.abs());
+            let (mut light, mut n, mut rough) = (deep, [0.0f64; 2], 0.9f64);
+            // The lower leaflets first, then the upper ones over them.
+            for (layer, shade, wide) in [(0u64, 0.50, 0.021), (1, 1.0, 0.017)] {
+                let id = |k: i64, s: u64| hash(k.rem_euclid(count), side, seed + 10 * layer + s);
+                // The leaflet whose middle line is nearest.
+                let mut best = (f64::MAX, 0i64, 0.0, 0.0);
+                let first = ((along - 0.75 * d) / node).round() as i64;
+                for k in first - 4..=first + 4 {
+                    let slant = 0.75 + 0.22 * (id(k, 1) - 0.5);
+                    let bend = 0.35 * (id(k, 2) - 0.5) * d * d / size_m;
+                    let foot = (k as f64 + 0.5 * layer as f64 + 0.3 * (id(k, 3) - 0.5)) * node;
+                    let off = along - foot - slant * d - bend;
+                    // Across the leaflet, and its half width there: pointed.
+                    let q = off / (1.0 + slant * slant).sqrt();
+                    let long = 0.62 * size_m * (0.85 + 0.3 * id(k, 4));
+                    let half = wide * 0.5 * (1.0 - (d / long).powi(3)).max(0.0);
+                    let half = half * (0.45 + 0.55 * (d / 0.06).min(1.0));
+                    if q.abs() < half && q.abs() / half < best.0 {
+                        best = (q.abs() / half, k, q / half, slant);
+                    }
+                }
+                let (edge, k, q, slant) = best;
+                if edge > 1.0 {
+                    // Shade of the leaflets above on what lies below.
+                    if layer == 1 {
+                        light *= 0.8;
+                    }
+                    continue;
+                }
+                let fine = fbm(ix as f64 / px as f64, along / size_m, (180, 24), seed + 40) - 0.5;
+                let fold = 1.0 - 0.30 * f64::from(u8::from(q < 0.0));
+                light = f64::from(NEUTRAL)
+                    * shade
+                    * (1.25 + 0.5 * (id(k, 5) - 0.5) + 0.5 * fine)
+                    * fold
+                    * (1.0 - 0.25 * edge.powi(4));
+                // Folded along its middle: the halves lean apart.
+                let lean = if q < 0.0 { -0.42 } else { 0.42 };
+                let l = (1.0 + slant * slant).sqrt();
+                let sign = if side == 0 { 1.0 } else { -1.0 };
+                n = [sign * lean * slant / l, lean / l];
+                rough = 0.72;
+            }
+            let rib = 0.011;
+            if d < rib {
+                let q = x / rib;
+                light = f64::from(NEUTRAL) * 1.35 * (1.0 - 0.35 * q * q);
+                n = [0.6 * q, 0.0];
+                rough = 0.7;
+            }
+            let nz = (1.0 - n[0] * n[0] - n[1] * n[1]).max(0.0).sqrt();
+            let l = light as f32;
+            out.px[py * px + ix] = [
+                l,
+                l,
+                l,
+                1.0,
+                n[0] as f32,
+                n[1] as f32,
+                nz as f32,
+                rough as f32,
+            ];
+        }
+    }
     super::bark::flatten(&mut out, 0.9);
     neutral(&mut out);
     out

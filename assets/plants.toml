@@ -241,6 +241,17 @@ size_m = 2.6
 mean = [0.2998, 0.2998, 0.2998]
 recipe = { make = "crown", seed = 51, of = "leaves_spruce", turn = 28.0 }
 
+[[plant]]
+id = "crown_palm"
+name = "Palm frond pattern"
+kind = "pattern"
+size_m = 1.15
+# As wide as a date palm's frond in the app: leaflets of 55 cm, one every
+# 3.6 cm on each side of the rib.
+mean = [0.3, 0.3, 0.3]
+recipe = { make = "palm_frond", seed = 61 }
+own_work = "ocw-assets plants bake, version 1"
+
 # The texture arrays the app loads as one.
 [[pack]]
 id = "bark"
@@ -254,4 +265,6 @@ plants = ["leaves_spruce", "leaves_beech"]
 
 [[pack]]
 id = "crowns"
-plants = ["crown_leaf", "crown_needle"]
+# In the order of the renderer's layers (`CROWN_IDS`).
+shipped = true
+plants = ["crown_leaf", "crown_needle", "crown_palm"]

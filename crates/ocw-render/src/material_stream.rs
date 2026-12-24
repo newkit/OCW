@@ -7,9 +7,10 @@
 //! - **Which:** the format family the GPU reads
 //!   ([`Family::choose`] from Bevy's `CompressedImageFormats`), in the
 //!   sizes of the device's [`Tier`]; only the packs this place needs – the
-//!   ground set of the worlds ridden, the roads, the houses, the gear.
+//!   ground set of the worlds ridden, the roads, the trees' crowns where the
+//!   quality level draws their patterns, the houses, the gear.
 //! - **When:** from [`MaterialStream::riding`] on, nearest to the rider's
-//!   eye first (road, ground, houses, gear), one request at a time, one
+//!   eye first (road, ground, crowns, houses, gear), one request at a time, one
 //!   upload a frame.
 //! - **Under a phone's graphics memory limit** ([`TextureRoom`]): they load
 //!   only when all of them fit below it with [`ROOM_MARGIN`] to spare, and
@@ -28,11 +29,11 @@ use bevy::image::CompressedImageFormats;
 use bevy::prelude::*;
 use ocw_assets::materials::{MaterialManifest, SHIPPED, UNKNOWN_MEAN};
 use ocw_assets::web_set::{
-    BUILDING_PACK, Family, GEAR_PACK, Map, Pack, ROAD_PACK, Tier, WebFile, WebIndex, ground_pack,
-    packs, read_pack,
+    BUILDING_PACK, CROWN_PACK, Family, GEAR_PACK, Map, Pack, ROAD_PACK, Tier, WebFile, WebIndex,
+    crown_pack, ground_pack, packs, read_pack,
 };
 
-use crate::materials::{ANISOTROPY, Maps, MaterialLibrary, pack_image};
+use crate::materials::{ANISOTROPY, MaterialLibrary, pack_image};
 use crate::package::PackageWorld;
 
 /// Anisotropic filtering of a phone's textures (each step costs samples).
@@ -151,6 +152,7 @@ impl MaterialStream {
         let manifest = MaterialManifest::parse(SHIPPED).map_err(|e| e.join("; "))?;
         self.family = Some(family);
         self.all = packs(&manifest);
+        self.all.push(crown_pack());
         MaterialLibrary::look_only(&manifest, |m| m.mean.unwrap_or(UNKNOWN_MEAN))
     }
 
@@ -202,6 +204,12 @@ impl MaterialStream {
             s.push_str(&format!("; stopped: {why}"));
         }
         s
+    }
+
+    /// The maps `pack` has.
+    fn maps(&self, pack: &str) -> &'static [Map] {
+        let known = self.all.iter().find(|p| p.id == pack);
+        known.map_or(&Map::ALL, Pack::maps)
     }
 
     /// The next thing to fetch for the packs `wanted` (most visible first),
@@ -256,7 +264,7 @@ impl MaterialStream {
             if l.is_some_and(|l| l.done || l.failed) {
                 continue;
             }
-            for map in Map::ALL {
+            for map in self.maps(p).iter().copied() {
                 let here = l.is_some_and(|l| match map {
                     Map::Albedo => l.albedo.is_some(),
                     Map::Normal => l.normal.is_some(),
@@ -270,12 +278,12 @@ impl MaterialStream {
         sum
     }
 
-    /// Takes an answer; a pack whose two textures are here is returned.
+    /// Takes an answer; a pack whose textures are here is returned.
     fn answer(
         &mut self,
         (request, answer): Answer,
         images: &mut Assets<Image>,
-    ) -> Option<(String, Maps)> {
+    ) -> Option<(String, Handle<Image>, Option<Handle<Image>>)> {
         // (An answer to a question of before a stop is let go.)
         if self.asked.as_ref() != Some(&request) || self.stopped.is_some() {
             self.asked = None;
@@ -307,6 +315,7 @@ impl MaterialStream {
             .find(|p| p.id == f.pack)
             .map(|p| p.materials.clone())
             .unwrap_or_default();
+        let both = self.maps(&f.pack).contains(&Map::Normal);
         let l = self.loading.entry(f.pack.clone()).or_default();
         match answer.and_then(|b| read_pack(&f, &layers, &b)) {
             Ok(t) => {
@@ -330,24 +339,23 @@ impl MaterialStream {
                 }
             }
         }
-        if l.albedo.is_none() || l.normal.is_none() {
+        if l.albedo.is_none() || (both && l.normal.is_none()) {
             return None;
         }
         l.done = true;
         // (The library holds them from here on, so that dropping it there
         // frees them.)
-        Some((
-            f.pack,
-            Maps {
-                albedo: l.albedo.take()?,
-                normal: l.normal.take()?,
-            },
-        ))
+        Some((f.pack, l.albedo.take()?, l.normal.take()))
     }
 }
 
-/// The packs the worlds ridden need, the most visible first.
-pub fn wanted_packs(library: &MaterialLibrary, world: Option<&PackageWorld>) -> Vec<String> {
+/// The packs the worlds ridden need, the most visible first; `crowns`: with
+/// the patterns on the trees' crowns.
+pub fn wanted_packs(
+    library: &MaterialLibrary,
+    world: Option<&PackageWorld>,
+    crowns: bool,
+) -> Vec<String> {
     let mut v = vec![ROAD_PACK.to_owned()];
     if let Some(w) = world {
         for m in w.set.members() {
@@ -358,6 +366,11 @@ pub fn wanted_packs(library: &MaterialLibrary, world: Option<&PackageWorld>) -> 
                 }
             }
         }
+    }
+    if crowns {
+        v.push(CROWN_PACK.to_owned());
+    }
+    if world.is_some() {
         v.push(BUILDING_PACK.to_owned());
     }
     v.push(GEAR_PACK.to_owned());
@@ -367,7 +380,11 @@ pub fn wanted_packs(library: &MaterialLibrary, world: Option<&PackageWorld>) -> 
 /// What the app is to fetch now, if anything ([`MaterialStream::next`]).
 pub fn next_request(world: &mut World) -> Option<Request> {
     let library = world.get_resource::<MaterialLibrary>()?;
-    let wanted = wanted_packs(library, world.get_resource::<PackageWorld>());
+    let level = world.get_resource::<crate::quality::RenderQuality>();
+    let switch = world.get_resource::<crate::crowns::CrownSwitch>();
+    let crowns = level
+        .is_some_and(|q| crate::crowns::wanted(&q.0, switch.copied().unwrap_or_default(), true));
+    let wanted = wanted_packs(library, world.get_resource::<PackageWorld>(), crowns);
     let room = world.get_resource::<TextureRoom>().and_then(|h| h.0);
     world
         .get_resource_mut::<MaterialStream>()?
@@ -376,7 +393,7 @@ pub fn next_request(world: &mut World) -> Option<Request> {
 }
 
 /// Takes one answer a frame: a texture is uploaded alone in its frame, and
-/// a pack whose two textures are here is given to the library.
+/// a pack whose textures are here is given to the library.
 pub fn take_textures(
     stream: Option<ResMut<MaterialStream>>,
     library: Option<ResMut<MaterialLibrary>>,
@@ -388,12 +405,10 @@ pub fn take_textures(
     let Some(answer) = stream.inbox.take() else {
         return;
     };
-    let Some((pack, maps)) = stream.answer(answer, &mut images) else {
+    let Some((pack, albedo, normal)) = stream.answer(answer, &mut images) else {
         return;
     };
-    if let Some(slot) = library.maps_mut(&pack) {
-        *slot = Some(maps);
-    }
+    library.put(&pack, albedo, normal);
     info!("materials: {}", stream.status());
 }
 
@@ -445,8 +460,8 @@ mod tests {
     fn index(family: Family, tier: Tier) -> WebIndex {
         let manifest = MaterialManifest::parse(SHIPPED).unwrap();
         let mut files = Vec::new();
-        for p in packs(&manifest) {
-            for map in Map::ALL {
+        for p in packs(&manifest).into_iter().chain([crown_pack()]) {
+            for map in p.maps().iter().copied() {
                 files.push(WebFile {
                     pack: p.id.clone(),
                     map,
@@ -468,6 +483,7 @@ mod tests {
         let manifest = MaterialManifest::parse(SHIPPED).unwrap();
         let pack = packs(&manifest)
             .into_iter()
+            .chain([crown_pack()])
             .find(|p| p.id == f.pack)
             .unwrap();
         let format = f.map.format(f.family);
@@ -588,6 +604,54 @@ mod tests {
             assert_eq!(again, if turn < MOST_RETURNS { 4 } else { 0 });
         }
         assert!(app.world().resource::<MaterialLibrary>().flat);
+    }
+
+    /// The crowns' patterns come where the level draws them – on a phone's
+    /// Low too, in a headset never –, as one texture, and reach the trees'
+    /// material; they make way with the others.
+    #[test]
+    fn the_crowns_patterns_come_as_one_texture_and_reach_the_trees() {
+        use crate::quality::{QualityLevel, QualityPreset, RenderQuality};
+        use crate::see_through::SeeThroughMaterial;
+        let mut app = app(CompressedImageFormats::ASTC_LDR);
+        app.init_asset::<SeeThroughMaterial>()
+            .add_plugins((crate::bark::BarkPlugin, crate::crowns::CrownPlugin));
+        let set = |app: &mut App, l| {
+            app.insert_resource(RenderQuality(QualityPreset::of(l)))
+                .update()
+        };
+        let trees = {
+            let mut a = app.world_mut().resource_mut::<Assets<SeeThroughMaterial>>();
+            a.add(crate::see_through::see_through(StandardMaterial::default()))
+        };
+        let shown = |app: &App| {
+            let a = app.world().resource::<Assets<SeeThroughMaterial>>();
+            let e = &a.get(&trees).unwrap().extension;
+            assert!(
+                e.bark[0].x == 0.0 && e.bark_normal.is_none(),
+                "no bark here"
+            );
+            let mode = e.bark[crate::crowns::LOOK];
+            assert_eq!(e.bark_albedo.is_some(), mode.x > 0.0);
+            (mode.x > 0.0).then_some([mode.y, mode.z])
+        };
+        app.world_mut().resource_mut::<MaterialStream>().riding = true;
+        set(&mut app, QualityLevel::Headset);
+        assert_eq!(serve(&mut app, Family::Astc).len(), 4, "road and gear");
+        assert_eq!(shown(&app), None);
+        set(&mut app, QualityLevel::Low);
+        assert_eq!(serve(&mut app, Family::Astc), ["crowns.albedo.ktx2"]);
+        app.update();
+        assert_eq!(shown(&app), Some(crate::quality::CROWN_FADE_PHONE_M));
+        set(&mut app, QualityLevel::Quest1);
+        assert_eq!(shown(&app), None);
+        set(&mut app, QualityLevel::High);
+        assert_eq!(shown(&app), Some(crate::quality::CROWN_FADE_M));
+        app.insert_resource(TextureRoom(Some(-1)));
+        app.update();
+        app.update();
+        assert_eq!(shown(&app), None);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 0, "freed");
     }
 
     /// Nothing is asked for before all of it fits.

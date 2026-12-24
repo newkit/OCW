@@ -267,27 +267,6 @@ impl NearPlants {
         self.vines.shrink_to_fit();
         self.stands.shrink_to_fit();
     }
-
-    /// The centre of the parts' feet (chunk-relative): about the centre of
-    /// the built mesh's bounding box, from which the visibility range is
-    /// measured (`use_aabb`).
-    pub fn centre(&self) -> Vec3 {
-        let feet = self
-            .plants
-            .iter()
-            .map(|p| p.at.base)
-            .chain(self.vines.iter().map(|v| (v.a + v.b) / 2.0))
-            .chain(self.stands.iter().map(|c| c.centre));
-        let (lo, hi) = feet.fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(lo, hi), q| (lo.min(q), hi.max(q)),
-        );
-        if lo.x.is_finite() {
-            (lo + hi) / 2.0
-        } else {
-            Vec3::ZERO
-        }
-    }
 }
 
 /// The bytes of a tile's plants as built with the tile: the far meshes,
@@ -314,14 +293,13 @@ pub fn resident_plant_bytes(p: &TilePlants) -> usize {
 }
 
 /// A chunk's near plants on its entity: [`lazy_plants`] gives it its mesh
-/// when a camera comes within `build_m` of `centre` and takes it away
-/// beyond `drop_m`.
+/// when a camera comes within `build_m` of the chunk's origin (its middle
+/// across the ground, from which its visibility range is measured too) and
+/// takes it away beyond `drop_m`.
 #[derive(Component)]
 #[component(on_add = crate::lazy_scan::plants_came, on_remove = crate::lazy_scan::plants_came)]
 pub struct LazyPlants {
     pub plants: std::sync::Arc<NearPlants>,
-    /// [`NearPlants::centre`] (entity-relative).
-    pub centre: Vec3,
     /// Visible up to here (its visibility range's end and a margin): built
     /// at once when nearer.
     pub show_m: f32,
@@ -363,7 +341,6 @@ impl LazyPlants {
         material: Handle<crate::see_through::SeeThroughMaterial>,
     ) -> Self {
         Self {
-            centre: plants.centre(),
             plants,
             show_m: NEAR_FADE_M.end + 20.0,
             build_m: NEAR_BUILD_M,
@@ -387,7 +364,6 @@ impl LazyPlants {
         tree_m: f32,
     ) -> Self {
         let mut l = Self {
-            centre: plants.centre(),
             plants,
             show_m: 0.0,
             build_m: 0.0,
@@ -430,7 +406,6 @@ impl LazyPlants {
         material: Handle<crate::see_through::SeeThroughMaterial>,
     ) -> Self {
         Self {
-            centre: plants.centre(),
             plants: std::sync::Arc::new(plants),
             show_m: DETAIL_FADE_M.end + 20.0,
             build_m: DETAIL_BUILD_M,
@@ -522,9 +497,7 @@ pub fn lazy_plants(
         .and_then(|q| q.0.tree_view_m)
         .unwrap_or(f32::INFINITY);
     let eyes = crate::tile_swap::eyes(&cameras);
-    let distance = |g: &GlobalTransform, lazy: &LazyPlants| {
-        crate::tile_swap::nearest(&eyes, g.transform_point(lazy.centre))
-    };
+    let distance = |g: &GlobalTransform| crate::tile_swap::nearest(&eyes, g.translation());
     let hidden = |p: Option<&ChildOf>| p.is_some_and(|p| incoming.contains(p.parent()));
     let cap = cap.as_deref().copied().unwrap_or_default();
     let pass = kept.scan.due(&eyes, come.map(|c| c.plants), (tree_m, cap));
@@ -549,7 +522,7 @@ pub fn lazy_plants(
                 if g.is_added() {
                     continue;
                 }
-                let d = distance(&g, lazy);
+                let d = distance(&g);
                 let wants = (built || task) && d <= lazy.drop_m
                     || !built && d <= lazy.build_m.max(lazy.show_m);
                 let c = (e, (d, lazy.far, wants));
@@ -583,7 +556,7 @@ pub fn lazy_plants(
             continue;
         };
         let capped = kept.allowed.as_ref().is_some_and(|a| !a.contains(&e));
-        if distance(&g, lazy) > lazy.drop_m || capped {
+        if distance(&g) > lazy.drop_m || capped {
             commands.entity(e).try_remove::<LazyBuild>();
         } else if let Some(m) = check_ready(&mut task.0) {
             // Dropped if a world switch despawns the chunk first (`late`).
@@ -629,7 +602,7 @@ pub fn lazy_plants(
                 }
                 continue;
             }
-            let d = distance(&g, &lazy);
+            let d = distance(&g);
             match lazy.step(d, built) {
                 LazyStep::Build if hidden(parent) => kept.ahead.push((d, e)),
                 LazyStep::Build => now.push((e, lazy.plants.clone(), lazy.material.clone())),
@@ -1994,12 +1967,11 @@ mod tests {
                 GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
             ))
             .id();
-        let centre = near.centre();
         let mut spawn = |x: f32| {
             app.world_mut()
                 .spawn((
                     LazyPlants::near(near.clone(), Handle::default()),
-                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0) - centre),
+                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0)),
                 ))
                 .id()
         };
@@ -2056,7 +2028,6 @@ mod tests {
         let pkg = worst_tile(47.14, 9.52, LandClass::Forest, None);
         let m = crate::package::build_tile_meshes(&pkg, TileKey { x: 0, z: 0 }).unwrap();
         let near = std::sync::Arc::new(m.plants.chunks[0].near.clone());
-        let centre = near.centre();
         fn camera(app: &mut App, x: f32) {
             let mut q = app
                 .world_mut()
@@ -2080,7 +2051,7 @@ mod tests {
             app.world_mut()
                 .spawn((
                     LazyPlants::near_shared(near.clone(), Handle::default()),
-                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0) - centre),
+                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0)),
                 ))
                 .id()
         };

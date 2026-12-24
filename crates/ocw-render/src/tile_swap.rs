@@ -121,7 +121,7 @@ pub(crate) fn finish_swaps(
     let room = room_for_both(headroom.and_then(|h| h.0), 0);
     let waits = |e: Entity| {
         if let Ok((g, lazy, built)) = plants.get(e) {
-            let d = nearest(&eyes, g.transform_point(lazy.centre));
+            let d = nearest(&eyes, g.translation());
             let wanted = !lazy.capped && lazy.step(d, false) != LazyStep::Keep;
             return wanted && !built || close.as_ref().is_some_and(|c| c.waits(e));
         }

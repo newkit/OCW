@@ -23,6 +23,8 @@
 //!   the tested pipeline.
 //! - A mesh without feet (the far meshes, everything in the browser) is
 //!   drawn whole by one of the two.
+//! - Where a chunk's near and far mesh fade into each other
+//!   ([`cross_fades`]) each draws its share of the pixels: both are tested.
 //! - See-through crowns always need the test: on the desktop these parts
 //!   are a mesh of their own from the start ([`TreeArrays`]), always on the
 //!   tested pipeline, so no vertex is drawn twice for them; in the browser,
@@ -435,6 +437,20 @@ fn rect_line_distance(lo: Vec2, hi: Vec2, a: Vec2, b: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Whether one of the lenses `eyes` is, or is about to be (`margin` m
+/// ahead), where the mesh at `at` fades into its other level of detail: the
+/// two share the pixels there, so both need the test. (The distance is the
+/// shader's: to the mesh's origin.)
+pub fn cross_fades(range: &VisibilityRange, at: Vec3, eyes: &[Vec3], margin: f32) -> bool {
+    [&range.start_margin, &range.end_margin].iter().any(|m| {
+        m.start < m.end
+            && eyes.iter().any(|e| {
+                let d = e.distance(at);
+                d > m.start - margin && d < m.end + margin
+            })
+    })
+}
+
 /// The rectangle across the ground of a mesh at `g`.
 pub fn world_rect(info: &TreeInfo, g: &GlobalTransform) -> (Vec2, Vec2) {
     let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
@@ -498,6 +514,8 @@ pub struct TreeMaterials {
     mode_was: Mode,
     /// A far mesh is on the tested pipeline because of the line of sight.
     far_tested: bool,
+    /// Where the lenses were when all far meshes were looked at last.
+    far_eyes: Vec<Vec3>,
     /// Near and close meshes in the last frame by [`Drawn`].
     pub near: [usize; 3],
 }
@@ -552,7 +570,7 @@ pub struct TwinOf;
 pub struct Thin(pub Entity);
 
 /// A far mesh ([`crate::render_counts::PlantLevel::Far`]): looked at only
-/// when it comes and for long lines of sight.
+/// when it comes, when a lens has moved a metre and for long lines of sight.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct FarTrees;
 
@@ -600,7 +618,13 @@ pub fn choose(
         && eyes
             .iter()
             .any(|e| e.xz().distance(globals.focus.xz()) > FAR_LINE_M);
-    let look_far = long || state.far_tested || switched;
+    // (The cross-fades: a look every metre is ahead of them by [`MARGIN_M`].)
+    let moved = state.far_eyes.len() != eyes.len()
+        || (state.far_eyes.iter().zip(&eyes)).any(|(a, b)| a.distance(*b) > 0.5 * MARGIN_M);
+    if moved {
+        state.far_eyes.clone_from(&eyes);
+    }
+    let look_far = long || state.far_tested || switched || moved;
     state.near = [0; 3];
     let mut far_tested = false;
     let trees = near
@@ -619,7 +643,7 @@ pub fn choose(
         }
         let was_tested = twin.is_some() || material.0 == tree.base;
         let margin = MARGIN_M + if was_tested { HYSTERESIS_M } else { 0.0 };
-        let needs = (!is_far || long)
+        let sight = (!is_far || long)
             && needs_test(
                 world_rect(&tree.info, g),
                 &tree.info,
@@ -627,7 +651,9 @@ pub fn choose(
                 &globals,
                 margin,
             );
-        far_tested |= is_far && needs;
+        far_tested |= is_far && sight;
+        let needs = sight
+            || (range.as_deref()).is_some_and(|r| cross_fades(r, g.translation(), &eyes, margin));
         let how = drawn(&tree.info, needs, state.mode);
         if !is_far {
             state.near[how as usize] += 1;

@@ -12,13 +12,15 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals},
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
 import ocw_render::world_globals::{world, season_snow};
 import ocw_render::tree_path;
 import ocw_render::bark;
+import ocw_render::crown;
+import ocw_render::wet;
 import ocw_render::maps;
 
 struct SeeThroughFade {
@@ -34,7 +36,9 @@ struct SeeThroughFade {
     close_side: vec4<f32>,
     // The bark (`bark::BarkLook`): [0] x drawn, y / z the fade out (m), w
     // the relief; [layer] its picture's mean colour, w its place in the
-    // array + 1 (0: none).
+    // array + 1 (0: none). The crowns' patterns (`crowns::put`): [LOOK] x
+    // the strength, y / z the fade out, w the relief; [layer] x the
+    // picture's width (m), y its mean brightness, w as the bark's.
     bark: array<vec4<f32>, 16>,
 }
 
@@ -122,6 +126,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     tested = tree_path::in_band(share, eps.x)
         || tree_path::in_sight(f, view.world_position, world.focus, see_through.shape, eps.y);
 }
+@if(VISIBILITY_RANGE_DITHER) {
+    // Between two levels of detail (`tree_path::choose` has given the mesh
+    // its twin): every tree of a mesh with feet by the tested pipeline.
+    let level = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
+@if(VERTEX_UVS_B)
+    tested = tested || level != 0;
+}
 @if(VERTEX_COLORS)
     alpha = vertex.color.a;
 @if(TREE_SOLID)
@@ -134,11 +145,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         height = vertex.uv.x;
     }
 }
+    var swayed = 0.0;
     let amount = world.wind.y;
     if amount > 0.0 {
         let phase = globals.time * (1.3 + 0.8 * amount) + dot(terrain_shadow::pattern_xz(wp.xz), vec2<f32>(0.021, 0.034));
         let d = sway_offset(height, 9.0, amount, phase);
         wp = vec4<f32>(wp.x + world.wind.x * d, wp.y - 0.08 * d * d, wp.z + world.wind.z * d, wp.w);
+        swayed = d;
     }
     // The Earth's curvature (spec 4.7.4 Q12).
     wp = lod_blend::curved(wp);
@@ -146,6 +159,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.position = select(tree_path::NOWHERE, position_world_to_clip(wp.xyz), drawn);
 @if(VERTEX_UVS_A)
     out.uv = bark::decode(vertex.uv.y);
+    // A crown's pattern lies on it where it stands in calm air: the
+    // fragments take the sway back.
+@if(VERTEX_UVS_A) {
+    if crown::projected(bark::layer_of(out.uv)) {
+        out.uv.y = swayed;
+    }
+}
 @if(VERTEX_UVS_B)
     out.uv_b = foot;
 @if(VERTEX_TANGENTS)
@@ -164,6 +184,8 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+@if(VISIBILITY_RANGE_DITHER && !TREE_SOLID)
+    visibility_range_dither(in.position, in.visibility_range_dither);
 @if(VERTEX_UVS_B && !TREE_SOLID) {
     if close_hidden(in.uv_b, in.position.xy, world.close.z, see_through.close_side.y) {
         discard;
@@ -200,7 +222,7 @@ fn fragment(
     let layer = bark::layer_of(in.uv);
     let mode = see_through.bark[0];
     let away = distance(wp, view.world_position.xyz);
-    if layer > 0u && layer < 16u && mode.x > 0.5 && away < mode.z {
+    if layer > 0u && layer < crown::LEAF && mode.x > 0.5 && away < mode.z {
         let l = see_through.bark[layer];
         if l.w > 0.5 {
             let slot = i32(l.w - 0.5);
@@ -222,6 +244,62 @@ fn fragment(
             pbr_input.N = bark::relief(n, xy * mode.w * t * face, dp1, dp2, duv1, duv2);
         }
     }
+    // The water film on the leaves (`wet::lit`).
+    var film = 0.0;
+    // The pattern on a crown: its brightness against its mean, so the
+    // crown's colour stays, and its relief.
+    let leaves = see_through.bark[crown::LOOK];
+    if crown::is_crown(layer) && leaves.x > 0.0 {
+        let c = pbr_input.material.base_color;
+        var colour = c.rgb;
+        var rough = pbr_input.material.perceptual_roughness;
+        let l = see_through.bark[layer];
+        let t = leaves.x * (1.0 - smoothstep(leaves.y, leaves.z, away));
+        if l.w > 0.5 && t > 0.0 {
+            let n = normalize(pbr_input.N);
+            // The place in calm air, in the patterns' metres.
+            var p = wp;
+            if crown::projected(layer) {
+                let d = in.uv.y;
+                p = vec3<f32>(wp.x - world.wind.x * d, wp.y + 0.08 * d * d, wp.z - world.wind.z * d);
+            }
+            let at = terrain_shadow::pattern_xz(p.xz);
+            p = vec3<f32>(at.x, p.y, at.y);
+            var spot: crown::Spot;
+            if crown::projected(layer) {
+                spot = crown::spot(p, terrain_shadow::pattern_dir3(n), terrain_shadow::pattern_dir3(dp1), terrain_shadow::pattern_dir3(dp2), l.x);
+            } else {
+                spot.uv = in.uv;
+                spot.duv1 = duv1;
+                spot.duv2 = duv2;
+            }
+            let flip = vec2<f32>(1.0, -1.0);
+            let a = textureSampleGrad(bark_albedo, bark_sampler, spot.uv * flip, i32(l.w - 0.5), spot.duv1 * flip, spot.duv2 * flip);
+            let face = saturate(3.0 * abs(dot(n, pbr_input.V)));
+            let xy = (a.gb * 2.0 - 1.0) * leaves.w * t * face;
+            if crown::projected(layer) {
+                let slow = crown::clump(p);
+                let px = sqrt(max(dot(dp1, dp1), dot(dp2, dp2)));
+                let light = max(1.0 + (a.r / l.y - 1.0) * crown::contrast(layer, px), 0.15);
+                colour *= max(mix(1.0, light * (1.0 + slow.w), t), 0.0);
+                // The dark between the sprays has no sheen, else it is grey.
+                pbr_input.material.reflectance *= mix(1.0, min(light, 1.0), min(t, 1.0));
+                let lean = spot.right * xy.x + spot.up * xy.y + slow.xyz * t * face;
+                pbr_input.N = normalize(n + terrain_shadow::pattern_back3(lean));
+            } else {
+                colour *= max(mix(1.0, a.r / l.y, t), 0.0);
+                pbr_input.N = bark::relief(n, xy, dp1, dp2, duv1, duv2);
+            }
+            rough = mix(rough, mix(crown::DRY_ROUGH, 1.0, a.a), min(t, 1.0));
+        }
+        // Rain on the leaves, near and far.
+        let wet = world.weather.x;
+        colour *= 1.0 - crown::WET_DARK * wet;
+        rough = mix(rough, crown::WET_ROUGH, wet);
+        film = wet;
+        pbr_input.material.base_color = vec4<f32>(min(colour, vec3<f32>(1.0)), c.a);
+        pbr_input.material.perceptual_roughness = rough;
+    }
 }
     // The ground detail darkens and shines on a wet road
     // (`ground_detail::wet_look`).
@@ -239,9 +317,10 @@ fn fragment(
         let s = smoothstep(0.05, 0.45, up) * snow * 0.85;
         let c = mix(pbr_input.material.base_color.rgb, vec3<f32>(0.85, 0.88, 0.92), s);
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
+        film *= 1.0 - s;
     }
     var out: FragmentOutput;
-    out.color = terrain_shadow::lit(pbr_input);
+    out.color = wet::lit(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
