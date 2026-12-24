@@ -371,11 +371,11 @@ workshop-web-preview: ## The workshop app's public build into target/web-preview
 test-ride-phone-memory: web ## The full ride app's phone memory (spec 14 Phase 10, 10G *Phone memory budget*): headless WebKit as an iPhone (430 x 932 at 3, WebGL 2) on a short Hills ride - fails above 80 MB of GPU memory (the peak included) or 240 MB of wasm memory; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-ride-phone-memory.py --out test-output/ride-memory --check
 
-test-ride-phone-regions: web ## The streamed worlds' memory on a phone (spec 14 Phase 10, 10G *Where a phone's memory goes*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, a minute each - fails above 240 MB of wasm memory or 80 MB of graphics memory (the peak included) in one of them; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
-	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 60 --region liechtenstein --region blackforest --region tenerife --materials off --check
+test-ride-phone-regions: web ## The streamed worlds' memory on a phone (spec 14 Phase 10, 10G *Where a phone's memory goes*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, and a start in a dense village, a minute each - fails above 240 MB of wasm memory or 80 MB of graphics memory (the peak included) in one of them; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 60 --region liechtenstein --region blackforest --region blackforest-village --region tenerife --materials off --check
 
 test-ride-phone-regions-long: web ## test-ride-phone-regions for 10 minutes in each region, a sample every 10 s (by hand: over half an hour)
-	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 600 --every 10 --region liechtenstein --region blackforest --region tenerife --materials off --check
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 600 --every 10 --region liechtenstein --region blackforest --region blackforest-village --region tenerife --materials off --check
 
 test-ride-phone-textures: ## The material library's memory on a phone (spec 4.6 *The browser's texture set*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, 3 minutes each - fails when the textures are not drawn, take more than 6 MB, or the ride passes the budget of test-ride-phone-regions with them (make materials-web web first)
 	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 180 --region liechtenstein --region blackforest --region tenerife --check
