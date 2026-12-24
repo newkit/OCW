@@ -135,6 +135,38 @@ pub fn pinned(
     Ok(out)
 }
 
+/// The pictures of `m` at a size: colour (linear) with roughness, and unit
+/// normals; converted from its sources or drawn by our own code.
+pub enum Pictures {
+    Photo(SourceMaps),
+    Drawn(crate::joinery::bake::Sheet),
+}
+
+impl Pictures {
+    pub fn of(m: &Material, cache: &Path, report: &mut Report) -> Result<Self, String> {
+        if let Some(by) = &m.own_work {
+            let now = crate::joinery::bake::own_work();
+            if *by != now {
+                return Err(format!("{}: `own_work` is `{by}`, not `{now}`", m.id));
+            }
+            return crate::joinery::bake::Sheet::draw(&m.id)
+                .map(Self::Drawn)
+                .ok_or_else(|| format!("{}: nothing draws it", m.id));
+        }
+        let files = sources(m, cache, report)?;
+        source_maps(&files)
+            .map(Self::Photo)
+            .map_err(|e| format!("{}: {e}", m.id))
+    }
+
+    pub fn at(&self, px: u32) -> Result<(Plane, Plane), String> {
+        match self {
+            Self::Photo(maps) => Ok((convert::albedo_rough(maps, px), convert::normals(maps, px))),
+            Self::Drawn(sheet) => sheet.maps(px),
+        }
+    }
+}
+
 /// Decodes the checked source files into the converter's input.
 pub fn source_maps(files: &[(&'static str, Vec<u8>)]) -> Result<SourceMaps, String> {
     let get = |role: &str| files.iter().find(|(r, _)| *r == role).map(|(_, b)| b);
@@ -202,7 +234,7 @@ pub fn quality(m: &MaterialManifest, cache: &Path, only: &[String]) -> Result<St
     let mut sums = vec![(0.0f64, 0.0f64); columns.len()];
     let mut n = 0.0;
     for mat in &m.materials {
-        if !only.is_empty() && !only.contains(&mat.id) {
+        if mat.own_work.is_some() || (!only.is_empty() && !only.contains(&mat.id)) {
             continue;
         }
         let maps = source_maps(&sources(mat, cache, &mut report)?)?;
@@ -271,12 +303,10 @@ pub fn fetch(
             report.up_to_date.push(m.id.clone());
             continue;
         }
-        let files = sources(m, cache, &mut report)?;
-        let maps = source_maps(&files).map_err(|e| format!("{}: {e}", m.id))?;
-        let size = convert::SIZE;
+        let (colour, normals) = Pictures::of(m, cache, &mut report)?.at(convert::SIZE)?;
         let bc = crate::web_set::Family::Bc;
-        let albedo = convert::encode_albedo(&convert::albedo_rough(&maps, size), &m.id, bc)?;
-        let normal = convert::encode_normal(&convert::normals(&maps, size), &m.id, bc)?;
+        let albedo = convert::encode_albedo(&colour, &m.id, bc)?;
+        let normal = convert::encode_normal(&normals, &m.id, bc)?;
         check_mean(&m.id, m.mean, crate::materials::mean_of(&albedo))?;
         write_atomic(&out.join(m.albedo_file()), &crate::ktx2::write(&albedo)?)?;
         write_atomic(&out.join(m.normal_file()), &crate::ktx2::write(&normal)?)?;

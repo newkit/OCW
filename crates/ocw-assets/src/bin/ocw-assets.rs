@@ -744,6 +744,12 @@ enum MaterialsCmd {
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
     },
+    /// Pictures of the shutters and front doors for review
+    /// (`ocw_assets::joinery`), in some houses' colours.
+    Joinery {
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Print the credits (Markdown).
     Credits {
         #[arg(long, default_value = "assets/materials.toml")]
@@ -867,6 +873,30 @@ fn plants(cmd: PlantsCmd) -> ExitCode {
             Err(c) => c,
         },
     }
+}
+
+/// The shutters and doors in some houses' colours, one PNG per sheet.
+fn joinery(out: &std::path::Path) -> Result<(), String> {
+    use ocw_assets::joinery::{SHEET_IDS, bake, cells};
+    let rgb = |v: u32| [v >> 16, v >> 8, v].map(|c| (c & 255) as f32 / 255.0);
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for id in SHEET_IDS {
+        let tones = match id {
+            "doors" => [0x6b4a33, 0x3f5b3a, 0x4a4d50].map(rgb),
+            _ => [0x3d5a3b, 0x553621, 0x8a2f2a].map(rgb),
+        };
+        let path = out.join(format!("{id}.png"));
+        let img = bake::review(id, &tones).ok_or_else(|| format!("no sheet {id}"))?;
+        img.save(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let sheet = bake::Sheet::draw(id).ok_or_else(|| format!("no sheet {id}"))?;
+        for (c, name) in cells(id).iter().enumerate() {
+            println!("{id} {name}: bare {:.4}", sheet.bare(c));
+        }
+        let (p, _) = sheet.maps(ocw_assets::materials::TEXTURE_SIZE)?;
+        println!("{id}: mean {:.4}; {}", p.mean(0), path.display());
+    }
+    Ok(())
 }
 
 fn plant_pictures(
@@ -1127,6 +1157,13 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                 }
             }
         }
+        MaterialsCmd::Joinery { out } => match joinery(&out) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         MaterialsCmd::Credits { manifest, plants } => {
             let (m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
                 (Ok(m), Ok(p)) => (m, p.shipped()),

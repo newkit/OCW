@@ -127,13 +127,20 @@ pub enum Group {
 }
 
 /// One pinned source file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceFile {
     /// A URL, or the member name inside the material's `archive`.
     pub file: String,
     /// SHA-256 of the file's bytes (lowercase hex).
     pub sha256: String,
+}
+
+impl SourceFile {
+    /// No file: the picture is drawn ([`Material::own_work`]).
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// One material.
@@ -158,7 +165,9 @@ pub struct Material {
     /// A pinned archive (zip) whose members the files name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    #[serde(default, skip_serializing_if = "SourceFile::is_none")]
     pub albedo: SourceFile,
+    #[serde(default, skip_serializing_if = "SourceFile::is_none")]
     pub normal: SourceFile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<SourceFile>,
@@ -167,6 +176,10 @@ pub struct Material {
     /// Packed ambient occlusion (R), roughness (G), metalness (B).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<SourceFile>,
+    /// Drawn by our own code instead of made from `albedo`, `normal` and the
+    /// others: the generator and its version ([`crate::joinery`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_work: Option<String>,
     /// Mean albedo (linear RGB, occlusion applied) as the converter
     /// computes it: the far colour, also known where no texture is (the
     /// browser before its textures arrive). `materials fetch` checks it.
@@ -180,8 +193,11 @@ pub struct Material {
 }
 
 impl Material {
-    /// The source files with their role.
+    /// The source files with their role (none: a drawn picture).
     pub fn files(&self) -> Vec<(&'static str, &SourceFile)> {
+        if self.own_work.is_some() {
+            return Vec::new();
+        }
         let mut v = vec![("albedo", &self.albedo), ("normal", &self.normal)];
         for (role, f) in [
             ("roughness", &self.roughness),
@@ -228,6 +244,9 @@ impl Material {
         let mut s = format!("converter {} size {}", CONVERTER_VERSION, TEXTURE_SIZE);
         for (role, f) in self.files() {
             s.push_str(&format!("\n{role} {}", f.sha256));
+        }
+        if let Some(by) = &self.own_work {
+            s.push_str(&format!("\n{by}"));
         }
         s.push('\n');
         s
@@ -399,7 +418,7 @@ impl MaterialManifest {
             }
             for (key, value) in [
                 ("license", &m.license),
-                ("source", &m.source),
+                ("source", m.own_work.as_ref().unwrap_or(&m.source)),
                 ("author", &m.author),
             ] {
                 if value.trim().is_empty() {
@@ -424,7 +443,14 @@ impl MaterialManifest {
             {
                 errors.push(format!("{id}: archive must be an https:// URL"));
             }
+            let given = [&m.albedo, &m.normal].iter().any(|f| !f.is_none())
+                || m.roughness.is_some()
+                || m.arm.is_some();
+            if m.own_work.is_some() && (given || !m.source.is_empty()) {
+                errors.push(format!("{id}: `own_work` has no `source` and no files"));
+            }
             match (&m.roughness, &m.arm) {
+                _ if m.own_work.is_some() => {}
                 (None, None) => errors.push(format!("{id}: needs `roughness` or `arm`")),
                 (Some(_), Some(_)) => errors.push(format!("{id}: `roughness` and `arm` both set")),
                 _ => {}
@@ -569,7 +595,7 @@ pub fn credits(m: &MaterialManifest) -> Vec<Credit> {
             title: x.title.clone(),
             author: x.author.clone(),
             licence: x.license.clone(),
-            source: x.source.clone(),
+            source: x.own_work.as_ref().unwrap_or(&x.source).clone(),
             attribution_required: licence::check(&x.license) == Ok(Obligation::Attribution),
         })
         .collect()
@@ -770,6 +796,7 @@ pub const SHIPPED: &str = include_str!("../../../assets/materials.toml");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::joinery::SHEET_IDS;
 
     const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -795,6 +822,24 @@ mod tests {
         let back = MaterialManifest::parse(&m.to_toml()).unwrap();
         assert_eq!(back, m);
         assert!(m.missing_layers().contains(&"asphalt"));
+    }
+
+    /// A drawn picture has no files and no page, and says who draws it; its
+    /// version is part of what the conversion depends on.
+    #[test]
+    fn a_drawn_picture_names_its_generator_instead_of_files() {
+        let head = "[[material]]\nid = \"doors\"\nname = \"Doors\"\ngroup = \"building\"\nsize_m = 1.0\n\
+                    license = \"MIT OR Apache-2.0\"\nauthor = \"us\"\n";
+        let own = "own_work = \"joinery, version 1\"\n";
+        let m = MaterialManifest::parse(&format!("{head}{own}")).unwrap();
+        assert!(m.materials[0].files().is_empty());
+        assert!(m.materials[0].stamp().contains("joinery, version 1"));
+        assert_eq!(MaterialManifest::parse(&m.to_toml()).unwrap(), m);
+        assert!(credits(&m)[0].line().contains("joinery, version 1"));
+        // Neither files nor a generator; both.
+        assert!(MaterialManifest::parse(head).is_err());
+        let both = format!("{head}{own}normal = {{ file = \"n.jpg\", sha256 = \"{H}\" }}\n");
+        assert!(MaterialManifest::parse(&both).is_err());
     }
 
     /// Licence validator (spec Phase 8E): entries without licence, source
@@ -922,6 +967,7 @@ mod tests {
         assert!(m.missing_layers().is_empty(), "{:?}", m.missing_layers());
         for id in BUILDING_IDS
             .iter()
+            .chain(SHEET_IDS.iter())
             .chain(GEAR_IDS.iter())
             .chain(INTERIOR_IDS.iter())
         {
@@ -930,7 +976,7 @@ mod tests {
         for x in &m.materials {
             let want = if ROAD_IDS.contains(&x.id.as_str()) {
                 Group::Road
-            } else if BUILDING_IDS.contains(&x.id.as_str()) {
+            } else if BUILDING_IDS.contains(&x.id.as_str()) || x.own_work.is_some() {
                 Group::Building
             } else if GEAR_IDS.contains(&x.id.as_str()) {
                 Group::Gear
@@ -940,7 +986,14 @@ mod tests {
                 Group::Ground
             };
             assert_eq!(x.group, want, "{}", x.id);
-            assert_eq!(x.license, "CC0-1.0", "{}", x.id);
+            let drawn = SHEET_IDS.contains(&x.id.as_str());
+            assert_eq!(x.own_work.is_some(), drawn, "{}", x.id);
+            let licence = if drawn {
+                "MIT OR Apache-2.0"
+            } else {
+                "CC0-1.0"
+            };
+            assert_eq!(x.license, licence, "{}", x.id);
         }
         // The volcanic set for Tenerife: lava, ash, black sand.
         let canary = m.region_for(Some("Atlantic/Canary")).expect("Canary set");
@@ -950,7 +1003,9 @@ mod tests {
         assert!(m.region_for(Some("Europe/Vaduz")).is_none());
         assert!(m.region_for(None).is_none());
         let md = credits_markdown(&m, &[]);
-        assert_eq!(md.matches("| CC0-1.0 |").count(), m.materials.len());
+        let photos = m.materials.len() - SHEET_IDS.len();
+        assert_eq!(md.matches("| CC0-1.0 |").count(), photos);
+        assert!(md.contains("| own work | Open Cycling World contributors |"));
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
     }
 

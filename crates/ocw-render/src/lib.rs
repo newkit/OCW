@@ -651,6 +651,7 @@ impl Plugin for OcwRenderPlugins {
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::shader::load_shader_library!(app, "maps.wesl");
         bevy::shader::load_shader_library!(app, "structure.wesl");
+        bevy::shader::load_shader_library!(app, "joinery.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.

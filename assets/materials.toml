@@ -515,6 +515,34 @@ albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio
 normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio_tiles/patio_tiles_nor_gl_1k.jpg", sha256 = "984682eda2d632a1f45f0c4633079f43178450374ea5f2311a110f717f10f560" }
 arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio_tiles/patio_tiles_arm_1k.jpg", sha256 = "f41ad8d9af902ebccaadb888548dfc130d0b979da4f0e386b6b67cbd8c9fdeec" }
 
+# --- Shutters and front doors (realism plan TX29a) ---------------------------
+# Sheets of eight cells drawn by our own code (`ocw_assets::joinery`), after
+# the building materials in the houses' texture array. Neutral: the colour is
+# the house style's (assets/building-styles.toml). `size_m` means nothing for
+# them, a picture is as large as the leaf it is drawn on.
+
+[[material]]
+id = "shutters"
+name = "Window shutters"
+group = "building"
+size_m = 1.0
+mean = [0.3910, 0.3910, 0.3910]
+license = "MIT OR Apache-2.0"
+author = "Open Cycling World contributors"
+title = "own work"
+own_work = "ocw-assets joinery, version 1"
+
+[[material]]
+id = "doors"
+name = "Front doors"
+group = "building"
+size_m = 1.0
+mean = [0.3901, 0.3901, 0.3901]
+license = "MIT OR Apache-2.0"
+author = "Open Cycling World contributors"
+title = "own work"
+own_work = "ocw-assets joinery, version 1"
+
 # --- Riders and bikes (Phase 8 T6) -------------------------------------------
 # The gear shader's texture layers (ocw_render::gear, GEAR_IDS): tinted to the
 # garment's or part's colour, normal-mapped, fading out with distance. Metals,

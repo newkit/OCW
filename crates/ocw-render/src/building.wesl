@@ -3,7 +3,8 @@
 // concrete, metal, clay tiles, slates; glass untextured) and procedural
 // façades: windows per bay and storey, one door, shutters, shop fronts, lit
 // windows at night. Vertex data (ocw-render `houses`): uv = (along, up) in
-// metres; uv_b.x = lower layer + 16 × upper layer; uv_b.y = window style +
+// metres; uv_b.x = lower layer + 16 × upper layer + 2048 × shutter kind +
+// 16384 × door kind (`joinery.wesl`; 0: plain); uv_b.y = window style +
 // 1 + 16 × (storey height in dm + 64 × storeys); colour = the lower layer's
 // colour (linear), alpha = door bay + 1. Window code 15 on roof faces: the
 // dormers' and roof windows' detail (v3.26), the storey field their foot up
@@ -13,7 +14,7 @@
 // light setup.
 //
 // Bridges (spec 4.8.6 *Materials*, `bridges`) are drawn with it too: a layer
-// code of 256 and more, no windows, the colour's alpha the share of rain and
+// code with 256 in it, no windows, the colour's alpha the share of rain and
 // snow that reaches the face; how their pictures lie is in `structure.wesl`.
 
 import bevy_pbr::render::{
@@ -27,6 +28,7 @@ import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 import ocw_render::maps;
 import ocw_render::structure;
+import ocw_render::joinery;
 
 struct BuildingLook {
     // x: textured; y, z: texture fade start, end (m); w: normal strength.
@@ -43,6 +45,11 @@ struct BuildingLook {
     // 1 shutters, 2 shop front), (shutter rgb, door width), (door rgb,
     // door height).
     windows: array<vec4<f32>, 64>,
+    // x: the layer of the shutters' sheet, the doors' is the next (0: no
+    // sheets, plain shutters and doors).
+    joinery: vec4<f32>,
+    // What glass and steel add to each door's mean colour.
+    door_bare: array<vec4<f32>, 2>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -96,6 +103,17 @@ fn window_light(seed: u32, cell: i32, storey: i32) -> vec3<f32> {
     return c * k;
 }
 
+// Whether the shutters of window (cell, storey) are closed (twin:
+// `building_material::shutters_closed`): on some houses a few.
+fn shutters_closed(seed: u32, cell: i32, storey: i32) -> bool {
+    let b = unit(pcg(seed * 5u + 3u));
+    if b >= 0.4 {
+        return false;
+    }
+    let key = pcg(seed ^ pcg((bitcast<u32>(cell) * 2246822519u) ^ pcg(bitcast<u32>(storey) + 9973u)));
+    return unit(key) < 0.05 + 0.3 * b;
+}
+
 // Coverage of a box given its signed distance (negative inside), smoothed
 // over `aa` (anti-aliasing).
 fn cover(d: f32, aa: f32) -> f32 {
@@ -124,7 +142,9 @@ fn fragment(
     let lcode = u32(in.uv_b.x + 0.5);
     let lower = lcode % 16u;
     let upper = (lcode / 16u) % 16u;
-    let kind = lcode / 256u;
+    let kind = (lcode / 256u) % 8u;
+    let shutter_kind = (lcode / 2048u) % 8u;
+    let door_kind = (lcode / 16384u) % 16u;
     let is_structure = (kind & structure::STRUCTURE) != 0u;
     // Undersides of bridges stay dry; houses get all of it.
     let exposed = select(1.0, in.color.a, is_structure);
@@ -240,13 +260,25 @@ fn fragment(
         let fade = 1.0 - smoothstep(look.facade.x, look.facade.y, dist);
         let aa = max(max(fw.x, fw.y), 0.01);
         if storey >= 0.0 && storey < f32(levels) {
+            let wall_n = normalize(in.world_normal);
+            // The leaf of a shutter or a door at this pixel, if any: its
+            // picture is read once, below. Little is kept until then: every
+            // house pixel pays for the registers (spec 4.6).
+            var leaf: joinery::Leaf;
+            leaf.share = 0.0;
             var is_door = 0.0;
-            if storey < 0.5 && door_bay > 0u && u32(cell + 0.5) + 1u == door_bay {
+            let in_door_bay = storey < 0.5 && door_bay > 0u && u32(cell + 0.5) + 1u == door_bay;
+            if in_door_bay {
                 let d = max(abs(lu) - p2.w * 0.5, lv - p3.w);
                 is_door = cover(d, aa);
                 albedo = mix(albedo, p3.rgb, is_door * fade);
                 rough = mix(rough, 0.6, is_door * fade);
-                n = normalize(mix(n, normalize(in.world_normal), is_door));
+                n = normalize(mix(n, wall_n, is_door));
+                if is_door > 0.0 && door_kind > 0u {
+                    // Under a low storey the door is as high as that.
+                    leaf = joinery::door(lu, lv, p2.w, min(p3.w, storey_h), door_kind, max(fw.x, fw.y));
+                    leaf.share *= is_door * fade;
+                }
             }
             var ww = p0.y;
             var wh = p0.z;
@@ -256,17 +288,32 @@ fn fragment(
                 ww = bay * 0.8;
                 sill = 0.45;
                 wh = min(storey_h - 0.9, 2.6);
+            } else if in_door_bay {
+                // The door takes the window's place, its shutters' too.
+                ww = 0.0;
             }
             if ww > 0.0 && wh > 0.0 {
                 let du = abs(lu) - ww * 0.5;
                 let dv = max(sill - lv, lv - (sill + wh));
-                let whole = cover(max(du, dv), aa) * (1.0 - is_door);
-                let glass = cover(max(du, dv) + 0.07, aa) * (1.0 - is_door);
+                var whole = cover(max(du, dv), aa) * (1.0 - is_door);
+                var glass = cover(max(du, dv) + 0.07, aa) * (1.0 - is_door);
                 if (flags & 1u) != 0u && !((flags & 2u) != 0u && storey < 0.5) {
-                    // Shutters left and right of the window.
-                    let shutter = cover(max(abs(abs(lu) - ww * 0.75) - ww * 0.25, dv), aa) * (1.0 - is_door);
+                    // Shutters left and right of the window, or closed in
+                    // front of it.
+                    let closed = shutters_closed(light_seed, i32(cell), i32(storey));
+                    var shutter = whole;
+                    if closed {
+                        whole = 0.0;
+                        glass = 0.0;
+                    } else {
+                        shutter = cover(max(abs(abs(lu) - ww * 0.75) - ww * 0.25, dv), aa) * (1.0 - is_door);
+                    }
                     albedo = mix(albedo, p2.rgb, shutter * fade);
-                    n = normalize(mix(n, normalize(in.world_normal), shutter));
+                    n = normalize(mix(n, wall_n, shutter));
+                    if shutter > 0.0 && shutter_kind > 0u {
+                        leaf = joinery::shutter(lu, lv, ww, wh, sill, closed, shutter_kind, max(fw.x, fw.y));
+                        leaf.share *= shutter * fade;
+                    }
                 }
                 // Panes: dark, a little different behind each window
                 // (curtains, rooms), some lit at night.
@@ -276,9 +323,30 @@ fn fragment(
                 albedo = mix(albedo, pane, glass * fade);
                 rough = mix(rough, 0.08, glass * fade);
                 pane_share = max(pane_share, glass * fade);
-                n = normalize(mix(n, normalize(in.world_normal), whole));
+                n = normalize(mix(n, wall_n, whole));
                 let light = window_light(light_seed, i32(cell), i32(storey));
                 emissive = light * look.facade.w * look.facade.z * glass * fade;
+            }
+            // Its picture over the plain colour, which is the picture's mean.
+            if leaf.share > 0.0 && look.joinery.x > 0.5 {
+                let k = leaf.share;
+                let sheet = i32(look.joinery.x + select(0.0, 1.0, leaf.door > 0u) + 0.5);
+                let g1 = duv1 * leaf.scale;
+                let g2 = duv2 * leaf.scale;
+                let texel = textureSampleGrad(albedo_array, array_sampler, leaf.place, sheet, g1, g2);
+                let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, leaf.place, sheet, g1, g2));
+                var bare = 0.0;
+                if leaf.door > 0u {
+                    bare = look.door_bare[(leaf.door - 1u) / 4u][(leaf.door - 1u) % 4u];
+                }
+                let c = joinery::colour(texel, albedo, bare);
+                albedo = mix(albedo, c.albedo, k);
+                rough = mix(rough, texel.a, k);
+                pane_share = max(pane_share, c.bare * k);
+                // A wall with windows stands upright and its u runs along
+                // cross(normal, up) (a test of `houses`): no derivatives.
+                let x = nt.x * sign(leaf.scale.x);
+                n = normalize(n + look.mode.w * k * vec3<f32>(-wall_n.z * x, nt.y, wall_n.x * x));
             }
         }
     }
