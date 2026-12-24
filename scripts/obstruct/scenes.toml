@@ -41,7 +41,7 @@ name = "track-rock"
 description = "A boulder of the verge on a track in the north of Tenerife (gone since the rocks keep off every road)"
 args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1152", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=17781.9,-20491"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
-at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 17781.9 -20491", "7.3=teleport.xz 17781.9 -20491", "9.3=teleport.xz 17781.9 -20491", "11.3=teleport.xz 17781.9 -20491", "13.3=teleport.xz 17781.9 -20491", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 25 28 6.5", "24=camera.orbit 25 28 6.5", "30=camera.orbit 25 28 6.5"]
+at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 17781.9 -20491", "7.3=teleport.xz 17781.9 -20491", "9.3=teleport.xz 17781.9 -20491", "11.3=teleport.xz 17781.9 -20491", "13.3=teleport.xz 17781.9 -20491", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 170 30 8", "24=camera.orbit 170 30 8", "30=camera.orbit 170 30 8"]
 shot = 42
 riders = '''
 active = "Mara Summit"
@@ -64,7 +64,7 @@ name = "house-over-street"
 description = "A house standing on a residential street in Santa Cruz, Tenerife (listed: clear.building)"
 args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1152", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=26952.6,-19987.6"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
-at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 26952.6 -19987.6", "7.3=teleport.xz 26952.6 -19987.6", "9.3=teleport.xz 26952.6 -19987.6", "11.3=teleport.xz 26952.6 -19987.6", "13.3=teleport.xz 26952.6 -19987.6", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 20 40 40", "24=camera.orbit 20 40 40", "30=camera.orbit 20 40 40"]
+at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 26952.6 -19987.6", "7.3=teleport.xz 26952.6 -19987.6", "9.3=teleport.xz 26952.6 -19987.6", "11.3=teleport.xz 26952.6 -19987.6", "13.3=teleport.xz 26952.6 -19987.6", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 20 62 75", "24=camera.orbit 20 62 75", "30=camera.orbit 20 62 75"]
 shot = 42
 riders = '''
 active = "Tomo Valley"
