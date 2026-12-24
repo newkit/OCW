@@ -88,7 +88,7 @@ def playwright():
         if os.environ.get("OCW_PLAYWRIGHT_REEXEC") or not os.path.exists(py):
             sys.exit("material-web-shots: no Playwright here – run `make deps-webkit` first")
         env = dict(os.environ, OCW_PLAYWRIGHT_REEXEC="1")
-        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=env))
+        sys.exit(subprocess.call([py, os.path.abspath(sys.argv[0]), *sys.argv[1:]], env=env))
 
 
 def main():
