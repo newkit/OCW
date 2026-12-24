@@ -71,7 +71,7 @@ name = "birch"
 description = "Black Forest near the Mummelsee: the trunk of a birch from 6 m, white with a dark foot, a rider beside it"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18520,-74403"]
-at = ["5=camera.path key 18521.5 746.3 -74390.2 22.0 -7.0", "5=camera.path key 18521.5 746.3 -74390.2 22.0 -7.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:47", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:47", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png"]
+at = ["5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:47", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:47", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png"]
 shot = 31
 riders = """
 active = "Pia Hairpin"
