@@ -814,6 +814,13 @@ pub fn free_pointer(world: &mut World) -> bool {
     }
 }
 
+/// What captures the pointer again, and tells a phone from a computer.
+type GrabParams<'w> = (
+    Option<Res<'w, ButtonInput<MouseButton>>>,
+    Option<Res<'w, ButtonInput<KeyCode>>>,
+    Option<Res<'w, bevy::input::touch::Touches>>,
+);
+
 /// Captures the pointer when the flight begins and frees it when it ends
 /// (or Esc freed it, [`free_pointer`]); a click captures it again. In the
 /// browser a captured pointer is the page's Pointer Lock (Bevy asks for
@@ -827,11 +834,7 @@ pub fn free_pointer(world: &mut World) -> bool {
 fn grab_pointer(
     status: Res<GodStatus>,
     time: Res<Time>,
-    (buttons, keys, touches): (
-        Option<Res<ButtonInput<MouseButton>>>,
-        Option<Res<ButtonInput<KeyCode>>>,
-        Option<Res<bevy::input::touch::Touches>>,
-    ),
+    (buttons, keys, touches): GrabParams<'_>,
     context: Option<Res<InputContext>>,
     (mut pointer, mut hint): (ResMut<FlightPointer>, ResMut<LookHint>),
     (mut was_active, mut was_captured): (Local<bool>, Local<bool>),
