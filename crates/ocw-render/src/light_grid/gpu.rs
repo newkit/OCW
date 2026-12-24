@@ -1,29 +1,22 @@
 //! The light grid's texture on the graphics card: made once at the start
 //! where the card can draw with it ([`super::supported`]), bound by every
-//! world material ([`crate::world_globals::WithGlobals`]) and never
-//! replaced, so no bind group is ever made again. The patches are written in
-//! the moment the world globals are: a frame sees the texels and their place
-//! from the same step.
+//! view ([`AppViewTexture`], our addition to Bevy's view bindings) and never
+//! replaced: no material has a binding for it. The patches are written in
+//! the frame the globals are: a frame sees the texels and their place from
+//! the same step.
 
+use bevy::pbr::{AppViewTexture, MeshPipelineSystems};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AddressMode, BindGroupLayoutEntry, BindingType, Extent3d, FilterMode, Origin3d, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, TexelCopyBufferLayout,
+    AddressMode, Extent3d, FilterMode, Origin3d, SamplerDescriptor, TexelCopyBufferLayout,
     TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension,
+    TextureFormat, TextureUsages, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{ExtractSchedule, MainWorld, RenderApp, RenderStartup};
 use ocw_world::light::texels::Patch;
 
 use super::engine::Size;
-
-/// The texture's and the sampler's bindings (`light_grid.wesl`).
-pub const TEXTURE: u32 = 123;
-pub const SAMPLER: u32 = 124;
-/// The shaders read the grid.
-pub const SHADER_DEF: &str = "LIGHT_GRID";
 
 /// The boxes the card is missing (main world), in order.
 #[derive(Resource, Debug, Default)]
@@ -37,32 +30,7 @@ impl Uploads {
 
 /// The texture (render world), where the card can.
 #[derive(Resource)]
-pub struct GridTexture {
-    texture: Texture,
-    pub view: TextureView,
-    pub sampler: Sampler,
-}
-
-/// The bindings in a material's layout.
-pub fn layout_entries() -> [BindGroupLayoutEntry; 2] {
-    let entry = |binding, ty| BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::FRAGMENT,
-        ty,
-        count: None,
-    };
-    [
-        entry(
-            TEXTURE,
-            BindingType::Texture {
-                sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D3,
-                multisampled: false,
-            },
-        ),
-        entry(SAMPLER, BindingType::Sampler(SamplerBindingType::Filtering)),
-    ]
-}
+struct GridTexture(Texture);
 
 fn make(mut commands: Commands, device: Res<RenderDevice>) {
     if !super::supported(&device) {
@@ -83,7 +51,7 @@ fn make(mut commands: Commands, device: Res<RenderDevice>) {
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    commands.insert_resource(GridTexture {
+    commands.insert_resource(AppViewTexture {
         view: texture.create_view(&TextureViewDescriptor::default()),
         sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("light grid"),
@@ -95,8 +63,8 @@ fn make(mut commands: Commands, device: Res<RenderDevice>) {
             min_filter: FilterMode::Linear,
             ..default()
         }),
-        texture,
     });
+    commands.insert_resource(GridTexture(texture));
 }
 
 /// Writes the boxes that changed.
@@ -114,7 +82,7 @@ fn write(mut main: ResMut<MainWorld>, grid: Option<Res<GridTexture>>, queue: Res
         let [width, height, depth] = p.size;
         queue.write_texture(
             TexelCopyTextureInfo {
-                texture: &grid.texture,
+                texture: &grid.0,
                 mip_level: 0,
                 origin: Origin3d {
                     x: p.at[0],
@@ -142,7 +110,8 @@ fn write(mut main: ResMut<MainWorld>, grid: Option<Res<GridTexture>>, queue: Res
 pub(super) fn build(app: &mut App) {
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
-            .add_systems(RenderStartup, make)
+            // Before the views' layouts are chosen.
+            .add_systems(RenderStartup, make.before(MeshPipelineSystems))
             .add_systems(ExtractSchedule, write);
     } else {
         // Headless: nobody takes them.

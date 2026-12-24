@@ -44,11 +44,17 @@ fn extract_time(mut commands: Commands, time: Extract<Res<Time>>) {
 
 /// OCW: values of the app's own for the shaders of every view, beside the time
 /// (`globals.scene`). An app that sets none gets zeros.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct SceneGlobals(pub [Vec4; SCENE_GLOBALS]);
 
+impl Default for SceneGlobals {
+    fn default() -> Self {
+        Self([Vec4::ZERO; SCENE_GLOBALS])
+    }
+}
+
 /// OCW: how many vectors [`SceneGlobals`] has (`globals.wesl`).
-pub const SCENE_GLOBALS: usize = 32;
+pub const SCENE_GLOBALS: usize = 64;
 
 fn extract_scene_globals(
     mut scene: ResMut<SceneGlobals>,
@@ -61,7 +67,7 @@ fn extract_scene_globals(
 
 /// Contains global values useful when writing shaders.
 /// Contains values related to time, and the app's own.
-#[derive(Default, Clone, Resource, ExtractResource, Reflect, ShaderType)]
+#[derive(Clone, Resource, ExtractResource, Reflect, ShaderType)]
 #[reflect(Resource, Default, Clone)]
 #[extract_app(RenderApp)]
 pub struct GlobalsUniform {
@@ -78,6 +84,19 @@ pub struct GlobalsUniform {
     _webgl2_padding: f32,
     /// OCW: [`SceneGlobals`].
     scene: [Vec4; SCENE_GLOBALS],
+}
+
+impl Default for GlobalsUniform {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            delta_time: 0.0,
+            frame_count: 0,
+            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            _webgl2_padding: 0.0,
+            scene: SceneGlobals::default().0,
+        }
+    }
 }
 
 /// The buffer containing the [`GlobalsUniform`]

@@ -42,6 +42,16 @@ class PerfAb(unittest.TestCase):
         self.assertEqual(args[:2], ["--at", "24=ground_detail auto"])
         self.assertEqual(sum(a.endswith("ground_detail off") for a in args), perf_ab.ROUNDS)
 
+    def test_another_set_has_its_own_states(self):
+        before = perf_ab.STATES, perf_ab.START_S, perf_ab.ROUNDS
+        try:
+            self.assertEqual(perf_ab.main(["--set", "riders-light", "--at"]), 0)
+            args = perf_ab.at_args()
+            self.assertEqual(args[:4], ["--at", "44=light.grid on", "--at", "48=light.grid world"])
+            self.assertEqual(len(args), 2 * 2 * 12)
+        finally:
+            perf_ab.STATES, perf_ab.START_S, perf_ab.ROUNDS = before
+
 
 if __name__ == "__main__":
     unittest.main()

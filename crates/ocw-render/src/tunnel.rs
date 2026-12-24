@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use ocw_world::Track;
 
+use crate::tunnel_material::TunnelLitMaterial;
 use crate::world::SceneEntity;
 use crate::{Ground, RideView, to_vec3};
 
@@ -348,6 +349,8 @@ struct Structure {
     samples: Vec<ocw_world::tunnels::AxisSample>,
     sections: Vec<ocw_world::tunnels::Section>,
     entities: Vec<Entity>,
+    /// Where its lamps light the riders.
+    lamps: Vec<crate::tunnel_lamps::Piece>,
 }
 
 /// The materials of tunnels (one set for all).
@@ -358,11 +361,16 @@ struct TunnelMaterials {
     tube: Handle<StandardMaterial>,
     fittings: Handle<StandardMaterial>,
     glow: Handle<StandardMaterial>,
-    lit: Handle<StandardMaterial>,
+    /// The parts in daylight ([`crate::tunnel_material`]).
+    lit: Handle<TunnelLitMaterial>,
 }
 
 impl TunnelMaterials {
-    fn new(materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Self {
+    fn new(
+        materials: &mut Assets<StandardMaterial>,
+        lit: &mut Assets<TunnelLitMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
         let tex = images.add(crate::tunnel_mesh::tunnel_image());
         Self {
             legacy: materials.add(StandardMaterial {
@@ -398,14 +406,7 @@ impl TunnelMaterials {
                 double_sided: true,
                 ..default()
             }),
-            lit: materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(tex),
-                perceptual_roughness: 0.95,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            }),
+            lit: lit.add(crate::tunnel_material::tunnel_lit_material(Some(tex))),
         }
     }
 }
@@ -421,7 +422,6 @@ fn spawn_meshes(
         (m.tube, &mats.tube),
         (m.fittings, &mats.fittings),
         (m.glow, &mats.glow),
-        (m.lit, &mats.lit),
     ] {
         if arrays.indices.is_empty() {
             continue;
@@ -432,6 +432,17 @@ fn spawn_meshes(
                     SceneEntity,
                     Mesh3d(meshes.add(arrays.mesh())),
                     MeshMaterial3d(mat.clone()),
+                ))
+                .id(),
+        );
+    }
+    if !m.lit.indices.is_empty() {
+        out.push(
+            commands
+                .spawn((
+                    SceneEntity,
+                    Mesh3d(meshes.add(m.lit.mesh())),
+                    MeshMaterial3d(mats.lit.clone()),
                 ))
                 .id(),
         );
@@ -467,6 +478,12 @@ impl Tunnels {
     /// (the old ones go in the same frame).
     pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
         self.cut = self.cut.moved(f);
+        for p in self.structures.values_mut().flat_map(|s| &mut s.lamps) {
+            p.ends = p.ends.map(|e| {
+                let [x, z] = f.apply([f64::from(e.x), f64::from(e.z)]);
+                Vec3::new(x as f32, e.y, z as f32)
+            });
+        }
         self.scanned_at = None;
     }
 
@@ -484,6 +501,16 @@ impl Tunnels {
         v
     }
 
+    /// Where the lamps of the tunnels nearest to `at` light the riders, for
+    /// the shaders.
+    pub fn lamp_light(&self, at: Vec3) -> [Vec4; crate::tunnel_lamps::VECTORS] {
+        let all = self
+            .structures
+            .values()
+            .flat_map(|s| s.lamps.iter().copied());
+        crate::tunnel_lamps::vectors(all, at)
+    }
+
     /// The package tunnels drawn near the rider (tests, logs).
     pub fn structure_count(&self) -> usize {
         self.structures.len()
@@ -494,7 +521,8 @@ pub struct TunnelPlugin;
 
 impl Plugin for TunnelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Tunnels>()
+        app.add_plugins(crate::tunnel_material::plugin)
+            .init_resource::<Tunnels>()
             .add_systems(Update, (update_tunnels, place_tunnel_light).chain());
     }
 }
@@ -713,6 +741,7 @@ fn update_tunnels(
     mut tunnels: ResMut<Tunnels>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut lit: ResMut<Assets<TunnelLitMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(local) = view.local() else {
@@ -739,7 +768,7 @@ fn update_tunnels(
     };
     let mats = tunnels
         .materials
-        .get_or_insert_with(|| TunnelMaterials::new(&mut materials, &mut images))
+        .get_or_insert_with(|| TunnelMaterials::new(&mut materials, &mut lit, &mut images))
         .clone();
     let here = track.sample(d).position;
     let here2 = [here[0], here[2]];
@@ -802,12 +831,14 @@ fn update_tunnels(
                 );
             }
             let entities = spawn_meshes(&mut commands, &mut meshes, &mats, m);
+            let lamps = crate::tunnel_lamps::pieces(&samples, &sections, portals);
             tunnels.structures.insert(
                 key,
                 Structure {
                     samples,
                     sections,
                     entities,
+                    lamps,
                 },
             );
         }

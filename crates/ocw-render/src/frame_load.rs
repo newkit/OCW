@@ -126,6 +126,7 @@ impl Plugin for FrameLoadPlugin {
                     count_changes::<crate::building_material::BuildingMaterial>,
                     count_changes::<crate::see_through::SeeThroughMaterial>,
                     count_changes::<crate::water::WaterMaterial>,
+                    count_changes::<crate::tunnel_material::TunnelLitMaterial>,
                 )
                     .in_set(FrameLoadSet)
                     .before(read_load),

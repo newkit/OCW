@@ -258,6 +258,9 @@ bevy_render = { path = "vendor/bevy_render" }
 bevy_ecs = { path = "vendor/bevy_ecs" }
 bevy_text = { path = "vendor/bevy_text" }
 offset-allocator = { path = "vendor/offset-allocator" }
+# One 3D texture of our own in every view (spec 4.6.7): the light grid for
+# riders, vehicles and everything with Bevy's own material.
+bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

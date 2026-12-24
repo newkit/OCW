@@ -4,13 +4,18 @@
 // light of `lights.ambient_color` to every material here, so here everything
 // that does not go through `terrain_shadow::lit` – riders, bikes, vehicles,
 // animals, aircraft, signs – gets the light of the sky above and the ground
-// below. The values are the world globals' (`hemisphere::scene_globals`), in
-// the globals every view binds: no material has a binding or a pipeline more.
+// below, and around the rider the light grid's (`light_grid.wesl`: a rider
+// under a bridge is as dark as the road there). The values are the world
+// globals' (`hemisphere::scene_globals`), in the globals every view binds, and
+// the grid's texture is the view's: no material has a binding or a pipeline
+// more.
 
 import package::render::{
     pbr_lighting::{EnvBRDFApprox, F_AB},
     mesh_view_bindings::{globals, lights},
 };
+@if(APP_VIEW_TEXTURE)
+import ocw_render::light_grid;
 
 // `ocw_world::terrain_shadow::{MIN_SOFT_M, BIAS_M}`.
 const MIN_SOFT_M: f32 = 3.0;
@@ -56,6 +61,34 @@ fn sun_past_mountains(p: vec3<f32>) -> f32 {
     return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);
 }
 
+@if(APP_VIEW_TEXTURE) {
+// The lamp-lit pieces of the tunnels around the rider in `globals.scene`
+// (`tunnel_lamps::vectors`): how many, then the two ends of each and how
+// much the lamps count there.
+const LAMPS: u32 = 43u;
+
+// How much of a tunnel's painted lamp light is at `p` (0 … 1): there the
+// grid, which does not know the lamps, does not count.
+fn in_lamp_light(p: vec3<f32>) -> f32 {
+    var most = 0.0;
+    let n = u32(globals.scene[LAMPS].x);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = globals.scene[LAMPS + 1u + 2u * i];
+        let b = globals.scene[LAMPS + 2u + 2u * i];
+        let along = b.xz - a.xz;
+        let len = max(length(along), 1e-3);
+        let s = dot(p.xz - a.xz, along) / len;
+        let t = clamp(s / len, 0.0, 1.0);
+        let c = mix(a, b, t);
+        let side = 1.0 - smoothstep(6.5, 8.5, distance(p.xz, c.xz));
+        let up = 1.0 - smoothstep(2.5, 3.5, abs(p.y - c.y - 2.5));
+        let end = 1.0 - smoothstep(0.5, 1.5, abs(s - t * len));
+        most = max(most, c.w * side * up * end);
+    }
+    return most;
+}
+}
+
 // How much of the flat ambient light a small free thing gets, by colour
 // (`Hemisphere::factor_free`). Only in the ride's views: their ambient light
 // has no alpha (`sky::apply_sky`); the workshop, the portraits, the globe
@@ -65,7 +98,16 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(1.0);
     }
     let below = globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p);
-    return mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
+    var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
+@if(APP_VIEW_TEXTURE) {
+    // At the point itself: small things stand in the light, no wall of
+    // theirs is in the way of it.
+    if globals.scene[0].w > 1.5 {
+        let grid = light_grid::at(p, vec3<f32>(0.0), n);
+        light = mix(light, grid.rgb, grid.a * (1.0 - in_lamp_light(p)));
+    }
+}
+    return light;
 }
 
 /// A precomputed `NdotV` is provided because it is computed regardless,
