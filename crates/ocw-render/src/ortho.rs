@@ -41,6 +41,7 @@ use ocw_world::ortho::OrthoCorridor;
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use crate::ground::{TerrainLook, TerrainMaterial};
+use crate::hemisphere::PhotoColours;
 use crate::materials::MaterialLibrary;
 use crate::package::{PackageWorld, TileId, TileStreamer};
 
@@ -349,11 +350,16 @@ impl Default for OrthoSettings {
     }
 }
 
+/// A built photo: the texture, its pixel size (m), its mean colours.
+type Built = (Image, f32, PhotoColours);
+
 /// The corridor textures of the tiles near the rider.
 #[derive(Resource, Default)]
 pub struct OrthoStreamer {
-    images: HashMap<TileId, (Handle<Image>, f32)>,
-    building: HashMap<TileId, Task<Option<(Image, f32)>>>,
+    /// The texture, its pixel size (m) and its mean colours for the light
+    /// the ground sends back.
+    images: HashMap<TileId, (Handle<Image>, f32, PhotoColours)>,
+    building: HashMap<TileId, Task<Option<Built>>>,
     generation: u64,
     /// The scene they were built for ([`crate::late::SceneGeneration`]): a
     /// new world set counts its generations from 0 again, and its tile ids
@@ -424,6 +430,7 @@ impl Plugin for OrthoPlugin {
 /// materials.
 #[allow(clippy::too_many_arguments)]
 fn stream_ortho(
+    mut commands: Commands,
     world: Res<PackageWorld>,
     view: Res<crate::RideView>,
     tiles: Res<TileStreamer>,
@@ -485,7 +492,7 @@ fn stream_ortho(
             let pkg = set.members()[id.0].package()?.clone();
             let c = pkg.look.ortho.as_ref()?;
             match tile_texture(c, id.1, pkg.tile_size_m)? {
-                Ok(t) => Some((ortho_image(&t), c.pixel_m)),
+                Ok(t) => Some((ortho_image(&t), c.pixel_m, PhotoColours::of(&t))),
                 Err(e) => {
                     warn!("orthophoto of tile {} {}: {e}", id.1.x, id.1.z);
                     None
@@ -499,8 +506,8 @@ fn stream_ortho(
         let task = streamer.building.get_mut(&id).expect("key exists");
         if let Some(result) = check_ready(task) {
             streamer.building.remove(&id);
-            if let Some((img, px)) = result {
-                streamer.images.insert(id, (images.add(img), px));
+            if let Some((img, px, means)) = result {
+                streamer.images.insert(id, (images.add(img), px, means));
             }
         }
     }
@@ -516,6 +523,17 @@ fn stream_ortho(
         let Some(mut mat) = terrain.get_mut(handle) else {
             continue;
         };
+        // The light from the ground follows what is drawn.
+        if let Some(mut tile) = tiles
+            .loaded
+            .get(id)
+            .and_then(|&e| commands.get_entity(e).ok())
+        {
+            match want {
+                Some(w) => tile.try_insert(w.2.clone()),
+                None => tile.try_remove::<PhotoColours>(),
+            };
+        }
         let e = &mut mat.extension;
         let (a, b) = settings
             .look

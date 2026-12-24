@@ -95,6 +95,19 @@ fn terrain_sun(p: vec3<f32>) -> f32 {
     return mix(1.0, v, world.shadow.params.z);
 }
 
+// How much of the flat ambient light a surface gets, by colour (spec 4.6.7;
+// `hemisphere::Hemisphere::factor`): the sky's light from above, the
+// ground's from below. `sun`: what the point sees of the sun past the
+// mountains, so the ground's sunlight ends in their shadow.
+const OWN_SHADE: f32 = 0.6;
+
+fn sky_light(n: vec3<f32>, sun: f32) -> vec3<f32> {
+    // Something that faces down shades the ground under it.
+    let own_shade = 1.0 - OWN_SHADE * clamp(-n.y, 0.0, 1.0);
+    let below = world.ground_light.rgb + world.ground_sun.rgb * sun * own_shade;
+    return mix(below, world.sky_light.rgb, 0.5 * n.y + 0.5);
+}
+
 // The sun's direct light on this fragment without any shadow (Bevy's own
 // `directional_light`, the inputs as `apply_pbr_lighting` builds them).
 fn sun_direct(pbr: PbrInput) -> vec3<f32> {
@@ -168,9 +181,18 @@ fn cascade_fade(p: vec4<f32>) -> f32 {
 // switched off and the shaded part of the sun's direct light taken out);
 // beyond them only the terrain's; without shadow maps (the phones) the
 // terrain's shadow is taken out the same way.
+//
+// The ambient light comes from above and below (`sky_light`).
 fn lit(pbr: PbrInput) -> vec4<f32> {
+    let v = terrain_sun(pbr.world_position.xyz);
+    return lit_in_sun(pbr, v, sky_light(pbr.N, v));
+}
+
+// `lit` with `v` of the sun past the mountains and `light` of the ambient
+// light (`sky_light`; an argument, so the big input is copied only once).
+fn lit_in_sun(pbr: PbrInput, v: f32, light: vec3<f32>) -> vec4<f32> {
     var input = pbr;
-    let v = terrain_sun(input.world_position.xyz);
+    input.diffuse_occlusion = input.diffuse_occlusion * light;
     let n = view_bindings::lights.n_directional_lights;
     var casts = false;
     if n > 0u {

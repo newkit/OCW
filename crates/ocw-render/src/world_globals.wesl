@@ -41,6 +41,13 @@ struct World {
     // The close level of the plants (spec 4.6.1 T2): x, y the camera
     // across the ground, z the close radius, w the shadow radius.
     close: vec4<f32>,
+    // The ambient light by where a surface faces (spec 4.6.7,
+    // `terrain_shadow::sky_light`; rgb, shares of the flat ambient light):
+    // from the sky above, from the ground below, and what the sun on the
+    // ground adds to that.
+    sky_light: vec4<f32>,
+    ground_light: vec4<f32>,
+    ground_sun: vec4<f32>,
     // The season (spec 14 Phase 9, S8; `season::terrain_uniform`):
     // 0 snow ramp a, b, grass green-up ramp a, b; 1 grass dormancy a, b,
     // dryness a, b; 2 GDD a + b·alt, CDD a + b·alt; 3 on, maize share,

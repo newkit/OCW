@@ -39,7 +39,11 @@ fn sky_share(ambient: vec3<f32>) -> f32 {
 // `terrain_shadow::lit` for a surface with the share `film` (0 … 1) of a
 // water film on it; at 0 it is `lit` itself.
 fn lit(pbr: PbrInput, film: f32) -> vec4<f32> {
-    let c = terrain_shadow::lit(pbr);
+    // The ambient light by where the surface faces, here and in what the
+    // film changes of it.
+    let sun = terrain_shadow::terrain_sun(pbr.world_position.xyz);
+    let light = terrain_shadow::sky_light(pbr.N, sun);
+    let c = terrain_shadow::lit_in_sun(pbr, sun, light);
     // `wet.reflection ambient`: Bevy's own ambient light (comparisons).
     let mode = terrain_shadow::wet_mode();
     if film <= 0.0 || mode == 1u {
@@ -61,5 +65,5 @@ fn lit(pbr: PbrInput, film: f32) -> vec4<f32> {
         share = 0.0;
     }
     let change = mirrored * (share - 1.0) - diffuse * min(mirrored, vec3<f32>(1.0));
-    return vec4<f32>(max(c.rgb + film * change * ambient * pbr.diffuse_occlusion, vec3<f32>(0.0)), c.a);
+    return vec4<f32>(max(c.rgb + film * change * ambient * light * pbr.diffuse_occlusion, vec3<f32>(0.0)), c.a);
 }

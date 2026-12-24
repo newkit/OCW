@@ -82,6 +82,13 @@ pub struct WorldGlobals {
     /// camera across the ground (x, z), z the close radius, w the shadow
     /// radius (m; 0: off).
     pub close: Vec4,
+    /// The ambient light by where a surface faces, as shares of the flat
+    /// ambient light ([`crate::hemisphere`]): from the sky above …
+    pub sky_light: Vec4,
+    /// … from the ground below, without the sun …
+    pub ground_light: Vec4,
+    /// … and what the sun on the ground adds to it.
+    pub ground_sun: Vec4,
     /// The season ([`crate::season::terrain_uniform`]): altitude ramps of
     /// the snow, the grass and the degree days, and the crop calendars.
     pub season: [Vec4; 10],
@@ -99,6 +106,9 @@ impl Default for WorldGlobals {
             sky_high: Vec4::ZERO,
             focus: crate::see_through::focus_uniform(None),
             close: Vec4::ZERO,
+            sky_light: Vec3::ONE.extend(0.0),
+            ground_light: Vec3::ONE.extend(0.0),
+            ground_sun: Vec4::ZERO,
             season: [Vec4::ZERO; 10],
         }
     }

@@ -29,18 +29,18 @@ fn the_shader_has_the_same_fields() {
         fields(include_str!("../terrain_shadow.rs"), "TerrainShadowUniform"),
         fields(shader, "TerrainShadow")
     );
-    // 4 (shadow) + 8 + 10 (season) vectors.
+    // 4 (shadow) + 8 + 3 (sky light) + 10 (season) vectors.
     let g = WorldGlobals {
         weather: Vec4::new(0.25, 0.0, 0.0, 0.0),
         season: std::array::from_fn(|i| Vec4::splat(i as f32)),
         ..default()
     };
     let b = g.bytes();
-    assert_eq!(b.len(), 22 * 16);
+    assert_eq!(b.len(), 25 * 16);
     assert_eq!(b.len() as u64, WorldGlobals::min_size().get());
     let at = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     assert_eq!(at(4 * 4), 0.25, "the weather after the shadow");
-    assert_eq!(at(21 * 4), 9.0, "the last season vector");
+    assert_eq!(at(24 * 4), 9.0, "the last season vector");
 }
 
 /// Every shader that reads the globals reads them through the module, and
