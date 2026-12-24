@@ -177,6 +177,24 @@ fn road_rule(
     safety(invariant, name, unit, stage, gate)
 }
 
+/// The classes of the general check *nothing obstructs the road* (4.8.6,
+/// decided 2026-12-24; `ocw_render::road_rules::clear`) that are listed
+/// only, with the stage they wait for; every other one fails the build.
+pub const CLEAR_OPEN: &[(&str, &str)] = &[
+    ("clear.terrain", "counted first"),
+    ("clear.water", "counted first"),
+    ("clear.building", "counted first"),
+    ("clear.bridge", "counted first"),
+    ("clear.tunnel", "counted first"),
+    ("clear.lamp", "counted first"),
+    ("clear.post", "counted first"),
+    ("clear.line", "counted first"),
+    ("clear.detail", "counted first"),
+    ("clear.plant", "counted first"),
+    ("clear.dress", "counted first"),
+    ("clear.vehicle", "counted first"),
+];
+
 /// The class of a lint check key, `None` for keys that are no finding
 /// (counts, lengths, a cause's breakdown of a parent key that is the
 /// finding itself).
@@ -221,6 +239,17 @@ pub fn classify(key: &str) -> Option<Class> {
             "place",
             "tunnels (tunnel_mesh)",
             Pending("4.8.6 Q1"),
+        ),
+        // Anything else in a road's clear profile (decision 2026-12-24).
+        _ if k.starts_with("clear.") => safety(
+            "I25",
+            "road_obstructed",
+            "m²",
+            "what stands there (ocw-render road_rules::clear)",
+            CLEAR_OPEN
+                .iter()
+                .find(|(c, _)| *c == k)
+                .map_or(Fail, |(_, s)| Pending(s)),
         ),
         // The road dress's walls on another road: roads lying on each
         // other at different heights (I18), pending until 4.8.6 Q1.
@@ -831,7 +860,8 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 59] = [
+const KEYS: [&str; 60] = [
+    "clear.water",
     "plants.on_road",
     "walls.on_road",
     "passage.closed",

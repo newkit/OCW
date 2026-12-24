@@ -1501,26 +1501,15 @@ pub fn is_mapped(source: Source) -> bool {
 /// (and the trunks `OBST` stores at their feet) apart.
 pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
     let space = RoadSpace::for_tile(pkg, key);
-    let mut plants = tile_plants(pkg, key);
-    let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
-    // The trunks OBST stores for the mapped trees (planted points at the
-    // mapped trees' feet) count as mapped trees.
-    let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
-        .iter()
-        .filter(|p| is_mapped(p.source))
-        .map(|p| bits(p.foot))
-        .collect();
-    plants.extend(tile_stored(pkg, key));
+    let plants = tile_all(pkg, key);
     let mut out = TileFindings {
         plants: plants.len(),
         ..Default::default()
     };
-    for plant in plants {
+    for (plant, mapped) in plants {
         let Some(conflict) = space.conflict(plant.foot, &plant.shape) else {
             continue;
         };
-        let mapped = is_mapped(plant.source)
-            || (plant.source == Source::StoredTrunk && mapped_feet.contains(&bits(plant.foot)));
         let v = Violation {
             tile: key,
             plant,
@@ -1533,6 +1522,30 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
         }
     }
     out
+}
+
+/// Every plant of tile `key`, drawn or stored ([`tile_plants`],
+/// [`tile_stored`]), with whether it is an OSM-mapped tree (or the trunk
+/// `OBST` stores at its foot).
+pub fn tile_all(pkg: &WorldPackage, key: TileKey) -> Vec<(Placed, bool)> {
+    let mut plants = tile_plants(pkg, key);
+    let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
+    // The trunks OBST stores for the mapped trees (planted points at the
+    // mapped trees' feet) count as mapped trees.
+    let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
+        .iter()
+        .filter(|p| is_mapped(p.source))
+        .map(|p| bits(p.foot))
+        .collect();
+    plants.extend(tile_stored(pkg, key));
+    plants
+        .into_iter()
+        .map(|p| {
+            let mapped = is_mapped(p.source)
+                || (p.source == Source::StoredTrunk && mapped_feet.contains(&bits(p.foot)));
+            (p, mapped)
+        })
+        .collect()
 }
 
 /// What the check found in a package.

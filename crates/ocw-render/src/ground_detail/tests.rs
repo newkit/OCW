@@ -974,3 +974,52 @@ fn alpine_tufts_and_stalks_are_russet_when_dormant() {
     let tuft = srgb(colour(Kind::Tuft, &at(2420.0), &july, 0.5));
     assert!(tuft[1] > tuft[0], "{tuft:?}");
 }
+
+/// Boulders on the TF-5 (2026-12-24): the verge of an upper road runs down
+/// to a road beside it, 3 m lower – what stands up keeps off that road too,
+/// with its whole size (spec 4.8.6 *Rule: nothing obstructs the road*).
+#[test]
+fn nothing_standing_reaches_over_a_lower_road_beside_the_verge() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    // Down from the road at z = 500 to a shelf 3 m lower at z = 510.
+    let mut pkg = package(TENERIFE, LandClass::Meadow, |_, k| {
+        if k <= 50 { 300.0 } else { 297.0 }
+    });
+    let v = [[0.0, 511.5], [999.0, 511.5]];
+    pkg.graph = Some(std::sync::Arc::new(graph(
+        &v,
+        vec![Road::straight(
+            &v,
+            0,
+            1,
+            RoadClass::Residential,
+            5.0,
+            |_| 297.0,
+        )],
+    )));
+    let mesh = terrain(&pkg);
+    let ground = TileGround::new(&pkg, KEY, Some(&mesh));
+    let over = |roads: Option<&ocw_world::road_clear::RoadSpace>| {
+        let ctx = Ctx {
+            pkg: &pkg,
+            key: KEY,
+            ground: &ground,
+            solid: &SolidFootprints::default(),
+            season: None,
+            keep: &|_, _| true,
+            roads,
+        };
+        let all = tile_bits(&ctx, &Params::FULL);
+        let tall = |b: &&Bit| b.kind.reach(b.size) > 0.0;
+        let on = all.iter().filter(tall).filter(|b| {
+            (f64::from(b.pos.z) - 511.5).abs() < 2.5 + f64::from(b.kind.reach(b.size)) - 0.3
+        });
+        (on.count(), all.iter().filter(tall).count())
+    };
+    let space = ocw_world::road_clear::RoadSpace::for_structures(&pkg, KEY);
+    let (bare, _) = over(None);
+    assert!(bare > 10, "{bare} would stand on the lower road");
+    let (on, all) = over(Some(&space));
+    assert_eq!(on, 0);
+    assert!(all > 100, "{all} still stand beside the roads");
+}

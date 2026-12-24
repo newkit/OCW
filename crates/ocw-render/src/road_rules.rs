@@ -68,6 +68,8 @@ use crate::place_mesh::{LineSample, PlaceCrossing, TWIN_ZEBRA_DEG, TWIN_ZEBRA_M}
 use crate::road_holes::tri_at;
 use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod clear;
 pub mod sliver;
 pub use sliver::{SLIVER_M, slivers};
 
