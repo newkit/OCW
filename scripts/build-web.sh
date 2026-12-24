@@ -38,6 +38,8 @@
 #                                          ocw_workshop[_webgl2]_bg.wasm, its
 #                                          index.html, ocw-gpu.js, the logo
 #   WEB_KEEP_NAMES=1                       keep the name section (CPU profiles)
+#   WEB_FEATURES=heap-map                  more features of the app (heap-map:
+#                                          scripts/web-heap-map.py's build)
 #   WEB_OUT=DIR, WEB_WASM_OPT="-O3"        another output directory, other
 #                                          wasm-opt passes (default: -Oz for
 #                                          the preview, -Os otherwise; off:
@@ -153,7 +155,7 @@ for gpu in $gpus; do
   feat=$gpu
   [ "$gpu" = webxr ] && feat=webgl2,webxr
   t1=$(date +%s)
-  cargo build -p "$crate" --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features"
+  cargo build -p "$crate" --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features${WEB_FEATURES:+,$WEB_FEATURES}"
   # Q10 (a): the module uses SIMD (else a stray RUSTFLAGS / config dropped it).
   if [ "$profile" != dev ]; then
     python3 -I scripts/wasm_features.py "$wasm" --require simd128 >/dev/null

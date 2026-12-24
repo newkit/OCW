@@ -30,9 +30,22 @@ mod embedded {
 /// The embedded manifest.
 pub const MANIFEST: &str = include_str!("../../../artwork/3dmodels/manifest.toml");
 
-/// The embedded model files: (path in `artwork/3dmodels/`, bytes).
+/// The embedded model files: (path in `artwork/3dmodels/`, bytes; deflated
+/// in the browser build, [`unpacked`]).
 pub fn embedded_files() -> &'static [(&'static str, &'static [u8])] {
     embedded::FILES
+}
+
+/// An embedded file's bytes: as they are, or inflated when `packed`.
+fn unpacked(
+    bytes: &'static [u8],
+    packed: bool,
+) -> Result<std::borrow::Cow<'static, [u8]>, miniz_oxide::inflate::DecompressError> {
+    if packed {
+        miniz_oxide::inflate::decompress_to_vec_zlib(bytes).map(Into::into)
+    } else {
+        Ok(bytes.into())
+    }
 }
 
 /// Where the files come from.
@@ -129,8 +142,9 @@ impl ModelLibrary {
             Source::Embedded => embedded::FILES
                 .iter()
                 .find(|(f, _)| *f == e.file)
-                .map(|(_, b)| std::borrow::Cow::Borrowed(*b))
-                .ok_or_else(|| LibraryError(format!("{}: not embedded (missing file)", e.file)))?,
+                .map(|(_, b)| unpacked(b, embedded::PACKED))
+                .ok_or_else(|| LibraryError(format!("{}: not embedded (missing file)", e.file)))?
+                .map_err(|err| LibraryError(format!("{}: {err}", e.file)))?,
             #[cfg(not(target_arch = "wasm32"))]
             Source::Folder(dir) => std::fs::read(dir.join(&e.file))
                 .map(std::borrow::Cow::Owned)
@@ -161,14 +175,27 @@ impl ModelLibrary {
         None
     }
 
+    /// The model `id` without keeping it: for a file another model is built
+    /// from once (the rider's body, hair and helmets lay in the library and
+    /// in the rider made of them, 4 MB twice; spec 14 Phase 10, 10G *Where a
+    /// phone's memory goes*). One [`Self::get`] has kept is given as it is.
+    pub fn read(&self, id: &str) -> Result<Arc<Model>, LibraryError> {
+        if let Some(c) = self.cache.lock().expect("library lock").get(id) {
+            return Ok(c.model.clone());
+        }
+        let bytes = self.bytes(id)?;
+        glb::read(&bytes)
+            .map(Arc::new)
+            .map_err(|e| LibraryError(format!("{id}: {e}")))
+    }
+
     /// The model `id`, parsed once.
     pub fn get(&self, id: &str) -> Result<Arc<Model>, LibraryError> {
         if let Some(c) = self.cache.lock().expect("library lock").get(id) {
             return Ok(c.model.clone());
         }
         let stamp = self.stamp(id);
-        let bytes = self.bytes(id)?;
-        let model = Arc::new(glb::read(&bytes).map_err(|e| LibraryError(format!("{id}: {e}")))?);
+        let model = self.read(id)?;
         self.cache.lock().expect("library lock").insert(
             id.to_owned(),
             Cached {
@@ -239,6 +266,35 @@ pub fn library() -> &'static ModelLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser build's models (deflated by `build.rs`) come out as the
+    /// files they are; a damaged one is an error, not a panic.
+    #[test]
+    fn a_packed_model_is_the_file() {
+        let (name, raw) = embedded_files()[0];
+        let packed: &'static [u8] = miniz_oxide::deflate::compress_to_vec_zlib(raw, 9).leak();
+        assert!(packed.len() < raw.len(), "{name}");
+        assert_eq!(&*unpacked(packed, true).unwrap(), raw);
+        assert!(unpacked(&packed[..packed.len() / 2], true).is_err());
+        assert!(matches!(
+            unpacked(raw, false).unwrap(),
+            std::borrow::Cow::Borrowed(b) if std::ptr::eq(b, raw)
+        ));
+    }
+
+    /// A file read to build another model from it is not kept; a kept one
+    /// is shared.
+    #[test]
+    fn a_source_model_is_not_kept() {
+        let lib = ModelLibrary::embedded();
+        let id = lib.manifest().assets[0].id().to_owned();
+        let m = lib.read(&id).unwrap();
+        assert!(lib.cache.lock().unwrap().is_empty());
+        assert_eq!(Arc::strong_count(&m), 1);
+        let kept = lib.get(&id).unwrap();
+        assert_eq!(kept.triangles(), m.triangles());
+        assert!(Arc::ptr_eq(&lib.read(&id).unwrap(), &kept));
+    }
 
     /// Every manifest entry is embedded, loads and passes its kind's
     /// contract; the embedded table is the folder (15F).

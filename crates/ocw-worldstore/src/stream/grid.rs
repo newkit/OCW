@@ -192,9 +192,11 @@ pub struct GridFetch<F> {
     pub base: String,
     /// The virtual file's URL (what the driver asks for).
     pub file_url: String,
-    /// The manifest's URL and its (unsigned) JSON.
+    /// The manifest's URL, and the manifest: its (unsigned) JSON is written
+    /// when asked for (a driver with a known base never asks; 3 MB in the
+    /// Black Forest).
     pub manifest_url: String,
-    pub manifest: Vec<u8>,
+    pub manifest: ocw_world::manifest::Manifest,
     pub layout: std::sync::Arc<GridLayout>,
 }
 
@@ -203,7 +205,9 @@ impl<F: RangeFetch> RangeFetch for GridFetch<F> {
         if url == self.manifest_url {
             return Ok(HttpResponse {
                 status: 200,
-                body: self.manifest.clone(),
+                body: ocw_world::manifest::SignedManifest::unsigned(&self.manifest)
+                    .to_json()
+                    .into_bytes(),
             });
         }
         if url != self.file_url {
@@ -820,9 +824,7 @@ impl GridOpened {
             base: self.base_url.clone(),
             file_url: self.base.file_url.clone(),
             manifest_url: format!("{}{}", self.base_url, super::MANIFEST_FILE),
-            manifest: ocw_world::manifest::SignedManifest::unsigned(&self.base.manifest)
-                .to_json()
-                .into_bytes(),
+            manifest: self.base.manifest.clone(),
             layout: self.layout.clone(),
         }
     }
@@ -963,9 +965,24 @@ pub async fn open_base_with_part<F: RangeFetch, S: super::ChunkStore>(
 ) -> Result<(GridOpened, Option<ocw_world::grid::part::GraphPart>), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
-    let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
-    let mut blocks = Vec::with_capacity(zone.blocks.len());
+    open_whole(fetch, version, zone, keep, on_block, keep_part).await
+}
+
+/// Every graph block of `zone` joined (the opened `version`).
+async fn open_whole<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    version: GridVersion,
+    zone: ZoneEntry,
+    keep: Option<&S>,
+    on_block: &mut dyn FnMut(&BlockProgress),
+    keep_part: bool,
+) -> Result<(GridOpened, Option<ocw_world::grid::part::GraphPart>), String> {
+    let base_url = version.base_url.clone();
+    // `OCWBLK03` blocks are joined one at a time, each file dropped before
+    // the next; the older formats need them all.
+    let mut keyed: Option<ocw_world::grid::assemble::KeyedZone<'_>> = None;
+    let mut blocks = Vec::new();
     let mut done = BlockProgress::of(&zone, (0..zone.blocks.len()).collect());
     on_block(&done);
     for b in &zone.blocks {
@@ -973,9 +990,24 @@ pub async fn open_base_with_part<F: RangeFetch, S: super::ChunkStore>(
             fetch_block(fetch, &base_url, b, keep, version.root_sha256.is_some()).await?;
         done.count(bytes.len() as u64, cached);
         on_block(&done);
-        blocks.push(bytes);
+        if done.done == 1 && bytes.starts_with(ocw_world::grid::files::BLOCK_MAGIC) {
+            keyed = Some(ocw_world::grid::assemble::KeyedZone::new(
+                &zone,
+                ROAD_TRAFFIC,
+            )?);
+        }
+        match keyed.as_mut() {
+            Some(z) => z.push(&bytes)?,
+            None => blocks.push(bytes),
+        }
     }
-    let (a, part) = ocw_world::grid::assemble::assemble_with_part(&zone, &blocks, keep_part)?;
+    let (a, part) = match keyed {
+        Some(z) => {
+            let (a, part) = z.finish()?;
+            (a, keep_part.then_some(part))
+        }
+        None => ocw_world::grid::assemble::assemble_with_part(&zone, &blocks, keep_part)?,
+    };
     drop(blocks);
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
     let layout = std::sync::Arc::new(GridLayout::new(
@@ -1165,7 +1197,21 @@ pub struct LeanZone {
     pub signed: bool,
 }
 
+/// Whether the graph blocks' road traffic data is read: the browser shows
+/// no road traffic (spec 14 Phase 18 Q9 (b)) and spares the memory, as it
+/// skips a package's `TRFC`.
+const ROAD_TRAFFIC: bool = !cfg!(target_arch = "wasm32");
+
 impl LeanZone {
+    /// Without the zone's tiles and routes: the next blocks need its frame
+    /// and its blocks only, and a zone lists thousands of tiles (each copy
+    /// 2.5 MB in the Black Forest, spec 10G *Where a phone's memory goes*).
+    pub fn blocks_only(mut self) -> Self {
+        self.zone.tiles = Vec::new();
+        self.zone.routes = Vec::new();
+        self
+    }
+
     /// The blocks within [`LEAN_GROW_REACH_M`] of `at` that `part` does
     /// not hold (places in the zone's list), nearest first.
     pub fn wanted(&self, part: &ocw_world::grid::part::GraphPart, at: [f64; 2]) -> Vec<usize> {
@@ -1233,19 +1279,12 @@ impl LeanZone {
         &self,
         blocks: &[Vec<u8>],
     ) -> Result<Vec<ocw_world::grid::assemble::PartBlock>, String> {
-        blocks
-            .iter()
-            .map(|b| {
-                let mut b = ocw_world::grid::assemble::read_part_block(&self.zone, b)?;
-                if cfg!(target_arch = "wasm32") {
-                    // The browser shows no road traffic (spec 14 Phase 18
-                    // Q9 (b)) and spares the memory, as it skips a
-                    // package's `TRFC`.
-                    b.package.drop_traffic();
-                }
-                Ok(b)
-            })
-            .collect()
+        blocks.iter().map(|b| self.read_one(b)).collect()
+    }
+
+    /// [`Self::read`] of one block.
+    pub fn read_one(&self, block: &[u8]) -> Result<ocw_world::grid::assemble::PartBlock, String> {
+        ocw_world::grid::assemble::read_part_block_with(&self.zone, block, ROAD_TRAFFIC)
     }
 }
 
@@ -1359,17 +1398,26 @@ pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
         base_url: base_url.clone(),
         signed: version.root_sha256.is_some(),
     };
-    let mut bytes = Vec::with_capacity(want.len());
+    // Each block joined as it comes: its file goes before the next (spec
+    // 10G *Where a phone's memory goes*).
+    let mut roads = ocw_world::grid::assemble::LeanBase::new(&zone);
     for &i in &want {
         let (b, cached) = fetch_block(fetch, &base_url, &zone.blocks[i], keep, lean.signed).await?;
         done.count(b.len() as u64, cached);
         on_block(&done);
-        bytes.push(b);
+        roads.push(lean.read_one(&b)?)?;
     }
-    let blocks = lean.read(&bytes)?;
-    drop(bytes);
-    let mut part = ocw_world::grid::part::GraphPart::new();
-    let (package, _) = ocw_world::grid::assemble::grow_part(&zone, &mut part, None, blocks)?;
+    lean_opened(version, lean, roads)
+}
+
+/// The opened lean ride on the blocks of `roads`.
+fn lean_opened(
+    version: GridVersion,
+    lean: LeanZone,
+    roads: ocw_world::grid::assemble::LeanBase<'_>,
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    let (zone, base_url) = (lean.zone.clone(), lean.base_url.clone());
+    let (package, part, _) = roads.finish()?;
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
     let layout = std::sync::Arc::new(GridLayout::new(
         &zone,
@@ -1400,6 +1448,7 @@ pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
 
 pub mod earth;
 pub mod gpx;
+pub mod route_open;
 
 #[cfg(test)]
 mod signed_tests;

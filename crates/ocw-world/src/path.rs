@@ -1168,7 +1168,7 @@ impl RidePath {
                     && s >= m0
                     && s <= geo.length() - m1
                     && !js
-                        .place_runs(g, edge)
+                        .place_runs(edge)
                         .iter()
                         .any(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6);
                 own_strip

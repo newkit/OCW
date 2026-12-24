@@ -40,16 +40,16 @@ pub const TERRAIN_UNDER_M: f32 = 0.05;
 /// The junctions of a package and which edges reach into each tile.
 pub struct PackageJunctions {
     pub set: JunctionSet,
-    tile_edges: HashMap<TileKey, Vec<u32>>,
+    tile_edges: Arc<HashMap<TileKey, Vec<u32>>>,
     /// The edge of every strip (section `RDGE`), if the package has it for
     /// its graph: no geometric matching then. A streamed package's tiles
     /// bring theirs as they come (spec 4.7.4 Q11 (a)): added here by
     /// [`package_junctions`] for the same graph, never a rebuild (the
     /// user's log of 2026-12-14: every arrived tile rebuilt the whole
     /// zone's junctions, the browser at 4 fps).
-    strip_edges: std::sync::RwLock<Option<StripEdges>>,
+    strip_edges: Arc<std::sync::RwLock<Option<StripEdges>>>,
     /// The graph's fingerprint the strip edges must have (computed once).
-    graph_fingerprint: std::sync::OnceLock<u64>,
+    graph_fingerprint: Arc<std::sync::OnceLock<u64>>,
     /// The package's profiles are reconciled with the junction surfaces
     /// and its terrain is settled under them (section `JNCT`, J2): the
     /// renderer leaves the terrain as it is.
@@ -58,12 +58,12 @@ pub struct PackageJunctions {
     /// a disc painted on their junction surface.
     pub mini_roundabouts: Vec<u32>,
     /// The paths along a road, by place (J7): drawn as a band of its side.
-    pub bands: ocw_world::junction::alongside::SideBands,
+    pub bands: Arc<ocw_world::junction::alongside::SideBands>,
     /// The stored places (spec 4.8.10 W2c (2b-4)) by the tile that draws
     /// them (their centre's) …
-    place_home: HashMap<TileKey, Vec<u32>>,
+    place_home: Arc<HashMap<TileKey, Vec<u32>>>,
     /// … and by every tile their outline reaches (the terrain under them).
-    place_tiles: HashMap<TileKey, Vec<u32>>,
+    place_tiles: Arc<HashMap<TileKey, Vec<u32>>>,
 }
 
 impl PackageJunctions {
@@ -81,7 +81,7 @@ impl PackageJunctions {
                 .filter(|i| i.vertex_count as usize == g.vertices.len() && i.fingerprint == fp);
             pj.settled = index.as_ref().is_some_and(|i| i.settled());
             pj.set = JunctionSet::with_index(g, index);
-            *pj.strip_edges.get_mut().unwrap_or_else(|e| e.into_inner()) = j
+            *pj.strip_edges.write().unwrap_or_else(|e| e.into_inner()) = j
                 .strip_edges
                 .as_ref()
                 .filter(|s| s.fingerprint == fp)
@@ -111,32 +111,28 @@ impl PackageJunctions {
 
     /// The tiles of the stored places (W2c (2b-4)).
     pub(crate) fn index_places(&mut self, size: f64) {
-        self.place_home.clear();
-        self.place_tiles.clear();
-        for (i, p) in self.set.stored_places().iter().enumerate() {
-            self.place_home
-                .entry(TileKey::containing(p.centre, size))
+        let mut home: HashMap<TileKey, Vec<u32>> = HashMap::new();
+        let mut tiles: HashMap<TileKey, Vec<u32>> = HashMap::new();
+        for i in 0..self.set.place_count() {
+            let Some(p) = self.set.place_scan(i) else {
+                continue;
+            };
+            home.entry(TileKey::containing(p.centre, size))
                 .or_default()
                 .push(i as u32);
-            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-            for q in p.outer.iter().flat_map(|r| &r.pts) {
-                let a = p.at(*q);
-                lo = [lo[0].min(a[0]), lo[1].min(a[1])];
-                hi = [hi[0].max(a[0]), hi[1].max(a[1])];
-            }
+            let (lo, hi) = (p.lo, p.hi);
             if !lo[0].is_finite() {
                 continue;
             }
             let (k0, k1) = (TileKey::containing(lo, size), TileKey::containing(hi, size));
             for x in k0.x..=k1.x {
                 for z in k0.z..=k1.z {
-                    self.place_tiles
-                        .entry(TileKey { x, z })
-                        .or_default()
-                        .push(i as u32);
+                    tiles.entry(TileKey { x, z }).or_default().push(i as u32);
                 }
             }
         }
+        self.place_home = Arc::new(home);
+        self.place_tiles = Arc::new(tiles);
     }
 
     /// The stored places whose outline reaches into tile `key` (their
@@ -165,14 +161,32 @@ impl PackageJunctions {
         let bands = ocw_world::junction::alongside::SideBands::new(g, set.side_paths());
         Self {
             set,
-            tile_edges: ocw_world::junction::section::tile_edges(g, size),
-            strip_edges: std::sync::RwLock::new(None),
-            graph_fingerprint: std::sync::OnceLock::new(),
+            tile_edges: Arc::new(ocw_world::junction::section::tile_edges(g, size)),
+            strip_edges: Default::default(),
+            graph_fingerprint: Default::default(),
             settled: false,
             mini_roundabouts: Vec::new(),
-            bands,
-            place_home: HashMap::new(),
-            place_tiles: HashMap::new(),
+            bands: Arc::new(bands),
+            place_home: Default::default(),
+            place_tiles: Default::default(),
+        }
+    }
+
+    /// The same junctions for one piece of work (a tile's meshes, its
+    /// lamps): the rules and surfaces it makes go with it
+    /// ([`JunctionSet::fresh`]); the lookups over the whole graph and the
+    /// strip edges are shared.
+    pub fn fresh(&self) -> Self {
+        Self {
+            set: self.set.fresh(),
+            tile_edges: self.tile_edges.clone(),
+            strip_edges: self.strip_edges.clone(),
+            graph_fingerprint: self.graph_fingerprint.clone(),
+            settled: self.settled,
+            mini_roundabouts: self.mini_roundabouts.clone(),
+            bands: self.bands.clone(),
+            place_home: self.place_home.clone(),
+            place_tiles: self.place_tiles.clone(),
         }
     }
 
@@ -321,6 +335,14 @@ pub fn package_junctions(pkg: &Arc<WorldPackage>) -> Option<Arc<PackageJunctions
         j.add_strip_edges(graph, pkg);
     }
     j.clone()
+}
+
+/// [`package_junctions`] for one piece of work ([`PackageJunctions::fresh`]):
+/// what building a tile needs. The surfaces of the tiles ever built stayed
+/// in the shared set before: 95 MB after two minutes in the Black Forest
+/// (spec 10G *Where a phone's memory goes*).
+pub fn work_junctions(pkg: &Arc<WorldPackage>) -> Option<PackageJunctions> {
+    package_junctions(pkg).map(|j| j.fresh())
 }
 
 /// Who a part of the road meshes belongs to (the analysis test).
@@ -513,7 +535,7 @@ pub fn shape_tile<'a>(
             }
             if let Some(p) = pj.set.own_patch(g, v) {
                 // Taken in by a drawn place (W2c (2b-4)): the place draws it.
-                if placed && pj.set.patch_place(g, p.vertex).is_some() {
+                if placed && pj.set.patch_place(p.vertex).is_some() {
                     continue;
                 }
                 for &m in &p.members {
@@ -559,17 +581,16 @@ pub fn shape_tile<'a>(
     // the whole arm (W2c (4)).
     if !out.crossings.is_empty() {
         let cs = std::mem::take(&mut out.crossings);
-        out.crossings = crate::place_mesh::settle_zebras(g, pj.set.stored_places(), cs, style);
+        out.crossings = crate::place_mesh::settle_zebras(g, &pj.set, cs, style);
     }
     // The places whose centre lies in this tile, whole (W2c (2b-4)).
     if placed {
-        let recs = pj.set.stored_places();
         for &i in pj.place_home.get(&key).map_or(&[][..], Vec::as_slice) {
             let i = i as usize;
-            let Some(surface) = pj.set.place_shown(g, i) else {
+            let (Some(surface), Some(rec)) = (pj.set.place_shown(g, i), pj.set.stored_place(i))
+            else {
                 continue;
             };
-            let rec = &recs[i];
             let looks = rec
                 .members
                 .iter()
@@ -657,7 +678,7 @@ fn split_crossings(
     }
     let e = &g.edges[ei];
     let ecum = ocw_world::junction::cumulative_lengths(&e.points);
-    let runs = pj.set.place_runs(g, ei);
+    let runs = pj.set.place_runs(ei);
     for c in &s.dress.crossings {
         if let Some(k) = ranges
             .iter()
@@ -754,7 +775,16 @@ pub fn tile_carriageways(
     rows: &[Option<&crate::road_mesh::Rows>],
 ) -> (crate::carriageways::Carriageways, u32, u32) {
     let lift = crate::ROAD_SURFACE_LIFT_M;
-    let mut ways = crate::road_mesh::strip_carriageways(&t.strips, rows);
+    let surfaces = t
+        .patches
+        .iter()
+        .map(|(p, _)| p.triangles.len())
+        .sum::<usize>()
+        + t.places
+            .iter()
+            .map(|d| d.surface.triangles.len())
+            .sum::<usize>();
+    let mut ways = crate::road_mesh::strip_carriageways(&t.strips, rows, surfaces);
     let first_patch = t.strips.len() as u32;
     for (k, (p, _)) in t.patches.iter().enumerate() {
         ways.add_mesh(&p.vertices, &p.triangles, lift, first_patch + k as u32);
@@ -806,6 +836,8 @@ pub fn shaped_meshes_far(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, far: bool) -
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
+    // (Before the seams' own tables: they are the build's largest moment.)
+    drop(ways);
     if far {
         out.make_far();
         crate::road_seams::stitch(&mut out.far);

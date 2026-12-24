@@ -816,16 +816,18 @@ pub fn cut_package_on(
                             rules: i
                                 .rules
                                 .iter()
-                                .filter(|(v, _)| vertex_block(*v) == Some(block))
-                                .cloned()
-                                .collect(),
+                                .filter(|r| vertex_block(r.0) == Some(block))
+                                .map(std::borrow::Cow::into_owned)
+                                .collect::<Vec<_>>()
+                                .into(),
                             // A place goes with the block of its centre.
                             places: i
                                 .places
                                 .iter()
                                 .filter(|pl| at(pl.centre) == block)
-                                .cloned()
-                                .collect(),
+                                .map(std::borrow::Cow::into_owned)
+                                .collect::<Vec<_>>()
+                                .into(),
                         })
                     }),
                     strip_edges: j.strip_edges.as_ref().map(|s| StripEdges {

@@ -9,11 +9,15 @@
 //! meshes) in a grid of cells; [`Carriageways::reach`] walks out along a
 //! verge's direction and finds where it first lies over another surface.
 
+use std::sync::OnceLock;
+
 use bevy::prelude::*;
-use std::collections::HashMap;
+use ocw_world::junction::lists::Lists;
 
 /// Grid cell of the index (m).
 const CELL_M: f32 = 4.0;
+/// More cells than this: larger ones (a tile has 62 500 of them).
+const CELLS_MAX: f32 = 262_144.0;
 /// The walk out along a verge samples every this many metres …
 const STEP_M: f32 = 0.1;
 /// … and then refines the edge this many times by halving.
@@ -39,11 +43,71 @@ pub type Owner = u32;
 #[derive(Debug, Default, Clone)]
 pub struct Carriageways {
     tris: Vec<([Vec3; 3], Owner)>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
+    /// The triangles by cell, made at the first question after the last
+    /// one was added (in two arrays: a list per cell, grown triangle by
+    /// triangle, took 6 MB in a town's tile; spec 10G *Where a phone's
+    /// memory goes*).
+    cells: OnceLock<Cells>,
 }
 
-fn cell(v: f32) -> i32 {
-    (v / CELL_M).floor() as i32
+/// The box of the triangles in square cells.
+#[derive(Debug, Clone)]
+struct Cells {
+    lo: Vec2,
+    cell_m: f32,
+    nx: usize,
+    nz: usize,
+    lists: Lists,
+}
+
+fn bounds(t: &[Vec3; 3]) -> (Vec2, Vec2) {
+    t.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| {
+        (lo.min(p.xz()), hi.max(p.xz()))
+    })
+}
+
+impl Cells {
+    fn of(tris: &[([Vec3; 3], Owner)]) -> Self {
+        let (lo, hi) = tris
+            .iter()
+            .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), (t, _)| {
+                let (a, b) = bounds(t);
+                (lo.min(a), hi.max(b))
+            });
+        let size = (hi - lo).max(Vec2::ZERO);
+        let mut cell_m = CELL_M;
+        while (size.x / cell_m + 1.0) * (size.y / cell_m + 1.0) > CELLS_MAX {
+            cell_m *= 2.0;
+        }
+        let at = |v: f32| (v / cell_m).floor().max(0.0) as usize;
+        let (nx, nz) = (at(size.x) + 1, at(size.y) + 1);
+        let lists = Lists::new(nx * nz, |put| {
+            for (id, (t, _)) in tris.iter().enumerate() {
+                let (a, b) = bounds(t);
+                let (a, b) = (a - lo, b - lo);
+                for z in at(a.y)..=at(b.y) {
+                    for x in at(a.x)..=at(b.x) {
+                        put(z * nx + x, id as u32);
+                    }
+                }
+            }
+        });
+        Self {
+            lo,
+            cell_m,
+            nx,
+            nz,
+            lists,
+        }
+    }
+
+    fn at(&self, p: Vec2) -> &[u32] {
+        let c = ((p - self.lo) / self.cell_m).floor();
+        if !(c.x >= 0.0 && c.y >= 0.0 && c.x < self.nx as f32 && c.y < self.nz as f32) {
+            return &[];
+        }
+        self.lists.get(c.y as usize * self.nx + c.x as usize)
+    }
 }
 
 impl Carriageways {
@@ -51,22 +115,16 @@ impl Carriageways {
         self.tris.is_empty()
     }
 
+    /// Room for `n` more triangles, no more than that.
+    pub fn reserve(&mut self, n: usize) {
+        self.tris.reserve_exact(n);
+    }
+
     /// Adds one triangle (x, surface height, z) of `owner`'s surface.
     pub fn add_triangle(&mut self, t: [Vec3; 3], owner: Owner) {
-        let id = self.tris.len() as u32;
-        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for p in t {
-            if !p.is_finite() {
-                return;
-            }
-            lo = lo.min(p.xz());
-            hi = hi.max(p.xz());
-        }
-        self.tris.push((t, owner));
-        for x in cell(lo.x)..=cell(hi.x) {
-            for z in cell(lo.y)..=cell(hi.y) {
-                self.cells.entry((x, z)).or_default().push(id);
-            }
+        if t.iter().all(|p| p.is_finite()) {
+            self.tris.push((t, owner));
+            self.cells.take();
         }
     }
 
@@ -99,9 +157,9 @@ impl Carriageways {
     /// The surfaces at (x, z): their owners and heights there.
     pub fn at(&self, p: Vec2) -> impl Iterator<Item = (Owner, f32)> + '_ {
         self.cells
-            .get(&(cell(p.x), cell(p.y)))
-            .into_iter()
-            .flatten()
+            .get_or_init(|| Cells::of(&self.tris))
+            .at(p)
+            .iter()
             .filter_map(move |&id| {
                 let (t, owner) = self.tris[id as usize];
                 height_in(t, p).map(|y| (owner, y))

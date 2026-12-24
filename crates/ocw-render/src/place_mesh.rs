@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use ocw_world::graph::{RoadClass, RoadGraph};
 use ocw_world::junction::place::{PieceTag, PlaceRing, PlaceSurface, StoredPlace};
 use ocw_world::junction::placed::station;
-use ocw_world::junction::{cumulative_lengths, frame_at, strip_along};
+use ocw_world::junction::{JunctionSet, cumulative_lengths, frame_at, strip_along};
 use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode, MarkingStyle};
 use ocw_world::{RoadDress, RoadSurface};
@@ -191,7 +191,7 @@ pub fn merge_twin_zebras(mut zs: Vec<PlaceCrossing>) -> Vec<PlaceCrossing> {
 /// is narrower (the whole zebra on the surface). Other kinds pass through.
 pub fn settle_zebras(
     g: &RoadGraph,
-    recs: &[StoredPlace],
+    js: &JunctionSet,
     cs: Vec<PlaceCrossing>,
     style: &MarkingStyle,
 ) -> Vec<PlaceCrossing> {
@@ -209,7 +209,7 @@ pub fn settle_zebras(
                 into_run(g, &mut c, run_len);
             }
             let len = f64::from(style.crossing_length_m(c.kind) + 2.0 * OVERLAY_MARGIN_M);
-            let rec = recs.get(c.place)?;
+            let rec = js.stored_place(c.place)?;
             across_arm(g, rec, &mut c, len).then_some(c)
         })
         .collect()

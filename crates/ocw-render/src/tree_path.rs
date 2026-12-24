@@ -320,6 +320,7 @@ fn part_of(m: &MeshArrays, part: &[bool], which: bool) -> MeshArrays {
             .filter(|i| part[**i as usize] == which)
             .map(|i| to[*i as usize])
             .collect(),
+        packed: None,
     };
     out.shrink_to_fit();
     out

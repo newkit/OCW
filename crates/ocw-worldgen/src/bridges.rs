@@ -1464,8 +1464,8 @@ mod tests {
                 flags: 0,
                 fingerprint: 0,
                 vertex_count: g.vertices.len() as u32,
-                rules: Vec::new(),
-                places: vec![place],
+                rules: Default::default(),
+                places: vec![place].into(),
             })),
             ..Default::default()
         };

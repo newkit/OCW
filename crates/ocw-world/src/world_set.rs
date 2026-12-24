@@ -526,6 +526,12 @@ impl WorldSet {
     /// what is built from all tiles (the far terrain). The member's tile
     /// keys and box grow by the new tiles; dropped ones stay known.
     ///
+    /// The road graph of a set that is this package's alone follows it: a
+    /// grid world's grows and drops blocks as the rider goes on. Until
+    /// 2026-12-23 the set kept the ride's first one for the whole ride (8 MB
+    /// in the Black Forest, spec 10G *Where a phone's memory goes*) and the
+    /// map drew its roads: none beyond the first blocks.
+    ///
     /// [`generation`]: Self::generation
     /// [`tiles_version`]: Self::tiles_version
     pub fn update_tiles(&mut self, i: usize, pkg: Arc<WorldPackage>) {
@@ -543,7 +549,14 @@ impl WorldSet {
             m.tiles_max[0].max(fresh.tiles_max[0]),
             m.tiles_max[1].max(fresh.tiles_max[1]),
         ];
-        m.resident = Some(pkg);
+        let was = m.resident.replace(pkg);
+        let own = |p: Option<&Arc<WorldPackage>>| p.and_then(|p| p.graph.clone());
+        let (old, new) = (own(was.as_ref()), own(self.members[i].resident.as_ref()));
+        if let (Some(set), Some(old), Some(new)) = (&self.graph, old, new)
+            && Arc::ptr_eq(set, &old)
+        {
+            self.graph = Some(new);
+        }
         self.tiles_version += 1;
     }
 
@@ -1313,6 +1326,33 @@ mod tests {
         // An unknown member is ignored.
         set.update_tiles(5, west);
         assert_eq!(set.tiles_version(), 2);
+    }
+
+    /// A grid ride's road graph grows with its blocks (2026-12-23): the
+    /// set's is the package's then, not the first one kept beside it. With
+    /// a neighbour's roads joined to it, it stays.
+    #[test]
+    fn the_set_s_graph_follows_its_only_package_s() {
+        let (west, east) = west_east(HOME);
+        let grown = |p: &Arc<WorldPackage>| {
+            let mut q = (**p).clone();
+            let mut g = (**q.graph.as_ref().unwrap()).clone();
+            g.vertices.push([-700.0, 900.0]);
+            q.graph = Some(Arc::new(g));
+            Arc::new(q)
+        };
+        let mut set = WorldSet::new("west", west.clone());
+        let next = grown(&west);
+        set.update_tiles(0, next.clone());
+        assert!(Arc::ptr_eq(
+            set.graph_arc().unwrap(),
+            next.graph.as_ref().unwrap()
+        ));
+        let mut set = WorldSet::new("west", west.clone());
+        set.add_neighbour("east", east).expect("linked");
+        let joined = set.graph_arc().unwrap().clone();
+        set.update_tiles(0, next);
+        assert!(Arc::ptr_eq(set.graph_arc().unwrap(), &joined));
     }
 
     #[test]

@@ -132,27 +132,63 @@ pub fn assemble_with_part(
     ))
 }
 
-/// [`assemble`] of a zone of `OCWBLK03` blocks (spec 4.7.5 E1): the
-/// blocks joined by vertex key in the index's order, like a part holding
-/// every block ([`super::part::GraphPart`]) – the game server and every
-/// client name a junction by its key and the zone by
-/// [`super::keyed::blocks_identity`]; the traffic rules stay (by edge id).
+/// [`assemble`] of a zone of `OCWBLK03` blocks (spec 4.7.5 E1).
 fn assemble_keyed(
     zone: &ZoneEntry,
     blocks: &[Vec<u8>],
 ) -> Result<(Assembled, Option<super::part::GraphPart>), String> {
-    let frame = zone.frame()?;
-    // Keyed blocks hold no tile details: the tiles must bring them.
-    if let Some(t) = zone.tiles.iter().find(|t| t.stream.is_none()) {
-        return Err(format!(
-            "zone {}: tile {} has no stream part in the index (its blocks hold no details): cut the version again",
-            zone.zone, t.name
-        ));
-    }
-    let mut part = super::part::GraphPart::new();
-    let mut package: Option<StreamedPackage> = None;
-    let mut had_graph = false;
+    let mut z = KeyedZone::new(zone, true)?;
     for bytes in blocks {
+        z.push(bytes)?;
+    }
+    let (a, part) = z.finish()?;
+    Ok((a, Some(part)))
+}
+
+/// A zone of `OCWBLK03` blocks joined one block at a time (spec 4.7.5 E1):
+/// by vertex key in the index's order, like a part holding every block
+/// ([`super::part::GraphPart`]) – the game server and every client name a
+/// junction by its key and the zone by [`super::keyed::blocks_identity`];
+/// the traffic rules stay (by edge id). A loader pushes each block as it
+/// comes and lets its bytes go (spec 10G *Where a phone's memory goes*:
+/// Tenerife's 64 files at once are 136 MB).
+pub struct KeyedZone<'z> {
+    zone: &'z ZoneEntry,
+    frame: crate::geo::UtmFrame,
+    part: super::part::GraphPart,
+    package: Option<StreamedPackage>,
+    had_graph: bool,
+    blocks: usize,
+    /// Read the blocks' road traffic data (`TRFC`).
+    traffic: bool,
+}
+
+impl<'z> KeyedZone<'z> {
+    /// `traffic`: with the blocks' road traffic data.
+    pub fn new(zone: &'z ZoneEntry, traffic: bool) -> Result<Self, String> {
+        let frame = zone.frame()?;
+        // Keyed blocks hold no tile details: the tiles must bring them.
+        if let Some(t) = zone.tiles.iter().find(|t| t.stream.is_none()) {
+            return Err(format!(
+                "zone {}: tile {} has no stream part in the index (its blocks hold no details): cut the version again",
+                zone.zone, t.name
+            ));
+        }
+        Ok(Self {
+            zone,
+            frame,
+            part: super::part::GraphPart::new(),
+            package: None,
+            had_graph: false,
+            blocks: 0,
+            traffic,
+        })
+    }
+
+    /// Joins the next block (its file's bytes, checked against its
+    /// SHA-256).
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let zone = self.zone;
         let f = read_block(bytes)?;
         if f.cut.keyed.is_none() {
             return Err(format!(
@@ -161,56 +197,97 @@ fn assemble_keyed(
                 f.block.name()
             ));
         }
-        if f.block.zone != frame.zone {
+        if f.block.zone != self.frame.zone {
             return Err(format!(
                 "block {} is not of zone {}",
                 f.block.name(),
                 zone.zone
             ));
         }
-        let mut sp = StreamedPackage::from_parts(f.header, f.sections)
-            .map_err(|e| format!("block {}: {e}", f.block.name()))?;
-        had_graph |= sp.base().graph.is_some();
-        let graph = sp.base().graph.as_deref().cloned().unwrap_or_default();
-        if let Some(t) = block_traffic(&sp, &frame, &f.block, &graph, &f.cut) {
+        let mut sp = StreamedPackage::from_parts_without(
+            f.header,
+            f.sections,
+            if self.traffic { &[] } else { NO_TRAFFIC },
+        )
+        .map_err(|e| format!("block {}: {e}", f.block.name()))?;
+        self.had_graph |= sp.base().graph.is_some();
+        let traffic = |sp: &StreamedPackage, g: &crate::graph::RoadGraph| {
+            block_traffic(sp, &self.frame, &f.block, g, &f.cut)
+        };
+        let t = match sp.base().graph.as_deref() {
+            Some(g) => traffic(&sp, g),
+            None => traffic(&sp, &Default::default()),
+        };
+        if let Some(t) = t {
             sp.set_block_traffic(f.block, t);
         }
-        let junctions = sp.take_graph_parts();
-        part.add(f.block, &BlockGraph { graph, info: f.cut }, junctions)?;
-        match package.as_mut() {
-            Some(p) => p.absorb(sp)?,
-            None => package = Some(sp),
+        let graph = own_graph(sp.base().graph.clone(), || sp.take_graph_parts());
+        let (graph, junctions) = graph;
+        self.part
+            .add(f.block, &BlockGraph { graph, info: f.cut }, junctions)?;
+        self.blocks += 1;
+        match self.package.as_mut() {
+            Some(p) => p.absorb(sp),
+            None => {
+                self.package = Some(sp);
+                Ok(())
+            }
         }
     }
-    let mut package = package.ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
-    part.set_identity(zone.road_identity());
-    let whole_graph = part.is_whole();
-    if had_graph {
-        let g = part.graph();
-        let fp = g.fingerprint();
-        let junctions = part.junctions(&g, fp);
-        package.set_part_graph(Arc::new(g), fp, junctions);
+
+    /// The zone's base and its graph part.
+    pub fn finish(self) -> Result<(Assembled, super::part::GraphPart), String> {
+        let (zone, mut part) = (self.zone, self.part);
+        let mut package = self
+            .package
+            .ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
+        part.set_identity(zone.road_identity());
+        let whole_graph = part.is_whole();
+        if self.had_graph {
+            let g = part.graph();
+            let fp = g.fingerprint();
+            let junctions = part.junctions(&g, fp);
+            package.set_part_graph(g, fp, junctions);
+        }
+        // Keyed blocks name no place in the zone's route list: by name.
+        package.routes_mut().sort_by(|a, b| a.name.cmp(&b.name));
+        package.set_tile_details(true);
+        package.set_head(head_of(zone));
+        Ok((
+            Assembled {
+                package,
+                whole_graph,
+                blocks: self.blocks,
+                details_in_tiles: true,
+            },
+            part,
+        ))
     }
-    // Keyed blocks name no place in the zone's route list: by name.
-    package.routes_mut().sort_by(|a, b| a.name.cmp(&b.name));
-    package.set_tile_details(true);
-    package.set_head(PackageHead {
+}
+
+/// The sections a ride without road traffic leaves undecoded.
+const NO_TRAFFIC: &[[u8; 4]] = &[*b"TRFC"];
+
+/// The head of a zone's base.
+fn head_of(zone: &ZoneEntry) -> PackageHead {
+    PackageHead {
         version: 2,
         name: zone.name.clone(),
         origin: zone.origin,
         tile_size_m: zone.tile_size_m,
         samples: zone.samples,
         tile_count: zone.tiles.len() as u32,
-    });
-    Ok((
-        Assembled {
-            package,
-            whole_graph,
-            blocks: blocks.len(),
-            details_in_tiles: true,
-        },
-        Some(part),
-    ))
+    }
+}
+
+/// The block's graph moved out of its package (`take`: the package gives
+/// up its share), not copied.
+fn own_graph<T>(
+    graph: Option<Arc<crate::graph::RoadGraph>>,
+    take: impl FnOnce() -> T,
+) -> (crate::graph::RoadGraph, T) {
+    let t = take();
+    (graph.map(Arc::unwrap_or_clone).unwrap_or_default(), t)
 }
 
 /// One graph block read for a lean ride's [`super::part::GraphPart`]
@@ -248,6 +325,16 @@ fn block_traffic(
 
 /// Reads block `bytes` (already checked against its SHA-256) of `zone`.
 pub fn read_part_block(zone: &ZoneEntry, bytes: &[u8]) -> Result<PartBlock, String> {
+    read_part_block_with(zone, bytes, true)
+}
+
+/// [`read_part_block`], with or without its road traffic data (the
+/// browser shows no road traffic, spec 14 Phase 18 Q9 (b)).
+pub fn read_part_block_with(
+    zone: &ZoneEntry,
+    bytes: &[u8],
+    traffic: bool,
+) -> Result<PartBlock, String> {
     let frame = zone.frame()?;
     let f = read_block(bytes)?;
     if f.block.zone != frame.zone {
@@ -257,11 +344,15 @@ pub fn read_part_block(zone: &ZoneEntry, bytes: &[u8]) -> Result<PartBlock, Stri
             zone.zone
         ));
     }
-    let mut package = StreamedPackage::from_parts(f.header, f.sections)
+    let skip = if traffic { &[] } else { NO_TRAFFIC };
+    let mut package = StreamedPackage::from_parts_without(f.header, f.sections, skip)
         .map_err(|e| format!("block {}: {e}", f.block.name()))?;
-    let graph = package.base().graph.as_deref().cloned().unwrap_or_default();
-    let traffic = block_traffic(&package, &frame, &f.block, &graph, &f.cut);
-    let junctions = package.take_road_parts();
+    let graph = package.base().graph.clone();
+    let traffic = match graph.as_deref() {
+        Some(g) => block_traffic(&package, &frame, &f.block, g, &f.cut),
+        None => block_traffic(&package, &frame, &f.block, &Default::default(), &f.cut),
+    };
+    let (graph, junctions) = own_graph(graph, || package.take_road_parts());
     if let Some(t) = traffic {
         package.set_block_traffic(f.block, t);
     }
@@ -286,41 +377,87 @@ pub fn grow_part(
     base: Option<StreamedPackage>,
     blocks: Vec<PartBlock>,
 ) -> Result<(StreamedPackage, u64), String> {
-    let mut base = base;
-    let had = part.blocks().len();
+    let mut g = LeanBase {
+        zone,
+        part: std::mem::take(part),
+        base,
+    };
     for b in blocks {
+        if let Err(e) = g.push(b) {
+            *part = g.part;
+            return Err(e);
+        }
+    }
+    let (base, p, fp) = g.finish()?;
+    *part = p;
+    Ok((base, fp))
+}
+
+/// A lean ride's base growing block by block before the ride starts
+/// ([`grow_part`]): each block is joined as it comes, the graph and the
+/// junction rules are set once at the end.
+pub struct LeanBase<'z> {
+    zone: &'z ZoneEntry,
+    part: super::part::GraphPart,
+    base: Option<StreamedPackage>,
+}
+
+impl<'z> LeanBase<'z> {
+    pub fn new(zone: &'z ZoneEntry) -> Self {
+        Self {
+            zone,
+            part: super::part::GraphPart::new(),
+            base: None,
+        }
+    }
+
+    /// The roads so far.
+    pub fn part(&self) -> &super::part::GraphPart {
+        &self.part
+    }
+
+    /// The routes of the blocks so far.
+    pub fn routes(&self) -> &[crate::GraphRoute] {
+        self.base.as_ref().map_or(&[], |b| &b.base().routes)
+    }
+
+    /// Joins block `b`.
+    pub fn push(&mut self, b: PartBlock) -> Result<(), String> {
         if b.details {
             return Err(format!(
                 "block {}: carries its tiles' details (OCWBLK01, cut before spec 4.7.4 Q11): a lean ride needs OCWBLK02 blocks",
                 b.block.name()
             ));
         }
-        if !part.add(b.block, &b.graph, b.junctions)? {
-            continue;
+        if !self.part.add(b.block, &b.graph, b.junctions)? {
+            return Ok(());
         }
-        part.set_identity(zone.road_identity());
-        match base.as_mut() {
-            Some(p) => p.absorb(b.package)?,
-            None => base = Some(b.package),
+        self.part.set_identity(self.zone.road_identity());
+        match self.base.as_mut() {
+            Some(p) => p.absorb(b.package),
+            None => {
+                let mut p = b.package;
+                p.set_tile_details(true);
+                p.set_head(head_of(self.zone));
+                self.base = Some(p);
+                Ok(())
+            }
         }
     }
-    let mut base = base.ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
-    if had == 0 {
-        base.set_tile_details(true);
-        base.set_head(PackageHead {
-            version: 2,
-            name: zone.name.clone(),
-            origin: zone.origin,
-            tile_size_m: zone.tile_size_m,
-            samples: zone.samples,
-            tile_count: zone.tiles.len() as u32,
-        });
+
+    /// The base with the part's graph and junction rules, the part, and
+    /// the graph's fingerprint.
+    pub fn finish(self) -> Result<(StreamedPackage, super::part::GraphPart, u64), String> {
+        let zone = self.zone;
+        let mut base = self
+            .base
+            .ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
+        let g = self.part.graph();
+        let fp = g.fingerprint();
+        let junctions = self.part.junctions(&g, fp);
+        base.set_part_graph(g, fp, junctions);
+        Ok((base, self.part, fp))
     }
-    let g = part.graph();
-    let fp = g.fingerprint();
-    let junctions = part.junctions(&g, fp);
-    base.set_part_graph(Arc::new(g), fp, junctions);
-    Ok((base, fp))
 }
 
 /// [`grow_part`] on a base that is already riding (a lean ride's next
@@ -363,7 +500,7 @@ pub fn grow_part_into(
     let g = part.graph();
     let fp = g.fingerprint();
     let junctions = part.junctions(&g, fp);
-    base.set_part_graph(Arc::new(g), fp, junctions);
+    base.set_part_graph(g, fp, junctions);
     Ok((fp, true))
 }
 
@@ -394,7 +531,7 @@ pub fn drop_part_blocks(
     let fp = g.fingerprint();
     drop_extras_of(base, part, &dropped, &g);
     let junctions = part.junctions(&g, fp);
-    base.set_part_graph(Arc::new(g), fp, junctions);
+    base.set_part_graph(g, fp, junctions);
     Ok((fp, true))
 }
 

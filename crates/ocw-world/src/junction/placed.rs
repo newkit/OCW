@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use super::place::{HAND_OVER_M, PlaceSurface, Places, StoredPlace, hand_over_weight};
+use super::place::{HAND_OVER_M, PlaceScan, PlaceSurface, StoredPlace, hand_over_weight};
 use super::{
     EndRule, JunctionSet, P2, Shaped, VertexRule, add, cumulative, dot, frame_at, len, mul,
     project, side_pos, sub, turn_shaped,
@@ -104,27 +104,37 @@ struct MemberLine<'a> {
 }
 
 impl JunctionSet {
-    /// The stored places and their lookups, if the package has places.
-    fn place_data(&self, g: &RoadGraph) -> Option<(&[StoredPlace], &Arc<Places>)> {
-        let index = self.stored.as_ref()?;
-        if index.places.is_empty() {
-            return None;
-        }
-        let places = self
-            .places
-            .get_or_init(|| Arc::new(Places::new(g, &index.places)));
-        Some((&index.places, places))
+    /// How many places the package stores (section `JNCT` layout 6).
+    pub fn place_count(&self) -> usize {
+        self.stored.as_ref().map_or(0, |i| i.places.len())
     }
 
-    /// The package's stored places (section `JNCT` layout 6).
-    pub fn stored_places(&self) -> &[StoredPlace] {
-        self.stored.as_ref().map_or(&[], |i| &i.places)
+    /// Stored place `i`.
+    pub fn stored_place(&self, i: usize) -> Option<&StoredPlace> {
+        self.places()?.place(i)
+    }
+
+    /// Stored place `i`'s centre (package metres), without decoding it.
+    pub fn place_centre(&self, i: usize) -> Option<P2> {
+        self.places()?.centre(i)
+    }
+
+    /// Where stored place `i` lies, without decoding or keeping it.
+    pub fn place_scan(&self, i: usize) -> Option<PlaceScan> {
+        self.stored.as_ref()?.places.scan(i)
+    }
+
+    /// Every stored place (tools and tests: each is decoded and kept).
+    pub fn stored_places(&self) -> Vec<&StoredPlace> {
+        (0..self.place_count())
+            .filter_map(|i| self.stored_place(i))
+            .collect()
     }
 
     /// Whether the package has places: then those that mesh are drawn
     /// (spec 4.8.10 W2c (2b-4)).
     pub fn has_places(&self) -> bool {
-        !self.stored_places().is_empty()
+        self.place_count() > 0
     }
 
     /// Place `i`'s surface as drawn and ridden: its solved field with the
@@ -132,10 +142,10 @@ impl JunctionSet {
     /// that is not drawn (not solved, or its rings do not mesh – its roads
     /// and junction surfaces are drawn as before).
     pub fn place_surface(&self, g: &RoadGraph, i: usize) -> Option<Arc<PlaceSurface>> {
-        let (recs, places) = self.place_data(g)?;
+        let places = self.places()?;
+        let place = places.place(i)?;
         places
-            .drawn(recs, i, |field| {
-                let place = &recs[i];
+            .drawn(i, |field| {
                 let lines = member_lines(g, place);
                 // Only where the hand-over moves the field (by more than
                 // `HAND_OVER_FLAT_M` anywhere over its zone) is it cut
@@ -157,7 +167,8 @@ impl JunctionSet {
                         })
                     })
                     .collect();
-                field.refined(&zones, |p, h| self.hand_over_height(g, &lines, p, h))
+                (!zones.is_empty())
+                    .then(|| field.refined(&zones, |p, h| self.hand_over_height(g, &lines, p, h)))
             })
             .cloned()
     }
@@ -168,8 +179,9 @@ impl JunctionSet {
     /// rider rides that place there, and it is drawn there).
     pub fn place_shown(&self, g: &RoadGraph, i: usize) -> Option<Arc<PlaceSurface>> {
         let surface = self.place_surface(g, i)?;
-        let (recs, places) = self.place_data(g)?;
-        let shared: Vec<(usize, &Edge, Vec<f64>, f64, f64)> = recs[i]
+        let places = self.places()?;
+        let shared: Vec<(usize, &Edge, Vec<f64>, f64, f64)> = places
+            .place(i)?
             .members
             .iter()
             .filter(|mb| {
@@ -204,10 +216,7 @@ impl JunctionSet {
                 {
                     continue;
                 }
-                if places
-                    .place_on(recs, *ei, s, c)
-                    .is_some_and(|(j, _)| j != i)
-                {
+                if places.place_on(*ei, s, c).is_some_and(|(j, _)| j != i) {
                     return false;
                 }
             }
@@ -217,9 +226,8 @@ impl JunctionSet {
     }
 
     /// Whether place `i` is drawn (solved and meshed).
-    pub fn place_drawn(&self, g: &RoadGraph, i: usize) -> bool {
-        self.place_data(g)
-            .is_some_and(|(recs, places)| places.surface(recs, i).is_some())
+    pub fn place_drawn(&self, i: usize) -> bool {
+        self.places().is_some_and(|p| p.surface(i).is_some())
     }
 
     /// The height at `p` of a point `h` of a place's field: within
@@ -257,34 +265,34 @@ impl JunctionSet {
     }
 
     /// The runs of the drawn places on edge `ei`.
-    pub fn place_runs(&self, g: &RoadGraph, ei: usize) -> Vec<PlaceRun> {
-        let Some((recs, places)) = self.place_data(g) else {
+    pub fn place_runs(&self, ei: usize) -> Vec<PlaceRun> {
+        let Some(places) = self.places() else {
             return Vec::new();
         };
         places
             .on_edge(ei)
             .iter()
-            .filter(|&&(i, _)| places.surface(recs, i as usize).is_some())
-            .map(|&(i, m)| {
-                let mb = &recs[i as usize].members[m as usize];
-                PlaceRun {
+            .filter(|&&(i, _)| places.surface(i as usize).is_some())
+            .filter_map(|&(i, m)| {
+                let mb = places.place(i as usize)?.members.get(m as usize)?;
+                Some(PlaceRun {
                     place: i as usize,
                     member: m as usize,
                     s0: f64::from(mb.s0),
                     s1: f64::from(mb.s1),
                     open: mb.open,
-                }
+                })
             })
             .collect()
     }
 
     /// The drawn place that takes in the junction surface (JNCT patch) of
     /// vertex `v`.
-    pub fn patch_place(&self, g: &RoadGraph, v: u32) -> Option<usize> {
-        let (recs, places) = self.place_data(g)?;
+    pub fn patch_place(&self, v: u32) -> Option<usize> {
+        let places = self.places()?;
         places
             .of_surface(v)
-            .filter(|&i| places.surface(recs, i).is_some())
+            .filter(|&i| places.surface(i).is_some())
     }
 
     /// Whether end `k` (0 `from`, 1 `to`) of edge `ei` lies in a drawn
@@ -297,7 +305,7 @@ impl JunctionSet {
         }
         let e = &g.edges[ei];
         let l = e.length_m();
-        let runs = self.place_runs(g, ei);
+        let runs = self.place_runs(ei);
         if runs.iter().any(|r| {
             if k == 0 {
                 r.s0 <= END_M
@@ -309,7 +317,7 @@ impl JunctionSet {
         }
         let v = if k == 0 { e.from } else { e.to };
         match self.rule(g, v.0 as usize) {
-            Some(VertexRule::Patch(p)) => self.patch_place(g, p.vertex).is_some(),
+            Some(VertexRule::Patch(p)) => self.patch_place(p.vertex).is_some(),
             _ => false,
         }
     }
@@ -372,7 +380,7 @@ impl JunctionSet {
         if pts.len() < 2 {
             return None;
         }
-        let runs = self.place_runs(g, ei);
+        let runs = self.place_runs(ei);
         let leans = [0, 1].map(|k| {
             if self.end_in_place(g, ei, k) {
                 self.lean_reach(g, ei, k)
@@ -579,7 +587,6 @@ impl JunctionSet {
         x: f64,
         out: f64,
     ) -> Option<(P2, P2)> {
-        let recs = self.stored_places();
         let e = &g.edges[ei];
         let cum = cumulative(&e.points);
         let c = frame_at(&e.points, &cum, x).0;
@@ -593,7 +600,9 @@ impl JunctionSet {
             if !at_end {
                 continue;
             }
-            let pl = &recs[r.place];
+            let Some(pl) = self.stored_place(r.place) else {
+                continue;
+            };
             for m in pl.mouths.iter().filter(|m| m.edges.contains(&(ei as u32))) {
                 let (a, b) = (pl.at(m.row[0]), pl.at(m.row[1]));
                 let d = super::seg_dist(c, a, b);
@@ -750,7 +759,7 @@ mod diag {
             .and_then(|j| j.index_for(&g))
             .unwrap();
         let js = JunctionSet::with_index(&g, Some(index.clone()));
-        let rec = &index.places[i];
+        let rec = js.stored_place(i).unwrap();
         let field = PlaceSurface::of(rec).unwrap();
         let lines = member_lines(&g, rec);
         let zones = hand_over_zones(&lines);
