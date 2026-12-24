@@ -833,6 +833,8 @@ pub fn app_with_settings(
     let fetch_material = browser::fetch_material;
     #[cfg(not(target_arch = "wasm32"))]
     let fetch_material: materials::FetchFn = |_, _, _, _| {};
+    #[cfg(target_arch = "wasm32")]
+    app.insert_resource(ocw_render::colour::FetchTable(browser::fetch_colour_table));
     let switches = bisect.render_switches(cfg!(feature = "webgl2"));
     ocw_render::switches::install(&switches);
     app.insert_resource(switches);
