@@ -92,32 +92,12 @@ presets = ["evening"]
 
 [[region]]
 name = "gravel"
-title = "Above Vaduz, Liechtenstein: a gravel forest track"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
-start = "-1156,-921"
-date = "2026-06-15"
-at = ["1=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "1.2=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
-camera = "125 28 3.5"
-presets = ["evening"]
-
-[[region]]
-name = "castle-wall"
-title = "Vaduz, Liechtenstein: the walls beside the castle road"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
-start = "-2219,2091"
-date = "2026-06-15"
-at = ["1=character --body b --hair short --hair-colour #C9A063 --skin 1", "1.2=kit.design --pattern band --jersey #F57C00 --second #FFFFFF --shorts #141416 --socks #F57C00"]
-camera = "165 5 6.5"
-presets = ["afternoon"]
-
-[[region]]
-name = "lane-wall"
-title = "Masca, Tenerife: a wall beside the road"
+title = "Above Masca, Tenerife: a gravel track"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
 start = "-19700,-4900"
 date = "2026-06-15"
-at = ["1=character --body a --hair short --hair-colour #3B2A20 --skin 4", "1.2=kit.design --pattern band --jersey #F4F4F4 --second #C62828 --shorts #141416 --socks #141416"]
-camera = "150 8 9"
+at = ["1=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "1.2=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "15=camera.fov 30", "15.2=camera.aim 0 -12"]
+camera = "125 28 3.5"
 presets = ["afternoon"]
 
 [[preset]]
