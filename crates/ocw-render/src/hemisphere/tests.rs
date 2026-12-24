@@ -320,14 +320,12 @@ fn the_shader_follows_the_twin() {
     assert!(s.contains(&format!("const OWN_SHADE: f32 = {OWN_SHADE};")));
     assert!(s.contains("return mix(below, world.sky_light.rgb, 0.5 * n.y + 0.5);"));
     assert!(s.contains("world.ground_light.rgb + world.ground_sun.rgb * sun * own_shade"));
-    let calls = |t: &str| {
-        t.matches("* sky_light(").count() + t.matches("terrain_shadow::sky_light(").count()
-    };
-    assert_eq!(calls(s), 1);
+    assert!(s.contains("lit_in_sun(pbr, v, sky_light(pbr.N, v))"));
+    assert!(s.contains("input.diffuse_occlusion = input.diffuse_occlusion * light;"));
     // Wet surfaces change the light the hook gave them, not the flat one.
     let wet = include_str!("../wet.wesl");
-    assert_eq!(calls(wet), 1);
-    assert!(wet.contains("terrain_shadow::lit_in_sun(pbr, sun)"));
+    assert!(wet.contains("terrain_shadow::lit_in_sun(pbr, sun, light)"));
+    assert!(wet.contains("change * ambient * light * pbr.diffuse_occlusion"));
 }
 
 /// The photo drawn over the ground near the roads counts as drawn: its mean

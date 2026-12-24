@@ -185,15 +185,14 @@ fn cascade_fade(p: vec4<f32>) -> f32 {
 // The ambient light comes from above and below (`sky_light`).
 fn lit(pbr: PbrInput) -> vec4<f32> {
     let v = terrain_sun(pbr.world_position.xyz);
-    var input = pbr;
-    input.diffuse_occlusion = input.diffuse_occlusion * sky_light(input.N, v);
-    return lit_in_sun(input, v);
+    return lit_in_sun(pbr, v, sky_light(pbr.N, v));
 }
 
-// `lit` with the sky light already in the ambient occlusion and `v` of the
-// sun past the mountains.
-fn lit_in_sun(pbr: PbrInput, v: f32) -> vec4<f32> {
+// `lit` with `v` of the sun past the mountains and `light` of the ambient
+// light (`sky_light`; an argument, so the big input is copied only once).
+fn lit_in_sun(pbr: PbrInput, v: f32, light: vec3<f32>) -> vec4<f32> {
     var input = pbr;
+    input.diffuse_occlusion = input.diffuse_occlusion * light;
     let n = view_bindings::lights.n_directional_lights;
     var casts = false;
     if n > 0u {
