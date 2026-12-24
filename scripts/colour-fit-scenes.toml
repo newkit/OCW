@@ -38,6 +38,44 @@ shorts_color = "#212121"
 '''
 
 [[scene]]
+name = "moonlight-ride"
+description = "Andorra, the Envalira road in deep snow under the full moon, clear sky: the framing of the graded snow-hill, without HUD text over it (scripts/compare_looks.py)"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910"]
+at = [
+    "1=camera.orbit 200 8 8",
+    "3=key.hold Down on",
+    "4=time 2027-01-21 23:30",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2027-01-21 23:30",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Mona Halo"
+
+[[rider]]
+name = "Mona Halo"
+weight_kg = 63.0
+height_cm = 172.0
+bike = "gravel"
+frame_color = "#00838F"
+jersey_color = "#FF8F00"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "slim"
+skin = 8
+face = 2
+hair = 3
+hair_color = "#3E2723"
+glasses = 0
+shorts_color = "#212121"
+'''
+
+[[scene]]
 name = "tunnel"
 description = "Inside the CG-2 tunnel (Andorra la Vella - Envalira km 5.2) at noon: lamps, vault, the bright exit"
 args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "0"]
