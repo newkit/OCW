@@ -341,7 +341,7 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 37] = [
+        const BUILT_IN: [&str; 39] = [
             "abs",
             "saturate",
             "select",
@@ -378,6 +378,8 @@ mod tests {
             "cos",
             "round",
             "fract",
+            "sqrt",
+            "step",
             // (A condition of two parts.)
             "VISIBILITY_RANGE_DITHER",
         ];
