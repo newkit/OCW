@@ -408,6 +408,92 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
     assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
 }
 
+/// Types race number `n` on the designer's on-screen keys and chooses it.
+fn press_number(app: &mut App, n: &str) {
+    use ocw_render::workshop::{NumberKey, WorkshopPointer, WorkshopPointerEvent as E};
+    run(app, "workshop.dress torso jersey-designer");
+    frames(app, 60);
+    let rows = app
+        .world()
+        .resource::<ocw_render::workshop::WorkshopView>()
+        .picker
+        .as_ref()
+        .expect("the designer")
+        .rows
+        .clone();
+    let row = rows.iter().position(|r| r.left == "Race number").unwrap();
+    let mut events = vec![E::RowClick(row)];
+    events.extend(
+        n.bytes()
+            .map(|b| E::Key(NumberKey::Digit(b.wrapping_sub(b'0')))),
+    );
+    events.push(E::Key(NumberKey::Ok));
+    for e in events {
+        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+        frames(app, 3);
+    }
+}
+
+fn race_number(app: &App) -> u16 {
+    ocw_ui::profiles::local_rider(app.world())
+        .look()
+        .design
+        .number
+}
+
+/// Bug 2026-12-24 "start numbers cannot be changed", in the workshop app:
+/// tapped on the on-screen keys, kept in the page's storage over a reload.
+#[test]
+fn a_race_number_pressed_on_the_keys_is_kept_over_a_reload() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    press_number(&mut app, "427");
+    assert_eq!(race_number(&app), 427);
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 10);
+    assert_eq!(race_number(&again), 427);
+}
+
+/// Signed in, the race number goes up with the account's rider and is not
+/// taken back by its answer.
+#[test]
+fn signed_in_a_race_number_reaches_the_account_and_stays() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    ws.lock().rider_arrived(None);
+    let mut revision = 0;
+    // The backend: keeps what is put and answers with it.
+    let mut kept = |app: &mut App| {
+        for _ in 0..300 {
+            app.update();
+            let ws = app.world().resource::<WebWorkshop>().clone();
+            let mut i = ws.lock();
+            if let Some(mut d) = i.rider_put.take() {
+                revision += 1;
+                d.revision = revision;
+                i.rider_came(Some(d.clone()), ocw_ui::profiles::Arrival::Saved);
+                return d;
+            }
+        }
+        panic!("the rider was not sent");
+    };
+    kept(&mut app);
+    resync(&mut app);
+    frames(&mut app, 5);
+    press_number(&mut app, "42");
+    assert_eq!(race_number(&app), 42);
+    let sent = kept(&mut app);
+    assert_eq!(sent.rider["race_number"], 42, "{}", sent.rider);
+    frames(&mut app, 200);
+    assert_eq!(race_number(&app), 42);
+}
+
 const ACCOUNT_PAGE: &str = "https://accounts.example.org/id/account";
 
 fn options_for(query: &str) -> PageOptions {

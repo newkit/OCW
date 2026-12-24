@@ -56,9 +56,9 @@ use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permissio
 use ocw_render::menu::InputContext;
 use ocw_render::thumbs::{PartThumb, ThumbKey};
 use ocw_render::workshop::{
-    BikeModels, BikeView, DialogView, HotspotView, PickerRowView, PickerView, RiderShow, TilesView,
-    WorkshopCorePlugin, WorkshopPointer, WorkshopPointerEvent, WorkshopView, bike_corners,
-    bike_pose,
+    BikeModels, BikeView, DialogView, HotspotView, NumberKey, PickerRowView, PickerView, RiderShow,
+    TilesView, WorkshopCorePlugin, WorkshopPointer, WorkshopPointerEvent, WorkshopView,
+    bike_corners, bike_pose,
 };
 use wallet::shown as hearts;
 
@@ -98,6 +98,8 @@ pub struct WorkshopState {
     /// after [`LEAVE_DELAY_S`] unless it is over another row by then (the
     /// gap between two tiles is no leaving).
     leave_at: Option<f64>,
+    /// ← / → held on the race number.
+    hold: input::HoldRepeat,
     /// Hearts of this session already booked, and the session they belong to.
     credited: u32,
     session: f64,
@@ -152,6 +154,7 @@ impl WorkshopState {
             active: ActiveInput::Keyboard,
             last_touch_s: f64::NEG_INFINITY,
             leave_at: None,
+            hold: input::HoldRepeat::default(),
             credited: 0,
             session: f64::NAN,
             last_distance: None,
@@ -284,6 +287,14 @@ impl Plugin for WorkshopPlugin {
         {
             let mut l = r.riding.look();
             c.apply(&mut l.design);
+            // The race number too, for a rider without a profile (else the
+            // profile's own is the one).
+            if r.riders.find(&name).is_none()
+                && let Some(n) = c.race_number
+            {
+                l.design.number = n;
+                l.design = l.design.validated();
+            }
             r.riding.set_look(l);
         }
         app.insert_resource(state)
@@ -312,7 +323,7 @@ impl Plugin for WorkshopPlugin {
 }
 
 /// Console lines of the scene's actions (scripts, scenes, tests).
-const ACTIONS: [&str; 22] = [
+const ACTIONS: [&str; 24] = [
     "photos",
     "station",
     "bench",
@@ -329,6 +340,8 @@ const ACTIONS: [&str; 22] = [
     "slot-prev",
     "compare",
     "action",
+    "press",
+    "digit",
     "reset",
     "orbit",
     "zoom",
@@ -349,7 +362,7 @@ fn register_commands(app: &mut App) {
             )
             .arg(
                 Arg::new("amount")
-                    .help("orbit: degrees to turn; zoom: steps closer (negative: away)")
+                    .help("orbit: degrees to turn; zoom: steps closer (negative: away); press: the open list's row (0 the first); digit: 0 to 9 for the race number")
                     .allow_negative_numbers(true)
                     .value_parser(clap::value_parser!(f32)),
             ),
@@ -381,6 +394,14 @@ fn register_commands(app: &mut App) {
                         "slot-prev" => Act::SlotPrev,
                         "compare" => Act::Compare,
                         "action" => Act::Action,
+                        // A press on the open list's row / a digit typed
+                        // (scripts).
+                        "press" => Act::RowClick(
+                            m.get_one::<f32>("amount").copied().unwrap_or(0.0) as usize
+                        ),
+                        "digit" => Act::Digit(
+                            (m.get_one::<f32>("amount").copied().unwrap_or(0.0) as u8).min(9),
+                        ),
                         "reset" => Act::ResetView,
                         "bench" => Act::Catalogue { plus: false },
                         "plus" => Act::Catalogue { plus: true },
@@ -2155,6 +2176,18 @@ fn workshop_input(
             acts.extend(input::gamepad(&p, &mut latch, dt, &f));
         }
         st.latch = latch;
+        // ← / → held on the race number run through the numbers.
+        let on_number = st
+            .scene
+            .as_ref()
+            .and_then(|s| s.picker.as_ref())
+            .is_some_and(picker::Picker::on_number);
+        let dir = if on_number {
+            input::held_dir(keys.as_deref(), pads.iter())
+        } else {
+            0
+        };
+        acts.extend(st.hold.update(dir, dt));
         for t in &touch_events {
             st.last_touch_s = now;
             st.active = ActiveInput::Touch;
@@ -2220,7 +2253,8 @@ fn workshop_input(
                     | WorkshopPointerEvent::Swatch(_)
             )
         }) {
-            acts.retain(|a| !matches!(a, Act::Activate(_)));
+            // (Two quick taps on a key are two presses, no double tap.)
+            acts.retain(|a| !matches!(a, Act::Activate(_) | Act::ResetView));
         }
         // A row left: the preview ends a moment later, unless the pointer
         // is over a row again (spec 4R).
@@ -2245,6 +2279,14 @@ fn workshop_input(
                     WorkshopPointerEvent::Row(i) => Act::Row(i),
                     WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),
                     WorkshopPointerEvent::RowLeave => unreachable!("filtered"),
+                    WorkshopPointerEvent::RowStep(i, d) => Act::RowStep(i, d.into()),
+                    WorkshopPointerEvent::RowShow(i) => Act::RowShow(i),
+                    WorkshopPointerEvent::Key(k) => match k {
+                        NumberKey::Digit(d) => Act::Digit(d),
+                        NumberKey::None => Act::NoNumber,
+                        NumberKey::Erase => Act::Erase,
+                        NumberKey::Ok => Act::NumberOk,
+                    },
                     WorkshopPointerEvent::Swatch(i) => Act::Swatch(i),
                     WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
                     WorkshopPointerEvent::Button(i) => Act::Button(i),
@@ -2821,7 +2863,7 @@ fn picker_view(
                     } else {
                         f.name().to_string()
                     },
-                    format!("‹ {} ›", f.value(&draft)),
+                    f.value(&draft),
                     false,
                 ),
                 _ => bench::row_text(cat(), g, r, balance)
@@ -2832,6 +2874,7 @@ fn picker_view(
                 left,
                 right,
                 locked,
+                stepped: p.is_designer(),
                 ..Default::default()
             }
         })
@@ -2865,7 +2908,7 @@ fn picker_view(
                 vec![
                     format!("{}: {}", f.name(), f.value(&draft)),
                     f.help().to_string(),
-                    "Free – ← / → change it (live in the mirror), Confirm applies; everyone sees it."
+                    "Free, seen by everyone: ← / → or ‹ › change it, Enter / A or √ applies it."
                         .into(),
                 ]
             })
@@ -2990,6 +3033,7 @@ fn picker_view(
         subtitle: None,
         swatches: None,
         steps: false,
+        keypad: p.keypad,
     }
 }
 

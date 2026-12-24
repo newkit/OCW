@@ -96,6 +96,9 @@ pub struct PickerRowView {
     /// The row is only previewed (focus, hover, ← / →; spec 4R): a lighter
     /// outline and the word *preview*; a press chooses it.
     pub previewed: bool,
+    /// A field of the jersey designer (4C *Race number*): ‹ › beside the
+    /// value step it with the pointer, √ chooses a previewed one.
+    pub stepped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -127,6 +130,56 @@ pub struct PickerView {
     /// ‹ › beside the title step to the previous / next item (the
     /// dressing room: the body's items, 4C *Dressing room*).
     pub steps: bool,
+    /// The race number's on-screen keys in place of the other rows (4C
+    /// *Race number*): a mouse, a finger or a headset's pointer types it.
+    pub keypad: bool,
+}
+
+/// A key of the race number's on-screen keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberKey {
+    Digit(u8),
+    /// No number.
+    None,
+    /// The last digit away.
+    Erase,
+    /// Chooses the number.
+    Ok,
+}
+
+impl NumberKey {
+    /// The keys as they lie: rows of five.
+    pub const ROWS: [&'static [NumberKey]; 3] = [
+        &[
+            Self::Digit(1),
+            Self::Digit(2),
+            Self::Digit(3),
+            Self::Digit(4),
+            Self::Digit(5),
+        ],
+        &[
+            Self::Digit(6),
+            Self::Digit(7),
+            Self::Digit(8),
+            Self::Digit(9),
+            Self::Digit(0),
+        ],
+        &[Self::None, Self::Erase, Self::Ok],
+    ];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Digit(d) => d.to_string(),
+            Self::None => "none".into(),
+            Self::Erase => "Del".into(),
+            Self::Ok => "OK".into(),
+        }
+    }
+
+    /// Its [`TapTarget`]: "key:4", "key:none", "key:del", "key:ok".
+    fn target(self) -> String {
+        format!("key:{}", self.label().to_lowercase())
+    }
 }
 
 /// A kit picker's swatch row as shown (4N Q30 (a)): each swatch the
@@ -310,6 +363,12 @@ pub enum WorkshopPointerEvent {
     /// The pointer left a row (spec 4R: the saved choice comes back
     /// unless the pointer is over another row soon).
     RowLeave,
+    /// ‹ (−1) or › (+1) of the designer's row clicked or tapped.
+    RowStep(usize, i8),
+    /// *Up* / *Down* of a list too long for the panel: this row next.
+    RowShow(usize),
+    /// A key of the race number's on-screen keys.
+    Key(NumberKey),
     /// Over / clicked swatch `i` of the swatch row (4N Q30 (a)).
     Swatch(usize),
     SwatchClick(usize),
@@ -2264,6 +2323,7 @@ fn draw_ui(
                     panel,
                     PickerLook {
                         p,
+                        size: ui_size / k,
                         aspect,
                         note,
                         strip_offset: offset,
@@ -3234,6 +3294,8 @@ const CHECK: &str = "√";
 /// row's kept scroll position (logical px).
 struct PickerLook<'a> {
     p: &'a PickerView,
+    /// The UI's area (UI px): how many rows of a list fit.
+    size: Vec2,
     aspect: f32,
     note: Option<&'a str>,
     strip_offset: f32,
@@ -3248,6 +3310,7 @@ fn spawn_picker(
 ) {
     let PickerLook {
         p,
+        size,
         aspect,
         note,
         strip_offset,
@@ -3256,12 +3319,7 @@ fn spawn_picker(
         font_size: FontSize::VMin(vh),
         ..default()
     };
-    // At most this many rows around the focus (ten-foot sizes).
-    const SHOWN: usize = 8;
-    let start = p
-        .focus
-        .saturating_sub(SHOWN / 2)
-        .min(p.rows.len().saturating_sub(SHOWN));
+    let ListRoom { rows: list, card } = list_room(p, size, note);
     // Tiles: the thumbnails' images (kept, or queued for rendering).
     let tile_images: Vec<Option<Handle<Image>>> = p
         .rows
@@ -3378,13 +3436,9 @@ fn spawn_picker(
                 )],
             ));
         }
-        let list_start = if p.tiles.is_some() {
-            p.rows.len()
-        } else {
-            start
-        };
-        for (i, r) in p.rows.iter().enumerate().skip(list_start).take(SHOWN) {
-            if let Some(g) = &r.group {
+        let list = if p.tiles.is_some() { 0..0 } else { list };
+        for (i, r) in p.rows.iter().enumerate().take(list.end).skip(list.start) {
+            if let Some(g) = r.group.as_ref().filter(|_| !p.keypad) {
                 c.spawn((
                     Text::new(g.clone()),
                     font(2.4),
@@ -3392,7 +3446,13 @@ fn spawn_picker(
                 ));
             }
             let focused = i == p.focus;
-            c.spawn((
+            if r.stepped {
+                let mut row = c.spawn_empty();
+                spawn_stepped_row(&mut row, i, r, focused, size, p.keypad);
+                observe_list_row(&mut row, i);
+                continue;
+            }
+            let mut row = c.spawn((
                 Node {
                     padding: UiRect::axes(vh(1.2), vh(0.5)),
                     border: UiRect::all(vh(0.35)),
@@ -3425,28 +3485,18 @@ fn spawn_picker(
                         })
                     )
                 ],
-            ))
-            .observe(
-                move |_: On<PointerOver>, mut ptr: ResMut<WorkshopPointer>| {
-                    ptr.0.push(WorkshopPointerEvent::Row(i));
-                },
-            )
-            .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
-                ptr.0.push(WorkshopPointerEvent::RowLeave);
-            })
-            .insert(TapTarget(format!("row:{i}")))
-            .observe(
-                move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
-                    if click.button == PointerButton::Primary {
-                        ptr.0.push(WorkshopPointerEvent::RowClick(i));
-                    }
-                },
-            );
+            ));
+            observe_list_row(&mut row, i);
+        }
+        if p.keypad {
+            spawn_number_keys(c, size);
+        } else if p.tiles.is_none() && list.len() < p.rows.len() {
+            spawn_more_rows(c, &list, p.rows.len(), size);
         }
         // Under the tiles the card is fitted to the room left in the panel
         // (bug 2026-11-17: the stand's card ran out at the panel's bottom).
         use panel_layout::*;
-        let fitted = fitted_card_with(p, aspect, note);
+        let fitted = card.unwrap_or_else(|| fitted_card_with(p, aspect, note));
         // No room for any line: no empty card under the tiles.
         if fitted.is_empty() {
             return;
@@ -3482,6 +3532,364 @@ fn spawn_picker(
             }
         });
     });
+}
+
+/// Whether a pointer hovers: a mouse, a headset's pointer – never a
+/// finger. A finger is "over" a row only while it presses it; previewing
+/// the row then rebuilt the panel under the finger, and its lift was no
+/// click any more (4C *Race number*: the first tap on a row was lost).
+fn hovers(p: &bevy::picking::events::Pointer) -> bool {
+    !p.id.is_touch()
+}
+
+/// A list row's pointer: hovering focuses it, a click or a tap presses it.
+fn observe_list_row(row: &mut EntityCommands, i: usize) {
+    row.observe(
+        move |over: On<PointerOver>, mut ptr: ResMut<WorkshopPointer>| {
+            if hovers(&over.pointer) {
+                ptr.0.push(WorkshopPointerEvent::Row(i));
+            }
+        },
+    )
+    .observe(|out: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
+        if hovers(&out.pointer) {
+            ptr.0.push(WorkshopPointerEvent::RowLeave);
+        }
+    })
+    .insert(TapTarget(format!("row:{i}")));
+    observe_press(row, WorkshopPointerEvent::RowClick(i));
+}
+
+/// A click or a tap on `button` is `e`, and not its row's too.
+fn observe_press(button: &mut EntityCommands, e: WorkshopPointerEvent) {
+    button.observe(
+        move |mut click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
+            if click.button == PointerButton::Primary {
+                click.propagate(false);
+                ptr.0.push(e);
+            }
+        },
+    );
+}
+
+/// The sizes (UI px) of the jersey designer's rows and keys: big enough
+/// for a finger on a phone, growing with the window.
+mod field_layout {
+    use bevy::math::Vec2;
+    /// A row, ‹ › and a key of the on-screen keys.
+    pub const ROW: f32 = 48.0;
+    pub const BUTTON: f32 = 40.0;
+    pub const KEY: f32 = 44.0;
+    /// *Up* / *Down* under a list too long for the panel.
+    pub const MORE: f32 = 40.0;
+    /// The text (`vmin`: % of the window's smaller side).
+    pub fn text(size: Vec2, vmin: f32) -> f32 {
+        (size.min_element() * vmin / 100.0).max(12.0)
+    }
+}
+
+/// A small button of a list: its label, target name, size and event.
+fn spawn_press(
+    c: &mut ChildSpawnerCommands,
+    label: &str,
+    target: String,
+    node: Node,
+    font: f32,
+    strong: bool,
+    e: WorkshopPointerEvent,
+) {
+    let mut b = c.spawn((
+        TapTarget(target),
+        Node {
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(6)),
+            ..node
+        },
+        BackgroundColor(if strong {
+            Color::srgba(1.0, 0.78, 0.24, 0.35)
+        } else {
+            Color::srgba(1.0, 1.0, 1.0, 0.1)
+        }),
+        children![(
+            Text::new(label.to_string()),
+            TextFont {
+                font_size: FontSize::Px(font),
+                ..default()
+            },
+            TextColor(if strong { Color::WHITE } else { FOCUS }),
+        )],
+    ));
+    observe_press(&mut b, e);
+}
+
+/// A row of the jersey designer (4C *Race number*): the field's name, ‹
+/// its value ›, and √ while the value is only a preview.
+fn spawn_stepped_row(
+    row: &mut EntityCommands,
+    i: usize,
+    r: &PickerRowView,
+    focused: bool,
+    size: Vec2,
+    keypad: bool,
+) {
+    use field_layout::*;
+    let font = TextFont {
+        font_size: FontSize::Px(text(size, 2.0)),
+        ..default()
+    };
+    let button = Node {
+        width: px(BUTTON),
+        height: px(BUTTON),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let sign = text(size, 3.0).max(20.0);
+    row.insert((
+        Node {
+            padding: UiRect::axes(vh(1.2), px(1)),
+            border: UiRect::all(px(2)),
+            border_radius: BorderRadius::all(vh(0.8)),
+            column_gap: px(6),
+            min_height: px(ROW),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(if focused {
+            Color::srgba(1.0, 0.78, 0.24, 0.22)
+        } else {
+            Color::srgba(1.0, 1.0, 1.0, 0.06)
+        }),
+        BorderColor::all(if focused { FOCUS } else { Color::NONE }),
+    ))
+    .with_children(|c| {
+        c.spawn((
+            Node {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                flex_basis: px(0),
+                ..default()
+            },
+            children![(
+                Text::new(r.left.clone()),
+                font.clone(),
+                TextColor(Color::WHITE)
+            )],
+        ));
+        spawn_press(
+            c,
+            "‹",
+            format!("step:{i}:-"),
+            button.clone(),
+            sign,
+            false,
+            WorkshopPointerEvent::RowStep(i, -1),
+        );
+        c.spawn((
+            Node {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                flex_basis: px(0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            children![(
+                Text::new(r.right.clone()),
+                font,
+                TextLayout::justify(Justify::Center),
+                TextColor(Color::srgb(1.0, 0.6, 0.7))
+            )],
+        ));
+        spawn_press(
+            c,
+            "›",
+            format!("step:{i}:+"),
+            button.clone(),
+            sign,
+            false,
+            WorkshopPointerEvent::RowStep(i, 1),
+        );
+        // The on-screen keys have their own OK.
+        if r.previewed && !keypad {
+            spawn_press(
+                c,
+                CHECK,
+                format!("choose:{i}"),
+                button,
+                sign,
+                true,
+                WorkshopPointerEvent::RowClick(i),
+            );
+        }
+    });
+}
+
+/// The race number's on-screen keys ([`NumberKey::ROWS`]).
+fn spawn_number_keys(c: &mut ChildSpawnerCommands, size: Vec2) {
+    use field_layout::*;
+    for keys in NumberKey::ROWS {
+        c.spawn(Node {
+            column_gap: px(5),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|row| {
+            for k in keys {
+                spawn_press(
+                    row,
+                    &k.label(),
+                    k.target(),
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0),
+                        height: px(KEY),
+                        ..default()
+                    },
+                    text(size, 2.6).max(18.0),
+                    *k == NumberKey::Ok,
+                    WorkshopPointerEvent::Key(*k),
+                );
+            }
+        });
+    }
+}
+
+/// *Up* and *Down* under a list of which only `list` of `n` rows fit.
+fn spawn_more_rows(
+    c: &mut ChildSpawnerCommands,
+    list: &std::ops::Range<usize>,
+    n: usize,
+    size: Vec2,
+) {
+    use field_layout::*;
+    c.spawn(Node {
+        column_gap: px(5),
+        flex_shrink: 0.0,
+        ..default()
+    })
+    .with_children(|row| {
+        for (label, to) in [
+            ("Up", list.start.checked_sub(1)),
+            ("Down", (list.end < n).then_some(list.end)),
+        ] {
+            let Some(to) = to else { continue };
+            spawn_press(
+                row,
+                label,
+                format!("more:{}", label.to_lowercase()),
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    height: px(MORE),
+                    ..default()
+                },
+                text(size, 2.0),
+                false,
+                WorkshopPointerEvent::RowShow(to),
+            );
+        }
+    });
+}
+
+/// What of a list picker the panel shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListRoom {
+    /// The rows shown, the focused one among them.
+    pub rows: std::ops::Range<usize>,
+    /// The card's lines that fit; `None`: the whole card.
+    pub card: Option<Vec<String>>,
+}
+
+/// How many rows of a list fit the panel in a UI area of `size` px (4C
+/// *Race number*: on an upright phone the last rows of the jersey designer
+/// lay below the panel, the race number among them). Only the designer's
+/// lists are measured; the others show eight rows round the focus.
+pub fn list_room(p: &PickerView, size: Vec2, note: Option<&str>) -> ListRoom {
+    use panel_layout::*;
+    let n = p.rows.len();
+    let round_focus = |shown: usize| {
+        let shown = shown.clamp(1, n.max(1));
+        let start = p
+            .focus
+            .saturating_sub(shown / 2)
+            .min(n.saturating_sub(shown));
+        start..(start + shown).min(n)
+    };
+    if p.tiles.is_some() || !p.rows.iter().any(|r| r.stepped) {
+        return ListRoom {
+            rows: round_focus(8),
+            card: None,
+        };
+    }
+    let (w, h) = (size.x.max(1.0), size.y.max(1.0));
+    let (vh, vmin) = (h / 100.0, w.min(h) / 100.0);
+    let upright = w < h;
+    let (outer_h, outer_w) = if upright {
+        (h * (1.0 - PORTRAIT_PANEL_TOP - 0.065), w * 0.96)
+    } else {
+        (h * (1.0 - (TOP + BOTTOM) / 100.0), w * WIDTH_VW / 100.0)
+    };
+    let inner_h = outer_h - 2.0 * (PAD_Y + BORDER) * vh;
+    let inner_w = outer_w - 2.0 * (PAD_X + BORDER) * vh;
+    let gap = GAP * vh;
+    // Lines of `text` at `font` px in `width` px, in px.
+    let lines = |text: &str, width: f32, font: f32| {
+        wrapped_lines(text, width.max(font), font) as f32 * font * LINE
+    };
+    let mut used = if p.steps {
+        lines(&p.title, inner_w - 100.0, TITLE * vmin).max(44.0)
+    } else {
+        lines(&p.title, inner_w, TITLE * vmin)
+    };
+    // The hint's line is kept free: the rows stay where they are when it
+    // comes.
+    used += gap
+        + lines(
+            p.subtitle.as_deref().unwrap_or_default(),
+            inner_w,
+            SUBTITLE * vmin,
+        );
+    if let Some(note) = note {
+        used += 2.0 * gap + 1.2 * vh + lines(note, inner_w - 2.4 * vh, NOTE * vmin);
+    }
+    let row = field_layout::ROW + gap;
+    let rows = if p.keypad {
+        used += NumberKey::ROWS.len() as f32 * (field_layout::KEY + gap);
+        p.focus.min(n.saturating_sub(1))..(p.focus + 1).min(n)
+    } else {
+        used += p
+            .rows
+            .iter()
+            .filter(|r| r.group.is_some())
+            .map(|_| gap + 2.4 * vmin * LINE)
+            .sum::<f32>();
+        let fit = |room: f32| (room / row).floor().max(0.0) as usize;
+        if fit(inner_h - used) >= n {
+            0..n
+        } else {
+            used += field_layout::MORE + gap;
+            round_focus(fit(inner_h - used).max(2))
+        }
+    };
+    used += rows.len() as f32 * row;
+    // The card's lines that fit under it.
+    let mut room = inner_h - used - gap - (CARD_MARGIN + 2.0 * CARD_PAD) * vh;
+    let card_w = inner_w - 2.0 * CARD_PAD * vh;
+    let mut card = Vec::new();
+    for (k, l) in p.detail.iter().enumerate() {
+        let font = if k == 0 { CARD_HEAD } else { CARD_TEXT } * vmin;
+        let tall = lines(l, card_w, font) + if k == 0 { 0.0 } else { CARD_GAP * vh };
+        if tall > room {
+            break;
+        }
+        room -= tall;
+        card.push(l.clone());
+    }
+    ListRoom {
+        rows,
+        card: Some(card),
+    }
 }
 
 /// The picker panel's layout (vh): its top and bottom margins, padding,
@@ -3805,8 +4213,10 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
                 }
             })
             .observe(
-                move |_: On<PointerOver>, mut ptr: ResMut<WorkshopPointer>| {
-                    ptr.0.push(WorkshopPointerEvent::Swatch(i));
+                move |over: On<PointerOver>, mut ptr: ResMut<WorkshopPointer>| {
+                    if hovers(&over.pointer) {
+                        ptr.0.push(WorkshopPointerEvent::Swatch(i));
+                    }
                 },
             )
             .insert(TapTarget(format!("swatch:{i}")))
@@ -4012,16 +4422,18 @@ fn spawn_tiles(
 pub(crate) fn observe_tile(tile: &mut EntityCommands, i: usize) {
     use crate::workshop_strip::TileStripState;
     tile.observe(
-        move |_: On<PointerOver>,
+        move |over: On<PointerOver>,
               strip: Option<Res<TileStripState>>,
               mut ptr: ResMut<WorkshopPointer>| {
-            if !strip.is_some_and(|s| s.blocks_hover()) {
+            if hovers(&over.pointer) && !strip.is_some_and(|s| s.blocks_hover()) {
                 ptr.0.push(WorkshopPointerEvent::Row(i));
             }
         },
     )
-    .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
-        ptr.0.push(WorkshopPointerEvent::RowLeave);
+    .observe(|out: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
+        if hovers(&out.pointer) {
+            ptr.0.push(WorkshopPointerEvent::RowLeave);
+        }
     })
     .insert(TapTarget(format!("row:{i}")))
     .observe(
@@ -4635,5 +5047,151 @@ mod tests {
         }
         let c = bike_corners((Vec3::X, Quat::IDENTITY), &a);
         assert!((c[0] - (lo + Vec3::X)).length() < 1e-5);
+    }
+
+    /// The jersey designer's rows as its app writes them.
+    fn designer_list(focus: usize, keypad: bool) -> PickerView {
+        PickerView {
+            title: "Jersey designer – your kit".into(),
+            rows: [
+                "Pattern",
+                "Cut",
+                "First colour",
+                "Second colour",
+                "Third colour",
+                "Race number",
+                "Pattern on the helmet",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| PickerRowView {
+                group: (i == 0).then(|| "Free design".into()),
+                left: n.to_string(),
+                right: "none".into(),
+                stepped: true,
+                ..Default::default()
+            })
+            .collect(),
+            focus,
+            detail: vec!["Race number: none".into(), "On your back.".into()],
+            steps: true,
+            keypad,
+            ..Default::default()
+        }
+    }
+
+    /// The designer's list fits its panel (bug 2026-12-24: on an upright
+    /// phone the race number's row lay below the panel): what does not fit
+    /// is reached with *Up* / *Down*, the focused row always shown.
+    #[test]
+    fn the_designers_rows_fit_the_panel_on_phones() {
+        let desk = list_room(&designer_list(0, false), Vec2::new(1280.0, 720.0), None);
+        assert_eq!(desk.rows, 0..7);
+        for size in [
+            Vec2::new(390.0, 844.0),
+            Vec2::new(375.0, 667.0),
+            Vec2::new(844.0, 390.0),
+        ] {
+            for focus in 0..7 {
+                let l = list_room(&designer_list(focus, false), size, None);
+                assert!(l.rows.contains(&focus), "{size:?} {focus}: {:?}", l.rows);
+                assert!((2..7).contains(&l.rows.len()), "{size:?}: {:?}", l.rows);
+            }
+            // The keys take the other rows' place.
+            assert_eq!(list_room(&designer_list(5, true), size, None).rows, 5..6);
+        }
+    }
+
+    /// The panel's real observers: a finger on a row does not hover it (the
+    /// preview rebuilt the panel under the finger and its lift was no click
+    /// any more), its tap presses it; ‹ ›, √ and the keys push their own
+    /// event only, not their row's too.
+    #[test]
+    fn a_tap_presses_the_designers_buttons_and_never_hovers() {
+        use bevy::picking::events::Pointer;
+        use bevy::picking::pointer::{Location, PointerId};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<WorkshopPointer>();
+        // Pointer events only bubble in a world that knows windows.
+        app.world_mut().register_component::<Window>();
+        app.add_systems(Startup, |mut commands: Commands| {
+            let size = Vec2::new(390.0, 844.0);
+            commands.spawn(Node::default()).with_children(|c| {
+                let r = PickerRowView {
+                    left: "Race number".into(),
+                    right: "42  (preview)".into(),
+                    previewed: true,
+                    stepped: true,
+                    ..Default::default()
+                };
+                let mut row = c.spawn_empty();
+                spawn_stepped_row(&mut row, 5, &r, true, size, false);
+                observe_list_row(&mut row, 5);
+                spawn_number_keys(c, size);
+                spawn_more_rows(c, &(2..6), 7, size);
+            });
+        });
+        app.update();
+        let target = |app: &mut App, name: &str| {
+            let mut q = app.world_mut().query::<(Entity, &TapTarget)>();
+            q.iter(app.world())
+                .find(|(_, t)| t.0 == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .0
+        };
+        let location = || Location {
+            target: bevy::camera::NormalizedRenderTarget::None {
+                width: 390,
+                height: 844,
+            },
+            position: Vec2::ZERO,
+        };
+        let hit = || bevy::picking::backend::HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        let press = |app: &mut App, name: &str, id: PointerId| {
+            let entity = target(app, name);
+            let pointer = Pointer::new(id, location());
+            app.world_mut().trigger(PointerOver {
+                entity,
+                pointer: pointer.clone(),
+                hit: hit(),
+            });
+            app.world_mut().trigger(PointerClick {
+                entity,
+                pointer: pointer.clone(),
+                button: PointerButton::Primary,
+                hit: hit(),
+                duration: std::time::Duration::from_millis(100),
+                count: 1,
+            });
+            app.world_mut().trigger(PointerOut {
+                entity,
+                pointer,
+                hit: hit(),
+            });
+            app.world_mut().flush();
+            std::mem::take(&mut app.world_mut().resource_mut::<WorkshopPointer>().0)
+        };
+        use WorkshopPointerEvent as E;
+        let finger = PointerId::Touch(3);
+        for (name, e) in [
+            ("row:5", E::RowClick(5)),
+            ("choose:5", E::RowClick(5)),
+            ("step:5:-", E::RowStep(5, -1)),
+            ("step:5:+", E::RowStep(5, 1)),
+            ("key:4", E::Key(NumberKey::Digit(4))),
+            ("key:none", E::Key(NumberKey::None)),
+            ("key:del", E::Key(NumberKey::Erase)),
+            ("key:ok", E::Key(NumberKey::Ok)),
+            ("more:up", E::RowShow(1)),
+            ("more:down", E::RowShow(6)),
+        ] {
+            assert_eq!(press(&mut app, name, finger), vec![e], "{name}");
+        }
+        // The mouse hovers as before.
+        assert_eq!(
+            press(&mut app, "step:5:+", PointerId::Mouse),
+            vec![E::Row(5), E::RowStep(5, 1), E::RowLeave]
+        );
     }
 }
