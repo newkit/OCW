@@ -319,7 +319,7 @@ pub fn import(
     // The axes: a model lying on its back is refused (15D).
     let mut errors = Vec::new();
     if let Some((lo, hi)) = m.near_bounds()
-        && check::lies_on_its_back(entry.kind, lo, hi)
+        && check::lies_on_its_back(&entry.file, entry.kind, lo, hi)
     {
         errors.push(format!(
             "{}: the model lies on its back ({:.2} m high, {:.2} m deep): export it from Blender with \"+Y up\" (15A), or turn it −90° about X",
