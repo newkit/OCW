@@ -1294,6 +1294,26 @@ fn share(x: f32, a: f32, b: f32) -> f32 {
     ((x - a) / (b - a)).clamp(0.0, 1.0)
 }
 
+/// The strips between two roads (their widths row by row, `None`: no lower
+/// road beside that row; `s`: the metres along them) where the lower road's
+/// edge jumps away by more than it runs on: that is another edge of it, past
+/// its corner. The strip ends at the near one there, or it would lie across
+/// the corner.
+fn off_corners(widths: &[Option<f32>], s: &[f32]) -> Vec<Option<f32>> {
+    let near = |i: usize, w: f32, j: Option<usize>| -> f32 {
+        let next = j.and_then(|j| Some((j, (*widths.get(j)?)?)));
+        match next {
+            Some((j, n)) if w > n + (s[i] - s[j]).abs() => n,
+            _ => w,
+        }
+    };
+    widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| w.map(|w| near(i, w, i.checked_sub(1)).min(near(i, w, Some(i + 1)))))
+        .collect()
+}
+
 /// How much of a verge the strips between two roads are, row by row, from
 /// their widths (`None`: no lower road beside that row) and the metres `s`
 /// along them.
@@ -1553,13 +1573,14 @@ fn side_dress_run(
             s[i] = s[i - 1] + (tops[i] - tops[i - 1]).with_y(0.0).length();
         }
         let widths: Vec<Option<f32>> = lower.iter().map(|l| l.map(|l| l.0)).collect();
+        let widths = off_corners(&widths, &s);
         let verges = verge_share(&widths, &s);
         for i in 0..n {
             let sh = shoulders[i];
             if d.decks[i] || sh.width <= 0.0 {
                 continue;
             }
-            if let Some((w, low)) = lower[i] {
+            if let (Some(w), Some((_, low))) = (widths[i], lower[i]) {
                 beside[i] = true;
                 shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
                 ledges[i] = ledge(&mut shoulders[i], tops[i].y, low, verges[i]);
@@ -2154,6 +2175,26 @@ mod tests {
                 passages: None,
             },
         )
+    }
+
+    /// Where the lower road jogs sideways, the wall's top does not lie across
+    /// its corner (a path beside a main road on Tenerife, 2026-12-24).
+    #[test]
+    fn a_walls_top_ends_at_the_near_edge_of_a_corner() {
+        let s: Vec<f32> = (0..6).map(|i| i as f32).collect();
+        let w = [
+            Some(0.28),
+            Some(0.27),
+            Some(0.25),
+            Some(1.43),
+            None,
+            Some(2.4),
+        ];
+        let cut = off_corners(&w, &s);
+        assert_eq!(cut, [w[0], w[1], w[2], Some(0.25), None, w[5]]);
+        // A road turning away gently is followed.
+        let w: Vec<Option<f32>> = (0..6).map(|i| Some(0.3 + 0.5 * i as f32)).collect();
+        assert_eq!(off_corners(&w, &s), w);
     }
 
     /// A short wide spot between two roads stays a wall; a long one turns
