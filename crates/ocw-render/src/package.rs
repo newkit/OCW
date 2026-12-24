@@ -1302,7 +1302,9 @@ pub fn seasonal_tree_arrays(
         lin(0.17, 0.36, 0.14),
         lin(0.20, 0.38, 0.17),
     ];
-    let trunk = lin(0.35, 0.24, 0.15);
+    let trunk = rgba(crate::flora::bark_colour(
+        ocw_world::flora::Species::Unknown,
+    ));
     for &((base, s), class) in sites {
         let bits = (i64::from(base.x.to_bits()), i64::from(base.z.to_bits()));
         let pick = hash(bits.0, bits.1, 11);

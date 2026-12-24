@@ -647,6 +647,16 @@ impl Library {
 /// The plants' materials whose textures are there come after them; one
 /// that is missing (a library of before them) is left out.
 pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
+    load_library_of(dir, |_| true)
+}
+
+/// [`load_library`] with the textures of the `wanted` materials only: the
+/// app reads the plants' pictures apart, where they are drawn. The manifest
+/// (and so the credits) is whole.
+pub fn load_library_of(
+    dir: &Path,
+    wanted: impl Fn(&Material) -> bool,
+) -> Result<Library, Vec<String>> {
     let text = std::fs::read_to_string(dir.join(LIBRARY_MANIFEST))
         .map_err(|e| vec![format!("{}: {e}", dir.join(LIBRARY_MANIFEST).display())])?;
     let mut manifest = MaterialManifest::parse(&text)?;
@@ -659,7 +669,7 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
     }
     let mut errors = Vec::new();
     let mut materials = Vec::new();
-    for m in &manifest.materials {
+    for m in manifest.materials.iter().filter(|m| wanted(m)) {
         let load = |name: String,
                     want: &[crate::ktx2::TexFormat]|
          -> Result<crate::ktx2::Texture, String> {
