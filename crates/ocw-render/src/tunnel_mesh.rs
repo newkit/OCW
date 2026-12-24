@@ -1266,23 +1266,15 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
             );
         }
     }
-    // The floor under the frame, from the lining's.
+    // The floor under the frame, from the lining's, under the road too: the
+    // road in front can begin at an angle to the lining's end.
     if tube {
-        let rh = (plane.width / 2.0) as f32;
-        for side in [-1.0f32, 1.0] {
-            let ring = |p: &AxisPoint| {
-                let (a, b) = (side * (rh - 0.05), side * p.half());
-                let (l, r) = (a.min(b), a.max(b));
-                [p.at(r, -APRON_DROP_M), p.at(l, -APRON_DROP_M)]
-            };
-            face(
-                &mut bl,
-                ring(&plane),
-                ring(&stations[0].at),
-                [0.0, depth],
-                0.8,
-            );
-        }
+        let ring = |p: &AxisPoint| {
+            let l = p.half();
+            [p.at(l, -APRON_DROP_M), p.at(-l, -APRON_DROP_M)]
+        };
+        let (a, b) = (ring(&plane), ring(&stations[0].at));
+        face(&mut bl, a, b, [0.0, depth], 0.8);
     }
     for w in stations.windows(2) {
         let (a, b) = (&w[0], &w[1]);

@@ -33,6 +33,11 @@ pub const CUT_COVER_M: f64 = 1.5;
 /// on the tube's inside.
 const CUT_MARGIN_M: f64 = 0.03;
 
+/// A tunnel's cut begins this far under the road's surface (m): just under
+/// the floor in front of its portals, so no edge of the ground shows there
+/// (less than [`CUT_MARGIN_M`], as the roof moves down with it).
+const CUT_UNDER_M: f32 = 0.02;
+
 /// How high a piece is cut.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CutRoof {
@@ -273,7 +278,8 @@ pub fn structure_cut_pieces<'a>(
         };
         pieces_along(samples, &wanted, &mut out);
         for m in mouths {
-            // The tube's collar and the frame, beyond its stretch.
+            // The tube's collar, beyond its stretch, and the frame, which
+            // stands in front of the edge where the way ends at the portal.
             let roof = match m.kind {
                 SectionKind::Bored => Some(CutRoof::Arch),
                 SectionKind::Box => Some(CutRoof::Flat),
@@ -284,10 +290,13 @@ pub fn structure_cut_pieces<'a>(
                 && samples.len() >= 2
             {
                 let total = samples[samples.len() - 1].s;
-                let (a, b) = (m.s - m.out * COLLAR_M, m.s + m.out * depth);
+                let (a, b) = (m.s - m.out * COLLAR_M, m.s);
                 let (a, b) = (a.min(b).max(0.0), a.max(b).min(total));
                 if b > a {
                     out.push(piece(&lerp(samples, a), &lerp(samples, b), roof));
+                }
+                if m.road.len() >= 2 {
+                    out.push(piece(&m.road[0], &lerp(&m.road, depth), roof));
                 }
             }
             // The road in front of it, open to the sky.
@@ -334,7 +343,7 @@ fn piece(
     CutPiece {
         centre: Vec3::new(
             ((a.p[0] + b.p[0]) / 2.0) as f32,
-            ((a.road_y + b.road_y) / 2.0) as f32 + crate::ROAD_SURFACE_LIFT_M,
+            ((a.road_y + b.road_y) / 2.0) as f32 + crate::ROAD_SURFACE_LIFT_M - CUT_UNDER_M,
             ((a.p[1] + b.p[1]) / 2.0) as f32,
         ),
         direction: Vec2::new(

@@ -202,6 +202,45 @@ struct Tunnels {
     drawn: HashMap<u32, (PackageTunnel, Vec<Volume>)>,
 }
 
+fn around(k: TileKey) -> impl Iterator<Item = TileKey> {
+    (-1..=1).flat_map(move |dx| {
+        (-1..=1).map(move |dz| TileKey {
+            x: k.x + dx,
+            z: k.z + dz,
+        })
+    })
+}
+
+/// The road surface of the tunnels' open stretches in tile `key`: not among
+/// the tile's own strips the road rules look at.
+fn tunnel_roads(pkg: &WorldPackage, key: TileKey) -> Vec<[Vec3; 3]> {
+    let ground = |x: f32, z: f32| {
+        pkg.surface_height(f64::from(x), f64::from(z))
+            .map(|h| h as f32)
+    };
+    let ctx = crate::road_mesh::RoadContext {
+        colours: None,
+        ground: &ground,
+        deck: &|_| false,
+        style: crate::road_style::style_for(pkg.time_zone.as_deref()),
+        dead_ends: &[],
+        clip: None,
+        passages: None,
+    };
+    pkg.tiles
+        .get(&key)
+        .and_then(|t| crate::package::tunnel_road_meshes(pkg, t, &ctx))
+        .map_or_else(Vec::new, |m| {
+            m.roads
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|x| x.map(|i| Vec3::from(m.roads.positions[i as usize])))
+                .collect()
+        })
+}
+
 /// Casts the rays at every portal of `pkg` (all tiles, or `tiles`): a
 /// finding ([`GAP`]) per portal with a gap, and how many portals there are.
 pub fn measure_portals(
@@ -245,19 +284,19 @@ pub fn measure_portals(
         return (RuleReport::default(), 0);
     }
     let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    let roads: HashMap<TileKey, Vec<[Vec3; 3]>> = keys
+        .iter()
+        .flat_map(|k| around(*k))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|k| (k, tunnel_roads(pkg, k)))
+        .collect();
     let report = crate::road_rules::measure_with(pkg, Some(&keys), &|c, pj, out| {
         // The openings under other roads near the tile.
         let openings: Vec<_> = pj
             .map(|pj| {
-                (-1..=1)
-                    .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
-                    .filter_map(|(dx, dz)| {
-                        let k = TileKey {
-                            x: c.key.x + dx,
-                            z: c.key.z + dz,
-                        };
-                        crate::passages::TilePassages::of_tile(pkg, pj, k)
-                    })
+                around(c.key)
+                    .filter_map(|k| crate::passages::TilePassages::of_tile(pkg, pj, k))
                     .flat_map(|t| crate::passages::cuts(&t, &ground))
                     .collect()
             })
@@ -286,6 +325,15 @@ pub fn measure_portals(
                 }
             }
             c.near.tris_in(mid - r, mid + r, |t| tris.push(t.v));
+            for k in around(c.key) {
+                tris.extend(
+                    roads
+                        .get(&k)
+                        .into_iter()
+                        .flatten()
+                        .filter(|v| v.iter().any(|v| v.xz().distance(mid) < r)),
+                );
+            }
             let pieces = structure_cut_pieces(
                 near.iter()
                     .map(|(_, (t, _))| (&t.samples[..], &t.sections[..], &t.mouths[..])),
