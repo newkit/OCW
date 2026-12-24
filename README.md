@@ -1640,26 +1640,27 @@ hotspots – head, torso, hands, legs, feet – and Q / E (LB / RB) step through
 the slots: helmet, cap, glasses, hair, hair colour, face, jersey, body, skin
 tone, gloves, bib shorts / tights, socks, shoes and *Try on the bike*; Enter
 opens the slot's picker, R-stick / IJKL / drag turn the rider. **Body, skin,
-face, hair and glasses are free** (`character --build slim|medium|strong
---skin 1…12 --face 1…4 --hair 1…6 --hair-colour #RRGGBB --glasses 1…3`; the
-height comes from the rider profile, `riders.edit NAME --height CM`, and the
-saddle follows it); **the kit costs hearts** like parts, priced from real list
-prices (`assets/parts-sources.toml`): long-sleeve thermal jersey 130 ♥, aero
-jersey 210 ♥, skinsuit 430 ♥, winter tights 180 ♥, aero bib shorts 250 ♥, tall
-socks 20 ♥, aero socks 34 ♥, carbon race shoes 400 ♥, aero overshoes 70 ♥,
-gel mitts 30 ♥, full-finger gloves 60 ♥, winter gloves 108 ♥, light helmet
-320 ♥, aero road helmet 268 ♥, time-trial helmet 500 ♥, cotton cap 30 ♥ – and
-everyone starts with a free base kit. Kit gives a **slight** benefit (spec
-4C): aero items (TT and aero helmets, skinsuit, aero jersey and bibs,
-overshoes, aero socks) a little less drag, light helmets and race shoes their
-weight (race shoes also a tiny efficiency step); comfort items nothing. A TT
-helmet and a skinsuit are about +0.5 % on the flat; bike and kit share the
-same caps and count only in *Open*. Buying, wearing, taking off and selling
-work as for parts (`workshop.buy helmet.tt.top`, `workshop.unequip helmet`,
-`workshop.sell ITEM`). *Try on the bike* puts the rider on the bike on the
-stand, pedalling slowly; Back stands them up again. Others see your look:
-the character and the kit go to the server when the workshop closes and to
-everyone once per change.
+face, hair and the first three glasses are free** (`character --build
+slim|medium|strong --skin 1…12 --face 1…4 --hair 1…6 --hair-colour #RRGGBB
+--glasses 1…3`; the height comes from the rider profile, `riders.edit NAME
+--height CM`, and the saddle follows it); **the kit costs hearts** like parts,
+priced from real list prices (`assets/parts-sources.toml`): long-sleeve thermal
+jersey 130 ♥, aero jersey 210 ♥, skinsuit 430 ♥, winter tights 180 ♥, aero bib
+shorts 250 ♥, tall socks 20 ♥, aero socks 34 ♥, carbon race shoes 400 ♥, aero
+overshoes 70 ♥, gel mitts 30 ♥, full-finger gloves 60 ♥, winter gloves 108 ♥,
+light helmet 320 ♥, aero road helmet 268 ♥, time-trial helmet 500 ♥, cotton cap
+30 ♥, seven pairs of cycling sunglasses 40 – 196 ♥ (looks only; lens and frame
+colour are free, `character --glasses-frame #RRGGBB`) – and everyone starts
+with a free base kit. Kit gives a **slight** benefit (spec 4C): aero items (TT
+and aero helmets, skinsuit, aero jersey and bibs, overshoes, aero socks) a
+little less drag, light helmets and race shoes their weight (race shoes also a
+tiny efficiency step); comfort items nothing. A TT helmet and a skinsuit are
+about +0.5 % on the flat; bike and kit share the same caps and count only in
+*Open*. Buying, wearing, taking off and selling work as for parts
+(`workshop.buy helmet.tt.top`, `workshop.unequip helmet`, `workshop.sell
+ITEM`). *Try on the bike* puts the rider on the bike on the stand, pedalling
+slowly; Back stands them up again. Others see your look: the character and the
+kit go to the server when the workshop closes and to everyone once per change.
 
 **The jersey designer (Phase 8 T6).** Two more slots of the character corner:
 *Jersey designer* (torso) and *Kit colours* (legs). ↑ / ↓ pick a field, ← / →
@@ -3765,7 +3766,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `workshop [open\|close\|left\|right\|up\|down\|select\|back\|slot-next\|slot-prev\|compare\|action\|reset\|orbit DEG\|zoom STEPS\|mirror\|bench\|plus]` | Open, close or drive the workshop scene (menu: Workshop; `bench` / `plus`: the bench catalogue) |
 | `workshop.ride_window on\|off` | The live ride window in the workshop |
 | `workshop.mirror on\|off` | The mirror's reflection in the changing corner (off: a direct front view) |
-| `character [--build B] [--skin N] [--face N] [--hair N] [--hair-colour #RRGGBB] [--glasses N]` | Your rider's character: free choices, never physics (no options: show it) |
+| `character [--build B] [--skin N] [--face N] [--hair N] [--hair-colour #RRGGBB] [--glasses N] [--lens L] [--glasses-frame #RRGGBB\|standard]` | Your rider's character: free choices, never physics (no options: show it) |
 | `kit.design [--pattern P] [--jersey #] [--second #\|auto] [--third #\|none] [--number N\|none] [--helmet-pattern on\|off] [--shorts\|--socks\|--shoes\|--gloves #\|standard] [--helmet #] [--helmet-finish gloss\|matte] [--shoe-finish gloss\|matte]` | The jersey designer (Phase 8 T6, free): pattern (plain, band, sash, stripes, chevrons, gradient), colours, race number, kit colours, finishes (no options: show it) |
 | `hearts` | Your hearts and the last ledger lines |
 | `hearts.grant N` | *Dev:* grant hearts (tests, screenshots; local server only) |

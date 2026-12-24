@@ -59,6 +59,7 @@ pub const LOOK_KEYS: &[&str] = &[
     "hairline",
     "facial_hair_color",
     "lens",
+    "glasses_frame",
     "skin_tone",
     "face_slider",
     "lip_color",

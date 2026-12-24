@@ -716,8 +716,8 @@ fn bests_rows(b: &Bests, info: &HistoryInfo) -> Vec<Row> {
         "Fastest climbing",
         Some(b.fastest_climb.as_ref().map_or("-".into(), |c| {
             format!(
-                "VAM {:.0} m/h, {}",
-                c.value.vam(),
+                "VAM {}/h, {}",
+                height_label(c.value.vam(), imp),
                 date_of(info, c.start_unix_s)
             )
         })),

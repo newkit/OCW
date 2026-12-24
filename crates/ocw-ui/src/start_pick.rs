@@ -22,6 +22,7 @@ use ocw_client::menu::model::Page as MenuPage;
 use ocw_client::menu::pages::Page;
 use ocw_client::menu::streamed::{ListState, PickPlace, RoadNear, StartPick};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use ocw_render::hud::Units;
 use ocw_worldstore::globe_blocks::RoadHere;
 use ocw_worldstore::world_list::{START_REACH_M, locate};
 
@@ -60,8 +61,8 @@ pub(crate) fn build(app: &mut App) {
             };
             let p = pick_at(world, num("lat")?, num("lon")?);
             Ok(match p.ride_line() {
-                Some(line) => format!("{} -> {line}", p.bar_text()),
-                None => p.bar_text(),
+                Some(line) => format!("{} -> {line}", p.bar_text(Units::Metric)),
+                None => p.bar_text(Units::Metric),
             })
         },
     ));
@@ -152,7 +153,8 @@ pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
         marks.snapped = snapped;
         marks.built = p.rideable();
     }
-    world.resource_mut::<GlobeView>().bar = Some(p.bar_text());
+    let text = p.bar_text(crate::settings::units(world));
+    world.resource_mut::<GlobeView>().bar = Some(text);
     world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(p.clone());
     p
 }

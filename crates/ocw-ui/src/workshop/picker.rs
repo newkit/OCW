@@ -158,6 +158,8 @@ pub enum Free {
     Moustache(u8),
     Beard(u8),
     Glasses(u8),
+    /// The frame of the cycling glasses (4C; `None`: the pair's own).
+    GlassesFrame(Option<Rgb>),
     /// The editor's other choices in the dressing room (4C *Dressing
     /// room*, v7.96; before only in the menu's character pages).
     Eyes(u8),
@@ -188,6 +190,10 @@ impl Free {
             Self::Moustache(i) => format!("character --moustache {}", ch::list_id(&MOUSTACHES, i)),
             Self::Beard(i) => format!("character --beard {}", ch::list_id(&BEARDS, i)),
             Self::Glasses(i) => format!("character --glasses {}", i + 1),
+            Self::GlassesFrame(c) => format!(
+                "character --glasses-frame {}",
+                c.map_or_else(|| "standard".to_string(), |c| c.to_string())
+            ),
             Self::Eyes(i) => format!("character --eyes {}", ch::list_id(&ch::EYES, i)),
             Self::Greying(on) => format!("character --greying {}", if on { "on" } else { "off" }),
             Self::Hairline(h) => format!("character --hairline {}", h.map_or("by-age", |h| h.id())),
@@ -221,6 +227,7 @@ impl Free {
             Self::Moustache(i) => Character { moustache: i, ..c },
             Self::Beard(i) => Character { beard: i, ..c },
             Self::Glasses(i) => Character { glasses: i, ..c },
+            Self::GlassesFrame(glasses_frame) => Character { glasses_frame, ..c },
             Self::Eyes(i) => Character { eyes: i, ..c },
             Self::Greying(greying) => Character { greying, ..c },
             Self::Hairline(hairline) => Character { hairline, ..c },
@@ -262,6 +269,11 @@ impl Free {
             Self::Beard(i) => format!("Beard: {}", BEARDS[i as usize]),
             Self::Glasses(1) => "Sport wrap (sunglasses)".to_string(),
             Self::Glasses(i) => GLASSES[i as usize].to_string(),
+            Self::GlassesFrame(None) => "Frame: the pair's own".to_string(),
+            Self::GlassesFrame(Some(c)) => format!(
+                "Frame: {}",
+                ocw_core::bike::paint_name(c).map_or_else(|| c.to_string(), str::to_string)
+            ),
             Self::Eyes(i) => format!("Eyes: {}", ch::EYES[i as usize]),
             Self::Greying(true) => "Grey hair with age".to_string(),
             Self::Greying(false) => "Keep my hair colour".to_string(),
@@ -303,7 +315,11 @@ pub enum CharSlot {
     /// Moustache and beard (N6).
     Moustache,
     Beard,
+    /// The three free glasses and the cycling glasses that cost hearts
+    /// (4C *Cycling glasses*).
     Glasses,
+    /// The cycling glasses' frame colour (free).
+    GlassesFrame,
     /// The eye colour, grey hair with age, the hairline and the facial
     /// hair's colour (4C *Dressing room*, v7.96).
     Eyes,
@@ -332,6 +348,7 @@ impl CharSlot {
             Self::Moustache => "Moustache",
             Self::Beard => "Beard",
             Self::Glasses => "Glasses",
+            Self::GlassesFrame => "Frame colour",
             Self::Eyes => "Eye colour",
             Self::Greying => "Grey hair",
             Self::Hairline => "Hairline",
@@ -359,6 +376,10 @@ impl CharSlot {
             Self::Moustache => n(MOUSTACHES.len()).map(Free::Moustache).collect(),
             Self::Beard => n(BEARDS.len()).map(Free::Beard).collect(),
             Self::Glasses => n(GLASSES.len()).map(Free::Glasses).collect(),
+            Self::GlassesFrame => std::iter::once(None)
+                .chain(PALETTE.into_iter().map(Some))
+                .map(Free::GlassesFrame)
+                .collect(),
             Self::Eyes => n(ch::EYES.len()).map(Free::Eyes).collect(),
             Self::Greying => vec![Free::Greying(true), Free::Greying(false)],
             Self::Hairline => std::iter::once(None)
@@ -391,6 +412,7 @@ impl CharSlot {
             Self::Moustache => Free::Moustache(c.moustache),
             Self::Beard => Free::Beard(c.beard),
             Self::Glasses => Free::Glasses(c.glasses),
+            Self::GlassesFrame => Free::GlassesFrame(c.glasses_frame),
             Self::Eyes => Free::Eyes(c.eyes),
             Self::Greying => Free::Greying(c.greying),
             Self::Hairline => Free::Hairline(c.hairline),
@@ -419,7 +441,7 @@ pub enum MirrorSlot {
 }
 
 impl MirrorSlot {
-    pub const ALL: [MirrorSlot; 30] = [
+    pub const ALL: [MirrorSlot; 31] = [
         MirrorSlot::Kit(Slot::Helmet),
         MirrorSlot::Kit(Slot::Cap),
         MirrorSlot::Char(CharSlot::Hair),
@@ -429,6 +451,7 @@ impl MirrorSlot {
         MirrorSlot::Char(CharSlot::Greying),
         MirrorSlot::Char(CharSlot::Hairline),
         MirrorSlot::Char(CharSlot::Glasses),
+        MirrorSlot::Char(CharSlot::GlassesFrame),
         MirrorSlot::Char(CharSlot::Face),
         MirrorSlot::Char(CharSlot::FaceSlider),
         MirrorSlot::Char(CharSlot::Eyes),
@@ -480,7 +503,11 @@ impl MirrorSlot {
         use ocw_render::thumbs::RiderShot;
         match self {
             Self::Char(
-                CharSlot::Glasses | CharSlot::Eyes | CharSlot::Lips | CharSlot::Eyeliner,
+                CharSlot::Glasses
+                | CharSlot::GlassesFrame
+                | CharSlot::Eyes
+                | CharSlot::Lips
+                | CharSlot::Eyeliner,
             ) => RiderShot::FaceFront,
             // The kit tiles of the legs (4N Q30 (a)): the shorts from the
             // waist to the knees, the socks with the feet.
@@ -510,6 +537,7 @@ impl MirrorSlot {
             Self::Char(C::FaceSlider | C::Eyes | C::Lips | C::Eyeliner | C::Age | C::Skin) => {
                 Region::Face
             }
+            Self::Char(C::GlassesFrame) => Region::Glasses,
             Self::Char(C::FacialHairColour) => Region::Beard,
             Self::Char(C::Shape) => Region::Body,
             Self::Pattern | Self::Design(DesignPage::Jersey) => Region::Torso,
@@ -730,6 +758,7 @@ impl Section {
                 M::Char(C::Beard),
                 M::Char(C::FacialHairColour),
                 M::Char(C::Glasses),
+                M::Char(C::GlassesFrame),
             ],
             Self::Head => &[
                 M::Kit(Slot::Helmet),
@@ -743,6 +772,7 @@ impl Section {
             ],
             Self::Face => &[
                 M::Char(C::Glasses),
+                M::Char(C::GlassesFrame),
                 M::Char(C::Face),
                 M::Char(C::FaceSlider),
                 M::Char(C::Eyes),
@@ -821,6 +851,31 @@ pub fn free_rows(slot: CharSlot) -> Vec<Row> {
             kind: Kind::Free(f),
         })
         .collect()
+}
+
+/// The pair of cycling glasses worn (4C), if any.
+pub fn worn_glasses(cat: &Catalogue, garage: &Garage) -> Option<&'static ocw_core::glasses::Pair> {
+    ocw_core::glasses::Pair::of_part(&garage.kit_on(cat, Slot::Glasses)?.id)
+}
+
+/// The rows of the glasses' picker (4C *Cycling glasses*): the three free
+/// choices, then the pairs that cost hearts, cheapest first – worn, owned
+/// or in the shop – always in the same place.
+pub fn glasses_rows(cat: &Catalogue, garage: &Garage) -> Vec<Row> {
+    let kit = kit_rows(cat, garage, Slot::Glasses);
+    let mut out = free_rows(CharSlot::Glasses);
+    out.extend(
+        cat.kit(Slot::Glasses)
+            .into_iter()
+            .filter(|p| !p.is_base())
+            .filter_map(|p| {
+                // The worn or owned item before the shop's.
+                kit.iter()
+                    .find(|r| r.part.as_deref() == Some(&p.id))
+                    .cloned()
+            }),
+    );
+    out
 }
 
 /// The rows of kit `slot` (spec 4C): the worn item, owned items, the base
@@ -1226,6 +1281,11 @@ pub fn detail(
             }
         ),
     ];
+    // The glasses change nothing in the physics (4C): no benefit lines.
+    if part.slot == Slot::Glasses {
+        out.push(GLASSES_NOTE.into());
+        return out;
+    }
     let mut effect = Vec::new();
     if let Some(e) = equipped
         && e.id != part.id
@@ -1270,6 +1330,9 @@ pub fn detail(
     out.push(WHERE_PARTS_COUNT.into());
     out
 }
+
+/// The card of the cycling glasses (4C).
+pub const GLASSES_NOTE: &str = "Looks only – changes nothing in the physics; the lens (the row above) and the frame colour are free.";
 
 /// A card line's place under the tiles (stable: lines of one rank keep
 /// their order): the benefit and the bike first, then the part's figures
@@ -1591,7 +1654,9 @@ pub fn dialog(
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picker {
     pub slot: Slot,
-    /// A free character slot (the rows are [`Kind::Free`]; `slot` unused).
+    /// A free character slot (the rows are [`Kind::Free`]; `slot` unused,
+    /// but [`Slot::Glasses`] for the glasses, whose rows go on with the
+    /// pairs that cost hearts, [`glasses_rows`]).
     pub character: Option<CharSlot>,
     pub rows: Vec<Row>,
     pub focus: usize,
@@ -1627,6 +1692,9 @@ pub struct Swatches {
     /// The swatch the rider has now (spec 4R: the others are previews
     /// until a press).
     pub saved: usize,
+    /// What the standard swatch shows, if not [`Field::standard_colour`]:
+    /// the own lens of the glasses worn or focused.
+    pub own: Option<Rgb>,
 }
 
 impl Swatches {
@@ -1650,6 +1718,7 @@ impl Swatches {
                 tile: 0,
             },
             saved: swatch,
+            own: None,
         }
     }
 
@@ -1664,6 +1733,7 @@ impl Swatches {
             .get(i)
             .copied()
             .flatten()
+            .or(self.own)
             .unwrap_or_else(|| self.field.standard_colour())
     }
 
@@ -1741,6 +1811,8 @@ impl Picker {
             .focus
             .step(s.colours.len(), n, ocw_client::part_tiles::COLUMNS, dir);
         self.focus = s.focus.tile;
+        self.own_lens();
+        let Some(s) = &mut self.swatches else { return };
         // Leaving the colour row puts the rider's colour back (spec 4R).
         if was_on_row && !s.focus.on_swatches {
             s.focus.swatch = s.saved;
@@ -1770,6 +1842,7 @@ impl Picker {
             s.focus.on_swatches = false;
             s.focus.tile = i;
         }
+        self.own_lens();
         self.sync_swatch();
     }
 
@@ -1797,9 +1870,15 @@ impl Picker {
     pub fn is_chosen(&self, i: usize, look: &ocw_core::RiderLook) -> bool {
         match self.rows.get(i).map(|r| &r.kind) {
             Some(Kind::Equipped { .. }) => true,
-            Some(Kind::Free(f)) => self
-                .character
-                .is_some_and(|c| c.current(&look.character) == *f),
+            // A worn pair of cycling glasses replaces the free ones.
+            Some(Kind::Free(f)) => {
+                self.character
+                    .is_some_and(|c| c.current(&look.character) == *f)
+                    && !self
+                        .rows
+                        .iter()
+                        .any(|r| matches!(r.kind, Kind::Equipped { .. }))
+            }
             Some(Kind::Pattern(p)) => look.pattern == *p,
             _ => false,
         }
@@ -1917,7 +1996,38 @@ impl Picker {
         if let Some(s) = &mut p.swatches {
             s.focus.tile = focus;
         }
+        p.own_lens();
         p
+    }
+
+    /// The glasses' picker with its [`glasses_rows`]: the worn pair, or the
+    /// free choice, focused.
+    pub fn glasses(rows: Vec<Row>, look: &ocw_core::RiderLook) -> Self {
+        let mut p = Self {
+            slot: Slot::Glasses,
+            rows,
+            ..Self::character(CharSlot::Glasses, look)
+        };
+        let at = p.chosen_row(look).unwrap_or(0);
+        p.focus_tile(at);
+        p.own_lens();
+        p
+    }
+
+    /// The standard swatch of the lenses shows the own lens of the focused
+    /// glasses.
+    fn own_lens(&mut self) {
+        if self.character != Some(CharSlot::Glasses) {
+            return;
+        }
+        let own = self.focused().and_then(|r| match r.kind {
+            Kind::Free(Free::Glasses(2)) => Some(ch::LENSES[0].1),
+            Kind::Free(_) => None,
+            _ => ocw_core::glasses::Pair::of_part(r.part.as_deref()?).map(|p| p.lens),
+        });
+        if let Some(s) = &mut self.swatches {
+            s.own = own;
+        }
     }
 
     /// The jersey designs (4C *Dressing room*, v7.96): plain, the
@@ -1998,6 +2108,7 @@ impl Picker {
             })
             .unwrap_or(0)
             .min(self.rows.len().saturating_sub(1));
+        self.own_lens();
     }
 
     /// The rows are tiles (spec 4B *Tiles*): the bike's part slots and its
@@ -2547,7 +2658,12 @@ mod tests {
             assert!(tab.contains(&MirrorSlot::Char(want)), "{a:?}");
         }
         // And the rows of its pages (eyes, grey hair, the hairline).
-        for c in [CharSlot::Eyes, CharSlot::Greying, CharSlot::Hairline] {
+        for c in [
+            CharSlot::Eyes,
+            CharSlot::Greying,
+            CharSlot::Hairline,
+            CharSlot::GlassesFrame,
+        ] {
             assert!(tab.contains(&MirrorSlot::Char(c)), "{c:?}");
         }
         // Each slot in one region's tab (and the free ones in Character).
@@ -2661,6 +2777,75 @@ mod tests {
         assert_eq!(Free::Glasses(1).name(), "Sport wrap (sunglasses)");
     }
 
+    /// The glasses' picker (4C *Cycling glasses*): the three free choices,
+    /// then the pairs cheapest first with their prices, each in the same
+    /// place whether in the shop, owned or worn; a worn pair is the chosen
+    /// one, not the free glasses kept under it; the card says looks only;
+    /// the actions are the workshop's lines; the standard lens is the
+    /// focused pair's own.
+    #[test]
+    fn the_glasses_picker_goes_on_with_the_pairs_that_cost_hearts() {
+        use ocw_core::glasses::PAIRS;
+        let look = ocw_core::RiderLook::default();
+        let mut w = wallet();
+        w.grant("Ann", 500);
+        let rows = |w: &Wallet| glasses_rows(cat(), w.get("Ann").unwrap());
+        let free = GLASSES.len();
+        let before = rows(&w);
+        assert_eq!(before.len(), free + PAIRS.len());
+        assert!(
+            before[..free]
+                .iter()
+                .all(|r| matches!(r.kind, Kind::Free(_)))
+        );
+        let price: Vec<u32> = before[free..]
+            .iter()
+            .map(|r| {
+                assert_eq!(r.kind, Kind::Shop, "{:?}", r.part);
+                cat().get(r.part.as_deref().unwrap()).unwrap().hearts
+            })
+            .collect();
+        assert!(price[0] > 0 && price.is_sorted(), "{price:?}");
+        let p = Picker::glasses(before.clone(), &look);
+        assert_eq!(p.chosen_row(&look), Some(1), "the free sport wrap");
+        assert_eq!((p.focus, p.slot), (1, Slot::Glasses));
+        // The row, the card and the purchase.
+        let at = free + 1;
+        let row = &before[at];
+        let retro = cat().get("glasses.retro.mid").unwrap();
+        assert_eq!(row.part.as_deref(), Some(retro.id.as_str()));
+        let (left, right, locked) = row_text(cat(), row, 500);
+        assert!(left.contains("Retro"), "{left}");
+        assert_eq!((right, locked), (hearts(i64::from(retro.hearts)), false));
+        assert!(row_text(cat(), row, 10).2, "locked without the hearts");
+        let card = detail(cat(), retro, None, None);
+        assert!(card.iter().any(|l| l.contains("Looks only")), "{card:?}");
+        assert!(!card.iter().any(|l| l.contains("Benefit")), "{card:?}");
+        let g = w.get("Ann").unwrap();
+        let bike = g.active_bike().clone();
+        let d = dialog(cat(), g, &bike, Slot::Glasses, row, 500).unwrap();
+        let line = d.buttons.iter().find_map(|b| b.line.clone()).unwrap();
+        assert!(line.starts_with("workshop.buy glasses.retro.mid"), "{line}");
+        assert!(dialog(cat(), g, &bike, Slot::Glasses, row, 10).is_none());
+        // Bought and worn: the same rows, the pair chosen.
+        w.buy(cat(), "Ann", &bike.id, &retro.id).unwrap();
+        let worn = rows(&w);
+        assert_eq!(
+            worn.iter().map(|r| &r.part).collect::<Vec<_>>(),
+            before.iter().map(|r| &r.part).collect::<Vec<_>>()
+        );
+        assert!(matches!(worn[at].kind, Kind::Equipped { item: Some(_) }));
+        let mut p = Picker::glasses(worn, &look);
+        assert_eq!((p.focus, p.chosen_row(&look)), (at, Some(at)));
+        assert_eq!(p.swatches.as_ref().unwrap().shown(0), PAIRS[1].lens);
+        p.focus_tile(1);
+        assert_eq!(p.swatches.as_ref().unwrap().shown(0), ch::LENSES[1].1);
+        assert!(p.is_previewed(1, &look), "the free ones are a preview now");
+        // Taken off: owned.
+        w.unequip("Ann", &bike.id, Slot::Glasses).unwrap();
+        assert!(matches!(rows(&w)[at].kind, Kind::Owned { .. }));
+    }
+
     /// The jersey designs (4C *Dressing room*, v7.96): plain, the
     /// patterns and the newk.it kit as tiles, the worn one focused; the
     /// focused design is the draft (the newk.it kit in its colours), its
@@ -2714,6 +2899,7 @@ mod tests {
             CharSlot::FaceSlider,
             CharSlot::Lips,
             CharSlot::Eyeliner,
+            CharSlot::GlassesFrame,
         ] {
             let choices = slot.choices();
             assert!(choices.len() >= 2, "{slot:?}");

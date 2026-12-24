@@ -196,6 +196,22 @@ pub fn command() -> Command {
                 })
                 .help("The glasses' lens (standard: the glasses' own; a dark lens on round frames makes sunglasses)"),
         )
+        // The cycling glasses' frame (4C *Cycling glasses*).
+        .arg(
+            Arg::new("glasses_frame")
+                .long("glasses-frame")
+                .value_name("#RRGGBB|standard")
+                .value_parser(|s: &str| {
+                    if s.trim().eq_ignore_ascii_case("standard") {
+                        Ok(None)
+                    } else {
+                        Rgb::parse(s)
+                            .map(Some)
+                            .ok_or_else(|| format!("{s:?}: standard or a colour #RRGGBB"))
+                    }
+                })
+                .help("The frame of the cycling glasses that cost hearts (standard: the pair's own)"),
+        )
         .arg(Arg::new("eyes").long("eyes").value_parser(|s: &str| {
             ch::list_parse(&ch::EYES, s).ok_or_else(|| {
                 format!("no eye colour {s:?}: brown, dark-brown, hazel, amber, green, blue or grey")
@@ -330,6 +346,9 @@ pub fn apply(
     }
     if let Some(v) = m.get_one::<Option<Rgb>>("lens") {
         c.lens = *v;
+    }
+    if let Some(v) = m.get_one::<Option<Rgb>>("glasses_frame") {
+        c.glasses_frame = *v;
     }
     if let Some(v) = m.get_one::<u8>("eyes") {
         c.eyes = *v;
@@ -645,6 +664,12 @@ mod tests {
         run(&mut c, "--lens standard", 75.0).unwrap();
         assert_eq!(c.lens, None);
         assert!(run(&mut c, "--lens tinfoil", 75.0).is_err());
+        // The cycling glasses' frame (4C).
+        run(&mut c, "--glasses-frame #D8402A", 75.0).unwrap();
+        assert_eq!(c.glasses_frame, Some(Rgb(0xD8402A)));
+        run(&mut c, "--glasses-frame standard", 75.0).unwrap();
+        assert_eq!(c.glasses_frame, None);
+        assert!(run(&mut c, "--glasses-frame shiny", 75.0).is_err());
         // The face's slider and the make-up (4S F3).
         assert_eq!(c.face_slider, ch::FACE_SLIDER_MALE, "today's face");
         run(&mut c, "--face-slider 2 --lips berry --eyeliner navy", 75.0).unwrap();

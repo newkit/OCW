@@ -10,8 +10,9 @@ twice, muted and on loopback only:
   with another bike and look is added and chosen, the frame painted; the
   workshop, the garage wall, the dressing room and the jersey designer
   are photographed; a part and a kit item are bought and the jersey
-  redesigned – then the page is loaded again and must show the same
-  rider, balance, parts, kit and jersey (the browser's storage);
+  redesigned, a pair of cycling glasses bought – then the page is loaded
+  again and must show the same rider, balance, parts, kit and jersey (the
+  browser's storage);
 - **signed in** at the fake accounts server (`crates/ocw-test-issuer`,
   started here with `cargo run -p ocw-test-issuer --example serve`;
   `auth=<issuer>`): `account signin google` goes through the issuer's
@@ -54,6 +55,10 @@ LOOKS = {
         "paint": "#2E7D32", "jersey": "#AD1457",
     },
 }
+
+# A pair every signed-out rider can pay after the other purchases: part id
+# and price (assets/parts.toml).
+GLASSES = ("glasses.budget.entry", 40)
 
 
 def in_venv():
@@ -107,6 +112,7 @@ def main():
             sys.exit(2)
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
     from playwright.sync_api import sync_playwright
+    import shot_check  # noqa: E402  (scripts/shot_check.py)
     from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
     ws = load("web_serve", "web-serve.py")
@@ -164,7 +170,13 @@ def main():
 
     def shot(pg, gpu, what, caption):
         f = f"{base}-{gpu}-{what}.jpg"
-        pg.screenshot(path=f, type="jpeg", quality=88)
+        # Never a garbled picture kept as if it were fine (spec 11.4.4).
+        data, info = shot_check.guarded_shot(lambda: pg.screenshot(type="jpeg", quality=88), log=print)
+        if data:
+            with open(f, "wb") as out:
+                out.write(data)
+        if info["verdict"] in ("garbled", "none"):
+            check(f"{gpu}: the picture {what} is clean", False, shot_check.describe(info))
         shots.append(f)
         rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
 
@@ -208,6 +220,20 @@ def main():
         shot(pg, gpu, "dressing-room", f"The dressing room: {look['rider']} at the mirror, body {look['body']}, face {look['face']}")
         console(pg, "workshop.dress torso jersey-designs", 3000)
         shot(pg, gpu, "jersey-designer", f"The jersey designer: {look['kit']} in {look['jersey']}")
+        # The cycling glasses (4C): offered with their prices, bought for
+        # hearts, worn from then on.
+        console(pg, "workshop.dress face glasses", 3000)
+        shot(pg, gpu, "glasses", f"The dressing room's glasses with their prices in hearts: {look['rider']}")
+        console(pg, "workshop right", 700)
+        console(pg, "workshop right", 700)
+        console(pg, "workshop right", 1500)
+        shot(pg, gpu, "glasses-more", "The dressing room's glasses, further along the row")
+        before = state(pg)["wallet"]["balance"]
+        s = console(pg, f"workshop.buy {GLASSES[0]}", 2500)
+        check(f"{gpu}: signed out, cycling glasses cost hearts and are owned",
+              GLASSES[0] in (s["wallet"].get("kit") or []) and s["wallet"]["balance"] == before - GLASSES[1],
+              f"{before} → {s['wallet']} log {s.get('log', [])[-4:]}")
+        shot(pg, gpu, "glasses-bought", f"The entry-level shield bought for {GLASSES[1]} hearts, marked as equipped (the retro shield still previewed): {look['rider']}")
         # The page again: everything kept in the browser's storage.
         pg.reload()
         t = wait(pg, lambda t: t.get("open") and t.get("wallet"))
@@ -357,7 +383,8 @@ def main():
                             "--enable-features=Vulkan", "--use-angle=vulkan"]
                 args += ["--ignore-gpu-blocklist", "--no-proxy-server", "--password-store=basic",
                          "--use-fake-device-for-media-stream"]
-                browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS]))
+                browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS],
+                                                          env=web_browser.browser_env()))
                 summary.setdefault("browser", browser.version)
                 for name, fn in (("signed out", signed_out), ("signed in", signed_in)):
                     if name == "signed in" and a.no_signin:

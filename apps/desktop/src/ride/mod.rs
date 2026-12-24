@@ -39,6 +39,7 @@ pub mod setup;
 pub mod streamed;
 pub mod world;
 
+use ocw_render::hud::Units;
 use ocw_worldstore::world_list::StartAt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -84,6 +85,15 @@ pub struct CurrentWorld {
     pub projection: ocw_world::geo::Projection,
     /// What World → About this world shows.
     pub details: world::WorldDetails,
+}
+
+/// Keeps the lists' units (setting `display.units`).
+fn catalog_units(units: Option<Res<Units>>, catalog: Option<ResMut<RideCatalog>>) {
+    if let (Some(u), Some(mut c)) = (units, catalog)
+        && c.0.units != *u
+    {
+        c.0.units = *u;
+    }
 }
 
 /// The lists of the Ride and Navi pages, read when the menu opens.
@@ -561,6 +571,7 @@ impl Plugin for RidePlugin {
             .init_resource::<WorldMemo>()
             .init_resource::<SharedRestart>()
             .add_systems(Startup, refresh_catalog)
+            .add_systems(Update, catalog_units)
             .add_systems(Update, (finish_shared_restart, finish_grid_roots))
             // The switch despawns the old world's scene: in `PreUpdate`
             // (like the browser's `stream_world`), so no system of `Update`

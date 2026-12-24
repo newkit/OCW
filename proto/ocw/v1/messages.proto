@@ -870,6 +870,12 @@ message RiderLook {
   // The hair tie's colour (4S F4: 1 … 7 of `HAIR_TIES`); absent or 0:
   // the hair's own, darker.
   optional uint32 hair_tie = 46;
+  // The frame colour of the glasses that cost hearts (spec 14 Phase 4, 4C
+  // *Cycling glasses*; the pair itself is a part id of the kit slot
+  // `glasses`): 0xRRGGBB; absent: the colour the pair comes with. While
+  // such a pair is worn, `glasses` (11) and `lens_rgb` (38) carry the free
+  // glasses closest to it, for apps that do not know the pair.
+  optional fixed32 glasses_frame_rgb = 47;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

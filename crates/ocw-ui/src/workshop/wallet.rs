@@ -2276,6 +2276,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The cycling glasses (4C *Cycling glasses*): bought at their price,
+    /// worn at once on every bike and in one place – another pair replaces
+    /// it –, refused without the hearts, sold by the refund rules; a
+    /// workshop saved before they existed has the free glasses.
+    #[test]
+    fn the_cycling_glasses_are_bought_worn_and_sold() {
+        let (budget, full) = ("glasses.budget.entry", "glasses.shield-full.top");
+        let price = |id: &str| i64::from(cat().get(id).unwrap().hearts);
+        let mut w = wallet();
+        let start = w.balance("Ann");
+        assert!(
+            w.get("Ann")
+                .unwrap()
+                .kit_on(cat(), Slot::Glasses)
+                .unwrap()
+                .is_base()
+        );
+        let first = w.buy(cat(), "Ann", "road", budget).unwrap();
+        assert_eq!(w.balance("Ann"), start - price(budget));
+        w.buy(cat(), "Ann", "gravel", full).unwrap();
+        let g = w.get("Ann").unwrap();
+        assert_eq!(g.kit_ids(), vec![full.to_string()], "one pair is worn");
+        assert!(g.spares().any(|i| i.id == first.item), "the other is owned");
+        assert_eq!(
+            i64::from(w.sell("Ann", first.item).unwrap()),
+            price(budget),
+            "in full before its first ride"
+        );
+        w.grant("Ann", price(budget) - 1 - w.balance("Ann"));
+        assert!(w.buy(cat(), "Ann", "road", budget).is_err(), "too dear");
+        assert!(
+            w.buy(cat(), "Ann", "road", ocw_core::glasses::BASE_PART)
+                .is_err()
+        );
+    }
+
     /// The Christmas hat (spec 4C *Free kit items*): free like the red
     /// fedora – taken for 0 ♥, worn in place of the fedora, both kept.
     #[test]

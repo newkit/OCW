@@ -1331,7 +1331,8 @@ priced = 2026-11-13
 # (spec 4C, v3.04): aero in finer kit steps (ocw_sim::build::KIT_AERO_STEP_M2),
 # efficiency for stiff race shoes; weights count for helmets and shoes only;
 # comfort items (gloves, caps, warm kit) have none. A skinsuit covers the bib
-# shorts. Glasses, body, skin, face and hair are free choices of the look.
+# shorts. Body, skin, face, hair and the plain glasses (none, sport wrap,
+# round) are free choices of the look; the cycling glasses are items.
 
 [[part]]
 id = "jersey.club.base"
@@ -1398,6 +1399,16 @@ id = "cap.none.base"
 slot = "cap"
 tier = "base"
 name = "No cap"
+hearts = 0
+weight_g = 0
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "stock"
+
+[[part]]
+id = "glasses.free.base"
+slot = "glasses"
+tier = "base"
+name = "Free glasses (none, sport wrap or round)"
 hearts = 0
 weight_g = 0
 fits = ["road", "tt", "gravel", "mtb", "folding"]
@@ -1630,3 +1641,91 @@ fits = ["road", "tt", "gravel", "mtb", "folding"]
 model = "cap-cotton"
 sources = "apparel.cap.cotton"
 priced = 2026-11-14
+
+# Cycling glasses (spec 4C *Cycling glasses*): looks only, no effect class
+# and no counted weight. The base item is the character's own free choice
+# (none, the sport wrap or round frames, `ocw_core::character::GLASSES`);
+# lens and frame colour are free on every pair (`ocw_core::glasses`).
+[[part]]
+id = "glasses.budget.entry"
+slot = "glasses"
+tier = "entry"
+name = "Entry-level shield glasses"
+hearts = 40
+weight_g = 28
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-budget"
+sources = "apparel.glasses.budget"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.retro.mid"
+slot = "glasses"
+tier = "mid"
+name = "Retro square shield glasses"
+hearts = 120
+weight_g = 37
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-retro"
+sources = "apparel.glasses.retro"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.casual.mid"
+slot = "glasses"
+tier = "mid"
+name = "Casual sunglasses"
+hearts = 121
+weight_g = 29
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-casual"
+sources = "apparel.glasses.casual"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.twin-half.upper"
+slot = "glasses"
+tier = "upper"
+name = "Twin-lens sport glasses"
+hearts = 180
+weight_g = 24
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-twin-half"
+sources = "apparel.glasses.twin-half"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.shield-half.upper"
+slot = "glasses"
+tier = "upper"
+name = "Half-frame shield glasses"
+hearts = 175
+weight_g = 32
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-shield-half"
+sources = "apparel.glasses.shield-half"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.shield-rimless.upper"
+slot = "glasses"
+tier = "upper"
+name = "Rimless shield glasses"
+hearts = 185
+weight_g = 24
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-shield-rimless"
+sources = "apparel.glasses.shield-rimless"
+priced = 2026-12-24
+
+[[part]]
+id = "glasses.shield-full.top"
+slot = "glasses"
+tier = "top"
+name = "Full-frame shield glasses"
+hearts = 196
+weight_g = 34
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "glasses-shield-full"
+sources = "apparel.glasses.shield-full"
+priced = 2026-12-24

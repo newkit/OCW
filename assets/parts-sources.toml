@@ -677,8 +677,8 @@ refs = [
 
 # --- Apparel: the rider's kit (spec §14 Phase 4, 4C, W4) ---------------------
 #
-# Researched 2026-11-14 (web search by an agent). Glasses, body, skin, face
-# and hair are free choices and have no sources. More via abbreviations:
+# Researched 2026-11-14 (web search by an agent). Body, skin, face, hair
+# and the plain glasses are free choices and have no sources. More via abbreviations:
 #   Maats     = maats.cc (EU retailer, "regular price")
 #   Cicli     = ciclidrigani.it (IT retailer, "regular price")
 #   MV        = materiel-velo.com (FR retailer, reference "Price")
@@ -698,6 +698,11 @@ refs = [
 #   Varuste   = varuste.net (FI retailer, "normal price")
 #   Virsotne  = virsotne.lv (LV retailer, shelf price)
 #   Bergfreunde = bergfreunde.eu (DE retailer, shelf price)
+#   Bobshop   = Bobshop (DE retailer, shop price without an RRP label)
+#   MTBiker   = MTBiker (SK retailer, RRP shown)
+#   Conrad    = Sport Conrad (DE retailer, UVP shown)
+#   FXXL      = Fahrrad XXL (DE retailer, crossed-out former UVP)
+#   RRN       = Rennrad-News (magazine, test table)
 
 
 [[source]]
@@ -847,6 +852,81 @@ refs = [
   { product = "Logo Cap", brand = "Pas Normal Studios", eur = 26.00, kind = "R", via = "brand", url = "https://pasnormalstudios.com/de/products/logo-cap-navy", note = "fabric not stated on page" },
 ]
 
+# Cycling glasses (spec 14 Phase 4, 4C *Cycling glasses*), researched
+# 2026-12-24: no links, the brand, the model and the shop's name only.
+# Standard lenses, never a self-tinting version. Not taken: a half-frame
+# pair whose only price was for its self-tinting lens (its place in
+# twin-half has the slim twin-lens model) and an old round shield found in
+# one small shop (its launch price was 199 EUR and more; its place in retro
+# has the re-issued square shield).
+
+[[source]]
+key = "apparel.glasses.budget"
+checked = 2026-12-24
+refs = [
+  { product = "Defey", brand = "Alpina", eur = 29.95, kind = "R", via = "BD" },
+  { product = "sportstyle 233 P", brand = "uvex", eur = 49.95, kind = "R", via = "Rose" },
+  { product = "Perf 500 Light, cat. 3", brand = "Van Rysel", eur = 29.99, kind = "R", via = "brand" },
+  { product = "Half Frame Cycling Glasses", brand = "Rose", eur = 59.95, kind = "R", via = "brand" },
+]
+
+[[source]]
+key = "apparel.glasses.retro"
+checked = 2026-12-24
+refs = [
+  { product = "Delta", brand = "Alba Optics", eur = 209.00, kind = "R", via = "MTBiker", note = "other colours 159 to 179 EUR elsewhere" },
+  { product = "Sport Shield", brand = "Scott", eur = 119.95, kind = "R*", via = "Conrad", note = "re-issue of the 1989 shield; some colours 89.95 EUR" },
+  { product = "The Originals 2.0", brand = "Pit Viper", eur = 100.00, kind = "R*", via = "FXXL" },
+]
+
+[[source]]
+key = "apparel.glasses.casual"
+checked = 2026-12-24
+refs = [
+  { product = "Holbrook (Prizm)", brand = "Oakley", eur = 162.00, kind = "R", via = "BD" },
+  { product = "Frogskins", brand = "Oakley", eur = 121.00, kind = "R*", via = "brand" },
+  { product = "Slendale", brand = "100%", eur = 119.90, kind = "R", via = "brand" },
+]
+
+[[source]]
+key = "apparel.glasses.twin-half"
+checked = 2026-12-24
+refs = [
+  { product = "Rydon (2027)", brand = "Rudy Project", eur = 149.95, kind = "R*", via = "Bobshop" },
+  { product = "Rydon Slim (standard lens)", brand = "Rudy Project", eur = 179.90, kind = "R", via = "Rose" },
+  { product = "Flak 2.0 XL", brand = "Oakley", eur = 197.00, kind = "R*", via = "brand", note = "former RRP 188 EUR at bc" },
+]
+
+[[source]]
+key = "apparel.glasses.shield-half"
+checked = 2026-12-24
+refs = [
+  { product = "Speedcraft", brand = "100%", eur = 159.90, kind = "R", via = "brand" },
+  { product = "Sutro Lite (Prizm)", brand = "Oakley", eur = 197.00, kind = "R", via = "BD" },
+  { product = "Spectro (2026)", brand = "KOO", eur = 189.95, kind = "R*", via = "Bobshop" },
+  { product = "Ronin RIG Reflect", brand = "Sweet Protection", eur = 149.00, kind = "R*", via = "Rose" },
+]
+
+[[source]]
+key = "apparel.glasses.shield-rimless"
+checked = 2026-12-24
+refs = [
+  { product = "Elicit", brand = "POC", eur = 189.95, kind = "R", via = "Rose" },
+  { product = "Hypercraft", brand = "100%", eur = 159.90, kind = "R", via = "brand" },
+  { product = "Supernova (2026)", brand = "KOO", eur = 179.95, kind = "R*", via = "Bobshop" },
+  { product = "Encoder", brand = "Oakley", eur = 235.00, kind = "R*", via = "RRN" },
+]
+
+[[source]]
+key = "apparel.glasses.shield-full"
+checked = 2026-12-24
+refs = [
+  { product = "Sutro (Prizm)", brand = "Oakley", eur = 182.00, kind = "R", via = "BD" },
+  { product = "Demos (2026)", brand = "KOO", eur = 169.95, kind = "R*", via = "Bobshop" },
+  { product = "Aspire", brand = "POC", eur = 219.95, kind = "R", via = "BD" },
+  { product = "Wildcat", brand = "Smith", eur = 210.00, kind = "R", via = "brand" },
+]
+
 # Typical weights (helmets size M, shoes pair EU 42):
 # weight apparel.jersey.thermal = 300 g – road.cc measured 285 g for the Gore C5 Thermo (size M)
 # weight apparel.jersey.aero = 120 g – typical for lightweight race jerseys (100–140 g), estimate
@@ -864,3 +944,4 @@ refs = [
 # weight apparel.helmet.aero-road = 280 g – typical aero road M (Evade/Eclipse/Ventral Air 260–300 g), estimate
 # weight apparel.helmet.tt = 400 g – Kask Bambino Pro Evo M listed 360 g; Drone/Aerohead heavier (~400–550 g)
 # weight apparel.cap.cotton = 45 g – typical cotton cycling cap, estimate
+# weight apparel.glasses.* = 24 to 37 g – shields 24–37 g, slim twin-lens 24 g (shop data, tests); looks only, not counted

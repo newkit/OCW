@@ -10,6 +10,7 @@
 //! `PathUpdate`s as corrections; other riders' paths come only from the
 //! server.
 
+use ocw_render::hud::Units;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -204,6 +205,8 @@ struct FreeRide {
 }
 
 pub struct ClientCore {
+    /// The units of the texts for the rider ([`ClientCore::set_units`]).
+    units: Units,
     route: Route,
     free: Option<FreeRide>,
     /// The own weight and the frame's curated profile (spec §2.5).
@@ -628,6 +631,7 @@ impl ClientCore {
             landing_ticks: Default::default(),
             sync: Default::default(),
             zone_frames: None,
+            units: Units::default(),
             route,
         }
     }
@@ -885,7 +889,7 @@ impl ClientCore {
             rider_weight_kg: Some(self.profile.rider_mass_kg as f32),
             // Only the profile's id: the server has its own table (§2.5).
             bike_profile: Some(self.profile.bike.id().into()),
-            look: Some(self.look.into()),
+            look: Some(sent_look(self.look, &self.parts).into()),
             // Part ids only: the server has its own catalogue (4G).
             parts: self.parts.clone(),
             damage: self.carried.clone(),
@@ -3264,25 +3268,16 @@ impl ClientCore {
             });
         }
         let p = own.route_progress(self.predictor.state().distance)?;
+        let done = self.units.distance(p.done_m).0;
+        let length = self.units.distance_text(p.length_m, 1);
         Some(if p.finished {
             format!("{} (finished)", plan.name)
         } else if !p.on_route {
             format!("{} (off the route)", plan.name)
         } else if plan.is_loop {
-            format!(
-                "{} lap {} {:.1} / {:.1} km",
-                plan.name,
-                p.lap + 1,
-                p.done_m / 1000.0,
-                p.length_m / 1000.0
-            )
+            format!("{} lap {} {done:.1} / {length}", plan.name, p.lap + 1)
         } else {
-            format!(
-                "{} {:.1} / {:.1} km",
-                plan.name,
-                p.done_m / 1000.0,
-                p.length_m / 1000.0
-            )
+            format!("{} {done:.1} / {length}", plan.name)
         })
     }
 
@@ -3330,6 +3325,19 @@ impl ClientCore {
         }
         let len = self.route.length();
         (self.route.is_loop() && len > 0.0).then(|| (d / len).floor().max(0.0) as u32)
+    }
+
+    /// The units of the texts the rider reads (setting `display.units`):
+    /// notices, the route's progress, the event, the feed, the damage.
+    pub fn set_units(&mut self, units: Units) {
+        self.units = units;
+        self.event.units = units;
+        self.collisions.units = units;
+        self.damage.units = units;
+    }
+
+    pub fn units(&self) -> Units {
+        self.units
     }
 
     /// The own rider's weight (kg).
@@ -3400,29 +3408,32 @@ impl ClientCore {
         let round = |m: f64| (m / 10.0).round() * 10.0;
         match own.turnaround_ahead(d) {
             Some((at, TurnReason::Boundary)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "End of region in {:.0} m - install the neighbouring package to ride on",
-                round(at - d)
+                "End of region in {} - install the neighbouring package to ride on",
+                self.units.short_text(round(at - d))
             )),
-            Some((at, TurnReason::Manual)) => Some(format!("U-turn in {:.0} m", round(at - d))),
+            Some((at, TurnReason::Manual)) => Some(format!(
+                "U-turn in {}",
+                self.units.short_text(round(at - d))
+            )),
             // The edge of what is built (spec 4.7.5 W3 (a), E5).
             Some((at, TurnReason::BuiltEdge)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "{BUILT_EDGE_NOTICE} – U-turn in {:.0} m",
-                round(at - d)
+                "{BUILT_EDGE_NOTICE} – U-turn in {}",
+                self.units.short_text(round(at - d))
             )),
             // Offline, at the edge of the tiles on the device (spec 4.7.4).
             Some((at, TurnReason::Uncached)) if at - d < DEAD_END_WARNING_M => Some(format!(
-                "End of the cached area in {:.0} m – you are offline",
-                round(at - d)
+                "End of the cached area in {} – you are offline",
+                self.units.short_text(round(at - d))
             )),
             _ => own
                 .dead_end_ahead(d)
                 .filter(|m| *m < DEAD_END_WARNING_M)
-                .map(|m| format!("Dead end in {:.0} m", round(m.max(0.0))))
+                .map(|m| format!("Dead end in {}", self.units.short_text(round(m.max(0.0)))))
                 // A live closure on the way ahead (spec 18E T13): only the
                 // cars are kept off.
                 .or_else(|| {
                     self.live_road
-                        .closure_ahead(own, own.network().fingerprint(), d)
+                        .closure_ahead(own, own.network().fingerprint(), d, self.units)
                 }),
         }
     }
@@ -5193,7 +5204,12 @@ impl ClientCore {
             self.refresh_physics();
         }
         self.look = look;
-        encode(&ocw_protocol::bike_change(bike_id, bike, look, parts))
+        encode(&ocw_protocol::bike_change(
+            bike_id,
+            bike,
+            sent_look(look, parts),
+            parts,
+        ))
     }
 
     /// [`Self::change_bike`] with the bike's condition from the garage
@@ -5208,7 +5224,7 @@ impl ClientCore {
         damage: Option<v1::DamageState>,
     ) -> Vec<u8> {
         let _ = self.change_bike(bike_id, bike, look, parts);
-        let mut m = ocw_protocol::bike_change(bike_id, bike, look, parts);
+        let mut m = ocw_protocol::bike_change(bike_id, bike, sent_look(look, parts), parts);
         if let Some(v1::client_message::Msg::BikeChange(b)) = &mut m.msg {
             b.damage = damage;
         }
@@ -5495,6 +5511,17 @@ impl<'a> Refill<'a> {
 impl Drop for Refill<'_> {
     fn drop(&mut self) {
         self.out.truncate(self.n);
+    }
+}
+
+/// The look as it goes to the server for a rider wearing `parts`: with a
+/// pair of cycling glasses the free glasses closest to it, for apps that
+/// do not know the pair and for a pair the server refuses (4C *Cycling
+/// glasses*; `ocw_core::glasses::sent`).
+fn sent_look(look: RiderLook, parts: &[String]) -> RiderLook {
+    RiderLook {
+        character: ocw_core::glasses::sent(look.character, parts),
+        ..look
     }
 }
 
@@ -8833,6 +8860,23 @@ mod tests {
             n.starts_with("End of the built world – not built yet – U-turn in"),
             "{n}"
         );
+        assert!(n.ends_with(" m"), "{n}");
+        // In imperial units the same notice, as the HUD draws it, says
+        // feet or miles.
+        h.client.set_units(Units::Imperial);
+        let mut view = ocw_render::RideView::new(Route::test_loop());
+        crate::view::fill(
+            &mut view,
+            &h.client,
+            h.time_s,
+            0.0,
+            0.0,
+            Default::default(),
+            false,
+        );
+        let drawn = view.notice.unwrap_or_default();
+        assert!(drawn.ends_with(" ft") || drawn.ends_with(" mi"), "{drawn}");
+        h.client.set_units(Units::Metric);
         let mut in_loop = false;
         for _ in 0..800 {
             h.ride(250.0, 0.25);
@@ -9168,6 +9212,10 @@ mod tests {
             "{:?}",
             h.client.route_status()
         );
+        h.client.set_units(Units::Imperial);
+        let status = h.client.route_status().unwrap();
+        assert!(status.starts_with("Grid route 0.0 / 0.7 mi"), "{status}");
+        h.client.set_units(Units::Metric);
         // At vertex 2 the route turns right (south): that is the default.
         let mut saw_route_arrow = false;
         for _ in 0..450 {
@@ -10783,6 +10831,55 @@ mod tests {
         h.ride(200.0, 1.0);
         let view = h.client.view(h.time_s, 1.0);
         assert!(view.iter().find(|r| r.id == oid).unwrap().parts.is_empty());
+    }
+
+    /// The cycling glasses (spec 14 Phase 4, 4C *Cycling glasses*): worn as
+    /// a part, so the others draw the pair in its frame colour; the look
+    /// sent with it carries the free glasses closest to it in the pair's
+    /// lens, for apps that do not know the pair – the rider's own choice is
+    /// untouched and goes out again when the pair comes off.
+    #[test]
+    fn cycling_glasses_reach_the_others_with_free_ones_for_older_apps() {
+        use ocw_core::glasses::PAIRS;
+        let mut h = Harness::new(0, true);
+        let conn = h.server.connect();
+        let frame = Some(ocw_core::Rgb(0x1E88E5));
+        let look = RiderLook {
+            character: ocw_core::Character {
+                glasses: 0,
+                glasses_frame: frame,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let casual = vec!["glasses.casual.mid".to_string()];
+        let mut other = ClientCore::new(route(), "Bea Climber", RiderProfile::default())
+            .with_look(look)
+            .with_parts(&casual);
+        for reply in h.server.handle(conn, &other.hello()) {
+            other.on_server_message(&reply, 0.0);
+        }
+        let oid = other.rider_id().unwrap();
+        let seen = |h: &mut Harness| {
+            h.ride(200.0, 1.0);
+            let view = h.client.view(h.time_s, 1.0);
+            let o = view.iter().find(|r| r.id == oid).expect("the other rider");
+            (o.parts.clone(), o.look.unwrap().character)
+        };
+        let (parts, c) = seen(&mut h);
+        assert_eq!(parts, casual);
+        assert_eq!((c.glasses, c.lens), (2, Some(PAIRS[2].lens)));
+        assert_eq!(c.glasses_frame, frame);
+        // Another pair on the road, then none: the rider's own choice.
+        let shield = vec!["glasses.shield-full.top".to_string()];
+        let m = other.change_bike("road", ProfileId::Road, look, &shield);
+        h.server.handle(conn, &m);
+        let (parts, c) = seen(&mut h);
+        assert_eq!((parts, c.glasses), (shield, 1));
+        let m = other.change_bike_with_damage("road", ProfileId::Road, look, &[], None);
+        h.server.handle(conn, &m);
+        let (parts, c) = seen(&mut h);
+        assert_eq!((parts, c), (Vec::new(), look.character));
     }
 
     /// Others see your look (spec §14 Phase 4, 4C, W4): the character goes

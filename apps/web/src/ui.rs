@@ -1341,6 +1341,7 @@ pub(crate) fn route_rows(world: &World) -> Vec<Row> {
         &imported,
         error.as_deref(),
         gpx.is_some_and(|g| g.spec.is_some()),
+        ocw_ui::settings::units(world),
     )
 }
 

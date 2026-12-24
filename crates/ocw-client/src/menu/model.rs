@@ -377,13 +377,24 @@ const RIDE_ITEMS: &[Item] = &[
     ),
     BACK,
 ];
+/// The local race's entry (in imperial units: [`race_label`]).
+pub const RACE_LABEL: &str = "Race: 1 lap / 5 km, 5 bots";
+
+/// [`RACE_LABEL`] in the rider's units.
+pub fn race_label(units: ocw_render::hud::Units) -> String {
+    RACE_LABEL.replace(
+        "5 km",
+        &match units {
+            ocw_render::hud::Units::Metric => "5 km".into(),
+            imperial => imperial.distance_text(5000.0, 1),
+        },
+    )
+}
+
 /// Ride → Events: local events (spec §2.3), started as console commands
 /// after a confirmation (the menu closes so the countdown is visible).
 const EVENT_LIST_ITEMS: &[Item] = &[
-    item(
-        "Race: 1 lap / 5 km, 5 bots",
-        ItemKind::AskEvent("event race --bots 5"),
-    ),
+    item(RACE_LABEL, ItemKind::AskEvent("event race --bots 5")),
     item(
         "Group ride at 150 W",
         ItemKind::AskEvent("event group --watts 150"),
