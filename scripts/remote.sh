@@ -31,6 +31,8 @@
 #                                            OCW_REMOTE_TREE applied; no ssh)
 #   scripts/remote.sh MACHINE class CMD...   print the run class CMD gets
 #                                            (merge, long or normal; no ssh)
+#   scripts/remote.sh MACHINE memory CMD...  print the memory rules a run of CMD
+#                                            gets there (no ssh)
 #
 # Deploy servers (role "deploy" in machines.toml, spec 11.6; the deploy kit
 # is in the private repository, ../ocw-server) never build or test: `run` and `sync` are
@@ -83,6 +85,31 @@
 # data/, test-output/, config/ stay; see stale_sh). A checkout's first sync
 # (no list there yet, e.g. seeded from an older checkout) deletes the files
 # of its source directories that are not in the tree here (see sweep_dirs).
+#
+# Memory guard (spec 11.2 *Memory guard*; leela swapped itself to a standstill
+# on 2026-12-24): slots limit the number of runs, this their memory.
+#   Start condition (Linux): a run that could take its slot starts only while
+#   the machine has room – MemAvailable at least `mem_start_min_gb` (default a
+#   fifth of the memory, 2 to 8 GB; half more while less than
+#   `mem_swap_min_pct` % of the swap is free, and once more for every run that
+#   started in the last minute, whose memory does not show yet), and tasks
+#   stalled on memory at most `mem_pressure_max` % of the last 10 s (full
+#   avg10 of /proc/pressure/memory). Else it waits without a slot (state
+#   waiting, "hold":"memory", the reason in "why"); after
+#   `mem_wait_max_min` minutes (default 60) it ends with exit 75. Deploys
+#   (OCW_REMOTE_DEPLOY=1) and light commands (is_light: only ls, grep, git,
+#   cargo fmt, …) never wait for memory, nor behind a run that does.
+#   Ceiling (Linux with user systemd): the job runs in its own scope with
+#   MemoryMax `job_mem_max_gb` (default 80 % of the memory) and MemorySwapMax
+#   `job_swap_max_gb` (default 2, at most the ceiling); passing it ends only that job, with a
+#   message. World builds (world_re) get the scope but no ceiling.
+#   Per call: OCW_REMOTE_MEM_MIN=GB (0: no start condition),
+#   OCW_REMOTE_MEM_WAIT=MINUTES, OCW_REMOTE_MEM_MAX=GB|off. GB also as 500M.
+# When remote.sh here ends, however it ends, the run there ends too with its
+# whole process tree (watch_sh; TERM, KILL after 10 s): its ssh gets a signal
+# when remote.sh dies (setpriv --pdeathsig), and the run's watcher sees that
+# the ssh session is gone. sshd alone never tells a command without a
+# terminal. Daemons a run leaves behind when it ends normally stay.
 #
 # Each `run` leaves a task marker on the machine while it runs (read by
 # tools/build-dashboard): a JSON file PID-START.json in /tmp/ocw-tasks/
@@ -963,6 +990,40 @@ run_class_of() {
   if printf '%s' "$*" | grep -qE -- "$long_re"; then run_class=long; else run_class=normal; fi
 }
 
+# The memory rules of a run (see the top, *Memory guard*), in MB; -1 = the
+# default from the machine's memory, worked out there.
+mb_of() { # GB, 6.5, 6G or 500M -> MB; fails on anything else
+  printf '%s\n' "$1" | LC_ALL=C awk '/^[0-9]+(\.[0-9]+)?[GgMm]?$/ { m = ($0 ~ /[Mm]$/) ? 1 : 1024; printf "%d", $0 * m; ok = 1 } END { exit !ok }'
+}
+world_re='world-builder|two-pass|worldgen|scripts/[a-z0-9-]*build-?[a-z0-9-]*\.sh'
+# Commands made only of these never wait for memory. Anything not understood
+# (a substitution, a script, another program) counts as heavy.
+light_re='^(\[|:|awk|basename|cat|cd|chmod|cmp|cp|cut|date|df|diff|dirname|du|echo|exit|export|false|file|find|free|git|grep|head|hostname|id|ln|ls|md5sum|mkdir|mv|nproc|printf|ps|pwd|readlink|rm|sed|set|sha256sum|sleep|sort|stat|tail|test|touch|tr|true|uname|uniq|uptime|wc|which|cargo fmt|python3 scripts/spec_version\.py)( |$)'
+is_light() {
+  case "$*" in '' | *'`'* | *'$('* | *'<('* | *-exec* | *'<<'*) return 1 ;; esac
+  ! printf '%s\n' "$*" | sed -E 's/[0-9]*>&[0-9]+//g; s/&&|\|\||[;|&]/\n/g' | sed -E 's/^[ \t({]+//; s/[ \t)}]+$//' | grep -v '^$' | grep -qvE "$light_re"
+}
+memory_rules() { # CMD...: sets mem_min mem_wait mem_swap mem_psi mem_max mem_swapmax mem_light
+  local v k
+  mem_light=0; mem_min=-1; mem_max=-1
+  mem_wait=$(field mem_wait_max_min); mem_wait=${OCW_REMOTE_MEM_WAIT:-${mem_wait:-60}}
+  mem_swap=$(field mem_swap_min_pct); mem_swap=${mem_swap:-10}
+  mem_psi=$(field mem_pressure_max); mem_psi=${mem_psi:-10}
+  for k in "$mem_wait" "$mem_swap" "$mem_psi"; do
+    case "$k" in '' | *[!0-9]*) echo "remote.sh: $machine: '$k' is not a whole number (mem_wait_max_min, mem_swap_min_pct, mem_pressure_max, OCW_REMOTE_MEM_WAIT)" >&2; exit 2 ;; esac
+  done
+  v=${OCW_REMOTE_MEM_MIN:-$(field mem_start_min_gb)}
+  if [ -n "$v" ]; then mem_min=$(mb_of "$v") || { echo "remote.sh: $machine: '$v' is not a size in GB (mem_start_min_gb / OCW_REMOTE_MEM_MIN)" >&2; exit 2; }; fi
+  if [ "$mem_min" = 0 ] || [ "${OCW_REMOTE_DEPLOY:-0}" = 1 ] || is_light "$@"; then mem_light=1; fi
+  v=${OCW_REMOTE_MEM_MAX:-}
+  if [ -z "$v" ]; then
+    if printf '%s %s' "${OCW_REMOTE_LABEL:-}" "$*" | grep -qE -- "$world_re|world build"; then v=off; else v=$(field job_mem_max_gb); fi
+  fi
+  if [ "$v" = off ] || [ "$v" = 0 ]; then mem_max=off
+  elif [ -n "$v" ]; then mem_max=$(mb_of "$v") || { echo "remote.sh: $machine: '$v' is not a size in GB or off (job_mem_max_gb / OCW_REMOTE_MEM_MAX)" >&2; exit 2; }; fi
+  v=$(field job_swap_max_gb); mem_swapmax=$(mb_of "${v:-2}") || { echo "remote.sh: $machine: job_swap_max_gb '$v' is not a size in GB" >&2; exit 2; }
+}
+
 # The command for task markers: one line, at most 200 characters.
 short_cmd() {
   local c
@@ -991,7 +1052,7 @@ shq() { local q="'" r="'\\''"; printf "'%s'" "${1//"$q"/"$r"}"; }
 read -r -d '' marker_sh <<'EOF' || true
 ocw_d=/tmp/ocw-tasks; mkdir -p $ocw_d 2>/dev/null; ocw_t0=$(date +%s); ocw_f=$ocw_d/$$-$ocw_t0.json;
 for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do p=${g##*/}; ps -p ${p%%-*} >/dev/null 2>&1 || rm -f $g; done;
-ocw_hold=; ocw_mark() { printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,"hold":"%s",%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_hold" "$ocw_meta" >$ocw_f.tmp 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
+ocw_hold=; ocw_why=; ocw_mark() { printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,"hold":"%s","why":"%s",%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_hold" "$ocw_why" "$ocw_meta" >$ocw_f.tmp 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
 ocw_ld=; trap 'rm -f $ocw_f $ocw_f.tmp; [ -n "$ocw_ld" ] && [ "$(cat $ocw_ld/pid 2>/dev/null)" = "$$" ] && rm -rf $ocw_ld; :' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM;
 EOF
 
@@ -1029,12 +1090,14 @@ EOF
 # started earlier (or in the same second with a lower PID) is waiting – in
 # the same queue: the merge slot's queue ("q":"merge", ocw_q=merge) and the
 # normal slots' queue are separate, and a long run held back by a merge
-# check ("hold":"merge") is in neither. `ocw_mbusy` is true while a live
+# check ("hold":"merge") is in neither; a light run (ocw_light=1) does not
+# wait behind one held for memory. `ocw_mbusy` is true while a live
 # run of kind merge (running or waiting) has a marker on the machine.
 read -r -d '' slot_fifo <<'EOF' || true
 ocw_older() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
 grep -q '"state":"waiting"' $g 2>/dev/null || continue;
 grep -q '"hold":"merge"' $g 2>/dev/null && continue;
+[ "${ocw_light:-0}" = 1 ] && grep -q '"hold":"memory"' $g 2>/dev/null && continue;
 if grep -q '"q":"merge"' $g 2>/dev/null; then [ "${ocw_q:-}" = merge ] || continue; else [ "${ocw_q:-}" = merge ] && continue; fi;
 ocw_gs=$(sed -n 's/.*"start":\([0-9]*\).*/\1/p' $g); ocw_gp=${g##*/}; ocw_gp=${ocw_gp%%-*}; [ -n "$ocw_gs" ] || continue;
 if [ $ocw_gs -lt $ocw_t0 ] || { [ $ocw_gs -eq $ocw_t0 ] && [ $ocw_gp -lt $$ ]; }; then ps -p $ocw_gp >/dev/null 2>&1 && return 0; fi;
@@ -1042,6 +1105,118 @@ done; return 1; };
 ocw_mbusy() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
 grep -q '"kind":"merge"' $g 2>/dev/null || continue; ocw_gp=${g##*/}; ps -p ${ocw_gp%%-*} >/dev/null 2>&1 && return 0;
 done; return 1; };
+EOF
+
+# The start condition: `ocw_mem` is true while the machine has room for one
+# more run (see the top, *Memory guard*); else the reason is in ocw_why.
+# The same rule as scripts/mem_room.py (pick-machine.sh), tested against it.
+# No /proc/meminfo (macOS): always room.
+read -r -d '' mem_sh <<'EOF' || true
+ocw_mem() { ocw_why=; [ "${ocw_light:-0}" = 1 ] && return 0; [ -r ${ocw_proc:=/proc}/meminfo ] || return 0;
+ocw_new=0; ocw_now=$(date +%s); for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
+grep -q '"state":"running"' $g 2>/dev/null || continue; grep -q '"light":1' $g 2>/dev/null && continue;
+ocw_gs=$(sed -n 's/.*"since":\([0-9]*\).*/\1/p' $g); [ -n "$ocw_gs" ] && [ $((ocw_now - ocw_gs)) -lt 60 ] || continue;
+ocw_gp=${g##*/}; ps -p ${ocw_gp%%-*} >/dev/null 2>&1 && ocw_new=$((ocw_new + 1)); done;
+ocw_why=$(cat $ocw_proc/meminfo $ocw_proc/pressure/memory 2>/dev/null | LC_ALL=C awk -v min=$ocw_mmin -v sp=$ocw_msp -v pm=$ocw_mpm -v new=$ocw_new '
+$1 == "MemTotal:" { t = $2 / 1024 } $1 == "MemAvailable:" { a = $2 / 1024; ok = 1 } $1 == "SwapTotal:" { st = $2 / 1024 } $1 == "SwapFree:" { sf = $2 / 1024 }
+$1 == "full" { split($2, f, "="); psi = f[2] + 0 }
+END { if (!ok || !t) exit; if (min < 0) { min = t / 5; if (min < 2048) min = 2048; if (min > 8192) min = 8192 }; need = min; why = "";
+if (st >= 1024 && sf < st * sp / 100) { need = min * 1.5; why = ", the swap is full" }; if (new > 0) { need += min * new; why = why ", " new " other just started" };
+if (a < need) printf "%.1f GB of memory free, %.1f GB needed%s", a / 1024, need / 1024, why; else if (psi > pm) printf "memory pressure %.0f %%, at most %.0f %% allowed", psi, pm }');
+[ -z "$ocw_why" ]; };
+EOF
+
+# `ocw_slot` tries all slots (@SLOTS@) until one is free and the machine has
+# room, once a second (every 5 s while it is held for memory). A waiting run
+# whose ssh session is gone (remote.sh ended; the shell's parent sshd ended)
+# gives up instead of running later. A run that waited prints "remote.sh: got
+# build slot N after S s" (the build log's wait_s). ocw_h says what holds the
+# run back: merge (a long run, while a merge check is on the machine) or
+# memory; it holds no slot meanwhile. The merge slot is recorded as slot null
+# in the marker (kind merge says which). `any` as slot: no limit (slots = 0).
+read -r -d '' slot_wait <<'EOF' || true
+ocw_try() { ocw_short=; for s in @SLOTS@; do { [ $s = any ] || ocw_take $s; } || continue;
+if ocw_mem; then ocw_n=$s; return 0; fi; ocw_short=1; break; done; ocw_free; return 1; };
+ocw_hold_set() { ocw_h=$1; ocw_hold=$1; [ "$1" = memory ] || ocw_why=; ocw_mark waiting; };
+ocw_slot() { ocw_w=; ocw_h=; ocw_pp=$PPID; ocw_n=; while :; do
+if [ -n "${ocw_long:-}" ] && ocw_mbusy; then
+if [ "$ocw_h" != merge ]; then ocw_w=1; ocw_hold_set merge; echo 'remote.sh: a merge check runs on this machine: this long job waits until it is over' >&2; fi;
+else
+if [ "$ocw_h" = merge ]; then ocw_hold_set ''; echo "remote.sh: the merge check is over after $(($(date +%s) - ocw_t0)) s" >&2; fi;
+if [ -z "$ocw_w" ] || ! ocw_older; then
+if ocw_try; then ocw_hold=; [ -n "$ocw_w" ] && echo "remote.sh: got build slot $ocw_n after $(($(date +%s) - ocw_t0)) s" >&2; return 0; fi;
+if [ -n "$ocw_short" ]; then
+if [ "$ocw_h" != memory ]; then ocw_w=1; ocw_ms=$(date +%s); echo "remote.sh: this machine is short of memory ($ocw_why): waiting until there is room, at most $ocw_mwait min" >&2; fi;
+ocw_hold_set memory;
+if [ $(($(date +%s) - ocw_ms)) -ge $((ocw_mwait * 60)) ]; then echo "remote.sh: gave up: still short of memory after $ocw_mwait min ($ocw_why). Nothing was run. Try another machine (scripts/pick-machine.sh) or later; OCW_REMOTE_MEM_WAIT=MINUTES waits longer, OCW_REMOTE_MEM_MIN=GB changes the limit" >&2; exit 75; fi;
+elif [ "$ocw_h" = memory ]; then ocw_hold_set ''; fi; fi;
+if [ -z "$ocw_w" ]; then ocw_w=1; ocw_mark waiting; echo 'remote.sh: waiting for a free build slot' >&2; fi; fi;
+if [ "$ocw_h" = memory ]; then sleep ${ocw_mpoll:-5}; else sleep 1; fi; ps -p $ocw_pp >/dev/null 2>&1 || exit 129; done; };
+EOF
+
+# The run's watcher, `sh -c watch_sh ocw-watch RUN PARENT UNIT` beside the
+# job (POSIX sh): once RUN (the run's shell) has lost
+# its PARENT (the ssh session) it ends every process of the job – those in
+# the scope UNIT, RUN's descendants and its process group (so also what a
+# nested scope or a daemon took out of one of them) – with TERM, after 10 s
+# KILL (also to those whose parent the TERM ended, which hang in no tree any
+# more). RUN itself then ends as after any job (marker, slot). The compiler
+# cache's server is everybody's: a detached sccache stays.
+read -r -d '' watch_sh <<'EOF' || true
+r=$1; pp=$2; u=$3
+list() {
+  c=
+  if [ -n "$u" ]; then
+    g=$(systemctl --user show -p ControlGroup --value "$u" 2>/dev/null)
+    if [ -n "$g" ]; then c=$(cat "/sys/fs/cgroup$g/cgroup.procs" 2>/dev/null | tr '\n' ' '); fi
+  fi
+  ps -A -o pid= -o ppid= -o pgid= -o comm= | awk -v r="$r" -v w=$$ -v c="$c" '
+    BEGIN { n = split(c, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 }
+    { p[$1] = $2; g[$1] = $3; m[$1] = $4 }
+    END { for (i in p) { q = i; k = 0; while ((q in p) && q != r && q != w && k++ < 500) q = p[q]
+      if (i == r || q == w) continue
+      if (q == r || g[i] == r || ((i in s) && m[i] != "sccache")) print i } }'
+}
+while sleep "${OCW_WATCH_S:-5}"; do
+  [ "$(ps -o ppid= -p "$r" 2>/dev/null | tr -d ' ')" = "$pp" ] && continue
+  all=$(list); k=0
+  for p in $all; do kill -TERM "$p" 2>/dev/null; done
+  while [ $k -lt 10 ]; do
+    sleep 1; k=$((k + 1)); all="$all $(list)"; n=0
+    for p in $all; do kill -0 "$p" 2>/dev/null && n=1; done
+    [ $n = 0 ] && exit 0
+  done
+  for p in $all; do kill -KILL "$p" 2>/dev/null; done
+  exit 0
+done
+EOF
+
+# `ocw_job` runs $ocw_cmd beside its watcher: on Linux as a bash of its own in
+# the scope ocw-job-PID-START with the ceiling (off: only the scope), where
+# user systemd answers; else plainly. In the foreground, so signals reach it
+# as before (a background job would ignore INT). OOMPolicy=kill: passing the
+# ceiling ends the whole job, not its biggest process only. sccache's server
+# is started outside the scope, so it neither counts nor dies with a job.
+read -r -d '' job_sh <<'EOF' || true
+ocw_job() { ocw_u=; ocw_pp=${ocw_pp:-$PPID}; ocw_mc=$ocw_mmax;
+if [ "$ocw_os" = linux ]; then
+[ -n "${RUSTC_WRAPPER:-}" ] && "$RUSTC_WRAPPER" --start-server </dev/null >/dev/null 2>&1 9>&-;
+[ "$ocw_mc" = -1 ] && ocw_mc=$(awk '$1 == "MemTotal:" { printf "%d", $2 * 0.8 / 1024 }' /proc/meminfo);
+[ "$ocw_mc" != off ] && [ $ocw_msw -gt $ocw_mc ] && ocw_msw=$ocw_mc;
+if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -p OOMPolicy=kill -p MemoryMax=100M -- true </dev/null >/dev/null 2>&1 9>&-; then ocw_u=ocw-job-$$-$ocw_t0.scope;
+elif [ "$ocw_mc" != off ]; then echo 'remote.sh: no user systemd on this machine: the job runs without a memory ceiling' >&2; fi; fi;
+sh -c "$ocw_watch" ocw-watch $$ $ocw_pp "$ocw_u" </dev/null >/dev/null 2>&1 9>&- & ocw_wd=$!;
+if [ -n "$ocw_u" ]; then
+if [ "$ocw_mc" = off ]; then systemd-run --user --scope --quiet --unit=$ocw_u -- bash -c "$ocw_cmd" 9>&-;
+else systemd-run --user --scope --quiet --unit=$ocw_u -p OOMPolicy=kill -p MemoryMax=${ocw_mc}M -p MemorySwapMax=${ocw_msw}M -- bash -c "$ocw_cmd" 9>&-; fi;
+elif [ "$ocw_os" = linux ]; then bash -c "$ocw_cmd" 9>&-;
+else ( eval "$ocw_cmd" ) 9>&-; fi; ocw_jrc=$?;
+if [ "$(ps -o ppid= -p $$ | tr -d ' ')" != "$ocw_pp" ]; then exec >/dev/null 2>&1; wait $ocw_wd; exit 129; fi;
+{ kill $ocw_wd; wait $ocw_wd; } 2>/dev/null;
+if [ $ocw_jrc = 137 ] && [ -n "$ocw_u" ] && [ "$ocw_mc" != off ]; then for i in 1 2 3 4 5 6; do
+if [ "$(systemctl --user show -p Result --value $ocw_u 2>/dev/null)" = oom-kill ]; then systemctl --user reset-failed $ocw_u 2>/dev/null;
+echo "remote.sh: this job was ended for its memory: it passed its ceiling of $ocw_mc MB (and $ocw_msw MB of swap) on this machine. Only this job was stopped. OCW_REMOTE_MEM_MAX=GB (or off) changes the ceiling for one run" >&2; break; fi; sleep 0.5; done; fi;
+return $ocw_jrc; };
 EOF
 
 # macOS has no flock(1): a slot is the directory /tmp/ocw-build-slot-N.d
@@ -1161,6 +1336,12 @@ case "$action" in
   checkout) echo "$repo" ;;
   incremental) if [ "$incremental_off" = 1 ]; then echo "off (CARGO_INCREMENTAL=0)"; else echo "default"; fi ;;
   class) run_class_of "$@"; echo "$run_class" ;;
+  memory)
+    memory_rules "$@"
+    if [ "$os" != linux ]; then echo "none (Linux only)"; exit 0; fi
+    if [ "$mem_light" = 1 ]; then w="starts at once"
+    else w="starts with $([ "$mem_min" = -1 ] && echo 'a fifth of the memory (2 to 8 GB)' || echo "$mem_min MB") free, pressure up to $mem_psi %, waits up to $mem_wait min"; fi
+    echo "$w; ceiling $(case "$mem_max" in off) echo off ;; -1) echo "80 % of the memory, $mem_swapmax MB of swap" ;; *) echo "$mem_max MB, $mem_swapmax MB of swap" ;; esac)" ;;
   priority)
     # The build priority a `run` applies here, and how (see prio_wrap).
     prio_check
@@ -1172,6 +1353,7 @@ case "$action" in
     PYTHONDONTWRITEBYTECODE=1 python3 "$ocw_root/scripts/disk_room.py" warn "$machine" || true
     run_class_of "$@"
     prio_check
+    memory_rules "$@"
     log_start
     # The tree as it is now (see snapshot_tree); synced once the run has its
     # build slot (with_sync, sync_watch).
@@ -1202,42 +1384,34 @@ case "$action" in
       log_end "$status" "$@"
       exit "$status"
     fi
-    slot_guard=""
     # A merge run on Linux takes the merge slot instead of a normal one (see
-    # the top); a long run waits while a merge check is on the machine.
+    # the top); a long run waits while a merge check is on the machine; with
+    # slots = 0 (no limit) only the holds apply.
     slot_q=""; long_sh=""
     if [ "$run_class" = merge ] && [ "$os" = linux ]; then slot_list="merge"; slot_q=merge; fi
     if [ "$run_class" = long ]; then long_sh="ocw_long=1; "; fi
-    if [ "$slots" -gt 0 ] || [ -n "$slot_q" ] || [ -n "$long_sh" ]; then
-      # Shell functions (joined into one line): `ocw_take N` tries to take
-      # slot N; `ocw_slot` tries all slots once a second until one is free.
-      if [ "$os" = macos ]; then
-        take=${slot_take_macos//$'\n'/ }
-      else
-        take=${slot_take_flock//$'\n'/ }
-      fi
-      # A waiting run whose ssh session is gone (remote.sh interrupted; the
-      # shell's parent sshd ended) gives up instead of running later. A run
-      # that waited prints "remote.sh: got build slot N after S s" (the
-      # build log's wait_s).
-      # A long run held back by a merge check: "hold":"merge" in its marker
-      # while it waits for that (ocw_h), then back in the normal queue. With
-      # slots = 0 (no limit) only that wait applies. The merge slot is
-      # recorded as slot null in the marker (kind merge says which).
-      slot_take_sh="for s in $slot_list; do ocw_take \$s && { ocw_n=\$s; [ -n \"\$ocw_w\" ] && echo \"remote.sh: got build slot \$s after \$((\$(date +%s) - ocw_t0)) s\" >&2; return 0; }; done; ocw_free; "
-      [ "$slots" -gt 0 ] || [ -n "$slot_q" ] || slot_take_sh="return 0; "
-      slot_guard="$take ${slot_fifo//$'\n'/ } ocw_q=$slot_q; ${long_sh}ocw_slot() { ocw_w=; ocw_h=; ocw_pp=\$PPID; while :; do if [ -n \"\${ocw_long:-}\" ] && ocw_mbusy; then if [ -z \"\$ocw_h\" ]; then ocw_h=1; ocw_w=1; ocw_hold=merge; ocw_mark waiting; echo 'remote.sh: a merge check runs on this machine: this long job waits until it is over' >&2; fi; else if [ -n \"\$ocw_h\" ]; then ocw_h=; ocw_hold=; ocw_mark waiting; echo \"remote.sh: the merge check is over after \$((\$(date +%s) - ocw_t0)) s\" >&2; fi; if [ -z \"\$ocw_w\" ] || ! ocw_older; then $slot_take_sh fi; if [ -z \"\$ocw_w\" ]; then ocw_w=1; ocw_mark waiting; echo 'remote.sh: waiting for a free build slot' >&2; fi; fi; sleep 1; ps -p \$ocw_pp >/dev/null 2>&1 || exit 129; done; }; ocw_slot; [ \"\$ocw_n\" = merge ] && ocw_n=null; "
-    fi
+    # Shell functions, joined into one line: `ocw_take N` tries to take slot
+    # N, `ocw_slot` waits for one (slot_wait).
+    if [ "$os" = macos ]; then take=${slot_take_macos//$'\n'/ }; else take=${slot_take_flock//$'\n'/ }; fi
+    waits=${slot_wait//@SLOTS@/${slot_list:-any}}
+    slot_guard="$take ${slot_fifo//$'\n'/ } ${mem_sh//$'\n'/ } ${waits//$'\n'/ } ocw_q=$slot_q; ocw_light=$mem_light; ocw_mmin=$mem_min; ocw_msp=$mem_swap; ocw_mpm=$mem_psi; ocw_mwait=$mem_wait; ${long_sh}ocw_slot; case \"\$ocw_n\" in merge | any) ocw_n=null ;; esac; "
     label_json=""; [ -n "$(task_label)" ] && label_json="\"label\":$(json_str "$(task_label)"),"
-    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),${label_json}\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"os\":\"$os\""
+    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),${label_json}\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"light\":$mem_light,\"os\":\"$os\""
     marker="ocw_meta=$(shq "$meta"); ${marker_sh//$'\n'/ } "
     # After the slot: the handshake (@@ocw-sync, see with_sync), then the
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
-    # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${tim_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && ${prof_start_sh}( { $*
+    # The job: the command (its fd 9, the slot's lock, closed) and the run's
+    # profile, run by ocw_job in its own scope beside the watcher.
+    job_cmd="${prof_start_sh}( { $*
 } 9>&- )${prof_end_sh}"
-    logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
+    job="ocw_os=$os; ocw_mmax=$mem_max; ocw_msw=$mem_swapmax; ocw_watch=$(shq "$watch_sh"); ocw_cmd=$(shq "$job_cmd"); ${job_sh//$'\n'/ } "
+    # The whole remote script runs under the build priority (prio_wrap).
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}${job}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${tim_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && ocw_job"
+    # The ssh ends with this script, however it ends (see the top).
+    ssh_guard=()
+    if command -v setpriv >/dev/null 2>&1; then ssh_guard=(setpriv --pdeathsig TERM --); fi
+    logged with_sync ${ssh_guard[@]+"${ssh_guard[@]}"} "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
     # Builds only happen remotely: bring back a Cargo.lock that cargo
     # updated there (new dependencies), so it can be committed.

@@ -502,7 +502,7 @@ def check_with_retry(ctx: Ctx, wt: Path, batch: dict, tag: str) -> str:
         if rc == merge_check.EXIT_MACHINE:
             machines = full_machines(log)
             full.update(machines)
-            ctx.queue.event("machine-problem", batch=batch["id"], reason="disk full", machines=machines,
+            ctx.queue.event("machine-problem", batch=batch["id"], reason="disk full or short of memory", machines=machines,
                             again=not retried, log=str(log), branches=branches)
             if retried:
                 return "machine"

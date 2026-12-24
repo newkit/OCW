@@ -143,6 +143,10 @@ DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
 EXIT_MACHINE = 75
 # os error 112 is Windows' ERROR_DISK_FULL; on Linux it is "Host is down".
 DISK_FULL = re.compile(r"No space left on device|not enough space on the disk|(?<!Host is down )\(os error 112\)")
+# remote.sh gave a run up because the machine stayed short of memory (spec 11.2
+# *Memory guard*): nothing was run, so no test result either. A job ended for
+# passing its ceiling is a failure (the change may need too much memory).
+MEMORY_SHORT = re.compile(r"^remote\.sh: gave up: still short of memory", re.M)
 # The line the merge queue reads the full machines from.
 MACHINE_PROBLEM = "merge-check: machine-problem disk-full:"
 
@@ -967,7 +971,8 @@ def part_rows(results: dict) -> list:
 
 
 def disk_full_parts(rows: list, results: dict) -> set:
-    """{(part, machine)} of the failed parts that ran out of disk space: a
+    """{(part, machine)} of the failed parts that ran out of disk space (or
+    never started, MEMORY_SHORT): a
     failed step's output says so, or, for a part without a failed step line
     (the sync failed, the run was killed), the run's log."""
     out = set()
@@ -977,7 +982,7 @@ def disk_full_parts(rows: list, results: dict) -> set:
         res = results[r["machine"]]
         failed = ["%s/%s" % (r["part"], s["step"]) for s in r["steps"] if s["exit"] != 0]
         text = "\n".join((res.get("texts") or {}).get(k, "") for k in failed) if failed else run_log(res)
-        if DISK_FULL.search(text):
+        if DISK_FULL.search(text) or not r["steps"] and MEMORY_SHORT.search(text):
             out.add((r["part"], r["machine"]))
     return out
 
@@ -991,7 +996,7 @@ def run_log(res: dict) -> str:
 
 def verdict(rows: list, results: dict):
     """(exit code, full parts, full machines): 0 passed, EXIT_MACHINE when
-    every failure is a full disk, else 1."""
+    every failure is a full disk or a machine short of memory, else 1."""
     full = disk_full_parts(rows, results)
     failed = {(r["part"], r["machine"]) for r in rows if r["exit"] != 0}
     # a run that failed although its parts passed counts on its own
@@ -1171,7 +1176,7 @@ def check(a) -> int:
 
     print("\nmerge-check summary (tree %s, %s):" % (tree[:12], kind))
     for r in rows:
-        state = "ok" if r["exit"] == 0 else "DISK" if (r["part"], r["machine"]) in full else "FAIL"
+        state = "ok" if r["exit"] == 0 else "MACH" if (r["part"], r["machine"]) in full else "FAIL"
         print("  %-9s %-12s %-5s %8s   %s" % (r["part"], r["machine"], state,
                                              fmt(r["seconds"]) if r["seconds"] is not None else "?",
                                              "  ".join("%s %s%s" % (s["step"], fmt(s["seconds"]), "" if s["exit"] == 0 else " FAIL")
@@ -1181,6 +1186,9 @@ def check(a) -> int:
             print("  %s: exit %d, log %s" % (m, r["exit"], r["log"]))
     for m in full_machines:
         parts_full = sorted(p for p, n in full if n == m)
+        if MEMORY_SHORT.search(run_log(results[m])):
+            print("  MACHINE PROBLEM: %s stayed short of memory: nothing was run there, not a test failure" % m)
+            continue
         print("  MACHINE PROBLEM: %s's disk is full (no space left)%s: not a test failure – free space there"
               % (m, " in " + ", ".join(parts_full) if parts_full else ""))
     if rc == EXIT_MACHINE:

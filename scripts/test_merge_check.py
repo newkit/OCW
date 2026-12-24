@@ -526,6 +526,18 @@ class DiskFullVerdictTest(unittest.TestCase):
         res["parts"] = ["wasm"]
         self.assertEqual(self.verdict(leela=res)[0], mc.EXIT_MACHINE)
 
+    def test_a_machine_short_of_memory_ran_nothing(self):
+        # remote.sh's own words (spec 11.2 *Memory guard*)
+        self.assertIn("remote.sh: gave up: still short of memory", (mc.ROOT / "scripts" / "remote.sh").read_text())
+        res = self.run_of(75, log="remote.sh: gave up: still short of memory after 60 min (2.4 GB …). Nothing was run.\n")
+        res["parts"] = ["tests-a", "tests-b"]
+        rc, _, machines = self.verdict(leela=res)
+        self.assertEqual((rc, machines), (mc.EXIT_MACHINE, ["leela"]))
+        # ended for its ceiling: a failure, the change may need that much
+        res = self.run_of(137, log="remote.sh: this job was ended for its memory: it passed its ceiling\n")
+        res["parts"] = ["tests-a"]
+        self.assertEqual(self.verdict(leela=res)[0], 1)
+
     def test_real_failures_stay_failures(self):
         full = "No space left on device"
         self.assertEqual(self.verdict(leela=self.run_of(1, ("tests-a/tests", 101, full)),
