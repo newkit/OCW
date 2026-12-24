@@ -17,8 +17,8 @@ Machines: the Mac takes lint and wasm when it is online, enabled and its
 build slot is free (CLAUDE.md: platform-independent checks on the Mac).
 The Linux machines are not chosen at the start (decision 2026-12-18): a
 merge check (--merge) waits for a free merge slot and takes the Linux
-machine (marge, leela or ocw-ibg-build, enabled and online; leela's battery guard
-applies; ocw-ibg-build has a slow link to deb, but only the tree delta goes
+machine (marge, leela, ct5000 or ocw-ibg-build, enabled and online; leela's battery guard
+applies; ct5000 and ocw-ibg-build have a slow link to deb, but only the tree delta goes
 there and a small summary comes back)
 whose slot frees first for BOTH test halves; lint and wasm, when the Mac is
 not free, take the next free merge slot of another machine (a single Linux
@@ -125,14 +125,14 @@ EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 # in it).
 DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
 
-# The Linux build machines, in the fixed order that breaks ties (ocw-ibg-build, the
-# big 32-core builder with a slow link to deb, comes last: a merge check only
-# ever sends it the tree delta and gets a small summary back; its warm
-# OCW-merge checkout starts cold once, so it is the third choice; paris, 8
-# threads and 16 GB without a GPU, comes last on equal load).
-LINUX = ("marge", "leela", "ocw-ibg-build", "paris")
+# The Linux build machines, in the fixed order that breaks ties (after marge and
+# leela the big builders with a slow link to deb: a merge check only ever sends
+# them the tree delta and gets a small summary back; ct5000 before ocw-ibg-build,
+# whose world builds it takes over; paris, 8 threads and 16 GB without a GPU,
+# comes last on equal load).
+LINUX = ("marge", "leela", "ct5000", "ocw-ibg-build", "paris")
 MAC = "macos"
-PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux", "paris": "linux"}
+PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ct5000": "linux", "ocw-ibg-build": "linux", "paris": "linux"}
 
 
 def platform(machine: str) -> str:
@@ -523,7 +523,7 @@ def available(status, enabled=remote_enabled, heavy=()):
     return mac, names
 
 
-VOICE_HOSTS = ["marge", "ocw-ibg-build", "paris"]  # machines with the voice toolchain (clang-21, on paris since 2026-12-22; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
+VOICE_HOSTS = ["marge", "ct5000", "ocw-ibg-build", "paris"]  # machines with the voice toolchain (clang-21, on paris since 2026-12-22, on ct5000 since 2026-12-24; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
@@ -541,7 +541,7 @@ def plan(mac: bool, linux: list) -> dict:
 
 def plan_base(mac: bool, linux: list) -> dict:
     if not linux and not mac:
-        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, paris, macos)")
+        raise RuntimeError("no build machine available (marge, leela, ct5000, ocw-ibg-build, paris, macos)")
     if not linux:
         return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
     # One Linux machine (the least busy, linux[0]) takes both test halves;
