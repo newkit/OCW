@@ -2005,6 +2005,9 @@ pub(crate) struct TileStreamer {
     /// Loaded tiles to build again (the season or world set changed; the
     /// old meshes stay until the new ones are uploaded).
     stale: HashSet<TileId>,
+    /// The look of each member package now (the light grid's colours,
+    /// [`crate::light_grid`]).
+    pub(crate) looks: Arc<Vec<TileLook>>,
     /// The ride's off-road lines the loaded tiles' stands keep free
     /// ([`ride_lanes`]; world metres x, z).
     lanes: Arc<Vec<Vec<[f64; 2]>>>,
@@ -2564,6 +2567,8 @@ fn stream_tiles(
             )
         })
         .collect();
+    let looks = Arc::new(looks);
+    streamer.looks = looks.clone();
     let look = move |i: usize| looks.get(i).cloned().unwrap_or_default();
     let textured = library.is_some();
     // Packages came or went, the material library arrived or the season

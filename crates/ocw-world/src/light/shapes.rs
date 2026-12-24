@@ -31,7 +31,7 @@ use crate::tunnels::{self, SectionKind, TunnelSections};
 
 /// The colours of the day the renderer draws a tile with
 /// (`ocw_render::package::TileLook::light` gives them).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LightLook {
     /// Colour per land class (sRGB), by class code; `None`: the plain
     /// colours without materials.

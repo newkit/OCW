@@ -92,12 +92,13 @@ impl Window {
         self.slots[self.slot(x, z)?].as_deref()
     }
 
-    /// Moves the window's middle to (x, z), keeping what stays in it.
-    fn centre(&mut self, x: i32, z: i32) {
+    /// Moves the window's middle to (x, z), keeping what stays in it;
+    /// whether it moved.
+    fn centre(&mut self, x: i32, z: i32) -> bool {
         let r = self.w / 2;
         let (x0, z0) = (x - r, z - r);
         if (x0, z0) == (self.x0, self.z0) {
-            return;
+            return false;
         }
         let mut slots = vec![None; self.slots.len()];
         for b in 0..self.w {
@@ -108,6 +109,7 @@ impl Window {
             }
         }
         (self.x0, self.z0, self.slots) = (x0, z0, slots);
+        true
     }
 
     /// The window's outline: from and to (x, z) in map metres.
@@ -159,11 +161,27 @@ impl LightMap {
     /// Moves the windows so that `p` (map metres) is in their middle
     /// square; what leaves them is dropped.
     pub fn follow(&mut self, p: Vec3) {
+        let mut moved = false;
         for w in [&mut self.far, &mut self.near] {
             let at = |v: f32| (v * w.inv_side).floor() as i32;
-            w.centre(at(p.x), at(p.z));
+            moved |= w.centre(at(p.x), at(p.z));
         }
-        self.sum_up();
+        if moved {
+            self.sum_up();
+        }
+    }
+
+    /// Counts the map's metres from the corner of tile `to`: nothing moves
+    /// in the world. The new corner in the old metres, for
+    /// [`super::LightGrid::rebase`].
+    pub fn rebase(&mut self, to: TileKey) -> Vec3 {
+        let (x, z) = (to.x - self.origin.x, to.z - self.origin.z);
+        self.far.x0 -= x;
+        self.far.z0 -= z;
+        self.near.x0 -= x * BLOCKS_PER_TILE;
+        self.near.z0 -= z * BLOCKS_PER_TILE;
+        self.origin = to;
+        Vec3::new(x as f32, 0.0, z as f32) * self.tile_m
     }
 
     /// The far tiles and near blocks the windows cover that are not there.
@@ -280,6 +298,17 @@ impl LightMap {
     pub fn ground(&self, x: f32, z: f32) -> Option<f32> {
         let (c, x, z) = self.at(x, z)?;
         Some(c.height(x, z))
+    }
+
+    /// Whether no square is there.
+    pub fn is_empty(&self) -> bool {
+        self.far
+            .slots
+            .iter()
+            .chain(&self.near.slots)
+            .flatten()
+            .next()
+            .is_none()
     }
 
     /// Bytes in memory.

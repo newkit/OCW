@@ -168,13 +168,13 @@ fn nothing_pumps_while_standing_still() {
     let (l, p) = (day(), Vec3::new(55.0, 1.2, 55.0));
     let mut g = settled(&m, &l, p);
     let before = g.texels().to_vec();
-    g.take_dirty();
+    g.take_patches();
     for _ in 0..50 {
         assert_eq!(g.work(&m, &l, p, 1000).probes, 0);
         g.blend(&l, 0.02, usize::MAX);
     }
     assert_eq!(g.texels(), before);
-    assert_eq!(g.take_dirty(), 0);
+    assert!(g.take_patches().is_empty());
     // A step to and fro over the edge of a cell changes nothing either.
     for k in 0..20 {
         let q = p + Vec3::X * if k % 2 == 0 { 0.6 } else { -0.6 };
@@ -414,6 +414,15 @@ fn a_new_origin_moves_nothing() {
     g.rebase(by);
     let after = g.shade(p - by, Vec3::X, 0.0);
     assert!((after.rgb[1] / before.rgb[1] - 1.0).abs() < 1e-3);
+    // The map with it: the squares are the same, nothing is measured again.
+    let mut m = m.clone();
+    let to = TileKey {
+        x: m.origin.x + 1,
+        z: m.origin.z - 2,
+    };
+    assert_eq!(m.rebase(to), by);
+    assert_eq!(m.ground(p.x - by.x, p.z - by.z), Some(0.0));
+    assert_eq!(g.work(&m, &l, p - by, 1000).probes, 0);
 }
 
 #[test]
@@ -426,7 +435,8 @@ fn the_texture_says_what_the_probes_say() {
     let strength = [l.sky.mean(), l.key.unwrap().white];
     for i in 0..400 {
         let f = |k: u32| (i as f32 * 0.1031 * k as f32).fract() - 0.5;
-        let q = p + Vec3::new(f(1) * 12.0, f(3) * 3.0, f(7) * 12.0);
+        // Where the finest level alone counts.
+        let q = p + Vec3::new(f(1) * 12.0, f(3) * 1.8, f(7) * 12.0);
         let n = SIX[i % 6];
         let s = g.shade(q, n, 0.0);
         let mut faces = [0.0; 6];
@@ -439,6 +449,57 @@ fn the_texture_says_what_the_probes_say() {
     }
     assert!(g.texels().iter().any(|t| unpack(*t)[0] > 0.0));
     assert!(g.bytes() < 2 << 20);
+}
+
+#[test]
+fn the_patches_bring_the_whole_texture() {
+    // A copy fed by nothing but the patches, as the graphics card's is:
+    // through the fill, a ride over the windows' seams and a change of the
+    // light.
+    let m = courtyard([200; 3]);
+    let mut g = LightGrid::new(GridSpec::BROWSER);
+    let [w, h, d] = g.layout().size();
+    let mut card = vec![!0u32; (w * h * d) as usize];
+    let mut l = day();
+    let (mut sent, mut most) = (0, 0);
+    for i in 0..400 {
+        let p = Vec3::new(35.0 + i as f32 * 0.15, 1.2, 55.0 - i as f32 * 0.08);
+        if i == 200 {
+            l.key.as_mut().unwrap().white = [3000.0; 3];
+        }
+        g.work(&m, &l, p, 200);
+        g.blend(&l, 0.02, 4000);
+        let patches = g.take_patches();
+        let n = patches.iter().map(|p| p.texels.len()).sum::<usize>();
+        if i > 0 {
+            sent += n;
+            most = most.max(n);
+        }
+        for p in patches {
+            let [a, b, c] = p.size;
+            assert_eq!(p.texels.len(), (a * b * c) as usize);
+            for (k, row) in p.texels.chunks(a as usize).enumerate() {
+                let (y, z) = (p.at[1] + k as u32 % b, p.at[2] + k as u32 / b);
+                let from = ((z * h + y) * w + p.at[0]) as usize;
+                card[from..from + a as usize].copy_from_slice(row);
+            }
+        }
+        assert_eq!(card, g.texels(), "{i}");
+    }
+    assert!(sent > 0 && most <= card.len());
+    // Standing still in the same light nothing is sent.
+    let p = Vec3::new(95.0, 1.2, 23.0);
+    while !g.settled() || g.mix() < 1.0 {
+        g.work(&m, &l, p, 4000);
+        g.blend(&l, 0.1, usize::MAX);
+    }
+    for _ in 0..200 {
+        g.blend(&l, 0.1, usize::MAX);
+    }
+    g.take_patches();
+    g.work(&m, &l, p, 100);
+    g.blend(&l, 0.02, usize::MAX);
+    assert!(g.take_patches().is_empty());
 }
 
 #[test]

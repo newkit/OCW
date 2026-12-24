@@ -25,6 +25,8 @@ import bevy_pbr::render::{
     shadows,
 };
 import ocw_render::world_globals::world;
+@if(LIGHT_GRID)
+import ocw_render::light_grid;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(121)
 var terrain_shadow_map: texture_2d<f32>;
@@ -108,6 +110,20 @@ fn sky_light(n: vec3<f32>, sun: f32) -> vec3<f32> {
     return mix(below, world.sky_light.rgb, 0.5 * n.y + 0.5);
 }
 
+// The ambient light a surface at `p` gets, in shares of the flat one: the
+// light grid's around the rider (`light_grid.wesl`), `sky_light` beyond it
+// and everywhere without it. `surface`: how the surface lies, `n`: how it is
+// lit. `bare`: one over the shade that is painted into the surface's colour
+// (`ground.wesl`'s under the trees): the grid finds that shade by itself.
+fn ambient(p: vec3<f32>, surface: vec3<f32>, n: vec3<f32>, sun: f32, bare: f32) -> vec3<f32> {
+    var light = sky_light(n, sun);
+@if(LIGHT_GRID) {
+    let grid = light_grid::at(p, surface, n);
+    light = mix(light, grid.rgb * bare, grid.a);
+}
+    return light;
+}
+
 // The sun's direct light on this fragment without any shadow (Bevy's own
 // `directional_light`, the inputs as `apply_pbr_lighting` builds them).
 fn sun_direct(pbr: PbrInput) -> vec3<f32> {
@@ -182,14 +198,15 @@ fn cascade_fade(p: vec4<f32>) -> f32 {
 // beyond them only the terrain's; without shadow maps (the phones) the
 // terrain's shadow is taken out the same way.
 //
-// The ambient light comes from above and below (`sky_light`).
+// The ambient light comes from where it comes from (`ambient`).
 fn lit(pbr: PbrInput) -> vec4<f32> {
-    let v = terrain_sun(pbr.world_position.xyz);
-    return lit_in_sun(pbr, v, sky_light(pbr.N, v));
+    let p = pbr.world_position.xyz;
+    let v = terrain_sun(p);
+    return lit_in_sun(pbr, v, ambient(p, normalize(pbr.world_normal), pbr.N, v, 1.0));
 }
 
 // `lit` with `v` of the sun past the mountains and `light` of the ambient
-// light (`sky_light`; an argument, so the big input is copied only once).
+// light (`ambient`; an argument, so the big input is copied only once).
 fn lit_in_sun(pbr: PbrInput, v: f32, light: vec3<f32>) -> vec4<f32> {
     var input = pbr;
     input.diffuse_occlusion = input.diffuse_occlusion * light;

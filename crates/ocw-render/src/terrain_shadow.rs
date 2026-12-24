@@ -226,6 +226,31 @@ impl TerrainShadowMap {
         self.grid = grid.map(Arc::new);
     }
 
+    /// How much of the sun or moon the land around `p` (drawn metres, a point
+    /// at height `y` over it) sees past the mountains: the most of some
+    /// places within [`AROUND_M`]. A rider in the shade of a hill still gets
+    /// the light a sunny slope across the valley sends back.
+    pub fn sun_around(&self, p: [f64; 2], y: f32) -> f32 {
+        let (Some(lines), false) = (&self.lines, self.off) else {
+            return 1.0;
+        };
+        let seen = |q: [f64; 2]| {
+            let q = self.shown_frame.apply(q);
+            let h = self.grid.as_ref().and_then(|g| g.height(q)).unwrap_or(y);
+            lines.sun(q, h)
+        };
+        let mut most = lines.sun(self.shown_frame.apply(p), y);
+        for i in 0..16 {
+            if most >= 1.0 {
+                break;
+            }
+            let (s, c) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
+            let r = if i < 8 { 0.4 * AROUND_M } else { AROUND_M };
+            most = most.max(seen([p[0] + c * r, p[1] + s * r]));
+        }
+        most
+    }
+
     /// The grid now (tests, the console).
     pub fn grid(&self) -> Option<&HeightGrid> {
         self.grid.as_deref()
@@ -236,6 +261,9 @@ impl TerrainShadowMap {
         self.image.as_ref()
     }
 }
+
+/// How far around a place [`TerrainShadowMap::sun_around`] looks (m).
+const AROUND_M: f64 = 300.0;
 
 pub struct TerrainShadowPlugin;
 
