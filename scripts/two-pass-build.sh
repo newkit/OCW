@@ -361,10 +361,11 @@ stage_pieces() {
         ndone=$((ndone + 1)); pub_want=$ndone
         say "piece $p on $m: done; $(grep -ho 'measure: package:.*' "$RUN/logs/piece-$p.log" | tail -1)"
         progress "piece $p done on $m ($ndone of $total, $(mins $((SECONDS - ${t0[$p]:-$SECONDS}))))"
-      elif [ $rc -eq 3 ]; then
-        # remote.sh refused (machine disabled meanwhile): not a try.
+      elif [ $rc -eq 3 ] || [ $rc -eq 75 ]; then
+        # remote.sh refused (machine disabled meanwhile) or gave up (75: the
+        # machine stayed short of memory; nothing was run): not a try.
         tries[$p]=$(( tries[$p] - 1 )); pending+=("$p"); wait_until[$m]=$((SECONDS + 600))
-        say "piece $p: $m refused the run (disabled?), queued again"
+        say "piece $p: $m did not take the run (disabled or short of memory?), queued again"
       elif [ "${tries[$p]}" -lt "$TRIES" ]; then
         pending+=("$p"); progress "piece $p on $m: FAILED (exit $rc), will try again"
       else
