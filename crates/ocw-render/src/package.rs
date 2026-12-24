@@ -5234,12 +5234,8 @@ mod tests {
                 )>();
                 q.iter(w)
                     .filter(|(l, _, _)| l.far)
-                    .map(|(l, g, built)| {
-                        (
-                            g.transform_point(l.centre)
-                                .distance(Vec3::new(260.0, 7.0, 50.0)),
-                            built,
-                        )
+                    .map(|(_, g, built)| {
+                        (g.translation().distance(Vec3::new(260.0, 7.0, 50.0)), built)
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .is_some_and(|(_, built)| built)

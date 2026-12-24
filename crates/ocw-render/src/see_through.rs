@@ -48,6 +48,7 @@ impl Plugin for SeeThroughPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "tree_path.wesl");
         bevy::shader::load_shader_library!(app, "bark.wesl");
+        bevy::shader::load_shader_library!(app, "crown.wesl");
         embedded_asset!(app, "see_through.wesl");
         embedded_asset!(app, "see_through_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SeeThroughMaterial>::default())
@@ -83,9 +84,11 @@ pub struct SeeThroughFade {
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
-    /// The bark on the wood ([`crate::bark::look`]): all 0 = none.
+    /// The bark on the wood ([`crate::bark::look`]) and the patterns on the
+    /// crowns ([`crate::crowns::put`]): all 0 = none.
     #[uniform(100)]
     pub bark: crate::bark::BarkLook,
+    /// The barks' colours, then the crowns' patterns.
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     pub bark_albedo: Option<Handle<Image>>,
@@ -338,7 +341,7 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 31] = [
+        const BUILT_IN: [&str; 37] = [
             "abs",
             "saturate",
             "select",
@@ -370,16 +373,25 @@ mod tests {
             "textureSampleGrad",
             "u32",
             "i32",
+            "atan2",
+            "asin",
+            "cos",
+            "round",
+            "fract",
+            // (A condition of two parts.)
+            "VISIBILITY_RANGE_DITHER",
         ];
         let main = include_str!("see_through.wesl");
         let prepass = include_str!("see_through_prepass.wesl");
         let paths = include_str!("tree_path.wesl");
         let bark = include_str!("bark.wesl");
+        let crown = include_str!("crown.wesl");
         for (file, src) in [
             ("main", main),
             ("prepass", prepass),
             ("paths", paths),
             ("bark", bark),
+            ("crown", crown),
         ] {
             let code: String = src
                 .lines()
@@ -403,7 +415,10 @@ mod tests {
                     .any(|s| s.trim_start().starts_with("import") && s.contains(name));
                 assert!(declared || imported, "{file}: `{name}` is not declared");
             }
-            assert!(called > 3 || file == "bark", "{file}: {called} calls");
+            assert!(
+                called > 3 || file == "bark" || file == "crown",
+                "{file}: {called} calls"
+            );
         }
         // The same uniform, field by field (the shadows leave out the bark
         // at its end).

@@ -1083,7 +1083,14 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
             );
             for f in wanted {
                 for t in [Tier::Full, Tier::Phone] {
-                    let packs = ["ground-default", "road", "building", "gear", "bark"];
+                    let packs = [
+                        "ground-default",
+                        "road",
+                        "building",
+                        "gear",
+                        "bark",
+                        "crowns",
+                    ];
                     let each: Vec<String> = packs
                         .iter()
                         .map(|p| format!("{p} {:.1}", mb(index.bytes(&[p], f, t))))

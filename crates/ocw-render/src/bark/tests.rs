@@ -4,6 +4,16 @@ use crate::flora::{Detail, PlantLook, bark_colour, generate, leaf_type, plant, t
 use crate::vegetation::{NearPlant, NearPlants, StandCell, VinePiece};
 use ocw_sky::season::LeafType;
 
+/// The bark a code says (the crowns' patterns are none).
+fn decode(code: f32) -> Option<(usize, f32, f32)> {
+    super::decode(code).filter(|c| c.0 < BARK_IDS.len())
+}
+
+/// Nothing at all, or a crown's pattern.
+fn no_bark(code: f32) -> bool {
+    code == 0.0 || super::decode(code).is_some_and(|c| c.0 >= BARK_IDS.len())
+}
+
 fn at(x: f32, turn: f32) -> PlantAt {
     PlantAt {
         base: Vec3::new(x, 2.0, -7.0),
@@ -60,7 +70,7 @@ fn a_code_comes_back_whole() {
             );
             let code = encode(layer, around, along);
             assert!((LAYER_STEP..16_777_216.0).contains(&code));
-            assert_eq!(decode(code), Some((layer, around, along)));
+            assert_eq!(super::decode(code), Some((layer, around, along)));
         }
     }
     // Beyond the ends: the last step, never another layer.
@@ -95,7 +105,7 @@ fn the_shader_has_the_same_numbers() {
     assert!(src.contains(&format!("const BIRCH: u32 = {}u;", FOOT_LAYER + 1)));
     assert_eq!(BARK_IDS[FOOT_LAYER], "birch_bark");
     // The uniform's layers hold every picture.
-    assert!(BARK_IDS.len() < 16);
+    assert!(BARK_IDS.len() + CROWN_IDS.len() < 15);
 }
 
 /// The picture has its real size, whatever the wood's thickness: at most
@@ -254,7 +264,7 @@ fn bark_lies_on_the_wood_of_the_same_model() {
                         assert!(!one || woods.contains(&c3), "{sp:?}: {c:?}");
                         assert_eq!(c[3], 1.0, "{sp:?}: solid wood");
                     }
-                    None => assert_eq!(uv[1], 0.0, "{sp:?}"),
+                    None => assert!(no_bark(uv[1]), "{sp:?}"),
                 }
             }
             assert_eq!(n > 0, layer_of(sp).is_some(), "{sp:?}");
@@ -341,7 +351,7 @@ fn the_close_models_wear_bark() {
             assert!(
                 m.uvs
                     .iter()
-                    .all(|uv| uv[1] == 0.0 || decode(uv[1]).is_some())
+                    .all(|uv| no_bark(uv[1]) || decode(uv[1]).is_some())
             );
             // The file's surface on the plant's place: all its vertices, the
             // same area.
@@ -427,8 +437,9 @@ fn no_two_trees_wear_the_same_bark() {
 }
 
 /// `TEXCOORD_0.y` is 0 on everything the tree material draws that has no
-/// bark: crowns, shrubs, far models, vines, field stands, and what lies on
-/// the ground. A later kind of plant belongs in this list.
+/// picture: vines, field stands, and what lies on the ground; and no far
+/// model, shrub or crown carries a bark. A later kind of plant belongs in
+/// this list.
 #[test]
 fn everything_without_bark_carries_none() {
     let none = |m: &MeshArrays, what: &str| {
@@ -436,12 +447,16 @@ fn everything_without_bark_carries_none() {
         assert_eq!(m.uvs.len(), m.positions.len(), "{what}");
         assert!(m.uvs.iter().all(|uv| uv[1] == 0.0), "{what} carries a code");
     };
+    let barkless = |m: &MeshArrays, what: &str| {
+        assert!(!m.positions.is_empty(), "{what}: nothing drawn");
+        assert!(m.uvs.iter().all(|uv| no_bark(uv[1])), "{what} has bark");
+    };
     for sp in Species::ALL {
         for look in [PlantLook::SUMMER, BARE] {
             let a = at(5.0, 0.3);
-            none(&drawn(sp, &a, &look, Detail::Far), &format!("{sp:?} far"));
+            barkless(&drawn(sp, &a, &look, Detail::Far), &format!("{sp:?} far"));
             if layer_of(sp).is_none() {
-                none(&drawn(sp, &a, &look, Detail::Near), &format!("{sp:?}"));
+                barkless(&drawn(sp, &a, &look, Detail::Near), &format!("{sp:?}"));
             }
             if leaf_type(sp) == LeafType::Evergreen {
                 break;
@@ -502,11 +517,10 @@ fn a_chunks_near_mesh_carries_it() {
 
 fn layers(means: [Option<[f32; 3]>; BARK_IDS.len()], images: &mut Assets<Image>) -> BarkLayers {
     BarkLayers {
-        maps: Maps {
-            albedo: images.add(Image::default()),
-            normal: images.add(Image::default()),
-        },
+        albedo: images.add(Image::default()),
+        normal: Some(images.add(Image::default())),
         means,
+        crowns: [false; CROWN_IDS.len()],
     }
 }
 
@@ -517,13 +531,14 @@ fn a_missing_picture_leaves_its_trees_plain() {
     let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
     means[1] = None;
     let bark = layers(means, &mut Assets::default());
-    let l = look(Some(&bark));
+    let l = look(Some(&bark), true, None);
     assert_eq!(l[0].x, 1.0);
     assert_eq!(l[1], Vec4::new(0.2, 0.1, 0.05, 1.0));
     assert_eq!(l[2], Vec4::ZERO, "beech");
     assert_eq!(l[3].w, 2.0, "pine: the second picture there is");
     assert_eq!(l[BARK_IDS.len()].w, BARK_IDS.len() as f32 - 1.0);
-    assert_eq!(look(None), [Vec4::ZERO; 16]);
+    assert_eq!(look(None, true, None), [Vec4::ZERO; 16]);
+    assert_eq!(look(Some(&bark), false, None), [Vec4::ZERO; 16]);
 }
 
 /// Through the app: the tree materials take the pictures when the library
@@ -538,6 +553,7 @@ fn the_tree_materials_take_the_bark() {
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<BarkSwitch>()
         .init_resource::<BarkPictures>()
+        .init_resource::<CrownSwitch>()
         .add_systems(Update, sync_bark);
     let add = |app: &mut App| {
         let m = crate::see_through::see_through(StandardMaterial::default());
@@ -610,11 +626,22 @@ fn low_and_the_headsets_never_load_the_pictures() {
     std::fs::write(plants, ocw_assets::plants::SHIPPED).unwrap();
     let manifest = MaterialManifest::shipped().unwrap();
     let beech = manifest.get("beech_bark").unwrap();
+    let pattern = vec![(
+        ocw_assets::plants::META_PATTERN.into(),
+        ocw_assets::plants::PATTERN_LAYOUT.into(),
+    )];
     let files = [
-        (beech.albedo_file(), TexFormat::Bc7Srgb),
-        (beech.normal_file(), TexFormat::Bc5),
+        (beech.albedo_file(), TexFormat::Bc7Srgb, vec![]),
+        (beech.normal_file(), TexFormat::Bc5, vec![]),
+        ("crown_leaf.albedo.ktx2".into(), TexFormat::Bc7Srgb, vec![]),
+        (
+            "crown_needle.albedo.ktx2".into(),
+            TexFormat::Bc7Srgb,
+            pattern,
+        ),
     ];
-    for (name, format) in files {
+    for (name, format, mut metadata) in files {
+        metadata.push((META_MEAN.into(), "0.3 0.2 0.1".into()));
         let n = TEXTURE_SIZE;
         let level = |i: u32| vec![0u8; format.level_bytes((n >> i).max(1), (n >> i).max(1))];
         let t = Texture {
@@ -623,7 +650,7 @@ fn low_and_the_headsets_never_load_the_pictures() {
             height: n,
             layers: 1,
             levels: (0..full_chain(n, n)).map(level).collect(),
-            metadata: vec![(META_MEAN.into(), "0.3 0.2 0.1".into())],
+            metadata,
         };
         std::fs::write(dir.join(name), write(&t).unwrap()).unwrap();
     }
@@ -639,6 +666,7 @@ fn low_and_the_headsets_never_load_the_pictures() {
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<BarkSwitch>()
         .init_resource::<BarkPictures>()
+        .init_resource::<CrownSwitch>()
         .insert_resource(lib)
         .add_systems(Update, load_bark);
     let set = |app: &mut App, level| {
@@ -659,7 +687,6 @@ fn low_and_the_headsets_never_load_the_pictures() {
         QualityLevel::Low,
         QualityLevel::Quest1,
         QualityLevel::Headset,
-        QualityLevel::Vr,
     ] {
         assert_eq!(set(&mut app, level), (false, false), "{level:?}");
     }
@@ -673,12 +700,24 @@ fn low_and_the_headsets_never_load_the_pictures() {
         let p = app.world().resource::<BarkPictures>();
         let means = p.layers.as_ref().unwrap().means;
         assert_eq!(means.iter().flatten().count(), 1);
+        // The needles' pattern beside it, not the plain picture there is
+        // under the leaves' name.
+        assert_eq!(p.layers.as_ref().unwrap().crowns, [false, true, false]);
         assert!(means[1].is_some(), "the beech's");
         // Another level: the memory is given back.
         assert_eq!(set(&mut app, QualityLevel::Low), (false, false));
         app.update();
         assert!(app.world().resource::<Assets<Image>>().is_empty());
     }
+    // In front of a PC's headset: the patterns without the bark.
+    assert_eq!(set(&mut app, QualityLevel::Vr), (false, true));
+    while !set(&mut app, QualityLevel::Vr).0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let p = app.world().resource::<BarkPictures>();
+    let l = p.layers.as_ref().unwrap();
+    assert!(l.normal.is_none() && l.means.iter().all(Option::is_none));
+    assert_eq!(l.crowns, [false, true, false]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

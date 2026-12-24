@@ -145,6 +145,9 @@ impl Tier {
 pub const ROAD_PACK: &str = "road";
 pub const BUILDING_PACK: &str = "building";
 pub const GEAR_PACK: &str = "gear";
+/// The crowns' patterns ([`crate::materials::CROWN_IDS`]); a pack of
+/// `assets/plants.toml`, one texture without normals.
+pub const CROWN_PACK: &str = "crowns";
 
 /// The pack of a ground set (`default` or a `[[region]]`'s id).
 pub fn ground_pack(set: &str) -> String {
@@ -156,6 +159,25 @@ pub fn ground_pack(set: &str) -> String {
 pub struct Pack {
     pub id: String,
     pub materials: Vec<String>,
+}
+
+impl Pack {
+    /// The maps its set has.
+    pub fn maps(&self) -> &'static [Map] {
+        if self.id == CROWN_PACK {
+            &[Map::Albedo]
+        } else {
+            &Map::ALL
+        }
+    }
+}
+
+/// The crowns' pack, as the app asks for it.
+pub fn crown_pack() -> Pack {
+    Pack {
+        id: CROWN_PACK.into(),
+        materials: crate::materials::CROWN_IDS.map(String::from).into(),
+    }
 }
 
 /// Every pack of `manifest`.
@@ -311,10 +333,8 @@ mod build {
     ) -> Result<WebIndex, String> {
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let mut packs = packs(manifest);
-        let pictures: Vec<&Plant> = plants
-            .plants
-            .iter()
-            .filter(|p| plants.packs.iter().any(|k| k.plants.contains(&p.id)))
+        let pictures: Vec<&Plant> = (plants.plants.iter())
+            .filter(|p| plants.packed(p))
             .collect();
         packs.extend(plants.web_packs());
         let used: Vec<&Material> = manifest
@@ -366,7 +386,9 @@ mod build {
                 for (si, px) in family.sizes().into_iter().enumerate() {
                     let (a, n) = crate::plantbake::textures(p, &img, px, *family)?;
                     made.insert((p.id.clone(), fi, si, 0), a);
-                    made.insert((p.id.clone(), fi, si, 1), n);
+                    if let Some(n) = n {
+                        made.insert((p.id.clone(), fi, si, 1), n);
+                    }
                 }
             }
             eprintln!("encoded {}", p.id);
@@ -378,7 +400,7 @@ mod build {
         for p in &packs {
             for (fi, family) in families.iter().enumerate() {
                 for (si, px) in family.sizes().into_iter().enumerate() {
-                    for (mi, map) in Map::ALL.into_iter().enumerate() {
+                    for (mi, map) in p.maps().iter().copied().enumerate() {
                         let layers: Vec<&Texture> = p
                             .materials
                             .iter()
@@ -503,6 +525,9 @@ mod tests {
         }
         assert_ne!(p[0].materials, p[1].materials);
         assert_eq!(p[0].materials.len(), p[1].materials.len());
+        // The crowns' patterns come as one texture, the rest as two.
+        assert!(p.iter().all(|p| p.maps() == Map::ALL));
+        assert_eq!(crown_pack().maps(), [Map::Albedo]);
     }
 
     #[test]

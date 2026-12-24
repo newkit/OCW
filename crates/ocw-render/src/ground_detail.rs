@@ -1402,6 +1402,7 @@ pub fn add_bit(solid: &mut MeshArrays, patches: &mut MeshArrays, b: &Bit, origin
                     3,
                     foot,
                     b.colour,
+                    None,
                 );
             }
         }

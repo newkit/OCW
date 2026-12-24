@@ -25,6 +25,7 @@ pub mod close_plants;
 pub mod colour;
 pub mod completion;
 pub mod console;
+pub mod crowns;
 pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
@@ -657,7 +658,11 @@ impl Plugin for OcwRenderPlugins {
         app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            (see_through::SeeThroughPlugin, bark::BarkPlugin),
+            (
+                see_through::SeeThroughPlugin,
+                bark::BarkPlugin,
+                crowns::CrownPlugin,
+            ),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,

@@ -1,0 +1,377 @@
+# Leaf and needle patterns on the tree crowns (spec 4.6.1 *Leaf and needle
+# patterns*, realism plan TX5). Each scene takes its pictures in one run, so
+# that place, camera, rider, time and the machine's load are the same:
+# NAME-0 (`plants.crown_pattern off`, the crowns as before), NAME-50 and
+# NAME-100 (percent) in test-output/crowns/raw/, and the harness's own at the
+# end. `ride` is a video through the wood at full strength,
+# `ride-plain` the same ride without the patterns:
+#
+#   mkdir -p test-output/crowns/raw
+#   OCW_PROFILE=release scripts/render-scenes.sh --scenes scripts/crown-scenes.toml \
+#     --world blackforest-north=PKG --world tenerife=PKG --out test-output/crowns/shots
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+
+[[scene]]
+name = "spruce"
+description = "Black Forest near the Mummelsee: a Norway spruce from close by, its needles over the rider"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
+at = ["5=camera.path key 17859.0 1051.0 -75481.0 4.0 18.0", "5=camera.path key 17859.0 1051.0 -75481.0 4.0 18.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:08", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:08", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/spruce-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/spruce-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/spruce-100.png"]
+shot = 42
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 65.0
+height_cm = 165.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "beech"
+description = "Black Forest near the Mummelsee: a beech from close by, its leaves over the rider"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17410,-75020"]
+at = ["5=camera.path key 17387.5 973.9 -75042.7 292.0 20.0", "5=camera.path key 17387.5 973.9 -75042.7 292.0 20.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/beech-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/beech-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/beech-100.png"]
+shot = 42
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 96.0
+height_cm = 186.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "date-palm"
+description = "Tenerife: a date palm's fronds in the sun, from their height"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-7055,-10480"]
+at = ["5=camera.path key -7038.5 278.0 -10483.8 83.0 -9.0", "5=camera.path key -7038.5 278.0 -10483.8 83.0 -9.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:57", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:57", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/date-palm-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/date-palm-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/date-palm-100.png"]
+shot = 42
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 67.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "palm"
+description = "Tenerife: a slender palm's fronds from below"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-4064,-10848"]
+at = ["5=camera.path key -4046.0 306.5 -10853.0 270.0 28.0", "5=camera.path key -4046.0 306.5 -10853.0 270.0 28.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 11:51", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 11:51", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/palm-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/palm-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/palm-100.png"]
+shot = 42
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 98.0
+height_cm = 187.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "forest-road"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road at noon"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-100.png"]
+shot = 42
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 69.0
+height_cm = 168.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "forest-road-overcast"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road under an overcast sky"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather overcast wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather overcast wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-overcast-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-overcast-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-overcast-100.png"]
+shot = 42
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 88.0
+height_cm = 180.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "forest-road-evening"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road in the evening"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 20:15", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 20:15", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-evening-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-evening-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-evening-100.png"]
+shot = 42
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 71.0
+height_cm = 169.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "forest-road-wet"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road in the rain"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-wet-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-wet-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-wet-100.png"]
+shot = 42
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 102.0
+height_cm = 190.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "forest-road-snow"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road in January"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-snow-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-snow-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-snow-100.png"]
+shot = 42
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 61.0
+height_cm = 162.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "forest-road-autumn"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road in October"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-10-20 12:30", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-10-20 12:30", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/forest-road-autumn-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/forest-road-autumn-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/forest-road-autumn-100.png"]
+shot = 42
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 92.0
+height_cm = 183.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "road-far"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: single trees and the wood's edge from 15 to 300 m away"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 9", "3=camera.orbit 20 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/road-far-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/road-far-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/road-far-100.png"]
+shot = 42
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 75.0
+height_cm = 172.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "hillside"
+description = "Black Forest near the Mummelsee: wooded slopes from above the trees, 60 m to some kilometres away"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 1045.0 -75045.3 310.0 -6.0", "5=camera.path key 17384.4 1045.0 -75045.3 310.0 -6.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 15:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 15:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/hillside-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/hillside-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/hillside-100.png"]
+shot = 42
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 94.0
+height_cm = 184.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "wood-far"
+description = "Tenerife, the wood above La Orotava: Canary pines from 20 to 400 m away"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3214,7865"]
+at = ["5=camera.path key -3214.3 1778.3 7865.3 354 2", "5=camera.path key -3214.3 1778.3 7865.3 354 2", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:30", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:30", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.crown_pattern off", "26.5=screenshot test-output/crowns/raw/wood-far-0.png", "28=plants.crown_pattern 50", "30.5=screenshot test-output/crowns/raw/wood-far-50.png", "32=plants.crown_pattern 100", "34.5=screenshot test-output/crowns/raw/wood-far-100.png"]
+shot = 42
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 65.0
+height_cm = 165.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "ride"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: riding through the wood, the crowns at full strength"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--power", "320"]
+at = ["2=teleport 7", "3=camera.orbit 170 6 7", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=weather clear wind=0.3", "5=plants.crown_pattern 100"]
+warmup = 25
+video = 14
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 96.0
+height_cm = 186.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "ride-plain"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: riding through the wood, the same without the patterns (to compare the shimmer)"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--power", "320"]
+at = ["2=teleport 7", "3=camera.orbit 170 6 7", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=weather clear wind=0.3", "5=plants.crown_pattern off"]
+warmup = 25
+video = 14
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 96.0
+height_cm = 186.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""

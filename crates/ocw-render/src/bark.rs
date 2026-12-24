@@ -5,8 +5,9 @@
 //! **Where a vertex lies on the bark** is one number in the otherwise unused
 //! `TEXCOORD_0.y` ([`encode`]): which picture, how far round the trunk and
 //! how far along it, both counted in pictures. 0 (every number below
-//! [`LAYER_STEP`]) is *no bark*: crowns, leaves, small plants and the far
-//! models are drawn as they were, and no vertex got bigger.
+//! [`LAYER_STEP`]) is *no picture*: small plants, bare twigs and the far
+//! models' trunks are drawn as they were, and no vertex got bigger. The
+//! layers after the barks are the crowns' ([`crate::crowns`]).
 //!
 //! **Scale.** Round the wood a picture has to fit a whole number of times,
 //! else its two edges meet in a line; that number is chosen for the wood's
@@ -34,12 +35,14 @@
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
-use ocw_assets::materials::BARK_IDS;
+use ocw_assets::materials::{BARK_IDS, CROWN_IDS};
 use ocw_assets::model::Primitive;
 use ocw_world::flora::Species;
 
+use crate::crowns::CrownSwitch;
 use crate::flora::PlantAt;
-use crate::materials::{Maps, MaterialLibrary};
+use crate::material_stream::MaterialStream;
+use crate::materials::MaterialLibrary;
 use crate::package::MeshArrays;
 use crate::see_through::SeeThroughMaterial;
 
@@ -403,60 +406,89 @@ pub struct BarkSwitch(pub Option<bool>);
 /// The bark in the tree material's uniform (`see_through.wesl`): x drawn (1)
 /// or not, y / z where it fades out (m), w the relief; then per layer its
 /// picture's mean colour and, in w, its place in the texture array + 1
-/// (0: no picture, the wood stays plain).
+/// (0: no picture, the wood stays plain). After the barks the crowns'
+/// patterns ([`crate::crowns::put`]).
 pub type BarkLook = [Vec4; 16];
 
 /// The bark pictures as texture arrays: those of [`BARK_IDS`] the library
-/// has, in that order.
+/// has, in that order, and after them the crowns' patterns, which have no
+/// normals of their own.
 #[derive(Clone)]
 pub struct BarkLayers {
-    pub maps: Maps,
+    pub albedo: Handle<Image>,
+    pub normal: Option<Handle<Image>>,
     /// Mean albedo of each picture (linear RGB); `None`: not in the library.
     pub means: [Option<[f32; 3]>; BARK_IDS.len()],
+    /// Which patterns of [`CROWN_IDS`] there are.
+    pub crowns: [bool; CROWN_IDS.len()],
 }
 
-/// The bark pictures of the library. They are read only where they are
-/// drawn (25 MB of the card's memory): on Low and in the headset levels
-/// never, and changing to such a level gives them back.
+/// Which pictures are wanted: the barks, the crowns' patterns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Wanted {
+    bark: bool,
+    crowns: bool,
+}
+
+/// The bark pictures (25 MB of the card's memory) and the crowns' patterns
+/// (4 MB) of the library. They are read only where they are drawn: on Low
+/// and in the headset levels never, and changing to such a level gives them
+/// back.
 #[derive(Resource, Default)]
 pub struct BarkPictures {
     pub layers: Option<BarkLayers>,
-    load: Option<Task<Result<Read, String>>>,
-    /// The library folder without bark that can be read.
-    without: Option<String>,
+    /// What they were read for.
+    has: Wanted,
+    load: Option<(Wanted, Task<Result<Read, String>>)>,
+    /// The library folder without any of these pictures.
+    without: Option<(String, Wanted)>,
 }
 
-/// The read pictures: albedo and normals, the means.
+/// The read pictures: albedo and normals, the means, the patterns.
 struct Read {
-    images: [Image; 2],
+    albedo: Image,
+    normal: Option<Image>,
     means: [Option<[f32; 3]>; BARK_IDS.len()],
+    crowns: [bool; CROWN_IDS.len()],
 }
 
-/// Reads the bark pictures of a library folder.
-fn read(dir: &std::path::Path) -> Result<Read, String> {
-    let lib = ocw_assets::materials::load_library_of(dir, |m| BARK_IDS.contains(&m.id.as_str()))
-        .map_err(|e| e.join("; "))?;
+/// Reads the wanted pictures of a library folder.
+fn read(dir: &std::path::Path, wanted: Wanted) -> Result<Read, String> {
+    let bark =
+        |m: &ocw_assets::materials::Material| wanted.bark && BARK_IDS.contains(&m.id.as_str());
+    let lib = ocw_assets::materials::load_library_of(dir, bark).map_err(|e| e.join("; "))?;
     let found = BARK_IDS.map(|id| lib.get(id));
+    let patterns = if wanted.crowns {
+        ocw_assets::materials::load_crowns(dir)
+    } else {
+        [const { None }; CROWN_IDS.len()]
+    };
     let layers: Vec<_> = found.iter().flatten().collect();
-    if layers.is_empty() {
+    let albedo: Vec<_> = (layers.iter().map(|l| &l.albedo))
+        .chain(patterns.iter().flatten())
+        .collect();
+    if albedo.is_empty() {
         return Err("not in this library (run scripts/fetch-materials.sh)".into());
     }
-    let albedo: Vec<_> = layers.iter().map(|l| &l.albedo).collect();
     let normal: Vec<_> = layers.iter().map(|l| &l.normal).collect();
+    let normal = (!normal.is_empty())
+        .then(|| crate::materials::array_image(&normal, "bark normal"))
+        .transpose()?;
     Ok(Read {
-        images: [
-            crate::materials::array_image(&albedo, "bark albedo")?,
-            crate::materials::array_image(&normal, "bark normal")?,
-        ],
+        albedo: crate::materials::array_image(&albedo, "bark and crowns")?,
+        normal,
         means: found.map(|l| l.map(|l| l.mean)),
+        crowns: patterns.map(|p| p.is_some()),
     })
 }
 
 /// Reads the pictures (beside the frames) when there are trees and a level
-/// that draws bark, and lets them go when there is none.
+/// that draws them, and lets them go when there is none.
+#[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn load_bark(
     library: Option<Res<MaterialLibrary>>,
-    switch: Res<BarkSwitch>,
+    stream: Option<Res<MaterialStream>>,
+    (switch, crowns): (Res<BarkSwitch>, Res<CrownSwitch>),
     quality: Option<Res<crate::quality::RenderQuality>>,
     trees: Option<Res<Assets<SeeThroughMaterial>>>,
     mut pictures: ResMut<BarkPictures>,
@@ -464,11 +496,17 @@ pub(crate) fn load_bark(
 ) {
     let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
     // (Switched off for a comparison they stay.)
-    let wanted =
-        BARK && (level.bark || switch.0 == Some(true)) && trees.is_some_and(|t| !t.is_empty());
+    let wanted = Wanted {
+        bark: BARK && (level.bark || switch.0 == Some(true)),
+        crowns: crate::crowns::wanted(&level, *crowns, false),
+    };
+    // (The browser's come with the other textures, [`MaterialStream`].)
+    let any = (wanted.bark || wanted.crowns)
+        && !crate::crowns::in_browser(stream.as_deref())
+        && trees.is_some_and(|t| !t.is_empty());
     let dir = library
         .as_deref()
-        .filter(|l| wanted && !l.flat && !l.dir.is_empty())
+        .filter(|l| any && !l.flat && !l.dir.is_empty())
         .map(|l| l.dir.as_str());
     let (Some(dir), Some(mut images)) = (dir, images) else {
         if pictures.layers.is_some() || pictures.load.is_some() {
@@ -476,39 +514,56 @@ pub(crate) fn load_bark(
         }
         return;
     };
-    if pictures.layers.is_some() || pictures.without.as_deref() == Some(dir) {
+    let nothing = |w: &(String, Wanted)| w.0 == dir && w.1 == wanted;
+    if (pictures.layers.is_some() && pictures.has == wanted)
+        || pictures.without.as_ref().is_some_and(nothing)
+    {
         return;
     }
-    let Some(task) = &mut pictures.load else {
+    let Some((what, task)) = &mut pictures.load else {
         let dir = std::path::PathBuf::from(dir);
-        pictures.load = Some(AsyncComputeTaskPool::get().spawn(async move { read(&dir) }));
+        let task = AsyncComputeTaskPool::get().spawn(async move { read(&dir, wanted) });
+        pictures.load = Some((wanted, task));
         return;
     };
+    let what = *what;
     let Some(done) = check_ready(task) else {
         return;
     };
     pictures.load = None;
     match done {
         Ok(r) => {
-            let [albedo, normal] = r.images.map(|i| images.add(i));
+            pictures.has = what;
             pictures.layers = Some(BarkLayers {
-                maps: Maps { albedo, normal },
+                albedo: images.add(r.albedo),
+                normal: r.normal.map(|i| images.add(i)),
                 means: r.means,
+                crowns: r.crowns,
             });
         }
         Err(e) => {
-            info!("trunks without bark pictures: {e}");
-            pictures.without = Some(dir.to_owned());
+            info!("trees without bark and leaf pictures: {e}");
+            pictures.layers = None;
+            pictures.without = Some((dir.to_owned(), what));
         }
     }
 }
 
-/// The look for the pictures there are ([`BarkLook`]).
-pub fn look(bark: Option<&BarkLayers>) -> BarkLook {
+/// The look for the pictures there are ([`BarkLook`]): `bark` whether the
+/// wood's are drawn, `crowns` how the crowns' are.
+pub fn look(pictures: Option<&BarkLayers>, bark: bool, crowns: Option<Vec4>) -> BarkLook {
     let mut look = [Vec4::ZERO; 16];
-    let Some(bark) = bark else {
+    let Some(pictures) = pictures else {
         return look;
     };
+    if let Some(mode) = crowns.filter(|_| pictures.crowns.contains(&true)) {
+        let before = pictures.means.iter().flatten().count();
+        crate::crowns::put(&mut look, mode, pictures.crowns, before);
+    }
+    if !bark || pictures.normal.is_none() {
+        return look;
+    }
+    let bark = pictures;
     look[0] = Vec4::new(1.0, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
     let mut slot = 0.0;
     for (i, l) in look[1..=BARK_IDS.len()].iter_mut().enumerate() {
@@ -527,7 +582,9 @@ pub fn look(bark: Option<&BarkLayers>) -> BarkLook {
 /// material is new. A material that has them already is not touched.
 pub(crate) fn sync_bark(
     pictures: Res<BarkPictures>,
-    switch: Res<BarkSwitch>,
+    library: Option<Res<MaterialLibrary>>,
+    stream: Option<Res<MaterialStream>>,
+    (switch, crowns): (Res<BarkSwitch>, Res<CrownSwitch>),
     quality: Option<Res<crate::quality::RenderQuality>>,
     materials: Option<ResMut<Assets<SeeThroughMaterial>>>,
 ) {
@@ -536,10 +593,24 @@ pub(crate) fn sync_bark(
     };
     let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
     let on = BARK && switch.0.unwrap_or(level.bark);
-    let bark = pictures.layers.as_ref().filter(|_| on);
-    let look = look(bark);
-    let maps = bark.map(|b| &b.maps);
-    let albedo = maps.map(|m| m.albedo.clone());
+    let browser = crate::crowns::in_browser(stream.as_deref());
+    // The browser's crowns: a pack of their own, alone in the array.
+    let streamed = (library.as_deref())
+        .filter(|_| browser)
+        .and_then(|l| l.crowns.clone())
+        .map(|albedo| BarkLayers {
+            albedo,
+            normal: None,
+            means: [None; BARK_IDS.len()],
+            crowns: [true; CROWN_IDS.len()],
+        });
+    let pictures = streamed.as_ref().or(pictures.layers.as_ref());
+    let look = look(pictures, on, crate::crowns::mode(&level, *crowns, browser));
+    let drawn = pictures.filter(|_| look != [Vec4::ZERO; 16]);
+    let albedo = drawn.map(|b| b.albedo.clone());
+    let normal = drawn
+        .filter(|_| look[0].x > 0.0)
+        .and_then(|b| b.normal.clone());
     let stale: Vec<_> = materials
         .iter()
         .filter(|(_, m)| m.extension.bark != look || m.extension.bark_albedo != albedo)
@@ -549,7 +620,7 @@ pub(crate) fn sync_bark(
         if let Some(mut m) = materials.get_mut(id) {
             m.extension.bark = look;
             m.extension.bark_albedo = albedo.clone();
-            m.extension.bark_normal = maps.map(|m| m.normal.clone());
+            m.extension.bark_normal = normal.clone();
         }
     }
 }
