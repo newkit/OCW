@@ -103,6 +103,8 @@ RIDER_PLACES = [
      ["camera.orbit 165 5 6"], [("noon", "2026-07-02 14:00", CLEAR)]),
     ("cars-gallery", "Cars in the avalanche gallery on the road to Arcalis", AD, "-6660,-10113",
      ["camera.orbit 12 8 8", CARS], [("noon", "2026-07-02 14:00", CLEAR)]),
+    ("workshop", "The workshop while the ride stands under the bridge (its own light, must not change)", TF,
+     "25453,-19461", ["workshop open"], [("noon", "2026-06-21 13:00", CLEAR)]),
     ("rider-open", "A rider on open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
      ["camera.orbit 200 9 6"], [("noon", "2026-06-15 13:20", CLEAR)]),
     ("cars-open", "Cars on open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
@@ -183,7 +185,7 @@ def ride(r, state, switch):
         "at": at, "video": seconds, "warmup": LOAD_S}
 
 
-def web(places, out, states):
+def web(places, out, states, gpu):
     """The same in the browser app (WebGPU); whether no page had an error."""
     import importlib.util
     import json
@@ -216,7 +218,7 @@ def web(places, out, states):
             lines = []
             pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
             pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
-            q = {"gpu": "webgpu", "quality": "high", "bots": 0, "power": 0, "world": world,
+            q = {"gpu": gpu, "quality": "high", "bots": 0, "power": 0, "world": world,
                  "trust-root": key, "name": "Ada Rider", "free": 1, "near": start}
             pg.goto(f"http://127.0.0.1:{httpd.server_address[1]}/?" + urllib.parse.urlencode(q))
 
@@ -250,7 +252,7 @@ def web(places, out, states):
                 draw(2, 60)
                 say("light.grid")
                 # Until the grid is measured and shown, two minutes at most.
-                for k in range(0 if switch == "off" else 120):
+                for k in range(0 if switch == "off" or gpu == "webgl2" else 120):
                     if any("counts 100 %" in x for x in lines[-20:]):
                         r["shown_after_s"] = 2 + k
                         break
@@ -292,6 +294,8 @@ def main():
     p.add_argument("--out", default="test-output/light-grid")
     p.add_argument("--ride", action="store_true", help="the rides' videos")
     p.add_argument("--web", action="store_true", help="the browser app (WebGPU) instead")
+    p.add_argument("--gpu", choices=["webgpu", "webgl2"], default="webgpu",
+                   help="--web: the browser's build (webgl2: never the grid)")
     p.add_argument("--riders", action="store_true",
                    help="the grid's light on riders and vehicles: `light.grid world` against `on`")
     a = p.parse_args()
@@ -304,7 +308,7 @@ def main():
     if a.web:
         out.mkdir(parents=True, exist_ok=True)
         # The browser starts at local metres only.
-        sys.exit(0 if web([q for q in chosen if "." not in q[3]], out, states) else 1)
+        sys.exit(0 if web([q for q in chosen if "." not in q[3]], out, states, a.gpu) else 1)
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
