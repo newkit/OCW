@@ -3,6 +3,7 @@ use bevy::light::GlobalAmbientLight;
 use ocw_sky::light::{DAY_AMBIENT, DEFAULT_NIGHT_FLOOR, light};
 use ocw_world::light::LightMap;
 use ocw_world::light::ray::Crowns;
+use ocw_world::terrain_shadow::{HeightGrid, ShadowLines, shadow_lines};
 
 use crate::sky::{SkyPlugin, SkyView};
 use crate::weather::tests::view_of;
@@ -371,4 +372,221 @@ fn the_photo_colours_the_ground() {
     assert!(right.y > 2.0 * right.x, "{right}");
     let plain = at(100.0, None);
     assert!(plain.y > right.y && plain.x < right.x, "{plain} {right}");
+}
+
+/// A ridge 600 m high across the way, its evening shadow and the shadow of
+/// its lines around `p`.
+fn ridge(p: [f64; 2], frame: &ocw_world::world_set::Frame) -> (ShadowLines, ShadowWindow) {
+    let grid = HeightGrid::sample([0.0, 0.0, 6000.0, 2000.0], 50.0, 1024, |q| {
+        Some((600.0 - 0.3 * (q[0] - 1500.0).abs()).max(0.0))
+    })
+    .unwrap();
+    let el = 10f32.to_radians();
+    let lines = shadow_lines(&grid, [-el.cos(), el.sin(), 0.0]);
+    let window = ShadowWindow::around(&lines, frame, p);
+    (lines, window)
+}
+
+/// The world's surfaces take the mountains' shadow from its texture, the
+/// riders and cars from the nodes around the rider. A rider and a wall with
+/// the same normal at the same place get the same light, in the sun, in the
+/// shadow and at its edge, by day, at dusk and over snow; also while the
+/// ride's metres have just been turned at a zone seam. What faces down gets
+/// more than an eave: it does not shade its own ground.
+#[test]
+fn a_rider_and_a_wall_get_the_same_light() {
+    use ocw_world::world_set::Frame;
+    let still = Frame::IDENTITY;
+    let turned = Frame {
+        rotation: 0.02,
+        offset: [320.0, -85.0],
+        ..Frame::IDENTITY
+    };
+    let (mut lit, mut dark, mut edge) = (0, 0, 0);
+    for (frame, within) in [(still, 1e-3), (turned, 0.05)] {
+        for along in (3000..5400).step_by(150) {
+            let rider = frame.inverse().apply([f64::from(along) + 13.7, 1007.3]);
+            let (lines, window) = ridge(rider, &frame);
+            for (dx, dz, y) in [(0, 0, 1.0), (-117, 40, 2.4), (90, -121, 7.0), (31, 77, 0.3)] {
+                let p = [rider[0] + f64::from(dx), rider[1] + f64::from(dz)];
+                let wall = lines.sun(frame.apply(p), y);
+                let sun = window.sun(Vec3::new(p[0] as f32, y, p[1] as f32));
+                match wall {
+                    v if v > 0.99 => lit += 1,
+                    v if v < 0.01 => dark += 1,
+                    _ => edge += 1,
+                }
+                for (s, g) in [
+                    (clear(25.0), SNOW),
+                    (clear(3.0), MEADOW),
+                    (clear(-9.0), SNOW),
+                ] {
+                    let h = Hemisphere::new(&s, &g);
+                    for up in [0.0, 0.35, 1.0] {
+                        let (a, b) = (h.factor(up, wall), h.factor_free(up, sun));
+                        assert!((a - b).abs().max_element() < within, "{p:?} {up}: {a} {b}");
+                    }
+                    let (eave, shoe) = (h.factor(-1.0, wall), h.factor_free(-1.0, sun));
+                    assert!(shoe.cmpge(eave - within).all(), "{eave} {shoe}");
+                }
+            }
+        }
+    }
+    assert!(lit > 10 && dark > 10 && edge > 5, "{lit} {dark} {edge}");
+}
+
+/// A car far down the road takes the nearest node, not one made up; at the
+/// world's edge nothing shades.
+#[test]
+fn beyond_the_nodes_the_nearest_counts() {
+    let (lines, w) = ridge([4000.0, 1000.0], &ocw_world::world_set::Frame::IDENTITY);
+    let last = w.sun(Vec3::new(3850.0, 1.0, 1000.0));
+    assert_eq!(w.sun(Vec3::new(2000.0, 1.0, 1000.0)), last);
+    assert_eq!(last, lines.sun([3850.0, 1000.0], 1.0));
+    let (_, off) = ridge([-900.0, 1000.0], &ocw_world::world_set::Frame::IDENTITY);
+    assert_eq!(off.sun(Vec3::new(-900.0, 1.0, 1000.0)), 1.0);
+}
+
+/// What the shader reads back from the globals is what was put in.
+#[test]
+fn the_globals_carry_the_light_and_the_nodes() {
+    let world = WorldGlobals {
+        sky_light: Vec4::new(0.9, 1.0, 1.2, 0.0),
+        ground_light: Vec4::new(0.2, 0.3, 0.1, 0.0),
+        ground_sun: Vec4::new(0.4, 0.5, 0.2, 0.0),
+        ..default()
+    };
+    let (_, w) = ridge([4000.0, 1000.0], &ocw_world::world_set::Frame::IDENTITY);
+    let g = scene_globals(&world, Some(&w)).0;
+    assert_eq!(g[0], Vec4::new(0.9, 1.0, 1.2, 1.0));
+    assert_eq!([g[1], g[2]], [world.ground_light, world.ground_sun]);
+    assert_eq!(g[3], Vec4::new(3850.0, 850.0, 1.0 / 50.0, 1.0));
+    for (n, node) in w.nodes.iter().enumerate() {
+        let two = g[4 + n / 2];
+        let got = if n % 2 == 1 { two.zw() } else { two.xy() };
+        assert_eq!(got.to_array(), *node, "node {n}");
+    }
+    // No mountains: the sun is everywhere.
+    assert_eq!(scene_globals(&world, None).0[3].w, 0.0);
+}
+
+/// `pbr_ambient.wesl` is Bevy's function with the light on it, says what
+/// the twins say, and fits the globals; the world's `lit` tells it that it
+/// has the light already.
+#[test]
+fn the_ambient_shader_follows_the_twins() {
+    let s = include_str!("../pbr_ambient.wesl");
+    for line in [
+        format!(
+            "const WINDOW_NODES: i32 = {};",
+            crate::terrain_shadow::WINDOW_NODES
+        ),
+        format!(
+            "const BIAS_M: f32 = {:.1};",
+            ocw_world::terrain_shadow::BIAS_M
+        ),
+        format!(
+            "const MIN_SOFT_M: f32 = {:.1};",
+            ocw_world::terrain_shadow::MIN_SOFT_M
+        ),
+        "globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p)".into(),
+        "return mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
+        "return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);".into(),
+        "lights.ambient_color.a > 0.0".into(),
+        "return (diffuse_ambient + specular_ambient * specular_occlusion) * light * occlusion;"
+            .into(),
+    ] {
+        assert!(s.contains(&line), "{line}");
+    }
+    let nodes = crate::terrain_shadow::WINDOW_NODES.pow(2);
+    assert!(4 + nodes.div_ceil(2) <= SCENE_GLOBALS);
+    let globals = include_str!("../../../../vendor/bevy_render/src/globals.wesl");
+    assert!(globals.contains(&format!("scene: array<vec4<f32>, {SCENE_GLOBALS}>")));
+    let world = include_str!("../terrain_shadow.wesl");
+    let lit = &world[world.find("fn lit_in_sun").unwrap()..];
+    let told = lit.find("pbr_ambient::sky_light_is_in();").unwrap();
+    assert!(told < lit.find("apply_pbr_lighting(input)").unwrap());
+    let lock = include_str!("../../../../Cargo.lock");
+    assert!(
+        lock.contains("name = \"bevy_pbr\"\nversion = \"0.20.1\""),
+        "a new Bevy: compare pbr_ambient.wesl with its render/pbr_ambient.wesl"
+    );
+}
+
+/// Bevy's ambient function is ours in the frame it arrives, before the
+/// renderer can read it, and nothing else is touched.
+#[test]
+fn bevys_ambient_light_is_replaced_when_it_arrives() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Shader>();
+    replace_bevys_ambient_light(&mut app);
+    app.update();
+    let add = |app: &mut App, file: &str| {
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .add(Shader::from_wesl(
+                "fn bevys() {}",
+                format!("embedded://bevy_pbr/render/{file}.wesl"),
+            ))
+    };
+    let other = add(&mut app, "pbr_lighting");
+    app.update();
+    let ambient = add(&mut app, "pbr_ambient");
+    app.update();
+    let shaders = app.world().resource::<Assets<Shader>>();
+    let text = |h| shaders.get(h).unwrap().source.as_str().to_owned();
+    assert!(text(&ambient).contains("sun_past_mountains"));
+    assert!(crate::shader_ready::registers(
+        shaders.get(&ambient).unwrap(),
+        BEVY_AMBIENT
+    ));
+    assert_eq!(text(&other), "fn bevys() {}");
+}
+
+/// The ride's ambient light says so (no alpha), and only that: a camera
+/// with a light of its own – the workshop, the portraits – has one.
+#[test]
+fn only_the_rides_ambient_light_is_shared_out() {
+    let mut view = RideView::new(ocw_world::Route::test_loop());
+    view.sky = Some(sky_at(13));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .insert_resource(view)
+        .insert_resource(GlobalAmbientLight::default())
+        .init_resource::<TerrainShadowMap>()
+        .init_resource::<SceneGlobals>()
+        .add_plugins(crate::console::ConsoleCorePlugin)
+        .add_plugins(SkyPlugin)
+        .add_systems(PostUpdate, share);
+    app.update();
+    let ambient = app.world().resource::<GlobalAmbientLight>();
+    assert_eq!(ambient.color.alpha(), 0.0);
+    assert!(ambient.brightness > 100.0);
+    assert_eq!(bevy::light::AmbientLight::default().color.alpha(), 1.0);
+    // The riders' light is the world's of the same frame.
+    let scene = |app: &App| app.world().resource::<SceneGlobals>().0;
+    let world = *app.world().resource::<WorldGlobals>();
+    let g = scene(&app);
+    assert_eq!(g[0].truncate(), world.sky_light.truncate());
+    assert_eq!([g[1], g[2]], [world.ground_light, world.ground_sun]);
+    assert!(g[0].z > 1.1 && g[1].y < 0.4, "{} {}", g[0], g[1]);
+    let switch = |app: &mut App, to: &str| {
+        app.world_mut()
+            .resource_mut::<crate::console::ConsoleState>()
+            .queue(format!("light.hemisphere {to}"));
+        app.update();
+        app.update();
+    };
+    // The world alone: the riders' is off, the walls keep theirs.
+    switch(&mut app, "world");
+    assert_eq!(scene(&app), [Vec4::ZERO; SCENE_GLOBALS]);
+    assert!(app.world().resource::<WorldGlobals>().sky_light.z > 1.1);
+    // The switch takes it from both.
+    switch(&mut app, "off");
+    let g = scene(&app);
+    assert_eq!([g[0], g[2]], [Vec4::ONE, Vec4::ZERO]);
+    assert_eq!(g[1].truncate(), Vec3::ONE);
 }

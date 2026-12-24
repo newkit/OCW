@@ -2,6 +2,9 @@
 """Before / after pictures of the hemisphere sky light (spec 4.6.7, realism
 plan stage L2): every place stands still and saves the same view with
 `light.hemisphere off` (the flat ambient light of before) and `on`.
+`--riders` (stage L2b): places close to the rider and to parked cars, with
+`light.hemisphere world` (the riders and vehicles in the flat light, the
+world as it is) and `on`.
 
     scripts/remote.sh leela run 'scripts/sky-light-shots.py [--only GLOB,...]'
         a GPU build machine, High, 2560x1440: OUT/PLACE-LIGHT-{before,after}.png
@@ -68,6 +71,34 @@ PLACES = [
      [("noon", "2026-06-15 13:20", ["weather clear"])]),
 ]
 STATES = [("before", "off"), ("after", "on")]
+# Close to the riders and the vehicles: the camera within a few metres, the
+# road traffic on where the place has parked cars.
+CARS = ["traffic road normal"]
+RIDER_PLACES = [
+    ("rider-forest", "A rider on the forest road at the Rote Lache, Black Forest", BF,
+     "-4415,17981", ["camera.orbit 150 4 3.6"],
+     [("overcast", "2026-07-05 13:20", ["weather overcast"]),
+      ("noon", "2026-07-05 13:20", ["weather clear"])]),
+    ("rider-snow", "A rider at the snowy meadow at the Schwarzwaldhochstrasse", BF,
+     "-12902,30167", ["camera.orbit 215 3 3.6"],
+     [("noon", "2027-01-20 13:00", ["weather clear", "weather snowcover=1"])]),
+    ("rider-street", "A rider on the cobbled street below Vaduz castle", LI, "-2219,2091",
+     ["camera.orbit 150 4 3.6"],
+     [("evening", "2026-08-25 19:40", ["weather clear"])]),
+    ("rider-village", "A rider under the street lamps in Baiersbronn, Black Forest", BF,
+     "-574,41710", ["camera.orbit 150 5 5"],
+     [("night", "2026-07-14 23:50", ["weather clear"]),
+      ("overcast", "2026-06-15 13:20", ["weather overcast"])]),
+    ("cars-kerb", "Cars parked at the kerb, Black Forest", BF, "22872.2,979.9",
+     ["camera.orbit 200 7 9", "camera.aim 25 0"],
+     [("overcast", "2026-06-21 12:00", ["weather overcast"]),
+      ("evening", "2026-06-21 20:30", ["weather clear"])]),
+    ("cars-street", "Parked cars in a village street, Black Forest", BF, "13003.3,12948.0",
+     ["camera.orbit 200 7 9", "camera.aim 25 0"],
+     [("overcast", "2026-06-21 12:00", ["weather overcast"]),
+      ("night", "2026-07-14 23:50", ["weather clear"])]),
+]
+RIDER_STATES = [("before", "world"), ("after", "on")]
 SEED = 20261223
 
 
@@ -77,9 +108,12 @@ def light(local, weather):
     return [f"time {local}"], ["time pause", *weather]
 
 
-def scene(place, raw):
+def scene(place, raw, states):
     name, title, world, start, camera, lights = place
     at = [f"1={c}" for c in camera]
+    if name.startswith("cars-"):
+        # Once the tiles they stand on are there.
+        at += [f"14={c}" for c in CARS]
     at.append("3=key.hold Down on")
     t = 4.0
     for k, (label, local, weather) in enumerate(lights):
@@ -88,7 +122,7 @@ def scene(place, raw):
         for again in ([t, t + 4] if k == 0 else [t]):
             at += [f"{again:g}={c}" for c in first] + [f"{again + 0.7:g}={c}" for c in then]
         t += 26 if k == 0 else 12
-        for state, switch in STATES:
+        for state, switch in states:
             at += [f"{t:g}=light.hemisphere {switch}", f"{t + 0.5:g}=light.hemisphere",
                    f"{t + 1.5:g}=screenshot {raw}/{name}-{label}-{state}.png"]
             t += 2.5
@@ -104,12 +138,12 @@ def scene(place, raw):
     }
 
 
-def desktop(places, out):
+def desktop(places, out, states):
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
     rel = os.path.relpath(raw, ROOT)
-    (raw / "scenes.toml").write_text(look_suite.scenes_toml([scene(p, rel) for p in places]))
+    (raw / "scenes.toml").write_text(look_suite.scenes_toml([scene(p, rel, states) for p in places]))
     env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
                OCW_TEST_OUTPUT="off", OCW_FLASH_CHECK="off")
     cache = env.setdefault("OCW_SCENES_WORLD_CACHE",
@@ -123,7 +157,7 @@ def desktop(places, out):
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(f), "-vf",
                         "crop=2560:1440:0:48", "-pix_fmt", "rgb24", str(out / f.name)], check=True)
         made += 1
-    want = sum(len(p[5]) * len(STATES) for p in places)
+    want = sum(len(p[5]) * len(states) for p in places)
     for log in sorted(raw.glob("*.log")):
         for line in log.read_text(errors="replace").splitlines():
             if "hemisphere light on" in line:
@@ -139,7 +173,7 @@ def load(name, file):
     return mod
 
 
-def web(places, out, folder, size):
+def web(places, out, folder, size, states):
     import web_browser
     # The public key the pinned worlds of the files site are signed under.
     roots = (ROOT / "crates/ocw-worldstore/keys/preview-roots.json").read_text()
@@ -201,7 +235,8 @@ def web(places, out, folder, size):
                 url = (f"{root}?gpu=webgl2&quality=low&bots=0&power=0&world={world}"
                        f"&trust-root={root_key}&free=1&near={start}")
                 r = webgl2.ride(tw, cdp, url, label, lines, timeout=180.0)
-                say(["view auto off", "traffic road off", "traffic air off", "hud off", *camera])
+                say(["view auto off", *(CARS if name.startswith("cars-") else ["traffic road off"]),
+                     "traffic air off", "hud off", *camera])
                 for i, (what, local, weather) in enumerate(lights):
                     first, then = light(local, weather)
                     say(first)
@@ -209,7 +244,7 @@ def web(places, out, folder, size):
                     say(then)
                     time.sleep(20.0 if i == 0 else 5.0)
                     frames(120)
-                    for state, switch in STATES:
+                    for state, switch in states:
                         say([f"light.hemisphere {switch}"])
                         frames(12)
                         cdp.screenshot(str(out / f"{label}-{what}-{state}.jpg"))
@@ -237,15 +272,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--only", default="*", help="places (globs, comma-separated)")
     p.add_argument("--out", default="test-output/sky-light")
+    p.add_argument("--riders", action="store_true",
+                   help="the riders' and vehicles' places against their flat light")
     p.add_argument("--web", action="store_true")
     p.add_argument("--dir", default="target/web")
     p.add_argument("--size", default="430x932")
     a = p.parse_args()
-    places = [q for q in PLACES if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
+    all_places, states = (RIDER_PLACES, RIDER_STATES) if a.riders else (PLACES, STATES)
+    places = [q for q in all_places if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not places:
         sys.exit("no such place")
     out = (ROOT / a.out).resolve()
-    sys.exit(web(places, out, a.dir, a.size) if a.web else desktop(places, out))
+    sys.exit(web(places, out, a.dir, a.size, states) if a.web
+             else desktop(places, out, states))
 
 
 if __name__ == "__main__":

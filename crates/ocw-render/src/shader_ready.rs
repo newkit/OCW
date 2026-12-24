@@ -402,9 +402,10 @@ mod tests {
         let mut bad = Vec::new();
         let mut checked = 0;
         for f in &files {
-            // `render_sky.wesl` takes the place of bevy_pbr's own
-            // (`sky_dome`): its `package` is that crate.
-            let package = if f.ends_with("render_sky.wesl") {
+            // `render_sky.wesl` and `pbr_ambient.wesl` take the place of
+            // bevy_pbr's own (`sky_dome`, `hemisphere`): their `package` is
+            // that crate.
+            let package = if f.ends_with("render_sky.wesl") || f.ends_with("pbr_ambient.wesl") {
                 "bevy_pbr::"
             } else {
                 "package::"
