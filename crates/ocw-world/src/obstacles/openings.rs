@@ -38,7 +38,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
-    LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, TileObstacles, segment_distance,
+    LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER, TileObstacles,
+    segment_distance,
 };
 use crate::package::TileKey;
 
@@ -793,7 +794,7 @@ impl Barriers {
         let want = g.width.min(2.0 * g.max_half);
         let mut r = want / 2.0;
         let most = (r * BEND_GROW).min(g.max_half);
-        let near = self.near(g.c, g.c, most, g.tile);
+        let near = self.near(g.c, g.c, most.max(g.width / 2.0 + ROAD_ENDS_M), g.tile);
         let (mut cuts, mut exits) = self.opening_at(g, &near, r);
         let mut feet = opposite(&exits, g.c);
         // At a bend the chord is shorter than the gate: a wider opening.
@@ -837,6 +838,16 @@ impl Barriers {
         let ends = match (feet, exits.first()) {
             (Some([a, b]), _) => [a.1, b.1],
             (None, Some(e)) => {
+                // Beside or on a road, whose edge cut the line: from its
+                // end to the end across the road, which stay as they are.
+                if let Some(feet) = self.across_road(g, &near, *e) {
+                    return Set {
+                        feet: Some(feet),
+                        point: self.placed(g, feet, line),
+                        cuts: Vec::new(),
+                        ways: Vec::new(),
+                    };
+                }
                 let d = unit(sub(g.c, e.1)).unwrap_or([1.0, 0.0]);
                 let h = want / 2.0;
                 [e.1, free([g.c[0] + d[0] * h, g.c[1] + d[1] * h])]
@@ -923,6 +934,36 @@ impl Barriers {
             }
         }
         (cuts, exits)
+    }
+
+    /// The feet of road gate `g`, at the end of the line it leaves at
+    /// `exit`: that end and the nearest line end on the other side.
+    fn across_road(&self, g: &Gate, near: &BTreeSet<usize>, exit: (usize, P)) -> Option<[P; 2]> {
+        if g.p.flags & (ROAD_BARRIER | ON_ROAD) == 0 {
+            return None;
+        }
+        let ends = |l: usize| {
+            let p = &self.lines[l].pts;
+            [p[0], p[p.len() - 1]]
+        };
+        let to_g = |p: &P| dist(*p, g.c);
+        let own = ends(exit.0)
+            .into_iter()
+            .filter(|p| to_g(p) <= ON_LINE_M)
+            .min_by(|a, b| to_g(a).total_cmp(&to_g(b)))?;
+        let back = unit(sub(exit.1, own))?;
+        let reach = g.width / 2.0 + ROAD_ENDS_M;
+        near.iter()
+            .filter(|&&l| l != exit.0 && self.lines[l].kind != ObstacleKind::GateLine)
+            .flat_map(|&l| ends(l))
+            .filter(|p| {
+                let d = dist(*p, own);
+                d >= GATE_MIN_M
+                    && d <= reach.min(2.0 * g.max_half)
+                    && unit(sub(*p, own)).is_some_and(|u| dot(u, back) < -0.7)
+            })
+            .min_by(|a, b| dist(*a, own).total_cmp(&dist(*b, own)))
+            .map(|p| [own, p])
     }
 
     /// A gate on a road whose line was cut at the carriageway: between the

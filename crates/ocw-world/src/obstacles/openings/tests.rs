@@ -1,4 +1,4 @@
-use super::super::{ROAD_BARRIER, WorldObstacles, read_obstacles, write_obstacles};
+use super::super::{WorldObstacles, read_obstacles, write_obstacles};
 use super::*;
 
 const T0: TileKey = TileKey { x: 0, z: 0 };
@@ -328,6 +328,30 @@ fn a_gate_beside_a_gate_way() {
         .map(|p| (p.pos[0], p.width_m))
         .collect();
     assert_eq!(at, vec![(50.0, 4.0), (53.0, 2.0)]);
+}
+
+/// A gate mapped at the wall's end on a path's edge (Vaduz castle,
+/// 47.13860, 9.52454): it closes the path up to the wall across it, and
+/// both walls keep their length.
+#[test]
+fn a_gate_at_a_paths_edge_closes_the_path() {
+    let walls = [
+        line(ObstacleKind::Wall, &[[20.0, 100.0], [50.0, 100.0]]),
+        line(ObstacleKind::Wall, &[[52.4, 100.3], [90.0, 100.3]]),
+    ];
+    let road = PointObstacle {
+        flags: ROAD_BARRIER,
+        ..gate(50.1, 100.0, 0.3)
+    };
+    let r = holds(&world(&[road], &walls));
+    let t = &r.tiles[&T0];
+    assert_eq!(t.lines, walls);
+    assert!((t.points[0].width_m - 2.419).abs() < 0.01);
+    ends_meet(&r, 2);
+    // Off the road it opens the wall it stands in, as everywhere.
+    let r = holds(&world(&[gate(50.1, 100.0, 0.3)], &walls));
+    assert_eq!(r.tiles[&T0].lines.len(), 2);
+    assert_ne!(r.tiles[&T0].lines[0], walls[0]);
 }
 
 /// Two lines on the same nodes, or within 0.3 m side by side, are one: the
