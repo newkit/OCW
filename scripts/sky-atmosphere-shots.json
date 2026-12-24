@@ -1,0 +1,57 @@
+{
+ "about": "The desktop's sky (spec 14 Phase 9, 9B; realism plan L1b): fixed places, times, views and riders for scripts/sky-atmosphere-shots.sh. near: where the free ride starts (X,Z); look: camera heading and pitch.",
+ "worlds": {
+  "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
+  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json",
+  "blackforest": "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+ },
+ "places": [
+  {
+   "name": "rhine",
+   "world": "liechtenstein",
+   "near": "-4150,-5600",
+   "rider": {"name": "Bea Climber", "weight_kg": 58.0, "bike": "road", "frame_color": "#1565C0", "jersey_color": "#F2F2EE", "helmet_color": "#D32F2F", "kit": "band"},
+   "shots": [
+    {"name": "noon", "time": "2026-06-10 13:20", "weather": "clear", "look": "200 14"},
+    {"name": "noon-north", "time": "2026-06-10 13:20", "weather": "fair", "look": "20 14"},
+    {"name": "low-sun", "time": "2026-06-10 20:20", "weather": "clear", "look": "285 12"},
+    {"name": "low-sun-away", "time": "2026-06-10 20:20", "weather": "clear", "look": "110 12"},
+    {"name": "sunset", "time": "2026-06-10 21:14", "weather": "clear", "look": "305 12"},
+    {"name": "set", "time": "2026-06-10 21:30", "weather": "clear", "look": "308 12"},
+    {"name": "dusk", "time": "2026-06-10 21:50", "weather": "clear", "look": "312 12"},
+    {"name": "overcast", "time": "2026-06-10 13:20", "weather": "overcast", "look": "200 14"},
+    {"name": "rain", "time": "2026-06-10 13:20", "weather": "rain", "look": "200 14"},
+    {"name": "night", "time": "2026-06-11 00:30", "weather": "clear", "look": "200 14"},
+    {"name": "moon", "time": "2026-06-30 01:00", "weather": "clear", "look": "110 14"}
+   ]
+  },
+  {
+   "name": "teide",
+   "world": "tenerife",
+   "near": "-10919,5333",
+   "rider": {"name": "Cy Paceline", "weight_kg": 82.0, "bike": "road", "frame_color": "#212121", "jersey_color": "#F9A825", "helmet_color": "#F2F2EE", "kit": "stripes"},
+   "shots": [
+    {"name": "noon", "time": "2026-11-13 13:00", "weather": "clear", "look": "0 14"},
+    {"name": "noon-down", "time": "2026-11-13 13:00", "weather": "clear", "look": "180 2"},
+    {"name": "sunset", "time": "2026-11-13 18:08", "weather": "clear", "look": "250 12"},
+    {"name": "dusk", "time": "2026-11-13 18:40", "weather": "clear", "look": "250 12"},
+    {"name": "night", "time": "2026-11-13 23:30", "weather": "clear", "look": "180 14"}
+   ]
+  },
+  {
+   "name": "forest",
+   "world": "blackforest",
+   "near": "-12902,30167",
+   "rider": {"name": "Dee Sprinter", "weight_kg": 70.0, "bike": "road", "frame_color": "#2E7D32", "jersey_color": "#8E24AA", "helmet_color": "#212121", "kit": "band"},
+   "shots": [
+    {"name": "noon", "time": "2026-06-10 13:20", "weather": "clear", "look": "155 14"},
+    {"name": "noon-north", "time": "2026-06-10 13:20", "weather": "fair", "look": "0 14"},
+    {"name": "low-sun", "time": "2026-06-10 20:30", "weather": "clear", "look": "290 12"},
+    {"name": "sunset", "time": "2026-06-10 21:20", "weather": "clear", "look": "306 8"},
+    {"name": "dusk", "time": "2026-06-10 22:00", "weather": "clear", "look": "312 12"},
+    {"name": "overcast", "time": "2026-06-10 13:20", "weather": "overcast", "look": "155 14"},
+    {"name": "night", "time": "2026-06-11 00:30", "weather": "clear", "look": "155 14"}
+   ]
+  }
+ ]
+}

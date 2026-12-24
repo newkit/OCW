@@ -402,8 +402,19 @@ mod tests {
         let mut bad = Vec::new();
         let mut checked = 0;
         for f in &files {
+            // `render_sky.wesl` takes the place of bevy_pbr's own
+            // (`sky_dome`): its `package` is that crate.
+            let package = if f.ends_with("render_sky.wesl") {
+                "bevy_pbr::"
+            } else {
+                "package::"
+            };
             for import in wesl_imports(&std::fs::read_to_string(f).unwrap()) {
                 checked += 1;
+                let import = match import.strip_prefix("package::") {
+                    Some(rest) => format!("{package}{rest}"),
+                    None => import,
+                };
                 let parts: Vec<&str> = import.split("::").collect();
                 let ok = (2..=parts.len()).any(|n| modules.contains(&parts[..n].join("::")));
                 if !ok {

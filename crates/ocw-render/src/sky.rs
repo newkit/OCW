@@ -2,8 +2,9 @@
 //! app puts into [`crate::RideView::sky`] – the sun's direction, colour and
 //! strength, the ambient light, the camera exposure (auto-exposure from
 //! the light model, eased like an eye), the fog colour, Bevy's physically
-//! based atmosphere (Hillaire 2020; or a plain sky colour,
-//! `display.sky simple`), shadows following the sun; at night the same
+//! based atmosphere (Hillaire 2020: the sunlight through the air and the
+//! haze over the land; off with `display.sky simple`; the sky itself is
+//! [`crate::sky_dome`]), shadows following the sun; at night the same
 //! directional light is the moon (bluish, by phase and height, soft
 //! shadows when it is bright; S2), and the bike lights of every rider
 //! (decision Q3: the default lamps or a fitted light set; every rider's
@@ -41,12 +42,11 @@ pub struct SkyView {
 /// How the sky is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkyMode {
-    /// Bevy's atmosphere (sky, sun disc, aerial perspective; needs compute
-    /// shaders).
+    /// Bevy's atmosphere (the air's haze over the land, the sunlight through
+    /// it; needs compute shaders) under the sky of [`crate::sky_dome`].
     Atmosphere,
-    /// The sky from the CPU's small table ([`crate::sky_dome`]), or one
-    /// colour from the light model (`sky.dome off`): for GPUs without
-    /// compute shaders and weak ones.
+    /// The sky of [`crate::sky_dome`] alone: for GPUs without compute
+    /// shaders and weak ones.
     Simple,
 }
 
@@ -93,10 +93,14 @@ pub struct SkySettings {
     /// distance fades into blue and the haze glows towards the sun; `false`
     /// is the distance fog of `legacy_fog` (comparisons).
     pub atmospheric_fog: bool,
-    /// Without Bevy's atmosphere the sky is drawn from the CPU's table
-    /// ([`crate::sky_dome`], `sky.dome on|off`); `false`: the one flat
-    /// colour of before (comparisons).
+    /// The sky is drawn from the CPU's table ([`crate::sky_dome`],
+    /// `sky.dome on|off`) in every mode; `false` (comparisons): the
+    /// atmosphere's own sky, without one the flat colour of before.
     pub dome: bool,
+    /// With the atmosphere's own sky (`dome` off): the light model's flat
+    /// colour behind it, which shines through and makes it too bright and
+    /// too pale, as before realism stage L1b (`sky.backing on`, comparisons).
+    pub backing: bool,
 }
 
 impl Default for SkySettings {
@@ -110,6 +114,7 @@ impl Default for SkySettings {
             land_haze: 1.0,
             atmospheric_fog: true,
             dome: true,
+            backing: false,
         }
     }
 }
@@ -205,7 +210,7 @@ pub struct BikeLamp {
 
 /// The current exposure (eased between frames).
 #[derive(Resource, Default)]
-pub(crate) struct ExposureState(Option<f32>);
+pub(crate) struct ExposureState(pub(crate) Option<f32>);
 
 pub struct SkyPlugin;
 
@@ -334,7 +339,10 @@ pub(crate) fn apply_sky(
     mut commands: Commands,
     support: Res<AtmosphereSupport>,
     quality: Option<Res<crate::quality::RenderQuality>>,
-    air_fog: Option<ResMut<AirFog>>,
+    (air_fog, drawn): (
+        Option<ResMut<AirFog>>,
+        Option<Res<crate::sky_dome::DrawnSky>>,
+    ),
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
         return;
@@ -438,6 +446,23 @@ pub(crate) fn apply_sky(
     let air = settings
         .atmospheric_fog
         .then(|| ocw_sky::haze::haze(sky.sky.sun.elevation_deg, grey));
+    // At sunset and in the dusk the land's haze is the drawn sky's horizon
+    // (as drawn in the last frame), so the hills and the sky beside them
+    // belong together (9B *The desktop's sky*); not in the weather's own
+    // haze and under clouds.
+    let drawn = drawn
+        .and_then(|d| d.0)
+        .filter(|_| atmosphere && settings.fog_override.is_none());
+    let fit = if drawn.is_some() && air.is_some() {
+        crate::sky_dome::horizon_fit(sky.sky.sun.elevation_deg)
+            * land_haze_share(1.0, 0.0, weather_vis, grey)
+    } else {
+        0.0
+    };
+    let air = air.map(|h| match drawn {
+        Some(d) if fit > 0.0 => fitted_haze(h, &d, fit),
+        _ => h,
+    });
     if let Some(mut f) = air_fog {
         let want = AirFog(air.map(|haze| AirHaze {
             haze,
@@ -468,6 +493,13 @@ pub(crate) fn apply_sky(
         ),
         None => light.fog_srgb,
     };
+    let base_fog = match drawn {
+        Some(d) if fit > 0.0 => {
+            let c = linear(d.away.to_array()).to_srgba();
+            mix_linear(base_fog, [c.red, c.green, c.blue], fit)
+        }
+        _ => base_fog,
+    };
     // Over the land a low sun's haze is darker and bluer than the sky's
     // horizon (spec 4.6.3, v6.72): only in a clear, unlimited view – a
     // limited view and the weather's fog keep the sky's colour, the land
@@ -493,7 +525,11 @@ pub(crate) fn apply_sky(
     // model's colour (the clouds' haze is the sky's, not the view's limit).
     let haze_srgb = flashed(greyed(light.fog_srgb, grey, darkness), flash);
     if let Some(mut c) = clear {
-        let want = srgb(haze_srgb);
+        let want = if atmosphere && !settings.backing {
+            behind_atmosphere(haze_srgb, sky.sky.sun.elevation_deg)
+        } else {
+            srgb(haze_srgb)
+        };
         if c.0 != want {
             c.0 = want;
         }
@@ -582,6 +618,35 @@ pub(crate) fn apply_sky(
             }
         }
     }
+}
+
+/// The haze `h` moved by `fit` (0 … 1) to the drawn sky's horizon: no tint of
+/// its own, no colour added before the others, its glow towards the sun the
+/// sky's.
+fn fitted_haze(
+    h: ocw_sky::haze::Haze,
+    sky: &crate::sky_dome::SkyColours,
+    fit: f32,
+) -> ocw_sky::haze::Haze {
+    let to = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fit);
+    ocw_sky::haze::Haze {
+        inscattering: to(h.inscattering, h.extinction),
+        glow: to(h.glow, (sky.sun - sky.away).max(Vec3::ZERO).to_array()),
+        tint: to(h.tint, [1.0; 3]),
+        ..h
+    }
+}
+
+/// The camera's clear colour behind Bevy's atmosphere. The atmosphere adds
+/// its light to `clear × what the air lets through`, so a bright colour here
+/// shines through its sky: black, but for the night's floor (the light
+/// model's colour, `haze_srgb`), which the atmosphere does not know. Seen
+/// only where the sky dome is not drawn (yet).
+pub fn behind_atmosphere(haze_srgb: [f32; 3], sun_el_deg: f64) -> Color {
+    srgb(scale_linear(
+        haze_srgb,
+        crate::sky_dome::night_share(sun_el_deg),
+    ))
 }
 
 /// The weather's visibility (m) from which the land haze is all there, and
@@ -1416,7 +1481,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sky.mode")
-            .about("How the sky is drawn: atmosphere (physically based) or simple (a small table made on the CPU; setting display.sky)")
+            .about("How the air is drawn: atmosphere (physically based haze over the land and sunlight) or simple (without; setting display.sky)")
             .arg(Arg::new("mode").value_parser(["atmosphere", "simple"])),
         |world, m| {
             let mut s = world.resource_mut::<SkySettings>();
@@ -1496,7 +1561,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sky.dome")
-            .about("The simple sky (sky.mode simple, and every GPU without compute shaders): on (default) the sky's colours by direction, off one flat colour as before (comparisons); without an argument: what runs")
+            .about("The sky's colours by direction from a small table made on the CPU: on (default), off the atmosphere's own sky, with sky.mode simple one flat colour (comparisons); without an argument: what runs")
             .arg(Arg::new("mode").value_parser(["on", "off"])),
         |world, m| {
             let mut s = world.resource_mut::<SkySettings>();
@@ -1504,6 +1569,19 @@ fn register_commands(app: &mut App) {
                 s.dome = mode == "on";
             }
             Ok(format!("sky dome {}", if s.dome { "on" } else { "off" }))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("sky.backing")
+            .about("What is behind the atmosphere's own sky (sky.mode atmosphere, sky.dome off): off (default) nothing by day, on the flat sky colour that shines through and makes it paler, as before (comparisons); without an argument: what runs")
+            .arg(Arg::new("mode").value_parser(["on", "off"])),
+        |world, m| {
+            let mut s = world.resource_mut::<SkySettings>();
+            if let Some(mode) = m.get_one::<String>("mode") {
+                s.backing = mode == "on";
+            }
+            Ok(format!("sky backing {}", if s.backing { "on" } else { "off" }))
         },
     ))
     .console_command(ConsoleCommand::new(

@@ -29,6 +29,12 @@ struct World {
     // The water: x ripple strength (0 flat), y wind speed (m/s), z wind
     // direction (rad), w reflection strength.
     water: vec4<f32>,
+    // The drawn sky (as displayed): over the hills away from the sun
+    // (w: 1 on, 0 off), low below the sun (w: the x of the unit vector
+    // towards it across the ground), high up (w: its z).
+    sky_away: vec4<f32>,
+    sky_sun: vec4<f32>,
+    sky_high: vec4<f32>,
     // xyz: the rider's head; w: gap before it where the sight fade ends
     // (negative = no focus).
     focus: vec4<f32>,
