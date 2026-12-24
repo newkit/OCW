@@ -59,11 +59,11 @@ fn built_and_drawn(g: &RoadGraph, dress: [[f32; 2]; 3]) -> (Vec<RingPoint>, Tagg
     let (rec, _) = solve(g, &js, &[], &p.places[0], &o);
     assert!(rec.solved());
     let mut index = JunctionIndex::of_set(g, &js, 0);
-    index.places = vec![rec];
+    index.places = vec![rec].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let pj = PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()));
-    let rec = &pj.set.stored_places()[0];
+    let rec = pj.set.stored_place(0).unwrap();
     let ring = &rec.outer[0];
     let n = ring.pts.len();
     let mouth = |k: usize| match ring.tags[k] {

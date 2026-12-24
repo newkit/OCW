@@ -8,6 +8,15 @@ use crate::junction::JunctionSet;
 use crate::junction::fixtures::{Road, graph, t_junction};
 use crate::junction::section::{JunctionIndex, read_junctions, write_junctions};
 
+/// The places of a places' block.
+fn decoded(b: &[u8]) -> Vec<StoredPlace> {
+    read_places(&mut Bytes::new(b))
+        .unwrap()
+        .into_iter()
+        .map(|(at, len)| read_place(&b[at as usize..(at + len) as usize]).unwrap())
+        .collect()
+}
+
 /// A rectangle of `x0..x1` × `-h..h` round a straight road along x, its
 /// two short sides mouth rows (every metre), a hole and a painted island,
 /// inner points every 2 m, heights from `f(x, z)`.
@@ -119,16 +128,19 @@ fn a_place_record_round_trips_and_layout_5_still_loads() {
             centre: [1.0, 2.0],
             ..rect_place(1, 20.0, 30.0, 3.75, |_, _| 0.0)
         },
-    ];
+    ]
+    .into();
     // Not solved: no heights written.
-    index.places[1].flags &= !PLACE_SOLVED;
-    index.places[1].heights.clear();
+    let second = &mut index.places.make_mut()[1];
+    second.flags &= !PLACE_SOLVED;
+    second.heights.clear();
     let mut six = Vec::new();
     write_junctions(&index, &mut six);
     assert_eq!(six[0], 6);
     let back = read_junctions(&six).unwrap();
     assert_eq!(back, index);
-    assert!(back.places[0].solved() && !back.places[1].solved());
+    assert!(back.places.at(0).solved() && !back.places.at(1).solved());
+    assert!(back.places.is_packed(), "kept as bytes");
     // The rules of layout 6 are layout 5's, byte for byte.
     assert_eq!(&six[1..five.len()], &five[1..]);
     // A truncated places' block is refused (the package reader then skips
@@ -141,7 +153,7 @@ fn a_place_record_round_trips_and_layout_5_still_loads() {
 fn newer_fields_of_a_place_are_skipped() {
     let p = rect_place(0, 0.0, 10.0, 2.0, |_, _| 1.0);
     let mut b = Vec::new();
-    write_places(std::slice::from_ref(&p), &mut b);
+    write_places(&vec![p.clone()].into(), &mut b);
     // Grow the record by three bytes.
     let len = u32::from_le_bytes(b[4..8].try_into().unwrap());
     let mut grown = b[..4].to_vec();
@@ -149,8 +161,9 @@ fn newer_fields_of_a_place_are_skipped() {
     grown.extend(&b[8..]);
     grown.extend([1, 2, 3]);
     let mut r = Bytes::new(&grown);
-    let back = read_places(&mut r).unwrap();
+    read_places(&mut r).unwrap();
     r.finish("places").unwrap();
+    let back = decoded(&grown);
     assert_eq!(back, vec![p]);
 }
 
@@ -162,8 +175,8 @@ fn the_surface_is_the_stored_field() {
     let p = rect_place(0, -40.0, -20.0, 3.75, f);
     let a = PlaceSurface::of(&p).unwrap();
     let mut b = Vec::new();
-    write_places(std::slice::from_ref(&p), &mut b);
-    let back = read_places(&mut Bytes::new(&b)).unwrap();
+    write_places(&vec![p.clone()].into(), &mut b);
+    let back = decoded(&b);
     let c = PlaceSurface::of(&back[0]).unwrap();
     assert_eq!(a, c, "the same mesh after reading");
     for x in [-39.5, -35.2, -30.0, -24.1, -20.5] {
@@ -224,7 +237,7 @@ fn the_ridden_height_is_the_drawn_one() {
     p.members[0].s0 = 40.0;
     p.members[0].s1 = 60.0;
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![p.clone()];
+    index.places = vec![p.clone()].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
@@ -269,13 +282,13 @@ fn whole_centimetres_and_millimetres_are_stored_compactly() {
     quantize_heights(&mut p.heights);
     let size = |p: &StoredPlace| {
         let mut b = Vec::new();
-        write_places(std::slice::from_ref(p), &mut b);
+        write_places(&vec![p.clone()].into(), &mut b);
         b
     };
     let (bw, bc) = (size(&wide), size(&p));
     assert!(bc.len() * 3 < bw.len() * 2, "{} vs {}", bc.len(), bw.len());
-    assert_eq!(read_places(&mut Bytes::new(&bc)).unwrap(), vec![p.clone()]);
-    assert_eq!(read_places(&mut Bytes::new(&bw)).unwrap(), vec![wide]);
+    assert_eq!(decoded(&bc), vec![p.clone()]);
+    assert_eq!(decoded(&bw), vec![wide]);
     // Heights to the millimetre.
     let s = PlaceSurface::of(&p).unwrap();
     let h = s.height_at([-30.0, 1.0]).unwrap();
@@ -300,7 +313,7 @@ fn placed_road() -> (crate::graph::RoadGraph, StoredPlace, JunctionSet) {
     p.members[0].s0 = 40.0;
     p.members[0].s1 = 60.0;
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![p.clone()];
+    index.places = vec![p.clone()].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
@@ -522,7 +535,7 @@ fn where_two_places_overlap_the_deeper_one_is_drawn() {
     let mut b = rect_place(0, 6.0, 26.0, 3.0, fb);
     (b.members[0].s0, b.members[0].s1) = (56.0, 76.0);
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![a, b];
+    index.places = vec![a, b].into();
     let mut bytes = Vec::new();
     write_junctions(&index, &mut bytes);
     let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&bytes).unwrap())));

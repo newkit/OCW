@@ -12,6 +12,7 @@ pub mod access;
 pub mod aids_hud;
 pub mod aircraft;
 pub mod autoshot;
+pub mod bark;
 pub mod barrier_cut;
 pub mod bridges;
 pub mod building_material;
@@ -46,6 +47,7 @@ pub mod ground_detail;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
+pub mod hemisphere;
 pub mod house_check;
 pub mod houses;
 pub mod hud;
@@ -55,6 +57,7 @@ pub mod inspect_hud;
 pub mod junction;
 pub mod junction_mesh;
 pub mod late;
+pub mod lazy_houses;
 pub mod lazy_scan;
 pub mod light_look;
 pub mod lod;
@@ -655,7 +658,7 @@ impl Plugin for OcwRenderPlugins {
         app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            see_through::SeeThroughPlugin,
+            (see_through::SeeThroughPlugin, bark::BarkPlugin),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,

@@ -427,7 +427,6 @@ impl Worker {
             let g = self.part.graph();
             let fp = g.fingerprint();
             let junctions = self.part.junctions(&g, fp);
-            let g = Arc::new(g);
             Change {
                 fresh: RoadNetwork::prepared(g.clone()),
                 added,

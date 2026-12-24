@@ -520,7 +520,7 @@ fn store(
         b.len()
     };
     let jnct_before = size(&index);
-    index.places = solved.into_iter().map(|x| x.0).collect();
+    index.places = solved.into_iter().map(|x| x.0).collect::<Vec<_>>().into();
     let jnct_after = size(&index);
     let data = match pkg.junctions.as_ref() {
         Some(j) => JunctionData {
@@ -565,13 +565,17 @@ fn store(
     let (mut n, mut worst, mut missing, mut unsolved) = (0usize, 0.0f64, 0usize, 0usize);
     // Where the runs of two places overlap, the deeper one is ridden and
     // drawn (`Places::place_on`): those points are counted apart.
-    let lookup = ocw_world::junction::place::Places::new(g, &index.places);
+    let lookup = ocw_world::junction::place::Places::new(
+        index.clone(),
+        std::sync::Arc::new(ocw_world::junction::place::PlaceIndex::new(&index.places)),
+    );
     let mut other = 0usize;
     // The drawn surface (W2c (2b-4)) against the hand-over's design (the
     // field blended into the strip by the smoothstep).
     let mut design: Vec<f64> = Vec::new();
     let mut design_worst = (0.0f64, [0.0f64; 2], 0usize);
     for (pi, pl) in index.places.iter().enumerate() {
+        let pl = &*pl;
         let Some(surf) = ocw_world::junction::place::PlaceSurface::of(pl) else {
             unsolved += 1;
             continue;
@@ -600,10 +604,7 @@ fn store(
                 else {
                     continue;
                 };
-                if lookup
-                    .place_on(&index.places, e, s, p)
-                    .is_some_and(|(o, _)| o != pi)
-                {
+                if lookup.place_on(e, s, p).is_some_and(|(o, _)| o != pi) {
                     other += 1;
                     continue;
                 }

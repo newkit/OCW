@@ -2002,6 +2002,10 @@ pub(crate) mod tests {
                 // Cars all the way (spec 4.7.5 *Road traffic on a lean
                 // network*).
                 road_traffic: ocw_core::traffic::RoadTraffic::Busy,
+                // On a Wednesday afternoon (2026-06-17 15:00 UTC): at three
+                // in the morning, by the real clock, there was no car near
+                // the rider in two of three runs.
+                real_epoch_ms: Some(1_781_708_400_000),
                 ..Default::default()
             },
         );

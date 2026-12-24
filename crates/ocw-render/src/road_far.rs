@@ -31,6 +31,7 @@
 //! collisions and the wheels' heights take the road from the strips
 //! ([`crate::Pavement`]), never from a mesh.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -304,28 +305,28 @@ fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
         }
         i
     }
-    let mut beside: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    // The edges with their triangles, sorted: one list instead of a map of
+    // lists, which took more memory than the whole road mesh.
+    let mut beside: Vec<([u32; 2], u32)> = Vec::with_capacity(3 * tris.len());
     for (k, t) in welded.iter().enumerate() {
         for e in 0..3 {
             let (a, b) = (t[e], t[(e + 1) % 3]);
-            beside
-                .entry((a.min(b), a.max(b)))
-                .or_default()
-                .push(k as u32);
+            beside.push(([a.min(b), a.max(b)], k as u32));
         }
     }
+    beside.sort_unstable();
     let codes: Vec<(u32, u32)> = tris.iter().map(|t| code(t[0])).collect();
-    for (k, t) in welded.iter().enumerate() {
-        for e in 0..3 {
-            let (a, b) = (t[e], t[(e + 1) % 3]);
-            for &o in &beside[&(a.min(b), a.max(b))] {
-                if codes[o as usize] == codes[k] {
-                    let (x, y) = (root(&mut parent, k as u32), root(&mut parent, o));
+    for of in beside.chunk_by(|a, b| a.0 == b.0) {
+        for (i, &(_, k)) in of.iter().enumerate() {
+            for &(_, o) in &of[..i] {
+                if codes[o as usize] == codes[k as usize] {
+                    let (x, y) = (root(&mut parent, k), root(&mut parent, o));
                     parent[x.max(y) as usize] = x.min(y);
                 }
             }
         }
     }
+    drop(codes);
     let mut pieces: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
     for k in 0..tris.len() as u32 {
         pieces.entry(root(&mut parent, k)).or_default().push(k);
@@ -349,21 +350,27 @@ fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
             }
         }
     }
-    let mut sides: HashMap<u32, Vec<Vec<u32>>> = HashMap::new();
-    for (&(a, b), of) in &beside {
-        let mut s: Vec<u32> = of.iter().map(|&k| root(&mut parent, k)).collect();
+    drop(point_of);
+    let mut sides: HashMap<u32, Vec<u32>> = HashMap::new();
+    for of in beside.chunk_by(|a, b| a.0 == b.0) {
+        let mut s: Vec<u32> = of.iter().map(|&(_, k)| root(&mut parent, k)).collect();
         s.sort_unstable();
         s.dedup();
         if of.len() == 1 || s.len() > 1 {
-            for p in [a, b] {
-                let v = sides.entry(p).or_default();
-                if !v.contains(&s) {
-                    v.push(s.clone());
+            for p in of[0].0 {
+                match sides.entry(p) {
+                    Entry::Vacant(e) => {
+                        e.insert(s.clone());
+                    }
+                    Entry::Occupied(e) if *e.get() != s => {
+                        pins.insert(p);
+                    }
+                    Entry::Occupied(_) => {}
                 }
             }
         }
     }
-    pins.extend(sides.iter().filter(|(_, v)| v.len() > 1).map(|(p, _)| *p));
+    drop((beside, parent, sides));
     for of in pieces.values() {
         let kind = decode_b(near.uvs_b[tris[of[0] as usize][0] as usize][0]).1;
         let few = [1.0, 0.25]

@@ -66,6 +66,15 @@ pub struct WorldGlobals {
     /// strength, y the wind (m/s), z the direction it blows to (rad), w the
     /// reflection's strength.
     pub water: Vec4,
+    /// The drawn sky for what mirrors it ([`crate::sky_dome::DrawnSky`]; as
+    /// displayed, linear): rgb over the hills away from the sun, w: 1
+    /// on, 0 off (the fog's colour stands in for the sky) …
+    pub sky_away: Vec4,
+    /// … rgb below the sun, w the x of the unit vector towards it across the
+    /// ground …
+    pub sky_sun: Vec4,
+    /// … rgb high up, w that vector's z.
+    pub sky_high: Vec4,
     /// xyz: the camera's focus (the rider's head); w: where the sight fade
     /// ends before it, negative: no focus ([`crate::see_through`]).
     pub focus: Vec4,
@@ -73,6 +82,13 @@ pub struct WorldGlobals {
     /// camera across the ground (x, z), z the close radius, w the shadow
     /// radius (m; 0: off).
     pub close: Vec4,
+    /// The ambient light by where a surface faces, as shares of the flat
+    /// ambient light ([`crate::hemisphere`]): from the sky above …
+    pub sky_light: Vec4,
+    /// … from the ground below, without the sun …
+    pub ground_light: Vec4,
+    /// … and what the sun on the ground adds to it.
+    pub ground_sun: Vec4,
     /// The season ([`crate::season::terrain_uniform`]): altitude ramps of
     /// the snow, the grass and the degree days, and the crop calendars.
     pub season: [Vec4; 10],
@@ -85,8 +101,14 @@ impl Default for WorldGlobals {
             weather: Vec4::ZERO,
             wind: Vec4::new(1.0, 0.0, 0.0, 0.0),
             water: Vec4::new(1.0, 3.0, 0.6, 1.0),
+            sky_away: Vec4::ZERO,
+            sky_sun: Vec4::ZERO,
+            sky_high: Vec4::ZERO,
             focus: crate::see_through::focus_uniform(None),
             close: Vec4::ZERO,
+            sky_light: Vec3::ONE.extend(0.0),
+            ground_light: Vec3::ONE.extend(0.0),
+            ground_sun: Vec4::ZERO,
             season: [Vec4::ZERO; 10],
         }
     }

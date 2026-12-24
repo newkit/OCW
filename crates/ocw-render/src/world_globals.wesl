@@ -29,12 +29,25 @@ struct World {
     // The water: x ripple strength (0 flat), y wind speed (m/s), z wind
     // direction (rad), w reflection strength.
     water: vec4<f32>,
+    // The drawn sky (as displayed): over the hills away from the sun
+    // (w: 1 on, 0 off), low below the sun (w: the x of the unit vector
+    // towards it across the ground), high up (w: its z).
+    sky_away: vec4<f32>,
+    sky_sun: vec4<f32>,
+    sky_high: vec4<f32>,
     // xyz: the rider's head; w: gap before it where the sight fade ends
     // (negative = no focus).
     focus: vec4<f32>,
     // The close level of the plants (spec 4.6.1 T2): x, y the camera
     // across the ground, z the close radius, w the shadow radius.
     close: vec4<f32>,
+    // The ambient light by where a surface faces (spec 4.6.7,
+    // `terrain_shadow::sky_light`; rgb, shares of the flat ambient light):
+    // from the sky above, from the ground below, and what the sun on the
+    // ground adds to that.
+    sky_light: vec4<f32>,
+    ground_light: vec4<f32>,
+    ground_sun: vec4<f32>,
     // The season (spec 14 Phase 9, S8; `season::terrain_uniform`):
     // 0 snow ramp a, b, grass green-up ramp a, b; 1 grass dormancy a, b,
     // dryness a, b; 2 GDD a + b·alt, CDD a + b·alt; 3 on, maize share,

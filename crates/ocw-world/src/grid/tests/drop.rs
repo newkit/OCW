@@ -61,6 +61,20 @@ fn net_of(part: &GraphPart) -> Arc<RoadNetwork> {
     Arc::new(RoadNetwork::new(g).with_wire_numbering(j.wire))
 }
 
+/// A block that joins takes the room it needs: the lists grown by pushing
+/// had room for as much again (spec 10G *Where a phone's memory goes*).
+#[test]
+fn a_joined_block_leaves_no_spare_room() {
+    let (blocks, _) = cut_graph_keyed(&long_road(), &frame());
+    let mut part = GraphPart::new();
+    for b in blocks.keys() {
+        add(&mut part, &blocks, b);
+        let g = part.graph();
+        assert_eq!(g.edges.capacity(), g.edges.len(), "{b:?}");
+        assert_eq!(g.vertices.capacity(), g.vertices.len(), "{b:?}");
+    }
+}
+
 /// Dropping a block leaves tombstones in its roads' slots (found by no id,
 /// reached from no live vertex), the frontier where its roads met the
 /// others, and every other index as it was; added again, it takes its old

@@ -645,8 +645,10 @@ fn build_index(
                 }
             }
         }
-        for (k, (v, rule)) in index.rules.iter().enumerate() {
-            let StoredRule::Patch(p) = rule else { continue };
+        for (k, r) in index.rules.iter().enumerate() {
+            let (v, StoredRule::Patch(p)) = &*r else {
+                continue;
+            };
             let Some(&at) = g.vertices.get(*v as usize) else {
                 continue;
             };
@@ -757,7 +759,10 @@ impl RoadSpace {
             }
             if let Some(index) = junction_index(g, pkg.junctions.as_deref()) {
                 for &k in rules {
-                    let Some((v, StoredRule::Patch(p))) = index.rules.get(k as usize) else {
+                    let Some(r) = index.rules.get(k as usize) else {
+                        continue;
+                    };
+                    let (v, StoredRule::Patch(p)) = &*r else {
                         continue;
                     };
                     let Some(&at) = g.vertices.get(*v as usize) else {
@@ -802,18 +807,16 @@ impl RoadSpace {
             [o[0] - reach, o[1] - reach],
             [o[0] + size + reach, o[1] + size + reach],
         );
-        for (i, p) in index.places.iter().enumerate() {
-            // The outline's box first (no allocation).
-            let (mut plo, mut phi) = ([f64::MAX; 2], [f64::MIN; 2]);
-            for q in p.outer.iter().flat_map(|r| r.pts.iter()) {
-                let q = p.at(*q);
-                plo = [plo[0].min(q[0]), plo[1].min(q[1])];
-                phi = [phi[0].max(q[0]), phi[1].max(q[1])];
-            }
-            if phi[0] < lo[0] || plo[0] > hi[0] || phi[1] < lo[1] || plo[1] > hi[1] {
+        for i in 0..index.places.len() {
+            // The outline's box first.
+            let Some(b) = index.places.scan(i) else {
+                continue;
+            };
+            if b.hi[0] < lo[0] || b.lo[0] > hi[0] || b.hi[1] < lo[1] || b.lo[1] > hi[1] {
                 continue;
             }
-            s.places.extend(PlaceSurf::of(i as u32, p));
+            s.places
+                .extend(PlaceSurf::of(i as u32, &index.places.at(i)));
         }
         s
     }

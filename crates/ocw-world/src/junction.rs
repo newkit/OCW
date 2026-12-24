@@ -31,6 +31,7 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::graph::{Edge, PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
+use slots::{EdgesAt, Slots};
 
 type P2 = [f64; 2];
 
@@ -536,7 +537,7 @@ pub struct Patch {
     /// The triangles of each sector between outline points `k` and `k + 1`
     /// (the star's quads, cut where they cross the through road's
     /// carriageway edge, §4.8.8 Q7).
-    sectors: Vec<Vec<u32>>,
+    sectors: lists::Lists,
     /// How far each outline point is lifted (m, negative: lowered) from
     /// the height field so that the sides between the mouths run smoothly
     /// (J5, §4.8.8 Rule); the surface follows it, fading out inward over
@@ -1089,9 +1090,9 @@ impl Patch {
             return None;
         }
         // The sector's triangles, then its neighbours' (on a spoke).
-        let ns = self.sectors.len();
+        let ns = self.sectors.count();
         for kk in [k, (k + ns - 1) % ns.max(1), (k + 1) % ns.max(1)] {
-            for &ti in self.sectors.get(kk).into_iter().flatten() {
+            for &ti in self.sectors.get(kk) {
                 let tri = self.triangles[ti as usize].map(|i| self.vertices[i as usize]);
                 if let Some(h) = tri_height(tri, p, 1e-7) {
                     return Some(h);
@@ -1441,7 +1442,7 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
         outline: Vec::new(),
         angles: Vec::new(),
         chains: Vec::new(),
-        sectors: Vec::new(),
+        sectors: lists::Lists::default(),
         lift: Vec::new(),
         cells: None,
         vertices: Vec::new(),
@@ -1864,7 +1865,7 @@ fn patch_outline_with(
 /// their centroid.
 fn try_cluster(
     g: &RoadGraph,
-    adjacency: &[Vec<usize>],
+    adjacency: &EdgesAt,
     members: &[u32],
     inner: &[usize],
     crossings: Option<&Crossings>,
@@ -2632,9 +2633,11 @@ fn plane(patch: &mut Patch) -> Result<(), &'static str> {
         }
     }
     patch.cells = Some(plane_mesh::CellIndex::of(&verts, &tris, lo, hi));
+    verts.shrink_to_fit();
+    tris.shrink_to_fit();
     patch.vertices = verts;
     patch.triangles = tris;
-    patch.sectors = Vec::new();
+    patch.sectors = lists::Lists::default();
     Ok(())
 }
 
@@ -2918,10 +2921,14 @@ fn mesh(patch: &mut Patch) {
             t.swap(1, 2);
         }
     }
-    let mut sectors = vec![Vec::new(); n];
-    for (ti, &k) in sector.iter().enumerate() {
-        sectors[k].push(ti as u32);
-    }
+    let sectors = lists::Lists::new(n, |put| {
+        for (ti, &k) in sector.iter().enumerate() {
+            put(k, ti as u32);
+        }
+    });
+    // The room the cuts left over goes back: a patch is kept.
+    verts.shrink_to_fit();
+    tris.shrink_to_fit();
     patch.vertices = verts;
     patch.triangles = tris;
     patch.sectors = sectors;
@@ -3216,28 +3223,28 @@ type L1Entry = (Option<Arc<VertexRule>>, Option<&'static str>);
 type ClusterEntry = Result<Arc<VertexRule>, &'static str>;
 
 /// The junctions of a road graph, computed per vertex when first asked.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct JunctionSet {
     /// The edges at each vertex that take part in its junction: the
     /// paths drawn as a band of a road's side left out (J7, [`alongside`]).
-    adjacency: Vec<Vec<usize>>,
+    adjacency: Arc<EdgesAt>,
     /// The number of edges at each vertex, those paths included: a vertex
     /// where they cross a street stays a member of its cluster (J7).
-    degree: Vec<usize>,
+    degree: Arc<Vec<usize>>,
     /// Per edge: a path drawn as a band of a road's side (J7).
     side: Arc<Vec<bool>>,
-    rules: Vec<OnceLock<Option<Arc<VertexRule>>>>,
+    rules: Slots<Option<Arc<VertexRule>>>,
     /// Per vertex: the rule of J1 – J9 and W2's plan (level 0) …
-    l0: Vec<OnceLock<Option<Arc<VertexRule>>>>,
+    l0: Slots<Option<Arc<VertexRule>>>,
     /// … and with W2b's surface at one vertex where level 0 gives none
     /// (level 1; with the reason where it gives none either).
-    l1: Vec<OnceLock<L1Entry>>,
+    l1: Slots<L1Entry>,
     /// Per [`plan::PLAN_CLUSTER_EDGE_M`] and first member: W2b's cluster
     /// surface (level 2) or why it could not be made.
-    plan_clusters: [Vec<OnceLock<ClusterEntry>>; 3],
+    plan_clusters: [Slots<ClusterEntry>; 3],
     /// Per vertex: the mouths of its patch alone (edge, its `from` end
     /// there, mouth m), `None` when it gets none (clusters, J3).
-    alone: Vec<OnceLock<Option<Mouths>>>,
+    alone: Slots<Option<Mouths>>,
     /// The package's stored junctions (section `JNCT`, spec §4.8.8 J2):
     /// which vertices have a rule and the patches' outlines, so nothing is
     /// searched at load. The result is the same as computed.
@@ -3249,76 +3256,95 @@ pub struct JunctionSet {
     crossings: Option<Arc<Crossings>>,
     /// The edges by place, for the road surface plan's check that a
     /// surface covers no other road (W2); made at its first use.
-    edge_grid: OnceLock<Arc<plan::EdgeGrid>>,
+    edge_grid: Arc<OnceLock<plan::EdgeGrid>>,
     /// Where the road surface plan may make a surface (per vertex; `None`:
     /// anywhere): the vertices the joint height solve took as planned
     /// surfaces ([`JunctionSet::with_plan_vertices`]).
     plan_at: Option<Arc<Vec<bool>>>,
-    /// Per edge and end: the strip's end conformed to the road it lies on
+    /// Per edge and end (`2 * edge + end`): the strip's end conformed to the road it lies on
     /// at a junction without a surface (R1, W2c (1)), for the ridden
     /// height ([`JunctionSet::drawn_height`]); made at its first use.
-    conformed: Vec<[OnceLock<Option<Arc<Shaped>>>; 2]>,
+    conformed: Slots<Option<Arc<Shaped>>>,
     /// Per edge: the higher roads its edges snap to where they run side
     /// by side (R3 / R11, W2c (2), [`beside`]); made at its first use.
-    beside: Vec<OnceLock<Option<Arc<beside::Partners>>>>,
+    beside: Slots<Option<Arc<beside::Partners>>>,
     /// The stored places' lookups (spec 4.8.10 W2c (2b-3)): the ridden
     /// height on a place's surface ([`JunctionSet::place_height`]); made at
     /// its first use.
-    places: OnceLock<Arc<place::Places>>,
-}
-
-impl Clone for JunctionSet {
-    fn clone(&self) -> Self {
-        Self {
-            adjacency: self.adjacency.clone(),
-            degree: self.degree.clone(),
-            side: self.side.clone(),
-            rules: self.rules.clone(),
-            l0: self.l0.clone(),
-            l1: self.l1.clone(),
-            plan_clusters: self.plan_clusters.clone(),
-            alone: self.alone.clone(),
-            stored: self.stored.clone(),
-            crossings: self.crossings.clone(),
-            edge_grid: self.edge_grid.clone(),
-            plan_at: self.plan_at.clone(),
-            conformed: self.conformed.clone(),
-            beside: self.beside.clone(),
-            places: self.places.clone(),
-        }
-    }
+    places: OnceLock<place::Places>,
+    /// Which places run on which edge: shared with the sets of the same
+    /// graph ([`JunctionSet::fresh`]).
+    place_runs: Arc<OnceLock<Arc<place::PlaceIndex>>>,
 }
 
 impl JunctionSet {
     pub fn new(g: &RoadGraph) -> Self {
-        let full = g.adjacency();
         let side = alongside::side_paths(g);
-        let degree: Vec<usize> = full.iter().map(Vec::len).collect();
-        let adjacency = full
-            .into_iter()
-            .map(|a| a.into_iter().filter(|&e| !side[e]).collect())
-            .collect();
+        let every = EdgesAt::new(g, |_| true);
+        let degree = (0..g.vertices.len()).map(|v| every[v].len()).collect();
+        let adjacency = EdgesAt::new(g, |e| !side[e]);
+        Self::of_parts(Arc::new(adjacency), Arc::new(degree), Arc::new(side))
+    }
+
+    /// A set that made nothing yet, over the graph `adjacency`, `degree`
+    /// and `side` describe.
+    fn of_parts(adjacency: Arc<EdgesAt>, degree: Arc<Vec<usize>>, side: Arc<Vec<bool>>) -> Self {
+        let (nv, ne) = (degree.len(), side.len());
         Self {
             adjacency,
             degree,
-            side: Arc::new(side),
-            rules: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
-            l0: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
-            l1: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
-            plan_clusters: std::array::from_fn(|_| {
-                (0..g.vertices.len()).map(|_| OnceLock::new()).collect()
-            }),
-            alone: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
+            side,
+            rules: Slots::new(nv),
+            l0: Slots::new(nv),
+            l1: Slots::new(nv),
+            plan_clusters: std::array::from_fn(|_| Slots::new(nv)),
+            alone: Slots::new(nv),
             stored: None,
             crossings: None,
-            edge_grid: OnceLock::new(),
+            edge_grid: Arc::new(OnceLock::new()),
             plan_at: None,
-            conformed: (0..g.edges.len())
-                .map(|_| [OnceLock::new(), OnceLock::new()])
-                .collect(),
-            beside: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            conformed: Slots::new(2 * ne),
+            beside: Slots::new(ne),
             places: OnceLock::new(),
+            place_runs: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The same junctions with nothing made yet: the settings and the
+    /// lookups over the whole graph are shared, the rules, surfaces and
+    /// strip ends are this set's own and go with it. For work that ends
+    /// (a tile's meshes, spec 10G *Where a phone's memory goes*): asked of
+    /// one set, the surfaces of every tile ever drawn stayed.
+    pub fn fresh(&self) -> Self {
+        Self {
+            stored: self.stored.clone(),
+            crossings: self.crossings.clone(),
+            edge_grid: self.edge_grid.clone(),
+            plan_at: self.plan_at.clone(),
+            place_runs: self.place_runs.clone(),
+            ..Self::of_parts(
+                self.adjacency.clone(),
+                self.degree.clone(),
+                self.side.clone(),
+            )
+        }
+    }
+
+    /// How many junction rules and place surfaces this set keeps (tests).
+    pub fn made(&self) -> usize {
+        self.rules.made() + self.places.get().map_or(0, |p| p.made())
+    }
+
+    /// The stored places with their surfaces, made at their first use;
+    /// `None` for a package without places.
+    fn places(&self) -> Option<&place::Places> {
+        let index = self.stored.as_ref().filter(|i| !i.places.is_empty())?;
+        Some(self.places.get_or_init(|| {
+            let runs = self
+                .place_runs
+                .get_or_init(|| Arc::new(place::PlaceIndex::new(&index.places)));
+            place::Places::new(index.clone(), runs.clone())
+        }))
     }
 
     /// The road surface plan makes its surfaces only at the vertices of
@@ -3377,6 +3403,8 @@ impl JunctionSet {
     /// graph (a set nothing has asked yet).
     pub fn set_fitting_index(&mut self, index: Arc<section::JunctionIndex>) {
         self.stored = Some(index);
+        self.places = OnceLock::new();
+        self.place_runs = Arc::new(OnceLock::new());
     }
 
     /// Forgets every rule, patch and strip end this set made so far (its
@@ -3387,22 +3415,15 @@ impl JunctionSet {
     /// The settings (stored index, crossings, plan vertices) and the
     /// region-wide lookups (the edge grid, the places) stay.
     pub fn forget(&mut self) {
-        fn clear<T>(slots: &mut [OnceLock<T>]) {
-            for s in slots {
-                s.take();
-            }
-        }
-        clear(&mut self.rules);
-        clear(&mut self.l0);
-        clear(&mut self.l1);
+        self.rules.clear();
+        self.l0.clear();
+        self.l1.clear();
         for c in &mut self.plan_clusters {
-            clear(c);
+            c.clear();
         }
-        clear(&mut self.alone);
-        for c in &mut self.conformed {
-            clear(c);
-        }
-        clear(&mut self.beside);
+        self.alone.clear();
+        self.conformed.clear();
+        self.beside.clear();
     }
 
     /// Calls `f` once for every vertex of `g`, block by block
@@ -3433,21 +3454,16 @@ impl JunctionSet {
     /// [`place::HAND_OVER_M`] inside a mouth row. `None` where no solved
     /// place holds the point (the strip and the junction surfaces apply).
     pub fn place_height(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> Option<f64> {
-        let index = self.stored.as_ref()?;
-        if index.places.is_empty() || ei >= g.edges.len() {
+        if ei >= g.edges.len() {
             return None;
         }
-        let places = self
-            .places
-            .get_or_init(|| Arc::new(place::Places::new(g, &index.places)));
-        let (i, _) = places.place_on(&index.places, ei, s, p)?;
+        let places = self.places()?;
+        let (i, _) = places.place_on(ei, s, p)?;
         // The drawn surface (W2c (2b-4)): the same triangles the renderer
         // draws; on its rim (rounding) the field blended from the strip.
         self.place_surface(g, i)
             .and_then(|d| d.height_at(p))
-            .or_else(|| {
-                places.height_on(&index.places, ei, s, p, || self.strip_height(g, ei, s, p))
-            })
+            .or_else(|| places.height_on(ei, s, p, || self.strip_height(g, ei, s, p)))
     }
 
     /// The strip's own height at `p` beside `s` metres along edge `ei`: its
@@ -3489,7 +3505,8 @@ impl JunctionSet {
         let slot = self.rules.get(v)?;
         slot.get_or_init(|| {
             if let Some(index) = &self.stored {
-                let rule = match index.get(v as u32)? {
+                let stored = index.get(v as u32)?;
+                let rule = match &*stored {
                     section::StoredRule::Mitre => {
                         let adj = &self.adjacency[v];
                         (adj.len() == 2)
@@ -3630,8 +3647,7 @@ impl JunctionSet {
     }
 
     fn grid(&self, g: &RoadGraph) -> &plan::EdgeGrid {
-        self.edge_grid
-            .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)))
+        self.edge_grid.get_or_init(|| plan::EdgeGrid::new(g))
     }
 
     /// What the end of edge `ei` other than the one `at_from` names takes
@@ -4317,15 +4333,45 @@ impl JunctionSet {
         self.patch(g, v).filter(|p| p.is_at(v))
     }
 
+    /// The box (x, z) of the stored junction surface at vertex `v`, from its
+    /// record: no surface is made for it (making those of a tile and its
+    /// neighbours to look under one bridge took 50 MB, spec 10G *Where a
+    /// phone's memory goes*). `None`: not known without making it.
+    pub fn stored_box(&self, g: &RoadGraph, v: usize) -> Option<[P2; 2]> {
+        let rule = self.stored.as_ref()?.get(v as u32)?;
+        let section::StoredRule::Patch(p) = &*rule else {
+            return None;
+        };
+        let c = if p.members.len() > 1 {
+            let own = p.members.iter().filter(|m| !p.run_on.contains(m));
+            let (mut c, mut k) = ([0.0, 0.0], 0.0);
+            for &m in own {
+                c = add(c, *g.vertices.get(m as usize)?);
+                k += 1.0;
+            }
+            if k == 0.0 {
+                return None;
+            }
+            mul(c, 1.0 / k)
+        } else {
+            *g.vertices.get(v)?
+        };
+        let first = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        Some(p.outline.iter().fold(first, |[lo, hi], o| {
+            let q = add(c, o.d.map(f64::from));
+            [
+                [lo[0].min(q[0]), lo[1].min(q[1])],
+                [hi[0].max(q[0]), hi[1].max(q[1])],
+            ]
+        }))
+    }
+
     /// The road surface plan's surface at vertex `v` ([`plan::plan_patch`]).
     fn plan_patch(&self, g: &RoadGraph, v: usize) -> Result<Patch, &'static str> {
         if self.plan_at.as_ref().is_some_and(|at| !at[v]) {
             return Err("no surface in the height solve's plan");
         }
-        let grid = self
-            .edge_grid
-            .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)));
-        plan::plan_patch(g, &self.adjacency[v], v, grid, &self.side)
+        plan::plan_patch(g, &self.adjacency[v], v, self.grid(g), &self.side)
     }
 
     /// Why vertex `v` has no junction surface (`None`: it has one, or a
@@ -4645,7 +4691,7 @@ impl JunctionSet {
     /// draws it from the edge's own points; `None` where that end has a
     /// rule or lies on no other road.
     fn conformed_end(&self, g: &RoadGraph, ei: usize, k: usize) -> Option<Arc<Shaped>> {
-        let cell = self.conformed.get(ei)?.get(k)?;
+        let cell = self.conformed.get(2 * ei + k)?;
         cell.get_or_init(|| {
             let e = &g.edges[ei];
             let v = if k == 0 { e.from } else { e.to };
@@ -4718,7 +4764,7 @@ impl JunctionSet {
     pub fn patch_height(&self, g: &RoadGraph, v: usize, p: P2) -> Option<f64> {
         let patch = self.patch(g, v)?;
         // A surface taken in by a drawn place: the place's (W2c (2b-4)).
-        if let Some(i) = self.patch_place(g, patch.vertex) {
+        if let Some(i) = self.patch_place(patch.vertex) {
             return self.place_surface(g, i)?.height_at(p);
         }
         patch.height_at(p)
@@ -5268,7 +5314,7 @@ impl JunctionSet {
         // higher road's edge line – a fallback where no drawn place holds
         // them (W2c (2b-4)).
         let cum_e = cumulative(&e.points);
-        let in_place = self.has_places() && !self.place_runs(g, ei).is_empty();
+        let in_place = self.has_places() && !self.place_runs(ei).is_empty();
         let partners = self.partners(g, ei).filter(|_| !in_place).filter(|p| {
             let (a, b) = (
                 project(e, &cum_e, pts[0]),
@@ -5823,12 +5869,15 @@ impl JunctionSet {
 pub mod alongside;
 pub mod beside;
 pub mod fixtures;
+pub mod lists;
 pub mod place;
 pub mod placed;
 pub mod plan;
 mod plane_mesh;
+pub mod records;
 pub mod section;
 mod sides;
+mod slots;
 mod union;
 pub mod wear;
 

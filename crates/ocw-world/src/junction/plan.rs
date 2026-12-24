@@ -323,48 +323,77 @@ const STACKED_SLOPE: f64 = 0.3;
 const GRID_CELL_M: f64 = 25.0;
 
 /// The edges of a graph by place: per 25 m cell the edges with a segment
-/// reaching into it.
+/// reaching into it. Three flat lists: a map with a list per cell took 8 MB
+/// for two dense graph blocks, these take 2 (spec 10G *Where a phone's
+/// memory goes*).
 #[derive(Debug, Default)]
 pub struct EdgeGrid {
-    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+    /// The cells with edges, growing (x, then z).
+    cells: Vec<(i32, i32)>,
+    /// Where each cell's edges start in `edges`, and their end.
+    starts: Vec<u32>,
+    /// The edges, cell by cell, growing within each.
+    edges: Vec<u32>,
 }
 
 impl EdgeGrid {
     pub fn new(g: &RoadGraph) -> Self {
-        let mut cells: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
+        let mut at: Vec<((i32, i32), u32)> = Vec::new();
         let cell = |x: f64| (x / GRID_CELL_M).floor() as i32;
         for (ei, e) in g.edges.iter().enumerate() {
+            let first = at.len();
             for w in e.points.windows(2) {
                 let (x0, x1) = (cell(w[0][0].min(w[1][0])), cell(w[0][0].max(w[1][0])));
                 let (z0, z1) = (cell(w[0][1].min(w[1][1])), cell(w[0][1].max(w[1][1])));
                 for x in x0..=x1 {
                     for z in z0..=z1 {
-                        let list = cells.entry((x, z)).or_default();
-                        if list.last() != Some(&(ei as u32)) {
-                            list.push(ei as u32);
+                        let here = ((x, z), ei as u32);
+                        // (An edge comes back to few of its cells.)
+                        if !at[first..].contains(&here) {
+                            at.push(here);
                         }
                     }
                 }
             }
         }
-        Self { cells }
+        at.sort_unstable();
+        let n = at.chunk_by(|a, b| a.0 == b.0).count();
+        let mut out = Self {
+            cells: Vec::with_capacity(n),
+            starts: Vec::with_capacity(n + 1),
+            edges: Vec::with_capacity(at.len()),
+        };
+        for list in at.chunk_by(|a, b| a.0 == b.0) {
+            out.cells.push(list[0].0);
+            out.starts.push(out.edges.len() as u32);
+            out.edges.extend(list.iter().map(|x| x.1));
+        }
+        out.starts.push(out.edges.len() as u32);
+        out
     }
 
     /// The edges with a segment reaching into the box `min` – `max`
     /// (sorted, each once).
     pub fn near(&self, min: P2, max: P2) -> Vec<usize> {
         let cell = |x: f64| (x / GRID_CELL_M).floor() as i32;
+        let (z0, z1) = (cell(min[1]), cell(max[1]));
         let mut out: Vec<usize> = Vec::new();
         for x in cell(min[0])..=cell(max[0]) {
-            for z in cell(min[1])..=cell(max[1]) {
-                if let Some(l) = self.cells.get(&(x, z)) {
-                    out.extend(l.iter().map(|&e| e as usize));
-                }
+            let from = self.cells.partition_point(|c| *c < (x, z0));
+            let n = self.cells[from..].partition_point(|c| *c <= (x, z1));
+            if n > 0 {
+                let edges = self.starts[from] as usize..self.starts[from + n] as usize;
+                out.extend(self.edges[edges].iter().map(|&e| e as usize));
             }
         }
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        8 * self.cells.capacity() + 4 * (self.starts.capacity() + self.edges.capacity())
     }
 }
 
@@ -1115,7 +1144,7 @@ const CLEAR_M: f64 = 0.01;
 /// beyond it – as W2's surfaces ([`plan_patch`]).
 pub(super) fn union_surface(
     g: &RoadGraph,
-    adjacency: &[Vec<usize>],
+    adjacency: &super::slots::EdgesAt,
     members: &[u32],
     inner: &[usize],
     cap: &dyn Fn(usize, bool) -> f64,

@@ -1,9 +1,11 @@
-//! The sky without compute shaders (spec 14 Phase 9, 9B *The sky without
-//! compute shaders*; realism plan L1): where Bevy's atmosphere cannot run (WebGL 2,
-//! phones, a headset's browser) or is switched off (`display.sky simple`),
-//! a dome behind everything shows the sky of [`ocw_sky::radiance`] – blue
-//! overhead, pale at the horizon, red and orange round a low sun, the
-//! twilight's bands – instead of one flat colour.
+//! The sky (spec 14 Phase 9, 9B *The sky without compute shaders*, *The
+//! desktop's sky*; realism plan L1, L1b): a dome behind everything shows the
+//! sky of [`ocw_sky::radiance`] – blue overhead, pale at the horizon, red and
+//! orange round a low sun, the twilight's bands. It is the sky in every
+//! mode: alone where Bevy's atmosphere cannot run (WebGL 2, phones, a
+//! headset's browser) or is switched off (`display.sky simple`), and over the
+//! atmosphere's own sky on the desktop, which is brighter than the scene's
+//! light, and black once the sun is down.
 //!
 //! **One small texture.** The CPU makes a 64 × 32 table of the clear sky
 //! ([`SkyTable`], relative to the sun) for every 0.25° of the sun and every
@@ -22,6 +24,9 @@
 //! are added over it, and writes no depth. A view without a tonemapping pass
 //! (8 bits: WebGL 2) maps and dithers it in the shader.
 
+use std::path::{Path, PathBuf};
+
+use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::image::ImageSampler;
@@ -39,10 +44,12 @@ use ocw_sky::radiance::{self, COLUMNS, ROWS, SkyBuild, SkyKey, SkyTable};
 
 use crate::RideView;
 use crate::camera::FollowCamera;
-use crate::sky::{AirFog, AtmosphereSupport, SkyMode, SkySettings};
+use crate::sky::{AirFog, AtmosphereSupport, ExposureState, SkyMode, SkySettings};
 use crate::texture_patch::{TexturePatch, TexturePatchPlugin, TexturePatches};
 use crate::weather::SceneLight;
 use crate::weather::clouds::{DOME_RADIUS_M, dome_mesh};
+use crate::wet::HORIZON;
+use crate::world_globals::WorldGlobals;
 
 /// Drawn first of everything transparent: behind the Milky Way (420 km).
 const SORT_BIAS: f32 = -1_000_000.0;
@@ -123,6 +130,10 @@ impl Material for SkyDomeMaterial {
     }
 }
 
+/// The shader of Bevy's sky pass (`embedded://`), replaced by
+/// `render_sky.wesl`: no bright line along the land's edge.
+const BEVY_SKY_SHADER: &str = "bevy_pbr/atmosphere/render_sky.wesl";
+
 /// Marks the sky dome.
 #[derive(Component)]
 pub struct SkyDome;
@@ -201,6 +212,18 @@ pub struct SkyDomeState {
     material: Option<(Handle<SkyDomeMaterial>, Handle<Image>)>,
 }
 
+/// Puts `render_sky.wesl` in the place of Bevy's own, which is read when the
+/// renderer starts (after Bevy's plugins, before the app runs).
+fn replace_bevys_sky_shader(app: &App) {
+    if let Some(r) = app.world().get_resource::<EmbeddedAssetRegistry>() {
+        r.insert_asset(
+            PathBuf::from(file!()).with_file_name("render_sky.wesl"),
+            Path::new(BEVY_SKY_SHADER),
+            include_bytes!("render_sky.wesl"),
+        );
+    }
+}
+
 pub struct SkyDomePlugin;
 
 impl Plugin for SkyDomePlugin {
@@ -211,7 +234,12 @@ impl Plugin for SkyDomePlugin {
         }
         app.add_plugins(MaterialPlugin::<SkyDomeMaterial>::default())
             .init_resource::<SkyDomeState>()
-            .add_systems(Update, update.after(crate::sky::apply_sky));
+            .init_resource::<DrawnSky>()
+            .add_systems(
+                Update,
+                (update, share_colours).chain().after(crate::sky::apply_sky),
+            );
+        replace_bevys_sky_shader(app);
     }
 }
 
@@ -239,6 +267,91 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How much of the night's floor (the light model's colour) the sky has at a
+/// sun elevation (°): 0 by day … 1 at night.
+pub fn night_share(sun_el_deg: f64) -> f32 {
+    smoothstep(NIGHT_DEG.0, NIGHT_DEG.1, sun_el_deg as f32)
+}
+
+/// The drawn sky's colours for what stands beside it or mirrors it, where
+/// the dome is drawn over Bevy's atmosphere (the desktop): the haze over the
+/// land at a low sun ([`crate::sky`]) and the water ([`WorldGlobals`]). `None`
+/// elsewhere: the light model's horizon stands in for the sky.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct DrawnSky(pub Option<SkyColours>);
+
+/// Colours of the drawn sky (linear, as displayed), without the haze of the
+/// far land at its horizon and without the sun's disc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyColours {
+    /// Low over the horizon, away from the sun …
+    pub away: Vec3,
+    /// … and below it: the haze over the land.
+    pub sun: Vec3,
+    /// The same two higher up, over the hills ([`MIRROR_DEG`]): what the water
+    /// mirrors at a flat angle.
+    pub mirror_away: Vec3,
+    pub mirror_sun: Vec3,
+    /// High up.
+    pub high: Vec3,
+    /// The unit vector towards the sun across the ground (x, z).
+    pub towards: Vec2,
+}
+
+/// The elevations (°) of [`SkyColours`]' colours. The water's: at the flattest
+/// angles it mirrors the hills and trees, so not the sky just over the
+/// horizon, which is yellow at sunset while the sky over the hills is not.
+const LOW_DEG: f32 = 5.0;
+const MIRROR_DEG: f32 = 15.0;
+const HIGH_DEG: f32 = 60.0;
+
+/// The colours of the sky as drawn with `u` at the camera's `ev100`.
+pub fn colours(u: &SkyDomeUniform, table: &SkyTable, ev100: f32) -> SkyColours {
+    let u = SkyDomeUniform {
+        land: Vec4::ZERO,
+        glow: Vec4::ZERO,
+        ..*u
+    };
+    let sun = Vec2::new(u.sun.x, u.sun.z).normalize_or(Vec2::NEG_Y);
+    let at = |across: Vec2, el_deg: f32| {
+        let (s, c) = el_deg.to_radians().sin_cos();
+        shown_at(&u, table, Vec3::new(across.x * c, s, across.y * c), ev100)
+    };
+    // All but the sun's side: a little nearer to it than opposite.
+    let away = Vec2::from_angle(2.0).rotate(sun);
+    SkyColours {
+        away: at(away, LOW_DEG),
+        sun: at(sun, LOW_DEG),
+        mirror_away: at(away, MIRROR_DEG),
+        mirror_sun: at(sun, MIRROR_DEG),
+        high: at(sun.perp(), HIGH_DEG),
+        towards: sun,
+    }
+}
+
+/// How much the haze over the land takes the drawn sky's horizon colour, by
+/// the sun's elevation (°): all of it at sunset and in the dusk, none by day
+/// and at night (there the two fit as they are).
+pub fn horizon_fit(sun_el_deg: f64) -> f32 {
+    let el = sun_el_deg as f32;
+    smoothstep(-10.0, -6.0, el) * (1.0 - smoothstep(4.0, 12.0, el))
+}
+
+/// [`DrawnSky`] for the water.
+fn share_colours(sky: Res<DrawnSky>, globals: Option<ResMut<WorldGlobals>>) {
+    let Some(mut g) = globals else { return };
+    let want = sky.0.map_or([Vec4::ZERO; 3], |s| {
+        [
+            (s.mirror_away * HORIZON).extend(1.0),
+            (s.mirror_sun * HORIZON).extend(s.towards.x),
+            s.high.extend(s.towards.y),
+        ]
+    });
+    if [g.sky_away, g.sky_sun, g.sky_high] != want {
+        [g.sky_away, g.sky_sun, g.sky_high] = want;
+    }
+}
+
 /// What the dome's uniform is made of.
 #[derive(Debug, Clone, Copy)]
 pub struct DomeLight<'a> {
@@ -254,6 +367,17 @@ pub struct DomeLight<'a> {
     /// The fog's glow towards the sun ([`ocw_sky::haze::Haze::glow`]).
     pub glow: Vec3,
     pub clouds: Option<ocw_weather::light::CloudLight>,
+    /// The moonlit sky ([`moonlit`]), over Bevy's atmosphere only.
+    pub moon: Vec3,
+}
+
+/// The clear sky's light in the moonlight (linear, as displayed at the
+/// camera's `ev100`): the sky's mean colour for a sun where the moon is, the
+/// same in every direction.
+pub fn moonlit(moon: &ocw_sky::night::Moonlight, moon_el_deg: f64, ev100: f32) -> Vec3 {
+    let exposure = 2f32.powf(-ev100) / 1.2;
+    Vec3::from(radiance::mean_colour(moon_el_deg, 0.0))
+        * (moon.lux_space * radiance::level(moon_el_deg) * exposure)
 }
 
 /// The uniform for the light now.
@@ -262,7 +386,7 @@ pub fn uniform(l: &DomeLight) -> SkyDomeUniform {
     let (grey, direct) = l.clouds.map_or((0.0, 1.0), |c| (c.grey, c.direct));
     // Between heaps the sky is blue; a deck leaves none.
     let grey = grey * grey;
-    let night = smoothstep(NIGHT_DEG.0, NIGHT_DEG.1, el as f32);
+    let night = night_share(el);
     let disc = DISC * direct * ocw_sky::light::sun_visible(el) as f32;
     SkyDomeUniform {
         sun: l
@@ -271,7 +395,7 @@ pub fn uniform(l: &DomeLight) -> SkyDomeUniform {
         grey: l.haze.extend(grey),
         land: l.land.extend(LAND_SHARE),
         glow: l.glow.extend(ocw_sky::haze::GLOW_EXPONENT),
-        night: (l.haze * night).extend(0.0),
+        night: ((l.haze + l.moon * direct) * night).extend(0.0),
         disc: (Vec3::from(l.light.sun_rgb) * disc).extend(0.0),
     }
 }
@@ -302,9 +426,10 @@ fn update(
     mut commands: Commands,
     view: Option<Res<RideView>>,
     settings: Res<SkySettings>,
-    support: Res<AtmosphereSupport>,
     scene: Option<Res<SceneLight>>,
     air: Option<Res<AirFog>>,
+    (support, exposure): (Res<AtmosphereSupport>, Res<ExposureState>),
+    mut drawn: ResMut<DrawnSky>,
     time: Res<Time>,
     mut state: ResMut<SkyDomeState>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -317,7 +442,7 @@ fn update(
     let sky = view
         .as_ref()
         .and_then(|v| v.sky.as_ref())
-        .filter(|_| settings.dome && !(settings.mode == SkyMode::Atmosphere && support.0));
+        .filter(|_| settings.dome);
     let camera = cameras.iter().next();
     for (mut t, mut vis) in &mut domes {
         vis.set_if_neq(if sky.is_some() {
@@ -332,6 +457,7 @@ fn update(
         }
     }
     let (Some(view), Some(sky), Some(scene)) = (view.as_deref(), sky, scene) else {
+        drawn.set_if_neq(DrawnSky(None));
         return;
     };
     let sun = &sky.sky.sun;
@@ -343,6 +469,16 @@ fn update(
     let changed = state.fade.step(key, time.delta_secs(), PIECES);
     let el = stepped(sun.elevation_deg);
     let haze = scene.fog;
+    let over_atmosphere = settings.mode == SkyMode::Atmosphere && support.0;
+    let moon = &sky.sky.moon;
+    let moon = match exposure.0 {
+        Some(ev) if over_atmosphere => {
+            let el = stepped(moon.elevation_deg);
+            let light = ocw_sky::night::moonlight(el, moon.phase_angle_deg.round());
+            moonlit(&light, el, ev)
+        }
+        _ => Vec3::ZERO,
+    };
     let u = uniform(&DomeLight {
         light: &sky.sky.light,
         sun_el_deg: el,
@@ -356,7 +492,17 @@ fn update(
             .and_then(|a| a.0)
             .map_or(Vec3::ZERO, |a| Vec3::from(a.haze.glow)),
         clouds: weather.map(ocw_weather::light::cloud_light),
+        moon,
     });
+    drawn.set_if_neq(DrawnSky(
+        state
+            .fade
+            .table
+            .as_ref()
+            .zip(exposure.0)
+            .filter(|_| over_atmosphere)
+            .map(|(table, ev)| colours(&u, table, ev)),
+    ));
     let Some((material, image)) = state.material.clone() else {
         let image = images.add(table_image(state.fade.bytes()));
         let material = materials.add(SkyDomeMaterial {

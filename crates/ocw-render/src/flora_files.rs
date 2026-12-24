@@ -308,6 +308,9 @@ pub fn draw(
         let mat = &model.materials[p.material];
         let tint = if mat.name == crown_slot(sp) {
             crown
+        } else if mat.name == "bark" {
+            // (Today's colour, not the file's, like the crown.)
+            bark_colour(sp)
         } else {
             [mat.color[0], mat.color[1], mat.color[2]]
         };
@@ -317,7 +320,8 @@ pub fn draw(
             m.positions.push(pos.to_array());
             m.normals.push((rot * Vec3::from(p.normals[v])).to_array());
             let uv = p.uvs.get(v).copied().unwrap_or([pos.y - at.base.y, 0.0]);
-            m.uvs.push([uv[0] * s, uv[1]]);
+            // (No bark: the files' wood is drawn plain.)
+            m.uvs.push([uv[0] * s, 0.0]);
             let c = p
                 .colors
                 .get(v)

@@ -48,7 +48,8 @@ use std::sync::Arc;
 use super::GridBlock;
 use super::cut::{BlockGraph, CUT_POINT};
 use crate::graph::{RoadGraph, VertexId};
-use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts, StoredRule};
+use crate::junction::records::{NO_NAME, Names};
+use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts};
 
 /// How the protocol names a part's vertices and edges (spec 4.7.4 *The
 /// browser's lean grid ride*, 4.7.5 E1): by vertex key for `OCWBLK03`
@@ -160,7 +161,10 @@ pub struct PartStats {
 /// A part of a zone's graph, grown block by block (see the module).
 #[derive(Debug, Clone, Default)]
 pub struct GraphPart {
-    graph: RoadGraph,
+    /// Shared with the ride's package and network ([`Self::graph`]): one
+    /// copy while nothing changes. A block added or dropped copies it once
+    /// (the ride keeps the graph it is on until the new network is there).
+    graph: Arc<RoadGraph>,
     numbering: WireNumbering,
     /// `OCWBLK02`: whole vertices owned by a loaded block (their every
     /// edge is here).
@@ -239,6 +243,14 @@ impl GraphPart {
         &self.numbering
     }
 
+    /// The part's edge with the stable id `id` (keyed), and where it starts
+    /// and ends (x, z).
+    pub fn edge_ends(&self, id: crate::graph::EdgeId) -> Option<[[f64; 2]; 2]> {
+        let e = &self.graph.edges[*self.edge_by_id.get(&id.0)? as usize];
+        let at = |v: VertexId| self.graph.vertices.get(v.0 as usize).copied();
+        Some([at(e.from)?, at(e.to)?])
+    }
+
     /// Whether the part's blocks are keyed (`OCWBLK03`).
     pub fn is_keyed(&self) -> bool {
         self.numbering.keyed
@@ -278,8 +290,16 @@ impl GraphPart {
             // The network tells a block's cut from the edge of the built
             // world by it (spec 4.7.5 E5).
             self.numbering.frontier = self.frontier().into_iter().map(|v| v.0).collect();
+            self.mark_boundary();
         }
         Ok(added)
+    }
+
+    /// The graph's boundary vertices: the blocks' own and the frontier.
+    fn mark_boundary(&mut self) {
+        let mut b = self.boundary.clone();
+        b.extend(self.frontier());
+        Arc::make_mut(&mut self.graph).boundary_vertices = b;
     }
 
     fn add_block(
@@ -413,6 +433,31 @@ impl GraphPart {
         if self.blocks.is_empty() {
             self.numbering.keyed = true;
         }
+        // Room for exactly what is new: grown by pushing, the lists end up
+        // to twice as long as they are full, for the whole ride (spec 10G
+        // *Where a phone's memory goes*).
+        {
+            let new_v = (k.keys.iter())
+                .filter(|&key| {
+                    !self.numbering.key_of.contains_key(key)
+                        && !self.retired_vertices.contains_key(key)
+                })
+                .count();
+            let new_e = (g.edges.iter())
+                .filter(|e| {
+                    !self.edge_by_id.contains_key(&e.id.0)
+                        && !self.retired_edges.contains_key(&e.id.0)
+                })
+                .count();
+            let graph = Arc::make_mut(&mut self.graph);
+            graph.vertices.reserve_exact(new_v);
+            graph.edges.reserve_exact(new_e);
+            self.numbering.keys.reserve_exact(new_v);
+            self.degree.reserve_exact(new_v);
+            self.have.reserve_exact(new_v);
+            self.vertex_refs.reserve_exact(new_v);
+            self.edge_refs.reserve_exact(new_e);
+        }
         let mut held = Held::default();
         let mut local = Vec::with_capacity(n);
         for lv in 0..n {
@@ -423,12 +468,12 @@ impl GraphPart {
                     let v = match self.retired_vertices.remove(&key) {
                         // Back in its old slot (spec 4.7.5 E2).
                         Some(v) => {
-                            self.graph.vertices[v as usize] = g.vertices[lv];
+                            Arc::make_mut(&mut self.graph).vertices[v as usize] = g.vertices[lv];
                             v
                         }
                         None => {
                             let v = self.graph.vertices.len() as u32;
-                            self.graph.vertices.push(g.vertices[lv]);
+                            Arc::make_mut(&mut self.graph).vertices.push(g.vertices[lv]);
                             self.numbering.keys.push(key);
                             self.degree.push(0);
                             self.have.push(0);
@@ -468,11 +513,11 @@ impl GraphPart {
             }
             let i = match self.retired_edges.remove(&e.id.0) {
                 Some(i) => {
-                    self.graph.edges[i as usize] = edge;
+                    Arc::make_mut(&mut self.graph).edges[i as usize] = edge;
                     i
                 }
                 None => {
-                    self.graph.edges.push(edge);
+                    Arc::make_mut(&mut self.graph).edges.push(edge);
                     self.edge_refs.push(0);
                     (self.graph.edges.len() - 1) as u32
                 }
@@ -524,7 +569,7 @@ impl GraphPart {
             if *r > 0 {
                 continue;
             }
-            let e = &mut self.graph.edges[i as usize];
+            let e = &mut Arc::make_mut(&mut self.graph).edges[i as usize];
             let (f, t) = (e.from, e.to);
             let id = e.id;
             *e = crate::graph::Edge::tombstone(id, sink);
@@ -555,6 +600,7 @@ impl GraphPart {
         self.junctions.retain(|r| r.block != *b);
         self.generation += 1;
         self.dropped += 1;
+        self.mark_boundary();
         Ok(true)
     }
 
@@ -565,7 +611,7 @@ impl GraphPart {
             return VertexId(v);
         }
         let v = self.graph.vertices.len() as u32;
-        self.graph.vertices.push([0.0, 0.0]);
+        Arc::make_mut(&mut self.graph).vertices.push([0.0, 0.0]);
         self.numbering.keys.push(0);
         self.degree.push(0);
         self.have.push(0);
@@ -630,7 +676,7 @@ impl GraphPart {
             return VertexId(v);
         }
         let v = self.graph.vertices.len() as u32;
-        self.graph.vertices.push(at);
+        Arc::make_mut(&mut self.graph).vertices.push(at);
         self.numbering.vertices.push(w);
         self.numbering.vertex_of.insert(w, v);
         VertexId(v)
@@ -638,7 +684,7 @@ impl GraphPart {
 
     fn push_edge(&mut self, w: u32, e: crate::graph::Edge) {
         let n = self.graph.edges.len() as u32;
-        self.graph.edges.push(e);
+        Arc::make_mut(&mut self.graph).edges.push(e);
         self.numbering.edges.push(w);
         self.numbering.edge_of.insert(w, n);
     }
@@ -663,11 +709,8 @@ impl GraphPart {
 
     /// The part's graph: its vertices and edges in local numbering, the
     /// blocks' boundary vertices and the frontier as boundary vertices.
-    pub fn graph(&self) -> RoadGraph {
-        let mut g = self.graph.clone();
-        g.boundary_vertices = self.boundary.clone();
-        g.boundary_vertices.extend(self.frontier());
-        g
+    pub fn graph(&self) -> Arc<RoadGraph> {
+        self.graph.clone()
     }
 
     /// The blocks' stored junction rules, places and mini-roundabouts
@@ -689,11 +732,8 @@ impl GraphPart {
             });
         }
         let n = &self.numbering;
-        let mut rules: Vec<(u32, StoredRule)> = Vec::new();
-        let mut places = Vec::new();
+        let mut index: Option<JunctionIndex> = None;
         let mut minis: Vec<u32> = Vec::new();
-        let mut flags = None;
-        let mut any_index = false;
         let mut any_minis = false;
         for rec in &self.junctions {
             let j = &rec.data;
@@ -712,32 +752,53 @@ impl GraphPart {
                 }
             };
             if let Some(ix) = &j.index {
-                any_index = true;
-                flags.get_or_insert(ix.flags);
-                let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
-                rules.extend(r);
-                places.extend(p);
+                // The block's records as they are, with the part's names
+                // beside them (spec 10G *Where a phone's memory goes*).
+                let names = rec.tables.as_ref().map(|(keys, ids)| {
+                    Arc::new(Names {
+                        vertices: (0..keys.len() as u32)
+                            .map(|w| fv(w).unwrap_or(NO_NAME))
+                            .collect(),
+                        edges: (0..ids.len() as u32)
+                            .map(|w| fe(w, None).unwrap_or(NO_NAME))
+                            .collect(),
+                    })
+                });
+                let renamed =
+                    names.and_then(|n| Some((ix.rules.renamed(&n)?, ix.places.renamed(&n)?)));
+                let (rules, places) = renamed.unwrap_or_else(|| {
+                    let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
+                    (r.into(), p.into())
+                });
+                match index.as_mut() {
+                    Some(i) => {
+                        i.rules.append(rules);
+                        i.places.append(places);
+                    }
+                    None => {
+                        index = Some(JunctionIndex {
+                            flags: ix.flags,
+                            fingerprint,
+                            vertex_count: g.vertices.len() as u32,
+                            rules,
+                            places,
+                        });
+                    }
+                }
             }
             if let Some(m) = &j.mini_roundabouts {
                 any_minis = true;
                 minis.extend(m.vertices.iter().filter_map(|&w| fv(w)));
             }
         }
-        rules.sort_by_key(|r| r.0);
-        rules.dedup_by_key(|r| r.0);
+        if let Some(i) = index.as_mut() {
+            i.rules.sort(true);
+        }
         minis.sort_unstable();
         minis.dedup();
         let count = g.vertices.len() as u32;
         Some(JunctionData {
-            index: any_index.then(|| {
-                Arc::new(JunctionIndex {
-                    flags: flags.unwrap_or(0),
-                    fingerprint,
-                    vertex_count: count,
-                    rules,
-                    places,
-                })
-            }),
+            index: index.map(Arc::new),
             strip_edges: None,
             mini_roundabouts: any_minis.then_some(MiniRoundabouts {
                 vertex_count: count,
