@@ -251,6 +251,8 @@ stage_roads() {
 # The highest NN of the versions BASE-pNN published by this run (-1: none).
 last_published() {
   local n
+  # BASE is only set in publish-each mode; without it nothing is published.
+  [ -n "${BASE:-}" ] || { echo -1; return 0; }
   n=$(sed -n "s/^$BASE-p\([0-9][0-9]*\)\$/\1/p" "$RUN/state/published.txt" 2>/dev/null | sort -n | tail -1 || true)
   if [ -n "$n" ]; then echo $((10#$n)); else echo -1; fi
 }
