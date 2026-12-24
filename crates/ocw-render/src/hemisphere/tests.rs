@@ -124,7 +124,7 @@ fn dusk_is_even() {
 
 /// The measured colour of the ground around a place's first point, as the
 /// tiles' colour maps give it: the ground and the crowns over it.
-fn ground_at(m: &LightMap, p: &ocw_world::light::places::Place) -> Ground {
+pub(crate) fn ground_at(m: &LightMap, p: &ocw_world::light::places::Place) -> Ground {
     let at = p.rows[0].at;
     let (mut mean, mut trees, mut n) = (Vec3::ZERO, 0.0, 0.0);
     for k in -14..=14 {
@@ -321,7 +321,10 @@ fn the_shader_follows_the_twin() {
     assert!(s.contains(&format!("const OWN_SHADE: f32 = {OWN_SHADE};")));
     assert!(s.contains("return mix(below, world.sky_light.rgb, 0.5 * n.y + 0.5);"));
     assert!(s.contains("world.ground_light.rgb + world.ground_sun.rgb * sun * own_shade"));
-    assert!(s.contains("lit_in_sun(pbr, v, sky_light(pbr.N, v))"));
+    assert!(s.contains("var light = sky_light(n, sun);"));
+    assert!(
+        s.contains("lit_in_sun(pbr, v, ambient(p, normalize(pbr.world_normal), pbr.N, v, 1.0))")
+    );
     assert!(s.contains("input.diffuse_occlusion = input.diffuse_occlusion * light;"));
     // Wet surfaces change the light the hook gave them, not the flat one.
     let wet = include_str!("../wet.wesl");

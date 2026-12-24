@@ -61,6 +61,7 @@ pub mod junction_mesh;
 pub mod late;
 pub mod lazy_houses;
 pub mod lazy_scan;
+pub mod light_grid;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
@@ -654,6 +655,8 @@ impl Plugin for OcwRenderPlugins {
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.
         app.add_plugins(world_globals::WorldGlobalsPlugin);
+        // The light around the rider they all read (4.6.6).
+        app.add_plugins(light_grid::LightGridPlugin);
         // What the app holds (`perf memory`, the world-switch tests).
         app.add_plugins(memory::MemoryPlugin);
         app.add_plugins(upload_pace::UploadPacePlugin);

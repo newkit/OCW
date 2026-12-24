@@ -345,7 +345,10 @@ pub(crate) fn apply_sky(
         Option<ResMut<AirFog>>,
         Option<Res<crate::sky_dome::DrawnSky>>,
     ),
-    mut hemisphere: ResMut<crate::hemisphere::HemisphereLight>,
+    (mut hemisphere, feed): (
+        ResMut<crate::hemisphere::HemisphereLight>,
+        Option<ResMut<crate::light_grid::Feed>>,
+    ),
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
         return;
@@ -569,6 +572,21 @@ pub(crate) fn apply_sky(
         });
         if hemisphere.sources != want {
             hemisphere.sources = want;
+        }
+        // The same for the light grid, which finds the shade of a tunnel
+        // by itself and is too slow for a heap's shadow or a flash.
+        if let (Some(mut feed), Some(s)) = (feed, want) {
+            let want = crate::light_grid::Feed {
+                towards: key.towards,
+                key: crate::light_grid::white(key_lux * cl.map_or(1.0, |c| c.direct), key_rgb),
+                sky: sky_rgb * ambient_now,
+                overcast: grey,
+                flat: flat * ambient_now,
+                floor: s.floor,
+            };
+            if *feed != want {
+                *feed = want;
+            }
         }
     }
     if let Some(scene) = scene.as_deref_mut() {

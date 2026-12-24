@@ -32,8 +32,9 @@
 //! pipeline or draw call more, and a rider in the workshop, whose camera has
 //! an ambient light of its own, keeps the workshop's light.
 //!
-//! [`Sources`] is the one place the sky's and the ground's light come in:
-//! the sky model (L1) or the light grid (GI3) can fill it instead.
+//! [`Sources`] is the one place the sky's and the ground's light come in.
+//! Near the rider the light grid ([`crate::light_grid`]) takes its place,
+//! where it is on.
 //!
 //! `light.hemisphere off` is the flat light of before, for comparisons.
 
@@ -577,4 +578,4 @@ pub(crate) fn register(app: &mut App) {
 
 #[cfg(test)]
 #[path = "hemisphere/tests.rs"]
-mod tests;
+pub(crate) mod tests;
