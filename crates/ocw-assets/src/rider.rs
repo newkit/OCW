@@ -1098,6 +1098,13 @@ pub const VARIANTS: &[Variant] = &[
         ocw_core::glasses::SLOT,
         &[opt::GLASSES_PAIRS[6]],
     ),
+    // The self-tinting lens (4C): no node of its own – the renderer tints
+    // the lens of whatever glasses are worn.
+    var(
+        ocw_core::glasses::SELF_TINTING_MODEL,
+        ocw_core::glasses::LENS_SLOT,
+        &[],
+    ),
 ];
 
 /// The kit variant `id`.
@@ -1118,8 +1125,8 @@ pub fn base_nodes(slot: &str) -> &'static [&'static str] {
 }
 
 /// The kit slots of the variants.
-pub const KIT_SLOTS: [&str; 8] = [
-    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses",
+pub const KIT_SLOTS: [&str; 9] = [
+    "jersey", "shorts", "socks", "shoes", "gloves", "helmet", "cap", "glasses", "lens",
 ];
 
 /// Every optional node: shown only when the look chooses it.
@@ -3399,7 +3406,9 @@ mod tests {
         }
         for v in VARIANTS {
             assert!(KIT_SLOTS.contains(&v.slot), "{}", v.id);
-            assert!(!v.nodes.is_empty(), "{}", v.id);
+            // (The self-tinting lens tints the glasses worn: no node.)
+            let nodeless = v.slot == ocw_core::glasses::LENS_SLOT;
+            assert_eq!(v.nodes.is_empty(), nodeless, "{}", v.id);
             assert_eq!(variant(v.id), Some(v));
         }
         let base = base_visible();

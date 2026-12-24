@@ -622,6 +622,7 @@ impl Plugin for WorkshopPlugin {
                     open_close,
                     sync_bikes,
                     sync_rider,
+                    cycle_lens,
                     sync_helmet_hook,
                     draw_ui,
                 )
@@ -2404,6 +2405,23 @@ pub struct RiderShow {
     pub on_stand: bool,
     /// Turned about the vertical (rad).
     pub yaw: f32,
+    /// The self-tinting lens goes from clear to dark and back (its page in
+    /// the dressing room, 4C); else it is as light as indoors.
+    pub lens_cycle: bool,
+}
+
+/// The self-tinting lens in the workshop: nearly clear, as indoors.
+pub const ROOM_TINT: f32 = 0.12;
+
+/// Its way from clear to dark and back on its page in the dressing room,
+/// quicker than outside (s).
+pub const TINT_CYCLE_S: f32 = 7.0;
+
+/// The self-tinting lens `t` s into its show: clear and dark for a moment
+/// each, the change between them.
+pub fn cycled_tint(t: f32) -> f32 {
+    let x = 0.5 - 0.7 * (t / TINT_CYCLE_S * std::f32::consts::TAU).cos();
+    x.clamp(0.0, 1.0)
 }
 
 /// Cadence of *Try on the bike* (rpm): slow pedalling.
@@ -2604,6 +2622,7 @@ pub(crate) fn spawn_rider_model(
     layer: RenderLayers,
     scale: f32,
     pose: Option<&ocw_assets::pose::Pose>,
+    tint: gear::LensTint,
     meshes: &mut Assets<Mesh>,
     mesh_cache: &mut HashMap<usize, NodeMeshes>,
     materials: &mut Assets<GearMaterial>,
@@ -2614,6 +2633,9 @@ pub(crate) fn spawn_rider_model(
     let mut colours = crate::riders::avatar_colours(ocw_core::RiderId(0), true, Some(look));
     colours.kit.name = crate::riders::kit_name(Some(look), name);
     colours.gloved_tips = ocw_assets::rider::hand::covers_fingertips(kit);
+    // Indoors (4C): the lenses mirror the room.
+    colours.open_sky = 0.0;
+    colours.self_tint = crate::lens::worn(kit).then_some(tint);
     let hands_shown = pose.map_or([ocw_assets::rider::hand::HandShape::Relaxed; 2], |p| {
         p.hand_shapes
     });
@@ -2692,17 +2714,68 @@ pub(crate) fn spawn_rider_model(
             let m = &rider_model.materials[*mat];
             let material =
                 part_material(mat_cache, materials, &m.name, &node.name, m.color, &colours);
-            commands.spawn((
+            let mut part = commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform::from_translation(shift).with_scale(girth),
                 ChildOf(e),
                 layer.clone(),
             ));
+            if colours.self_tint.is_some() && gear::is_lens(&m.name, &node.name) {
+                part.insert(crate::lens::GlassesLens {
+                    avatar: root,
+                    slot: m.name.clone(),
+                    node: node.name.clone(),
+                    model_color: m.color,
+                });
+            }
         }
         nodes[i] = e;
     }
+    commands
+        .entity(root)
+        .insert(crate::lens::LensColours(colours));
     (root, nodes)
+}
+
+/// The self-tinting lens of the rider at the mirror ([`cycled_tint`]).
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+fn cycle_lens(
+    view: Res<WorkshopView>,
+    time: Res<Time>,
+    scene: Res<Scene>,
+    riders: Query<&crate::lens::LensColours>,
+    mut lenses: Query<(&crate::lens::GlassesLens, &mut MeshMaterial3d<GearMaterial>)>,
+    mut assets: ResMut<Assets<GearMaterial>>,
+    mut materials: Local<crate::lens::LensMaterials>,
+    mut since: Local<Option<f32>>,
+) {
+    let cycle = view.open && view.rider.as_ref().is_some_and(|r| r.lens_cycle);
+    if !cycle && since.is_none() {
+        return;
+    }
+    let level = if cycle {
+        let t = since.map_or(0.0, |t| t + time.delta_secs());
+        *since = Some(t);
+        cycled_tint(t)
+    } else {
+        *since = None;
+        ROOM_TINT
+    };
+    let Some(root) = scene.rider.as_ref().map(|r| r.root) else {
+        return;
+    };
+    let Ok(colours) = riders.get(root) else {
+        return;
+    };
+    let mut c = colours.0;
+    c.self_tint = Some(gear::LensTint::Level(level));
+    for (lens, mut m) in lenses.iter_mut().filter(|(l, _)| l.avatar == root) {
+        let h = materials.get(&mut assets, lens, &c);
+        if m.0 != h {
+            m.0 = h;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
@@ -2787,6 +2860,7 @@ fn sync_rider(
             layer(),
             body.scale,
             None,
+            gear::LensTint::Level(ROOM_TINT),
             &mut meshes,
             mesh_cache,
             &mut materials,

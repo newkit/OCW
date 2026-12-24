@@ -171,7 +171,8 @@ pub fn product_of(slot: Slot) -> Option<Product> {
         | Slot::Gloves
         | Slot::Helmet
         | Slot::Cap
-        | Slot::Glasses => Some(Product::Kit),
+        | Slot::Glasses
+        | Slot::Lens => Some(Product::Kit),
         _ => None,
     }
 }

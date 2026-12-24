@@ -1403,6 +1403,13 @@ pub(crate) fn follow(
         let local = root.affine().inverse().transform_point3(at);
         Some(rider.transform_point(local))
     });
+    // A close-up stays at the face (or the hand) in a tunnel too: its eye is
+    // inside the tube already, so neither the tunnel camera nor the terrain
+    // over the tube moves it.
+    let close_in_tunnel = head_now.is_some() && in_tunnel;
+    if head_now.is_some() {
+        tilt.tunnel = 0.0;
+    }
     let (eye, target) = match (close_up, head_now) {
         (Some(shot), Some(head)) => {
             let (fov, aspect) = projections
@@ -1469,7 +1476,9 @@ pub(crate) fn follow(
         0.0
     };
     let wanted = cam.translation;
-    cam.translation = place_eye_moving_in(wanted, rider_head, &solid, weight);
+    if !close_in_tunnel {
+        cam.translation = place_eye_moving_in(wanted, rider_head, &solid, weight);
+    }
     let drone = link
         .drone
         .as_deref()
@@ -1484,7 +1493,7 @@ pub(crate) fn follow(
     });
     link.set(shown, lift);
     let mut target = target;
-    if let Some(g) = ground.as_deref() {
+    if let Some(g) = ground.as_deref().filter(|_| !close_in_tunnel) {
         // The look-ahead point stays above the ground too, but not so far
         // above the rider that the rider leaves the picture.
         if let Some(h) = (g.0)(f64::from(target.x), f64::from(target.z)) {
@@ -2061,7 +2070,7 @@ mod tests {
                 99.7
             })
         };
-        let run = |distance: f64| {
+        let run = |distance: f64, close: bool| {
             let mut view = RideView::new(route.clone());
             view.riders.push(crate::RiderView {
                 id: RiderId(1),
@@ -2096,6 +2105,23 @@ mod tests {
                 .init_resource::<CameraObstacles>()
                 .init_resource::<CameraFocus>()
                 .add_systems(Update, follow);
+            if close {
+                app.insert_resource(CloseUp(Some(CloseUpShot::FRONT)));
+                let at = GlobalTransform::from_xyz(0.0, 0.0, 0.0);
+                let avatar = crate::riders::Avatar {
+                    id: RiderId(1),
+                    is_local: true,
+                };
+                let root = app.world_mut().spawn((avatar, at)).id();
+                app.world_mut().spawn((
+                    RiderHead {
+                        root,
+                        rider: RiderId(1),
+                        local: true,
+                    },
+                    GlobalTransform::from_xyz(0.0, 1.5, 0.0),
+                ));
+            }
             let cam = app
                 .world_mut()
                 .spawn((Transform::from_xyz(1e4, 0.0, 1e4), FollowCamera))
@@ -2103,6 +2129,16 @@ mod tests {
             app.update();
             *app.world().get::<Transform>(cam).unwrap()
         };
+        // A close-up of the face stays at the face, under the hill as
+        // outside it (S2: the self-tinting lens in a tunnel).
+        let (deep, open) = (run(1000.0, true), run(500.0, true));
+        assert!(deep.translation.y < 100.0 + TUBE_WALL_M as f32, "{deep:?}");
+        assert!(
+            (deep.translation - Vec3::X * 500.0).distance(open.translation) < 0.05,
+            "{deep:?} {open:?}"
+        );
+        assert!(deep.forward().x < -0.5, "looks back at the face");
+        let run = |distance: f64| run(distance, false);
         let inside = run(1000.0);
         let p = inside.translation;
         assert!(

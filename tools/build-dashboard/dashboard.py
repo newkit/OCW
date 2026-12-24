@@ -62,7 +62,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.31.0"
+VERSION = "1.32.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -385,6 +385,7 @@ echo @@nproc; nproc 2>/dev/null || getconf _NPROCESSORS_ONLN
 echo @@loadavg; cat /proc/loadavg
 echo @@uptime; cat /proc/uptime
 echo @@meminfo; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+echo @@psimem; cat /proc/pressure/memory 2>/dev/null
 echo @@df; df -Pk "$HOME" | tail -n 1
 echo @@dfsrc; df -Pk @SRC@ 2>/dev/null | tail -n 1
 echo @@dftmp; df -Pk -t tmpfs /tmp 2>/dev/null | tail -n 1
@@ -612,12 +613,39 @@ def parse_disks_posix(df: list, dfsrc: list) -> dict:
 
 def parse_tmpfs(lines: list) -> dict:
     """`df -Pk -t tmpfs /tmp`: tmp_pct when /tmp is RAM-backed (the janitor's
-    scratch rule runs at once above 50 %); nothing when it is a disk."""
+    scratch rule runs at once above 50 %) and tmp_used (bytes of memory it
+    takes); nothing when it is a disk."""
     for l in lines:
         f = l.split()
         if len(f) >= 6 and f[1].isdigit() and f[2].isdigit() and int(f[1]) > 0:
-            return {"tmp_pct": round(100.0 * int(f[2]) / int(f[1]), 1)}
+            return {"tmp_pct": round(100.0 * int(f[2]) / int(f[1]), 1), "tmp_used": int(f[2]) * 1024}
     return {}
+
+
+def parse_pressure(lines: list) -> dict:
+    """/proc/pressure/memory: mem_pressure, the share (%) of the last 10 s in
+    which every busy task was stalled on memory (`full avg10`)."""
+    for l in lines:
+        m = re.match(r"full avg10=([\d.]+)", l)
+        if m:
+            return {"mem_pressure": float(m.group(1))}
+    return {}
+
+
+TMP_WARN_BYTES = 5 * 1024 ** 3   # files in a tmpfs /tmp take memory
+SWAP_WARN_FREE_PCT = 10          # less free swap: nearly full (as remote.sh's mem_swap_min_pct)
+
+
+def memory_notes(m: dict) -> list:
+    """The card's memory warnings of a machine (spec 11.2 *Memory guard*).
+    Sizes only, never file names: the files may be the user's own."""
+    out = []
+    if (m.get("tmp_used") or 0) > TMP_WARN_BYTES:
+        out.append("/tmp is in memory and holds %s" % fmt_bytes(m["tmp_used"]))
+    st, su = m.get("swap_total") or 0, m.get("swap_used") or 0
+    if st >= 1024 ** 3 and st - su < st * SWAP_WARN_FREE_PCT / 100:
+        out.append("swap nearly full (%s of %s)" % (fmt_bytes(su), fmt_bytes(st)))
+    return out
 
 
 def posix_script(script: str, repo_path: str) -> str:
@@ -765,9 +793,11 @@ def parse_marker(text):
     # Run class (remote.sh, spec 11.2 *Faster merges*): merge, long or normal;
     # hold "merge": a long run waiting until the machine's merge check is over.
     kind = m.get("kind") if m.get("kind") in ("merge", "long", "normal") else None
-    hold = "merge" if m.get("hold") == "merge" else None
+    # hold "memory": waiting until the machine has room, the reason in "why".
+    hold = m.get("hold") if m.get("hold") in ("merge", "memory") else None
     return {"pid": m["pid"], "start": int(m["start"]), "since": since, "state": state, "slot": slot, "slots": slots,
             "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold,
+            "why": s("why") if hold == "memory" else None,
             "task_label": (" ".join(s("label").split())[:160] or None) if s("label") else None}
 
 
@@ -872,7 +902,7 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
     queued = [dict({"checkout": m["label"], "command": m.get("command"), "since": m["start"],
-                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)},
+                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold", "why") if m.get(k)},
                     **({"label": m["task_label"]} if m.get("task_label") else {}))
               for m in markers if m["state"] == "waiting"]
     for w in extra_waiting:
@@ -1217,6 +1247,8 @@ def parse_linux(text: str, machine_repo: str = "~/src/OCW", slots: int = OS_DEFA
     out.update(parse_df(s.get("df", [])))
     out.update(parse_disks_posix(s.get("df", []), s.get("dfsrc", [])))
     out.update(parse_tmpfs(s.get("dftmp", [])))
+    out.update(parse_pressure(s.get("psimem", [])))
+    out["memory_notes"] = memory_notes(out)
     out["cpu_busy"] = parse_cpu_busy(s.get("stat", []) + s.get("stat2", []))
     procs = parse_ps(s.get("ps", []))
     cwd = parse_cwd_linux(s.get("cwd", []))
@@ -1850,6 +1882,7 @@ def format_text(status: dict) -> str:
         lines.append("%-14s %-7s online  %s" % (m["name"], m["os"], ", ".join(parts)))
         if setting:
             lines.append("  " + setting)
+        lines += ["  memory: %s" % n for n in m.get("memory_notes") or []]
         bl = battery.text_line(m.get("battery"), status.get("generated_at") or time.time())
         if bl:
             lines.append(bl)
@@ -1859,9 +1892,10 @@ def format_text(status: dict) -> str:
             lines.append("  slots: %d used of %d%s, %d waiting" % (
                 q["used"], q["total"], (" (" + held + ")") if held else "", q["waiting"]))
             for w in q.get("queued") or []:
-                lines.append("  queue: [%s]%s %s  (waiting %s)" % (
+                lines.append("  queue: [%s]%s %s  (waiting %s%s)" % (
                     w["checkout"], " (%s)" % w["model"] if w.get("model") else "",
-                    w.get("command") or "(command unknown)", fmt_dur(w.get("elapsed"))))
+                    w.get("command") or "(command unknown)", fmt_dur(w.get("elapsed")),
+                    ", short of memory: %s" % (w.get("why") or "?") if w.get("hold") == "memory" else ""))
                 if w.get("description"):
                     lines.append("         %s" % w["description"])
         k = m.get("kiosk")

@@ -25,16 +25,34 @@ pub const LENS: &str = "lens";
 pub const DARK: &str = "helmet_detail";
 
 /// A lens surface round the head's axis: an ellipse with the half-axes
-/// `rx` (side) and `rz` (front), leaning in towards the cheeks and the
-/// brow.
+/// `rx` (side) and `rz` (front) `back` m behind the usual place, leaning
+/// in towards the cheeks and the brow.
 #[derive(Clone, Copy)]
 struct Surface {
     skull: Vec3,
     rx: f32,
     rz: f32,
+    /// Moved back towards the face (m).
+    back: f32,
+    /// The radius of the lens' vertical curve (m), for its shading.
+    dome: f32,
 }
 
+/// The usual vertical curve of a shield (m): a sport lens is part of a
+/// torus.
+const DOME: f32 = 0.11;
+
 impl Surface {
+    fn new(skull: Vec3, rx: f32, rz: f32) -> Self {
+        Self {
+            skull,
+            rx,
+            rz,
+            back: 0.0,
+            dome: DOME,
+        }
+    }
+
     /// The point at `deg` (to the rider's side, 0 the middle) and height
     /// `y`, and the direction out of the head there.
     fn at(&self, deg: f32, y: f32) -> (Vec3, Vec3) {
@@ -46,42 +64,116 @@ impl Surface {
         };
         let r = 1.0 / ((s / self.rx).powi(2) + (c / self.rz).powi(2)).sqrt() - lean;
         let out = Vec3::new(s, 0.0, -c);
-        (self.skull + Vec3::new(0.0, y, -0.012) + out * r, out)
+        let axis = self.skull + Vec3::new(0.0, y, -0.012 + self.back);
+        (axis + out * r, out)
+    }
+
+    /// The point at `deg` and `y` with the lens' normal there: the curve
+    /// round the head and the vertical one, so a lens of few triangles is
+    /// lit and mirrors like a curved one.
+    fn shaded(&self, deg: f32, y: f32) -> (Vec3, Vec3) {
+        let (at, _) = self.at(deg, y);
+        let (s, c) = deg.to_radians().sin_cos();
+        let n = Vec3::new(s / self.rx.powi(2), 0.0, -c / self.rz.powi(2)).normalize();
+        (at, n + Vec3::Y * (y / self.dome))
     }
 }
 
-/// A lens' outline: the columns (degrees) with their upper and lower
-/// edge (m from the skull's centre).
-type Outline = Vec<(f32, f32, f32)>;
+/// An edge of a lens: points (degrees, height from the skull's centre in
+/// m) from the rider's left to the right.
+type Edge = Vec<(f32, f32)>;
 
-/// `half` (columns from the middle outwards) mirrored to both sides.
-fn mirrored(half: &[(f32, f32, f32)]) -> Outline {
-    half.iter()
+/// Metres round the lens per degree (at 0.1 m from the axis).
+const M_PER_DEG: f32 = 0.0018;
+
+/// The round curve along `ctrl` (from the middle, or an end, outwards),
+/// its corners cut three times (Chaikin).
+fn cut_corners(ctrl: &[(f32, f32)]) -> Edge {
+    let mut c = ctrl.to_vec();
+    for _ in 0..3 {
+        let mut next = vec![c[0]];
+        for w in c.windows(2) {
+            let mix = |k: f32| {
+                (
+                    w[0].0 + (w[1].0 - w[0].0) * k,
+                    w[0].1 + (w[1].1 - w[0].1) * k,
+                )
+            };
+            next.extend([mix(0.25), mix(0.75)]);
+        }
+        next.push(c[c.len() - 1]);
+        c = next;
+    }
+    c
+}
+
+/// The `n` points of `curve` that follow it best: the ends, then always
+/// the point farthest from the line so far – many in a corner, few along
+/// a straight edge.
+fn thinned(curve: &[(f32, f32)], n: usize) -> Edge {
+    let m = |p: (f32, f32)| glam::Vec2::new(p.0 * M_PER_DEG, p.1);
+    let mut keep = vec![0, curve.len() - 1];
+    while keep.len() < n {
+        let far = keep
+            .windows(2)
+            .flat_map(|w| {
+                let (a, b) = (m(curve[w[0]]), m(curve[w[1]]));
+                let dir = (b - a).normalize_or_zero();
+                ((w[0] + 1)..w[1]).map(move |i| (i, (m(curve[i]) - a).perp_dot(dir).abs()))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, _)) = far else { break };
+        let at = keep.partition_point(|k| *k < i);
+        keep.insert(at, i);
+    }
+    keep.into_iter().map(|i| curve[i]).collect()
+}
+
+/// The edge of a shield round the curve along `half` (its corners from
+/// the middle to the rider's right end) with `n` points a side beside the
+/// middle one, the same on both sides.
+fn mirrored(half: &[(f32, f32)], n: usize) -> Edge {
+    // Level through the middle: the first corner's mirror is cut too.
+    let mut ctrl = vec![(-half[0].0.max(half[1].0 * 0.5), half[0].1)];
+    ctrl.push((half[1].0 * 0.5, half[0].1));
+    ctrl.extend(&half[1..]);
+    let curve: Edge = std::iter::once((0.0, half[0].1))
+        .chain(cut_corners(&ctrl).into_iter().filter(|p| p.0 > 0.01))
+        .collect();
+    let right = thinned(&curve, n + 1);
+    right
+        .iter()
+        .skip(1)
         .rev()
-        .filter(|c| c.0 > 0.0)
-        .map(|&(d, t, b)| (-d, t, b))
-        .chain(half.iter().copied())
+        .map(|&(d, y)| (-d, y))
+        .chain(right.iter().copied())
         .collect()
 }
 
-/// The lens' front between the outline's edges.
-fn lens(p: &mut Parts, s: &Surface, o: &Outline) {
-    const ROWS: usize = 3;
-    let n = o.len();
-    let mut verts = Vec::new();
-    for row in 0..ROWS {
-        let k = row as f32 / (ROWS - 1) as f32;
-        verts.extend(o.iter().map(|&(d, t, b)| s.at(d, t + (b - t) * k).0));
-    }
+/// The lens' front between its `top` and `bottom` edge: one band of
+/// triangles, each edge with its own points.
+fn lens(p: &mut Parts, s: &Surface, top: &Edge, bottom: &Edge) {
+    let verts: Vec<(Vec3, Vec3)> = top
+        .iter()
+        .chain(bottom)
+        .map(|&(d, y)| s.shaded(d, y))
+        .collect();
+    let (nt, nb) = (top.len(), bottom.len());
+    let (mut i, mut k) = (0, 0);
     let mut tris = Vec::new();
-    for row in 0..ROWS - 1 {
-        for k in 0..n - 1 {
-            let a = (row * n + k) as u32;
-            let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
-            tris.extend([[a, b, c], [b, d, c]]);
+    while i + 1 < nt || k + 1 < nb {
+        let (a, b) = (i as u32, (nt + k) as u32);
+        // The edge whose next point is the nearer one goes on.
+        let up = k + 1 == nb || (i + 1 < nt && top[i + 1].0 <= bottom[k + 1].0);
+        if up {
+            tris.push([a, a + 1, b]);
+            i += 1;
+        } else {
+            tris.push([a, b + 1, b]);
+            k += 1;
         }
     }
-    p.slot(LENS).add_smooth(&verts, &tris);
+    p.slot(LENS).add_shaded(&verts, &tris);
 }
 
 /// A flat bar along `path` (point, outward direction, half height),
@@ -123,22 +215,55 @@ fn bar_to(
     p.slot(slot).loft(&rings, 3, closed, start, end);
 }
 
-/// The points of the outline's upper (`top`) or lower edge, `down` m
-/// below it, as a bar `high` m high (half).
-fn edge(s: &Surface, o: &Outline, top: bool, down: f32, high: f32) -> Vec<(Vec3, Vec3, f32)> {
-    o.iter()
-        .map(|&(d, t, b)| {
-            let (at, out) = s.at(d, if top { t } else { b } - down);
+/// The points of an edge as a bar `high` m high (half).
+fn along(s: &Surface, e: &Edge, high: f32) -> Vec<(Vec3, Vec3, f32)> {
+    e.iter()
+        .map(|&(d, y)| {
+            let (at, out) = s.at(d, y);
             (at, out, high)
         })
         .collect()
 }
 
-/// The rim round the whole outline.
-fn rim(p: &mut Parts, s: &Surface, o: &Outline, top: f32, bottom: f32, thick: f32) {
-    let mut path = edge(s, o, true, 0.0, top);
-    path.extend(edge(s, o, false, 0.0, bottom).into_iter().rev());
+/// The rim round the whole lens.
+fn rim(p: &mut Parts, s: &Surface, top: &Edge, bottom: &Edge, high: f32, thick: f32) {
+    let mut path = along(s, top, high);
+    path.extend(along(s, bottom, high).into_iter().rev());
     bar(p, FRAME, &path, thick, true);
+}
+
+/// A closed rim round a single lens of the outline `path` with its middle
+/// at `mid`: the flat front and the outer side, `high` (half) wide and
+/// `thick` deep. (Its inner side lies on the lens.)
+fn band(p: &mut Parts, path: &[(Vec3, Vec3)], mid: Vec3, high: f32, thick: f32) {
+    let n = path.len() as u32;
+    let mut verts = Vec::new();
+    for &(at, out) in path {
+        let away = (at - mid) - out * (at - mid).dot(out);
+        let away = away.normalize();
+        verts.extend([
+            at - away * high + out * thick * 0.7,
+            at + away * high + out * thick * 0.7,
+            at + away * high * 0.6 - out * thick,
+        ]);
+    }
+    // The way round the lens decides which side is out.
+    let turn = (path[1].0 - path[0].0)
+        .cross(path[0].0 - mid)
+        .dot(path[0].1);
+    let mut tris = Vec::new();
+    for i in 0..n {
+        let (a, b) = (3 * i, 3 * ((i + 1) % n));
+        for [x, y] in [[0, 1], [1, 2]] {
+            tris.extend([[a + x, b + x, a + y], [a + y, b + x, b + y]]);
+        }
+    }
+    if turn < 0.0 {
+        for t in &mut tris {
+            t.swap(1, 2);
+        }
+    }
+    p.slot(FRAME).add_smooth(&verts, &tris);
 }
 
 /// Both temples from the lens' outer edge (`deg`, `y`) back over the
@@ -189,43 +314,62 @@ fn vents(p: &mut Parts, s: &Surface, deg: (f32, f32), y: (f32, f32), lift: f32) 
 
 /// The full-frame shield: one tall lens with a rim all round.
 fn shield_full(p: &mut Parts, skull: Vec3) {
-    let s = Surface {
-        skull,
-        rx: 0.092,
-        rz: 0.104,
-    };
-    let o = mirrored(&[
-        (0.0, 0.0235, -0.0045),
-        (5.5, 0.0244, -0.0135),
-        (12.0, 0.0250, -0.0270),
-        (24.0, 0.0250, -0.0295),
-        (40.0, 0.0232, -0.0240),
-        (52.0, 0.0200, -0.0050),
-    ]);
-    lens(p, &s, &o);
-    rim(p, &s, &o, 0.0021, 0.0019, 0.0013);
+    let s = Surface::new(skull, 0.092, 0.104);
+    let top = mirrored(
+        &[
+            (0.0, 0.0235),
+            (16.0, 0.0252),
+            (38.0, 0.0242),
+            (52.0, 0.0195),
+        ],
+        4,
+    );
+    let bottom = mirrored(
+        &[
+            (0.0, -0.0040),
+            (5.0, -0.0065),
+            (10.5, -0.0265),
+            (17.0, -0.0315),
+            (32.0, -0.0295),
+            (46.0, -0.0235),
+            (52.0, -0.0110),
+            (52.0, 0.0040),
+        ],
+        8,
+    );
+    lens(p, &s, &top, &bottom);
+    rim(p, &s, &top, &bottom, 0.0020, 0.0013);
     temples(p, &s, 52.0, 0.0125, 0.0030, 0.0021, false);
 }
 
 /// The half-frame shield: a brow bar with vents, the wide lens free
-/// below it with angular lower corners.
+/// below it, pulled down to the cheeks.
 fn shield_half(p: &mut Parts, skull: Vec3) {
-    let s = Surface {
-        skull,
-        rx: 0.092,
-        rz: 0.104,
-    };
-    let o = mirrored(&[
-        (0.0, 0.0215, -0.0040),
-        (5.0, 0.0225, -0.0125),
-        (10.0, 0.0240, -0.0265),
-        (18.0, 0.0250, -0.0315),
-        (30.0, 0.0250, -0.0300),
-        (42.0, 0.0235, -0.0265),
-        (52.0, 0.0205, -0.0010),
-    ]);
-    lens(p, &s, &o);
-    bar(p, FRAME, &edge(&s, &o, true, 0.0, 0.0025), 0.0015, false);
+    let s = Surface::new(skull, 0.092, 0.104);
+    let top = mirrored(
+        &[
+            (0.0, 0.0215),
+            (14.0, 0.0250),
+            (34.0, 0.0252),
+            (52.0, 0.0205),
+        ],
+        5,
+    );
+    let bottom = mirrored(
+        &[
+            (0.0, -0.0035),
+            (4.5, -0.0060),
+            (9.0, -0.0270),
+            (16.0, -0.0335),
+            (30.0, -0.0310),
+            (45.0, -0.0280),
+            (51.0, -0.0120),
+            (52.0, 0.0050),
+        ],
+        13,
+    );
+    lens(p, &s, &top, &bottom);
+    bar(p, FRAME, &along(&s, &top, 0.0025), 0.0015, false);
     vents(p, &s, (22.0, 32.0), (0.0205, 0.0185), 0.0006);
     pads(p, &s, -0.006);
     temples(p, &s, 52.0, 0.0165, 0.0026, 0.0018, true);
@@ -234,34 +378,39 @@ fn shield_half(p: &mut Parts, skull: Vec3) {
 /// The rimless shield: a sweeping lens without any rim, the thin temples
 /// clipped to it, a small nose piece.
 fn shield_rimless(p: &mut Parts, skull: Vec3) {
-    let s = Surface {
-        skull,
-        rx: 0.093,
-        rz: 0.105,
-    };
-    let o = mirrored(&[
-        (0.0, 0.0235, -0.0030),
-        (5.0, 0.0250, -0.0120),
-        (9.0, 0.0260, -0.0245),
-        (13.0, 0.0265, -0.0318),
-        (18.5, 0.0268, -0.0338),
-        (25.0, 0.0266, -0.0322),
-        (33.0, 0.0256, -0.0265),
-        (41.0, 0.0238, -0.0180),
-        (48.0, 0.0210, -0.0070),
-        (53.0, 0.0175, 0.0050),
-    ]);
-    lens(p, &s, &o);
+    let s = Surface::new(skull, 0.093, 0.105);
+    let top = mirrored(
+        &[
+            (0.0, 0.0235),
+            (10.0, 0.0262),
+            (24.0, 0.0272),
+            (42.0, 0.0245),
+            (53.0, 0.0185),
+        ],
+        9,
+    );
+    let bottom = mirrored(
+        &[
+            (0.0, -0.0025),
+            (4.0, -0.0045),
+            (8.5, -0.0245),
+            (15.0, -0.0350),
+            (24.0, -0.0335),
+            (38.0, -0.0225),
+            (49.0, -0.0090),
+            (53.0, -0.0005),
+            (53.0, 0.0100),
+        ],
+        18,
+    );
+    lens(p, &s, &top, &bottom);
     // The nose piece along the notch.
-    let nose: Vec<(Vec3, Vec3, f32)> = [(-8.0, -0.0180), (-4.5, -0.0095), (0.0, -0.0025)]
-        .into_iter()
-        .chain([(4.5, -0.0095), (8.0, -0.0180)])
-        .map(|(d, y)| {
-            let (at, out) = s.at(d, y);
-            (at, out, 0.0013)
-        })
+    let nose: Edge = bottom
+        .iter()
+        .copied()
+        .filter(|(d, y)| d.abs() < 9.0 && *y > -0.021)
         .collect();
-    bar(p, FRAME, &nose, 0.0014, false);
+    bar(p, FRAME, &along(&s, &nose, 0.0013), 0.0014, false);
     vents(p, &s, (12.0, 20.0), (0.0225, 0.0210), 0.0005);
     vents(p, &s, (44.0, 48.5), (-0.0010, -0.0040), 0.0005);
     // The clips the temples hold the lens with.
@@ -277,51 +426,67 @@ fn shield_rimless(p: &mut Parts, skull: Vec3) {
 
 /// Twin lenses under a slim upper frame with a bridge, open below.
 fn twin_half(p: &mut Parts, skull: Vec3) {
-    let s = Surface {
-        skull,
-        rx: 0.090,
-        rz: 0.103,
-    };
-    let right: Outline = vec![
-        (6.0, 0.0190, 0.0035),
-        (9.5, 0.0208, -0.0110),
-        (15.0, 0.0222, -0.0185),
-        (23.0, 0.0227, -0.0205),
-        (32.0, 0.0222, -0.0185),
-        (42.0, 0.0203, -0.0110),
-        (51.0, 0.0165, 0.0035),
-    ];
-    let left: Outline = right.iter().rev().map(|&(d, t, b)| (-d, t, b)).collect();
-    lens(p, &s, &left);
-    lens(p, &s, &right);
-    let mut brow = edge(&s, &left, true, 0.0, 0.0017);
+    let s = Surface::new(skull, 0.090, 0.103);
+    let top = thinned(
+        &cut_corners(&[
+            (6.0, 0.0185),
+            (14.0, 0.0225),
+            (32.0, 0.0230),
+            (51.0, 0.0165),
+        ]),
+        6,
+    );
+    let bottom = thinned(
+        &cut_corners(&[
+            (6.0, 0.0060),
+            (6.5, -0.0060),
+            (11.5, -0.0205),
+            (24.0, -0.0225),
+            (39.0, -0.0185),
+            (49.0, -0.0050),
+            (51.0, 0.0060),
+        ]),
+        13,
+    );
+    let flip = |e: &Edge| -> Edge { e.iter().rev().map(|&(d, y)| (-d, y)).collect() };
+    let left = flip(&top);
+    lens(p, &s, &left, &flip(&bottom));
+    lens(p, &s, &top, &bottom);
+    let mut brow = along(&s, &left, 0.0017);
     let (at, out) = s.at(0.0, 0.0165);
     brow.push((at, out, 0.0021));
-    brow.extend(edge(&s, &right, true, 0.0, 0.0017));
+    brow.extend(along(&s, &top, 0.0017));
     bar(p, FRAME, &brow, 0.0014, false);
     pads(p, &s, 0.0);
     temples(p, &s, 51.0, 0.0150, 0.0022, 0.0019, true);
 }
 
-/// The retro shield: a big, flat, almost rectangular lens under a thick
-/// straight brow, broad flat temples.
+/// The retro shield: a big, flat, almost rectangular lens with round
+/// lower corners under a thick straight brow, broad flat temples.
 fn retro(p: &mut Parts, skull: Vec3) {
     let s = Surface {
-        skull,
-        rx: 0.150,
-        rz: 0.104,
+        back: 0.003,
+        dome: 0.12,
+        ..Surface::new(skull, 0.150, 0.104)
     };
-    let o = mirrored(&[
-        (0.0, 0.0215, -0.0040),
-        (5.0, 0.0215, -0.0130),
-        (10.0, 0.0215, -0.0290),
-        (18.0, 0.0215, -0.0345),
-        (28.0, 0.0215, -0.0345),
-        (36.0, 0.0215, -0.0335),
-        (38.5, 0.0215, -0.0290),
-    ]);
-    lens(p, &s, &o);
-    bar(p, FRAME, &edge(&s, &o, true, 0.0, 0.0050), 0.0021, false);
+    let top: Edge = [-38.5, -30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0, 38.5]
+        .map(|d| (d, 0.0215))
+        .to_vec();
+    let bottom = mirrored(
+        &[
+            (0.0, -0.0035),
+            (4.5, -0.0060),
+            (9.0, -0.0290),
+            (15.0, -0.0350),
+            (26.0, -0.0352),
+            (38.5, -0.0350),
+            (38.5, -0.0130),
+            (38.5, 0.0000),
+        ],
+        12,
+    );
+    lens(p, &s, &top, &bottom);
+    bar(p, FRAME, &along(&s, &top, 0.0050), 0.0021, false);
     vents(p, &s, (12.0, 20.0), (0.0230, 0.0205), 0.0028);
     vents(p, &s, (24.0, 32.0), (0.0230, 0.0205), 0.0028);
     pads(p, &s, -0.006);
@@ -329,47 +494,42 @@ fn retro(p: &mut Parts, skull: Vec3) {
 }
 
 /// Casual sunglasses: two rounded lenses in a thick plastic frame with
-/// little wrap, wide temples.
+/// little wrap, close to the face, wide temples.
 fn casual(p: &mut Parts, skull: Vec3) {
     let s = Surface {
-        skull,
-        rx: 0.170,
-        rz: 0.1035,
+        back: 0.0135,
+        ..Surface::new(skull, 0.150, 0.1035)
     };
-    // One lens: its middle and the outline round it (degrees, m).
-    const ROUND: [(f32, f32); 11] = [
-        (0.0, 0.0198),
-        (8.0, 0.0200),
-        (13.4, 0.0165),
-        (14.0, 0.0065),
-        (12.2, -0.0070),
-        (7.0, -0.0170),
-        (0.0, -0.0198),
-        (-7.0, -0.0170),
-        (-11.4, -0.0070),
-        (-12.8, 0.0060),
-        (-10.2, 0.0178),
-    ];
-    let (mid, y) = (18.2, 0.0025);
+    // One lens: its middle and the outline round it (degrees, m): wider
+    // above than below, one point every 1/16 turn.
+    const POINTS: usize = 16;
+    let (mid, y) = (18.2, 0.0020);
     for side in [-1.0f32, 1.0] {
-        let outline: Vec<(Vec3, Vec3, f32)> = ROUND
-            .iter()
-            .map(|&(d, h)| {
-                let (at, out) = s.at(side * (mid + d), y + h);
-                (at, out, 0.0024)
+        let outline: Vec<(Vec3, Vec3)> = (0..POINTS)
+            .map(|k| {
+                let a = (k as f32 + 0.5) / POINTS as f32 * std::f32::consts::TAU;
+                // A squarish round (a superellipse), narrower below and
+                // towards the nose.
+                let round = |v: f32| v.signum() * v.abs().powf(0.78);
+                let (c, h) = (round(a.sin()), round(a.cos()));
+                let wide = if c < 0.0 { 11.6 } else { 13.6 } - 1.4 * (0.5 - 0.5 * h);
+                s.at(side * (mid + c * wide), y + h * 0.0195)
             })
             .collect();
-        let mut fan = vec![s.at(side * mid, y).0];
-        fan.extend(outline.iter().map(|q| q.0));
-        let n = ROUND.len() as u32;
+        let (centre, front) = s.at(side * mid, y);
+        // Each lens is a dome of its own.
+        let normal = |q: Vec3| front + (q - centre) / 0.09;
+        let mut fan = vec![(centre, front)];
+        fan.extend(outline.iter().map(|q| (q.0, normal(q.0))));
+        let n = POINTS as u32;
         let tris: Vec<[u32; 3]> = (0..n)
             .map(|k| {
                 let (a, b) = (1 + k, 1 + (k + 1) % n);
                 if side > 0.0 { [0, a, b] } else { [0, b, a] }
             })
             .collect();
-        p.slot(LENS).add_smooth(&fan, &tris);
-        bar(p, FRAME, &outline, 0.0018, true);
+        p.slot(LENS).add_shaded(&fan, &tris);
+        band(p, &outline, centre, 0.0024, 0.0018);
     }
     let bridge = [-6.0, 0.0, 6.0].map(|d| {
         let (at, out) = s.at(d, if d == 0.0 { 0.0135 } else { 0.0120 });
@@ -381,21 +541,22 @@ fn casual(p: &mut Parts, skull: Vec3) {
 
 /// The entry-level shield: a small, plain half frame with even temples.
 fn budget(p: &mut Parts, skull: Vec3) {
-    let s = Surface {
-        skull,
-        rx: 0.088,
-        rz: 0.102,
-    };
-    let o = mirrored(&[
-        (0.0, 0.0200, 0.0005),
-        (6.0, 0.0200, -0.0080),
-        (12.0, 0.0200, -0.0170),
-        (22.0, 0.0195, -0.0195),
-        (34.0, 0.0180, -0.0150),
-        (47.0, 0.0155, 0.0020),
-    ]);
-    lens(p, &s, &o);
-    bar(p, FRAME, &edge(&s, &o, true, 0.0, 0.0018), 0.0014, false);
+    let s = Surface::new(skull, 0.088, 0.102);
+    let top = mirrored(&[(0.0, 0.0200), (24.0, 0.0200), (47.0, 0.0155)], 4);
+    let bottom = mirrored(
+        &[
+            (0.0, 0.0005),
+            (5.0, -0.0015),
+            (9.5, -0.0165),
+            (17.0, -0.0205),
+            (30.0, -0.0195),
+            (43.0, -0.0100),
+            (47.0, 0.0050),
+        ],
+        10,
+    );
+    lens(p, &s, &top, &bottom);
+    bar(p, FRAME, &along(&s, &top, 0.0018), 0.0014, false);
     pads(p, &s, -0.002);
     temples(p, &s, 47.0, 0.0148, 0.0019, 0.0019, false);
 }
@@ -455,7 +616,7 @@ mod tests {
             // 130 to 162 mm wide with the temples, in front of the eyes,
             // the ends over the ears.
             assert!((0.065..0.082).contains(&hi.x), "{}: {hi}", pair.kind);
-            assert!((-0.122..-0.105).contains(&lo.z), "{}: {lo}", pair.kind);
+            assert!((-0.122..-0.100).contains(&lo.z), "{}: {lo}", pair.kind);
             assert!((-0.01..0.0).contains(&hi.z), "{}: {hi}", pair.kind);
         }
     }

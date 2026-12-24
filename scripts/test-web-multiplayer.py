@@ -83,6 +83,10 @@ def free_udp_port():
         return s.getsockname()[1]
 
 
+# A relay's longest life beyond the ride: loading, the desktop's start and end.
+RELAY_MAX_S = 3600
+
+
 class Proc:
     """A child process whose output is collected line by line."""
 
@@ -337,7 +341,15 @@ def main():
                "browser": web_browser.describe(a.chromium)}
     lines = []
     procs = []
-    server = bots = wt_bot = None
+    # A TERM (remote.sh's client ended, a `timeout`) unwinds through the
+    # `finally` below instead of leaving the children behind.
+    ended = []
+
+    def on_term(*_):
+        ended.append(True)
+        sys.exit(143)
+    signal.signal(signal.SIGTERM, on_term)
+    server = bots = wt_bot = desktop = None
     proc = cdp = profile = httpd = None
     log = open(base + ".log", "w")
     try:
@@ -361,6 +373,8 @@ def main():
                     os.path.join(a.bin, "ocw-bot"), "relay", "--listen", f"127.0.0.1:{port_in}",
                     "--upstream", f"127.0.0.1:{port_up}", "--profile", a.net_profile,
                     "--seed", str(seed), "--clock-offset", str(a.clock_offset),
+                    # Ends by itself in any case (even after a KILL of this script).
+                    "--seconds", str(RELAY_MAX_S + a.seconds),
                     "--stats-file", os.path.join(work, label + ".json")])
                 procs.append(relay)
                 if not relay.wait_for(r"ocw-bot relay: profile", 10):
@@ -382,7 +396,6 @@ def main():
                 "--name-prefix", "wt", "--index", str(a.riders), *follow])
             procs.append(wt_bot)
 
-        desktop = None
         if a.desktop:
             # Started now, it rides while the browser loads and rides; its
             # screenshot comes after DELAY s, its network numbers 5 s
@@ -508,6 +521,9 @@ def main():
             httpd.shutdown()
         if profile:
             shutil.rmtree(profile, ignore_errors=True)
+        if ended:  # no reports to wait for
+            for pr in procs:
+                pr.stop(timeout=3)
         if a.desktop and desktop is not None:
             try:
                 desktop.p.wait(timeout=a.seconds + 300)
@@ -524,6 +540,11 @@ def main():
                 except subprocess.TimeoutExpired:
                     pass
                 b.stop(signal.SIGKILL)
+        # Whatever still runs: the relays (they never end on their own –
+        # 44 of them were left on a build machine by 2026-12-24) and, after
+        # an early end, the rest.
+        for pr in procs:
+            pr.stop()
 
     # What the server saw.
     srv = {}

@@ -12,7 +12,7 @@
 //! closed by a blink (Q33 (b)) – one picture per view
 //! (`shape-<id>-<look>-<front|three-quarter|side>.png`); `… -- OUT_DIR
 //! glasses` the cycling glasses (4C), each on another face, with a road
-//! helmet and bare. Made-up looks only.
+//! helmet and bare; `… -- OUT_DIR fit` how far they are from the skin. Made-up looks only.
 
 use glam::Vec3;
 use ocw_assets::model::Model;
@@ -465,6 +465,63 @@ fn glasses(m: &Model, dir: &str) {
     }
 }
 
+/// How far each pair of the cycling glasses is from the skin (mm), the
+/// nearest over every face shape and both ends of its slider: the lens,
+/// the frame, and the lens in front of the pupils.
+fn fit(m: &Model) {
+    let skull = rider::skull_centre();
+    for p in &ocw_core::glasses::PAIRS {
+        let i = m.node(p.node).expect("the pair's node");
+        let w = m.world(i);
+        let mut worst = [(f32::MAX, Vec3::ZERO, 0); 2];
+        let mut pupil = (f32::MAX, 0.0f32);
+        for k in 0..2 * ocw_assets::faces::SHAPES {
+            let f = ocw_assets::faces::Face::of_end(k / 2, k % 2 == 1);
+            let mut eye = f32::MAX;
+            for prim in &m.nodes[i].primitives {
+                let slot = m.materials[prim.material].name.as_str();
+                if slot == ocw_assets::glasses::DARK {
+                    continue;
+                }
+                let is_lens = usize::from(slot != ocw_assets::glasses::LENS);
+                for t in prim.indices.chunks(3) {
+                    let [a, b, c] = [0, 1, 2]
+                        .map(|j| w.transform_point3(Vec3::from(prim.positions[t[j] as usize])));
+                    for u in 0..=6 {
+                        for v in 0..=(6 - u) {
+                            let q = a + (b - a) * (u as f32 / 6.0) + (c - a) * (v as f32 / 6.0);
+                            let over = f.over(q);
+                            let rel = q - skull;
+                            // (The temples lie along the head.)
+                            if rel.z < -0.05 && over < worst[is_lens].0 {
+                                worst[is_lens] = (over, rel, k);
+                            }
+                            let e = ocw_assets::faces::eye_centre(1) - skull;
+                            if is_lens == 0 && (rel.x - e.x.abs()).hypot(rel.y - e.y) < 0.003 {
+                                eye = eye.min(over);
+                            }
+                        }
+                    }
+                }
+            }
+            pupil = (pupil.0.min(eye), pupil.1.max(eye));
+        }
+        let mm = |v: Vec3| (v * 1e3).round();
+        println!(
+            "{}: lens {:.1} mm at {} (face {}), frame {:.1} mm at {} (face {}), before the pupil {:.1} to {:.1} mm",
+            p.kind,
+            worst[0].0 * 1e3,
+            mm(worst[0].1),
+            worst[0].2,
+            worst[1].0 * 1e3,
+            mm(worst[1].1),
+            worst[1].2,
+            pupil.0 * 1e3,
+            pupil.1 * 1e3
+        );
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     std::fs::create_dir_all(&dir).expect("the output folder");
@@ -484,6 +541,10 @@ fn main() {
     }
     if std::env::args().nth(2).as_deref() == Some("shapes") {
         shapes(&m, &dir);
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("fit") {
+        fit(&m);
         return;
     }
     if std::env::args().nth(2).as_deref() == Some("glasses") {

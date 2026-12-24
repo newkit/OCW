@@ -149,6 +149,16 @@ impl Shape {
             .extend(tris.iter().flat_map(|t| t.map(|i| base + i)));
     }
 
+    /// Shared vertices with the normals given (a curved surface shaded
+    /// finer than its triangles: the glasses' lenses).
+    pub fn add_shaded(&mut self, verts: &[(Vec3, Vec3)], tris: &[[u32; 3]]) {
+        let base = self.base();
+        self.positions.extend(verts.iter().map(|v| v.0));
+        self.normals
+            .extend(verts.iter().map(|v| v.1.normalize_or(Vec3::Y)));
+        self.indices.extend(tris.iter().flatten().map(|i| base + i));
+    }
+
     /// Adds triangles with one normal per face (vertices are duplicated).
     pub fn add_flat(&mut self, verts: &[Vec3], tris: &[[u32; 3]]) {
         for t in tris {

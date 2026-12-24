@@ -1415,6 +1415,16 @@ fits = ["road", "tt", "gravel", "mtb", "folding"]
 model = "stock"
 
 [[part]]
+id = "lens.fixed.base"
+slot = "lens"
+tier = "base"
+name = "Fixed lens (nine colours)"
+hearts = 0
+weight_g = 0
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "stock"
+
+[[part]]
 id = "jersey.thermal.mid"
 slot = "jersey"
 tier = "mid"
@@ -1728,4 +1738,19 @@ weight_g = 34
 fits = ["road", "tt", "gravel", "mtb", "folding"]
 model = "glasses-shield-full"
 sources = "apparel.glasses.shield-full"
+priced = 2026-12-24
+
+# The self-tinting lens (spec 4C): clear in the dark, dark in full sun, for
+# every pair of glasses; bought once. Its price is what the lens costs on
+# top of the same pair with a standard one.
+[[part]]
+id = "lens.self-tinting.mid"
+slot = "lens"
+tier = "mid"
+name = "Self-tinting lens"
+hearts = 30
+weight_g = 0
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "lens-self-tinting"
+sources = "apparel.lens.photochromic"
 priced = 2026-12-24

@@ -51,11 +51,14 @@ pub enum Slot {
     Cap,
     /// Cycling glasses (4C, `ocw_core::glasses`): looks only.
     Glasses,
+    /// The lens of the glasses (4C): the free fixed colours of the look
+    /// (`Character::lens`), or the self-tinting one: looks only.
+    Lens,
 }
 
 impl Slot {
     /// The kit slots (the character corner's paid slots), in list order.
-    pub const KIT: [Slot; 8] = [
+    pub const KIT: [Slot; 9] = [
         Slot::Jersey,
         Slot::Shorts,
         Slot::Socks,
@@ -64,6 +67,7 @@ impl Slot {
         Slot::Helmet,
         Slot::Cap,
         Slot::Glasses,
+        Slot::Lens,
     ];
 
     /// Every slot, in list order (LB / RB step through them in this order).
@@ -115,6 +119,7 @@ impl Slot {
             Self::Helmet => "helmet",
             Self::Cap => "cap",
             Self::Glasses => ocw_core::glasses::SLOT,
+            Self::Lens => ocw_core::glasses::LENS_SLOT,
         }
     }
 
@@ -146,6 +151,7 @@ impl Slot {
             Self::Helmet => "Helmet",
             Self::Cap => "Cap",
             Self::Glasses => "Glasses",
+            Self::Lens => "Lens",
         }
     }
 
@@ -877,6 +883,7 @@ pub const BRANDS: &[&str] = &[
     "Elicit",
     "Aspire",
     "Rydon",
+    "Radar EV",
     "Alba Optics",
     "Pit Viper",
     "Alpina",
@@ -998,11 +1005,13 @@ pub fn validate(cat: &Catalogue, sources: &Sources, today: (i32, u32, u32)) -> V
                 ));
             }
             // Comfort items have no effect (spec 4C).
-            if matches!(p.slot, Slot::Gloves | Slot::Cap | Slot::Glasses)
-                && (p.aero != 0 || p.efficiency != 0)
+            if matches!(
+                p.slot,
+                Slot::Gloves | Slot::Cap | Slot::Glasses | Slot::Lens
+            ) && (p.aero != 0 || p.efficiency != 0)
             {
                 err(format!(
-                    "{at}: gloves, caps and glasses are comfort items without effect classes"
+                    "{at}: gloves, caps, glasses and lenses are comfort items without effect classes"
                 ));
             }
             for c in &p.covers {
@@ -2080,6 +2089,7 @@ mod tests {
             ("glasses.shield-half.upper", 175),
             ("glasses.shield-rimless.upper", 185),
             ("glasses.shield-full.top", 196),
+            ("lens.self-tinting.mid", 30),
         ] {
             assert_eq!(price(id), Some(h), "{id}");
         }
@@ -2120,6 +2130,27 @@ mod tests {
                     assert!(brand_in(&r.brand).is_some() || r.brand == "Rose");
                 }
             }
+        }
+        // The self-tinting lens: one item for every pair, the median of
+        // five surcharges of the same pair with and without the lens.
+        use ocw_core::glasses::{LENS_BASE_PART, SELF_TINTING_MODEL, SELF_TINTING_PART};
+        let lenses = c.kit(Slot::Lens);
+        assert_eq!(
+            lenses.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            [LENS_BASE_PART, SELF_TINTING_PART]
+        );
+        let lens = lenses[1];
+        assert_eq!(lens.model, SELF_TINTING_MODEL);
+        assert_eq!((lens.rolling, lens.aero, lens.efficiency), (0, 0, 0));
+        assert_eq!(lens.weight_g, 0);
+        let src = s.get(lens.sources.as_deref().unwrap()).unwrap();
+        let mut eur: Vec<f64> = src.groups[0].refs.iter().map(|r| r.eur).collect();
+        eur.sort_by(f64::total_cmp);
+        assert_eq!(eur.len(), 5);
+        assert_eq!(f64::from(lens.hearts), eur[2].round());
+        for r in &src.groups[0].refs {
+            assert_eq!(r.url, None);
+            assert!(brand_in(&r.brand).is_some(), "{}", r.brand);
         }
         for word in ["http", "www.", ".com", ".de/"] {
             assert!(

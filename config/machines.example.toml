@@ -48,6 +48,32 @@ connect_timeout_s = 10
 # priority = "low"
 # The nice value of "low" / "background" (0-19; default 15 / 19).
 # nice = 15
+# Memory guard (spec 11.2 *Memory guard*; Linux): when a run may start and
+# how much memory it may take, so our jobs never push the machine into heavy
+# swapping. `scripts/remote.sh MACHINE memory CMD` prints what a run gets.
+# mem_start_min_gb   free memory (MemAvailable, GB) a run needs to start;
+#                    default a fifth of the machine's memory, 2 to 8; half
+#                    more while the swap is nearly full, once more per run
+#                    started in the last minute; 0 = no start condition.
+#                    Per call: OCW_REMOTE_MEM_MIN
+# mem_start_min_gb = 6
+# mem_swap_min_pct   free swap (%) below which the swap counts as nearly full
+#                    (default 10)
+# mem_swap_min_pct = 10
+# mem_pressure_max   no start while tasks were stalled on memory for more than
+#                    this share of the last 10 s (%; "full avg10" of
+#                    /proc/pressure/memory; default 10)
+# mem_pressure_max = 10
+# mem_wait_max_min   minutes a run waits for room before it ends with a
+#                    message (exit 75; default 60). Per call: OCW_REMOTE_MEM_WAIT
+# mem_wait_max_min = 60
+# job_mem_max_gb     ceiling of one job (GB, or "off"): passing it ends only
+#                    that job; default 80 % of the machine's memory; world
+#                    builds have none. Per call: OCW_REMOTE_MEM_MAX
+# job_mem_max_gb = 24
+# job_swap_max_gb    swap one job may use on top (GB, default 2, at most the
+#                    ceiling)
+# job_swap_max_gb = 2
 # sccache's cache size on the machine (SCCACHE_CACHE_SIZE, default 30G).
 # sccache_size = "30G"
 
@@ -82,6 +108,9 @@ connect_timeout_s = 10
 # priority       build priority: normal | low | background (optional, see
 #                [defaults]; default low on macOS, normal elsewhere)
 # nice           nice value of low / background (optional, 0-19; 15 / 19)
+# mem_start_min_gb, mem_swap_min_pct, mem_pressure_max, mem_wait_max_min,
+# job_mem_max_gb, job_swap_max_gb
+#                the memory guard (optional, Linux, see [defaults])
 # sccache_size   size of the shared compiler cache when sccache is installed
 #                there (`make deps-sccache`; optional, default "30G")
 # no_gpu         true = no GPU reachable (optional, default false): pick-machine.sh

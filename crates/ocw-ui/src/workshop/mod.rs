@@ -579,7 +579,11 @@ fn register_commands(app: &mut App) {
             // Free glasses chosen: a worn pair of cycling glasses comes off
             // (4C; it stays owned).
             if m.contains_id("glasses") {
-                take_off_glasses(world)?;
+                take_off(world, Slot::Glasses)?;
+            }
+            // And a fixed lens colour takes the self-tinting lens off.
+            if m.contains_id("lens") {
+                take_off(world, Slot::Lens)?;
             }
             if c == before {
                 return Ok(c.summary());
@@ -1290,11 +1294,11 @@ fn set_character(world: &mut World, c: ocw_core::Character) -> Result<(), String
     Ok(())
 }
 
-/// Takes off the worn cycling glasses (4C), if any: into the owned items,
-/// as `workshop.unequip glasses`; signed in through the account.
-fn take_off_glasses(world: &mut World) -> Result<(), String> {
+/// Takes off the worn item of kit `slot` (4C: the cycling glasses, the
+/// self-tinting lens), if any: into the owned items, as
+/// `workshop.unequip glasses`; signed in through the account.
+fn take_off(world: &mut World, slot: Slot) -> Result<(), String> {
     let (name, _) = rider(world);
-    let slot = Slot::Glasses;
     let bike = match world.resource::<WorkshopState>().wallet.get(&name) {
         Some(g) if g.kit.contains_key(slot.id()) => g.active.clone(),
         _ => return Ok(()),
@@ -2574,6 +2578,9 @@ fn write_view(
             name: rider.name.clone(),
             on_stand: scene.trying_on(),
             yaw: scene.dress.yaw,
+            // The self-tinting lens shows both its ends on its page.
+            lens_cycle: scene.picker.is_some()
+                && scene.dress.slot() == picker::MirrorSlot::Kit(Slot::Lens),
         }
     });
     let hint_ctx = if scene.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
@@ -2920,7 +2927,7 @@ fn picker_view(
             picker::colour_name(p.preview_paint().flatten()),
             "Paint is free (special designs come later).".into(),
         ],
-        (Slot::Glasses, Some(f)) => {
+        (Slot::Glasses | Slot::Lens, Some(f)) => {
             let mut d = picker::detail(cat(), f, equipped, None);
             if tt_visor(g) {
                 d.push(TT_VISOR.into());

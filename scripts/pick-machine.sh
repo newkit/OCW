@@ -36,6 +36,10 @@
 # low, the one with the most free space, with a warning (spec 11.2 *No new
 # jobs on a full disk*). An unknown value counts as room. -v prints the free
 # space and why a machine was skipped.
+# A machine short of memory right now (scripts/mem_room.py: remote.sh's start
+# condition on the dashboard's last numbers) is not picked while another
+# candidate has room; if all are short, the choice is as usual, with a warning
+# (the run then waits there; spec 11.2 *Memory guard*).
 # OCW_DASHBOARD_URL overrides the dashboard (default http://127.0.0.1:8765).
 verbose=0; long=0; heavy=0; noslow=0
 while :; do
@@ -49,7 +53,7 @@ while :; do
 done
 [ $# -eq 0 ] && set -- marge leela ct5000 ocw-ibg-build paris
 here=$(cd "$(dirname "$0")" && pwd)
-cands=""; heavyset=""
+cands=""; heavyset=""; memset=""
 for n in "$@"; do
   if [ $noslow = 1 ] && [ "$("$here/remote.sh" "$n" field slow_link 2>/dev/null)" = true ]; then
     [ $verbose = 1 ] && echo "$n: left out (slow link)" >&2
@@ -68,6 +72,7 @@ for n in "$@"; do
   fi
   cands="$cands $n"
   [ "$("$here/remote.sh" "$n" field heavy 2>/dev/null)" = true ] && heavyset="$heavyset $n"
+  memset="$memset $n=$("$here/remote.sh" "$n" field mem_start_min_gb 2>/dev/null),$("$here/remote.sh" "$n" field mem_swap_min_pct 2>/dev/null),$("$here/remote.sh" "$n" field mem_pressure_max 2>/dev/null)"
 done
 [ -z "$cands" ] && { echo "pick-machine: every candidate has a slow link or no GPU" >&2; exit 1; }
 set -- $cands
@@ -78,16 +83,22 @@ if [ -z "$status" ]; then
   echo "$1"
   exit 0
 fi
-printf '%s' "$status" | OCW_PICK_HEAVY="$heavyset" OCW_PICK_DIR="$here" PYTHONDONTWRITEBYTECODE=1 python3 -c '
+printf '%s' "$status" | OCW_PICK_HEAVY="$heavyset" OCW_PICK_MEM="$memset" OCW_PICK_DIR="$here" PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json, os, sys
 sys.path.insert(0, os.environ["OCW_PICK_DIR"])
-import disk_room
+import disk_room, mem_room
 verbose, long, heavy, names = sys.argv[1] == "1", sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4:]
 big = set(os.environ.get("OCW_PICK_HEAVY", "").split())
 d = json.load(sys.stdin)
 by = {m["name"]: m for m in d.get("machines", [])}
 usable = [n for n in names if (by.get(n) or {}).get("online") and by[n].get("enabled", True)]
 roomy, notes = disk_room.with_room(usable, by)
+rules = mem_room.settings(os.environ.get("OCW_PICK_MEM", ""))
+short = {n: mem_room.short(by[n], **rules.get(n, {})) for n in usable}
+if any(not short[n] for n in roomy):
+    roomy = [n for n in roomy if not short[n]]
+elif roomy:
+    print("pick-machine: every candidate is short of memory: the run waits there until there is room", file=sys.stderr)
 best = None
 for i, n in enumerate(names):
     m = by.get(n)
@@ -99,7 +110,7 @@ for i, n in enumerate(names):
     merge = len(q.get("merge") or [])
     jobs = int(q.get("used", 0)) + int(q.get("waiting", 0)) + merge
     if verbose:
-        skipped = "" if n in roomy else " – skipped: disk low (%s)" % disk_room.under()
+        skipped = "" if n in roomy else " – skipped: disk low (%s)" % disk_room.under() if disk_room.low(n, by) else " – skipped: " + str(short[n])
         print("%s: %s running, %s queued, %s slots%s, %s%s" % (n, q.get("used", 0), q.get("waiting", 0), q.get("total", m.get("slots")),
               ", merge check running" if merge else "", disk_room.gb(n, by), skipped), file=sys.stderr)
     if n not in roomy:
