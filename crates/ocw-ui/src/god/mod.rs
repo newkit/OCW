@@ -57,10 +57,10 @@ use touchpad::{Scroll, ScrollContext, TouchpadLook, TouchpadSense, WheelNote};
 pub const MENU_NAME: &str = "Unicorn mode";
 
 /// The keys line of the flight HUD.
-pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse, two fingers on a touchpad or A/D/W/X: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/W/X: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// The keys line of the hover model (`controls.god_flight hover`).
-pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse, two fingers on a touchpad or A/D/W/X: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse, two fingers or A/D/W/X: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 pub struct GodPlugin;
 
