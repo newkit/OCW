@@ -9,8 +9,10 @@
 #   OCW_PROFILE=release scripts/render-scenes.sh --scenes scripts/bark-scenes.toml \
 #     --world blackforest-north=PKG --world tenerife=PKG --out test-output/bark/shots
 #
-# The camera is the unicorn's (`god.pose X Z HEIGHT YAW PITCH`): trees nearer
-# than about 4 m to the lens turn see-through.
+# The camera stands still on the road (`camera.path key X Y Z HEADING PITCH`),
+# the rider beside the trunk shows its size. Trees nearer than about 4 m to
+# the lens turn see-through. NAME-tx14: in the colours the bark pictures'
+# makers name (`plants.bark_colours pictures`), only to compare.
 
 [defaults]
 args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
@@ -18,11 +20,11 @@ cmds = ["view auto off", "set display.quality high", "traffic road off", "traffi
 
 [[scene]]
 name = "spruce"
-description = "Black Forest near the Mummelsee: the trunk of a Norway spruce from 4.6 m"
+description = "Black Forest near the Mummelsee: the trunk of a Norway spruce from 6 m, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17877,-75203"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17882.0 -75202.6 1.7 270 0", "12=god.pose 17882.0 -75202.6 1.7 270 0", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
+at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:08", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:08", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/spruce-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -42,11 +44,11 @@ shorts_color = "#EF6C00"
 
 [[scene]]
 name = "beech"
-description = "Black Forest near the Mummelsee: the trunk of a beech from 4.6 m"
+description = "Black Forest near the Mummelsee: the trunk of a beech from 6 m, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17834,-75309"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17839.1 -75309.4 1.7 270 5", "12=god.pose 17839.1 -75309.4 1.7 270 5", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/beech-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -66,11 +68,11 @@ shorts_color = "#4E342E"
 
 [[scene]]
 name = "birch"
-description = "Black Forest near the Mummelsee: the trunk of a birch from 4.6 m, white with a dark foot"
+description = "Black Forest near the Mummelsee: the trunk of a birch from 6 m, white with a dark foot, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17907,-75005"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17911.9 -75004.7 1.7 270 3", "12=god.pose 17911.9 -75004.7 1.7 270 3", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18520,-74403"]
+at = ["5=camera.path key 18521.5 746.3 -74390.2 22.0 -7.0", "5=camera.path key 18521.5 746.3 -74390.2 22.0 -7.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:47", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:47", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/birch-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -89,12 +91,12 @@ shorts_color = "#37474F"
 """
 
 [[scene]]
-name = "oak"
-description = "Black Forest, a wood above Baden-Baden: the trunk of an oak from 5 m"
+name = "scots-pine"
+description = "Black Forest near the Mummelsee: the trunk of a Scots pine from 6 m, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20509,-93499"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 20514.1 -93498.9 1.7 270 5", "12=god.pose 20514.1 -93498.9 1.7 270 5", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/oak-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/oak.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18298,-75060"]
+at = ["5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:58", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:58", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/scots-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/scots-pine.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/scots-pine-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -113,12 +115,12 @@ shorts_color = "#212121"
 """
 
 [[scene]]
-name = "scots-pine"
-description = "Black Forest near the Mummelsee: the trunk of a Scots pine from 5 m"
+name = "larch"
+description = "Black Forest near the Mummelsee: the trunk of a larch from 6 m, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17870,-75226"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17875.5 -75225.5 1.7 270 4", "12=god.pose 17875.5 -75225.5 1.7 270 4", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/scots-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/scots-pine.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18137,-74861"]
+at = ["5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:53", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:53", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/larch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/larch.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/larch-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -137,12 +139,12 @@ shorts_color = "#EF6C00"
 """
 
 [[scene]]
-name = "larch"
-description = "Black Forest near the Mummelsee: the trunk of a larch from 4.6 m"
+name = "oak"
+description = "Baden-Baden: the trunk of an oak from 6 m, a rider beside it"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75256"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17868.8 -75255.8 1.7 270 0", "12=god.pose 17868.8 -75255.8 1.7 270 0", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/larch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/larch.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20922,-93248"]
+at = ["5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 14:22", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:22", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/oak-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/oak.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/oak-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -161,12 +163,12 @@ shorts_color = "#4E342E"
 """
 
 [[scene]]
-name = "beech-wet"
-description = "Black Forest near the Mummelsee: the same beech in the rain"
-world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17834,-75309"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17839.1 -75309.4 1.7 270 5", "12=god.pose 17839.1 -75309.4 1.7 270 5", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-wet.png"]
-shot = 44
+name = "canary-pine"
+description = "Tenerife, the wood above La Orotava: the trunk of a Canary pine from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3215,7857"]
+at = ["5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 13:56", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:56", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/canary-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/canary-pine.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/canary-pine-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -185,12 +187,12 @@ shorts_color = "#37474F"
 """
 
 [[scene]]
-name = "spruce-snow"
-description = "Black Forest near the Mummelsee: the same spruce in January, snow on the ground"
-world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17877,-75203"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17882.0 -75202.6 1.7 270 0", "12=god.pose 17882.0 -75202.6 1.7 270 0", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce-snow.png"]
-shot = 44
+name = "date-palm"
+description = "Tenerife: the trunk of a date palm from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-7016,-10488"]
+at = ["5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:57", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:57", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/date-palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/date-palm.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/date-palm-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -209,12 +211,12 @@ shorts_color = "#212121"
 """
 
 [[scene]]
-name = "beech-limbs"
-description = "Black Forest near the Mummelsee: the beech's limbs from below"
-world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17834,-75309"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose 17839.5 -75309.4 1.7 270 45", "12=god.pose 17839.5 -75309.4 1.7 270 45", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-limbs-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-limbs.png"]
-shot = 44
+name = "palm"
+description = "Tenerife: the trunk of a slender palm from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-4064,-10848"]
+at = ["5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 11:51", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 11:51", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/palm.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/palm-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -233,12 +235,12 @@ shorts_color = "#EF6C00"
 """
 
 [[scene]]
-name = "canary-pine"
-description = "Tenerife above La Orotava: the trunk of a tall Canary pine from 5 m"
-world = "tenerife"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-4264,7920"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose -4264.0 7925.0 1.7 0 4", "12=god.pose -4264.0 7925.0 1.7 0 4", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/canary-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/canary-pine.png"]
-shot = 44
+name = "beech-wet"
+description = "Black Forest near the Mummelsee: the same beech in the rain"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-wet.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/beech-wet-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -257,12 +259,12 @@ shorts_color = "#4E342E"
 """
 
 [[scene]]
-name = "dragon-tree"
-description = "Tenerife: a dragon tree from 5 m"
-world = "tenerife"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-9920,-9400"]
-at = ["5=god on", "5.5=god.flight hover", "6=god.view first", "7=god.pose -9919.8 -9394.7 1.7 0 4", "12=god.pose -9919.8 -9394.7 1.7 0 4", "4=time 2026-06-15 13:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/dragon-tree-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/dragon-tree.png"]
-shot = 44
+name = "spruce-snow"
+description = "Black Forest near the Mummelsee: the same spruce in January, snow on the ground"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
+at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:08", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:08", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce-snow.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/spruce-snow-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -281,12 +283,12 @@ shorts_color = "#37474F"
 """
 
 [[scene]]
-name = "forest-road"
-description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road"
+name = "beech-limbs"
+description = "Black Forest near the Mummelsee: the beech's limbs from below, in winter without leaves"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2027-01-20 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-limbs-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-limbs.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/beech-limbs-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -305,12 +307,12 @@ shorts_color = "#212121"
 """
 
 [[scene]]
-name = "forest-road-b"
-description = "Black Forest, Baden-Baden – Mummelsee km 9: the forest road"
+name = "avenue"
+description = "Baden-Baden: a road with a row of trees (lime, maple, oak, beech)"
 world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 9", "3=camera.orbit 20 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-b-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-b.png"]
-shot = 44
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20960,-93212"]
+at = ["5=camera.path key 20973.0 163.3 -93190.5 326 4", "5=camera.path key 20973.0 163.3 -93190.5 326 4", "6=camera.path play --seconds 100000", "4=time 2026-06-15 10:45", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 10:45", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenue-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenue.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/avenue-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -329,12 +331,12 @@ shorts_color = "#EF6C00"
 """
 
 [[scene]]
-name = "forest-road-wet"
-description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in the rain"
+name = "forest-road"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-wet.png"]
-shot = 44
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/forest-road-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Eli Grinder"
 
@@ -353,12 +355,12 @@ shorts_color = "#4E342E"
 """
 
 [[scene]]
-name = "forest-road-snow"
-description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in January"
+name = "forest-road-wet"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in the rain"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-snow.png"]
-shot = 44
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-wet.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/forest-road-wet-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Pia Hairpin"
 
@@ -377,12 +379,12 @@ shorts_color = "#37474F"
 """
 
 [[scene]]
-name = "avenuea"
-description = "Black Forest, Baden-Baden – Mummelsee km 1.5: a road with single trees"
+name = "forest-road-snow"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in January"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 1.5", "3=camera.orbit 25 5 6", "3=camera.aim 20 3", "4=time 2026-06-15 14:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenuea-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenuea.png"]
-shot = 44
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-snow.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/forest-road-snow-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Kai Drafting"
 
@@ -401,12 +403,12 @@ shorts_color = "#212121"
 """
 
 [[scene]]
-name = "avenueb"
-description = "Black Forest, Baden-Baden – Mummelsee km 2.5: a road with single trees"
+name = "slope"
+description = "Black Forest, Baden-Baden – Mummelsee km 1: a beech on the slope at the town's edge"
 world = "blackforest-north"
 args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 2.5", "3=camera.orbit 25 5 6", "3=camera.aim 20 3", "4=time 2026-06-15 14:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenueb-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenueb.png"]
-shot = 44
+at = ["2=teleport 1", "3=camera.orbit 170 4 7", "3=camera.aim 8 1.5", "4=time 2026-06-15 14:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/slope-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/slope.png", "30=plants.bark_colours pictures", "32=screenshot test-output/bark/raw/slope-tx14.png", "33=plants.bark_colours trees"]
+shot = 36
 riders = """
 active = "Bea Climber"
 
@@ -422,28 +424,4 @@ kit = "chevrons"
 body_build = "strong"
 skin = 3
 shorts_color = "#EF6C00"
-"""
-
-[[scene]]
-name = "avenuec"
-description = "Black Forest, Baden-Baden – Mummelsee km 3.5: a road with single trees"
-world = "blackforest-north"
-args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
-at = ["2=teleport 3.5", "3=camera.orbit 25 5 6", "3=camera.aim 20 3", "4=time 2026-06-15 14:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenuec-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenuec.png"]
-shot = 44
-riders = """
-active = "Eli Grinder"
-
-[[rider]]
-name = "Eli Grinder"
-weight_kg = 112.0
-height_cm = 196.0
-bike = "road-climbing"
-frame_color = "#AD1457"
-jersey_color = "#2E7D32"
-helmet_color = "#283593"
-kit = "band"
-body_build = "slim"
-skin = 7
-shorts_color = "#4E342E"
 """

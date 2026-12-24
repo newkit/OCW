@@ -416,19 +416,6 @@ pub enum BarkColours {
     Pictures,
 }
 
-/// The tree each picture is of, in [`BARK_IDS`] order.
-const PICTURED: [Species; BARK_IDS.len()] = [
-    Species::NorwaySpruce,
-    Species::Beech,
-    Species::ScotsPine,
-    Species::Oak,
-    Species::Birch,
-    Species::Larch,
-    Species::CanaryPine,
-    Species::DatePalm,
-    Species::SlenderPalm,
-];
-
 /// The bark pictures as texture arrays: those of [`BARK_IDS`] the library
 /// has, in that order.
 #[derive(Clone)]
@@ -537,20 +524,25 @@ pub fn look(bark: Option<&BarkLayers>, colours: BarkColours) -> BarkLook {
     let Some(bark) = bark else {
         return look;
     };
-    look[0] = Vec4::new(1.0, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
+    // (2: the bark's colour in place of the wood's, not on top of it: trees
+    // of other colours share a picture.)
+    let drawn = match colours {
+        BarkColours::Trees => 1.0,
+        BarkColours::Pictures => 2.0,
+    };
+    look[0] = Vec4::new(drawn, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
     let mut slot = 0.0;
     for (i, l) in look[1..=BARK_IDS.len()].iter_mut().enumerate() {
         let Some(mean) = bark.means[i] else {
             continue;
         };
         slot += 1.0;
-        // The picture is divided by this and multiplied by the wood's colour.
+        // The picture is divided by this and multiplied by the wood's colour
+        // (by nothing in the pictures' own colours).
         let by = match (colours, bark.colours[i]) {
-            (BarkColours::Pictures, Some(real)) => {
-                let own = crate::flora::bark_colour(PICTURED[i]);
-                std::array::from_fn(|k| mean[k] * own[k] / real[k])
-            }
-            _ => mean,
+            (BarkColours::Trees, _) => mean,
+            (BarkColours::Pictures, Some(real)) => std::array::from_fn(|k| mean[k] / real[k]),
+            (BarkColours::Pictures, None) => continue,
         };
         *l = Vec3::from(by).extend(slot);
     }

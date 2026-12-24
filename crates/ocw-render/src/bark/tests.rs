@@ -455,17 +455,29 @@ fn a_missing_picture_leaves_its_trees_plain() {
     assert_eq!(l[3].w, 2.0, "pine: the second picture there is");
     assert_eq!(l[BARK_IDS.len()].w, BARK_IDS.len() as f32 - 1.0);
     assert_eq!(look(None, BarkColours::Trees), [Vec4::ZERO; 16]);
-    // In the pictures' own colours the wood's colour times the picture over
-    // the uniform is the picture's colour on the real tree.
+}
+
+/// In the pictures' own colours a picture gives the colour itself, whatever
+/// the wood under it: an ash wears the oak's picture on a grey trunk (it
+/// came out light blue while the wood's colour was still in it).
+#[test]
+fn the_pictures_own_colours_leave_the_woods_colour_out() {
+    let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
+    means[3] = None;
+    let bark = layers(means, &mut Assets::default());
     let p = look(Some(&bark), BarkColours::Pictures);
-    for (i, sp) in PICTURED.into_iter().enumerate() {
-        assert_eq!(layer_of(sp), Some(i));
+    assert_eq!(p[0].x, 2.0);
+    assert!(
+        include_str!("../see_through.wesl")
+            .contains("let wood = select(c.rgb, vec3<f32>(1.0), mode.x > 1.5);")
+    );
+    for i in 0..BARK_IDS.len() {
         let (Some(mean), Some(real)) = (bark.means[i], bark.colours[i]) else {
+            assert_eq!(p[i + 1], Vec4::ZERO);
             continue;
         };
         for k in 0..3 {
-            let drawn = mean[k] / p[i + 1][k] * bark_colour(sp)[k];
-            assert!((drawn - real[k]).abs() < 1e-5, "{sp:?}");
+            assert!((mean[k] / p[i + 1][k] - real[k]).abs() < 1e-5, "{i}");
         }
     }
 }
