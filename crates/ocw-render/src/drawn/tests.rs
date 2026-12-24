@@ -161,6 +161,7 @@ fn the_tunnel_cut_moves_with_the_world() {
         half_length: 40.0,
         half_width: 5.0,
         grade: 0.03,
+        roof: Default::default(),
     }]);
     let m = cut.moved(&f);
     let c = m.pieces[0];

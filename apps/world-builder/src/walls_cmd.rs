@@ -24,6 +24,11 @@
 //! roads lying on each other, forks and serpentines with one leg over the
 //! other and twin tunnels standing in each other are listed.
 //!
+//! **The tunnels' portals** (decision 2026-12-24, spec 3.2 *Tunnels*, *The
+//! portals close*): rays from the rider's eye round every portal, inside
+//! and in front of it (`ocw_render::portal_rules`); one that leaves between
+//! lining, frame, floor, walls and ground fails the package.
+//!
 //! Beside them, a count of the roads that cross without a shared OSM node
 //! yet lie closer than the clearance (the lower way's headroom and the
 //! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
@@ -49,6 +54,7 @@ use std::path::Path;
 
 use ocw_render::junction_mesh::PackageJunctions;
 use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
+use ocw_render::portal_rules::measure_portals;
 use ocw_render::road_rules::{RuleFinding, RuleReport, Who, measure_concrete, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
@@ -205,6 +211,11 @@ pub struct Walls {
     /// profile, and how many there are.
     pub passages: RuleReport,
     pub passage_count: usize,
+    /// The portals of tunnels with a gap between lining, frame, floor,
+    /// walls and ground (decision 2026-12-24, `portal.gap`), and how many
+    /// portals there are.
+    pub portals: RuleReport,
+    pub portal_count: usize,
     /// Bridges in the package, and whether any has stored railing runs
     /// (section `BRRL`: built with the railing clip of 2026-12-20).
     pub bridges: usize,
@@ -239,6 +250,7 @@ impl Walls {
         !self.structures.is_empty()
             || self.unexplained() > 0
             || self.passages_of(CLOSED) > 0
+            || !self.portals.findings.is_empty()
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
     }
 
@@ -359,6 +371,7 @@ fn surface(c: &StructureConflict) -> String {
 pub fn measure(pkg: &WorldPackage) -> Walls {
     let bridges = pkg.bridges.as_ref();
     let (passages, passage_count) = measure_passages(pkg, None);
+    let (portals, portal_count) = measure_portals(pkg, None);
     let dress = measure_walls(pkg, None);
     let pj = PackageJunctions::new(pkg);
     let roads = pj.as_ref().zip(pkg.graph.as_deref());
@@ -372,6 +385,8 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
     Walls {
         passages,
         passage_count,
+        portals,
+        portal_count,
         structures: structure_conflicts(pkg),
         dress,
         why,
@@ -394,6 +409,8 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
         concrete: RuleReport::default(),
         passages: RuleReport::default(),
         passage_count: 0,
+        portals: RuleReport::default(),
+        portal_count: 0,
         bridges: 0,
         clipped: false,
         close: Vec::new(),
@@ -460,6 +477,15 @@ fn passages_line(w: &Walls) -> String {
         w.passages_of(NO_GAP),
         w.passages_of(FORK),
         w.passages_of(TUBES)
+    )
+}
+
+/// The line of the tunnels' portals.
+fn portals_line(w: &Walls) -> String {
+    format!(
+        "tunnel portals: {} with a gap of {}",
+        w.portals.findings.len(),
+        w.portal_count
     )
 }
 
@@ -537,6 +563,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
     }
     let _ = writeln!(out, "  {}", close_line(w));
     let _ = writeln!(out, "  {}", passages_line(w));
+    let _ = writeln!(out, "  {}", portals_line(w));
     let _ = writeln!(out, "  {}", beside_line(w));
     if w.rebuild_needed() {
         let _ = writeln!(
@@ -581,6 +608,14 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
                 describe(pkg, f.who)
             );
         }
+    }
+    for f in w.portals.findings.iter().take(list) {
+        let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
+        let _ = writeln!(
+            out,
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {}: {}",
+            f.at[0], f.at[2], f.tile.x, f.tile.z, f.key, f.note
+        );
     }
     for (i, f) in w.dress.findings.iter().enumerate().take(list) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
@@ -695,9 +730,10 @@ pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
-        "{}: {} place(s) where something stands in a way under a road, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
         world.display(),
         w.passages_of(CLOSED),
+        w.portals.findings.len(),
         w.structures.len()
             + if strict {
                 w.dress.findings.len() + w.concrete.findings.len()
@@ -732,6 +768,7 @@ pub fn enforce(world: &Path) {
             close_line(&w)
         );
         println!("  {}", passages_line(&w));
+        println!("  {}", portals_line(&w));
         let (dn, da) = w.dress_on_road();
         println!(
             "  concrete on roads (pending, {DRESS_PENDING}): bridge decks {} places, road dress {dn} places, {da:.1} m²",
@@ -762,6 +799,23 @@ pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
                 osm: f
                     .other
                     .and_then(|o| o.edge())
+                    .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+                    .map_or(0, |e| e.osm_way),
+                note: f.note.clone(),
+            },
+            place: Place::Point,
+        });
+    }
+    for f in &w.portals.findings {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: f.key.into(),
+            amount: 1.0,
+            case: Case {
+                value: f64::from(f.value),
+                at: [f.at[0], f.at[2]],
+                osm: f
+                    .who
+                    .edge()
                     .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
                     .map_or(0, |e| e.osm_way),
                 note: f.note.clone(),
@@ -882,6 +936,8 @@ mod tests {
             concrete: RuleReport::default(),
             passages: RuleReport::default(),
             passage_count: 0,
+            portals: RuleReport::default(),
+            portal_count: 0,
             bridges: 1,
             clipped: false,
             close: Vec::new(),
@@ -913,6 +969,8 @@ mod tests {
             concrete: RuleReport::default(),
             passages: RuleReport::default(),
             passage_count: 0,
+            portals: RuleReport::default(),
+            portal_count: 0,
             bridges: 0,
             clipped: false,
             close: Vec::new(),
@@ -988,6 +1046,8 @@ mod tests {
             concrete,
             passages: RuleReport::default(),
             passage_count: 0,
+            portals: RuleReport::default(),
+            portal_count: 0,
             bridges: 1,
             clipped: true,
             close: Vec::new(),

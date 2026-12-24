@@ -219,11 +219,13 @@ fn the_open_and_gallery_stretches_of_a_tunnel_are_road_the_bored_ones_not() {
     let key = TileKey { x: 0, z: 0 };
     let y = f64::from(FLAT_Y);
     let lime = PlantShape::of(Species::Lime, 1.0);
-    // Without the section: the whole tunnel is left out, as before.
+    // Without the section: the whole way counts as a tube.
     super::fixture::with_tunnel(&mut pkg);
     let tunnels = pkg.look.tunnels.take();
     let space = RoadSpace::for_tile(&pkg, key);
-    assert!(space.clear([175.0, y, 500.5], &lime));
+    let c = space.conflict([175.0, y, 500.5], &lime).unwrap();
+    assert_eq!(c.surface, OnSurface::Tunnel(RoadClass::Secondary));
+    assert!(space.clear([175.0, y + 20.0, 500.5], &lime));
     pkg.look.tunnels = tunnels;
     let space = RoadSpace::for_tile(&pkg, key);
     let at = |x: f64, z: f64| space.conflict([x, y, z], &lime);
@@ -232,18 +234,94 @@ fn the_open_and_gallery_stretches_of_a_tunnel_are_road_the_bored_ones_not() {
     assert_eq!(c.surface, OnSurface::Road(RoadClass::Secondary));
     assert_eq!(c.part, Part::Trunk);
     assert!(at(525.0, 499.0).is_some(), "under the gallery");
-    // Above the bored stretch and the box the terrain is free.
-    assert!(at(350.0, 500.0).is_none(), "above the bore");
-    assert!(at(650.0, 500.0).is_none(), "above the box");
-    // The ends of the spans: on the open stretch just before the portal.
+    // Under the roof of the gallery that is inside the tunnel.
+    let c = at(525.0, 499.0).unwrap();
+    assert_eq!(c.surface, OnSurface::Tunnel(RoadClass::Secondary));
+    // On the hill over the bored stretch and the box the terrain is free …
+    let hill = |x: f64| space.conflict([x, y + 20.0, 500.0], &lime);
+    assert!(hill(350.0).is_none(), "above the bore");
+    assert!(hill(650.0).is_none(), "above the box");
+    // … at the road's height it is the tube's inside.
+    for x in [350.0, 650.0] {
+        let c = at(x, 500.0).expect("in the tube");
+        assert_eq!(c.surface, OnSurface::Tunnel(RoadClass::Secondary), "{x}");
+    }
+    // Just before the portal and behind it.
     assert!(at(245.0, 500.0).is_some());
-    assert!(at(260.0, 500.0).is_none());
+    assert!(at(260.0, 500.0).is_some());
+}
+
+/// The spruce in the Steg tunnel (2026-12-24): a tree on the hill's slope
+/// whose foot lies between the tube's floor and its crown, or whose crown
+/// reaches through the wall, was "above the bore" for the rule.
+#[test]
+fn nothing_stands_in_a_tunnels_clear_profile_of_any_kind() {
+    let mut pkg = world();
+    super::fixture::with_tunnel(&mut pkg);
+    let space = RoadSpace::for_tile(&pkg, TileKey { x: 0, z: 0 });
+    let road = f64::from(FLAT_Y) + 0.3;
+    let spruce = PlantShape::of(Species::NorwaySpruce, 1.0);
+    let bush = PlantShape::hedge(1.2, 0.6);
+    let tuft = PlantShape::hedge(0.4, 0.2);
+    // Bored, box, gallery: their roofs with the lining.
+    for (x, top) in [(350.0, 6.4), (650.0, 5.1), (525.0, 5.6)] {
+        let at = |z: f64, over: f64, s: &PlantShape| {
+            space.in_tunnel([x, road + over, 500.0 + z], s).is_some()
+        };
+        for s in [&spruce, &bush, &tuft] {
+            // On the floor, half way up, right under the crown.
+            for over in [0.0, 2.5, top - 0.6] {
+                assert!(at(0.5, over, s), "x {x} over {over} {s:?}");
+            }
+            // Well over the crown: the forest on the hill stays.
+            assert!(!at(0.5, top + 1.0, s), "x {x} {s:?}");
+            // A wide way beside it.
+            assert!(!at(16.0, 0.0, s), "x {x} {s:?}");
+        }
+        // A trunk's roots need more than a tuft does.
+        assert!(at(0.0, top + 0.2, &spruce) && !at(0.0, top + 0.2, &tuft));
+        // The foot in the ground beside the wall, the crown through it.
+        assert!(at(6.0, 0.0, &spruce), "x {x}");
+        assert!(!at(6.0, 0.0, &tuft), "x {x}");
+        // Under the road.
+        assert!(!at(0.0, -3.0, &bush), "x {x}");
+    }
+    // Over the arch's shoulder there is less of the tube than on its crown.
+    let at = |z: f64, over: f64| space.in_tunnel([350.0, road + over, 500.0 + z], &tuft);
+    assert!(at(0.0, 5.9).is_some() && at(4.4, 5.9).is_none());
+    // A way without stored sections counts as a tube all along.
+    pkg.look.tunnels = None;
+    let space = RoadSpace::for_tile(&pkg, TileKey { x: 0, z: 0 });
+    assert!(space.in_tunnel([175.0, road, 500.5], &spruce).is_some());
+}
+
+/// In front of a portal the ground is cut open to the sky between the wing
+/// walls: what stands there stands in the air or on the road's side.
+#[test]
+fn the_cut_in_front_of_a_portal_is_kept_free() {
+    let mut pkg = world();
+    super::fixture::with_tunnel(&mut pkg);
+    // A slope from the bored stretch down over the road before its portal.
+    super::fixture::hills_over_the_tunnel(&mut pkg, 60.0);
+    let space = RoadSpace::for_tile(&pkg, TileKey { x: 0, z: 0 });
+    let tuft = PlantShape::hedge(0.4, 0.2);
+    // The portal's plane at x = 248.5; between the road's edge (3.5 m) and
+    // the wall (4.5 m), on the ground up the slope.
+    let foot = |x: f64, z: f64| [x, f64::from(FLAT_Y) + (x - 200.0) * 0.6, 500.0 + z];
+    let (h, _) = space
+        .in_tunnel(foot(243.0, 4.2), &tuft)
+        .expect("in the cut");
+    assert!(h.outside && h.edge_m < 0.0, "{h:?}");
+    assert!(space.in_tunnel(foot(243.0, 4.9), &tuft).is_none());
+    // Farther out than the ground is cut.
+    assert!(space.in_tunnel(foot(228.0, 4.2), &tuft).is_none());
 }
 
 #[test]
 fn the_check_finds_a_tree_on_a_tunnels_open_road() {
     let mut pkg = world();
     super::fixture::with_tunnel(&mut pkg);
+    super::fixture::hills_over_the_tunnel(&mut pkg, 30.0);
     let key = TileKey { x: 0, z: 0 };
     let tree = |x: f32, z: f32| PlantedTree {
         pos: [x, z],
@@ -254,7 +332,7 @@ fn the_check_finds_a_tree_on_a_tunnels_open_road() {
     let veg = pkg.look.vegetation.as_mut().unwrap();
     veg.tiles.get_mut(&key).unwrap().trees = vec![
         tree(175.0, 500.5), // open stretch
-        tree(525.0, 499.0), // the gallery's road
+        tree(525.0, 499.0), // under the gallery's roof
         tree(350.0, 500.0), // above the bore: fine
         tree(650.0, 500.0), // above the box: fine
     ];
@@ -268,20 +346,20 @@ fn the_check_finds_a_tree_on_a_tunnels_open_road() {
         .collect();
     at.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert_eq!(at, vec![[175.0, 500.5], [525.0, 499.0]], "{:#?}", r.mapped);
-    // The placement keeps all four where mapped (decision 2026-12-11).
+    assert_eq!(
+        r.mapped
+            .iter()
+            .filter(|v| v.spot() == MappedSpot::InTunnel)
+            .count(),
+        1
+    );
+    // The placement keeps them where mapped (decision 2026-12-11), but for
+    // the one inside the gallery (2026-12-24: nothing stands in a tunnel).
     if MAPPED_ON_CARRIAGEWAY == OnCarriageway::Exact {
         let mapped = crate::plantings::mapped_trees(&pkg, key);
         let mut feet: Vec<[f32; 2]> = mapped.iter().map(|(f, _)| [f[0], f[2]]).collect();
         feet.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        assert_eq!(
-            feet,
-            vec![
-                [175.0, 500.5],
-                [350.0, 500.0],
-                [525.0, 499.0],
-                [650.0, 500.0]
-            ]
-        );
+        assert_eq!(feet, vec![[175.0, 500.5], [350.0, 500.0], [650.0, 500.0]]);
     }
 }
 

@@ -43,6 +43,7 @@ use crate::bridges::{Bridges, PARAPET_T_M, Railing};
 use crate::buildings::Buildings;
 use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey, WorldPackage};
+use crate::tunnels::space::Volume;
 
 mod details;
 mod streamed;
@@ -802,6 +803,9 @@ pub struct WorldObstacles {
     /// The obstacles of a streamed grid zone's resident tiles (spec 4.7.4
     /// Q11 (a): its blocks hold none; [`Self::sync_streamed_details`]).
     details: StreamedDetails,
+    /// The insides of the tunnels by tile: what stands over one (a tree, a
+    /// lamp on the hill) is out of reach of the riders in it (2026-12-24).
+    roofs: BTreeMap<TileKey, Vec<Volume>>,
 }
 
 /// A line's id: its source, its number and the segment.
@@ -831,6 +835,7 @@ impl WorldObstacles {
             tiles: BTreeMap::new(),
             streamed: StreamedLamps::default(),
             details: StreamedDetails::default(),
+            roofs: BTreeMap::new(),
         };
         if let Some(o) = &pkg.obstacles {
             w.tree_side = usize::from(o.tree_side);
@@ -857,6 +862,7 @@ impl WorldObstacles {
         }
         if let Some(g) = &pkg.graph {
             w.add_tunnel_walls(g);
+            w.add_tunnel_roofs(g, pkg.look.tunnels.as_ref());
         }
         // The street lamps as the apps place them (the package's tiles
         // needed: none from a streamed base).
@@ -1052,6 +1058,53 @@ impl WorldObstacles {
         }
     }
 
+    fn add_tunnel_roofs(&mut self, g: &RoadGraph, stored: Option<&crate::tunnels::TunnelSections>) {
+        let size = f64::from(self.tile_size_m);
+        for (i, e) in g.edges.iter().enumerate() {
+            if !e.tunnel || e.points.len() < 2 {
+                continue;
+            }
+            let sections = stored.and_then(|t| t.edges.get(&e.id.0)).map(Vec::as_slice);
+            for v in crate::tunnels::space::volumes(e, i as u32, sections, &[]) {
+                let r = v.half + crate::tunnels::LINING_M + MAX_POINT_RADIUS_M;
+                let at = |k: usize, sign: f64| {
+                    let (a, b) = (v.a[k], v.b[k]);
+                    if sign < 0.0 {
+                        a.min(b) - r
+                    } else {
+                        a.max(b) + r
+                    }
+                };
+                let lo = TileKey::containing([at(0, -1.0), at(1, -1.0)], size);
+                let hi = TileKey::containing([at(0, 1.0), at(1, 1.0)], size);
+                for x in lo.x..=hi.x {
+                    for z in lo.z..=hi.z {
+                        self.roofs.entry(TileKey { x, z }).or_default().push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gives the round solids of tile `key` that stand over a tunnel (trees,
+    /// lamps, posts) the heights from its roof up: they have no height of
+    /// their own, and a rider in the tunnel hit the trunks of the forest on
+    /// the hill – or, in a package built before 2026-12-24, one stored in
+    /// the tube itself.
+    fn lift_over_tunnels(&self, key: TileKey, solids: &mut [Solid]) {
+        let Some(roofs) = self.roofs.get(&key) else {
+            return;
+        };
+        for s in solids.iter_mut().filter(|s| s.y.is_none()) {
+            let Shape::Circle { c, .. } = s.shape else {
+                continue;
+            };
+            if let Some(top) = roofs.iter().filter_map(|v| v.top(c)).reduce(f64::max) {
+                s.y = Some([top as f32 + STRUCTURE_REACH_Y_M as f32, f32::MAX]);
+            }
+        }
+    }
+
     fn add_tunnel_walls(&mut self, g: &RoadGraph) {
         let mut n = 0;
         for e in g.edges.iter().filter(|e| e.tunnel && e.points.len() >= 2) {
@@ -1195,6 +1248,7 @@ impl WorldObstacles {
             push_points(&src, shapes, tile_id, &mut part, &mut solids);
             self.push_rest(key, &src, Some(from), side, &mut trunk, &mut solids);
         }
+        self.lift_over_tunnels(key, &mut solids);
         (!solids.is_empty()).then(|| {
             TileIndex::new(
                 key.origin(f64::from(self.tile_size_m)),
@@ -1673,6 +1727,61 @@ mod tests {
             // 2.5 m + 0.6 m kerb − half the parapet beside the centre line.
             assert!(((a[1] - 200.0).abs() - (3.1 - 0.175)).abs() < 1e-3, "{a:?}");
             assert!(r.reaches(50.0) && !r.reaches(40.0));
+        }
+    }
+
+    /// The trunks (2026-12-24): a tree on the hill over a tunnel hit the
+    /// riders in the tunnel under it, as `OBST` keeps no heights; so did one
+    /// stored in the tube itself by an older world builder. Every kind of
+    /// tunnel.
+    #[test]
+    fn what_stands_over_a_tunnel_is_out_of_reach_of_the_riders_in_it() {
+        use crate::tunnels::SectionKind;
+        use crate::tunnels::fixture::{self, LEVEL, world};
+        let key = TileKey { x: 0, z: 0 };
+        for kind in [
+            SectionKind::Bored,
+            SectionKind::Box,
+            SectionKind::Gallery { hill_right: true },
+        ] {
+            let mut pkg = world(&fixture::Shape {
+                kind,
+                ..Default::default()
+            });
+            let tree = |x: f32, z: f32| PointObstacle {
+                kind: ObstacleKind::PlantedTree,
+                flags: 0,
+                pos: [x, z],
+                angle: 0.0,
+                width_m: 0.5,
+                height_m: 15.0,
+            };
+            let mut o = Obstacles::new(1000.0);
+            o.tiles.insert(
+                key,
+                TileObstacles {
+                    // Over the tunnel, beside its portal's road, beside it.
+                    points: vec![tree(500.0, 501.0), tree(390.0, 503.0), tree(500.0, 510.0)],
+                    ..Default::default()
+                },
+            );
+            pkg.obstacles = Some(o);
+            let w = WorldObstacles::from_package(&pkg).unwrap();
+            let idx = w.tile_index(key).unwrap();
+            let at = |x: f64, z: f64| {
+                *idx.solids()
+                    .iter()
+                    .find(|s| match s.shape {
+                        Shape::Circle { c, .. } => (c[0] - x).hypot(c[1] - z) < 0.01,
+                        _ => false,
+                    })
+                    .unwrap()
+            };
+            let over = at(500.0, 501.0);
+            assert!(!over.reaches(LEVEL), "{kind:?}: {over:?}");
+            assert!(over.reaches(LEVEL + 20.0), "{kind:?}: on the hill");
+            assert!(at(390.0, 503.0).reaches(LEVEL), "{kind:?}: outside");
+            assert!(at(500.0, 510.0).reaches(LEVEL), "{kind:?}: beside");
         }
     }
 }

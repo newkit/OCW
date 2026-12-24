@@ -1,0 +1,345 @@
+//! The portals close (spec 3.2 *Tunnels*, *The portals close*, 2026-12-24):
+//! from a rider's eye in the last metres of a tunnel and in the first in
+//! front of it, no line of sight leaves between the lining, the frame, the
+//! floor, the walls and the ground. The terrain is a height grid cut open
+//! round a portal and drawn from above only: where something is missing
+//! round the cut, the sky shows through the hill (the Steg tunnel's upper
+//! end: a strip a metre wide on both sides, blue at its foot).
+//!
+//! [`measure_portals`] casts rays all round against what both apps draw:
+//! the tunnels' meshes, the road's and the terrain with its cut.
+//! `world-builder walls-check` fails a package with such a gap
+//! (`portal.gap`, I25).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use bevy::prelude::*;
+use ocw_world::package::{TileKey, WorldPackage};
+use ocw_world::tunnels::AxisSample;
+use ocw_world::tunnels::mouth::{Mouth, Next, roofed};
+use ocw_world::tunnels::space::Volume;
+
+use crate::road_rules::{RuleFinding, RuleReport, Who};
+use crate::tunnel::PackageTunnel;
+use crate::tunnel_cut::{TunnelCut, inside, structure_cut_pieces};
+
+/// The key of a gap at a portal; `value` is the share of the rays (%).
+pub const GAP: &str = "portal.gap";
+/// The eyes stand so far in front of the portal's plane (negative: in the
+/// tunnel; m) …
+const EYES_M: [f64; 11] = [-8.0, -5.0, -3.0, -1.5, -0.5, 0.3, 1.0, 2.0, 4.0, 7.0, 11.0];
+/// … this high over the road …
+const EYE_UP_M: f64 = 1.5;
+/// … and this share of the road's half width beside its centre.
+const EYES_ACROSS: [f64; 2] = [-0.6, 0.6];
+/// The rays' directions: every so many degrees round, and these up.
+const ROUND_DEG: usize = 6;
+const UP_DEG: [f32; 10] = [-50.0, -28.0, -14.0, -5.0, 3.0, 12.0, 24.0, 38.0, 56.0, 76.0];
+/// How far a ray is followed (m), and its steps through the ground.
+const FAR_M: f32 = 25.0;
+const STEP_M: f32 = 0.1;
+/// A ray counts only when its neighbours this far beside it (radians) leave
+/// too: the seam between two faces is no gap.
+const WIDTH_RAD: f32 = 0.004;
+/// The tunnels within this distance of a portal are drawn there (m).
+const NEAR_M: f64 = 45.0;
+
+/// What is drawn round a portal.
+pub struct Scene<'a> {
+    pub tris: Vec<[Vec3; 3]>,
+    pub cut: TunnelCut,
+    /// The insides of the tunnels there.
+    pub volumes: Vec<Volume>,
+    /// Their mouths: a ray may leave through any.
+    pub mouths: Vec<Mouth>,
+    pub ground: &'a dyn Fn(f64, f64) -> Option<f64>,
+}
+
+/// What a ray left through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Leak {
+    /// Out of the cut into the ground: nothing closes it there.
+    Ground,
+    /// Out of the tube into the open.
+    Tube,
+}
+
+fn hit_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = o - t[0];
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = d.dot(q) / det;
+    const E: f32 = 1e-4;
+    if u < -E || v < -E || u + v > 1.0 + E {
+        return None;
+    }
+    let l = e2.dot(q) / det;
+    (l > 1e-3).then_some(l)
+}
+
+impl Scene<'_> {
+    /// Whether `p` lies in a tunnel, behind its mouths' planes (the volumes
+    /// have round ends that reach a little past them).
+    fn in_tube(&self, p: Vec3) -> bool {
+        let q = [f64::from(p.x), f64::from(p.y), f64::from(p.z)];
+        self.volumes.iter().any(|v| v.contains(q))
+            && !self.mouths.iter().any(|m| {
+                m.road.first().is_some_and(|x| {
+                    let d = [q[0] - x.p[0], q[2] - x.p[1]];
+                    d[0] * x.dir[0] + d[1] * x.dir[1] > 0.0 && d[0].hypot(d[1]) < 2.0 * x.half
+                })
+            })
+    }
+
+    /// Whether `p` lies in a mouth's opening.
+    fn at_mouth(&self, p: Vec3) -> bool {
+        self.mouths.iter().any(|m| {
+            m.road.first().is_some_and(|x| {
+                let d = [f64::from(p.x) - x.p[0], f64::from(p.z) - x.p[1]];
+                (d[0] * x.dir[0] + d[1] * x.dir[1]).abs() < 1.2 && d[0].hypot(d[1]) < x.half + 0.5
+            })
+        })
+    }
+
+    /// Follows the ray from `o` along unit `d` to the first thing drawn;
+    /// where it leaves through a gap: how and where.
+    pub fn leak(&self, o: Vec3, d: Vec3) -> Option<(Leak, Vec3)> {
+        let hit = self
+            .tris
+            .iter()
+            .filter_map(|t| hit_tri(o, d, t))
+            .fold(FAR_M, f32::min);
+        // (below the ground, inside a tube)
+        let state = |p: Vec3| {
+            let g = (self.ground)(f64::from(p.x), f64::from(p.z));
+            (
+                g.is_some_and(|g| f64::from(p.y) < g - 0.02),
+                self.in_tube(p),
+            )
+        };
+        let mut before = state(o);
+        let mut t = STEP_M;
+        while t < hit {
+            let p = o + d * t;
+            let now = state(p);
+            if before.1 && !now.1 && !now.0 && !self.at_mouth(p) {
+                return Some((Leak::Tube, p));
+            }
+            if now.0 && !now.1 && !inside(p, &self.cut) {
+                // Into the ground: from above it is drawn there, out of the
+                // cut nothing is.
+                return before.0.then_some((Leak::Ground, p));
+            }
+            before = now;
+            t += STEP_M;
+        }
+        None
+    }
+
+    /// [`Self::leak`] with the rays right beside it.
+    fn wide_leak(&self, o: Vec3, d: Vec3) -> Option<(Leak, Vec3)> {
+        let found = self.leak(o, d)?;
+        let side = d.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = side.cross(d);
+        for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            self.leak(o, (d + (side * a + up * b) * WIDTH_RAD).normalize())?;
+        }
+        Some(found)
+    }
+
+    /// The rays that leave through a gap at mouth `m` of tunnel `t`, of how
+    /// many.
+    pub fn gaps(&self, t: &PackageTunnel, m: &Mouth) -> (Vec<(Leak, Vec3, f64)>, usize) {
+        let (mut out, mut rays) = (Vec::new(), 0);
+        for e in EYES_M {
+            let Some(x) = eye_at(t, m, e) else { continue };
+            for across in EYES_ACROSS {
+                let l = across * (x.half - ocw_world::tunnels::SIDE_M);
+                let q = x.at(l);
+                let o = Vec3::new(q[0] as f32, (x.road_y + EYE_UP_M) as f32, q[1] as f32);
+                for a in (0..360).step_by(ROUND_DEG) {
+                    let a = (a as f32 + 0.7).to_radians();
+                    for up in UP_DEG {
+                        let up = up.to_radians();
+                        let d = Vec3::new(a.cos() * up.cos(), up.sin(), a.sin() * up.cos());
+                        rays += 1;
+                        if let Some((k, p)) = self.wide_leak(o, d) {
+                            out.push((k, p, e));
+                        }
+                    }
+                }
+            }
+        }
+        (out, rays)
+    }
+}
+
+/// The road `e` metres in front of mouth `m` of `t` (negative: in the
+/// tunnel).
+fn eye_at(t: &PackageTunnel, m: &Mouth, e: f64) -> Option<AxisSample> {
+    let near = |l: &[AxisSample], s: f64| {
+        l.iter()
+            .min_by(|a, b| (a.s - s).abs().total_cmp(&(b.s - s).abs()))
+            .copied()
+            .filter(|x| (x.s - s).abs() < 1.5)
+    };
+    if e < 0.0 {
+        near(&t.samples, m.s - m.out * -e)
+    } else {
+        near(&m.road, e)
+    }
+}
+
+/// The tunnels of a package as both apps draw them, by edge.
+struct Tunnels {
+    next: BTreeMap<u32, [Option<Next>; 2]>,
+    drawn: HashMap<u32, (PackageTunnel, Vec<Volume>)>,
+}
+
+/// Casts the rays at every portal of `pkg` (all tiles, or `tiles`): a
+/// finding ([`GAP`]) per portal with a gap, and how many portals there are.
+pub fn measure_portals(
+    pkg: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> (RuleReport, usize) {
+    let Some(g) = pkg.graph.as_deref().filter(|_| pkg.look.tunnels.is_some()) else {
+        return Default::default();
+    };
+    let size = f64::from(pkg.tile_size_m);
+    let ways: Vec<u32> = (0..g.edges.len() as u32)
+        .filter(|&i| g.edges[i as usize].tunnel && g.edges[i as usize].points.len() >= 2)
+        .collect();
+    let mut all = Tunnels {
+        next: ocw_world::tunnels::mouth::goes_on(g, &ways),
+        drawn: HashMap::new(),
+    };
+    let mut portals: BTreeMap<TileKey, Vec<(u32, usize)>> = BTreeMap::new();
+    for (&i, &next) in &all.next {
+        let Some(t) = PackageTunnel::of(pkg, g, i, next) else {
+            continue;
+        };
+        for (k, m) in t.mouths.iter().enumerate().filter(|(_, m)| roofed(m.kind)) {
+            let Some(x) = m.road.first() else { continue };
+            let key = TileKey::containing(x.p, size);
+            if tiles.is_none_or(|t| t.contains(&key)) && pkg.tiles.contains_key(&key) {
+                portals.entry(key).or_default().push((i, k));
+            }
+        }
+        let v = ocw_world::tunnels::space::volumes(
+            &g.edges[i as usize],
+            i,
+            Some(&t.sections),
+            &t.mouths,
+        );
+        all.drawn.insert(i, (t, v));
+    }
+    let count = portals.values().map(Vec::len).sum();
+    let keys: BTreeSet<TileKey> = portals.keys().copied().collect();
+    if keys.is_empty() {
+        return (RuleReport::default(), 0);
+    }
+    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    let report = crate::road_rules::measure_with(pkg, Some(&keys), &|c, pj, out| {
+        // The openings under other roads near the tile.
+        let openings: Vec<_> = pj
+            .map(|pj| {
+                (-1..=1)
+                    .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+                    .filter_map(|(dx, dz)| {
+                        let k = TileKey {
+                            x: c.key.x + dx,
+                            z: c.key.z + dz,
+                        };
+                        crate::passages::TilePassages::of_tile(pkg, pj, k)
+                    })
+                    .flat_map(|t| crate::passages::cuts(&t, &ground))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for &(i, k) in portals.get(&c.key).into_iter().flatten() {
+            let (t, _) = &all.drawn[&i];
+            let m = &t.mouths[k];
+            let at = m.road[0].p;
+            let close = |t: &PackageTunnel| {
+                t.samples
+                    .iter()
+                    .any(|x| (x.p[0] - at[0]).hypot(x.p[1] - at[1]) < NEAR_M)
+            };
+            let mut near: Vec<_> = all.drawn.iter().filter(|(_, (t, _))| close(t)).collect();
+            near.sort_by_key(|(i, _)| **i);
+            let mid = Vec2::new(at[0] as f32, at[1] as f32);
+            let r = NEAR_M as f32;
+            let mut tris: Vec<[Vec3; 3]> = Vec::new();
+            for (_, (t, _)) in &near {
+                let m = t.meshes(0);
+                for part in [&m.tube, &m.lit] {
+                    tris.extend(part.indices.as_chunks::<3>().0.iter().filter_map(|x| {
+                        let v = x.map(|i| Vec3::from(part.positions[i as usize]));
+                        v.iter().any(|v| v.xz().distance(mid) < r).then_some(v)
+                    }));
+                }
+            }
+            c.near.tris_in(mid - r, mid + r, |t| tris.push(t.v));
+            let pieces = structure_cut_pieces(
+                near.iter()
+                    .map(|(_, (t, _))| (&t.samples[..], &t.sections[..], &t.mouths[..])),
+                &ground,
+                at,
+            );
+            let scene = Scene {
+                tris,
+                cut: TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
+                    pieces.into_iter().chain(openings.iter().copied()),
+                    at,
+                )),
+                volumes: near.iter().flat_map(|(_, (_, v))| v.clone()).collect(),
+                mouths: near
+                    .iter()
+                    .flat_map(|(_, (t, _))| t.mouths.clone())
+                    .collect(),
+                ground: &ground,
+            };
+            let (gaps, rays) = scene.gaps(t, m);
+            let Some(&(_, p, _)) = gaps.first() else {
+                continue;
+            };
+            let e = &g.edges[i as usize];
+            let n = |k: Leak| gaps.iter().filter(|x| x.0 == k).count();
+            let from: BTreeSet<i64> = gaps.iter().map(|x| (x.2 * 10.0).round() as i64).collect();
+            out.push(RuleFinding {
+                key: GAP,
+                at: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
+                value: 100.0 * gaps.len() as f32 / rays.max(1) as f32,
+                samples: gaps.len(),
+                tile: c.key,
+                who: Who::Edge(i),
+                other: None,
+                note: format!(
+                    "the portal at {:.1} m of way {} ({:?} to {:?}): {} of {} rays leave ({} into the hill, {} out of the tube), seen from {} m in front",
+                    m.s,
+                    e.osm_way,
+                    m.kind,
+                    m.beyond,
+                    gaps.len(),
+                    rays,
+                    n(Leak::Ground),
+                    n(Leak::Tube),
+                    from.iter()
+                        .map(|x| format!("{:.1}", *x as f64 / 10.0))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            });
+        }
+    });
+    (report, count)
+}
+
+#[cfg(test)]
+mod tests;

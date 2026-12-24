@@ -92,12 +92,23 @@ fn tunnel_cut_inside(p: vec3<f32>) -> bool {
         let b = tunnel_cut.pieces[2u * i + 1u];
         let d = p - a.xyz;
         let along = dot(d, vec3<f32>(b.x, 0.0, b.y));
-        if abs(along) > a.w {
+        if abs(along) > abs(a.w) {
             continue;
         }
-        let lateral = abs(dot(d, vec3<f32>(-b.y, 0.0, b.x))) / b.z;
+        let lateral = abs(dot(d, vec3<f32>(-b.y, 0.0, b.x))) / abs(b.z);
         let h = d.y - along * b.w;
         if lateral > 1.0 || h <= 0.0 {
+            continue;
+        }
+        // A negative half width: open to the sky (in front of a portal).
+        if b.z < 0.0 {
+            return true;
+        }
+        // A negative half length: under a box's flat roof.
+        if a.w < 0.0 {
+            if h <= tunnel_cut.shape.w {
+                return true;
+            }
             continue;
         }
         if h <= wall {

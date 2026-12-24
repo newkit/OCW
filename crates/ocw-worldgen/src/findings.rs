@@ -185,6 +185,18 @@ pub fn classify(key: &str) -> Option<Class> {
     let k = key;
     Some(match k {
         "plants.on_road" => safety("I1", "plant_on_road", "m", "vegetation (road_clear)", Fail),
+        // Nothing generated reaches into a tunnel's clear profile (decision
+        // 2026-12-24, `ocw_world::tunnels::space`).
+        "plants.in_tunnel" => safety(
+            "I1",
+            "plant_in_tunnel",
+            "m",
+            "vegetation (road_clear)",
+            Fail,
+        ),
+        // Lining, frame, floor, walls and ground close at every portal
+        // (decision 2026-12-24, `ocw_render::portal_rules`).
+        "portal.gap" => safety("I25", "portal_gap", "place", "tunnels (tunnel_mesh)", Fail),
         // No wall, railing or pillar on a road surface (decision
         // 2026-12-20, `world-builder walls-check`).
         "walls.on_road" => safety("I25", "wall_on_road", "m", "bridges (bridge_clip)", Fail),
@@ -842,8 +854,10 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 60] = [
+const KEYS: [&str; 62] = [
     "plants.on_road",
+    "plants.in_tunnel",
+    "portal.gap",
     "walls.on_road",
     "passage.closed",
     "passage.no_gap",

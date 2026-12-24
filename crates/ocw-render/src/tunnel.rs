@@ -347,7 +347,137 @@ pub fn legacy_tube_mesh(track: &dyn Track, from: f64, to: f64) -> Mesh {
 struct Structure {
     samples: Vec<ocw_world::tunnels::AxisSample>,
     sections: Vec<ocw_world::tunnels::Section>,
+    mouths: Vec<ocw_world::tunnels::mouth::Mouth>,
     entities: Vec<Entity>,
+}
+
+/// A tunnel of a package's road graph as both apps draw it (and the checks
+/// measure it): its axis over the package's ground, its sections and its
+/// mouths.
+#[derive(Debug, Clone)]
+pub struct PackageTunnel {
+    pub samples: Vec<ocw_world::tunnels::AxisSample>,
+    pub sections: Vec<ocw_world::tunnels::Section>,
+    pub mouths: Vec<ocw_world::tunnels::mouth::Mouth>,
+    /// The tunnels it goes on as at its start and its end: their direction
+    /// there (along this one).
+    pub joins: [Option<[f64; 2]>; 2],
+    pub width: f64,
+    pub lanes: u8,
+    /// The package draws the open and gallery stretches' road as strips
+    /// (stored sections, `ocw_world::tunnels::surface_strips`).
+    pub roads_drawn: bool,
+}
+
+impl PackageTunnel {
+    /// Tunnel edge `i` of `pkg`'s graph `g`, going on as `next`
+    /// ([`ocw_world::tunnels::mouth::goes_on`]). `None` until all the
+    /// terrain along it is loaded.
+    pub fn of(
+        pkg: &ocw_world::WorldPackage,
+        g: &ocw_world::graph::RoadGraph,
+        i: u32,
+        next: [Option<ocw_world::tunnels::mouth::Next>; 2],
+    ) -> Option<Self> {
+        use ocw_world::tunnels as tn;
+        let e = &g.edges[i as usize];
+        let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+        let samples = tn::probe(e, &ground);
+        // Only with all its terrain loaded (tried again on the next
+        // scan): a tile not streamed in yet leaves gaps.
+        let expected = (e.length_m() / tn::STEP_M).ceil().max(1.0) as usize + 1;
+        if samples.len() < expected || samples.len() < 2 {
+            return None;
+        }
+        let stored = pkg.look.tunnels.as_ref();
+        // As the world builder decided them (section TUNL), else from the
+        // terrain.
+        let sections = tn::TunnelSections::sections_of(stored, e, &samples);
+        let mouths = tn::mouth::mouths(g, e, &sections, next, stored, &ground);
+        let joins = [0, 1].map(|end| {
+            let n = next[end]?;
+            let o = &g.edges[n.edge as usize];
+            if !o.tunnel {
+                return None;
+            }
+            let at = if n.at_start { 0.0 } else { o.length_m() };
+            let (_, d) = tn::point_dir(&o.points, at);
+            // Along this edge: at its start the other one ends.
+            let along = n.at_start == (end == 1);
+            Some(if along { d } else { [-d[0], -d[1]] })
+        });
+        // Lamps over each lane: the edge's OSM lanes (section TRFC), else
+        // the class default the road dress uses.
+        let tagged = pkg
+            .traffic
+            .as_ref()
+            .and_then(|t| t.get(e.id))
+            .map(|r| if r.single_track { [1, 0] } else { r.lanes });
+        Some(Self {
+            samples,
+            sections,
+            mouths,
+            joins,
+            width: e.width_m,
+            lanes: tn::lamp_lanes(e.class, e.width_m, tagged),
+            roads_drawn: stored.is_some_and(|t| t.edges.contains_key(&e.id.0)),
+        })
+    }
+
+    /// Moved by a rigid frame (package metres to home metres).
+    pub fn framed(mut self, f: &ocw_world::world_set::Frame) -> Self {
+        for x in self
+            .samples
+            .iter_mut()
+            .chain(self.mouths.iter_mut().flat_map(|m| m.road.iter_mut()))
+        {
+            x.p = f.apply(x.p);
+            x.dir = f.turn(x.dir);
+        }
+        self.joins = self.joins.map(|d| d.map(|d| f.turn(d)));
+        self
+    }
+
+    /// Its axis. Where it goes on as another tunnel its end is cut along
+    /// the middle of the bend between the two, so their linings meet.
+    pub fn axis(&self) -> Vec<crate::tunnel_mesh::AxisPoint> {
+        let mut axis: Vec<_> = self
+            .samples
+            .iter()
+            .map(|x| {
+                crate::tunnel_mesh::AxisPoint::from_sample(
+                    x,
+                    self.width,
+                    self.lanes,
+                    crate::ROAD_SURFACE_LIFT_M,
+                )
+            })
+            .collect();
+        let last = axis.len().saturating_sub(1);
+        for (i, join) in [(0, self.joins[0]), (last, self.joins[1])] {
+            let (Some(d), Some(p)) = (join, axis.get_mut(i)) else {
+                continue;
+            };
+            let other = Vec2::new(-d[1] as f32, d[0] as f32);
+            let mid = (p.right + other).normalize_or_zero();
+            let cos = mid.dot(p.right);
+            if cos > 0.7 {
+                p.right = mid / cos;
+            }
+        }
+        axis
+    }
+
+    pub fn meshes(&self, seed: u64) -> crate::tunnel_mesh::TunnelMeshes {
+        crate::tunnel_mesh::tunnel_meshes_at(
+            &self.axis(),
+            &self.sections,
+            seed,
+            &self.mouths,
+            &self.samples,
+            self.roads_drawn,
+        )
+    }
 }
 
 /// The materials of tunnels (one set for all).
@@ -561,23 +691,17 @@ fn tube_key(track: &dyn Track, (a, b): (f64, f64)) -> [i64; 4] {
     [p[0], p[2], q[0], q[2]].map(|v| (v * 10.0).round() as i64)
 }
 
-/// A package tunnel: (member, edge index), its samples and sections.
+/// A package tunnel near the rider: (member, edge index), the tunnel in
+/// home metres and the roads crossing over its open stretches (home
+/// metres): decks.
 type NearTunnel = (
     (usize, usize),
-    Vec<ocw_world::tunnels::AxisSample>,
-    Vec<ocw_world::tunnels::Section>,
-    // The package draws the open and gallery stretches' road as strips
-    // (stored sections, `ocw_world::tunnels::surface_strips`).
-    bool,
-    // Roads crossing over its open stretches (home metres): decks.
+    PackageTunnel,
     Vec<ocw_world::tunnels::OverCrossing>,
-    // The road's lanes for the lamp rows (`ocw_world::tunnels::lamp_lanes`).
-    u8,
 );
 
-/// The package's tunnels near `at` (home metres): (member, edge index)
-/// → samples in home metres and sections: those the world builder stored
-/// (section `TUNL`), else classified from the package's own terrain.
+/// The package's tunnels near `at` (home metres) that `have` lacks: those
+/// with all their terrain loaded.
 fn package_tunnels_near(
     set: &ocw_world::WorldSet,
     at: [f64; 2],
@@ -593,62 +717,43 @@ fn package_tunnels_near(
             continue;
         };
         let local = m.frame.invert(at);
-        for (ei, e) in g.edges.iter().enumerate() {
-            if !e.tunnel || have.contains_key(&(mi, ei)) {
+        let near: Vec<u32> = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(ei, e)| {
+                e.tunnel
+                    && !have.contains_key(&(mi, *ei))
+                    && e.points
+                        .iter()
+                        .any(|p| (p[0] - local[0]).hypot(p[1] - local[1]) < radius)
+            })
+            .map(|(ei, _)| ei as u32)
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &near) {
+            let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
                 continue;
-            }
-            let near = e
-                .points
-                .iter()
-                .any(|p| (p[0] - local[0]).hypot(p[1] - local[1]) < radius);
-            if !near {
-                continue;
-            }
-            let ground = |x: f64, z: f64| pkg.surface_height(x, z);
-            let mut samples = ocw_world::tunnels::probe(e, &ground);
-            // Only with all its terrain loaded (tried again on the next
-            // scan): a tile not streamed in yet leaves gaps.
-            let expected = (e.length_m() / ocw_world::tunnels::STEP_M).ceil().max(1.0) as usize + 1;
-            if samples.len() < expected {
-                continue;
-            }
-            // As the world builder decided them (section TUNL), else from
-            // the terrain.
-            let sections = ocw_world::tunnels::TunnelSections::sections_of(
-                pkg.look.tunnels.as_ref(),
-                e,
-                &samples,
-            );
-            for x in &mut samples {
-                x.p = m.frame.apply(x.p);
-            }
-            let roads_drawn = pkg
-                .look
-                .tunnels
-                .as_ref()
-                .is_some_and(|t| t.edges.contains_key(&e.id.0));
+            };
             // Roads crossing over its open stretches: with stored sections
             // the tiles' road meshes have the opening (`crate::passages`).
-            let decks = ocw_world::tunnels::over_crossings(g, e, &sections)
-                .into_iter()
-                .filter(|_| !roads_drawn)
-                .map(|mut c| {
-                    let p = m.frame.apply(c.p);
-                    let q = m.frame.apply([c.p[0] + c.dir[0], c.p[1] + c.dir[1]]);
-                    c.p = p;
-                    c.dir = [q[0] - p[0], q[1] - p[1]];
-                    c
-                })
-                .collect();
-            // Lamps over each lane: the edge's OSM lanes (section TRFC),
-            // else the class default the road dress uses.
-            let tagged = pkg
-                .traffic
-                .as_ref()
-                .and_then(|t| t.get(e.id))
-                .map(|r| if r.single_track { [1, 0] } else { r.lanes });
-            let lanes = ocw_world::tunnels::lamp_lanes(e.class, e.width_m, tagged);
-            out.push(((mi, ei), samples, sections, roads_drawn, decks, lanes));
+            let decks = if t.roads_drawn {
+                Vec::new()
+            } else {
+                ocw_world::tunnels::over_crossings(g, &g.edges[ei as usize], &t.sections)
+                    .into_iter()
+                    .map(|mut c| {
+                        let p = m.frame.apply(c.p);
+                        let q = m.frame.apply([c.p[0] + c.dir[0], c.p[1] + c.dir[1]]);
+                        c.p = p;
+                        c.dir = [q[0] - p[0], q[1] - p[1]];
+                        c
+                    })
+                    .collect()
+            };
+            out.push(((mi, ei as usize), t.framed(&m.frame), decks));
         }
     }
     out
@@ -810,35 +915,18 @@ fn update_tunnels(
             }
             keep
         });
-        for (key, samples, sections, roads_drawn, decks, lanes) in
+        for (key, tunnel, decks) in
             package_tunnels_near(&pkg.set, here2, NEAR_M, &tunnels.structures)
         {
-            let width = samples
-                .first()
-                .map_or(6.0, |x| (x.half - ocw_world::tunnels::SIDE_M) * 2.0);
-            let axis: Vec<crate::tunnel_mesh::AxisPoint> = samples
-                .iter()
-                .map(|x| {
-                    crate::tunnel_mesh::AxisPoint::from_sample(
-                        x,
-                        width,
-                        lanes,
-                        crate::ROAD_SURFACE_LIFT_M,
-                    )
-                })
-                .collect();
+            let width = tunnel.width;
             let seed = (key.0 as u64) << 32 | key.1 as u64;
-            // An end deep under the terrain goes on in the next edge.
-            let open_end =
-                |x: Option<&ocw_world::tunnels::AxisSample>| x.is_none_or(|x| x.roof_cover() < 1.0);
-            let portals = [open_end(samples.first()), open_end(samples.last())];
-            let mut m = crate::tunnel_mesh::tunnel_meshes_with(
-                &axis,
-                &sections,
-                seed,
-                portals,
-                roads_drawn,
-            );
+            let mut m = tunnel.meshes(seed);
+            let PackageTunnel {
+                samples,
+                sections,
+                mouths,
+                ..
+            } = tunnel;
             for c in &decks {
                 let i = samples
                     .partition_point(|x| x.s < c.s)
@@ -860,6 +948,7 @@ fn update_tunnels(
                 Structure {
                     samples,
                     sections,
+                    mouths,
                     entities,
                 },
             );
@@ -880,10 +969,13 @@ fn update_tunnels(
         match &ground {
             Some(g) => crate::tunnel_cut::nearest_pieces(
                 crate::tunnel_cut::structure_cut_pieces(
-                    tunnels
-                        .structures
-                        .values()
-                        .map(|st| (st.samples.as_slice(), st.sections.as_slice())),
+                    tunnels.structures.values().map(|st| {
+                        (
+                            st.samples.as_slice(),
+                            st.sections.as_slice(),
+                            st.mouths.as_slice(),
+                        )
+                    }),
                     &|x, z| (g.0)(x, z),
                     here2,
                 )
