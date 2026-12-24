@@ -31,6 +31,7 @@ fn dome_light(light: &ocw_sky::Light, el: f64) -> DomeLight<'_> {
         land: lin(crate::sky::tinted(land, haze.tint)),
         glow: Vec3::from(haze.glow),
         clouds: None,
+        moon: Vec3::ZERO,
     }
 }
 
@@ -152,6 +153,31 @@ fn the_night_keeps_its_floor() {
     assert_eq!(u.disc, Vec4::ZERO);
 }
 
+/// A moonlit night's sky is bluer and brighter than a moonless one on the
+/// desktop (as its atmosphere drew it); by day the moon adds nothing.
+#[test]
+fn the_moon_lights_the_desktops_sky() {
+    let night = ocw_sky::light::light(-20.0, 0.1);
+    let full = ocw_sky::night::moonlight(30.0, 0.0);
+    let glow = moonlit(&full, 30.0, night.ev100);
+    let mut l = dome_light(&night, -20.0);
+    let dark = uniform(&l).night;
+    l.moon = glow;
+    let lit = uniform(&l).night;
+    assert!(
+        luminance(lit.truncate()) > 1.3 * luminance(dark.truncate()),
+        "{dark} {lit}"
+    );
+    assert!(luminance(lit.truncate()) < 0.05, "still a night: {lit}");
+    assert!(lit.z / lit.x > dark.z / dark.x);
+    let day = ocw_sky::light::light(40.0, 0.1);
+    let mut l = dome_light(&day, 40.0);
+    l.moon = Vec3::ONE;
+    assert_eq!(uniform(&l).night, Vec4::ZERO);
+    let new = ocw_sky::night::moonlight(30.0, 180.0);
+    assert!(luminance(moonlit(&new, 30.0, night.ev100)) < 0.01 * luminance(glow));
+}
+
 /// The shader's uniform is this one, field by field.
 #[test]
 fn the_shader_has_the_same_fields() {
@@ -179,9 +205,14 @@ fn app(supported: bool) -> App {
         .insert_resource(ClearColor::default())
         .init_resource::<SceneLight>()
         .init_resource::<SkyDomeState>()
+        .init_resource::<DrawnSky>()
+        .init_resource::<WorldGlobals>()
         .add_plugins(crate::console::ConsoleCorePlugin)
         .add_plugins((TexturePatchPlugin, SkyPlugin))
-        .add_systems(Update, update.after(crate::sky::apply_sky));
+        .add_systems(
+            Update,
+            (update, share_colours).chain().after(crate::sky::apply_sky),
+        );
     app.insert_resource(AtmosphereSupport(supported));
     app.world_mut().spawn((
         FollowCamera,
@@ -206,7 +237,7 @@ fn dome_uniform(app: &App) -> SkyDomeUniform {
 }
 
 /// What a rider without compute shaders sees: the dome around the camera,
-/// by day and night, whatever `display.sky` says; with the atmosphere none.
+/// by day and night, whatever `display.sky` says.
 #[test]
 fn the_dome_is_drawn_where_the_atmosphere_cannot_run() {
     let mut a = app(false);
@@ -229,19 +260,160 @@ fn the_dome_is_drawn_where_the_atmosphere_cannot_run() {
     a.update();
     a.update();
     assert_eq!(dome(&mut a).unwrap().0, Visibility::Hidden);
+}
 
-    // A desktop with its atmosphere has none, until the simple sky is set.
-    let mut b = app(true);
-    b.update();
-    b.update();
-    assert!(dome(&mut b).is_none());
-    b.world_mut().resource_mut::<SkySettings>().mode = SkyMode::Simple;
-    b.update();
-    b.update();
-    assert_eq!(dome(&mut b).unwrap().0, Visibility::Visible);
-    b.world_mut().resource_mut::<SkySettings>().mode = SkyMode::Atmosphere;
-    b.update();
-    assert_eq!(dome(&mut b).unwrap().0, Visibility::Hidden);
+fn queue(app: &mut App, line: &str) {
+    app.world_mut()
+        .resource_mut::<crate::console::ConsoleState>()
+        .queue(line);
+    // The command, the frame that follows it, and what reads the last
+    // frame's sky.
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+fn clear(app: &App) -> Vec3 {
+    app.world().resource::<ClearColor>().0.to_linear().to_vec3()
+}
+
+fn fog(app: &mut App) -> DistanceFog {
+    let w = app.world_mut();
+    w.query::<&DistanceFog>().single(w).unwrap().clone()
+}
+
+/// Regression (realism plan L1b): the camera's clear colour was the light
+/// model's flat sky also under Bevy's atmosphere, which is laid over it, so
+/// the desktop's sky was too bright and too pale. Now it is black by day
+/// whenever the atmosphere is drawn, and the dome is the sky: after every
+/// switch of the mode, on a new world, and never the flat colour.
+#[test]
+fn nothing_shines_through_the_desktops_sky() {
+    let mut a = app(true);
+    for _ in 0..3 {
+        a.update();
+    }
+    let sky = |a: &mut App| {
+        assert_eq!(dome(a).expect("a dome").0, Visibility::Visible);
+        clear(a)
+    };
+    assert_eq!(sky(&mut a), Vec3::ZERO, "at the start");
+    queue(&mut a, "sky.mode simple");
+    let flat = sky(&mut a);
+    assert!(luminance(flat) > 0.3, "the simple sky has no atmosphere");
+    queue(&mut a, "sky.mode atmosphere");
+    assert_eq!(sky(&mut a), Vec3::ZERO, "back from the simple sky");
+    // Another world: a new ride view, a frame without a sky.
+    a.insert_resource(RideView::new(ocw_world::Route::test_loop()));
+    a.update();
+    assert_eq!(clear(&a), Vec3::ZERO, "between two worlds");
+    a.world_mut().resource_mut::<RideView>().sky = Some(sky_at(13, 23));
+    a.world_mut().resource_mut::<RideView>().weather = Some(view_of("clear"));
+    a.update();
+    assert_eq!(sky(&mut a), Vec3::ZERO, "in another world");
+    // No compute shaders (found out late): the flat colour is behind the dome.
+    a.world_mut().resource_mut::<AtmosphereSupport>().0 = false;
+    a.update();
+    assert_eq!(sky(&mut a), flat);
+    a.world_mut().resource_mut::<AtmosphereSupport>().0 = true;
+    a.update();
+    assert_eq!(sky(&mut a), Vec3::ZERO);
+    // Sunset and dusk; at night the floor the atmosphere does not know.
+    for (h, m, dark) in [(21, 20, true), (21, 45, true), (23, 50, false)] {
+        a.world_mut().resource_mut::<RideView>().sky = Some(sky_at(h, m));
+        a.update();
+        assert_eq!(sky(&mut a) == Vec3::ZERO, dark, "{h}:{m}");
+    }
+    // The look before, for comparisons.
+    a.world_mut().resource_mut::<RideView>().sky = Some(sky_at(13, 23));
+    queue(&mut a, "sky.dome off");
+    assert_eq!(dome(&mut a).unwrap().0, Visibility::Hidden);
+    assert_eq!(clear(&a), Vec3::ZERO, "the atmosphere's own sky");
+    queue(&mut a, "sky.backing on");
+    assert_eq!(clear(&a), flat);
+}
+
+/// At sunset the hills' haze and the water take the drawn sky's colours (the
+/// hills were pink and the water orange under a grey-blue sky); by day the
+/// fog stays as it was, and so do phones.
+#[test]
+fn at_sunset_the_haze_and_the_water_belong_to_the_sky() {
+    let warmth = |c: Vec3| c.x / c.z.max(1e-4);
+    let at = |supported: bool, h, m, line: &str| {
+        let mut a = app(supported);
+        a.world_mut().resource_mut::<RideView>().sky = Some(sky_at(h, m));
+        queue(&mut a, line);
+        let fog = fog(&mut a).color.to_linear().to_vec3();
+        let w = a.world();
+        (
+            fog,
+            w.resource::<DrawnSky>().0,
+            *w.resource::<WorldGlobals>(),
+        )
+    };
+    // The sun on the horizon.
+    let (old, none, globals) = at(true, 21, 22, "sky.dome off");
+    assert!(none.is_none() && globals.sky_away.w == 0.0);
+    assert!(warmth(old) > 3.0, "{old}");
+    let (new, drawn, globals) = at(true, 21, 22, "sky.dome on");
+    let drawn = drawn.expect("the drawn sky's colours");
+    assert!(
+        (0.5..2.0).contains(&(warmth(new) / warmth(drawn.away))),
+        "haze {new}, sky {}",
+        drawn.away
+    );
+    // Between the eye and the land the air is darker than against the sky.
+    let share = luminance(new) / luminance(drawn.away);
+    assert!((0.4..=1.0).contains(&share), "{share}");
+    assert_eq!(globals.sky_away, (drawn.mirror_away * HORIZON).extend(1.0));
+    assert_eq!(globals.sky_sun.truncate(), drawn.mirror_sun * HORIZON);
+    // No orange or yellow water under a grey-blue sky.
+    for c in [drawn.mirror_away, drawn.mirror_sun] {
+        assert!(warmth(c) < 1.3, "{c}");
+    }
+    let towards = Vec2::new(globals.sky_sun.w, globals.sky_high.w);
+    assert!(
+        (towards.length() - 1.0).abs() < 1e-3 && towards.x < 0.0,
+        "{towards}"
+    );
+    // Warmer and brighter below the sun than away from it, bluer high up.
+    assert!(warmth(drawn.sun) > warmth(drawn.away));
+    assert!(luminance(drawn.sun) > luminance(drawn.away));
+    assert!(warmth(drawn.high) < warmth(drawn.away));
+    // By day the fog is not touched.
+    let noon = |line| at(true, 13, 23, line).0;
+    assert_eq!(noon("sky.dome off"), noon("sky.dome on"));
+    // Phones: neither fog nor water.
+    let (fog, drawn, globals) = at(false, 21, 22, "sky.dome on");
+    assert!(drawn.is_none() && globals.sky_away == Vec4::ZERO);
+    assert_eq!(fog, at(false, 21, 22, "sky.dome off").0);
+}
+
+/// Bevy's sky pass runs our copy of its shader (no bright line along the
+/// land's edge), and the copy belongs to the Bevy in use.
+#[test]
+fn bevys_sky_shader_is_replaced() {
+    let lock = include_str!("../../../../Cargo.lock");
+    assert!(
+        lock.contains("name = \"bevy_pbr\"\nversion = \"0.20.1\""),
+        "a new Bevy: compare render_sky.wesl with its atmosphere/render_sky.wesl"
+    );
+    let mut a = App::new();
+    a.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    replace_bevys_sky_shader(&a);
+    let server = a.world().resource::<AssetServer>().clone();
+    let source = server.get_source("embedded").unwrap();
+    let bytes = bevy::tasks::block_on(async {
+        let mut r = source
+            .reader()
+            .read(Path::new(BEVY_SKY_SHADER))
+            .await
+            .unwrap();
+        let mut b = Vec::new();
+        r.read_to_end(&mut b).await.unwrap();
+        b
+    });
+    assert!(String::from_utf8(bytes).unwrap().contains("nearest_depth"));
 }
 
 /// In real time the dome's material changes every few seconds, not every
