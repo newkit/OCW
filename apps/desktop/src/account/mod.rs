@@ -790,19 +790,25 @@ mod tests {
         // Started with Bea's code: Bea, never Ada.
         let code = dev.new_signin_code(&bea.account_id, AppKind::Desktop);
         let mut b = app_with_args(&dev.issuer, file.clone(), &["--signin-code", &code]);
-        assert!(matches!(
-            b.world()
-                .resource::<Account>()
-                .worker
-                .as_ref()
-                .unwrap()
-                .shared
-                .lock()
-                .unwrap()
-                .info
-                .state,
-            AccountState::Waiting { .. }
-        ));
+        // Waiting from the first frame – or Bea already, where the sign-in
+        // was quicker than this thread; never signed out, never Ada.
+        let first = b
+            .world()
+            .resource::<Account>()
+            .worker
+            .as_ref()
+            .unwrap()
+            .shared
+            .lock()
+            .unwrap()
+            .info
+            .state
+            .clone();
+        assert!(
+            matches!(&first, AccountState::Waiting { .. })
+                || matches!(&first, AccountState::SignedIn { name, .. } if name == "Bea Climber"),
+            "{first:?}"
+        );
         wait(&mut b, &signed_in("Bea Climber"), "Ada Rider");
         let kept = store::TokenStore::File(file.clone()).load().unwrap();
         assert_eq!(kept.account_id, bea.account_id);
