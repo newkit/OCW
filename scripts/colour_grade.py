@@ -13,7 +13,8 @@ every render up with its edit and measures how far today's colours are away.
                                                 --materials: with the material library also
                                                 where the graded picture had none;
                                                 --hdr: also the light before the tonemapper
-                                                (DIR/hdr/NAME.ocwhdr, for colour_fit.py)
+                                                (DIR/hdr/NAME.ocwhdr, for colour_fit.py);
+                                                --cmd LINE: a console command for every shot
     colour_grade.py grade DIR [--before DIR] [--out DIR] [--only GLOB,...]
                                                 measure the renders of DIR against the edits
     colour_grade.py stats PICTURE|DIR... [--json FILE]
@@ -543,6 +544,8 @@ def cmd_render(a):
         env["OCW_SCENES_MATERIALS"] = "on"
     if a.hdr:
         env["OCW_SCENES_HDR"] = "1"
+    if a.lines:
+        env["OCW_SCENES_CMDS"] = "\n".join(a.lines)
     cmd = [str(RENDER), "--scenes", str(Path(a.scenes).resolve()), "--out", str(out)]
     for o in a.only:
         cmd += ["--only", o]
@@ -734,6 +737,8 @@ def main(argv=None):
     c.add_argument("--materials", action="store_true", help="with the material library in every shot")
     c.add_argument("--hdr", action="store_true",
                    help="also DIR/hdr/NAME.ocwhdr, the light before the tonemapper (for colour_fit.py)")
+    c.add_argument("--cmd", action="append", default=[], metavar="LINE", dest="lines",
+                   help="another console command for every shot, e.g. 'look.table FILE'")
     c = cmd("grade", cmd_grade, "measure a run against the edits")
     c.add_argument("dir")
     c.add_argument("--before", help="an earlier run (or a folder with NAME.png / .jpg)")
