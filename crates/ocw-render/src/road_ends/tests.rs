@@ -35,6 +35,7 @@ fn meshes_with(
             style: &st,
             dead_ends: dead,
             clip: None,
+            passages: None,
         },
     )
 }

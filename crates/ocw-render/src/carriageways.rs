@@ -96,6 +96,19 @@ impl Carriageways {
         }
     }
 
+    /// Every triangle whose cells meet the box `lo` – `hi`, once.
+    pub fn triangles_in(&self, lo: Vec2, hi: Vec2) -> Vec<[Vec3; 3]> {
+        let mut ids: Vec<u32> = (cell(lo.x)..=cell(hi.x))
+            .flat_map(|x| (cell(lo.y)..=cell(hi.y)).map(move |z| (x, z)))
+            .filter_map(|c| self.cells.get(&c))
+            .flatten()
+            .copied()
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().map(|i| self.tris[i as usize].0).collect()
+    }
+
     /// The surfaces at (x, z): their owners and heights there.
     pub fn at(&self, p: Vec2) -> impl Iterator<Item = (Owner, f32)> + '_ {
         self.cells

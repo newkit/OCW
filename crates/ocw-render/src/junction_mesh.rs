@@ -64,6 +64,9 @@ pub struct PackageJunctions {
     place_home: HashMap<TileKey, Vec<u32>>,
     /// … and by every tile their outline reaches (the terrain under them).
     place_tiles: HashMap<TileKey, Vec<u32>>,
+    /// The ways near each tile, for those passing under its roads
+    /// ([`crate::passages`]).
+    pub passages: ocw_world::passages::PassageIndex,
 }
 
 impl PackageJunctions {
@@ -173,6 +176,7 @@ impl PackageJunctions {
             bands,
             place_home: HashMap::new(),
             place_tiles: HashMap::new(),
+            passages: ocw_world::passages::PassageIndex::new(g, size),
         }
     }
 
@@ -791,6 +795,10 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     // closed: the same vertices on both sides (no hairline cracks, bug
     // 2026-12-21, `road_seams`).
     crate::road_seams::stitch(&mut out.roads);
+    // The openings of the ways passing under (spec 4.8.6).
+    if let Some(t) = ctx.passages {
+        crate::passages::opening_mesh(&mut out.roads, t, &ways, ctx);
+    }
     out
 }
 

@@ -92,6 +92,7 @@ fn built_and_drawn(g: &RoadGraph, dress: [[f32; 2]; 3]) -> (Vec<RingPoint>, Tagg
         style: &style,
         dead_ends: &[],
         clip: None,
+        passages: None,
     };
     let m = shaped_meshes(&t, &ctx);
     let mut tagged = Tagged::default();

@@ -203,6 +203,10 @@ pub struct RoadContext<'a> {
     /// reach over one ends at its edge (`None`: [`road_meshes`] takes its
     /// strips').
     pub clip: Option<Clip<'a>>,
+    /// The ways passing under the tile's roads (spec 4.8.6 *Rule: a way
+    /// under a road stays open*): over them the road is a deck – its edge
+    /// the deck's face, no verge and no wall down into the opening.
+    pub passages: Option<&'a crate::passages::TilePassages>,
 }
 
 impl RoadContext<'_> {
@@ -442,6 +446,58 @@ fn joint_fans(m: &mut MeshArrays, ends: &[StripEnd]) {
         };
         let via = (din - dout).normalize_or_zero();
         outer_fan(m, a.at, [ca, cb], via, look, ua * look.half, a.v);
+    }
+}
+
+/// The fans ([`joint_fans`]) between the strips `open` of the tunnels'
+/// open stretches, meshed on their own, and the strips `roads` of the tile
+/// they go on in, where just these two meet: the wedge at a bend there
+/// showed the ground as a thin line across the road (Ordino, 2026-12-23).
+pub(crate) fn open_joints(
+    m: &mut MeshArrays,
+    open: &[RoadStrip],
+    roads: &[RoadStrip],
+    ctx: &RoadContext<'_>,
+) {
+    let ends = |s: &RoadStrip| [s.points.first().copied(), s.points.last().copied()];
+    let meets = |a: [f32; 3], b: [f32; 3]| {
+        (a[0] - b[0]).hypot(a[2] - b[2]) < JOINT_M && (a[1] - b[1]).abs() < JOINT_DY_M
+    };
+    let joints: Vec<[f32; 3]> = open.iter().flat_map(ends).flatten().collect();
+    let near: Vec<&RoadStrip> = roads
+        .iter()
+        .filter(|s| {
+            ends(s)
+                .into_iter()
+                .flatten()
+                .any(|p| joints.iter().any(|&j| meets(j, p)))
+        })
+        .collect();
+    let mut scratch = MeshArrays::default();
+    let mut of = |s: &RoadStrip| -> Vec<StripEnd> {
+        strip_mesh(
+            &mut scratch,
+            s,
+            ctx,
+            &Default::default(),
+            None,
+            None,
+            [false; 2],
+        )
+        .into_iter()
+        .flatten()
+        .collect()
+    };
+    let a: Vec<StripEnd> = open.iter().flat_map(&mut of).collect();
+    let b: Vec<StripEnd> = near.into_iter().flat_map(&mut of).collect();
+    for e in &a {
+        let at = |x: &&StripEnd| meets(e.at.to_array(), x.at.to_array());
+        let other: Vec<&StripEnd> = b.iter().filter(at).collect();
+        if let [o] = other[..]
+            && a.iter().filter(at).count() == 1
+        {
+            joint_fans(m, &[*e, *o]);
+        }
     }
 }
 
@@ -1128,16 +1184,53 @@ pub(crate) struct SideDress<'a> {
 }
 
 /// The kerb, sidewalk, lip, shoulder and skirt (or retaining wall) beside a
-/// carriageway edge.
+/// carriageway edge – over a way passing under it the deck's face instead
+/// ([`RoadContext::passages`]).
 pub(crate) fn side_dress(
     m: &mut MeshArrays,
     d: &SideDress<'_>,
     look: &DressLook,
     ctx: &RoadContext<'_>,
 ) {
+    let runs = ctx.passages.and_then(|t| t.split(d, ctx.deck, ctx.ground));
+    let Some(runs) = runs else {
+        side_dress_run(m, d, look, ctx, [false; 2]);
+        return;
+    };
+    for r in &runs {
+        if r.over {
+            crate::passages::deck_face(m, d, r, look);
+        } else if let Some(ends) = side_dress_run(m, &r.dress(d), look, ctx, r.ends()) {
+            crate::passages::end_caps(m, d, r, &ends, look);
+        }
+    }
+}
+
+/// Beside an opening the bank of the road above comes down to the ground
+/// over this length along the road (m) …
+const BANK_M: f32 = 6.0;
+/// … at most this steep out from the road (rise over run; what is left
+/// stays a wall).
+const BANK_GRADE: f32 = 0.9;
+
+/// Where a stretch of side dress ends: the edge's top, the verge's outer
+/// edge and the foot of the skirt or wall below it.
+pub(crate) type DressEnd = [Vec3; 3];
+
+/// [`side_dress`] of one stretch; its two ends.
+///
+/// `banks`: whether an opening ends the stretch at its first / last point:
+/// its verge slopes down to the ground there, the opening's wall with it.
+fn side_dress_run(
+    m: &mut MeshArrays,
+    d: &SideDress<'_>,
+    look: &DressLook,
+    ctx: &RoadContext<'_>,
+    banks: [bool; 2],
+) -> Option<[DressEnd; 2]> {
     let n = d.edge.len();
     if n < 2 {
-        return;
+        return None;
     }
     let (side, half) = (d.side, d.half);
     // Per point: the edge top beyond the sidewalk (where the shoulder
@@ -1287,6 +1380,48 @@ pub(crate) fn side_dress(
             }
         }
     }
+    // Cut back at the opening of a way passing under the road (spec 4.8.6
+    // *Rule: a way under a road stays open*): the wall stands beside it.
+    if let Some(t) = ctx.passages {
+        for i in 0..n {
+            let sh = shoulders[i];
+            if d.decks[i] || sh.width <= 0.0 {
+                continue;
+            }
+            let w = t.reach(tops[i], outs[i], sh.width, ctx.ground);
+            if w < sh.width - 1e-3 {
+                shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
+            }
+        }
+    }
+    if banks != [false; 2] {
+        let mut s = vec![0.0f32; n];
+        for i in 1..n {
+            s[i] = s[i - 1] + (tops[i] - tops[i - 1]).with_y(0.0).length();
+        }
+        // As far as the stretch goes: the next piece goes on from its end.
+        let len = BANK_M.min(if banks == [true; 2] {
+            s[n - 1] / 2.0
+        } else {
+            s[n - 1]
+        });
+        for i in 0..n {
+            let sh = &mut shoulders[i];
+            let ground = sh.bottom_y + SKIRT_M;
+            if d.decks[i] || len < 0.1 || ground >= sh.outer_y {
+                continue;
+            }
+            let lip = tops[i].y - SHOULDER_STEP_M;
+            let low = ground.max(lip - sh.width * BANK_GRADE).min(sh.outer_y);
+            let near = [(banks[0], s[i]), (banks[1], s[n - 1] - s[i])]
+                .into_iter()
+                .filter(|b| b.0)
+                .map(|b| b.1 / len)
+                .fold(1.0, f32::min);
+            sh.outer_y = low + (sh.outer_y - low) * near;
+            sh.bottom_y = sh.bottom_y.min(sh.outer_y - SKIRT_M);
+        }
+    }
     let d = &SideDress { out: &outs, ..*d };
     let e0 = side * half;
     let lip_of = |i: usize| {
@@ -1392,6 +1527,14 @@ pub(crate) fn side_dress(
         recoded(m, r2 + i, wall_code);
     }
     face(m, r2w, r3, true);
+    Some([0, n - 1].map(|i| {
+        let outer = tops[i] + outs[i] * shoulders[i].width;
+        [
+            tops[i],
+            outer.with_y(shoulders[i].outer_y),
+            outer.with_y(shoulders[i].bottom_y),
+        ]
+    }))
 }
 
 /// A copy of vertex `v` of `m` with the code `code` (its index).
@@ -1775,6 +1918,7 @@ mod tests {
                 style: &st,
                 dead_ends: &[],
                 clip: None,
+                passages: None,
             },
         )
     }
@@ -2031,6 +2175,7 @@ mod tests {
             style: &st,
             dead_ends: &[],
             clip: None,
+            passages: None,
         };
         let strips = [main, path];
         let (m, own) = road_meshes_owned(&strips, &[], &[], &ctx);
@@ -2268,6 +2413,7 @@ mod tests {
             style: &st,
             dead_ends: &[],
             clip: None,
+            passages: None,
         };
         let near = road_meshes(std::slice::from_ref(&s), &ctx).roads;
         let far = far_road_mesh(std::slice::from_ref(&s), &ctx);

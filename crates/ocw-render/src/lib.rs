@@ -66,6 +66,7 @@ pub mod night_sky;
 pub mod obstacles;
 pub mod ortho;
 pub mod package;
+pub mod passages;
 pub mod perf_graph;
 pub mod photo_preview;
 pub mod photographer;

@@ -453,6 +453,9 @@ pub struct Tunnels {
     tubes: HashMap<[i64; 4], Vec<Entity>>,
     /// The package's tunnels near the rider by (member, edge).
     structures: HashMap<(usize, usize), Structure>,
+    /// The terrain cut out of the openings of ways passing under other
+    /// roads ([`crate::passages`]), by (member, tile), in home metres.
+    openings: HashMap<(usize, ocw_world::TileKey), Vec<crate::tunnel_cut::CutPiece>>,
     materials: Option<TunnelMaterials>,
     /// The tunnel lamps' light on the rider ([`TUNNEL_LIGHT_LM`]).
     light: Option<Entity>,
@@ -467,6 +470,7 @@ impl Tunnels {
     /// (the old ones go in the same frame).
     pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
         self.cut = self.cut.moved(f);
+        self.openings.clear();
         self.scanned_at = None;
     }
 
@@ -623,8 +627,11 @@ fn package_tunnels_near(
                 .tunnels
                 .as_ref()
                 .is_some_and(|t| t.edges.contains_key(&e.id.0));
+            // Roads crossing over its open stretches: with stored sections
+            // the tiles' road meshes have the opening (`crate::passages`).
             let decks = ocw_world::tunnels::over_crossings(g, e, &sections)
                 .into_iter()
+                .filter(|_| !roads_drawn)
                 .map(|mut c| {
                     let p = m.frame.apply(c.p);
                     let q = m.frame.apply([c.p[0] + c.dir[0], c.p[1] + c.dir[1]]);
@@ -645,6 +652,52 @@ fn package_tunnels_near(
         }
     }
     out
+}
+
+/// Keeps `have` the terrain cuts of the openings ([`crate::passages::cuts`])
+/// of the tile at `at` (home metres) and the eight around it, of every
+/// package there; each tile's made once, as soon as it is loaded.
+fn openings_near(
+    set: &ocw_world::WorldSet,
+    at: [f64; 2],
+    have: &mut HashMap<(usize, ocw_world::TileKey), Vec<crate::tunnel_cut::CutPiece>>,
+) {
+    use ocw_world::TileKey;
+    let mut near = std::collections::HashSet::new();
+    for (mi, m) in set.members().iter().enumerate() {
+        let Some(pkg) = m.package() else {
+            continue;
+        };
+        let here = TileKey::containing(m.frame.invert(at), f64::from(pkg.tile_size_m));
+        let mut junctions = None;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let key = TileKey {
+                    x: here.x + dx,
+                    z: here.z + dz,
+                };
+                if !pkg.tiles.contains_key(&key) {
+                    continue;
+                }
+                near.insert((mi, key));
+                if have.contains_key(&(mi, key)) {
+                    continue;
+                }
+                let pj = junctions
+                    .get_or_insert_with(|| crate::junction_mesh::package_junctions(pkg))
+                    .as_deref();
+                let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+                let cuts = pj
+                    .and_then(|pj| crate::passages::TilePassages::of_tile(pkg, pj, key))
+                    .map_or_else(Vec::new, |t| crate::passages::cuts(&t, &ground))
+                    .into_iter()
+                    .map(|c| c.framed(&m.frame))
+                    .collect();
+                have.insert((mi, key), cuts);
+            }
+        }
+    }
+    have.retain(|k, _| near.contains(k));
 }
 
 /// Whether a structure is still within `radius` of `at`.
@@ -823,13 +876,19 @@ fn update_tunnels(
             d - SCAN_BEHIND_M,
             d + SCAN_AHEAD_M,
         );
+        openings_near(&pkg.set, here2, &mut tunnels.openings);
         match &ground {
-            Some(g) => crate::tunnel_cut::structure_cut_pieces(
-                tunnels
-                    .structures
-                    .values()
-                    .map(|st| (st.samples.as_slice(), st.sections.as_slice())),
-                &|x, z| (g.0)(x, z),
+            Some(g) => crate::tunnel_cut::nearest_pieces(
+                crate::tunnel_cut::structure_cut_pieces(
+                    tunnels
+                        .structures
+                        .values()
+                        .map(|st| (st.samples.as_slice(), st.sections.as_slice())),
+                    &|x, z| (g.0)(x, z),
+                    here2,
+                )
+                .into_iter()
+                .chain(tunnels.openings.values().flatten().copied()),
                 here2,
             ),
             None => Vec::new(),

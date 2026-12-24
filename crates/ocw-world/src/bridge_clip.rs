@@ -386,6 +386,53 @@ fn pier_block(b: &Bridge, i: usize) -> Option<([[f32; 2]; 4], f32, f32)> {
     (top - foot > 0.1).then(|| ([p(-hl, -hw), p(hl, -hw), p(hl, hw), p(-hl, hw)], foot, top))
 }
 
+/// `b` without the abutments and piers that stand in the clear profile
+/// of a way of `ways` other than its own (`own`), as both apps draw it (decision
+/// 2026-12-23, spec 4.8.6 *Rule: a way under a road stays open*): the
+/// builder leaves them out of new packages ([`clip_bridges`]); this opens
+/// the ways under the bridges of older ones. A pier that carries arches
+/// stays (they would hang in the air). `None`: nothing stands there.
+pub fn off_the_ways(
+    b: &Bridge,
+    ways: &crate::passages::LowerWays,
+    own: &dyn Fn(u32) -> bool,
+) -> Option<Bridge> {
+    let on = |block: Option<([[f32; 2]; 4], f32, f32)>| {
+        block.is_some_and(|(c, foot, top)| {
+            let c = c.map(|p| p.map(f64::from));
+            let h = (f64::from(foot) - BELOW_M, f64::from(top));
+            let n = |a: usize| {
+                let l = (c[a][0] - c[0][0]).hypot(c[a][1] - c[0][1]);
+                (l / 0.25).ceil().max(1.0) as usize
+            };
+            let (nu, nv) = (n(1), n(3));
+            (0..=nu).any(|i| {
+                (0..=nv).any(|j| {
+                    let (u, v) = (i as f64 / nu as f64, j as f64 / nv as f64);
+                    let at = |k: usize| c[0][k] + (c[1][k] - c[0][k]) * u + (c[3][k] - c[0][k]) * v;
+                    ways.stands_in([at(0), at(1)], h, 0.1, &|e| !own(e))
+                })
+            })
+        })
+    };
+    let mut out = b.clone();
+    if b.arches.is_empty() {
+        let mut i = 0;
+        out.piers.retain(|_| {
+            i += 1;
+            !on(pier_block(b, i - 1))
+        });
+    }
+    for k in 0..2 {
+        if on(abutment_block(b, k)) {
+            // (Drawn as none, as the builder leaves one out.)
+            let s = if k == 0 { 0.0 } else { b.length_m() };
+            out.abutment_foot_y[k] = b.at(s).0[1] + 1.0;
+        }
+    }
+    (out != *b).then_some(out)
+}
+
 /// The surface a block (footprint corners, foot, top) stands on: its
 /// footprint sampled every 0.5 m.
 fn block_hit(
