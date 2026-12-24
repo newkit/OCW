@@ -593,14 +593,14 @@ class UiTest:
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
         self.pump(0.3)
         line = lambda: float(self.steer().get("line_m") or 0.0)  # noqa: E731
-        # The open Devices panel lies over the right half and takes the taps
-        # on it: collapsed to its button for the zones, opened again after.
-        panel_open = self.devices_panel_state().get("visible")
-        if panel_open:
-            cdp.eval("document.getElementById('ocw-devices-hide').click()")
-            self.pump(0.3)
+        navi = lambda: json.loads(cdp.eval("window.ocw.hudMap()") or "{}")  # noqa: E731
+        # Right of the dead band and left of the navi as drawn now (larger
+        # before the first touch than after): a tap on the navi shows its
+        # next screen and never steers (spec 3.2).
+        right = min(w * 0.8, (navi().get("rect") or [w])[0] - 24)
+        self.check("touch: the right zone has room beside the navi", right > w * 0.6, (right, navi().get("rect")))
         l0 = line()
-        self.tap(w * 0.8, h * 0.6)
+        self.tap(right, h * 0.6)
         l1 = line()
         st = self.steer()
         self.check("touch: a tap on the right half moves the line +0.5 m", abs(l1 - l0 - 0.5) < 0.02,
@@ -643,7 +643,6 @@ class UiTest:
         self.check("touch: the page does not zoom or scroll", page == [1, 0, 0], page)
         # A tap on the navi shows its next screen and never steers (spec 3.2),
         # though it lies in the right half between faster and slower.
-        navi = lambda: json.loads(cdp.eval("window.ocw.hudMap()") or "{}")  # noqa: E731
         first = navi()
         rect, was = first.get("rect"), first.get("screen")
         if rect:
@@ -653,12 +652,7 @@ class UiTest:
             self.check("touch: a tap on the navi shows its next screen and does not steer",
                        now != was and abs(l5 - l4) < 1e-3 and w / 2 < at[0] and at[1] < h * 0.75,
                        f"{was} → {now}, line {l4:.3f} → {l5:.3f}, at {at}")
-            # Round the screens, back to the one it showed.
-            for _ in range(12):
-                now = navi()
-                if now.get("screen") == was or not now.get("rect"):
-                    break
-                self.tap(now["rect"][0] + now["rect"][2] / 2, now["rect"][1] + 20)
+            self.console(f"hud.navi {was}")
         else:
             self.check("touch: a tap on the navi shows its next screen and does not steer", False, first)
         # A key hides the hints again.
@@ -667,9 +661,6 @@ class UiTest:
         self.check("touch: a key hides the hints", not st.get("shown"), st)
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         self.pump(0.2)
-        if panel_open:
-            cdp.eval("document.getElementById('ocw-devices-show').click()")
-            self.pump(0.3)
 
     # ------------------------------------------------------------ the part
 

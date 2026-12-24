@@ -296,6 +296,11 @@ impl KeyThrottle {
         if self.epoch != client.key_power_epoch() {
             self.epoch = client.key_power_epoch();
             self.watts = client.key_power_w();
+            // A power set from outside (`sim.power`, a ride's reset) starts
+            // over: the lock or brake of an earlier way down is gone, or ↓
+            // would brake at a virtual trainer's new power instead of
+            // lowering it.
+            self.phase = KeyPhase::Ride;
         }
         // The keys' part set from outside (the console's `sim.power`).
         if self.watts < 0.0 {
@@ -424,6 +429,7 @@ impl KeyThrottle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocw_devices::DeviceEvent;
 
     #[test]
     fn a_released_trigger_never_counts_as_pressed() {
@@ -603,6 +609,38 @@ mod tests {
         down_held: true,
         ..NONE
     };
+
+    /// Regression: after ↓ had taken the power to 0 W, `sim.power` gave
+    /// the virtual trainer power again – and the next ↓ braked at 200 W
+    /// instead of lowering it (the browser's touch check, 2026-12-24).
+    #[test]
+    fn down_lowers_a_virtual_power_set_again_after_the_soft_lock() {
+        let mut client = client();
+        let mut t = KeyThrottle::default();
+        client.set_virtual_device(true);
+        client.set_key_power(POWER_STEP_W);
+        t.watts = POWER_STEP_W;
+        // Down to 0 W and let go: the lock is armed.
+        t.update_at(&mut client, DOWN, 0.02, 1.0, 5.0);
+        t.update_at(&mut client, NONE, 0.02, 1.02, 5.0);
+        assert_eq!(t.phase, KeyPhase::Zero);
+        // `sim.power 200`: the console overrides the keys' part and the
+        // virtual trainer sends its new power.
+        client.override_key_power(0.0);
+        client.on_device_event(DeviceEvent::Power {
+            watts: 200.0,
+            cadence_rpm: None,
+            timestamp: Default::default(),
+        });
+        let tap = ThrottleKeys {
+            down_pressed: true,
+            ..NONE
+        };
+        let (_, virtual_w) = t.update_at(&mut client, tap, 0.02, 2.0, 5.0);
+        assert_eq!(virtual_w, Some(200.0 - POWER_STEP_W));
+        assert!(!client.braking());
+        assert_eq!(t.phase, KeyPhase::Ride);
+    }
 
     #[test]
     fn throttle_keys_add_power_and_down_steps_down_to_zero() {
