@@ -1339,16 +1339,19 @@ mod tests {
         assert!(codes(&check(&e, &m, 1000)).contains(&"bounds.scale"));
         // A plant on its back: 1 m deep, 10 cm high.
         assert!(lies_on_its_back(
+            "test.glb",
             Kind::Plant,
             Vec3::new(-0.1, 0.0, -0.5),
             Vec3::new(0.1, 0.1, 0.5)
         ));
         assert!(!lies_on_its_back(
+            "test.glb",
             Kind::Plant,
             Vec3::new(-0.1, 0.0, -0.1),
             Vec3::new(0.1, 1.0, 0.1)
         ));
         assert!(!lies_on_its_back(
+            "test.glb",
             Kind::Bike,
             Vec3::new(-0.1, 0.0, -0.5),
             Vec3::new(0.1, 0.1, 0.5)
