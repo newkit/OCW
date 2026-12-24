@@ -13,7 +13,7 @@
 use glam::{IVec3, Quat, Vec3};
 
 use super::columns::GroundKind;
-use super::grid::{Job, LightGrid};
+use super::grid::{Care, Job, LightGrid};
 use super::map::LightMap;
 use super::ray::{Crowns, HitKind};
 use super::trace::{LIFT_M, Lighting, SIX, Sky, leaf_albedo};
@@ -154,8 +154,14 @@ impl LightGrid {
     /// the grid only, so several threads may measure one batch.
     pub fn measure(&self, map: &LightMap, job: Job) -> Option<Measured> {
         let l = &self.levels[usize::from(job.level)];
+        if job.care == Care::Copy {
+            return Some(Measured {
+                six: self.coarser(usize::from(job.level), job.probe),
+                rays: 0,
+            });
+        }
         let o = open_place(map, l.at(job.probe), l.cell)?;
-        let rays = if job.full {
+        let rays = if job.care == Care::All {
             &self.full_rays
         } else {
             &self.first_rays

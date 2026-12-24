@@ -1478,6 +1478,16 @@ pub fn page_start_cover() -> String {
     ui::start_cover_json()
 }
 
+/// `window.ocw.pictureLight()`: whether a picture taken now has its indirect
+/// light, and the light grid's line, as JSON ("" before the first frame;
+/// spec 11.4 *Pictures wait for their light* – scripts/web_browser.py
+/// waits with it).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = pictureLight)]
+pub fn page_picture_light() -> String {
+    ui::picture_light_json()
+}
+
 /// `window.ocw.hudLayout()`: the HUD's layout as JSON (compact on a
 /// phone, the scale, the boxes of the top panel, the top-right column and
 /// the profile in CSS px, the top panel's lines; spec 3.2 *Phone layout*).

@@ -308,6 +308,44 @@ class NoSound(unittest.TestCase):
 
         self.assertEqual(asyncio.run(go()), ([wb.MUTE_JS], [wb.MUTE_JS]))
 
+    def test_pictures_wait_for_the_rides_light(self):
+        import contextlib
+        import io
+        now = [0.0]
+        answers = ['', '{"ready": false, "line": "filling"}', '{"ready": false, "line": "filling"}',
+                   '{"ready": true}']
+
+        def sleep(s):
+            now[0] += s
+        kw = {"sleep": sleep, "clock": lambda: now[0]}
+        # A page without it, and an answer that is no JSON: at once.
+        self.assertTrue(wb.wait_light(lambda js: answers[0], **kw))
+        self.assertEqual(now[0], 0.0)
+        left = answers[1:]
+        self.assertTrue(wb.wait_light(lambda js: left.pop(0), **kw))
+        self.assertEqual((left, now[0]), ([], 0.5))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertFalse(wb.wait_light(lambda js: answers[1], limit_s=5, **kw))
+        self.assertIn("picture without the light grid: not there after 5 s (filling)", said.getvalue())
+        self.assertAlmostEqual(now[0], 5.5)
+
+        class Page:
+            log = []
+
+            def screenshot(self, path):
+                self.log.append(path)
+
+            def evaluate(self, js):
+                self.log.append("asked")
+                return answers[3]
+
+        class Context:
+            def new_page(self):
+                return Page()
+        wb.lit_pictures(Context()).new_page().screenshot("a.png")
+        self.assertEqual(Page.log, ["asked", "a.png"])
+
     def test_start_browser_always_mutes_chromium(self):
         flags = tw.chromium_flags("/p", 640, 480)
         self.assertIn("--mute-audio", flags)

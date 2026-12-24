@@ -35,6 +35,12 @@ const PIECE: usize = if cfg!(target_arch = "wasm32") {
 };
 /// While riding, new geometry takes at most this share of the time.
 const GEOMETRY_SHARE: f32 = 0.6;
+/// The probes start when the 1 m blocks and the tiles this near are there
+/// (m): the first ones shown lie within.
+const FIRST_M: [f64; 2] = [60.0, 140.0];
+/// The whole grid may be shown anew this often a second: it bounds what is
+/// sent (22 MB a second, 5 in the browser) when all the light changes fast.
+const SWEEPS: f32 = 8.0;
 
 /// How much a step may do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,8 +48,9 @@ pub enum Budget {
     /// This long.
     Time(Duration),
     /// The same on every machine, however long it takes (pictures, videos,
-    /// tests): all of the geometry, all probes near something at the start
-    /// and this many a step from then on.
+    /// tests): all of the geometry, at the start the probes round the rider
+    /// with all their bounces, shown at once, and this many a step from then
+    /// on.
     Probes(usize),
 }
 
@@ -52,9 +59,6 @@ pub enum Budget {
 pub struct Size {
     pub grid: GridSpec,
     pub reach: Reach,
-    /// At most this many probes change what is shown in a step: it bounds
-    /// the upload of a frame.
-    pub blend: usize,
 }
 
 impl Size {
@@ -67,12 +71,10 @@ impl Size {
     pub const DESKTOP: Self = Self {
         grid: GridSpec::DESKTOP,
         reach: Reach::DESKTOP,
-        blend: 12_000,
     };
     pub const BROWSER: Self = Self {
         grid: GridSpec::BROWSER,
         reach: Reach::BROWSER,
-        blend: 3_000,
     };
 }
 
@@ -105,6 +107,9 @@ pub struct Shown {
     pub middle: bevy::math::Vec3,
     /// How much the grid counts yet (0 – 1).
     pub mix: f32,
+    /// All the land was there, the probes round the rider have all their
+    /// bounces and the grid counts in full (since the start in this place).
+    pub ready: bool,
     pub patches: Vec<Patch>,
     pub stats: Stats,
 }
@@ -115,7 +120,8 @@ pub struct Stats {
     /// Milliseconds of the step.
     pub ms: f32,
     pub probes: usize,
-    pub waiting: usize,
+    /// Probes waiting, and those of whose light nobody misses anything.
+    pub waiting: [usize; 2],
     /// Squares of the map there and wanted.
     pub squares: [usize; 2],
     /// Bytes of the map, the tiles' shapes and the grid.
@@ -157,8 +163,15 @@ pub struct Engine {
     built: BTreeMap<Square, Sources>,
     shaping: Option<Shaping>,
     drawing: Option<Drawing>,
-    /// All of the geometry there is was there once: the probes may start.
+    /// The geometry round the rider is there ([`FIRST_M`]): the probes may
+    /// start.
     open: bool,
+    /// All of it was there once.
+    whole: bool,
+    /// Something was shown.
+    shown: bool,
+    /// What showing the light took in the last step.
+    showing: Duration,
     squares: [usize; 2],
 }
 
@@ -179,6 +192,9 @@ impl Engine {
             shaping: None,
             drawing: None,
             open: false,
+            whole: false,
+            shown: false,
+            showing: Duration::ZERO,
             squares: [0; 2],
         }
     }
@@ -199,23 +215,34 @@ impl Engine {
         let mut stats = Stats::default();
         match o.budget {
             Budget::Time(time) => {
-                let share = if self.open { GEOMETRY_SHARE } else { 1.0 };
-                let geometry = time.mul_f32(share);
-                let mut busy = true;
-                while busy && t0.elapsed() < geometry {
-                    busy = self.geometry(o);
+                // Showing it belongs to the time.
+                let time = time.saturating_sub(self.showing);
+                while !self.open && t0.elapsed() < time {
+                    self.open = !self.geometry(o, true);
                 }
-                self.open |= !busy;
                 if self.open {
+                    // The first light first, then the land farther off.
+                    let share = if self.grid.filled() || self.map.is_empty() {
+                        GEOMETRY_SHARE
+                    } else {
+                        0.0
+                    };
+                    let geometry = time.mul_f32(share);
+                    while t0.elapsed() < geometry {
+                        if !self.geometry(o, false) {
+                            self.whole = true;
+                            break;
+                        }
+                    }
                     let more = || t0.elapsed() < time;
                     let w = self.grid.work_while(&self.map, &o.light, p, more);
                     stats.probes = w.probes;
                 }
             }
             Budget::Probes(n) => {
-                while self.geometry(o) {}
-                self.open = true;
-                while !self.grid.filled() && !self.map.is_empty() {
+                while self.geometry(o, false) {}
+                (self.open, self.whole) = (true, true);
+                while !self.grid.measured() && !self.map.is_empty() {
                     let w = self.grid.work(&self.map, &o.light, p, 1024);
                     stats.probes += w.probes;
                     if w.probes == 0 {
@@ -225,9 +252,19 @@ impl Engine {
                 stats.probes += self.grid.work(&self.map, &o.light, p, n).probes;
             }
         }
+        let began = Instant::now();
         if self.open {
-            self.grid.blend(&o.light, o.dt, self.size.blend);
+            let probes: i32 = self.size.grid.probes.iter().product();
+            let all = probes as f32 * self.size.grid.cells.len() as f32;
+            let some = all * SWEEPS * o.dt.clamp(0.004, 0.1);
+            self.grid.blend(&o.light, o.dt, some as usize);
+            if !self.shown && matches!(o.budget, Budget::Probes(_)) {
+                self.grid.show_at_once();
+            }
+            self.shown |= self.grid.mix() > 0.0;
         }
+        let patches = self.grid.take_patches();
+        self.showing = began.elapsed();
         stats.waiting = self.grid.waiting();
         stats.squares = self.squares;
         stats.bytes = self.map.bytes()
@@ -239,7 +276,8 @@ impl Engine {
             views: self.grid.views().collect(),
             middle: self.grid.middle(),
             mix: self.grid.mix(),
-            patches: self.grid.take_patches(),
+            ready: self.whole && self.grid.ready(),
+            patches,
             stats: Stats {
                 ms: t0.elapsed().as_secs_f32() * 1000.0,
                 ..stats
@@ -256,6 +294,7 @@ impl Engine {
         if self.scene != Some(o.scene) {
             *self = Self {
                 scene: Some(o.scene),
+                shown: self.shown,
                 map: LightMap::new(here, o.pkg.tile_size_m, self.size.reach),
                 ..Self::new(self.size)
             };
@@ -288,8 +327,9 @@ impl Engine {
         self.squares = [self.built.len(), wanted.len()];
     }
 
-    /// The squares the map covers whose tile is there, nearest first, the
-    /// fine ones before the coarse.
+    /// The squares the map covers whose tile is there: those the first light
+    /// needs, then the others, each nearest first, the fine ones before the
+    /// coarse.
     fn wanted(&self, o: &Order, here: TileKey) -> Vec<Square> {
         let (at, size) = ([o.at[0], o.at[2]], f64::from(o.pkg.tile_size_m));
         let (near, far) = (self.size.reach.near, self.size.reach.far);
@@ -319,6 +359,9 @@ impl Engine {
         b.sort_by(|a, b| away(a).total_cmp(&away(b)));
         t.sort_by(|a, b| away(a).total_cmp(&away(b)));
         b.extend(t);
+        // What the first light needs before all (the sort keeps the rest's
+        // order).
+        b.sort_by_key(|s| !first(s, away(s)));
         b
     }
 
@@ -352,8 +395,9 @@ impl Engine {
         out
     }
 
-    /// A piece of geometry; false: all of it is there.
-    fn geometry(&mut self, o: &Order) -> bool {
+    /// A piece of geometry; false: all of it (`first`: what the first light
+    /// needs) is there.
+    fn geometry(&mut self, o: &Order, first: bool) -> bool {
         if let Some(s) = &mut self.shaping {
             if s.job.step(&s.pkg, s.pkg.graph.as_deref(), &s.look)
                 && let Some(s) = self.shaping.take()
@@ -379,58 +423,61 @@ impl Engine {
             }
             return true;
         }
-        self.next_piece(o)
+        self.next_piece(o, first)
     }
 
     /// Chooses what is made next; false: nothing is missing.
-    fn next_piece(&mut self, o: &Order) -> bool {
+    fn next_piece(&mut self, o: &Order, only_first: bool) -> bool {
         let here = TileKey::containing([o.at[0], o.at[2]], f64::from(o.pkg.tile_size_m));
         let wanted = self.wanted(o, here);
-        let (mut near, mut shape, mut far) = (None, None, None);
+        let (at, size) = ([o.at[0], o.at[2]], f64::from(o.pkg.tile_size_m));
         for s in &wanted {
+            let ([x, z], side) = corner(s, size);
+            let away = gap(at[0], x, side).hypot(gap(at[1], z, side));
+            if only_first && !first(s, away) {
+                return false;
+            }
             let of = self.sources(o, here, s);
             let there = self.built.get(s);
             if there.is_some_and(|b| of.iter().all(|t| b.contains(t))) {
                 continue;
             }
             let has = |t: &(TileKey, u64)| self.shapes.get(&t.0).is_some_and(|s| s.0 == t.1);
-            let ready = of.iter().all(has);
-            match s {
-                _ if !ready => {
-                    shape = shape.or_else(|| of.iter().find(|t| !has(t)).copied());
-                }
-                Square::Near(_) => near = near.or(Some((*s, of))),
-                Square::Far(_) => far = far.or(Some((*s, of))),
+            if let Some(&(key, version)) = of.iter().find(|t| !has(t)) {
+                let Some(job) = ShapesJob::new(&o.pkg, key) else {
+                    continue;
+                };
+                self.shaping = Some(Shaping {
+                    key,
+                    version,
+                    pkg: o.pkg.clone(),
+                    look: o.look.clone(),
+                    job,
+                });
+                return true;
             }
-        }
-        if near.is_none()
-            && let Some((key, version)) = shape
-            && let Some(job) = ShapesJob::new(&o.pkg, key)
-        {
-            self.shaping = Some(Shaping {
-                key,
-                version,
-                pkg: o.pkg.clone(),
-                look: o.look.clone(),
+            let tiles: Vec<_> = of.iter().map(|t| self.shapes[&t.0].1.clone()).collect();
+            let job = match s {
+                Square::Near(k) => ColumnsJob::near(&tiles[0], k.tile().1),
+                Square::Far(_) => ColumnsJob::far(&tiles[0]),
+            };
+            self.drawing = Some(Drawing {
+                square: *s,
+                of,
+                tiles,
                 job,
             });
             return true;
         }
-        let Some((square, of)) = near.or(far) else {
-            return false;
-        };
-        let tiles: Vec<_> = of.iter().map(|t| self.shapes[&t.0].1.clone()).collect();
-        let job = match square {
-            Square::Near(k) => ColumnsJob::near(&tiles[0], k.tile().1),
-            Square::Far(_) => ColumnsJob::far(&tiles[0]),
-        };
-        self.drawing = Some(Drawing {
-            square,
-            of,
-            tiles,
-            job,
-        });
-        true
+        false
+    }
+}
+
+/// Whether the first light needs the square, `away` metres from the rider.
+fn first(s: &Square, away: f64) -> bool {
+    match s {
+        Square::Near(_) => away < FIRST_M[0],
+        Square::Far(_) => away < FIRST_M[1],
     }
 }
 

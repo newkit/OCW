@@ -1167,18 +1167,37 @@ fn parse_timed(s: &str) -> Result<(f64, String), String> {
     Ok((t, cmd.trim().to_string()))
 }
 
-/// Queues the `--at` commands whose time has come (each once).
+/// Whether a console command takes a picture (`--at`: it waits for its
+/// light, [`ocw_render::picture_gate`]).
+fn takes_picture(cmd: &str) -> bool {
+    let mut words = cmd.split_whitespace();
+    match words.next() {
+        Some("screenshot" | "shot.hdr" | "vr.shot") => true,
+        Some("video") => words.next() == Some("start"),
+        _ => false,
+    }
+}
+
+/// Queues the `--at` commands whose time has come (each once). While a
+/// picture waits for its light their clock stands, so what comes after it
+/// comes after it.
 fn timed_commands(
     args: Res<Args>,
     time: Res<Time>,
-    mut done: Local<usize>,
+    gate: Option<ResMut<ocw_render::picture_gate::PictureGate>>,
+    (mut done, mut held): (Local<usize>, Local<f64>),
     mut console: ResMut<ConsoleState>,
 ) {
+    let mut gate = gate;
     let mut due: Vec<&(f64, String)> = args.timed.iter().collect();
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     while let Some((t, cmd)) = due.get(*done)
-        && *t <= time.elapsed_secs_f64()
+        && *t <= time.elapsed_secs_f64() - *held
     {
+        if takes_picture(cmd) && gate.as_deref_mut().is_some_and(|g| !g.ask()) {
+            *held += time.delta_secs_f64();
+            return;
+        }
         console.queue(cmd.clone());
         *done += 1;
     }

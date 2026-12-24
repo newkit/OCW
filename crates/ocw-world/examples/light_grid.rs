@@ -314,7 +314,8 @@ fn ride(folder: &str, place: &str, map: &str, a: &Args) {
     let mut over = None;
     loop {
         let (t, w) = took(|| g.work(&m, &light, at(0.0), 64));
-        g.blend(&light, 1e-3, 0);
+        g.blend(&light, 1e-3, usize::MAX);
+        g.take_patches();
         s += t;
         n += w.probes;
         rays += w.rays;
@@ -366,7 +367,7 @@ fn ride(folder: &str, place: &str, map: &str, a: &Args) {
         most = most.max(t + b);
         probes += w.probes;
         rays += w.rays;
-        late = late.max(g.waiting());
+        late = late.max(g.waiting()[0]);
         if (a.probes > 0 || a.ms > 0.0) && f % 600 == 599 && looked < 6 {
             // What a grid with all the time in the world shows here.
             looked += 1;

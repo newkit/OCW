@@ -151,6 +151,13 @@ hdr_check() {
   fi
 }
 
+# Says when the pictures show the light from before the light grid was there
+# (spec 11.4 *Pictures wait for their light*): the app waits for it, but not
+# for ever.
+light_check() {
+  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'picture without the light grid' >&2 || true
+}
+
 # Checks the result and that the app ran on the expected window system.
 report() {
   local expected=$1 status=$2
@@ -169,6 +176,7 @@ report() {
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|rejected|ERROR|panicked" || true
+  light_check
   hdr_check
 }
 
@@ -249,6 +257,7 @@ encode_video() {
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$shot" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|capture finished|rejected|ERROR|panicked" || true
+  light_check
   hdr_check
 }
 

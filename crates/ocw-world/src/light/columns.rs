@@ -329,6 +329,36 @@ impl Packer {
 }
 
 impl Columns {
+    /// Which of the [`SKIPS`]² skip squares (row by row) differ from those
+    /// of `was`, the same square as it was before.
+    pub fn changed(&self, was: &Self) -> Vec<bool> {
+        let mut out = vec![false; SKIPS * SKIPS];
+        if (self.cell_m, self.step) != (was.cell_m, was.step) {
+            return vec![true; SKIPS * SKIPS];
+        }
+        // (The lowest corner may have moved the base.)
+        let height = |c: &Self, at: usize| c.base + f32::from(c.corners[at]) * c.step;
+        for k in 0..CELLS {
+            for i in 0..CELLS {
+                let at = k * CELLS + i;
+                let corner = k * CORNERS + i;
+                let same = self.ground[at] == was.ground[at]
+                    && [0, 1, CORNERS, CORNERS + 1]
+                        .iter()
+                        .all(|c| height(self, corner + c) == height(was, corner + c))
+                    && self
+                        .solids(i, k)
+                        .map(|s| Solid { next: 0, ..*s })
+                        .eq(was.solids(i, k).map(|s| Solid { next: 0, ..*s }))
+                    && self.crown(i, k) == was.crown(i, k);
+                if !same {
+                    out[k / SKIP * SKIPS + i / SKIP] = true;
+                }
+            }
+        }
+        out
+    }
+
     /// Side of the square (m).
     pub fn side_m(&self) -> f32 {
         self.cell_m * CELLS as f32

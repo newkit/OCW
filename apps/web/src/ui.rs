@@ -457,6 +457,7 @@ impl Plugin for WebUiPlugin {
                 publish_hud_layout,
                 publish_echo,
                 publish_workshop,
+                publish_picture_light,
             ),
         );
         // The trusted world keys in the page's localStorage (spec §4.7
@@ -767,6 +768,30 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "touch": v.touch,
     })
     .to_string()
+}
+
+/// Whether a picture taken now has its light (`window.ocw.pictureLight()`).
+static PICTURE_LIGHT_JSON: Mutex<String> = Mutex::new(String::new());
+
+pub fn picture_light_json() -> String {
+    PICTURE_LIGHT_JSON.lock().expect("not poisoned").clone()
+}
+
+fn publish_picture_light(
+    grid: Option<Res<ocw_render::light_grid::GridLight>>,
+    mut last: Local<Option<(bool, u32)>>,
+) {
+    let Some(grid) = grid else { return };
+    let ready = grid.in_pictures();
+    // The line some times a second, the answer at once.
+    let n = last.map_or(0, |l| l.1 + 1);
+    if last.is_none_or(|l| l.0 != ready) || n >= 20 {
+        *last = Some((ready, 0));
+        *PICTURE_LIGHT_JSON.lock().expect("not poisoned") =
+            serde_json::json!({"ready": ready, "line": grid.status()}).to_string();
+    } else {
+        *last = Some((ready, n));
+    }
 }
 
 fn publish_workshop(

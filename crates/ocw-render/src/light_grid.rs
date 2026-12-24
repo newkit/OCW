@@ -53,18 +53,25 @@ use engine::{Budget, Engine, Order, Shown, Size};
 /// the shade has its real darkness.
 pub const DEFAULT_ON: bool = true;
 
-/// The thread's share of a frame's time, and its bounds (ms).
+/// The thread's share of the time, and the most at once (ms).
 const THREAD_SHARE: f32 = 0.35;
-const THREAD_MS: [f32; 2] = [2.0, 8.0];
-/// … until the grid is filled: nearly all of a frame, however long that is.
-const FILL_SHARE: f32 = 0.9;
-const FILL_MS: [f32; 2] = [12.0, 60.0];
-/// Without threads: of every frame, and until the grid is filled.
+const THREAD_MS: f32 = 12.0;
+/// It gets an order at most this often (s): what it shows changes no
+/// faster, also at 200 frames a second.
+const ORDER_S: f32 = 1.0 / 60.0;
+/// … until it is shown, the first seconds of a ride, and while the start's
+/// cover lies over it until all the bounces are measured: without a pause (ms
+/// at a time).
+const FILL_MS: f32 = 40.0;
+/// Without threads: of every frame, until the light round the rider is
+/// there, and while the start's cover lies over it all.
 const BROWSER_MS: f32 = 1.5;
 const BROWSER_FILL_MS: f32 = 3.0;
+const BROWSER_COVER_MS: f32 = 8.0;
 /// Probes per frame in runs with a fixed step (pictures and videos: the
-/// same on every machine).
-const STEPPED_PROBES: usize = 96;
+/// same on every machine), about what the thread does in the time of one at
+/// 60 a second.
+const STEPPED_PROBES: usize = 48;
 /// The light goes back to the hemisphere's in this time before the grid
 /// starts anew in another package (s).
 const LEAVE_S: f32 = 1.0;
@@ -352,6 +359,10 @@ pub struct GridLight {
     shape: Option<SkyShape>,
     /// What the shaders have.
     shown: Option<Shown>,
+    /// The start's cover hides the picture ([`GridLight::cover`]).
+    covered: bool,
+    /// This platform, level and world are drawn with the grid.
+    wanted: bool,
     /// Seconds since the last order.
     waited: f32,
     /// Bytes written to the texture so far.
@@ -372,6 +383,8 @@ impl Default for GridLight {
             looked: 0,
             shape: None,
             shown: None,
+            covered: false,
+            wanted: false,
             waited: 0.0,
             sent: 0,
         }
@@ -386,6 +399,7 @@ impl GridLight {
             on: self.on,
             strength: self.strength,
             supported: self.supported,
+            covered: self.covered,
             scene: self.scene,
             sent: self.sent,
             ..Self::default()
@@ -400,8 +414,20 @@ impl GridLight {
         soft(mix) * soft(self.fade) * self.strength
     }
 
+    /// Whether a picture taken now shows its light in full, round the rider
+    /// with all its bounces, or it is not drawn here at all.
+    pub fn in_pictures(&self) -> bool {
+        !self.wanted || self.fade >= 1.0 && self.shown.as_ref().is_some_and(|s| s.ready)
+    }
+
+    /// Whether the start's cover hides the picture: frames may take a little
+    /// longer then.
+    pub fn cover(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
     /// A line about it (`light.grid`).
-    fn status(&self) -> String {
+    pub fn status(&self) -> String {
         let state = format!(
             "light grid {}, {:.0} %",
             if self.on { "on" } else { "off" },
@@ -415,7 +441,12 @@ impl GridLight {
         };
         let t = s.stats;
         format!(
-            "{state}: counts {:.0} %, {} of {} squares, {} probes in {:.1} ms{}, {} waiting, {:.1} MB, {:.1} MB sent",
+            "{state}: {}, counts {:.0} %, {} of {} squares, {} probes in {:.1} ms{}, {} waiting and {} that can wait, {:.1} MB, {:.1} MB sent",
+            if self.in_pictures() {
+                "ready"
+            } else {
+                "filling"
+            },
             self.weight() * 100.0,
             t.squares[0],
             t.squares[1],
@@ -426,7 +457,8 @@ impl GridLight {
             } else {
                 ""
             },
-            t.waiting,
+            t.waiting[0],
+            t.waiting[1],
             t.bytes as f32 / 1048576.0,
             self.sent as f32 / 1048576.0,
         )
@@ -510,6 +542,7 @@ fn drive(
         && grid.supported == Some(true)
         && wanted(quality.as_deref(), phone.as_deref(), headset.is_some());
     let set = world.as_deref().map(|w| &w.set).filter(|_| on);
+    grid.wanted = set.is_some();
     let (Some(set), Some(view)) = (set, view.as_deref()) else {
         if grid.runner.is_some() {
             grid.stop();
@@ -568,6 +601,7 @@ fn drive(
     });
     if let (Some(i), Some(at)) = (i, at)
         && runner.idle()
+        && (!runner.threaded() || grid.waited >= ORDER_S * 0.9)
         && let Some(pkg) = set.members()[i].package()
     {
         let m = &set.members()[i];
@@ -604,12 +638,19 @@ fn drive(
                     b: globals.season[0].y,
                 },
             };
-            let filled = grid.shown.as_ref().is_some_and(|s| s.mix > 0.0);
-            let ms = match (runner.threaded(), filled) {
-                (true, true) => (dt * 1000.0 * THREAD_SHARE).clamp(THREAD_MS[0], THREAD_MS[1]),
-                (true, false) => (dt * 1000.0 * FILL_SHARE).clamp(FILL_MS[0], FILL_MS[1]),
+            let ready = grid.shown.as_ref().is_some_and(|s| s.ready);
+            let seen = grid.shown.as_ref().is_some_and(|s| s.mix > 0.0);
+            let ms = match (runner.threaded(), ready) {
+                // (As long as a slow frame of software drawing.)
+                (true, false) if grid.covered || !seen => {
+                    (dt * 900.0).clamp(FILL_MS, 10.0 * FILL_MS)
+                }
+                (true, _) => (grid.waited * 1000.0 * THREAD_SHARE).min(THREAD_MS),
+                (false, _) if grid.covered => BROWSER_COVER_MS,
                 (false, true) => BROWSER_MS,
-                (false, false) => BROWSER_FILL_MS,
+                // (A tenth of a slow frame: software drawing gets there
+                // too.)
+                (false, false) => BROWSER_FILL_MS.max(dt * 100.0).min(FILL_MS),
             };
             runner.send(Order {
                 pkg: pkg.clone(),

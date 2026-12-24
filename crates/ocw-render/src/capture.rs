@@ -147,8 +147,19 @@ fn capture_frames(
     mut run: ResMut<CaptureRun>,
     now: Res<MediaNow>,
     label: Option<Res<VersionLabel>>,
+    gate: Option<ResMut<crate::picture_gate::PictureGate>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    // The warm-up goes on while its light is not there yet, or another
+    // picture of the run waits for it.
+    if run.action() == CaptureAction::Warmup
+        && let Some(mut gate) = gate
+    {
+        let last = run.plan.action(run.frame + 1) != CaptureAction::Warmup;
+        if gate.holds() || last && !gate.ask() {
+            return;
+        }
+    }
     let meta = ShotMeta::new(&now, label.as_deref());
     match run.action() {
         CaptureAction::Warmup => {}

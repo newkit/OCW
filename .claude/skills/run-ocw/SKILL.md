@@ -23,6 +23,9 @@ system, app arguments, links). `OCW_TEST_OUTPUT=DIR` changes the folder,
 Every run shows the FPS counter (top right: the real, wall-clock render rate,
 also during `--capture`) and logs `render rate fps=…` every 5 s; `OCW_FPS=0`
 turns both off. `OCW_PROFILE=release` runs the release build.
+Pictures and videos wait until the light grid (the indirect light, spec
+4.6.6) is measured; if it is not there after 90 s, `drive.sh` prints
+`picture without the light grid` (spec 11.4 *Pictures wait for their light*).
 
 ## Prerequisites (Debian/Ubuntu)
 

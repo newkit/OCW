@@ -89,6 +89,7 @@ struct ShotSource<'w, 's> {
     eyes: Option<Res<'w, crate::vr::EyeImages>>,
     vr: Option<Res<'w, crate::vr::VrConfig>>,
     shown: Query<'w, 's, (), ShownWindow>,
+    gate: Option<ResMut<'w, crate::picture_gate::PictureGate>>,
 }
 
 /// Where the screenshot comes from.
@@ -125,8 +126,10 @@ fn take_screenshot_and_exit(
         eyes,
         vr,
         shown,
+        gate,
     } = src;
-    if !run.requested && time.elapsed_secs_f64() >= shot.delay_s {
+    if !run.requested && time.elapsed_secs_f64() >= shot.delay_s && gate.is_none_or(|mut g| g.ask())
+    {
         run.requested = true;
         info!(path = %shot.path.display(), hdr = shot.hdr, "taking screenshot");
         if shot.hdr {

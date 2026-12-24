@@ -2,7 +2,7 @@
 //! pumping, and the same however the work is cut.
 
 use super::*;
-use crate::light::grid::{BATCH, FASTEST, GridSpec, LightGrid};
+use crate::light::grid::{BATCH, FASTEST, GridSpec, LightGrid, TICK_S};
 use crate::light::texels::unpack;
 
 const SMALL: GridSpec = GridSpec {
@@ -26,6 +26,7 @@ fn settle(g: &mut LightGrid, m: &LightMap, l: &Lighting, p: Vec3) {
     while g.work(m, l, p, 4096).probes > 0 {}
     for _ in 0..200 {
         g.blend(l, 0.1, usize::MAX);
+        g.take_patches();
     }
 }
 
@@ -204,7 +205,7 @@ fn time_and_weather_change_the_light_slowly() {
                 // The bound holds per probe; the format's steps (0.4 %) of
                 // the old and the new value more.
                 let c = (now[i] - last[i]).abs() / now[i].max(last[i]).max(goal[i]);
-                assert!(c <= FASTEST * dt + 0.01, "{what} {i}: {c}");
+                assert!(c <= FASTEST * TICK_S + 0.01, "{what} {i}: {c}");
             }
             last = now;
         }
@@ -385,6 +386,7 @@ fn the_start_shows_the_flat_light_until_the_grid_is_filled() {
     while g.mix() < 1.0 {
         g.work(&m, &l, p, BATCH);
         g.blend(&l, 0.02, 512);
+        g.take_patches();
         assert!(g.mix() - last < 0.02, "no jump");
         if g.mix() > 0.0 && last == 0.0 {
             // What it shows then is near what it shows in the end.
@@ -461,7 +463,7 @@ fn the_patches_bring_the_whole_texture() {
     let [w, h, d] = g.layout().size();
     let mut card = vec![!0u32; (w * h * d) as usize];
     let mut l = day();
-    let (mut sent, mut most) = (0, 0);
+    let (mut sent, mut most, mut shown) = (0, 0, 0);
     for i in 0..400 {
         let p = Vec3::new(35.0 + i as f32 * 0.15, 1.2, 55.0 - i as f32 * 0.08);
         if i == 200 {
@@ -484,9 +486,13 @@ fn the_patches_bring_the_whole_texture() {
                 card[from..from + a as usize].copy_from_slice(row);
             }
         }
-        assert_eq!(card, g.texels(), "{i}");
+        // (Before anything is shown they come a little at a time.)
+        if g.mix() > 0.0 {
+            shown += 1;
+            assert_eq!(card, g.texels(), "{i}");
+        }
     }
-    assert!(sent > 0 && most <= card.len());
+    assert!(sent > 0 && most <= card.len() && shown > 200, "{shown}");
     // Standing still in the same light nothing is sent.
     let p = Vec3::new(95.0, 1.2, 23.0);
     while !g.settled() || g.mix() < 1.0 {
@@ -516,4 +522,119 @@ fn a_grid_keeps_its_memory_limit() {
         "{}",
         grid(GridSpec::BROWSER)
     );
+}
+
+#[test]
+fn a_square_made_anew_is_measured_only_where_it_changed() {
+    let town = |more: bool| {
+        block(0.0, GREY, move |i, k| Cell {
+            solids: if (60..70).contains(&i) && (40..50).contains(&k)
+                || more && (100..104).contains(&i) && (100..104).contains(&k)
+            {
+                vec![house(9.0)]
+            } else {
+                vec![]
+            },
+            ..Cell::default()
+        })
+    };
+    let (l, p) = (day(), Vec3::new(45.0, 1.2, 62.0));
+    let mut g = settled(&town(false), &l, p);
+    // The same again (a neighbour came with nothing that reaches in).
+    assert_eq!(g.work(&town(false), &l, p, 1000).probes, 0);
+    // A shed 65 m away: nothing near the rider goes again, but all is as if
+    // it had been there from the start.
+    let m = town(true);
+    let all = SMALL.probes.iter().product::<i32>() as usize * SMALL.cells.len();
+    let w = g.work(&m, &l, p, usize::MAX);
+    assert!(w.probes > 0 && w.probes < all / 5, "{} of {all}", w.probes);
+    settle(&mut g, &m, &l, p);
+    let fresh = settled(&m, &l, p);
+    let q = Vec3::new(102.0, 5.0, 96.0);
+    for n in SIX {
+        let (a, b) = (g.shade(q, n, 0.0).rgb[1], fresh.shade(q, n, 0.0).rgb[1]);
+        assert!((a / b - 1.0).abs() < 0.03, "{n} {a} {b}");
+    }
+}
+
+#[test]
+fn on_a_ride_the_probes_ahead_come_before_those_behind() {
+    // Houses everywhere, and far fewer probes than would be needed.
+    let town = |i: usize, k: usize| Cell {
+        solids: if i % 12 > 7 && k % 12 > 7 {
+            vec![house(9.0)]
+        } else {
+            vec![]
+        },
+        ..Cell::default()
+    };
+    let (m, l) = (block(0.0, GREY, town), day());
+    let start = Vec3::new(35.0, 1.2, 60.0);
+    let mut g = settled(&m, &l, start);
+    let mut p = start;
+    for _ in 0..40 {
+        p.x += 1.0;
+        g.work(&m, &l, p, 48);
+        g.blend(&l, 0.1, usize::MAX);
+        g.take_patches();
+    }
+    assert!(g.waiting()[0] > 200, "{:?}", g.waiting());
+    let best = settled(&m, &l, p);
+    let off = |ahead: f32| {
+        let (mut sum, mut n) = (0.0f32, 0.0f32);
+        for x in 2..8 {
+            for z in -3..=3 {
+                let q = p + Vec3::new(ahead * x as f32, 0.0, z as f32 * 1.5);
+                let (a, b) = (g.shade(q, Vec3::Y, 0.0), best.shade(q, Vec3::Y, 0.0));
+                sum += ((a.rgb[1] - b.rgb[1]) / 600.0).powi(2);
+                n += 1.0;
+            }
+        }
+        (sum / n).sqrt()
+    };
+    let (front, back) = (off(1.0), off(-1.0));
+    assert!(front < 0.04, "ahead {front}, behind {back}");
+}
+
+#[test]
+fn little_is_sent_and_no_step_is_seen() {
+    let m = courtyard([200; 3]);
+    let p = Vec3::new(55.0, 1.2, 55.0);
+    let mut l = day();
+    let mut g = settled(&m, &l, p);
+    let all = g.layout().texels();
+    let (dt, mut sent, mut last) = (1.0 / 60.0, 0, g.texels().to_vec());
+    let most = |t: u32| unpack(t).into_iter().fold(0.0, f32::max);
+    // The sun gets a tenth weaker in twenty seconds.
+    for _ in 0..1200 {
+        l.key
+            .as_mut()
+            .unwrap()
+            .white
+            .iter_mut()
+            .for_each(|v| *v *= 0.999_912);
+        g.work(&m, &l, p, 24);
+        g.blend(&l, dt, usize::MAX);
+        sent += g
+            .take_patches()
+            .iter()
+            .map(|p| p.texels.len())
+            .sum::<usize>();
+        for (a, b) in last.iter().zip(g.texels()) {
+            let (a, b) = (most(*a), most(*b));
+            assert!((a - b).abs() <= 0.02 * a.max(b), "{a} {b}");
+        }
+        last.copy_from_slice(g.texels());
+    }
+    // Every frame would be 1200 times.
+    assert!(sent < 40 * all, "{} times", sent as f32 / all as f32);
+    // And then it is there.
+    let goal = settled(&m, &l, p);
+    for _ in 0..120 {
+        g.blend(&l, dt, usize::MAX);
+    }
+    for n in SIX {
+        let (a, b) = (g.shade(p, n, 0.0).rgb[1], goal.shade(p, n, 0.0).rgb[1]);
+        assert!((a / b - 1.0).abs() < 0.02, "{n} {a} {b}");
+    }
 }

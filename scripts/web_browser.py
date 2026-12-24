@@ -30,6 +30,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -261,10 +262,56 @@ MUTE_JS = r"""
 """
 
 
+PICTURE_LIGHT_JS = "window.ocw && window.ocw.pictureLight ? window.ocw.pictureLight() : ''"
+# A picture waits at most this long for its light (s, OCW_LIGHT_WAIT).
+LIGHT_WAIT_S = 30.0
+
+
+def wait_light(evaluate, limit_s=None, sleep=time.sleep, clock=time.monotonic):
+    """Before a picture of the browser app (spec 11.4 *Pictures wait for their
+    light*): waits until its indirect light is there (the light grid is
+    measured in the first seconds of a ride). `evaluate(js)` asks the page.
+    Pages without it (the workshop, the loading page, WebGL 2) do not wait.
+    False, and a line on stderr, when it is not there after `limit_s`."""
+    if limit_s is None:
+        limit_s = float(os.environ.get("OCW_LIGHT_WAIT", LIGHT_WAIT_S))
+    end = clock() + limit_s
+    while True:
+        try:
+            state = json.loads(evaluate(PICTURE_LIGHT_JS) or "{}")
+        except (ValueError, TypeError):
+            state = {}
+        if state.get("ready", True):
+            return True
+        if clock() >= end:
+            print(f"picture without the light grid: not there after {limit_s:.0f} s ({state.get('line', '')})",
+                  file=sys.stderr)
+            return False
+        sleep(0.25)
+
+
+def lit_pictures(target):
+    """The screenshots of a Playwright page (sync), or of every page a context
+    opens, wait for the ride's light (wait_light). Returns it."""
+    if hasattr(target, "screenshot"):
+        take, waits = target.screenshot, [True]
+
+        def shot(*args, **kw):
+            if waits[0]:
+                waits[0] = wait_light(target.evaluate, sleep=lambda s: target.wait_for_timeout(s * 1000))
+            return take(*args, **kw)
+        target.screenshot = shot
+    elif hasattr(target, "new_page"):
+        open_page = target.new_page
+        target.new_page = lambda *args, **kw: lit_pictures(open_page(*args, **kw))
+    return target
+
+
 def mute_browser(browser):
     """Mutes every page of a Playwright browser (WebKit or Chromium; the
     sync or the async API): its new_context / new_page add MUTE_JS.
-    Returns the browser."""
+    The pages' pictures wait for the ride's light (lit_pictures). Returns
+    the browser."""
     for name in ("new_context", "new_page"):
         orig = getattr(browser, name)
 
@@ -278,7 +325,7 @@ def mute_browser(browser):
                     return t
                 return muted()
             target.add_init_script(MUTE_JS)
-            return target
+            return lit_pictures(target)
         setattr(browser, name, made)
     return browser
 

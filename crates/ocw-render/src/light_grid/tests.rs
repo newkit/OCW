@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ocw_world::WorldPackage;
 use ocw_world::buildings::{Building, BuildingKind, Roof};
-use ocw_world::light::grid::{FADE, GridSpec, LightGrid};
+use ocw_world::light::grid::{FADE, GridSpec, LEAST, LightGrid};
 use ocw_world::light::map::Reach;
 use ocw_world::light::texels::{Patch, unpack};
 use ocw_world::light::trace::Tracer;
@@ -74,6 +74,8 @@ fn read(g: &LightGridUniform, card: &Card, p: Vec3, surface: Vec3, n: Vec3) -> V
     let off = turned(surface) * g.floor.w;
     let d = turned(n);
     let k = d * d;
+    let k = (k - LEAST).max(Vec3::ZERO);
+    let k = k / k.element_sum().max(1e-6);
     let face = Vec3::new(0.0, 2.0, 4.0) + Vec3::select(d.cmplt(Vec3::ZERO), Vec3::ONE, Vec3::ZERO);
     let size = g.size.xyz();
     let rows = size.y + 2.0;
@@ -101,7 +103,7 @@ fn read(g: &LightGridUniform, card: &Card, p: Vec3, surface: Vec3, n: Vec3) -> V
             (u.z + wrap.z + 0.5) / size.z,
         );
         for a in 0..3 {
-            if w * k[a] >= 0.002 {
+            if w * k[a] > 0.0 {
                 let band = Vec3::Y * (face[a] * rows / height);
                 rgb += w * k[a] * card.sample(t + band);
             }
@@ -127,7 +129,6 @@ const SMALL: Size = Size {
         ..GridSpec::DESKTOP
     },
     reach: Reach::BROWSER,
-    blend: 12_000,
 };
 
 /// Flat grass with two long houses 4 m apart (an alley from west to east
@@ -216,7 +217,7 @@ fn settled(
         shown = e.step(&order(pkg, feed, at, 0.1, Budget::Probes(1 << 20)));
         card.write(&shown.patches);
     }
-    assert_eq!((shown.stats.waiting, shown.mix), (0, 1.0));
+    assert_eq!((shown.stats.waiting, shown.mix), ([0, 0], 1.0));
     LightGridUniform::new(&shown, &SMALL, &Frame::IDENTITY, feed, 1.0)
 }
 
@@ -486,7 +487,14 @@ fn it_is_nearer_the_exact_light_than_the_hemisphere() {
         while g.work(&m, &p.light, p.rows[0].at, 4096).probes > 0 {}
         g.blend(&p.light, 0.1, usize::MAX);
         let mut card = Card::new(&SMALL);
-        card.write(&g.take_patches());
+        // (A little at a time: the grid does not count yet.)
+        loop {
+            let patches = g.take_patches();
+            if patches.is_empty() {
+                break;
+            }
+            card.write(&patches);
+        }
         let shown = Shown {
             views: g.views().collect(),
             middle: g.middle(),
@@ -560,7 +568,7 @@ fn the_engine_follows_tiles_looks_and_scenes() {
     let go = |e: &mut Engine, o: &Order| {
         let mut sent = 0;
         let mut s = Shown::default();
-        for _ in 0..40 {
+        for _ in 0..60 {
             s = e.step(o);
             sent += s.patches.iter().map(|p| p.texels.len()).sum::<usize>();
         }
@@ -576,7 +584,7 @@ fn the_engine_follows_tiles_looks_and_scenes() {
     assert!(sent > 0);
     // Settled: nothing is made and nothing is sent.
     let (s, sent) = go(&mut e, &o);
-    assert_eq!((s.stats.waiting, sent), (0, 0));
+    assert_eq!((s.stats.waiting, sent), ([0, 0], 0));
     // Snowy white materials.
     let white = LightLook {
         palette: Some(vec![[1.0; 3]; 32]),
@@ -590,14 +598,23 @@ fn the_engine_follows_tiles_looks_and_scenes() {
     (o.look, o.look_version) = (Arc::new(white), 1);
     go(&mut e, &o);
     println!("from below: {before} then {}", up(&e));
+    // The other place takes over softly, and only when the card has all of
+    // it.
     o.scene = 2;
-    let s = e.step(&Order {
-        dt: 0.01,
-        ..o.clone()
-    });
+    o.dt = 0.01;
+    let (mut s, mut all, mut most) = (e.step(&o), 0, 0);
+    while s.mix == 0.0 {
+        let n = s.patches.iter().map(|p| p.texels.len()).sum::<usize>();
+        (all, most) = (all + n, most.max(n));
+        s = e.step(&o);
+    }
     assert!(s.mix < 0.02);
-    let all: usize = s.patches.iter().map(|p| p.texels.len()).sum();
-    assert_eq!(all, layout(&SMALL).texels(), "the whole texture at a start");
+    assert!(
+        all >= layout(&SMALL).texels(),
+        "the whole texture at a start"
+    );
+    assert!(most < all / 2, "{most} at once of {all}");
+    o.dt = 0.1;
     // By the clock it comes to the same, in small steps.
     let mut e = Engine::new(SMALL);
     o.budget = Budget::Time(Duration::from_millis(3));
@@ -645,14 +662,12 @@ fn the_switch_turns_everything_on_and_off() {
     assert_eq!(grid(&app), LightGridUniform::default());
     assert!(app.world().resource::<GridLight>().runner.is_none());
     say(&mut app, "light.grid on");
-    let mut last = 0.0;
-    for _ in 0..25 {
+    // A run with a fixed step makes pictures: it is there at once, in full.
+    for _ in 0..2 {
         app.update();
-        let w = grid(&app).share.w;
-        assert!(w >= last && w - last < 0.15, "softly: {last} {w}");
-        last = w;
     }
-    assert_eq!(last, 1.0);
+    assert_eq!(grid(&app).share.w, 1.0);
+    assert!(app.world().resource::<GridLight>().in_pictures());
     let u = grid(&app);
     assert_eq!(u.size, Vec4::new(48.0, 16.0, 48.0, 3.0));
     assert!(app.world().resource::<GridLight>().sent > 2 << 20);
@@ -723,7 +738,8 @@ fn the_shader_follows_the_twin() {
     let [a, b, c] = FADE;
     for line in [
         &format!("const FADE: vec3<f32> = vec3<f32>({a:.1}, {b:.1}, {c:.1});"),
-        "const LEAST: f32 = 0.002;",
+        &format!("const LEAST: f32 = {LEAST:.2};"),
+        "k = max(k - LEAST, vec3<f32>(0.0));",
         &format!("@binding({})", gpu::TEXTURE),
         &format!("@binding({})", gpu::SAMPLER),
         "let q = vec3<f32>(f.x * p.x + f.y * p.z + f.z, p.y, -f.y * p.x + f.x * p.z + f.w);",

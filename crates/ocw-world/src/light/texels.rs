@@ -111,55 +111,108 @@ pub struct Patch {
     pub texels: Vec<u32>,
 }
 
-/// What changed since it was last asked: per level and slice (z) the span of
-/// x from the first to behind the last.
+/// What changed since it was last asked: per level and pane (a piece of the
+/// level over its whole height) the box of the changed probes.
 #[derive(Debug, Clone)]
-pub(crate) struct Dirty(Vec<Vec<[u32; 2]>>);
+pub(crate) struct Dirty {
+    /// Probes of a pane along x and z.
+    side: [u32; 2],
+    /// Panes along x and z.
+    panes: [u32; 2],
+    /// By level, z, x.
+    boxes: Vec<Span>,
+}
 
-const CLEAN: [u32; 2] = [u32::MAX, 0];
+/// From the first to behind the last along x, and along z.
+type Span = [[u32; 2]; 2];
+
+const CLEAN: Span = [[u32::MAX, 0]; 2];
 
 impl Dirty {
     /// Everything: the texture on the card may hold anything.
-    pub fn all(l: &Layout) -> Self {
-        let slices = vec![[0, l.probes[0]]; l.probes[2] as usize];
-        Self(vec![slices; l.levels as usize])
+    pub fn all(l: &Layout, side: [i32; 2]) -> Self {
+        let side = side.map(|v| v as u32);
+        let n = [l.probes[0], l.probes[2]];
+        let panes = [0, 1].map(|a| n[a].div_ceil(side[a]));
+        let span = |a: usize, i: u32| [i * side[a], ((i + 1) * side[a]).min(n[a])];
+        let boxes = (0..l.levels)
+            .flat_map(|_| (0..panes[1]).flat_map(move |z| (0..panes[0]).map(move |x| (x, z))))
+            .map(|(x, z)| [span(0, x), span(1, z)])
+            .collect();
+        Self { side, panes, boxes }
     }
 
     #[inline(always)]
     pub fn add(&mut self, level: usize, cell: [u32; 3]) {
-        let s = &mut self.0[level][cell[2] as usize];
-        *s = [s[0].min(cell[0]), s[1].max(cell[0] + 1)];
+        let (x, z) = (cell[0] / self.side[0], cell[2] / self.side[1]);
+        let at = (level as u32 * self.panes[1] + z) * self.panes[0] + x;
+        let b = &mut self.boxes[at as usize];
+        for (s, v) in b.iter_mut().zip([cell[0], cell[2]]) {
+            *s = [s[0].min(v), s[1].max(v + 1)];
+        }
     }
 
-    /// The boxes, and nothing is dirty any more. A box is a level's whole
-    /// height over neighbouring slices.
-    pub fn take(&mut self, l: &Layout, texels: &[u32]) -> Vec<Patch> {
+    pub fn is_clean(&self) -> bool {
+        self.boxes.iter().all(|b| *b == CLEAN)
+    }
+
+    /// The boxes, some `most` texels at most, and nothing of them is dirty
+    /// any more. A box is a level's whole height; panes beside each other
+    /// that changed over their full side are one.
+    pub fn take(&mut self, l: &Layout, texels: &[u32], most: usize) -> Vec<Patch> {
         let [w, h, _] = l.size();
         let rows = 6 * l.band();
         let mut out = Vec::new();
-        for (level, slices) in self.0.iter_mut().enumerate() {
-            let mut z = 0;
-            for run in slices.chunk_by_mut(|a, b| (*a == CLEAN) == (*b == CLEAN)) {
-                let (from, n) = (z, run.len() as u32);
-                z += n;
-                if run[0] == CLEAN {
+        let mut sent = 0;
+        let [nx, nz] = self.panes;
+        for (level, boxes) in self.boxes.chunks_mut((nx * nz) as usize).enumerate() {
+            // Along z, then beside each other along x.
+            let mut found: Vec<Span> = Vec::new();
+            for x in 0..nx as usize {
+                let first = found.len();
+                for z in 0..nz as usize {
+                    let b = std::mem::replace(&mut boxes[z * nx as usize + x], CLEAN);
+                    if b == CLEAN {
+                        continue;
+                    }
+                    match found[first..].last_mut() {
+                        Some(p) if p[0] == b[0] && p[1][1] == b[1][0] => p[1][1] = b[1][1],
+                        _ => found.push(b),
+                    }
+                }
+            }
+            let mut wide: Vec<Span> = Vec::new();
+            for b in found {
+                let beside = |p: &&mut Span| p[1] == b[1] && p[0][1] == b[0][0];
+                match wide.iter_mut().find(beside) {
+                    // (A little at a time: small ones.)
+                    Some(p) if most == usize::MAX => p[0][1] = b[0][1],
+                    _ => wide.push(b),
+                }
+            }
+            for [[x0, x1], [z0, z1]] in wide {
+                let row = level as u32 * rows;
+                let size = [x1 - x0, rows, z1 - z0];
+                let n = size.iter().product::<u32>() as usize;
+                if sent > 0 && sent + n > most {
+                    // Next time.
+                    for z in (z0..z1).step_by(self.side[1] as usize) {
+                        let at = z / self.side[1] * nx + x0 / self.side[0];
+                        boxes[at as usize] = [[x0, x1], [z, (z + self.side[1]).min(z1)]];
+                    }
                     continue;
                 }
-                let [x0, x1] = run
-                    .iter()
-                    .fold(CLEAN, |a, s| [a[0].min(s[0]), a[1].max(s[1])]);
-                run.fill(CLEAN);
-                let row = level as u32 * rows;
-                let mut cut = Vec::with_capacity(((x1 - x0) * rows * n) as usize);
-                for z in from..from + n {
+                sent += n;
+                let mut cut = Vec::with_capacity(n);
+                for z in z0..z1 {
                     for y in row..row + rows {
                         let line = ((z * h + y) * w) as usize;
                         cut.extend_from_slice(&texels[line + x0 as usize..line + x1 as usize]);
                     }
                 }
                 out.push(Patch {
-                    at: [x0, row, from],
-                    size: [x1 - x0, rows, n],
+                    at: [x0, row, z0],
+                    size,
                     texels: cut,
                 });
             }

@@ -83,6 +83,7 @@ pub mod package;
 pub mod perf_graph;
 pub mod photo_preview;
 pub mod photographer;
+pub mod picture_gate;
 pub mod place_mesh;
 pub mod platform;
 // The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
@@ -656,7 +657,7 @@ impl Plugin for OcwRenderPlugins {
         // before any of them too.
         app.add_plugins(world_globals::WorldGlobalsPlugin);
         // The light around the rider they all read (4.6.6).
-        app.add_plugins(light_grid::LightGridPlugin);
+        app.add_plugins((light_grid::LightGridPlugin, picture_gate::PictureGatePlugin));
         // What the app holds (`perf memory`, the world-switch tests).
         app.add_plugins(memory::MemoryPlugin);
         app.add_plugins(upload_pace::UploadPacePlugin);
