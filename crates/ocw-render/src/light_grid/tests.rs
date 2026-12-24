@@ -637,9 +637,11 @@ fn the_switch_turns_everything_on_and_off() {
             .queue(c);
         app.update();
     };
+    const { assert!(DEFAULT_ON, "decided on the pictures and the cost") };
+    assert!(app.world().resource::<GridLight>().on);
+    say(&mut app, "light.grid off");
     app.world_mut().resource_mut::<GridLight>().supported = Some(true);
     app.update();
-    const { assert!(!DEFAULT_ON, "until the pictures were looked at") };
     assert_eq!(grid(&app), LightGridUniform::default());
     assert!(app.world().resource::<GridLight>().runner.is_none());
     say(&mut app, "light.grid on");

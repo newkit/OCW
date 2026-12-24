@@ -48,10 +48,10 @@ use crate::package::{PackageWorld, TileStreamer};
 use crate::world_globals::WorldGlobals;
 use engine::{Budget, Engine, Order, Shown, Size};
 
-/// Whether the light grid is drawn without being asked for. Off until the
-/// pictures with and without it were looked at: the shade gets its real
-/// darkness.
-pub const DEFAULT_ON: bool = false;
+/// Whether the light grid is drawn without being asked for. On since the
+/// pictures with and without it and its cost were looked at (2026-12-24):
+/// the shade has its real darkness.
+pub const DEFAULT_ON: bool = true;
 
 /// The thread's share of a frame's time, and its bounds (ms).
 const THREAD_SHARE: f32 = 0.35;
