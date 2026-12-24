@@ -1189,6 +1189,94 @@ pub fn open_world(
     Ok(format!("opening {spec}"))
 }
 
+/// `room.join` in the browser (spec 3.2.1 *Riding with others at a
+/// place*): the page of the room from the picked place.
+fn open_room(world: &mut World, j: &ocw_ui::rooms::RoomJoin) -> Result<String, String> {
+    if j.info.webtransport.is_none() || j.info.cert_hashes.is_empty() {
+        return Err("this ride takes no browsers".into());
+    }
+    let q = ocw_client::menu::streamed::room_query(
+        &page_query(),
+        &j.room,
+        (j.lat, j.lon),
+        Some((&j.alone.0, j.alone.1)),
+    );
+    world
+        .get_resource_or_insert_with(OpenedPages::default)
+        .0
+        .push(q.clone());
+    open_page(&q)?;
+    Ok(format!(
+        "joining the room {}: the page starts again",
+        j.room
+    ))
+}
+
+/// The room of the page's shared ride, when it is one of the server with
+/// the join info `url`.
+fn riding_room(world: &World, url: &str) -> Option<String> {
+    let s = &world.get_resource::<crate::plugin::Session>()?.0;
+    let of = s.rejoin.info.as_ref().is_some_and(|(u, _)| u == url);
+    (s.is_remote() && of).then(|| {
+        s.client
+            .room()
+            .unwrap_or(ocw_client::public::MAIN_ROOM)
+            .to_owned()
+    })
+}
+
+/// The ride's roads round a place ([`crate::world::WorldStream`]).
+fn roads_ready(world: &mut World, lat: f64, lon: f64) -> bool {
+    let Some(p) = ocw_ui::client(world)
+        .and_then(|c| c.geo_projection())
+        .map(|g| g.project(lat, lon))
+    else {
+        return true;
+    };
+    world
+        .get_resource_mut::<crate::world::WorldStream>()
+        .is_none_or(|mut s| s.roads_ready(p))
+}
+
+/// *Ride here alone* on the page of a room that refused the rider (full,
+/// closed on the way): the ride alone at the picked place, as HTML.
+pub fn alone_link(query: &str) -> String {
+    ocw_client::menu::streamed::alone_query(query)
+        .map(|q| {
+            let q = q
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;");
+            format!(
+                "<div class=\"ocw-wait-links\"><a href=\"{q}\">{}</a></div>",
+                ocw_client::menu::rooms::ALONE
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// The rooms of the page's server for Where to ride (natively – tests –
+/// a server that does not answer).
+pub fn rooms_source(join_info: Option<String>) -> ocw_ui::rooms::RoomsSource {
+    ocw_ui::rooms::RoomsSource {
+        url: std::sync::Arc::new(move |_| join_info.clone()),
+        fetch: std::sync::Arc::new(|url, inbox| {
+            #[cfg(target_arch = "wasm32")]
+            crate::browser::fetch_room_text(url, inbox);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                *inbox.lock().expect("not poisoned") =
+                    Some(Err(format!("{url}: connection refused")));
+            }
+        }),
+        join: open_room,
+        // The page goes; it tells how it went itself (index.html).
+        joined: |_| None,
+        riding: riding_room,
+        roads_ready,
+    }
+}
+
 /// The browser's world list (spec 3.2.1): the catalogue of the page's
 /// server (`config.json`'s join info, else the public server's files
 /// site) fetched with `fetch()`; natively (tests) a site that does not
@@ -2272,6 +2360,117 @@ mod tests {
                 "?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near=-1250,3400"
             ]
         );
+    }
+
+    /// Riding with others at a picked place in the browser (spec 3.2.1,
+    /// 11.4.3 T4): a room of the page's server is open near the pick – the
+    /// first row opens the page that joins it from there, and that page's
+    /// options put the place into the hello; when the room is gone by
+    /// then, the page offers the ride alone.
+    #[test]
+    fn a_pick_near_a_room_opens_the_page_that_joins_it() {
+        use ocw_client::menu::rooms::{ALONE, WITH_OTHERS};
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Made-up Forest", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        let frame = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
+            easting0: 454_000.0,
+            northing0: 5_414_000.0,
+        };
+        let (lat, lon) = frame.unproject([-1250.0, 3400.0]);
+        let (rlat, rlon) = frame.unproject([-1250.0, 1400.0]);
+        let mut app = app(DownloadLog::default());
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
+            open_world,
+        ));
+        let mut rooms = rooms_source(Some("https://ride.invalid/join.json".into()));
+        rooms.fetch = std::sync::Arc::new(move |url, inbox| {
+            let ride = format!(
+                r#""world": "grid/32n", "world_grid_version": "v1", "riders": 3, "any_start": true,
+                   "start": {{"lat": {rlat}, "lon": {rlon}}}"#
+            );
+            let server = format!(
+                r#""webtransport": "https://203.0.113.7:47801", "cert_hashes": ["{}"]"#,
+                "ab".repeat(32)
+            );
+            let body = if url.ends_with("?room=tuesday") {
+                format!(r#"{{{server}, "room": "tuesday", {ride}}}"#)
+            } else {
+                format!(
+                    r#"{{{server}, "rooms": [{{"id": "tuesday", "title": "Tuesday ride", "state": "open", {ride}}}]}}"#
+                )
+            };
+            *inbox.lock().unwrap() = Some(Ok((200, body)));
+        });
+        app.insert_resource(rooms);
+        console(&mut app, "menu worlds");
+        run_for(&mut app, 50);
+        console(&mut app, &format!("world.pick {lat} {lon}"));
+        let v = view(&app);
+        let at = |l: &str| v.items.iter().position(|i| i.starts_with(l));
+        let (with, alone) = (at(WITH_OTHERS).unwrap(), at(ALONE).unwrap());
+        assert_eq!(alone, with + 1, "{:?}", v.items);
+        assert!(
+            v.items[with].contains("Tuesday ride, 3 riders, 2.0 km"),
+            "{:?}",
+            v.items
+        );
+        focus_at(&mut app, with);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(view(&app).title, "Change the ride?");
+        tap(&mut app, KeyCode::Enter);
+        run_for(&mut app, 50);
+        let opened = app.world().resource::<OpenedPages>().0.clone();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(
+            opened[0].starts_with(&format!(
+                "?together=1&room=tuesday&pick={lat:.6},{lon:.6}&alone="
+            )),
+            "{opened:?}"
+        );
+        // The page (index.html adds the server and the world it names).
+        let page = format!(
+            "{}&server=https%3A%2F%2F203.0.113.7%3A47801&cert-hash={}&world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&near=-1250,1400",
+            opened[0],
+            "ab".repeat(32)
+        );
+        let (config, warnings) = crate::parse_query(&page, true);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.room.as_deref(), Some("tuesday"));
+        let (a, b) = config.start_at.unwrap();
+        assert!((a - lat).abs() < 1e-5 && (b - lon).abs() < 1e-5);
+        let w = config.world.unwrap();
+        assert_eq!(w.lean_places(true).unwrap().len(), 2, "start and place");
+        // The ride alone, should the room be gone.
+        let link = alone_link(&page);
+        assert!(
+            link.contains("free=1&amp;near=-1250,3400") && link.contains(ALONE),
+            "{link}"
+        );
+        assert!(
+            !link.contains("room=") && !link.contains("server="),
+            "{link}"
+        );
+        assert_eq!(alone_link("?together=1&room=tuesday"), "");
+        // Leaving takes the place along with the room.
+        let left = crate::leave_query(&page);
+        for k in ["pick=", "alone=", "room=", "together="] {
+            assert!(!left.contains(k), "{left}");
+        }
     }
 
     /// Unicorn mode in the browser (spec §14 Phase 13 G5): World →

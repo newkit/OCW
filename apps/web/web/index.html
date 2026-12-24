@@ -1293,6 +1293,19 @@
       if (info.route_from_server === true) p.set("route-from-server", "1");
     }
 
+    // The ride alone at the place this page joins a room from (`alone=`;
+    // ocw_client::menu::streamed::alone_query, the same rule): offered
+    // when the room is not open or gone. "": not such a page.
+    function aloneQuery(q) {
+      const ride = new URLSearchParams(q.get("alone") || "");
+      if (!ride.get("world")) return "";
+      const p = new URLSearchParams(q);
+      for (const k of ["world", "route", "route-from-server", "join", "room", "at", "open", "return", "free",
+        "near", "start", "server", "cert-hash", "together", "pick", "alone", "farview", "lean"]) p.delete(k);
+      for (const k of ["world", "free", "near", "at"]) if (ride.has(k)) p.set(k, ride.get(k));
+      return "?" + p.toString();
+    }
+
     async function joinTogether() {
       showLoading(["Finding the public server …"]);
       // A hosted ride's room (spec 6.2 *Rooms*): that room's join info. A
@@ -1393,6 +1406,13 @@
       put("head", c.heading); put("about", c.about); put("big", c.big); put("small", c.small);
       put("count", c.waiting); put("lost", lost); put("note", c.note);
       const box = status.querySelector(".ocw-wait-links");
+      const alone = c.phase === "joining" ? "" : aloneQuery(new URLSearchParams(location.search));
+      if (alone) {
+        const a = document.createElement("a");
+        a.textContent = "Ride here alone";
+        a.href = alone;
+        box.appendChild(a);
+      }
       for (const k of c.links) {
         const a = document.createElement("a");
         a.textContent = k.label;
@@ -1407,7 +1427,7 @@
         }
         box.appendChild(a);
       }
-      box.hidden = !c.links.length;
+      box.hidden = !box.childElementCount;
       document.title = c.heading ? `${c.heading} – Open Cycling World` : document.title;
     }
 

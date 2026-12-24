@@ -59,6 +59,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,7 +136,10 @@ def local_server(a, tw, out):
          "--listen", f"127.0.0.1:{quic}", "--webtransport", f"127.0.0.1:{wt}",
          "--join-http", f"127.0.0.1:{join}", "--join-upstream", "none",
          "--voice", "off", "--voice-public-host", "127.0.0.1", "--seconds", str(int(a.seconds) + 120)]
-        + (["--start", a.start] if getattr(a, "start", None) else []),
+        + (["--start", a.start] if getattr(a, "start", None) else [])
+        # More rooms and a limit of riders (scripts/test-web-room-pick.py).
+        + [x for r in getattr(a, "rooms", []) for x in ("--room", r)]
+        + (["--max-riders", str(a.max_riders)] if getattr(a, "max_riders", None) else []),
         stdout=slog, stderr=subprocess.STDOUT, env=dict(os.environ, OCW_AUDIO="off"))
     # Until its join info answers (the zone's graph blocks loaded).
     deadline = time.time() + 600
@@ -158,9 +162,14 @@ def local_server(a, tw, out):
     class Site(serve.Handler):
         def do_GET(self):
             if self.path.split("?")[0] == "/join.json":
-                with urllib.request.urlopen(f"http://127.0.0.1:{join}/join.json", timeout=5) as r:
-                    body = r.read()
-                self.send_response(200)
+                status = 200
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{join}{self.path}", timeout=5) as r:
+                        body = r.read()
+                except urllib.error.HTTPError as e:
+                    # A room that is not open: the server's 404 with its state.
+                    status, body = e.code, e.read()
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -182,6 +191,15 @@ def local_server(a, tw, out):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f"https://127.0.0.1:{port}/?{a.query}"
     return url, httpd, server, [f"--ignore-certificate-errors-spki-list={spki(cert)}"]
+
+
+def serve_plain(httpd):
+    """The same site over http:// (the desktop app takes this computer's
+    http, not a throwaway certificate)."""
+    import http.server
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), httpd.RequestHandlerClass)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    return plain
 
 
 # The 2 s ride line: "… distance_m=… speed_kmh=12.3 power_w=200 …".

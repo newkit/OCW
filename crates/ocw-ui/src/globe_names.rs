@@ -491,7 +491,7 @@ mod tests {
             .pick
             .clone()
             .unwrap();
-        let rows = pick_rows(&p);
+        let rows = pick_rows(&p, &Default::default());
         assert_eq!(rows[0].label, START_POINT);
         assert_eq!(rows[0].value.as_deref(), Some("Hauptstrasse, 120 m off"));
         assert!(

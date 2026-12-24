@@ -1344,9 +1344,13 @@ impl Menu {
         // A start point or place the rider chose on the page before: the
         // answer they came for is focused. (Any other switch focuses
         // Cancel: a double press does not change the ride by accident.)
-        let chosen = [super::streamed::OPEN_COMMAND, super::places::GO_COMMAND]
-            .iter()
-            .any(|c| line.starts_with(c));
+        let chosen = [
+            super::streamed::OPEN_COMMAND,
+            super::places::GO_COMMAND,
+            super::rooms::JOIN_COMMAND,
+        ]
+        .iter()
+        .any(|c| line.starts_with(c));
         let e = self.ask_on(Page::ConfirmSwitch, line);
         if chosen {
             self.set_focus(0);
@@ -1542,24 +1546,25 @@ impl Menu {
     pub fn refresh(&mut self, rows: &impl Fn(sub::Page) -> Vec<Row>) {
         match self.page() {
             Some(Page::Sub(p)) => {
-                let ride = |rows: &[Row]| {
-                    rows.iter()
-                        .position(|r| r.label == super::streamed::RIDE_FROM_HERE)
-                };
+                let ride = super::rooms::focus_row;
                 let had = ride(&self.rows);
                 self.rows = rows(p);
                 // A start point picked on the globe: its row is new, above
-                // the page's others. It takes the focus (on the first
-                // page), so Enter / A rides from there and never lands on
-                // a row that only says something.
+                // the page's others. It takes the focus (on the list's
+                // page it is on), so Enter / A rides from there and never
+                // lands on a row that only says something.
                 if p == sub::Page::Worlds
                     && had.is_none()
                     && let Some(i) = ride(&self.rows)
                 {
+                    let per = match self.list_pages() {
+                        1 => usize::MAX,
+                        _ => self.page_rows(),
+                    };
                     if let Some(l) = self.stack.last_mut() {
-                        l.scroll = 0;
+                        l.scroll = i / per;
                     }
-                    self.set_focus(i);
+                    self.set_focus(i % per);
                 }
                 if matches!(
                     p,

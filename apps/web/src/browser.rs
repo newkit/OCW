@@ -299,6 +299,18 @@ pub(crate) fn fetch_world_list(
     });
 }
 
+/// GETs a small text for [`ocw_ui::rooms`], fresh from the server.
+pub(crate) fn fetch_room_text(url: String, inbox: ocw_ui::rooms::TextInbox) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let got = get(&url, None, Some(web_sys::RequestCache::NoStore))
+            .await
+            .map(|r| (r.status, String::from_utf8_lossy(&r.body).into_owned()));
+        if let Ok(mut g) = inbox.lock() {
+            *g = Some(got);
+        }
+    });
+}
+
 /// The far view's files (spec 4.7.4 S-3b) with `fetch()`.
 pub struct FarViewFetch;
 
@@ -660,7 +672,7 @@ pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
         .world()
         .get_resource::<WorldStream>()
         .is_some_and(|s| s.session.remote.is_some());
-    let lean = opts.lean_open(remote);
+    let lean = opts.lean_places(remote);
     // Change world's globe: the roads of the graph blocks under its view
     // close in (spec 3.2.1), checked as this ride's and kept in its store.
     app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
@@ -718,7 +730,7 @@ async fn drive(
     shared: Arc<Mutex<StreamShared>>,
     config: ocw_worldstore::stream::driver::StreamConfig,
     use_cache: bool,
-    lean: Option<Option<[f64; 2]>>,
+    lean: Option<Vec<ocw_worldstore::stream::grid::LeanAt>>,
 ) {
     let store = if use_cache {
         match OpfsStore::open().await {
@@ -762,13 +774,14 @@ async fn drive(
         // A free ride loads the graph blocks around its start only, and the
         // next ones as the rider nears them (`world::grow_lean`).
         let opened = match lean {
-            Some(near) => ocw_worldstore::stream::grid::open_lean(
+            Some(at) => ocw_worldstore::stream::grid::open_lean_around(
                 &BrowserFetch,
                 &config.world,
                 &params,
                 store.as_ref(),
                 None,
-                near,
+                &at,
+                ocw_worldstore::stream::grid::LEAN_START_REACH_M,
                 &mut on_block,
             )
             .await
@@ -969,6 +982,10 @@ fn loading_screen(loading: Option<Res<crate::loading::Loading>>, mut shown: Loca
         let _ = el.set_attribute("hidden", "");
     } else {
         let _ = el.remove_attribute("hidden");
+        let html = match (&loading.screen, crate::ui::page_query()) {
+            (LoadingScreen::Error(_), q) => format!("{html}{}", crate::ui::alone_link(&q)),
+            _ => html,
+        };
         el.set_inner_html(&html);
         let _ = el.set_attribute("class", class);
     }

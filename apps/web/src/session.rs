@@ -102,6 +102,9 @@ pub struct SessionConfig {
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
     pub join_info: Option<(String, ocw_client::reconnect::InfoWorld)>,
+    /// `?pick=LAT,LON`: where the rider starts in the shared ride (degrees;
+    /// spec 4.7.5 *A start picked in a room*).
+    pub start_at: Option<(f64, f64)>,
     /// A deep link from the account page (spec 9.2.1 P6, `open=workshop`
     /// / `open=mirror`): the workshop opens signed in, no world is loaded.
     pub open: Option<crate::deep_link::Open>,
@@ -136,6 +139,7 @@ impl Default for SessionConfig {
             bisect: Default::default(),
             profile: Default::default(),
             join_info: None,
+            start_at: None,
             open: None,
             return_to: None,
         }
@@ -280,6 +284,7 @@ impl WebSession {
         if let Some(remote) = &config.remote {
             client.set_access_token(config.access_token.clone());
             client.set_room(config.room.clone());
+            client.set_start_at(config.start_at);
             // Voice choices by name are remembered per server (§7.1.7 Q9).
             client.set_server_scope(&remote.url);
         }

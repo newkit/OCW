@@ -79,6 +79,43 @@ pub struct JoinLink {
     /// The room of the server to join (spec 6.2 *Rooms*, `room=`): a
     /// hosted ride; none: the server's room `main`.
     pub room: Option<String>,
+    /// Where the rider wants to start in its free ride (`at=LAT,LON`, spec
+    /// 4.7.5 *A start picked in a room*); none: at the ride's start.
+    pub start: Option<LinkPlace>,
+}
+
+/// A place of a join link: degrees in steps of 0.00001 (about a metre).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkPlace {
+    lat_e5: i32,
+    lon_e5: i32,
+}
+
+impl LinkPlace {
+    /// `None`: not a point on the globe.
+    pub fn new(lat: f64, lon: f64) -> Option<Self> {
+        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then(|| Self {
+            lat_e5: (lat * 1e5).round() as i32,
+            lon_e5: (lon * 1e5).round() as i32,
+        })
+    }
+
+    /// `LAT,LON` in degrees.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (lat, lon) = s.split_once(',')?;
+        Self::new(lat.trim().parse().ok()?, lon.trim().parse().ok()?)
+    }
+
+    pub fn lat_lon(&self) -> (f64, f64) {
+        (f64::from(self.lat_e5) / 1e5, f64::from(self.lon_e5) / 1e5)
+    }
+}
+
+impl std::fmt::Display for LinkPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (lat, lon) = self.lat_lon();
+        write!(f, "{lat:.5},{lon:.5}")
+    }
 }
 
 impl JoinLink {
@@ -94,6 +131,7 @@ impl JoinLink {
             route_from_server: false,
             name: None,
             room: None,
+            start: None,
         }
     }
 
@@ -225,6 +263,9 @@ impl JoinLink {
         if let Some(r) = &self.room {
             add("room", r);
         }
+        if let Some(p) = &self.start {
+            add("at", &p.to_string());
+        }
         out
     }
 
@@ -311,6 +352,7 @@ fn parse_url(rest: &str, transport: LinkTransport) -> Result<JoinLink, String> {
             "route-from-server" => link.route_from_server = v != "0",
             "name" if !v.is_empty() => link.name = Some(v),
             "room" if check_room_id(&v).is_ok() => link.room = Some(v),
+            "at" => link.start = LinkPlace::parse(&v),
             // Page options of the browser (server=…) are not join links.
             "server" => {
                 return Err(
@@ -496,6 +538,24 @@ mod tests {
     use super::*;
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// `at=LAT,LON`: the place picked in a room (spec 4.7.5 *A start picked
+    /// in a room*) goes through the link; a bad one is refused or left out.
+    #[test]
+    fn a_link_carries_the_start_place() {
+        let mut l = JoinLink::new("203.0.113.7", 47800);
+        l.start = LinkPlace::new(-28.27212, 16.6);
+        let text = l.to_link();
+        assert!(text.contains("at="), "{text}");
+        let back = JoinLink::parse(&text).unwrap();
+        assert_eq!(back.start, l.start);
+        let (lat, lon) = back.start.unwrap().lat_lon();
+        assert!((lat + 28.27212).abs() < 1e-9 && (lon - 16.6).abs() < 1e-9);
+        for (lat, lon) in [(91.0, 0.0), (0.0, 181.0), (f64::NAN, 0.0)] {
+            assert_eq!(LinkPlace::new(lat, lon), None);
+        }
+        assert_eq!(JoinLink::new("203.0.113.7", 47800).start, None);
+    }
 
     #[test]
     fn the_canonical_link_round_trips() {

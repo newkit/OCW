@@ -503,7 +503,7 @@ mod tests {
         assert!(said.contains("--start 1380,300"), "{said}");
         let m = app.world().resource::<StreamedWorldsMenu>().0.clone();
         let p = m.pick.clone().unwrap();
-        let rows = pick_rows(&p);
+        let rows = pick_rows(&p, &Default::default());
         assert_eq!(rows[0].label, START_POINT);
         assert_eq!(rows[0].value.as_deref(), Some("Hauptstrasse, 120 m off"));
         assert_eq!(rows[1].label, RIDE_FROM_HERE);

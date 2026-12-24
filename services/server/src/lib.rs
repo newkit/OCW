@@ -59,6 +59,7 @@ pub mod portmap;
 // What the game loop counts per tick for a server's observers (riders,
 // speeds, rides; names only, spec 11.5 *Status page*).
 pub mod observe;
+pub mod start_place;
 pub mod stats;
 // Snapshot timing at a client (interval, jitter, age; spec §14 Phase 10 B3).
 pub mod timing;
@@ -141,6 +142,9 @@ pub struct ServerConfig {
     pub bots: u32,
     /// Where on the route everyone starts, in metres.
     pub start_m: f64,
+    /// The most riders at once (`ocw-server --max-riders`); a Hello beyond
+    /// it is refused as `full`. `None`: no limit.
+    pub max_riders: Option<usize>,
     /// Riders may start and cancel events ([`v1::EventRequest`]): only the
     /// in-process local server, where the single player is the organizer
     /// (spec §2.3); on a remote server events are scheduled.
@@ -578,6 +582,9 @@ pub struct GameServer {
     /// The riders told they are beyond the room's bound (spec 4.7.5 E2
     /// part 2), and when the bound was last looked at (session s).
     out_of_bound: std::collections::BTreeSet<ConnectionId>,
+    /// The riders waiting for the roads round the place they picked
+    /// ([`start_place`]).
+    waiting_starts: BTreeMap<ConnectionId, start_place::WaitingStart>,
     bound_checked_s: f64,
     /// Compact and split snapshots, `RiderInfo` and the inputs' ack
     /// (spec 6.2.1 T1, T2, O1, O2).
@@ -880,6 +887,7 @@ impl GameServer {
             not_hearing_you: BTreeMap::new(),
             directed: Vec::new(),
             out_of_bound: Default::default(),
+            waiting_starts: BTreeMap::new(),
             bound_checked_s: f64::NEG_INFINITY,
             compact: compact::Compact::default(),
             scheduled: None,
@@ -1747,6 +1755,7 @@ impl GameServer {
         self.road_wish.remove(&conn);
         self.directed.retain(|(c, _)| *c != conn);
         self.out_of_bound.remove(&conn);
+        self.waiting_starts.remove(&conn);
         self.vehicles.disconnect(conn);
         self.rejoin_tokens.remove(&conn);
         self.compact.forget_connection(conn);
@@ -1793,7 +1802,8 @@ impl GameServer {
         let Some(feed) = net.tile_feed().cloned() else {
             return;
         };
-        let places = self.session.places();
+        let mut places = self.session.places();
+        places.extend(self.waiting_places());
         feed.around(&places);
         let in_use = self.session.edges_in_use();
         if let Some(next) = feed.regrow(self.session_time_s(), &places, &in_use, &net) {
@@ -1805,6 +1815,7 @@ impl GameServer {
                 tracing::warn!("the road blocks changed but the ride did not take the new network");
             }
         }
+        self.settle_starts();
         self.tell_room_bound(feed.as_ref());
     }
 
@@ -1975,7 +1986,10 @@ impl GameServer {
                 Some(S::DevResult(v1::DevCommandResult { ok, message }))
             }
             (C::BikeChange(change), Some(rider)) => Some(self.bike_change(rider, &change)),
-            (C::Restart(_), Some(rider)) => Some(self.ride_restart(rider)),
+            (C::Restart(req), Some(rider)) => Some(match &req.start_at {
+                Some(place) => self.restart_at(conn, rider, place),
+                None => self.ride_restart(rider),
+            }),
             (C::Photo(shot), Some(rider)) => {
                 self.photo_shot(rider, &shot);
                 None
@@ -2029,6 +2043,7 @@ impl GameServer {
                 reason: "send Hello first".into(),
                 auth: false,
                 name_taken: false,
+                full: false,
             })),
         };
         let mut out: Vec<Vec<u8>> = reply
@@ -2137,6 +2152,7 @@ impl GameServer {
                 ),
                 auth: false,
                 name_taken: false,
+                full: false,
             });
         }
         // Junctions are vertex indices: both sides need the same graph.
@@ -2151,6 +2167,7 @@ impl GameServer {
                 ),
                 auth: false,
                 name_taken: false,
+                full: false,
             });
         }
         // A route with off-road parts (spec 2.2.1, M7): older apps cannot
@@ -2160,6 +2177,7 @@ impl GameServer {
                 reason: ROUTE_TRACKS_REFUSED.to_owned(),
                 auth: false,
                 name_taken: false,
+                full: false,
             });
         }
         // A route the host sent as an edge list (spec 2.7 Q2 (a)): an app
@@ -2176,6 +2194,7 @@ impl GameServer {
                 ),
                 auth: false,
                 name_taken: false,
+                full: false,
             });
         }
         // A session on the earth root (spec 4.7.5 *E4d – built*): apps up
@@ -2187,6 +2206,7 @@ impl GameServer {
                 reason: earth_refused(),
                 auth: false,
                 name_taken: false,
+                full: false,
             });
         }
         // Sign-in (spec §9.1): a signed-in rider rides under the
@@ -2199,6 +2219,7 @@ impl GameServer {
                     reason,
                     auth: true,
                     name_taken: false,
+                    full: false,
                 });
             }
         };
@@ -2242,6 +2263,20 @@ impl GameServer {
                 ),
                 auth: false,
                 name_taken: true,
+                full: false,
+            });
+        }
+        // A full room (`--max-riders`) takes nobody new; a rider who comes
+        // back to their own rider does.
+        if taken_over.is_none()
+            && let Some(max) = self.config.max_riders
+            && self.riders.len() >= max
+        {
+            tracing::info!(?conn, max, "hello refused: the room is full");
+            return S::Reject(v1::Reject {
+                reason: format!("this ride is full ({max} riders)"),
+                full: true,
+                ..Default::default()
             });
         }
         let mut profile = physics_profile(&hello);
@@ -2311,6 +2346,11 @@ impl GameServer {
             self.session.carry_damage(rider, condition, parts);
         }
         self.riders.insert(conn, rider);
+        // The place the rider picked (spec 4.7.5 *A start picked in a
+        // room*); a rider taken over keeps theirs.
+        if let Some(place) = hello.start_at.as_ref().filter(|_| !resumed) {
+            self.start_joined_at(conn, rider, place);
+        }
         if let Some(a) = &account {
             self.accounts.insert(conn, a.clone());
         }
@@ -2399,6 +2439,7 @@ impl GameServer {
             input_ack: true,
             world_grid: self.world_grid.clone(),
             route_edges: self.sent_route.clone(),
+            starts_at_place: self.starts_at_place(),
         })
     }
 
@@ -3944,6 +3985,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            start_at: None,
             rides_earth: false,
         })))
     }
@@ -3972,6 +4014,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                start_at: None,
                 rides_earth: false,
             }))),
         );
@@ -6593,6 +6636,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                start_at: None,
                 rides_earth: false,
             };
             let conn = server.connect();
