@@ -97,6 +97,12 @@ RIDER_PLACES = [
      ["camera.orbit 200 7 9", "camera.aim 25 0"],
      [("overcast", "2026-06-21 12:00", ["weather overcast"]),
       ("night", "2026-07-14 23:50", ["weather clear"])]),
+    # No world: the built-in route with a car, a van, a bus and a lorry
+    # standing round the rider, their lamps on at night.
+    ("lamps", "A car, a van, a bus and a lorry round the rider on the built-in Hills route", None,
+     "hills", ["camera.orbit 20 14 16", "traffic.demo on"],
+     [("overcast", "2026-06-21 12:00", ["weather overcast"]),
+      ("night", "2026-07-14 23:50", ["weather clear"])]),
 ]
 RIDER_STATES = [("before", "world"), ("after", "on")]
 SEED = 20261223
@@ -126,11 +132,12 @@ def scene(place, raw, states):
             at += [f"{t:g}=light.hemisphere {switch}", f"{t + 0.5:g}=light.hemisphere",
                    f"{t + 1.5:g}=screenshot {raw}/{name}-{label}-{state}.png"]
             t += 2.5
+    ride = ["--world", world, "--free-ride", f"--start={start}"] if world else ["--route", start]
     return {
         "name": name, "description": title,
         "args": ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
                  "--real-weather", "false", "--random-start", "false", "--window", "2560x1536",
-                 "--world", world, "--free-ride", f"--start={start}"],
+                 *ride],
         "cmds": ["view auto off", "set display.quality high", "traffic road off",
                  "traffic air off", "traffic ufo off", "hud off", "hud.profile off",
                  "hud.photo_preview off"],
@@ -279,6 +286,8 @@ def main():
     p.add_argument("--size", default="430x932")
     a = p.parse_args()
     all_places, states = (RIDER_PLACES, RIDER_STATES) if a.riders else (PLACES, STATES)
+    # The browser rides streamed worlds only.
+    all_places = [q for q in all_places if q[2] or not a.web]
     places = [q for q in all_places if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not places:
         sys.exit("no such place")
