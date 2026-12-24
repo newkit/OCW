@@ -1,0 +1,174 @@
+# Shutters and front doors (spec 4.6 *Shutters and doors*, realism plan
+# TX29a), in the look suite's format (scripts/look-shots.toml says what the
+# keys mean): village and town streets of every region at rider height.
+#
+#   scripts/test-look.sh --shots scripts/joinery-shots.toml --base REF --head REF
+
+[render]
+window = "1920x1080"
+hud = false
+fps = 25
+warmup = 30
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+seed = 20261224
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+place_at = [4, 8]
+
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+# --- a few metres in front of a house
+
+[[region]]
+name = "bf-near"
+title = "Baiersbronn, Black Forest: a white house with green shutters close by"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "-574,41710"
+date = "2026-06-15"
+at = ["16=camera.path key -554 569.5 41727.3 130 5", "16.2=camera.path key -554 569.5 41727.3 130 5", "16.4=camera.path play --seconds 100000"]
+presets = ["noon", "low"]
+
+[[region]]
+name = "bf-dark-near"
+title = "Baiersbronn, Black Forest: a dark timber house close by"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "-574,41710"
+date = "2026-06-15"
+at = ["16=camera.path key -594.8 572 41726.6 232 5", "16.2=camera.path key -594.8 572 41726.6 232 5", "16.4=camera.path play --seconds 100000"]
+presets = ["noon"]
+
+[[region]]
+name = "li-near"
+title = "Triesenberg, Liechtenstein: a big house with slatted shutters close by"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+at = ["16=camera.path key -819 878.8 4605.5 355 8", "16.2=camera.path key -819 878.8 4605.5 355 8", "16.4=camera.path play --seconds 100000"]
+presets = ["noon", "low", "rain", "night"]
+
+[[region]]
+name = "li-chalet-near"
+title = "Triesenberg, Liechtenstein: a house with a timber upper floor close by"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+at = ["16=camera.path key -822.3 878 4611.6 300 6", "16.2=camera.path key -822.3 878 4611.6 300 6", "16.4=camera.path play --seconds 100000"]
+presets = ["noon"]
+
+[[region]]
+name = "ad-near"
+title = "Ordino, Andorra: a stone house close by"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "-5407,-1554"
+date = "2026-06-15"
+at = ["16=camera.path key -5429 1293 -1582.5 348 5", "16.2=camera.path key -5429 1293 -1582.5 348 5", "16.4=camera.path play --seconds 100000"]
+presets = ["noon"]
+
+[[region]]
+name = "tf-near"
+title = "Puerto de la Cruz, Tenerife: a tall double door close by"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start = "-3067,-14211"
+date = "2026-06-15"
+at = ["16=camera.path key -3095.5 4.6 -14321.5 259 1", "16.2=camera.path key -3095.5 4.6 -14321.5 259 1", "16.4=camera.path play --seconds 100000"]
+presets = ["noon", "night"]
+
+[[region]]
+name = "rhine-near"
+title = "Ettlingen on the Rhine plain: a smooth front door close by"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "2611,-7010"
+date = "2026-06-15"
+at = ["16=camera.path key 2618 133.6 -7009.4 307 1", "16.2=camera.path key 2618 133.6 -7009.4 307 1", "16.4=camera.path play --seconds 100000"]
+presets = ["noon"]
+
+# --- the whole street
+
+[[region]]
+name = "bf-street"
+title = "Baiersbronn, Black Forest: houses along the street"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "-574,41710"
+date = "2026-06-15"
+camera = "90 4 7"
+presets = ["noon", "low"]
+
+[[region]]
+name = "li-street"
+title = "Triesenberg, Liechtenstein: houses along the street"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+camera = "0 4 7"
+presets = ["noon", "low", "rain", "night"]
+
+[[region]]
+name = "li-side"
+title = "Triesenberg, Liechtenstein: a big house across the street"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-809,4580"
+date = "2026-06-15"
+camera = "270 4 7"
+presets = ["noon"]
+
+[[region]]
+name = "ad-street"
+title = "Ordino, Andorra: stone houses above the street"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "-5407,-1554"
+date = "2026-06-15"
+camera = "0 4 7"
+presets = ["noon"]
+
+[[region]]
+name = "tf-street"
+title = "Puerto de la Cruz, Tenerife: a street of the town"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start = "-3067,-14211"
+date = "2026-06-15"
+camera = "0 4 7"
+presets = ["noon", "rain"]
+
+[[region]]
+name = "rhine-street"
+title = "Ettlingen on the Rhine plain: a lane of the old town"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "2611,-7010"
+date = "2026-06-15"
+camera = "0 4 7"
+presets = ["noon"]
+
+[[preset]]
+name = "noon"
+time = "noon"
+weather = "clear"
+
+[[preset]]
+name = "low"
+time = "golden-hour"
+weather = "clear"
+
+[[preset]]
+name = "rain"
+time = "noon"
+weather = "rain"
+
+[[preset]]
+name = "night"
+time = "23:00"
+weather = "clear"
+
+# --- a ride past the houses: the pictures come and go with the distance.
+[video]
+name = "ride-li"
+region = "li-street"
+preset = "noon"
+seconds = 16
+warmup = 14
+power = 300
+window = "1280x720"

@@ -111,7 +111,7 @@ fn shutters_closed(seed: u32, cell: i32, storey: i32) -> bool {
         return false;
     }
     let key = pcg(seed ^ pcg((bitcast<u32>(cell) * 2246822519u) ^ pcg(bitcast<u32>(storey) + 9973u)));
-    return unit(key) < 0.08 + 0.5 * b;
+    return unit(key) < 0.05 + 0.3 * b;
 }
 
 // The tangent frame of `n` from the derivatives of the position and of the
@@ -273,7 +273,8 @@ fn fragment(
             var leaf_cover = 0.0;
             var leaf_bare = 0.0;
             var is_door = 0.0;
-            if storey < 0.5 && door_bay > 0u && u32(cell + 0.5) + 1u == door_bay {
+            let in_door_bay = storey < 0.5 && door_bay > 0u && u32(cell + 0.5) + 1u == door_bay;
+            if in_door_bay {
                 let d = max(abs(lu) - p2.w * 0.5, lv - p3.w);
                 is_door = cover(d, aa);
                 albedo = mix(albedo, p3.rgb, is_door * fade);
@@ -297,6 +298,9 @@ fn fragment(
                 ww = bay * 0.8;
                 sill = 0.45;
                 wh = min(storey_h - 0.9, 2.6);
+            } else if in_door_bay {
+                // The door takes the window's place, its shutters' too.
+                ww = 0.0;
             }
             if ww > 0.0 && wh > 0.0 {
                 let du = abs(lu) - ww * 0.5;

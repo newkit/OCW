@@ -98,12 +98,12 @@ pub fn window_light(seed: u32, cell: i32, storey: i32) -> Option<[f32; 3]> {
 
 /// Whether the shutters of window `(cell, storey)` are closed (the twin of
 /// `building.wesl`'s `shutters_closed`): on four houses of ten a few, about
-/// one window in fourteen in all. No light shows behind them.
+/// one window in twenty in all. No light shows behind them.
 pub fn shutters_closed(seed: u32, cell: i32, storey: i32) -> bool {
     let b = unit(pcg(seed.wrapping_mul(5).wrapping_add(3)));
     let key = pcg(seed
         ^ pcg((cell as u32).wrapping_mul(2_246_822_519) ^ pcg((storey as u32).wrapping_add(9973))));
-    b < 0.4 && unit(key) < 0.08 + 0.5 * b
+    b < 0.4 && unit(key) < 0.05 + 0.3 * b
 }
 
 impl BuildingLook {
@@ -373,14 +373,14 @@ mod tests {
             let shut = |s| (0..3).flat_map(move |f| (0..8).map(move |c| shutters_closed(s, c, f)));
             let n = shut(seed).filter(|c| *c).count();
             assert!(shut(seed).eq(shut(seed)));
-            assert!(n < 16, "house {seed}: {n} of 24");
+            assert!(n <= 12, "house {seed}: {n} of 24");
             open_houses += usize::from(n == 0);
             closed += n;
             total += 24;
         }
         let share = closed as f64 / f64::from(total);
-        assert!((0.05..0.10).contains(&share), "{share}");
-        assert!((580..720).contains(&open_houses), "{open_houses}");
+        assert!((0.035..0.055).contains(&share), "{share}");
+        assert!((600..720).contains(&open_houses), "{open_houses}");
     }
 
     /// The shader's numbers are the sheets' (`ocw_assets::joinery`), the
@@ -416,6 +416,8 @@ mod tests {
         let dark = house[closed..].find("glass = 0.0;").unwrap();
         let light = house[closed..].find("emissive = light").unwrap();
         assert!(dark < light);
+        // Beside a front door hangs no shutter of a window behind it.
+        assert!(house.contains("} else if in_door_bay {"));
         // No binding more than before: the browser's WebGL 2 has none left.
         assert_eq!(house.matches("@binding(").count(), 4);
     }
