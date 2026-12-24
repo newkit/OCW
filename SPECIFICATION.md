@@ -3791,6 +3791,8 @@ The ambient light (everything but the direct sun, moon and lamps) was one white 
 
 *Against the exact light of 4.6.6* (root mean square error of the six sides, road and walls, as a share of today's flat light): snow field 0.16 (flat light 1.34), the same under the full moon 0.03 (0.62), sand 0.49 (0.75), street in the shade 0.26 (0.61), town square 0.25 (0.40), forest road 0.32 (0.53), over all twelve places 0.43 (0.68). The meadow stays (0.04). A little worse: the gorge (0.31, flat 0.23), whose walls hide the sky. Not solved: under a bridge and in a tunnel (0.67 and 0.91), which need the light grid.
 
+*What it looks like and costs.* Crowns, eaves and bridges get form where they were one flat colour, most under clouds and at dusk; shadows on snow turn blue; a night without a moon stays as it was. Darker than before: walls and tree sides under clouds (about 0.55 of the flat light) and the undersides of crowns (0.1 – 0.25; the exact light has 0.14 – 0.28 in a forest), since leaves let no light through yet. The riders stand out a little against that until L2b. GPU (Radeon RX Vega, High, three runs each, other work on the machine): no difference in town, at most about 0.1 ms in the forest, below the runs' scatter; no texture; 20 KB of memory per loaded tile.
+
 ### 4.7 Data Packages
 
 Regions are stored as self-contained data packages.
