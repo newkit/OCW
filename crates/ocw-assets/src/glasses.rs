@@ -440,7 +440,7 @@ mod tests {
             let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
             for (slot, s) in p.shapes() {
                 for v in &s.positions {
-                    let q = Vec3::from(*v) - skull;
+                    let q = *v - skull;
                     (lo, hi) = (lo.min(q), hi.max(q));
                 }
                 if slot == LENS {
