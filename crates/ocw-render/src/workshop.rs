@@ -5080,8 +5080,8 @@ mod tests {
         }
     }
 
-    /// The designer's list fits its panel (bug 2026-12-24: on an upright
-    /// phone the race number's row lay below the panel): what does not fit
+    /// The designer's list fits its panel (bug 2026-12-24: on a phone
+    /// the last rows ran out of the panel): what does not fit
     /// is reached with *Up* / *Down*, the focused row always shown.
     #[test]
     fn the_designers_rows_fit_the_panel_on_phones() {

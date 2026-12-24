@@ -63,6 +63,7 @@ def main():
     p.add_argument("--input", default="touch", choices=sorted(LOOKS))
     p.add_argument("--size", default=None, help="390x844 for touch, 1280x800 else")
     p.add_argument("--angle", default="swiftshader", help="ANGLE backend: swiftshader or vulkan")
+    p.add_argument("--no-pictures", action="store_true", help="the checks only (a machine without a GPU)")
     p.add_argument("--python", default=None)
     a = p.parse_args()
     if not in_venv():
@@ -126,11 +127,24 @@ def main():
                     pg.wait_for_timeout(200)
                 return state()
 
+            def frames(n):
+                """`n` frames of the page: software rendering makes one or two a second."""
+                pg.evaluate("(n) => new Promise(r => { const f = () => n-- > 0 ? requestAnimationFrame(f) : r(); f(); })", n)
+
+            def key(k):
+                pg.keyboard.down(k)
+                frames(2)
+                pg.keyboard.up(k)
+                frames(4)
+
             def console(line, settle=800):
                 pg.evaluate("(l) => window.ocw.console(l)", line)
+                frames(4)
                 pg.wait_for_timeout(settle)
 
             def shot(what, caption):
+                if a.no_pictures:
+                    return
                 f = f"{base}-{what}.jpg"
                 pg.screenshot(path=f, type="jpeg", quality=88, timeout=180000)
                 rows.append((os.path.basename(f), caption))
@@ -149,15 +163,16 @@ def main():
                     # A finger: 120 ms on the glass, as on a phone.
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
                     pg.wait_for_timeout(120)
+                    frames(3)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
                 else:
                     # The pointer glides there over what lies between.
                     pg.mouse.move(x, y, steps=8)
-                    pg.wait_for_timeout(250)
+                    frames(4)
                     pg.mouse.down()
-                    pg.wait_for_timeout(60)
+                    frames(3)
                     pg.mouse.up()
-                pg.wait_for_timeout(500)
+                frames(8)
                 return True
 
             def reveal(name):
@@ -184,14 +199,17 @@ def main():
 
             pg.goto(f"{root}?gpu=webgl2&auth=off&open=mirror")
             wait(lambda s: s.get("open"), 120)
+            frames(5)
             console(f'riders.add "{rider}"')
             console(f'riders.select "{rider}"', 1500)
             console(character, 1000)
             console(kit, 1000)
             # A build before the fix takes no input for a rider made with
             # the workshop open until the page is loaded again.
+            wait(lambda s: s["rider"]["name"] == rider and s["rider"].get("kit") in kit, 60)
+            pg.wait_for_timeout(2000)
             pg.reload()
-            wait(lambda s: s.get("open") and s.get("rider"), 120)
+            wait(lambda s: s.get("open") and s["rider"]["name"] == rider, 120)
             i = open_designer()
             check("the designer has a race number row", i >= 0, (state().get("picker") or {}).get("rows"))
             if i < 0:
@@ -200,21 +218,18 @@ def main():
 
             if a.input == "keys":
                 for _ in range(i):
-                    pg.keyboard.press("ArrowDown")
-                    pg.wait_for_timeout(200)
+                    key("ArrowDown")
                 for k in ("4", "2", "7", "Backspace"):
-                    pg.keyboard.press(k)
-                    pg.wait_for_timeout(250)
+                    key(k)
                 s = state()
                 check("4 2 7 Backspace previews 42", s.get("shown_number") == 42 and saved() == 0,
                       f"shown {s.get('shown_number')} saved {saved()} {(s.get('picker') or {}).get('rows')}")
                 shot("2-typed", f"{a.label}: 42 typed on the keyboard, a preview on the rider until Enter")
-                pg.keyboard.press("Enter")
+                key("Enter")
                 wait(lambda s: s["rider"].get("race_number") == 42)
                 check("Enter saves 42", saved() == 42, saved())
-                pg.keyboard.press("ArrowRight")
-                pg.wait_for_timeout(250)
-                pg.keyboard.press("Enter")
+                key("ArrowRight")
+                key("Enter")
                 wait(lambda s: s["rider"].get("race_number") == 43)
                 check("→ Enter saves 43", saved() == 43, saved())
                 want = 43
@@ -267,11 +282,9 @@ def main():
             i = open_designer()
             if a.input == "keys":
                 for _ in range(i):
-                    pg.keyboard.press("ArrowDown")
-                    pg.wait_for_timeout(200)
-                pg.keyboard.press("Delete")
-                pg.wait_for_timeout(300)
-                pg.keyboard.press("Enter")
+                    key("ArrowDown")
+                key("Delete")
+                key("Enter")
             else:
                 reveal(f"row:{i}")
                 press(f"row:{i}")
@@ -286,6 +299,9 @@ def main():
     failed = [c for c, ok in checks if not ok]
     with open(base + ".log", "w") as f:
         f.write("\n".join(f"{'ok' if ok else 'FAIL'} {c}" for c, ok in checks) + "\n\n" + "\n".join(lines) + "\n")
+    if a.no_pictures:
+        print(f"{len(checks) - len(failed)} of {len(checks)} checks passed")
+        sys.exit(0 if not failed else 1)
     index = os.path.join(a.out, "index.md")
     new = not os.path.exists(index)
     with open(index, "a") as f:
