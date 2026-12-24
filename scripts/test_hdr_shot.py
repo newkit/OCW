@@ -4,6 +4,7 @@ numpy; without it (the Mac) they are skipped."""
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,35 @@ def header(w, h, **more):
     }
 
 
+class Driver(unittest.TestCase):
+    """`drive.sh` fails a run whose capture has pixels that are no light."""
+
+    def test_a_run_with_such_pixels_fails(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(root, ".claude/skills/run-ocw/drive.sh")) as f:
+            drive = f.read()
+        at = drive.index("hdr_check() {")
+        check = drive[at:drive.index("\n}\n", at) + 3]
+        # Of a screenshot and of a video, as their last step.
+        self.assertEqual(drive.count("\n  hdr_check\n}\n"), 2)
+        with open(os.path.join(root, "crates/ocw-render/src/hdr_shot.rs")) as f:
+            app = f.read()
+        self.assertIn('error!("HDR capture {}: {bad}"', app)
+        self.assertIn('"{n} pixels are not finite (', app)
+        good = "INFO console: HDR capture saved to a.ocwhdr (its screenshot: a.png)\n"
+        bad = ("\x1b[31mERROR\x1b[0m ocw_render::hdr_shot: HDR capture a.ocwhdr: 3 pixels are not finite "
+               "(2 NaN, 1 infinite), from 1,1 to 3,2: 1,1 3,1 2,2\n")
+        with tempfile.TemporaryDirectory() as d:
+            for text, code in ((good, 0), (good + bad, 1)):
+                log = os.path.join(d, "a.log")
+                with open(log, "w") as f:
+                    f.write(text)
+                r = subprocess.run(["bash", "-c", f"set -euo pipefail; log=$1\n{check}hdr_check", "-", log],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertEqual("1,1 3,1 2,2" in r.stderr, code == 1)
+
+
 @unittest.skipIf(np is None, "numpy is not installed")
 class HdrShot(unittest.TestCase):
     def test_reads_what_the_app_writes(self):
@@ -50,6 +80,27 @@ class HdrShot(unittest.TestCase):
                     f.write(bad)
                 with self.assertRaises(ValueError):
                     hdr_shot.read(path)
+
+    def test_pixels_that_are_no_light_fail_the_check(self):
+        px = np.ones((3, 4, 4), "<f2")
+        px[0, 0, 3] = np.nan  # alpha is no light
+        self.assertIsNone(hdr_shot.not_finite(px))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.ocwhdr")
+
+            def write():
+                text = json.dumps(header(4, 3)).encode()
+                with open(path, "wb") as f:
+                    f.write(b"OCWHDR1\n" + struct.pack("<I", len(text)) + text + px.tobytes())
+
+            write()
+            self.assertEqual(hdr_shot.main(["check", path]), 0)
+            px[1, 1, 1], px[1, 3, 0], px[2, 2, 2] = np.nan, np.nan, np.inf
+            write()
+            self.assertEqual(hdr_shot.main(["check", path]), 1)
+        self.assertEqual(hdr_shot.not_finite(px), {
+            "pixels": 3, "nan": 2, "infinite": 1, "box": [1, 1, 3, 2],
+            "first": [[1, 1], [3, 1], [2, 2]]})
 
     def test_linear_is_the_srgb_curve(self):
         px = np.zeros((1, 4, 4), np.float16)

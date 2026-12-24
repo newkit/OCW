@@ -270,6 +270,16 @@ pub fn brush(normal: Vec3, axis: Option<Vec3>, q: Vec3) -> Brush {
     }
 }
 
+/// A unit vector across the unit normal `n` (the twin of `gear.wesl`'s
+/// `any_tangent`): the tangent of a brushed metal's flat faces, which have
+/// no brushing but are lit by the anisotropic highlight like the rest of
+/// their material – with strength 0 any frame gives the plain highlight,
+/// none at all (zero vectors) a division by zero.
+pub fn any_tangent(n: Vec3) -> Vec3 {
+    let a = if n.x.abs() > 0.7 { Vec3::Y } else { Vec3::X };
+    n.cross(a).normalize()
+}
+
 /// The garment whose pattern a slot carries.
 pub fn garment_of(slot: &str) -> Option<Garment> {
     match slot {
@@ -664,8 +674,13 @@ impl GearSurface {
                     AlphaMode::Opaque
                 },
                 // Turns on the anisotropic lighting; the shader sets the
-                // direction and strength.
-                anisotropy_strength: self.look.params.w,
+                // direction and strength (Bevy's own shader has no direction
+                // to light with: these meshes have no tangents).
+                anisotropy_strength: if crate::switches::plain_arrays() {
+                    0.0
+                } else {
+                    self.look.params.w
+                },
                 emissive: if glow {
                     LinearRgba::from(self.base) * 8.0
                 } else {
@@ -1498,6 +1513,162 @@ mod tests {
         let src = include_str!("gear.wesl");
         assert!(src.contains(&format!("const AXLE_R: f32 = {AXLE_R};")));
         assert!(src.contains("fn h_brushed(") && src.contains("mode == BRUSH_LINEAR"));
+    }
+
+    /// Bevy's anisotropic highlight times the light on the face
+    /// (`pbr_lighting.wesl`: `D_GGX_anisotropic`, `V_GGX_anisotropic`,
+    /// `specular_anisotropy`; without the Fresnel term) for the frame
+    /// (`t`, `b`, `n`).
+    fn highlight(t: Vec3, b: Vec3, n: Vec3, v: Vec3, l: Vec3, rough: f32, strength: f32) -> f32 {
+        let h = (l + v).normalize();
+        let n_l = n.dot(l).clamp(0.0, 1.0);
+        let n_h = n.dot(h).clamp(0.0, 1.0);
+        let n_v = n.dot(v).max(1e-4);
+        let ab = rough * rough;
+        let at = ab + (1.0 - ab) * strength * strength;
+        let a2 = at * ab;
+        let f = Vec3::new(ab * t.dot(h), at * b.dot(h), a2 * n_h);
+        let w2 = a2 / f.dot(f);
+        let d = a2 * w2 * w2 * std::f32::consts::FRAC_1_PI;
+        let ggx_v = n_l * Vec3::new(at * t.dot(v), ab * b.dot(v), n_v).length();
+        let ggx_l = n_v * Vec3::new(at * t.dot(l), ab * b.dot(l), n_l).length();
+        // WGSL's saturate: min(max(x, 0), 1).
+        let vis = (0.5 / (ggx_v + ggx_l)).clamp(0.0, 1.0);
+        d * vis * n_l
+    }
+
+    /// Regression (black dots on pedals, brake blocks and mechs, 27 – 233
+    /// pixels a picture; the look suite's HDR captures, 2026-12-22): the
+    /// flat faces of the brushed metals were lit without a tangent frame.
+    /// The highlight was then not a number wherever the half vector is
+    /// behind the face, and hundreds of times too bright elsewhere. With
+    /// the frame the shader gives them now it is finite for every light
+    /// and eye, and exactly the plain (isotropic) highlight.
+    #[test]
+    fn flat_metal_is_lit_with_a_tangent_frame() {
+        let dirs: Vec<Vec3> = (0..400)
+            .map(|i| {
+                // Evenly over the sphere (golden spiral).
+                let y = 1.0 - (i as f32 + 0.5) / 200.0;
+                let a = i as f32 * 2.399_963;
+                let r = (1.0 - y * y).sqrt();
+                Vec3::new(r * a.cos(), y, r * a.sin())
+            })
+            .collect();
+        let normals = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+            .into_iter()
+            .chain(dirs.iter().step_by(40).copied());
+        let rough = 0.35 * 0.35;
+        let (mut nan, mut too_bright, mut lit) = (0, 0, 0);
+        for n in normals {
+            let t = any_tangent(n);
+            let b = n.cross(t);
+            assert!(t.is_normalized() && b.is_normalized(), "{n}");
+            assert!(t.dot(n).abs() < 1e-5, "{n}");
+            for &v in dirs.iter().filter(|v| v.dot(n) > 0.0) {
+                for &l in &dirs {
+                    let h = highlight(t, b, n, v, l, rough, 0.0);
+                    assert!(h.is_finite() && h >= 0.0, "{n} {v} {l}: {h}");
+                    // The isotropic distribution (`D_GGX`).
+                    let n_h = n.dot((l + v).normalize()).clamp(0.0, 1.0);
+                    let a = rough * rough;
+                    let k = a / (1.0 - n_h * n_h + (n_h * a).powi(2));
+                    let d = k * k * std::f32::consts::FRAC_1_PI;
+                    assert!(h <= d * 1.02 + 1e-4, "{n} {v} {l}: {h}, plain {d}");
+                    // As it was: no frame.
+                    let was = highlight(Vec3::ZERO, Vec3::ZERO, n, v, l, rough, 0.0);
+                    nan += usize::from(was.is_nan());
+                    if n.dot(l) > 0.0 {
+                        lit += 1;
+                        too_bright += usize::from(was > 100.0 * h.max(1e-3));
+                    }
+                }
+            }
+        }
+        assert!(nan > 1000, "the fault this test is about: {nan}");
+        assert!(too_bright > lit / 2, "{too_bright} of {lit}");
+        // The shader sets the frame before any material's branch, for every
+        // pixel of the pipelines that use it, and the brushed branches
+        // only turn it.
+        let src = include_str!("gear.wesl");
+        let frame = src
+            .find(
+                "@if(STANDARD_MATERIAL_ANISOTROPY) {\n    // Every pixel of a brushed metal's pipeline",
+            )
+            .expect("gear.wesl sets a frame");
+        let set = src[frame..]
+            .find("pbr_input.anisotropy_T = any_tangent(n);\n    pbr_input.anisotropy_B = cross(n, pbr_input.anisotropy_T);\n}")
+            .expect("both vectors");
+        let metal = src.find("kind == KIND_METAL {\n        // Spun").unwrap();
+        assert!(frame + set < metal);
+        assert!(src.contains(
+            "let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.7);"
+        ));
+    }
+
+    /// The same fault from the meshes: every vertex normal of the riders,
+    /// their shoes, clothes, helmets and hair, of the bikes and their parts
+    /// is a unit vector, and no triangle's three normals cancel out
+    /// somewhere between its corners (a zero normal is not a number once
+    /// the shader normalises it) – as shipped, for every figure, and with
+    /// the faces' slider at both ends.
+    #[test]
+    fn no_mesh_of_rider_and_bike_has_a_zero_normal() {
+        let mut bad = Vec::new();
+        let mut seen = 0usize;
+        let mut check = |what: String, p: &Primitive| {
+            assert_eq!(p.normals.len(), p.positions.len(), "{what}");
+            seen += 1;
+            let n: Vec<Vec3> = p.normals.iter().map(|n| Vec3::from(*n)).collect();
+            let zero = n.iter().filter(|n| !(n.length() > 0.9 && n.length() < 1.1));
+            let zero = zero.count();
+            let cancel = p
+                .indices
+                .chunks(3)
+                .filter(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(p.positions[t[k] as usize]));
+                    if (b - a).cross(c - a).length_squared() < 1e-18 {
+                        return false; // draws nothing
+                    }
+                    let [a, b, c] = [0, 1, 2].map(|k| n[t[k] as usize]);
+                    (0..=10).any(|i| {
+                        (0..=10 - i).any(|j| {
+                            let (u, v) = (i as f32 / 10.0, j as f32 / 10.0);
+                            (a * (1.0 - u - v) + b * u + c * v).length() < 1e-3
+                        })
+                    })
+                })
+                .count();
+            if zero + cancel > 0 {
+                bad.push(format!("{what}: {zero} normals, {cancel} triangles"));
+            }
+        };
+        for (file, bytes) in ocw_assets::shipped::files() {
+            if !["riders/", "bikes/", "parts/", "wear/"]
+                .iter()
+                .any(|d| file.starts_with(d))
+            {
+                continue;
+            }
+            let m = ocw_assets::glb::read(bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for node in &m.nodes {
+                for p in &node.primitives {
+                    check(format!("{file} {}", node.name), p);
+                    if !p.targets.is_empty() {
+                        check(format!("{file} {} morphed", node.name), &p.morphed(&[1.0]));
+                    }
+                }
+            }
+        }
+        for f in ocw_assets::figure::Figure::all() {
+            for (i, prims) in ocw_assets::shipped::figure_nodes(f) {
+                for p in prims {
+                    check(format!("{f:?} node {i}"), p);
+                }
+            }
+        }
+        assert!(seen > 200, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// The newk.it kit (spec 14 Phase 8, 8E): the jersey and the shorts

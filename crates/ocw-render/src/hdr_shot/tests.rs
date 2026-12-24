@@ -66,6 +66,31 @@ fn a_capture_round_trips_within_f16_precision() {
     assert_eq!((bytes.len() - data.len()) % ALIGN, 0);
 }
 
+/// Regression (realism plan, 2026-12-24): the captures of two scenes had
+/// NaN pixels and nothing said so.
+#[test]
+fn pixels_that_are_no_light_are_counted_with_their_place() {
+    let ok = [0.2, 65504.0, -0.5, 1.0];
+    let mut px = [ok; 12];
+    // Alpha is no light.
+    px[0][3] = f32::NAN;
+    assert_eq!(not_finite(&pixels(&px), 4), None);
+    px[5][1] = f32::NAN;
+    px[7] = [f32::INFINITY, -f32::NAN, 0.0, 1.0];
+    px[10][2] = f32::NEG_INFINITY;
+    let bad = not_finite(&pixels(&px), 4).unwrap();
+    assert_eq!((bad.nan, bad.infinite), (2, 1));
+    assert_eq!((bad.min, bad.max), (UVec2::new(1, 1), UVec2::new(3, 2)));
+    assert_eq!(
+        bad.to_string(),
+        // (`drive.sh` looks for these words, scripts/test_hdr_shot.py.)
+        "3 pixels are not finite (2 NaN, 1 infinite), from 1,1 to 3,2: 1,1 3,1 2,2"
+    );
+    let many = not_finite(&pixels(&[[f32::NAN; 4]; 12]), 4).unwrap();
+    assert_eq!((many.nan, many.first.len()), (12, PLACES));
+    assert!(many.to_string().ends_with(" 3,1 …"), "{many}");
+}
+
 #[test]
 fn a_damaged_file_is_refused() {
     let bytes = encode(
