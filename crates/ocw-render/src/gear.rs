@@ -77,6 +77,10 @@ pub enum GearKind {
     /// and where the mesh carries a density (vertex colours) the hair
     /// thins into the skin's colour.
     Hair,
+    /// The lens of a rider's glasses (4C): a smooth shell that reflects
+    /// the surroundings (computed from the scene's sky colour and sun, no
+    /// texture) over what it lets through of the eyes.
+    Lens,
 }
 
 impl GearKind {
@@ -89,6 +93,8 @@ impl GearKind {
 /// The material of a mesh in paint slot `slot` on the model node `node`.
 pub fn kind_of(slot: &str, node: &str) -> GearKind {
     match slot {
+        // (Not the time-trial helmet's visor, nor a bike's lamp.)
+        "lens" | "lens_clear" if node.starts_with("glasses") => GearKind::Lens,
         "frame" | "decal" => GearKind::Paint,
         "flake" => GearKind::Flake,
         s if s.starts_with("livery_") => GearKind::Paint,
@@ -114,6 +120,21 @@ pub const CLEAR_LENS_COVER: f32 = 0.16;
 /// How much a light lens chosen in the dressing room (clear, yellow,
 /// rose) covers the eyes behind it (4C, v7.96).
 pub const LIGHT_LENS_COVER: f32 = 0.35;
+
+/// How much a dark and a mirrored lens cover: the eyes stay a darker
+/// shade behind a dark one, a mirror hides nearly all.
+pub const DARK_LENS_COVER: f32 = 0.96;
+pub const MIRROR_LENS_COVER: f32 = 0.98;
+
+/// What a lens reflects face on (at a grazing angle all of them mirror):
+/// a coated dark or light lens, a mirrored one.
+pub const LENS_REFLECTS: f32 = 0.09;
+pub const MIRROR_LENS_REFLECTS: f32 = 0.7;
+
+/// The steps of the self-tinting lens' level and of the sky's share: few
+/// enough that riders share their materials, too many to see one.
+pub const TINT_STEPS: f32 = 32.0;
+pub const SKY_STEPS: f32 = 4.0;
 
 /// The holographic slivers' cell (m; `gear.wesl`, KIND_FLAKE): one sliver
 /// per cell in each of two offset layers, a share of the cells holding one.
@@ -289,6 +310,22 @@ pub fn garment_of(slot: &str) -> Option<Garment> {
         "sock" | "sock_aero" => Some(Garment::Socks),
         _ => None,
     }
+}
+
+/// How the self-tinting lens (4C) is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LensTint {
+    /// At this level (0 clear … 1 dark, `ocw_core::glasses::tint`).
+    Level(f32),
+    /// Its picture in the dressing room: the rider's left half dark, the
+    /// right half clear – both ends at once.
+    Halves,
+}
+
+/// Whether the model's part in slot `slot` on `node` is the lens of a
+/// rider's glasses.
+pub fn is_lens(slot: &str, node: &str) -> bool {
+    kind_of(slot, node) == GearKind::Lens
 }
 
 /// Uniform of `gear.wesl`.
@@ -523,7 +560,8 @@ pub fn surface(
             // The strands' width (m).
             (strength, size) = (1.0, 0.0012);
         }
-        GearKind::Plain => {}
+        // Set with the lens' colour below.
+        GearKind::Plain | GearKind::Lens => {}
     }
     // Socks carry a design only in the newk.it kit (its pink band); in
     // the others they stay one shared material.
@@ -570,7 +608,7 @@ pub fn surface(
     // Only garments carry the design's colours: everything else is shared
     // by every rider in the same colour (one material, batched draws; a
     // material per rider and part cost 10× the frame time with 30 riders).
-    let (first, second, third) = if garment.is_some() {
+    let (mut first, mut second, mut third) = if garment.is_some() {
         (lin(first), lin(kit.second), lin(kit.third))
     } else if kind == GearKind::Hair {
         // The skin the hair thins into at its edges; on the hair pieces
@@ -593,14 +631,11 @@ pub fn surface(
     if kind == GearKind::Knit && garment == Some(Garment::Jersey) && pattern != KitPattern::Newkit {
         flags |= FLAG_MESH_PANELS;
     }
-    // The round glasses' lenses: a faint tint over the eyes.
-    let mut clear = slot == "lens_clear";
-    if clear {
-        base = base.with_alpha(CLEAR_LENS_COVER);
-    }
     // The lens chosen in the dressing room (4C, v7.96) on the glasses
     // (not the time-trial visor or a bike's lamp): its tint; a light lens
-    // shows the eyes, a dark one is a sunglass lens, a mirror lens shines.
+    // shows the eyes, a dark one lets little through, a mirror lens hides
+    // them behind the sky it reflects; the self-tinting lens has the
+    // colour of its level instead.
     // The cycling glasses that cost hearts (4C) come with their own lens
     // and frame colour.
     let pair = ocw_core::glasses::Pair::of_node(node);
@@ -616,25 +651,58 @@ pub fn surface(
             ocw_core::character::lens_mirrored(p.lens),
         )
     });
-    if node.starts_with("glasses")
-        && matches!(slot, "lens" | "lens_clear")
-        && let Some((tint, mirrored)) = colours.lens.or(own)
-    {
-        let [r, g, b, _] = tint.to_srgba().to_u8_array();
-        let light = ocw_core::character::lens_light(ocw_core::Rgb(
-            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
-        ));
-        clear = light;
-        base = if light {
-            tint.with_alpha(LIGHT_LENS_COVER)
-        } else {
-            tint
+    let mut clear = false;
+    if kind == GearKind::Lens {
+        clear = true;
+        let level = |t: f32| {
+            let (c, cover) = ocw_core::glasses::tint((t * TINT_STEPS).round() / TINT_STEPS);
+            crate::riders::rgb(c).with_alpha(cover)
         };
-        if mirrored {
-            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.85, 0.08, 1.0, 0.03);
-            reflectance = 0.9;
+        let mut mirrored = false;
+        base = match (colours.self_tint, colours.lens.or(own)) {
+            (Some(LensTint::Level(t)), _) => level(t),
+            // The dark half; the clear one is `third`.
+            (Some(LensTint::Halves), _) => level(1.0),
+            (None, Some((tint, m))) => {
+                mirrored = m;
+                let [r, g, b, _] = tint.to_srgba().to_u8_array();
+                let light = ocw_core::character::lens_light(ocw_core::Rgb(
+                    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+                ));
+                tint.with_alpha(if m {
+                    MIRROR_LENS_COVER
+                } else if light {
+                    LIGHT_LENS_COVER
+                } else {
+                    DARK_LENS_COVER
+                })
+            }
+            // The free glasses' own: the round ones' faint tint, the sport
+            // wrap's smoke.
+            (None, None) if slot == "lens_clear" => base.with_alpha(CLEAR_LENS_COVER),
+            (None, None) => base.with_alpha(DARK_LENS_COVER),
+        };
+        (metallic, roughness, clearcoat, clearcoat_roughness) = (0.0, 0.12, 1.0, 0.04);
+        // The reflection's colour (a mirror coat's own, bright; else a
+        // neutral one) and its share face on.
+        first = if mirrored {
+            let c = lin(base).truncate();
+            (c / c.max_element().max(0.05))
+                .lerp(Vec3::ONE, 0.12)
+                .extend(MIRROR_LENS_REFLECTS)
         } else {
-            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.0, 0.1, 1.0, 0.04);
+            Vec3::ONE.extend(LENS_REFLECTS)
+        };
+        let halves = colours.self_tint == Some(LensTint::Halves);
+        second = Vec4::new(
+            (colours.open_sky * SKY_STEPS).round() / SKY_STEPS,
+            f32::from(u8::from(halves)),
+            0.0,
+            0.0,
+        );
+        if halves {
+            let c = level(0.0);
+            third = lin(c).truncate().extend(c.alpha());
         }
     }
     GearSurface {
@@ -733,6 +801,7 @@ impl GearSurface {
         k.extend(lin(self.base).to_array().map(f32::to_bits));
         k.push(u32::from(glow));
         k.push(u32::from(self.clear));
+        k.push(self.base.alpha().to_bits());
         k
     }
 
@@ -987,8 +1056,10 @@ mod tests {
             ("facial_hair", "beard_full", Hair),
             ("iris", "face_features", Plain),
             ("lips", "face_lips", Plain),
-            ("lens", "glasses_sport", Plain),
-            ("lens_clear", "glasses_round", Plain),
+            ("lens", "glasses_sport", Lens),
+            ("lens", "glasses_casual", Lens),
+            ("lens_clear", "glasses_round", Lens),
+            ("lens", "helmet_tt", Plain),
             ("light_front", "bike", Plain),
         ] {
             assert_eq!(kind_of(slot, node), want, "{slot} on {node}");
@@ -1272,11 +1343,20 @@ mod tests {
         };
         let model = [0.006, 0.007, 0.009, 1.0];
         let own = surface("lens", "glasses_sport", model, &with(None));
-        assert!(!own.clear);
+        // Every lens goes through the shader, blended over the eyes.
+        assert!(own.clear && own.needs_shader() && own.kind == GearKind::Lens);
+        assert_eq!(own.base.alpha(), DARK_LENS_COVER);
+        assert_eq!(own.look.first, Vec3::ONE.extend(LENS_REFLECTS));
         let blue = Some(LENSES[5].1);
         let m = surface("lens", "glasses_sport", model, &with(blue));
-        assert!(!m.clear && m.metallic > 0.5 && m.reflectance > 0.8, "{m:?}");
-        assert_eq!(m.base, Color::srgb_u8(0x2F, 0x6F, 0xD6));
+        assert_eq!(
+            m.base,
+            Color::srgb_u8(0x2F, 0x6F, 0xD6).with_alpha(MIRROR_LENS_COVER)
+        );
+        // A mirror: most of the surroundings, in its own colour.
+        let r = m.look.first;
+        assert_eq!(r.w, MIRROR_LENS_REFLECTS);
+        assert!(r.z > r.x * 2.0, "blue: {r}");
         assert_ne!(m.key(false), own.key(false));
         let clear = surface(
             "lens_clear",
@@ -1292,8 +1372,8 @@ mod tests {
             model,
             &with(Some(LENSES[1].1)),
         );
-        assert!(!smoke.clear, "round sunglasses");
-        assert_eq!(smoke.plain_material().alpha_mode, AlphaMode::Opaque);
+        assert_eq!(smoke.base.alpha(), DARK_LENS_COVER, "round sunglasses");
+        assert_eq!(smoke.material(false).base.alpha_mode, AlphaMode::Blend);
         // The cycling glasses: their own lens and frame, or the chosen.
         for p in &ocw_core::glasses::PAIRS {
             let own = surface("lens", p.node, model, &with(None));
@@ -1325,6 +1405,60 @@ mod tests {
             lamp.key(false),
             surface("lens", "bike", model, &with(None)).key(false)
         );
+    }
+
+    /// The self-tinting lens (4C): on every pair, old and new, whatever
+    /// lens colour is chosen; clear to dark by its level, both at once in
+    /// its picture; a level step has one material, the sky's share too.
+    #[test]
+    fn the_self_tinting_lens_goes_from_clear_to_dark_on_every_pair() {
+        let mut c = colours(&RiderLook {
+            character: ocw_core::Character {
+                lens: Some(ocw_core::character::LENSES[5].1),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let model = [0.006, 0.007, 0.009, 1.0];
+        let nodes = ocw_core::glasses::PAIRS
+            .iter()
+            .map(|p| ("lens", p.node))
+            .chain([("lens", "glasses_sport"), ("lens_clear", "glasses_round")]);
+        for (slot, node) in nodes {
+            let mut at = |t: LensTint| {
+                c.self_tint = Some(t);
+                surface(slot, node, model, &c)
+            };
+            let (clear, half, dark) = (
+                at(LensTint::Level(0.0)),
+                at(LensTint::Level(0.5)),
+                at(LensTint::Level(1.0)),
+            );
+            assert!(
+                clear.base.alpha() < 0.2 && dark.base.alpha() > 0.8,
+                "{node}"
+            );
+            assert!((clear.base.alpha()..dark.base.alpha()).contains(&half.base.alpha()));
+            assert!(half.base.luminance() < clear.base.luminance());
+            assert!(dark.base.luminance() < half.base.luminance());
+            assert_eq!(dark.look.first.w, LENS_REFLECTS, "no mirror");
+            // Too small a change to see: the same material.
+            assert_eq!(
+                at(LensTint::Level(0.5)).key(false),
+                at(LensTint::Level(0.505)).key(false)
+            );
+            assert_ne!(clear.key(false), dark.key(false));
+            let both = at(LensTint::Halves);
+            assert_eq!(both.base, dark.base);
+            assert_eq!(both.look.second.y, 1.0);
+            assert!((both.look.third.w - clear.base.alpha()).abs() < 1e-6);
+        }
+        c.self_tint = None;
+        let out = surface("lens", "glasses_sport", model, &c);
+        c.open_sky = 0.0;
+        let tunnel = surface("lens", "glasses_sport", model, &c);
+        assert_eq!((out.look.second.x, tunnel.look.second.x), (1.0, 0.0));
+        assert_ne!(out.key(false), tunnel.key(false));
     }
 
     /// The surfaces carry the look: the jersey's pattern, colours and
@@ -1393,9 +1527,10 @@ mod tests {
         assert!(!iris.needs_shader() && !iris.clear);
         assert_eq!(iris.plain_material().alpha_mode, AlphaMode::Opaque);
         let lens = surface("lens_clear", "glasses_round", [0.8, 0.9, 0.95, 1.0], &c);
-        assert!(lens.clear && !lens.needs_shader());
-        assert_eq!(lens.plain_material().alpha_mode, AlphaMode::Blend);
-        assert_eq!(lens.plain_material().base_color.alpha(), CLEAR_LENS_COVER);
+        assert!(lens.clear && lens.needs_shader());
+        let m = lens.material(false).base;
+        assert_eq!(m.alpha_mode, AlphaMode::Blend);
+        assert_eq!(m.base_color.alpha(), CLEAR_LENS_COVER);
         assert_ne!(
             lens.key(false),
             surface("lens", "glasses_sport", [0.8, 0.9, 0.95, 1.0], &c).key(false)

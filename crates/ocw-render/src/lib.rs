@@ -62,6 +62,7 @@ pub mod junction_mesh;
 pub mod late;
 pub mod lazy_houses;
 pub mod lazy_scan;
+pub mod lens;
 pub mod light_grid;
 pub mod light_look;
 pub mod lod;

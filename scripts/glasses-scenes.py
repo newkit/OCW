@@ -102,3 +102,43 @@ r = R[3]
 scene("glasses-ride", f"{r[2]} on the Hills route in the half-frame shield, from the front at riding distance",
       '"--bots", "4", "--power", "220"', r,
       DAY + dressed(r) + ["4=camera.orbit 165 6 2.6"], "shot = 10\nvideo = 8\nwarmup = 6\npick = false")
+
+# The self-tinting lens (4C, S2): the same rider and place in the sun, under
+# an overcast sky and at night, both ends of the lens in the dressing room.
+LENS = "2.2=workshop.buy lens.self-tinting.mid"
+CLOSE = ["4=camera.closeup face 180 0 0.38"]
+for key, r, when, sky, text in [
+    ("sun", R[2], "2026-06-21 13:00", "clear", "in full sun: dark"),
+    ("overcast", R[2], "2026-06-21 13:00", "overcast", "under an overcast sky (the shade the app knows): nearly clear"),
+    ("night", R[2], "2026-06-21 23:00", "clear", "at night: clear"),
+    ("shield-sun", R[4], "2026-06-21 13:00", "clear", "the twin-lens half frame in full sun: dark"),
+    ("shield-overcast", R[4], "2026-06-21 13:00", "overcast", "the twin-lens half frame under an overcast sky: nearly clear"),
+]:
+    scene(f"glasses-tinting-{key}", f"the self-tinting lens - {r[2]}, {text}",
+          '"--bots", "0", "--power", "150"', r,
+          [f"0.5=time {when}", f"0.6=weather {sky}", "0.5=hud off", "0.5=hud.profile off"] + dressed(r) + [LENS] + CLOSE,
+          "shot = 45\npick = false")
+r = R[2]
+scene("glasses-lens-page", f"the dressing room's lens page - {r[2]}: the self-tinting lens focused, half dark and half clear in its tile",
+      '"--bots", "0", "--power", "0"', r,
+      dressed(r) + ["2.4=workshop open", "3=workshop.dress face lens", "7=workshop right"], "shot = 14\npick = false")
+
+
+def in_tunnel(name, text, r, at, tail):
+    """A scene on the Vaduz-Malbun route (the Steg tunnel, km 8.75-9.4)."""
+    at = ", ".join(f'"{a}"' for a in DAY + dressed(r) + [LENS] + at)
+    print(f'''
+[[scene]]
+name = "{name}"
+description = "Cycling glasses (4C): {text}"
+world = true
+args = ["--world", "{{world}}", "--route-file", "{{world_dir}}/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "400"]
+riders = "{riders(r[2], r[3], r[4], r[5])}"
+at = [{at}]
+{tail}''')
+
+
+in_tunnel("glasses-tinting-tunnel", f"the self-tinting lens - {R[2][2]} in the Steg tunnel (km 9.0) after half a minute: clear", R[2],
+          ["0.5=fps off", "2.5=teleport 9.0"] + CLOSE, "shot = 45\npick = false")
+in_tunnel("glasses-tinting-video", f"Video: {R[4][2]} rides into the Steg tunnel with the self-tinting lens, which clears; then (a cut) out at its upper end, where it darkens", R[4],
+          ["0.5=fps off", "2.5=teleport 8.71"] + CLOSE + ["42=teleport 9.37"], "warmup = 6\nvideo = 58\npick = false")

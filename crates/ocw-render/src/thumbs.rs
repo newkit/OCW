@@ -976,6 +976,13 @@ fn render_thumbs(
                     layer(),
                     scale,
                     Some(&pose),
+                    // The glasses' pictures show the self-tinting lens
+                    // clear and dark at once (4C).
+                    if r.shot == RiderShot::FaceFront {
+                        crate::gear::LensTint::Halves
+                    } else {
+                        crate::gear::LensTint::Level(crate::workshop::ROOM_TINT)
+                    },
                     &mut meshes,
                     rider_meshes,
                     &mut materials,

@@ -12377,3 +12377,78 @@ shot = 10
 video = 8
 warmup = 6
 pick = false
+
+[[scene]]
+name = "glasses-tinting-sun"
+description = "Cycling glasses (4C): the self-tinting lens - Eve Tourer, in full sun: dark"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 13:00", "0.6=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "2.2=workshop.buy lens.self-tinting.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-tinting-overcast"
+description = "Cycling glasses (4C): the self-tinting lens - Eve Tourer, under an overcast sky (the shade the app knows): nearly clear"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 13:00", "0.6=weather overcast", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "2.2=workshop.buy lens.self-tinting.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-tinting-night"
+description = "Cycling glasses (4C): the self-tinting lens - Eve Tourer, at night: clear"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 23:00", "0.6=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "2.2=workshop.buy lens.self-tinting.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-tinting-shield-sun"
+description = "Cycling glasses (4C): the self-tinting lens - Jo Baroudeur, the twin-lens half frame in full sun: dark"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 13:00", "0.6=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "2.2=workshop.buy lens.self-tinting.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-tinting-shield-overcast"
+description = "Cycling glasses (4C): the self-tinting lens - Jo Baroudeur, the twin-lens half frame under an overcast sky: nearly clear"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 13:00", "0.6=weather overcast", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "2.2=workshop.buy lens.self-tinting.mid", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-lens-page"
+description = "Cycling glasses (4C): the dressing room's lens page - Eve Tourer: the self-tinting lens focused, half dark and half clear in its tile"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "2.4=workshop open", "3=workshop.dress face lens", "7=workshop right"]
+shot = 14
+pick = false
+
+[[scene]]
+name = "glasses-tinting-tunnel"
+description = "Cycling glasses (4C): the self-tinting lens - Eve Tourer in the Steg tunnel (km 9.0) after half a minute: clear"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "400"]
+riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-curvy --shape normal --face heart --face-slider 0 --age 30s --hair bob --hair-colour black --skin 6 --lips berry --glasses 2", "1.4=kit.design --pattern plain --jersey #00897B --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.red-fedora.entry", "1.8=workshop.buy glasses.casual.mid", "2.2=workshop.buy lens.self-tinting.mid", "0.5=fps off", "2.5=teleport 9.0", "4=camera.closeup face 180 0 0.38"]
+shot = 45
+pick = false
+
+[[scene]]
+name = "glasses-tinting-video"
+description = "Cycling glasses (4C): Video: Jo Baroudeur rides into the Steg tunnel with the self-tinting lens, which clears; then (a cut) out at its upper end, where it darkens"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "400"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 60.0\nheight_cm = 172.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 3000", "1.2=character --body b-athletic --shape slim --face fine --face-slider 2 --age 20s --hair boxer-braids --hair-colour black --skin 15 --lips nude --glasses 2", "1.4=kit.design --pattern sash --jersey #F4511E --second #F2F2EE --helmet #F2F2EE", "1.8=workshop.buy glasses.twin-half.upper", "2=character --glasses-frame #E53935", "2.2=workshop.buy lens.self-tinting.mid", "0.5=fps off", "2.5=teleport 8.71", "4=camera.closeup face 180 0 0.38", "42=teleport 9.37"]
+warmup = 6
+video = 58
+pick = false

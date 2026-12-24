@@ -441,7 +441,7 @@ pub enum MirrorSlot {
 }
 
 impl MirrorSlot {
-    pub const ALL: [MirrorSlot; 31] = [
+    pub const ALL: [MirrorSlot; 32] = [
         MirrorSlot::Kit(Slot::Helmet),
         MirrorSlot::Kit(Slot::Cap),
         MirrorSlot::Char(CharSlot::Hair),
@@ -452,6 +452,7 @@ impl MirrorSlot {
         MirrorSlot::Char(CharSlot::Hairline),
         MirrorSlot::Char(CharSlot::Glasses),
         MirrorSlot::Char(CharSlot::GlassesFrame),
+        MirrorSlot::Kit(Slot::Lens),
         MirrorSlot::Char(CharSlot::Face),
         MirrorSlot::Char(CharSlot::FaceSlider),
         MirrorSlot::Char(CharSlot::Eyes),
@@ -513,6 +514,7 @@ impl MirrorSlot {
             // waist to the knees, the socks with the feet.
             Self::Kit(Slot::Shorts) => RiderShot::Legs,
             Self::Kit(Slot::Socks) => RiderShot::Feet,
+            Self::Kit(Slot::Lens) => RiderShot::FaceFront,
             s => match s.region() {
                 Some(r) if r.on_the_head() => RiderShot::Face,
                 Some(Region::Hands) => RiderShot::Hands,
@@ -537,7 +539,7 @@ impl MirrorSlot {
             Self::Char(C::FaceSlider | C::Eyes | C::Lips | C::Eyeliner | C::Age | C::Skin) => {
                 Region::Face
             }
-            Self::Char(C::GlassesFrame) => Region::Glasses,
+            Self::Char(C::GlassesFrame) | Self::Kit(Slot::Lens) => Region::Glasses,
             Self::Char(C::FacialHairColour) => Region::Beard,
             Self::Char(C::Shape) => Region::Body,
             Self::Pattern | Self::Design(DesignPage::Jersey) => Region::Torso,
@@ -759,6 +761,7 @@ impl Section {
                 M::Char(C::FacialHairColour),
                 M::Char(C::Glasses),
                 M::Char(C::GlassesFrame),
+                M::Kit(Slot::Lens),
             ],
             Self::Head => &[
                 M::Kit(Slot::Helmet),
@@ -773,6 +776,7 @@ impl Section {
             Self::Face => &[
                 M::Char(C::Glasses),
                 M::Char(C::GlassesFrame),
+                M::Kit(Slot::Lens),
                 M::Char(C::Face),
                 M::Char(C::FaceSlider),
                 M::Char(C::Eyes),
@@ -1286,6 +1290,14 @@ pub fn detail(
         out.push(GLASSES_NOTE.into());
         return out;
     }
+    if part.slot == Slot::Lens {
+        if part.is_base() {
+            out.push(FIXED_LENS_NOTE.into());
+        } else {
+            out.extend(self_tinting_note());
+        }
+        return out;
+    }
     let mut effect = Vec::new();
     if let Some(e) = equipped
         && e.id != part.id
@@ -1333,6 +1345,22 @@ pub fn detail(
 
 /// The card of the cycling glasses (4C).
 pub const GLASSES_NOTE: &str = "Looks only – changes nothing in the physics; the lens (the row above) and the frame colour are free.";
+
+/// The card of the fixed lenses (4C).
+pub const FIXED_LENS_NOTE: &str =
+    "One of the nine colours, chosen on the row above the glasses; always free.";
+
+/// The card of the self-tinting lens (4C).
+pub fn self_tinting_note() -> [String; 2] {
+    [
+        "Fits every pair, bought once: clear in the dark and in tunnels, dark in full sun – both ends are shown here.".into(),
+        format!(
+            "Darkens in {:.0} s, clears in {:.0} s. Looks only; the fixed colours stay free (choosing one takes this lens off).",
+            ocw_core::glasses::DARKEN_S,
+            ocw_core::glasses::CLEAR_S
+        ),
+    ]
+}
 
 /// A card line's place under the tiles (stable: lines of one rank keep
 /// their order): the benefit and the bike first, then the part's figures

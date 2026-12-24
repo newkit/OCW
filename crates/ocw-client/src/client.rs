@@ -10868,6 +10868,17 @@ mod tests {
         assert_eq!(parts, casual);
         assert_eq!((c.glasses, c.lens), (2, Some(PAIRS[2].lens)));
         assert_eq!(c.glasses_frame, frame);
+        // The self-tinting lens: a part too, the fixed smoke in the look.
+        let tinting = vec![
+            "glasses.casual.mid".to_string(),
+            ocw_core::glasses::SELF_TINTING_PART.to_string(),
+        ];
+        let m = other.change_bike("road", ProfileId::Road, look, &tinting);
+        h.server.handle(conn, &m);
+        let (parts, c) = seen(&mut h);
+        assert_eq!(parts, tinting);
+        let smoke = Some(ocw_core::glasses::SELF_TINTING_FIXED);
+        assert_eq!((c.glasses, c.lens), (2, smoke));
         // Another pair on the road, then none: the rider's own choice.
         let shield = vec!["glasses.shield-full.top".to_string()];
         let m = other.change_bike("road", ProfileId::Road, look, &shield);
