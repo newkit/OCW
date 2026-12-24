@@ -406,16 +406,6 @@ pub struct BarkSwitch(pub Option<bool>);
 /// (0: no picture, the wood stays plain).
 pub type BarkLook = [Vec4; 16];
 
-/// `plants.bark_colours`: the wood in its species' own colour, as at every
-/// distance (the rule), or in the colour the picture's maker names for the
-/// real tree – only to compare the two.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BarkColours {
-    #[default]
-    Trees,
-    Pictures,
-}
-
 /// The bark pictures as texture arrays: those of [`BARK_IDS`] the library
 /// has, in that order.
 #[derive(Clone)]
@@ -423,8 +413,6 @@ pub struct BarkLayers {
     pub maps: Maps,
     /// Mean albedo of each picture (linear RGB); `None`: not in the library.
     pub means: [Option<[f32; 3]>; BARK_IDS.len()],
-    /// The bark's colour on the real tree (linear RGB), as its maker has it.
-    pub colours: [Option<[f32; 3]>; BARK_IDS.len()],
 }
 
 /// The bark pictures of the library. They are read only where they are
@@ -438,11 +426,10 @@ pub struct BarkPictures {
     without: Option<String>,
 }
 
-/// The read pictures: albedo and normals, the means, the colours.
+/// The read pictures: albedo and normals, the means.
 struct Read {
     images: [Image; 2],
     means: [Option<[f32; 3]>; BARK_IDS.len()],
-    colours: [Option<[f32; 3]>; BARK_IDS.len()],
 }
 
 /// Reads the bark pictures of a library folder.
@@ -462,7 +449,6 @@ fn read(dir: &std::path::Path) -> Result<Read, String> {
             crate::materials::array_image(&normal, "bark normal")?,
         ],
         means: found.map(|l| l.map(|l| l.mean)),
-        colours: found.map(|l| l.map(|l| l.material.colour.unwrap_or(l.mean))),
     })
 }
 
@@ -508,7 +494,6 @@ pub(crate) fn load_bark(
             pictures.layers = Some(BarkLayers {
                 maps: Maps { albedo, normal },
                 means: r.means,
-                colours: r.colours,
             });
         }
         Err(e) => {
@@ -519,32 +504,20 @@ pub(crate) fn load_bark(
 }
 
 /// The look for the pictures there are ([`BarkLook`]).
-pub fn look(bark: Option<&BarkLayers>, colours: BarkColours) -> BarkLook {
+pub fn look(bark: Option<&BarkLayers>) -> BarkLook {
     let mut look = [Vec4::ZERO; 16];
     let Some(bark) = bark else {
         return look;
     };
-    // (2: the bark's colour in place of the wood's, not on top of it: trees
-    // of other colours share a picture.)
-    let drawn = match colours {
-        BarkColours::Trees => 1.0,
-        BarkColours::Pictures => 2.0,
-    };
-    look[0] = Vec4::new(drawn, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
+    look[0] = Vec4::new(1.0, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
     let mut slot = 0.0;
     for (i, l) in look[1..=BARK_IDS.len()].iter_mut().enumerate() {
         let Some(mean) = bark.means[i] else {
             continue;
         };
         slot += 1.0;
-        // The picture is divided by this and multiplied by the wood's colour
-        // (by nothing in the pictures' own colours).
-        let by = match (colours, bark.colours[i]) {
-            (BarkColours::Trees, _) => mean,
-            (BarkColours::Pictures, Some(real)) => std::array::from_fn(|k| mean[k] / real[k]),
-            (BarkColours::Pictures, None) => continue,
-        };
-        *l = Vec3::from(by).extend(slot);
+        // The picture is divided by this and multiplied by the wood's colour.
+        *l = Vec3::from(mean).extend(slot);
     }
     look
 }
@@ -555,7 +528,6 @@ pub fn look(bark: Option<&BarkLayers>, colours: BarkColours) -> BarkLook {
 pub(crate) fn sync_bark(
     pictures: Res<BarkPictures>,
     switch: Res<BarkSwitch>,
-    colours: Res<BarkColours>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     materials: Option<ResMut<Assets<SeeThroughMaterial>>>,
 ) {
@@ -565,7 +537,7 @@ pub(crate) fn sync_bark(
     let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
     let on = BARK && switch.0.unwrap_or(level.bark);
     let bark = pictures.layers.as_ref().filter(|_| on);
-    let look = look(bark, *colours);
+    let look = look(bark);
     let maps = bark.map(|b| &b.maps);
     let albedo = maps.map(|m| m.albedo.clone());
     let stale: Vec<_> = materials
@@ -617,17 +589,6 @@ fn register_commands(app: &mut App) {
             ))
         },
     ));
-    app.console_command(ConsoleCommand::new(
-        Permission::User,
-        clap::Command::new("plants.bark_colours")
-            .about("The wood's colour under the bark pictures, to compare: trees (the species' own, as at every distance: the rule) or pictures (what the picture's maker names for the real tree)")
-            .arg(clap::Arg::new("of").value_parser(["trees", "pictures"]).required(true)),
-        |world, m| {
-            let of = m.get_one::<String>("of").is_some_and(|v| v == "pictures");
-            world.insert_resource(if of { BarkColours::Pictures } else { BarkColours::Trees });
-            Ok("bark colours: from the next frame".into())
-        },
-    ));
 }
 
 pub struct BarkPlugin;
@@ -635,7 +596,6 @@ pub struct BarkPlugin;
 impl Plugin for BarkPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BarkSwitch>()
-            .init_resource::<BarkColours>()
             .init_resource::<BarkPictures>()
             .add_systems(
                 Update,

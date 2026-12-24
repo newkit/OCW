@@ -32,8 +32,7 @@ struct SeeThroughFade {
     // x: 0 the basic models, 1 the close ones; y / z the bands; w: 1 only
     // the trees the solid pipeline leaves out (`tree_path.wesl`).
     close_side: vec4<f32>,
-    // The bark (`bark::BarkLook`): [0] x drawn (2: in the pictures' own
-    // colours), y / z the fade out (m), w
+    // The bark (`bark::BarkLook`): [0] x drawn, y / z the fade out (m), w
     // the relief; [layer] its picture's mean colour, w its place in the
     // array + 1 (0: none).
     bark: array<vec4<f32>, 16>,
@@ -217,9 +216,7 @@ fn fragment(
             let face = saturate(3.0 * abs(dot(n, pbr_input.V)));
             let c = pbr_input.material.base_color;
             let part = a.rgb / max(l.rgb, vec3<f32>(0.02));
-            // (2: the bark's own colour, `plants.bark_colours pictures`.)
-            let wood = select(c.rgb, vec3<f32>(1.0), mode.x > 1.5);
-            let detail = clamp(wood * part * bark::foot(layer, in.uv.y, part.g), vec3<f32>(0.0), vec3<f32>(1.0));
+            let detail = clamp(c.rgb * part * bark::foot(layer, in.uv.y, part.g), vec3<f32>(0.0), vec3<f32>(1.0));
             pbr_input.material.base_color = vec4<f32>(mix(c.rgb, detail, t), c.a);
             pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.7, 1.0, a.a), t);
             pbr_input.N = bark::relief(n, xy * mode.w * t * face, dp1, dp2, duv1, duv2);

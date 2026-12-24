@@ -403,15 +403,33 @@ fn h01(p: f32, k: u32) -> f32 {
 /// shape (spec §14 Phase 15, M1; [`crate::flora_files`]), else from the
 /// generator ([`generate`]).
 pub fn plant(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook, detail: Detail) {
-    if crate::flora_files::try_draw(m, sp, at, look, detail) {
-        return;
+    let from = m.colors.len();
+    if !crate::flora_files::try_draw(m, sp, at, look, detail) {
+        // (The far models are drawn beyond the bark's reach.)
+        let wrap = match detail {
+            Detail::Near => Wrap::of(sp, at),
+            Detail::Far => None,
+        };
+        generate_with(m, sp, at, look, detail, wrap.as_ref());
     }
-    // (The far models are drawn beyond the bark's reach.)
-    let wrap = match detail {
-        Detail::Near => Wrap::of(sp, at),
-        Detail::Far => None,
+    upper_bark(m, from, sp, at.scale);
+}
+
+/// The wood of the plant drawn from vertex `from` on turns to its species'
+/// [`upper_bark_colour`] from the foot to the crown, in the vertex colours
+/// (a trunk has only its two ends' vertices, so evenly).
+fn upper_bark(m: &mut MeshArrays, from: usize, sp: Species, scale: f32) {
+    let Some(upper) = upper_bark_colour(sp) else {
+        return;
     };
-    generate_with(m, sp, at, look, detail, wrap.as_ref());
+    let low = rgba(bark_colour(sp));
+    let top = 0.85 * sp.height_m() * scale;
+    for (c, uv) in m.colors[from..].iter_mut().zip(&m.uvs[from..]) {
+        if (0..4).all(|k| (c[k] - low[k]).abs() < 1e-5) {
+            let k = (uv[0] / top).clamp(0.0, 1.0);
+            *c = rgba(mix3(bark_colour(sp), upper, k));
+        }
+    }
 }
 
 /// The generator of the plants (what the files in

@@ -308,6 +308,9 @@ pub fn draw(
         let mat = &model.materials[p.material];
         let tint = if mat.name == crown_slot(sp) {
             crown
+        } else if mat.name == "bark" {
+            // (Today's colour, not the file's, like the crown.)
+            bark_colour(sp)
         } else {
             [mat.color[0], mat.color[1], mat.color[2]]
         };

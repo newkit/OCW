@@ -142,6 +142,73 @@ fn the_sizes_are_the_librarys() {
     }
 }
 
+/// The trunks have their bark's real colour (`assets/plants.toml`), so the
+/// plain ones far away and on a phone look like the pictured ones close by.
+#[test]
+fn the_trunks_have_their_barks_colour() {
+    use Species::*;
+    let m = ocw_assets::materials::MaterialManifest::shipped().unwrap();
+    let mut named = 0;
+    for sp in [
+        NorwaySpruce,
+        SilverFir,
+        Beech,
+        ScotsPine,
+        Oak,
+        Unknown,
+        Larch,
+        CanaryPine,
+    ] {
+        let id = BARK_IDS[layer_of(sp).unwrap()];
+        let Some(real) = m.get(id).unwrap().colour else {
+            continue;
+        };
+        named += 1;
+        for (a, b) in bark_colour(sp).into_iter().zip(real) {
+            assert!((a / b - 1.0).abs() < 0.1, "{sp:?}: {a} for {b}");
+        }
+    }
+    assert_eq!(named, 8);
+}
+
+/// A Scots pine is grey-brown below and orange-brown towards the crown, the
+/// same near and far and without one vertex more; other trunks have one
+/// colour.
+#[test]
+fn a_scots_pine_turns_orange_towards_its_crown() {
+    let a = at(0.0, 1.2);
+    for detail in [Detail::Near, Detail::Far] {
+        let m = drawn(Species::ScotsPine, &a, &PlantLook::SUMMER, detail);
+        let mut plain = MeshArrays::default();
+        generate(
+            &mut plain,
+            Species::ScotsPine,
+            &a,
+            &PlantLook::SUMMER,
+            detail,
+        );
+        assert_eq!(m.indices.len(), plain.indices.len());
+        // How much redder than green the wood is, by its height.
+        let low = bark_colour(Species::ScotsPine);
+        let red = |c: &[f32; 4]| c[0] / c[1];
+        let wood: Vec<_> = m
+            .colors
+            .iter()
+            .zip(&m.uvs)
+            .filter(|(c, _)| red(c) > 1.2)
+            .map(|(c, uv)| (uv[0], red(c)))
+            .collect();
+        let foot = wood.iter().filter(|w| w.0 < 0.1).map(|w| w.1);
+        assert!(foot.clone().count() > 3);
+        for r in foot {
+            assert!((r - low[0] / low[1]).abs() < 1e-3);
+        }
+        let top = wood.iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        assert!(top.0 > 10.0 && top.1 > 2.0, "{top:?}");
+    }
+    assert!(crate::flora::upper_bark_colour(Species::CanaryPine).is_none());
+}
+
 /// A birch's trunk starts its picture at the ground, where the shader makes
 /// it dark; its branches never do.
 #[test]
@@ -181,7 +248,10 @@ fn bark_lies_on_the_wood_of_the_same_model() {
                     Some((layer, ..)) => {
                         n += 1;
                         assert_eq!(Some(layer), layer_of(sp));
-                        assert!(woods.contains(&[c[0], c[1], c[2]]), "{sp:?}: {c:?}");
+                        // (A Scots pine's turns to another towards the crown.)
+                        let one = crate::flora::upper_bark_colour(sp).is_none();
+                        let c3 = [c[0], c[1], c[2]];
+                        assert!(!one || woods.contains(&c3), "{sp:?}: {c:?}");
                         assert_eq!(c[3], 1.0, "{sp:?}: solid wood");
                     }
                     None => assert_eq!(uv[1], 0.0, "{sp:?}"),
@@ -437,7 +507,6 @@ fn layers(means: [Option<[f32; 3]>; BARK_IDS.len()], images: &mut Assets<Image>)
             normal: images.add(Image::default()),
         },
         means,
-        colours: means.map(|m| m.map(|m| m.map(|c| c * 0.5))),
     }
 }
 
@@ -448,38 +517,13 @@ fn a_missing_picture_leaves_its_trees_plain() {
     let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
     means[1] = None;
     let bark = layers(means, &mut Assets::default());
-    let l = look(Some(&bark), BarkColours::Trees);
+    let l = look(Some(&bark));
     assert_eq!(l[0].x, 1.0);
     assert_eq!(l[1], Vec4::new(0.2, 0.1, 0.05, 1.0));
     assert_eq!(l[2], Vec4::ZERO, "beech");
     assert_eq!(l[3].w, 2.0, "pine: the second picture there is");
     assert_eq!(l[BARK_IDS.len()].w, BARK_IDS.len() as f32 - 1.0);
-    assert_eq!(look(None, BarkColours::Trees), [Vec4::ZERO; 16]);
-}
-
-/// In the pictures' own colours a picture gives the colour itself, whatever
-/// the wood under it: an ash wears the oak's picture on a grey trunk (it
-/// came out light blue while the wood's colour was still in it).
-#[test]
-fn the_pictures_own_colours_leave_the_woods_colour_out() {
-    let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
-    means[3] = None;
-    let bark = layers(means, &mut Assets::default());
-    let p = look(Some(&bark), BarkColours::Pictures);
-    assert_eq!(p[0].x, 2.0);
-    assert!(
-        include_str!("../see_through.wesl")
-            .contains("let wood = select(c.rgb, vec3<f32>(1.0), mode.x > 1.5);")
-    );
-    for i in 0..BARK_IDS.len() {
-        let (Some(mean), Some(real)) = (bark.means[i], bark.colours[i]) else {
-            assert_eq!(p[i + 1], Vec4::ZERO);
-            continue;
-        };
-        for k in 0..3 {
-            assert!((mean[k] / p[i + 1][k] - real[k]).abs() < 1e-5, "{i}");
-        }
-    }
+    assert_eq!(look(None), [Vec4::ZERO; 16]);
 }
 
 /// Through the app: the tree materials take the pictures when the library
@@ -493,7 +537,6 @@ fn the_tree_materials_take_the_bark() {
         .init_asset::<Image>()
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<BarkSwitch>()
-        .init_resource::<BarkColours>()
         .init_resource::<BarkPictures>()
         .add_systems(Update, sync_bark);
     let add = |app: &mut App| {

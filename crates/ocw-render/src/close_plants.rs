@@ -143,6 +143,9 @@ pub fn draw_close(
         };
         let tint = if is_crown {
             crown
+        } else if mat.name == "bark" {
+            // (The generator's colour of today, not the file's.)
+            crate::flora::bark_colour(sp)
         } else {
             [mat.color[0], mat.color[1], mat.color[2]]
         };
