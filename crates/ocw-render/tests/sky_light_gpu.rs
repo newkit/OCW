@@ -23,7 +23,7 @@ use ocw_render::gear::{GearExtension, GearLook, GearMaterial};
 use ocw_render::hemisphere::HemisphereLight;
 use ocw_render::sky::SkyView;
 use ocw_render::traffic::models::{Dressed, VehicleGlow, VehicleMaterial, sheet_placeholder};
-use ocw_render::{OcwRenderPlugins, RideView};
+use ocw_render::{OcwRenderPlugins, RideView, RiderView};
 
 /// Pixels a square.
 const PX: u32 = 32;
@@ -159,6 +159,24 @@ fn app() -> App {
     view.sky = Some(SkyView {
         hud: sky.hud_clock(),
         sky,
+    });
+    // A rider at the route's start: the road they stand on is in the light.
+    view.riders.push(RiderView {
+        id: ocw_core::RiderId(1),
+        name: "Ada Rider".into(),
+        state: default(),
+        power_w: 0.0,
+        cadence_rpm: None,
+        heart_rate_bpm: None,
+        is_local: true,
+        bike: default(),
+        look: None,
+        parts: Vec::new(),
+        crash: None,
+        wobble: 0.0,
+        damage: None,
+        cue: default(),
+        signs: default(),
     });
     let mut app = App::new();
     app.add_plugins(
