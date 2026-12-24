@@ -156,7 +156,11 @@ fn run() -> Result<(), String> {
             "looks" => a.looks = n as usize,
             "wobble" => a.wobble = n as f32,
             "speedup" => a.speedup = n,
-            "browser" if n > 0.0 => a.size = Size::BROWSER,
+            "browser" => {
+                if n > 0.0 {
+                    a.size = Size::BROWSER;
+                }
+            }
             _ => return Err(format!("{k}?")),
         }
     }
