@@ -1,13 +1,12 @@
 //! God mode's inspection aids on screen (spec §14 Phase 13D): the
 //! inspection panel (I: position in package metres, latitude / longitude,
-//! tile, local time), the crosshair in the middle with what it points at
-//! below it, the pins (P: glowing beams with their number, kept for the
-//! ride) and the touch controls of the flight (spec §3.2.2: the climb and
-//! descend buttons at the right edge).
+//! tile, local time, what the middle of the view points at – no mark in
+//! the picture's middle), the pins (B: glowing beams with their number,
+//! kept for the ride) and the touch controls of the flight (spec §3.2.2:
+//! the climb and descend buttons at the right edge).
 //!
-//! The app computes the texts ([`crate::FlightView::panel`],
-//! [`crate::FlightView::crosshair`]) and the pins ([`RideView::pins`]);
-//! this module only lays them out. The touch buttons' layout
+//! The app computes the texts ([`crate::FlightView::panel`]) and the pins
+//! ([`RideView::pins`]); this module only lays them out. The touch buttons' layout
 //! ([`touch_buttons`]) is pure, so the app's touch mapping hits the same
 //! circles that are drawn.
 
@@ -80,12 +79,6 @@ struct PanelRoot;
 struct PanelText;
 
 #[derive(Component)]
-struct CrosshairRoot;
-
-#[derive(Component)]
-struct CrosshairLabel;
-
-#[derive(Component)]
 struct TouchRoot;
 
 /// One touch button (its index in [`touch_buttons`]).
@@ -118,79 +111,13 @@ fn spawn(mut commands: Commands) {
                 ..default()
             },
             TextColor(Color::srgb(0.92, 0.92, 0.92)),
-            PanelText,
-        ));
-    // The crosshair: a small cross in the middle, the label under it.
-    commands
-        .spawn((
+            // What the view points at can be long: it wraps.
             Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                display: Display::None,
+                max_width: Val::Vw(45.0),
                 ..default()
             },
-            CrosshairRoot,
-            crate::hud::HudPanel,
-            Pickable::IGNORE,
-        ))
-        .with_children(|c| {
-            let bar = |w: f32, h: f32| {
-                (
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Percent(50.0),
-                        top: Val::Percent(50.0),
-                        width: px(w),
-                        height: px(h),
-                        margin: UiRect {
-                            left: px(-w / 2.0),
-                            top: px(-h / 2.0),
-                            ..default()
-                        },
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-                    Outline::new(px(1), Val::ZERO, Color::srgba(0.0, 0.0, 0.0, 0.6)),
-                )
-            };
-            c.spawn(bar(22.0, 2.0));
-            c.spawn(bar(2.0, 22.0));
-            // The label right of the cross (below it the unicorn's head
-            // would cover it in the flight view).
-            c.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Percent(50.0),
-                margin: UiRect {
-                    left: px(22),
-                    top: px(-14),
-                    ..default()
-                },
-                ..default()
-            })
-            .with_children(|row| {
-                row.spawn((
-                    Node {
-                        padding: UiRect::axes(px(8), px(4)),
-                        border_radius: BorderRadius::all(px(4)),
-                        max_width: Val::Vw(45.0),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-                ))
-                .with_child((
-                    Text::new(""),
-                    TextFont {
-                        font_size: 16.0.into(),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                    TextLayout::justify(Justify::Left),
-                    CrosshairLabel,
-                ));
-            });
-        });
+            PanelText,
+        ));
     // The touch buttons (placed each frame for the window size).
     commands
         .spawn((
@@ -232,19 +159,22 @@ fn spawn(mut commands: Commands) {
         });
 }
 
-#[allow(clippy::type_complexity)] // Bevy queries
 fn update_panel(
     view: Res<RideView>,
-    mut panel: Query<&mut Node, (With<PanelRoot>, Without<CrosshairRoot>)>,
-    mut panel_text: Query<&mut Text, (With<PanelText>, Without<CrosshairLabel>)>,
-    mut cross: Query<&mut Node, (With<CrosshairRoot>, Without<PanelRoot>)>,
-    mut label: Query<&mut Text, (With<CrosshairLabel>, Without<PanelText>)>,
+    mut panel: Query<&mut Node, With<PanelRoot>>,
+    mut panel_text: Query<&mut Text, With<PanelText>>,
 ) {
-    let f = view.flight.as_ref();
-    let lines = f.map(|f| f.panel.join("\n")).unwrap_or_default();
-    let show = |on: bool| if on { Display::Flex } else { Display::None };
+    let lines = view
+        .flight
+        .as_ref()
+        .map(|f| f.panel.join("\n"))
+        .unwrap_or_default();
+    let d = if lines.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
     for mut n in &mut panel {
-        let d = show(!lines.is_empty());
         if n.display != d {
             n.display = d;
         }
@@ -252,19 +182,6 @@ fn update_panel(
     for mut t in &mut panel_text {
         if t.0 != lines {
             t.0.clone_from(&lines);
-        }
-    }
-    let cross_lines = f.and_then(|f| f.crosshair.as_ref());
-    for mut n in &mut cross {
-        let d = show(cross_lines.is_some());
-        if n.display != d {
-            n.display = d;
-        }
-    }
-    let text = cross_lines.map(|l| l.join("\n")).unwrap_or_default();
-    for mut t in &mut label {
-        if t.0 != text {
-            t.0.clone_from(&text);
         }
     }
 }

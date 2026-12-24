@@ -541,6 +541,13 @@ pub const GOD_KEYS: &[&str] = &[
     "L",
 ];
 
+/// The keys that look around in unicorn mode (left, right, up, down; spec
+/// §14 Phase 13B *Touchpad*): around S (Strava) under the left hand, while
+/// the right one flies with the arrows. They never fly (Q3), and the
+/// riding actions on them are off in flight; one bound to an action that
+/// works in flight is that action's only ([`Bindings::key_bound_in_flight`]).
+pub const LOOK_KEYS: [&str; 4] = ["A", "D", "W", "X"];
+
 /// The keys that, with Shift held, orbit the chase camera in a ride
 /// (spec 3.2.6 Q4): bound to an action, they do not fire with Shift
 /// (the arrows neither steer nor change the power then).
@@ -981,6 +988,13 @@ impl Bindings {
     pub fn key_bound(&self, name: &str) -> bool {
         self.keys.iter().any(|k| key_list(k).any(|x| x == name))
     }
+
+    /// Whether an action that also works in unicorn mode has `name`.
+    pub fn key_bound_in_flight(&self, name: &str) -> bool {
+        ACTIONS
+            .iter()
+            .any(|d| d.in_flight && self.keys_of(d.action).any(|k| k == name))
+    }
 }
 
 /// The HUD's key lines ([`Bindings::hud_lines`]).
@@ -1121,6 +1135,11 @@ mod tests {
             assert!(!GOD_KEYS.contains(&k), "{k} must not fly");
         }
         let mut b = Bindings::default();
+        // The look keys fly nothing and are free in flight by default.
+        for k in LOOK_KEYS {
+            assert!(!GOD_KEYS.contains(&k) && !b.key_bound_in_flight(k), "{k}");
+        }
+        assert!(b.key_bound("A") && b.key_bound_in_flight("S"));
         // A riding key on an arrow: fine (riding keys are off in flight).
         b.set(Action::Autodrive, Device::Key, "W");
         b.set(Action::Wild, Device::Key, "A");

@@ -276,6 +276,22 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("god.flight {}"),
     },
+    SettingDef {
+        key: "controls.touchpad_look",
+        kind: Kind::Choice(&["auto", "on", "off"]),
+        default: "auto",
+        description: "Unicorn mode: two fingers scrolling on a touchpad turn the view, pinching (or Ctrl + two fingers) changes the speed; auto (what looks like a touchpad; a mouse wheel changes the speed), on (every scrolling turns the view, for a touchpad taken for a wheel) or off (every scrolling changes the speed, for a wheel taken for a touchpad) (spec §14 Phase 13B)",
+        scope: Scope::Live,
+        apply: Apply::Command("god.touchpad {}"),
+    },
+    SettingDef {
+        key: "controls.touchpad_reverse",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Unicorn mode: the touchpad's two-finger look the other way round, both ways; for a system with natural scrolling off (off: with natural scrolling the view follows the fingers as it follows the mouse) (spec §14 Phase 13B)",
+        scope: Scope::Live,
+        apply: Apply::Command("god.touchpad_reverse {}"),
+    },
     // Touch mode (spec 3.2.2): read by `ocw_ui::touch` every frame.
     SettingDef {
         key: "controls.touch",

@@ -891,7 +891,9 @@ impl Page {
             Self::TouchHand => &[
                 "Hand: where the menu and hide buttons sit. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
             ],
-            Self::UnicornFlight => &["Unicorn mode: cursor keys, + / -, gamepad; the mouse looks."],
+            Self::UnicornFlight => &[
+                "Unicorn mode: cursor keys, + / -, gamepad; the mouse, two fingers on a touchpad or A / D / W / X look.",
+            ],
             Self::Bindings => &[
                 "One or two keys and a gamepad button per ride action. The menu's keys, the sticks, the triggers and the unicorn's flight keys stay fixed.",
             ],
@@ -1801,6 +1803,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::UnicornFlight => vec![
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),
             setting_row(settings, "controls.god_flight", "Unicorn: flight"),
+            setting_row(settings, "controls.touchpad_look", "Touchpad look"),
+            setting_row(settings, "controls.touchpad_reverse", "Touchpad: reverse"),
         ],
         Page::Bindings | Page::BindGroup(_) | Page::BindReset => binding_rows(page, settings, true),
         Page::Hud => vec![

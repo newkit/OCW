@@ -39,6 +39,7 @@ detail) row in the summary.
 """
 
 import json
+import math
 import os
 import re
 import time
@@ -60,6 +61,7 @@ KEYS = {
     # photo key), + by what
     # it types (the US `=` key typing "+": `KeyboardEvent.key`).
     "g": ("KeyG", 71, "g"),
+    "a": ("KeyA", 65, "a"),
     "i": ("KeyI", 73, "i"),
     "b": ("KeyB", 66, "b"),
     "p": ("KeyP", 80, "p"),
@@ -471,6 +473,59 @@ class UiTest:
 
     # ------------------------------------------------------------ unicorn mode
 
+    def wheel(self, dx, dy, times=1, ctrl=False):
+        """Wheel events of the browser over the ride (CSS px, positive: the
+        page scrolls right / down). 120 is a wheel's notch, small steps a
+        touchpad's; `ctrl`: as a pinch arrives."""
+        for _ in range(times):
+            self.cdp.call("Input.dispatchMouseEvent", {
+                "type": "mouseWheel", "x": 640, "y": 300, "deltaX": dx, "deltaY": dy,
+                "modifiers": 2 if ctrl else 0})
+            self.pump(0.03)
+        self.pump(0.15)
+
+    def touchpad_part(self):
+        """Looking around with a touchpad (spec §14 Phase 13B *Touchpad*):
+        two fingers turn the view, also with a flight key held; a pinch and a
+        wheel's notch change the speed and do not; the look keys turn it."""
+        def turned(a, b):
+            d = (b.get("yaw") or 0) - (a.get("yaw") or 0)
+            return (d + math.pi) % (2 * math.pi) - math.pi, (b.get("pitch") or 0) - (a.get("pitch") or 0)
+        a = self.god()
+        self.wheel(-9, 4, times=10)
+        b = self.god()
+        yaw, pitch = turned(a, b)
+        self.check("unicorn: two fingers on a touchpad turn the view (right and up)",
+                   yaw < -0.2 and pitch > 0.05 and a.get("scale") == b.get("scale"),
+                   (yaw, pitch, a.get("scale"), b.get("scale")))
+        self.shot("unicorn-touchpad-look")
+        a = self.god()
+        self.key_event("keyDown", "Shift")
+        self.wheel(9, 0, times=10)
+        b = self.god()
+        self.key_event("keyUp", "Shift")
+        self.check("unicorn: … also while a flight key is held", turned(a, b)[0] > 0.2, turned(a, b))
+        a = self.god()
+        self.wheel(0, -120)
+        b = self.god()
+        self.check("unicorn: a wheel's notch changes the speed", (b.get("scale") or 0) > (a.get("scale") or 9),
+                   (a.get("scale"), b.get("scale")))
+        self.wheel(0, 12, times=8, ctrl=True)
+        c = self.god()
+        self.check("unicorn: a pinch changes the speed", (c.get("scale") or 9) < (b.get("scale") or 0),
+                   (b.get("scale"), c.get("scale")))
+        self.console("god.touchpad off")
+        a = self.god()
+        self.wheel(0, 9, times=4)
+        b = self.god()
+        self.check("unicorn: touchpad look off: scrolling is the wheel",
+                   (b.get("scale") or 9) < (a.get("scale") or 0), (a.get("scale"), b.get("scale")))
+        self.console("god.touchpad auto")
+        a = self.god()
+        self.hold("a", 0.5)
+        b = self.god()
+        self.check("unicorn: A looks left", turned(a, b)[0] > 0.2, turned(a, b))
+
     def god_part(self, height=None):
         """Unicorn mode (spec §14 Phase 13 G5): G flies, + climbs, I hides and
         shows the inspection, B puts a pin, Esc (after the pointer) opens the
@@ -506,6 +561,7 @@ class UiTest:
                    f"{y0:.1f} → {y1:.1f} m, {g.get('height_m')} m above ground")
         self.check("unicorn: the pointer (Pointer Lock or freed when the browser refused it)",
                    "captured" in g, g.get("captured"))
+        self.touchpad_part()
         # The inspection: shown by default; I hides it, I shows it again.
         self.wait_god(lambda g: g.get("panel"), timeout=3.0)
         self.key("i")
@@ -523,11 +579,12 @@ class UiTest:
                    " up " in (m.get("banner") or "") and "° " in (m.get("banner") or ""), m.get("banner"))
         self.shot("unicorn-flight")
         self.key("i")
-        g = self.wait_god(lambda g: g.get("panel") and g.get("crosshair"), timeout=3.0)
+        g = self.wait_god(lambda g: g.get("panel"), timeout=3.0)
         panel = g.get("panel") or []
-        self.check("unicorn: I opens the inspection (panel and crosshair)",
-                   any(str(l).startswith("Position x") for l in panel) and g.get("crosshair"),
-                   (panel[:3], g.get("crosshair")))
+        self.check("unicorn: I opens the inspection (the panel names the middle of the view; no crosshair)",
+                   any(str(l).startswith("Position x") for l in panel)
+                   and any("middle of the view" in str(l) for l in panel) and "crosshair" not in g,
+                   panel)
         self.check("unicorn: the inspection shows latitude / longitude (the package's origin)",
                    any("°" in str(l) and ("N" in str(l) or "S" in str(l)) for l in panel), panel)
         self.key("b")
