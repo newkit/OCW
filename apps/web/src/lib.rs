@@ -1485,7 +1485,7 @@ pub fn page_hud_layout() -> String {
 }
 
 /// `window.ocw.god()`: unicorn mode as JSON (phase, pointer, position,
-/// height, the inspection's panel and crosshair, pins; Phase 13 G5 – the
+/// height, the view's direction, the inspection's panel, pins; Phase 13 G5 – the
 /// browser test flies with it).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = god)]

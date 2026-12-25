@@ -634,11 +634,13 @@ fn step_server(link: Res<Link>) {
 }
 
 /// Where [`poll_server`] puts what the ride glue handles later: a world
-/// change, the messages a join received first, a restart by the server.
-type Inboxes<'w> = (
+/// change, the messages a join received first, a restart by the server;
+/// a refused world is said on the screen.
+type Inboxes<'w, 's> = (
     Option<ResMut<'w, WorldChangeInbox>>,
     Option<ResMut<'w, Replay>>,
     Option<ResMut<'w, crate::ride::SharedRestart>>,
+    Commands<'w, 's>,
 );
 
 /// Handles server messages: welcome, snapshots, command results.
@@ -652,7 +654,7 @@ fn poll_server(
     mut client: ResMut<ClientState>,
     mut console: ResMut<ConsoleState>,
     voice: Option<ResMut<crate::voice::PendingVoiceGrants>>,
-    (inbox, replay, restarted): Inboxes,
+    (inbox, replay, restarted, mut commands): Inboxes,
     mut events: Option<ResMut<crate::reconnect::LinkEvents>>,
     net_sim: Option<Res<NetSim>>,
 ) {
@@ -703,6 +705,12 @@ fn poll_server(
                 }
             }
             Some(Notice::CommandResult(text)) => console.print(text),
+            // The menu it was asked from has closed: on the screen, too.
+            Some(Notice::WorldRefused(why)) => {
+                warn!("the server did not switch the world: {why}");
+                console.print(format!("error: {why}"));
+                commands.queue(move |w: &mut World| ocw_ui::world_list::say_refused(w, &why));
+            }
             Some(Notice::God { event, message }) => {
                 info!(?event, "{message}");
                 console.print(message);
@@ -1489,6 +1497,11 @@ pub(crate) mod tests {
             );
             while !s.load(Ordering::SeqCst) {
                 net.pump(&mut game);
+                // It has no world packages (`ocw-server`'s refusal).
+                if let Some(req) = game.take_world_switch() {
+                    let why = format!("no world {:?} (known: none)", req.world);
+                    net.send_to(&[req.conn], &ocw_server::result_message(false, why));
+                }
                 let out = game.tick();
                 net.broadcast(&game, &out);
                 std::thread::sleep(Duration::from_millis(20));

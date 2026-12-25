@@ -427,7 +427,7 @@ pub fn place_rows(info: &PlacesInfo, p: &Place, value: Option<String>) -> Vec<Ro
         value: Some(room.value(info.rooms.units)),
         left: None,
         right: None,
-        confirm: Some(Activate::Ask(go_line_with(p, &room.id))),
+        confirm: Some(room.confirm(go_line_with(p, &room.id))),
     };
     vec![with, alone]
 }

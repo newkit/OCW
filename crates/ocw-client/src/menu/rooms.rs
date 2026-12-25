@@ -25,6 +25,10 @@ use crate::public::{JoinInfo, MAIN_ROOM, RoomInfo};
 
 /// How far from the picked place a room's start may be (km).
 pub const FIT_KM: f64 = 5.0;
+/// A rider of the room this near the picked place (km) rides there already.
+pub const HERE_KM: f64 = 0.25;
+/// What the row says then, instead of asking.
+pub const RIDING_HERE: &str = "you ride here now";
 /// The row that joins the room at the place.
 pub const WITH_OTHERS: &str = "Ride here with others";
 /// The row of the ride alone when there is a room, too.
@@ -43,6 +47,9 @@ pub struct RoomsNow {
     pub info: Option<JoinInfo>,
     /// The room of that server ridden in now.
     pub riding: Option<String>,
+    /// Where the rider is now, latitude and longitude (`None`: not on the
+    /// map).
+    pub here: Option<(f64, f64)>,
     /// The join that did not work.
     pub failed: Option<NotJoined>,
 }
@@ -70,12 +77,27 @@ pub struct FittingRoom {
     pub any_start: bool,
     /// The rider rides in it already.
     pub own: bool,
+    /// ... and is at the place now ([`HERE_KM`]): nothing to change.
+    pub riding_here: bool,
 }
 
 impl FittingRoom {
+    /// What the room's row does: asks, then `line` - nothing for a rider
+    /// who is there already ([`Self::value`] says so).
+    pub fn confirm(&self, line: String) -> Activate {
+        if self.riding_here {
+            Activate::Disabled
+        } else {
+            Activate::Ask(line)
+        }
+    }
+
     /// "Sunday ride, 3 riders, 1.2 km" (the room's start from the place);
     /// an older server's room says that the ride starts there.
     pub fn value(&self, units: ocw_render::hud::Units) -> String {
+        if self.riding_here {
+            return RIDING_HERE.into();
+        }
         let name = if self.own {
             "your ride".to_owned()
         } else {
@@ -134,6 +156,10 @@ pub fn fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Option<Fitti
                 distance_km,
                 any_start: r.any_start,
                 own,
+                riding_here: own
+                    && rooms
+                        .here
+                        .is_some_and(|h| self::distance_km((lat, lon), h) <= HERE_KM),
                 id: r.id,
             })
         })
@@ -172,7 +198,7 @@ pub fn ride_rows(
         Some(r) => row(
             WITH_OTHERS,
             r.value(rooms.units),
-            Activate::Ask(join_line(&r.id, lat, lon)),
+            r.confirm(join_line(&r.id, lat, lon)),
         ),
         None => {
             let f = rooms
@@ -329,6 +355,38 @@ mod tests {
             room("mid", 2.0, 5),
         ];
         assert_eq!(id_of(rooms, EARTH).as_deref(), Some("mid"));
+    }
+
+    /// The rider's own room at the place they ride at: said, not asked; a
+    /// kilometre on it moves them back, and in another room it asks.
+    #[test]
+    fn the_place_ridden_at_now_is_said_not_asked() {
+        let mut n = now(vec![room("tuesday", 0.0, 3)]);
+        n.riding = Some("tuesday".into());
+        let with = |n: &RoomsNow| {
+            let rows = pick_rows(&pick(), n);
+            let i = rows.iter().position(|r| r.label == WITH_OTHERS).unwrap();
+            (
+                rows[i].clone(),
+                focus_row(&rows).map(|f| rows[f].label.clone()),
+            )
+        };
+        n.here = Some((HERE.0 + 0.001, HERE.1));
+        let (row, focus) = with(&n);
+        assert_eq!(row.value.as_deref(), Some(RIDING_HERE));
+        assert_eq!(row.confirm, Some(Activate::Disabled));
+        assert_eq!(focus.as_deref(), Some(ALONE));
+        for (here, riding) in [
+            (Some((HERE.0 + 0.01, HERE.1)), "tuesday"),
+            (None, "tuesday"),
+            (Some(HERE), "other"),
+        ] {
+            n.here = here;
+            n.riding = Some(riding.into());
+            let (row, focus) = with(&n);
+            assert!(matches!(row.confirm, Some(Activate::Ask(_))), "{row:?}");
+            assert_eq!(focus.as_deref(), Some(WITH_OTHERS));
+        }
     }
 
     /// The server's own room counts, too (the join info's top level).

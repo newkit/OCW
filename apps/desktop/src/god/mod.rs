@@ -12,7 +12,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bevy::input::keyboard::KeyboardInput;
-    use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+    use bevy::input::mouse::AccumulatedMouseMotion;
     use bevy::prelude::*;
     use clap::Parser;
     use ocw_render::RideView;
@@ -34,7 +34,6 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<ocw_render::camera::CameraObstacles>()
             .add_plugins((
                 crate::connection::ConnectionPlugin {
@@ -142,7 +141,8 @@ mod tests {
         app.update();
         let y2 = altitude(&app);
         assert!(y2 < y1 - 1.0, "the German - descends: {y1} → {y2}");
-        // G3: the panel and the crosshair are on, a pin goes in and is
+        // G3: the panel is on and names the middle of the view (no mark
+        // there), a pin goes in and is
         // listed with a --start, I (god.inspect off) hides the panel.
         for _ in 0..30 {
             app.update();
@@ -154,7 +154,11 @@ mod tests {
             "{:?}",
             f.panel
         );
-        assert!(f.crosshair.is_some());
+        assert!(
+            f.panel.iter().any(|l| l.contains("middle of the view")),
+            "{:?}",
+            f.panel
+        );
         let out = run(&mut app, "god.pin");
         assert!(out.iter().any(|l| l.contains("pin 1 put")), "{out:?}");
         let out = run(&mut app, "god.pins");
@@ -164,7 +168,7 @@ mod tests {
         run(&mut app, "god.inspect off");
         app.update();
         let f = app.world().resource::<RideView>().flight.clone().unwrap();
-        assert!(f.panel.is_empty() && f.crosshair.is_none());
+        assert!(f.panel.is_empty());
         run(&mut app, "god.inspect on");
         run(&mut app, "god off");
         assert!(

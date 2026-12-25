@@ -52,10 +52,22 @@ pub const FELT: &str = "felt";
 /// The Christmas hat's white fur band and pompom.
 pub const FUR: &str = "fur";
 
-/// How deep the vents are cut into the shell (m).
-pub const VENT_DEPTH: f32 = 0.009;
-/// The foam rim along the shell's open edge (m).
-pub const RIM: f32 = 0.014;
+/// The openings of the helmets and the pad towards the head: black, they
+/// throw no light back.
+pub const INSIDE: &str = "helmet_inside";
+
+/// How deep the vents reach in under the shell (m).
+pub const VENT_DEPTH: f32 = 0.015;
+/// What the bottom of a vent leaves over the skin for the hair (m).
+const HAIR_ROOM: f32 = 0.006;
+/// The least a vent stays off the next one and off its cells' ends (m).
+const RIB: f32 = 0.004;
+/// The dark lip round a road helmet's edge (m high).
+const LIP: f32 = 0.005;
+/// The pad under the edge ends this far off the skin (m) and goes on this
+/// far up along the head.
+const PAD_GAP: f32 = 0.007;
+const LINER: f32 = 0.014;
 /// Triangle budgets of one helmet: up close and in the far LOD.
 pub const MAX_TRIANGLES: usize = 900;
 pub const MAX_TRIANGLES_FAR: usize = 64;
@@ -128,18 +140,14 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// What a cell of a helmet's grid is.
+/// What a cell of a hat's grid is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
-    /// No surface (the face opening of the TT helmet).
-    Skip,
     /// Surface in a paint slot.
     Paint(&'static str),
-    /// A vent: [`VENT_DEPTH`] under the surface, walls to its neighbours.
-    Vent,
 }
 
-/// A helmet's surface: `pts[row][col]`; cell (r, c) spans rows r, r + 1 and
+/// A hat's surface: `pts[row][col]`; cell (r, c) spans rows r, r + 1 and
 /// columns c, c + 1 (`wrap`: the last column joins the first, a closed
 /// ring).
 #[derive(Debug, Clone)]
@@ -186,35 +194,8 @@ impl Grid {
         self.corners(r, c).iter().map(|&i| self.at(i)).sum::<Vec3>() / 4.0
     }
 
-    /// The neighbour of cell (r, c) across its edges (bottom, top, left,
-    /// right), `None` off the grid.
-    fn neighbours(&self, r: usize, c: usize) -> [(Ix, Ix, Option<Ix>); 4] {
-        let (nr, nc) = self.cells();
-        let [a, b, d, e] = self.corners(r, c);
-        let left = if c > 0 {
-            Some((r, c - 1))
-        } else if self.wrap {
-            Some((r, nc - 1))
-        } else {
-            None
-        };
-        let right = if c + 1 < nc {
-            Some((r, c + 1))
-        } else if self.wrap {
-            Some((r, 0))
-        } else {
-            None
-        };
-        [
-            (a, b, r.checked_sub(1).map(|r| (r, c))),
-            (d, e, (r + 1 < nr).then_some((r + 1, c))),
-            (a, d, left),
-            (b, e, right),
-        ]
-    }
-
-    /// The painted grid: cell kinds, whether the winding flips (outward
-    /// faces seen from `inside`) and the vertex normals.
+    /// The painted grid: cell kinds and the triangles wound outwards
+    /// (seen from `inside`).
     fn layout(&self, inside: Vec3, cell: &impl Fn(usize, usize, Vec3) -> Cell) -> Layout {
         let (nr, nc) = self.cells();
         let kinds: Vec<Vec<Cell>> = (0..nr)
@@ -236,47 +217,31 @@ impl Grid {
                 .flat_map(|(r, row)| row.iter().enumerate().map(move |(c, k)| (r, c, *k)))
         };
         let mut sum = 0.0;
-        for (r, c, _) in all().filter(|&(_, _, k)| k != Cell::Skip) {
+        for (r, c, _) in all() {
             for t in tris(r, c) {
                 let centroid = t.iter().map(|&i| self.at(i)).sum::<Vec3>() / 3.0;
                 sum += normal(t).dot(centroid - inside);
             }
         }
         let flip = sum < 0.0;
-        let mut normals = vec![vec![Vec3::ZERO; self.cols()]; self.pts.len()];
         let mut oriented = Vec::new();
-        for (r, c, kind) in all() {
+        for (r, c, _) in all() {
             let mut two = tris(r, c);
             if flip {
                 for t in &mut two {
                     t.swap(1, 2);
                 }
             }
-            if kind != Cell::Skip {
-                for t in two {
-                    let n = normal(t);
-                    for (i, j) in t {
-                        normals[i][j] += n;
-                    }
-                }
-            }
             oriented.push(two);
-        }
-        for row in &mut normals {
-            for n in row {
-                *n = n.normalize_or(Vec3::Y);
-            }
         }
         Layout {
             kinds,
             oriented,
-            normals,
             cols: nc,
         }
     }
 
-    /// The outer surface's triangles (every cell but the skipped ones, at
-    /// the surface), outward wound: for tests (clipping).
+    /// The outer surface's triangles (every cell), outward wound: for tests (clipping).
     pub fn triangles(
         &self,
         inside: Vec3,
@@ -284,10 +249,7 @@ impl Grid {
     ) -> Vec<[Vec3; 3]> {
         let l = self.layout(inside, &cell);
         let mut out = Vec::new();
-        for (k, two) in l.oriented.iter().enumerate() {
-            if l.kinds[k / l.cols][k % l.cols] == Cell::Skip {
-                continue;
-            }
+        for two in &l.oriented {
             for t in two {
                 let t = t.map(|i| self.at(i));
                 if (t[1] - t[0]).cross(t[2] - t[0]).length_squared() > 1e-14 {
@@ -298,101 +260,27 @@ impl Grid {
         out
     }
 
-    /// Adds the surface to `p`: painted cells smooth per slot, vents
-    /// recessed with walls, a [`RIM`] (`rim` thick, 0: none) along the
-    /// open edges of painted cells (not the visor's).
-    pub fn emit(
-        &self,
-        p: &mut Parts,
-        inside: Vec3,
-        rim: f32,
-        cell: impl Fn(usize, usize, Vec3) -> Cell,
-    ) {
+    /// Adds the surface to `p`, smooth per slot.
+    pub fn emit(&self, p: &mut Parts, inside: Vec3, cell: impl Fn(usize, usize, Vec3) -> Cell) {
         let l = self.layout(inside, &cell);
-        let kind = |i: Option<Ix>| i.map_or(Cell::Skip, |(r, c)| l.kinds[r][c]);
-        let inner = |i: Ix, d: f32| self.at(i) - l.normals[i.0][i.1] * d;
-        let area = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length_squared() > 1e-14;
         let mut smooth: BTreeMap<&'static str, SmoothShape> = BTreeMap::new();
-        let mut flat: Vec<[Vec3; 3]> = Vec::new();
-        // A quad facing towards `towards` (two flat triangles).
-        let quad = |q: [Vec3; 4], towards: Vec3, flat: &mut Vec<[Vec3; 3]>| {
-            let mid = q.iter().sum::<Vec3>() / 4.0;
-            let n = (q[1] - q[0]).cross(q[2] - q[0]) + (q[2] - q[0]).cross(q[3] - q[0]);
-            let tris = if n.dot(towards - mid) >= 0.0 {
-                [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
-            } else {
-                [[q[0], q[2], q[1]], [q[0], q[3], q[2]]]
-            };
-            flat.extend(tris.into_iter().filter(area));
-        };
         for (k, &two) in l.oriented.iter().enumerate() {
-            let (r, c) = (k / l.cols, k % l.cols);
-            match l.kinds[r][c] {
-                Cell::Skip => {}
-                Cell::Paint(slot) => {
-                    let (verts, tris, map) = smooth.entry(slot).or_default();
-                    for t in two {
-                        if !area(&t.map(|i| self.at(i))) {
-                            continue;
-                        }
-                        tris.push(t.map(|i| {
-                            *map.entry(i).or_insert_with(|| {
-                                verts.push(self.at(i));
-                                verts.len() as u32 - 1
-                            })
-                        }));
-                    }
-                    if rim > 0.0 && slot != LENS {
-                        let centre = self.centre(r, c);
-                        for (a, b, nb) in self.neighbours(r, c) {
-                            if kind(nb) != Cell::Skip || self.at(a).distance(self.at(b)) < 0.003 {
-                                continue;
-                            }
-                            let mid = 0.5 * (self.at(a) + self.at(b));
-                            quad(
-                                [self.at(a), self.at(b), inner(b, rim), inner(a, rim)],
-                                mid + (mid - centre),
-                                &mut flat,
-                            );
-                        }
-                    }
+            let Cell::Paint(slot) = l.kinds[k / l.cols][k % l.cols];
+            let (verts, tris, map) = smooth.entry(slot).or_default();
+            for t in two {
+                if !solid(&t.map(|i| self.at(i))) {
+                    continue;
                 }
-                Cell::Vent => {
-                    let floor = two.map(|t| t.map(|i| inner(i, VENT_DEPTH)));
-                    flat.extend(floor.into_iter().filter(area));
-                    let centre = self
-                        .corners(r, c)
-                        .iter()
-                        .map(|&i| inner(i, VENT_DEPTH))
-                        .sum::<Vec3>()
-                        / 4.0;
-                    for (a, b, nb) in self.neighbours(r, c) {
-                        if kind(nb) == Cell::Vent || self.at(a).distance(self.at(b)) < 1e-6 {
-                            continue;
-                        }
-                        quad(
-                            [
-                                self.at(a),
-                                self.at(b),
-                                inner(b, VENT_DEPTH),
-                                inner(a, VENT_DEPTH),
-                            ],
-                            centre,
-                            &mut flat,
-                        );
-                    }
-                }
+                tris.push(t.map(|i| {
+                    *map.entry(i).or_insert_with(|| {
+                        verts.push(self.at(i));
+                        verts.len() as u32 - 1
+                    })
+                }));
             }
         }
         for (slot, (verts, tris, _)) in smooth {
             p.slot(slot).add_smooth(&verts, &tris);
-        }
-        if !flat.is_empty() {
-            let verts: Vec<Vec3> = flat.iter().flatten().copied().collect();
-            let tris: Vec<[u32; 3]> = (0..flat.len() as u32)
-                .map(|k| [3 * k, 3 * k + 1, 3 * k + 2])
-                .collect();
-            p.slot(DETAIL).add_flat(&verts, &tris);
         }
     }
 }
@@ -400,320 +288,891 @@ impl Grid {
 struct Layout {
     kinds: Vec<Vec<Cell>>,
     oriented: Vec<[[Ix; 3]; 2]>,
-    normals: Vec<Vec<Vec3>>,
     cols: usize,
 }
 
-/// (y, z) of the direction `b` in the head's middle plane: 0 to the front
-/// (−z), π/2 up, π to the back.
-fn dir(b: f32) -> Vec2 {
-    Vec2::new(b.sin(), -b.cos())
-}
-
-fn cross2(a: Vec2, b: Vec2) -> f32 {
-    a.x * b.y - a.y * b.x
-}
-
-/// A road-style helmet's shell: an egg over the head, its outline in the
-/// middle plane an ellipse (radii `up`, `front`, `back`; tucked in under
-/// the back of the head) drawn out to a rear edge (`tail`: the outline is
-/// the hull of the ellipse and that point – the sharp rear profile), its
-/// width tapering to the back (a teardrop from above). The lanes run from
-/// side to side at latitudes φ about the x axis through `centre`, each from
-/// the brow (`brow` at the middle, `temples` lower at the sides) to the
-/// nape (`nape`, `ears` higher at the sides).
+/// A road-style helmet's shell: a smooth egg over the head (`G(p) = 1`, a
+/// superellipsoid about `centre` with its own radii to the front, the
+/// back, up and down, narrower to the back), cut off along a level edge
+/// (`rim`: its height all round the head). Its grid runs from the front
+/// edge over the crown to the rear edge, the lanes side by side; all four
+/// sides of the grid lie on the edge, so the shell is one closed cap with
+/// an unbroken rim.
 #[derive(Debug, Clone, Copy)]
 pub struct Dome {
     pub centre: Vec3,
     pub width: f32,
     pub taper: f32,
     pub up: f32,
+    pub down: f32,
     pub front: f32,
     pub back: f32,
-    /// Share of `back` lost per radian below the horizontal at the back.
-    pub tuck: f32,
-    /// The rear edge: direction (b) and distance from the centre.
-    pub tail: Option<(f32, f32)>,
-    pub brow: f32,
-    pub temples: f32,
-    pub nape: f32,
-    pub ears: f32,
+    /// The edge's height over the skull's centre (m) by the angle round
+    /// the head (degrees from the front, 180 the back).
+    pub rim: [(f32, f32); 7],
 }
 
+/// The shells' roundness (2: an ellipsoid; more: fuller shoulders).
+const ROUND: f32 = 2.25;
+
 impl Dome {
-    /// The ellipse's distance from the centre in the direction `b`.
-    fn base(&self, b: f32) -> f32 {
-        let (s, c) = b.sin_cos();
-        let rz = if c >= 0.0 {
-            self.front
-        } else {
-            self.back * (1.0 - self.tuck * (b - PI).max(0.0))
-        };
-        1.0 / ((s / self.up).powi(2) + (c / rz).powi(2)).sqrt()
+    /// 1 on the shell, less inside; along a ray it grows with
+    /// distance^[`ROUND`].
+    fn level(&self, q: Vec3) -> f32 {
+        let z = q.z / q.length().max(1e-6);
+        let w = self.width * (1.0 - self.taper * smoothstep(-0.1, 1.0, z));
+        let y = if q.y >= 0.0 { self.up } else { self.down };
+        let l = if q.z >= 0.0 { self.back } else { self.front };
+        (q.x.abs() / w).powf(ROUND) + (q.y.abs() / y).powf(ROUND) + (q.z.abs() / l).powf(ROUND)
     }
 
-    /// The rear edge point and the two points where the outline leaves
-    /// the ellipse for it (the tangents from the edge point).
-    fn hull(&self) -> Option<(Vec2, Vec2, Vec2)> {
-        let (tb, tl) = self.tail?;
-        let t = dir(tb) * tl;
-        let axis = -t.normalize();
-        let (mut hi, mut lo) = ((f32::MIN, t), (f32::MAX, t));
-        for i in 0..=720 {
-            let b = -1.0 + (PI + 2.2) * i as f32 / 720.0;
-            let q = dir(b) * self.base(b);
-            let d = q - t;
-            let a = cross2(axis, d).atan2_st(axis.dot(d));
-            if a > hi.0 {
-                hi = (a, q);
-            }
-            if a < lo.0 {
-                lo = (a, q);
+    /// The shell's point in direction `d` from its centre.
+    fn point(&self, d: Vec3) -> Vec3 {
+        let d = d.normalize();
+        self.centre + d * self.level(d).powf(-1.0 / ROUND)
+    }
+
+    /// The outward normal at the shell's point `p`.
+    fn normal(&self, p: Vec3) -> Vec3 {
+        let (q, e) = (p - self.centre, 5e-4);
+        let along = |v: Vec3| self.level(q + v * e) - self.level(q - v * e);
+        Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
+    }
+
+    /// The edge's height over the skull's centre `t` rad round the head.
+    pub fn rim_height(&self, t: f32) -> f32 {
+        let deg = t.abs().to_degrees();
+        let i = (1..self.rim.len() - 1)
+            .find(|&i| deg <= self.rim[i].0)
+            .unwrap_or(self.rim.len() - 1);
+        let ((a, ya), (b, yb)) = (self.rim[i - 1], self.rim[i]);
+        ya + (yb - ya) * smoothstep(a, b, deg)
+    }
+
+    /// The direction `t` rad round the head (0 the front, + to the right)
+    /// and `e` rad over the horizontal.
+    fn towards(t: f32, e: f32) -> Vec3 {
+        Vec3::new(e.cos() * t.sin(), e.sin(), -e.cos() * t.cos())
+    }
+
+    /// The shell's point `t` rad round the head and `y` m over the
+    /// skull's centre.
+    fn at_height(&self, skull: Vec3, t: f32, y: f32) -> (Vec3, f32) {
+        let (mut lo, mut hi) = (-1.2f32, 1.2f32);
+        for _ in 0..30 {
+            let mid = 0.5 * (lo + hi);
+            if self.point(Self::towards(t, mid)).y - skull.y < y {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        Some((t, hi.1, lo.1))
+        (self.point(Self::towards(t, lo)), lo)
     }
 
-    /// The outline's distance from the centre in the direction `b`.
-    fn radius(&self, b: f32, hull: Option<(Vec2, Vec2, Vec2)>) -> f32 {
-        let mut r = self.base(b);
-        if let Some((t, a1, a2)) = hull {
-            let d = dir(b);
-            for a in [a1, a2] {
-                let e = a - t;
-                let den = cross2(d, e);
-                if den.abs() < 1e-9 {
-                    continue;
-                }
-                let s = cross2(t, e) / den;
-                let u = cross2(t, d) / den;
-                if s > 0.0 && (0.0..=1.0).contains(&u) {
-                    r = r.max(s);
-                }
-            }
+    /// The shell's point at (`a`, `s`): `a` from side to side (−1 the
+    /// left edge, 0 the middle, 1 the right edge), `s` from the front edge
+    /// (0) over the crown to the rear edge (1).
+    pub fn at(&self, skull: Vec3, a: f32, s: f32) -> Vec3 {
+        // The square onto the disc (its sides on the circle), the disc
+        // onto the cap: the crown in the middle, the edge outside.
+        let b = 2.0 * s - 1.0;
+        let x = a * (1.0 - 0.5 * b * b).sqrt();
+        let z = b * (1.0 - 0.5 * a * a).sqrt();
+        let share = (x * x + z * z).sqrt();
+        if share < 1e-5 {
+            return self.point(Vec3::Y);
         }
-        r
+        let t = x.atan2_st(-z);
+        let (_, edge) = self.at_height(skull, t, self.rim_height(t) + LIP);
+        self.point(Self::towards(t, FRAC_PI_2 - share * (FRAC_PI_2 - edge)))
     }
+}
 
-    fn width_at(&self, b: f32) -> f32 {
-        self.width * (1.0 - self.taper * smoothstep(FRAC_PI_2, PI + 0.3, b))
-    }
+/// An opening in a road-style shell: an inlet with rounded ends inside
+/// one lane.
+#[derive(Debug, Clone, Copy)]
+struct Vent {
+    /// The lane (1 beside the middle one) on both sides.
+    lane: usize,
+    /// The columns it lies in (from, to).
+    cols: (usize, usize),
+    /// Its width at the front and at the back, as a share of the lane's.
+    wide: (f32, f32),
+}
 
-    /// The shell's points: `lanes` the latitudes between the lanes from
-    /// the middle (0) out to the side (π/2, where the lanes meet), mirrored
-    /// to the left; `cols` cells from the brow to the nape.
-    pub fn grid(&self, lanes: &[f32], cols: usize) -> Grid {
-        let hull = self.hull();
-        let phis: Vec<f32> = lanes[1..]
-            .iter()
-            .rev()
-            .map(|p| -p)
-            .chain(lanes.iter().copied())
-            .collect();
-        let pts = phis
-            .iter()
-            .map(|&phi| {
-                let side = smoothstep(0.75, FRAC_PI_2, phi.abs());
-                let lo = self.brow - self.temples * side;
-                let hi = self.nape - self.ears * side;
-                (0..=cols)
-                    .map(|m| {
-                        let b = lo + (hi - lo) * m as f32 / cols as f32;
-                        let d = dir(b) * self.radius(b, hull);
-                        let (s, c) = phi.sin_cos();
-                        self.centre + Vec3::new(self.width_at(b) * s, c * d.x, c * d.y)
-                    })
-                    .collect()
-            })
-            .collect();
-        Grid { pts, wrap: false }
+const fn vent(lane: usize, from: usize, to: usize, front: f32, back: f32) -> Vent {
+    Vent {
+        lane,
+        cols: (from, to),
+        wide: (front, back),
     }
 }
 
 /// A road-style helmet: its shell, lanes and vents.
 struct RoadStyle {
     dome: Dome,
-    /// Latitudes between the lanes (half, from the middle).
+    /// Where the lanes meet (half, from the middle's 0 to the edge's 1).
     lanes: &'static [f32],
-    cols: usize,
-    /// Vents: (lane, from, to), lane 0 the middle one, from / to the share
-    /// of the way from the brow (0) to the nape (1).
-    vents: &'static [(usize, f32, f32)],
+    /// Where the columns meet, from the front edge (0) to the rear (1).
+    cols: &'static [f32],
+    vents: &'static [Vent],
+}
+
+/// The rim's cross-section: from the edge of the paint straight on down
+/// round a dark lip, in under the shell to the head, up along it.
+struct RimPoint {
+    paint: Vec3,
+    lip: Vec3,
+    pad: Vec3,
+    liner: Vec3,
+}
+
+/// An opening's outline on the shell, its smaller outline at the bottom.
+struct Hole {
+    top: Vec<Vec3>,
+    bottom: [Vec3; 4],
 }
 
 impl RoadStyle {
-    /// The cell (r, c): the outer lane and the nape row dark, the vents,
-    /// the rest the shell.
-    fn cell(&self, r: usize, c: usize) -> Cell {
-        let half = self.lanes.len() - 1;
-        let lane = if r >= half { r - half } else { half - 1 - r };
-        let s = (c as f32 + 0.5) / self.cols as f32;
-        if lane == half - 1 || c == self.cols - 1 {
-            Cell::Paint(DETAIL)
-        } else if self
-            .vents
+    /// The lanes' borders from the left edge to the right one.
+    fn across(&self) -> Vec<f32> {
+        self.lanes[1..]
             .iter()
-            .any(|&(l, from, to)| l == lane && (from..=to).contains(&s))
-        {
-            Cell::Vent
+            .rev()
+            .map(|a| -a)
+            .chain(self.lanes.iter().copied())
+            .collect()
+    }
+
+    /// The row of cells of `lane` on side `side` (−1 left, 1 right).
+    fn row(&self, lane: usize, side: f32) -> usize {
+        let half = self.lanes.len() - 1;
+        if side > 0.0 {
+            half + lane
         } else {
-            Cell::Paint(SHELL)
+            half - 1 - lane
+        }
+    }
+
+    /// The rim at the shell's edge point `p`.
+    fn rim(&self, skull: Vec3, p: Vec3) -> RimPoint {
+        let q = p - self.dome.centre;
+        let t = q.x.atan2_st(-q.z);
+        let y = self.dome.rim_height(t);
+        let out = Vec3::new(t.sin(), 0.0, -t.cos());
+        let (edge, _) = self.dome.at_height(skull, t, y);
+        let inside = |y: f32| at_head(skull, self.dome.centre, out, y);
+        RimPoint {
+            paint: p,
+            lip: edge - out * 0.0015,
+            pad: inside(y + 0.0015),
+            liner: inside(y + LINER) + out * 0.001,
+        }
+    }
+
+    /// The opening `v` on side `side`.
+    fn hole(&self, skull: Vec3, v: &Vent, side: f32) -> Hole {
+        let (a0, a1) = (self.lanes[v.lane], self.lanes[v.lane + 1]);
+        let (s0, s1) = (self.cols[v.cols.0], self.cols[v.cols.1]);
+        // (u −1 … 1 across the lane, w 0 … 1 along it.)
+        let p = |u: f32, w: f32| {
+            let a = 0.5 * (a0 + a1) + 0.5 * u * (a1 - a0);
+            self.dome.at(skull, side * a, s0 + w * (s1 - s0))
+        };
+        let long = p(0.0, 0.0).distance(p(0.0, 1.0));
+        let across = |w: f32| p(-1.0, w).distance(p(1.0, w));
+        // The ends stay `RIB` off the block's, rounded over a third of
+        // the width.
+        let (e0, e1) = (RIB / long, 1.0 - RIB / long);
+        let (f, b) = v.wide;
+        let (r0, r1) = (0.34 * f * across(e0) / long, 0.34 * b * across(e1) / long);
+        let top = [
+            (-0.45 * f, e0),
+            (0.45 * f, e0),
+            (f, e0 + r0),
+            (b, e1 - r1),
+            (0.45 * b, e1),
+            (-0.45 * b, e1),
+            (-b, e1 - r1),
+            (-f, e0 + r0),
+        ]
+        .map(|(u, w)| p(u, w))
+        .to_vec();
+        let deep = |q: Vec3| vent_bottom(skull, q, self.dome.normal(q));
+        let bottom = [
+            (-0.72 * f, e0 + 0.6 * r0),
+            (0.72 * f, e0 + 0.6 * r0),
+            (0.72 * b, e1 - 0.6 * r1),
+            (-0.72 * b, e1 - 0.6 * r1),
+        ]
+        .map(|(u, w)| deep(p(u, w)));
+        Hole { top, bottom }
+    }
+
+    /// The shell's triangles and the dark ones of its openings.
+    fn shell(&self, skull: Vec3) -> (Vec<Tri>, Vec<Tri>) {
+        let grid: Vec<Vec<Vec3>> = self
+            .across()
+            .iter()
+            .map(|a| {
+                let at = |s: &f32| self.dome.at(skull, *a, *s);
+                self.cols.iter().map(at).collect()
+            })
+            .collect();
+        let mut open = Vec::new();
+        for v in self.vents {
+            for side in [-1.0f32, 1.0] {
+                let r = self.row(v.lane, side);
+                open.push(Opening {
+                    rows: (r, r + 1),
+                    cols: v.cols,
+                    hole: self.hole(skull, v, side),
+                });
+            }
+        }
+        punched(&grid, &open, self.dome.centre)
+    }
+
+    /// Adds the shell with its openings and the rim round it.
+    fn emit(&self, p: &mut Parts, skull: Vec3) {
+        let (shell, dark) = self.shell(skull);
+        let (verts, tris) = welded(&shell);
+        let shaded: Vec<(Vec3, Vec3)> = verts.iter().map(|v| (*v, self.dome.normal(*v))).collect();
+        p.slot(SHELL).add_shaded(&shaded, &tris);
+        flat(p, INSIDE, &dark);
+        let edge = self.edge(skull);
+        let rim: Vec<RimPoint> = edge.iter().map(|e| self.rim(skull, *e)).collect();
+        emit_rim(p, &rim, true, self.dome.centre);
+    }
+
+    /// The shell's edge, once round the head.
+    fn edge(&self, skull: Vec3) -> Vec<Vec3> {
+        let across = self.across();
+        let (rows, cols) = (across.len() - 1, self.cols.len() - 1);
+        let at = |r: usize, c: usize| self.dome.at(skull, across[r], self.cols[c]);
+        (0..rows)
+            .map(|r| at(r, 0))
+            .chain((0..cols).map(|c| at(rows, c)))
+            .chain((1..=rows).rev().map(|r| at(r, cols)))
+            .chain((1..=cols).rev().map(|c| at(0, c)))
+            .collect()
+    }
+
+    /// The outer surface as if it had no openings.
+    fn closed(&self, skull: Vec3) -> Vec<Tri> {
+        let shut = RoadStyle {
+            dome: self.dome,
+            lanes: self.lanes,
+            cols: self.cols,
+            vents: &[],
+        };
+        shut.shell(skull).0
+    }
+}
+
+/// A triangle as its corners.
+type Tri = [Vec3; 3];
+/// Triangles with their paint slots.
+type Skin = Vec<(&'static str, Tri)>;
+/// A slot's own vertices (position, normal), their numbers in the whole
+/// skin and its triangles.
+type SlotMesh = (Vec<(Vec3, Vec3)>, HashMap<u32, u32>, Vec<[u32; 3]>);
+
+/// An opening in a grid of points: the cells it replaces and its hole.
+struct Opening {
+    rows: (usize, usize),
+    cols: (usize, usize),
+    hole: Hole,
+}
+
+/// The surface over a grid of points, seen from outside of `centre`: its
+/// triangles with the openings cut in, and the openings' walls and
+/// bottoms.
+fn punched(grid: &[Vec<Vec3>], open: &[Opening], centre: Vec3) -> (Vec<Tri>, Vec<Tri>) {
+    let (rows, cols) = (grid.len() - 1, grid[0].len() - 1);
+    let (mut skin, mut dark) = (Vec::new(), Vec::new());
+    let outwards = |t: Tri| facing(t, middle(&t) - centre);
+    for r in 0..rows {
+        for c in 0..cols {
+            let inside = |o: &Opening| {
+                (o.rows.0..o.rows.1).contains(&r) && (o.cols.0..o.cols.1).contains(&c)
+            };
+            if open.iter().any(inside) {
+                continue;
+            }
+            let [a, b, d, e] = [
+                grid[r][c],
+                grid[r][c + 1],
+                grid[r + 1][c],
+                grid[r + 1][c + 1],
+            ];
+            // (The shorter diagonal.)
+            let two = if a.distance(e) < b.distance(d) - 1e-5 {
+                [[a, b, e], [a, e, d]]
+            } else {
+                [[a, b, d], [b, e, d]]
+            };
+            skin.extend(two.into_iter().filter(solid));
+        }
+    }
+    // (All cells run the same way round: turned together.)
+    let sum: f32 = skin
+        .iter()
+        .map(|t: &Tri| (t[1] - t[0]).cross(t[2] - t[0]).dot(middle(t) - centre))
+        .sum();
+    if sum < 0.0 {
+        for t in &mut skin {
+            t.swap(1, 2);
+        }
+    }
+    for o in open {
+        let ((r0, r1), (c0, c1)) = (o.rows, o.cols);
+        let mut border: Vec<Vec3> = (c0..c1).map(|c| grid[r0][c]).collect();
+        border.extend((r0..r1).map(|r| grid[r][c1]));
+        border.extend((c0 + 1..=c1).rev().map(|c| grid[r1][c]));
+        border.extend((r0 + 1..=r1).rev().map(|r| grid[r][c0]));
+        let hole = &o.hole;
+        let mouth = middle(&hole.top);
+        // Both loops the same way round.
+        let turn = |q: &[Vec3]| {
+            let m = middle(q);
+            (0..q.len())
+                .map(|k| (q[k] - m).cross(q[(k + 1) % q.len()] - m))
+                .sum::<Vec3>()
+        };
+        if turn(&border).dot(turn(&hole.top)) < 0.0 {
+            border.reverse();
+        }
+        skin.extend(stitch(&border, &hole.top).into_iter().map(outwards));
+        // The walls face the opening's middle, the bottom out.
+        dark.extend(
+            stitch(&hole.top, &hole.bottom)
+                .into_iter()
+                .map(|t| facing(t, mouth - middle(&t))),
+        );
+        let [a, b, c, d] = hole.bottom;
+        let out = mouth - middle(&hole.bottom);
+        dark.extend([facing([a, b, c], out), facing([a, c, d], out)]);
+    }
+    (skin, dark)
+}
+
+/// Takes a grid's corner `at` off a surface: its cell keeps only the
+/// triangle over the other three points.
+fn cut_corner(tris: &mut Vec<Tri>, at: Vec3) {
+    let with: Vec<Tri> = tris.iter().filter(|t| t.contains(&at)).copied().collect();
+    tris.retain(|t| !t.contains(&at));
+    if let [a, b] = with[..] {
+        // (Both share the diagonal from the corner: a's own point is
+        // taken over by b's.)
+        if let Some(own) = b.iter().find(|p| !a.contains(p)) {
+            tris.push(a.map(|p| if p == at { *own } else { p }));
         }
     }
 }
 
+/// Whether a triangle has an area.
+fn solid(t: &Tri) -> bool {
+    (t[1] - t[0]).cross(t[2] - t[0]).length_squared() > 1e-14
+}
+
+/// The triangles over shared points (corners at the same place are one).
+fn welded(tris: &[Tri]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let mut ids: HashMap<[i32; 3], u32> = HashMap::new();
+    let mut verts = Vec::new();
+    let out = tris
+        .iter()
+        .map(|t| {
+            t.map(|q| {
+                let key = (q * 1e5).round().as_ivec3().to_array();
+                *ids.entry(key).or_insert_with(|| {
+                    verts.push(q);
+                    verts.len() as u32 - 1
+                })
+            })
+        })
+        .collect();
+    (verts, out)
+}
+
+/// Adds a helmet's rim: the lip, the pad in under the shell and the liner
+/// up along the head (`closed`: the last point joins the first).
+fn emit_rim(p: &mut Parts, rim: &[RimPoint], closed: bool, centre: Vec3) {
+    let (mut lip, mut liner) = (Vec::new(), Vec::new());
+    let n = rim.len();
+    for k in 0..if closed { n } else { n - 1 } {
+        let (a, b) = (&rim[k], &rim[(k + 1) % n]);
+        let quad = |p: Vec3, q: Vec3, r: Vec3, s: Vec3, to: Vec3| {
+            [facing([p, q, r], to), facing([q, s, r], to)]
+                .into_iter()
+                .filter(solid)
+        };
+        let out = (a.lip + b.lip - 2.0 * centre) * Vec3::new(1.0, 0.0, 1.0);
+        lip.extend(quad(a.paint, b.paint, a.lip, b.lip, out));
+        lip.extend(quad(a.lip, b.lip, a.pad, b.pad, Vec3::NEG_Y));
+        liner.extend(quad(a.pad, b.pad, a.liner, b.liner, -out));
+    }
+    flat(p, DETAIL, &lip);
+    flat(p, INSIDE, &liner);
+}
+
+/// The point `y` m over the skull's centre on the way `out` from the
+/// upright axis through `c`, [`PAD_GAP`] off the skin.
+fn at_head(skull: Vec3, c: Vec3, out: Vec3, y: f32) -> Vec3 {
+    let axis = Vec3::new(c.x, skull.y + y, c.z);
+    axis + out * (crate::hair::Head::get().reach(axis, out) + PAD_GAP)
+}
+
+/// The bottom of an opening under the shell's point `q` with the normal
+/// `n`: [`VENT_DEPTH`] deep, or as deep as the hair leaves room.
+fn vent_bottom(skull: Vec3, q: Vec3, n: Vec3) -> Vec3 {
+    let d = (q - skull).normalize();
+    let room = (q - skull).length() - crate::hair::Head::get().smooth(d, false) - HAIR_ROOM;
+    q - n * VENT_DEPTH.min(room)
+}
+
+/// Fills the ring between two loops of points that run the same way round
+/// (`outer` round `inner`). The
+/// loops are walked together, each step the shorter of the two next edges.
+fn stitch(outer: &[Vec3], inner: &[Vec3]) -> Vec<Tri> {
+    let (n, m) = (outer.len(), inner.len());
+    // The start: the inner loop's first point and the outer one's nearest.
+    let near = (0..n)
+        .min_by(|a, b| {
+            outer[*a]
+                .distance(inner[0])
+                .total_cmp(&outer[*b].distance(inner[0]))
+        })
+        .unwrap_or(0);
+    let (mut i, mut k) = (0, 0);
+    let mut out = Vec::with_capacity(n + m);
+    while i < n || k < m {
+        let (a, b) = ((near + i) % n, k % m);
+        let (a1, b1) = ((near + i + 1) % n, (k + 1) % m);
+        let step =
+            k == m || (i < n && outer[a1].distance(inner[b]) <= outer[a].distance(inner[b1]));
+        if step {
+            out.push([outer[a], outer[a1], inner[b]]);
+            i += 1;
+        } else {
+            out.push([outer[a], inner[b1], inner[b]]);
+            k += 1;
+        }
+    }
+    out
+}
+
+/// The middle of some points.
+fn middle(q: &[Vec3]) -> Vec3 {
+    q.iter().sum::<Vec3>() / q.len() as f32
+}
+
+/// The triangle wound so that it faces `to`.
+fn facing([a, b, c]: [Vec3; 3], to: Vec3) -> [Vec3; 3] {
+    if (b - a).cross(c - a).dot(to) < 0.0 {
+        [a, c, b]
+    } else {
+        [a, b, c]
+    }
+}
+
+/// Adds flat triangles to a slot.
+fn flat(p: &mut Parts, slot: &'static str, tris: &[[Vec3; 3]]) {
+    let verts: Vec<Vec3> = tris.iter().flatten().copied().collect();
+    let ids: Vec<[u32; 3]> = (0..tris.len() as u32)
+        .map(|k| [3 * k, 3 * k + 1, 3 * k + 2])
+        .collect();
+    p.slot(slot).add_flat(&verts, &ids);
+}
+
 fn road_style(h: Helmet, skull: Vec3) -> RoadStyle {
-    let centre = skull + Vec3::new(0.0, -0.005, 0.012);
+    let dome = Dome {
+        centre: skull + Vec3::new(0.0, 0.0, 0.008),
+        width: 0.100,
+        taper: 0.12,
+        up: 0.128,
+        down: 0.115,
+        front: 0.121,
+        back: 0.134,
+        rim: RIM_LINE,
+    };
+    const LANES: [f32; 6] = [0.0, 0.14, 0.38, 0.6, 0.8, 1.0];
     match h {
         Helmet::Light => RoadStyle {
             dome: Dome {
-                centre,
-                width: 0.104,
-                taper: 0.1,
-                up: 0.13,
-                front: 0.13,
-                back: 0.146,
-                tuck: 0.35,
-                tail: Some((PI - 0.18, 0.17)),
-                brow: 0.5,
-                temples: 0.78,
-                nape: PI + 0.22,
-                ears: 0.3,
+                back: 0.130,
+                ..dome
             },
-            lanes: &[
-                0.0, 0.2, 0.38, 0.52, 0.72, 0.86, 1.06, 1.22, 1.38, FRAC_PI_2,
-            ],
-            cols: 12,
-            vents: &[
-                (1, 0.06, 0.3),
-                (1, 0.36, 0.56),
-                (1, 0.62, 0.86),
-                (3, 0.06, 0.3),
-                (3, 0.36, 0.56),
-                (3, 0.62, 0.86),
-                (5, 0.1, 0.3),
-                (5, 0.4, 0.56),
-                (5, 0.62, 0.8),
-            ],
+            lanes: &[0.0, 0.13, 0.37, 0.6, 0.82, 1.0],
+            cols: &[0.0, 0.07, 0.21, 0.35, 0.49, 0.63, 0.78, 0.92, 1.0],
+            vents: const {
+                &[
+                    vent(1, 1, 3, 0.6, 0.6),
+                    vent(1, 3, 5, 0.6, 0.6),
+                    vent(1, 5, 7, 0.6, 0.56),
+                    vent(2, 1, 3, 0.7, 0.76),
+                    vent(2, 3, 5, 0.76, 0.76),
+                    vent(2, 5, 7, 0.76, 0.6),
+                    vent(3, 2, 5, 0.6, 0.6),
+                ]
+            },
         },
         Helmet::AeroRoad => RoadStyle {
             dome: Dome {
-                centre,
-                width: 0.102,
+                width: 0.0985,
                 taper: 0.2,
-                up: 0.13,
-                front: 0.13,
-                back: 0.142,
-                tuck: 0.3,
-                tail: Some((PI + 0.02, 0.185)),
-                brow: 0.46,
-                temples: 0.75,
-                nape: PI + 0.25,
-                ears: 0.3,
+                up: 0.126,
+                back: 0.146,
+                ..dome
             },
-            lanes: &[0.0, 0.2, 0.42, 0.6, 0.85, 1.15, 1.36, FRAC_PI_2],
-            cols: 12,
-            vents: &[(1, 0.03, 0.2), (3, 0.06, 0.2), (1, 0.8, 0.9)],
+            lanes: &LANES,
+            cols: &[
+                0.0, 0.08, 0.18, 0.29, 0.41, 0.53, 0.65, 0.76, 0.86, 0.94, 1.0,
+            ],
+            vents: const {
+                &[
+                    vent(1, 1, 3, 0.5, 0.34),
+                    vent(2, 1, 3, 0.44, 0.3),
+                    vent(1, 7, 9, 0.34, 0.5),
+                ]
+            },
         },
         _ => RoadStyle {
-            dome: Dome {
-                centre,
-                width: 0.104,
-                taper: 0.12,
-                up: 0.13,
-                front: 0.13,
-                back: 0.138,
-                tuck: 0.35,
-                tail: Some((PI - 0.12, 0.165)),
-                brow: 0.48,
-                temples: 0.75,
-                nape: PI + 0.25,
-                ears: 0.3,
+            dome,
+            lanes: &LANES,
+            cols: &[0.0, 0.07, 0.2, 0.33, 0.46, 0.58, 0.7, 0.81, 0.92, 1.0],
+            vents: const {
+                &[
+                    vent(1, 1, 4, 0.72, 0.62),
+                    vent(1, 5, 8, 0.6, 0.72),
+                    vent(2, 1, 3, 0.7, 0.62),
+                    vent(2, 4, 7, 0.6, 0.7),
+                    vent(3, 2, 4, 0.6, 0.5),
+                ]
             },
-            lanes: &[0.0, 0.2, 0.42, 0.58, 0.82, 0.98, 1.2, 1.36, FRAC_PI_2],
-            cols: 12,
-            vents: &[
-                (1, 0.1, 0.5),
-                (1, 0.58, 0.82),
-                (3, 0.14, 0.48),
-                (3, 0.6, 0.8),
-                (5, 0.2, 0.42),
-            ],
         },
     }
 }
 
-/// The far LOD's lanes and columns of a road-style shell.
-const FAR_LANES: [f32; 3] = [0.0, 0.8, FRAC_PI_2];
-const FAR_COLS: usize = 4;
+/// The far LOD's lanes (half) and columns of a road-style shell.
+const FAR_LANES: [f32; 3] = [0.0, 0.5, 1.0];
+const FAR_COLS: [f32; 5] = [0.0, 0.24, 0.52, 0.77, 1.0];
 
-/// The time-trial helmet's rings from the front to the tail (relative to
-/// the skull's centre): z, top, bottom, half width.
-const TT_RINGS: [(f32, f32, f32, f32); 10] = [
-    (-0.124, 0.066, -0.044, 0.062),
-    (-0.102, 0.104, -0.064, 0.086),
-    (-0.068, 0.126, -0.082, 0.099),
-    (-0.025, 0.135, -0.094, 0.105),
-    (0.03, 0.128, -0.098, 0.104),
-    (0.085, 0.11, -0.09, 0.093),
-    (0.14, 0.072, -0.08, 0.073),
-    (0.195, 0.02, -0.082, 0.05),
-    (0.245, -0.035, -0.09, 0.03),
-    (0.28, -0.068, -0.093, 0.016),
+/// A road helmet's edge round the head: over the forehead about two
+/// fingers above the brows, close above the ears, a little lower behind
+/// them and over the back of the head.
+const RIM_LINE: [(f32, f32); 7] = [
+    (0.0, 0.047),
+    (38.0, 0.044),
+    (62.0, 0.032),
+    (88.0, 0.023),
+    (112.0, 0.012),
+    (145.0, -0.010),
+    (180.0, -0.015),
 ];
-const TT_NOSE: Vec3 = Vec3::new(0.0, 0.012, -0.138);
-const TT_TIP: Vec3 = Vec3::new(0.0, -0.088, 0.305);
+
+/// The time-trial helmet's sections from the front to the tail (relative
+/// to the skull's centre): z, top, bottom, half width.
+const TT_RINGS: [(f32, f32, f32, f32); 11] = [
+    (-0.124, 0.072, -0.044, 0.056),
+    (-0.104, 0.100, -0.064, 0.082),
+    (-0.072, 0.121, -0.080, 0.0975),
+    (-0.030, 0.131, -0.110, 0.103),
+    (0.015, 0.130, -0.125, 0.102),
+    (0.060, 0.118, -0.120, 0.095),
+    (0.100, 0.097, -0.105, 0.082),
+    (0.132, 0.068, -0.071, 0.066),
+    (0.168, 0.028, -0.070, 0.046),
+    (0.204, -0.018, -0.071, 0.027),
+    (0.232, -0.048, -0.075, 0.013),
+];
+/// The front's profile in the middle: height, z.
+const TT_FRONT: [(f32, f32); 7] = [
+    (-0.064, -0.106),
+    (-0.044, -0.126),
+    (-0.015, -0.136),
+    (0.012, -0.138),
+    (0.040, -0.134),
+    (0.072, -0.1245),
+    (0.100, -0.105),
+];
+const TT_TIP: Vec3 = Vec3::new(0.0, -0.066, 0.247);
+/// The visor ends at this section; the opening for the neck behind this
+/// one: from there on the tail is closed below.
+const TT_VISOR: usize = 3;
+const TT_NECK: usize = 6;
+/// The visor's upper edge and the shell's lower one (z, height).
+const TT_BROW: [(f32, f32); 3] = [(-0.138, 0.058), (-0.104, 0.056), (-0.030, 0.034)];
+const TT_EDGE: [(f32, f32); 5] = [
+    (-0.138, -0.036),
+    (-0.104, -0.037),
+    (-0.030, -0.052),
+    (0.030, -0.060),
+    (0.100, -0.056),
+];
 /// How far the tail is turned down about the skull's centre (rad; < 0:
 /// up): tuned so it runs along the rider's back in the TT position.
 pub const TT_DROOP: f32 = -0.05;
+/// How far the pad behind the neck ends off it (m; besides [`PAD_GAP`]).
+const TT_HOLLOW: f32 = 0.034;
+/// Where its straps leave the shell in front of and behind the ear.
+const TT_STRAPS: [Vec3; 2] = [
+    Vec3::new(0.082, -0.042, -0.026),
+    Vec3::new(0.080, -0.050, 0.045),
+];
 
-/// The time-trial helmet's points (relative rings, the nose and the tail
-/// tip as single-point rows): `sides` points round each ring.
-pub fn tt_grid(skull: Vec3, detail: Detail) -> Grid {
-    let (rings, sides): (Vec<_>, usize) = match detail {
-        Detail::High => (TT_RINGS.to_vec(), 20),
-        Detail::Low => (vec![TT_RINGS[2], TT_RINGS[5], TT_RINGS[8]], 8),
-    };
+/// The line through `pts` at `x`.
+fn along(pts: &[(f32, f32)], x: f32) -> f32 {
+    let i = (1..pts.len() - 1)
+        .find(|&i| x <= pts[i].0)
+        .unwrap_or(pts.len() - 1);
+    let ((a, ya), (b, yb)) = (pts[i - 1], pts[i]);
+    ya + (yb - ya) * ((x - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+/// The time-trial helmet's points: one row per section, from the middle
+/// line of the front (a row of its own) to the tail's tip; in a row from
+/// the lower edge on the left over the visor's upper edge (`low` columns
+/// on) and the top (`high` columns on) to the lower edge on the right.
+fn tt_points(skull: Vec3, rings: &[usize], low: usize, high: usize) -> Vec<Vec<Vec3>> {
     let turn = |q: Vec3| {
-        let a = TT_DROOP * smoothstep(0.0, 0.3, q.z);
+        let a = TT_DROOP * smoothstep(0.0, 0.25, q.z);
         skull + Quat::from_rotation_x(a) * q
     };
-    let mut pts = vec![vec![turn(TT_NOSE); sides]];
-    for (z, top, bottom, hw) in rings {
+    let n = low + high;
+    // A row's right half, from the edge up to the middle.
+    let row = |f: &dyn Fn(usize) -> Vec3| -> Vec<Vec3> {
+        let half: Vec<Vec3> = (0..=n).map(f).collect();
+        let left = half.iter().map(|q| Vec3::new(-q.x, q.y, q.z));
+        left.chain(half.iter().rev().skip(1).copied())
+            .map(turn)
+            .collect()
+    };
+    let share = |k: usize, lo: f32, brow: f32, hi: f32| {
+        if k <= low {
+            lo + (brow - lo) * k as f32 / low as f32
+        } else {
+            brow + (hi - brow) * (k - low) as f32 / high as f32
+        }
+    };
+    let mut rows = vec![row(&|k| {
+        let y = share(k, TT_EDGE[0].1, TT_BROW[0].1, 0.068);
+        Vec3::new(0.0, y, along(&TT_FRONT, y))
+    })];
+    for &i in rings {
+        let (z, top, bottom, wide) = TT_RINGS[i];
         let (cy, hh) = (0.5 * (top + bottom), 0.5 * (top - bottom));
-        pts.push(
-            (0..sides)
-                .map(|k| {
-                    let t = TAU * k as f32 / sides as f32;
-                    turn(Vec3::new(hw * t.cos(), cy + hh * t.sin(), z))
-                })
-                .collect(),
-        );
+        let angle = |y: f32| ((y - cy) / hh).clamp(-1.0, 1.0).asin_st();
+        let edge = if i <= TT_NECK {
+            angle(along(&TT_EDGE, z))
+        } else {
+            -FRAC_PI_2
+        };
+        let brow = if i <= TT_VISOR {
+            angle(along(&TT_BROW, z))
+        } else {
+            // (Behind the visor evenly round.)
+            edge + (FRAC_PI_2 - edge) * low as f32 / n as f32
+        };
+        rows.push(row(&|k| {
+            let t = share(k, edge, brow, FRAC_PI_2);
+            let x = if k == n { 0.0 } else { wide * t.cos() };
+            Vec3::new(x, cy + hh * t.sin(), z)
+        }));
     }
-    pts.push(vec![turn(TT_TIP); sides]);
-    Grid { pts, wrap: true }
+    rows.push(row(&|_| TT_TIP));
+    rows
 }
 
-/// The time-trial helmet's cell at `at` (relative to the skull): the
-/// visor round the front below the brow, the face opening and the open
-/// underside down to the neck, two intakes over the brow.
-fn tt_cell(rel: Vec3, hi: bool) -> Cell {
-    let front = rel.z < -0.03;
-    if (rel.y < -0.052 && rel.z < 0.14) || (front && rel.y < -0.035) {
-        Cell::Skip
-    } else if front && rel.y < 0.055 {
-        Cell::Paint(LENS)
-    } else if hi
-        && (-0.115..-0.06).contains(&rel.z)
-        && rel.y > 0.085
-        && (0.022..0.06).contains(&rel.x.abs())
-    {
-        Cell::Vent
-    } else {
-        Cell::Paint(SHELL)
+const TT_LOW: usize = 3;
+const TT_HIGH: usize = 4;
+/// Its two intakes over the brow: the sections and the column (from the
+/// left edge) they lie in.
+const TT_INTAKE: ((usize, usize), usize) = ((2, 4), TT_LOW + 2);
+
+/// The time-trial helmet's shell and visor up close (`open`: with the
+/// intakes cut in): triangles with their slot, and the intakes' dark ones.
+fn tt_skin(skull: Vec3, open: bool) -> (Skin, Vec<Tri>, Vec<Vec<Vec3>>) {
+    let rows = tt_points(
+        skull,
+        &(0..TT_RINGS.len()).collect::<Vec<_>>(),
+        TT_LOW,
+        TT_HIGH,
+    );
+    let cols = rows[0].len() - 1;
+    let ((r0, r1), left) = TT_INTAKE;
+    let hole = |c: usize| {
+        let (a, b) = (&rows[r0], &rows[r1]);
+        let mid = &rows[(r0 + r1) / 2];
+        // (u across, w along, over the two sections' cells.)
+        let at = |u: f32, w: f32| {
+            let on = |r: &[Vec3]| r[c].lerp(r[c + 1], 0.5 + 0.5 * u);
+            if w < 0.5 {
+                on(a).lerp(on(mid), 2.0 * w)
+            } else {
+                on(mid).lerp(on(b), 2.0 * w - 1.0)
+            }
+        };
+        let top: Vec<Vec3> = [
+            (-0.3, 0.1),
+            (0.3, 0.1),
+            (0.62, 0.24),
+            (0.55, 0.7),
+            (0.2, 0.86),
+            (-0.2, 0.86),
+            (-0.55, 0.7),
+            (-0.62, 0.24),
+        ]
+        .map(|(u, w)| at(u, w))
+        .to_vec();
+        let n = (b[c] - a[c + 1]).cross(b[c + 1] - a[c]).normalize();
+        let n = if n.dot(a[c] - skull) < 0.0 { -n } else { n };
+        let bottom = [(-0.45, 0.2), (0.45, 0.2), (0.4, 0.76), (-0.4, 0.76)]
+            .map(|(u, w)| vent_bottom(skull, at(u, w), n));
+        Hole { top, bottom }
+    };
+    let openings: Vec<Opening> = [left, cols - 1 - left]
+        .into_iter()
+        .filter(|_| open)
+        .map(|c| Opening {
+            rows: (r0, r1),
+            cols: (c, c + 1),
+            hole: hole(c),
+        })
+        .collect();
+    // The visor and the shell apart: the same grid, other cells.
+    let centre = skull + Vec3::new(0.0, 0.0, 0.02);
+    let mut skin = Vec::new();
+    let visor = TT_VISOR + 1;
+    let strip = |lo: usize, hi: usize, r0: usize, r1: usize| -> Vec<Vec<Vec3>> {
+        rows[r0..=r1].iter().map(|r| r[lo..=hi].to_vec()).collect()
+    };
+    for (lo, hi) in [(0, TT_LOW), (cols - TT_LOW, cols)] {
+        let (lens, _) = punched(&strip(lo, hi, 0, visor), &[], centre);
+        skin.extend(lens.into_iter().map(|t| (LENS, t)));
+        let (side, _) = punched(&strip(lo, hi, visor, rows.len() - 1), &[], centre);
+        skin.extend(side.into_iter().map(|t| (SHELL, t)));
     }
+    let top = strip(TT_LOW, cols - TT_LOW, 0, rows.len() - 1);
+    let moved: Vec<Opening> = openings
+        .into_iter()
+        .map(|o| Opening {
+            cols: (o.cols.0 - TT_LOW, o.cols.1 - TT_LOW),
+            ..o
+        })
+        .collect();
+    let (top, dark) = punched(&top, &moved, centre);
+    skin.extend(top.into_iter().map(|t| (SHELL, t)));
+    (skin, dark, rows)
 }
 
+/// The time-trial helmet's outer surface, the intakes closed.
+fn tt_closed(skull: Vec3) -> Skin {
+    tt_skin(skull, false).0
+}
+
+/// Adds a skin in several slots, lit as one smooth surface.
+fn emit_skin(p: &mut Parts, skin: &[(&'static str, Tri)]) -> Vec<(Vec3, Vec3)> {
+    let tris: Vec<Tri> = skin.iter().map(|(_, t)| *t).collect();
+    let (verts, ids) = welded(&tris);
+    let mut normals = vec![Vec3::ZERO; verts.len()];
+    for t in &ids {
+        let [a, b, c] = t.map(|i| verts[i as usize]);
+        let n = (b - a).cross(c - a);
+        for i in t {
+            normals[*i as usize] += n;
+        }
+    }
+    let all: Vec<(Vec3, Vec3)> = verts
+        .iter()
+        .zip(&normals)
+        .map(|(v, n)| (*v, n.normalize_or(Vec3::Y)))
+        .collect();
+    let mut by_slot: BTreeMap<&'static str, SlotMesh> = BTreeMap::new();
+    for ((slot, _), t) in skin.iter().zip(&ids) {
+        let (own, map, out) = by_slot.entry(slot).or_default();
+        out.push(t.map(|i| {
+            *map.entry(i).or_insert_with(|| {
+                own.push(all[i as usize]);
+                own.len() as u32 - 1
+            })
+        }));
+    }
+    for (slot, (own, _, out)) in &by_slot {
+        p.slot(slot).add_shaded(own, out);
+    }
+    all
+}
+
+/// Adds the time-trial helmet: shell and visor (its inner side dark), the
+/// intakes and the rim from the visor round the neck.
+fn tt_emit(p: &mut Parts, skull: Vec3, detail: Detail) {
+    if detail == Detail::Low {
+        let centre = skull + Vec3::new(0.0, 0.0, 0.02);
+        let rows = tt_points(skull, &[1, TT_VISOR, 7], 1, 2);
+        let cols = rows[0].len() - 1;
+        let part = |lo: usize, hi: usize, r0: usize, r1: usize| {
+            let grid: Vec<Vec<Vec3>> = rows[r0..=r1].iter().map(|r| r[lo..=hi].to_vec()).collect();
+            punched(&grid, &[], centre).0
+        };
+        let last = rows.len() - 1;
+        let mut skin = Skin::new();
+        for (lo, hi) in [(0, 1), (cols - 1, cols)] {
+            skin.extend(part(lo, hi, 0, 2).into_iter().map(|t| (LENS, t)));
+            skin.extend(part(lo, hi, 2, last).into_iter().map(|t| (SHELL, t)));
+        }
+        skin.extend(part(1, cols - 1, 0, last).into_iter().map(|t| (SHELL, t)));
+        emit_skin(p, &skin);
+        return;
+    }
+    let (skin, dark, rows) = tt_skin(skull, true);
+    emit_skin(p, &skin);
+    flat(p, INSIDE, &dark);
+    let back: Vec<Tri> = skin
+        .iter()
+        .filter(|(slot, _)| *slot == LENS)
+        .map(|(_, [a, b, c])| {
+            let n = (b - a).cross(c - a).normalize_or(Vec3::Y) * 0.0015;
+            [a - n, c - n, b - n]
+        })
+        .collect();
+    flat(p, INSIDE, &back);
+    // The edge from the visor's end on the left round the neck to the
+    // right (row 0 is the front's middle line).
+    let sides = TT_VISOR + 1..=TT_NECK + 1;
+    let cols = rows[0].len() - 1;
+    let edge = sides
+        .clone()
+        .map(|r| rows[r][0])
+        .chain([rows[TT_NECK + 2][0]])
+        .chain(sides.rev().map(|r| rows[r][cols]));
+    let centre = skull + Vec3::new(0.0, 0.0, 0.008);
+    let rim: Vec<RimPoint> = edge
+        .map(|q| {
+            let out = ((q - centre) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+            let y = q.y - skull.y;
+            // Behind the neck a hollow for tails, braids and buns: the
+            // pad ends off the neck, the liner rises to the head.
+            let hollow = smoothstep(0.045, 0.1, q.z - skull.z);
+            let pad = at_head(skull, centre, out, y - 0.002) + out * (TT_HOLLOW * hollow);
+            let up = y + LINER + (-0.038 - y - LINER) * hollow;
+            RimPoint {
+                paint: q,
+                lip: q - Vec3::Y * 0.004 - out * 0.002,
+                pad,
+                // (Few points round the neck: room for the head between.)
+                liner: at_head(skull, centre, out, up) + out * (0.001 + 0.006 * hollow),
+            }
+        })
+        .collect();
+    // (Its two ends behind the visor closed.)
+    for e in [&rim[0], &rim[rim.len() - 1]] {
+        let ends = [[e.paint, e.lip, e.pad], [e.paint, e.pad, e.liner]];
+        flat(p, DETAIL, &ends.map(|t| facing(t, Vec3::NEG_Z)));
+    }
+    emit_rim(p, &rim, false, centre);
+}
 /// The red fedora's measures (m, relative to the skull's centre; spec 4C
 /// *Free kit items*).
 pub mod fedora {
@@ -1107,70 +1566,66 @@ fn christmas_logo(p: &mut Parts, skull: Vec3) {
     }
 }
 
-/// The surface of helmet `h` and its cells (the far LOD: the shell only).
-pub fn surface(h: Helmet, skull: Vec3, detail: Detail) -> (Grid, CellFn) {
-    let hi = detail == Detail::High;
+/// The surface of hat `h` and its cells.
+fn hat_surface(h: Helmet, skull: Vec3, detail: Detail) -> (Grid, CellFn) {
     if h == Helmet::ChristmasHat {
         let (grid, fur) = christmas_grid(skull, detail);
         return (
             grid,
-            Box::new(move |r, _, _| {
-                if r < fur {
-                    Cell::Paint(FUR)
-                } else {
-                    Cell::Paint(FELT)
-                }
-            }),
+            Box::new(move |r, _, _| Cell::Paint(if r < fur { FUR } else { FELT })),
         );
     }
-    if h == Helmet::RedFedora {
-        let (grid, dark) = fedora_grid(skull, detail);
-        return (
-            grid,
-            Box::new(move |r, _, _| {
-                if dark.contains(&r) {
-                    Cell::Paint(DETAIL)
-                } else {
-                    Cell::Paint(FELT)
-                }
-            }),
-        );
-    }
-    if h == Helmet::TimeTrial {
-        return (
-            tt_grid(skull, detail),
-            Box::new(move |_, _, at| tt_cell(at - skull, hi)),
-        );
-    }
-    let style = road_style(h, skull);
-    if !hi {
-        return (
-            style.dome.grid(&FAR_LANES, FAR_COLS),
-            Box::new(|_, _, _| Cell::Paint(SHELL)),
-        );
-    }
+    let (grid, dark) = fedora_grid(skull, detail);
     (
-        style.dome.grid(style.lanes, style.cols),
-        Box::new(move |r, c, _| style.cell(r, c)),
+        grid,
+        Box::new(move |r, _, _| Cell::Paint(if dark.contains(&r) { DETAIL } else { FELT })),
     )
 }
 
-/// The retention band round the back of the head below the shell, its
-/// dial at the back.
-fn retention(p: &mut Parts, skull: Vec3) {
-    let path: Vec<Vec3> = [-100.0f32, -66.0, -33.0, 0.0, 33.0, 66.0, 100.0]
-        .iter()
-        .map(|d| {
-            let (s, c) = d.to_radians().sin_cos();
-            skull + Vec3::new(0.08 * s, -0.066 + 0.046 * (1.0 - c), 0.02 + 0.092 * c)
-        })
-        .collect();
-    p.slot(DETAIL).sweep(&path, &[0.0045; 7], 4, false);
+/// The outer surface of helmet `h` up close, its openings closed, with
+/// the paint slots: what nothing under the helmet may cross.
+pub fn outer(h: Helmet, skull: Vec3) -> Vec<(&'static str, [Vec3; 3])> {
+    if h.is_hat() {
+        let (grid, cell) = hat_surface(h, skull, Detail::High);
+        let tris = grid.triangles(skull, cell);
+        return tris.into_iter().map(|t| (FELT, t)).collect();
+    }
+    if h == Helmet::TimeTrial {
+        return tt_closed(skull);
+    }
+    let shell = road_style(h, skull).closed(skull);
+    shell.into_iter().map(|t| (SHELL, t)).collect()
+}
+
+/// The retention cradle: from inside the shell behind each ear down round
+/// the back of the head below the rim, its dial at the back.
+fn retention(p: &mut Parts, skull: Vec3, dome: &Dome) {
+    // (Degrees from the back, height over the skull's centre, off the
+    // skin.)
+    let half = [
+        (0.0f32, -0.044f32, 0.021f32),
+        (30.0, -0.031, 0.021),
+        (46.0, -0.019, 0.020),
+        (62.0, -0.006, 0.017),
+    ];
+    let at = |deg: f32, y: f32, off: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        at_head(skull, dome.centre, Vec3::new(s, 0.0, c), y)
+            + Vec3::new(s, 0.0, c) * (off - PAD_GAP)
+    };
+    let up = dome.rim_height((180.0f32 - 84.0).to_radians()) + 0.004;
+    let mut path = vec![at(-84.0, up, 0.010)];
+    path.extend(half.iter().skip(1).rev().map(|&(d, y, o)| at(-d, y, o)));
+    path.extend(half.iter().map(|&(d, y, o)| at(d, y, o)));
+    path.push(at(84.0, up, 0.010));
+    p.slot(DETAIL)
+        .sweep(&path, &vec![0.0042; path.len()], 4, false);
+    let back = path[half.len()];
     p.slot(DETAIL).tube(
-        skull + Vec3::new(0.0, -0.066, 0.108),
-        skull + Vec3::new(0.0, -0.066, 0.122),
-        0.013,
-        0.012,
+        back - Vec3::Z * 0.003,
+        back + Vec3::Z * 0.009,
+        0.0115,
+        0.0105,
         6,
         true,
     );
@@ -1183,8 +1638,9 @@ fn retention(p: &mut Parts, skull: Vec3) {
 /// underside slopes into the throat, so the straps are refitted to it;
 /// before they were fixed points fitted to the level jaw), over every
 /// beard – pressed to at most `faces::UNDER_STRAPS` there – and the buckle
-/// lies flat on the skin under the chin.
-fn straps(p: &mut Parts, skull: Vec3) {
+/// lies flat on the skin under the chin. `tops`: where the two upper
+/// straps leave the right side's shell (relative to the skull's centre).
+fn straps(p: &mut Parts, skull: Vec3, tops: &[Vec3; 2]) {
     let f = crate::faces::Face::get();
     let shift = skull - f.skull();
     let on = |deg: f32, h: f32, out: f32| {
@@ -1193,11 +1649,11 @@ fn straps(p: &mut Parts, skull: Vec3) {
     };
     for s in [-1.0f32, 1.0] {
         let v = |x: f32, y: f32, z: f32| skull + Vec3::new(s * x, y, z);
-        let split = v(0.077, -0.056, -0.004);
-        p.slot(DETAIL)
-            .tube(v(0.085, 0.014, -0.04), split, 0.0035, 0.0035, 3, false);
-        p.slot(DETAIL)
-            .tube(v(0.083, -0.01, 0.05), split, 0.0035, 0.0035, 3, false);
+        let split = v(0.0785, -0.056, -0.004);
+        for top in tops {
+            let top = v(top.x, top.y, top.z);
+            p.slot(DETAIL).tube(top, split, 0.0035, 0.0035, 3, false);
+        }
         let mut path = vec![split];
         path.extend(
             STRAP_PATH
@@ -1273,32 +1729,57 @@ pub const BUCKLE_OUT: f32 = 0.0026 + 0.0022;
 /// model coordinates).
 pub fn build(p: &mut Parts, h: Helmet, skull: Vec3, detail: Detail) {
     let hi = detail == Detail::High;
-    let (grid, cell) = surface(h, skull, detail);
-    if h == Helmet::ChristmasHat {
-        grid.emit(p, skull, 0.0, cell);
-        let (centre, r) = christmas_pompom(skull);
-        let (bands, sides) = if hi { (6, 10) } else { (3, 3) };
-        p.slot(FUR)
-            .ellipsoid(centre, Vec3::splat(r), Quat::IDENTITY, bands, sides);
-        if hi {
-            christmas_logo(p, skull);
-        }
-        return;
-    }
-    if h == Helmet::RedFedora {
-        grid.emit(p, skull, 0.0, cell);
-        if hi {
+    if h.is_hat() {
+        let (grid, cell) = hat_surface(h, skull, detail);
+        grid.emit(p, skull, cell);
+        if h == Helmet::ChristmasHat {
+            let (centre, r) = christmas_pompom(skull);
+            let (bands, sides) = if hi { (6, 10) } else { (3, 3) };
+            p.slot(FUR)
+                .ellipsoid(centre, Vec3::splat(r), Quat::IDENTITY, bands, sides);
+            if hi {
+                christmas_logo(p, skull);
+            }
+        } else if hi {
             let (centre, half, rot) = fedora_bow(skull);
             p.slot(DETAIL).cuboid(centre, half, rot);
         }
         return;
     }
-    grid.emit(p, skull, if hi { RIM } else { 0.0 }, cell);
-    if hi {
-        if h != Helmet::TimeTrial {
-            retention(p, skull);
+    if h == Helmet::TimeTrial {
+        tt_emit(p, skull, detail);
+        if hi {
+            straps(p, skull, &TT_STRAPS);
         }
-        straps(p, skull);
+        return;
+    }
+    let style = road_style(h, skull);
+    if hi {
+        style.emit(p, skull);
+        retention(p, skull, &style.dome);
+        // The straps leave the pad in front of and behind the ear.
+        let top = |deg: f32| {
+            let t = deg.to_radians();
+            let y = style.dome.rim_height(t) + 0.003;
+            let (at, _) = style.dome.at_height(skull, t, y);
+            at - skull - Vec3::new(t.sin(), 0.0, -t.cos()) * 0.003
+        };
+        straps(p, skull, &[top(57.0), top(118.0)]);
+    } else {
+        let far = RoadStyle {
+            dome: style.dome,
+            lanes: &FAR_LANES,
+            cols: &FAR_COLS,
+            vents: &[],
+        };
+        // (The grid's four corners are flat slivers on the edge: cut.)
+        let mut shell = far.closed(skull);
+        for (a, s) in [(-1.0, 0.0), (-1.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
+            cut_corner(&mut shell, far.dome.at(skull, a, s));
+        }
+        let (verts, tris) = welded(&shell);
+        let shaded: Vec<(Vec3, Vec3)> = verts.iter().map(|v| (*v, far.dome.normal(*v))).collect();
+        p.slot(SHELL).add_shaded(&shaded, &tris);
     }
 }
 
@@ -1348,8 +1829,7 @@ mod tests {
 
     fn shell(h: Helmet) -> Vec<[Vec3; 3]> {
         let skull = rider::skull_centre();
-        let (g, cell) = surface(h, skull, Detail::High);
-        g.triangles(skull, cell)
+        outer(h, skull).into_iter().map(|(_, t)| t).collect()
     }
 
     /// Up close a helmet stays in its budget, far away it is a few dozen
@@ -1406,6 +1886,174 @@ mod tests {
             assert!(!node_tris(&m, h.node(), Some(DETAIL)).is_empty(), "{h:?}");
             let lens = node_tris(&m, h.node(), Some(LENS));
             assert_eq!(!lens.is_empty(), h == Helmet::TimeTrial, "{h:?}");
+        }
+    }
+
+    /// The road-style helmets and the time-trial one without their straps
+    /// and cradle: shell, rim and openings.
+    fn body(h: Helmet, skull: Vec3) -> Parts {
+        let mut p = Parts::new();
+        if h == Helmet::TimeTrial {
+            tt_emit(&mut p, skull, Detail::High);
+        } else {
+            road_style(h, skull).emit(&mut p, skull);
+        }
+        p
+    }
+
+    const SHELLS: [Helmet; 4] = [
+        Helmet::Road,
+        Helmet::Light,
+        Helmet::AeroRoad,
+        Helmet::TimeTrial,
+    ];
+
+    /// Every helmet is a closed shell worn on a head (the user's report of
+    /// 2026-12-24, "why is that model open?"): shell, openings, lip and
+    /// pad are one surface without a gap – its only free edge is the
+    /// liner's end, close to the skin inside the shell (and, on the
+    /// time-trial helmet, the visor's lower edge in front of the face).
+    #[test]
+    fn every_helmet_is_one_closed_shell_down_to_the_head() {
+        let skull = rider::skull_centre();
+        let head = crate::hair::Head::get();
+        for h in SHELLS {
+            let p = body(h, skull);
+            // (The visor's inner side is a layer of its own.)
+            let tris: Vec<Tri> = p
+                .shapes()
+                .flat_map(|(_, s)| s.tris().collect::<Vec<_>>())
+                .collect();
+            let (verts, ids) = welded(&tris);
+            let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
+            for t in &ids {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                }
+            }
+            let mut free = 0;
+            for ((a, b), n) in &edges {
+                if *n > 1 {
+                    continue;
+                }
+                free += 1;
+                let mid = 0.5 * (verts[*a as usize] + verts[*b as usize]);
+                let q = mid - skull;
+                let most = if h == Helmet::TimeTrial { 0.017 } else { 0.011 };
+                let visor = h == Helmet::TimeTrial && q.z < -0.02 && q.y < 0.062;
+                let over = q.length() - head.smooth(q.normalize(), false);
+                assert!(
+                    visor || over < most,
+                    "{h:?}: open at {q}, {over} over the skin"
+                );
+            }
+            assert!(free > 10, "{h:?}: {free}");
+        }
+    }
+
+    /// The openings are inlets inside the shell: none reaches its edge or
+    /// another one, each is a slot narrower than its lane, longer than
+    /// wide, with rounded ends, and deep and black inside.
+    #[test]
+    fn the_openings_are_holes_inside_the_shell() {
+        let skull = rider::skull_centre();
+        assert_eq!(slots_of(INSIDE), (1.0, 1.0));
+        for h in [Helmet::Road, Helmet::Light, Helmet::AeroRoad] {
+            let style = road_style(h, skull);
+            let edge = style.edge(skull);
+            let holes: Vec<(usize, Hole)> = style
+                .vents
+                .iter()
+                .flat_map(|v| [-1.0f32, 1.0].map(|s| (v.lane, style.hole(skull, v, s))))
+                .collect();
+            for (i, (lane, hole)) in holes.iter().enumerate() {
+                let t = &hole.top;
+                let wide = t[2].distance(t[7]).max(t[3].distance(t[6]));
+                let long = middle(&[t[0], t[1]]).distance(middle(&[t[4], t[5]]));
+                assert!(
+                    (0.008..0.028).contains(&wide),
+                    "{h:?} lane {lane}: {wide} wide"
+                );
+                assert!(
+                    long > 1.2 * wide,
+                    "{h:?} lane {lane}: {long} long, {wide} wide"
+                );
+                assert!(
+                    t[0].distance(t[1]) < 0.7 * wide,
+                    "{h:?} lane {lane}: square end"
+                );
+                let deep = middle(&hole.bottom).distance(middle(t));
+                assert!(
+                    deep > 0.009 && deep > 0.45 * wide.min(0.02),
+                    "{h:?} lane {lane}: {deep} deep, {wide} wide"
+                );
+                let off = |q: &Vec3| edge.iter().map(|e| e.distance(*q)).fold(f32::MAX, f32::min);
+                let near = t.iter().map(off).fold(f32::MAX, f32::min);
+                assert!(near > 0.012, "{h:?} lane {lane}: {near} off the edge");
+                for (_, other) in &holes[..i] {
+                    let gap = t
+                        .iter()
+                        .flat_map(|a| other.top.iter().map(move |b| a.distance(*b)))
+                        .fold(f32::MAX, f32::min);
+                    assert!(gap > 0.005, "{h:?} lane {lane}: {gap} between two openings");
+                }
+            }
+        }
+        let (_, dark, _) = tt_skin(skull, true);
+        assert!(!dark.is_empty());
+    }
+
+    fn slots_of(name: &str) -> (f32, f32) {
+        let s = crate::slots::get(name).unwrap();
+        assert!(s.color < 0x0A0A0A, "black");
+        (s.metallic, s.roughness)
+    }
+
+    /// The fit: the edge level on the head – over the forehead a finger
+    /// or two above the brows, close above the ears, not below the
+    /// middle of the back of the head –, the shell close round the head
+    /// (no slab) and no long tail behind it.
+    #[test]
+    fn the_road_helmets_sit_level_and_close() {
+        let skull = rider::skull_centre();
+        let head = crate::hair::Head::get();
+        for h in [Helmet::Road, Helmet::Light, Helmet::AeroRoad] {
+            let style = road_style(h, skull);
+            let rim: Vec<RimPoint> = style
+                .edge(skull)
+                .iter()
+                .map(|e| style.rim(skull, *e))
+                .collect();
+            for r in &rim {
+                let (lip, pad) = (r.lip - skull, r.pad - skull);
+                let under = lip.distance(pad);
+                assert!(under < 0.052, "{h:?}: {under} under the shell at {lip}");
+                assert!(
+                    (pad.y - lip.y).abs() < 0.004,
+                    "{h:?}: the underside is level"
+                );
+                assert!((-0.03..0.055).contains(&lip.y), "{h:?}: {lip}");
+                if lip.z < -0.08 && lip.x.abs() < 0.03 {
+                    assert!(lip.y > 0.042, "{h:?}: over the brows {lip}");
+                }
+                if lip.z.abs() < 0.02 {
+                    let ear = rider::face::EAR[1] + rider::face::EAR_RADII[1];
+                    assert!(
+                        (0.010..0.028).contains(&(lip.y - ear)),
+                        "{h:?}: over the ear {lip}"
+                    );
+                }
+            }
+            for t in style.closed(skull).iter().flatten() {
+                let q = *t - skull;
+                let over = q.length() - head.smooth(q.normalize(), false);
+                assert!(
+                    (0.010..0.062).contains(&over),
+                    "{h:?}: {over} over the head at {q}"
+                );
+                assert!(q.z < 0.155, "{h:?}: tail {q}");
+            }
         }
     }
 
@@ -1657,11 +2305,11 @@ mod tests {
     fn the_visor_covers_the_glasses() {
         let m = rider::build(Detail::High);
         let skull = rider::skull_centre();
-        let (g, cell) = surface(Helmet::TimeTrial, skull, Detail::High);
-        let visor = g.triangles(skull, |r, c, at| match cell(r, c, at) {
-            Cell::Paint(LENS) => Cell::Paint(LENS),
-            _ => Cell::Skip,
-        });
+        let visor: Vec<[Vec3; 3]> = outer(Helmet::TimeTrial, skull)
+            .into_iter()
+            .filter(|(slot, _)| *slot == LENS)
+            .map(|(_, t)| t)
+            .collect();
         assert!(!visor.is_empty());
         for glasses in [opt::GLASSES_SPORT, opt::GLASSES_ROUND] {
             for t in node_tris(&m, glasses, Some(LENS)) {
