@@ -6,7 +6,7 @@ Project Description and Technical Architecture
 Version 12.01 – December 2026
 | Version | Change |
 |---|---|
-| next | **Buildings standing in the roads, measured again before anything is changed: 53 – 62 % are cleared by narrowing the road beside them, 1 – 3 % stand on a road where less than 1 m would be left, 18 – 39 % stand on a junction surface** (4.8.13 *Measured again (v-next)*; stage 2 of 4.8.6 *Rule: nothing obstructs the road*, its measuring part). `world-builder buildings-on-roads` (report only) sorts every building in a road's clear profile into the rule's cases, with how far the road is narrowed, what is left for cars and riders, how much of a house is cut, the canopies by kind, the default widths and the OSM ids. No world build and no picture changes. |
+| next | **Buildings standing in the roads, measured again before anything is changed: 53 – 63 % are cleared by narrowing the road beside them, 1 – 3 % stand on a road where less than 1 m would be left, 14 – 38 % stand on a junction surface** (4.8.13 *Measured again (v-next)*; stage 2 of 4.8.6 *Rule: nothing obstructs the road*, its measuring part). `world-builder buildings-on-roads` (report only) sorts every building in a road's clear profile into the rule's cases, with how far the road is narrowed, what is left for cars and riders, how much of a house is cut, the canopies by kind, the default widths and the OSM ids. No world build and no picture changes. |
 | 12.01 | **Fixed: the jersey's shoulders are round, no torn-looking tooth sticks out of them any more** (reported 2026-12-25 on pictures from behind, on the road and in the dressing room; 14 Phase 4, 4S *Round shoulders (v12.01)*). The sleeve on the upper arm was a tube cut open 2 cm above the shoulder joint; its rim stood out beside the shoulder's cap in every pose, on every body and with every jersey, near and far. The sleeve now ends in a ball round the joint, and the caps run from the collar's slope to it. Looks only; the heaviest rider has as many triangles as before (8,996). |
 | 12.00 | **In unicorn mode a touchpad looks around freely, also while flying, and the crosshair in the middle of the picture is gone** (the user's report of 2026-12-24; 14 Phase 13, 13B *Touchpad* and 13D *No crosshair*, both apps). Two fingers turn the view as the mouse does, whether or not the pointer is captured; before, scrolling only ever changed the speed. A pinch or Ctrl + two fingers changes the speed, a mouse wheel does so as before. Because systems switch the touchpad off while a key is held, A / D and F / X look around too. New settings `controls.touchpad_look` (auto / on / off) and `controls.touchpad_reverse`. What the middle of the view points at is now named in the inspection panel (I). |
 | 11.99 | **A start picked in World → Where to ride works in a shared ride too: the rider leaves the shared ride and rides alone from the picked place** (fix of a report of 2026-12-24: "i am asked if i want to ride there, but after confirming, nothing happens"; 3.2.1 *A start picked in a shared ride (v11.99)*, 6.1, 11.2). The desktop app asked the server to switch everyone's world and named the streamed world by the last part of its URL, which no server knows; its refusal was only in the console. Now the app does what the browser does: *Change the ride?* says that the rider leaves the shared ride, the new world loads while the shared ride goes on, and only then the app leaves it; if the world does not load, the shared ride stays and the reason is on the screen. A host's switch of the installed worlds still goes to the server, and its refusal is on the screen in both apps. A room row at the place the rider is riding at says "you ride here now" instead of asking. A kiosk leaves the app of such a rider alone. |
@@ -6115,36 +6115,48 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 
 **Next step (measure first):** the measurement is run again with the 1 m rule – how many buildings the narrowing clears, how many are cut back and by how much, how often the kerb and sidewalk are dropped – and the canopies are counted by kind and by whether OSM puts them over the road or beside it. The numbers go to the user before the build changes.
 
-**Measured again (v-next).** `world-builder buildings-on-roads --world PKG --pbf OSM --name NAME --out DIR` (report only; `ocw_render::road_rules::clear::buildings`) on the four worlds of 4.8.6 *Rule: nothing obstructs the road*, with the junction places as they are built since W2c. It finds exactly what the sweep of `clear.building` finds, house by house (one house can be several places and the other way round), and measures from the footprint: across the drawn road every 0.5 m with all houses of the stretch together, and the part to cut on a 0.25 m grid. Numbers as median / 90 % / most.
+**Measured again (v-next).** `world-builder buildings-on-roads --world PKG --pbf OSM --name NAME --out DIR` (report only; `ocw_render::road_rules::clear::buildings`) on the four worlds of 4.8.6 *Rule: nothing obstructs the road*, with the junction places as they are built since W2c. It finds exactly what the sweep of `clear.building` finds, house by house (one house can be several places and the other way round), and measures from the footprint: across the drawn road every 0.5 m with all houses of the stretch together, and the part to cut on a 0.25 m grid. An independent recalculation from the raw geometry agreed (median difference 0.03 m and 0.0 m²). Numbers as median / 90 % / most.
 
 | | Andorra | Liechtenstein | Black Forest box | Tenerife |
 |---|---|---|---|---|
 | Buildings of the world | 7,565 | 17,898 | 19,694 | 116,490 |
 | In a road's clear profile (places) | 1,220 (1,146) | 729 (717) | 127 (132) | 13,932 (11,123) |
-| Cleared by narrowing the road beside them | 642 (53 %) | 434 (60 %) | 79 (62 %) | 7,326 (53 %) |
+| Cleared by narrowing the road beside them | 648 (53 %) | 437 (60 %) | 80 (63 %) | 7,347 (53 %) |
 | … narrowed by (m) | 0.7 / 1.8 / 3.4 | 0.6 / 1.5 / 3.4 | 0.7 / 1.7 / 3.1 | 0.7 / 1.5 / 4.6 |
-| … carriageway left 1 – 2 m, 2 – 3 m, 3 m or more | 60, 104, 478 | 48, 100, 286 | 10, 13, 56 | 570, 1,015, 5,741 |
-| … road narrowed in all, without the tapers (km) | 5.6 | 2.8 | 0.5 | 59.3 |
-| … on a road with cars: all, of these under 2.75 m left (no car fits) | 548, 64 | 362, 45 | 64, 6 | 6,359, 532 |
-| … a rider's line has to move | 241 | 145 | 36 | 2,067 |
-| … OSM has a sidewalk on that side | 25 | 11 | 7 | 202 |
-| On a road, less than 1 m left: cut back | 19 (2 %) | 5 (1 %) | 4 (3 %) | 185 (1 %) |
-| … area cut, the road narrowed to 1 m first (m²) | 1.2 / 27.5 / 57.8 | 1.2 / 38.6 / 38.6 | 0.4 / 42.2 / 42.2 | 0.7 / 13.6 / 411 |
-| … area cut, the road at its whole width (m²) | 15.4 / 96 / 205 | 18.4 / 136 / 136 | 8.7 / 74 / 74 | 7.2 / 51 / 1,237 |
+| … carriageway left 1 – 2 m, 2 – 3 m, 3 m or more | 60, 106, 482 | 49, 100, 288 | 10, 13, 57 | 568, 1,016, 5,763 |
+| On a road, less than 1 m left: cut back | 19 (2 %) | 5 (1 %) | 4 (3 %) | 183 (1 %) |
+| … area cut, the road narrowed to 1 m first (m²) | 1.2 / 16.0 / 57.8 | 1.2 / 38.6 / 38.6 | 0.4 / 42.2 / 42.2 | 0.7 / 13.2 / 411 |
+| … area cut, the road at its whole width (m²) | 12.4 / 48.6 / 205 | 18.4 / 136 / 136 | 8.7 / 74 / 74 | 7.2 / 38.3 / 1,237 |
 | … fits alone, not with the house opposite | 3 | 0 | 0 | 55 |
-| On a junction surface or place: cut back | 371 (30 %) | 156 (21 %) | 23 (18 %) | 5,449 (39 %) |
-| … area cut (m²) | 3.3 / 14.9 / 132 | 1.5 / 10.2 / 90 | 1.2 / 3.0 / 6.9 | 2.9 / 14.6 / 1,333 |
-| … walls moved back (m) | 1.0 / 2.6 / 7.2 | 0.8 / 2.1 / 3.5 | 0.8 / 1.7 / 1.8 | 1.1 / 2.8 / 10.9 |
-| … almost nothing left: left out | 1 | 6 | 0 | 21 |
-| … only on the filling between the roads, on no road's own width | 58 | 41 | 10 | 1,663 |
-| … large or special (churches; public buildings and stations; from 40 m long; from 500 m²) | 7; 3; 72; 31 | 2; 5; 4; 4 | 1; 1; 1; 0 | 55; 24; 1,355; 210 |
-| OSM shows them over the road | 28 | 25 | 10 | 137 |
-| … fuel station canopies, other roofs, passages, building bridges, `layer` over 0 | 10, 2, 5, 2, 9 | 2, 12, 6, 1, 4 | 4, 3, 2, 1, 0 | 47, 43, 24, 1, 22 |
-| … room for posts or walls on both sides of the road | 19 | 21 | 10 | 118 |
-| Walls beside the road, only a doorstep, balcony, roof edge or post in it | 157 | 107 | 9 | 823 |
-| Only in a bridge's or tunnel's profile (4.8.6 stages 4 and 7) | 3 | 2 | 2 | 12 |
+| On a junction surface or place: cut back | 350 (29 %) | 137 (19 %) | 18 (14 %) | 5,304 (38 %) |
+| … area cut (m²) | 3.4 / 14.7 / 132 | 1.4 / 10.1 / 90 | 1.2 / 3.0 / 6.9 | 2.9 / 14.6 / 1,329 |
+| … walls moved back (m) | 1.0 / 2.5 / 7.2 | 0.8 / 2.1 / 3.5 | 0.8 / 1.7 / 1.8 | 1.1 / 2.8 / 10.9 |
+| … less than 1 m² on the surface | 77 | 52 | 9 | 1,270 |
+| … almost nothing left: left out | 1 | 3 | 0 | 19 |
+| … only on the filling between the roads, on no road's own width | 42 (12 %) | 23 (17 %) | 5 (28 %) | 1,522 (29 %) |
+| … large or special (churches; public buildings and stations; terraces and from 40 m long; from 500 m²) | 7; 3; 67; 27 | 2; 5; 4; 4 | 1; 1; 1; 0 | 54; 23; 1,337; 207 |
+| OSM shows them over the road | 22 | 25 | 11 | 139 |
+| … fuel station canopies, other roofs, passages, building bridges, `layer` over 0 | 8, 2, 3, 1, 8 | 2, 12, 6, 1, 4 | 4, 3, 3, 1, 0 | 48, 44, 24, 1, 22 |
+| … room for posts or walls on both sides of the road | 17 | 21 | 10 | 119 |
+| Roofs and raised buildings over a road's side only (in the cases above) | 7 | 5 | 1 | 70 |
+| Walls beside the road, only a doorstep, balcony, roof edge or post in it | 168 | 122 | 12 | 930 |
+| Only in a bridge's or tunnel's profile (4.8.6 stages 4 and 7) | 10 | 2 | 2 | 12 |
+| OSM has them under the ground: not to be drawn above it | 3 | 1 | 0 | 17 |
 
-What the numbers say: (1) Of the buildings on a road's strip 95 – 99 % are cleared with at least 1 m left, most of them with 3 m or more. (2) On roads with cars 8 – 12 % of these leave less than one lane (2.75 m), nearly all on residential and service roads (6.4 km in the four worlds). (3) 99 % of the buildings on roads stand only on roads without a `width` in OSM. Default widths 1 m smaller would clear 34 – 42 % of the buildings on roads, 2 m smaller 65 – 75 %; half of the cases on residential roads (default 5.0 m) are clear at 3.4 – 3.6 m, on service roads (3.5 m) at 2.1 – 2.5 m, on tertiary roads (6.0 m) at 4.0 – 4.8 m. (4) Most of the cutting is on junction surfaces; 16 – 43 % of the buildings there stand only on the filling between the roads. (5) Canopies and passages are few; 36 – 70 % of them are drawn lower than the road's headroom. No canopy was found at a shop (a shop mapped only as a point is not seen). (6) 52, 10, 4 and 247 more buildings to be cut have a way running through them without a word in OSM about how. (7) A doorstep drawn at a wall beside the road can lie on the road (62, 49, 7 and 740 buildings, posts included). Kerbs and sidewalks are not drawn at present (4.8.10 W2d), so none is dropped today.
+The roads beside all houses that stay or are cut back, those on junction surfaces that also stand on a road's strip included:
+
+| | Andorra | Liechtenstein | Black Forest box | Tenerife |
+|---|---|---|---|---|
+| Buildings on a road's strip | 866 | 516 | 89 | 10,195 |
+| Road narrowed in all, without the tapers (km) | 8.0 | 3.5 | 0.6 | 95.8 |
+| A house opposite takes room too | 191 | 42 | 0 | 2,613 |
+| On a road with cars | 727 | 431 | 69 | 8,650 |
+| … two-way, two cars pass today (4 m), under 4 m left: buildings, km | 180, 1.8 | 98, 0.7 | 16, 0.1 | 2,252, 20.8 |
+| … under 2.75 m left, no car fits: buildings, km | 120, 1.3 | 58, 0.5 | 6, 0.1 | 776, 7.6 |
+| A rider's line has to move | 367 | 183 | 40 | 2,994 |
+| OSM has a sidewalk on that side | 37 | 12 | 7 | 331 |
+
+What the numbers say: (1) Of the buildings on a road's strip alone 95 – 99 % are cleared with at least 1 m left, two thirds or more of them with 3 m or more. (2) On roads with cars 9 – 17 % of the buildings leave less than one lane (2.75 m), and 23 – 26 % turn a road where two cars pass today into one for one car at a time. With 2.75 m kept on roads with cars, 84, 57, 7 and 664 more buildings are cut back instead, by a median of 0.4 – 0.8 m² and 20 m² at most; none of them is left out. (3) Nearly all these roads have the default width, but so have nearly all roads: only 0.2 – 1.6 % of the road length beside buildings has a `width` in OSM. Where it has one, houses stand on the road too, somewhat less often (4.4 against 7.1 buildings per km in Andorra, 3.2 against 3.4 in Liechtenstein, 6.3 against 7.8 in Tenerife), and residential roads are mapped 4.6 m wide in the middle in Tenerife (15.8 km) and 4.7 m in Andorra (1.0 km) against the default of 5.0 m. So the default widths explain a part at most. Default widths 1 m smaller would clear 34 – 42 % of the buildings on roads, 2 m smaller 65 – 75 %. (4) Most of the cutting is on junction surfaces, most of it small; 12 – 29 % of the buildings there stand only on the filling between the roads, among them 12 of the 23 that would be left out. (5) Canopies are few: 123 over a road in the four worlds, with passages, building bridges and raised buildings 197, of which 116 are drawn lower than the road's headroom; six more roofs over a way stand clear of it already. (6) 44, 9, 4 and 235 more buildings to be cut have a way running through them without a word in OSM about how. (7) A doorstep drawn at a wall beside the road can lie on the road (71, 57, 11 and 833 buildings, posts included). (8) Seven ways' buildings are in the Tenerife world twice on the same spot. Kerbs and sidewalks are not drawn at present (4.8.10 W2d), so none is dropped today.
 
 #### 4.8.14 Dead ends: realistic turning places (future improvement; planned 2026-12-11, v9.28)
 
