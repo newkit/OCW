@@ -34,3 +34,10 @@ description = "The vehicles' worst case (`--set vehicles`): a bus over more than
 package = "pilot/liechtenstein.ocwpkg"
 args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
 cmds = ["traffic road off", "traffic.demo bus 5", "camera.orbit 169.2 4.1 24", "camera.aim 11.7 0", "camera.fov 35"]
+
+[[scene]]
+name = "ab-vehicles-dense"
+description = "Many vehicles at once (`--set vehicles`; their triangles, realism plan VS2): 60 cars and vans in full detail, the most High draws"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo jam"]

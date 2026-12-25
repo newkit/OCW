@@ -41,6 +41,9 @@ use crate::model::{Model, Node, srgb};
 use crate::slots;
 
 mod aircraft;
+mod car_body;
+
+pub use car_body::BodyLines;
 
 /// The folder of the files.
 pub const DIR: &str = "vehicles/";
@@ -148,14 +151,27 @@ impl Vehicle {
         e
     }
 
+    /// Where the lines of a car's or the van's body are (for the pictures
+    /// drawn on it).
+    pub fn lines(self) -> Option<BodyLines> {
+        let spec = match self {
+            Vehicle::CarHatchback => &car_body::HATCHBACK,
+            Vehicle::CarSaloon => &car_body::SALOON,
+            Vehicle::CarSuv => &car_body::SUV,
+            Vehicle::VanPanel => &car_body::VAN,
+            _ => return None,
+        };
+        Some(spec.lines())
+    }
+
     /// The model, stamped (15B).
     pub fn model(self) -> Model {
         let mut b = Build::new();
         let f: fn(&mut Build) = match self {
-            Vehicle::CarHatchback => |b| car(b, &HATCHBACK),
-            Vehicle::CarSaloon => |b| car(b, &SALOON),
-            Vehicle::CarSuv => |b| car(b, &SUV),
-            Vehicle::VanPanel => van,
+            Vehicle::CarHatchback => |b| car_body::body(b, &car_body::HATCHBACK),
+            Vehicle::CarSaloon => |b| car_body::body(b, &car_body::SALOON),
+            Vehicle::CarSuv => |b| car_body::body(b, &car_body::SUV),
+            Vehicle::VanPanel => |b| car_body::body(b, &car_body::VAN),
             Vehicle::LorryRigid => lorry_rigid,
             Vehicle::LorryArticulated => lorry_articulated,
             Vehicle::BusCity => bus,
@@ -300,7 +316,7 @@ impl Build {
             side,
             r,
             w,
-            if far { 6 } else { WHEEL_SIDES },
+            if far { FAR_SIDES } else { WHEEL_SIDES },
             !far,
         );
     }
@@ -594,49 +610,74 @@ fn rod(p: &mut Parts, slot: &'static str, a: Vec3, b: Vec3, r: f32, sides: u32) 
     );
 }
 
-/// The sides of a near wheel (12 before its materials, realism plan TX30:
-/// the corners showed on the road).
+/// The sides of a near road wheel.
 const WHEEL_SIDES: u32 = 20;
+/// Of one in `lod1`.
+const FAR_SIDES: u32 = 8;
 
-/// A tyre about the X axis at `centre` (`side`: the outer face's sign of
-/// X), with a hub on the outer face when `hub`.
+/// A wheel about the X axis at `centre` (`side`: the outer face's sign of
+/// X), its rim on the outer face when `hub`. A road wheel
+/// ([`WHEEL_SIDES`]) has a round shoulder, a side wall that bulges and a
+/// rim set into it; one with fewer sides is a plain drum (the aircraft's,
+/// the far level's).
 fn wheel(p: &mut Parts, centre: Vec3, side: f32, r: f32, w: f32, sides: u32, hub: bool) {
     let axis = Vec3::X * side;
     let l = Lathe::new(centre, axis, Vec3::Y, sides);
     let h = w / 2.0;
+    if sides < WHEEL_SIDES {
+        l.draw(
+            p,
+            &[(-h, 0.0, 0.0), (-h, r, 0.0), (h, r, 0.0), (h, 0.0, 0.0)],
+            |_, _| "tyre",
+            "tyre",
+        );
+        if hub {
+            // (The aircraft's small wheels keep their eight.)
+            let hub = Lathe::new(centre, axis, Vec3::Y, 8);
+            let rh = r * 0.62;
+            hub.draw(
+                p,
+                &[
+                    (h, 0.0, 0.0),
+                    (h, rh, 0.0),
+                    (h + 0.012, rh * 0.85, 0.0),
+                    (h + 0.012, 0.0, 0.0),
+                ],
+                |_, _| "rim",
+                "rim",
+            );
+        }
+        return;
+    }
+    // (The pictures of the rims end at 0.62 of the tyre's radius:
+    // `ocw_render::traffic::sheet`.)
+    let k = (0.11 * r).min(0.3 * w);
+    let t = h - 0.12 * k;
+    let mut prof = vec![
+        (-h * 0.85, 0.0, 0.0),
+        (-h, r, 0.0),
+        (h - k, r, 0.0),
+        (h - 0.3 * k, r - 0.3 * k, 0.0),
+        (h, r * 0.86, 0.0),
+        (t, r * 0.63, 0.0),
+    ];
+    let rim = prof.len() - 1;
+    if hub {
+        prof.push((t - 0.10 * w, r * 0.555, 0.0));
+    }
+    prof.push((t - 0.02 * w, 0.0, 0.0));
     l.draw(
         p,
-        &[(-h, 0.0, 0.0), (-h, r, 0.0), (h, r, 0.0), (h, 0.0, 0.0)],
-        |_, _| "tyre",
+        &prof,
+        |i, _| if hub && i >= rim { "rim" } else { "tyre" },
         "tyre",
     );
-    if hub {
-        // (The aircraft's small wheels keep their eight.)
-        let hub = Lathe::new(
-            centre,
-            axis,
-            Vec3::Y,
-            if sides < WHEEL_SIDES { 8 } else { sides },
-        );
-        let rh = r * 0.62;
-        hub.draw(
-            p,
-            &[
-                (h, 0.0, 0.0),
-                (h, rh, 0.0),
-                (h + 0.012, rh * 0.85, 0.0),
-                (h + 0.012, 0.0, 0.0),
-            ],
-            |_, _| "rim",
-            "rim",
-        );
-    }
 }
 
 /// A dark wheel arch on a body side at `x` (its outward sign `side`)
 /// over the wheel at (`y`, `z`) of radius `r`: half a ring above it.
 fn arch(s: &mut Shape, x: f32, side: f32, y: f32, z: f32, r: f32, width: f32) {
-    let steps = 6;
+    let steps = 10;
     for k in 0..steps {
         let a0 = PI * k as f32 / steps as f32;
         let a1 = PI * (k + 1) as f32 / steps as f32;
@@ -767,381 +808,6 @@ fn sides(mut f: impl FnMut(f32)) {
 /// `l` / `r` for a side.
 fn lr(side: f32) -> &'static str {
     if side < 0.0 { "l" } else { "r" }
-}
-
-// ---------------------------------------------------------------------
-// Cars.
-
-struct CarSpec {
-    secs: [Section; 5],
-    cb: f32,
-    ct: f32,
-    /// The greenhouse: bottom z0, z1, y, half width; top z0, z1, y, half
-    /// width.
-    cabin: [f32; 8],
-    axle: f32,
-    r: f32,
-    tyre_w: f32,
-    /// The wheels' outer faces (±x).
-    track_out: f32,
-    head_y: f32,
-    brake_y: f32,
-    roof_rails: bool,
-    paint: u32,
-}
-
-const HATCHBACK: CarSpec = CarSpec {
-    secs: [
-        sec(-2.02, 0.30, 0.66, 0.80),
-        sec(-1.78, 0.22, 0.80, 0.86),
-        sec(-0.78, 0.20, 0.92, 0.875),
-        sec(1.62, 0.22, 0.97, 0.875),
-        sec(1.98, 0.32, 0.94, 0.84),
-    ],
-    cb: 0.05,
-    ct: 0.07,
-    cabin: [-0.82, 1.86, 0.90, 0.84, -0.06, 1.76, 1.47, 0.69],
-    axle: 1.275,
-    r: 0.31,
-    tyre_w: 0.2,
-    track_out: 0.90,
-    head_y: 0.56,
-    brake_y: 0.84,
-    roof_rails: false,
-    paint: 0x9E2B25,
-};
-
-const SALOON: CarSpec = CarSpec {
-    secs: [
-        sec(-2.40, 0.30, 0.66, 0.84),
-        sec(-2.12, 0.23, 0.80, 0.89),
-        sec(-0.95, 0.21, 0.90, 0.905),
-        sec(1.95, 0.23, 0.95, 0.905),
-        sec(2.35, 0.34, 0.93, 0.86),
-    ],
-    cb: 0.05,
-    ct: 0.07,
-    cabin: [-0.98, 1.62, 0.88, 0.87, -0.12, 0.98, 1.44, 0.70],
-    axle: 1.425,
-    r: 0.32,
-    tyre_w: 0.21,
-    track_out: 0.93,
-    head_y: 0.56,
-    brake_y: 0.82,
-    roof_rails: false,
-    paint: 0x2E3F5C,
-};
-
-const SUV: CarSpec = CarSpec {
-    secs: [
-        sec(-2.30, 0.44, 0.86, 0.86),
-        sec(-2.06, 0.38, 1.00, 0.93),
-        sec(-0.86, 0.36, 1.10, 0.94),
-        sec(1.92, 0.38, 1.12, 0.94),
-        sec(2.30, 0.46, 1.08, 0.90),
-    ],
-    cb: 0.07,
-    ct: 0.08,
-    cabin: [-0.90, 2.22, 1.08, 0.92, -0.16, 2.14, 1.72, 0.80],
-    axle: 1.375,
-    r: 0.37,
-    tyre_w: 0.24,
-    track_out: 0.97,
-    head_y: 0.78,
-    brake_y: 1.02,
-    roof_rails: true,
-    paint: 0x6B6F73,
-};
-
-fn car(b: &mut Build, s: &CarSpec) {
-    let far = b.far();
-    b.paint("body", s.paint);
-    let front = s.secs[0];
-    let rear = s.secs[4];
-    // The body and the greenhouse (roof in the body colour, glass round).
-    loft(b.root().slot("body"), &s.secs, s.cb, s.ct, far);
-    let [z0, z1, y0, w0, tz0, tz1, y1, w1] = s.cabin;
-    let cab = slab(z0, z1, y0, w0, tz0, tz1, y1, w1);
-    hexa(
-        b.root(),
-        ["body", "body", "glass", "glass", "glass", "glass"],
-        &cab,
-    );
-    if !far {
-        // The pillars between the side windows.
-        for face in [LEFT, RIGHT] {
-            let u = if face == RIGHT { 0.47 } else { 0.53 };
-            decal(
-                b.root().slot("body"),
-                &cab,
-                face,
-                u - 0.03,
-                u + 0.03,
-                0.0,
-                1.0,
-                0.004,
-            );
-        }
-        // Bumpers, grille, plates, mirrors, the arches.
-        let fb = v3(0.0, front.yb + 0.09, front.z - 0.025);
-        cuboid(b.root(), all("trim"), fb, v3(front.w - 0.03, 0.08, 0.04));
-        let rb = v3(0.0, rear.yb + 0.09, rear.z + 0.025);
-        cuboid(b.root(), all("trim"), rb, v3(rear.w - 0.03, 0.08, 0.04));
-        cuboid(
-            b.root(),
-            all("trim"),
-            v3(0.0, s.head_y - 0.01, front.z - 0.008),
-            v3(0.26, 0.05, 0.012),
-        );
-        cuboid(
-            b.root(),
-            all("plate"),
-            v3(0.0, front.yb + 0.09, front.z - 0.07),
-            v3(0.25, 0.055, 0.006),
-        );
-        cuboid(
-            b.root(),
-            all("plate"),
-            v3(0.0, s.brake_y - 0.24, rear.z + 0.008),
-            v3(0.25, 0.055, 0.006),
-        );
-        sides(|x| {
-            cuboid(
-                b.root(),
-                ["trim", "body", "body", "body", "glass", "body"],
-                v3(x * (w0 + 0.08), y0 + 0.1, z0 + 0.3),
-                v3(0.07, 0.05, 0.035),
-            );
-            for z in [-s.axle, s.axle] {
-                let side_w = s.secs[2].w;
-                arch(
-                    b.root().slot("trim"),
-                    x * (side_w + 0.003),
-                    x,
-                    s.r,
-                    z,
-                    s.r,
-                    0.06,
-                );
-            }
-        });
-        if s.roof_rails {
-            sides(|x| {
-                cuboid(
-                    b.root(),
-                    all("trim"),
-                    v3(x * (w1 - 0.08), y1 + 0.03, (tz0 + tz1) / 2.0),
-                    v3(0.025, 0.03, (tz1 - tz0) / 2.0 - 0.15),
-                );
-            });
-        }
-    }
-    // Wheels.
-    for (name, x, z) in [
-        ("wheel_fl", -1.0, -s.axle),
-        ("wheel_fr", 1.0, -s.axle),
-        ("wheel_rl", -1.0, s.axle),
-        ("wheel_rr", 1.0, s.axle),
-    ] {
-        let c = v3(x * (s.track_out - s.tyre_w / 2.0), s.r, z);
-        b.wheel(name, ROOT, c, x, s.r, s.tyre_w);
-    }
-    // Lamps.
-    sides(|x| {
-        let side = lr(x);
-        b.lamp(
-            &format!("light_head_{side}"),
-            ROOT,
-            "light_head",
-            v3(x * front.w * 0.62, s.head_y, front.z - 0.012),
-            v3(0.15, 0.045, 0.014),
-            -Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_indicator_f{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * (front.w - 0.1), s.head_y, front.z - 0.01),
-            v3(0.035, 0.03, 0.012),
-            -Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_brake_{side}"),
-            ROOT,
-            "light_brake",
-            v3(x * rear.w * 0.74, s.brake_y, rear.z + 0.012),
-            v3(0.12, 0.05, 0.014),
-            Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_indicator_r{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * rear.w * 0.74, s.brake_y - 0.095, rear.z + 0.01),
-            v3(0.08, 0.025, 0.012),
-            Vec3::Z,
-        );
-    });
-}
-
-// ---------------------------------------------------------------------
-// The panel van.
-
-fn van(b: &mut Build) {
-    let far = b.far();
-    b.paint("body", 0xE6E7E3);
-    let secs = [
-        sec(-2.80, 0.34, 0.82, 0.92),
-        sec(-2.55, 0.28, 1.00, 0.99),
-        sec(-1.90, 0.27, 1.12, 1.00),
-        sec(2.55, 0.27, 1.12, 1.00),
-        sec(2.62, 0.32, 1.10, 0.98),
-    ];
-    loft(b.root().slot("body"), &secs, 0.05, 0.07, far);
-    let upper = slab(-1.96, 2.62, 1.08, 1.0, -1.18, 2.62, 2.42, 1.0);
-    hexa(
-        b.root(),
-        ["body", "body", "glass", "body", "body", "body"],
-        &upper,
-    );
-    if !far {
-        for face in [LEFT, RIGHT] {
-            let (u0, u1) = if face == RIGHT {
-                (0.0, 0.17)
-            } else {
-                (0.83, 1.0)
-            };
-            decal(
-                b.root().slot("glass"),
-                &upper,
-                face,
-                u0 + 0.01,
-                u1 - 0.01,
-                0.28,
-                0.86,
-                0.004,
-            );
-            // The sliding door's seam on the right.
-            if face == RIGHT {
-                decal(
-                    b.root().slot("trim"),
-                    &upper,
-                    face,
-                    0.25,
-                    0.2522,
-                    0.02,
-                    0.93,
-                    0.004,
-                );
-                decal(
-                    b.root().slot("trim"),
-                    &upper,
-                    face,
-                    0.47,
-                    0.4722,
-                    0.02,
-                    0.93,
-                    0.004,
-                );
-            }
-        }
-        // The rear doors' seam.
-        decal(
-            b.root().slot("trim"),
-            &upper,
-            REAR,
-            0.4975,
-            0.5025,
-            0.0,
-            0.95,
-            0.004,
-        );
-        let front = secs[0];
-        cuboid(
-            b.root(),
-            all("trim"),
-            v3(0.0, front.yb + 0.08, front.z - 0.02),
-            v3(front.w - 0.02, 0.09, 0.04),
-        );
-        cuboid(
-            b.root(),
-            all("trim"),
-            v3(0.0, 0.42, 2.66),
-            v3(0.97, 0.09, 0.04),
-        );
-        cuboid(
-            b.root(),
-            all("trim"),
-            v3(0.0, 0.66, front.z - 0.006),
-            v3(0.34, 0.08, 0.012),
-        );
-        cuboid(
-            b.root(),
-            all("plate"),
-            v3(0.0, front.yb + 0.08, front.z - 0.065),
-            v3(0.25, 0.055, 0.006),
-        );
-        cuboid(
-            b.root(),
-            all("plate"),
-            v3(0.0, 0.42, 2.705),
-            v3(0.25, 0.055, 0.006),
-        );
-        sides(|x| {
-            cuboid(
-                b.root(),
-                ["trim", "trim", "trim", "trim", "glass", "trim"],
-                v3(x * 1.1, 1.62, -1.62),
-                v3(0.09, 0.12, 0.035),
-            );
-            for z in [-1.7, 1.7] {
-                arch(b.root().slot("trim"), x * 1.003, x, 0.34, z, 0.34, 0.07);
-            }
-        });
-    }
-    for (name, x, z) in [
-        ("wheel_fl", -1.0, -1.7),
-        ("wheel_fr", 1.0, -1.7),
-        ("wheel_rl", -1.0, 1.7),
-        ("wheel_rr", 1.0, 1.7),
-    ] {
-        b.wheel(name, ROOT, v3(x * 0.92, 0.34, z), x, 0.34, 0.22);
-    }
-    sides(|x| {
-        let side = lr(x);
-        b.lamp(
-            &format!("light_head_{side}"),
-            ROOT,
-            "light_head",
-            v3(x * 0.6, 0.66, -2.812),
-            v3(0.17, 0.06, 0.014),
-            -Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_indicator_f{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * 0.83, 0.66, -2.81),
-            v3(0.04, 0.035, 0.012),
-            -Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_brake_{side}"),
-            ROOT,
-            "light_brake",
-            v3(x * 0.9, 0.92, 2.632),
-            v3(0.06, 0.14, 0.012),
-            Vec3::Z,
-        );
-        b.lamp(
-            &format!("light_indicator_r{side}"),
-            ROOT,
-            "light_indicator",
-            v3(x * 0.9, 0.7, 2.632),
-            v3(0.06, 0.05, 0.012),
-            Vec3::Z,
-        );
-    });
 }
 
 // ---------------------------------------------------------------------
@@ -1679,7 +1345,7 @@ fn motorbike(b: &mut Build) {
             1.0,
             0.31,
             0.13,
-            if far { 6 } else { WHEEL_SIDES },
+            if far { FAR_SIDES } else { WHEEL_SIDES },
             !far,
         );
         if !far {
@@ -2938,6 +2604,22 @@ mod tests {
         let i = m.node("lod1").unwrap();
         m.nodes[i].name = "far".into();
         assert!(codes(&m, &e).contains(&"lod.missing"));
+    }
+
+    /// The traffic takes its widths from the files (a car's from the
+    /// saloon): another look must not change how it drives.
+    #[test]
+    fn the_shapes_keep_the_traffics_widths() {
+        for (v, half) in [
+            (Vehicle::CarHatchback, 0.99),
+            (Vehicle::CarSaloon, 1.02),
+            (Vehicle::CarSuv, 1.07),
+            (Vehicle::VanPanel, 1.19),
+        ] {
+            let m = v.model();
+            let w = m.nodes[m.node("col_box").unwrap()].scale.x;
+            assert!((w - half).abs() < 1e-4, "{v:?}: {w}");
+        }
     }
 
     /// Plausible sizes (m): length, width, height per model, the wheels

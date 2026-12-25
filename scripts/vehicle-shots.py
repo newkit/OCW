@@ -7,6 +7,9 @@ materials) and `full`, with the light grid shown in both.
     scripts/remote.sh leela run 'scripts/vehicle-shots.py [--only GLOB,...]'
         a GPU build machine, High, 2560x1440: OUT/PLACE-{before,after}.png
         and both joined, OUT/PLACE-compare.png
+    scripts/remote.sh leela run 'scripts/vehicle-shots.py --one NAME [...]'
+        only with the materials, OUT/PLACE-NAME.png: the same command on two
+        checkouts compares their shapes
     make web && scripts/vehicle-shots.py --web [--gpu webgl2] [--only ...]
         the materials in the browser app (it draws no road traffic of its
         own, but the demo's): OUT/web-PLACE-{before,after}.png with
@@ -60,7 +63,29 @@ def look(eye, at, fov):
 FRONT = look((6.2, 20.0, 1.7), (1.8, 14.0, 0.8), 38)
 # (`camera.aim` turns up to 60 degrees: the vehicle 6 m ahead.)
 REAR = look((5.4, -0.6, 1.7), (1.8, 6.0, 0.8), 40)
+SIDE = look((8.2, 13.9, 1.3), (1.8, 14.0, 0.7), 36)
+VAN_REAR = look((5.8, -0.6, 1.8), (1.8, 7.0, 1.1), 44)
+NIGHT = "2026-06-21 23:20"
 PLACES = [
+    ("hatchback-side", "A hatchback from the side", LI, TOWN, ["traffic.demo car 20", *SIDE], NOON, CLEAR),
+    ("hatchback-rear", "A hatchback as the rider behind sees it", LI, TOWN,
+     ["traffic.demo car 34 --at 6", *REAR], NOON, CLEAR),
+    ("saloon-front", "A saloon in the sun", LI, TOWN, ["traffic.demo car 11", *FRONT], NOON, CLEAR),
+    ("saloon-side", "A saloon from the side", LI, TOWN, ["traffic.demo car 16", *SIDE], NOON, CLEAR),
+    ("saloon-rear", "A saloon as the rider behind sees it", LI, TOWN,
+     ["traffic.demo car 37 --at 6", *REAR], NOON, CLEAR),
+    ("suv-front", "An SUV in the sun", LI, TOWN, ["traffic.demo car 19", *FRONT], NOON, CLEAR),
+    ("suv-side", "An SUV from the side", LI, TOWN, ["traffic.demo car 33", *SIDE], NOON, CLEAR),
+    ("van-side", "A van from the side", LI, TOWN,
+     ["traffic.demo van 12", *look((9.6, 13.9, 1.5), (1.8, 14.0, 1.1), 42)], NOON, CLEAR),
+    ("van-rear", "A van as the rider behind sees it", LI, TOWN, ["traffic.demo van 9 --at 7", *VAN_REAR],
+     NOON, CLEAR),
+    ("van-night", "A van at night with its lamps", LI, TOWN, ["traffic.demo van 9 --at 7", *VAN_REAR],
+     NIGHT, CLEAR),
+    ("car-front-night", "A car's head lamps at night", LI, TOWN, ["traffic.demo car 24", *FRONT], NIGHT, CLEAR),
+    # (The near model reaches 150 m; the camera at most 80 m from the rider.)
+    ("car-far", "A car's second level of detail, 157 m away through a long lens", LI, TOWN,
+     ["traffic.demo car 23 --at 78", *look((-1.0, -79.0, 3.0), (3.0, 78.0, 0.8), 10)], NOON, CLEAR),
     ("car-sun", "A car in the sun", LI, TOWN, ["traffic.demo car 23", *FRONT], NOON, CLEAR),
     ("car-rear-sun", "A car from behind in the sun", LI, TOWN, ["traffic.demo car 7 --at 6", *REAR], NOON, CLEAR),
     ("van-sun", "A van in the sun", LI, TOWN,
@@ -87,7 +112,7 @@ PLACES = [
 ]
 
 
-def scene(place, raw):
+def scene(place, raw, states):
     name, title, world, start, commands, local, weather = place
     at = [f"1={c}" for c in commands]
     first, then = grid.light(local, weather)
@@ -95,7 +120,7 @@ def scene(place, raw):
     for t in (4.0, 8.0):
         at += [f"{t:g}={c}" for c in first] + [f"{t + 0.7:g}={c}" for c in then]
     t = float(grid.LOAD_S + grid.GRID_S)
-    for state, look in STATES:
+    for state, look in states:
         at.append(f"{t:g}=traffic.look {look}")
         # (The materials' pipelines are built at the first switch.)
         t += 3
@@ -110,6 +135,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--only", default="*", help="places (globs, comma-separated)")
     p.add_argument("--out", default="test-output/vehicle-materials")
+    p.add_argument("--one", metavar="NAME", help="one picture a place, with its materials")
     p.add_argument("--web", action="store_true", help="the browser app instead")
     p.add_argument("--gpu", choices=["webgpu", "webgl2"], default="webgpu", help="--web: its build")
     a = p.parse_args()
@@ -122,11 +148,12 @@ def main():
         places = [(n, title, world, start, commands, [("light", local, weather)])
                   for n, title, world, start, commands, local, weather in chosen]
         sys.exit(0 if grid.web(places, out, grid.STATES, a.gpu) else 1)
+    states = [(a.one, "full")] if a.one else STATES
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
     rel = os.path.relpath(raw, ROOT)
-    (raw / "scenes.toml").write_text(grid.look_suite.scenes_toml([scene(q, rel) for q in chosen]))
+    (raw / "scenes.toml").write_text(grid.look_suite.scenes_toml([scene(q, rel, states) for q in chosen]))
     env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
                OCW_TEST_OUTPUT="off", OCW_FLASH_CHECK="off")
     cache = env.setdefault("OCW_SCENES_WORLD_CACHE", str(Path.home() / ".cache/ocw-look/worlds"))
@@ -149,7 +176,7 @@ def main():
         for line in log.read_text(errors="replace").splitlines():
             if "light grid o" in line or "vehicles' materials" in line or "wgpu error" in line:
                 print(f"{log.stem}: {line.strip()[:300]}")
-    want = 2 * len(chosen)
+    want = len(states) * len(chosen)
     print(f"vehicle materials: {len(made)} of {want} in {out}")
     sys.exit(rc or (0 if len(made) >= want else 1))
 
