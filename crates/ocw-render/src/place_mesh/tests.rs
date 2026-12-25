@@ -1315,6 +1315,33 @@ fn the_wear_on_a_place_follows_each_members_centre_line() {
     assert!(wear < 0.05, "wear at the vertex {wear}");
 }
 
+/// No triangle of a place stretches its texture (spec 4.6 *Texture in
+/// bends*): past the end of the side road's line at the T's vertex, and
+/// round the corners, the along coordinate runs on with the ground.
+#[test]
+fn no_place_triangle_stretches_its_texture() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, &g, &t.places[0], &ctx(&style, &ground));
+    let worst = m
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|t| crate::road_mesh::stretch(&m, t))
+        .fold(0.0, f32::max);
+    println!("stretched {worst:.2} times at worst");
+    assert!(worst < 2.5, "the texture is stretched {worst} times");
+}
+
 /// A beam bridge carrying the T's main road across the place, its deck
 /// `up` metres above the place's surface (the place is shaped on its
 /// own: at the Escaldes ring and the Pont de Madrid it lay up to 0.9 m

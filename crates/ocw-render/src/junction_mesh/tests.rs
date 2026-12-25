@@ -1305,3 +1305,114 @@ fn the_far_roads_cover_the_junctions_without_a_gap() {
     }
     assert!(far_n * 4 < near_n, "{far_n} of {near_n} triangles");
 }
+
+/// Two junctions of Liechtenstein whose surface was half smeared
+/// (2026-12-25; spec 4.6 *Texture in bends*): two road vertices 16 – 20 m
+/// apart share one surface, and past the end of each road's line – on all
+/// the ground between them – the along texture coordinate stood still. And
+/// a cobbled bend at a vertex, smeared on its outside. The roads leave as
+/// there, straight on for 60 m.
+#[test]
+fn no_junction_triangle_stretches_its_texture() {
+    use RoadClass::{Residential, Service, Unclassified};
+    /// A road: its vertex, the class, its width, a point it runs through,
+    /// whether it starts at the vertex.
+    type Arm = (u32, RoadClass, f64, [f64; 2], bool);
+    let spot = |own: &[[f64; 2]], arms: &[Arm]| {
+        let mut v = own.to_vec();
+        for (i, _, _, to, _) in arms {
+            let from = own[*i as usize];
+            let d = [to[0] - from[0], to[1] - from[1]];
+            let l = d[0].hypot(d[1]);
+            v.push([from[0] + d[0] / l * 60.0, from[1] + d[1] / l * 60.0]);
+        }
+        let mut roads: Vec<fixtures::Road> = arms
+            .iter()
+            .zip(own.len() as u32..)
+            .map(|((i, class, w, _, out), end)| {
+                let (a, b) = if *out { (*i, end) } else { (end, *i) };
+                fixtures::Road::straight(&v, a, b, *class, *w, |_| 0.0)
+            })
+            .collect();
+        if own.len() > 1 {
+            roads.push(fixtures::Road::straight(
+                &v,
+                0,
+                1,
+                Unclassified,
+                3.6,
+                |_| 0.0,
+            ));
+        }
+        fixtures::graph(&v, roads)
+    };
+    let spots = [
+        (
+            "no through road",
+            2,
+            spot(
+                &[[8.5, -5.0], [-8.7, 5.2]],
+                &[
+                    (0, Unclassified, 3.6, [12.6, -7.5], true),
+                    (0, Service, 3.6, [11.0, -0.9], true),
+                    (1, Service, 3.6, [-6.0, 10.3], true),
+                    (1, Residential, 5.0, [-13.0, 7.8], false),
+                ],
+            ),
+        ),
+        (
+            "a through road",
+            2,
+            spot(
+                &[[6.9, -4.1], [-6.8, 4.1]],
+                &[
+                    (1, Service, 3.6, [-9.3, 0.0], true),
+                    (0, Unclassified, 3.6, [10.8, -6.5], false),
+                    (0, Service, 3.6, [9.1, -0.1], false),
+                    (1, Unclassified, 3.6, [-10.9, 6.6], true),
+                ],
+            ),
+        ),
+        (
+            "a cobbled bend",
+            1,
+            spot(
+                &[[0.0, 0.0]],
+                &[
+                    (0, Residential, 5.0, [-5.8, -0.6], false),
+                    (0, Residential, 5.0, [1.5, 5.6], false),
+                ],
+            ),
+        ),
+    ];
+    for (name, vertices, g) in spots {
+        let pj = PackageJunctions::of_graph(&g, SIZE);
+        let p = pj.set.patch(&g, 0).expect("a junction surface");
+        assert_eq!(p.is_cluster(), vertices > 1, "{name}: one surface");
+        let parts = parts(&g);
+        let (_, m) = parts
+            .iter()
+            .find(|(o, _)| matches!(o, Owner::Patch(_)))
+            .expect("the surface drawn");
+        let m = &m.roads;
+        let (mut worst, mut all, mut over) = (0.0f32, 0.0f32, 0.0f32);
+        for t in m.indices.as_chunks::<3>().0 {
+            if decode_b(m.uvs_b[t[0] as usize][0]).1 != Kind::Surface as u8 {
+                continue;
+            }
+            let Some(s) = crate::road_mesh::stretch(m, t) else {
+                continue;
+            };
+            let q = t.map(|i| Vec3::from(m.positions[i as usize]));
+            let area = (q[1] - q[0]).cross(q[2] - q[0]).length() / 2.0;
+            worst = worst.max(s);
+            all += area;
+            over += if s > 2.0 { area } else { 0.0 };
+        }
+        println!("{name}: stretched {worst:.2} times at worst, {over:.2} of {all:.0} m² over 2");
+        assert!(
+            worst < 2.5,
+            "{name}: the texture is stretched {worst} times"
+        );
+    }
+}
