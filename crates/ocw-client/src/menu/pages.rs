@@ -892,7 +892,7 @@ impl Page {
                 "Hand: where the menu and hide buttons sit. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
             ],
             Self::UnicornFlight => &[
-                "Unicorn mode: cursor keys, + / -, gamepad; the mouse, two fingers on a touchpad or A / D / W / X look.",
+                "Unicorn mode: cursor keys, + / -, gamepad; the mouse, two fingers on a touchpad or A / D / F / X look.",
             ],
             Self::Bindings => &[
                 "One or two keys and a gamepad button per ride action. The menu's keys, the sticks, the triggers and the unicorn's flight keys stay fixed.",

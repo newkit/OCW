@@ -5,15 +5,20 @@
 //!
 //! What tells a touchpad from a wheel ([`TouchpadSense`]):
 //!
-//! - **Wayland, macOS:** winit reports a wheel's notches as lines and a
-//!   touchpad as pixels – certain (macOS: also a Magic Mouse, whose
-//!   surface scrolls the same way).
+//! - **Wayland, macOS:** winit reports a wheel's whole notches as lines and
+//!   a touchpad as pixels (macOS: also a Magic Mouse, whose surface scrolls
+//!   the same way). A high-resolution wheel on Wayland may send the parts
+//!   of a notch as pixels too (winit 0.30 takes no `value120` events):
+//!   those parts look, its whole notches stay the wheel;
+//!   `controls.touchpad_look off` for it.
 //! - **X11, Windows:** both come as lines; a notch is a whole line, a
 //!   touchpad's steps are fractions. A wheel with a high resolution mode
 //!   looks the same: `controls.touchpad_look off` for it.
 //! - **Browsers:** both come as pixels; the page's own `WheelEvent` tells
 //!   them apart ([`browser_note`]), and a pinch is a wheel event with
-//!   `ctrlKey` set that no key was pressed for.
+//!   `ctrlKey` set that no key was pressed for. On a Mac an ordinary mouse
+//!   is the hard case: its accelerated wheel sends any size of step, some
+//!   of them just as a touchpad does – `off` for it.
 //!
 //! **Direction:** the fingers move the view as the mouse does (right turns
 //! right, up looks up) with *natural scrolling* on, the usual setting of
@@ -67,11 +72,17 @@ pub struct WheelNote {
 /// Reads a browser's `WheelEvent`: `delta` (`deltaX`, `deltaY`),
 /// `wheel_delta` (`wheelDeltaX`, `wheelDeltaY`), `pixels` (`deltaMode` 0)
 /// and `ctrlKey`. A wheel's notch is 120 `wheelDelta` units whatever it
-/// scrolls; a touchpad's are its pixels × −3 or any other number.
+/// scrolls; a touchpad's are its pixels × −3 or any other number (exactly
+/// 120 only by chance, within a swipe, which [`TouchpadSense`] goes on).
+/// Chrome on a Mac scales a mouse's step by its acceleration: tenths of a
+/// notch in 1/65536 – 4.000244 px for one –, which no finger sends.
 pub fn browser_note(delta: [f64; 2], wheel_delta: [f64; 2], pixels: bool, ctrl: bool) -> WheelNote {
     let notched = |i: usize| {
         let w = wheel_delta[i];
-        w != 0.0 && w % 120.0 == 0.0 && (w + 3.0 * delta[i]).abs() >= 1.0
+        let tenths = (delta[i] / 4.0).round();
+        let off = (delta[i] - 4.0 * tenths).abs();
+        let mac_step = tenths != 0.0 && off > 1e-5 && off < 4e-4;
+        (w != 0.0 && w % 120.0 == 0.0) || mac_step
     };
     WheelNote {
         touchpad: pixels && !notched(0) && !notched(1),
@@ -144,8 +155,8 @@ pub fn pinch_steps(magnify: f32) -> f64 {
 /// Tells a touchpad's scrolling from a wheel's, event by event.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TouchpadSense {
-    /// When a touchpad scrolled last (s).
-    last_s: Option<f64>,
+    /// When a touchpad scrolled last (s), and whether in lines.
+    last: Option<(f64, bool)>,
 }
 
 impl TouchpadSense {
@@ -155,11 +166,13 @@ impl TouchpadSense {
             Some(n) => n.touchpad,
             None => !e.lines || fraction(e.x) || fraction(e.y),
         };
+        // (A line after pixels is a wheel's whole notch: a touchpad keeps
+        // to one unit.)
         let swiping = self
-            .last_s
-            .is_some_and(|t| (0.0..SWIPE_S).contains(&(c.now_s - t)));
+            .last
+            .is_some_and(|(t, lines)| lines == e.lines && (0.0..SWIPE_S).contains(&(c.now_s - t)));
         if sure {
-            self.last_s = Some(c.now_s);
+            self.last = Some((c.now_s, e.lines));
         }
         sure || swiping
     }
@@ -248,6 +261,11 @@ mod tests {
         assert!((r.look_px.1 - 0.2 * PX_PER_LINE).abs() < 1e-4 && r.steps == 0.0);
         let soon = ScrollContext { now_s: 10.1, ..C };
         assert_eq!(s.read(&lines(0.0, 1.0), &soon).look_px.1, PX_PER_LINE);
+        // A high-resolution wheel on Wayland: the parts of a notch come as
+        // pixels, the whole notch as a line, which stays the wheel.
+        let mut w = TouchpadSense::default();
+        assert_eq!(w.read(&px(0.0, 7.5), &C).look_px.1, 7.5);
+        assert_eq!(w.read(&lines(0.0, 1.0), &soon).steps, 1.0);
         let later = ScrollContext { now_s: 10.6, ..C };
         assert_eq!(s.read(&lines(0.0, 1.0), &later).steps, 1.0);
     }
@@ -296,7 +314,22 @@ mod tests {
         assert_eq!(read(px(0.0, 120.0), note(false)).steps, 3.0);
     }
 
-    /// The numbers browsers send (Chrome on Windows / Linux, Firefox).
+    /// A swipe that happens to send 40 px in one event goes on looking.
+    #[test]
+    fn a_browsers_swipe_goes_on_over_a_notchs_number() {
+        let mut s = TouchpadSense::default();
+        let at = |now_s, d: f64| ScrollContext {
+            now_s,
+            note: Some(browser_note([0.0, d], [0.0, -3.0 * d], true, false)),
+            ..C
+        };
+        assert_eq!(s.read(&px(0.0, -7.0), &at(10.0, 7.0)).look_px.1, -7.0);
+        assert_eq!(s.read(&px(0.0, -40.0), &at(10.1, 40.0)).look_px.1, -40.0);
+        assert_eq!(s.read(&px(0.0, -40.0), &at(11.0, 40.0)).steps, -1.0);
+    }
+
+    /// The numbers browsers send (Chrome on Windows / Linux / a Mac,
+    /// Firefox). The Mac's are from Chromium's sources, not measured.
     #[test]
     fn a_browsers_wheel_event_says_what_it_comes_from() {
         let touchpad = |d: [f64; 2], w: [f64; 2]| browser_note(d, w, true, false).touchpad;
@@ -306,7 +339,12 @@ mod tests {
         assert!(!touchpad([100.0, 0.0], [-120.0, 0.0]), "Shift + wheel");
         assert!(!browser_note([0.0, 3.0], [0.0, -120.0], false, false).touchpad);
         assert!(touchpad([0.0, 4.0], [0.0, -12.0]));
-        assert!(touchpad([0.0, 40.0], [0.0, -120.0]), "40 px, not a notch");
+        assert!(!touchpad([0.0, 40.0], [0.0, -120.0]), "Chrome on a Mac");
+        for (d, w) in [(4.000244140625, -12.0), (-12.0001220703125, 36.0)] {
+            assert!(!touchpad([0.0, d], [0.0, w]), "… accelerated: {d}");
+        }
+        assert!(touchpad([0.0, 4.5], [0.0, -13.0]));
+        assert!(touchpad([0.0, 12.0], [0.0, -36.0]));
         assert!(touchpad([-1.5, 7.25], [4.0, -21.0]));
         assert!(touchpad([0.0, 6.7], [0.0, -8.0]), "Windows' small steps");
         assert!(browser_note([0.0, -2.0], [0.0, 6.0], true, true).pinch);

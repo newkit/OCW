@@ -72,6 +72,18 @@ pub fn touch_buttons(size: Vec2) -> [TouchButton; 2] {
     ]
 }
 
+/// The panel's text is at most this wide (% of the window's width).
+const PANEL_TEXT_VW: f32 = 45.0;
+
+/// The room left of the inspection panel at its widest for a text that
+/// begins at `left` (UI px) in a window `ui_w` wide: the flight's keys
+/// wrap there ([`crate::hud`]). The widest, not the present width, so the
+/// lines do not jump with what the view points at.
+pub(crate) fn room_beside_panel(ui_w: f32, left: f32) -> f32 {
+    // The panel's margin and padding, and a gap.
+    ui_w * (1.0 - PANEL_TEXT_VW / 100.0) - 12.0 - 2.0 * 8.0 - 8.0 - left
+}
+
 #[derive(Component)]
 struct PanelRoot;
 
@@ -113,7 +125,7 @@ fn spawn(mut commands: Commands) {
             TextColor(Color::srgb(0.92, 0.92, 0.92)),
             // What the view points at can be long: it wraps.
             Node {
-                max_width: Val::Vw(45.0),
+                max_width: Val::Vw(PANEL_TEXT_VW),
                 ..default()
             },
             PanelText,

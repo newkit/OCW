@@ -21,7 +21,7 @@
 //! **Looking around works without the pointer capture and without the
 //! touchpad's pointer** (spec §14 Phase 13B *Touchpad*): two-finger
 //! scrolling turns the view whether or not the pointer is captured, and
-//! the look keys ([`ocw_client::bindings::LOOK_KEYS`]: A / D, W / X) turn
+//! the look keys ([`ocw_client::bindings::LOOK_KEYS`]: A / D, F / X) turn
 //! it while the system blocks the touchpad because a key is held.
 //!
 //! The server decides who may fly (spec §14 Phase 13A / G4: anyone on the
@@ -57,10 +57,10 @@ use touchpad::{Scroll, ScrollContext, TouchpadLook, TouchpadSense, WheelNote};
 pub const MENU_NAME: &str = "Unicorn mode";
 
 /// The keys line of the flight HUD.
-pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/W/X: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/F/X: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// The keys line of the hover model (`controls.god_flight hover`).
-pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse, two fingers or A/D/W/X: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse, two fingers or A/D/F/X: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 pub struct GodPlugin;
 
@@ -151,10 +151,10 @@ pub const LOOK_HINT_S: f64 = 7.0;
 pub fn look_hint(touchpad: TouchpadLook) -> &'static str {
     match touchpad {
         TouchpadLook::Off => {
-            "Look around: A / D and W / X, or drag with the left button (a click captures the pointer)"
+            "Look around: A / D and F / X, or drag with the left button (a click captures the pointer)"
         }
         _ => {
-            "Look around: two fingers on the touchpad, A / D and W / X, or drag with the left button (a click captures the pointer)"
+            "Look around: two fingers on the touchpad, A / D and F / X, or drag with the left button (a click captures the pointer)"
         }
     }
 }
@@ -368,7 +368,7 @@ pub fn flight_keys(keys: &ButtonInput<KeyCode>, layout: &LayoutKeys) -> FlightKe
     }
 }
 
-/// The look keys held (right, up; −1 … 1): A / D and W / X by position. A
+/// The look keys held (right, up; −1 … 1): A / D and F / X by position. A
 /// key the user bound to an action that works in flight is that action's.
 pub fn look_keys(
     keys: &ButtonInput<KeyCode>,
@@ -1753,9 +1753,9 @@ mod tests {
         assert!(t.1 < -0.01 && t.2 == 1.0, "{t:?}");
     }
 
-    /// The look keys (A / D, W / X) turn the view while the arrows and + fly
+    /// The look keys (A / D, F / X) turn the view while the arrows and + fly
     /// – what a touchpad blocked while typing cannot do –, at the right
-    /// stick's speed, and leave the ride's autodrive and wild mode alone.
+    /// stick's speed, also with Ctrl held (precise).
     #[test]
     fn the_look_keys_turn_the_view_while_flying() {
         let mut app = flying_app();
@@ -1764,13 +1764,13 @@ mod tests {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             if down { keys.press(k) } else { keys.release(k) }
         };
-        press(&mut app, KeyCode::ShiftLeft, true);
-        for (k, yaw_sign, pitch_sign) in [
-            (KeyCode::KeyA, 1.0, 0.0),
-            (KeyCode::KeyD, -1.0, 0.0),
-            (KeyCode::KeyW, 0.0, 1.0),
-            (KeyCode::KeyX, 0.0, -1.0),
+        for (held, k, yaw_sign, pitch_sign) in [
+            (KeyCode::ShiftLeft, KeyCode::KeyA, 1.0, 0.0),
+            (KeyCode::ShiftLeft, KeyCode::KeyD, -1.0, 0.0),
+            (KeyCode::ControlLeft, KeyCode::KeyF, 0.0, 1.0),
+            (KeyCode::ControlLeft, KeyCode::KeyX, 0.0, -1.0),
         ] {
+            press(&mut app, held, true);
             let a = drawn(&app);
             press(&mut app, k, true);
             frames(&mut app, 10);
@@ -1780,8 +1780,8 @@ mod tests {
             assert!((yaw - yaw_sign * full).abs() < 0.02, "{k:?}: {yaw}");
             assert!((pitch - pitch_sign * full).abs() < 0.02, "{k:?}: {pitch}");
             assert_eq!(scale, 1.0);
+            press(&mut app, held, false);
         }
-        press(&mut app, KeyCode::ShiftLeft, false);
         // Bound to an action that works in flight: that action's only.
         let mut b = crate::bindings::ActiveBindings::default();
         let mut keys = ButtonInput::default();

@@ -280,7 +280,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "controls.touchpad_look",
         kind: Kind::Choice(&["auto", "on", "off"]),
         default: "auto",
-        description: "Unicorn mode: two fingers scrolling on a touchpad turn the view, pinching (or Ctrl + two fingers) changes the speed; auto (what looks like a touchpad; a mouse wheel changes the speed), on (every scrolling turns the view, for a touchpad taken for a wheel) or off (every scrolling changes the speed, for a wheel taken for a touchpad) (spec §14 Phase 13B)",
+        description: "Unicorn mode: two fingers scrolling on a touchpad turn the view, pinching (or Ctrl + two fingers) changes the speed; auto (what looks like a touchpad; a mouse wheel changes the speed), on (every scrolling turns the view, for a touchpad taken for a wheel) or off (every scrolling changes the speed, for a wheel taken for a touchpad: some mice in a browser on a Mac, high-resolution wheels) (spec §14 Phase 13B)",
         scope: Scope::Live,
         apply: Apply::Command("god.touchpad {}"),
     },

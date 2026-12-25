@@ -810,7 +810,7 @@ it when the flight starts (the key or click that started it is the user
 gesture the browser wants). **Esc** ends the lock (the browser does that
 itself), the next Esc opens the menu, a click locks the pointer again. If
 the browser refuses the lock, two fingers on a touchpad, the keys A / D and
-W / X or the left button held still look around (a line says so once). A
+F / X or the left button held still look around (a line says so once). A
 pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
 Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
@@ -1427,7 +1427,7 @@ the defaults are saved (`[settings.keys]` and `[settings.pad]` of `ocw.toml`;
 the browser keeps them with its other settings), and every change applies at
 once. The menu reads its own keys, so no mapping can lock you out of it.
 Unicorn mode's flight keys (cursor keys, + / −, L) stay fixed – W A S D
-never fly; A / D and W / X look around there, unless you bind one to an
+never fly; A / D and F / X look around there, unless you bind one to an
 action that also works in flight. *Pad Confirm button* swaps the menu's Confirm and Back on a pad
 (east: the Nintendo layout). From the console:
 
@@ -1471,7 +1471,7 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, W / X up / down | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
 | Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
@@ -1482,11 +1482,13 @@ flies forward along its heading. While flying:
 
 **With a touchpad:** two fingers turn the view the way the mouse does (right
 turns right, up looks up, *Invert Y* counts). Most systems switch the
-touchpad off while a key is held, so look with A / D and W / X under the left
+touchpad off while a key is held, so look with A / D and F / X under the left
 hand while the right one flies with the arrows. *Settings → Controls → Touch
 and unicorn → Unicorn mode*: *Touchpad look* `auto` tells a touchpad from a
 mouse wheel by its small steps; set it `on` if your touchpad changes the
-speed instead of looking, `off` if a mouse wheel turns the view; *Touchpad:
+speed instead of looking, `off` if a mouse wheel turns the view (some mice
+in a browser on a Mac, high-resolution wheels on Linux, on Windows and in
+browsers); *Touchpad:
 reverse* if the view turns the wrong way (a system with natural scrolling
 off).
 

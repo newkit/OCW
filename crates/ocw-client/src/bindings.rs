@@ -22,7 +22,7 @@
 //!
 //! **Conflicts** ([`Bindings::conflicts`]): two actions on one key or
 //! button, or an action that also works in unicorn mode on one of its
-//! flight keys. A key or button **captured** on the Input mapping page
+//! flight or look keys. A key or button **captured** on the Input mapping page
 //! moves from the action that had it ([`Bindings::assign`]: a swap), so
 //! the capture never makes a double binding; stepping with ← / → or
 //! `set` may, and those are marked on the page and listed by `bind`
@@ -542,11 +542,21 @@ pub const GOD_KEYS: &[&str] = &[
 ];
 
 /// The keys that look around in unicorn mode (left, right, up, down; spec
-/// §14 Phase 13B *Touchpad*): around S (Strava) under the left hand, while
-/// the right one flies with the arrows. They never fly (Q3), and the
-/// riding actions on them are off in flight; one bound to an action that
-/// works in flight is that action's only ([`Bindings::key_bound_in_flight`]).
-pub const LOOK_KEYS: [&str; 4] = ["A", "D", "W", "X"];
+/// §14 Phase 13B *Touchpad*): under the left hand, while the right one flies
+/// with the arrows. They never fly (Q3), and the riding actions on them are
+/// off in flight; one bound to an action that works in flight is that
+/// action's only ([`Bindings::key_bound_in_flight`]).
+///
+/// Never a key of [`BROWSER_KEYS`]: Ctrl is held for the precise flight, and
+/// Ctrl + W would close the browser's tab in mid-flight. Nor R, the
+/// desktop's restart: held a moment too long over the landing it would
+/// restart the ride.
+pub const LOOK_KEYS: [&str; 4] = ["A", "D", "F", "X"];
+
+/// The keys whose Ctrl (or Ctrl + Shift) shortcut a page cannot keep the
+/// browser from acting on: closing the tab or window, a new one, quitting.
+/// No key held in flight may be one of them, for Ctrl is "precise" there.
+pub const BROWSER_KEYS: [&str; 4] = ["W", "T", "N", "Q"];
 
 /// The keys that, with Shift held, orbit the chase camera in a ride
 /// (spec 3.2.6 Q4): bound to an action, they do not fire with Shift
@@ -651,7 +661,7 @@ pub struct Conflict {
     pub device: Device,
     /// The key or button.
     pub input: String,
-    /// The other action on it; `None`: a flight key of unicorn mode.
+    /// The other action on it; `None`: a flight or look key of unicorn mode.
     pub with: Option<Action>,
 }
 
@@ -664,6 +674,10 @@ impl Conflict {
         };
         match self.with {
             Some(w) => format!("{input}: {} and {}", self.action.def().label, w.def().label),
+            None if LOOK_KEYS.contains(&self.input.as_str()) => format!(
+                "{input}: {} and unicorn mode's look keys",
+                self.action.def().label
+            ),
             None => format!(
                 "{input}: {} and unicorn mode's flight keys",
                 self.action.def().label
@@ -797,7 +811,10 @@ impl Bindings {
                             });
                         }
                     }
-                    if device == Device::Key && a.in_flight && GOD_KEYS.contains(&input) {
+                    if device == Device::Key
+                        && a.in_flight
+                        && (GOD_KEYS.contains(&input) || LOOK_KEYS.contains(&input))
+                    {
                         out.push(Conflict {
                             action: a.action,
                             device,
@@ -1139,6 +1156,10 @@ mod tests {
         for k in LOOK_KEYS {
             assert!(!GOD_KEYS.contains(&k) && !b.key_bound_in_flight(k), "{k}");
         }
+        // Ctrl is held for the precise flight: Ctrl + W closes the tab.
+        for k in BROWSER_KEYS {
+            assert!(!GOD_KEYS.contains(&k) && !LOOK_KEYS.contains(&k), "{k}");
+        }
         assert!(b.key_bound("A") && b.key_bound_in_flight("S"));
         // A riding key on an arrow: fine (riding keys are off in flight).
         b.set(Action::Autodrive, Device::Key, "W");
@@ -1152,6 +1173,11 @@ mod tests {
             c.describe(),
             "L: Camera reset and unicorn mode's flight keys"
         );
+        // The photo (which works in flight) on a look key: said as well.
+        b.set(Action::Photo, Device::Key, "X");
+        let c = b.conflict_of(Action::Photo, Device::Key, true).unwrap();
+        assert_eq!(c.describe(), "X: Take a photo and unicorn mode's look keys");
+        b.set(Action::Photo, Device::Key, "P");
         // The browser flies too (Phase 13 G5).
         assert!(b.conflict_of(Action::Camera, Device::Key, false).is_some());
     }
