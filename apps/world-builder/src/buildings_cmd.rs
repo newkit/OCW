@@ -243,6 +243,15 @@ fn list_near(pkg: &WorldPackage, at: [f32; 2], radius: f32) {
                         h.footing.door,
                     );
                     println!("  outline {:?}", b.outline);
+                    if let Some(g) = h.footing.garage {
+                        println!(
+                            "  garage {:?} on wall {} at {:.1} m, {:.1} m below the ground floor",
+                            g.kind,
+                            g.wall,
+                            g.at_m,
+                            h.ground_y - g.bottom,
+                        );
+                    }
                     let mut one = *h;
                     one.footing.per_side = false;
                     let tallest = |h: &ocw_render::house_style::HouseSpec, wall: usize| {

@@ -458,6 +458,10 @@ fn house_arrays_inset(
                 Vec3::new(p.x, y, p.y)
             };
             let ground = site.and_then(|s| s.wall(ri, i));
+            let garage = h
+                .footing
+                .garage
+                .filter(|g| ri == 0 && usize::from(g.wall) == i);
             // The base (spec 4.8.11) where the ground lies below the ground
             // floor: from the wall's foot up to it, or to the storeys below.
             let foot = match (plinth, ground) {
@@ -481,16 +485,18 @@ fn house_arrays_inset(
                         if near {
                             // The thin ledge line between base and wall.
                             let ledge = Paint::plain(bs.surface.layer, bs.ledge);
-                            cuboid(
-                                &mut out,
-                                at(0.0, 0.0),
-                                Vec3::new(dir.x, 0.0, dir.y),
-                                outward,
-                                [t0, t1],
-                                [-0.02, LEDGE_M[1]],
-                                [top - LEDGE_M[0], top],
-                                &ledge,
-                            );
+                            for span in ledge_spans([t0, t1], top, garage.as_ref()) {
+                                cuboid(
+                                    &mut out,
+                                    at(0.0, 0.0),
+                                    Vec3::new(dir.x, 0.0, dir.y),
+                                    outward,
+                                    span,
+                                    [-0.02, LEDGE_M[1]],
+                                    [top - LEDGE_M[0], top],
+                                    &ledge,
+                                );
+                            }
                         }
                     }
                     // The storeys below the ground floor: the ground
@@ -591,11 +597,7 @@ fn house_arrays_inset(
                     &Paint::plain(Layer::Glass, [0.03, 0.04, 0.05]),
                 );
             }
-            if let Some(gd) = h
-                .footing
-                .garage
-                .filter(|g| ri == 0 && usize::from(g.wall) == i)
-            {
+            if let Some(gd) = garage {
                 let full = ground.map_or(len, |g| g.len).max(1e-3);
                 garage_door(&mut out, at(0.0, 0.0), dir, outward, &gd, len / full, near);
             }
@@ -839,6 +841,33 @@ fn centroid(ring: &[[f32; 2]]) -> Vec2 {
 
 /// The ledge line between base and wall: height and depth (m).
 pub const LEDGE_M: [f32; 2] = [0.07, 0.04];
+/// The dark frame round a garage door (m).
+const GARAGE_FRAME_M: f32 = 0.1;
+
+/// The stretches of a wall from `t0` to `t1` metres that carry the ledge
+/// whose upper edge is at `top`: all of it but the garage door's width
+/// where the ledge would cross the door (it stands further out than the
+/// leaf, so it would lie across it).
+fn ledge_spans(
+    [t0, t1]: [f32; 2],
+    top: f32,
+    garage: Option<&crate::house_style::GarageDoor>,
+) -> Vec<[f32; 2]> {
+    let half = |g: &crate::house_style::GarageDoor| g.width_m / 2.0 + GARAGE_FRAME_M;
+    match garage
+        .filter(|g| top > g.bottom && top - LEDGE_M[0] < g.bottom + g.height_m + GARAGE_FRAME_M)
+    {
+        None => vec![[t0, t1]],
+        Some(g) => [
+            [t0, t1.min(g.at_m - half(g))],
+            [t0.max(g.at_m + half(g)), t1],
+        ]
+        .into_iter()
+        .filter(|[a, b]| b - a > 0.01)
+        .collect(),
+    }
+}
+
 /// The depth of a step up to a raised door (m).
 pub const STEP_M: f32 = 0.3;
 
@@ -898,8 +927,8 @@ fn garage_door(
             dir,
             outward,
             0.012,
-            [u0 - 0.1, u1 + 0.1],
-            [y0, y1 + 0.1],
+            [u0 - GARAGE_FRAME_M, u1 + GARAGE_FRAME_M],
+            [y0, y1 + GARAGE_FRAME_M],
             &dark,
         );
     }
@@ -4065,6 +4094,275 @@ pub(crate) mod tests {
         assert_eq!((c.window_buried, c.door_buried, c.base_over), (0, 0, 0));
         let top = |m: &MeshArrays| y_range(m).1;
         assert_eq!(top(&m), top(&before));
+    }
+
+    /// The base's upper edge at `s` metres along the wall from `a` to `c`
+    /// (its faces read from the mesh); `None`: no base drawn there.
+    fn drawn_base_top(m: &MeshArrays, h: &HouseSpec, a: Vec2, c: Vec2, s: f32) -> Option<f32> {
+        let colour = h.footing.base.unwrap().surface.colour;
+        let dir = (c - a).normalize();
+        let out = Vec3::new(dir.y, 0.0, -dir.x);
+        m.indices
+            .chunks(3)
+            .filter(|t| {
+                let i = t[0] as usize;
+                m.colors[i][..3] == colour[..] && Vec3::from(m.normals[i]).dot(out) > 0.99
+            })
+            .filter_map(|t| {
+                let p = [0, 1, 2].map(|k| {
+                    let p = Vec3::from(m.positions[t[k] as usize]);
+                    let q = Vec2::new(p.x, p.z) - a;
+                    (q.dot(dir), q.dot(Vec2::new(out.x, out.z)), p.y)
+                });
+                let on = p.iter().all(|q| q.1.abs() < PART_INSET_M + 0.01);
+                let lo = p.iter().map(|q| q.0).fold(f32::MAX, f32::min);
+                let hi = p.iter().map(|q| q.0).fold(f32::MIN, f32::max);
+                (on && lo <= s && s <= hi).then(|| p.iter().map(|q| q.2).fold(f32::MIN, f32::max))
+            })
+            .reduce(f32::max)
+    }
+
+    /// The check reads the wall plans, the rider sees the meshes: on every
+    /// wall both have the same base – with a courtyard, a wall 0.4 m long,
+    /// an attached house on the same slope, corners whose walls step
+    /// differently, and parts, on top of their outline and instead of it –
+    /// and none is taller than a storey and the plinth in any level of
+    /// detail.
+    #[test]
+    fn the_checks_base_is_the_drawn_base_with_parts_and_courtyards() {
+        use crate::house_site::{base_limit, base_pieces, wall_plans};
+        let ground = |x: f32, z: f32| Some(100.0 - 0.6 * z - 0.15 * x);
+        let road = road_at(-8.0);
+        let src = SiteSource {
+            ground: &ground,
+            road: &road,
+        };
+        let styles = &crate::house_style::STYLES;
+        let style = style_id("alpine");
+        let block = |outline: Vec<[f32; 2]>, holes: Vec<Vec<[f32; 2]>>| Building {
+            kind: BuildingKind::Apartments,
+            outline,
+            holes,
+            eave_y: 112.0,
+            roof: Roof::Flat,
+            ..hillside_house(0.0, 24.0, &ground)
+        };
+        // A jog of 0.4 m in the east wall and a courtyard (clockwise).
+        let mut main = block(
+            vec![
+                [0.0, 0.0],
+                [24.0, 0.0],
+                [24.0, 11.0],
+                [23.6, 11.0],
+                [23.6, 24.0],
+                [0.0, 24.0],
+            ],
+            vec![vec![[8.0, 8.0], [8.0, 16.0], [16.0, 16.0], [16.0, 8.0]]],
+        );
+        main.parts.list = vec![
+            // Along the valley wall, and across the slope.
+            block(
+                vec![[0.0, 16.0], [23.6, 16.0], [23.6, 24.0], [0.0, 24.0]],
+                vec![],
+            ),
+            block(
+                vec![[0.0, 0.0], [8.0, 0.0], [8.0, 24.0], [0.0, 24.0]],
+                vec![],
+            ),
+        ];
+        let next_door = block(
+            vec![[-10.0, 0.0], [0.0, 0.0], [0.0, 24.0], [-10.0, 24.0]],
+            vec![],
+        );
+        for b in [&main, &next_door] {
+            let site = measure_site(b, &src, styles, style, 7).unwrap();
+            let look = crate::house_style::HouseLook::default();
+            let resolve = |p: &Building, s: &Site, given| {
+                crate::house_style::resolve_sited(p, 7, None, styles, style, &look, Some(s), given)
+            };
+            let h = resolve(b, &site, None);
+            let given = crate::house_style::Given {
+                ground_y: h.ground_y,
+                mean: site.mean,
+                high: site.high,
+                raise: h.footing.raise,
+            };
+            let mut drawn = vec![(b, site, h, 0.0)];
+            for p in &b.parts.list {
+                let s = measure_site(p, &src, styles, style, 7).unwrap();
+                let ph = resolve(p, &s, Some(given));
+                assert_eq!(ph.ground_y, h.ground_y, "one ground floor");
+                drawn.push((p, s, ph, PART_INSET_M));
+            }
+            let (mut read, mut steps) = (0, 0);
+            for (p, s, ph, extra) in &drawn {
+                let mesh = |lod| {
+                    let mut m = MeshArrays::default();
+                    house_arrays_inset(p, ph, Some(s), lod, *extra, &windows(), &mut m, Vec3::ZERO);
+                    m
+                };
+                let near = mesh(Lod::Near);
+                let limit = base_limit(ph);
+                assert!(tallest_base(&near, ph, &ground) <= limit + 0.1);
+                for lod in [Lod::Mid, Lod::Far] {
+                    assert!(tallest_base(&mesh(lod), ph, &ground) <= limit + 0.5);
+                }
+                let plans = wall_plans(&p.outline, &p.holes, ph, &windows(), Some(s));
+                let pieces = base_pieces(&plans, ph, Some(s));
+                assert!(!pieces.is_empty());
+                for q in &pieces {
+                    let ring = if q.ring == 0 {
+                        &p.outline
+                    } else {
+                        &p.holes[q.ring - 1]
+                    };
+                    let a = Vec2::from(ring[q.wall]);
+                    let c = Vec2::from(ring[(q.wall + 1) % ring.len()]);
+                    let mid = (q.a + q.b) / 2.0;
+                    match drawn_base_top(&near, ph, a, c, mid) {
+                        Some(top) => {
+                            assert!((top - q.top).abs() < 1e-3, "{top} for {q:?}");
+                            read += 1;
+                            steps += usize::from(top < ph.ground_y - 1.0);
+                        }
+                        // No base drawn: the whole wall's ground lies at or
+                        // above the ground floor.
+                        None => {
+                            let (lo, _) = s.wall(q.ring, q.wall).unwrap().span(0.0, 99.0).unwrap();
+                            assert!(lo >= ph.ground_y - 0.02, "no base for {q:?}");
+                        }
+                    }
+                }
+                let c = count_buried(&p.outline, &p.holes, ph, &windows(), Some(s), &ground);
+                assert_eq!((c.window_buried, c.door_buried, c.base_over), (0, 0, 0));
+            }
+            assert!(read > 10 && steps > 5, "{read} pieces, {steps} lowered");
+        }
+    }
+
+    /// A garage door at the lower level of a hillside house: the base's
+    /// ledge stops at the door instead of lying across it (it stands
+    /// further out than the leaf).
+    #[test]
+    fn the_ledge_stops_at_a_garage_door() {
+        use crate::house_style::{GarageDoor, GarageKind};
+        let ground = slope(0.6);
+        let road = road_at(-8.0);
+        let src = SiteSource {
+            ground: &ground,
+            road: &road,
+        };
+        let b = hillside_house(0.0, 10.0, &ground);
+        let site = Site::measure(&b.outline, &b.holes, &src).unwrap();
+        let mut h = sited(&b, &site, style_id("alpine"));
+        let foot = ground(6.0, 10.0 + crate::house_site::FRONT_M).unwrap();
+        let (at_m, width_m, height_m) = (4.0, 2.4, 2.1);
+        h.footing.garage = Some(GarageDoor {
+            wall: 2,
+            at_m,
+            width_m,
+            height_m,
+            bottom: foot,
+            kind: GarageKind::Swing,
+            surface: Surface {
+                layer: Layer::Timber,
+                colour: [0.3, 0.2, 0.1],
+            },
+        });
+        // The ledge's stretches in front of the valley wall (along it from
+        // its first corner at x = 12) at the height of the door.
+        let ledge = |h: &HouseSpec| {
+            let m = mesh_of(&b, h, &site, Lod::Near);
+            let colour = h.footing.base.unwrap().ledge;
+            m.indices
+                .chunks(3)
+                .filter(|t| {
+                    let i = t[0] as usize;
+                    m.colors[i][..3] == colour[..] && m.normals[i][2] > 0.99
+                })
+                .map(|t| {
+                    let p = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+                    let f = |i: usize, g: fn(f32, f32) -> f32| {
+                        p.iter().map(|q| q[i]).reduce(g).unwrap()
+                    };
+                    (
+                        12.0 - f(0, f32::max),
+                        12.0 - f(0, f32::min),
+                        f(1, f32::min),
+                        f(1, f32::max),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let across = |l: &[(f32, f32, f32, f32)]| {
+            l.iter()
+                .filter(|(a, c, lo, hi)| {
+                    *a < at_m + width_m / 2.0
+                        && *c > at_m - width_m / 2.0
+                        && *lo < foot + height_m
+                        && *hi > foot
+                })
+                .count()
+        };
+        // Every height of the ground floor over the ground: the ledge comes
+        // to lie at the door's height, below its foot or over it.
+        let (mut cut, mut whole) = (0, 0);
+        for k in 0..30 {
+            let mut g = h;
+            g.ground_y = foot + 1.0 + 0.2 * k as f32;
+            let l = ledge(&g);
+            assert!(!l.is_empty());
+            assert_eq!(
+                across(&l),
+                0,
+                "ground floor {} over the door",
+                g.ground_y - foot
+            );
+            let full = l.iter().map(|v| v.1 - v.0).fold(0.0, f32::max);
+            if full > 11.9 {
+                whole += 1;
+            } else {
+                cut += 1;
+                // Still there on both sides of the door.
+                assert!(l.iter().any(|v| v.0 < 0.1) && l.iter().any(|v| v.1 > 11.9));
+            }
+        }
+        assert!(cut > 5 && whole > 2, "{cut} cut, {whole} whole");
+    }
+
+    /// Regression: a cleft of the drawn ground between two of the wall's
+    /// samples, deeper than the walls' old foot (half a metre under the
+    /// lowest sample): the storeys came down to the cleft while the wall
+    /// ended above its ground, the base upside down in the façade. The foot
+    /// goes under the cleft.
+    #[test]
+    fn the_walls_foot_goes_under_a_cleft_between_the_samples() {
+        for step in 0..20 {
+            // At x = 3.0 on the valley wall, between its samples.
+            let deep = 0.6 + 0.05 * step as f32;
+            let cleft = move |x: f32, z: f32| {
+                let c = (1.0 - 5.0 * (x - 3.0).abs()).max(0.0) * 1.2;
+                Some(100.0 - 0.6 * z - (c * deep).min(deep))
+            };
+            let road = road_at(-8.0);
+            let src = SiteSource {
+                ground: &cleft,
+                road: &road,
+            };
+            let b = hillside_house(0.0, 10.0, &cleft);
+            let site = Site::measure(&b.outline, &b.holes, &src).unwrap();
+            let h = sited(&b, &site, style_id("alpine"));
+            let g = cleft(3.0, 10.0 + crate::house_site::FRONT_M).unwrap();
+            assert!(h.wall_bottom < g - 0.3, "foot {} over {g}", h.wall_bottom);
+            for lod in [Lod::Near, Lod::Mid, Lod::Far] {
+                let m = mesh_of(&b, &h, &site, lod);
+                for t in base_edges(&m, &h, Vec3::Z) {
+                    assert!(t > h.wall_bottom + 0.1, "{t} under {}", h.wall_bottom);
+                }
+            }
+            let c = count_buried(&b.outline, &b.holes, &h, &windows(), Some(&site), &cleft);
+            assert_eq!((c.window_buried, c.base_over), (0, 0));
+        }
     }
 
     /// The base per side changes nothing where no wall shows a storey and

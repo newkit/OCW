@@ -159,7 +159,9 @@ pub struct Site {
     /// Per outer wall: the distance to the edge of the nearest road in
     /// front of it (`None`: none within reach, or behind the wall).
     pub road_m: Vec<Option<f32>>,
-    /// The lowest, highest and mean ground under and round the footprint.
+    /// The lowest (the dips between the samples included: the walls' foot
+    /// goes under it), highest and mean ground under and round the
+    /// footprint.
     pub low: f32,
     pub high: f32,
     pub mean: f32,
@@ -325,7 +327,15 @@ impl Site {
             }
             z += 4.0;
         }
-        let low = all.iter().copied().fold(f32::INFINITY, f32::min);
+        // The walls' foot goes under the dips too: a storey shown below the
+        // ground floor may end in one ([`WallGround::lowest`]).
+        let low = rings
+            .iter()
+            .flatten()
+            .flat_map(|g| g.dips.iter())
+            .chain(&all)
+            .copied()
+            .fold(f32::INFINITY, f32::min);
         let high = all.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let mean = all.iter().sum::<f32>() / all.len().max(1) as f32;
         let n = outline.len();

@@ -98,3 +98,16 @@ fn the_launchers_switch_the_sound_off() {
     // The multiplayer test's kiosk runs in the desktop session.
     assert!(read("scripts/test-multiplayer.sh").contains("echo \"--no-audio\""));
 }
+
+/// macOS runs the web build with bash 3.2 (`make web`, `make workshop-web`).
+#[test]
+fn the_web_build_script_works_with_bash_3() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-web.sh");
+    let s = std::fs::read_to_string(p).unwrap();
+    for bash4 in ["declare -A", "mapfile", "readarray"] {
+        let used = s
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(bash4));
+        assert!(!used, "scripts/build-web.sh uses {bash4}");
+    }
+}
