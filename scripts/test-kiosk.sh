@@ -139,9 +139,19 @@ pkill -f "sleep 600" 2>/dev/null || true
 # dropped connection; falls back to the local mode when the world differs or
 # the join info cannot be fetched, and switches back when it can join.
 mkdir -p "$t/www"
-port=$((20000 + RANDOM % 20000))
-python3 -I -m http.server --bind 127.0.0.1 --directory "$t/www" "$port" >/dev/null 2>&1 &
+# The system picks a free port: a random one was taken now and then
+# (GitHub, 2026-12-23), and every remote check failed.
+python3 -I -c 'import functools, http.server, os, sys
+d, f = sys.argv[1:]
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=d))
+open(f + ".new", "w").write(str(s.server_address[1]))
+os.replace(f + ".new", f)
+s.serve_forever()' "$t/www" "$t/port" &
 www=$!
+wait_for '[ -s "$t/port" ]' "the join info's web server started"
+port=$(cat "$t/port")
 url="http://127.0.0.1:$port/join.json"
 printf 'kiosk world bytes\n' > "$OCW_KIOSK_DIR/kioskworld.ocwpkg"
 printf 'other world bytes\n' > "$OCW_KIOSK_DIR/other.ocwpkg"
