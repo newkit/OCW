@@ -660,6 +660,31 @@ fn it_is_nearer_the_exact_light_than_the_hemisphere() {
                 "down" => far.ground + far.sun * sun,
                 _ => far.factor(r.normal.y, sun),
             };
+            // The colour of a grey card there: green and blue over red. No
+            // meadow, sand or snow tints it otherwise than the exact light.
+            let tint = |c: Vec3| [c.y / c.x, c.z / c.x];
+            let (exact, drawn) = (tint(Vec3::from(r.rgb)), tint(s.xyz() * mean));
+            if free && r.rgb[0] > 0.05 * r.flat {
+                for (e, d) in exact.iter().zip(drawn) {
+                    assert!(
+                        (d / e - 1.0).abs() < 0.15,
+                        "{} {}: {drawn:?} {exact:?}",
+                        p.name,
+                        r.surface
+                    );
+                }
+                lines += &format!(
+                    "{:14}{:9} green / red, blue / red: exact {:.2} {:.2} hemisphere {:.2} {:.2} grid {:.2} {:.2}\n",
+                    p.name,
+                    r.surface,
+                    exact[0],
+                    exact[1],
+                    tint(h)[0],
+                    tint(h)[1],
+                    drawn[0],
+                    drawn[1]
+                );
+            }
             let h = lum((h * mean).to_array()) / r.flat;
             let got = lum((s.xyz() * mean).to_array()) / r.flat;
             let want = lum(r.rgb) / r.flat;

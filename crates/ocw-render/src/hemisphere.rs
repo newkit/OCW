@@ -30,7 +30,8 @@
 //! does the same ([`Hemisphere::factor_free`]), with the same values in the
 //! globals every view binds ([`scene_globals`]): no material, binding,
 //! pipeline or draw call more, and a rider in the workshop, whose camera has
-//! an ambient light of its own, keeps the workshop's light.
+//! an ambient light of its own, keeps the workshop's light. What is on the
+//! road under them is the road, not the land's mean ([`road`]).
 //!
 //! [`Sources`] is the one place the sky's and the ground's light come in.
 //! Near the rider the light grid ([`crate::light_grid`]) takes its place,
@@ -38,21 +39,26 @@
 //!
 //! `light.hemisphere off` is the flat light of before, for comparisons.
 
+pub mod road;
+
 use std::f32::consts::PI;
 
 use bevy::prelude::*;
 use bevy::render::globals::{SCENE_GLOBALS, SceneGlobals};
 use ocw_sky::season::Ramp;
+use ocw_world::Surface;
 use ocw_world::light::columns::GroundKind;
 use ocw_world::light::weather::{SurfaceWeather, linear};
 use ocw_world::looks::ground_map::SatelliteMap;
 use ocw_world::package::{Tile, WorldPackage};
+use ocw_world::road_surface::RoadSurface;
 
 use crate::RideView;
 use crate::light_grid::{GridLight, LightGridUniform, VECTORS};
 use crate::terrain_shadow::{ShadowWindow, TerrainShadowMap};
 use crate::tunnel_lamps;
 use crate::world_globals::WorldGlobals;
+use road::RoadBelow;
 
 /// How much of the twilight's blue the day's clear sky has: the light of
 /// the whole sky, the bright haze at the horizon and round the sun with it,
@@ -110,10 +116,11 @@ pub struct Ground {
 }
 
 impl Default for Ground {
-    /// A meadow, where no colour is known (a route without a world).
+    /// Where no colour is known (a route without a world): the grass drawn
+    /// there.
     fn default() -> Self {
         Self {
-            albedo: Vec3::from(linear([102, 148, 69])),
+            albedo: Vec3::from(crate::terrain::grass()),
             trees: 0.0,
         }
     }
@@ -148,13 +155,22 @@ impl Hemisphere {
         if s.flat.min_element() < 1e-9 {
             return Self::default();
         }
-        let trees = g.trees.clamp(0.0, 1.0);
-        let from_sky = g.albedo * s.sky * (1.0 - TREES_TAKE_SKY * trees);
+        let (ground, sun) = Self::sent_up(s, g);
         Self {
             sky: s.sky.max(s.floor) / s.flat,
-            ground: from_sky.max(s.floor) / s.flat,
-            sun: g.albedo * s.sun * (1.0 - TREES_TAKE_SUN * trees) / s.flat,
+            ground,
+            sun,
         }
+    }
+
+    /// What ground of `g` sends back of the sky and of the sun.
+    fn sent_up(s: &Sources, g: &Ground) -> (Vec3, Vec3) {
+        let trees = g.trees.clamp(0.0, 1.0);
+        let from_sky = g.albedo * s.sky * (1.0 - TREES_TAKE_SKY * trees);
+        (
+            from_sky.max(s.floor) / s.flat,
+            g.albedo * s.sun * (1.0 - TREES_TAKE_SUN * trees) / s.flat,
+        )
     }
 
     /// The factor on the ambient light of a surface with the normal's
@@ -170,6 +186,17 @@ impl Hemisphere {
     /// without [`OWN_SHADE`] (`pbr_ambient::sky_light` in the shader).
     pub fn factor_free(&self, up: f32, sun: f32) -> Vec3 {
         self.lit(up, sun)
+    }
+
+    /// [`Self::factor_free`] at `p` with the normal `n` over `road`.
+    pub fn factor_over(&self, road: &RoadBelow, p: Vec3, n: Vec3, sun: f32) -> Vec3 {
+        let k = road.share(p, n);
+        Self {
+            ground: self.ground.lerp(road.ground, k),
+            sun: self.sun.lerp(road.sun, k),
+            ..*self
+        }
+        .lit(n.y, sun)
     }
 
     fn lit(&self, up: f32, sun: f32) -> Vec3 {
@@ -408,14 +435,72 @@ pub struct HemisphereLight {
     pub sources: Option<Sources>,
     /// The ground as the light has it.
     pub ground: Ground,
+    /// The road under the rider: its place, and its colour and width as the
+    /// light has them (they follow like the ground's).
+    pub road: Option<Road>,
     /// Where it was taken (home metres).
     at: Option<[f64; 2]>,
 }
 
+/// The road under the rider as it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Road {
+    /// A point on its middle line (drawn metres), its direction (x, z).
+    pub at: Vec3,
+    pub dir: Vec2,
+    pub grade: f32,
+    /// Half its width (m); 0: the ride is off the road.
+    pub half_m: f32,
+    /// Its reflectance (linear), with the rain on it.
+    pub albedo: Vec3,
+}
+
+impl Road {
+    /// The road under the local rider, its colours as the renderer draws
+    /// them (`means`: the material library's by [`RoadSurface`]).
+    fn under(
+        view: &RideView,
+        means: Option<&[[f32; 3]]>,
+        weather: &SurfaceWeather,
+    ) -> Option<Self> {
+        let l = view.local()?;
+        let track = view.track(l.id);
+        let d = l.state.distance;
+        let p = track.sample(d);
+        let surface = track.surface_at(d);
+        let library = match surface {
+            Surface::Asphalt => Some(RoadSurface::Asphalt),
+            Surface::Gravel => Some(RoadSurface::Gravel),
+            // Off the road: the land.
+            _ => None,
+        };
+        let colour = library
+            .and_then(|s| means?.get(s as usize).copied())
+            .unwrap_or_else(|| {
+                let c = crate::world::surface_color(surface).to_linear();
+                [c.red, c.green, c.blue]
+            });
+        let colour = ocw_world::light::weather::bytes(colour);
+        let at = crate::to_vec3(p.position);
+        Some(Self {
+            at,
+            dir: Vec2::new(p.direction[0] as f32, p.direction[1] as f32),
+            grade: p.grade as f32,
+            half_m: if library.is_some() {
+                track.road_width_at(d) as f32 / 2.0
+            } else {
+                0.0
+            },
+            albedo: Vec3::from(weather.ground(colour, GroundKind::Road, at.y)),
+        })
+    }
+}
+
 impl HemisphereLight {
-    /// The ground at the rider's place `p` is `now`: follows it by `dt`
-    /// seconds, or takes it at once at the start and after a jump.
-    pub fn follow(&mut self, now: Ground, p: [f64; 2], dt: f32) {
+    /// The ground at the rider's place `p` is `now` (`None`: not known yet)
+    /// and the road there `road`: follows them by `dt` seconds, or takes
+    /// them at once at the start and after a jump.
+    pub fn follow(&mut self, now: Option<Ground>, road: Option<Road>, p: [f64; 2], dt: f32) {
         let near = self
             .at
             .is_some_and(|a| (a[0] - p[0]).hypot(a[1] - p[1]) < JUMP_M);
@@ -424,10 +509,45 @@ impl HemisphereLight {
         } else {
             1.0
         };
-        let g = &mut self.ground;
-        g.albedo = g.albedo.lerp(now.albedo, k);
-        g.trees += (now.trees - g.trees) * k;
-        self.at = Some(p);
+        if let Some(now) = now {
+            let g = &mut self.ground;
+            g.albedo = g.albedo.lerp(now.albedo, k);
+            g.trees += (now.trees - g.trees) * k;
+            self.at = Some(p);
+        }
+        self.road = match (self.road, road) {
+            (Some(was), Some(now)) => Some(Road {
+                half_m: was.half_m + (now.half_m - was.half_m) * k,
+                albedo: was.albedo.lerp(now.albedo, k),
+                ..now
+            }),
+            _ => road,
+        };
+    }
+
+    /// The road below the riders and cars as the shaders get it.
+    pub fn road_now(&self) -> RoadBelow {
+        let (Some(s), Some(r)) = (&self.sources, &self.road) else {
+            return RoadBelow::default();
+        };
+        if self.off || s.flat.min_element() < 1e-9 {
+            return RoadBelow::default();
+        }
+        let (ground, sun) = Hemisphere::sent_up(
+            s,
+            &Ground {
+                albedo: r.albedo,
+                trees: self.ground.trees,
+            },
+        );
+        RoadBelow {
+            at: r.at,
+            dir: r.dir,
+            half_m: r.half_m,
+            grade: r.grade,
+            ground,
+            sun,
+        }
     }
 
     /// What the shaders get.
@@ -448,10 +568,14 @@ pub(crate) fn update(
         (&GroundColours, Option<&PhotoColours>, &Transform),
         Without<crate::tile_swap::IncomingTile>,
     >,
+    world: Option<Res<crate::package::PackageWorld>>,
+    library: Option<Res<crate::materials::MaterialLibrary>>,
     mut light: ResMut<HemisphereLight>,
     mut globals: ResMut<WorldGlobals>,
 ) {
-    if let Some(p) = view.as_deref().and_then(crate::package::rider_position) {
+    if let Some((view, p)) =
+        (view.as_deref()).and_then(|v| Some((v, crate::package::rider_position(v)?)))
+    {
         let mut mean = Mean::default();
         for (tile, photo, frame) in &tiles {
             let at = Vec3::new(p[0] as f32, 0.0, p[1] as f32);
@@ -466,11 +590,21 @@ pub(crate) fn update(
                 b: globals.season[0].y,
             },
         };
-        if let Some(ground) = mean.ground(&weather) {
-            light
-                .bypass_change_detection()
-                .follow(ground, p, time.delta_secs());
-        }
+        let means = library.as_deref().map(|l| &l.road_means[..]);
+        let road = Road::under(view, means, &weather);
+        // Without a world: the grass drawn there.
+        let ground = mean.ground(&weather).or_else(|| {
+            let g = Ground::default();
+            let c = ocw_world::light::weather::bytes(g.albedo.to_array());
+            let y = road.map_or(0.0, |r| r.at.y);
+            world.is_none().then(|| Ground {
+                albedo: Vec3::from(weather.ground(c, GroundKind::Land, y)),
+                ..g
+            })
+        });
+        light
+            .bypass_change_detection()
+            .follow(ground, road, p, time.delta_secs());
     }
     let h = light.now();
     let want = [h.sky, h.ground, h.sun].map(|v| v.extend(0.0));
@@ -485,6 +619,9 @@ pub const GRID_AT: usize = 32;
 
 /// Where the tunnels' lamp-lit pieces begin ([`crate::tunnel_lamps`]).
 pub const LAMPS_AT: usize = GRID_AT + VECTORS;
+
+/// Where the road under the riders begins ([`road::RoadBelow`]).
+pub const ROAD_AT: usize = LAMPS_AT + tunnel_lamps::VECTORS;
 
 /// What of the light riders, vehicles and other free things get
 /// (`globals.scene[0].w`).
@@ -503,17 +640,20 @@ pub enum FreeLight {
 /// shadow around the rider ([`ShadowWindow`]: its first node's x, z, 1 / the
 /// cell, 1 on), then its nodes, two in a vector. From [`GRID_AT`] on the
 /// light grid ([`LightGridUniform`]), which the world's own materials read
-/// there too, and then the lamp-lit tunnels ([`crate::tunnel_lamps`]).
+/// there too, then the lamp-lit tunnels ([`crate::tunnel_lamps`]) and the
+/// road under the riders ([`RoadBelow`]).
 pub fn scene_globals(
     world: &WorldGlobals,
     shadow: Option<&ShadowWindow>,
     grid: &LightGridUniform,
     lamps: &[Vec4; tunnel_lamps::VECTORS],
+    road: &RoadBelow,
     free: FreeLight,
 ) -> SceneGlobals {
     let mut out = [Vec4::ZERO; SCENE_GLOBALS];
     out[GRID_AT..GRID_AT + VECTORS].copy_from_slice(&grid.vectors());
     out[LAMPS_AT..LAMPS_AT + lamps.len()].copy_from_slice(lamps);
+    out[ROAD_AT..ROAD_AT + road::VECTORS].copy_from_slice(&road.vectors());
     out[0] = world.sky_light.truncate().extend(free as u8 as f32);
     out[1] = world.ground_light;
     out[2] = world.ground_sun;
@@ -560,7 +700,14 @@ pub(crate) fn share(
         }
         _ => [Vec4::ZERO; tunnel_lamps::VECTORS],
     };
-    scene.set_if_neq(scene_globals(&world, window.as_ref(), &grid, &lamps, free));
+    scene.set_if_neq(scene_globals(
+        &world,
+        window.as_ref(),
+        &grid,
+        &lamps,
+        &light.road_now(),
+        free,
+    ));
 }
 
 /// The module of Bevy's ambient light.
@@ -606,8 +753,22 @@ pub(crate) fn register(app: &mut App) {
             }
             let (h, g) = (light.now(), light.ground);
             let rgb = |c: Vec3| format!("{:.2} {:.2} {:.2}", c.x, c.y, c.z);
+            // A rider's face and chin on the road.
+            let below = light.road_now();
+            let chin = below.at + Vec3::Y * 1.5;
+            let ahead = Vec3::new(below.dir.x, 0.0, below.dir.y);
+            let over = |n: Vec3| rgb(h.factor_over(&below, chin, n, 1.0));
+            let road = light.road.map_or("no road".into(), |r| {
+                format!(
+                    "road {} (linear), {:.1} m wide: a rider's face {}, chin {}",
+                    rgb(r.albedo),
+                    2.0 * r.half_m,
+                    over(ahead),
+                    over(Vec3::NEG_Y)
+                )
+            });
             Ok(format!(
-                "hemisphere light {}: facing up {}, sideways {}, down {} of the flat light; ground {} (linear), {:.0} % under trees",
+                "hemisphere light {}: facing up {}, sideways {}, down {} of the flat light; ground {} (linear), {:.0} % under trees; {road}",
                 match (light.off, light.world_only) {
                     (true, _) => "off",
                     (_, true) => "on for the world only",

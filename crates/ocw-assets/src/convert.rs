@@ -334,18 +334,74 @@ pub fn stored_normals(p: &Plane) -> Vec<u8> {
         .collect()
 }
 
-/// Albedo + roughness → the family's sRGB texture with mips.
-pub fn encode_albedo(plane: &Plane, id: &str, family: Family) -> Result<Texture, String> {
+fn albedo_metadata(plane: &Plane, id: &str) -> Vec<(String, String)> {
     assert_eq!(plane.channels, 4);
     let mean = [plane.mean(0), plane.mean(1), plane.mean(2)];
-    let metadata = vec![
+    vec![
         (META_ID.into(), id.into()),
         (
             META_MEAN.into(),
             format!("{:.5} {:.5} {:.5}", mean[0], mean[1], mean[2]),
         ),
-    ];
+    ]
+}
+
+/// Albedo + roughness → the family's sRGB texture with mips.
+pub fn encode_albedo(plane: &Plane, id: &str, family: Family) -> Result<Texture, String> {
+    let metadata = albedo_metadata(plane, id);
     encode_chain(plane, family.albedo(), metadata, |_| {}, stored_albedo)
+}
+
+/// [`encode_albedo`] with the relief of `normals` (unit, as large as
+/// `plane`) in the smaller levels' roughness ([`rough_levels`]).
+pub fn encode_albedo_with_relief(
+    plane: &Plane,
+    normals: &Plane,
+    id: &str,
+    family: Family,
+) -> Result<Texture, String> {
+    let metadata = albedo_metadata(plane, id);
+    encode_levels(
+        &rough_levels(plane, normals),
+        family.albedo(),
+        metadata,
+        stored_albedo,
+    )
+}
+
+/// The levels of `plane` (albedo and roughness), where the relief a level
+/// no longer shows is in its roughness. The normals of the smaller levels
+/// get flat (their bumps average out), and with the blades' or grains' own
+/// roughness a whole slope would shine like one wet blade. A bumpy surface
+/// from afar is a flat, rougher one: the bumps' normals scatter about the
+/// mean by a von Mises–Fisher lobe of the concentration κ that the length r
+/// of their mean tells (κ = (3r − r³) / (1 − r²)), which widens the
+/// highlight's α² (roughness⁴) by 2 / κ. The first level stays the picture's.
+pub fn rough_levels(plane: &Plane, normals: &Plane) -> Vec<Plane> {
+    assert_eq!((plane.channels, normals.channels), (4, 3));
+    assert_eq!(
+        (plane.width, plane.height),
+        (normals.width, normals.height),
+        "the pictures of one material"
+    );
+    let mut out = vec![plane.clone()];
+    // The means: not of unit length, and of the highlight's width.
+    let mut mean = normals.clone();
+    let mut wide = plane.clone();
+    wide.data
+        .chunks_mut(4)
+        .for_each(|t| t[3] = t[3].clamp(0.0, 1.0).powi(4));
+    for _ in 1..full_chain(plane.width, plane.height) {
+        (mean, wide) = (mean.half(), wide.half());
+        let mut level = wide.clone();
+        for (t, n) in level.data.chunks_mut(4).zip(mean.data.chunks(3)) {
+            let r = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().min(1.0);
+            let spread = 2.0 * (1.0 - r * r) / (3.0 * r - r * r * r).max(1e-6);
+            t[3] = (t[3] + spread).clamp(0.0, 1.0).powf(0.25);
+        }
+        out.push(level);
+    }
+    out
 }
 
 /// Unit normals → the family's x, y texture with mips (renormalised per
@@ -623,6 +679,70 @@ mod tests {
         // The smallest levels are flat: the bumps average out.
         let last = decode_level(&nt, nt.levels.len() - 1);
         assert!((i32::from(last[0]) - 128).abs() < 12);
+    }
+
+    /// A field of glossy blades standing every way is a dull field from
+    /// afar: the smaller levels' highlight is the mean of the blades', where
+    /// the blades' own roughness gave a flat, wet-looking sheet (spec 4.6:
+    /// a dry slope on Tenerife shone like a mirror).
+    #[test]
+    fn bumps_too_small_to_see_make_the_ground_rough() {
+        let size = 64u32;
+        let gloss = 0.26f32;
+        let mut colour = Plane::new(size, size, 4);
+        let mut bumps = Plane::new(size, size, 3);
+        // Normal-distributed slopes (Box – Muller over a small generator).
+        let mut seed = 7u64;
+        let mut unit = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 33) as f32 + 1.0) / (1u64 << 31) as f32
+        };
+        for y in 0..size {
+            for x in 0..size {
+                colour.set(x, y, 3, gloss);
+                let r = 0.28 * (-2.0 * unit().ln()).sqrt();
+                let turn = unit() * std::f32::consts::TAU;
+                let (a, b) = (r * turn.cos(), r * turn.sin());
+                let k = 1.0 / (1.0 + a * a + b * b).sqrt();
+                for (c, v) in [a * k, b * k, k].into_iter().enumerate() {
+                    bumps.set(x, y, c, v);
+                }
+            }
+        }
+        // The highlight (GGX) of a surface that leans by the cosine `c`.
+        let shine = |c: f32, rough: f32| {
+            let a2 = rough.powi(4);
+            a2 / (std::f32::consts::PI * (c * c * (a2 - 1.0) + 1.0).powi(2))
+        };
+        let levels = rough_levels(&colour, &bumps);
+        assert_eq!(levels.len(), full_chain(size, size) as usize);
+        assert_eq!(levels[0], colour, "close by: the blades' own");
+        let far = levels.last().unwrap().at(0, 0, 3);
+        assert!((0.57..0.66).contains(&far), "{far}");
+        for lean in [0.0f32, 10.0, 20.0, 30.0] {
+            let h = [lean.to_radians().sin(), 0.0, lean.to_radians().cos()];
+            let exact = (bumps.data.chunks(3))
+                .map(|n| shine((n[0] * h[0] + n[2] * h[2]).max(0.0), gloss))
+                .sum::<f32>()
+                / (size * size) as f32;
+            let drawn = shine(h[2], far);
+            assert!(
+                (0.65..1.5).contains(&(drawn / exact)),
+                "{lean}: {drawn} {exact}"
+            );
+            if lean == 0.0 {
+                assert!(shine(1.0, gloss) > 20.0 * exact, "the wet sheet of before");
+            }
+        }
+        // It only grows with the distance, and a flat picture keeps its own.
+        for l in levels.windows(2) {
+            assert!(l[1].mean(3) >= l[0].mean(3) - 1e-3);
+        }
+        let mut flat = Plane::new(size, size, 3);
+        flat.data.chunks_mut(3).for_each(|n| n[2] = 1.0);
+        for l in rough_levels(&colour, &flat) {
+            assert!((l.mean(3) - gloss).abs() < 1e-3);
+        }
     }
 
     #[test]

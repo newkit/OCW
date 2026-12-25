@@ -191,6 +191,20 @@ impl Pictures {
     }
 }
 
+/// The albedo and roughness texture of `m` from its pictures.
+pub fn encode_colour(
+    m: &Material,
+    colour: &Plane,
+    normals: &Plane,
+    family: crate::web_set::Family,
+) -> Result<crate::ktx2::Texture, String> {
+    if m.relief_in_roughness() {
+        convert::encode_albedo_with_relief(colour, normals, &m.id, family)
+    } else {
+        convert::encode_albedo(colour, &m.id, family)
+    }
+}
+
 /// Decodes the checked source files into the converter's input.
 pub fn source_maps(files: &[(&'static str, Vec<u8>)]) -> Result<SourceMaps, String> {
     let get = |role: &str| files.iter().find(|(r, _)| *r == role).map(|(_, b)| b);
@@ -329,7 +343,7 @@ pub fn fetch(
         }
         let (colour, normals) = Pictures::of(m, cache, &mut report)?.at(convert::SIZE)?;
         let bc = crate::web_set::Family::Bc;
-        let albedo = convert::encode_albedo(&colour, &m.id, bc)?;
+        let albedo = encode_colour(m, &colour, &normals, bc)?;
         let normal = convert::encode_normal(&normals, &m.id, bc)?;
         check_mean(&m.id, m.mean, crate::materials::mean_of(&albedo))?;
         write_atomic(&out.join(m.albedo_file()), &crate::ktx2::write(&albedo)?)?;

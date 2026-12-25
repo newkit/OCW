@@ -123,10 +123,14 @@ def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | N
     """One scene of the scene harness (render_scenes.py's keys)."""
     rd = data["render"]
     window = (video or {}).get("window", rd.get("window", "1920x1080"))
+    # A streamed world, or a built-in test route (`route`), which has none.
     # `start`: metres of the world; `start_at`: degrees.
-    place = ["--start-at", region["start_at"]] if "start_at" in region else ["--start", region["start"]]
-    args = list(rd.get("args", [])) + ["--world", region["world"], "--free-ride", *place,
-                                       "--window", window]
+    if "route" in region:
+        where = ["--route", region["route"]]
+    else:
+        place = ["--start-at", region["start_at"]] if "start_at" in region else ["--start", region["start"]]
+        where = ["--world", region["world"], "--free-ride", *place]
+    args = list(rd.get("args", [])) + where + ["--window", window]
     if video:
         # The ride: the video's power instead of 0 W.
         i = args.index("--power") if "--power" in args else -1

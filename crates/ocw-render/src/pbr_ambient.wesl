@@ -61,6 +61,45 @@ fn sun_past_mountains(p: vec3<f32>) -> f32 {
     return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);
 }
 
+// The road under the rider in `globals.scene` (`hemisphere::road::RoadBelow`):
+// its light and half its width; the sun's on it and its grade; a point on its
+// middle line; its direction.
+const ROAD: u32 = 60u;
+// `hemisphere::road::{ALONG_M, LEAST_M}`.
+const ROAD_NEAR_M: f32 = 30.0;
+const ROAD_FAR_M: f32 = 60.0;
+const ROAD_LEAST_M: f32 = 0.05;
+const ROAD_PI: f32 = 3.14159265;
+
+// How much of the light from below is the road's (`RoadBelow::share`).
+fn road_share(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let half_m = globals.scene[ROAD].w;
+    if half_m <= 0.0 {
+        return 0.0;
+    }
+    let dir = globals.scene[ROAD + 3u].xy;
+    let right = vec2<f32>(-dir.y, dir.x);
+    let o = globals.scene[ROAD + 2u].xyz;
+    let d = p.xz - o.xz;
+    let along = dot(d, dir);
+    let side = dot(d, right);
+    let h = max(p.y - o.y - along * globals.scene[ROAD + 1u].w, ROAD_LEAST_M);
+    let edge = vec2<f32>(half_m - side, half_m + side);
+    let sines = edge / sqrt(edge * edge + h * h);
+    let across = dot(n.xz, right);
+    let ahead = dot(n.xz, dir);
+    let down = 0.5 * (sines.x + sines.y);
+    let facing = select(edge.yx, edge, across >= 0.0);
+    let ends = max(vec2<f32>(-facing.y, facing.x), vec2<f32>(0.0));
+    let cosines = h / sqrt(ends * ends + h * h);
+    let beside = cosines.x - cosines.y;
+    let angles = atan(edge / h);
+    let ahead_of = (angles.x + angles.y) / ROAD_PI;
+    let below = max(-n.y, 0.0);
+    let share = down * below * below + beside * across * across + ahead_of * ahead * ahead;
+    return clamp(share * (1.0 - smoothstep(ROAD_NEAR_M, ROAD_FAR_M, abs(along))), 0.0, 1.0);
+}
+
 @if(APP_VIEW_TEXTURE) {
 // The lamp-lit pieces of the tunnels around the rider in `globals.scene`
 // (`tunnel_lamps::vectors`): how many, then the two ends of each and how
@@ -97,7 +136,10 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     if has_sky_light || globals.scene[0].w < 0.5 || lights.ambient_color.a > 0.0 {
         return vec3<f32>(1.0);
     }
-    let below = globals.scene[1].rgb + globals.scene[2].rgb * sun_past_mountains(p);
+    // What is under a rider or a car is the road, not the land's mean.
+    let road = road_share(p, n);
+    let below = mix(globals.scene[1].rgb, globals.scene[ROAD].rgb, road)
+        + mix(globals.scene[2].rgb, globals.scene[ROAD + 1u].rgb, road) * sun_past_mountains(p);
     var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
 @if(APP_VIEW_TEXTURE) {
     // At the point itself: small things stand in the light, no wall of

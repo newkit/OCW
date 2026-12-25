@@ -19,9 +19,19 @@ const NEAR_MARGIN_M: f64 = 125.0;
 /// Half-size of the far ring (fog hides the edge).
 const FAR_HALF_SIZE_M: f64 = 6000.0;
 
-/// sRGB colours; vertex colours are linear, see [`linear`].
-const GRASS: [f32; 3] = [0.33, 0.52, 0.25];
-const SHOULDER: [f32; 3] = [0.47, 0.55, 0.3];
+/// sRGB colours; vertex colours are linear, see [`linear`]. Measured ones
+/// (they stand in no material library that could correct them, spec 4.6
+/// *Base colours*): grass is the foliage patch of the ColorChecker chart
+/// (87, 108, 67: a tenth of the red light, 15 % of the green), the verge
+/// drier. A brighter, purer green would light everything over it green
+/// ([`crate::hemisphere`]).
+const GRASS: [f32; 3] = [0.341, 0.424, 0.263];
+const SHOULDER: [f32; 3] = [0.43, 0.44, 0.29];
+
+/// The grass's reflectance (linear), for the light it sends back.
+pub fn grass() -> [f32; 3] {
+    linear(GRASS)
+}
 
 /// Bevy interprets vertex colours as linear RGB.
 fn linear(srgb: [f32; 3]) -> [f32; 3] {
