@@ -484,6 +484,28 @@ class UiTest:
             self.pump(0.03)
         self.pump(0.15)
 
+    def swipe(self, dx, dy, times=1, ctrl=False):
+        """A touchpad's scrolling as the page gets it: `WheelEvent`s on the
+        canvas with `wheelDelta` = -3 x the pixels (an event injected over
+        the DevTools protocol cannot say it, see `injected_wheel`)."""
+        for _ in range(times):
+            self.cdp.eval("document.getElementById('ocw-canvas').dispatchEvent(new WheelEvent('wheel', {"
+                          "bubbles: true, cancelable: true, clientX: 640, clientY: 300, deltaMode: 0, "
+                          f"deltaX: {dx}, deltaY: {dy}, wheelDeltaX: {-3 * dx}, wheelDeltaY: {-3 * dy}, "
+                          f"ctrlKey: {'true' if ctrl else 'false'}}}))")
+            self.pump(0.03)
+        self.pump(0.15)
+
+    def injected_wheel(self):
+        """What the page reads from a small scroll injected over the DevTools
+        protocol and from `swipe`: [deltaX, deltaY, wheelDeltaX, wheelDeltaY,
+        ctrlKey] each, for the log."""
+        self.cdp.eval("window.__wheels = []; window.addEventListener('wheel', e => window.__wheels.push("
+                      "[e.deltaX, e.deltaY, e.wheelDeltaX, e.wheelDeltaY, e.ctrlKey]), true); 0")
+        self.wheel(-9, 4)
+        self.swipe(-9, 4)
+        return self.cdp.eval("JSON.stringify(window.__wheels)")
+
     def touchpad_part(self):
         """Looking around with a touchpad (spec §14 Phase 13B *Touchpad*):
         two fingers turn the view, also with a flight key held; a pinch and a
@@ -491,8 +513,10 @@ class UiTest:
         def turned(a, b):
             d = (b.get("yaw") or 0) - (a.get("yaw") or 0)
             return (d + math.pi) % (2 * math.pi) - math.pi, (b.get("pitch") or 0) - (a.get("pitch") or 0)
+        print("wheel events, injected and from swipe:", self.injected_wheel(), flush=True)
+        self.pump(0.5)
         a = self.god()
-        self.wheel(-9, 4, times=10)
+        self.swipe(-9, 4, times=10)
         b = self.god()
         yaw, pitch = turned(a, b)
         self.check("unicorn: two fingers on a touchpad turn the view (right and up)",
@@ -501,7 +525,7 @@ class UiTest:
         self.shot("unicorn-touchpad-look")
         a = self.god()
         self.key_event("keyDown", "Shift")
-        self.wheel(9, 0, times=10)
+        self.swipe(9, 0, times=10)
         b = self.god()
         self.key_event("keyUp", "Shift")
         self.check("unicorn: … also while a flight key is held", turned(a, b)[0] > 0.2, turned(a, b))
@@ -510,13 +534,13 @@ class UiTest:
         b = self.god()
         self.check("unicorn: a wheel's notch changes the speed", (b.get("scale") or 0) > (a.get("scale") or 9),
                    (a.get("scale"), b.get("scale")))
-        self.wheel(0, 12, times=8, ctrl=True)
+        self.swipe(0, 12, times=8, ctrl=True)
         c = self.god()
         self.check("unicorn: a pinch changes the speed", (c.get("scale") or 9) < (b.get("scale") or 0),
                    (b.get("scale"), c.get("scale")))
         self.console("god.touchpad off")
         a = self.god()
-        self.wheel(0, 9, times=4)
+        self.swipe(0, 9, times=4)
         b = self.god()
         self.check("unicorn: touchpad look off: scrolling is the wheel",
                    (b.get("scale") or 9) < (a.get("scale") or 0), (a.get("scale"), b.get("scale")))
