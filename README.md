@@ -3366,6 +3366,7 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `ride.random_start` | on / off (on): random start point (`--random-start`) | next start |
 | `activities.min_duration` | 0 to 120 (5): minutes; a ride shorter than this and than `activities.min_distance` is not saved – its FIT file, written to disk from the start, is deleted at the end ("Short ride – not saved (under 5 min and 1 km)."); 0 keeps every ride (spec 3.2.4a; every ride records, the old `ride.record` is gone) | at once |
 | `activities.min_distance` | 0 to 100000 (1000): metres; see `activities.min_duration` – a ride under both limits is not saved; 0 keeps every ride | at once |
+| `ride.roundabout_exit` | straight / main_road / first / random (straight): the exit of a roundabout you take in a free ride when you press nothing – straight on, the biggest road up to 45° beside straight on, the first exit, or another one each time; an exit you choose and a route come first; Settings → Controls → Bots and riding aids | at once, from the next roundabout |
 | `ride.collisions` | on / off (on): rider collisions – soft bumps and crashes (group rides soft bumps only; in a shared ride the host decides, `ocw-server --collisions`); Settings → Controls | at once |
 | `ride.chaotic_bots` | on / off (off): bots that sometimes make mistakes (late reactions, wheel touches) that can cause crashes; Settings → Controls → Bots and riding aids | at once |
 | `ride.proximity_cue` | on / off (off): a soft bell and a HUD arrow pointing at someone within 1 m beside or 2 m in front or behind (an aid; it never steers); Settings → Controls → Bots and riding aids | at once |
@@ -3808,6 +3809,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `ride.junction` | Free ride: show the next junction's exits (and the route's) |
 | `ride.rejoin` | Route ride: back to the route after leaving it (key J) |
 | `ride.route` | Route ride: name, progress and whether you are on the route |
+| `ride.roundabout_exit straight\|main_road\|first\|random` | The exit of a roundabout when you press nothing (free ride; `set ride.roundabout_exit first` keeps it) |
 | `ride.collisions on\|off` | Collisions (spec §14 Phase 12; `set ride.collisions off` keeps it); the server answers, in shared rides only the host may |
 | `ride.chaotic_bots on\|off` | Bots that sometimes make mistakes |
 | `ride.proximity_cue on\|off` | The proximity cue (bell and HUD arrow) |

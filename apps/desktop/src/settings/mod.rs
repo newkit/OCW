@@ -698,6 +698,7 @@ mod tests {
                 || line.contains("ride.damage")
                 || line.contains("ride.proximity_cue")
                 || line.contains("ride.hit_warning")
+                || line.contains("ride.roundabout_exit")
                 || line.contains("display.camera_shake")
                 // The ride photographer's plugin is not in this test app.
                 || line.contains("photographer.enabled")

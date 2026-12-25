@@ -83,6 +83,8 @@ impl Plugin for ConnectionPlugin {
         if !app.is_plugin_added::<ocw_ui::collisions::CollisionsPlugin>() {
             app.add_plugins((
                 ocw_ui::collisions::CollisionsPlugin,
+                // `ride.roundabout_exit` (spec 2.2.1).
+                ocw_ui::roundabout::RoundaboutPlugin,
                 ocw_ui::events::EventsPlugin,
                 // The rider status signs (spec §2.6).
                 ocw_ui::status::StatusPlugin,
@@ -185,6 +187,7 @@ pub fn rider_hello(world: &mut World) -> Vec<u8> {
         .with_parts(&parts)
         .with_damage(damage);
     client.set_access_token(crate::account::access_token(world));
+    client.set_roundabout_exit(ocw_ui::roundabout::exit_at_start(world));
     ocw_client::join::probe_hello(&client.hello())
 }
 
@@ -266,6 +269,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             .and_then(|i| i.grid.clone()),
     );
     client.set_hit_warning(rules.hit_warning);
+    client.set_roundabout_exit(ocw_ui::roundabout::exit_at_start(world));
     let start_m = match &course {
         Course::Route(route) => crate::start_point(&args, route),
         Course::FreeRide { .. } | Course::RouteRide { .. } => 0.0,

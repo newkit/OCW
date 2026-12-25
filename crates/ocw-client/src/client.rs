@@ -21,6 +21,7 @@ use ocw_protocol::{PROTOCOL_VERSION, client_message, decode_server, dequantize, 
 use ocw_render::{ExitView, JunctionView, RiderView};
 use ocw_sim::freeride::{self, TurnChoice, UTURN_INTERVAL_S};
 use ocw_sim::{Predictor, RiderState, SnapshotBuffer};
+use ocw_world::network::ring::{RingExit, RingRule};
 use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, Track, TurnReason};
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
@@ -385,6 +386,15 @@ pub struct ClientCore {
     /// server did not put the rider there, with when it said so.
     starts_at_place: bool,
     start_at: Option<(f64, f64)>,
+    /// Which exit of a roundabout the rider takes with no key pressed
+    /// (`ride.roundabout_exit`, spec 2.2.1 *Off the roundabout*), whether
+    /// the server lets each rider choose (`Welcome.roundabout_exits`; else
+    /// straight on), whether it was ever changed, and the messages
+    /// about it to send.
+    ring_exit: RingExit,
+    ring_offered: bool,
+    ring_changed: bool,
+    ring_out: std::collections::VecDeque<Vec<u8>>,
     place_note: Option<(String, f64)>,
     /// The `WorldRequest`s sent that the server has neither refused nor
     /// answered with a switch (a second one while it loads is refused by
@@ -587,6 +597,10 @@ impl ClientCore {
             ride_restart: false,
             starts_at_place: false,
             start_at: None,
+            ring_exit: RingExit::default(),
+            ring_offered: false,
+            ring_changed: false,
+            ring_out: Default::default(),
             place_note: None,
             worlds_asked: 0,
             restarts: BTreeMap::new(),
@@ -916,6 +930,7 @@ impl ClientCore {
                 .start_at
                 .map(|(lat_deg, lon_deg)| v1::PlaceOnEarth { lat_deg, lon_deg }),
             rides_earth: true,
+            roundabout_exit: ocw_protocol::roundabout_to_wire(self.ring_exit),
         })))
     }
 
@@ -930,6 +945,60 @@ impl ClientCore {
     /// none: at the ride's start.
     pub fn set_start_at(&mut self, place: Option<(f64, f64)>) {
         self.start_at = place;
+    }
+
+    /// The rider's setting `ride.roundabout_exit` (spec 2.2.1 *Off the
+    /// roundabout*): which exit they take with no key pressed. Before the
+    /// hello it goes with it; during a ride it holds from the next
+    /// roundabout on, for the server too ([`Self::roundabout_message`]).
+    pub fn set_roundabout_exit(&mut self, exit: RingExit) {
+        if self.ring_exit == exit {
+            return;
+        }
+        self.ring_exit = exit;
+        // Said again with the next new path: a hello on its way may still
+        // have the old one.
+        self.ring_changed = true;
+        if !self.ring_offered || self.rider_id.is_none() {
+            return;
+        }
+        let rule = self.ring_rule();
+        let Some(own) = self.free.as_mut().and_then(|f| f.own.as_mut()) else {
+            // Sent with the path that is on its way.
+            return;
+        };
+        // The junction the path ends at is not decided yet.
+        let from = own.next_index() - 1;
+        Arc::make_mut(own).set_ring_rule(rule, from);
+        self.tell_roundabout_exit(from);
+    }
+
+    /// The rider's setting for roundabouts.
+    pub fn roundabout_exit(&self) -> RingExit {
+        self.ring_exit
+    }
+
+    /// The next message about the setting for roundabouts to send, if any
+    /// (asked every frame).
+    pub fn roundabout_message(&mut self) -> Option<Vec<u8>> {
+        self.ring_out.pop_front()
+    }
+
+    fn tell_roundabout_exit(&mut self, from_step: u64) {
+        self.ring_out
+            .push_back(encode(&ocw_protocol::roundabout_choice(
+                self.ring_exit,
+                from_step,
+            )));
+    }
+
+    /// The rule the server takes this rider off a roundabout by: straight
+    /// on from an older server, whatever the setting says.
+    fn ring_rule(&self) -> RingRule {
+        match (self.ring_offered, self.rider_id) {
+            (true, Some(id)) => RingRule::of_rider(self.ring_exit, self.traffic.air_seed(), id.0),
+            _ => RingRule::default(),
+        }
     }
 
     /// The room the hello names (none: `main`).
@@ -1306,6 +1375,10 @@ impl ClientCore {
                 self.dev_commands = w.dev_commands;
                 self.ride_restart = w.ride_restart;
                 self.starts_at_place = w.starts_at_place;
+                // The hello told it the setting (a change since then goes
+                // with the first path).
+                self.ring_offered = w.roundabout_exits;
+                self.ring_out.clear();
                 // A rejoin (spec 6.2) keeps the rider and its restarts on the
                 // server: the count seen before the drop stays, so its first
                 // snapshot is no restart. Otherwise the own ride has not
@@ -1664,6 +1737,7 @@ impl ClientCore {
     /// correction of the own prediction (spec §6.5).
     fn on_path(&mut self, u: &v1::PathUpdate) {
         let own_id = self.rider_id;
+        let ring_rule = self.ring_rule();
         let Some(fr) = &mut self.free else { return };
         let Ok(segments) = ocw_protocol::path_segments(u, &fr.net) else {
             self.stats.malformed += 1;
@@ -1725,7 +1799,15 @@ impl ClientCore {
                 u.first_index,
             )
             .ok()
-            .map(|p| Arc::new(p.with_plan_after(plan.clone(), seed)))
+            .map(|p| {
+                let p = p.with_plan_after(plan.clone(), seed);
+                // Others' exits only come from the server.
+                Arc::new(if Some(rider) == own_id {
+                    p.with_ring_rule(ring_rule)
+                } else {
+                    p
+                })
+            })
         };
         // The own path before (spec 6.2.1 P3: a swap is blended) and the
         // junction it ended at (the server may lock it first).
@@ -1794,6 +1876,15 @@ impl ClientCore {
             } else {
                 fr.others.insert(rider, p);
             }
+        }
+        // A new path counts its steps anew: from which one the setting for
+        // roundabouts holds is said again.
+        if u.reset
+            && Some(rider) == own_id
+            && self.ring_offered
+            && (self.ring_changed || self.ring_exit != RingExit::default())
+        {
+            self.tell_roundabout_exit(u.first_index);
         }
         if let Some((old, new)) = swapped {
             let now = self.clock_s;

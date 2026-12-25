@@ -71,6 +71,9 @@ pub struct SessionConfig {
     pub record: bool,
     /// Autodrive at the start (setting `controls.autodrive`, B6).
     pub autodrive: bool,
+    /// The exit of a roundabout with no key pressed (setting
+    /// `ride.roundabout_exit`, spec 2.2.1).
+    pub roundabout_exit: ocw_world::network::ring::RingExit,
     /// The quality preset for this visit (page option `quality`, B7: a
     /// temporary `display.quality`, not saved).
     pub quality: Option<String>,
@@ -129,6 +132,7 @@ impl Default for SessionConfig {
             ftp_w: ocw_client::workout::DEFAULT_FTP_W,
             record: true,
             autodrive: true,
+            roundabout_exit: Default::default(),
             quality: None,
             xr_quality: None,
             touch: None,
@@ -281,6 +285,7 @@ impl WebSession {
         // Road traffic is desktop only (spec 14 Phase 18 Q9 (b)): a
         // server that sends vehicles anyway is ignored here.
         client.set_road_vehicles_shown(false);
+        client.set_roundabout_exit(config.roundabout_exit);
         if let Some(remote) = &config.remote {
             client.set_access_token(config.access_token.clone());
             client.set_room(config.room.clone());

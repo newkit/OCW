@@ -11,7 +11,7 @@
 //! that is about round ([`RING_ROUNDNESS`]) or that a rider with no input
 //! would ride for ever by the other rules.
 
-use super::{ARRIVAL_HEADING_M, Exit, RoadNetwork, signed_angle, unit};
+use super::{ARRIVAL_HEADING_M, Exit, RoadNetwork, signed_angle, splitmix, unit};
 use crate::graph::{Edge, Oneway, RoadClass, VertexId};
 
 /// The longest way round a ring (m). Less than the path a rider keeps
@@ -40,6 +40,132 @@ const BACK_DEG: f64 = 135.0;
 /// A road that goes on within this angle past a loop beside it is ridden on
 /// (degrees).
 const PAST_DEG: f64 = 30.0;
+/// [`RingExit::MainRoad`]: exits up to this far beside straight across
+/// count (degrees).
+const MAIN_ROAD_DEG: f64 = 45.0;
+/// Most changes of the rule a path remembers ([`RingRules`]).
+const RULES_KEPT: usize = 4;
+
+/// The exit of a roundabout a rider who presses nothing takes: their
+/// setting `ride.roundabout_exit` (spec 2.2.1, *Off the roundabout*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum RingExit {
+    /// The road they came on, else the exit most straight across.
+    #[default]
+    Straight,
+    /// The highest road class among the road they came on and the exits
+    /// up to 45 degrees beside straight across.
+    MainRoad,
+    /// The first exit in riding direction.
+    First,
+    /// Another exit each time, by [`RingRule::seed`].
+    Random,
+}
+
+impl RingExit {
+    pub const ALL: [Self; 4] = [Self::Straight, Self::MainRoad, Self::First, Self::Random];
+
+    /// The setting's value.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Straight => "straight",
+            Self::MainRoad => "main_road",
+            Self::First => "first",
+            Self::Random => "random",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.id() == id)
+    }
+
+    /// The words the menu shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Straight => "straight on",
+            Self::MainRoad => "main road",
+            Self::First => "first exit",
+            Self::Random => "random",
+        }
+    }
+}
+
+/// A rider's [`RingExit`] with the seed their random exits are drawn from
+/// (the same on the server and in the rider's client).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RingRule {
+    pub exit: RingExit,
+    pub seed: u64,
+}
+
+impl RingRule {
+    /// The rule of rider `rider` in a session with `session_seed` (the
+    /// server tells the clients that seed).
+    pub fn of_rider(exit: RingExit, session_seed: u64, rider: u32) -> Self {
+        Self {
+            exit,
+            seed: splitmix(session_seed ^ splitmix(u64::from(rider))),
+        }
+    }
+}
+
+/// The rules a path was ridden by: each from a path step on, the last in
+/// force ahead. The server and the prediction reach a change at different
+/// moments; by the step both use it from the same roundabout on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RingRules(Vec<(u64, RingRule)>);
+
+impl Default for RingRules {
+    fn default() -> Self {
+        Self(vec![(0, RingRule::default())])
+    }
+}
+
+impl RingRules {
+    /// `rule` for the whole path.
+    pub fn new(rule: RingRule) -> Self {
+        Self(vec![(0, rule)])
+    }
+
+    /// `rule` for roundabouts entered from step `from` on.
+    pub fn set(&mut self, rule: RingRule, from: u64) {
+        self.0.retain(|&(s, _)| s < from);
+        if self.0.last().is_some_and(|&(_, r)| r == rule) {
+            return;
+        }
+        self.0.push((from, rule));
+        if self.0.len() > RULES_KEPT {
+            self.0.remove(0);
+        }
+    }
+
+    pub fn latest(&self) -> RingRule {
+        self.0.last().map_or_else(RingRule::default, |r| r.1)
+    }
+
+    /// The rule for a roundabout entered by step `step`.
+    pub fn at(&self, step: u64) -> RingRule {
+        self.0
+            .iter()
+            .rev()
+            .find(|&&(s, _)| s <= step)
+            .or(self.0.first())
+            .map_or_else(RingRule::default, |r| r.1)
+    }
+}
+
+/// How a rider came onto a roundabout and leaves it
+/// ([`RoadNetwork::junction_by`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RingRide {
+    /// The road they came onto the ring by (edge, forward; `None`: they
+    /// started on it, or are not on it yet).
+    pub entry: Option<(usize, bool)>,
+    pub rule: RingRule,
+    /// Which visit this is (the path step they entered by): the random
+    /// exit is another one at the next visit, the same all the way round.
+    pub visit: u64,
+}
 
 /// A roundabout's ring.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +177,8 @@ pub struct Ring {
     pub centre: [f64; 2],
     /// 4πA / L²: 1 a circle ([`RING_ROUNDNESS`]).
     pub roundness: f64,
+    /// Ridden clockwise seen from above (left-hand traffic).
+    pub clockwise: bool,
 }
 
 impl Ring {
@@ -153,7 +281,7 @@ impl RoadNetwork {
                 line.extend(p[1..].iter().rev());
             }
         }
-        let (area, centre) = area_centre(&line)?;
+        let (area, centre, clockwise) = area_centre(&line)?;
         let roundness = 4.0 * std::f64::consts::PI * area / (length_m * length_m);
         let round = by_way && roundness >= RING_ROUNDNESS;
         (round || self.circled(&edges)).then_some(Ring {
@@ -161,6 +289,7 @@ impl RoadNetwork {
             length_m,
             centre,
             roundness,
+            clockwise,
         })
     }
 
@@ -249,17 +378,24 @@ impl RoadNetwork {
     /// here, else of the ring's next road; `None` when no exit goes on
     /// round a ring, or nothing leaves it (the other rules decide).
     ///
-    /// `arrival` is the road ridden to the vertex, `entry` the road the
-    /// rider came onto the ring by (`None`: they started on it). The exit
+    /// `arrival` is the road ridden to the vertex, `ride` how the rider
+    /// came onto the ring and their setting. The exit
     /// is chosen among all the ring's exits, so the same rider gets the
     /// same exit at each of its vertices:
     ///
     /// - The pool first (rules 5 – 8): open before closed, in the built
     ///   world before out of it, not back out the road they came from,
     ///   live before dead ends, roads before paths.
-    /// - Entered by a road: the same road (way or name) going on, else the
-    ///   exit most straight across, seen from the ring's centre.
-    /// - Started on the ring: the first exit of the highest road class.
+    /// - [`RingExit::Straight`], entered by a road: the same road (way or
+    ///   name) going on, else the exit most straight across, seen from the
+    ///   ring's centre. Started on the ring: the first exit of the highest
+    ///   road class.
+    /// - [`RingExit::MainRoad`]: the highest road class among the same road
+    ///   and the exits up to [`MAIN_ROAD_DEG`] beside straight across;
+    ///   without one, and for a start on the ring, as straight on.
+    /// - [`RingExit::First`]: the first of the pool the rider comes to.
+    /// - [`RingExit::Random`]: one of the pool by the rider's seed, the
+    ///   visit and the ring – no clock, so both sides draw the same.
     ///
     /// A rider not on the ring yet whose road goes on past it (a turning
     /// loop, a crescent beside the road) rides on: `None`.
@@ -267,8 +403,10 @@ impl RoadNetwork {
         &self,
         exits: &[Exit],
         arrival: Option<(usize, bool)>,
-        entry: Option<(usize, bool)>,
+        ride: &RingRide,
     ) -> Option<usize> {
+        let entry = ride.entry;
+        let choice = ride.rule.exit;
         let (stay, ring) = exits
             .iter()
             .enumerate()
@@ -279,6 +417,7 @@ impl RoadNetwork {
             other => other,
         };
         let from = entry.map(|(e, f)| (e, self.arm(&ring, e, !f)));
+        let came_forward = entry.is_some_and(|(_, f)| f);
         // On a path or a closed road already (rules 6 and 7): the entry, or
         // for a start on the ring the whole ring – not one piece of it, so
         // every vertex of the ring decides alike.
@@ -308,6 +447,9 @@ impl RoadNetwork {
                     let arm = self.arm(&ring, e, forward);
                     let mut back = arm.returns;
                     let (mut other_road, mut angle, mut class) = (false, 0.0, edge.class);
+                    // Not across the ring's entry: an exit there on the
+                    // side the ring comes from is its last one.
+                    let mut late = false;
                     if let Some((en, came)) = &from {
                         let c = ring.centre;
                         angle = signed_angle(
@@ -328,6 +470,31 @@ impl RoadNetwork {
                         other_road = !same;
                         // The class decides only for a start on the ring.
                         class = RoadClass::Path;
+                        if v == self.end_vertex(*en, came_forward) {
+                            let turn = signed_angle(
+                                self.arriving_direction(*en, came_forward, ARRIVAL_HEADING_M),
+                                self.leaving_direction(e, forward, RING_DIR_M),
+                            );
+                            late = (turn > 0.0) == ring.clockwise;
+                        }
+                    }
+                    let (mut beside, mut main) = (false, RoadClass::Path);
+                    match choice {
+                        RingExit::Straight => late = false,
+                        RingExit::MainRoad => {
+                            late = false;
+                            if from.is_some() {
+                                beside = other_road && angle > MAIN_ROAD_DEG;
+                                if !beside {
+                                    main = edge.class;
+                                }
+                            }
+                        }
+                        // The pool alone decides.
+                        RingExit::First | RingExit::Random => {
+                            (other_road, angle, class) = (false, 0.0, RoadClass::Path);
+                            late &= choice == RingExit::First;
+                        }
                     }
                     let rank = Rank {
                         pool: (
@@ -337,7 +504,10 @@ impl RoadNetwork {
                             edge.dead_end_m.is_some() && forward,
                             edge.class == RoadClass::Path && !on_path,
                         ),
+                        beside,
+                        main,
                         other_road,
+                        late,
                         angle,
                         class,
                     };
@@ -355,13 +525,30 @@ impl RoadNetwork {
             }
         }
         best?;
+        if choice == RingExit::Random {
+            // In the order of their stable ids, whatever vertex asks.
+            let id = |&(e, f): &(usize, bool)| (self.graph.edges[e].id, f);
+            at_best.sort_by_key(id);
+            let ring_id = ring.edges.iter().map(|r| id(r).0.0).min().unwrap_or(0);
+            let r = splitmix(ride.rule.seed ^ splitmix(ride.visit ^ splitmix(ring_id)));
+            at_best = vec![at_best[(r % at_best.len() as u64) as usize]];
+        }
         // Of equal exits (several of the highest class) the first one the
         // rider comes to: the one here, the most straight on.
         let here = exits
             .iter()
             .enumerate()
             .filter(|(_, x)| at_best.contains(&(x.edge, x.forward)))
-            .min_by(|(_, a), (_, b)| a.angle_deg.abs().total_cmp(&b.angle_deg.abs()));
+            .min_by(|(_, a), (_, b)| {
+                // Two at one vertex: the first is the one furthest from the
+                // island.
+                let key = |x: &Exit| match (choice, ring.clockwise) {
+                    (RingExit::First, true) => x.angle_deg,
+                    (RingExit::First, false) => -x.angle_deg,
+                    _ => x.angle_deg.abs(),
+                };
+                key(a).total_cmp(&key(b))
+            });
         Some(here.map_or(stay, |(i, _)| i))
     }
 }
@@ -371,7 +558,13 @@ impl RoadNetwork {
 struct Rank {
     /// Closed, out of the built world, back, dead end, path.
     pool: (bool, bool, bool, bool, bool),
+    /// [`RingExit::MainRoad`]: too far beside straight across, and the
+    /// class of those that are not.
+    beside: bool,
+    main: RoadClass,
     other_road: bool,
+    /// [`RingExit::First`]: comes last although it is at the entry.
+    late: bool,
     angle: f64,
     class: RoadClass,
 }
@@ -380,14 +573,18 @@ impl Rank {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
         self.pool
             .cmp(&o.pool)
+            .then(self.beside.cmp(&o.beside))
+            .then(self.main.cmp(&o.main))
             .then(self.other_road.cmp(&o.other_road))
+            .then(self.late.cmp(&o.late))
             .then(self.angle.total_cmp(&o.angle))
             .then(self.class.cmp(&o.class))
     }
 }
 
-/// The area and centroid of a closed polygon (`None`: no area).
-fn area_centre(p: &[[f64; 2]]) -> Option<(f64, [f64; 2])> {
+/// The area and centroid of a closed polygon and whether it runs clockwise
+/// seen from above (x east, z south; `None`: no area).
+fn area_centre(p: &[[f64; 2]]) -> Option<(f64, [f64; 2], bool)> {
     let o = *p.first()?;
     let (mut a, mut c) = (0.0, [0.0; 2]);
     for i in 0..p.len() {
@@ -403,6 +600,7 @@ fn area_centre(p: &[[f64; 2]]) -> Option<(f64, [f64; 2])> {
         (
             0.5 * a.abs(),
             [o[0] + c[0] / (3.0 * a), o[1] + c[1] / (3.0 * a)],
+            a > 0.0,
         )
     })
 }

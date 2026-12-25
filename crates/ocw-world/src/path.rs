@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use crate::graph::VertexId;
 use crate::graph_route::{RoutePlan, TRACK_WIDTH_M, TrackPart};
-use crate::network::ring::RING_MAX_M;
+use crate::network::ring::{RING_MAX_M, RingRide, RingRule, RingRules};
 use crate::network::{ARRIVAL_HEADING_M, Junction, RoadNetwork, SHARP_DEG, signed_angle, unit};
 use crate::route::{Route, RoutePoint};
 use crate::surface::Surface;
@@ -283,6 +283,8 @@ pub struct RidePath {
     /// Index of `steps[0]` among all steps of this path.
     first_index: u64,
     steps: Vec<Step>,
+    /// The rider's setting for roundabouts ([`RingRule`]).
+    ring_rules: RingRules,
     /// Geometry of the steps kept (distance 0 = `steps[0].start_m`).
     route: Route,
 }
@@ -397,6 +399,7 @@ impl RidePath {
             net,
             first_index,
             steps: vec![step],
+            ring_rules: RingRules::default(),
         };
         for &s in &segments[1..] {
             path.push(s)?;
@@ -422,6 +425,24 @@ impl RidePath {
         )
         .expect("a route starts on an edge or its off-road part")
         .with_plan(Some(plan))
+    }
+
+    /// The same path with the rider's setting for roundabouts (spec 2.2.1
+    /// *Off the roundabout*), in force all the way.
+    pub fn with_ring_rule(mut self, rule: RingRule) -> Self {
+        self.ring_rules = RingRules::new(rule);
+        self
+    }
+
+    /// The rider changed their setting for roundabouts: `rule` holds for
+    /// those they enter by path step `from` or a later one.
+    pub fn set_ring_rule(&mut self, rule: RingRule, from: u64) {
+        self.ring_rules.set(rule, from);
+    }
+
+    /// The setting for roundabouts in force ahead.
+    pub fn ring_rule(&self) -> RingRule {
+        self.ring_rules.latest()
     }
 
     /// The same path following `plan` (or none); whether each step is on
@@ -476,7 +497,8 @@ impl RidePath {
             d,
             self.next_index(),
         )
-        .with_plan_after(self.plan.clone(), self.route_state_before(d));
+        .with_plan_after(self.plan.clone(), self.route_state_before(d))
+        .with_ring_rule(self.ring_rule());
         path.extend(d, &mut |j| j.default);
         Some(path)
     }
@@ -813,10 +835,10 @@ impl RidePath {
             let heading = self
                 .net
                 .arriving_direction(edge, forward, ARRIVAL_HEADING_M);
-            let entry = self.ring_entry(i);
+            let ride = self.ring_ride(i);
             let Some(j) = self
                 .net
-                .junction_entered(v, Some((edge, forward)), heading, entry)
+                .junction_by(v, Some((edge, forward)), heading, &ride)
             else {
                 continue;
             };
@@ -857,27 +879,46 @@ impl RidePath {
         }
     }
 
-    /// The road the rider came onto a roundabout by, where step `i` rides
-    /// its ring (spec 2.2.1 rule 0): (edge, forward). `None` off a ring,
-    /// for a rider who started on it, and once they are more than
-    /// [`RING_MAX_M`] past it (laps of their own choice): the server and
-    /// the prediction, which drop the steps behind the rider at different
-    /// moments ([`KEEP_BEHIND_M`]), both still have the steps up to there.
-    fn ring_entry(&self, i: usize) -> Option<(usize, bool)> {
+    /// How the rider came onto a roundabout, where step `i` rides its ring
+    /// (spec 2.2.1 rule 0), and the setting they leave it by: the one in
+    /// force at the step they entered by, so a change never sends them
+    /// round again. No entry off a ring, for a rider who started on it,
+    /// and once they are more than [`RING_MAX_M`] past it (laps of their
+    /// own choice): the server and the prediction, which drop the steps
+    /// behind the rider at different moments ([`KEEP_BEHIND_M`]), both
+    /// still have the steps up to there.
+    fn ring_ride(&self, i: usize) -> RingRide {
+        let index = |k: usize| self.first_index + k as u64;
+        let ride = |entry, rule_at: u64, visit: u64| RingRide {
+            entry,
+            rule: self.ring_rules.at(rule_at),
+            visit,
+        };
         let ridden = |s: &Step| match s.seg {
             Segment::Edge { edge, .. } => Some((edge, s.forward())),
             _ => None,
         };
-        let (edge, forward) = ridden(&self.steps[i])?;
-        let ring = self.net.ring_of(edge, forward)?;
+        let ring = ridden(&self.steps[i]).and_then(|(e, f)| self.net.ring_of(e, f));
+        let Some(ring) = ring else {
+            return ride(None, index(i), index(i));
+        };
         let end = self.steps[i].end_m();
-        self.steps[..i]
-            .iter()
-            .rev()
-            .take_while(|s| end - s.end_m() <= RING_MAX_M)
-            .map(ridden)
-            .find(|r| r.is_none_or(|(e, f)| !ring.has(e, f)))
-            .flatten()
+        for (k, s) in self.steps[..i].iter().enumerate().rev() {
+            if end - s.end_m() > RING_MAX_M {
+                return ride(None, index(i), u64::MAX);
+            }
+            match ridden(s) {
+                Some((e, f)) if ring.has(e, f) => {}
+                Some(road) => return ride(Some(road), index(k), index(k)),
+                // Turned round on it: a start there.
+                None => return ride(None, index(k + 1), index(k + 1)),
+            }
+        }
+        // The path starts on the ring – or its steps before were dropped.
+        if end - self.begin_m() > RING_MAX_M {
+            return ride(None, index(i), u64::MAX);
+        }
+        ride(None, self.first_index, self.first_index)
     }
 
     /// The junction where the path ends (two or more exits) and its path
@@ -889,10 +930,10 @@ impl RidePath {
         let heading = self
             .net
             .arriving_direction(edge, forward, ARRIVAL_HEADING_M);
-        let entry = self.ring_entry(self.steps.len() - 1);
+        let ride = self.ring_ride(self.steps.len() - 1);
         let mut j = self
             .net
-            .junction_entered(v, Some((edge, forward)), heading, entry)?;
+            .junction_by(v, Some((edge, forward)), heading, &ride)?;
         // Route mode: the route's exit is the default (spec §2.2.1).
         if let Some(Segment::Edge { edge, from_m, to_m }) = self.planned()
             && let Some(i) = j

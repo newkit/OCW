@@ -353,7 +353,11 @@ impl Plugin for WebUiPlugin {
             ocw_ui::weather::WeatherPlugin,
             ocw_ui::timemachine::TimeMachinePlugin,
             ocw_ui::riders_page::RidersPagePlugin,
-            ocw_ui::collisions::CollisionsPlugin,
+            (
+                ocw_ui::collisions::CollisionsPlugin,
+                // `ride.roundabout_exit` (spec 2.2.1).
+                ocw_ui::roundabout::RoundaboutPlugin,
+            ),
             // Aircraft and UFOs (spec 14 Phase 18; road traffic is the
             // desktop's only, Q9).
             ocw_ui::traffic::TrafficPlugin,

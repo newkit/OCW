@@ -598,7 +598,7 @@ impl Session {
         let tick = self.tick;
         let r = self.riders.get_mut(&other).expect("found");
         if let Some(p) = my_path {
-            r.path = Some(p);
+            r.path = Some(p.with_ring_rule(r.ring));
             r.path_reset = true;
             r.path_changed = None;
         }
