@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 11.96 – December 2026
 | Version | Change |
 |---|---|
+| next | **Buildings standing in the roads, measured again before anything is changed: 53 – 62 % are cleared by narrowing the road beside them, 1 – 3 % stand on a road where less than 1 m would be left, 18 – 39 % stand on a junction surface** (4.8.13 *Measured again (v-next)*; stage 2 of 4.8.6 *Rule: nothing obstructs the road*, its measuring part). `world-builder buildings-on-roads` (report only) sorts every building in a road's clear profile into the rule's cases, with how far the road is narrowed, what is left for cars and riders, how much of a house is cut, the canopies by kind, the default widths and the OSM ids. No world build and no picture changes. |
 | 11.96 | **No fence stands in or on another fence any more: a gate opens its fence, wall or hedge and hangs in the opening, and two fences on the same line are one** (decided 2026-12-24 after a picture of Vaduz below the castle; 14 Phase 12, 12B *Rule: no fence in a fence (v11.96)*). A gate mapped as a point of a fence was drawn at the angle of the nearest road, across a fence that ran on through it. Now the line is cut open by the gate's width and the gate closes the gap in the line's direction, also at a bend; on a road, where gates are not shown, the way through stays open. Riders hit what they see: the closed gate stops a rider over its whole width. Done when a world is read, so existing worlds are right without a rebuild; `world-builder fences-check` and `walls-check` refuse a world with one barrier in another. |
 | 11.95 | **Fixed: the race number – and every other field of the jersey designer – can be changed again with a mouse and by touch, and the number can be typed** (reported 2026-12-24: "start numbers cannot be changed"; 14 Phase 4, 4C *Race number (v11.95)*; corrects 4R's step P1). Since v9.78 a click on a row of the designer only selected it, and only the keyboard's and the gamepad's ← / → with Enter / A could change and choose a value: without them nothing could be changed at all, and with them the number moved by one per press. A pointer that crossed another row threw the change away, a finger's first tap on a row was lost, and on a phone the last rows ran out of the panel. Now each row has ‹ › and a √ that chooses the previewed value; a press on the race number opens keys on the screen (0 – 9, none, Del, OK); digits, Backspace and Delete type it on a keyboard; ← / → held run through it. A press still chooses, as decided in 4R. A rider without a profile no longer loses the number at a restart, and a rider made or chosen while the workshop is open can be dressed at once: the workshop took no input for them. |
 | 11.94 | **Start number 13 is worn upside down** (asked 2026-12-24: "rule: if a rider has the startnumber 13 - it's mounted upside down then."; 14 Phase 4, 4C, jersey designer): the paper bib on the back and both hip plates are turned by 180 degrees in their own plane, for every rider with 13; numbers that only contain 13 (113, 130) stay upright |
@@ -6090,7 +6091,7 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 
 #### 4.8.13 Buildings standing in the road (decided 2026-12-10, v9.08; not built yet)
 
-**The situation.** A rider sees houses standing in the carriageway: the walls start inside the asphalt. The measurement (`world-builder buildings-on-roads`, report only, 2026-12-09) found buildings on a drawn road, sidewalk or junction surface in every world: Tenerife 15,817 of 116,479 buildings (13.6 %), Andorra 21 %, Liechtenstein 5.5 %, the Black Forest about 3.5 %. Most are on roads drawn at their class's default width (OSM has no `width`), so the drawn road is wider than the real one; in Andorra 1,551 of 1,597 are ordinary buildings, 46 are raised (`layer>0`), canopies, passages or underground. The user's example: a pizzeria (`layer=1`) standing 1.47 m into a 6.5 m default-width road, with a shed beside it.
+**The situation.** A rider sees houses standing in the carriageway: the walls start inside the asphalt. The first measurement (2026-12-09, report only) found buildings on a drawn road, sidewalk or junction surface in every world: Tenerife 15,817 of 116,479 buildings (13.6 %), Andorra 21 %, Liechtenstein 5.5 %, the Black Forest about 3.5 %. Most are on roads drawn at their class's default width (OSM has no `width`), so the drawn road is wider than the real one; in Andorra 1,551 of 1,597 are ordinary buildings, 46 are raised (`layer>0`), canopies, passages or underground. The user's example: a pizzeria (`layer=1`) standing 1.47 m into a 6.5 m default-width road, with a shed beside it.
 
 **The rule (the user, 2026-12-10):**
 
@@ -6103,6 +6104,37 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 **Order (2026-12-10):** the measurement (`buildings-1m`, report only) ran on the old junction patches, which are drawn too large and made most of the cut-backs on junctions (7 – 24 %); the rule is revisited and built **after the junction fixes are in** (junction heights, W2c places in the rebuilt worlds), measured again on those builds.
 
 **Next step (measure first):** the measurement is run again with the 1 m rule – how many buildings the narrowing clears, how many are cut back and by how much, how often the kerb and sidewalk are dropped – and the canopies are counted by kind and by whether OSM puts them over the road or beside it. The numbers go to the user before the build changes.
+
+**Measured again (v-next).** `world-builder buildings-on-roads --world PKG --pbf OSM --name NAME --out DIR` (report only; `ocw_render::road_rules::clear::buildings`) on the four worlds of 4.8.6 *Rule: nothing obstructs the road*, with the junction places as they are built since W2c. It finds exactly what the sweep of `clear.building` finds, house by house (one house can be several places and the other way round), and measures from the footprint: across the drawn road every 0.5 m with all houses of the stretch together, and the part to cut on a 0.25 m grid. Numbers as median / 90 % / most.
+
+| | Andorra | Liechtenstein | Black Forest box | Tenerife |
+|---|---|---|---|---|
+| Buildings of the world | 7,565 | 17,898 | 19,694 | 116,490 |
+| In a road's clear profile (places) | 1,220 (1,146) | 729 (717) | 127 (132) | 13,932 (11,123) |
+| Cleared by narrowing the road beside them | 642 (53 %) | 434 (60 %) | 79 (62 %) | 7,326 (53 %) |
+| … narrowed by (m) | 0.7 / 1.8 / 3.4 | 0.6 / 1.5 / 3.4 | 0.7 / 1.7 / 3.1 | 0.7 / 1.5 / 4.6 |
+| … carriageway left 1 – 2 m, 2 – 3 m, 3 m or more | 60, 104, 478 | 48, 100, 286 | 10, 13, 56 | 570, 1,015, 5,741 |
+| … road narrowed in all, without the tapers (km) | 5.6 | 2.8 | 0.5 | 59.3 |
+| … on a road with cars: all, of these under 2.75 m left (no car fits) | 548, 64 | 362, 45 | 64, 6 | 6,359, 532 |
+| … a rider's line has to move | 241 | 145 | 36 | 2,067 |
+| … OSM has a sidewalk on that side | 25 | 11 | 7 | 202 |
+| On a road, less than 1 m left: cut back | 19 (2 %) | 5 (1 %) | 4 (3 %) | 185 (1 %) |
+| … area cut, the road narrowed to 1 m first (m²) | 1.2 / 27.5 / 57.8 | 1.2 / 38.6 / 38.6 | 0.4 / 42.2 / 42.2 | 0.7 / 13.6 / 411 |
+| … area cut, the road at its whole width (m²) | 15.4 / 96 / 205 | 18.4 / 136 / 136 | 8.7 / 74 / 74 | 7.2 / 51 / 1,237 |
+| … fits alone, not with the house opposite | 3 | 0 | 0 | 55 |
+| On a junction surface or place: cut back | 371 (30 %) | 156 (21 %) | 23 (18 %) | 5,449 (39 %) |
+| … area cut (m²) | 3.3 / 14.9 / 132 | 1.5 / 10.2 / 90 | 1.2 / 3.0 / 6.9 | 2.9 / 14.6 / 1,333 |
+| … walls moved back (m) | 1.0 / 2.6 / 7.2 | 0.8 / 2.1 / 3.5 | 0.8 / 1.7 / 1.8 | 1.1 / 2.8 / 10.9 |
+| … almost nothing left: left out | 1 | 6 | 0 | 21 |
+| … only on the filling between the roads, on no road's own width | 58 | 41 | 10 | 1,663 |
+| … large or special (churches; public buildings and stations; from 40 m long; from 500 m²) | 7; 3; 72; 31 | 2; 5; 4; 4 | 1; 1; 1; 0 | 55; 24; 1,355; 210 |
+| OSM shows them over the road | 28 | 25 | 10 | 137 |
+| … fuel station canopies, other roofs, passages, building bridges, `layer` over 0 | 10, 2, 5, 2, 9 | 2, 12, 6, 1, 4 | 4, 3, 2, 1, 0 | 47, 43, 24, 1, 22 |
+| … room for posts or walls on both sides of the road | 19 | 21 | 10 | 118 |
+| Walls beside the road, only a doorstep, balcony, roof edge or post in it | 157 | 107 | 9 | 823 |
+| Only in a bridge's or tunnel's profile (4.8.6 stages 4 and 7) | 3 | 2 | 2 | 12 |
+
+What the numbers say: (1) Of the buildings on a road's strip 95 – 99 % are cleared with at least 1 m left, most of them with 3 m or more. (2) On roads with cars 8 – 12 % of these leave less than one lane (2.75 m), nearly all on residential and service roads (6.4 km in the four worlds). (3) 99 % of the buildings on roads stand only on roads without a `width` in OSM. Default widths 1 m smaller would clear 34 – 42 % of the buildings on roads, 2 m smaller 65 – 75 %; half of the cases on residential roads (default 5.0 m) are clear at 3.4 – 3.6 m, on service roads (3.5 m) at 2.1 – 2.5 m, on tertiary roads (6.0 m) at 4.0 – 4.8 m. (4) Most of the cutting is on junction surfaces; 16 – 43 % of the buildings there stand only on the filling between the roads. (5) Canopies and passages are few; 36 – 70 % of them are drawn lower than the road's headroom. No canopy was found at a shop (a shop mapped only as a point is not seen). (6) 52, 10, 4 and 247 more buildings to be cut have a way running through them without a word in OSM about how. (7) A doorstep drawn at a wall beside the road can lie on the road (62, 49, 7 and 740 buildings, posts included). Kerbs and sidewalks are not drawn at present (4.8.10 W2d), so none is dropped today.
 
 #### 4.8.14 Dead ends: realistic turning places (future improvement; planned 2026-12-11, v9.28)
 
