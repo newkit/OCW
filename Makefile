@@ -331,6 +331,12 @@ clippy: ## Lint; warnings are errors (as in CI)
 
 lint: fmt-check clippy ## fmt-check + clippy
 
+# Warnings are errors in the wasm builds of the check, as on GitHub (ci.yml's
+# RUSTFLAGS "-D warnings"; spec 11.2): code only native code uses is unused
+# there and no native check sees it. cargo's build.warnings, not RUSTFLAGS:
+# that would replace .cargo/config.toml's +simd128 and rebuild everything.
+test-wasm test-web-build: export CARGO_BUILD_WARNINGS := deny
+
 test-wasm: ## Check that the core crates (and the server lib) build for wasm32-unknown-unknown (spec §3.5)
 	$(CARGO) check $(WASM_CRATES) --target wasm32-unknown-unknown
 	$(CARGO) check -p ocw-server --lib --target wasm32-unknown-unknown
