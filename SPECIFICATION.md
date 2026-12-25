@@ -12997,7 +12997,8 @@ Total: about **12 – 15 agent days**; a first visible step (road traffic simula
 - **The sheets** take the doors, lamps and edges from the same table (`Vehicle::lines`); window frames are no longer drawn, they are there. All faces but the glass of flat panes are shaded round where they meet at less than 50 degrees; a window of several facets counts as curved.
 - **Steering:** the front wheels do not turn in: the traffic's view has no steering angle.
 - **Budgets:** car and van 3 800 near and 720 in the second level (2 000 and 300 before).
-COSTLINE- **Tests (11.4):** the files are the generator's, valid, within the budgets and plausible in size; every triangle has its face's normal; the simulation knows the wheels; the door gap lies at the pillar and the glass stays clear; curved windows join and flat ones bulge. Pictures: `scripts/vehicle-shots.py --one NAME` on two checkouts.
+- **What it costs** (marge, High, 2560 × 1440, 60 cars and vans in full detail, the most High draws; one run each, 8 rounds with and without vehicles): the vehicles take 0.77 ms of graphics time a frame instead of 0.38 (of 10.2 and 9.8 ms), half a million triangles more, two thirds of them in the shadows, no draw call more, 3 MB more graphics memory. Measured with `traffic.demo jam` (scene `ab-vehicles-dense`, `scripts/perf_ab.py --set vehicles`); the busiest real traffic in Vaduz had about four cars in view.
+- **Tests (11.4):** the files are the generator's, valid, within the budgets and plausible in size; every triangle has its face's normal; the simulation knows the wheels; the door gap lies at the pillar and the glass stays clear; curved windows join and flat ones bulge. Pictures: `scripts/vehicle-shots.py --one NAME` on two checkouts.
 
 #### 18H – Built: T5, network and client (v6.86)
 
