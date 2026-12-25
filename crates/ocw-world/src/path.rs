@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use crate::graph::VertexId;
 use crate::graph_route::{RoutePlan, TRACK_WIDTH_M, TrackPart};
+use crate::network::ring::RING_MAX_M;
 use crate::network::{ARRIVAL_HEADING_M, Junction, RoadNetwork, SHARP_DEG, signed_angle, unit};
 use crate::route::{Route, RoutePoint};
 use crate::surface::Surface;
@@ -799,7 +800,7 @@ impl RidePath {
     /// logged*).
     pub fn junctions_locked(&self) -> Vec<(Junction, f64, usize, (usize, bool))> {
         let mut out = Vec::new();
-        for w in self.steps.windows(2) {
+        for (i, w) in self.steps.windows(2).enumerate() {
             let (a, b) = (&w[0], &w[1]);
             let Some(v) = self.step_end_vertex(a) else {
                 continue;
@@ -812,17 +813,21 @@ impl RidePath {
             let heading = self
                 .net
                 .arriving_direction(edge, forward, ARRIVAL_HEADING_M);
-            let Some(j) = self.net.junction(v, Some((edge, forward)), heading) else {
+            let entry = self.ring_entry(i);
+            let Some(j) = self
+                .net
+                .junction_entered(v, Some((edge, forward)), heading, entry)
+            else {
                 continue;
             };
-            let Some(i) = j
+            let Some(taken) = j
                 .exits
                 .iter()
                 .position(|e| e.edge == next && e.forward == next_forward)
             else {
                 continue;
             };
-            out.push((j, a.end_m(), i, (edge, forward)));
+            out.push((j, a.end_m(), taken, (edge, forward)));
         }
         out
     }
@@ -852,6 +857,29 @@ impl RidePath {
         }
     }
 
+    /// The road the rider came onto a roundabout by, where step `i` rides
+    /// its ring (spec 2.2.1 rule 0): (edge, forward). `None` off a ring,
+    /// for a rider who started on it, and once they are more than
+    /// [`RING_MAX_M`] past it (laps of their own choice): the server and
+    /// the prediction, which drop the steps behind the rider at different
+    /// moments ([`KEEP_BEHIND_M`]), both still have the steps up to there.
+    fn ring_entry(&self, i: usize) -> Option<(usize, bool)> {
+        let ridden = |s: &Step| match s.seg {
+            Segment::Edge { edge, .. } => Some((edge, s.forward())),
+            _ => None,
+        };
+        let (edge, forward) = ridden(&self.steps[i])?;
+        let ring = self.net.ring_of(edge, forward)?;
+        let end = self.steps[i].end_m();
+        self.steps[..i]
+            .iter()
+            .rev()
+            .take_while(|s| end - s.end_m() <= RING_MAX_M)
+            .map(ridden)
+            .find(|r| r.is_none_or(|(e, f)| !ring.has(e, f)))
+            .flatten()
+    }
+
     /// The junction where the path ends (two or more exits) and its path
     /// distance; the next decision (spec §2.2.1: only the next junction is
     /// active).
@@ -861,7 +889,10 @@ impl RidePath {
         let heading = self
             .net
             .arriving_direction(edge, forward, ARRIVAL_HEADING_M);
-        let mut j = self.net.junction(v, Some((edge, forward)), heading)?;
+        let entry = self.ring_entry(self.steps.len() - 1);
+        let mut j = self
+            .net
+            .junction_entered(v, Some((edge, forward)), heading, entry)?;
         // Route mode: the route's exit is the default (spec §2.2.1).
         if let Some(Segment::Edge { edge, from_m, to_m }) = self.planned()
             && let Some(i) = j

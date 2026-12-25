@@ -5493,6 +5493,7 @@ mod tests {
     mod protocol_tests;
     #[cfg(not(target_arch = "wasm32"))]
     mod room_bound_tests;
+    mod roundabout_tests;
     mod smooth_tests;
     mod traffic_tests;
     mod whole_rides;
