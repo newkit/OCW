@@ -2,9 +2,10 @@
 // shader with the road material of each part, the markings and the wear.
 //
 // Vertex data (crate::road_mesh): uv = (across, along) in metres (along
-// the road edge's arc length); uv_b.x = layer + 8 * kind + 64 * extra
-// (kind 0 carriageway, 1 wall, 2 shoulder, 3 kerb, 4 sidewalk, 5 crossing
-// overlay; extra: cycle lanes, track); uv_b.y = the lines code
+// the road edge's arc length; on a verge its place on the ground);
+// uv_b.x = layer + 8 * kind + 64 * extra (kind 0 carriageway, 1 wall,
+// 2 shoulder, 3 kerb, 4 sidewalk, 5 crossing overlay; extra: cycle lanes,
+// track); uv_b.y = the lines code
 // (ocw_world::road_dress::MarkCode) or, on an overlay, its crossing kind +
 // 4 * half; colour = far colour (rgb) and the road's half width over
 // ROAD_HALF_SCALE (alpha; packed in 16 bits, spec 14 Phase 10, 10G);
@@ -1136,12 +1137,14 @@ fn fragment(
     // under it shows; last in the function (no texture sampling after it).
     let fade = clamp((in.uv_b.x - round(in.uv_b.x)) / 0.4, 0.0, 1.0);
     if fade > 0.0 {
-        let q = vec2<f32>(u, v);
+        // A verge has no across: its patches by the ground, its edge as a
+        // verge of middle width.
+        let q = select(vec2<f32>(u, v), terrain_shadow::pattern_xz(wp.xz), kind == 2u);
         // The summed noise clusters round 0.5: spread to about 0 - 1, so
         // the patches give way evenly over the whole fade.
         let raw = vnoise(q * 0.7) * 0.65 + vnoise(q * 2.3 + vec2<f32>(17.0, 3.0)) * 0.35;
         let n = clamp((raw - 0.5) * 2.2 + 0.5, 0.0, 1.0);
-        let edge = clamp(abs(u) / max(half, 0.1), 0.0, 1.5);
+        let edge = select(clamp(abs(u) / max(half, 0.1), 0.0, 1.5), 1.25, kind == 2u);
         if n < fade * 1.15 - 0.1 + 0.45 * edge * fade {
             discard;
         }

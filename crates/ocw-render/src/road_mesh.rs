@@ -7,7 +7,8 @@
 //! Every vertex carries what `road.wesl` needs:
 //! - `uv` = (across, along) in metres: across from the road's centre (+
 //!   right of the strip's direction), along the road edge's arc length
-//!   (dashes, wear and textures run on across tiles);
+//!   (dashes, wear and textures run on across tiles); on a verge its
+//!   place on the ground (spec 4.6 step 6 *Texture in bends*);
 //! - `uv_b.x` = layer + 8 · [`Kind`] + 64 · extra (cycle lanes, track),
 //!   `uv_b.y` = the strip's lines code ([`MarkCode::lines_code`]); an
 //!   overlay's `uv_b.y` is its crossing kind + 4 · half;
@@ -1730,6 +1731,7 @@ fn side_dress_run(
         m.uvs_b[(r3 + i) as usize][1] = mark(i, sh.outer_y - sh.bottom_y);
     }
     let mut coping = None;
+    let verge_from = m.indices.len();
     if ledges.contains(&true) {
         // The top of a wall between two roads is the wall's own.
         let top = m.positions.len() as u32;
@@ -1757,7 +1759,16 @@ fn side_dress_run(
     } else {
         face(m, si_row, r2, false);
     }
+    let verge_to = m.indices.len();
     face(m, r2w, r3, true);
+    // The verge's texture lies on the ground, not along the edge. (Last:
+    // the walls' copies of its rows keep the edge's coordinates.)
+    let origin = ground_origin(tops[0]);
+    for v in (si_row..si_row + nn).chain(r2..r2 + nn) {
+        let v = v as usize;
+        m.uvs[v] = ground_uv(m.positions[v], origin);
+    }
+    lay_steep(m, verge_from..verge_to);
     let ends = [0, n - 1].map(|i| {
         let outer = tops[i] + outs[i] * shoulders[i].width;
         [
@@ -1774,6 +1785,68 @@ fn side_dress_run(
         walk,
     };
     Some((ends, rows))
+}
+
+/// The pictures of the verges' layers (gravel, earth; `shoulder_layer`)
+/// repeat a whole number of times over this length (m; `materials.toml`):
+/// moved by it, they lie as before.
+const TEXTURE_REPEAT_M: f32 = 6.0;
+
+/// The verge's texture coordinates (spec 4.6 step 6 *Texture in bends*):
+/// its place on the ground, a metre per metre, from `origin`
+/// ([`ground_origin`]). In the road's own coordinates – across, and along
+/// the carriageway's edge – the outer edge got the inner edge's length:
+/// where it runs longer (a verge round a notch or a sharp corner, a
+/// junction's island) the gravel was one long streak (2026-12-25). Gravel
+/// and earth have no direction, and so every verge runs on into the next
+/// one, at junctions, places, dead ends and tiles alike.
+fn ground_uv(p: [f32; 3], origin: Vec2) -> [f32; 2] {
+    [p[0] - origin.x, p[2] - origin.y]
+}
+
+/// Verge triangles steeper than this (the normal's height; 53°) are nearly
+/// walls – a verge cut short at another road or an opening, or falling away
+/// along the road ([`lay_steep`]).
+const STEEP: f32 = 0.6;
+
+/// Lays the texture of the steep ones among the verge triangles `span`
+/// (indices of `m`) down their own slope: from above it would be stretched
+/// down it ([`ground_uv`]). Each is turned flat round the level line through
+/// its highest corner, so it goes on there from the ground above it.
+/// (Triangles of a wall's top between two roads are left alone.)
+fn lay_steep(m: &mut MeshArrays, span: std::ops::Range<usize>) {
+    for at in span.step_by(3) {
+        let t: [u32; 3] = std::array::from_fn(|k| m.indices[at + k]);
+        let code = m.uvs_b[t[0] as usize][0];
+        if decode_b(code).1 != Kind::Shoulder as u8 {
+            continue;
+        }
+        let p = t.map(|i| Vec3::from(m.positions[i as usize]));
+        let mut nrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if nrm.y < 0.0 {
+            nrm = -nrm;
+        }
+        if nrm == Vec3::ZERO || nrm.y >= STEEP {
+            continue;
+        }
+        // The way down, level; a metre of drop needs this much more texture.
+        let down = Vec2::new(nrm.x, nrm.z).normalize_or_zero();
+        let more = (1.0 - nrm.y) / (1.0 - nrm.y * nrm.y).sqrt();
+        let top = p[0].y.max(p[1].y).max(p[2].y);
+        for (k, q) in p.iter().enumerate() {
+            let v = recoded(m, t[k], code);
+            let uv = Vec2::from(m.uvs[v as usize]) + down * (top - q.y) * more;
+            m.uvs[v as usize] = uv.to_array();
+            m.indices[at + k] = v;
+        }
+    }
+}
+
+/// Where the ground coordinates of a verge at `p` count from: near it (far
+/// out in a world the coordinates would be too coarse for the fine stones),
+/// a whole number of repeats away from every other verge's origin.
+fn ground_origin(p: Vec3) -> Vec2 {
+    (Vec2::new(p.x, p.z) / TEXTURE_REPEAT_M).round() * TEXTURE_REPEAT_M
 }
 
 /// A copy of vertex `v` of `m` with the code `code` (its index).
@@ -2142,6 +2215,23 @@ pub(crate) fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
     Some(1.0 / least.sqrt().max(1e-6))
 }
 
+/// The worst [`stretch`] of `m`'s verges, and their area (m²).
+#[cfg(test)]
+pub(crate) fn verge_stretch(m: &MeshArrays) -> (f32, f32) {
+    let (mut worst, mut area) = (0.0f32, 0.0);
+    for t in m.indices.as_chunks::<3>().0 {
+        if decode_b(m.uvs_b[t[0] as usize][0]).1 != Kind::Shoulder as u8 {
+            continue;
+        }
+        if let Some(s) = stretch(m, t) {
+            let q = t.map(|i| Vec3::from(m.positions[i as usize]));
+            worst = worst.max(s);
+            area += (q[1] - q[0]).cross(q[2] - q[0]).length() / 2.0;
+        }
+    }
+    (worst, area)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2334,6 +2424,115 @@ mod tests {
         for r in [16.0, 24.0] {
             let edge: Vec<Vec3> = p.iter().map(|q| *q * (r / 20.0)).collect();
             assert_eq!(edge_along(&edge, &along), along);
+        }
+    }
+
+    /// A verge's texture is stretched nowhere (2026-12-25): outside a
+    /// hairpin and a kink its outer edge runs much longer than the
+    /// carriageway's; and it runs on without a step into the next strip's
+    /// and round a dead end.
+    #[test]
+    fn no_verge_triangle_stretches_its_texture() {
+        let hairpin: Vec<[f32; 3]> = std::iter::once([988.0, 0.0, -3.0])
+            .chain((0..=8).map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 8.0;
+                [1000.0 + 3.0 * a.sin(), 0.0, -3.0 * a.cos()]
+            }))
+            .chain([[988.0, 0.0, 3.0]])
+            .collect();
+        let kink = vec![[988.0, 0.0, 3.0], [980.0, 0.0, 3.0], [975.0, 0.0, 12.0]];
+        let strips = [hairpin, kink].map(|points| RoadStrip {
+            points,
+            ..strip(RoadClass::Residential, 5.0, 0.0, RoadDress::default())
+        });
+        // The ground 1 m below: the verge 1.9 m wide.
+        let ground = |_: f32, _: f32| Some(-1.0f32);
+        let st = style();
+        let m = road_meshes(
+            &strips,
+            &RoadContext {
+                colours: None,
+                ground: &ground,
+                deck: &|_| false,
+                style: &st,
+                dead_ends: &[[975.0, 12.0]],
+                clip: None,
+                passages: None,
+            },
+        )
+        .roads;
+        let (worst, area) = verge_stretch(&m);
+        println!("stretched {worst:.2} times at worst on {area:.0} m²");
+        assert!(area > 50.0, "{area} m² of verge");
+        assert!(worst < 2.0, "the texture is stretched {worst} times");
+        // Where the strips meet, and at the dead end's row, the verges on
+        // both sides show the same spot of the picture.
+        let along = Vec2::new(-5.0, 9.0).normalize();
+        let at_joint = |p: [f32; 3]| {
+            (p[0] - 988.0).abs() < 1e-2 && p[2] > 0.0
+                || (Vec2::new(p[0], p[2]) - Vec2::new(975.0, 12.0))
+                    .dot(along)
+                    .abs()
+                    < 1e-2
+        };
+        let joint: Vec<usize> = (0..m.positions.len())
+            .filter(|&i| decode_b(m.uvs_b[i][0]).1 == Kind::Shoulder as u8)
+            .filter(|&i| at_joint(m.positions[i]))
+            .collect();
+        let mut met = 0;
+        for (k, &i) in joint.iter().enumerate() {
+            assert!(Vec2::from(m.uvs[i]).length() < 60.0, "near its origin");
+            for &j in &joint[..k] {
+                let (p, q) = (m.positions[i], m.positions[j]);
+                if Vec3::from(p).distance(q.into()) < 1e-2 {
+                    let d = (Vec2::from(m.uvs[i]) - Vec2::from(m.uvs[j])) / TEXTURE_REPEAT_M;
+                    assert!((d - d.round()).length() < 5e-3, "{p:?}: a step of {d}");
+                    met += 1;
+                }
+            }
+        }
+        // Two edges each side of two rows.
+        assert!(met >= 8, "{met} points where two verges meet");
+    }
+
+    /// A verge cut short beside a lower road is nearly a wall, and where the
+    /// ground falls away along the road it is steep that way: its texture
+    /// goes down it a metre per metre.
+    #[test]
+    fn a_steep_verge_does_not_stretch_its_texture() {
+        for (w, y) in [(0.2, -1.5), (0.02, -1.2), (0.6, -0.9), (1.9, -1.0f32)] {
+            let mut m = MeshArrays::default();
+            // The lip, then the outer edge; at the far end 1 m lower.
+            for (x, z, y) in [
+                (0.0, 0.0, 0.0),
+                (4.0, 0.0, 0.0),
+                (4.5, 0.0, -1.0),
+                (0.0, w, y),
+                (4.0, w, y),
+                (4.5, w, y - 1.0),
+            ] {
+                let p = Vec3::new(x, y, z);
+                let uv = ground_uv(p.to_array(), Vec2::ZERO);
+                let b = [code_b(2, Kind::Shoulder, 0), 0.0];
+                vertex(&mut m, p, Vec3::Y, [1.0; 3], 2.5, uv, b);
+            }
+            ribbon(&mut m, 0, 3, 3, false);
+            let end = m.indices.len();
+            lay_steep(&mut m, 0..end);
+            let worst = verge_stretch(&m).0;
+            assert!((0.99..1.7).contains(&worst), "{w} m wide: {worst}");
+        }
+    }
+
+    /// Moving a verge's texture by [`TEXTURE_REPEAT_M`] changes nothing.
+    #[test]
+    fn the_verges_layers_repeat_evenly() {
+        let all = ocw_assets::materials::MaterialManifest::shipped().unwrap();
+        for s in RoadSurface::ALL {
+            let id = ocw_assets::materials::ROAD_IDS[shoulder_layer(s) as usize];
+            let size = all.get(id).unwrap().size_m;
+            let n = TEXTURE_REPEAT_M / size;
+            assert!((n - n.round()).abs() < 1e-4, "{id}: {size} m");
         }
     }
 
