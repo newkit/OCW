@@ -66,16 +66,35 @@ pub struct WearLine {
     pub mouths: Vec<[P2; 2]>,
 }
 
+/// Points of a line nearer to each other than this are one (m).
+const SAME_POINT_M: f64 = 1e-6;
+
 /// The nearest point of a line: (distance, signed across in the line's
-/// orientation, along).
+/// orientation, along) and the way the along coordinate grows there.
 #[derive(Debug, Clone, Copy)]
 struct Near {
     d: f64,
     u: f64,
     v: f64,
+    dir: P2,
 }
 
 impl WearLine {
+    /// The line without points that lie on the one before them: its first
+    /// and last segments have a direction to run on in ([`Self::near`]).
+    fn without_twins(mut self) -> Self {
+        let mut k = 1;
+        while k < self.pts.len().min(self.vs.len()) {
+            if self.pts.len() > 2 && norm(sub(self.pts[k], self.pts[k - 1])) < SAME_POINT_M {
+                self.pts.remove(k);
+                self.vs.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        self
+    }
+
     /// The nearest point of the line to `p`. Beyond the line's two ends the
     /// along coordinate runs on straight, a metre per metre, as the ride's
     /// (`road_feel`) does; the distance stays the one to the end.
@@ -85,6 +104,7 @@ impl WearLine {
             d: f64::INFINITY,
             u: 0.0,
             v: self.vs.first().copied().unwrap_or(0.0),
+            dir: [1.0, 0.0],
         };
         for k in 0..segments {
             let (a, b) = (self.pts[k], self.pts[k + 1]);
@@ -98,7 +118,8 @@ impl WearLine {
             let q = add(a, mul(ab, t));
             let d = norm(sub(p, q));
             if d < best.d {
-                let side = side_pos(mul(unit(ab), self.sigma));
+                let dir = mul(unit(ab), self.sigma);
+                let side = side_pos(dir);
                 let past = if (k == 0 && raw < 0.0) || (k + 1 == segments && raw > 1.0) {
                     self.sigma * (raw - t) * l
                 } else {
@@ -108,6 +129,7 @@ impl WearLine {
                     d,
                     u: dot(sub(p, q), side),
                     v: self.vs[k] + t * (self.vs[k + 1] - self.vs[k]) + past,
+                    dir,
                 };
             }
         }
@@ -223,7 +245,7 @@ impl StoredPlace {
             ss.push(s1);
             let rev = reversed.get(i).copied().unwrap_or(false);
             let len = e.length_m();
-            let vs = ss
+            let mut vs: Vec<f64> = ss
                 .iter()
                 .map(|&s| {
                     if rev {
@@ -233,6 +255,14 @@ impl StoredPlace {
                     }
                 })
                 .collect();
+            // A run behind the end of its edge (cut at a streamed world's
+            // 8 km line, the run counted on the whole one): the way it
+            // goes on there.
+            if pts.iter().all(|q| norm(sub(*q, p0)) < SAME_POINT_M) {
+                let step = 0.01;
+                pts = vec![p0, add(p0, mul(f0, step))];
+                vs = vec![vs[0], vs[0] + if rev { -step } else { step }];
+            }
             let half = e.width_m / 2.0;
             let mut mouths = Vec::new();
             for (k, (q, f)) in [(p0, f0), (p1, f1)].into_iter().enumerate() {
@@ -283,7 +313,9 @@ impl StoredPlace {
 impl WearFrame {
     /// A frame of these lines.
     pub fn new(lines: Vec<WearLine>) -> Self {
-        Self { lines }
+        Self {
+            lines: lines.into_iter().map(WearLine::without_twins).collect(),
+        }
     }
 
     /// Whether the frame has no line.
@@ -304,6 +336,12 @@ impl WearFrame {
     pub fn uv(&self, arm: usize, p: P2) -> [f64; 2] {
         let n = self.lines[arm].near(p);
         [n.u, n.v]
+    }
+
+    /// The way (x, z; unit) the along coordinate of arm `arm`'s line grows
+    /// where it lies nearest to `p`.
+    pub fn along_dir(&self, arm: usize, p: P2) -> P2 {
+        self.lines[arm].near(p).dir
     }
 
     /// How much wear `p` keeps (0 none – 1 all) where it lies nearest to

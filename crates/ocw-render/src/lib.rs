@@ -150,6 +150,8 @@ pub mod water;
 // VR (spec §14 Phase 11 / 14I W2): the bike computer on the bars and the
 // controllers as a gamepad; added by an app only when it has a headset
 // mode (`VrPlugin`; the browser's WebXR build).
+#[cfg(test)]
+mod streamed_roads;
 pub mod vr;
 pub mod weather;
 pub mod webgl;
