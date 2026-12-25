@@ -402,6 +402,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "house drawing (ocw-render house_site)",
             Fail,
         ),
+        // The base per side (4.8.11, decision 2026-12-25): a plain base
+        // taller than one storey and the plinth on a drawn wall.
+        "building.base_over_storey" => safety(
+            "I15",
+            "base_over_storey",
+            "m",
+            "house drawing (ocw-render house_site)",
+            Fail,
+        ),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
         }
@@ -887,7 +896,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 62] = [
+const KEYS: [&str; 63] = [
     "clear.detail",
     "plants.on_road",
     "walls.on_road",
@@ -925,6 +934,7 @@ const KEYS: [&str; 62] = [
     "object.foot_off_ground",
     "building.window_buried",
     "building.door_buried",
+    "building.base_over_storey",
     "seam.terrain",
     "lamp.foot.in_carriageway",
     "water.missing",

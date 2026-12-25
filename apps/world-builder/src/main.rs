@@ -1467,15 +1467,24 @@ enum Cmd {
     },
     /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
     /// houses as both apps draw them, and those under the drawn ground
-    /// (`building.window_buried`, `building.door_buried`; the target is
-    /// zero; either fails the build). `--legacy` also counts the drawing
-    /// before 4.8.11.
+    /// (`building.window_buried`, `building.door_buried`), and the plain
+    /// bases taller than one storey and the plinth
+    /// (`building.base_over_storey`); the target is zero, each fails the
+    /// build. `--legacy` also counts the drawings before (one base up to
+    /// the ground floor, and before 4.8.11) and the houses' triangles.
     #[command(name = "buildings-check")]
     BuildingsCheck {
         #[arg(long)]
         world: PathBuf,
         #[arg(long)]
         legacy: bool,
+        /// List the buildings near this place (X,Z in metres): what set
+        /// their ground floor, the ground and the base on every wall.
+        #[arg(long, value_name = "X,Z", allow_hyphen_values = true)]
+        near: Option<String>,
+        /// How far round `--near` (m).
+        #[arg(long, default_value_t = 60.0)]
+        radius: f32,
         /// Print this many of the worst places.
         #[arg(long, default_value_t = 20)]
         top: usize,
@@ -7014,7 +7023,13 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
-        Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
+        Cmd::BuildingsCheck {
+            world,
+            legacy,
+            near,
+            radius,
+            top,
+        } => buildings_cmd::run(&world, legacy, near.as_deref().map(|n| (n, radius)), top),
         Cmd::JunctionSteps {
             world,
             before,
@@ -7405,8 +7420,12 @@ fn main() {
                     b.len()
                 );
                 // Windows and doors under the drawn ground (4.8.11 (d)):
-                // a buried window or door fails the check.
-                buildings_cmd::enforce(&buildings_cmd::measure(&pkg, true));
+                // a buried window or door fails the check, a plain base
+                // over a storey too.
+                buildings_cmd::enforce(&buildings_cmd::measure(
+                    &pkg,
+                    ocw_render::house_site::HouseDrawing::PerSide,
+                ));
             } else {
                 println!("buildings: none");
             }

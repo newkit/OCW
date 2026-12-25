@@ -12,6 +12,12 @@
 //! (`houses`) and the world check ([`openings`]) use, so what the check
 //! counts is what the rider sees.
 //!
+//! The base is per side (decision 2026-12-25): the floor levels go on below
+//! the ground floor, and on every wall the façade comes down to that
+//! wall's own ground, bay by bay; the plain base below it is never taller
+//! than one storey and [`PLINTH_M`] ([`WallPlan::lower`],
+//! [`base_pieces`] for the check `building.base_over_storey`).
+//!
 //! Pure (no Bevy types beyond glam's vectors), tested headless.
 
 use bevy::math::Vec2;
@@ -22,6 +28,12 @@ use crate::house_style::{GarageDoor, HouseSpec, WindowStyle};
 pub const FRONT_M: f32 = 0.6;
 /// Samples along a wall at most this far apart (m).
 pub const SAMPLE_M: f32 = 0.5;
+/// Dips of the ground between the samples are looked for this often (m)…
+pub const FINE_M: f32 = 0.1;
+/// … round buildings whose ground varies by at least this much (m): less
+/// never shows a storey (2.2 m or more) and the plinth below the ground
+/// floor, however raised.
+pub const FINE_DROP_M: f32 = 1.5;
 /// (c) A window's sill stays at least this far above the ground in front
 /// of it (m); else the bay stays plain wall on that storey.
 pub const SILL_CLEAR_M: f32 = 0.3;
@@ -45,6 +57,28 @@ pub const DOOR_DROP_M: f32 = 0.8;
 /// Basement windows: width, height and the gap from their top to the
 /// ground floor (m).
 pub const BASEMENT_WINDOW_M: [f32; 3] = [0.9, 0.5, 0.35];
+/// The base per side (decision 2026-12-25): a storey below the ground
+/// floor shows where its floor lies at least this far above the ground in
+/// front of the wall (m); below it the wall is base.
+pub const PLINTH_M: f32 = 0.3;
+/// The storeys below the ground floor are drawn as storeys
+/// `LOWER_STOREYS - 1`, `- 2`, … of their own faces, above any real storey:
+/// no shop front or door (the shader's storey 0), and their windows are
+/// lit apart from those above. Also the most storeys below.
+pub const LOWER_STOREYS: u32 = 64;
+/// Walls without window bays step their base in pieces about this long (m).
+pub const PLAIN_BAY_M: f32 = 3.0;
+
+/// Whether the base is per side (spec 4.8.11, decision 2026-12-25); the
+/// environment variable `OCW_HOUSE_BASE_PER_SIDE=0` draws one base from
+/// every wall's foot up to the ground floor, as before (for before / after
+/// pictures).
+pub fn base_per_side_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("OCW_HOUSE_BASE_PER_SIDE").map_or(true, |v| v != "0" && v != "off")
+    });
+    *ON
+}
 
 /// The ground in front of one wall: `samples[k]` at `(k + 0.5) / n` of its
 /// length.
@@ -52,9 +86,28 @@ pub const BASEMENT_WINDOW_M: [f32; 3] = [0.9, 0.5, 0.35];
 pub struct WallGround {
     pub len: f32,
     pub samples: Vec<f32>,
+    /// The lowest drawn ground round each sample (its stretch of the wall
+    /// read every [`FINE_M`]), so a dip between two samples counts for the
+    /// base ([`WallGround::lowest`]); read only where a storey can show
+    /// below the ground floor, else empty.
+    pub dips: Vec<f32>,
 }
 
 impl WallGround {
+    /// The lowest ground between `a` and `b` metres along the wall, dips
+    /// between the samples included.
+    pub fn lowest(&self, a: f32, b: f32) -> Option<f32> {
+        let lo = self.span(a, b)?.0;
+        let w = self.len / self.dips.len().max(1) as f32;
+        Some(
+            self.dips
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| (*k as f32 + 1.0) * w >= a && *k as f32 * w <= b)
+                .fold(lo, |lo, (_, d)| lo.min(*d)),
+        )
+    }
+
     /// The ground at `s` metres along the wall (linear between samples).
     pub fn at(&self, s: f32) -> Option<f32> {
         let n = self.samples.len();
@@ -223,10 +276,33 @@ impl Site {
                                     .map_or(fallback, |(_, v)| v)
                             })
                             .collect(),
+                        dips: Vec::new(),
                     })
                     .collect()
             })
             .collect();
+        let mut rings = rings;
+        let (lo, hi) = all
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+        if hi - lo >= FINE_DROP_M {
+            for (ring, walls) in std::iter::once(outline)
+                .chain(holes.iter().map(Vec::as_slice))
+                .zip(&mut rings)
+            {
+                for (i, g) in walls.iter_mut().enumerate() {
+                    let n = g.samples.len();
+                    let w = g.len / n as f32;
+                    g.dips = (0..n)
+                        .map(|k| {
+                            let (a, b) = (k as f32 * w, (k + 1) as f32 * w);
+                            range_in_front(ring, i, [a, b], FINE_M, src.ground)
+                                .map_or(g.samples[k], |v| v.0.min(g.samples[k]))
+                        })
+                        .collect();
+                }
+            }
+        }
         // The ground under the footprint (a 4 m grid inside, as the world
         // builder measures it).
         let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
@@ -341,22 +417,71 @@ pub struct WallPlan {
     pub first: Vec<u32>,
     /// Door bay + 1 (0: no door on this wall).
     pub door: u32,
-    /// Bays with a basement window (below the ground floor, (a)).
+    /// Bays with a basement window (in the base, (a)).
     pub basement: Vec<u32>,
+    /// The storeys below the ground floor, per bay (a wall without window
+    /// bays: per piece of about [`PLAIN_BAY_M`]); empty: none on this wall
+    /// (the base, if any, ends at the ground floor).
+    pub lower: Vec<Lower>,
+}
+
+/// One bay's storeys below the ground floor (the base per side, decision
+/// 2026-12-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Lower {
+    /// Storeys of façade below the ground floor; the base ends below them.
+    pub down: u32,
+    /// How many of them, from the top, have a window (the window guard).
+    pub shown: u32,
+}
+
+/// Runs of neighbouring equal items: (first, end, item).
+fn runs_of<T: PartialEq + Copy>(v: impl Iterator<Item = T>) -> Vec<(u32, u32, T)> {
+    let mut out: Vec<(u32, u32, T)> = Vec::new();
+    for (k, f) in v.enumerate() {
+        match out.last_mut() {
+            Some(r) if r.2 == f => r.1 = k as u32 + 1,
+            _ => out.push((k as u32, k as u32 + 1, f)),
+        }
+    }
+    out
 }
 
 impl WallPlan {
+    /// Where the base ends: (from, to along a wall of `len` metres, storeys
+    /// of façade below the ground floor); one piece where the wall has no
+    /// storey below.
+    pub fn base_runs(&self, len: f32) -> Vec<(f32, f32, u32)> {
+        let n = self.lower.len() as u32;
+        if n == 0 {
+            return vec![(0.0, len, 0)];
+        }
+        runs_of(self.lower.iter().map(|l| l.down))
+            .into_iter()
+            .map(|(a, b, d)| (bay_span(len, n, a).0, bay_span(len, n, b - 1).1, d))
+            .collect()
+    }
+
+    /// The façade below the ground floor: (from, to along the wall, its
+    /// storeys) in runs of equal bays with a storey there.
+    pub fn lower_runs(&self, len: f32) -> Vec<(f32, f32, Lower)> {
+        let n = self.lower.len() as u32;
+        runs_of(self.lower.iter().copied())
+            .into_iter()
+            .filter(|(_, _, l)| l.down > 0)
+            .map(|(a, b, l)| (bay_span(len, n, a).0, bay_span(len, n, b - 1).1, l))
+            .collect()
+    }
+
+    /// The storeys of façade below the ground floor in window bay `k`.
+    pub fn down(&self, k: u32) -> u32 {
+        self.lower.get(k as usize).map_or(0, |l| l.down)
+    }
+
     /// Runs of neighbouring bays with the same lowest window storey:
     /// (first bay, end bay, storey).
     pub fn runs(&self) -> Vec<(u32, u32, u32)> {
-        let mut out: Vec<(u32, u32, u32)> = Vec::new();
-        for (k, f) in self.first.iter().enumerate() {
-            match out.last_mut() {
-                Some(r) if r.2 == *f => r.1 = k as u32 + 1,
-                _ => out.push((k as u32, k as u32 + 1, *f)),
-            }
-        }
-        out
+        runs_of(self.first.iter().copied())
     }
 }
 
@@ -383,9 +508,13 @@ pub fn plan_wall(
     site: Option<&Site>,
     legacy_door: u32,
 ) -> WallPlan {
+    let on_site = site
+        .filter(|_| h.footing.base.is_some())
+        .and_then(|st| st.wall(ring, wall));
     let Some(s) = style else {
         return WallPlan {
             scale: 1.0,
+            lower: on_site.map_or(Vec::new(), |g| lower_storeys(h, g, len, 0)),
             ..Default::default()
         };
     };
@@ -396,15 +525,13 @@ pub fn plan_wall(
         first: vec![0; count as usize],
         door: 0,
         basement: Vec::new(),
+        lower: on_site.map_or(Vec::new(), |g| lower_storeys(h, g, len, count)),
     };
     if count == 0 {
         return plan;
     }
     let f = &h.footing;
-    let ground = site
-        .filter(|_| f.base.is_some())
-        .and_then(|st| st.wall(ring, wall));
-    let Some(g) = ground else {
+    let Some(g) = on_site else {
         plan.door = legacy_door.min(count);
         return plan;
     };
@@ -432,8 +559,22 @@ pub fn plan_wall(
     let garage = f
         .garage
         .filter(|gd| ring == 0 && usize::from(gd.wall) == wall);
+    let lower_h = h.lower_storey_m();
     for k in 0..count {
         let c = (k as f32 + 0.5) * bay_w;
+        // The windows below the ground floor, from the top down (the
+        // window guard; the same windows as an upper storey's).
+        if let Some(l) = plan.lower.get_mut(k as usize) {
+            let (sill, w, _) = window_box(s, 1, lower_h, scale);
+            let hi = g.span(c - w / 2.0, c + w / 2.0).map(|v| v.1);
+            l.shown = (1..=l.down)
+                .take_while(|i| {
+                    let y = h.ground_y - *i as f32 * lower_h + sill;
+                    hi.is_some_and(|hi| y >= hi + SILL_CLEAR_M)
+                        && !garage.is_some_and(|gd| covers(&gd, c, w, y))
+                })
+                .count() as u32;
+        }
         if plan.door == k + 1 {
             continue; // the door's bay keeps its ground floor
         }
@@ -455,9 +596,10 @@ pub fn plan_wall(
         // Basement windows where a storey of base shows.
         let [bw, bh, gap] = BASEMENT_WINDOW_M;
         let bw = bw.min(bay_w * 0.6);
-        let bottom = h.ground_y - gap - bh;
+        let top = h.base_top(plan.down(k));
+        let bottom = top - gap - bh;
         if let Some((_, hi)) = g.span(c - bw / 2.0, c + bw / 2.0)
-            && h.ground_y - hi >= BASEMENT_M
+            && top - hi >= BASEMENT_M
             && bottom >= hi + SILL_CLEAR_M
             && bottom >= h.wall_bottom
             && !garage.is_some_and(|gd| covers(&gd, c, bw, bottom))
@@ -466,6 +608,56 @@ pub fn plan_wall(
         }
     }
     plan
+}
+
+/// The base per side (decision 2026-12-25): how many storeys of façade each
+/// bay of a wall (`count` window bays; 0: pieces of about [`PLAIN_BAY_M`])
+/// shows below the ground floor – down to the lowest floor level at least
+/// [`PLINTH_M`] above the lowest ground in front of the bay, so the plain
+/// base below is never taller than a storey and the plinth. A short bump of
+/// the ground does not lift the base out of its line (a floor at most
+/// [`PLINTH_M`] in the ground there). Empty: none.
+fn lower_storeys(h: &HouseSpec, g: &WallGround, len: f32, count: u32) -> Vec<Lower> {
+    if !h.footing.per_side || h.ground_y <= h.wall_bottom + 0.01 {
+        return Vec::new();
+    }
+    let n = if count > 0 {
+        count
+    } else {
+        (len / PLAIN_BAY_M).ceil().max(1.0) as u32
+    };
+    let s = h.lower_storey_m();
+    // The storeys that fit above the ground of bay `k` with their floor at
+    // least `clear` above it.
+    let fits = |k: u32, clear: f32| {
+        let (a, b) = bay_span(len, n, k);
+        let lo = g.lowest(a, b).unwrap_or(h.ground_y);
+        let down = ((h.ground_y - lo - clear) / s + 1e-4).floor().max(0.0);
+        (down as u32).min(LOWER_STOREYS - 1)
+    };
+    let mut down: Vec<u32> = (0..n).map(|k| fits(k, PLINTH_M)).collect();
+    // Bumpy ground: a stretch whose base would stand a storey above both
+    // its neighbours' for want of a few centimetres goes down with them.
+    for (a, b, d) in runs_of(down.clone().into_iter()) {
+        let side = |k: Option<&u32>| k.map_or(b - a <= 2, |v| *v > d);
+        let before = a.checked_sub(1).and_then(|k| down.get(k as usize));
+        if (a > 0 || b < n)
+            && side(before)
+            && side(down.get(b as usize))
+            && (a..b).all(|k| fits(k, -PLINTH_M) > d)
+        {
+            down[a as usize..b as usize].fill(d + 1);
+        }
+    }
+    let v: Vec<Lower> = down
+        .into_iter()
+        .map(|down| Lower { down, shown: 0 })
+        .collect();
+    if v.iter().all(|l| l.down == 0) {
+        Vec::new()
+    } else {
+        v
+    }
 }
 
 /// Whether a garage door hides a window `w` wide centred `c` along the
@@ -499,24 +691,35 @@ pub struct Opening {
     pub bottom: f32,
 }
 
-/// The openings of a building drawn as `h` (near level, its outline and
-/// courtyards), as `houses` draws them: windows per bay and storey from
-/// the wall plans, the door, the garage door, the basement windows.
-pub fn openings(
+/// One wall of a building with its plan, as `houses` draws it (near level).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedWall {
+    pub ring: usize,
+    pub wall: usize,
+    pub len: f32,
+    pub plan: WallPlan,
+}
+
+fn drawn_style<'a>(h: &HouseSpec, windows: &'a [WindowStyle]) -> Option<&'a WindowStyle> {
+    h.window
+        .filter(|w| usize::from(*w) < crate::house_style::MAX_WINDOW_STYLES)
+        .and_then(|w| windows.get(usize::from(w)))
+}
+
+/// The wall plans of a building drawn as `h` (near level, its outline and
+/// courtyards), the ones `houses` draws; none for a canopy.
+pub fn wall_plans(
     outline: &[[f32; 2]],
     holes: &[Vec<[f32; 2]>],
     h: &HouseSpec,
     windows: &[WindowStyle],
     site: Option<&Site>,
-) -> Vec<Opening> {
+) -> Vec<PlannedWall> {
     let mut out = Vec::new();
     if h.canopy {
         return out;
     }
-    let style = h
-        .window
-        .filter(|w| usize::from(*w) < crate::house_style::MAX_WINDOW_STYLES)
-        .and_then(|w| windows.get(usize::from(w)));
+    let style = drawn_style(h, windows);
     let door_at = legacy_door_wall(h, outline);
     for (ri, ring) in std::iter::once(outline)
         .chain(holes.iter().map(Vec::as_slice))
@@ -533,50 +736,88 @@ pub fn openings(
                 Some(d) if ri == 0 && d == i => legacy_door_bay(h, style, len),
                 _ => 0,
             };
-            let plan = plan_wall(h, style, ri, i, len, site, legacy);
-            let Some(s) = style else { continue };
-            let bay_w = len / plan.count.max(1) as f32;
-            for k in 0..plan.count {
-                let c = (k as f32 + 0.5) * bay_w;
-                for storey in plan.first[k as usize]..u32::from(h.levels) {
-                    let (sill, w, wh) = window_box(s, storey, h.storey_h, plan.scale);
-                    if w <= 0.0 || wh <= 0.0 || (plan.door == k + 1 && storey == 0) {
-                        continue;
-                    }
+            out.push(PlannedWall {
+                ring: ri,
+                wall: i,
+                len,
+                plan: plan_wall(h, style, ri, i, len, site, legacy),
+            });
+        }
+    }
+    out
+}
+
+/// The openings of a building drawn as `h` (near level, its outline and
+/// courtyards), as `houses` draws them: windows per bay and storey from
+/// the wall plans, the door, the garage door, the basement windows.
+pub fn openings(
+    outline: &[[f32; 2]],
+    holes: &[Vec<[f32; 2]>],
+    h: &HouseSpec,
+    windows: &[WindowStyle],
+    site: Option<&Site>,
+) -> Vec<Opening> {
+    openings_of(&wall_plans(outline, holes, h, windows, site), h, windows)
+}
+
+fn openings_of(plans: &[PlannedWall], h: &HouseSpec, windows: &[WindowStyle]) -> Vec<Opening> {
+    let mut out = Vec::new();
+    if h.canopy {
+        return out;
+    }
+    let style = drawn_style(h, windows);
+    for p in plans {
+        let (ri, i, plan) = (p.ring, p.wall, &p.plan);
+        let Some(s) = style else { continue };
+        let bay_w = p.len / plan.count.max(1) as f32;
+        for k in 0..plan.count {
+            let c = (k as f32 + 0.5) * bay_w;
+            let mut window = |w: f32, wh: f32, bottom: f32| {
+                if w > 0.0 && wh > 0.0 {
                     out.push(Opening {
                         kind: OpeningKind::Window,
                         ring: ri,
                         wall: i,
                         a: c - w / 2.0,
                         b: c + w / 2.0,
-                        bottom: h.ground_y + storey as f32 * h.storey_h + sill,
+                        bottom,
                     });
                 }
-                if plan.door == k + 1 {
-                    let half = s.door_width_m / plan.scale / 2.0;
-                    out.push(Opening {
-                        kind: OpeningKind::Door,
-                        ring: ri,
-                        wall: i,
-                        a: c - half,
-                        b: c + half,
-                        bottom: h.ground_y,
-                    });
+            };
+            for storey in plan.first[k as usize]..u32::from(h.levels) {
+                let (sill, w, wh) = window_box(s, storey, h.storey_h, plan.scale);
+                if !(plan.door == k + 1 && storey == 0) {
+                    window(w, wh, h.ground_y + storey as f32 * h.storey_h + sill);
                 }
             }
-            let [bw, bh, gap] = BASEMENT_WINDOW_M;
-            for &k in &plan.basement {
-                let c = (k as f32 + 0.5) * bay_w;
-                let bw = bw.min(bay_w * 0.6);
+            for j in 1..=plan.lower.get(k as usize).map_or(0, |l| l.shown) {
+                let (sill, w, wh) = window_box(s, 1, h.lower_storey_m(), plan.scale);
+                window(w, wh, h.base_top(j) + sill);
+            }
+            if plan.door == k + 1 {
+                let half = s.door_width_m / plan.scale / 2.0;
                 out.push(Opening {
-                    kind: OpeningKind::BasementWindow,
+                    kind: OpeningKind::Door,
                     ring: ri,
                     wall: i,
-                    a: c - bw / 2.0,
-                    b: c + bw / 2.0,
-                    bottom: h.ground_y - gap - bh,
+                    a: c - half,
+                    b: c + half,
+                    bottom: h.ground_y,
                 });
             }
+        }
+        let [bw, bh, gap] = BASEMENT_WINDOW_M;
+        for &k in &plan.basement {
+            let c = (k as f32 + 0.5) * bay_w;
+            let bw = bw.min(bay_w * 0.6);
+            out.push(Opening {
+                kind: OpeningKind::BasementWindow,
+                ring: ri,
+                wall: i,
+                a: c - bw / 2.0,
+                b: c + bw / 2.0,
+                bottom: h.base_top(plan.down(k)) - gap - bh,
+            });
         }
     }
     if let Some(g) = h.footing.garage {
@@ -590,6 +831,65 @@ pub fn openings(
         });
     }
     out
+}
+
+/// A piece of plain base as drawn: along wall `wall` of ring `ring` from
+/// `a` to `b` metres, its upper edge `top`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BasePiece {
+    pub ring: usize,
+    pub wall: usize,
+    pub a: f32,
+    pub b: f32,
+    pub top: f32,
+}
+
+/// The plain base of a building drawn as `h`, in pieces of at most a bay
+/// (about [`PLAIN_BAY_M`] on walls without bays).
+pub fn base_pieces(plans: &[PlannedWall], h: &HouseSpec, site: Option<&Site>) -> Vec<BasePiece> {
+    let mut out = Vec::new();
+    if h.canopy || h.footing.base.is_none() || h.ground_y <= h.wall_bottom + 0.01 {
+        return out;
+    }
+    for p in plans {
+        if site.and_then(|s| s.wall(p.ring, p.wall)).is_none() {
+            continue;
+        }
+        let n = match (p.plan.lower.len() as u32, p.plan.count) {
+            (0, 0) => (p.len / PLAIN_BAY_M).ceil().max(1.0) as u32,
+            (0, c) => c,
+            (l, _) => l,
+        };
+        for k in 0..n {
+            let (a, b) = bay_span(p.len, n, k);
+            out.push(BasePiece {
+                ring: p.ring,
+                wall: p.wall,
+                a,
+                b,
+                top: h.base_top(p.plan.down(k)),
+            });
+        }
+    }
+    out
+}
+
+/// How far a piece of base reaches above the lowest drawn ground in front
+/// of it (m); `None`: no ground there.
+pub fn base_top_over_ground(
+    ring: &[[f32; 2]],
+    p: &BasePiece,
+    h: &HouseSpec,
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+) -> Option<f32> {
+    let (lo, _) = ground_range_in_front(ring, p.wall, p.a, p.b, ground)?;
+    Some(p.top - lo.max(h.wall_bottom))
+}
+
+/// The tallest plain base the rule allows on a building drawn as `h` (m):
+/// one storey and the plinth.
+pub fn base_limit(h: &HouseSpec) -> f32 {
+    h.lower_storey_m() + PLINTH_M
 }
 
 /// The wall that gets the door without a site (the old rule: the longest
@@ -634,6 +934,29 @@ pub fn ground_in_front(
     to: f32,
     ground: &dyn Fn(f32, f32) -> Option<f32>,
 ) -> Option<f32> {
+    ground_range_in_front(ring, wall, from, to, ground).map(|v| v.1)
+}
+
+/// The lowest and highest drawn ground from `from` to `to` metres along
+/// wall `wall` of `ring`, read as [`ground_in_front`] reads it.
+pub fn ground_range_in_front(
+    ring: &[[f32; 2]],
+    wall: usize,
+    from: f32,
+    to: f32,
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+) -> Option<(f32, f32)> {
+    range_in_front(ring, wall, [from, to], 0.5, ground)
+}
+
+/// [`ground_range_in_front`] read every `step` metres and at the ends.
+fn range_in_front(
+    ring: &[[f32; 2]],
+    wall: usize,
+    [from, to]: [f32; 2],
+    step: f32,
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+) -> Option<(f32, f32)> {
     let n = ring.len();
     if wall >= n {
         return None;
@@ -645,16 +968,16 @@ pub fn ground_in_front(
     }
     let dir = (c - a) / len;
     let out = outward(a, c) * FRONT_M;
-    let k = ((to - from) / 0.5).ceil().max(1.0) as usize;
-    let mut hi: Option<f32> = None;
+    let k = ((to - from) / step).ceil().max(1.0) as usize;
+    let mut range: Option<(f32, f32)> = None;
     for j in 0..=k {
         let s = (from + (to - from) * j as f32 / k as f32).clamp(0.0, len);
         let p = a + dir * s + out;
         if let Some(h) = ground(p.x, p.y) {
-            hi = Some(hi.map_or(h, |v: f32| v.max(h)));
+            range = Some(range.map_or((h, h), |(lo, hi)| (lo.min(h), hi.max(h))));
         }
     }
-    hi
+    range
 }
 
 /// The world check's counts (spec 4.8.11 (d)): openings drawn and those
@@ -668,6 +991,18 @@ pub struct BuriedCount {
     pub door_buried: usize,
     /// The buried openings: (x, z, how far under the ground, kind).
     pub places: Vec<([f32; 2], f32, OpeningKind)>,
+    /// Buildings with a storey below the ground floor on some wall (the
+    /// base per side, decision 2026-12-25).
+    pub lowered: usize,
+    /// Buildings and walls with a plain base taller than [`base_limit`]
+    /// (and [`BURIED_M`]) above the drawn ground.
+    pub base_over_buildings: usize,
+    pub base_over: usize,
+    /// The tallest plain base above the drawn ground (m).
+    pub base_max: f32,
+    /// The walls whose base is too tall, at its tallest piece: (x, z), its
+    /// height and how far that is over the limit (m).
+    pub base_places: Vec<([f32; 2], f32, f32)>,
 }
 
 impl BuriedCount {
@@ -678,11 +1013,16 @@ impl BuriedCount {
         self.window_buried += o.window_buried;
         self.door_buried += o.door_buried;
         self.places.extend(o.places.iter().copied());
+        self.lowered += o.lowered;
+        self.base_over_buildings += o.base_over_buildings;
+        self.base_over += o.base_over;
+        self.base_max = self.base_max.max(o.base_max);
+        self.base_places.extend(o.base_places.iter().copied());
     }
 }
 
 /// Counts the openings of one building and the buried ones against the
-/// drawn ground.
+/// drawn ground, and its plain bases taller than the rule allows.
 pub fn count_buried(
     outline: &[[f32; 2]],
     holes: &[Vec<[f32; 2]>],
@@ -695,12 +1035,52 @@ pub fn count_buried(
         buildings: 1,
         ..Default::default()
     };
-    for o in openings(outline, holes, h, windows, site) {
-        let ring = if o.ring == 0 {
-            outline
-        } else {
-            holes[o.ring - 1].as_slice()
+    let ring_of = |r: usize| match r {
+        0 => outline,
+        r => holes[r - 1].as_slice(),
+    };
+    let on_wall = |ring: &[[f32; 2]], wall: usize, at: f32| {
+        let (a, b) = (
+            Vec2::from(ring[wall]),
+            Vec2::from(ring[(wall + 1) % ring.len()]),
+        );
+        (a + (b - a) / a.distance(b).max(1e-3) * at).to_array()
+    };
+    let plans = wall_plans(outline, holes, h, windows, site);
+    c.lowered = usize::from(plans.iter().any(|p| !p.plan.lower.is_empty()));
+    // The plain bases, the tallest piece per wall.
+    let mut over: Option<(usize, usize, [f32; 2], f32)> = None;
+    let limit = base_limit(h);
+    for p in base_pieces(&plans, h, site) {
+        let ring = ring_of(p.ring);
+        let Some(tall) = base_top_over_ground(ring, &p, h, ground) else {
+            continue;
         };
+        c.base_max = c.base_max.max(tall);
+        if tall <= limit + BURIED_M {
+            continue;
+        }
+        let at = on_wall(ring, p.wall, (p.a + p.b) / 2.0);
+        match &mut over {
+            Some(o) if (o.0, o.1) == (p.ring, p.wall) => {
+                if tall > o.3 {
+                    (o.2, o.3) = (at, tall);
+                }
+            }
+            _ => {
+                if let Some(o) = over.replace((p.ring, p.wall, at, tall)) {
+                    c.base_places.push((o.2, o.3, o.3 - limit));
+                }
+            }
+        }
+    }
+    if let Some(o) = over {
+        c.base_places.push((o.2, o.3, o.3 - limit));
+    }
+    c.base_over = c.base_places.len();
+    c.base_over_buildings = usize::from(c.base_over > 0);
+    for o in openings_of(&plans, h, windows) {
+        let ring = ring_of(o.ring);
         let window = matches!(o.kind, OpeningKind::Window | OpeningKind::BasementWindow);
         if window {
             c.windows += 1;
@@ -717,43 +1097,96 @@ pub fn count_buried(
             } else {
                 c.door_buried += 1;
             }
-            let n = ring.len();
-            let (a, b) = (Vec2::from(ring[o.wall]), Vec2::from(ring[(o.wall + 1) % n]));
-            let len = a.distance(b).max(1e-3);
-            let p = a + (b - a) / len * ((o.a + o.b) / 2.0);
-            c.places.push((p.to_array(), under, o.kind));
+            c.places
+                .push((on_wall(ring, o.wall, (o.a + o.b) / 2.0), under, o.kind));
         }
     }
     c
 }
 
-/// The buried openings of one package tile as both apps draw its houses
-/// (`sited`: on their sites, spec 4.8.11; else as before).
-pub fn tile_buried(
+/// How the houses are drawn for a measure: as both apps draw them, or as
+/// an earlier rule did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HouseDrawing {
+    /// Before spec 4.8.11 (`OCW_HOUSE_SITES=0`).
+    Before,
+    /// On their sites with one base up to the ground floor
+    /// (`OCW_HOUSE_BASE_PER_SIDE=0`).
+    OneBase,
+    /// As drawn: the base per side.
+    PerSide,
+}
+
+/// What a tile's houses are drawn from: its buildings, their looks and
+/// sites, and the drawn ground.
+pub fn with_tile_houses<R>(
     pkg: &ocw_world::WorldPackage,
     key: ocw_world::package::TileKey,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
-    sited: bool,
-) -> BuriedCount {
-    let mut out = BuriedCount::default();
-    let (Some(tile), Some(bs)) = (
-        pkg.tiles.get(&key),
-        pkg.buildings.as_ref().and_then(|b| b.get(&key)),
-    ) else {
-        return out;
-    };
+    drawing: HouseDrawing,
+    f: impl FnOnce(
+        &[ocw_world::buildings::Building],
+        &crate::houses::TileSpecs,
+        &crate::package::TileGround,
+    ) -> R,
+) -> Option<R> {
+    let tile = pkg.tiles.get(&key)?;
+    let bs = pkg.buildings.as_ref()?.get(&key)?;
     if bs.is_empty() {
-        return out;
+        return None;
     }
     let terrain = crate::package::drawn_terrain(pkg, key, tile, None, junctions);
     let ground = crate::package::TileGround::new(pkg, key, Some(&terrain));
     let roofs: Vec<_> = (0..bs.len()).map(|i| pkg.look.roof(key, i)).collect();
     let look = crate::house_style::HouseLook::default();
-    let specs = if sited {
-        crate::package::tile_house_specs(pkg, key, bs, &roofs, &look, &ground)
-    } else {
+    let mut specs = if drawing == HouseDrawing::Before {
         crate::houses::house_specs(pkg, bs, &roofs, &look)
+    } else {
+        crate::package::tile_house_specs(pkg, key, bs, &roofs, &look, &ground)
     };
+    for h in specs
+        .specs
+        .iter_mut()
+        .chain(specs.parts.iter_mut().flatten())
+    {
+        h.footing.per_side = drawing == HouseDrawing::PerSide;
+    }
+    Some(f(bs, &specs, &ground))
+}
+
+/// Triangles of a tile's houses in their near, mid and far level.
+pub fn tile_triangles(
+    pkg: &ocw_world::WorldPackage,
+    key: ocw_world::package::TileKey,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    drawing: HouseDrawing,
+) -> [usize; 3] {
+    with_tile_houses(pkg, key, junctions, drawing, |bs, specs, _| {
+        crate::houses::tile_houses(bs, specs, [0.0; 2], pkg.tile_size_m).triangles()
+    })
+    .unwrap_or_default()
+}
+
+/// The buried openings and the too tall bases of one package tile, its
+/// houses drawn as `drawing`.
+pub fn tile_buried(
+    pkg: &ocw_world::WorldPackage,
+    key: ocw_world::package::TileKey,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    drawing: HouseDrawing,
+) -> BuriedCount {
+    with_tile_houses(pkg, key, junctions, drawing, |bs, specs, ground| {
+        count_tile(bs, specs, ground)
+    })
+    .unwrap_or_default()
+}
+
+fn count_tile(
+    bs: &[ocw_world::buildings::Building],
+    specs: &crate::houses::TileSpecs,
+    ground: &crate::package::TileGround,
+) -> BuriedCount {
+    let mut out = BuriedCount::default();
     let height = |x: f32, z: f32| ground.height(f64::from(x), f64::from(z)).map(|h| h as f32);
     let windows = &crate::house_style::STYLES.windows;
     for (j, b) in bs.iter().enumerate() {
@@ -786,11 +1219,12 @@ pub fn tile_buried(
 }
 
 /// The world check (spec 4.8.11 (d)): the openings of every building of
-/// `pkg` (or of `tiles`) and those under the drawn ground, on all cores.
+/// `pkg` (or of `tiles`) and those under the drawn ground, and the plain
+/// bases taller than a storey and the plinth, on all cores.
 pub fn measure_package(
     pkg: &ocw_world::WorldPackage,
     tiles: Option<&std::collections::BTreeSet<ocw_world::package::TileKey>>,
-    sited: bool,
+    drawing: HouseDrawing,
 ) -> BuriedCount {
     let keys: Vec<ocw_world::package::TileKey> = pkg
         .buildings
@@ -816,7 +1250,7 @@ pub fn measure_package(
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(k) = keys.get(i) else { break };
-                        c.add(&tile_buried(pkg, *k, junctions.as_ref(), sited));
+                        c.add(&tile_buried(pkg, *k, junctions.as_ref(), drawing));
                     }
                     c
                 })
@@ -832,6 +1266,8 @@ pub fn measure_package(
     }
     out.places
         .sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])));
+    out.base_places
+        .sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0[0].total_cmp(&b.0[0])));
     out
 }
 
@@ -844,6 +1280,7 @@ mod tests {
         let g = WallGround {
             len: 4.0,
             samples: vec![0.0, 1.0, 2.0, 3.0],
+            ..Default::default()
         };
         assert_eq!(g.at(0.0), Some(0.0));
         assert_eq!(g.at(1.5), Some(1.0));
@@ -953,6 +1390,66 @@ mod tests {
             road: &road,
         };
         assert!(Site::measure(&[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]], &[], &src).is_none());
+    }
+
+    /// A dip of the drawn ground between two of the wall's samples counts
+    /// for the base on a steep site (worlds: up to 1.1 m, Andorra); on
+    /// gentle ground nothing more is read.
+    #[test]
+    fn a_dip_between_the_samples_is_found_on_steep_sites() {
+        let road = |_: [f32; 2]| None;
+        let outline = [[0.0, 0.0], [12.0, 0.0], [12.0, 8.0], [0.0, 8.0]];
+        let site = |grade: f32| {
+            // A cleft 1 m deep at x = 3.0, between the samples 2.75 and 3.25.
+            let dip =
+                |x: f32, z: f32| Some(100.0 - grade * z - (1.0 - 5.0 * (x - 3.0).abs()).max(0.0));
+            let src = SiteSource {
+                ground: &dip,
+                road: &road,
+            };
+            Site::measure(&outline, &[], &src).unwrap()
+        };
+        let steep = site(0.5);
+        let g = steep.wall(0, 0).unwrap();
+        let (lo, _) = g.span(2.5, 3.5).unwrap();
+        assert!((lo - 100.3).abs() < 1e-3, "{lo}");
+        assert!((g.lowest(2.5, 3.5).unwrap() - 99.3).abs() < 0.3);
+        assert!(g.lowest(5.0, 8.0).unwrap() > 100.2);
+        assert!(site(0.0).wall(0, 0).unwrap().dips.is_empty());
+    }
+
+    /// A bump of the ground a few centimetres too high for the storey does
+    /// not lift one bay's base a storey out of its line (Andorra, above
+    /// Avinguda Sant Antoni); a real rise does.
+    #[test]
+    fn a_small_bump_keeps_the_base_in_line() {
+        let h = HouseSpec {
+            ground_y: 110.0,
+            wall_bottom: 90.0,
+            storey_h: 3.0,
+            footing: crate::house_style::Footing {
+                per_side: true,
+                ..Default::default()
+            },
+            ..crate::houses::tests::spec(ocw_world::buildings::RoofShape::Flat, 0.0)
+        };
+        // Five bays of 3 m, the third with its ground at `mid`.
+        let down = |mid: f32| {
+            let mut samples = vec![100.5; 30];
+            samples[12..18].fill(mid);
+            let g = WallGround {
+                len: 15.0,
+                samples,
+                ..Default::default()
+            };
+            lower_storeys(&h, &g, 15.0, 5)
+                .iter()
+                .map(|l| l.down)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(down(100.5), [3; 5]);
+        assert_eq!(down(101.3), [3; 5], "a bump");
+        assert_eq!(down(103.5), [3, 3, 2, 3, 3], "a rise");
     }
 
     #[test]
