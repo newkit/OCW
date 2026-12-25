@@ -548,6 +548,16 @@ impl Head {
         1.0 / (d / r).length()
     }
 
+    /// How far the skin (without the ears) reaches from `o`, a point in
+    /// the head, along `d` (unit): the head as drawn, at least the skull's
+    /// ellipsoid.
+    pub fn reach(&self, o: Vec3, d: Vec3) -> f32 {
+        let drawn = self.skin.tris.iter().filter_map(|t| ray_triangle(o, d, t));
+        let r = Vec3::from(rider::SKULL_RADII);
+        let round = ray_ellipsoid(o - self.skull, d, Vec3::ZERO, r).unwrap_or(0.0);
+        drawn.fold(round, f32::max)
+    }
+
     /// The skin smoothed: the skull's ellipsoid where it is outermost,
     /// the face and the neck as drawn.
     pub fn smooth(&self, d: Vec3, ears: bool) -> f32 {
@@ -1390,7 +1400,8 @@ fn crew_cut(s: &mut Shape, fit: Fit) {
     let k = bare(fit, 1.15);
     let style = move |a: At| V {
         dense: natural(a.th, a.ph, 6.0) * (0.92 + 0.08 * top(a)),
-        lift: (0.0018 + 0.0055 * top(a) + 0.002 * front(a) * top(a)) * k,
+        // (Thinner, the edges between the nape's columns cut the skull.)
+        lift: (0.0021 + 0.0052 * top(a) + 0.002 * front(a) * top(a)) * k,
         shade: 1.0,
         flow: flow_crown(a),
     };
