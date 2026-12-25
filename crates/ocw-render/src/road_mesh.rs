@@ -782,6 +782,51 @@ pub(crate) fn strip_edges(s: &RoadStrip, rows: Option<&Rows>) -> Vec<[Vec3; 2]> 
     edges
 }
 
+/// The least texture a metre of a road's edge gets (m) before it is laid
+/// anew ([`edge_along`]) …
+pub(crate) const EDGE_LEAST: f32 = 0.5;
+/// … and what it gets then where the strip has room for it.
+const EDGE_WANTED: f32 = 0.6;
+
+/// The along texture coordinate of one edge of a strip (spec 4.6 step 6
+/// *Texture in bends*): the centre line's length `along`, but where the
+/// edge runs much longer than the centre line – round the outside of a
+/// bend, most of all between two points a few centimetres apart whose rows
+/// point different ways – the stretch of rows round that place shares its
+/// length evenly. With the centre line's length alone, 1.4 cm of cobbles
+/// were drawn over 1 m of road there (Vaduz, 2026-12-25). The strip's ends
+/// keep theirs: the next strip or junction surface goes on from them.
+pub(crate) fn edge_along(edge: &[Vec3], along: &[f32]) -> Vec<f32> {
+    let n = edge.len();
+    let mut v = along.to_vec();
+    let mut cum = vec![0.0f32; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + edge[i].distance(edge[i - 1]);
+    }
+    let share = |v: &[f32], a: usize, b: usize| (v[b] - v[a]) / (cum[b] - cum[a]).max(1e-6);
+    for i in 1..n {
+        if cum[i] - cum[i - 1] < 1e-3 || share(&v, i - 1, i) >= EDGE_LEAST {
+            continue;
+        }
+        let (mut a, mut b) = (i - 1, i);
+        while share(&v, a, b) < EDGE_WANTED && (a > 0 || b + 1 < n) {
+            // The nearer row first.
+            let before = (a > 0).then(|| cum[a] - cum[a - 1]);
+            let after = (b + 1 < n).then(|| cum[b + 1] - cum[b]);
+            match (before, after) {
+                (Some(l), Some(r)) if l <= r => a -= 1,
+                (Some(_), None) => a -= 1,
+                _ => b += 1,
+            }
+        }
+        let (va, each) = (v[a], share(&v, a, b));
+        for k in a + 1..b {
+            v[k] = va + each * (cum[k] - cum[a]);
+        }
+    }
+    v
+}
+
 /// The carriageways of `strips` (owners: their indices), for cutting
 /// back the side dress ([`Clip`]); with room for `more` triangles.
 pub fn strip_carriageways(
@@ -868,6 +913,10 @@ fn strip_mesh(
         .iter()
         .map(|e| (e[1] - e[0]).with_y(0.0).normalize_or_zero())
         .collect();
+    let alongs = [0, 1].map(|k| {
+        let edge: Vec<Vec3> = edges.iter().map(|e| e[k]).collect();
+        edge_along(&edge, &along)
+    });
     // The carriageway.
     let base = m.positions.len() as u32;
     let surface_from = m.indices.len();
@@ -879,7 +928,7 @@ fn strip_mesh(
                 Vec3::Y,
                 far,
                 half,
-                [side, along[i]],
+                [side, alongs[k][i]],
                 [code_b(layer, Kind::Surface, extra), lines],
             );
         }
@@ -1027,7 +1076,7 @@ fn strip_mesh(
                 sidewalk,
                 edge: &edge,
                 out: &out,
-                along: &along,
+                along: &alongs[si],
                 kerbs: &kerbs,
                 decks: &decks,
                 narrow: &narrow,
@@ -2192,6 +2241,106 @@ mod tests {
     /// the road edge stands above the terrain beyond the lip: the shoulder
     /// slopes from 3 cm below the surface to under the terrain, and no
     /// vertical face shows more than the lip.
+    /// How far a triangle stretches its texture at worst: metres of road
+    /// drawn with one metre of the texture (`None`: a sliver).
+    fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
+        let p = t.map(|i| Vec3::from(m.positions[i as usize]));
+        let q = t.map(|i| Vec2::from(m.uvs[i as usize]));
+        let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+        let nrm = e1.cross(e2);
+        let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
+        if nrm.length() / longest < 0.01 {
+            return None;
+        }
+        // The texture coordinates' gradient in the triangle's plane, and
+        // its smaller singular value.
+        let x = e1.normalize();
+        let y = nrm.normalize().cross(x);
+        let gx = (q[1] - q[0]) / e1.length();
+        let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
+        let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
+        let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
+        Some(1.0 / least.sqrt().max(1e-6))
+    }
+
+    /// The cobbled street below Vaduz castle (2026-12-25): two points of
+    /// its centre line lie 1.4 cm apart in a bend, their rows 10° and more
+    /// apart, so that the road's outer edge ran on by 1 m between them with
+    /// 1.4 cm of the texture – a streak of smeared cobbles across the road.
+    /// And a hairpin tighter than its road is wide.
+    #[test]
+    fn no_carriageway_triangle_stretches_its_texture() {
+        let vaduz = [
+            [-5.164, 559.751, 12.510],
+            [-4.808, 560.008, 9.282],
+            [-4.665, 560.113, 7.984],
+            [-3.498, 560.408, 4.479],
+            [-3.213, 560.481, 3.625],
+            [-0.894, 560.812, 0.244],
+            [-0.673, 560.845, -0.078],
+            [2.508, 561.227, -3.414],
+            [2.518, 561.228, -3.425],
+            [6.714, 561.594, -4.414],
+            [7.382, 561.651, -4.327],
+            [11.205, 561.983, -3.825],
+            [12.163, 562.082, -3.198],
+        ];
+        let hairpin: Vec<[f32; 3]> = std::iter::once([-12.0, 0.0, -3.0])
+            .chain((0..=8).map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 8.0;
+                [3.0 * a.sin(), 0.0, -3.0 * a.cos()]
+            }))
+            .chain([[-12.0, 0.0, 3.0]])
+            .collect();
+        for (name, points) in [("vaduz", vaduz.to_vec()), ("hairpin", hairpin)] {
+            let mut s = strip(RoadClass::Secondary, 6.5, 0.0, RoadDress::default());
+            s.points = points;
+            let m = meshes(&[s.clone()], &|_, _| None).roads;
+            let worst = m
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Surface as u8)
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            println!("{name}: stretched {worst:.2} times at worst");
+            assert!(
+                worst < 2.5,
+                "{name}: the texture is stretched {worst} times"
+            );
+            // The strip's ends keep the centre line's length: the next
+            // strip goes on from them.
+            let n = s.points.len();
+            let len: f32 = s
+                .points
+                .windows(2)
+                .map(|w| Vec3::from(w[0]).distance(w[1].into()))
+                .sum();
+            for (v, want) in [(0, 0.0), (1, 0.0), (2 * n - 2, len), (2 * n - 1, len)] {
+                let got = m.uvs[v][1] - s.dress.start_m;
+                assert!((got - want).abs() < 1e-3, "{name} {v}: {got} vs {want}");
+            }
+        }
+    }
+
+    /// Where no edge is stretched the texture stays as it was: the centre
+    /// line's length at both edges of every row.
+    #[test]
+    fn a_gentle_bend_keeps_the_centre_lines_length_at_both_edges() {
+        let p: Vec<Vec3> = (0..20)
+            .map(|k| {
+                let a = k as f32 * 0.1;
+                Vec3::new(20.0 * a.sin(), 0.0, 20.0 * a.cos())
+            })
+            .collect();
+        let along: Vec<f32> = (0..20).map(|k| 7.0 + 2.0 * k as f32).collect();
+        for r in [16.0, 24.0] {
+            let edge: Vec<Vec3> = p.iter().map(|q| *q * (r / 20.0)).collect();
+            assert_eq!(edge_along(&edge, &along), along);
+        }
+    }
+
     #[test]
     fn the_road_edge_blends_into_flat_terrain() {
         let road_y = 100.0f32;
