@@ -68,6 +68,8 @@ pub mod props;
 pub mod pylon;
 pub mod rider;
 pub mod rider_split;
+#[cfg(test)]
+mod shoulder;
 pub mod slots;
 pub mod stable;
 pub mod unicorn;
