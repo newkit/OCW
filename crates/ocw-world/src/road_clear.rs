@@ -437,21 +437,60 @@ fn edge_segs(
             .map(|t| tunnel_surface(e, index, t))
             .unwrap_or_default();
     }
+    carriageway_segs(e, index)
+}
+
+/// Where a segment's straight line between its ends leaves the road's
+/// profile by more than this it is taken in pieces (m).
+const PROFILE_OFF_M: f64 = 0.25;
+
+/// The segments of an edge's whole carriageway, tunnel or not, at its
+/// profile's heights: a long straight stretch between two points may rise
+/// and fall by metres in between.
+fn carriageway_segs(e: &crate::graph::Edge, index: u32) -> Vec<Seg> {
     let half = e.width_m / 2.0 + EDGE_M;
     let hs = crate::lamps::edge_heights(e);
-    e.points
-        .windows(2)
-        .enumerate()
-        .map(|(i, w)| Seg {
-            a: w[0],
-            b: w[1],
-            ya: hs.get(i).copied().unwrap_or(f64::NAN),
-            yb: hs.get(i + 1).copied().unwrap_or(f64::NAN),
-            half,
-            class: e.class,
-            edge: index,
-        })
-        .collect()
+    let mut out = Vec::with_capacity(e.points.len());
+    let mut from = 0.0;
+    for (i, w) in e.points.windows(2).enumerate() {
+        let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let len = (dx * dx + dz * dz).sqrt();
+        let (ya, yb) = (
+            hs.get(i).copied().unwrap_or(f64::NAN),
+            hs.get(i + 1).copied().unwrap_or(f64::NAN),
+        );
+        let step = crate::graph::PROFILE_STEP_M;
+        let n = (len / step).ceil().max(1.0) as usize;
+        // The profile's height a share `t` along the segment.
+        let y = |t: f64| e.height_at(from + len * t).unwrap_or(f64::NAN);
+        let bent = (1..n).any(|k| {
+            let t = k as f64 / n as f64;
+            (y(t) - (ya + (yb - ya) * t)).abs() > PROFILE_OFF_M
+        });
+        let n = if bent { n } else { 1 };
+        let at = |k: usize| {
+            let t = k as f64 / n as f64;
+            match k {
+                0 => (w[0], ya),
+                k if k == n => (w[1], yb),
+                _ => ([w[0][0] + dx * t, w[0][1] + dz * t], y(t)),
+            }
+        };
+        for k in 0..n {
+            let ((a, ya), (b, yb)) = (at(k), at(k + 1));
+            out.push(Seg {
+                a,
+                b,
+                ya,
+                yb,
+                half,
+                class: e.class,
+                edge: index,
+            });
+        }
+        from += len;
+    }
+    out
 }
 
 /// The junction section's rules when they are for this graph.
@@ -719,8 +758,8 @@ pub struct RoadSpace {
     segs: Vec<Seg>,
     /// The junction surfaces within reach of the tile.
     patches: Vec<Patch>,
-    /// The stored places within reach of the tile (structures only; the
-    /// plants' test leaves them to the strips and junction surfaces).
+    /// The stored places within reach of the tile
+    /// ([`Self::for_structures`] only).
     places: Vec<PlaceSurf>,
     /// The insides of the tunnels within reach of the tile …
     tubes: Vec<Volume>,
@@ -852,8 +891,8 @@ impl RoadSpace {
     }
 
     /// The space for the structures of tile `key` (a bridge's railings,
-    /// abutments, piers, arches; [`crate::bridge_clip`]): [`Self::for_tile`]
-    /// and the stored places within reach (a square drawn as one surface).
+    /// abutments, piers, arches; [`crate::bridge_clip`]) and its plants:
+    /// [`Self::for_tile`] and the stored places within reach (a square drawn as one surface).
     pub fn for_structures(pkg: &WorldPackage, key: TileKey) -> Self {
         let mut s = Self::for_tile(pkg, key);
         let Some(index) = pkg
@@ -1071,6 +1110,19 @@ impl RoadSpace {
                 }
             }
         }
+        // A place (where they are loaded, [`Self::for_structures`]): only
+        // what stands on it – its rim runs beside the roads' own.
+        for pl in &self.places {
+            if p[0] < pl.lo[0] || p[0] > pl.hi[0] || p[1] < pl.lo[1] || p[1] > pl.hi[1] {
+                continue;
+            }
+            let (edge, at) = pl.edge(p);
+            if edge < 0.0
+                && let Some(c) = judge(edge, pl.height(p), OnSurface::Junction, at)
+            {
+                consider(c);
+            }
+        }
         worst
     }
 
@@ -1136,6 +1188,34 @@ pub struct SurfaceHit {
 }
 
 impl RoadSpace {
+    /// The space for what lies loose on the ground of tile `key` (rocks,
+    /// shrubs, tufts): [`Self::for_structures`] and the tunnels' roads, in
+    /// whose cut portals and shallow tubes a rock of the ground above
+    /// would hang ([`Self::carriageway_hit`]'s heights tell the two apart).
+    pub fn for_detail(pkg: &WorldPackage, key: TileKey) -> Self {
+        let mut s = Self::for_structures(pkg, key);
+        let Some(g) = pkg.graph.as_deref() else {
+            return s;
+        };
+        // (The index knows only the tunnels' open stretches.)
+        let size = f64::from(pkg.tile_size_m);
+        let o = key.origin(size);
+        for (i, e) in g.edges.iter().enumerate().filter(|(_, e)| e.tunnel) {
+            for sg in carriageway_segs(e, i as u32) {
+                let (lo, hi) = seg_box(&sg);
+                if hi[0] < o[0] || hi[1] < o[1] || lo[0] > o[0] + size || lo[1] > o[1] + size {
+                    continue;
+                }
+                let at = s.segs.len() as u32;
+                for c in s.cells_near(sg.a, sg.b, sg.half + MAX_REACH_M) {
+                    s.cells[c].push(at);
+                }
+                s.segs.push(sg);
+            }
+        }
+        s
+    }
+
     /// The nearest carriageway (a graph edge's width, without the kerb's
     /// lip [`EDGE_M`]), junction surface or stored place (a square drawn
     /// as one surface) whose edge lies less than `r`
@@ -1673,27 +1753,16 @@ pub fn is_mapped(source: Source) -> bool {
 }
 
 /// The plants on the roads of tile `key` ([`tile_plants`] and
-/// [`tile_stored`] against [`RoadSpace::for_tile`]), the OSM-mapped trees
+/// [`tile_stored`] against [`RoadSpace::for_structures`]), the OSM-mapped trees
 /// (and the trunks `OBST` stores at their feet) apart.
 pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
-    let space = RoadSpace::for_tile(pkg, key);
-    let mut plants = tile_plants(pkg, key);
-    let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
-    plants.extend(tile_stored(pkg, key));
-    // The trunks OBST stores for the mapped trees (planted points at the
-    // mapped trees' feet) count as mapped trees.
-    let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
-        .iter()
-        .filter(|p| is_mapped(p.source))
-        .map(|p| bits(p.foot))
-        .collect();
+    let space = RoadSpace::for_structures(pkg, key);
+    let plants = tile_all(pkg, key);
     let mut out = TileFindings {
         plants: plants.len(),
         ..Default::default()
     };
-    for plant in plants {
-        let mapped = is_mapped(plant.source)
-            || (plant.source == Source::StoredTrunk && mapped_feet.contains(&bits(plant.foot)));
+    for (plant, mapped) in plants {
         let conflict = if mapped {
             space.mapped_conflict(plant.foot, &plant.shape)
         } else {
@@ -1716,6 +1785,30 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
         }
     }
     out
+}
+
+/// Every plant of tile `key`, drawn or stored ([`tile_plants`],
+/// [`tile_stored`]), with whether it is an OSM-mapped tree (or the trunk
+/// `OBST` stores at its foot).
+pub fn tile_all(pkg: &WorldPackage, key: TileKey) -> Vec<(Placed, bool)> {
+    let mut plants = tile_plants(pkg, key);
+    let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
+    // The trunks OBST stores for the mapped trees (planted points at the
+    // mapped trees' feet) count as mapped trees.
+    let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
+        .iter()
+        .filter(|p| is_mapped(p.source))
+        .map(|p| bits(p.foot))
+        .collect();
+    plants.extend(tile_stored(pkg, key));
+    plants
+        .into_iter()
+        .map(|p| {
+            let mapped = is_mapped(p.source)
+                || (p.source == Source::StoredTrunk && mapped_feet.contains(&bits(p.foot)));
+            (p, mapped)
+        })
+        .collect()
 }
 
 /// What the check found in a package.

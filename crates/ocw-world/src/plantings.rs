@@ -247,7 +247,7 @@ pub fn tile_rows(pkg: &WorldPackage, key: TileKey) -> (Vec<RowRun>, Vec<RowPlant
     let clear = Clearance::new(pkg, tile);
     // Every road near the tile, at the plants' drawn size (the rule of
     // 2026-11-28, [`crate::road_clear`]).
-    let roads = crate::road_clear::RoadSpace::for_tile(pkg, key);
+    let roads = crate::road_clear::RoadSpace::for_structures(pkg, key);
     // Tested every 0.5 m along a row: a quarter metre wider, so the row
     // between two tested points keeps off the road too.
     let vine = crate::road_clear::vine_shape(region);
@@ -366,7 +366,7 @@ pub fn mapped_trees(pkg: &WorldPackage, key: TileKey) -> Vec<([f32; 3], PlantedT
     let Some(v) = pkg.look.vegetation.as_ref().and_then(|v| v.tiles.get(&key)) else {
         return Vec::new();
     };
-    let roads = crate::road_clear::RoadSpace::for_tile(pkg, key);
+    let roads = crate::road_clear::RoadSpace::for_structures(pkg, key);
     let gt = crate::flora::GridTrees::of_tile(pkg, key);
     v.trees
         .iter()
@@ -489,7 +489,7 @@ pub fn stand_cells(pkg: &WorldPackage, key: TileKey) -> Vec<([f64; 2], f64)> {
     let n = veg.cells as usize;
     let cs = size / n as f64;
     let o = key.origin(size);
-    let roads = crate::road_clear::RoadSpace::for_tile(pkg, key);
+    let roads = crate::road_clear::RoadSpace::for_structures(pkg, key);
     let mut out = Vec::new();
     for r in 0..n {
         for c in 0..n {

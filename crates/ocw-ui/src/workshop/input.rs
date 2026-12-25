@@ -8,6 +8,7 @@
 //! | Move | arrows | hover | D-pad, left stick | – |
 //! | Confirm | Enter, Space | left click | South | tap |
 //! | Back | Esc, Backspace | right click | East | two-finger tap, ‹ Back button |
+//! | Race number | 0 – 9, Backspace, Delete (none), ← / → held | ‹ ›, the on-screen keys | D-pad, left stick held | ‹ ›, the on-screen keys |
 //! | Slot ± | Q / E, PgUp / PgDn | – | LB / RB | ‹ › in the picker |
 //! | Choose (focus) | arrows | hover | left stick, D-pad | – |
 //! | Go there / open | Enter | click | A | tap |
@@ -65,6 +66,20 @@ pub enum Act {
     /// clicked or tapped it (4N Q30 (a)).
     Swatch(usize),
     SwatchClick(usize),
+    /// ‹ / › of the jersey designer's row `i` clicked or tapped (−1, +1).
+    RowStep(usize, i32),
+    /// *Up* / *Down* of a list too long for the panel: row `i` next.
+    RowShow(usize),
+    /// A digit typed (the race number, 4C *Race number*).
+    Digit(u8),
+    /// Backspace: the race number's last digit; elsewhere [`Act::Back`].
+    Erase,
+    /// Delete, the on-screen *none*: no race number.
+    NoNumber,
+    /// The on-screen *OK*: the number as typed.
+    NumberOk,
+    /// ← / → held on the race number ([`HoldRepeat`]).
+    Hold(HoldStep),
     /// Dialog button `i` was clicked / tapped.
     Button(usize),
     /// The on-screen ‹ Back button (touch mode, spec §3.2.2).
@@ -109,6 +124,101 @@ pub const DEAD_ZONE: f32 = 0.2;
 /// Mouse motion under this does not switch to mouse hints (px).
 pub const MOUSE_NUDGE_PX: f32 = 4.0;
 
+/// The digits' keys, 0 … 9: the row over the letters and the number pad.
+const DIGITS: [[KeyCode; 2]; 10] = [
+    [KeyCode::Digit0, KeyCode::Numpad0],
+    [KeyCode::Digit1, KeyCode::Numpad1],
+    [KeyCode::Digit2, KeyCode::Numpad2],
+    [KeyCode::Digit3, KeyCode::Numpad3],
+    [KeyCode::Digit4, KeyCode::Numpad4],
+    [KeyCode::Digit5, KeyCode::Numpad5],
+    [KeyCode::Digit6, KeyCode::Numpad6],
+    [KeyCode::Digit7, KeyCode::Numpad7],
+    [KeyCode::Digit8, KeyCode::Numpad8],
+    [KeyCode::Digit9, KeyCode::Numpad9],
+];
+
+/// One step of a held ← / →: its direction, by one or to the next ten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldStep {
+    pub dir: i32,
+    pub tens: bool,
+}
+
+/// ← / → held on the race number (keys, D-pad, left stick; 4C *Race
+/// number*): after [`HOLD_DELAY_S`] a step every [`HOLD_EVERY_S`], the
+/// first [`HOLD_ONES`] by one, then from ten to ten – 1 to 999 in about
+/// ten seconds. The press itself is the usual [`Act::Left`] / `Right`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HoldRepeat {
+    dir: i32,
+    wait_s: f32,
+    steps: u32,
+}
+
+pub const HOLD_DELAY_S: f32 = 0.45;
+pub const HOLD_EVERY_S: f32 = 0.09;
+pub const HOLD_ONES: u32 = 10;
+
+impl HoldRepeat {
+    /// The steps of this frame while `dir` (−1, 0, 1) is held.
+    pub fn update(&mut self, dir: i32, dt: f32) -> Vec<Act> {
+        if dir != self.dir {
+            *self = Self {
+                dir,
+                wait_s: HOLD_DELAY_S,
+                steps: 0,
+            };
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if dir == 0 {
+            return out;
+        }
+        self.wait_s -= dt;
+        // (A long frame does not run away.)
+        while self.wait_s <= 0.0 && out.len() < 4 {
+            self.wait_s += HOLD_EVERY_S;
+            out.push(Act::Hold(HoldStep {
+                dir,
+                tens: self.steps >= HOLD_ONES,
+            }));
+            self.steps += 1;
+        }
+        out
+    }
+}
+
+/// Which way ← / → are held now: the arrow keys (not with Shift: the
+/// camera), a gamepad's D-pad or its left stick.
+pub fn held_dir<'a>(
+    keys: Option<&ButtonInput<KeyCode>>,
+    pads: impl Iterator<Item = &'a bevy::input::gamepad::Gamepad>,
+) -> i32 {
+    use bevy::input::gamepad::{GamepadAxis as A, GamepadButton as B};
+    let sign = |l: bool, r: bool| i32::from(r) - i32::from(l);
+    let mut dir = keys.map_or(0, |k| {
+        if k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            0
+        } else {
+            sign(
+                k.pressed(KeyCode::ArrowLeft),
+                k.pressed(KeyCode::ArrowRight),
+            )
+        }
+    });
+    for p in pads {
+        let x = p.get(A::LeftStickX).unwrap_or(0.0);
+        let y = p.get(A::LeftStickY).unwrap_or(0.0);
+        let stick = x.abs() > 0.6 && x.abs() > y.abs();
+        dir += sign(
+            p.pressed(B::DPadLeft) || (stick && x < 0.0),
+            p.pressed(B::DPadRight) || (stick && x > 0.0),
+        );
+    }
+    dir.signum()
+}
+
 /// The keyboard's actions this frame (`dt`: frame time, for held keys).
 pub fn keyboard(keys: &ButtonInput<KeyCode>, dt: f32) -> Vec<Act> {
     let tap = |k: KeyCode| keys.just_pressed(k);
@@ -131,8 +241,19 @@ pub fn keyboard(keys: &ButtonInput<KeyCode>, dt: f32) -> Vec<Act> {
     if any(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
         out.push(Act::Confirm);
     }
-    if any(&[KeyCode::Escape, KeyCode::Backspace]) {
+    if tap(KeyCode::Escape) {
         out.push(Act::Back);
+    }
+    if tap(KeyCode::Backspace) {
+        out.push(Act::Erase);
+    }
+    if tap(KeyCode::Delete) {
+        out.push(Act::NoNumber);
+    }
+    for (d, k) in DIGITS.iter().enumerate() {
+        if any(k) {
+            out.push(Act::Digit(d as u8));
+        }
     }
     if any(&[KeyCode::KeyQ, KeyCode::PageUp]) {
         out.push(Act::SlotPrev);

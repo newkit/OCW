@@ -155,6 +155,8 @@ const BIB_BACK_Z: f32 = 0.07;
 const HIP_X: f32 = 0.174;
 const HIP_CENTRE: vec2<f32> = vec2<f32>(0.0, -0.07);
 const HIP_DIGIT: f32 = 0.036;
+// Number 13 is pinned on upside down (ocw_core::kit::number_ink).
+const UPSIDE_DOWN_NUMBER: u32 = 13u;
 
 fn hash1(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -1357,17 +1359,20 @@ fn fragment(
     // plates on the hips (on the pelvis: on the thighs the digits turned
     // with the pedals).
     let number = u32(look.params.x + 0.5);
+    // Where on its paper the digits are read: turned round for 13.
+    let turn = select(1.0, -1.0, number == UPSIDE_DOWN_NUMBER);
     if number > 0u && garment == 1u && region == 0u && p.z > BIB_BACK_Z {
         let uv = p.xy - BIB_CENTRE;
         let paper = within(uv.x, BIB_HALF.x, aa) * within(uv.y, BIB_HALF.y, aa);
-        let ink = digits_cover(number, uv.x, uv.y, BIB_DIGIT, aa) * paper;
+        let ink = digits_cover(number, turn * uv.x, turn * uv.y, BIB_DIGIT, aa) * paper;
         albedo = mix(albedo, vec3<f32>(0.82, 0.82, 0.79), paper);
         albedo = mix(albedo, vec3<f32>(0.012, 0.012, 0.014), ink);
         rough = mix(rough, 0.85, paper);
     }
     if number > 0u && garment == 2u && region == 0u && abs(p.x) > HIP_X {
         let u = select(-p.z, p.z, p.x < 0.0) - HIP_CENTRE.x;
-        let ink = digits_cover(number, u, p.y - HIP_CENTRE.y, HIP_DIGIT, aa);
+        let v = turn * (p.y - HIP_CENTRE.y);
+        let ink = digits_cover(number, turn * u, v, HIP_DIGIT, aa);
         albedo = mix(vec3<f32>(0.82, 0.82, 0.79), vec3<f32>(0.012, 0.012, 0.014), ink);
         rough = 0.85;
         dhx = 0.0;

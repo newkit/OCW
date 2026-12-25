@@ -313,7 +313,7 @@ pub fn sweep(
 }
 
 /// The drawn triangles of a bridge by what they are.
-fn bridge_parts(b: &ocw_world::bridges::Bridge, who: Who) -> Vec<Obstacle> {
+pub(crate) fn bridge_parts(b: &ocw_world::bridges::Bridge, who: Who) -> Vec<Obstacle> {
     use ocw_world::bridges::BridgePart;
     let m = ocw_world::bridges::bridge_mesh(b);
     m.indices
@@ -350,7 +350,10 @@ fn add(out: &mut Vec<Obstacle>, m: &MeshArrays, part: &'static str, who: Option<
 
 /// The meshes of the tunnels among `edges` (their tubes, portals and
 /// galleries), and the tunnels, for the terrain cut out there.
-fn tunnels(pkg: &WorldPackage, edges: &[u32]) -> (Vec<(u32, MeshArrays)>, Vec<PackageTunnel>) {
+pub(crate) fn tunnel_structures(
+    pkg: &WorldPackage,
+    edges: &[u32],
+) -> (Vec<(u32, MeshArrays)>, Vec<PackageTunnel>) {
     let (mut meshes, mut structures) = (Vec::new(), Vec::new());
     let Some(g) = pkg.graph.as_deref().filter(|_| pkg.look.tunnels.is_some()) else {
         return (meshes, structures);
@@ -455,7 +458,7 @@ pub fn measure_passages(
                 bridge_parts(s.as_ref().unwrap_or(b), who)
             })
             .collect();
-        let (tubes, structures) = tunnels(pkg, pj.passages.edges(c.key));
+        let (tubes, structures) = tunnel_structures(pkg, pj.passages.edges(c.key));
         let ground = |x: f64, z: f64| pkg.surface_height(x, z);
         let openings: Vec<_> = (-1..=1)
             .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))

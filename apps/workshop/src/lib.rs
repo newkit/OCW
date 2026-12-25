@@ -411,6 +411,19 @@ pub fn state(world: &World) -> serde_json::Value {
             "label": h.label,
             "at": h.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>()),
+        // The open picker's rows and what a press can hit now (name →
+        // left, top, width, height in window logical px).
+        "picker": view.and_then(|v| v.picker.as_ref()).map(|p| serde_json::json!({
+            "title": p.title,
+            "rows": p.rows.iter().map(|r| [&r.left, &r.right]).collect::<Vec<_>>(),
+            "focus": p.focus,
+        })),
+        "targets": world
+            .get_resource::<ocw_render::workshop::WorkshopMarkersDrawn>()
+            .map(|d| d.targets.iter().cloned().collect::<std::collections::BTreeMap<_, _>>()),
+        "shown_number": view
+            .and_then(|v| v.rider.as_ref())
+            .map(|r| r.look.design.number),
         // The door's "Go Ride!" on the window (logical px), if shown.
         "go_ride": view.and_then(|v| v.go_ride_at).map(|p| [p.x, p.y]),
         "rider": serde_json::to_value(&rider).unwrap_or_default(),
