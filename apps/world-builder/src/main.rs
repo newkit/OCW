@@ -40,6 +40,7 @@ mod clear_cmd;
 mod dist;
 mod earth_cmd;
 mod earth_publish;
+mod fences_cmd;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
@@ -1316,6 +1317,23 @@ enum Cmd {
         /// road (pending, 4.8.6 Q2).
         #[arg(long)]
         strict: bool,
+    },
+    /// No fence in a fence (the world-building rule of 2026-12-24): no
+    /// barrier – fence, wall, hedge, guard rail, gate – stands in or on
+    /// another one, as the apps draw and hit them; exits 1 if one does.
+    /// `walls-check`, `check`, `verify` and `publish` test it too.
+    FencesCheck {
+        #[arg(long)]
+        world: PathBuf,
+        /// List this many cases.
+        #[arg(long, default_value_t = 25)]
+        list: usize,
+        /// Only report (exit 0 with cases).
+        #[arg(long)]
+        report_only: bool,
+        /// Also list the places as stored (opened when read).
+        #[arg(long)]
+        stored: bool,
     },
     /// Roofs (spec 4.8): triangulates every building and part like the
     /// renderer and reports those whose roof area is off by more than 1 %
@@ -6408,18 +6426,33 @@ fn zone_seams(world: &std::path::Path, across: &std::path::Path, dry_run: bool, 
         ocw_render::barrier_cut::cut_package_across(&mut b, &[&a])
     });
     println!("{}\n{}", ca.summary(), cb.summary());
+    println!("{}\n{}", open_barriers(&mut a), open_barriers(&mut b));
     write_package(&a, world);
     write_package(&b, across);
     println!("written: {} and {}", world.display(), across.display());
 }
 
 /// The barrier lines of `pkg` cut back at the kerb line (spec 4.8.10 W2c
-/// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored.
+/// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored,
+/// then opened at their gates ([`open_barriers`]).
 fn cut_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
-    stage("barriers cut at the kerb (OBST)", || {
+    let cut = stage("barriers cut at the kerb (OBST)", || {
         ocw_render::barrier_cut::cut_package(pkg)
+    });
+    format!("{}\n{}", cut.summary(), open_barriers(pkg))
+}
+
+/// No fence in a fence (decision 2026-12-24, spec 14 Phase 12, 12B): the
+/// gates of `pkg` set in their lines, one of two lines on each other left,
+/// stored as every reader takes them (`ocw_world::obstacles::openings`).
+fn open_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
+    let size = pkg.tile_size_m;
+    pkg.obstacles.as_mut().map_or_else(String::new, |o| {
+        stage("no fence in a fence (OBST)", || {
+            ocw_world::obstacles::open_barriers(o, size)
+        })
+        .summary()
     })
-    .summary()
 }
 
 /// `world-builder obstacles` (spec §14 Phase 12 K3), `street-lamps` (only
@@ -7800,6 +7833,12 @@ fn main() {
             report_only,
             strict,
         } => walls_cmd::run(&world, list, report_only, strict),
+        Cmd::FencesCheck {
+            world,
+            list,
+            report_only,
+            stored,
+        } => fences_cmd::run(&world, list, report_only, stored),
         Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {
             src,

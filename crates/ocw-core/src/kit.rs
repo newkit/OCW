@@ -305,6 +305,9 @@ pub mod layout {
     pub const HIP_X: f32 = 0.174;
     pub const HIP_CENTRE: [f32; 2] = [0.0, -0.07];
     pub const HIP_DIGIT: f32 = 0.036;
+    /// The race number that is pinned on upside down, against bad luck
+    /// (the cycling custom): each of its papers is turned by 180 degrees.
+    pub const UPSIDE_DOWN_NUMBER: u16 = 13;
 }
 
 /// Weights of the colours `[base, first, second, third]` of a garment's
@@ -516,20 +519,28 @@ pub fn digits_ink(n: u16, u: f32, v: f32, h: f32) -> bool {
 /// The race number's ink at the rest-pose point `p` of a garment: the
 /// paper bib with its digits on the jersey's back, the paper plates on
 /// both hips (on the pelvis, not the thighs: read from the side, front to
-/// back on the left hip, back to front on the right).
+/// back on the left hip, back to front on the right). Number 13 is mounted
+/// upside down: each paper is turned by 180 degrees about its centre, in
+/// its own plane.
 pub fn number_ink(number: u16, garment: Garment, region: BodyRegion, p: [f32; 3]) -> Ink {
     use layout::*;
     if number == 0 || number > MAX_RACE_NUMBER {
         return Ink::None;
     }
     let [x, y, z] = p;
+    // Where on its paper the digits are read: turned round for 13.
+    let turn = if number == UPSIDE_DOWN_NUMBER {
+        -1.0
+    } else {
+        1.0
+    };
     match (garment, region) {
         (Garment::Jersey, BodyRegion::Torso) => {
             let (u, v) = (x - BIB_CENTRE[0], y - BIB_CENTRE[1]);
             if z < BIB_BACK_Z || u.abs() > BIB_HALF[0] || v.abs() > BIB_HALF[1] {
                 return Ink::None;
             }
-            if digits_ink(number, u, v, BIB_DIGIT) {
+            if digits_ink(number, turn * u, turn * v, BIB_DIGIT) {
                 Ink::Digit
             } else {
                 Ink::Paper
@@ -542,7 +553,8 @@ pub fn number_ink(number: u16, garment: Garment, region: BodyRegion, p: [f32; 3]
                 return Ink::None;
             }
             let u = if x < 0.0 { z } else { -z } - HIP_CENTRE[0];
-            if digits_ink(number, u, y - HIP_CENTRE[1], HIP_DIGIT) {
+            let v = y - HIP_CENTRE[1];
+            if digits_ink(number, turn * u, turn * v, HIP_DIGIT) {
                 Ink::Digit
             } else {
                 Ink::Paper
@@ -827,6 +839,62 @@ mod tests {
             number_ink(8, Garment::Shorts, BodyRegion::Leg, [-0.15, -0.13, 0.0]),
             Ink::None
         );
+    }
+
+    #[test]
+    fn number_13_is_mounted_upside_down() {
+        let [cx, cy] = layout::BIB_CENTRE;
+        let [cz, hy] = layout::HIP_CENTRE;
+        // A paper's ink at (u, v) from its centre, by the number drawn.
+        let back = |n: u16, u: f32, v: f32| {
+            let p = [cx + u, cy + v, 0.13];
+            number_ink(n, Garment::Jersey, BodyRegion::Torso, p)
+        };
+        let hip = |x: f32| {
+            move |n: u16, u: f32, v: f32| {
+                let z = cz + if x < 0.0 { u } else { -u };
+                number_ink(n, Garment::Shorts, BodyRegion::Torso, [x, hy + v, z])
+            }
+        };
+        // The upright paper, from the digits alone.
+        let upright = |n: u16, u: f32, v: f32, h: f32| {
+            if digits_ink(n, u, v, h) {
+                Ink::Digit
+            } else {
+                Ink::Paper
+            }
+        };
+        // Points inside every paper (none on a glyph pixel's edge).
+        let points = || {
+            (-20..20).flat_map(|i| {
+                (-14..14).map(move |j| (0.0037 * i as f32 + 0.0011, 0.0025 * j as f32 + 0.0007))
+            })
+        };
+        type Paper<'a> = &'a dyn Fn(u16, f32, f32) -> Ink;
+        let papers: [(&str, Paper, f32); 3] = [
+            ("back", &back, layout::BIB_DIGIT),
+            ("left hip", &hip(-0.178), layout::HIP_DIGIT),
+            ("right hip", &hip(0.178), layout::HIP_DIGIT),
+        ];
+        for (name, paper, h) in papers {
+            let mut turned = 0;
+            for (u, v) in points() {
+                assert_eq!(paper(13, u, v), upright(13, -u, -v, h), "{name} {u} {v}");
+                turned += usize::from(paper(13, u, v) != upright(13, u, v, h));
+                for n in [12, 14, 113, 130, 131] {
+                    assert_eq!(paper(n, u, v), upright(n, u, v, h), "{n} {name} {u} {v}");
+                }
+            }
+            assert!(turned > 0, "{name}: 13 looks upright");
+        }
+        // The paper itself stays where it was.
+        for i in -30..=30 {
+            for j in -30..=30 {
+                let p = [0.005 * i as f32, 0.29 + 0.004 * j as f32, 0.13];
+                let ink = |n| number_ink(n, Garment::Jersey, BodyRegion::Torso, p);
+                assert_eq!(ink(13) == Ink::None, ink(12) == Ink::None, "{p:?}");
+            }
+        }
     }
 
     #[test]
