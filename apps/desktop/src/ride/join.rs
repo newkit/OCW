@@ -173,12 +173,16 @@ fn cancel(world: &mut World) {
     }
 }
 
+/// How the log line of a rider who left the shared ride begins (the kiosk
+/// scripts read it: that app is not joined again, `ocw-kiosk.sh`).
+pub(super) const LEFT_MARK: &str = "left the shared ride: ";
+
 fn leave(world: &mut World) -> Result<String, String> {
     if world.resource::<Args>().server.is_none() {
         return Err("not in a shared ride".into());
     }
     super::restart_alone(world);
-    let msg = "left the shared ride: riding on alone".to_owned();
+    let msg = format!("{LEFT_MARK}riding on alone");
     info!("{msg}");
     Ok(msg)
 }
@@ -647,6 +651,15 @@ pub(super) fn take_link(world: &mut World, args: &mut Args) -> Result<(), String
         p.replay.messages,
     )));
     Ok(())
+}
+
+/// The ride alone the rider chose ([`super::Then::Alone`]) has loaded and
+/// starts: no join goes on, the page is as after `leave`.
+pub(super) fn left(world: &mut World) {
+    if world.resource::<JoinUi>().info.flow.busy() {
+        cancel(world);
+    }
+    world.resource_mut::<JoinUi>().info.flow.leave();
 }
 
 /// Riding on the server now.

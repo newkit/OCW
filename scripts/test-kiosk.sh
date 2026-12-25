@@ -87,6 +87,19 @@ before=$(runs)
 pkill -f "sleep 601" || true
 wait_for '[ "$(runs)" -gt "$before" ]' "both restarted after a server crash"
 [ "$(wc -l < "$t/srv")" -ge 2 ] || { echo "FAIL: server restarted"; fail=1; }
+# The rider picked a start and rides alone: a crash of the server they left
+# does not take the ride away; the app's next start starts the server again.
+sleep 1
+before=$(runs)
+echo "2026-12-25T10:00:00Z  INFO ocw_desktop::ride: left the shared ride: riding root.json#32N, free ride alone" >> "$XDG_STATE_HOME/ocw/app.log"
+pkill -f "sleep 601" || true
+wait_for 'grep -q "game server exited; the rider left its ride" "$XDG_STATE_HOME/ocw/kiosk.log"' "server crash after the rider left"
+sleep 1
+[ "$(runs)" -eq "$before" ] || { echo "FAIL: the kiosk restarted the app of a rider who left its ride"; fail=1; }
+servers=$(wc -l < "$t/srv")
+fake v3b
+wait_for '[ "$(runs)" -gt "$before" ]' "a new build restarts the app of a rider who left"
+[ "$(wc -l < "$t/srv")" -gt "$servers" ] || { echo "FAIL: no server with the new build"; fail=1; }
 kill -TERM "$kiosk"; wait "$kiosk" 2>/dev/null || true
 sleep 0.5
 if pgrep -f "sleep 601" >/dev/null; then echo "FAIL: server still running"; pkill -f "sleep 601"; fail=1; fi
@@ -187,6 +200,14 @@ printf '\033[33mWARN\033[0m ocw_desktop::reconnect: game server: connection lost
 echo "2026-11-26T10:00:05Z  INFO ocw_desktop::reconnect: game server: rejoined 203.0.113.7:47800: riding on where you were after 4 s offline" >> "$XDG_STATE_HOME/ocw/app.log"
 sleep 2
 [ "$(runs)" -eq "$before" ] || { echo "FAIL: the kiosk restarted the app while it rejoined by itself"; fail=1; }
+# The rider picks a start and rides alone; a join they try later fails: the
+# app stays. Then they join again.
+echo "2026-11-26T10:01:00Z  INFO ocw_desktop::ride: left the shared ride: riding root.json#32N, free ride alone" >> "$XDG_STATE_HOME/ocw/app.log"
+echo "WARN ocw_desktop::ride::join: join failed: no answer from the server within 10 s" >> "$XDG_STATE_HOME/ocw/app.log"
+sleep 2
+[ "$(runs)" -eq "$before" ] || { echo "FAIL: the kiosk restarted the app of a rider who rides alone"; fail=1; }
+echo "2026-11-26T10:02:00Z  INFO ocw_desktop::ride::join: joined 203.0.113.7:47800: kioskworld, free ride" >> "$XDG_STATE_HOME/ocw/app.log"
+sleep 1
 # It gave up (here: a new certificate it cannot know): the kiosk restarts it.
 printf '\033[33mWARN\033[0m ocw_desktop::connection: Disconnected: the server closed the connection\n' >> "$XDG_STATE_HOME/ocw/app.log"
 wait_for '[ "$(runs)" -ge 2 ]' "app restarted after the dropped connection"

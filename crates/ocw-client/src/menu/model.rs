@@ -572,6 +572,11 @@ const SWITCH_ITEMS: &[Item] = &[
     item("Ride now", ItemKind::RunPending),
     item("Cancel", ItemKind::Back),
 ];
+/// *Change the ride?* in a shared ride for a start alone: what happens to
+/// the shared ride (spec 3.2.1 *A start picked in a shared ride*).
+const LEAVE_SHARED_TEXT: &[&str] = &[
+    "You leave the shared ride and ride there alone. The ride so far is saved and the new one starts at once. Devices stay connected.",
+];
 /// The trust dialog (spec §4.7 *User keys*). Cancel is focused: trusting
 /// a key needs a deliberate choice; Back, Esc and B cancel too. The
 /// commands close the menu themselves (leaving the dialog otherwise
@@ -815,6 +820,16 @@ enum Slot {
     Back,
 }
 
+/// Whether a line of *Change the ride?* starts a ride alone: a world of
+/// the list or a place, but not a place in a room of the server.
+fn starts_alone(line: &str) -> bool {
+    match line.split_whitespace().next() {
+        Some(super::streamed::OPEN_COMMAND) => true,
+        Some(super::places::GO_COMMAND) => !line.contains(" --room "),
+        _ => false,
+    }
+}
+
 /// The menu: closed, or a stack of open pages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Menu {
@@ -945,6 +960,19 @@ impl Menu {
     /// The line a confirmation page would run.
     pub fn pending(&self) -> Option<&str> {
         self.pending.as_deref()
+    }
+
+    /// The text of the current page: its own, but *Change the ride?* says
+    /// that a start alone leaves the shared ride the rider is in.
+    pub fn text(&self) -> &'static [&'static str] {
+        let shared = matches!(self.ride, RideMode::Joined | RideMode::Reconnecting);
+        match self.page() {
+            Some(Page::ConfirmSwitch) if shared && self.pending().is_some_and(starts_alone) => {
+                LEAVE_SHARED_TEXT
+            }
+            Some(p) => p.def().text,
+            None => &[],
+        }
     }
 
     /// The workshop app's menu (spec 14 Phase 4, 4Q): its own top and
@@ -2026,6 +2054,57 @@ mod tests {
         m.apply(Action::Click(1));
         m.apply(Action::Click(6));
         assert_eq!(m.page(), Some(Page::Top));
+    }
+
+    /// *Change the ride?* for a start alone says that it leaves the shared
+    /// ride; alone, for a room of the server and for a host's switch of the
+    /// world it does not.
+    #[test]
+    fn the_question_says_that_a_start_alone_leaves_the_shared_ride() {
+        use super::super::places::{GO_COMMAND, Place, go_line, go_line_with};
+        use super::super::rooms::{JOIN_COMMAND, join_line};
+        use super::super::streamed::{OPEN_COMMAND, open_line_at};
+        assert!(
+            [GO_COMMAND, JOIN_COMMAND, OPEN_COMMAND]
+                .iter()
+                .all(|c| !c.contains(' '))
+        );
+        let p = Place::new("Vaduz", "town", 47.141, 9.521);
+        let leaves = [
+            open_line_at("https://h.invalid/root.json#32N", None),
+            go_line(&p),
+        ];
+        let stays = [
+            join_line("tuesday", 47.141, 9.521),
+            go_line_with(&p, "tuesday"),
+            "ride.switch --world x --free-ride".to_owned(),
+        ];
+        for platform in [Platform::Desktop, Platform::Browser] {
+            for (mode, shared) in [
+                (RideMode::Alone, false),
+                (RideMode::Joined, true),
+                (RideMode::Reconnecting, true),
+            ] {
+                let mut m = Menu::for_platform(platform);
+                m.set_ride_mode(mode);
+                let mut said = |line: &String| {
+                    m.apply(Action::Open);
+                    m.ask(line.clone());
+                    let t = m.text();
+                    m.apply(Action::Close);
+                    t == LEAVE_SHARED_TEXT
+                };
+                for l in &leaves {
+                    assert_eq!(said(l), shared, "{mode:?} {l}");
+                }
+                for l in &stays {
+                    assert!(!said(l), "{mode:?} {l}");
+                }
+            }
+        }
+        for s in LEAVE_SHARED_TEXT {
+            assert!(ocw_render::font::missing(s).is_empty());
+        }
     }
 
     #[test]

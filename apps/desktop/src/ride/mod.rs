@@ -134,6 +134,9 @@ enum Then {
     Join,
     /// Ride → Host a ride: ride on the hosted server ([`host`]).
     Host,
+    /// A start picked in World → Where to ride ([`begin_alone`]): off the
+    /// server the rider is on, once it has loaded.
+    Alone,
 }
 
 /// Package summaries of the world list (read again only for changed files).
@@ -611,20 +614,60 @@ fn refresh_on_menu_open(world: &mut World, mut was_open: Local<bool>) {
 /// Starts loading `choice` on a background thread (the ride goes on); on
 /// a remote server asks the server to switch instead (see the module docs).
 pub fn begin_switch(world: &mut World, choice: RideChoice) -> Result<String, String> {
+    let again = choice.to_line();
+    if let Some(asked) = may_begin(world, &choice, again)? {
+        return Ok(asked);
+    }
+    if world.resource::<Args>().server.is_some() {
+        return ask_server(world, &choice);
+    }
+    start_load(world, choice, None)
+}
+
+/// Starts loading `choice` for a ride alone, also from a shared ride (its
+/// host or a guest; spec 3.2.1 *A start picked in a shared ride*): the
+/// server is not asked. The shared ride goes on, connected, until the new
+/// ride has loaded, and stays when it does not load. `again`: the line that
+/// starts it once the world's key is trusted.
+pub fn begin_alone(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
+    if let Some(asked) = may_begin(world, &choice, again)? {
+        return Ok(asked);
+    }
+    if world.resource::<Args>().server.is_none() {
+        return start_load(world, choice, None);
+    }
+    let follow = Follow {
+        name: choice.describe(),
+        sha256: Vec::new(),
+        graph_hash: None,
+        then: Then::Alone,
+        hint: None,
+    };
+    start_load(world, choice, Some(follow))
+}
+
+/// What every switch checks first: the trust dialog of an unknown key (its
+/// answer is given back, `again` runs after it), and no switch while
+/// hosting.
+fn may_begin(
+    world: &mut World,
+    choice: &RideChoice,
+    again: String,
+) -> Result<Option<String>, String> {
     // A world signed by a user key nobody here trusts (spec §4.7 *User
     // keys*): the trust dialog first; this line runs again once the user
     // trusted the key (or chose Load once).
-    if let RideChoice::World { world: spec, .. } = &choice {
+    if let RideChoice::World { world: spec, .. } = choice {
         let opts = crate::worlds::load_options(world.resource::<Args>())?;
         match ocw_worldstore::consent_needed(spec, &opts) {
             Ok(Some(request)) => {
-                return Ok(ocw_ui::trust::ask(
+                return Ok(Some(ocw_ui::trust::ask(
                     world,
                     request,
-                    Some(choice.to_line()),
+                    Some(again),
                     None,
                     false,
-                ));
+                )));
             }
             Ok(None) | Err(ocw_worldstore::LoadError::NotFound(..)) => {}
             Err(e) => return Err(format!("REFUSED: {e}")),
@@ -633,14 +676,13 @@ pub fn begin_switch(world: &mut World, choice: RideChoice) -> Result<String, Str
     if world.contains_resource::<host::Hosting>() {
         return Err("you host a shared ride: stop hosting first (Ride -> Stop hosting)".into());
     }
-    if world.resource::<Args>().server.is_some() {
-        return ask_server(world, &choice);
-    }
-    start_load(world, choice, None)
+    Ok(None)
 }
 
 /// What the server is asked for: the package (its id, or the file name of
-/// a local build) and the route (`None`: a free ride).
+/// a local build) and the route (`None`: a free ride). A streamed world has
+/// no name a server knows (it was asked for `root.json#32N` once and
+/// refused it).
 pub fn server_request(
     worlds: &[ocw_worldstore::discover::WorldEntry],
     choice: &RideChoice,
@@ -671,11 +713,25 @@ pub fn server_request(
             .as_ref()
             .and_then(|p| p.file_name())
             .map_or_else(|| e.name.clone(), |n| n.to_string_lossy().into_owned()),
+        None if is_streamed_spec(world) => {
+            return Err(
+                "the server cannot switch to a streamed world; ride there alone (World -> Where to ride)"
+                    .into(),
+            );
+        }
         None => std::path::Path::new(world)
             .file_name()
             .map_or_else(|| world.clone(), |n| n.to_string_lossy().into_owned()),
     };
     Ok((name, route))
+}
+
+/// Whether `spec` is a streamed world: a URL, or a grid's or the earth's
+/// root (also a file of this computer) with its zone or start.
+fn is_streamed_spec(spec: &str) -> bool {
+    use ocw_worldstore::stream::grid;
+    let (_, zone, start) = grid::split_suffix(spec);
+    spec.contains("://") || zone.is_some() || start.is_some() || grid::is_grid_url(spec)
 }
 
 /// A shared ride: the host asks the server to switch (it checks again).
@@ -712,6 +768,7 @@ fn ask_server(world: &mut World, choice: &RideChoice) -> Result<String, String> 
             route.as_deref(),
             start,
         )));
+    world.resource_mut::<ClientState>().0.asked_world();
     info!(world = %name, ?route, ?start, "asked the server to switch the world");
     Ok(format!(
         "asked the server to ride {name}; everyone joins again when it has loaded it"
@@ -749,6 +806,7 @@ pub(super) fn ask_server_edges(
         .send_bytes(ocw_protocol::encode(&ocw_protocol::world_request_edges(
             &name, edges,
         )));
+    world.resource_mut::<ClientState>().0.asked_world();
     info!(world = %name, %route, steps, "asked the server to ride a library route");
     Ok(format!(
         "asked the server to ride {route} on {name}; everyone joins again when it has loaded it"
@@ -758,6 +816,11 @@ pub(super) fn ask_server_edges(
 /// The server switched the world (a shared ride): load the same package
 /// from what is installed here and join again on the same connection.
 fn follow_world_change(world: &mut World) {
+    // While another ride loads the change waits: a ride alone leaves the
+    // shared ride, and one that does not load follows the host after all.
+    if world.resource::<Pending>().0.is_some() {
+        return;
+    }
     let Some(change) = world
         .get_resource_mut::<connection::WorldChangeInbox>()
         .and_then(|mut i| i.0.take())
@@ -980,6 +1043,9 @@ fn start_load(
     }
     let mut new = args.clone();
     choice.apply_to(&mut new);
+    if follow.as_ref().is_some_and(|f| f.then == Then::Alone) {
+        off_the_server(&mut new);
+    }
     let what = choice.describe();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -1080,6 +1146,11 @@ fn finish_switch(world: &mut World) {
             }
             apply_switch_with(world, args, setup, then == Some(Then::Follow));
             info!("ride switch: riding {what}");
+            if then == Some(Then::Alone) {
+                join::left(world);
+                world.resource_mut::<ConsoleState>().permission = Permission::Dev;
+                info!("{}riding {what} alone", join::LEFT_MARK);
+            }
             world
                 .resource_mut::<ConsoleState>()
                 .print(format!("riding {what}"));
@@ -1100,7 +1171,13 @@ fn finish_switch(world: &mut World) {
             world
                 .resource_mut::<ConsoleState>()
                 .print(format!("ride switch failed: {e}"));
-            show_app_message(world, load_failed_notice(&e));
+            let notice = load_failed_notice(&e);
+            if then == Some(Then::Alone) {
+                let msg = format!("{notice}. You are still in the shared ride.");
+                ocw_ui::world_list::say(world, msg);
+            } else {
+                show_app_message(world, notice);
+            }
         }
     }
 }
@@ -1175,9 +1252,7 @@ pub fn restart_alone(world: &mut World) {
     save_ride(world);
     {
         let mut args = world.resource_mut::<Args>();
-        args.server = None;
-        args.server_cert = None;
-        args.insecure_dev = false;
+        off_the_server(&mut args);
     }
     let route = world.resource::<RideView>().route.clone();
     clear_view(world);
@@ -1193,6 +1268,13 @@ pub fn restart_alone(world: &mut World) {
         rec.recorder = RideRecorder::new(name);
     }
     world.resource_mut::<ConsoleState>().permission = Permission::Dev;
+}
+
+/// The options of a ride alone.
+fn off_the_server(args: &mut Args) {
+    args.server = None;
+    args.server_cert = None;
+    args.insecure_dev = false;
 }
 
 /// Whether this ride is shared: joined (Ride -> Join, `--server`) or
@@ -1299,6 +1381,10 @@ fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_l
         v.position = None;
         // A running event ends with its session (server and client are new).
         v.event = None;
+    }
+    // A change of the old ride's server does not reach the new one.
+    if !keep_link && let Some(mut i) = world.get_resource_mut::<connection::WorldChangeInbox>() {
+        i.0 = None;
     }
     // 3. A new session (the old server thread ends with its link).
     connection::start_session_with(world, route, keep_link);
@@ -3689,6 +3775,30 @@ mod tests {
             app.world().resource::<Loading>().0.is_none(),
             "nothing loads locally"
         );
+        // A streamed world has no name the server knows: said, not asked for
+        // by the last part of its URL.
+        for spec in [
+            "https://files.invalid/worlds/grid/v1/root.json#32N",
+            "https://files.invalid/worlds/earth/versions/2026.12.21.3.json#47.141000,9.521000",
+            "https://files.invalid/worlds/pkg/andorra.json",
+            "/srv/grid/v1/root.json#32N",
+        ] {
+            let choice = RideChoice::World {
+                world: spec.into(),
+                mode: WorldMode::FreeRide { start: None },
+            };
+            let e = server_request(&[], &choice).unwrap_err();
+            assert!(
+                e.contains("cannot switch to a streamed world"),
+                "{spec}: {e}"
+            );
+        }
+        let log = run(
+            &mut app,
+            "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride",
+        );
+        assert!(log.contains("cannot switch to a streamed world"), "{log}");
+        assert!(!log.contains("to ride root.json"), "{log}");
         // The request: the package's id when it has a manifest.
         let mut e = world::tests::catalog().worlds[1].clone();
         e.spec = "/kiosk/bf.ocwpkg".into();
@@ -3715,6 +3825,347 @@ mod tests {
                 .unwrap_err()
                 .contains("your own routes")
         );
+    }
+
+    /// A shared ride for the app on a networked game server at 127.0.0.1
+    /// ([`Args::server`] set, as `--server` starts it): its host, or a guest
+    /// of Bea's.
+    struct Shared {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _host: Option<ocw_server::net::NetClient>,
+    }
+
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn share(app: &mut App, as_host: bool) -> Shared {
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        let (addr, fp, stop, thread) = crate::connection::tests::remote_server(1);
+        let bea = (!as_host).then(|| {
+            let trust = ServerTrust::Pinned(ocw_server::net::tls::parse_fingerprint(&fp).unwrap());
+            let c =
+                NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+            c.send(
+                crate::client::ClientCore::new(
+                    Route::test_loop(),
+                    "Bea Climber".to_string(),
+                    ocw_core::RiderProfile::default(),
+                )
+                .hello(),
+            );
+            // Her Welcome: she is the host.
+            assert!(update_until(app, |_| !c.receive().is_empty()));
+            c
+        });
+        {
+            let mut args = app.world_mut().resource_mut::<Args>();
+            args.server = Some(addr.to_string());
+            args.server_cert = Some(fp);
+        }
+        connection::start_session_with(app.world_mut(), Route::test_loop(), false);
+        app.world_mut().resource_mut::<ConsoleState>().permission = Permission::User;
+        assert!(update_until(app, |w| client(w).rider_id().is_some()
+            && client(w).stats().snapshots > 3));
+        assert_eq!(client(app.world()).may_switch_world(), as_host);
+        Shared {
+            stop,
+            thread: Some(thread),
+            _host: bea,
+        }
+    }
+
+    fn on_the_server(w: &World) -> bool {
+        let link = w.resource::<connection::Link>();
+        let server = link.server.lock().unwrap();
+        match &*server {
+            connection::ServerLink::Remote(c) => {
+                matches!(c.status(), ocw_server::net::LinkStatus::Connected { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// The world list of a test site on this computer (`…/worlds/`), read
+    /// from it with the app's trusted keys.
+    fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
+        use ocw_worldstore::world_list::{Answer, ListCache, ListFetch, ListTrust};
+        let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
+        let url = format!("{site}/worlds/catalogue.json");
+        ocw_ui::world_list::WorldListSource {
+            url,
+            kept: None,
+            open: streamed::open,
+            fetch: std::sync::Arc::new(move |url, inbox| {
+                let trust = ListTrust {
+                    trust: opts.trust.clone(),
+                    now_unix_s: opts.now_unix_s,
+                    policy: ocw_world::manifest::UnsignedPolicy::Refuse,
+                };
+                let got = ListFetch::with(&url, trust, ListCache::default())
+                    .run(|u| get_local(u).map_or(Answer::Missing, Answer::Body));
+                *inbox.lock().unwrap() = Some(got);
+            }),
+        }
+    }
+
+    /// GET of a file of a test site (`http://127.0.0.1:…`).
+    fn get_local(url: &str) -> Option<Vec<u8>> {
+        use std::io::{Read, Write};
+        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
+        let mut s = std::net::TcpStream::connect(host).ok()?;
+        write!(
+            s,
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .ok()?;
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).ok()?;
+        let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
+        all.starts_with(b"HTTP/1.1 200")
+            .then(|| all[end + 4..].to_vec())
+    }
+
+    /// The menu's *Change the ride?* is open for a start alone in a shared
+    /// ride and says what happens; *Ride now*.
+    fn ride_now(app: &mut App) {
+        let page = app.world().resource::<crate::menu::MenuState>().menu.page();
+        assert_eq!(
+            page,
+            Some(ocw_client::menu::model::Page::ConfirmSwitch),
+            "{:?}",
+            menu_items(app)
+        );
+        let v = app.world().resource::<ocw_render::menu::MenuView>().clone();
+        assert!(
+            v.text
+                .iter()
+                .any(|t| t.starts_with("You leave the shared ride and ride there alone.")),
+            "{:?}",
+            v.text
+        );
+        assert_eq!(v.items[v.focused], "Ride now");
+        menu(app, "select");
+        assert!(
+            !app.world()
+                .resource::<crate::menu::MenuState>()
+                .menu
+                .is_open()
+        );
+    }
+
+    /// After [`ride_now`]: alone in the picked world near (lat, lon).
+    fn rides_alone_near(app: &mut App, spec: &str, (lat, lon): (f64, f64), within_km: f64) {
+        assert!(
+            update_until(app, |w| {
+                w.resource::<Args>().server.is_none()
+                    && client(w).rider_id().is_some()
+                    && ocw_ui::places::here(w).is_some()
+            }),
+            "still on the server: {}",
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        let w = app.world();
+        let args = w.resource::<Args>();
+        assert_eq!(args.server_cert, None);
+        assert_eq!(args.world.as_deref(), Some(spec));
+        assert!(!on_the_server(w));
+        assert_eq!(w.resource::<ConsoleState>().permission, Permission::Dev);
+        assert!(w.get_resource::<crate::worlds::WorldInfo>().is_some());
+        let at = ocw_ui::places::here(w).unwrap();
+        let km = ocw_client::menu::places::distance_km(at, (lat, lon));
+        assert!(km < within_km, "{km} km from the place: {at:?}");
+        let log = w.resource::<ConsoleState>().log().join("\n");
+        assert!(!log.contains("asked the server"), "{log}");
+        assert!(!log.contains("no world"), "{log}");
+    }
+
+    /// The report of 2026-12-24 (*Ride now* closed the menu and nothing
+    /// happened), where the rider met it: on a server, as its host and as a
+    /// guest, a point picked on the globe rides there alone, in the picked
+    /// zone of the grid, and the rider has left the shared ride.
+    #[test]
+    fn a_start_picked_on_the_globe_in_a_shared_ride_rides_there_alone() {
+        use ocw_client::menu::streamed::RIDE_FROM_HERE;
+        for as_host in [true, false] {
+            let (mut app, rides) = app(if as_host { "pick-host" } else { "pick-guest" });
+            let (site, spec, _) = grid_site(&mut app, &rides, "fictional-pick");
+            app.insert_resource(list_of(&app, &site.url()));
+            let _shared = share(&mut app, as_host);
+            // A point of the made-up zone, 20 m beside its road.
+            let at = ocw_world::geo::UtmFrame {
+                zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
+                easting0: 766_000.0,
+                northing0: 5_232_000.0,
+            }
+            .unproject([7000.0, 520.0]);
+            run(&mut app, "menu worlds");
+            assert!(update_until(&mut app, list_loaded));
+            let said = run(&mut app, &format!("world.pick {} {}", at.0, at.1));
+            assert!(said.contains("Ride from here"), "{said}");
+            app.update();
+            let row = reveal(&mut app, RIDE_FROM_HERE);
+            focus_at(&mut app, row);
+            menu(&mut app, "select");
+            ride_now(&mut app);
+            rides_alone_near(&mut app, &spec, at, 0.2);
+            let _ = std::fs::remove_dir_all(&rides);
+        }
+    }
+
+    /// The same for a featured place on the earth, whose spec names the
+    /// place itself (`VERSION.json#LAT,LON`).
+    #[test]
+    fn a_featured_place_in_a_shared_ride_rides_there_alone() {
+        use ocw_worldstore::stream::made_up::earth;
+        for as_host in [true, false] {
+            let (mut app, rides) = app(if as_host { "earth-host" } else { "earth-guest" });
+            let files = rides.join("site");
+            earth::merge(
+                &files.join("worlds/earth"),
+                "vaduz",
+                &earth::vaduz(),
+                ocw_worldstore::now_unix_s() - 60,
+            );
+            let root = rides.join("earth-root.pub.json");
+            std::fs::write(&root, earth::root_key().public().to_json()).unwrap();
+            app.world_mut().resource_mut::<Args>().trust_root.push(root);
+            let site = ocw_worldstore::serve::RangeServer::dir(&files, "127.0.0.1:0").unwrap();
+            app.insert_resource(list_of(&app, &site.url()));
+            let _shared = share(&mut app, as_host);
+            run(&mut app, "menu worlds");
+            assert!(update_until(&mut app, list_loaded));
+            run(&mut app, "menu places-featured");
+            app.update();
+            let row = reveal(&mut app, "Vaduz");
+            focus_at(&mut app, row);
+            menu(&mut app, "select");
+            ride_now(&mut app);
+            let version = earth::read_root(&files.join("worlds/earth"))
+                .unwrap()
+                .0
+                .version;
+            let place = ocw_client::menu::places::featured()
+                .into_iter()
+                .find(|p| p.name == "Vaduz")
+                .unwrap();
+            let spec = format!(
+                "{}/worlds/earth/versions/{version}.json#{:.6},{:.6}",
+                site.url(),
+                place.lat,
+                place.lon
+            );
+            // The made-up strip's road runs about 2 km north of the town.
+            rides_alone_near(&mut app, &spec, (place.lat, place.lon), 3.0);
+            let _ = std::fs::remove_dir_all(&rides);
+        }
+    }
+
+    /// A picked world that does not load: the shared ride goes on, still
+    /// connected, and the reason is on the screen.
+    #[test]
+    fn a_picked_world_that_does_not_load_keeps_the_shared_ride() {
+        let (mut app, rides) = app("pick-fails");
+        // Listed, but its files are gone from the site.
+        let gone = ocw_worldstore::serve::RangeServer::memory(Vec::new());
+        let site = format!("{}/worlds", gone.url());
+        let files = streamed_site_bf()
+            .into_iter()
+            .map(|(u, b)| (u.replace("https://files.invalid/worlds", &site), b))
+            .collect();
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            &format!("{site}/catalogue.json"),
+            files,
+            streamed::open,
+        ));
+        let _shared = share(&mut app, true);
+        let before = app.world().resource::<Args>().server.clone();
+        run(&mut app, "menu worlds");
+        assert!(update_until(&mut app, list_loaded));
+        run(&mut app, "world.pick 48.85 8.41");
+        app.update();
+        let row = reveal(&mut app, ocw_client::menu::streamed::RIDE_FROM_HERE);
+        focus_at(&mut app, row);
+        menu(&mut app, "select");
+        ride_now(&mut app);
+        assert!(
+            update_until(&mut app, |w| w
+                .resource::<RideView>()
+                .app_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Could not load the ride: ")
+                    && m.ends_with("You are still in the shared ride."))),
+            "{:?}",
+            app.world().resource::<RideView>().app_message
+        );
+        let w = app.world();
+        assert_eq!(w.resource::<Args>().server, before);
+        assert!(on_the_server(w));
+        assert!(w.resource::<Loading>().0.is_none());
+        let n = client(w).stats().snapshots;
+        assert!(update_until(&mut app, |w| client(w).stats().snapshots > n + 3));
+        assert_eq!(
+            client(app.world()).route().name(),
+            Route::test_loop().name()
+        );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// The host's package switch is still the server's; its refusal comes
+    /// after the menu has closed and is on the screen.
+    #[test]
+    fn a_refused_world_request_is_said_on_the_screen() {
+        let (mut app, rides) = app("refused");
+        let _shared = share(&mut app, true);
+        let log = run(
+            &mut app,
+            "ride.switch --world \"/nowhere/blackforest.ocwpkg\" --free-ride",
+        );
+        assert!(log.contains("asked the server to ride"), "{log}");
+        let said = "The ride was not changed: no world \"blackforest.ocwpkg\"";
+        assert!(
+            update_until(&mut app, |w| w
+                .resource::<RideView>()
+                .app_message
+                .as_deref()
+                == Some(said)),
+            "{:?}",
+            app.world().resource::<RideView>().app_message
+        );
+        assert!(on_the_server(app.world()));
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// The host switches the world while a ride alone loads: the change
+    /// waits, so a load that fails still follows the host.
+    #[test]
+    fn a_world_change_waits_for_the_ride_being_loaded() {
+        let (mut app, _) = app("follow-waits");
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), None));
+        app.world_mut()
+            .resource_mut::<connection::WorldChangeInbox>()
+            .0 = Some(ocw_protocol::v1::WorldChange {
+            name: "Atlantis".into(),
+            ..Default::default()
+        });
+        app.update();
+        let waits = |a: &App| {
+            a.world()
+                .resource::<connection::WorldChangeInbox>()
+                .0
+                .is_some()
+        };
+        assert!(waits(&app));
+        app.world_mut().resource_mut::<Pending>().0 = None;
+        app.update();
+        assert!(!waits(&app));
     }
 
     /// The server switched the world: the client loads the same package
@@ -5462,8 +5913,8 @@ mod tests {
     }
 
     /// *Ride from here* that cannot start says why on the screen (it was
-    /// a line in the console's log: "does nothing"): on a shared ride of
-    /// another host, and while another ride loads.
+    /// a line in the console's log: "does nothing"): while another ride
+    /// loads, and from a shared ride when the world does not load.
     #[test]
     fn a_ride_that_cannot_start_says_why_on_the_screen() {
         let (mut app, rides) = app("says-why");
@@ -5491,19 +5942,27 @@ mod tests {
             said(&app)
         );
         app.world_mut().resource_mut::<Pending>().0 = None;
-        // Hosting: the host's own switch is somewhere else.
+        // In a shared ride the start is a ride alone; the server is not
+        // asked, and a world that does not load keeps the shared ride.
         app.world_mut().resource_mut::<Args>().server = Some("127.0.0.1:9".into());
         run(
             &mut app,
             "world.open \"/no/such/world.ocwpkg\" --at 42.5,1.5",
         );
-        app.update();
         assert!(
-            said(&app).starts_with("This ride did not start: "),
+            update_until(&mut app, |w| {
+                w.resource::<RideView>()
+                    .app_message
+                    .as_deref()
+                    .is_some_and(|m| {
+                        m.starts_with("Could not load the ride: ")
+                            && m.ends_with("You are still in the shared ride.")
+                    })
+            }),
             "{}",
             said(&app)
         );
-        assert!(!said(&app).contains("another ride"), "{}", said(&app));
+        assert!(app.world().resource::<Args>().server.is_some());
         let _ = std::fs::remove_dir_all(&rides);
     }
 

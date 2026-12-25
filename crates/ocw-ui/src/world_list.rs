@@ -99,6 +99,14 @@ pub fn say(world: &mut World, msg: impl Into<String>) {
     world.get_resource_or_insert_with(Said::default).0 = Some((msg.into(), until));
 }
 
+/// The server refused the world this app asked it for
+/// (`Notice::WorldRefused`): on the screen, the menu has closed. The
+/// server's list of the worlds it knows is for the console, not here.
+pub fn say_refused(world: &mut World, why: &str) {
+    let why = why.split(" (known: ").next().unwrap_or(why);
+    say(world, format!("The ride was not changed: {why}"));
+}
+
 /// [`say`]'s message in the view, as long as it lasts.
 fn show_said(world: &mut World) {
     let Some((msg, until)) = world.resource::<Said>().0.clone() else {

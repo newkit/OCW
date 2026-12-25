@@ -147,6 +147,10 @@ pub enum Notice {
     },
     Rejected(String),
     CommandResult(String),
+    /// The server did not switch the world this client asked for
+    /// ([`ClientCore::asked_world`]): why. The apps say it on the screen
+    /// (the menu it was asked from has closed).
+    WorldRefused(String),
     /// The answer to a voice token request (spec §7).
     Voice(v1::VoiceGrant),
     /// The session rides another world now (spec §3.2.1, the host's
@@ -382,6 +386,9 @@ pub struct ClientCore {
     starts_at_place: bool,
     start_at: Option<(f64, f64)>,
     place_note: Option<(String, f64)>,
+    /// A `WorldRequest` was sent and the server has neither switched nor
+    /// refused yet.
+    world_asked: bool,
     /// Each rider's restarts in the last snapshot (`RiderUpdate.restarts`):
     /// a change is a jump to the start, drawn as a teleport.
     restarts: BTreeMap<RiderId, u32>,
@@ -580,6 +587,7 @@ impl ClientCore {
             starts_at_place: false,
             start_at: None,
             place_note: None,
+            world_asked: false,
             restarts: BTreeMap::new(),
             restarted: false,
             climbing: ocw_fit::Ascent::new(),
@@ -1352,6 +1360,9 @@ impl ClientCore {
                 self.place_note = Some((r.message.clone(), self.clock_s));
                 Some(Notice::CommandResult(r.message))
             }
+            S::DevResult(r) if !r.ok && std::mem::take(&mut self.world_asked) => {
+                Some(Notice::WorldRefused(r.message))
+            }
             S::DevResult(r) => Some(Notice::CommandResult(if r.ok {
                 r.message
             } else {
@@ -1429,6 +1440,7 @@ impl ClientCore {
                 // mean other riders now, so nothing is reconciled until
                 // the app has loaded the new world and joined again.
                 self.rider_id = None;
+                self.world_asked = false;
                 self.vehicles.clear();
                 self.live_air.clear();
                 self.live_road.on_welcome();
@@ -1556,6 +1568,12 @@ impl ClientCore {
         let host = self.clock_info.and_then(|c| c.host);
         self.world_access
             .is_none_or(|a| a.allows(self.rider_id, host))
+    }
+
+    /// The app sent the server a `WorldRequest`: the next refusal is its
+    /// answer ([`Notice::WorldRefused`]).
+    pub fn asked_world(&mut self) {
+        self.world_asked = true;
     }
 
     /// Who switches the world, for messages: "you", "the host", "the organizer".

@@ -981,8 +981,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             }
             _ => String::new(),
         },
-        text: def
-            .text
+        text: menu
+            .text()
             .iter()
             .map(|&s| s.to_owned())
             .chain(page_text(world, page))
