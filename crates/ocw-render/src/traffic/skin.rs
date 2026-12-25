@@ -124,7 +124,7 @@ impl<'a> Dress<'a> {
             VehicleModel::RigidLorry | VehicleModel::ArticulatedLorry => 8,
             VehicleModel::Bus => 4,
             VehicleModel::Motorbike => 2,
-            VehicleModel::Tractor => 15,
+            VehicleModel::Tractor => 9,
         }
     }
 }
@@ -207,6 +207,8 @@ impl Builder {
             };
             self.col.push(c);
             let mut role = Role::of(&mat.name, w.x, paint_slot, d.id == VehicleModel::Bus);
+            // A tractor's rims are painted, not bare metal.
+            let painted_rim = role == Role::Rim && d.id == VehicleModel::Tractor;
             // Where on which sheet.
             let model = w + offset;
             let mut dirt = d.dirt();
@@ -221,6 +223,9 @@ impl Builder {
                 Role::Rim if motorbike => (sheet::COMMON, blank()),
                 Role::Tyre | Role::Rim => {
                     dirt = (dirt + 3).min(15);
+                    if painted_rim {
+                        role = Role::Coat;
+                    }
                     let place = d
                         .wheel
                         .map_or_else(blank, |k| wheel_place(k, &at, &normals, i));
@@ -269,31 +274,38 @@ impl Builder {
                         (sheet::COMMON, blank())
                     }
                 }
-                _ => {
-                    // The bus's sign over its windscreen.
-                    if role == Role::Trim
-                        && d.id == VehicleModel::Bus
-                        && !d.far
-                        && n.z < -0.9
-                        && w.y > 2.7
-                        && w.x.abs() < 1.2
-                    {
-                        role = Role::Sign;
-                        let (lo, hi) = extent(&|q| q.y > 2.7 && q.x.abs() < 1.2 && q.z < -5.0);
-                        let t = (w - lo) / (hi - lo).max(Vec3::splat(1e-4));
-                        (sheet::COMMON, sheet::in_cell(common::SIGN, 1.0 - t.x, t.y))
-                    } else {
-                        let (s, q) = if d.on_trailer {
-                            (d.trailer_sheet, w)
-                        } else if role == Role::Cargo && d.id == VehicleModel::ArticulatedLorry {
-                            (d.trailer_sheet, model - d.kingpin)
-                        } else {
-                            (d.sheet, model)
-                        };
-                        let glass = matches!(role, Role::Glass | Role::Interior);
-                        let v = s.view_at(n.to_array(), glass, q.to_array());
-                        (s.layer, s.uv(v, q.to_array()))
+                Role::Sign => {
+                    // Each side's sign by itself, read from its outside.
+                    let along = |n: Vec3| [n.z < -0.5, n.x > 0.5, n.x < -0.5, n.z > 0.5];
+                    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                    for (q, _) in at.iter().zip(&normals).filter(|q| along(*q.1) == along(n)) {
+                        (lo, hi) = (lo.min(*q), hi.max(*q));
                     }
+                    let t = (w - lo) / (hi - lo).max(Vec3::splat(1e-4));
+                    let across = match along(n) {
+                        [true, ..] => 1.0 - t.x,
+                        [_, true, ..] => 1.0 - t.z,
+                        [_, _, true, _] => t.z,
+                        _ => t.x,
+                    };
+                    if d.far {
+                        role = Role::Trim;
+                        (sheet::COMMON, blank())
+                    } else {
+                        (sheet::COMMON, sheet::in_cell(common::SIGN, across, t.y))
+                    }
+                }
+                _ => {
+                    let (s, q) = if d.on_trailer {
+                        (d.trailer_sheet, w)
+                    } else if role == Role::Cargo && d.id == VehicleModel::ArticulatedLorry {
+                        (d.trailer_sheet, model - d.kingpin)
+                    } else {
+                        (d.sheet, model)
+                    };
+                    let glass = matches!(role, Role::Glass | Role::Interior);
+                    let v = s.view_at(n.to_array(), glass, q.to_array());
+                    (s.layer, s.uv(v, q.to_array()))
                 }
             };
             self.uv
@@ -431,6 +443,10 @@ fn wheel_place((k, r): (usize, f32), at: &[Vec3], normals: &[Vec3], i: usize) ->
     if n.x.abs() > 0.3 {
         return sheet::in_cell(common::WHEELS[k], 0.5 + 0.5 * w.z / r, 0.5 + 0.5 * w.y / r);
     }
+    // (A tractor's lugs are in its shape.)
+    if k == 2 {
+        return blank();
+    }
     let turn = (w.y.atan2(w.z) - n.y.atan2(n.z) + 3.0 * std::f32::consts::PI)
         .rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI;
@@ -438,8 +454,7 @@ fn wheel_place((k, r): (usize, f32), at: &[Vec3], normals: &[Vec3], i: usize) ->
         .iter()
         .fold((f32::MAX, f32::MIN), |(l, h), q| (l.min(q.x), h.max(q.x)));
     let across = (w.x - lo) / (hi - lo).max(1e-3);
-    let cell = if k == 2 { common::LUGS } else { common::TREAD };
-    sheet::in_cell(cell, across, if turn > 0.0 { 1.0 } else { 0.0 })
+    sheet::in_cell(common::TREAD, across, if turn > 0.0 { 1.0 } else { 0.0 })
 }
 
 /// An axis box (lo, hi) as six faces, counter-clockwise from outside.

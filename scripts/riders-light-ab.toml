@@ -48,3 +48,17 @@ description = "Eight motorbikes between cars before the rider (`--set vehicles`,
 package = "pilot/liechtenstein.ocwpkg"
 args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
 cmds = ["traffic road off", "traffic.demo street", "camera.orbit 24.2 43.8 3.04", "camera.aim 3.6 4", "camera.fov 42"]
+
+[[scene]]
+name = "ab-traffic-busy"
+description = "Dense traffic (`--set vehicles`): Vaduz at rush hour, cars, vans, buses and lorries near and far"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["time 2026-06-19 17:30", "traffic road busy"]
+
+[[scene]]
+name = "ab-heavy-close"
+description = "The heavy vehicles' triangles (`--set vehicles`): a lorry in front, a car, a van and a bus beside it, near"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "0"]
+cmds = ["traffic road off", "traffic.demo ahead", "camera.orbit 0 20 5"]

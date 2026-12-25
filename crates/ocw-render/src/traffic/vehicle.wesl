@@ -342,7 +342,9 @@ fn fragment(
     var f0 = 0.04;
     var glow = vec3<f32>(0.0);
     let bus = layer == BUS;
-    let is_glass = role == GLASS || role == INTERIOR;
+    // A tractor's cab has no lights: there the role is its beacon.
+    let beacon = role == INTERIOR && layer == TRACTOR;
+    let is_glass = role == GLASS || (role == INTERIOR && !beacon);
     // The paint's share here: a window's frame is painted.
     var painted = 0.0;
     var plastic = 0.0;
@@ -377,9 +379,8 @@ fn fragment(
     } else if role == TYRE {
         rough = 0.9;
     } else if role == RIM {
-        // Cast or steel, silver: a tractor's in its own colour.
-        let silver = select(vec3<f32>(0.42, 0.43, 0.45), own, layer == u32(COMMON) && grime > 0.9);
-        base = mix(silver * shade, vec3<f32>(0.012) , mark);
+        // Cast or steel, silver.
+        base = mix(vec3<f32>(0.42, 0.43, 0.45) * shade, vec3<f32>(0.012), mark);
         metallic = 0.6 * (1.0 - mark);
         rough = 0.38;
         coat = 0.8 * (1.0 - mark);
@@ -409,15 +410,15 @@ fn fragment(
         glow = vec3<f32>(1.0, 0.42, 0.03) * s.r * (0.6 + 0.12 * vehicle_glow.level.z);
         rough = 0.1;
         coat = 1.0;
-    } else if role == HEAD || role == BRAKE || role == 4u || role == 5u {
+    } else if role == HEAD || role == BRAKE || role == 4u || role == 5u || beacon {
         coat = 1.0;
         rough = 0.12;
         f0 = 0.06;
     }
 
-    // The paint: old cars, vans and tractors are dull, greys and dark colours
-    // of the others metallic.
-    let old = variant == 0u || layer == VAN || layer == TRACTOR;
+    // The paint: old vehicles and vans are dull, greys and dark colours of the
+    // others metallic (never a tractor's).
+    let old = variant == 0u || layer == VAN;
     if painted > 0.0 || plastic > 0.0 {
         var colour = paint;
         if role == COAT {
@@ -433,7 +434,7 @@ fn fragment(
         var gloss = select(1.0, 0.45, old);
         let lum = dot(paint, LUMA);
         let hue = max(paint.r, max(paint.g, paint.b)) - min(paint.r, min(paint.g, paint.b));
-        let flakes = select(0.0, 1.0, !old && role != COAT && !bus && lum < 0.7 && hue < 0.35);
+        let flakes = select(0.0, 1.0, !old && role != COAT && !bus && layer != TRACTOR && lum < 0.7 && hue < 0.35);
         // Metallic paint is light where it faces the eye and dark aslant.
         colour *= mix(1.0, 0.80 + 0.50 * NdotV, flakes);
         base = mix(base, colour, painted);
@@ -463,13 +464,10 @@ fn fragment(
     // Flakes glint one by one up close.
     base *= 1.0 + (1.0 - far) * metallic * painted * 1.1 * (noise.g - 0.5);
     let up = 0.9 * smoothstep(1.3, 0.15, height + 0.9 * (noise.r - 0.5));
-    dirt = clamp(dirt * (up + 0.35 * smoothstep(0.55, 0.95, noise.r) + 0.08), 0.0, 0.9);
+    // (The patches of dust get fewer upwards: rain washes the high parts.)
+    let patches = 0.22 * smoothstep(0.55, 0.95, noise.r) * smoothstep(3.2, 0.9, height);
+    dirt = clamp(dirt * (up + patches + 0.08), 0.0, 0.9);
     base *= 1.0 + cloth * (noise.r - 0.5) + cloth * (1.0 - far) * 0.4 * (noise.g - 0.5);
-    // Rust and bare spots on farm machines and the oldest paint.
-    let rust = select(0.0, smoothstep(0.80, 0.90, noise.r) * painted, layer == TRACTOR);
-    base = mix(base, vec3<f32>(0.10, 0.035, 0.012), 0.8 * rust);
-    rough = mix(rough, 0.9, rust);
-    coat *= 1.0 - rust;
 }
 @else {
     dirt = clamp(dirt * (0.9 * smoothstep(1.2, 0.2, height) + 0.1), 0.0, 0.9);
@@ -522,8 +520,18 @@ fn fragment(
             view_uv -= vec2<f32>(select(0.0, FRONT_W, at_sheet.x > FRONT_W), SIDE_V);
             size = vec2<f32>(FRONT_W);
         }
-        let room = cell.xy + clamp(view_uv / size, vec2<f32>(0.02), vec2<f32>(0.98)) * cell.zw;
-        let seen = textureSampleLevel(sheet, sheet_sampler, room, i32(layer), 0.0).rg;
+        var place = view_uv / size;
+        // Through the rear window: a bus's last seats, not its driver's face
+        // (the half without them, twice); a tractor's driver from behind.
+        let behind = at_sheet.y >= SIDE_V && at_sheet.x > FRONT_W;
+        if behind && bus {
+            place.x = 0.5 + abs(place.x - 0.5);
+        }
+        let room = cell.xy + clamp(place, vec2<f32>(0.02), vec2<f32>(0.98)) * cell.zw;
+        var seen = textureSampleLevel(sheet, sheet_sampler, room, i32(layer), 0.0).rg;
+        if behind && layer == TRACTOR {
+            seen.r = min(seen.r, 0.3);
+        }
         inside = ambient * 0.16 * seen.r * seen.r
             + 0.10 * seen.g * mix(vec3<f32>(dot(vehicle_glow.sky_away.rgb, LUMA)), vehicle_glow.sky_away.rgb, 0.4) * open_sky;
         lit = 0.15 + 0.9 * seen.r * seen.r;
@@ -534,7 +542,8 @@ fn fragment(
         }
     } else if level > 0.0 {
         // Bright at the bulb, dim at the lens' edge.
-        glow += lamp_colour(role) * level * (0.25 + 0.95 * s.r * s.r);
+        // (A beacon's flash stays amber: less light than a lamp's.)
+        glow += select(lamp_colour(role), 0.3 * lamp_colour(4u), beacon) * level * (0.25 + 0.95 * s.r * s.r);
     }
 
     // What it mirrors: the sky over the ground instead of the flat light

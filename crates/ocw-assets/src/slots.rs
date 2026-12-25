@@ -72,7 +72,7 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 130] = [
+pub const ALL: [Slot; 131] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
@@ -227,6 +227,8 @@ pub const ALL: [Slot; 130] = [
     slot("trim", Tint::Fixed, 0x1F2124, 0.0, 0.7),
     slot("plate", Tint::Fixed, 0xEDEDE6, 0.0, 0.5),
     slot("livery", Tint::Fixed, 0x2F8F83, 0.1, 0.45),
+    // A bus's destination signs (the renderer writes on them).
+    slot("display", Tint::Fixed, 0x0B0B0C, 0.0, 0.2),
     slot("reflector", Tint::Fixed, 0xE07A10, 0.0, 0.3),
     slot("light_head", Tint::Fixed, 0xF4F1E6, 0.1, 0.1),
     slot("light_brake", Tint::Fixed, 0xB3141B, 0.0, 0.2),

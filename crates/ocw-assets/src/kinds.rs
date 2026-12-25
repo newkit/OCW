@@ -223,9 +223,9 @@ impl VehicleClass {
     pub fn budget(self) -> (usize, usize) {
         match self {
             VehicleClass::Car | VehicleClass::Van => (3_800, 720),
-            VehicleClass::Lorry | VehicleClass::Bus => (3_000, 400),
+            VehicleClass::Lorry | VehicleClass::Bus => (6_000, 600),
             VehicleClass::Motorbike => (9_000, 500),
-            VehicleClass::Tractor => (2_000, 300),
+            VehicleClass::Tractor => (4_800, 450),
             VehicleClass::Airliner => (3_000, 300),
             VehicleClass::SmallPlane | VehicleClass::Glider => (1_500, 200),
             VehicleClass::Helicopter => (2_500, 300),
@@ -456,7 +456,7 @@ mod tests {
             }
         }
         assert_eq!(VehicleClass::Car.budget(), (3_800, 720));
-        assert_eq!(VehicleClass::Bus.budget(), (3_000, 400));
+        assert_eq!(VehicleClass::Bus.budget(), (6_000, 600));
         assert_eq!(VehicleClass::Motorbike.budget(), (9_000, 500));
         assert_eq!(VehicleClass::Balloon.budget(), (1_000, 150));
         assert_eq!(VehicleClass::Ufo.budget(), (1_500, 200));
