@@ -262,6 +262,7 @@ fn list_near(pkg: &WorldPackage, at: [f32; 2], radius: f32) {
                             .filter_map(|p| base_top_over_ground(&b.outline, p, h, &height))
                             .fold(0.0, f32::max)
                     };
+                    let plans = wall_plans(&b.outline, &b.holes, h, windows, site);
                     for (w, g) in site.iter().flat_map(|s| s.rings[0].iter().enumerate()) {
                         let Some((lo, hi)) = g.span(0.0, g.len) else {
                             continue;
@@ -273,6 +274,16 @@ fn list_near(pkg: &WorldPackage, at: [f32; 2], radius: f32) {
                             tallest(&one, w),
                             tallest(h, w),
                         );
+                        if let Some(p) = plans.iter().find(|p| p.ring == 0 && p.wall == w) {
+                            let l = &p.plan.lower;
+                            println!(
+                                "    {} bays; storeys below {:?}, with windows {:?}; basement windows in bays {:?}",
+                                p.plan.count,
+                                l.iter().map(|l| l.down).collect::<Vec<_>>(),
+                                l.iter().map(|l| l.shown).collect::<Vec<_>>(),
+                                p.plan.basement,
+                            );
+                        }
                     }
                 }
             },

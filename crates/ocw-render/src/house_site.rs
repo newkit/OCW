@@ -91,6 +91,11 @@ pub fn base_per_side_on() -> bool {
 pub struct WallGround {
     pub len: f32,
     pub samples: Vec<f32>,
+    /// The ground at the wall itself, where the rider sees wall and ground
+    /// meet, at the same places as `samples`: on ground falling away from
+    /// the wall it is higher than in front ([`WallGround::highest`]).
+    /// Empty: not read (`samples` serve).
+    pub face: Vec<f32>,
     /// The lowest drawn ground round each sample (its stretch of the wall
     /// read every [`FINE_M`]), so a dip between two samples counts for the
     /// base ([`WallGround::lowest`]); read only where a storey can show
@@ -115,7 +120,11 @@ impl WallGround {
 
     /// The ground at `s` metres along the wall (linear between samples).
     pub fn at(&self, s: f32) -> Option<f32> {
-        let n = self.samples.len();
+        self.read(&self.samples, s)
+    }
+
+    fn read(&self, samples: &[f32], s: f32) -> Option<f32> {
+        let n = samples.len();
         if n == 0 || self.len <= 0.0 {
             return None;
         }
@@ -123,21 +132,32 @@ impl WallGround {
         let i = (f.floor() as usize).min(n - 1);
         let j = (i + 1).min(n - 1);
         let t = f - i as f32;
-        Some(self.samples[i] * (1.0 - t) + self.samples[j] * t)
+        Some(samples[i] * (1.0 - t) + samples[j] * t)
     }
 
     /// The lowest and highest ground between `a` and `b` metres along the
     /// wall (the samples inside and the ends).
     pub fn span(&self, a: f32, b: f32) -> Option<(f32, f32)> {
+        self.span_of(&self.samples, a, b)
+    }
+
+    /// The highest ground between `a` and `b` metres along the wall, in
+    /// front of it and at the wall itself: what a window has to clear.
+    pub fn highest(&self, a: f32, b: f32) -> Option<f32> {
+        let hi = self.span(a, b)?.1;
+        Some(self.span_of(&self.face, a, b).map_or(hi, |v| v.1.max(hi)))
+    }
+
+    fn span_of(&self, samples: &[f32], a: f32, b: f32) -> Option<(f32, f32)> {
         let (a, b) = (a.min(b).max(0.0), a.max(b).min(self.len));
-        let (mut lo, mut hi) = (self.at(a)?, self.at(a)?);
+        let (mut lo, mut hi) = (self.read(samples, a)?, self.read(samples, a)?);
         let mut add = |v: f32| {
             lo = lo.min(v);
             hi = hi.max(v);
         };
-        add(self.at(b)?);
-        let n = self.samples.len();
-        for (k, v) in self.samples.iter().enumerate() {
+        add(self.read(samples, b)?);
+        let n = samples.len();
+        for (k, v) in samples.iter().enumerate() {
             let s = (k as f32 + 0.5) / n as f32 * self.len;
             if s > a && s < b {
                 add(*v);
@@ -283,12 +303,31 @@ impl Site {
                                     .map_or(fallback, |(_, v)| v)
                             })
                             .collect(),
+                        face: Vec::new(),
                         dips: Vec::new(),
                     })
                     .collect()
             })
             .collect();
         let mut rings = rings;
+        for (ring, walls) in std::iter::once(outline)
+            .chain(holes.iter().map(Vec::as_slice))
+            .zip(&mut rings)
+        {
+            for (i, g) in walls.iter_mut().enumerate() {
+                let (a, c) = (Vec2::from(ring[i]), Vec2::from(ring[(i + 1) % ring.len()]));
+                let k = g.samples.len() as f32;
+                g.face = g
+                    .samples
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| {
+                        let p = a.lerp(c, (j as f32 + 0.5) / k);
+                        (src.ground)(p.x, p.y).unwrap_or(*v)
+                    })
+                    .collect();
+            }
+        }
         let (lo, hi) = all
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
@@ -303,7 +342,7 @@ impl Site {
                     g.dips = (0..n)
                         .map(|k| {
                             let (a, b) = (k as f32 * w, (k + 1) as f32 * w);
-                            range_in_front(ring, i, [a, b], FINE_M, src.ground)
+                            range_in_front(ring, i, [a, b], FRONT_M, FINE_M, src.ground)
                                 .map_or(g.samples[k], |v| v.0.min(g.samples[k]))
                         })
                         .collect();
@@ -511,8 +550,19 @@ pub fn window_box(s: &WindowStyle, storey: u32, storey_h: f32, scale: f32) -> (f
     }
 }
 
-/// The plan of wall `wall` of ring `ring` (`len` m, as drawn at this level
-/// of detail) of a building drawn as `h`. `legacy_door`: the door's bay
+/// The width a window takes on a wall with its shutters (m): they hang left
+/// and right of it, each half its width, at its height (`building.wesl`).
+pub fn window_span(s: &WindowStyle, storey: u32, storey_h: f32, scale: f32) -> f32 {
+    let w = window_box(s, storey, storey_h, scale).1;
+    if s.shutters.is_some() && !(s.shopfront && storey == 0) {
+        2.0 * w
+    } else {
+        w
+    }
+}
+
+/// The plan of wall `wall` of ring `ring` (`len` m, the outline's, whatever
+/// the level of detail) of a building drawn as `h`. `legacy_door`: the door's bay
 /// + 1 the drawing without a site gives this wall (the old rule).
 pub fn plan_wall(
     h: &HouseSpec,
@@ -580,8 +630,9 @@ pub fn plan_wall(
         // The windows below the ground floor, from the top down (the
         // window guard; the same windows as an upper storey's).
         if let Some(l) = plan.lower.get_mut(k as usize) {
-            let (sill, w, _) = window_box(s, 1, lower_h, scale);
-            let hi = g.span(c - w / 2.0, c + w / 2.0).map(|v| v.1);
+            let sill = window_box(s, 1, lower_h, scale).0;
+            let w = window_span(s, 1, lower_h, scale);
+            let hi = g.highest(c - w / 2.0, c + w / 2.0);
             l.shown = (1..=l.down)
                 .take_while(|i| {
                     let y = h.ground_y - *i as f32 * lower_h + sill;
@@ -595,8 +646,9 @@ pub fn plan_wall(
         }
         let mut first = levels;
         for storey in 0..levels {
-            let (sill, w, _) = window_box(s, storey, h.storey_h, scale);
-            let Some((_, hi)) = g.span(c - w / 2.0, c + w / 2.0) else {
+            let sill = window_box(s, storey, h.storey_h, scale).0;
+            let w = window_span(s, storey, h.storey_h, scale);
+            let Some(hi) = g.highest(c - w / 2.0, c + w / 2.0) else {
                 first = 0;
                 break;
             };
@@ -613,7 +665,7 @@ pub fn plan_wall(
         let bw = bw.min(bay_w * 0.6);
         let top = h.base_top(plan.down(k));
         let bottom = top - gap - bh;
-        if let Some((_, hi)) = g.span(c - bw / 2.0, c + bw / 2.0)
+        if let Some(hi) = g.highest(c - bw / 2.0, c + bw / 2.0)
             && top - hi >= BASEMENT_M
             && bottom >= hi + SILL_CLEAR_M
             && bottom >= h.wall_bottom
@@ -622,7 +674,24 @@ pub fn plan_wall(
             plan.basement.push(k);
         }
     }
+    plan.basement = in_rows(&plan);
     plan
+}
+
+/// The basement windows that stand in a row: at least two in neighbouring
+/// bays at one level, or the one window of a wall with a single bay. Where
+/// the ground rises along a wall only the bay at its low end may show enough
+/// base, and a lone small window in a plain patch looks forgotten: such a
+/// patch stays plain.
+fn in_rows(plan: &WallPlan) -> Vec<u32> {
+    let row = |k: u32, j: u32| plan.basement.contains(&j) && plan.down(j) == plan.down(k);
+    plan.basement
+        .iter()
+        .copied()
+        .filter(|&k| {
+            plan.count == 1 || row(k, k + 1) || k.checked_sub(1).is_some_and(|j| row(k, j))
+        })
+        .collect()
 }
 
 /// The base per side (decision 2026-12-25): how many storeys of façade each
@@ -694,8 +763,8 @@ pub enum OpeningKind {
     BasementWindow,
 }
 
-/// An opening in a wall as drawn: along the wall from `a` to `b` metres,
-/// its lowest point `bottom` (a window's sill, a door's threshold).
+/// An opening in a wall as drawn: along the wall from `a` to `b` metres (a
+/// window with its shutters), its lowest point `bottom` (a window's sill, a door's threshold).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Opening {
     pub kind: OpeningKind,
@@ -706,7 +775,8 @@ pub struct Opening {
     pub bottom: f32,
 }
 
-/// One wall of a building with its plan, as `houses` draws it (near level).
+/// One wall of a building with its plan, as `houses` draws it in every level
+/// of detail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannedWall {
     pub ring: usize,
@@ -721,8 +791,8 @@ fn drawn_style<'a>(h: &HouseSpec, windows: &'a [WindowStyle]) -> Option<&'a Wind
         .and_then(|w| windows.get(usize::from(w)))
 }
 
-/// The wall plans of a building drawn as `h` (near level, its outline and
-/// courtyards), the ones `houses` draws; none for a canopy.
+/// The wall plans of a building drawn as `h` (its outline and courtyards),
+/// the ones `houses` draws in every level of detail; none for a canopy.
 pub fn wall_plans(
     outline: &[[f32; 2]],
     holes: &[Vec<[f32; 2]>],
@@ -800,13 +870,15 @@ fn openings_of(plans: &[PlannedWall], h: &HouseSpec, windows: &[WindowStyle]) ->
                 }
             };
             for storey in plan.first[k as usize]..u32::from(h.levels) {
-                let (sill, w, wh) = window_box(s, storey, h.storey_h, plan.scale);
+                let (sill, _, wh) = window_box(s, storey, h.storey_h, plan.scale);
+                let w = window_span(s, storey, h.storey_h, plan.scale);
                 if !(plan.door == k + 1 && storey == 0) {
                     window(w, wh, h.ground_y + storey as f32 * h.storey_h + sill);
                 }
             }
             for j in 1..=plan.lower.get(k as usize).map_or(0, |l| l.shown) {
-                let (sill, w, wh) = window_box(s, 1, h.lower_storey_m(), plan.scale);
+                let (sill, _, wh) = window_box(s, 1, h.lower_storey_m(), plan.scale);
+                let w = window_span(s, 1, h.lower_storey_m(), plan.scale);
                 window(w, wh, h.base_top(j) + sill);
             }
             if plan.door == k + 1 {
@@ -930,13 +1002,19 @@ pub fn legacy_door_bay(h: &HouseSpec, style: Option<&WindowStyle>, len: f32) -> 
 }
 
 /// The ground under an opening: the highest drawn ground across it,
-/// [`FRONT_M`] in front of its wall.
+/// [`FRONT_M`] in front of its wall; for a window also at the wall itself,
+/// where the rider sees it touch the ground.
 pub fn ground_at_opening(
     ring: &[[f32; 2]],
     o: &Opening,
     ground: &dyn Fn(f32, f32) -> Option<f32>,
 ) -> Option<f32> {
-    ground_in_front(ring, o.wall, o.a, o.b, ground)
+    let front = ground_in_front(ring, o.wall, o.a, o.b, ground);
+    if !matches!(o.kind, OpeningKind::Window | OpeningKind::BasementWindow) {
+        return front;
+    }
+    let face = range_in_front(ring, o.wall, [o.a, o.b], 0.0, 0.5, ground).map(|v| v.1);
+    front.into_iter().chain(face).reduce(f32::max)
 }
 
 /// The highest drawn ground from `from` to `to` metres along wall `wall`
@@ -961,14 +1039,16 @@ pub fn ground_range_in_front(
     to: f32,
     ground: &dyn Fn(f32, f32) -> Option<f32>,
 ) -> Option<(f32, f32)> {
-    range_in_front(ring, wall, [from, to], 0.5, ground)
+    range_in_front(ring, wall, [from, to], FRONT_M, 0.5, ground)
 }
 
-/// [`ground_range_in_front`] read every `step` metres and at the ends.
+/// [`ground_range_in_front`] read `off` metres in front of the wall, every
+/// `step` metres and at the ends.
 fn range_in_front(
     ring: &[[f32; 2]],
     wall: usize,
     [from, to]: [f32; 2],
+    off: f32,
     step: f32,
     ground: &dyn Fn(f32, f32) -> Option<f32>,
 ) -> Option<(f32, f32)> {
@@ -982,7 +1062,7 @@ fn range_in_front(
         return None;
     }
     let dir = (c - a) / len;
-    let out = outward(a, c) * FRONT_M;
+    let out = outward(a, c) * off;
     let k = ((to - from) / step).ceil().max(1.0) as usize;
     let mut range: Option<(f32, f32)> = None;
     for j in 0..=k {
