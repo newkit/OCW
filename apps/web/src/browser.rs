@@ -317,13 +317,12 @@ pub struct FarViewFetch;
 impl ocw_ui::far_view::LodFetch for FarViewFetch {
     fn request(&self, key: String, url: String, inbox: ocw_ui::far_view::Inbox) {
         wasm_bindgen_futures::spawn_local(async move {
-            let r = BrowserFetch.get(&url, None).await.and_then(|resp| {
-                if resp.status == 200 {
-                    Ok(resp.body)
-                } else {
-                    Err(format!("{url}: HTTP {}", resp.status))
-                }
-            });
+            use ocw_ui::far_view::FetchFail;
+            let r = match BrowserFetch.get(&url, None).await {
+                Ok(resp) if resp.status == 200 => Ok(resp.body),
+                Ok(resp) => Err(FetchFail::status(&url, resp.status)),
+                Err(e) => Err(e.into()),
+            };
             inbox.put(key, r);
         });
     }

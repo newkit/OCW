@@ -1677,7 +1677,10 @@ kit go to the server when the workshop closes and to everyone once per change.
 **The jersey designer (Phase 8 T6).** Two more slots of the character corner:
 *Jersey designer* (torso) and *Kit colours* (legs). ↑ / ↓ pick a field, ← / →
 change it on a draft shown live on the rider and in the mirror, Enter applies
-it, Back discards it – **all free**. The jersey: the pattern (our own: plain,
+it, Back discards it – **all free**. With the mouse or a finger: ‹ › on the
+row change it, √ applies it. The race number is typed (digits, Backspace,
+Delete for none), pressed on the keys that a click or tap on its row opens,
+or run through with ← / → held. The jersey: the pattern (our own: plain,
 chest band, sash, stripes, chevrons, gradient), the first, second (*auto*:
 white on dark jerseys, black on light ones) and an optional third colour, a
 race number 1–999 (a paper bib on the back, paper plates on both hips that

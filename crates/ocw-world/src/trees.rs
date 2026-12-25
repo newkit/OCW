@@ -312,7 +312,7 @@ pub(crate) fn landuse_trees_in(
     let region = crate::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1);
     // No tree on a road (the rule of 2026-11-28, [`crate::road_clear`]):
     // every road surface near the tile, not only its own strips.
-    let roads = crate::road_clear::RoadSpace::for_tile(pkg, tile.key);
+    let roads = crate::road_clear::RoadSpace::for_structures(pkg, tile.key);
     let gt = crate::flora::GridTrees::of_tile(pkg, tile.key);
     let mut sites = Vec::new();
     let (cols, rows) = (
@@ -408,7 +408,7 @@ pub fn placeholder_tree_sites(pkg: &WorldPackage, tile: &Tile) -> Vec<TreeSite> 
     let cell = 18.0;
     let cells = (size / cell) as i64;
     let mut sites = Vec::new();
-    let roads = crate::road_clear::RoadSpace::for_tile(pkg, tile.key);
+    let roads = crate::road_clear::RoadSpace::for_structures(pkg, tile.key);
     let gt = crate::flora::GridTrees::of_tile(pkg, tile.key);
     let road_pts: Vec<([f32; 2], f32)> = tile
         .roads

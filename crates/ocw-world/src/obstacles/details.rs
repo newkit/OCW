@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{TileSource, WorldObstacles, piece_id};
+use super::{TileObstacles, TileSource, WorldObstacles, piece_id, resolved_tile};
 use crate::package::{TileKey, WorldPackage};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -20,6 +20,10 @@ struct Inner {
     by_tile: BTreeMap<TileKey, BTreeMap<TileKey, TileSource>>,
     /// Per source tile the tiles it reaches.
     sources: BTreeMap<TileKey, Vec<TileKey>>,
+    /// Per source tile which tiles round it had obstacles when it was
+    /// placed, and a hash of its points and lines as placed: a gate and its
+    /// line can lie in two tiles ([`super::resolved_tile`]).
+    seen: BTreeMap<TileKey, (u16, u64)>,
     /// Tree cells per tile side of the streamed tiles (from their `OBST`).
     tree_side: Option<usize>,
     versions: BTreeMap<TileKey, u64>,
@@ -110,6 +114,27 @@ impl StreamedDetails {
         drop_source(&mut self.write(), source);
     }
 
+    /// Whether source tile `key` was placed with other neighbours than
+    /// `round`.
+    fn seen_other(&self, key: TileKey, round: u16) -> bool {
+        self.read().seen.get(&key).is_some_and(|s| s.0 != round)
+    }
+
+    /// Notes the neighbours of source tile `key`; `true` when its points
+    /// and lines are those it was placed with.
+    fn seen_same(&self, key: TileKey, round: u16, hash: u64) -> bool {
+        let mut w = self.write();
+        let Some(s) = w.seen.get_mut(&key) else {
+            return false;
+        };
+        s.0 = round;
+        s.1 == hash
+    }
+
+    fn set_seen(&self, key: TileKey, round: u16, hash: u64) {
+        self.write().seen.insert(key, (round, hash));
+    }
+
     pub(super) fn approx_bytes(&self) -> usize {
         let r = self.read();
         r.by_tile
@@ -129,6 +154,7 @@ fn bump(w: &mut Inner, key: TileKey) {
 }
 
 fn drop_source(w: &mut Inner, source: TileKey) {
+    w.seen.remove(&source);
     let Some(reach) = w.sources.remove(&source) else {
         return;
     };
@@ -141,6 +167,38 @@ fn drop_source(w: &mut Inner, source: TileKey) {
         }
         bump(w, k);
     }
+}
+
+/// A hash of a tile's points and lines.
+fn shape_hash(t: &TileObstacles) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in &t.points {
+        (p.kind, p.flags, p.pos.map(f32::to_bits)).hash(&mut h);
+        [p.angle, p.width_m].map(f32::to_bits).hash(&mut h);
+    }
+    for l in &t.lines {
+        (l.kind, l.points.len()).hash(&mut h);
+        for p in &l.points {
+            p.map(f32::to_bits).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Which of the 8 tiles round `key` have obstacles in `o` (a bit each).
+fn neighbours(o: &super::Obstacles, key: TileKey) -> u16 {
+    let mut m = 0;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let k = TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            };
+            m = m << 1 | u16::from(k != key && o.tiles.contains_key(&k));
+        }
+    }
+    m
 }
 
 impl WorldObstacles {
@@ -183,7 +241,20 @@ impl WorldObstacles {
         }
         let mut placed = 0;
         for &key in &wanted {
-            if self.details.has_source(key) {
+            // Which tiles round it have obstacles: with another one there a
+            // gate at the border may find its line, or a line its gate.
+            let round = pkg.obstacles.as_ref().map_or(0, |o| neighbours(o, key));
+            let has = self.details.has_source(key);
+            if has && !self.details.seen_other(key, round) {
+                continue;
+            }
+            let own = pkg
+                .obstacles
+                .as_ref()
+                .and_then(|o| resolved_tile(o, key))
+                .map(|t| t.into_owned());
+            let hash = own.as_ref().map_or(0, shape_hash);
+            if has && self.details.seen_same(key, round, hash) {
                 continue;
             }
             let mut one = WorldPackage::empty_like(pkg);
@@ -199,14 +270,12 @@ impl WorldObstacles {
                 .map(|b| BTreeMap::from([(key, b.clone())]));
             one.obstacles = pkg.obstacles.as_ref().map(|o| crate::obstacles::Obstacles {
                 tree_side: o.tree_side,
-                tiles: o
-                    .tiles
-                    .get(&key)
-                    .map(|t| BTreeMap::from([(key, t.clone())]))
-                    .unwrap_or_default(),
+                tiles: own.map(|t| (key, t)).into_iter().collect(),
             });
             let tree_side = pkg.obstacles.as_ref().map(|o| usize::from(o.tree_side));
-            let mut w = WorldObstacles::base(&one);
+            let mut w = WorldObstacles::base_with(&one, |o, k| {
+                o.tiles.get(&k).map(std::borrow::Cow::Borrowed)
+            });
             // Lines and railings numbered from the source tile.
             let s = salt(key);
             for src in w.tiles.values_mut() {
@@ -222,6 +291,7 @@ impl WorldObstacles {
             }
             self.details
                 .set(key, std::mem::take(&mut w.tiles), tree_side);
+            self.details.set_seen(key, round, hash);
             placed += 1;
         }
         (placed, dropped)
@@ -394,5 +464,58 @@ mod tests {
         .unwrap();
         assert_eq!(shapes(&o, b), shapes(&only, b));
         assert_eq!(o.streamed_detail_tiles(), vec![b]);
+    }
+
+    /// No fence in a fence (decision 2026-12-24) across a tile border: the
+    /// fence is stored in tile a, its gate stands in tile b. Whatever tile
+    /// streams in first, once both are there the line is open and the gate
+    /// stands in it, as in the whole package; the cached index is told.
+    #[test]
+    fn a_gate_and_its_fence_in_two_streamed_tiles() {
+        let mut pkg = package();
+        let (a, b) = (TileKey { x: 0, z: 0 }, TileKey { x: 1, z: 0 });
+        let gate = TileObstacles {
+            points: vec![PointObstacle {
+                kind: ObstacleKind::Gate,
+                flags: 0,
+                pos: [1001.0, 500.0],
+                angle: 0.3,
+                width_m: 0.0,
+                height_m: 1.2,
+            }],
+            ..Default::default()
+        };
+        pkg.obstacles.as_mut().unwrap().tiles.insert(b, gate);
+        let whole = WorldObstacles::from_package(&pkg).unwrap();
+        let open = |o: &WorldObstacles| {
+            [a, b].iter().all(|k| {
+                o.tile_index(*k).is_none_or(|i| {
+                    i.solids()
+                        .iter()
+                        .filter(|s| s.kind == ObstacleKind::Fence)
+                        .all(|s| {
+                            let (lo, hi) = s.bounds();
+                            hi[0] < 999.7 || lo[0] > 1002.3
+                        })
+                })
+            })
+        };
+        assert!(open(&whole));
+        for first in [a, b] {
+            let base = WorldPackage::empty_like(&pkg);
+            let o = WorldObstacles::from_streamed_base(&base).with_streamed_details(true);
+            let one = pkg.cut(&BTreeSet::from([first]));
+            assert_eq!(o.sync_streamed_details(&one), (1, 0));
+            assert!(!open(&o) || first == b);
+            let v = o.tile_version(a) + o.tile_version(b);
+            let (placed, dropped) = o.sync_streamed_details(&pkg);
+            assert_eq!((placed, dropped), (2, 0), "{first:?}");
+            assert!(o.tile_version(a) + o.tile_version(b) > v);
+            assert!(open(&o), "{first:?}");
+            for k in [a, b] {
+                assert_eq!(shapes(&o, k), shapes(&whole, k), "{first:?} {k:?}");
+            }
+            assert_eq!(o.sync_streamed_details(&pkg), (0, 0));
+        }
     }
 }

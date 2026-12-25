@@ -1,0 +1,83 @@
+# Places where something stood on the road (spec 4.8.6 *Rule: nothing obstructs the road*):
+#   scripts/render-scenes.sh --scenes scripts/obstruct/scenes.toml
+
+[[scene]]
+name = "sc-underpass"
+description = "Riding under two road bridges in Santa Cruz, Tenerife"
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=25418,-19489"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "8=time 2026-06-21 13:00", "8.7=time pause", "8.7=weather clear", "26=key.hold Down off", "26=sim.power 220", "26=rider.gps", "30=rider.gps", "34=rider.gps", "38=rider.gps", "42=rider.gps", "46=rider.gps", "50=rider.gps", "54=rider.gps", "4=key.hold Down on", "5=key.hold Down off", "5.4=key.hold Down on", "4.3=teleport.xz 25418 -19489", "5.3=teleport.xz 25418 -19489", "6.3=teleport.xz 25418 -19489", "7.3=teleport.xz 25418 -19489", "8.3=teleport.xz 25418 -19489", "9.3=teleport.xz 25418 -19489", "10.3=teleport.xz 25418 -19489", "11.3=teleport.xz 25418 -19489", "12.3=teleport.xz 25418 -19489", "13.3=teleport.xz 25418 -19489", "14.3=teleport.xz 25418 -19489", "15.3=teleport.xz 25418 -19489", "16.3=teleport.xz 25418 -19489", "17.3=teleport.xz 25418 -19489", "18.3=teleport.xz 25418 -19489", "19.3=teleport.xz 25418 -19489", "20.3=teleport.xz 25418 -19489", "21.3=teleport.xz 25418 -19489", "22.3=teleport.xz 25418 -19489", "23.3=teleport.xz 25418 -19489", "24.3=teleport.xz 25418 -19489", "25.3=teleport.xz 25418 -19489"]
+video = 32
+warmup = 26
+riders = '''
+active = "Lu Descender"
+
+[[rider]]
+name = "Lu Descender"
+weight_kg = 70.0
+height_cm = 170.0
+ftp_w = 290
+bike = "road"
+frame_color = "#4E342E"
+jersey_color = "#283593"
+helmet_color = "#4E342E"
+kit = "gradient"
+body_build = "slim"
+skin = 5
+face = 3
+face_slider = 8
+hair = 2
+hair_color = "#3E2723"
+glasses = 1
+kit_second = "#212121"
+kit_third = "#00838F"
+shorts_color = "#00838F"
+helmet_finish = "matte"
+'''
+
+
+[[scene]]
+name = "track-rock"
+description = "A boulder of the verge on a track in the north of Tenerife (gone since the rocks keep off every road)"
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1152", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=17781.9,-20491"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 17781.9 -20491", "7.3=teleport.xz 17781.9 -20491", "9.3=teleport.xz 17781.9 -20491", "11.3=teleport.xz 17781.9 -20491", "13.3=teleport.xz 17781.9 -20491", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 170 30 8", "24=camera.orbit 170 30 8", "30=camera.orbit 170 30 8"]
+shot = 42
+riders = '''
+active = "Mara Summit"
+
+[[rider]]
+name = "Mara Summit"
+weight_kg = 58.0
+height_cm = 166.0
+ftp_w = 240
+bike = "road"
+frame_color = "#F9A825"
+jersey_color = "#6A1B9A"
+helmet_color = "#F9A825"
+kit = "chevrons"
+skin = 3
+'''
+
+[[scene]]
+name = "house-over-street"
+description = "A house standing on a residential street in Santa Cruz, Tenerife (listed: clear.building)"
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1152", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=26952.6,-19987.6"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+at = ["4=time 2026-06-21 13:00", "4.7=time pause", "4.7=weather clear", "5.3=teleport.xz 26952.6 -19987.6", "7.3=teleport.xz 26952.6 -19987.6", "9.3=teleport.xz 26952.6 -19987.6", "11.3=teleport.xz 26952.6 -19987.6", "13.3=teleport.xz 26952.6 -19987.6", "16=time 2026-06-21 13:00", "16.5=time pause", "17=weather clear", "18=camera.orbit 20 62 75", "24=camera.orbit 20 62 75", "30=camera.orbit 20 62 75"]
+shot = 42
+riders = '''
+active = "Tomo Valley"
+
+[[rider]]
+name = "Tomo Valley"
+weight_kg = 82.0
+height_cm = 188.0
+ftp_w = 310
+bike = "road"
+frame_color = "#00695C"
+jersey_color = "#EF6C00"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+skin = 1
+'''
