@@ -212,6 +212,13 @@ mod tests {
             .find(|r| r.label.starts_with("Roundabout exit"))
             .unwrap();
         assert_eq!(row.value.as_deref(), Some("straight on"));
+        // One line for every choice ("Proximity arrow and bell: < off >" is
+        // the longest that is known to fit): a second line takes the room of
+        // the page's note, which says what the setting does.
+        for exit in RingExit::ALL {
+            let chars = row.label.len() + exit.label().len();
+            assert!(chars <= "Proximity arrow and bell".len() + 3, "{exit:?}");
+        }
         for p in [crate::Platform::Desktop, crate::Platform::Browser] {
             assert!(ocw_client::settings::applies("ride.roundabout_exit", p));
         }

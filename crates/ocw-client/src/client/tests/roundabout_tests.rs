@@ -477,7 +477,7 @@ fn a_change_in_the_menu_holds_from_the_next_roundabout() {
             for want in ["main road", "first exit"] {
                 let row = rows(Page::RidingAids, &settings, &Default::default())
                     .into_iter()
-                    .find(|r| r.label == "Roundabout exit, no key")
+                    .find(|r| r.label == "Roundabout exit")
                     .expect("the row");
                 let line = row.right.expect("a choice to the right");
                 let (_, value) = line

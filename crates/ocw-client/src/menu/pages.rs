@@ -1285,7 +1285,7 @@ pub fn setting_row(settings: &Settings, key: &str, label: &str) -> Row {
 /// The exit of a roundabout with no key pressed (spec 2.2.1 *Off the
 /// roundabout*), its value in words.
 fn roundabout_row(settings: &Settings) -> Row {
-    let row = setting_row(settings, "ride.roundabout_exit", "Roundabout exit, no key");
+    let row = setting_row(settings, "ride.roundabout_exit", "Roundabout exit");
     let words = |v: String| RingExit::from_id(&v).map_or(v, |e| e.label().to_owned());
     Row {
         value: row.value.map(words),
