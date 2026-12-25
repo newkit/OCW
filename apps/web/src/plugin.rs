@@ -2321,6 +2321,28 @@ mod tests {
         assert!(p.stats.cache_chunks > 0);
     }
 
+    /// A ride in a world starts with the saved `ride.roundabout_exit` (spec
+    /// 2.2.1 *Off the roundabout*) as it is when the world is there, not
+    /// as it was when the page began to load it.
+    #[test]
+    fn a_world_ride_starts_with_the_saved_roundabout_exit() {
+        use ocw_world::network::ring::RingExit;
+        let mut app = world_app(Default::default());
+        let mut saved = crate::settings::WebSettings::load(None).0;
+        saved.settings.set("ride.roundabout_exit", "first").unwrap();
+        app.insert_resource(saved);
+        run_for(&mut app, 500);
+        let session = &app.world().resource::<Session>().0;
+        let crate::session::ServerLink::Local(server) = &session.server else {
+            panic!("the page's own server");
+        };
+        let id = session.client.rider_id().expect("joined");
+        assert_eq!(
+            server.server().session().roundabout_exit(id),
+            Some(RingExit::First)
+        );
+    }
+
     /// Touch steering in the browser app (spec §3.2.3): synthetic touches
     /// through Bevy's input (as winit delivers the page's touch pointers)
     /// steer like the arrow keys – a tap +0.5 m, a hold as the held key –

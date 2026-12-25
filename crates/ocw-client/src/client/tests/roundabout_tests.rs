@@ -291,6 +291,170 @@ fn random_exits_agree_and_vary() {
     assert!(kinds.len() >= 3, "varied: {out:?}");
 }
 
+/// The delay of [`ride_delayed`] each way: 200 ms.
+const DELAY_TICKS: u32 = 10;
+
+/// What a ride over a slow link showed ([`ride_delayed`]).
+struct Delayed {
+    /// The roads the server's rider rode.
+    roads: Vec<usize>,
+    /// Ticks on which the app's own path was longer than what the server
+    /// had told it: the app had decided itself.
+    decided: u32,
+    /// Ticks on which a step of the app's path was another road than the
+    /// same step on the server.
+    differing: u32,
+    client: ClientCore,
+}
+
+/// Rides with no input from the south for `past_m` with every message
+/// [`DELAY_TICKS`] late in both directions, as over the internet: the app
+/// decides at the ring before the server's path is there, so a wrong
+/// prediction shows (without the delay the server's path always comes
+/// first). `twist` changes the Welcome on its way.
+fn ride_delayed(
+    net: Arc<RoadNetwork>,
+    exit: RingExit,
+    past_m: f64,
+    twist: impl Fn(&mut v1::Welcome),
+) -> Delayed {
+    use std::collections::VecDeque;
+
+    /// A path's steps as roads with their direction (`None`: a U-turn).
+    fn steps(p: &RidePath, from: u64, to: u64) -> Vec<Option<(usize, bool)>> {
+        p.segments_from(from)
+            .iter()
+            .take(to.saturating_sub(from) as usize)
+            .map(|s| match *s {
+                ocw_world::Segment::Edge { edge, from_m, to_m } => Some((edge, to_m > from_m)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let mut server = server_on(&net, FROM_SOUTH);
+    let conn = server.connect();
+    let mut client = rider_on(&net, "Ada Rider", exit);
+    let mut up = VecDeque::from([(DELAY_TICKS, client.hello())]);
+    let mut down: VecDeque<(u32, Vec<u8>)> = VecDeque::new();
+    // The server's path length (steps) at the last ticks.
+    let mut told: VecDeque<u64> = VecDeque::new();
+    let (mut roads, mut decided, mut differing) = (Vec::new(), 0, 0);
+    let mut distance = 0.0;
+    for tick in 0..(900 * ocw_core::SIM_TICK_HZ) {
+        let now = f64::from(tick) * ocw_core::SIM_DT;
+        while up.front().is_some_and(|m| m.0 <= tick) {
+            let (_, m) = up.pop_front().unwrap();
+            down.extend(
+                server
+                    .handle(conn, &m)
+                    .into_iter()
+                    .map(|r| (tick + DELAY_TICKS, r)),
+            );
+        }
+        let mut out = server.tick();
+        out.extend(
+            server
+                .take_directed()
+                .into_iter()
+                .filter(|(to, _)| *to == conn)
+                .map(|(_, m)| m),
+        );
+        down.extend(out.into_iter().map(|m| (tick + DELAY_TICKS, m)));
+        while down.front().is_some_and(|m| m.0 <= tick) {
+            let (_, mut m) = down.pop_front().unwrap();
+            if let Ok(S::Welcome(mut w)) = decode_server(&m) {
+                twist(&mut w);
+                m = encode(&ocw_protocol::server_message(S::Welcome(w)));
+            }
+            client.on_server_message(&m, now);
+        }
+        if client.rider_id().is_some()
+            && tick % 12 == 0
+            && let Some(m) = client.on_device_event(power(200.0, now))
+        {
+            up.push_back((tick + DELAY_TICKS, m));
+        }
+        client.predict_step();
+        while let Some(m) = client.roundabout_message() {
+            up.push_back((tick + DELAY_TICKS, m));
+        }
+        if let Some(m) = client.turn_message() {
+            up.push_back((tick + DELAY_TICKS, m));
+        }
+
+        let Some(own) = client.rider_id() else {
+            continue;
+        };
+        let theirs = server.session().path(own).unwrap();
+        distance = server.session().rider_state(own).unwrap().distance;
+        if let Some((edge, ..)) = theirs.locate(distance)
+            && roads.last() != Some(&edge)
+        {
+            roads.push(edge);
+        }
+        told.push_back(theirs.next_index());
+        if told.len() <= DELAY_TICKS as usize {
+            continue;
+        }
+        let known = told.pop_front().unwrap();
+        let Some(mine) = client.free.as_ref().and_then(|f| f.own.as_ref()) else {
+            continue;
+        };
+        decided += u32::from(mine.next_index() > known);
+        let from = mine.first_index().max(theirs.first_index());
+        let to = mine.next_index().min(theirs.next_index());
+        differing += u32::from(steps(mine, from, to) != steps(theirs, from, to));
+        if distance > past_m {
+            break;
+        }
+    }
+    assert!(distance > past_m, "only {distance} m");
+    Delayed {
+        roads,
+        decided,
+        differing,
+        client,
+    }
+}
+
+/// 200 ms from the server the app decides itself at the ring, and for
+/// every choice its path is the server's at every tick, with no jump.
+#[test]
+fn the_app_decides_as_the_server_before_it_hears_from_it() {
+    let certain = BY_CHOICE.map(|(exit, roads)| (exit, 400.0, 160.0, Some(roads)));
+    for (exit, arm_m, past_m, roads) in
+        certain
+            .into_iter()
+            .chain([(RingExit::Random, 90.0, 2200.0, None)])
+    {
+        let r = ride_delayed(five_arms(arm_m), exit, past_m, |_| {});
+        assert!(r.decided > 0, "{exit:?}: the app decided nothing itself");
+        assert_eq!(r.differing, 0, "{exit:?}: ticks with another road");
+        if let Some(roads) = roads {
+            assert_eq!(r.roads, roads, "{exit:?}");
+        }
+        assert_eq!(r.client.sync.meter.large_corrections, 0, "{exit:?}");
+        let st = r.client.sync_stats();
+        assert_eq!(st.swerves + st.path_snaps + st.own_snapped, 0, "{st:?}");
+    }
+}
+
+/// The ride above does see a wrong prediction: an app that draws from
+/// another seed, or goes straight on whatever the setting, rides another
+/// road for some ticks.
+#[test]
+fn a_wrong_prediction_shows_over_the_delay() {
+    let seed = ride_delayed(five_arms(90.0), RingExit::Random, 2200.0, |w| {
+        w.air_seed ^= 0x5a5a;
+    });
+    assert!(seed.differing > 0, "another seed");
+    let straight = ride_delayed(five_arms(400.0), RingExit::First, 160.0, |w| {
+        w.roundabout_exits = false;
+    });
+    assert!(straight.differing > 0, "always straight on");
+}
+
 /// The menu's row changes the setting during the ride, here on the ring:
 /// this roundabout is left as before, the next one by the new choice.
 #[test]

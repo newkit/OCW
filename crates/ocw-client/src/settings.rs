@@ -913,7 +913,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "ride.roundabout_exit",
         kind: Kind::Choice(&["straight", "main_road", "first", "random"]),
         default: "straight",
-        description: "Roundabout exit when you press nothing (free ride): straight (straight on: your road, else straight across), main_road (the biggest road up to 45 degrees beside straight on), first (the first exit) or random (another exit each time); an exit you choose and a route come first",
+        description: "Roundabout exit when you press nothing (free ride): straight (straight on: your road, else straight across), main_road (the biggest road up to 45 degrees beside straight on, your own road too if it turns off further), first (the first exit) or random (another exit each time); an exit you choose and a route come first",
         scope: Scope::Live,
         apply: Apply::Command("ride.roundabout_exit {}"),
     },
