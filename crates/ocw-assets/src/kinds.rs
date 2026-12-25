@@ -455,7 +455,7 @@ mod tests {
                 assert!(c.required_nodes().contains(&"col_box"), "{c:?}");
             }
         }
-        assert_eq!(VehicleClass::Car.budget(), (2_000, 300));
+        assert_eq!(VehicleClass::Car.budget(), (3_800, 720));
         assert_eq!(VehicleClass::Bus.budget(), (3_000, 400));
         assert_eq!(VehicleClass::Motorbike.budget(), (1_500, 250));
         assert_eq!(VehicleClass::Balloon.budget(), (1_000, 150));

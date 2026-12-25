@@ -75,6 +75,9 @@ pub(super) struct BodySpec {
     spoiler: bool,
     van: bool,
     plate_y: [f32; 2],
+    /// How far out the mirrors reach: half the vehicle's whole width, which
+    /// the traffic drives with (`ocw_sim::traffic::around::body_size`).
+    mirrors: f32,
 }
 
 /// The windows and the roof.
@@ -181,6 +184,7 @@ pub(super) const HATCHBACK: BodySpec = BodySpec {
     spoiler: true,
     van: false,
     plate_y: [0.40, 0.72],
+    mirrors: 0.99,
 };
 
 pub(super) const SALOON: BodySpec = BodySpec {
@@ -239,6 +243,7 @@ pub(super) const SALOON: BodySpec = BodySpec {
     spoiler: false,
     van: false,
     plate_y: [0.39, 0.76],
+    mirrors: 1.02,
 };
 
 pub(super) const SUV: BodySpec = BodySpec {
@@ -295,6 +300,7 @@ pub(super) const SUV: BodySpec = BodySpec {
     spoiler: true,
     van: false,
     plate_y: [0.50, 0.82],
+    mirrors: 1.07,
 };
 
 pub(super) const VAN: BodySpec = BodySpec {
@@ -356,6 +362,7 @@ pub(super) const VAN: BodySpec = BodySpec {
     spoiler: false,
     van: true,
     plate_y: [0.45, 0.42],
+    mirrors: 1.19,
 };
 
 /// A smooth curve through `keys` (z, y) that does not swing past them.
@@ -1108,7 +1115,7 @@ fn fittings(b: &mut Build, s: &BodySpec) {
     let edge = [h.screen[0] + h.bow[0], h.screen[1] + h.bow[1]];
     sides(|x| {
         // The mirror: a rounded shell, wider behind, on its foot.
-        let (at, r) = if s.van {
+        let (mut at, r) = if s.van {
             (
                 v3(h.w[0] + 0.13, 1.60, edge[0] + 0.18),
                 v3(0.085, 0.15, 0.06),
@@ -1120,6 +1127,9 @@ fn fittings(b: &mut Build, s: &BodySpec) {
                 v3(0.085, 0.062, 0.065),
             )
         };
+        // (Its ring's outermost corner, at 18 degrees.)
+        let (c, n) = ((PI / 10.0).cos(), (PI / 10.0).sin());
+        at.x = s.mirrors - r.x * c * (c.powi(4) + n.powi(4)).powf(-0.25);
         let ring = |z: f32, k: f32| -> Vec<Vec3> {
             (0..10)
                 .map(|i| {

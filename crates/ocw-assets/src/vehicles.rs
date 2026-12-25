@@ -2606,6 +2606,22 @@ mod tests {
         assert!(codes(&m, &e).contains(&"lod.missing"));
     }
 
+    /// The traffic takes its widths from the files (a car's from the
+    /// saloon): another look must not change how it drives.
+    #[test]
+    fn the_shapes_keep_the_traffics_widths() {
+        for (v, half) in [
+            (Vehicle::CarHatchback, 0.99),
+            (Vehicle::CarSaloon, 1.02),
+            (Vehicle::CarSuv, 1.07),
+            (Vehicle::VanPanel, 1.19),
+        ] {
+            let m = v.model();
+            let w = m.nodes[m.node("col_box").unwrap()].scale.x;
+            assert!((w - half).abs() < 1e-4, "{v:?}: {w}");
+        }
+    }
+
     /// Plausible sizes (m): length, width, height per model, the wheels
     /// on the ground, and the real-world dimensions they stand for.
     #[test]
