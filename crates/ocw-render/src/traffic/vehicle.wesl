@@ -11,6 +11,9 @@
 // model's shading only, the tag gives the colour), its alpha the height over
 // the ground / HEIGHT_M. The roles are `lamps::Role`'s.
 //
+// A motorbike rider's kit (the fixed role on the motorbike's layer) has its
+// part (`skin::KIT`) in the place of the dirt.
+//
 // The tag (`lamps::tag`): bits 0-23 the paint (sRGB 0xRRGGBB), 24 dipped
 // headlights, 25 daytime running lights, 26 brake, 27 / 28 left / right
 // indicator lit, 29 interior lights, 30-31 the variant (`lamps::variant`).
@@ -73,6 +76,7 @@ const TAG_LEFT: u32 = 134217728u;
 const TAG_RIGHT: u32 = 268435456u;
 const TAG_INTERIOR: u32 = 536870912u;
 
+const FIXED: u32 = 0u;
 const PAINT: u32 = 1u;
 const HEAD: u32 = 2u;
 const BRAKE: u32 = 3u;
@@ -90,6 +94,7 @@ const COAT: u32 = 15u;
 // `VehicleModel::ALL`'s places and `sheet::{TRAILER, COMMON}`.
 const VAN: u32 = 3u;
 const BUS: u32 = 6u;
+const MOTORBIKE: u32 = 7u;
 const TRACTOR: u32 = 8u;
 const TRAILER: u32 = 9u;
 const COMMON: i32 = 10;
@@ -173,6 +178,52 @@ fn paint_of(tag: u32) -> vec3<f32> {
     );
 }
 
+// `skin::KIT`'s places.
+const KIT_JACKET: u32 = 0u;
+const KIT_ACCENT: u32 = 1u;
+const KIT_TROUSERS: u32 = 2u;
+const KIT_HELMET: u32 = 3u;
+
+// What a motorbike's rider wears, by the vehicle's seed: leather or textile
+// jackets with their panels, trousers, helmets (rgb linear; w: how rough).
+// Hands, feet, seals and vents are black.
+fn kit_of(part: u32, tag: u32) -> vec4<f32> {
+    let paint = paint_of(tag);
+    let seed = (((tag & 16777215u) * 2654435761u) >> 20u) + (tag >> 30u) * 5u;
+    let jacket = seed % 7u;
+    if part == KIT_JACKET || part == KIT_ACCENT {
+        let panel = part == KIT_ACCENT;
+        switch jacket {
+            // Leather: black, black with a white yoke, brown, dark red.
+            case 0u: { return vec4<f32>(select(vec3<f32>(0.016, 0.016, 0.018), vec3<f32>(0.045, 0.046, 0.050), panel), 0.42); }
+            case 1u: { return vec4<f32>(select(vec3<f32>(0.016, 0.016, 0.018), vec3<f32>(0.52, 0.51, 0.48), panel), 0.42); }
+            case 2u: { return vec4<f32>(select(vec3<f32>(0.085, 0.040, 0.020), vec3<f32>(0.050, 0.022, 0.012), panel), 0.48); }
+            case 3u: { return vec4<f32>(select(vec3<f32>(0.17, 0.012, 0.012), vec3<f32>(0.018, 0.018, 0.020), panel), 0.44); }
+            // Textile: graphite with a bright yoke, sand and black, dark blue.
+            case 4u: { return vec4<f32>(select(vec3<f32>(0.050, 0.054, 0.060), vec3<f32>(0.52, 0.62, 0.035), panel), 0.85); }
+            case 5u: { return vec4<f32>(select(vec3<f32>(0.27, 0.24, 0.185), vec3<f32>(0.030, 0.030, 0.030), panel), 0.85); }
+            default: { return vec4<f32>(select(vec3<f32>(0.018, 0.034, 0.085), vec3<f32>(0.20, 0.21, 0.22), panel), 0.85); }
+        }
+    }
+    if part == KIT_TROUSERS {
+        switch (seed / 7u) % 3u {
+            case 0u: { return vec4<f32>(0.016, 0.016, 0.018, select(0.85, 0.45, jacket < 4u)); }
+            case 1u: { return vec4<f32>(0.046, 0.048, 0.052, 0.85); }
+            default: { return vec4<f32>(0.024, 0.036, 0.070, 0.88); }
+        }
+    }
+    if part == KIT_HELMET {
+        switch (seed / 3u) % 5u {
+            case 0u: { return vec4<f32>(0.76, 0.76, 0.74, 0.16); }
+            case 1u: { return vec4<f32>(0.014, 0.014, 0.015, 0.16); }
+            case 2u: { return vec4<f32>(0.33, 0.34, 0.36, 0.2); }
+            case 3u: { return vec4<f32>(paint, 0.16); }
+            default: { return vec4<f32>(0.040, 0.042, 0.046, 0.5); }
+        }
+    }
+    return vec4<f32>(0.013, 0.013, 0.014, 0.6);
+}
+
 @if(VEHICLE_SHEET) {
 // What a smooth surface mirrors towards `r` (display-referred), its edges
 // `blur` soft: the ground, a dark line of trees and houses that rises and
@@ -243,6 +294,9 @@ fn fragment(
     if role == METAL || role == RIM {
         pbr_input.material.metallic = 0.85;
     }
+    if role == FIXED && ((code >> 4u) & 15u) == MOTORBIKE {
+        pbr_input.material.base_color = vec4<f32>(kit_of(code >> 8u, tag).rgb, 1.0);
+    }
     if role == PAINT {
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * paint_of(tag), 1.0);
         pbr_input.material.metallic = 0.25;
@@ -255,7 +309,8 @@ fn fragment(
 }
 @else {
     let layer = (code >> 4u) & 15u;
-    let grime = f32(code >> 8u) / 15.0;
+    let is_kit = role == FIXED && layer == MOTORBIKE;
+    let grime = select(f32(code >> 8u) / 15.0, 0.06, is_kit);
     let variant = tag >> 30u;
     let wet = vehicle_glow.sky_away.w;
     var height = HEIGHT_M;
@@ -300,7 +355,21 @@ fn fragment(
         painted = 1.0;
     }
 
-    if is_glass {
+    // How coarse its cloth is (leather's folds, a textile's weave).
+    var cloth = 0.0;
+    if is_kit {
+        let k = kit_of(code >> 8u, tag);
+        base = k.rgb;
+        rough = k.w;
+        cloth = select(0.6, 0.35, k.w < 0.6);
+        coat = select(0.0, 0.45, k.w < 0.6);
+        f0 = 0.035;
+        if (code >> 8u) == KIT_HELMET {
+            cloth = 0.0;
+            coat = select(0.2, 1.0, k.w < 0.3);
+            f0 = 0.045;
+        }
+    } else if is_glass {
         base = vec3<f32>(0.012, 0.014, 0.015);
         rough = 0.06;
         coat = 1.0;
@@ -395,6 +464,7 @@ fn fragment(
     base *= 1.0 + (1.0 - far) * metallic * painted * 1.1 * (noise.g - 0.5);
     let up = 0.9 * smoothstep(1.3, 0.15, height + 0.9 * (noise.r - 0.5));
     dirt = clamp(dirt * (up + 0.35 * smoothstep(0.55, 0.95, noise.r) + 0.08), 0.0, 0.9);
+    base *= 1.0 + cloth * (noise.r - 0.5) + cloth * (1.0 - far) * 0.4 * (noise.g - 0.5);
     // Rust and bare spots on farm machines and the oldest paint.
     let rust = select(0.0, smoothstep(0.80, 0.90, noise.r) * painted, layer == TRACTOR);
     base = mix(base, vec3<f32>(0.10, 0.035, 0.012), 0.8 * rust);

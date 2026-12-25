@@ -1285,6 +1285,13 @@ fn sync_vehicles(
                 }
             };
             set(s.body);
+            // A motorbike's wheels are half of its shadow (other vehicles'
+            // stand in the body's).
+            if model == VehicleModel::Motorbike {
+                for (e, ..) in &s.wheels {
+                    set(*e);
+                }
+            }
             if let Some((_, tb, _)) = s.trailer {
                 set(tb);
             }

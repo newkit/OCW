@@ -10,7 +10,9 @@
 //! **Rounded in the light:** the files' faces are flat. Everything gets the
 //! mean normal of the faces that meet at less than [`CREASE_DEG`], so a car's
 //! shoulders and its curved windows are round and a lorry's box keeps its
-//! edges; flat window panes bulge a little ([`PANE_BULGE`]). Bright sky then runs over a body as it
+//! edges; flat window panes bulge a little ([`PANE_BULGE`]). A motorbike and
+//! its rider are round all over, clothes and visor too
+//! ([`Builder::all_round`]). Bright sky then runs over a body as it
 //! does over a real one.
 
 use std::collections::HashMap;
@@ -27,6 +29,18 @@ use super::sheet::{self, Sheet, View, common};
 pub const HEIGHT_M: f32 = 4.0;
 /// Faces that meet at less than this (°) are shaded as one round surface.
 pub const CREASE_DEG: f32 = 50.0;
+/// The parts of a motorbike rider's kit, by the slots of the file: the
+/// shader gives each its colour and cloth by the vehicle's seed (the place
+/// in this list, in a vertex's code instead of the dirt; `vehicle.wesl`).
+pub const KIT: [&str; 7] = [
+    "jersey",
+    "accent",
+    "shorts",
+    "helmet",
+    "helmet_detail",
+    "glove",
+    "shoe",
+];
 /// How far a window's normals lean out at its edge.
 pub const PANE_BULGE: f32 = 0.09;
 
@@ -124,6 +138,9 @@ pub struct Builder {
     pub uv: Vec<[f32; 2]>,
     pub uv_b: Vec<[f32; 2]>,
     pub idx: Vec<u32>,
+    /// Every part is round where its faces meet flat enough (a motorbike:
+    /// pipes, limbs, a visor), not only paint and tyres.
+    pub all_round: bool,
 }
 
 /// The middle of the undrawn cell.
@@ -145,6 +162,9 @@ impl Builder {
         let base = self.pos.len() as u32;
         let paint_slot = d.id.paint_slot();
         let painted = mat.name == paint_slot;
+        let motorbike = d.id == VehicleModel::Motorbike;
+        self.all_round |= motorbike;
+        let kit = KIT.iter().position(|s| motorbike && *s == mat.name);
         let at: Vec<Vec3> = p
             .positions
             .iter()
@@ -191,7 +211,14 @@ impl Builder {
             let model = w + offset;
             let mut dirt = d.dirt();
             let (layer, place) = match role {
+                Role::Fixed if kit.is_some() => {
+                    dirt = kit.unwrap_or(0) as u32;
+                    let v = View::of(n.to_array(), false);
+                    (d.sheet.layer, d.sheet.uv(v, model.to_array()))
+                }
                 Role::Fixed => (sheet::COMMON, blank()),
+                // (Its spokes are there: nothing is drawn on them.)
+                Role::Rim if motorbike => (sheet::COMMON, blank()),
                 Role::Tyre | Role::Rim => {
                     dirt = (dirt + 3).min(15);
                     let place = d
@@ -210,7 +237,11 @@ impl Builder {
                     } else {
                         let (lo, hi) = extent(&|_| true);
                         let s = (hi - lo).max(Vec3::splat(1e-4));
-                        let t = (w - lo) / s;
+                        let mut t = (w - lo) / s;
+                        if motorbike && role == Role::Head {
+                            // One round lamp: the picture's first of two.
+                            t = Vec3::new(0.06 + 0.43 * t.x, 0.07 + 0.86 * t.y, 0.0);
+                        }
                         (sheet::COMMON, sheet::in_cell(cell, t.x, t.y))
                     }
                 }
@@ -306,7 +337,10 @@ impl Builder {
 
     /// The normals the light sees ([`CREASE_DEG`], [`PANE_BULGE`]).
     fn round(&mut self) {
-        let glass = [Role::Glass, Role::Interior].map(|r| r as u32);
+        let all = self.all_round;
+        let joins = |r: u32| all || r != Role::Fixed as u32;
+        let is_glass =
+            |r: u32| !all && [Role::Glass, Role::Interior].iter().any(|k| *k as u32 == r);
         let key = |p: [f32; 3]| p.map(|c| (c * 2000.0).round() as i32);
         let way = |n: Vec3| n.to_array().map(|c| (c * 50.0).round() as i32);
         let flat: Vec<Vec3> = self.nor.iter().map(|n| Vec3::from(*n)).collect();
@@ -317,7 +351,7 @@ impl Builder {
             let area = 0.5 * (b - a).cross(c - a).length();
             for &i in t {
                 let r = self.role(i as usize);
-                if r != Role::Fixed as u32 {
+                if joins(r) {
                     faces
                         .entry((r, key(self.pos[i as usize])))
                         .or_default()
@@ -340,7 +374,7 @@ impl Builder {
         let mut panes: HashMap<[i32; 3], (Vec3, Vec3, bool)> = HashMap::new();
         for (i, p) in self.pos.iter().enumerate() {
             let r = self.role(i);
-            if glass.contains(&r) {
+            if is_glass(r) {
                 let e = panes.entry(way(flat[i])).or_insert((
                     Vec3::splat(f32::MAX),
                     Vec3::splat(f32::MIN),
@@ -356,11 +390,11 @@ impl Builder {
             .enumerate()
             .map(|(i, &n)| {
                 let r = self.role(i);
-                if r == Role::Fixed as u32 {
+                if !joins(r) {
                     return n;
                 }
                 match panes.get(&way(n)) {
-                    Some((lo, hi, false)) if glass.contains(&r) => {
+                    Some((lo, hi, false)) if is_glass(r) => {
                         let half = (0.5 * (*hi - *lo)).max(Vec3::splat(0.05));
                         (n + PANE_BULGE * (Vec3::from(self.pos[i]) - 0.5 * (*lo + *hi)) / half)
                             .normalize_or(n)
@@ -611,15 +645,14 @@ mod tests {
     }
 
     /// Every slot of every model file has a material of its own, but the
-    /// motorbike's rider (their clothes keep their colours).
+    /// motorbike's rider, whose kit is one of its own ([`KIT`]).
     #[test]
     fn every_slot_of_every_model_has_its_material() {
-        let rider = ["jersey", "shorts", "helmet", "glove", "shoe"];
         for id in VehicleModel::ALL {
             let model = ocw_assets::shipped::model(id.id());
             for m in &model.materials {
                 let role = Role::of(&m.name, -1.0, id.paint_slot(), id == VehicleModel::Bus);
-                let plain = rider.contains(&m.name.as_str()) || m.name == "reflector";
+                let plain = KIT.contains(&m.name.as_str()) || m.name == "reflector";
                 assert_eq!(role == Role::Fixed, plain, "{id:?}: {}", m.name);
             }
         }
@@ -653,6 +686,57 @@ mod tests {
         b.round();
         assert!((Vec3::from(b.nor[3]) - Vec3::from(b.nor[4])).length() < 1e-5);
         assert_eq!(Vec3::from(b.nor[0]), Vec3::Y);
+    }
+
+    /// A motorbike's rider: every part of the kit has its place in the code,
+    /// pipes, limbs and the visor are round in the light, nothing of the
+    /// bike says it is a kit.
+    #[test]
+    fn a_motorbike_s_rider_has_a_kit_and_round_limbs() {
+        let sheets = sheet::sheets();
+        let id = VehicleModel::Motorbike;
+        let model = ocw_assets::shipped::model(id.id());
+        let dress = Dress::new(id, &sheets, model.shade_scale(), None);
+        let layer = VehicleModel::ALL.iter().position(|m| *m == id).unwrap();
+        let mut b = Builder::default();
+        let mut names = Vec::new();
+        for (i, n) in model.nodes.iter().enumerate() {
+            if model.under_named(i, |s| s == "lod1" || s.starts_with("col_")) {
+                continue;
+            }
+            for p in &n.primitives {
+                let mat = &model.materials[p.material];
+                b.add(p, mat, model.world(i), Vec3::ZERO, &dress);
+                names.resize(b.pos.len(), mat.name.clone());
+            }
+        }
+        for (uv, name) in b.uv.iter().zip(&names) {
+            let (role, l, part) = decode(uv[0]);
+            let kit = KIT.iter().position(|k| k == name);
+            assert_eq!(
+                kit.is_some(),
+                role == Role::Fixed as u32 && l == layer,
+                "{name}"
+            );
+            if let Some(k) = kit {
+                assert_eq!(part, k as u32, "{name}");
+            }
+        }
+        for k in KIT {
+            assert!(names.iter().any(|n| n == k), "the rider wears no {k}");
+        }
+        let flat = b.nor.clone();
+        b.round();
+        for slot in ["jersey", "helmet", "glass", "chrome", "tyre"] {
+            let (mut moved, mut all) = (0, 0);
+            for ((n, f), name) in b.nor.iter().zip(&flat).zip(&names) {
+                if name == slot {
+                    all += 1;
+                    moved += usize::from(Vec3::from(*n).dot(Vec3::from(*f)) < 0.9999);
+                }
+            }
+            assert!(2 * moved > all, "{slot}: {moved} of {all} normals joined");
+        }
     }
 
     /// The box's edges stay sharp, the car's shoulders are round.
