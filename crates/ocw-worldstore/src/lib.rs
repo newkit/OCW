@@ -66,6 +66,7 @@ pub mod neighbours;
 pub mod region_http;
 pub mod regions;
 // The route library of the files site (spec 2.7, 4.7.1 *Routes*).
+pub mod retry;
 pub mod route_library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;

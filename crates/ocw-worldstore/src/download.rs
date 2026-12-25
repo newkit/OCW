@@ -37,7 +37,7 @@ use crate::stream::{MAX_MANIFEST_BYTES, accept_manifest, sibling_url};
 /// Largest package downloaded (spec 4.7.1 *Size caps*).
 pub const MAX_PACKAGE_BYTES: u64 = 4 << 30;
 /// Tries per file and session (spec 4.7.1 *Failure and retry*).
-pub const TRIES_PER_FILE: u32 = 5;
+pub const TRIES_PER_FILE: u32 = crate::retry::TRIES;
 
 /// 4.7.1's disk check: the bytes, 10 % more and 200 MB.
 pub fn disk_needed(bytes: u64) -> u64 {
