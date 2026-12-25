@@ -217,6 +217,43 @@ fn switch_choice(world: &World, spec: &str, start: Option<StartAt>) -> Result<Ri
     })
 }
 
+/// Where a streamed world's ride starts, for the loading line (its spec is
+/// a URL): the featured or recent place there, else the coordinates.
+/// `None`: not a streamed world (its own name says it).
+pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> {
+    use ocw_client::menu::places;
+    let RideChoice::World {
+        world: spec,
+        mode: WorldMode::FreeRide { start },
+    } = choice
+    else {
+        return None;
+    };
+    if !super::is_streamed_spec(spec) {
+        return None;
+    }
+    let at = match start {
+        Some(StartAt::LatLon(lat, lon)) => Some((*lat, *lon)),
+        Some(StartAt::Local(_)) => None,
+        None => ocw_worldstore::stream::grid::split_suffix(spec).2,
+    };
+    let Some(at) = at else {
+        return Some(match start {
+            Some(_) => "the picked start".into(),
+            None => "the streamed world".into(),
+        });
+    };
+    // The place itself (the start is at its coordinates), not one near by.
+    let place = ocw_ui::places::recent(world)
+        .into_iter()
+        .chain(places::featured())
+        .find(|p| !p.name.is_empty() && places::distance_km(at, (p.lat, p.lon)) < 0.05);
+    Some(place.map_or_else(
+        || ocw_client::menu::streamed::lat_lon_label(at.0, at.1),
+        |p| p.name,
+    ))
+}
+
 /// The rows' state with what this computer has: the worlds cached or
 /// installed here and the world ridden now.
 pub fn shown(world: &World, c: &Catalog) -> StreamedWorlds {

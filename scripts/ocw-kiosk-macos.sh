@@ -282,7 +282,7 @@ stop_app() {
 link_dropped() {
   tail -c +"$(($1 + 1))" "$applog" 2>/dev/null | sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C awk '
     /left the shared ride: / { left = 1; next }
-    /joined [^ ]+: / { left = 0; next }
+    / joined [^ ]+: / { left = 0; next }
     !left && match($0, /(Disconnected: |join failed: ).*/) { print substr($0, RSTART); exit }'
 }
 

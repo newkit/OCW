@@ -386,9 +386,10 @@ pub struct ClientCore {
     starts_at_place: bool,
     start_at: Option<(f64, f64)>,
     place_note: Option<(String, f64)>,
-    /// A `WorldRequest` was sent and the server has neither switched nor
-    /// refused yet.
-    world_asked: bool,
+    /// The `WorldRequest`s sent that the server has neither refused nor
+    /// answered with a switch (a second one while it loads is refused by
+    /// itself, and the load can still fail).
+    worlds_asked: u32,
     /// Each rider's restarts in the last snapshot (`RiderUpdate.restarts`):
     /// a change is a jump to the start, drawn as a teleport.
     restarts: BTreeMap<RiderId, u32>,
@@ -587,7 +588,7 @@ impl ClientCore {
             starts_at_place: false,
             start_at: None,
             place_note: None,
-            world_asked: false,
+            worlds_asked: 0,
             restarts: BTreeMap::new(),
             restarted: false,
             climbing: ocw_fit::Ascent::new(),
@@ -1360,7 +1361,8 @@ impl ClientCore {
                 self.place_note = Some((r.message.clone(), self.clock_s));
                 Some(Notice::CommandResult(r.message))
             }
-            S::DevResult(r) if !r.ok && std::mem::take(&mut self.world_asked) => {
+            S::DevResult(r) if !r.ok && self.worlds_asked > 0 => {
+                self.worlds_asked -= 1;
                 Some(Notice::WorldRefused(r.message))
             }
             S::DevResult(r) => Some(Notice::CommandResult(if r.ok {
@@ -1440,7 +1442,7 @@ impl ClientCore {
                 // mean other riders now, so nothing is reconciled until
                 // the app has loaded the new world and joined again.
                 self.rider_id = None;
-                self.world_asked = false;
+                self.worlds_asked = 0;
                 self.vehicles.clear();
                 self.live_air.clear();
                 self.live_road.on_welcome();
@@ -1571,9 +1573,11 @@ impl ClientCore {
     }
 
     /// The app sent the server a `WorldRequest`: the next refusal is its
-    /// answer ([`Notice::WorldRefused`]).
+    /// answer ([`Notice::WorldRefused`]). A `DevCommandResult` does not say
+    /// what it answers, so another command refused in the seconds the server
+    /// loads the world is taken for it, too.
     pub fn asked_world(&mut self) {
-        self.world_asked = true;
+        self.worlds_asked += 1;
     }
 
     /// Who switches the world, for messages: "you", "the host", "the organizer".
@@ -6930,6 +6934,31 @@ mod tests {
         );
         h.ride(200.0, 0.2);
         assert!((h.client.state().distance - 2000.0).abs() < 5.0);
+    }
+
+    /// A second world asked for while the first one loads is refused by
+    /// itself; the first one's failure is still told as a refused world,
+    /// and a later refusal of another command is not.
+    #[test]
+    fn each_refused_world_request_is_told_as_one() {
+        let mut c = ClientCore::new(route(), "Tester", RiderProfile::default());
+        c.asked_world();
+        c.asked_world();
+        let mut told =
+            |ok, m: &str| c.on_server_message(&ocw_server::result_message(ok, m.to_string()), 0.0);
+        assert!(matches!(
+            told(true, "the server loads Streamtown ..."),
+            Some(Notice::CommandResult(_))
+        ));
+        for why in ["another world is being loaded", "damaged file"] {
+            let n = told(false, why);
+            assert!(
+                matches!(&n, Some(Notice::WorldRefused(m)) if m == why),
+                "{why}"
+            );
+        }
+        let n = told(false, "unknown weather");
+        assert!(matches!(&n, Some(Notice::CommandResult(m)) if m.starts_with("error")));
     }
 
     #[test]

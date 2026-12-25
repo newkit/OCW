@@ -87,6 +87,13 @@ before=$(runs)
 pkill -f "sleep 601" || true
 wait_for '[ "$(runs)" -gt "$before" ]' "both restarted after a server crash"
 [ "$(wc -l < "$t/srv")" -ge 2 ] || { echo "FAIL: server restarted"; fail=1; }
+# A short drop and the app's own rejoin: the rider is still on the kiosk's
+# ride, so a server crash restarts both.
+sleep 1
+before=$(runs)
+echo "2026-12-25T09:59:00Z  INFO ocw_desktop::reconnect: game server: rejoined 127.0.0.1:47999: riding on where you were after 4 s offline" >> "$XDG_STATE_HOME/ocw/app.log"
+pkill -f "sleep 601" || true
+wait_for '[ "$(runs)" -gt "$before" ]' "both restarted after a server crash that follows a rejoin"
 # The rider picked a start and rides alone: a crash of the server they left
 # does not take the ride away; the app's next start starts the server again.
 sleep 1

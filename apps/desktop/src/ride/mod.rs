@@ -1056,7 +1056,8 @@ fn start_load(
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
     world.resource_mut::<Pending>().0 = Some((Mutex::new(rx), follow));
-    world.resource_mut::<Loading>().0 = Some(format!("Loading {what} ..."));
+    let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    world.resource_mut::<Loading>().0 = Some(format!("Loading {shown} ..."));
     info!("ride switch: loading {what}");
     Ok(format!("loading {what}"))
 }
@@ -3042,6 +3043,20 @@ mod tests {
         // A second start, or a join, while hosting: refused.
         assert!(run(&mut app, "host start").contains("already hosting"));
         assert!(run(&mut app, "join localhost").contains("stop hosting"));
+        // So is a picked start, on the screen; the riders stay.
+        run(
+            &mut app,
+            "world.open \"/no/such/world.ocwpkg\" --at 42.5,1.5",
+        );
+        assert!(update_until(&mut app, |w| w
+            .resource::<RideView>()
+            .app_message
+            .as_deref()
+            .is_some_and(
+                |m| m.starts_with("This ride did not start: ") && m.contains("stop hosting first")
+            )));
+        assert!(app.world().contains_resource::<host::Hosting>());
+        assert!(app.world().resource::<Loading>().0.is_none());
         // Stop: the guest's link closes, the host rides on alone.
         let log = run(&mut app, "host stop");
         assert!(log.contains("hosting stopped"), "{log}");
@@ -3964,6 +3979,10 @@ mod tests {
     fn rides_alone_near(app: &mut App, spec: &str, (lat, lon): (f64, f64), within_km: f64) {
         assert!(
             update_until(app, |w| {
+                // The shared ride stays until the picked world has loaded.
+                assert!(
+                    w.resource::<Pending>().0.is_none() || w.resource::<Args>().server.is_some()
+                );
                 w.resource::<Args>().server.is_none()
                     && client(w).rider_id().is_some()
                     && ocw_ui::places::here(w).is_some()
@@ -3992,31 +4011,63 @@ mod tests {
     /// zone of the grid, and the rider has left the shared ride.
     #[test]
     fn a_start_picked_on_the_globe_in_a_shared_ride_rides_there_alone() {
-        use ocw_client::menu::streamed::RIDE_FROM_HERE;
         for as_host in [true, false] {
             let (mut app, rides) = app(if as_host { "pick-host" } else { "pick-guest" });
             let (site, spec, _) = grid_site(&mut app, &rides, "fictional-pick");
             app.insert_resource(list_of(&app, &site.url()));
             let _shared = share(&mut app, as_host);
-            // A point of the made-up zone, 20 m beside its road.
-            let at = ocw_world::geo::UtmFrame {
-                zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
-                easting0: 766_000.0,
-                northing0: 5_232_000.0,
-            }
-            .unproject([7000.0, 520.0]);
-            run(&mut app, "menu worlds");
-            assert!(update_until(&mut app, list_loaded));
-            let said = run(&mut app, &format!("world.pick {} {}", at.0, at.1));
-            assert!(said.contains("Ride from here"), "{said}");
-            app.update();
-            let row = reveal(&mut app, RIDE_FROM_HERE);
-            focus_at(&mut app, row);
-            menu(&mut app, "select");
+            let at = pick_beside_the_road(&mut app);
             ride_now(&mut app);
             rides_alone_near(&mut app, &spec, at, 0.2);
             let _ = std::fs::remove_dir_all(&rides);
         }
+    }
+
+    /// In the menu: a point of [`grid_site`]'s zone, 20 m beside its road,
+    /// picked on the globe, and *Ride from here*.
+    fn pick_beside_the_road(app: &mut App) -> (f64, f64) {
+        let at = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }
+        .unproject([7000.0, 520.0]);
+        run(app, "menu worlds");
+        assert!(update_until(app, list_loaded));
+        let said = run(app, &format!("world.pick {} {}", at.0, at.1));
+        assert!(said.contains("Ride from here"), "{said}");
+        app.update();
+        let row = reveal(app, ocw_client::menu::streamed::RIDE_FROM_HERE);
+        focus_at(app, row);
+        menu(app, "select");
+        at
+    }
+
+    /// The server went away and the app is reconnecting when the rider picks
+    /// a start: the ride alone starts, and "reconnecting" does not stay on
+    /// its screen (it hid every other line there).
+    #[test]
+    fn a_start_picked_while_reconnecting_takes_its_line_off_the_screen() {
+        let (mut app, rides) = app("pick-reconnecting");
+        let (site, spec, _) = grid_site(&mut app, &rides, "fictional-reconnect");
+        app.insert_resource(list_of(&app, &site.url()));
+        let shared = share(&mut app, true);
+        drop(shared);
+        let line = |w: &World| w.resource::<connection::LinkNotice>().0.clone();
+        assert!(
+            update_until(&mut app, |w| line(w)
+                .is_some_and(|l| l.contains("econnecting"))),
+            "{:?}",
+            line(app.world())
+        );
+        let at = pick_beside_the_road(&mut app);
+        ride_now(&mut app);
+        rides_alone_near(&mut app, &spec, at, 0.2);
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(line(app.world()), None);
+        let _ = std::fs::remove_dir_all(&rides);
     }
 
     /// The same for a featured place on the earth, whose spec names the
@@ -4117,6 +4168,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// The loading line says where the ride starts, not the world's URL.
+    #[test]
+    fn the_loading_line_names_the_picked_place() {
+        let (app, rides) = app("loading-label");
+        let label = |world: &str, start| {
+            let choice = RideChoice::World {
+                world: world.into(),
+                mode: WorldMode::FreeRide { start },
+            };
+            streamed::place_label(app.world(), &choice)
+        };
+        let vaduz = ocw_client::menu::places::featured()
+            .into_iter()
+            .find(|p| p.name == "Vaduz")
+            .unwrap();
+        let earth = "https://files.invalid/worlds/earth/versions/2026.12.21.3.json";
+        let spec = format!("{earth}#{:.6},{:.6}", vaduz.lat, vaduz.lon);
+        assert_eq!(label(&spec, None).as_deref(), Some("Vaduz"));
+        let spec = format!("{earth}#-12.500000,8.250000");
+        assert_eq!(label(&spec, None).as_deref(), Some("12.5000 S, 8.2500 E"));
+        let grid = "https://files.invalid/worlds/grid/v1/root.json#32N";
+        let at = StartAt::Local([7000.0, 520.0]);
+        assert_eq!(label(grid, Some(at)).as_deref(), Some("the picked start"));
+        assert_eq!(label(grid, None).as_deref(), Some("the streamed world"));
+        assert_eq!(label("/kiosk/bf.ocwpkg", None), None);
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
     /// The host's package switch is still the server's; its refusal comes
     /// after the menu has closed and is on the screen.
     #[test]
@@ -4143,15 +4222,25 @@ mod tests {
     }
 
     /// The host switches the world while a ride alone loads: the change
-    /// waits, so a load that fails still follows the host.
+    /// waits, and a load that fails follows the host (here to a world that
+    /// is not installed, which is said).
     #[test]
     fn a_world_change_waits_for_the_ride_being_loaded() {
         let (mut app, _) = app("follow-waits");
-        let (_tx, rx) = std::sync::mpsc::channel();
-        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let alone = Follow {
+            name: "the picked world".into(),
+            sha256: Vec::new(),
+            graph_hash: None,
+            then: Then::Alone,
+            hint: None,
+        };
+        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), Some(alone)));
         app.world_mut()
             .resource_mut::<connection::WorldChangeInbox>()
             .0 = Some(ocw_protocol::v1::WorldChange {
+            package_id: "europe/atlantis".into(),
+            version: 2,
             name: "Atlantis".into(),
             ..Default::default()
         });
@@ -4163,9 +4252,18 @@ mod tests {
                 .is_some()
         };
         assert!(waits(&app));
-        app.world_mut().resource_mut::<Pending>().0 = None;
-        app.update();
-        assert!(!waits(&app));
+        let args = app.world().resource::<Args>().clone();
+        assert!(tx.send((args, Err("made up".into()))).is_ok());
+        assert!(update_until(&mut app, |w| w
+            .resource::<connection::WorldChangeInbox>()
+            .0
+            .is_none()));
+        let log = app.world().resource::<ConsoleState>().log().join("\n");
+        assert!(log.contains("ride switch failed: made up"), "{log}");
+        assert!(
+            log.contains("Atlantis") && log.contains("not installed"),
+            "{log}"
+        );
     }
 
     /// The server switched the world: the client loads the same package

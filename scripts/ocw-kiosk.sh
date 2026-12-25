@@ -343,11 +343,12 @@ pause() { sleep "$1" & wait $!; }
 
 # What the app's log $1 says since byte $2: "dropped<TAB>LINE" (a lost
 # connection or a failed join), "joined", "left" (the rider left the shared
-# ride and rides alone, until they join one again), or nothing.
+# ride and rides alone, until they join one again), or nothing. The app's own
+# rejoin ("game server: rejoined ...") is none of these: the ride goes on.
 app_link_state() {
   tail -c +"$(($2 + 1))" "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | LC_ALL=C awk '
     /left the shared ride: / { state = "left"; next }
-    /joined [^ ]+: / { if (state !~ /^dropped/) state = "joined"; next }
+    / joined [^ ]+: / { if (state !~ /^dropped/) state = "joined"; next }
     state !~ /^(dropped|left)/ && match($0, /(Disconnected: |join failed: ).*/) {
       state = "dropped\t" substr($0, RSTART)
     }
