@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::tunnels::AxisSample;
 use ocw_world::tunnels::mouth::{Mouth, Next, roofed};
-use ocw_world::tunnels::space::Volume;
+use ocw_world::tunnels::space::{Roof, Volume};
 
 use crate::road_rules::{RuleFinding, RuleReport, Who};
 use crate::tunnel::PackageTunnel;
@@ -41,6 +41,20 @@ const STEP_M: f32 = 0.1;
 /// A ray counts only when its neighbours this far beside it (radians) leave
 /// too: the seam between two faces is no gap.
 const WIDTH_RAD: f32 = 0.004;
+/// A tunnel's inside reaches this far in front of its portal's plane (the
+/// frame's depth and a little; m).
+const FRONT_M: f64 = 0.8;
+/// A gap with something drawn this close behind it is a seam, no gap (m).
+const SEAM_M: f32 = 0.3;
+/// What leaves farther than this into the tunnel from the portal's plane is
+/// not the portal's (a fork in the hill, the next portal; m).
+const DEEP_M: f64 = 10.0;
+/// Nor is what leaves farther than this past the walls in front of it (an
+/// opening under another road; m).
+const PAST_M: f64 = 2.0;
+/// Fewer rays than this (of some 13,000) are no gap: an opening of a few
+/// centimetres in a corner.
+const LEAST_RAYS: usize = 3;
 /// The tunnels within this distance of a portal are drawn there (m).
 const NEAR_M: f64 = 45.0;
 
@@ -50,9 +64,19 @@ pub struct Scene<'a> {
     pub cut: TunnelCut,
     /// The insides of the tunnels there.
     pub volumes: Vec<Volume>,
-    /// Their mouths: a ray may leave through any.
-    pub mouths: Vec<Mouth>,
+    /// Their mouths, with their tunnel's edge: a ray may leave through any.
+    pub mouths: Vec<(u32, Mouth)>,
     pub ground: &'a dyn Fn(f64, f64) -> Option<f64>,
+}
+
+/// Where a point of a ray is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Tube,
+    /// In the terrain's cut, under the ground's surface.
+    Cut,
+    Ground,
+    Air,
 }
 
 /// What a ray left through.
@@ -84,22 +108,34 @@ fn hit_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> Option<f32> {
 }
 
 impl Scene<'_> {
-    /// Whether `p` lies in a tunnel, behind its mouths' planes (the volumes
-    /// have round ends that reach a little past them).
+    /// Whether `p` lies in a tunnel, behind that tunnel's mouths' planes
+    /// (the volumes have round ends that reach a little past them).
     fn in_tube(&self, p: Vec3) -> bool {
         let q = [f64::from(p.x), f64::from(p.y), f64::from(p.z)];
-        self.volumes.iter().any(|v| v.contains(q))
-            && !self.mouths.iter().any(|m| {
-                m.road.first().is_some_and(|x| {
-                    let d = [q[0] - x.p[0], q[2] - x.p[1]];
-                    d[0] * x.dir[0] + d[1] * x.dir[1] > 0.0 && d[0].hypot(d[1]) < 2.0 * x.half
+        self.volumes.iter().any(|v| {
+            // (Its round ends reach past a bend, no further.)
+            let (l, t) = {
+                let (x, z) = (v.b[0] - v.a[0], v.b[1] - v.a[1]);
+                let l = x.hypot(z).max(1e-9);
+                (l, ((q[0] - v.a[0]) * x + (q[2] - v.a[1]) * z) / l)
+            };
+            v.contains(q)
+                && (-v.half / 2.0..=l + v.half / 2.0).contains(&t)
+                && !self.mouths.iter().any(|(edge, m)| {
+                    *edge == v.edge
+                        && m.road.first().is_some_and(|x| {
+                            let d = [q[0] - x.p[0], q[2] - x.p[1]];
+                            (0.0..=FRONT_M + 1.0 + x.half / 2.0)
+                                .contains(&(d[0] * x.dir[0] + d[1] * x.dir[1]))
+                                && d[0].hypot(d[1]) < 2.0 * x.half
+                        })
                 })
-            })
+        })
     }
 
     /// Whether `p` lies in a mouth's opening.
     fn at_mouth(&self, p: Vec3) -> bool {
-        self.mouths.iter().any(|m| {
+        self.mouths.iter().any(|(_, m)| {
             m.road.first().is_some_and(|x| {
                 let d = [f64::from(p.x) - x.p[0], f64::from(p.z) - x.p[1]];
                 (d[0] * x.dir[0] + d[1] * x.dir[1]).abs() < 1.2 && d[0].hypot(d[1]) < x.half + 0.5
@@ -108,33 +144,52 @@ impl Scene<'_> {
     }
 
     /// Follows the ray from `o` along unit `d` to the first thing drawn;
-    /// where it leaves through a gap: how and where.
+    /// where it leaves through a gap: how and where. What is drawn within
+    /// [`SEAM_M`] behind the place closes it.
     pub fn leak(&self, o: Vec3, d: Vec3) -> Option<(Leak, Vec3)> {
         let hit = self
             .tris
             .iter()
             .filter_map(|t| hit_tri(o, d, t))
             .fold(FAR_M, f32::min);
-        // (below the ground, inside a tube)
-        let state = |p: Vec3| {
+        // Where the ray is: in a tunnel, in the cut under the ground's
+        // surface, in the ground, or in the open over it.
+        let place = |p: Vec3| {
             let g = (self.ground)(f64::from(p.x), f64::from(p.z));
-            (
-                g.is_some_and(|g| f64::from(p.y) < g - 0.02),
-                self.in_tube(p),
-            )
+            if self.in_tube(p) {
+                Place::Tube
+            } else if g.is_none_or(|g| f64::from(p.y) >= g - 0.02) {
+                Place::Air
+            } else if inside(p, &self.cut) {
+                Place::Cut
+            } else {
+                Place::Ground
+            }
         };
-        let mut before = state(o);
+        let mut before = place(o);
+        // A way out that nothing has closed yet: how, where, how far on.
+        let mut open: Option<(Leak, Vec3, f32)> = None;
         let mut t = STEP_M;
         while t < hit {
             let p = o + d * t;
-            let now = state(p);
-            if before.1 && !now.1 && !now.0 && !self.at_mouth(p) {
-                return Some((Leak::Tube, p));
+            let now = place(p);
+            match (before, now) {
+                // From above the ground is drawn.
+                (Place::Air, Place::Ground) => return None,
+                (Place::Tube | Place::Cut, Place::Ground) => {
+                    open = open.or(Some((Leak::Ground, p, t)));
+                }
+                (Place::Tube, Place::Air) if !self.at_mouth(p) => {
+                    open = open.or(Some((Leak::Tube, p, t)));
+                }
+                (Place::Ground, Place::Air) => return open.map(|x| (x.0, x.1)),
+                (_, Place::Tube | Place::Cut) => open = None,
+                _ => {}
             }
-            if now.0 && !now.1 && !inside(p, &self.cut) {
-                // Into the ground: from above it is drawn there, out of the
-                // cut nothing is.
-                return before.0.then_some((Leak::Ground, p));
+            if let Some((k, at, from)) = open
+                && t - from > SEAM_M
+            {
+                return Some((k, at));
             }
             before = now;
             t += STEP_M;
@@ -163,13 +218,20 @@ impl Scene<'_> {
                 let l = across * (x.half - ocw_world::tunnels::SIDE_M);
                 let q = x.at(l);
                 let o = Vec3::new(q[0] as f32, (x.road_y + EYE_UP_M) as f32, q[1] as f32);
+                // (Where a road turns off right at the portal, its inner
+                // side passes behind the frame: nobody looks from there.)
+                if e > 0.0 && along(m, o) < 0.0 {
+                    continue;
+                }
                 for a in (0..360).step_by(ROUND_DEG) {
                     let a = (a as f32 + 0.7).to_radians();
                     for up in UP_DEG {
                         let up = up.to_radians();
                         let d = Vec3::new(a.cos() * up.cos(), up.sin(), a.sin() * up.cos());
                         rays += 1;
-                        if let Some((k, p)) = self.wide_leak(o, d) {
+                        if let Some((k, p)) = self.wide_leak(o, d)
+                            && (-DEEP_M..m.approach_m() + PAST_M).contains(&along(m, p))
+                        {
                             out.push((k, p, e));
                         }
                     }
@@ -178,6 +240,13 @@ impl Scene<'_> {
         }
         (out, rays)
     }
+}
+
+/// How far `p` lies in front of `m`'s plane (m).
+fn along(m: &Mouth, p: Vec3) -> f64 {
+    m.road.first().map_or(0.0, |x| {
+        (f64::from(p.x) - x.p[0]) * x.dir[0] + (f64::from(p.z) - x.p[1]) * x.dir[1]
+    })
 }
 
 /// The road `e` metres in front of mouth `m` of `t` (negative: in the
@@ -192,7 +261,17 @@ fn eye_at(t: &PackageTunnel, m: &Mouth, e: f64) -> Option<AxisSample> {
     if e < 0.0 {
         near(&t.samples, m.s - m.out * -e)
     } else {
-        near(&m.road, e)
+        near(m.road.get(..m.on_road)?, e)
+    }
+}
+
+/// Whether a volume is closed all round: not a gallery, whose valley side is
+/// open, nor the cut in front of a portal.
+fn closed(v: &Volume) -> bool {
+    match v.roof {
+        Roof::Arch => true,
+        Roof::Flat(h) => h != ocw_world::tunnels::GALLERY_ROOF_M,
+        Roof::Sky => false,
     }
 }
 
@@ -346,15 +425,19 @@ pub fn measure_portals(
                     pieces.into_iter().chain(openings.iter().copied()),
                     at,
                 )),
-                volumes: near.iter().flat_map(|(_, (_, v))| v.clone()).collect(),
+                volumes: near
+                    .iter()
+                    .flat_map(|(_, (_, v))| v.iter().copied())
+                    .filter(closed)
+                    .collect(),
                 mouths: near
                     .iter()
-                    .flat_map(|(_, (t, _))| t.mouths.clone())
+                    .flat_map(|(i, (t, _))| t.mouths.iter().map(|m| (**i, m.clone())))
                     .collect(),
                 ground: &ground,
             };
             let (gaps, rays) = scene.gaps(t, m);
-            let Some(&(_, p, _)) = gaps.first() else {
+            let Some(&(_, p, _)) = gaps.first().filter(|_| gaps.len() >= LEAST_RAYS) else {
                 continue;
             };
             let e = &g.edges[i as usize];

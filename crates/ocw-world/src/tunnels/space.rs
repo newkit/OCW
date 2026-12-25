@@ -15,6 +15,9 @@ use crate::road_clear::{Part, PlantShape};
 
 /// A trunk keeps its foot this far over the lining (m): its roots.
 pub const ROOT_M: f64 = 0.5;
+/// The ground on a tunnel's floor (a gallery's) lies up to this far under
+/// the road (m).
+const FLOOR_UNDER_M: f64 = 1.0;
 /// The slices a plant is tested in (m of height).
 const SLICE_M: f64 = 0.25;
 
@@ -57,6 +60,9 @@ pub struct Hit {
     pub edge_m: f64,
     /// In the cut in front of a portal, not under the roof.
     pub outside: bool,
+    /// The foot itself is in the tube: over its floor, between its walls,
+    /// under its roof (not only the roots, the trunk or the crown reach in).
+    pub foot_inside: bool,
 }
 
 impl Volume {
@@ -141,6 +147,9 @@ impl Volume {
             by_m,
             edge_m: d - self.half,
             outside: self.roof == Roof::Sky,
+            foot_inside: d < self.half
+                && over > -FLOOR_UNDER_M
+                && self.roof_at(d).is_some_and(|r| over < r),
         };
         let stem = if shape.trunk_m > 0.0 {
             Part::Trunk
@@ -228,10 +237,22 @@ pub fn volumes(
             continue;
         }
         let n = ((to - from) / PROFILE_STEP_M).ceil().max(1.0) as usize;
+        let mut ends: Vec<f64> = (1..=n)
+            .map(|i| from + (to - from) * i as f64 / n as f64)
+            .collect();
+        // Also where the way bends: a piece must not cut its corner.
+        let mut s = 0.0;
+        for w in e.points.windows(2) {
+            s += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            if s > from + 0.01 && s < to - 0.01 {
+                ends.push(s);
+            }
+        }
+        ends.sort_by(f64::total_cmp);
         let at = |s: f64| (point_dir(&e.points, s).0, e.height_at(s));
         let mut prev = at(from);
-        for i in 1..=n {
-            let next = at(from + (to - from) * i as f64 / n as f64);
+        for s in ends {
+            let next = at(s);
             if let (Some(ya), Some(yb)) = (prev.1, next.1) {
                 out.push(Volume {
                     a: prev.0,

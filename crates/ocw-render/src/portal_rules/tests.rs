@@ -61,7 +61,7 @@ fn a_gap_is_found() {
                 Some(&t.sections),
                 &t.mouths,
             ),
-            mouths: t.mouths.clone(),
+            mouths: t.mouths.iter().map(|m| (i, m.clone())).collect(),
             ground: &ground,
         }
     };

@@ -836,7 +836,7 @@ pub fn tile_plants_with(
                 [f64::from(base.x), f64::from(base.y), f64::from(base.z)],
                 &ocw_world::road_clear::PlantShape::of(sp, scale),
             )
-            .is_some_and(|(h, _)| !mapped || !h.outside)
+            .is_some_and(|(h, _)| !mapped || h.foot_inside)
         {
             return;
         }

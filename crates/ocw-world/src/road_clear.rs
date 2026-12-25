@@ -967,25 +967,49 @@ impl RoadSpace {
     /// ([`Self::in_tunnel`]): it stands under a roof whatever the road
     /// there says.
     pub fn conflict(&self, foot: [f64; 3], shape: &PlantShape) -> Option<Conflict> {
-        let p = [foot[0], foot[2]];
-        let mut worst: Option<Conflict> = None;
-        if let Some((h, class)) = self.in_tunnel(foot, shape) {
-            let c = Conflict {
-                surface: if h.outside {
-                    OnSurface::Road(class)
-                } else {
-                    OnSurface::Tunnel(class)
-                },
+        let tunnel = self.in_tunnel(foot, shape).map(|(h, class)| {
+            let surface = if h.outside {
+                OnSurface::Road(class)
+            } else {
+                OnSurface::Tunnel(class)
+            };
+            Conflict {
+                surface,
                 part: h.part,
                 at: h.at,
                 by_m: h.by_m,
                 edge_m: h.edge_m,
-            };
-            if !h.outside {
-                return Some(c);
             }
-            worst = Some(c);
+        });
+        match tunnel {
+            Some(c) if matches!(c.surface, OnSurface::Tunnel(_)) => Some(c),
+            t => self.road_conflict(foot, shape, t),
         }
+    }
+
+    /// [`Self::conflict`] for an OSM-mapped tree: it stands where it is
+    /// mapped, also over a tunnel with little ground on it (the street
+    /// trees on a covered road, Santa Cruz de Tenerife); only one whose
+    /// foot is inside the tube is in the tunnel.
+    pub fn mapped_conflict(&self, foot: [f64; 3], shape: &PlantShape) -> Option<Conflict> {
+        let inside = self
+            .tubes_near([foot[0], foot[2]])
+            .any(|v| v.hit(foot, shape).is_some_and(|h| h.foot_inside));
+        if inside {
+            self.conflict(foot, shape)
+        } else {
+            self.road_conflict(foot, shape, None)
+        }
+    }
+
+    /// The conflict with the road surfaces, or `worst` if that is worse.
+    fn road_conflict(
+        &self,
+        foot: [f64; 3],
+        shape: &PlantShape,
+        mut worst: Option<Conflict>,
+    ) -> Option<Conflict> {
+        let p = [foot[0], foot[2]];
         let mut consider = |c: Conflict| {
             if worst.is_none_or(|w| c.by_m > w.by_m) {
                 worst = Some(c);
@@ -1290,7 +1314,9 @@ pub fn tree_spot(
     foot: [f64; 3],
     shape: &PlantShape,
 ) -> Option<(MappedSpot, Conflict)> {
-    space.conflict(foot, shape).map(|c| (MappedSpot::of(&c), c))
+    space
+        .mapped_conflict(foot, shape)
+        .map(|c| (MappedSpot::of(&c), c))
 }
 
 /// Where an OSM-mapped tree of `shape` mapped at `foot` stands
@@ -1312,7 +1338,7 @@ pub fn mapped_tree_foot_with(
     foot: [f64; 3],
     shape: &PlantShape,
 ) -> Option<[f64; 3]> {
-    let Some(c) = space.conflict(foot, shape) else {
+    let Some(c) = space.mapped_conflict(foot, shape) else {
         return Some(foot);
     };
     if MappedSpot::of(&c) == MappedSpot::InTunnel {
@@ -1342,7 +1368,7 @@ pub fn mapped_tree_foot_with(
             let (x, z) = (p[0] + d[0] * by, p[1] + d[1] * by);
             let y = pkg.height(x, z).map_or(foot[1], |h| h - 0.3);
             let to = [x, y, z];
-            match space.conflict(to, shape) {
+            match space.mapped_conflict(to, shape) {
                 Some(c)
                     if MappedSpot::of(&c).on_carriageway()
                         || MappedSpot::of(&c) == MappedSpot::InTunnel =>
@@ -1653,6 +1679,7 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
     let space = RoadSpace::for_tile(pkg, key);
     let mut plants = tile_plants(pkg, key);
     let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
+    plants.extend(tile_stored(pkg, key));
     // The trunks OBST stores for the mapped trees (planted points at the
     // mapped trees' feet) count as mapped trees.
     let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
@@ -1660,17 +1687,19 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
         .filter(|p| is_mapped(p.source))
         .map(|p| bits(p.foot))
         .collect();
-    plants.extend(tile_stored(pkg, key));
     let mut out = TileFindings {
         plants: plants.len(),
         ..Default::default()
     };
     for plant in plants {
-        let Some(conflict) = space.conflict(plant.foot, &plant.shape) else {
-            continue;
-        };
         let mapped = is_mapped(plant.source)
             || (plant.source == Source::StoredTrunk && mapped_feet.contains(&bits(plant.foot)));
+        let conflict = if mapped {
+            space.mapped_conflict(plant.foot, &plant.shape)
+        } else {
+            space.conflict(plant.foot, &plant.shape)
+        };
+        let Some(conflict) = conflict else { continue };
         if plant.source == Source::StoredTrunk && matches!(conflict.surface, OnSurface::Tunnel(_)) {
             out.trunks_in_tunnels += 1;
             continue;
@@ -1706,7 +1735,7 @@ pub struct Report {
 
 impl Report {
     /// The OSM-mapped trees left out because they would stand inside a
-    /// tunnel (or reach into it).
+    /// tunnel.
     pub fn mapped_in_tunnels(&self) -> usize {
         self.mapped
             .iter()

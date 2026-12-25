@@ -559,6 +559,7 @@ fn plain_mouths(axis: &[AxisPoint], sections: &[tn::Section], portals: [bool; 2]
                 kind: k.kind,
                 beyond: beside.map_or(SectionKind::Open, |b| b.kind),
                 road: Vec::new(),
+                on_road: 0,
             });
         }
     }
@@ -634,6 +635,7 @@ pub fn tunnel_meshes_at(
             match kind_at(mid) {
                 SectionKind::Gallery { hill_right } => {
                     gallery_segment(&mut out, a, b, hill_right, seed, !roads_drawn);
+                    gallery_foot(&mut out.lit, a, b, hill_right, seed, samples);
                 }
                 _ if roads_drawn => {}
                 _ => open_segment(&mut out, a, b),
@@ -1011,6 +1013,73 @@ fn gallery_segment(
     // The lamps under the slab: [`tunnel_lamps`].
 }
 
+/// What closes a gallery to the ground: the floor from the road's edges to
+/// the wall and the parapet, and on the valley side a wall from under the
+/// road up to the parapet, higher where the ground beside it lies higher –
+/// it is cut away inside the gallery, so without them the hill was open
+/// there (2026-12-24).
+fn gallery_foot(
+    m: &mut MeshArrays,
+    a: AxisPoint,
+    b: AxisPoint,
+    hill_right: bool,
+    seed: u64,
+    samples: &[AxisSample],
+) {
+    let v = GALLERY_CONCRETE * 0.85 * (0.9 + 0.1 * noise1(a.s / 9.0, seed));
+    let c = [[v * 1.02, v, v * 0.95, 1.0]; 4];
+    let tm = TEX_REPEAT_M;
+    let u = [a.s as f32 / tm, b.s as f32 / tm];
+    let mut bl = Builder { m };
+    let mut face = |a: [Vec3; 2], b: [Vec3; 2]| {
+        let w = a[0].distance(a[1]).max(b[0].distance(b[1])) / tm;
+        let uv = [[u[0], 0.0], [u[0], w], [u[1], 0.0], [u[1], w]];
+        bl.quad([a[0], a[1], b[0], b[1]], uv, c);
+    };
+    // Just under the floor of a tube's frame that stands in the gallery.
+    let y = -APRON_DROP_M - 0.003;
+    let half = a.half();
+    let rh = (a.width / 2.0) as f32 - 0.05;
+    for (r, l) in [(half, rh), (-rh, -half)] {
+        face([a.at(r, y), a.at(l, y)], [b.at(r, y), b.at(l, y)]);
+    }
+    let sg: f32 = if hill_right { -1.0 } else { 1.0 };
+    let (inner, outer) = (sg * (half - 0.25), sg * (half + 0.05));
+    let top = |p: &AxisPoint| {
+        let g = over_at(samples, p.s, sg * half).max(over_at(samples, p.s, sg * (half + 0.3)));
+        (g + WING_WALL_OVER_M).clamp(PARAPET_FOOT_M, GALLERY_ROOF_M as f32)
+    };
+    let ring = |p: &AxisPoint| {
+        let t = top(p);
+        [
+            p.at(inner, -FOOT_M),
+            p.at(inner, t),
+            p.at(outer, t),
+            p.at(outer, -FOOT_M),
+        ]
+    };
+    let (ra, rb) = (ring(&a), ring(&b));
+    for k in 0..3 {
+        let (p, q) = if sg < 0.0 { (k + 1, k) } else { (k, k + 1) };
+        face([ra[q], ra[p]], [rb[q], rb[p]]);
+    }
+}
+
+/// The parapet of a gallery begins this high over the road (m).
+const PARAPET_FOOT_M: f32 = 0.11;
+
+/// The ground over the road (m) at `s`, `l` metres beside its centre, from
+/// the axis `samples` (none: under it).
+fn over_at(samples: &[AxisSample], s: f64, l: f32) -> f32 {
+    let i = samples.partition_point(|x| x.s < s);
+    let at = |i: usize| samples.get(i).or(samples.last());
+    let (Some(a), Some(b)) = (at(i.saturating_sub(1)), at(i)) else {
+        return -1.0;
+    };
+    let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0) as f32;
+    ground_over(a, l) * (1.0 - t) + ground_over(b, l) * t
+}
+
 fn open_segment(out: &mut TunnelMeshes, a: AxisPoint, b: AxisPoint) {
     road_surface(&mut out.lit, a, b, a.half(), [1.0, 1.0], false, true);
 }
@@ -1052,7 +1121,7 @@ const FOOT_M: f32 = 0.6;
 /// portal (m).
 pub const WING_WALL_T_M: f32 = 0.3;
 /// They stand this much higher than the ground behind them (m).
-pub const WING_WALL_OVER_M: f32 = 0.25;
+pub const WING_WALL_OVER_M: f32 = 0.35;
 /// The floor beside the road in front of a portal lies this much lower than
 /// the road's surface (m: two surfaces at one height flicker).
 const APRON_DROP_M: f32 = 0.015;
@@ -1131,6 +1200,8 @@ fn ground_over(x: &AxisSample, l: f32) -> f32 {
 struct Station {
     at: AxisPoint,
     ground: [(AxisSample, f32); 2],
+    /// A road is drawn up to here.
+    road: bool,
 }
 
 impl Station {
@@ -1138,16 +1209,27 @@ impl Station {
         self.ground.iter().map(|(x, w)| ground_over(x, l) * w).sum()
     }
 
+    /// From where beside the middle the floor is drawn: the road's edge, or
+    /// the middle where there is no road.
+    fn edge(&self) -> f32 {
+        if self.road {
+            (self.at.width / 2.0) as f32 - 0.05
+        } else {
+            0.0
+        }
+    }
+
     /// The top of the wall beside the road on `side`, over the road: a
     /// little over the ground behind it, or no wall (just under the floor)
     /// where the ground lies lower than the road.
     fn wall_top(&self, side: f32) -> f32 {
         let h = self.at.half();
-        let g = self
-            .over(side * h)
-            .max(self.over(side * (h + WING_WALL_T_M)));
+        let at = self.over(side * h);
+        let g = at.max(self.over(side * (h + WING_WALL_T_M)));
         if g > 0.0 {
-            g + WING_WALL_OVER_M
+            // Higher where the ground behind it climbs steeply.
+            let slope = (at - self.over(side * h / 2.0)).max(0.0) / (h / 2.0);
+            g + WING_WALL_OVER_M + slope * WING_WALL_T_M
         } else {
             -APRON_DROP_M
         }
@@ -1191,6 +1273,7 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
     let mut stations = vec![Station {
         at: front,
         ground: [(x0, 1.0 - t), (x1, t)],
+        road: true,
     }];
     // At least a step, so that the floor closes to the ground.
     let far = mouth.approach_m().max(if tube { 1.0 } else { 0.0 });
@@ -1198,11 +1281,13 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
         mouth
             .road
             .iter()
+            .enumerate()
             .skip(1)
-            .filter(|x| x.s <= far + 1e-9)
-            .map(|x| Station {
+            .filter(|(_, x)| x.s <= far + 1e-9)
+            .map(|(i, x)| Station {
                 at: road_point(x),
                 ground: [(*x, 1.0), (*x, 0.0)],
+                road: i < mouth.on_road,
             }),
     );
     let v = GALLERY_CONCRETE * (0.9 + 0.1 * noise1(mouth.s / 7.0, seed));
@@ -1276,14 +1361,21 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
         let (a, b) = (ring(&plane), ring(&stations[0].at));
         face(&mut bl, a, b, [0.0, depth], 0.8);
     }
+    if matches!(mouth.beyond, SectionKind::Gallery { .. }) {
+        return; // its floor and walls go on there ([`gallery_foot`])
+    }
     for w in stations.windows(2) {
         let (a, b) = (&w[0], &w[1]);
         let step = a.at.pos.distance(b.at.pos);
         let u = [along, along + step];
         along += step;
         for side in [-1.0f32, 1.0] {
+            // Under the whole width where no road goes on or the road
+            // leaves at an angle.
+            let chord = (b.at.pos - a.at.pos).normalize_or_zero();
+            let straight = chord.dot(a.at.forward()).min(chord.dot(b.at.forward())) > 0.998;
             let floor = |s: &Station| {
-                let rh = (s.at.width / 2.0) as f32 - 0.05;
+                let rh = if b.road && straight { s.edge() } else { 0.0 };
                 let (x, y) = (side * rh, side * s.at.half());
                 [
                     s.at.at(x.max(y), -APRON_DROP_M),
@@ -1309,22 +1401,28 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
             }
         }
     }
-    // The far end: the floor's edge and the walls' ends.
+    // The far end: beside the road up to the ground where that is still
+    // higher (it goes on there as the road's own bank), and the walls' ends.
     if let Some(e) = stations.last().filter(|_| stations.len() > 1) {
+        const N: usize = 4;
         for side in [-1.0f32, 1.0] {
-            let rh = (e.at.width / 2.0) as f32 - 0.05;
+            let rh = e.edge();
             let l = e.at.half();
-            for (x, y, top) in [
-                (rh, l, -APRON_DROP_M),
-                (l, l + WING_WALL_T_M, e.wall_top(side)),
-            ] {
-                let (x, y) = (side * x, side * y);
-                let (x, y) = (x.min(y), x.max(y));
+            let top = |x: f32| (e.over(side * x) + 0.05).max(-APRON_DROP_M);
+            let col = |k: usize| rh + (l - rh) * k as f32 / N as f32;
+            let mut parts: Vec<[f32; 4]> = (0..N)
+                .map(|k| [col(k), top(col(k)), col(k + 1), top(col(k + 1))])
+                .collect();
+            let wall = e.wall_top(side);
+            parts.push([l, wall, l + WING_WALL_T_M, wall]);
+            for [x, tx, y, ty] in parts {
+                let (p, q) = ((side * x, tx), (side * y, ty));
+                let (p, q) = if p.0 < q.0 { (p, q) } else { (q, p) };
                 face(
                     &mut bl,
-                    [e.at.at(x, -FOOT_M), e.at.at(x, top)],
-                    [e.at.at(y, -FOOT_M), e.at.at(y, top)],
-                    [0.0, y - x],
+                    [e.at.at(p.0, -FOOT_M), e.at.at(p.0, p.1)],
+                    [e.at.at(q.0, -FOOT_M), e.at.at(q.0, q.1)],
+                    [0.0, q.0 - p.0],
                     0.9,
                 );
             }
@@ -1714,6 +1812,7 @@ mod tests {
             road: (0..=14)
                 .map(|k| sample(s + out * f64::from(k), out, f64::from(k)))
                 .collect(),
+            on_road: 15,
         };
         let mouths = [mouth(98.5, -1.0), mouth(301.5, 1.0)];
         let m = tunnel_meshes_at(&axis(400.0), &secs, 2, &mouths, &[], true);

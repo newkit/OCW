@@ -5,15 +5,26 @@
 //! frame, wing walls, the terrain's cut), the rule that nothing stands in a
 //! tunnel ([`super::space`]) and the checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{AxisSample, COLLAR_M, ROOF_PROBES, Section, SectionKind, TunnelSections, point_dir};
 use crate::graph::{Edge, RoadGraph};
 
 /// The ground is kept off the road in front of a portal at most this far
 /// (m): the terrain is a 5 – 10 m grid, so the slope over the tunnel comes
-/// down over the road up to a cell's diagonal in front of it.
-pub const APPROACH_M: f64 = 14.0;
+/// down over the road up to a cell's diagonal in front of it, and a road
+/// leaving along the slope has it beside it for longer. Only as far as it
+/// does ([`Mouth::blocked_m`]).
+pub const APPROACH_M: f64 = 60.0;
+/// So many clear metres end the ground in front of a portal: what comes
+/// after them is not the hill over the tunnel.
+const CLEAR_RUN_M: f64 = 3.0;
+/// The road's direction in front of a portal is the mean over this far each
+/// way (m): at a sharp bend the walls beside it would fold over each other.
+const BEND_M: usize = 4;
+/// The walls turn at most by this over their distance from the road's middle
+/// (rad per metre times metre; at 1 the inner one would turn on the spot).
+const TURN: f64 = 0.7;
 /// Sampling step along the road in front of a portal (m).
 pub const MOUTH_STEP_M: f64 = 1.0;
 /// Ground at most this high over the road's surface is not in the way (m).
@@ -24,6 +35,12 @@ const DEEP_M: f64 = 1.0;
 /// A way goes on as another where it turns by less than this (its cosine:
 /// 60 degrees).
 const GOES_ON_COS: f64 = 0.5;
+/// A road in the open goes on also where it turns off right at the portal,
+/// up to this (its cosine: a little over a right angle).
+const TURNS_OFF_COS: f64 = -0.2;
+/// Where no road goes on at all, the ground is kept off a portal this far
+/// (m).
+const END_M: f64 = 3.0;
 
 /// Whether a stretch of this kind has a roof all round (a tube or a box).
 pub fn roofed(k: SectionKind) -> bool {
@@ -37,6 +54,16 @@ pub struct Next {
     pub edge: u32,
     /// It goes on from that edge's start (else from its end, backwards).
     pub at_start: bool,
+    /// The edges after it, as `edge` and `at_start`, where the ones before
+    /// are shorter than the road in front of a portal ([`APPROACH_M`]).
+    pub then: [Option<(u32, bool)>; 3],
+}
+
+impl Next {
+    /// The edge and those after it.
+    fn chain(self) -> impl Iterator<Item = (u32, bool)> {
+        std::iter::once((self.edge, self.at_start)).chain(self.then.into_iter().flatten())
+    }
 }
 
 /// The unit direction in which `e` leaves its end `end` (0: its start,
@@ -56,14 +83,17 @@ fn outward(e: &Edge, end: usize) -> [f64; 2] {
     [dx / l, dz / l]
 }
 
-/// What each end of the edges `wanted` goes on as: the way with the least
-/// turn, a tunnel before any other. One pass over the graph.
-pub fn goes_on(g: &RoadGraph, wanted: &[u32]) -> BTreeMap<u32, [Option<Next>; 2]> {
-    let mut at: BTreeMap<u32, Vec<Next>> = BTreeMap::new();
-    for &i in wanted {
+/// What each of the `ends` (an edge and its end, 0 or 1) goes on as: the way
+/// with the least turn, a tunnel before any other. One pass over the graph.
+fn goes_on_as(g: &RoadGraph, ends: &[(u32, usize)]) -> Vec<Option<(u32, bool)>> {
+    let vertex = |&(i, end): &(u32, usize)| {
         let e = &g.edges[i as usize];
-        at.entry(e.from.0).or_default();
-        at.entry(e.to.0).or_default();
+        if end == 0 { e.from.0 } else { e.to.0 }
+    };
+    let mut at: HashMap<u32, Vec<(u32, bool)>> =
+        ends.iter().map(|x| (vertex(x), Vec::new())).collect();
+    if at.is_empty() {
+        return Vec::new();
     }
     for (i, e) in g.edges.iter().enumerate() {
         if e.points.len() < 2 {
@@ -71,34 +101,68 @@ pub fn goes_on(g: &RoadGraph, wanted: &[u32]) -> BTreeMap<u32, [Option<Next>; 2]
         }
         for (v, at_start) in [(e.from.0, true), (e.to.0, false)] {
             if let Some(l) = at.get_mut(&v) {
-                l.push(Next {
-                    edge: i as u32,
-                    at_start,
-                });
+                l.push((i as u32, at_start));
+            }
+        }
+    }
+    ends.iter()
+        .map(|x| {
+            let d = outward(&g.edges[x.0 as usize], x.1);
+            at.get(&vertex(x))?
+                .iter()
+                .filter(|n| n.0 != x.0)
+                .filter_map(|n| {
+                    let o = &g.edges[n.0 as usize];
+                    let b = outward(o, usize::from(!n.1));
+                    let cos = -(d[0] * b[0] + d[1] * b[1]);
+                    let tunnel = o.tunnel && cos >= GOES_ON_COS;
+                    (tunnel || !o.tunnel && cos >= TURNS_OFF_COS).then_some((tunnel, cos, *n))
+                })
+                .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .map(|x| x.2)
+        })
+        .collect()
+}
+
+/// What each end of the edges `wanted` goes on as: the way with the least
+/// turn, a tunnel before any other, and the ways after it as far as the road
+/// in front of a portal reaches.
+pub fn goes_on(g: &RoadGraph, wanted: &[u32]) -> BTreeMap<u32, [Option<Next>; 2]> {
+    let ends: Vec<(u32, usize)> = wanted.iter().flat_map(|&i| [(i, 0), (i, 1)]).collect();
+    let mut next: Vec<Option<Next>> = goes_on_as(g, &ends)
+        .into_iter()
+        .map(|n| {
+            n.map(|(edge, at_start)| Next {
+                edge,
+                at_start,
+                then: [None; 3],
+            })
+        })
+        .collect();
+    for k in 0..3 {
+        // Those whose ways so far are too short: at their far ends.
+        let short: Vec<(usize, (u32, usize))> = next
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let n = (*n)?;
+                let len: f64 = n.chain().map(|(e, _)| g.edges[e as usize].length_m()).sum();
+                let (e, at_start) = n.chain().last()?;
+                (len < APPROACH_M && n.chain().count() == k + 1)
+                    .then_some((i, (e, usize::from(at_start))))
+            })
+            .collect();
+        let ends: Vec<(u32, usize)> = short.iter().map(|x| x.1).collect();
+        for ((i, _), n) in short.iter().zip(goes_on_as(g, &ends)) {
+            if let Some(x) = &mut next[*i] {
+                x.then[k] = n;
             }
         }
     }
     wanted
         .iter()
-        .map(|&i| {
-            let e = &g.edges[i as usize];
-            let pick = |end: usize| {
-                let v = if end == 0 { e.from.0 } else { e.to.0 };
-                let d = outward(e, end);
-                at.get(&v)?
-                    .iter()
-                    .filter(|n| n.edge != i)
-                    .filter_map(|n| {
-                        let o = &g.edges[n.edge as usize];
-                        let b = outward(o, usize::from(!n.at_start));
-                        let cos = -(d[0] * b[0] + d[1] * b[1]);
-                        (cos >= GOES_ON_COS).then_some((o.tunnel, cos, *n))
-                    })
-                    .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-                    .map(|x| x.2)
-            };
-            (i, [pick(0), pick(1)])
-        })
+        .zip(next.as_chunks::<2>().0)
+        .map(|(&i, n)| (i, *n))
         .collect()
 }
 
@@ -114,39 +178,48 @@ pub struct RoadPoint {
 
 /// The road from `s` on edge `e` outwards (`out` −1 towards its start, +1
 /// towards its end) every [`MOUTH_STEP_M`] for `len` metres, on along the
-/// next edge where this one ends; it stops before a bridge and where the
-/// next way is a tunnel again.
+/// edges `next` (each with where it begins and how far it is open) where
+/// this one ends.
 pub fn road_out(
     g: &RoadGraph,
     e: &Edge,
-    next: Option<Next>,
+    next: &[(u32, bool, f64)],
     s: f64,
     out: f64,
     len: f64,
 ) -> Vec<RoadPoint> {
+    // (edge, from where, which way, how far)
     let total = e.length_m();
-    let own = if out < 0.0 { s } else { total - s };
-    let next = next
-        .map(|n| (&g.edges[n.edge as usize], n.at_start))
-        .filter(|(o, _)| !o.bridge && !o.tunnel && !o.profile.is_empty());
+    let mut parts = vec![(e, s, out, if out < 0.0 { s } else { total - s })];
+    for &(i, at_start, open) in next {
+        let o = &g.edges[i as usize];
+        if o.profile.is_empty() || open <= 0.0 {
+            break;
+        }
+        let l = o.length_m();
+        parts.push(if at_start {
+            (o, 0.0, 1.0, l.min(open))
+        } else {
+            (o, l, -1.0, l.min(open))
+        });
+        if open < l {
+            break;
+        }
+    }
     let n = (len / MOUTH_STEP_M).round() as usize;
     let mut pts = Vec::with_capacity(n + 1);
     for k in 0..=n {
-        let d = k as f64 * MOUTH_STEP_M;
-        let (e, at, sign) = if d <= own + 1e-9 {
-            (e, s + out * d, out)
-        } else {
-            let Some((o, at_start)) = next else { break };
-            let (l, d) = (o.length_m(), d - own);
-            if d > l {
-                break;
+        let mut d = k as f64 * MOUTH_STEP_M;
+        let Some(&(e, from, sign, _)) = parts.iter().find(|x| {
+            let here = d <= x.3 + 1e-9;
+            if !here {
+                d -= x.3;
             }
-            if at_start {
-                (o, d, 1.0)
-            } else {
-                (o, l - d, -1.0)
-            }
+            here
+        }) else {
+            break;
         };
+        let at = from + sign * d;
         let (p, dir) = point_dir(&e.points, at);
         let Some(y) = e.height_at(at) else { break };
         pts.push(RoadPoint {
@@ -174,6 +247,47 @@ pub struct Mouth {
     /// (`s`: from the plane; `dir` outwards, so left and right are those of
     /// somebody riding out).
     pub road: Vec<AxisSample>,
+    /// So many of them lie on a road; those after it are straight on where
+    /// no road goes on.
+    pub on_road: usize,
+}
+
+/// Whether the ground lies over the road's surface somewhere between the
+/// walls at `x`.
+fn blocks(x: &AxisSample) -> bool {
+    (0..ROOF_PROBES.len()).any(|k| x.over(k) > CLEAR_TOL_M)
+}
+
+/// `road` with its directions eased over [`BEND_M`], the portal's own kept
+/// and turning on from it no faster than walls `half` beside it can.
+fn eased(road: &[RoadPoint], half: f64) -> Vec<RoadPoint> {
+    let mut out: Vec<RoadPoint> = (0..road.len())
+        .map(|i| {
+            let r = BEND_M.min(i).min(road.len() - 1 - i);
+            let (mut x, mut z) = (0.0, 0.0);
+            for q in &road[i - r..=i + r] {
+                x += q.dir[0];
+                z += q.dir[1];
+            }
+            let l = x.hypot(z);
+            let dir = if l > 1e-6 {
+                [x / l, z / l]
+            } else {
+                road[i].dir
+            };
+            RoadPoint { dir, ..road[i] }
+        })
+        .collect();
+    let most = TURN * MOUTH_STEP_M / half.max(1.0);
+    for i in 1..out.len() {
+        let (a, b) = (out[i - 1].dir, out[i].dir);
+        let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+        if turn.abs() > most {
+            let (sin, cos) = (most * turn.signum()).sin_cos();
+            out[i].dir = [a[0] * cos - a[1] * sin, a[0] * sin + a[1] * cos];
+        }
+    }
+    out
 }
 
 /// A sample of the road at `q` against the ground: the tube there `half`
@@ -191,16 +305,24 @@ impl Mouth {
     /// How far in front of the portal the ground lies over the road's
     /// surface somewhere between the walls (m; 0: nowhere).
     pub fn blocked_m(&self) -> f64 {
-        self.road
-            .iter()
-            .filter(|x| (0..ROOF_PROBES.len()).any(|k| x.over(k) > CLEAR_TOL_M))
-            .map(|x| x.s)
-            .fold(0.0, f64::max)
+        let mut last = 0.0;
+        for x in &self.road {
+            if x.s - last > CLEAR_RUN_M {
+                break;
+            }
+            if blocks(x) {
+                last = x.s;
+            }
+        }
+        last
     }
 
     /// The length the ground is cut and held back by walls (m): as far as
     /// it lies over the road, and a step more; 0 where it does not.
     pub fn approach_m(&self) -> f64 {
+        if matches!(self.beyond, SectionKind::Gallery { .. }) {
+            return 0.0; // the gallery's own walls and cut go on there
+        }
         let b = self.blocked_m();
         let last = self.road.last().map_or(0.0, |x| x.s);
         if b > 0.0
@@ -241,6 +363,24 @@ fn deep(e: &Edge, s: f64, half: f64, ground: &dyn Fn(f64, f64) -> Option<f64>) -
     e.height_at(s)
         .and_then(|y| super::sample_at(s, p, dir, y, half, ground))
         .is_some_and(|x| x.roof_cover() >= DEEP_M)
+}
+
+/// How far the way lies open in `n` (m): a tunnel's as far as its first
+/// open stretch, short of the next tube's collar.
+fn open_in(g: &RoadGraph, (edge, at_start): (u32, bool), stored: Option<&TunnelSections>) -> f64 {
+    let o = &g.edges[edge as usize];
+    if !o.tunnel {
+        return f64::INFINITY;
+    }
+    let Some(secs) = stored.and_then(|t| t.edges.get(&o.id.0)) else {
+        return 0.0;
+    };
+    let end = if at_start { secs.first() } else { secs.last() };
+    match end {
+        Some(s) if s.kind == SectionKind::Open && secs.len() > 1 => s.to - s.from - COLLAR_M,
+        Some(s) if s.kind == SectionKind::Open => f64::INFINITY,
+        _ => 0.0,
+    }
 }
 
 /// The mouths of tunnel edge `e` with its `sections`: every end of a
@@ -307,25 +447,70 @@ pub fn mouths(
                 }
             }
             let road = if beyond == SectionKind::Open {
-                road_out(g, e, next[end], s, sign, len)
+                let on: Vec<(u32, bool, f64)> = next[end]
+                    .into_iter()
+                    .flat_map(Next::chain)
+                    .map(|n| (n.0, n.1, open_in(g, n, stored)))
+                    .collect();
+                road_out(g, e, &on, s, sign, len)
             } else {
-                // Before a gallery: only the plane.
-                road_out(g, e, None, s, sign, 0.0)
+                // Before a gallery: only the frame's floor.
+                road_out(g, e, &[], s, sign, MOUTH_STEP_M)
             };
-            let road = road
+            let road = eased(&road, half);
+            let n = road.len();
+            let mut last = road.last().copied();
+            let mut clear = 0.0;
+            let mut road: Vec<AxisSample> = road
                 .iter()
                 .enumerate()
                 .map_while(|(n, q)| {
+                    if clear > CLEAR_RUN_M {
+                        return None; // the hill ended: no need to look on
+                    }
                     let h = half.max(super::half_width(q.width));
-                    sample(q, n as f64 * MOUTH_STEP_M, h, ground)
+                    let x = sample(q, n as f64 * MOUTH_STEP_M, h, ground)?;
+                    clear = if blocks(&x) {
+                        0.0
+                    } else {
+                        clear + MOUTH_STEP_M
+                    };
+                    Some(x)
                 })
                 .collect();
+            // Where no way goes on (a crossing right at the portal): straight
+            // on while the hill still lies over the road, a step at least for
+            // the frame.
+            let on_road = road.len();
+            let end = if beyond == SectionKind::Open {
+                (n as f64 - 1.0) * MOUTH_STEP_M + END_M
+            } else {
+                MOUTH_STEP_M
+            };
+            while road.len() >= n && (road.len() as f64) * MOUTH_STEP_M <= end {
+                let over = road
+                    .last()
+                    .is_some_and(|x| (1..4).any(|k| x.over(k) > CLEAR_TOL_M));
+                let Some(q) = last.as_mut().filter(|_| over || road.len() < 2) else {
+                    break;
+                };
+                q.p = [
+                    q.p[0] + q.dir[0] * MOUTH_STEP_M,
+                    q.p[1] + q.dir[1] * MOUTH_STEP_M,
+                ];
+                let h = half.max(super::half_width(q.width));
+                let Some(x) = sample(q, road.len() as f64 * MOUTH_STEP_M, h, ground) else {
+                    break;
+                };
+                road.push(x);
+            }
             out.push(Mouth {
                 s,
                 out: sign,
                 kind: k.kind,
                 beyond,
                 road,
+                on_road,
             });
         }
     }

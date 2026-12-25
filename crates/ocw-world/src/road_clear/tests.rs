@@ -286,6 +286,18 @@ fn nothing_stands_in_a_tunnels_clear_profile_of_any_kind() {
         // Under the road.
         assert!(!at(0.0, -3.0, &bush), "x {x}");
     }
+    // A mapped street tree on a covered road (Santa Cruz de Tenerife): its
+    // roots reach the lining, it stands where it is mapped; one inside the
+    // tube is in the tunnel.
+    let on_top = [650.0, road + 5.2, 500.0];
+    assert!(space.conflict(on_top, &spruce).is_some());
+    assert_eq!(space.mapped_conflict(on_top, &spruce), None);
+    assert_eq!(
+        mapped_tree_foot(&pkg, &space, on_top, &spruce),
+        Some(on_top)
+    );
+    let inside = [650.0, road + 1.0, 500.0];
+    assert_eq!(mapped_tree_foot(&pkg, &space, inside, &spruce), None);
     // Over the arch's shoulder there is less of the tube than on its crown.
     let at = |z: f64, over: f64| space.in_tunnel([350.0, road + over, 500.0 + z], &tuft);
     assert!(at(0.0, 5.9).is_some() && at(4.4, 5.9).is_none());
@@ -313,8 +325,10 @@ fn the_cut_in_front_of_a_portal_is_kept_free() {
         .expect("in the cut");
     assert!(h.outside && h.edge_m < 0.0, "{h:?}");
     assert!(space.in_tunnel(foot(243.0, 4.9), &tuft).is_none());
-    // Farther out than the ground is cut.
-    assert!(space.in_tunnel(foot(228.0, 4.2), &tuft).is_none());
+    // As far as the hill lies over the road, not farther out.
+    assert!(space.in_tunnel(foot(228.0, 4.2), &tuft).is_some());
+    let flat = [192.0, f64::from(FLAT_Y), 504.2];
+    assert!(space.in_tunnel(flat, &tuft).is_none());
 }
 
 #[test]

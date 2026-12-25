@@ -39,6 +39,10 @@ pub struct Shape {
     /// The tunnel's way ends right at its portals and others go on (else
     /// 20 m of open road at each end are part of it).
     pub joined: bool,
+    /// The road turns off by this at the end of the tunnel's way (degrees).
+    pub turn: f64,
+    /// No road goes on at the tunnel's ends.
+    pub dead_end: bool,
 }
 
 impl Default for Shape {
@@ -52,6 +56,8 @@ impl Default for Shape {
             grade: 0.0,
             radius: 0.0,
             joined: false,
+            turn: 0.0,
+            dead_end: false,
         }
     }
 }
@@ -79,8 +85,12 @@ impl Shape {
         (0..=40)
             .map(|k| {
                 let s = f64::from(k) * 2.0;
+                if self.dead_end {
+                    return [x + out * s, 700.0]; // some other road
+                }
                 if self.radius <= 0.0 {
-                    return [x + out * s, 500.0];
+                    let (sin, cos) = self.turn.to_radians().sin_cos();
+                    return [x + out * s * cos, 500.0 + s * sin];
                 }
                 let a = s / self.radius;
                 [
@@ -99,7 +109,15 @@ pub fn world(s: &Shape) -> WorldPackage {
     let mut before = s.outside(a, -1.0);
     before.reverse();
     let behind = s.outside(b, 1.0);
-    let v = [before[0], [a, 500.0], [b, 500.0], behind[40]];
+    let v = [
+        before[0],
+        [a, 500.0],
+        [b, 500.0],
+        behind[40],
+        before[40],
+        behind[0],
+    ];
+    let (end, start) = if s.dead_end { (4, 5) } else { (1, 2) };
     let (shape, first) = (*s, before[0][0]);
     let road = |from: u32, to: u32, points: Vec<[f64; 2]>, x0: f64| Road {
         from,
@@ -112,9 +130,9 @@ pub fn world(s: &Shape) -> WorldPackage {
     let mut g = graph(
         &v,
         vec![
-            road(0, 1, before, first),
+            road(0, end, before, first),
             road(1, 2, vec![[a, 500.0], [b, 500.0]], a),
-            road(2, 3, behind, b),
+            road(start, 3, behind, b),
         ],
     );
     g.edges[TUNNEL].tunnel = true;
@@ -148,7 +166,8 @@ pub fn world(s: &Shape) -> WorldPackage {
 }
 
 /// The shapes a portal must close in: straight and skewed, bent, steep,
-/// climbing, narrow and wide, the way ending at the portal, a box.
+/// climbing, narrow and wide, the way ending at the portal (the road turning
+/// off there, or none going on), a box.
 pub fn shapes() -> Vec<(&'static str, Shape)> {
     let d = Shape::default();
     vec![
@@ -181,6 +200,32 @@ pub fn shapes() -> Vec<(&'static str, Shape)> {
                 joined: true,
                 skew: 0.7,
                 radius: 40.0,
+                ..d
+            },
+        ),
+        (
+            "turning off at the portal",
+            Shape {
+                joined: true,
+                turn: 35.0,
+                ..d
+            },
+        ),
+        (
+            "a corner at the portal",
+            Shape {
+                joined: true,
+                turn: 80.0,
+                width_m: 3.0,
+                before_m: 3.0,
+                ..d
+            },
+        ),
+        (
+            "a dead end",
+            Shape {
+                joined: true,
+                dead_end: true,
                 ..d
             },
         ),
