@@ -344,6 +344,9 @@ pub enum TrafficDemo {
     /// Parked cars and a van close behind each other at the right edge
     /// (`parked`).
     Parked,
+    /// As many cars and vans as the High preset draws in full detail, four
+    /// rows of 15 before the rider (`jam`): the worst case, for measuring.
+    Jam,
 }
 
 /// How far ahead of the rider the demo's single vehicle stands by itself (m).
@@ -376,6 +379,7 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
                 .collect();
             return demo_at(track, d0, &set, true);
         }
+        TrafficDemo::Jam => return demo_at(track, d0, &jam(), false),
         TrafficDemo::Around => [-5.0, 11.0, -3.0, 15.0],
         TrafficDemo::Ahead => [7.0, 26.0, 9.0, 17.0],
     };
@@ -387,6 +391,21 @@ pub fn demo_vehicles(view: &RideView, demo: TrafficDemo) -> Vec<VehicleView> {
         (VehicleClass::Lorry, metres[3], -1.8, 40),
     ];
     demo_at(track, d0, &set, false)
+}
+
+/// The jam's vehicles as [`demo_at`] takes them.
+fn jam() -> Vec<(VehicleClass, f64, f64, u32)> {
+    (0..60u32)
+        .map(|i| {
+            let c = if i % 6 == 5 {
+                VehicleClass::Van
+            } else {
+                VehicleClass::Car
+            };
+            let row = [1.8, -1.8, 4.6, -4.6][i as usize % 4];
+            (c, 9.0 + 9.0 * f64::from(i / 4), row, 11 + 37 * i)
+        })
+        .collect()
 }
 
 /// Vehicles standing on `track`: (class, metres from `d0`, metres right of
@@ -448,6 +467,7 @@ fn demo_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, Strin
             "on" => TrafficDemo::Around,
             "ahead" => TrafficDemo::Ahead,
             "parked" => TrafficDemo::Parked,
+            "jam" => TrafficDemo::Jam,
             "car" | "van" | "lorry" | "bus" | "motorbike" | "tractor" => TrafficDemo::One(
                 match v.as_str() {
                     "car" => VehicleClass::Car,
@@ -496,7 +516,7 @@ impl Plugin for TrafficDebugPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 clap::Command::new("traffic.demo")
-                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), one of a class before them (car, van, lorry, bus, motorbike, tractor with a look seed) or a row of parked cars (parked), for pictures of vehicles on slopes and in the light")
+                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider (on) or all before them (ahead, for free rides), one of a class before them (car, van, lorry, bus, motorbike, tractor with a look seed) a row of parked cars (parked) or 60 cars and vans in four rows (jam), for pictures of vehicles on slopes and in the light")
                     .arg(
                         clap::Arg::new("on")
                             .value_parser([
@@ -509,6 +529,7 @@ impl Plugin for TrafficDebugPlugin {
                                 "motorbike",
                                 "tractor",
                                 "parked",
+                                "jam",
                                 "off",
                             ])
                             .help("on | ahead | CLASS [LOOK] | parked | off"),
@@ -869,6 +890,14 @@ mod tests {
                 assert!((tilt.pitch.tan() - up).abs() < 0.03, "{tilt:?} {up}");
             }
         }
+    }
+
+    #[test]
+    fn the_jam_fills_the_budget_of_near_vehicles() {
+        let near = lod::budget(crate::quality::QualityLevel::High).near;
+        let jam = jam();
+        assert_eq!(jam.len(), near);
+        assert!(jam.iter().all(|v| v.1 < f64::from(lod::NEAR_M)));
     }
 
     #[test]
