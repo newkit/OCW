@@ -195,7 +195,8 @@ fn a_gate_on_its_way_opens_the_fence_and_is_not_in_the_way() {
     let r = measure_clear(&gate(0), None);
     assert!(!r.findings.is_empty());
     for f in &r.findings {
-        assert_eq!((f.key, f.note.as_str()), (POST, "gate"));
+        assert_eq!(f.key, POST, "{}", f.note);
+        assert!(f.note.starts_with("gate "), "{}", f.note);
     }
 }
 
