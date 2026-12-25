@@ -1311,7 +1311,10 @@ mod tests {
             let at = [i as f32 * 7.0, 500.0, 3.0];
             assert!(green(skin::hedge_leaves(at, Some(&june), false)));
             assert!(green(skin::hedge_leaves(at, Some(&january), true)));
-            brown += usize::from(!green(skin::hedge_leaves(at, Some(&january), false)));
+            let c = skin::hedge_leaves(at, Some(&january), false);
+            brown += usize::from(!green(c));
+            // Dry leaves are pale, not copper.
+            assert!(c[0] < 2.0 * c[1], "{c:?}");
         }
         assert!((8..=32).contains(&brown), "{brown} of 40 beech");
     }

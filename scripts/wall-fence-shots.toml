@@ -48,12 +48,21 @@ presets = ["noon"]
 
 [[region]]
 name = "wall-tenerife"
-title = "Tenerife: a low mapped wall of dry stone beside a lane"
+title = "Tenerife: a mapped wall of dry stone beside a street"
 world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
-start_at = "28.36377,-16.84299"
+start_at = "28.15777,-16.63661"
 date = "2026-06-15"
 camera = "150 6 8"
 presets = ["noon", "rain"]
+
+[[region]]
+name = "wall-tenerife-low"
+title = "Tenerife: a low wall of dry stone beside a road in the hills"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start_at = "28.51649,-16.17180"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon"]
 
 [[region]]
 name = "wall-blackforest"

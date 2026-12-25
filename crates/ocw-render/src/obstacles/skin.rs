@@ -151,11 +151,14 @@ pub(super) fn hedge_leaves(at: [f32; 3], day: Option<&SeasonDay>, mild: bool) ->
     } else {
         Species::Beech
     };
-    let mut look = plant_look(day, sp, f64::from(at[1]), own(place, 34) * 2.0 - 1.0);
-    if !evergreen {
-        look.autumn = look.autumn.max(1.0 - look.leaves);
+    let look = plant_look(day, sp, f64::from(at[1]), own(place, 34) * 2.0 - 1.0);
+    let green = crown_colour(sp, &look, own(place, 35), own(place, 36));
+    if evergreen {
+        return green;
     }
-    crown_colour(sp, &look, own(place, 35), own(place, 36))
+    // (Dry and pale brown, not the autumn's copper any more.)
+    let dry = lin3(0.50, 0.39, 0.28).map(|c| c * (0.9 + 0.2 * own(place, 36)));
+    mix3(green, dry, 1.0 - look.leaves)
 }
 
 /// A vertex of a hedge `up` m over its foot.
