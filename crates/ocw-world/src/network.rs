@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+pub mod ring;
+
 use crate::graph::{Edge, EdgeId, RoadClass, RoadGraph, VertexId};
 use crate::junction::{MAX_MITRE, tri_height};
 use crate::surface::Surface;
@@ -1168,11 +1170,28 @@ impl RoadNetwork {
         arrival: Option<(usize, bool)>,
         heading: [f64; 2],
     ) -> Option<Junction> {
+        self.junction_entered(v, arrival, heading, None)
+    }
+
+    /// [`Self::junction`] for a rider on a roundabout's ring who came onto
+    /// it by the road `entry` (edge, forward; `None`: they started on it):
+    /// its default leaves the ring by the exit across from there (spec
+    /// 2.2.1 rule 0, [`ring`]).
+    pub fn junction_entered(
+        &self,
+        v: VertexId,
+        arrival: Option<(usize, bool)>,
+        heading: [f64; 2],
+        entry: Option<(usize, bool)>,
+    ) -> Option<Junction> {
         let exits = self.exits(v, arrival, heading);
         if exits.len() < 2 {
             return None;
         }
-        let default = self.default_exit(&exits, arrival.map(|a| a.0))?;
+        let default = match self.ring_exit(&exits, arrival, entry) {
+            Some(i) => i,
+            None => self.default_exit(&exits, arrival.map(|a| a.0))?,
+        };
         Some(Junction {
             vertex: v,
             exits,
@@ -1182,7 +1201,8 @@ impl RoadNetwork {
     }
 
     /// The exit taken when the rider presses nothing ("follow the road",
-    /// spec §2.2.1); the first matching rule wins:
+    /// spec §2.2.1) away from roundabouts ([`Self::junction_entered`] has
+    /// their rule 0); the first matching rule wins:
     /// 1. the same road (OSM way or name) within ±60°, the straightest;
     /// 2. the straightest exit within ±30°;
     /// 3. the higher road category;
