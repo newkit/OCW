@@ -1,0 +1,5 @@
+# Andorra: gates in a fence and a wall (spec 14 Phase 12, 12B *Rule: no fence in a fence*).
+#   scripts/grid-world-shots.sh ocw-two-pass/walls-main-andorra/pieces/r0c0.ocwpkg 47911 --list scripts/two-pass/shots/ad-gates-in-fences.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:andorra-fence-gate:16:fay:--free-ride --start -437.3,-2038.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:30 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-440.2+1575.7+-2036.5+306+-14 --at 2=camera.path+key+-440.2+1575.7+-2036.5+306+-14 --at 2.5=camera.path+play+--seconds+600
+shot:andorra-wall-gate:16:gus:--free-ride --start 6145.9,-5703.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:30 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+6150.4+1823.1+-5702.0+198+-12 --at 2=camera.path+key+6150.4+1823.1+-5702.0+198+-12 --at 2.5=camera.path+play+--seconds+600

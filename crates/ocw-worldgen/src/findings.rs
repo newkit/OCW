@@ -443,6 +443,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "m",
             "placement (barriers: occupancy)",
         ),
+        // No fence in a fence (decision 2026-12-24): a barrier standing in
+        // or on another one, as the apps take the obstacles.
+        "occupancy.barrier_in_barrier" => safety(
+            "I23",
+            "barrier_in_barrier",
+            "m",
+            "placement (ocw_world obstacles::openings)",
+            Fail,
+        ),
         _ => return None,
     })
 }
@@ -878,7 +887,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 61] = [
+const KEYS: [&str; 62] = [
     "clear.detail",
     "plants.on_road",
     "walls.on_road",
@@ -939,6 +948,7 @@ const KEYS: [&str; 61] = [
     "crossing.twin",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
+    "occupancy.barrier_in_barrier",
     "road.sliver",
 ];
 

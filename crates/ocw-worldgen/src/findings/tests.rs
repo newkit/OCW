@@ -412,6 +412,12 @@ fn the_road_rules_are_safety_classes_gated_at_zero() {
             "barrier_on_sidewalk",
             true,
         ),
+        (
+            "occupancy.barrier_in_barrier",
+            "I23",
+            "barrier_in_barrier",
+            true,
+        ),
         ("road.holes.zone_border", "I16", "zone_border_gap", true),
     ] {
         let c = classify(key).unwrap_or_else(|| panic!("{key}"));
@@ -490,7 +496,8 @@ fn a_planted_road_rule_finding_fails_the_build_at_its_gate() {
 
 /// The road rules' lint keys (`ocw_render::road_rules::KEYS` without
 /// I24's slivers; the renderer is no dependency of this crate).
-const ROAD_RULE_KEYS: [&str; 15] = [
+/// (With the barriers in barriers, `ocw_world::obstacles`.)
+const ROAD_RULE_KEYS: [&str; 16] = [
     "road.overlap",
     "junction.mouth_step",
     "road.end_step",
@@ -505,5 +512,6 @@ const ROAD_RULE_KEYS: [&str; 15] = [
     "crossing.twin",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
+    "occupancy.barrier_in_barrier",
     "road.holes.zone_border",
 ];
