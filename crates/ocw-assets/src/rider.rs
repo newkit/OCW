@@ -1834,6 +1834,44 @@ pub fn chin_strap_path(detail: Detail) -> Vec<Vec3> {
         .collect()
 }
 
+/// The sleeve's radius at the shoulder joint and at its hem (m).
+const SLEEVE_RADII: (f32, f32) = (0.0515, 0.047);
+
+/// The shoulders' caps: the middle's distance from the rider's middle and
+/// height above the torso's pivot (m) …
+const SHOULDER_CAP: [f32; 2] = [0.135, 0.444];
+/// … and how far on both sides of it the ends are, with their share of the
+/// middle's size: the inner one under the collar's slope, the outer one in
+/// the sleeve's ball.
+const SHOULDER_CAP_END: (f32, f32) = (0.055, 0.7);
+
+/// The upper half of a ball round a joint: its rings from the top (height
+/// above the joint, radius) and the top's height, in shares of the radius.
+type Ball = (&'static [(f32, f32)], f32);
+/// The shoulder's ball, near and far (a blunt roof: four triangles more
+/// than an open tube).
+const SHOULDER_BALL: Ball = (&[(0.866, 0.5), (0.5, 0.866), (0.0, 1.0)], 1.0);
+const SHOULDER_BALL_FAR: Ball = (&[(0.25, 0.97)], 0.9);
+/// The elbow's (near; its lower half would be hidden in the forearm).
+const ELBOW_BALL: Ball = (&[(0.707, 0.707), (0.0, 1.0)], 1.0);
+
+/// A limb's tube (of `n` sides) from its `joint` down to `end`, closed over the joint by a
+/// ball round it (radii at the joint and at the end). A ball round the
+/// joint looks the same however the limb turns, so nothing comes out of the
+/// outline when it does. The sleeve was a tube cut open 2 cm above the
+/// shoulder joint, whose rim stuck out beside the shoulder's cap as a sharp
+/// tooth in every pose (bug 2026-12-25).
+fn limb_with_ball(shape: &mut Shape, joint: Vec3, end: Vec3, r: (f32, f32), ball: Ball, n: u32) {
+    let (rings, top) = ball;
+    let mut rings: Vec<Ring> = rings
+        .iter()
+        .map(|(y, k)| Ring::circle(joint + Vec3::Y * r.0 * y, Vec3::NEG_Y, r.0 * k))
+        .collect();
+    rings.push(Ring::circle(end, Vec3::NEG_Y, r.1));
+    let top = Cap::Point(joint + Vec3::Y * r.0 * top);
+    shape.loft(&rings, n, false, top, Cap::Open);
+}
+
 /// The jersey's torso shell (spec §2.6): rings from the hem to the
 /// shoulders as (height above the torso's pivot, half width, half depth,
 /// z offset from the pivot, the ring's tilt), m. The hem hangs over the
@@ -2114,7 +2152,12 @@ fn pockets(detail: Detail) -> (Parts, Parts, [(Vec3, Vec3); 3]) {
     // The panel with its seams and bulges, the band and its lip: flat
     // shaded, so the seams read as creases.
     let mut panel = Parts::new();
-    let (v, t) = grid(&rows, 0.0);
+    // (Far away without the 4 mm lip.)
+    let shown = match detail {
+        Detail::High => &rows[..],
+        Detail::Low => &rows[..4],
+    };
+    let (v, t) = grid(shown, 0.0);
     panel.slot("jersey").add_flat(&v, &t);
     // The band's accent copy just outside it.
     let mut band = Parts::new();
@@ -2702,30 +2745,29 @@ pub fn build(detail: Detail) -> Model {
     // for all, N9). The caps sit where body A's do; the figure's outline
     // ([`crate::figure::warp`]) brings them in with the shoulders.
     for (k, name) in opt::SHOULDERS.iter().enumerate() {
-        // A: today's caps; B rounder and smaller; B-athletic fuller
-        // (shoulder muscle); B-curvy like B; C in between.
-        let (inset, r) = [
-            (0.01, Vec3::new(0.06, 0.055, 0.06)),
-            (0.012, Vec3::new(0.054, 0.05, 0.055)),
-            (0.008, Vec3::new(0.06, 0.056, 0.06)),
-            (0.012, Vec3::new(0.055, 0.05, 0.056)),
-            (0.011, Vec3::new(0.057, 0.052, 0.058)),
+        // Half height and half depth: A; B rounder and smaller; B-athletic
+        // fuller (shoulder muscle); B-curvy like B; C in between.
+        let [high, deep] = [
+            [0.050, 0.057],
+            [0.047, 0.053],
+            [0.050, 0.057],
+            [0.047, 0.054],
+            [0.048, 0.055],
         ][k];
         opt_node(&mut m, name, torso, |p| {
             if hi {
                 for s in [-1.0f32, 1.0] {
-                    p.slot("jersey").ellipsoid(
-                        pivot
-                            + Vec3::new(
-                                s * (SHOULDER_HALF_WIDTH - inset),
-                                SHOULDER_HEIGHT - 0.01,
-                                0.0,
-                            ),
-                        r,
-                        Quat::IDENTITY,
-                        3,
-                        6,
-                    );
+                    // Lying along the shoulder, its ends under the
+                    // collar's slope and in the sleeve's ball: the line
+                    // from the neck runs out to the arm without a notch.
+                    let (reach, k) = SHOULDER_CAP_END;
+                    let rings = [(-reach, k), (0.0, 1.0), (reach, k)].map(|(x, k)| Ring {
+                        centre: pivot + Vec3::new(s * (SHOULDER_CAP[0] + x), SHOULDER_CAP[1], 0.0),
+                        u: Vec3::Y * high * k,
+                        v: Vec3::Z * deep * k,
+                    });
+                    p.slot("jersey")
+                        .loft(&rings, n, false, Cap::Open, Cap::Open);
                 }
             }
         });
@@ -3001,8 +3043,8 @@ pub fn build(detail: Detail) -> Model {
         let mut p = Parts::new();
         let sleeve = shoulder - Vec3::Y * 0.16;
         let elbow = shoulder - Vec3::Y * body::UPPER_ARM;
-        p.slot("jersey")
-            .tube(shoulder + Vec3::Y * 0.02, sleeve, 0.052, 0.047, n, false);
+        let ball = if hi { SHOULDER_BALL } else { SHOULDER_BALL_FAR };
+        limb_with_ball(p.slot("jersey"), shoulder, sleeve, SLEEVE_RADII, ball, n);
         p.slot("skin").tube(sleeve, elbow, 0.042, 0.037, n, false);
         p.attach(&mut m, upper);
         // Sleeves to the elbow (aero jersey, skinsuit, long sleeves).
@@ -3018,18 +3060,18 @@ pub fn build(detail: Detail) -> Model {
         let mut p = Parts::new();
         let wrist = elbow - Vec3::Y * body::FOREARM;
         if hi {
-            p.slot("skin")
-                .ellipsoid(elbow, Vec3::splat(0.038), Quat::IDENTITY, 4, n);
+            limb_with_ball(p.slot("skin"), elbow, wrist, (0.038, 0.026), ELBOW_BALL, n);
+        } else {
+            p.slot("skin").tube(elbow, wrist, 0.037, 0.026, n, false);
         }
-        p.slot("skin").tube(elbow, wrist, 0.037, 0.026, n, false);
         p.attach(&mut m, fore);
         opt_node(&mut m, opt::SLEEVE_LONG[s], fore, |p| {
+            let end = wrist + Vec3::Y * 0.01;
             if hi {
-                p.slot("jersey")
-                    .ellipsoid(elbow, Vec3::splat(0.042), Quat::IDENTITY, 4, n);
+                limb_with_ball(p.slot("jersey"), elbow, end, (0.042, 0.03), ELBOW_BALL, n);
+            } else {
+                p.slot("jersey").tube(elbow, end, 0.041, 0.03, n, false);
             }
-            p.slot("jersey")
-                .tube(elbow, wrist + Vec3::Y * 0.01, 0.041, 0.03, n, false)
         });
         let ns = hand::palm_sign(s);
         // (Before the hand's node: the files list a node's children in
