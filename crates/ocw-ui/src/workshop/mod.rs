@@ -2310,8 +2310,9 @@ fn workshop_input(
     );
     // A rider made or taken in Settings → Riders with the workshop open has
     // no garage yet: without an account nothing brings one, and the scene
-    // took no input any more (bug 2026-12-24, 4C *Race number*).
-    if st.wallet.get(&name).is_none() && !st.wallet.is_account() {
+    // took no input any more (bug 2026-12-24, 4C *Race number*). Signed in
+    // the account's is on its way (`connecting`): no local one for it.
+    if st.wallet.get(&name).is_none() && !st.wallet.is_account() && !st.connecting {
         let bike = riders.as_ref().map_or_else(
             || ocw_client::riders::Rider::default().bike(),
             |r| r.riding.bike(),
@@ -3044,6 +3045,8 @@ fn picker_view(
         swatches: None,
         steps: false,
         keypad: p.keypad,
+        // The designer's hint comes and goes with every step of a value.
+        kept_line: p.is_designer().then(|| CHOOSE_HINT.to_string()),
     }
 }
 

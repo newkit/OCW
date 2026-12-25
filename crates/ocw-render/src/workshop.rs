@@ -131,8 +131,13 @@ pub struct PickerView {
     /// dressing room: the body's items, 4C *Dressing room*).
     pub steps: bool,
     /// The race number's on-screen keys in place of the other rows (4C
-    /// *Race number*): a mouse, a finger or a headset's pointer types it.
+    /// *Race number*): a mouse or a finger types it.
     pub keypad: bool,
+    /// A line that may come under the title (the hint of a preview): its
+    /// place is kept, the scene's note shows there without it – so nothing
+    /// below moves under the pointer between two presses (the jersey
+    /// designer, 4C *Race number*).
+    pub kept_line: Option<String>,
 }
 
 /// A key of the race number's on-screen keys.
@@ -1839,6 +1844,7 @@ fn draw_ui(
     mut last: Local<Option<WorkshopView>>,
     mut last_ui: Local<Option<Entity>>,
     mut last_aspect: Local<f32>,
+    mut list_from: Local<(String, usize)>,
     mut thumbs: ResMut<crate::thumbs::Thumbnails>,
     mut images: ResMut<Assets<Image>>,
     (windows, safe, ui_scale, mut drawn, strip): (
@@ -2318,12 +2324,21 @@ fn draw_ui(
                 let offset = strip
                     .as_deref()
                     .map_or(0.0, |s| s.spawn_offset(&p.title, p.rows.len()));
+                // The list stays where it was, as far as the focus allows.
+                if list_from.0 != p.title {
+                    *list_from = (p.title.clone(), 0);
+                }
+                let list = list_room(p, ui_size / k, list_from.1);
+                if !p.keypad {
+                    list_from.1 = list.rows.start;
+                }
                 spawn_picker(
                     &mut commands,
                     panel,
                     PickerLook {
                         p,
                         size: ui_size / k,
+                        list,
                         aspect,
                         note,
                         strip_offset: offset,
@@ -3294,8 +3309,10 @@ const CHECK: &str = "√";
 /// row's kept scroll position (logical px).
 struct PickerLook<'a> {
     p: &'a PickerView,
-    /// The UI's area (UI px): how many rows of a list fit.
+    /// The UI's area (UI px).
     size: Vec2,
+    /// The rows of a list that are shown.
+    list: ListRoom,
     aspect: f32,
     note: Option<&'a str>,
     strip_offset: f32,
@@ -3311,6 +3328,7 @@ fn spawn_picker(
     let PickerLook {
         p,
         size,
+        list: ListRoom { rows: list, card },
         aspect,
         note,
         strip_offset,
@@ -3319,7 +3337,6 @@ fn spawn_picker(
         font_size: FontSize::VMin(vh),
         ..default()
     };
-    let ListRoom { rows: list, card } = list_room(p, size, note);
     // Tiles: the thumbnails' images (kept, or queued for rendering).
     let tile_images: Vec<Option<Handle<Image>>> = p
         .rows
@@ -3404,7 +3421,21 @@ fn spawn_picker(
                 TextColor(Color::WHITE),
             ));
         }
-        if let Some(s) = &p.subtitle {
+        if let Some(kept) = &p.kept_line {
+            c.spawn((
+                Node {
+                    height: px(kept_line_height(kept, size)),
+                    flex_shrink: 0.0,
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                children![(
+                    Text::new(p.subtitle.as_deref().or(note).unwrap_or_default()),
+                    font(panel_layout::SUBTITLE),
+                    TextColor(Color::srgb(0.75, 0.9, 0.8)),
+                )],
+            ));
+        } else if let Some(s) = &p.subtitle {
             c.spawn((
                 Text::new(s.clone()),
                 font(2.0),
@@ -3420,7 +3451,7 @@ fn spawn_picker(
         }
         // The scene's note under the tiles (an upright window; elsewhere
         // it is at the bottom left, beside the panel).
-        if let Some(n) = note {
+        if let Some(n) = note.filter(|_| p.kept_line.is_none()) {
             c.spawn((
                 Node {
                     margin: UiRect::top(vh(panel_layout::GAP)),
@@ -3438,7 +3469,14 @@ fn spawn_picker(
         }
         let list = if p.tiles.is_some() { 0..0 } else { list };
         for (i, r) in p.rows.iter().enumerate().take(list.end).skip(list.start) {
-            if let Some(g) = r.group.as_ref().filter(|_| !p.keypad) {
+            // (A list that starts further down names its first row's group:
+            // the rows lie at the same height wherever it starts.)
+            let group = if r.stepped && i == list.start {
+                p.rows[..=i].iter().rev().find_map(|r| r.group.as_ref())
+            } else {
+                r.group.as_ref()
+            };
+            if let Some(g) = group.filter(|_| !p.keypad) {
                 c.spawn((
                     Text::new(g.clone()),
                     font(2.4),
@@ -3534,8 +3572,7 @@ fn spawn_picker(
     });
 }
 
-/// Whether a pointer hovers: a mouse, a headset's pointer – never a
-/// finger. A finger is "over" a row only while it presses it; previewing
+/// Whether a pointer hovers: a mouse – never a finger. A finger is "over" a row only while it presses it; previewing
 /// the row then rebuilt the panel under the finger, and its lift was no
 /// click any more (4C *Race number*: the first tap on a row was lost).
 fn hovers(p: &bevy::picking::events::Pointer) -> bool {
@@ -3576,8 +3613,7 @@ fn observe_press(button: &mut EntityCommands, e: WorkshopPointerEvent) {
 /// for a finger on a phone, growing with the window.
 mod field_layout {
     use bevy::math::Vec2;
-    /// A row, ‹ › and a key of the on-screen keys.
-    pub const ROW: f32 = 48.0;
+    /// ‹ › and a key of the on-screen keys.
     pub const BUTTON: f32 = 40.0;
     pub const KEY: f32 = 44.0;
     /// *Up* / *Down* under a list too long for the panel.
@@ -3585,6 +3621,11 @@ mod field_layout {
     /// The text (`vmin`: % of the window's smaller side).
     pub fn text(size: Vec2, vmin: f32) -> f32 {
         (size.min_element() * vmin / 100.0).max(12.0)
+    }
+    /// A row's height: two lines of text, whatever its value says – a
+    /// value that wraps moves nothing below it.
+    pub fn row_height(size: Vec2) -> f32 {
+        (2.0 * text(size, 2.0) * super::panel_layout::LINE + 6.0).max(48.0)
     }
 }
 
@@ -3624,7 +3665,9 @@ fn spawn_press(
 }
 
 /// A row of the jersey designer (4C *Race number*): the field's name, ‹
-/// its value ›, and √ while the value is only a preview.
+/// its value ›, and √ while the value is only a preview. The √'s place is
+/// kept while there is none: › stays under the pointer (it moved aside at
+/// the first press and the second one hit the √).
 fn spawn_stepped_row(
     row: &mut EntityCommands,
     i: usize,
@@ -3651,7 +3694,7 @@ fn spawn_stepped_row(
             border: UiRect::all(px(2)),
             border_radius: BorderRadius::all(vh(0.8)),
             column_gap: px(6),
-            min_height: px(ROW),
+            height: px(field_layout::row_height(size)),
             flex_shrink: 0.0,
             align_items: AlignItems::Center,
             ..default()
@@ -3669,6 +3712,7 @@ fn spawn_stepped_row(
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
                 flex_basis: px(0),
+                min_width: px(0),
                 ..default()
             },
             children![(
@@ -3691,6 +3735,7 @@ fn spawn_stepped_row(
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
                 flex_basis: px(0),
+                min_width: px(0),
                 justify_content: JustifyContent::Center,
                 ..default()
             },
@@ -3721,6 +3766,8 @@ fn spawn_stepped_row(
                 true,
                 WorkshopPointerEvent::RowClick(i),
             );
+        } else {
+            c.spawn(button);
         }
     });
 }
@@ -3755,7 +3802,8 @@ fn spawn_number_keys(c: &mut ChildSpawnerCommands, size: Vec2) {
     }
 }
 
-/// *Up* and *Down* under a list of which only `list` of `n` rows fit.
+/// *Up* and *Down* under a list of which only `list` of `n` rows fit: a
+/// page each. The place of the one that leads nowhere stays empty.
 fn spawn_more_rows(
     c: &mut ChildSpawnerCommands,
     list: &std::ops::Range<usize>,
@@ -3770,26 +3818,51 @@ fn spawn_more_rows(
     })
     .with_children(|row| {
         for (label, to) in [
-            ("Up", list.start.checked_sub(1)),
-            ("Down", (list.end < n).then_some(list.end)),
+            (
+                "Up",
+                (list.start > 0).then(|| list.start.saturating_sub(list.len())),
+            ),
+            (
+                "Down",
+                (list.end < n).then(|| (list.end + list.len()).min(n) - 1),
+            ),
         ] {
-            let Some(to) = to else { continue };
+            let node = Node {
+                flex_grow: 1.0,
+                flex_basis: px(0),
+                height: px(MORE),
+                ..default()
+            };
+            let Some(to) = to else {
+                row.spawn(node);
+                continue;
+            };
             spawn_press(
                 row,
                 label,
                 format!("more:{}", label.to_lowercase()),
-                Node {
-                    flex_grow: 1.0,
-                    flex_basis: px(0),
-                    height: px(MORE),
-                    ..default()
-                },
+                node,
                 text(size, 2.0),
                 false,
                 WorkshopPointerEvent::RowShow(to),
             );
         }
     });
+}
+
+/// The height (UI px) of the line kept under the title for `text` in a UI
+/// area of `size` px: at least one line, the same whatever stands there.
+fn kept_line_height(text: &str, size: Vec2) -> f32 {
+    use panel_layout::*;
+    let (w, h) = (size.x.max(1.0), size.y.max(1.0));
+    let (vh, font) = (h / 100.0, w.min(h) * SUBTITLE / 100.0);
+    let outer_w = if w < h {
+        w * 0.96
+    } else {
+        w * WIDTH_VW / 100.0
+    };
+    let inner_w = outer_w - 2.0 * (PAD_X + BORDER) * vh;
+    wrapped_lines(text, inner_w.max(font), font) as f32 * font * LINE
 }
 
 /// What of a list picker the panel shows.
@@ -3804,24 +3877,31 @@ pub struct ListRoom {
 /// How many rows of a list fit the panel in a UI area of `size` px (4C
 /// *Race number*: on an upright phone the last rows of the jersey designer
 /// lay below the panel, the race number among them). Only the designer's
-/// lists are measured; the others show eight rows round the focus.
-pub fn list_room(p: &PickerView, size: Vec2, note: Option<&str>) -> ListRoom {
+/// lists are measured; the others show eight rows round the focus. `from`
+/// is the first row shown before: the list moves no further than the
+/// focused row needs, so a press on a row leaves it under the pointer.
+pub fn list_room(p: &PickerView, size: Vec2, from: usize) -> ListRoom {
     use panel_layout::*;
     let n = p.rows.len();
-    let round_focus = |shown: usize| {
-        let shown = shown.clamp(1, n.max(1));
+    if p.tiles.is_some() || !p.rows.iter().any(|r| r.stepped) {
+        const SHOWN: usize = 8;
         let start = p
             .focus
-            .saturating_sub(shown / 2)
-            .min(n.saturating_sub(shown));
-        start..(start + shown).min(n)
-    };
-    if p.tiles.is_some() || !p.rows.iter().any(|r| r.stepped) {
+            .saturating_sub(SHOWN / 2)
+            .min(n.saturating_sub(SHOWN));
         return ListRoom {
-            rows: round_focus(8),
+            rows: start..(start + SHOWN).min(n),
             card: None,
         };
     }
+    let around_focus = |shown: usize| {
+        let shown = shown.clamp(1, n);
+        let focus = p.focus.min(n - 1);
+        let start = from
+            .min(n - shown)
+            .clamp((focus + 1).saturating_sub(shown), focus);
+        start..start + shown
+    };
     let (w, h) = (size.x.max(1.0), size.y.max(1.0));
     let (vh, vmin) = (h / 100.0, w.min(h) / 100.0);
     let upright = w < h;
@@ -3842,18 +3922,13 @@ pub fn list_room(p: &PickerView, size: Vec2, note: Option<&str>) -> ListRoom {
     } else {
         lines(&p.title, inner_w, TITLE * vmin)
     };
-    // The hint's line is kept free: the rows stay where they are when it
-    // comes.
     used += gap
-        + lines(
-            p.subtitle.as_deref().unwrap_or_default(),
-            inner_w,
-            SUBTITLE * vmin,
-        );
-    if let Some(note) = note {
-        used += 2.0 * gap + 1.2 * vh + lines(note, inner_w - 2.4 * vh, NOTE * vmin);
-    }
-    let row = field_layout::ROW + gap;
+        + match (&p.kept_line, &p.subtitle) {
+            (Some(kept), _) => kept_line_height(kept, size),
+            (None, Some(sub)) => lines(sub, inner_w, SUBTITLE * vmin),
+            (None, None) => 0.0,
+        };
+    let row = field_layout::row_height(size) + gap;
     let rows = if p.keypad {
         used += NumberKey::ROWS.len() as f32 * (field_layout::KEY + gap);
         p.focus.min(n.saturating_sub(1))..(p.focus + 1).min(n)
@@ -3869,7 +3944,7 @@ pub fn list_room(p: &PickerView, size: Vec2, note: Option<&str>) -> ListRoom {
             0..n
         } else {
             used += field_layout::MORE + gap;
-            round_focus(fit(inner_h - used).max(2))
+            around_focus(fit(inner_h - used).max(2))
         }
     };
     used += rows.len() as f32 * row;
@@ -5076,7 +5151,172 @@ mod tests {
             detail: vec!["Race number: none".into(), "On your back.".into()],
             steps: true,
             keypad,
+            kept_line: Some(HINT.into()),
             ..Default::default()
+        }
+    }
+
+    const HINT: &str = "Preview – press A / Enter / click to choose";
+
+    /// The panel drawn by the real [`draw_ui`] and laid out with the real
+    /// font in a window of `size` px, the UI scaled by `k`.
+    fn panel_app(size: Vec2, k: f32) -> App {
+        let physical = size.as_uvec2();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::window::WindowPlugin {
+                primary_window: Some(Window {
+                    resolution: bevy::window::WindowResolution::new(physical.x, physical.y)
+                        .with_scale_factor_override(1.0),
+                    ..default()
+                }),
+                ..default()
+            },
+            bevy::input::InputPlugin,
+            bevy::transform::TransformPlugin,
+            bevy::image::ImagePlugin::default(),
+            bevy::picking::DefaultPickingPlugins,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+            crate::font::UiFontPlugin,
+            WorkshopCorePlugin,
+        ))
+        .init_asset::<TextureAtlasLayout>()
+        .init_resource::<Scene>()
+        .init_resource::<crate::thumbs::Thumbnails>()
+        .insert_resource(UiScale(k))
+        .add_systems(Startup, move |mut c: Commands, mut scene: ResMut<Scene>| {
+            // What the renderer would work out from the window.
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: physical,
+                scale_factor: 1.0,
+            });
+            scene.camera = Some(c.spawn((Camera2d, camera, GlobalTransform::default())).id());
+            scene.ui = Some(spawn_ui(&mut c, Handle::default()));
+        })
+        .add_systems(Update, draw_ui);
+        app.finish();
+        app
+    }
+
+    /// The panel's targets as laid out for `p` (window px).
+    fn laid_out(
+        app: &mut App,
+        p: &PickerView,
+        caption: Option<&str>,
+    ) -> std::collections::BTreeMap<String, Rect> {
+        {
+            let mut v = app.world_mut().resource_mut::<WorkshopView>();
+            v.open = true;
+            v.picker = Some(p.clone());
+            v.caption = caption.map(Into::into);
+        }
+        for _ in 0..4 {
+            app.update();
+        }
+        let mut q = app
+            .world_mut()
+            .query::<(&TapTarget, &ComputedNode, &UiGlobalTransform)>();
+        q.iter(app.world())
+            .filter(|(t, n, _)| {
+                n.size().x > 0.5
+                    && ["row:", "step:", "choose:", "key:", "more:"]
+                        .iter()
+                        .any(|k| t.0.starts_with(k))
+            })
+            .map(|(t, n, g)| (t.0.clone(), Rect::from_center_size(g.translation, n.size())))
+            .collect()
+    }
+
+    /// The target a press at `at` hits: the smallest one there.
+    fn hit(t: &std::collections::BTreeMap<String, Rect>, at: Vec2) -> &str {
+        t.iter()
+            .filter(|(_, r)| r.contains(at))
+            .min_by(|a, b| {
+                a.1.size()
+                    .element_product()
+                    .total_cmp(&b.1.size().element_product())
+            })
+            .map_or("nothing", |(n, _)| n)
+    }
+
+    /// Row `i` of the designer showing `value`, a preview of it.
+    fn previewed(mut p: PickerView, i: usize, value: &str) -> PickerView {
+        p.focus = i;
+        p.rows[i].right = format!("{value}  (preview)");
+        p.rows[i].previewed = true;
+        p.subtitle = Some(HINT.into());
+        p
+    }
+
+    /// Two presses on one spot are two presses of one button: the preview's
+    /// √ and hint, a value that wraps, the scene's note and the rows a phone
+    /// has room for move nothing under the pointer. (The first version of
+    /// ‹ › put the √ where › had been: the second click on › chose the
+    /// value; the hint pushed the on-screen keys down between 7 and 7.)
+    #[test]
+    fn a_second_press_on_the_same_spot_hits_the_same_button() {
+        for (size, k) in [
+            (Vec2::new(1280.0, 800.0), 1.0),
+            (Vec2::new(1920.0, 1080.0), 1.0),
+            (Vec2::new(2560.0, 1440.0), 1.0),
+            (Vec2::new(390.0, 844.0), 0.75),
+            (Vec2::new(375.0, 667.0), 0.75),
+            (Vec2::new(844.0, 390.0), 0.75),
+        ] {
+            let note = Some("Race number 42 – on your back and both hips, seen by everyone.");
+            for i in 0..7 {
+                let mut app = panel_app(size, k);
+                // Shown as it opens; a row further down after *Down* (its
+                // page's last row in focus).
+                let mut open = designer_list(0, false);
+                let mut before = laid_out(&mut app, &open, None);
+                while !before.contains_key(&format!("row:{i}")) {
+                    assert!(before.contains_key("more:down"), "{size} {i}: {before:?}");
+                    let shown: Vec<usize> = (0..7)
+                        .filter(|r| before.contains_key(&format!("row:{r}")))
+                        .collect();
+                    open.focus = (shown[shown.len() - 1] + 1 + shown.len()).min(7) - 1;
+                    before = laid_out(&mut app, &open, None);
+                }
+                for dir in ["-", "+"] {
+                    let name = format!("step:{i}:{dir}");
+                    let at = before
+                        .get(&name)
+                        .unwrap_or_else(|| panic!("{size}: {name} in {before:?}"))
+                        .center();
+                    for value in ["43", "a sash across the chest, second colour"] {
+                        let after = laid_out(&mut app, &previewed(open.clone(), i, value), None);
+                        assert_eq!(
+                            hit(&after, at),
+                            name,
+                            "{size} {value}: {at} {after:?} before {before:?}"
+                        );
+                        assert_eq!(before[&name], after[&name], "{size} {name}");
+                        assert!(after.contains_key(&format!("choose:{i}")));
+                    }
+                    // Chosen: the note comes, the button stays.
+                    let mut saved = open.clone();
+                    saved.focus = i;
+                    let after = laid_out(&mut app, &saved, note);
+                    assert_eq!(before[&name], after[&name], "{size} {name} with the note");
+                }
+            }
+            // The on-screen keys, none typed yet and after the first digit.
+            let mut app = panel_app(size, k);
+            let keys = designer_list(5, true);
+            let before = laid_out(&mut app, &keys, None);
+            assert_eq!(before.keys().filter(|n| n.starts_with("key:")).count(), 13);
+            for (p, note) in [(previewed(keys.clone(), 5, "7"), None), (keys, note)] {
+                let after = laid_out(&mut app, &p, note);
+                for (name, r) in before.iter().filter(|(n, _)| n.starts_with("key:")) {
+                    assert_eq!(hit(&after, r.center()), name, "{size}");
+                    assert_eq!(*r, after[name], "{size} {name}");
+                }
+            }
         }
     }
 
@@ -5085,7 +5325,7 @@ mod tests {
     /// is reached with *Up* / *Down*, the focused row always shown.
     #[test]
     fn the_designers_rows_fit_the_panel_on_phones() {
-        let desk = list_room(&designer_list(0, false), Vec2::new(1280.0, 720.0), None);
+        let desk = list_room(&designer_list(0, false), Vec2::new(1280.0, 720.0), 0);
         assert_eq!(desk.rows, 0..7);
         for size in [
             Vec2::new(390.0, 844.0),
@@ -5093,12 +5333,17 @@ mod tests {
             Vec2::new(844.0, 390.0),
         ] {
             for focus in 0..7 {
-                let l = list_room(&designer_list(focus, false), size, None);
+                let l = list_room(&designer_list(focus, false), size, 0);
                 assert!(l.rows.contains(&focus), "{size:?} {focus}: {:?}", l.rows);
+                // A press on a row that is shown does not scroll the list.
+                for f in l.rows.clone() {
+                    let again = list_room(&designer_list(f, false), size, l.rows.start);
+                    assert_eq!(again.rows, l.rows, "{size:?} {f}");
+                }
                 assert!((2..7).contains(&l.rows.len()), "{size:?}: {:?}", l.rows);
             }
             // The keys take the other rows' place.
-            assert_eq!(list_room(&designer_list(5, true), size, None).rows, 5..6);
+            assert_eq!(list_room(&designer_list(5, true), size, 0).rows, 5..6);
         }
     }
 
@@ -5183,7 +5428,7 @@ mod tests {
             ("key:none", E::Key(NumberKey::None)),
             ("key:del", E::Key(NumberKey::Erase)),
             ("key:ok", E::Key(NumberKey::Ok)),
-            ("more:up", E::RowShow(1)),
+            ("more:up", E::RowShow(0)),
             ("more:down", E::RowShow(6)),
         ] {
             assert_eq!(press(&mut app, name, finger), vec![e], "{name}");

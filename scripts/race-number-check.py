@@ -155,10 +155,17 @@ def main():
 
             def press(name):
                 """A tap or a click in the middle of the target `name`."""
-                t = (state().get("targets") or {}).get(name)
-                if not t:
+                at = spot(name)
+                if not at:
                     return False
-                x, y = t[0] + t[2] / 2, t[1] + t[3] / 2
+                press_at(*at)
+                return True
+
+            def spot(name):
+                t = (state().get("targets") or {}).get(name)
+                return (t[0] + t[2] / 2, t[1] + t[3] / 2) if t else None
+
+            def press_at(x, y):
                 if touch:
                     # A finger: 120 ms on the glass, as on a phone.
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
@@ -173,7 +180,6 @@ def main():
                     frames(3)
                     pg.mouse.up()
                 frames(8)
-                return True
 
             def reveal(name):
                 """A phone's list shows the rows that fit: *Down* / *Up*."""
@@ -261,7 +267,30 @@ def main():
                 press(f"choose:{i}")
                 wait(lambda s: s["rider"].get("race_number") == 43)
                 check("✓ saves 43", saved() == 43, saved())
-                want = 43
+                # One spot pressed again and again, as a rider does: › runs
+                # on, a key types its digit twice – nothing moved away.
+                at = spot(f"step:{i}:+")
+                for _ in range(3):
+                    if at:
+                        press_at(*at)
+                check("› pressed three times on one spot previews 46",
+                      state().get("shown_number") == 46 and saved() == 43,
+                      f"shown {state().get('shown_number')} saved {saved()}")
+                shot("2b-stepped", f"{a.label}: › pressed three times on one spot ({a.input}): 46, a preview until √")
+                press(f"choose:{i}")
+                wait(lambda s: s["rider"].get("race_number") == 46)
+                press(f"row:{i}")
+                at = spot("key:7")
+                for _ in range(2):
+                    if at:
+                        press_at(*at)
+                check("7 pressed twice on one spot previews 77",
+                      state().get("shown_number") == 77 and saved() == 46,
+                      f"shown {state().get('shown_number')} saved {saved()}")
+                press("key:ok")
+                wait(lambda s: s["rider"].get("race_number") == 77)
+                check("OK saves 77", saved() == 77, saved())
+                want = 77
                 # Another field of the designer by the same buttons.
                 before = (state().get("rider") or {}).get("kit")
                 reveal("step:0:+")

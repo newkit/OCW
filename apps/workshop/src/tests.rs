@@ -473,6 +473,30 @@ fn a_rider_made_with_the_workshop_open_gets_a_race_number() {
     assert_eq!(race_number(&again), 58);
 }
 
+/// Signed in while the account's workshop is still on its way: no local
+/// starter garage is made for the rider (the "garage at once" is for a rider
+/// without an account), and the steps taken meanwhile wait for the account's.
+#[test]
+fn a_rider_waits_for_the_accounts_workshop_while_it_connects() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    run(&mut app, "riders.add \"Emil Rouleur\"");
+    run(&mut app, "riders.select \"Emil Rouleur\"");
+    frames(&mut app, 10);
+    let ws = app.world().resource::<WorkshopState>();
+    assert!(ws.connecting && !ws.wallet.is_account());
+    let name = ocw_ui::profiles::local_rider(app.world()).name;
+    assert_eq!(name, "Emil Rouleur");
+    assert!(ws.wallet.get(&name).is_none(), "a local garage was made");
+    resync(&mut app);
+    frames(&mut app, 5);
+    let ws = app.world().resource::<WorkshopState>();
+    assert!(ws.wallet.is_account() && ws.wallet.get(&name).is_some());
+}
+
 /// Signed in, the race number goes up with the account's rider and is not
 /// taken back by its answer.
 #[test]
