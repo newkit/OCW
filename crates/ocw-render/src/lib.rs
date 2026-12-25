@@ -399,11 +399,9 @@ pub struct FlightView {
     /// (spec §14 Phase 13D).
     pub velocity: [f64; 2],
     /// The inspection panel (I): position, latitude / longitude, tile,
-    /// local time; empty = hidden.
+    /// local time, what the middle of the view points at (named here only:
+    /// nothing marks the middle of the picture); empty = hidden.
     pub panel: Vec<String>,
-    /// The crosshair (shown with the panel) and what it points at, one
-    /// line per thing; `None` = hidden.
-    pub crosshair: Option<Vec<String>>,
     /// The touch controls of the flight are shown (the last input was a
     /// touch, spec §3.2.2).
     pub touch: bool,

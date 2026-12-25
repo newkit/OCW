@@ -341,7 +341,7 @@ fn foot(pkg: &WorldPackage, ground: &TileGround, x: f32, z: f32, on_road: bool) 
 }
 
 /// The width a gate spans without one in the package (m).
-pub const DEFAULT_SPAN_M: f32 = 3.0;
+pub const DEFAULT_SPAN_M: f32 = ocw_world::obstacles::GATE_SPAN_M as f32;
 
 /// The turn (`Quat::from_rotation_y`) of a point obstacle's model: model
 /// X across the way, model −Z along it (`angle`: the way's direction).
@@ -754,7 +754,13 @@ pub fn tile_obstacle_meshes_from(
     season: Option<&SeasonDay>,
     model_of: &dyn Fn(ObstacleKind) -> Arc<Model>,
 ) -> TileObstacleMeshes {
-    let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(&key)) else {
+    // No fence in a fence (decision 2026-12-24): the gates set in their
+    // lines, as the collisions take them.
+    let Some(t) = pkg
+        .obstacles
+        .as_ref()
+        .and_then(|o| ocw_world::obstacles::resolved_tile(o, key))
+    else {
         return TileObstacleMeshes::default();
     };
     let size = pkg.tile_size_m;
@@ -1731,6 +1737,108 @@ mod tests {
             (ys.0 + 0.1).abs() < 1e-4 && (ys.1 - 1.4).abs() < 1e-4,
             "{ys:?}"
         );
+    }
+
+    /// The user's picture (Vaduz below the castle, 2026-12-24: "the white
+    /// fence within the brown fence is misplaced"): a gate node of a wooden
+    /// fence that turns there, stored at the angle of the road beside it.
+    /// Drawn, no fence is left in the opening, the gate's posts stand at
+    /// the fence's cut ends, and what riders hit is what is drawn.
+    #[test]
+    fn a_gate_in_a_fence_is_drawn_in_its_opening_and_solid_there() {
+        use ocw_world::obstacles::{Shape, WorldObstacles};
+        let key = TileKey { x: 0, z: 0 };
+        let mut pkg = package();
+        pkg.obstacles = Some(Obstacles {
+            tree_side: 125,
+            tiles: BTreeMap::from([(
+                key,
+                TileObstacles {
+                    points: vec![PointObstacle {
+                        kind: ObstacleKind::Gate,
+                        flags: 0,
+                        pos: [500.0, 500.0],
+                        angle: 0.5,
+                        width_m: 0.0,
+                        height_m: 1.2,
+                    }],
+                    lines: vec![LineObstacle {
+                        kind: ObstacleKind::Fence,
+                        flags: 0,
+                        height_m: 1.4,
+                        points: vec![[450.0, 500.0], [500.0, 500.0], [540.0, 530.0]],
+                    }],
+                    trees: Vec::new(),
+                },
+            )]),
+        });
+        let ground = TileGround::new(&pkg, key, None);
+        let m = tile_obstacle_meshes(&pkg, key, None, &ground, None);
+        // The fence is of wood, the gate's file of zinc.
+        let wood = ocw_world::looks::wall_look::surface_code(
+            ocw_world::looks::bridge_look::Finish::Layer(
+                ocw_world::looks::house_style::Layer::Timber,
+            ),
+            ocw_world::looks::bridge_look::BEAM,
+        );
+        let (mut fence, mut gate) = (Vec::new(), Vec::new());
+        for c in &m.chunks {
+            for (p, code) in c.mesh.positions.iter().zip(&c.mesh.uvs_b) {
+                let q = [p[0] + c.origin[0], p[2] + c.origin[2]];
+                if code[0] as u16 == wood {
+                    &mut fence
+                } else {
+                    &mut gate
+                }
+                .push(q);
+            }
+        }
+        let far = |v: &[[f32; 2]], p: [f32; 2]| {
+            v.iter()
+                .map(|q| (q[0] - p[0]).hypot(q[1] - p[1]))
+                .fold(f32::MAX, f32::min)
+        };
+        // The gate is 3 m from post to post, a post at each cut end.
+        let a = [498.42, 500.0];
+        let b = [500.0 + 1.58 * 0.8, 500.0 + 1.58 * 0.6];
+        assert!((far(&fence, [500.0, 500.0]) - 1.53).abs() < 0.06);
+        for foot in [a, b] {
+            assert!(far(&fence, foot) < 0.08, "{foot:?}");
+            assert!(far(&gate, foot) < 0.1, "{foot:?}");
+        }
+        // Its bars run between them, not at the road's angle.
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        for q in &gate {
+            let off = ((q[0] - a[0]) * dz - (q[1] - a[1]) * dx) / dx.hypot(dz);
+            assert!(off.abs() < 0.1, "{q:?} stands {off} m off the gate");
+        }
+        // The solid shapes: as drawn.
+        let index = WorldObstacles::from_package(&pkg)
+            .unwrap()
+            .tile_index_with(key, ocw_sim::collide::props_shapes())
+            .unwrap();
+        let mut bars = 0;
+        for s in index.solids() {
+            match (s.kind, s.shape) {
+                (ObstacleKind::Fence, Shape::Segment { a: p, b: q, .. }) => {
+                    for e in [p, q] {
+                        let e = [e[0] as f32, e[1] as f32];
+                        assert!(far(&fence, e) < 0.08, "{e:?}");
+                        assert!((e[0] - 500.0).hypot(e[1] - 500.0) > 1.5);
+                    }
+                }
+                (ObstacleKind::Gate, Shape::Segment { a: p, b: q, .. }) => {
+                    bars += 1;
+                    let l = (p[0] - q[0]).hypot(p[1] - q[1]);
+                    assert!((l - 3.0).abs() < 0.1, "{l}");
+                    for e in [p, q] {
+                        assert!(far(&[a, b], [e[0] as f32, e[1] as f32]) < 0.08);
+                    }
+                }
+                s => panic!("{s:?}"),
+            }
+        }
+        assert_eq!(bars, 1);
     }
 
     #[test]

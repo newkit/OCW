@@ -276,6 +276,10 @@ pub struct KitColours {
     pub shoes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gloves: Option<String>,
+    /// The race number (0: none), for a rider without a profile, who has
+    /// nowhere else to keep it; `None`: from before it was kept here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_number: Option<u16>,
 }
 
 impl KitColours {
@@ -287,6 +291,7 @@ impl KitColours {
             socks: s(d.socks),
             shoes: s(d.shoes),
             gloves: s(d.gloves),
+            race_number: Some(d.number),
         }
     }
 

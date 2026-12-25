@@ -180,6 +180,17 @@ pub fn here(world: &World) -> Option<(f64, f64)> {
         .filter(|p| p.0.is_finite() && p.1.is_finite())
 }
 
+/// The server's rooms with where the rider is now.
+fn rooms_now(
+    world: &World,
+    rooms: &ocw_client::menu::rooms::RoomsNow,
+) -> ocw_client::menu::rooms::RoomsNow {
+    ocw_client::menu::rooms::RoomsNow {
+        here: here(world),
+        ..rooms.clone()
+    }
+}
+
 /// The places files are asked for while the pages are open (and while
 /// typing): every listed square's, the nearest first.
 fn ask_files(world: &mut World, mut last: Local<Option<(u64, usize)>>) {
@@ -298,9 +309,8 @@ pub fn info(world: &World) -> PlacesInfo {
     let units = crate::settings::units(world);
     let mut about = about;
     about.units = units;
-    let mut rooms = world
-        .get_resource::<StreamedWorldsMenu>()
-        .map(|m| m.0.rooms.clone())
+    let mut rooms = menu
+        .map(|m| rooms_now(world, &m.0.rooms))
         .unwrap_or_default();
     rooms.units = units;
     PlacesInfo {
@@ -375,7 +385,7 @@ pub fn where_rows(world: &World) -> Vec<Row> {
         .and_then(|m| {
             m.0.pick
                 .as_ref()
-                .map(|p| ocw_client::menu::streamed::pick_rows(p, &m.0.rooms))
+                .map(|p| ocw_client::menu::streamed::pick_rows(p, &rooms_now(world, &m.0.rooms)))
         })
         .unwrap_or_default();
     out.extend(places::where_rows(&info(world)));

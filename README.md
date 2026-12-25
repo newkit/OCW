@@ -801,7 +801,7 @@ keys are the desktop's (see [Controls](#controls)): ↑ / ↓ faster / slower,
 ← / → bank, **+ / −** climb and descend – matched by the character the key
 types (the browser's `KeyboardEvent.key`), so they work on a German or any
 other layout – Shift boost, Ctrl precise, the wheel the speed, **C** first
-person, **I** the inspection (panel and crosshair), **P** a pin
+person, **I** the inspection panel, **B** a pin
 (`god.pins` lists them), **L** looks ahead again. Gamepads fly as on the
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
@@ -810,10 +810,13 @@ The mouse looks around in the browser's **Pointer Lock**: the page asks for
 it when the flight starts (the key or click that started it is the user
 gesture the browser wants). **Esc** ends the lock (the browser does that
 itself), the next Esc opens the menu, a click locks the pointer again. If
-the browser refuses the lock, hold the left button to look. While flying,
+the browser refuses the lock, two fingers on a touchpad, the keys A / D and
+F / X or the left button held still look around (a line says so once). A
+pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
+Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
 server's rules apply as on the desktop: by default only the host flies.
-The settings (*Settings → Controls → Touch and unicorn*: invert Y, plane or hover; *Display*:
+The settings (*Settings → Controls → Touch and unicorn*: invert Y, plane or hover, the touchpad's look; *Display*:
 the rainbow trail) and the `god …` console commands are the desktop's.
 
 #### Touch steering in the browser
@@ -1425,7 +1428,8 @@ the defaults are saved (`[settings.keys]` and `[settings.pad]` of `ocw.toml`;
 the browser keeps them with its other settings), and every change applies at
 once. The menu reads its own keys, so no mapping can lock you out of it.
 Unicorn mode's flight keys (cursor keys, + / −, L) stay fixed – W A S D
-never fly. *Pad Confirm button* swaps the menu's Confirm and Back on a pad
+never fly; A / D and F / X look around there, unless you bind one to an
+action that also works in flight. *Pad Confirm button* swaps the menu's Confirm and Back on a pad
 (east: the Nintendo layout). From the console:
 
 ```text
@@ -1468,14 +1472,26 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click captures it again) | mouse | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
-| Base speed ×0.25 … ×8 (in the HUD) | mouse wheel | |
+| Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
 | First-person view from the unicorn's head | C | |
-| Inspection panel and crosshair on / off | I | |
-| Put a pin where the crosshair points (kept for the ride; `god.pins` lists them) | P | |
+| Inspection panel on / off | I | |
+| Put a pin where the middle of the view points (kept for the ride; `god.pins` lists them) | B | |
 | Navi: next screen (hidden after the last); the map's zoom | N; Z | LB tapped; D-pad down |
+
+**With a touchpad:** two fingers turn the view the way the mouse does (right
+turns right, up looks up, *Invert Y* counts). Most systems switch the
+touchpad off while a key is held, so look with A / D and F / X under the left
+hand while the right one flies with the arrows. *Settings → Controls → Touch
+and unicorn → Unicorn mode*: *Touchpad look* `auto` tells a touchpad from a
+mouse wheel by its small steps; set it `on` if your touchpad changes the
+speed instead of looking, `off` if a mouse wheel turns the view (some mice
+in a browser on a Mac, high-resolution wheels on Linux, on Windows and in
+browsers); *Touchpad:
+reverse* if the view turns the wrong way (a system with natural scrolling
+off).
 
 The **navigation map** stays on in flight: north-up, centred on the unicorn
 (its arrow points where it flies), zoomed out by the flight's speed and its
@@ -1489,12 +1505,11 @@ buttons at the right edge (shown for 8 s after a touch) climb and descend.
 
 **Inspection** (I, on by default): a panel top right with the altitude,
 speed, speed factor, heading, the position in package metres, latitude /
-longitude, the tile and the local time of the place; a crosshair in the
-middle names what it points at – the road (name, OSM way, class, surface,
+longitude, the tile and the local time of the place, and what the middle of
+the view points at (nothing is drawn there) – the road (name, OSM way, class, surface,
 width, bridge / tunnel, gradient in the looking direction), a building (its
 use, levels, roof shape and height), water, the land-use area and the
-elevation. B puts a magenta pin there (it was P until P became the photo
-key, which works in flight too); `god.pins` lists the pins with their
+elevation. B puts a magenta pin there; `god.pins` lists the pins with their
 coordinates and a `--start X,Z` to copy for a free ride from that spot.
 
 The speed grows with the height above the ground (20 m/s close to it, 400 m/s
@@ -1665,7 +1680,10 @@ kit go to the server when the workshop closes and to everyone once per change.
 **The jersey designer (Phase 8 T6).** Two more slots of the character corner:
 *Jersey designer* (torso) and *Kit colours* (legs). ↑ / ↓ pick a field, ← / →
 change it on a draft shown live on the rider and in the mirror, Enter applies
-it, Back discards it – **all free**. The jersey: the pattern (our own: plain,
+it, Back discards it – **all free**. With the mouse or a finger: ‹ › on the
+row change it, √ applies it. The race number is typed (digits, Backspace,
+Delete for none), pressed on the keys that a click or tap on its row opens,
+or run through with ← / → held. The jersey: the pattern (our own: plain,
 chest band, sash, stripes, chevrons, gradient), the first, second (*auto*:
 white on dark jerseys, black on light ones) and an optional third colour, a
 race number 1–999 (a paper bib on the back, paper plates on both hips that
@@ -3326,6 +3344,8 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `controls.autodrive` | on / off (on): autodrive at the start of a ride | next start |
 | `controls.invert_y` | on / off (off): god mode – moving the mouse up looks down | at once |
 | `controls.god_flight` | plane / hover (plane): god mode flies like a plane (always forward; ↑ ↓ throttle, ← → bank) or hovers (arrows move relative to the view, the mouse turns) | at once |
+| `controls.touchpad_look` | auto / on / off (auto): unicorn mode – two fingers on a touchpad turn the view and a wheel changes the speed; on: every scrolling turns the view; off: every scrolling changes the speed | at once |
+| `controls.touchpad_reverse` | on / off (off): unicorn mode – the touchpad's look the other way round (natural scrolling off) | at once |
 | `trainer.difficulty` | 0 to 100 (50): % of the road gradient in SIM mode | at once |
 | `trainer.virtual_power` | 0 to 2000 W (200): the virtual trainer at the start (`--power`) | next start |
 | `display.hud` | on / off (on) | at once |
@@ -3819,10 +3839,12 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.view flight\|first` | The flight camera behind the unicorn, or first-person from its head (C) |
 | `god.pose X Z HEIGHT [YAW] [PITCH]` | Dev: move the unicorn to local X,Z metres, HEIGHT above the ground, heading YAW degrees (0 = north, 90 = east), PITCH up |
 | `god.cruise FORWARD [CLIMB] [TURN]` | Dev: fly by itself (−1 … 1, turn in deg/s, positive = left; `god.cruise 0` stops) – scenes and videos |
-| `god.inspect [on\|off]` | The inspection panel and the crosshair (I); without an argument: what the crosshair points at |
-| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (B); list the pins with coordinates and `--start X,Z`, or remove them |
+| `god.inspect [on\|off]` | The inspection panel (I); without an argument: what the middle of the view points at |
+| `god.pin`, `god.pins [list\|clear]` | Put a pin where the middle of the view points (B); list the pins with coordinates and `--start X,Z`, or remove them |
 | `ride.riders` | The riders of the ride and who of them flies in god mode |
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
+| `god.touchpad [auto\|on\|off]`, `god.touchpad_reverse on\|off` | Two fingers on a touchpad turn the unicorn's view (settings `controls.touchpad_look`, `controls.touchpad_reverse`) |
+| `god.scroll X Y [SECONDS]` | Dev: scroll with two fingers as a touchpad does (pixels per second) – scenes and videos |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
 | `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |

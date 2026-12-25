@@ -33,10 +33,13 @@
 //! Buildings (`BLDG` footprints), bridge railings (`BRDG`) and tunnel walls
 //! (the road graph's tunnel edges) are not repeated in it: [`WorldObstacles`]
 //! takes them from their own sections, so also packages without `OBST`
-//! have them. [`WorldObstacles::tile_index`] builds the spatial index of a
+//! have them. A tile's points and lines are taken with no barrier in
+//! another one ([`resolved_tile`], decision 2026-12-24: a gate opens the
+//! line it stands in), drawn and solid the same. [`WorldObstacles::tile_index`] builds the spatial index of a
 //! tile (8 m cells) on demand; the session keeps the tiles near riders in
 //! wild mode (`ocw-sim`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::bridges::{Bridges, PARAPET_T_M, Railing};
@@ -45,8 +48,13 @@ use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey, WorldPackage};
 
 mod details;
+mod openings;
 mod streamed;
 pub use details::StreamedDetails;
+pub use openings::{
+    CYCLE_SPAN_M, GATE_SPAN_M, IN_LINE, InBarrier, OpenStats, as_read, barriers_in_barriers,
+    gate_feet, open_barriers, resolved_tile, split_far_lines,
+};
 pub use streamed::{Pole, StreamedLamps};
 
 /// Section tag.
@@ -363,7 +371,8 @@ pub struct PointObstacle {
     pub pos: [f32; 2],
     /// Direction of the way it is on (rad, modulo π; 0 = +x).
     pub angle: f32,
-    /// Width it spans (a gate across a road, m; 0 = its own size).
+    /// Width it spans (a gate across a road or set in its line, m; 0 = its
+    /// own size).
     pub width_m: f32,
     pub height_m: f32,
 }
@@ -825,6 +834,14 @@ impl WorldObstacles {
     }
 
     fn base(pkg: &WorldPackage) -> Self {
+        Self::base_with(pkg, resolved_tile)
+    }
+
+    /// [`Self::base`] with each tile's obstacles from `tile`.
+    fn base_with(
+        pkg: &WorldPackage,
+        tile: impl Fn(&Obstacles, TileKey) -> Option<Cow<'_, TileObstacles>>,
+    ) -> Self {
         let mut w = Self {
             tile_size_m: pkg.tile_size_m,
             tree_side: crate::trees::cells_per_side(pkg.tile_size_m),
@@ -835,11 +852,12 @@ impl WorldObstacles {
         if let Some(o) = &pkg.obstacles {
             w.tree_side = usize::from(o.tree_side);
             let mut n = 0usize;
-            for (key, t) in &o.tiles {
-                let src = w.tiles.entry(*key).or_default();
-                src.points
-                    .extend(t.points.iter().filter(|p| p.solid()).copied());
-                src.trees = t.trees.clone();
+            for key in o.tiles.keys() {
+                let Some(t) = tile(o, *key) else { continue };
+                for p in t.points.iter().filter(|p| p.solid()) {
+                    w.add_point(*key, *p);
+                }
+                w.tiles.entry(*key).or_default().trees = t.trees.clone();
                 for l in &t.lines {
                     n += 1;
                     if l.kind.solid() {
@@ -947,6 +965,30 @@ impl WorldObstacles {
     /// come into it or go (a cached index of another version is stale).
     pub fn tile_version(&self, key: TileKey) -> u64 {
         self.streamed.version(key) + self.details.version(key)
+    }
+
+    /// Adds a solid point to its tile, a gate set in its line to every
+    /// tile its bars reach (its id is the same in each, [`gate_id`]).
+    fn add_point(&mut self, key: TileKey, p: PointObstacle) {
+        self.tiles.entry(key).or_default().points.push(p);
+        if p.flags & IN_LINE == 0 {
+            return;
+        }
+        let r = f64::from(p.width_m) / 2.0 + 0.5;
+        let at = [f64::from(p.pos[0]), f64::from(p.pos[1])];
+        let size = f64::from(self.tile_size_m);
+        let (lo, hi) = (
+            TileKey::containing([at[0] - r, at[1] - r], size),
+            TileKey::containing([at[0] + r, at[1] + r], size),
+        );
+        for x in lo.x..=hi.x {
+            for z in lo.z..=hi.z {
+                let k = TileKey { x, z };
+                if k != key {
+                    self.tiles.entry(k).or_default().points.push(p);
+                }
+            }
+        }
     }
 
     /// Adds the segments of a line to every tile they reach.
@@ -1216,6 +1258,13 @@ fn source_bytes(t: &TileSource) -> usize {
         + std::mem::size_of::<TileSource>()
 }
 
+/// The id of a gate set in its line, from where it stands (to a
+/// centimetre; three bits left for its parts): the same from every tile.
+fn gate_id(p: &PointObstacle) -> u64 {
+    let cm = |v: f32| (f64::from(v) * 100.0).round() as i64 as u64 & 0x3FF_FFFF;
+    12 << 56 | (cm(p.pos[0]) << 26 | cm(p.pos[1])) << 3
+}
+
 /// The point obstacles of `src` as solids.
 fn push_points(
     src: &TileSource,
@@ -1237,12 +1286,35 @@ fn push_points(
             None => (p.kind, shapes.parts(p.kind)),
         };
         let yaw = yaw_of_angle(f64::from(p.angle));
-        for sp in parts {
+        let set = (p.flags & IN_LINE != 0).then(|| gate_id(p));
+        // A gate that closes its line is solid from post to post, as the
+        // line it opened was (its file has the posts only).
+        if let Some(id) = set
+            && matches!(p.kind, ObstacleKind::Gate | ObstacleKind::LiftGate)
+            && let Some([a, b]) = gate_feet(p)
+        {
+            solids.push(Solid {
+                shape: Shape::Segment {
+                    a,
+                    b,
+                    half: ObstacleKind::Fence.half_thickness_m(),
+                },
+                kind,
+                y: None,
+                id,
+            });
+            *part += 1;
+            continue;
+        }
+        for (k, sp) in parts.into_iter().enumerate() {
             solids.push(Solid {
                 shape: sp.shape(c, yaw),
                 kind,
                 y: None,
-                id: 5 << 56 | tile_id | *part,
+                id: match set {
+                    Some(id) => id | (k as u64 & 7),
+                    None => 5 << 56 | tile_id | *part,
+                },
             });
             *part += 1;
         }

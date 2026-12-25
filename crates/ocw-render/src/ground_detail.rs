@@ -216,6 +216,19 @@ impl Kind {
         }
     }
 
+    /// How far a bit of `size` that stands up reaches from its middle (m;
+    /// 0: it lies flat, too low to be in a road's way).
+    pub(crate) fn reach(self, size: f32) -> f32 {
+        match self {
+            Kind::Rock => size * 1.12,
+            Kind::Shrub => size * 1.05,
+            Kind::Fern => size * 1.2,
+            Kind::Tuft => size * 0.68 + 0.05,
+            Kind::Stalks => size * 0.23 + 0.05,
+            _ => 0.0,
+        }
+    }
+
     /// Size range (m: the radius of stones and patches, the height of
     /// plants, the length of twigs and leaves).
     pub(crate) fn size(self) -> (f32, f32) {
@@ -773,13 +786,30 @@ pub struct Params {
     /// [`crate::ground_plants::GroundPlantMaterial`]: in the trees' material
     /// an alpha below 1 is a see-through crown.
     pub marked: bool,
+    /// Only what stands up ([`Kind::reach`]): for the check of the roads'
+    /// clear profile.
+    pub standing: bool,
 }
+
+/// What stands up keeps this far off a road beyond its own reach (m): in a
+/// bend and at an end the road is drawn a little wider than its line's
+/// half width.
+const ROAD_SLACK_M: f64 = 0.15;
+/// … and off a road up to this far under its ground (m): the headroom in a
+/// tunnel and a big rock's own height.
+const ROAD_UNDER_M: f64 = 6.0;
 
 impl Params {
     pub const FULL: Params = Params {
         density: 1.0,
         snow: false,
         marked: false,
+        standing: false,
+    };
+    /// All that stands up.
+    pub const STANDING: Params = Params {
+        standing: true,
+        ..Self::FULL
     };
 }
 
@@ -958,7 +988,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                     let fx = SeasonFx::of(ctx.season, alt);
                     let m = mix(&place, &fx);
                     for kind in Kind::ALL {
-                        if p.snow && kind.small() {
+                        if (p.snow && kind.small()) || (p.standing && kind.reach(1.0) == 0.0) {
                             continue;
                         }
                         if kind == Kind::Gravel && narrow {
@@ -1056,6 +1086,25 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                     };
                                 (y, normal)
                             };
+                            // Nor does what stands up reach over any road at
+                            // the height of its own ground: the verge of an
+                            // upper road runs down to the road beside it
+                            // (spec 4.8.6 *Rule: nothing obstructs the road*).
+                            let over = f64::from(kind.reach(size)) + ROAD_SLACK_M;
+                            if kind.reach(size) > 0.0
+                                && ctx.roads.is_some_and(|r| {
+                                    r.carriageway_hit(
+                                        [x, z],
+                                        over,
+                                        y - ROAD_UNDER_M,
+                                        y + 1.0,
+                                        &|_| false,
+                                    )
+                                    .is_some()
+                                })
+                            {
+                                continue;
+                            }
                             let mut ring = [[0.0f32; 3]; RING];
                             let mut y = y;
                             if kind.patch() {
@@ -1126,7 +1175,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                     // Q5): across this side's half of the carriageway,
                     // mostly near the edge, never in the wheel tracks or
                     // a lane's middle; not in junctions.
-                    if narrow {
+                    if narrow || p.standing {
                         continue;
                     }
                     let leaves = road_leaves(pkg, mx, mz, alt, &fx);
@@ -1654,7 +1703,7 @@ pub fn tile_detail(
         solid: solid.clone(),
         season,
         chunks,
-        roads: Some(Arc::new(ocw_world::road_clear::RoadSpace::for_tile(
+        roads: Some(Arc::new(ocw_world::road_clear::RoadSpace::for_detail(
             pkg, key,
         ))),
     }
@@ -1803,6 +1852,7 @@ impl BuildKey {
             density: self.density,
             snow: self.snow,
             marked: self.plants,
+            ..Params::FULL
         }
     }
 }

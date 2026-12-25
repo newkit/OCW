@@ -434,6 +434,7 @@ function card(m, now) {
   let html = `<div class="card${off}">${head}<div class="sub">online · up ${dur(m.uptime)} · polled ${dur(now - m.polled_at)} ago (${m.poll_ms} ms)</div>${ctl}`;
   html += batteryBlock(m.battery, now);
   html += `<div class="meters">${meters.join("")}</div>`;
+  for (const n of m.memory_notes || []) html += `<div class="line"><span class="badge warn" title="new jobs wait while the machine is short of memory">memory</span> ${esc(n)}</div>`;
   const c = m.counters;
   if (c) html += `<div class="line"><span class="k">Processor queue</span>${c.ok && m.proc_queue != null ? esc(m.proc_queue.toFixed(0)) : `<span class="muted">${esc(c.hint)}</span>`}</div>`;
   const q = m.queue;
@@ -478,7 +479,7 @@ function card(m, now) {
     html += `<table class="queue"><thead><tr><th>#</th><th>Checkout / command</th><th class="n">Waiting</th><th class="n">Since</th></tr></thead><tbody>`;
     queued.forEach((w, i) => {
       const since = w.since ? new Date(w.since * 1000).toLocaleTimeString() : "?";
-      const why = w.hold === "merge" ? ` <span class="badge warn" title="a long job does not start while a merge check runs on this machine">waits for the merge check</span>` : w.kind === "merge" ? ` <span class="badge">merge check</span>` : "";
+      const why = w.hold === "merge" ? ` <span class="badge warn" title="a long job does not start while a merge check runs on this machine">waits for the merge check</span>` : w.hold === "memory" ? ` <span class="badge warn" title="the machine is short of memory: the job starts when there is room">waits for memory</span> <span class="muted">${esc(w.why || "")}</span>` : w.kind === "merge" ? ` <span class="badge">merge check</span>` : "";
       html += `<tr><td class="n">${i + 1}</td><td><b>${esc(w.checkout)}</b>${modelHtml(w)}${why}${w.command ? "" : ` <span class="muted">(no marker)</span>`}${descHtml(w)}${w.command ? `<div class="cmd">${esc(w.command)}</div>` : ""}</td>` +
               `<td class="n">${dur(w.elapsed)}</td><td class="n">${esc(since)}</td></tr>`;
     });

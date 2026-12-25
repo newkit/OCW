@@ -15,15 +15,48 @@ use ocw_world::lod::LodName;
 use ocw_world::lod::index::LodIndex;
 use ocw_worldstore::farview::{FarViewPlan, base_of};
 
+/// Why a file did not come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchFail {
+    pub why: String,
+    /// The file is not there (a 404): asking again does not help.
+    pub missing: bool,
+}
+
+impl FetchFail {
+    /// The answer to `url` was the HTTP status `status`.
+    pub fn status(url: &str, status: u16) -> Self {
+        Self {
+            why: format!("{url}: HTTP {status}"),
+            missing: ocw_worldstore::retry::is_final(status),
+        }
+    }
+}
+
+impl From<String> for FetchFail {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            missing: false,
+        }
+    }
+}
+
+impl std::fmt::Display for FetchFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// Answered fetches: key and bytes (or why not).
-pub type Answers = Vec<(String, Result<Vec<u8>, String>)>;
+pub type Answers = Vec<(String, Result<Vec<u8>, FetchFail>)>;
 
 /// Fetches go here when they are answered.
 #[derive(Clone, Default)]
 pub struct Inbox(Arc<Mutex<Answers>>);
 
 impl Inbox {
-    pub fn put(&self, key: String, r: Result<Vec<u8>, String>) {
+    pub fn put(&self, key: String, r: Result<Vec<u8>, FetchFail>) {
         if let Ok(mut v) = self.0.lock() {
             v.push((key, r));
         }
@@ -354,7 +387,7 @@ impl FarViewLoader {
     /// A super-square or square manifest of the earth came (by its path).
     /// One that does not match its hash is left out (its tiles are not
     /// drawn); one the network failed is asked for again later.
-    fn earth_came(&mut self, path: &str, r: Result<Vec<u8>, String>) {
+    fn earth_came(&mut self, path: &str, r: Result<Vec<u8>, FetchFail>) {
         let Some(e) = self.earth.as_mut() else {
             return;
         };
@@ -421,12 +454,12 @@ impl FarViewLoader {
     }
 
     /// An index answer (`key` one of the index keys).
-    fn index_came(&mut self, key: &str, r: Result<Vec<u8>, String>) {
+    fn index_came(&mut self, key: &str, r: Result<Vec<u8>, FetchFail>) {
         let bytes = match r {
             Ok(b) => b,
             Err(e) => {
                 self.root = None;
-                return self.failed(e);
+                return self.failed(e.why);
             }
         };
         if let Some(i) = key.strip_prefix(MANIFEST_KEY) {
@@ -502,14 +535,24 @@ impl FarViewLoader {
         self.plan.as_ref().map(|p| &p.index)
     }
 
+    /// The folder the index's tile paths are relative to, as the ride's
+    /// far view resolves them (the earth folder for an earth root or one of
+    /// its `versions/`, the version's folder for a grid's root or
+    /// `latest`), once the index came. Never worked out from the index URL
+    /// a second time.
+    pub fn base(&self) -> Option<&str> {
+        self.plan.as_ref().map(|p| p.base.as_str())
+    }
+
     /// The app's fetcher.
     pub fn fetch(&self) -> &dyn LodFetch {
         &*self.fetch
     }
 
     /// One step: answers in, then the tiles around `at` (lat, lon) asked
-    /// for; tiles are put into / dropped from `view`.
-    pub fn step(&mut self, at: Option<(f64, f64)>, view: &mut FarView) {
+    /// for; tiles are put into / dropped from `view`. `now_s`: a clock that
+    /// only goes forward (s), for the pauses after failed fetches.
+    pub fn step(&mut self, at: Option<(f64, f64)>, now_s: f64, view: &mut FarView) {
         if !self.asked_index {
             self.asked_index = true;
             self.fetch
@@ -538,7 +581,7 @@ impl FarViewLoader {
                 },
                 Err(e) => {
                     debug!("far view: {key}: {e}");
-                    plan.fetch_failed(name);
+                    plan.fetch_failed(name, &e.why, e.missing, now_s);
                 }
             }
         }
@@ -548,7 +591,7 @@ impl FarViewLoader {
         let (Some(plan), Some((lat, lon))) = (self.plan.as_mut(), at) else {
             return;
         };
-        let step = plan.update(lat, lon, IN_FLIGHT.saturating_sub(self.in_flight));
+        let step = plan.update(lat, lon, now_s, IN_FLIGHT.saturating_sub(self.in_flight));
         for n in &step.evict {
             view.remove(n);
         }
@@ -585,6 +628,7 @@ pub fn drive_far_view(
     view: Option<Res<ocw_render::RideView>>,
     far_view: Option<ResMut<FarView>>,
     reach: Option<Res<FarFetchReach>>,
+    time: Res<Time<Real>>,
     mut commands: Commands,
 ) {
     let Some(mut loader) = loader else {
@@ -604,7 +648,7 @@ pub fn drive_far_view(
         }),
         _ => None,
     };
-    loader.step(at, &mut far_view);
+    loader.step(at, time.elapsed_secs_f64(), &mut far_view);
 }
 
 /// Files and HTTP(S) on a thread per request (the desktop, the tools).
@@ -628,9 +672,10 @@ impl LodFetch for NativeFetch {
                 let small = url.ends_with(".json") || url.ends_with("/latest");
                 let got = ocw_worldstore::fetch::transport_for(&url)
                     .get(&url, 0)
+                    .map_err(FetchFail::from)
                     .and_then(|mut resp| {
                         if resp.status != 200 {
-                            return Err(format!("{url}: HTTP {}", resp.status));
+                            return Err(FetchFail::status(&url, resp.status));
                         }
                         let mut b = Vec::new();
                         std::io::Read::read_to_end(&mut resp.body, &mut b)
@@ -648,7 +693,10 @@ impl LodFetch for NativeFetch {
                     (r, _) => r,
                 }
             } else {
-                std::fs::read(&url).map_err(|e| format!("{url}: {e}"))
+                std::fs::read(&url).map_err(|e| FetchFail {
+                    why: format!("{url}: {e}"),
+                    missing: e.kind() == std::io::ErrorKind::NotFound,
+                })
             };
             inbox.put(key, r);
         });
@@ -767,7 +815,7 @@ pub fn index_beside(world: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ocw_world::geo::UtmZone;
     use ocw_world::lod::index::LodEntry;
@@ -779,7 +827,11 @@ mod tests {
 
     impl LodFetch for Mem {
         fn request(&self, key: String, url: String, inbox: Inbox) {
-            let r = self.0.get(&url).cloned().ok_or_else(|| "404".to_string());
+            let r = self
+                .0
+                .get(&url)
+                .cloned()
+                .ok_or_else(|| FetchFail::status(&url, 404));
             inbox.put(key, r);
         }
     }
@@ -816,7 +868,7 @@ mod tests {
         assert_eq!(loader.index_url, "data/grid/lod.json");
         let mut view = FarView::default();
         for _ in 0..200 {
-            loader.step(Some((47.1, 9.5)), &mut view);
+            loader.step(Some((47.1, 9.5)), 0.0, &mut view);
         }
         let (w, h, p, f) = loader.plan().unwrap().counts();
         assert_eq!((h, p, f), (w, 0, 0));
@@ -843,14 +895,18 @@ mod tests {
         );
     }
 
-    /// Spec 4.7.5 *E4e – built*: an earth ride has its far view. The index
-    /// is the earth root the ride opens (`root.json` or a pinned
-    /// `versions/<v>.json`, with its start), the tiles come from the square
-    /// manifests around the rider by content; a second region 300 km away
-    /// is read when the rider comes near, and a damaged square leaves only
-    /// its own tiles out.
-    #[test]
-    fn an_earth_ride_has_the_far_view_of_the_land_around_it() {
+    /// A made-up earth in memory, laid out as on the files site: the root
+    /// and its `versions/`, the lists and the tiles by content in
+    /// `objects/`, under `site/earth/`.
+    pub(crate) struct EarthSite {
+        pub files: HashMap<String, Vec<u8>>,
+        pub version: String,
+        pub params: ocw_worldstore::stream::grid::IndexParams,
+        /// The middles of its two regions (lat, lon).
+        pub places: [(f64, f64); 2],
+    }
+
+    pub(crate) fn earth_site() -> EarthSite {
         use ocw_world::grid::earth::{self, RegionSquares, object_path};
         use ocw_world::manifest::{RootKeyPair, SigningKeyPair, TrustStore, UnsignedPolicy};
         const NOW: i64 = 1_800_000_000;
@@ -930,6 +986,28 @@ mod tests {
             now_unix_s: NOW,
             policy: UnsignedPolicy::Refuse,
         };
+        EarthSite {
+            files,
+            version,
+            params,
+            places,
+        }
+    }
+
+    /// Spec 4.7.5 *E4e – built*: an earth ride has its far view. The index
+    /// is the earth root the ride opens (`root.json` or a pinned
+    /// `versions/<v>.json`, with its start), the tiles come from the square
+    /// manifests around the rider by content; a second region 300 km away
+    /// is read when the rider comes near, and a damaged square leaves only
+    /// its own tiles out.
+    #[test]
+    fn an_earth_ride_has_the_far_view_of_the_land_around_it() {
+        let EarthSite {
+            files,
+            version,
+            params,
+            places,
+        } = earth_site();
         let run = |spec: &str, files: &HashMap<String, Vec<u8>>, to: (f64, f64)| {
             let mut loader = FarViewLoader::new(index_beside(spec), Box::new(Mem(files.clone())))
                 .with_params(params.clone());
@@ -937,7 +1015,7 @@ mod tests {
             let mut view = FarView::default();
             for at in [places[0], to] {
                 for _ in 0..100 {
-                    loader.step(Some(at), &mut view);
+                    loader.step(Some(at), 0.0, &mut view);
                 }
             }
             (loader, view)
@@ -1029,7 +1107,7 @@ mod tests {
             let mut loader = FarViewLoader::new(index, Box::new(Mem(files.clone()))).with_params(p);
             let mut view = FarView::default();
             for _ in 0..100 {
-                loader.step(Some((47.1, 9.5)), &mut view);
+                loader.step(Some((47.1, 9.5)), 0.0, &mut view);
             }
             (loader, view)
         };

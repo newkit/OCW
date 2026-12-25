@@ -42,6 +42,14 @@ pub(crate) fn app() -> App {
 
 /// The app with `riding` as the riding rider.
 fn app_with(riding: ocw_client::riders::Rider) -> App {
+    app_on(riding, None)
+}
+
+/// The same with its local wallet kept in `store` (else in memory).
+fn app_on(
+    riding: ocw_client::riders::Rider,
+    store: Option<ocw_ui::workshop::wallet::WalletStore>,
+) -> App {
     let capture = std::env::temp_dir().join(format!("ocw-workshop-test-{}", std::process::id()));
     let args = Args::parse_from([
         "ocw-desktop",
@@ -67,16 +75,19 @@ fn app_with(riding: ocw_client::riders::Rider) -> App {
             riders: Default::default(),
             path: None,
             riding,
-        })
-        .add_plugins((
-            ConnectionPlugin {
-                route: Route::test_loop(),
-            },
-            crate::devices::DevicesPlugin,
-            crate::input::InputPlugin,
-            MenuPlugin,
-            WorkshopPlugin,
-        ));
+        });
+    if let Some(store) = store {
+        app.insert_resource(store);
+    }
+    app.add_plugins((
+        ConnectionPlugin {
+            route: Route::test_loop(),
+        },
+        crate::devices::DevicesPlugin,
+        crate::input::InputPlugin,
+        MenuPlugin,
+        WorkshopPlugin,
+    ));
     app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
     app.update();
     app
@@ -1325,6 +1336,251 @@ fn the_jersey_designer_needs_a_press_in_the_app() {
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
     assert_eq!(number_of(&app), saved + 1, "Enter applied the design");
+}
+
+/// What the panel's observers push (a click, a tap), as they do.
+fn point(app: &mut App, events: &[WorkshopPointerEvent]) {
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .extend_from_slice(events);
+    frames(app, 3);
+}
+
+/// The jersey designer opened; the race number's row.
+fn open_designer(app: &mut App) -> usize {
+    to_mirror(app);
+    open_slot(app, "Jersey designer");
+    view(app)
+        .picker
+        .expect("the designer")
+        .rows
+        .iter()
+        .position(|r| r.left == "Race number")
+        .expect("the race number field")
+}
+
+/// The saved race number.
+fn number(app: &App) -> u16 {
+    app.world()
+        .resource::<RiderProfiles>()
+        .riding
+        .look()
+        .design
+        .number
+}
+
+/// The number the rider in the room shows.
+fn shown_number(app: &App) -> u16 {
+    view(app).rider.expect("the rider").look.design.number
+}
+
+/// Out of the workshop; the number the server has for the rider then (what
+/// every other rider gets).
+fn number_on_the_server(app: &mut App) -> Option<u16> {
+    for _ in 0..6 {
+        if !view(app).open {
+            break;
+        }
+        tap(app, KeyCode::Escape);
+    }
+    assert!(!view(app).open);
+    frames(app, 15);
+    let c = &app.world().resource::<ClientState>().0;
+    // The server's own answer (`RiderBuild`), as the others get it.
+    c.own_effect().and_then(|b| b.look).map(|l| l.design.number)
+}
+
+/// Bug 2026-12-24 "start numbers cannot be changed": since 4R a click on a
+/// row of the jersey designer only selected it, and nothing else on the
+/// panel could change or choose a value – with a mouse or a finger no
+/// field could be changed at all. Now ‹ › step it, a press on the row (or
+/// its √) chooses the preview, and the race number has on-screen keys.
+#[test]
+fn the_race_number_is_changed_with_the_pointer_alone() {
+    use WorkshopPointerEvent as E;
+    use ocw_render::workshop::NumberKey as K;
+    let mut app = app();
+    let row = open_designer(&mut app);
+    // A press on the row opens the keys; 4 2 previews, OK chooses.
+    point(&mut app, &[E::Row(row), E::RowClick(row)]);
+    assert!(view(&app).picker.unwrap().keypad);
+    point(&mut app, &[E::Key(K::Digit(4))]);
+    // The pointer's way to the next key: off the row, over the gap.
+    point(&mut app, &[E::RowLeave]);
+    frames(&mut app, 15);
+    point(&mut app, &[E::Key(K::Digit(2))]);
+    assert_eq!((shown_number(&app), number(&app)), (42, 0), "a preview");
+    point(&mut app, &[E::Key(K::Ok)]);
+    assert_eq!((shown_number(&app), number(&app)), (42, 42), "chosen");
+    let p = view(&app).picker.unwrap();
+    assert!(!p.keypad && !p.rows[row].previewed);
+    assert!(view(&app).caption.unwrap().contains("Race number 42"));
+    // › previews; the pointer crosses other rows; √ (the row) chooses.
+    point(&mut app, &[E::RowStep(row, 1), E::RowStep(row, 1)]);
+    point(&mut app, &[E::RowLeave, E::Row(row - 1), E::RowLeave]);
+    frames(&mut app, 15);
+    assert_eq!((shown_number(&app), number(&app)), (44, 42));
+    point(&mut app, &[E::RowClick(row)]);
+    assert_eq!(number(&app), 44);
+    // Back with the keys open: only they close, the number stays.
+    point(&mut app, &[E::RowClick(row), E::Key(K::Digit(7)), E::Back]);
+    let p = view(&app).picker.expect("still the designer");
+    assert!(!p.keypad);
+    assert_eq!((shown_number(&app), number(&app)), (44, 44));
+    // The other fields of the designer the same way.
+    let pattern = |app: &App| {
+        app.world()
+            .resource::<RiderProfiles>()
+            .riding
+            .look()
+            .pattern
+    };
+    let before = pattern(&app);
+    point(&mut app, &[E::RowStep(0, 1), E::RowClick(0)]);
+    assert_ne!(pattern(&app), before);
+    assert_eq!(number(&app), 44);
+    // The server has it, so every other rider sees it.
+    assert_eq!(number_on_the_server(&mut app), Some(44));
+    // None again (an Esc too many had opened the ride's menu, which takes
+    // the input).
+    run(&mut app, "menu close");
+    run(&mut app, "workshop.dress torso jersey-designer");
+    frames(&mut app, 60);
+    assert!(
+        view(&app).picker.expect("the designer").rows[row]
+            .right
+            .starts_with("44")
+    );
+    point(
+        &mut app,
+        &[E::RowClick(row), E::Key(K::None), E::Key(K::Ok)],
+    );
+    assert_eq!((shown_number(&app), number(&app)), (0, 0));
+    assert!(matches!(number_on_the_server(&mut app), None | Some(0)));
+}
+
+/// The race number typed on the keyboard: digits, Backspace (which goes
+/// back everywhere else), Delete for none; a fourth digit is ignored; Esc
+/// leaves without a change.
+#[test]
+fn the_race_number_is_typed_on_the_keyboard() {
+    let mut app = app();
+    let row = open_designer(&mut app);
+    for _ in 0..row {
+        tap(&mut app, KeyCode::ArrowDown);
+    }
+    for k in [KeyCode::Digit4, KeyCode::Numpad2, KeyCode::Digit7] {
+        tap(&mut app, k);
+    }
+    tap(&mut app, KeyCode::Digit9);
+    assert_eq!((shown_number(&app), number(&app)), (427, 0));
+    tap(&mut app, KeyCode::Backspace);
+    assert_eq!(shown_number(&app), 42, "a digit away, not back");
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(number(&app), 42);
+    // Typing again starts a new number; ← / → step.
+    tap(&mut app, KeyCode::Digit8);
+    tap(&mut app, KeyCode::ArrowRight);
+    assert_eq!((shown_number(&app), number(&app)), (9, 42));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(number(&app), 9);
+    tap(&mut app, KeyCode::Delete);
+    assert_eq!((shown_number(&app), number(&app)), (0, 9));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(number(&app), 0, "none");
+    tap(&mut app, KeyCode::Digit5);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 3);
+    assert_eq!((shown_number(&app), number(&app)), (0, 0));
+    // Elsewhere Backspace still goes back.
+    open_slot(&mut app, "Jersey designer");
+    assert!(view(&app).picker.is_some());
+    tap(&mut app, KeyCode::Backspace);
+    assert!(view(&app).picker.is_none());
+}
+
+/// The race number with the gamepad: the D-pad steps by one, held it runs
+/// – by one, then by tens – and stops at none; A chooses.
+#[test]
+fn the_race_number_is_run_through_with_the_gamepad() {
+    use bevy::input::gamepad::{Gamepad, GamepadButton as B};
+    let mut app = app();
+    let row = open_designer(&mut app);
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    let hold = |app: &mut App, b: B, n: usize| {
+        app.world_mut()
+            .get_mut::<Gamepad>(pad)
+            .unwrap()
+            .digital_mut()
+            .press(b);
+        for _ in 0..n {
+            app.update();
+            app.world_mut()
+                .get_mut::<Gamepad>(pad)
+                .unwrap()
+                .digital_mut()
+                .clear();
+        }
+        let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        g.digital_mut().release(b);
+        app.update();
+        app.world_mut()
+            .get_mut::<Gamepad>(pad)
+            .unwrap()
+            .digital_mut()
+            .clear();
+        app.update();
+    };
+    for _ in 0..row {
+        hold(&mut app, B::DPadDown, 1);
+    }
+    hold(&mut app, B::DPadRight, 1);
+    assert_eq!((shown_number(&app), number(&app)), (1, 0));
+    // Held 3 s (20 ms frames).
+    hold(&mut app, B::DPadRight, 150);
+    let n = shown_number(&app);
+    assert!(n > 100 && n.is_multiple_of(10), "{n}");
+    assert_eq!(number(&app), 0, "a preview");
+    hold(&mut app, B::South, 1);
+    frames(&mut app, 3);
+    assert_eq!(number(&app), n);
+    // Held to the left it stops at none.
+    hold(&mut app, B::DPadLeft, 600);
+    assert_eq!((shown_number(&app), number(&app)), (0, n));
+    hold(&mut app, B::South, 1);
+    frames(&mut app, 3);
+    assert_eq!(number(&app), 0);
+}
+
+/// A rider without a profile (the default one) keeps the race number over
+/// a restart, with the kit's colours in the garage: it was lost.
+#[test]
+fn the_default_riders_race_number_survives_a_restart() {
+    use ocw_ui::workshop::wallet::{WalletStore, WalletTexts};
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<(Option<String>, Option<String>)>);
+    impl WalletTexts for Kept {
+        fn load(&self) -> (Option<String>, Option<String>) {
+            self.0.lock().unwrap().clone()
+        }
+        fn save(&self, workshop: &str, ledger: &str) -> Result<(), String> {
+            *self.0.lock().unwrap() = (Some(workshop.into()), Some(ledger.into()));
+            Ok(())
+        }
+    }
+    let store = WalletStore(std::sync::Arc::new(Kept::default()));
+    let start = || app_on(Default::default(), Some(store.clone()));
+    let mut app = start();
+    run(&mut app, "kit.design --number 42 --socks #E53935");
+    assert_eq!(number(&app), 42);
+    let mut app = start();
+    assert_eq!(number(&app), 42);
+    run(&mut app, "kit.design --number none");
+    assert_eq!(number(&start()), 0);
 }
 
 /// `character` sets the free choices; `workshop.mirror off` gives the

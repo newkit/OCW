@@ -20,7 +20,7 @@ use ocw_client::menu::streamed::{PickPlace, RoadNear};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_worldstore::names::{NameStore, NameView, NearRoad};
 
-use crate::far_view::{Inbox, LodFetch};
+use crate::far_view::{FetchFail, Inbox, LodFetch};
 use crate::globe::{GlobeMarks, GlobePurpose, GlobeView};
 use crate::start_pick::SNAP_REACH_M;
 use crate::world_list::StreamedWorldsMenu;
@@ -109,7 +109,7 @@ pub(crate) fn request(world: &World, urls: Vec<String>) {
 fn pump(mut names: ResMut<GlobeNames>) {
     let got = names.inbox.take_all();
     for (url, r) in got {
-        if let Err(e) = names.store.feed(&url, r) {
+        if let Err(e) = names.store.feed(&url, r.map_err(|e| e.why)) {
             warn!("globe names: {e}");
             names.errors.push(e);
             let n = names.errors.len();
@@ -294,7 +294,7 @@ pub fn memory_fetch(files: Vec<(String, Vec<u8>)>) -> NameFetch {
                 .iter()
                 .find(|(u, _)| *u == url)
                 .map(|(_, b)| b.clone())
-                .ok_or_else(|| format!("{url}: HTTP 404"));
+                .ok_or_else(|| FetchFail::status(&url, 404));
             inbox.put(key, r);
         }
     }

@@ -177,6 +177,31 @@ fn road_rule(
     safety(invariant, name, unit, stage, gate)
 }
 
+/// The classes of the general check *nothing obstructs the road* (4.8.6,
+/// decided 2026-12-24; `ocw_render::road_rules::clear`) that are listed
+/// only, with the stage they wait for; every other one fails the build.
+pub const CLEAR_OPEN: &[(&str, &str)] = &[
+    ("clear.building", "4.8.13 (buildings in the road, stage 2)"),
+    ("clear.water", "4.8.6 stage 3 (water and terrain)"),
+    ("clear.terrain", "4.8.6 stage 3 (water and terrain)"),
+    ("clear.dress", "4.8.6 stage 4 (own verges, tubes, railings)"),
+    (
+        "clear.tunnel",
+        "4.8.6 stage 4 (own verges, tubes, railings)",
+    ),
+    (
+        "clear.bridge",
+        "4.8.6 stage 4 (own verges, tubes, railings)",
+    ),
+    ("clear.in_tunnel", "4.8.6 stage 7 (the insides of tunnels)"),
+    ("clear.post", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.line", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.lamp", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.verge", "4.8.6 stage 5 (posts, hedges, lamps)"),
+    ("clear.narrowed", "4.8.6 stage 6 (ways too close together)"),
+    ("clear.vehicle", "4.8.6 Q3 (parked vehicles)"),
+];
+
 /// The class of a lint check key, `None` for keys that are no finding
 /// (counts, lengths, a cause's breakdown of a parent key that is the
 /// finding itself).
@@ -221,6 +246,17 @@ pub fn classify(key: &str) -> Option<Class> {
             "place",
             "tunnels (tunnel_mesh)",
             Pending("4.8.6 Q2"),
+        ),
+        // Anything else in a road's clear profile (decision 2026-12-24).
+        _ if k.starts_with("clear.") => safety(
+            "I25",
+            "road_obstructed",
+            "m²",
+            "what stands there (ocw-render road_rules::clear)",
+            CLEAR_OPEN
+                .iter()
+                .find(|(c, _)| *c == k)
+                .map_or(Fail, |(_, s)| Pending(s)),
         ),
         // A wall between two roads at different heights standing on the
         // lower one although there is room beside it (4.8.6 *Rule: the
@@ -406,6 +442,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "barrier_on_sidewalk",
             "m",
             "placement (barriers: occupancy)",
+        ),
+        // No fence in a fence (decision 2026-12-24): a barrier standing in
+        // or on another one, as the apps take the obstacles.
+        "occupancy.barrier_in_barrier" => safety(
+            "I23",
+            "barrier_in_barrier",
+            "m",
+            "placement (ocw_world obstacles::openings)",
+            Fail,
         ),
         _ => return None,
     })
@@ -842,7 +887,8 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 60] = [
+const KEYS: [&str; 62] = [
+    "clear.detail",
     "plants.on_road",
     "walls.on_road",
     "passage.closed",
@@ -902,6 +948,7 @@ const KEYS: [&str; 60] = [
     "crossing.twin",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
+    "occupancy.barrier_in_barrier",
     "road.sliver",
 ];
 

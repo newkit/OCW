@@ -640,6 +640,8 @@ pub fn cuts(t: &TilePassages, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<C
 mod check;
 #[cfg(not(target_arch = "wasm32"))]
 pub use check::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages, sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use check::{Structure, bridge_parts, tunnel_structures};
 
 #[cfg(test)]
 mod tests;

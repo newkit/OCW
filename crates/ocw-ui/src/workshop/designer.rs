@@ -128,7 +128,7 @@ impl Field {
             }
             Self::Third => "A third colour for pinstripes, every third stripe, the middle chevron.",
             Self::Number => {
-                "On the back (a paper bib) and both hips of the shorts; ← / → step by one."
+                "On your back and both hips, 1 to 999 or none: type it, press the row for keys, or hold ← / →."
             }
             Self::HelmetPattern => "The helmet shell in the jersey colours with a centre stripe.",
             Self::Shorts | Self::Socks | Self::Shoes | Self::Gloves => {

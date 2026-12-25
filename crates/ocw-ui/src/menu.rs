@@ -981,8 +981,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             }
             _ => String::new(),
         },
-        text: def
-            .text
+        text: menu
+            .text()
             .iter()
             .map(|&s| s.to_owned())
             .chain(page_text(world, page))
@@ -1826,7 +1826,12 @@ mod tests {
         let flight_row = Some(sub::Activate::Open(sub::Page::UnicornFlight));
         assert!(touch.iter().any(|r| r.confirm == flight_row));
         let unicorn = rows(&app, sub::Page::UnicornFlight);
-        for key in ["controls.god_flight", "controls.invert_y"] {
+        for key in [
+            "controls.god_flight",
+            "controls.invert_y",
+            "controls.touchpad_look",
+            "controls.touchpad_reverse",
+        ] {
             assert!(unicorn.iter().any(|r| row_setting(r) == Some(key)), "{key}");
         }
         assert_eq!(

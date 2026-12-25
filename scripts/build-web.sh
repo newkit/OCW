@@ -63,6 +63,8 @@
 # installed; required for --preview, else skipped with a warning when it
 # cannot be had).
 set -euo pipefail
+# macOS runs this with bash 3.2 and BSD tools: no associative arrays or
+# mapfile, no `stat -c`, and an empty array only as ${a[@]+"${a[@]}"}.
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
@@ -141,8 +143,10 @@ strip=(--remove-name-section --remove-producers-section)
 # WEB_KEEP_NAMES=1: keep them in a release build too (a CPU profile of the
 # page with function names, 10G *Draws by kind*; wasm-opt keeps them, -g).
 [ -n "${WEB_KEEP_NAMES:-}" ] && strip=()
+# A file's size in bytes (BSD wc pads it with spaces).
+size() { echo $(( $(wc -c < "$1") )); }
 names=()
-declare -A before=()
+before=() # each module's size before wasm-opt, in the order of names
 for gpu in $gpus; do
   case $gpu in
     webgpu) name=$base ;;
@@ -161,8 +165,8 @@ for gpu in $gpus; do
     python3 -I scripts/wasm_features.py "$wasm" --require simd128 >/dev/null
   fi
   # Both builds write the same file: bind each before the next build.
-  wasm-bindgen --target web --no-typescript "${strip[@]}" --out-name "$name" --out-dir "$out" "$wasm"
-  before[$name]=$(stat -c %s "$out/${name}_bg.wasm")
+  wasm-bindgen --target web --no-typescript ${strip[@]+"${strip[@]}"} --out-name "$name" --out-dir "$out" "$wasm"
+  before+=("$(size "$out/${name}_bg.wasm")")
   if [ -n "$wasm_opt" ]; then
     t2=$(date +%s)
     # The features rustc's wasm32 target enables (wasm-opt refuses a
@@ -230,22 +234,23 @@ mib() { case $1 in n/a) echo n/a ;; *) awk -v b="$1" 'BEGIN { printf "%.1f MiB",
   echo "profile: $profile${features:+ (features$features)}"
   [ -n "$wasm_opt" ] && echo "wasm-opt: $("$wasm_opt" --version) $opt_passes"
   echo "wasm features: +simd128 (Q10 (a); the page checks SIMD before it loads a module)"
-  for name in "${names[@]}"; do
+  for i in "${!names[@]}"; do
+    name=${names[$i]}
     bin=$out/${name}_bg.wasm
-    raw=$(stat -c %s "$bin")
-    gz=$(gzip -9 -c "$bin" | wc -c)
+    raw=$(size "$bin")
+    gz=$(( $(gzip -9 -c "$bin" | wc -c) ))
     br=$(python3 -I -c 'import sys
 try:
     import brotli
 except ImportError:
     print("n/a"); sys.exit()
 print(len(brotli.compress(open(sys.argv[1], "rb").read(), quality=11)))' "$bin" 2>/dev/null || echo n/a)
-    [ "$br" = n/a ] && command -v brotli >/dev/null && br=$(brotli -c -q 11 "$bin" | wc -c)
-    [ -n "$wasm_opt" ] && echo "${name}_bg.wasm before wasm-opt: ${before[$name]} bytes ($(mib "${before[$name]}"))"
+    [ "$br" = n/a ] && command -v brotli >/dev/null && br=$(( $(brotli -c -q 11 "$bin" | wc -c) ))
+    [ -n "$wasm_opt" ] && echo "${name}_bg.wasm before wasm-opt: ${before[$i]} bytes ($(mib "${before[$i]}"))"
     echo "${name}_bg.wasm raw: $raw bytes ($(mib "$raw"))"
     echo "${name}_bg.wasm gzip -9: $gz bytes ($(mib "$gz"))"
     echo "${name}_bg.wasm brotli -q 11: $br bytes ($(mib "$br"))"
-    echo "$name.js: $(stat -c %s "$out/$name.js") bytes"
+    echo "$name.js: $(size "$out/$name.js") bytes"
   done
   echo "build: $(( $(date +%s) - t0 )) s"
 } | tee "$out/sizes.txt"
