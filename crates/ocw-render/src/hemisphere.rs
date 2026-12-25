@@ -14,7 +14,8 @@
 //!
 //! - **From above:** the light model's skylight, blue under a clear sky,
 //!   grey under clouds, as bright as the flat ambient light was: level
-//!   ground keeps its brightness.
+//!   ground keeps its brightness. At night in a town it has a share of the
+//!   lamps' warm glow in the sky ([`town_tint`]), as in the light grid.
 //! - **From below:** what the ground sends back of the sky and of the sun
 //!   (or the moon). Its colour is the drawn ground's around the rider
 //!   (land use and satellite map: [`GroundColours`]; the orthophoto near the
@@ -216,6 +217,19 @@ pub fn sky_colour(ambient_rgb: [f32; 3]) -> [f32; 3] {
     let blue = ((1.0 - c.x) / (1.0 - twilight.x)).clamp(0.0, 1.0);
     let share = DAY_BLUE + (1.0 - DAY_BLUE) * blue;
     (Vec3::ONE.lerp(twilight / twilight.dot(LUMA), share) * l).to_array()
+}
+
+/// What the towns' warm light in the sky's `parts` makes of its colour `rgb`
+/// (a factor by colour; the brightness stays): the light beyond the light
+/// grid has the colour of the light in it ([`crate::light_grid::sky_of`]).
+pub fn town_tint(parts: &ocw_sky::night::SkyParts, rgb: Vec3) -> Vec3 {
+    let all = parts.sun + parts.moon + parts.stars + parts.town + parts.base;
+    // By day and far from towns nothing changes, not by a bit.
+    if parts.town <= 0.0 || all <= 0.0 || rgb.min_element() <= 0.0 {
+        return Vec3::ONE;
+    }
+    let glow = Vec3::from(ocw_sky::night::glow_like(rgb.to_array()));
+    Vec3::ONE.lerp(glow / rgb, parts.town / all)
 }
 
 /// The least displayed ambient light at the camera's `ev100`

@@ -244,9 +244,7 @@ pub fn sky_of(
     open: f32,
     [sun, moon]: [Vec3; 2],
 ) -> (Vec3, Vec3, Vec3) {
-    use ocw_sky::night::GLOW_RGB;
-    use ocw_world::looks::colour::lum;
-    let glow = Vec3::from(GLOW_RGB) * (lum(rgb.to_array()) / lum(GLOW_RGB));
+    let glow = Vec3::from(ocw_sky::night::glow_like(rgb.to_array()));
     let sky = rgb * (parts.sun + parts.moon + parts.stars) + glow * parts.town;
     // Under stars alone no side is brighter.
     let side = if parts.moon > parts.sun && moon.y > 0.0 {

@@ -6,6 +6,7 @@ use ocw_sky::{Sky as DaySky, Zone, zone::DEFAULT_PLACE};
 
 use super::*;
 use crate::hemisphere::HemisphereLight;
+use crate::night_sky::LightPollution;
 use crate::sky::{ExposureState, SkyMode, SkyPlugin, SkySettings, SkyView, Sun};
 
 const WHITE_LAND: SurfaceWeather = SurfaceWeather {
@@ -51,6 +52,7 @@ impl Ride {
             .insert_resource(GlobalAmbientLight::default())
             .insert_resource(ClearColor::default())
             .init_resource::<Feed>()
+            .insert_resource(LightPollution(0.0))
             .add_plugins(crate::console::ConsoleCorePlugin)
             .add_plugins(SkyPlugin);
         let mut settings = app.world_mut().resource_mut::<SkySettings>();
@@ -63,6 +65,12 @@ impl Ride {
             .spawn((Sun, DirectionalLight::default(), Transform::default()))
             .id();
         Self { app, sun, floor }
+    }
+
+    /// In the middle of a town.
+    fn in_town(mut self) -> Self {
+        self.app.insert_resource(LightPollution(1.0));
+        self
     }
 
     /// The light at the instant `ms`.
@@ -120,13 +128,20 @@ impl Seen {
     /// How bright a light grey surface in this light is on the screen (0 –
     /// 255).
     fn grey(&self, light: Vec3) -> f32 {
-        let v = (0.4 * lum(light.to_array()) * (-self.ev).exp2() / 1.2).clamp(0.0, 1.0);
-        let s = if v <= 0.003_130_8 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        255.0 * s
+        self.rgb(Vec3::splat(lum(light.to_array()))).x
+    }
+
+    /// The same by colour.
+    fn rgb(&self, light: Vec3) -> Vec3 {
+        (light * 0.4 * (-self.ev).exp2() / 1.2).map(|v| {
+            let v = v.clamp(0.0, 1.0);
+            255.0
+                * if v <= 0.003_130_8 {
+                    12.92 * v
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                }
+        })
     }
 
     /// As shares of the night brightness.
@@ -390,37 +405,122 @@ fn the_night_brightness_holds_in_a_forest() {
             assert!(g >= 0.65 * floor, "{floor} {n}: {g}");
             assert!(s.of_floor(on_rider(&u, &card, &far, p, n) * s.sources.flat) > 0.999);
         }
+        // The shader's lower limit alone would hold that too. Without it the
+        // base still brings all but what the trees take of the stars' light.
+        let mut bare = u;
+        bare.floor = Vec4::ZERO.with_w(u.floor.w);
+        for (p, n) in sides(at) {
+            let k = s.of_floor(on_rider(&bare, &card, &far, p, n) * s.sources.flat);
+            assert!(k > 0.9, "without the limit: {floor} {n}: {k}");
+        }
         let k = s.of_floor(ambient(&u, &card, &s, at.with_y(ground), Vec3::Y));
         assert!(k > 0.999, "{floor}: {k}");
     }
 }
 
-/// Open land has the same light in the grid as beyond it, by day, in the
-/// twilight and at night, with and without a moon; and with the grid off the
-/// light is made of nothing this stage has touched.
+/// Open land has the same light in the grid as beyond it, in brightness and
+/// in colour: by day, in the twilight and at night, with and without a moon,
+/// in the country and in a town, under a clear and a closed sky, at every
+/// night brightness from the menu's "realistic darkness" on.
 #[test]
 fn no_ring_where_the_grid_ends() {
-    let mut ride = Ride::new(0.1, 0.1, None);
-    for t in [
-        ((2026, 11, 22), (12, 0, 0)),
-        ((2026, 11, 22), (17, 10, 0)),
-        ((2026, 11, 22), (17, 40, 0)),
-        FULL_MOON,
-        NEW_MOON,
-    ] {
-        let s = ride.at(ms(t));
-        let f = s.feed;
-        let open = f.sky + f.base;
-        let k = lum(open.to_array()) / lum(s.sources.sky.to_array());
-        println!("{t:?}: sun {:.1}°, {k:.3}", s.sun_el);
-        assert!((0.999..1.03).contains(&k), "{t:?} {k}");
-        // The hemisphere's own sources: as before.
-        let a = ride.app.world().resource::<GlobalAmbientLight>();
-        let c = a.color.to_linear();
-        let flat = Vec3::new(c.red, c.green, c.blue) * a.brightness;
-        assert!((flat - s.sources.flat).length() <= 1e-5 * flat.length());
-        assert!(f.floor.cmple(s.sources.sky * 1.000_01).all());
+    for floor in [0.0, 0.01, 0.05, 0.1, 0.3] {
+        for weather in [None, Some("overcast")] {
+            for town in [false, true] {
+                let ride = Ride::new(0.1, floor, weather);
+                let mut ride = if town { ride.in_town() } else { ride };
+                for t in [
+                    ((2026, 11, 22), (12, 0, 0)),
+                    ((2026, 11, 22), (17, 10, 0)),
+                    ((2026, 11, 22), (17, 40, 0)),
+                    FULL_MOON,
+                    NEW_MOON,
+                ] {
+                    let s = ride.at(ms(t));
+                    let f = s.feed;
+                    let (open, far) = (f.sky + f.base, s.sources.sky);
+                    assert!(
+                        (open - far).abs().max_element() <= 1e-3 * far.max_element(),
+                        "{floor}, {weather:?}, town {town}, {t:?}: {open} beyond {far}"
+                    );
+                    // The flat light of before: the brightness is its, whatever
+                    // the colour, and the lower limit is never above it.
+                    let a = ride.app.world().resource::<GlobalAmbientLight>();
+                    let c = a.color.to_linear();
+                    let flat = Vec3::new(c.red, c.green, c.blue) * a.brightness;
+                    assert!((flat - s.sources.flat).length() <= 1e-5 * flat.length());
+                    let k = lum(far.to_array()) / lum(flat.to_array()).max(1e-9);
+                    assert!(flat == Vec3::ZERO || (0.999..1.001).contains(&k), "{k}");
+                    assert!(f.floor.cmple(far * 1.000_01).all());
+                }
+            }
+        }
     }
+}
+
+/// The same as drawn, on open ground beside the town's houses at new moon: the
+/// darkness of 0 % stays dark in the grid, and a town's warm glow under
+/// closed clouds has one colour in the grid and beyond it.
+#[test]
+fn a_towns_glow_is_the_same_beyond_the_grid() {
+    let pkg = Arc::new(town());
+    for floor in [0.0, 0.1] {
+        for weather in [None, Some("overcast")] {
+            let s = Ride::new(0.1, floor, weather).in_town().at(ms(NEW_MOON));
+            let (u, card) = rest(&pkg, &s, HERE, SurfaceWeather::default());
+            let (p, up) = (Vec3::new(515.0, Y, 540.0), Vec3::Y);
+            let near = s.rgb(ambient(&u, &card, &s, p, up));
+            let far = s.rgb(s.sources.sky.max(s.sources.floor));
+            println!("{floor} {weather:?}: {near} in the grid, {far} beyond it");
+            let apart = (near - far).abs().max_element();
+            assert!(apart < 1.5, "{floor} {weather:?}: {near}, {far}");
+            if floor == 0.0 {
+                assert!(near.max_element() < 1.0, "{near}");
+            }
+        }
+    }
+    // The glow is there: warmer than the country's night.
+    let red = |ride: Ride| {
+        let c = { ride }.at(ms(NEW_MOON)).sources.sky;
+        c.x / c.z
+    };
+    let town = red(Ride::new(0.1, 0.1, Some("overcast")).in_town());
+    let country = red(Ride::new(0.1, 0.1, Some("overcast")));
+    assert!(town > 1.3 * country, "{town} {country}");
+}
+
+/// Clouds close before the full moon from one frame to the next: what it lit
+/// goes softly.
+#[test]
+fn no_step_when_clouds_cover_the_moon() {
+    const DT: f32 = 1.0 / 30.0;
+    let pkg = Arc::new(town());
+    let clear = Ride::new(DT, 0.1, None).at(ms(FULL_MOON));
+    let closed = Ride::new(DT, 0.1, Some("overcast")).at(ms(FULL_MOON));
+    let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
+    for _ in 0..80 {
+        let o = clear.order(&pkg, HERE, WHITE_LAND, 0.1, Budget::Probes(1 << 20));
+        card.write(&e.step(&o).patches);
+    }
+    let mut last: Vec<f32> = Vec::new();
+    let mut most = 0.0f32;
+    for i in 0..240 {
+        let s = if i < 10 { &clear } else { &closed };
+        let shown = e.step(&s.order(&pkg, HERE, WHITE_LAND, DT, Budget::Probes(160)));
+        card.write(&shown.patches);
+        // The grid's own light, seen with one exposure.
+        let u = LightGridUniform::new(&shown, &SMALL, &Frame::IDENTITY, &clear.feed, 1.0);
+        let grey: Vec<f32> = spots()
+            .iter()
+            .map(|&(_, p, n, _)| clear.grey(ambient(&u, &card, &clear, p, n)))
+            .collect();
+        for (a, b) in last.iter().zip(&grey) {
+            most = most.max((a - b).abs());
+        }
+        last = grey;
+    }
+    println!("clouds over the moon: largest step {most:.2} of 255");
+    assert!(most > 0.01 && most < 2.0 * STEP, "{most}");
 }
 
 /// The first frame of a recording comes before the first sky: the engine

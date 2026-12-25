@@ -561,15 +561,19 @@ pub(crate) fn apply_sky(
     // The same ambient light by where it comes from: the sky above, the
     // ground below (spec 4.6.7).
     {
-        use crate::hemisphere::{Sources, night_floor, on_level, sky_colour};
+        use crate::hemisphere::{Sources, night_floor, on_level, sky_colour, town_tint};
         let flat = Vec3::from(ambient_rgb);
         let sky_rgb = Vec3::from(greyed(sky_colour(light.ambient_rgb), grey, 0.0));
         let flash = flash * crate::weather::FLASH_AMBIENT;
+        let el = sky.sky.sun.elevation_deg;
+        let pollution = pollution.map_or(0.0, |p| p.0);
+        let parts = ocw_sky::night::sky_parts(el, &light, &moonlight, pollution, grey);
+        let tint = town_tint(&parts, sky_rgb);
         let want = Some(Sources {
             flat: flat * (ambient_now + flash),
-            sky: sky_rgb * ambient_now + flat * flash,
+            sky: sky_rgb * tint * ambient_now + flat * flash,
             sun: on_level(key_lux * daylight * direct, key_rgb, key.towards.y),
-            floor: flat * night_floor(settings.night_floor, light.ev100) * diffuse,
+            floor: flat * tint * night_floor(settings.night_floor, light.ev100) * diffuse,
         });
         if hemisphere.sources != want {
             hemisphere.sources = want;
@@ -577,9 +581,6 @@ pub(crate) fn apply_sky(
         // The same for the light grid, which finds the shade of a tunnel
         // by itself and is too slow for a heap's shadow or a flash.
         if let (Some(mut feed), Some(s)) = (feed, want) {
-            let el = sky.sky.sun.elevation_deg;
-            let pollution = pollution.map_or(0.0, |p| p.0);
-            let parts = ocw_sky::night::sky_parts(el, &light, &moonlight, pollution, grey);
             let turn = grid_rotation(view.as_ref().map_or(0.0, |v| v.grid_north_deg));
             let sides = [
                 sun_direction(sky.sky.sun.azimuth_deg, el),
@@ -759,6 +760,22 @@ pub struct KeyLight {
     pub moon: bool,
 }
 
+/// Whether the key light is the moon: from the sun 1° down on (its last limb
+/// is long gone), while the moon is up. The one rule for the light, the
+/// mountains' shadow ([`crate::terrain_shadow`]) and the far forests.
+pub fn moon_is_key(sky: &ocw_sky::Sky) -> bool {
+    sky.sun.elevation_deg <= -1.0 && ocw_sky::light::sun_visible(sky.moon.elevation_deg) > 0.0
+}
+
+/// Towards the key light, by true bearings.
+pub fn key_direction(sky: &ocw_sky::Sky) -> Vec3 {
+    if moon_is_key(sky) {
+        sun_direction(sky.moon.azimuth_deg, sky.moon.elevation_deg)
+    } else {
+        sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg)
+    }
+}
+
 /// The key light for a sky: the sun while it is up (or brighter), else
 /// the moon. With Bevy's atmosphere the light is given above the
 /// atmosphere (it reddens and dims it itself).
@@ -769,8 +786,7 @@ pub fn key_light(
     atmosphere: bool,
 ) -> KeyLight {
     let sun_up = sky.sun.elevation_deg > -1.0;
-    let use_moon = !sun_up && moonlight.lux > 0.0 && moonlight.lux > light.sun_lux;
-    if use_moon {
+    if moon_is_key(sky) {
         let rgb = ocw_sky::night::MOON_RGB;
         let (lux, colour) = if atmosphere {
             (moonlight.lux_space, linear(rgb))
@@ -778,7 +794,7 @@ pub fn key_light(
             (moonlight.lux, linear(moonlight.rgb))
         };
         return KeyLight {
-            towards: sun_direction(sky.moon.azimuth_deg, sky.moon.elevation_deg),
+            towards: key_direction(sky),
             lux,
             colour,
             shadows: moonlight.shadows,
@@ -791,7 +807,7 @@ pub fn key_light(
         (light.sun_lux, linear(light.sun_rgb))
     };
     KeyLight {
-        towards: sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg),
+        towards: key_direction(sky),
         lux,
         colour,
         shadows: light.shadows,
@@ -2385,6 +2401,39 @@ pub(crate) mod tests {
         let noon = sky_at("noon").sky;
         let k = key_light(&noon, &noon.light, &noon.moonlight, true);
         assert!(!k.moon && k.lux > 10_000.0);
+    }
+
+    /// Regression: from 1° to 4° of sun below the horizon the moon was the
+    /// light, but the mountains' shadow and the far forests still had the
+    /// sun's side, so the moonlight came in with a step at 4°.
+    #[test]
+    fn the_mountains_shade_the_light_that_shines() {
+        let zone = ocw_sky::Zone::get("Europe/Vaduz").unwrap();
+        let place = ocw_sky::zone::DEFAULT_PLACE;
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        let (mut suns, mut moons) = (0, 0);
+        // Dusk and night with the moon up, a dawn, and its setting.
+        for (day, from) in [(22, 15), (26, 4), (20, 23)] {
+            let (start, _) = zone.instant((2026, 11, day), (from, 0, 0)).unwrap();
+            for m in 0..300 {
+                let sky = ocw_sky::Sky::at(start + m * 60_000, &zone, place, 0.1);
+                let k = key_light(&sky, &sky.light, &sky.moonlight, false);
+                let what = (sky.sun.elevation_deg, sky.moon.elevation_deg);
+                view.sky = Some(SkyView {
+                    hud: String::new(),
+                    sky,
+                });
+                let shade = crate::terrain_shadow::key_towards(&view).unwrap();
+                assert!((shade - k.towards).length() < 1e-6, "{what:?}");
+                if k.moon {
+                    moons += 1;
+                    assert!(k.lux > 0.0);
+                } else {
+                    suns += 1;
+                }
+            }
+        }
+        assert!(suns > 100 && moons > 100, "{suns} {moons}");
     }
 
     pub(crate) fn sky_at(elevation_target: &str) -> SkyView {

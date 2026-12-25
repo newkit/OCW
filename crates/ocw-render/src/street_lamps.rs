@@ -303,34 +303,69 @@ fn light_lamps(
     }
 }
 
+/// Light pollution goes to a new place's in steps of this much a second: the
+/// night's light has its colour from it.
+const POLLUTION_PER_S: f32 = 0.1;
+
+/// `now` on its way to `goal` after `dt` seconds.
+fn eased(now: f32, goal: f32, dt: f32) -> f32 {
+    now + (goal - now).clamp(-POLLUTION_PER_S * dt, POLLUTION_PER_S * dt)
+}
+
 /// Light pollution at the rider from the home package's buildings,
-/// recomputed when the rider has moved 250 m.
+/// recomputed when the rider has moved 250 m; at once at the start and after
+/// a jump, slowly on a ride.
 fn update_light_pollution(
     view: Option<Res<RideView>>,
     package: Option<Res<crate::package::PackageWorld>>,
     mut pollution: ResMut<crate::night_sky::LightPollution>,
-    mut last: Local<Option<[f64; 2]>>,
+    time: Res<Time>,
+    mut last: Local<Option<([f64; 2], f32)>>,
 ) {
     let (Some(view), Some(package)) = (view, package) else {
         if pollution.0 != 0.0 {
             pollution.0 = 0.0;
         }
+        *last = None;
         return;
     };
     let Some(at) = crate::package::rider_position(&view) else {
         return;
     };
-    if last.is_some_and(|l| (l[0] - at[0]).hypot(l[1] - at[1]) < 250.0) {
-        return;
-    }
-    *last = Some(at);
-    let v = ocw_world::lamps::light_pollution(package.home(), at) as f32;
+    let moved = last.map_or(f64::MAX, |(l, _)| (l[0] - at[0]).hypot(l[1] - at[1]));
+    let goal = match *last {
+        Some((_, goal)) if moved < 250.0 => goal,
+        _ => {
+            let v = ocw_world::lamps::light_pollution(package.home(), at) as f32;
+            *last = Some((at, v));
+            v
+        }
+    };
+    let v = if moved > 1000.0 {
+        goal
+    } else {
+        eased(pollution.0, goal, time.delta_secs())
+    };
     pollution.set_if_neq(crate::night_sky::LightPollution(v));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_towns_glow_comes_slowly_on_a_ride() {
+        let mut v = 0.0;
+        for _ in 0..30 {
+            let next = eased(v, 0.5, 1.0 / 30.0);
+            assert!(next > v && next - v < 0.004);
+            v = next;
+        }
+        assert!((v - 0.1).abs() < 1e-4, "{v}");
+        assert_eq!(eased(0.499, 0.5, 0.1), 0.5);
+        assert_eq!(eased(0.5, 0.5, 0.1), 0.5);
+        assert!(eased(0.5, 0.0, 0.1) < 0.5);
+    }
 
     /// Lamps whose file has a `lod1` (spec 16H Q24 (a)): drawn near up to
     /// 60 m and with their `lod1` beyond, by cell, the light where it was.

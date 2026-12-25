@@ -372,19 +372,12 @@ impl Plugin for TerrainShadowPlugin {
     }
 }
 
-/// The key light's direction (towards it): the sun, the moon once the sun
-/// is 4° below the horizon and the moon is up (as `sky::key_light`).
+/// The key light's direction (towards it), the sun's or the moon's: the one
+/// `sky::key_light` shines from.
 pub fn key_towards(view: &crate::RideView) -> Option<Vec3> {
     let s = &view.sky.as_ref()?.sky;
     // True bearings in the drawn grid (spec 4.7.5 E3 part 2).
-    Some(
-        crate::sky::grid_rotation(view.grid_north_deg)
-            * if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
-                crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
-            } else {
-                crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
-            },
-    )
+    Some(crate::sky::grid_rotation(view.grid_north_deg) * crate::sky::key_direction(s))
 }
 
 /// The uniform for lines on `lines`' nodes, counted from `base`.

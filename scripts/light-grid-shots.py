@@ -151,7 +151,16 @@ NIGHT_PLACES = [
     ("village-street", "Cobbled street below Vaduz castle", LI, "-2219,2091",
      ["camera.orbit 165 5 6.5", "camera.aim 8 3"],
      [("full-moon", f"{FULL} 01:00", CLEAR), ("evening-moon", f"{FULL} 20:30", CLEAR),
-      ("new-moon", f"{NEW} 01:00", CLEAR)]),
+      ("new-moon", f"{NEW} 01:00", CLEAR), ("cloudy-new-moon", f"{NEW} 01:00", GREY),
+      # As beyond the grid, or without one (it counts 1 %).
+      ("cloudy-beyond-grid", f"{NEW} 01:00", [*GREY, "light.grid 1"]),
+      # The menu's "realistic darkness".
+      ("cloudy-dark-setting", f"{NEW} 01:00", [*GREY, "light.grid 100", "set display.night_brightness 0"])]),
+    # The sun 2.8° down, the moon 18° high in the east.
+    ("valley-dusk", "The Rhine valley's far side from above Vaduz in the dusk", LI,
+     "47.1310,9.5420", ["camera.orbit 180 12 14", DARK],
+     [("west", "2026-11-22 16:54", CLEAR),
+      ("north", "2026-11-22 16:54", [*CLEAR, "camera.orbit 270 12 14"])]),
     ("teide-sand", "Sand and gravel in the Llano de Ucanca below the Teide", TF, "-11351,7961",
      ["camera.orbit 207 5 6.5", "camera.aim -5 2", DARK], [("full-moon", f"{FULL} 01:00", CLEAR)]),
     ("forest-road", "A forest road, northern Black Forest", BF, "6831,8577",
