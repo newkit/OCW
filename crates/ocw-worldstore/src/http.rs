@@ -199,7 +199,7 @@ impl Default for HttpConfig {
         Self {
             hosts: HostList::builtin(),
             answer_timeout: Duration::from_secs(10),
-            backoff: [2, 4, 8, 16, 32, 60]
+            backoff: crate::retry::BACKOFF_S
                 .into_iter()
                 .map(Duration::from_secs)
                 .collect(),

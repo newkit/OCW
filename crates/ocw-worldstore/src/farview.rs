@@ -27,8 +27,14 @@ pub struct FarViewPlan {
     have: HashSet<LodName>,
     /// Asked for, not answered yet.
     pending: HashSet<LodName>,
-    /// Failed: not asked again (a damaged or missing file).
+    /// Failed: not asked again (a damaged or missing file, or one that
+    /// failed [`Self::max_tries`] times).
     failed: HashMap<LodName, String>,
+    /// Failed on the way: how often, and when it is asked for again (s).
+    retry: HashMap<LodName, (u32, f64)>,
+    /// Give a tile up after this many failed tries (`None`: never, the
+    /// pauses stay at their longest).
+    max_tries: Option<u32>,
 }
 
 /// The distance the rider moves before the wanted set is worked out again
@@ -66,7 +72,22 @@ impl FarViewPlan {
             have: HashSet::new(),
             pending: HashSet::new(),
             failed: HashMap::new(),
+            retry: HashMap::new(),
+            max_tries: None,
         }
+    }
+
+    /// Gives a tile up after `n` failed tries.
+    pub fn with_max_tries(mut self, n: u32) -> Self {
+        self.max_tries = Some(n);
+        self
+    }
+
+    /// The tiles held were dropped by the caller: they are asked for again
+    /// at the next update. What is on the way or failed stays.
+    pub fn forget_tiles(&mut self) {
+        self.have.clear();
+        self.at = None;
     }
 
     /// How far each level is fetched (m: L1, L2, L3).
@@ -99,9 +120,10 @@ impl FarViewPlan {
         join(&self.base, &e.path)
     }
 
-    /// The rider is at (lat, lon): the tiles to fetch and those to drop.
-    /// The wanted set is worked out again only after [`REPLAN_M`].
-    pub fn update(&mut self, lat: f64, lon: f64, max_fetch: usize) -> FarViewStep {
+    /// The rider is at (lat, lon) at `now_s` (any clock that only goes
+    /// forward, s): the tiles to fetch and those to drop. The wanted set is
+    /// worked out again only after [`REPLAN_M`].
+    pub fn update(&mut self, lat: f64, lon: f64, now_s: f64, max_fetch: usize) -> FarViewStep {
         let mut step = FarViewStep::default();
         let moved = self
             .at
@@ -148,6 +170,9 @@ impl FarViewPlan {
             if self.have.contains(n) || self.pending.contains(n) || self.failed.contains_key(n) {
                 continue;
             }
+            if self.retry.get(n).is_some_and(|(_, at)| now_s < *at) {
+                continue;
+            }
             if let Some(e) = self.index.entry(n) {
                 step.fetch.push((*n, self.url(e)));
             }
@@ -162,6 +187,7 @@ impl FarViewPlan {
     /// decoded. A bad file is not asked for again.
     pub fn arrived(&mut self, name: LodName, bytes: &[u8]) -> Result<LodTile, String> {
         self.pending.remove(&name);
+        self.retry.remove(&name);
         let r = self.check(&name, bytes);
         match &r {
             Ok(_) => {
@@ -174,9 +200,20 @@ impl FarViewPlan {
         r
     }
 
-    /// A fetch failed (the network): asked for again at the next update.
-    pub fn fetch_failed(&mut self, name: LodName) {
+    /// A fetch failed at `now_s` (the clock of [`Self::update`]): asked for
+    /// again after a pause that grows ([`crate::retry::pause`]), until
+    /// [`Self::with_max_tries`]; a file that is not there (`missing`, a
+    /// 404) is not asked for again.
+    pub fn fetch_failed(&mut self, name: LodName, why: &str, missing: bool, now_s: f64) {
         self.pending.remove(&name);
+        let n = self.retry.get(&name).map_or(0, |(n, _)| *n) + 1;
+        if missing || self.max_tries.is_some_and(|m| n >= m) {
+            self.retry.remove(&name);
+            self.failed.insert(name, why.to_string());
+        } else {
+            let at = now_s + crate::retry::pause(n).as_secs_f64();
+            self.retry.insert(name, (n, at));
+        }
     }
 
     fn check(&self, name: &LodName, bytes: &[u8]) -> Result<LodTile, String> {
@@ -297,7 +334,7 @@ mod tests {
         let mut plan = FarViewPlan::new(index, "https://files.example.invalid/grid/1");
         let mut got = 0;
         loop {
-            let step = plan.update(47.87, 8.0, 64);
+            let step = plan.update(47.87, 8.0, 0.0, 64);
             if step.fetch.is_empty() {
                 break;
             }
@@ -312,14 +349,14 @@ mod tests {
         assert_eq!((have, pending, failed), (wanted, 0, 0));
         assert!(plan.settled() && got == wanted && wanted > 300);
         // 50 km east: tiles behind go, new ones come.
-        let step = plan.update(47.87, 8.67, 1000);
+        let step = plan.update(47.87, 8.67, 0.0, 1000);
         assert!(!step.evict.is_empty() && !step.fetch.is_empty());
         assert!(step.evict.iter().all(|n| n.level != Level::L3));
         // Moving a few metres does not replan.
         for (n, _) in &step.fetch {
-            plan.fetch_failed(*n);
+            plan.fetch_failed(*n, "no answer", false, 0.0);
         }
-        let again = plan.update(47.8701, 8.6701, 1000);
+        let again = plan.update(47.8701, 8.6701, 0.0, 1000);
         assert!(again.evict.is_empty());
     }
 
@@ -332,7 +369,7 @@ mod tests {
         let mut plan = FarViewPlan::new(index, "");
         assert_eq!(plan.radii(), [30_000.0, 120_000.0, 400_000.0]);
         let fill = |plan: &mut FarViewPlan| loop {
-            let step = plan.update(47.87, 8.0, 10_000);
+            let step = plan.update(47.87, 8.0, 0.0, 10_000);
             if step.fetch.is_empty() {
                 break step;
             }
@@ -346,7 +383,7 @@ mod tests {
         assert!(l3 >= 100, "L3 to 400 km: {l3}");
         plan.set_radii(fetch_radii(Some(60_000.0)));
         assert_eq!(plan.radii(), [15_000.0, 60_000.0, 0.0]);
-        let step = plan.update(47.87, 8.0, 10_000);
+        let step = plan.update(47.87, 8.0, 0.0, 10_000);
         assert!(step.fetch.is_empty(), "nothing new to fetch");
         assert!(step.evict.iter().any(|n| n.level == Level::L3));
         assert!(step.evict.iter().any(|n| n.level == Level::L1));
@@ -355,21 +392,54 @@ mod tests {
         assert!(wanted_near * 3 < wanted_far, "{wanted_near} {wanted_far}");
         // Back up: the far tiles are fetched again.
         plan.set_radii(fetch_radii(None));
-        let step = plan.update(47.87, 8.0, 10_000);
+        let step = plan.update(47.87, 8.0, 0.0, 10_000);
         assert!(step.fetch.iter().any(|(n, _)| n.level == Level::L3));
+    }
+
+    /// A tile that is not there is asked for once; one the network failed
+    /// waits 2, 4, 8 … 60 s between its tries – for ever in a ride, up to
+    /// the plan's most tries on the globe.
+    #[test]
+    fn a_failed_tile_is_asked_for_again_with_growing_pauses() {
+        let tries = |missing: bool, max: Option<u32>, seconds: u32| {
+            let (index, _) = index_and_files();
+            let mut plan = FarViewPlan::new(index, "");
+            if let Some(n) = max {
+                plan = plan.with_max_tries(n);
+            }
+            let first = plan.update(47.87, 8.0, 0.0, 1).fetch[0].0;
+            plan.fetch_failed(first, "failed", missing, 0.0);
+            let mut at = vec![0];
+            for s in 1..seconds {
+                let now = f64::from(s);
+                for (n, _) in plan.update(47.87, 8.0, now, 10_000).fetch {
+                    if n == first {
+                        at.push(s);
+                        plan.fetch_failed(n, "failed", missing, now);
+                    }
+                }
+            }
+            (at, plan.failed.len())
+        };
+        assert_eq!(tries(true, None, 300), (vec![0], 1));
+        assert_eq!(tries(false, Some(5), 300), (vec![0, 2, 6, 14, 30], 1));
+        assert_eq!(
+            tries(false, None, 200),
+            (vec![0, 2, 6, 14, 30, 62, 122, 182], 0)
+        );
     }
 
     #[test]
     fn a_damaged_file_is_refused_and_not_asked_for_again() {
         let (index, files) = index_and_files();
         let mut plan = FarViewPlan::new(index, "");
-        let step = plan.update(47.87, 8.0, 1);
+        let step = plan.update(47.87, 8.0, 0.0, 1);
         let (name, path) = step.fetch[0].clone();
         let mut bytes = files[&path].clone();
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         assert!(plan.arrived(name, &bytes).unwrap_err().contains("SHA-256"));
-        let next = plan.update(47.87, 8.0, 1);
+        let next = plan.update(47.87, 8.0, 0.0, 1);
         assert_ne!(next.fetch[0].0, name);
         assert_eq!(plan.counts().3, 1);
         assert_eq!(
