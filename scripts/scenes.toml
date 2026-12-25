@@ -12452,3 +12452,203 @@ at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hear
 warmup = 6
 video = 58
 pick = false
+
+# The four helmets on made-up heads (4C *Helmets*: closed shells).
+
+[[scene]]
+name = "helmet-road-front"
+description = "Helmets (4C): Ada Long in the road helmet, from the front"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F", "4=camera.closeup face 180 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-road-threeq"
+description = "Helmets (4C): Ada Long in the road helmet, three-quarter"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F", "4=camera.closeup face 140 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-road-side"
+description = "Helmets (4C): Ada Long in the road helmet, from the side"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F", "4=camera.closeup face 90 2 0.54"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-road-back"
+description = "Helmets (4C): Ada Long in the road helmet, from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F", "4=camera.closeup face 25 14 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-road-above"
+description = "Helmets (4C): Ada Long in the road helmet, from above"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern band --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F", "4=camera.closeup face 150 62 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-light-front"
+description = "Helmets (4C): Jo Baroudeur in the light helmet, from the front"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 180 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-light-threeq"
+description = "Helmets (4C): Jo Baroudeur in the light helmet, three-quarter"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 140 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-light-side"
+description = "Helmets (4C): Jo Baroudeur in the light helmet, from the side"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 90 2 0.54"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-light-back"
+description = "Helmets (4C): Jo Baroudeur in the light helmet, from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 25 14 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-light-above"
+description = "Helmets (4C): Jo Baroudeur in the light helmet, from above"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "4=camera.closeup face 150 62 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-aero-road-front"
+description = "Helmets (4C): Gus Climber in the aero-road helmet, from the front"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 180 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-aero-road-threeq"
+description = "Helmets (4C): Gus Climber in the aero-road helmet, three-quarter"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 140 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-aero-road-side"
+description = "Helmets (4C): Gus Climber in the aero-road helmet, from the side"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 90 2 0.54"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-aero-road-back"
+description = "Helmets (4C): Gus Climber in the aero-road helmet, from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 25 14 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-aero-road-above"
+description = "Helmets (4C): Gus Climber in the aero-road helmet, from above"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.closeup face 150 62 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-tt-front"
+description = "Helmets (4C): Ada Long in the tt helmet, from the front"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern chevrons --jersey #5E35B1 --second #F2F2EE --helmet #FDD835", "1.6=workshop.buy helmet.tt.top", "4=camera.closeup face 180 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-tt-threeq"
+description = "Helmets (4C): Ada Long in the tt helmet, three-quarter"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern chevrons --jersey #5E35B1 --second #F2F2EE --helmet #FDD835", "1.6=workshop.buy helmet.tt.top", "4=camera.closeup face 140 4 0.48"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-tt-side"
+description = "Helmets (4C): Ada Long in the tt helmet, from the side"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern chevrons --jersey #5E35B1 --second #F2F2EE --helmet #FDD835", "1.6=workshop.buy helmet.tt.top", "4=camera.closeup face 90 2 0.54"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-tt-back"
+description = "Helmets (4C): Ada Long in the tt helmet, from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern chevrons --jersey #5E35B1 --second #F2F2EE --helmet #FDD835", "1.6=workshop.buy helmet.tt.top", "4=camera.closeup face 25 14 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-tt-above"
+description = "Helmets (4C): Ada Long in the tt helmet, from above"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Long\"\n[[rider]]\nname = \"Ada Long\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body b --shape normal --face oval --face-slider 1 --age 20s --hair long --hair-colour auburn --skin 2 --lips rose --glasses 1", "1.4=kit.design --pattern chevrons --jersey #5E35B1 --second #F2F2EE --helmet #FDD835", "1.6=workshop.buy helmet.tt.top", "4=camera.closeup face 150 62 0.6"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-riding"
+description = "Helmets (4C): Gus Climber rides in the aero road helmet, the chase camera"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body c --shape skinny --face classic --age 60s --hair side-part --hair-colour brown --skin 13 --moustache classic --glasses 2", "1.4=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "1.6=workshop.buy helmet.aero-road.top", "4=camera.mode chase"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "helmet-dressing-room"
+description = "Helmets (4C): the dressing room's helmet picker, Jo Baroudeur in the lightweight helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jo Baroudeur\"\n[[rider]]\nname = \"Jo Baroudeur\"\nweight_kg = 74.0\nheight_cm = 181.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.5=fps off", "1=hearts.grant 3000", "1.2=character --body a --shape ample --face square --age 30s --hair two-braids --hair-colour blond --skin 7 --glasses 1", "1.4=kit.design --pattern sash --jersey #FDD835 --second #F2F2EE --helmet #1565C0", "1.6=workshop.buy helmet.light.top", "2.2=workshop open", "2.8=workshop.dress head helmet"]
+shot = 14
+pick = false

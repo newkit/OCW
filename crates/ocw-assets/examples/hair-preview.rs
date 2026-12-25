@@ -14,6 +14,10 @@
 //! few made-up riders bare-headed, from the front, a high three-quarter
 //! view and above.
 //!
+//! `… -- OUT_DIR helmets` writes the four helmets (4C) on three made-up
+//! heads from the front, three quarters, the side, behind, above and
+//! below: `helmet-<helmet>-<look>-<view>.jpg`.
+//!
 //! `cargo run --release -p ocw-assets --example hair-preview -- OUT_DIR`
 //! writes `<style>-<helmet|bare>-<view>.jpg` and
 //! `<style>-helmets-<helmet>.jpg` (one picture per file) and prints the
@@ -431,6 +435,10 @@ fn main() {
         hairlines(&dir, &m);
         return;
     }
+    if only.as_deref() == Some("helmets") {
+        helmets(&dir, &m);
+        return;
+    }
     let looks = [
         look("ada", "short", Age::Thirties, 4, 0x6B4426, A),
         look("bo", "buzz-cut", Age::Forties, 12, 0x15110F, A),
@@ -524,6 +532,43 @@ fn main() {
         }
     }
     std::fs::write(format!("{dir}/looks.txt"), index).expect("looks.txt");
+}
+
+/// The four helmets (4C) on three made-up heads, one picture per view.
+fn helmets(dir: &str, m: &Model) {
+    use BaseBody::{A, B, C};
+    let mut looks = [
+        look("ada", "long", Age::Twenties, 2, 0x7E3A24, B),
+        look("bo", "short", Age::Forties, 12, 0x15110F, A),
+        look("cleo", "two-braids", Age::Thirties, 7, 0xD8B27A, C),
+    ];
+    looks[1].c.glasses = 1;
+    let views = [
+        ("front", 0f32, 0f32),
+        ("threeq", 40.0, 4.0),
+        ("side", 90.0, 0.0),
+        ("back", 180.0, 8.0),
+        ("back-threeq", 140.0, 15.0),
+        ("top", 0.0, 80.0),
+        ("below", 35.0, -30.0),
+    ];
+    for l in &looks {
+        let skin = linear(l.c.skin_colour());
+        let name = l.what.split(':').next().unwrap_or("rider");
+        for (h, variant) in [
+            ("road", None),
+            ("light", Some("helmet-light")),
+            ("aero-road", Some("helmet-aero-road")),
+            ("tt", Some("helmet-tt")),
+        ] {
+            let v: Vec<&str> = variant.into_iter().collect();
+            let t = triangles(m, &l.c, &v);
+            for (view, yaw, pitch) in views {
+                let img = render(&t, skin, yaw.to_radians(), pitch.to_radians(), (0.0, 0.0));
+                save(&format!("{dir}/helmet-{h}-{name}-{view}.jpg"), &img);
+            }
+        }
+    }
 }
 
 /// The hairlines (4N Q36 (c)): made-up riders bare-headed at their age's
