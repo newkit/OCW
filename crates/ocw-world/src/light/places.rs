@@ -55,6 +55,7 @@ pub fn write(places: &[Place]) -> String {
         let k = p.light.key.unwrap_or(KeyLight {
             dir: Vec3::Y,
             white: [0.0; 3],
+            moon: false,
         });
         let m = p.light.sky.mean();
         let w = p.light.weather;
@@ -125,7 +126,11 @@ pub fn read(text: &str) -> Result<Vec<Place>, String> {
                 name: f[1].to_owned(),
                 map: f.get(16).copied().unwrap_or(f[1]).to_owned(),
                 light: Lighting {
-                    key: (white != [0.0; 3]).then_some(KeyLight { dir, white }),
+                    key: (white != [0.0; 3]).then_some(KeyLight {
+                        dir,
+                        white,
+                        moon: false,
+                    }),
                     sky: match f[8] {
                         "clear" => Sky::clear(mean, dir),
                         _ => Sky::Even(mean),
@@ -138,6 +143,7 @@ pub fn read(text: &str) -> Result<Vec<Place>, String> {
                             b: num(15)?,
                         },
                     },
+                    base: [0.0; 3],
                 },
                 rows: Vec::new(),
             });

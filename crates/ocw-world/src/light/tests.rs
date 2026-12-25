@@ -367,6 +367,7 @@ fn even(sky: f32) -> Lighting {
         key: None,
         sky: Sky::Even([sky; 3]),
         weather: SurfaceWeather::default(),
+        base: [0.0; 3],
     }
 }
 

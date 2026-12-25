@@ -204,8 +204,15 @@ pub struct Feed {
     pub towards: Vec3,
     /// What a white surface facing it shines behind the average clouds.
     pub key: Vec3,
-    /// The sky's light on open level ground.
+    /// It is the moon.
+    pub moon: bool,
+    /// The sky's own light on open level ground: the sun's by day and in the
+    /// twilight, the moon's, the stars', the towns' ([`sky_of`]).
     pub sky: Vec3,
+    /// Towards the sky's bright side, in the drawn metres.
+    pub sky_side: Vec3,
+    /// What the night brightness adds to it on every side.
+    pub base: Vec3,
     /// How much of the sky is clouds (0 – 1).
     pub overcast: f32,
     /// The flat ambient light Bevy adds, without lightning.
@@ -222,26 +229,55 @@ struct SkyShape {
     scale: f32,
 }
 
-/// `feed` as the probes take it, in metres turned by `turn` from the drawn
-/// ones.
+/// The open sky's light as the grid takes it: its own, its bright side and
+/// what the night brightness adds ([`Feed::sky`], [`Feed::sky_side`],
+/// [`Feed::base`]). `rgb` is the sky's colour, `open` how much of the light
+/// comes through the clouds; `sun` and `moon` the directions to them.
+///
+/// The night brightness is no light from the sky: a flat one would light the
+/// ground under a bridge as well, and what the moon does would drown in the
+/// bounces of it. So the rays carry only the night's own light, and the
+/// brightness comes on top of it.
+pub fn sky_of(
+    parts: &ocw_sky::night::SkyParts,
+    rgb: Vec3,
+    open: f32,
+    [sun, moon]: [Vec3; 2],
+) -> (Vec3, Vec3, Vec3) {
+    use ocw_sky::night::GLOW_RGB;
+    use ocw_world::looks::colour::lum;
+    let glow = Vec3::from(GLOW_RGB) * (lum(rgb.to_array()) / lum(GLOW_RGB));
+    let sky = rgb * (parts.sun + parts.moon + parts.stars) + glow * parts.town;
+    // Under stars alone no side is brighter.
+    let side = if parts.moon > parts.sun && moon.y > 0.0 {
+        moon
+    } else if parts.sun > parts.stars {
+        sun
+    } else {
+        Vec3::Y
+    };
+    (sky * open, side, rgb * parts.base * open)
+}
+
+/// `feed` as the probes take it, with its directions to the light and to the
+/// sky's bright side in the package's metres.
 fn lighting(
     feed: &Feed,
-    towards: Vec3,
+    [towards, side]: [Vec3; 2],
     weather: SurfaceWeather,
     shape: &mut Option<SkyShape>,
 ) -> Lighting {
+    // Before the first sky there is none.
+    let side = side.try_normalize().unwrap_or(Vec3::Y);
     let cos = SKY_TURN_DEG.to_radians().cos();
     let made = match *shape {
-        Some(s) if s.sun.dot(towards) >= cos => s,
+        Some(s) if s.sun.dot(side) >= cos => s,
         _ => {
-            let scale = match Sky::clear([1.0; 3], towards) {
+            let scale = match Sky::clear([1.0; 3], side) {
                 Sky::Clear { scale, .. } => scale,
                 Sky::Even(_) => 1.0,
             };
-            let s = SkyShape {
-                sun: towards,
-                scale,
-            };
+            let s = SkyShape { sun: side, scale };
             *shape = Some(s);
             s
         }
@@ -250,6 +286,7 @@ fn lighting(
         key: (feed.key.max_element() > 0.0 && towards.y > 0.0).then(|| KeyLight {
             dir: towards,
             white: feed.key.to_array(),
+            moon: feed.moon,
         }),
         sky: Sky::Clear {
             mean: feed.sky.to_array(),
@@ -258,6 +295,7 @@ fn lighting(
             overcast: feed.overcast.clamp(0.0, 1.0),
         },
         weather,
+        base: feed.base.to_array(),
     }
 }
 
@@ -665,11 +703,11 @@ pub(crate) fn drive(
         }
         if let Some((look, version)) = grid.look.clone() {
             let q = m.frame.invert([at[0], at[2]]);
-            let t = m
-                .frame
-                .inverse()
-                .turn([f64::from(feed.towards.x), f64::from(feed.towards.z)]);
-            let towards = Vec3::new(t[0] as f32, feed.towards.y, t[1] as f32);
+            let back = m.frame.inverse();
+            let towards = [feed.towards, feed.sky_side].map(|d| {
+                let t = back.turn([f64::from(d.x), f64::from(d.z)]);
+                Vec3::new(t[0] as f32, d.y, t[1] as f32)
+            });
             let mut feed = *feed;
             // The mountains beyond the map: the sun reaches nothing here.
             if let Some(s) = mountains.as_deref() {

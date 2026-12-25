@@ -246,6 +246,154 @@ fn time_and_weather_change_the_light_slowly() {
     run(&mut g, &snow, 4.0, "snow");
 }
 
+/// The low sun is gone, the moon comes up on the other side: on the way from
+/// the one's light to the other's no side is ever brighter than under both,
+/// so the moon never shines back from what the sun lit.
+#[test]
+fn the_moon_takes_over_from_the_sun() {
+    let m = courtyard([200; 3]);
+    let p = Vec3::new(55.0, 1.2, 55.0);
+    let dt = 1.0 / 60.0;
+    let lit = |azimuth: f64, moon: bool| Lighting {
+        key: Some(KeyLight {
+            moon,
+            ..KeyLight::new(azimuth, 40.0, 3_000.0, [1.0; 3])
+        }),
+        base: [20.0; 3],
+        ..even(40.0)
+    };
+    let none = Lighting {
+        key: None,
+        ..lit(0.0, false)
+    };
+    for (from, to) in [(false, true), (true, false)] {
+        let (a, b) = (lit(250.0, from), lit(70.0, to));
+        let mut g = settled(&m, &a, p);
+        let old = strongest(&g, p);
+        let goal = strongest(&settled(&m, &b, p), p);
+        let sky = strongest(&settled(&m, &none, p), p);
+        assert!(sky.iter().all(|v| *v > 20.0), "the base is there: {sky:?}");
+        // (Nobody has measured anything new yet: the old light goes.)
+        let mut low = old;
+        for i in 0..900 {
+            g.work(&m, &b, p, if i < 90 { 0 } else { 64 });
+            g.blend(&b, dt, usize::MAX);
+            let now = strongest(&g, p);
+            for f in 0..6 {
+                assert!(now[f] < 1.02 * old[f].max(goal[f]), "{f}: {now:?}");
+                low[f] = low[f].min(now[f]);
+            }
+        }
+        for f in 0..6 {
+            assert!(
+                low[f] < 1.1 * sky[f].max(goal[f].min(old[f])),
+                "{f} {low:?} {sky:?}"
+            );
+        }
+        settle(&mut g, &m, &b, p);
+        for (a, b) in strongest(&g, p).iter().zip(goal) {
+            assert!((a / b - 1.0).abs() < 0.03, "{a} {b}");
+        }
+    }
+}
+
+/// A night without a moon: the sun goes on under the land and no ray is sent
+/// for it.
+#[test]
+fn a_dark_night_costs_nothing() {
+    let m = courtyard([200; 3]);
+    let p = Vec3::new(55.0, 1.2, 55.0);
+    let at = |side: Vec3| Lighting {
+        key: None,
+        sky: Sky::clear([0.01; 3], side),
+        base: [0.2; 3],
+        ..even(0.0)
+    };
+    let mut g = settled(&m, &at(Vec3::Y), p);
+    assert_eq!(g.work(&m, &at(Vec3::Y), p, 1000).probes, 0);
+    // The twilight's side of the sky has moved on.
+    let side = |deg: f32| Vec3::new(deg.to_radians().cos(), deg.to_radians().sin(), 0.0);
+    let mut g = settled(&m, &at(side(-3.0)), p);
+    assert_eq!(g.work(&m, &at(side(-4.0)), p, 1000).probes, 0);
+    assert!(g.work(&m, &at(side(-5.5)), p, 1000).probes > 0);
+}
+
+/// The app starts in a dusk that goes by quickly (the time machine at a
+/// hundred times): the grid is measured, and shown, about as soon as in a
+/// standing one. Its bounces and what goes to the graphics card began anew
+/// all the time, and the grid was shown only at night.
+#[test]
+fn a_quick_dusk_does_not_hold_up_the_start() {
+    let m = courtyard([200; 3]);
+    let p = Vec3::new(55.0, 1.2, 55.0);
+    let at = |speed: f32, i: usize| {
+        let el = 2.0 - speed * i as f32;
+        let dir = Vec3::new(el.to_radians().cos(), el.to_radians().sin(), 0.0);
+        // It gets darker by half every degree.
+        let light = 100.0 * 2f32.powf(el);
+        Lighting {
+            key: (el > 0.0).then_some(KeyLight {
+                dir,
+                white: [light; 3],
+                moon: false,
+            }),
+            sky: Sky::clear([light; 3], dir),
+            ..even(0.0)
+        }
+    };
+    // Steps until it is shown, and until it is measured.
+    let steps = |speed: f32| {
+        let mut g = LightGrid::new(SMALL);
+        let (mut shown, mut measured) = (None, None);
+        for i in 0..4000 {
+            let light = at(speed, i);
+            g.work(&m, &light, p, 16);
+            g.blend(&light, 1.0 / 60.0, 2000);
+            g.take_patches();
+            if g.mix() > 0.0 {
+                shown.get_or_insert(i);
+            }
+            if g.measured() {
+                measured.get_or_insert(i);
+            }
+            if shown.is_some() && measured.is_some() {
+                break;
+            }
+        }
+        (shown.unwrap_or(4000), measured.unwrap_or(4000))
+    };
+    let still = steps(0.0);
+    // The sun goes 2.4 degrees until it is measured: no jump.
+    let quick = steps(2.4 / still.1 as f32);
+    println!("standing still {still:?} steps, in the dusk {quick:?}");
+    assert!(quick.0 <= still.0 + still.0 / 4, "{still:?} {quick:?}");
+    assert!(quick.1 <= still.1 + still.1 / 4, "{still:?} {quick:?}");
+}
+
+/// A sky without a bright side (the app's first frame, before it knows the
+/// time) stands still: the measuring comes to an end. It did not, and a
+/// recording hung before its first picture.
+#[test]
+fn a_sky_without_a_side_stands_still() {
+    let m = courtyard([200; 3]);
+    let p = Vec3::new(55.0, 1.2, 55.0);
+    let none = Lighting {
+        key: None,
+        sky: Sky::Clear {
+            mean: [0.0; 3],
+            sun: Vec3::ZERO,
+            scale: 1.0,
+            overcast: 0.0,
+        },
+        ..even(0.0)
+    };
+    let mut g = LightGrid::new(SMALL);
+    let rounds = (0..1000)
+        .take_while(|_| g.work(&m, &none, p, 1024).probes > 0)
+        .count();
+    assert!(rounds < 1000 && g.measured(), "{rounds}");
+}
+
 #[test]
 fn a_cloud_before_the_sun_costs_no_ray() {
     let m = courtyard([200; 3]);

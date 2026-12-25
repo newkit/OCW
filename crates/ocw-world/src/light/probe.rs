@@ -31,6 +31,8 @@ pub const REACH_M: f32 = 4000.0;
 pub(crate) struct Source {
     /// Towards the sun or moon; `None`: neither is up.
     pub key: Option<Vec3>,
+    /// It is the moon.
+    pub moon: bool,
     pub sky: Sky,
     pub weather: SurfaceWeather,
     /// Reflectance of the land beyond the map.
@@ -41,6 +43,7 @@ impl Source {
     pub fn new(l: &Lighting, map: &LightMap) -> Self {
         Self {
             key: l.key.map(|k| k.dir).filter(|d| d.y > 0.0),
+            moon: l.key.is_some_and(|k| k.moon),
             sky: l.sky,
             weather: l.weather,
             beyond: l.weather.ground(map.beyond, GroundKind::Land, map.top),

@@ -15,7 +15,9 @@
 //!   the outer probes keep the coarser level's light until the rider comes
 //!   nearer. With nothing new it does nothing. When the light comes from
 //!   elsewhere (the sun moved [`TURN_DEG`], clouds, wet or white land) or
-//!   the geometry changed, the probes go round again.
+//!   the geometry changed, the probes go round again. When the moon takes
+//!   over from the sun or the sun from the moon, the one's part is forgotten
+//!   and the other's comes in as it is measured.
 //! - **Shown light:** [`LightGrid::blend`] moves what the graphics card
 //!   gets ([`LightGrid::texels`]) towards what was measured, never faster
 //!   than [`FASTEST`].
@@ -99,6 +101,9 @@ pub const TURN_DEG: f32 = 0.5;
 /// … at once, without finishing the round before, from here on (the time
 /// machine).
 const JUMP_DEG: f32 = 3.0;
+/// The sky's bright side (the twilight's, the moon's) has moved this far
+/// (degrees): it is soft, so later than for the light itself.
+const SKY_TURN_DEG: f32 = 2.0;
 /// … and from this many steps on also when the round before is not through.
 const LAG: f32 = 3.0;
 /// … or when the cloud cover, the wetness or the snow changed by this.
@@ -126,6 +131,9 @@ const UNSEEN: f32 = 0.003;
 /// Probes along x and z that are shown together: a pane, over the window's
 /// whole height.
 const PANE: [i32; 2] = [8, 4];
+/// How far the light's strength may change (a share of it) while the first
+/// light goes to the graphics card; the shown light follows after that.
+const HAND_OVER: f32 = 0.5;
 /// Texels that go to the graphics card in a call while nothing is shown yet.
 const FILL_TEXELS: usize = 1 << 16;
 /// The grid takes over from the flat light in this time (s).
@@ -341,6 +349,9 @@ pub struct LightGrid {
     pub(crate) full_rays: Vec<Vec3>,
     /// The light the probes are being measured under.
     pub(crate) source: Source,
+    /// The key light in the probes is the moon's (or was, when neither is
+    /// up).
+    moon: bool,
     epoch: u16,
     started: bool,
     /// The probes round the rider are measured at least once ([`START`]).
@@ -382,8 +393,9 @@ pub struct LightGrid {
     /// Follows the rider some metres behind: from there to them is ahead.
     trail: Vec3,
     mix: f32,
-    /// The sky's mean and the key light the shown light was added up with.
-    strength: Option<[[f32; 3]; 2]>,
+    /// The sky's mean, the key light and the base the shown light was added
+    /// up with.
+    strength: Option<Strength>,
     /// By level, then along x and z ([`PANE`]).
     panes: Vec<Pane>,
 }
@@ -475,10 +487,12 @@ impl LightGrid {
             full_rays: directions(spec.full),
             source: Source {
                 key: None,
+                moon: false,
                 sky: super::trace::Sky::Even([0.0; 3]),
                 weather: Default::default(),
                 beyond: [0.1; 3],
             },
+            moon: false,
             epoch: 0,
             started: false,
             filled: false,
@@ -728,10 +742,11 @@ impl LightGrid {
     fn relight(&mut self, map: &LightMap, light: &Lighting) {
         let new = Source::new(light, map);
         if !self.started {
+            self.moon = new.moon;
             self.source = new;
             return;
         }
-        let was = &self.source;
+        let was = &{ self.source };
         let turned = match (was.key, new.key) {
             (Some(a), Some(b)) => a.dot(b).clamp(-1.0, 1.0).acos().to_degrees(),
             (None, None) => 0.0,
@@ -753,7 +768,21 @@ impl LightGrid {
         let ready = !self.stale && self.queue.len() <= self.core_end;
         let jump = how >= JUMP_DEG / TURN_DEG;
         let how = if self.horizon { how.max(1.0) } else { how };
-        if how >= 1.0 && (ready || how >= LAG || jump) {
+        let how = how.max(sides_apart(&was.sky, &new.sky) / SKY_TURN_DEG);
+        // The moon after the sun or the sun after the moon: what the one
+        // lit says nothing about the other. The shown light goes from the
+        // one to the other as it is measured ([`FASTEST`]).
+        let other = new.key.is_some() && new.moon != self.moon;
+        if other {
+            self.moon = new.moon;
+            self.forget_key();
+        }
+        let how = if other { how.max(LAG) } else { how };
+        // Until the grid is ready, only a jump or the other light starts
+        // over: in a quick dusk the sun moves on before all bounces are
+        // through, again and again, and nothing would be shown till night.
+        let soon = other || self.ready && (ready || how >= LAG);
+        if how >= 1.0 && (soon || jump) {
             self.source = new;
             self.horizon = false;
             // After a jump nothing can wait.
@@ -761,6 +790,17 @@ impl LightGrid {
             self.epoch = self.epoch.wrapping_add(by);
             self.stale = true;
         }
+    }
+
+    /// Takes the key light's part out of every probe.
+    fn forget_key(&mut self) {
+        for l in &mut self.levels {
+            for six in &mut l.light {
+                six.iter_mut().for_each(|d| d[1] = pack([0.0; 3]));
+            }
+            l.flags.iter_mut().for_each(|f| *f |= MOVING);
+        }
+        self.panes.iter_mut().for_each(|p| p.wake(1.0, 0.0));
     }
 
     // --- Measuring ---------------------------------------------------------
@@ -972,8 +1012,9 @@ impl LightGrid {
             l.flags[s] |= CLOSED;
             return;
         };
-        let strength = self.strength.unwrap_or([[1.0; 3]; 2]);
-        let (mut change, mut sum) = (0.0f32, 0.0f32);
+        let strength = self.strength.unwrap_or([[1.0; 3], [1.0; 3], [0.0; 3]]);
+        let base: f32 = strength[2].iter().sum();
+        let (mut change, mut sum) = (0.0f32, 6.0 * base);
         for (new, old) in m.six.iter().zip(&l.light[s]) {
             for j in 0..2 {
                 let old = unpack(old[j]);
@@ -1108,7 +1149,7 @@ impl LightGrid {
     /// `most` of the brighter of the two; how far it is then still to go (a
     /// share of its light).
     #[inline]
-    fn show(&mut self, i: usize, s: usize, share: f32, most: f32, strength: &[[f32; 3]; 2]) -> f32 {
+    fn show(&mut self, i: usize, s: usize, share: f32, most: f32, strength: &Strength) -> f32 {
         let l = &self.levels[i];
         let n = self.layout.probes;
         let s32 = s as u32;
@@ -1116,8 +1157,9 @@ impl LightGrid {
         let mut left = 0.0f32;
         for (f, parts) in l.light[s].iter().enumerate() {
             let [sky, key] = parts.map(unpack);
-            let want: [f32; 3] =
-                std::array::from_fn(|j| sky[j] * strength[0][j] + key[j] * strength[1][j]);
+            let want: [f32; 3] = std::array::from_fn(|j| {
+                sky[j] * strength[0][j] + key[j] * strength[1][j] + strength[2][j]
+            });
             let goal = pack(want);
             let at = self.layout.texel(i as u32, f as u32, cell);
             let old = self.texels[at];
@@ -1171,7 +1213,10 @@ impl LightGrid {
             p.waited_s += dt;
         }
         let far = self.strength.map_or(1.0, |was| apart(&was, &now));
-        if far > STEP {
+        // What goes to the card before the grid counts goes there in one
+        // piece: in a quick dusk it would begin anew all the time.
+        let still = if cut && self.filled { HAND_OVER } else { STEP };
+        if far > still {
             self.strength = Some(now);
             for l in &mut self.levels {
                 l.flags.iter_mut().for_each(|f| *f |= MOVING);
@@ -1293,7 +1338,7 @@ impl LightGrid {
     ) -> Vec<(Vec3, [[f32; 3]; 6])> {
         let l = &self.levels[level];
         let mid = l.min + l.place(p).round().as_ivec3();
-        let strength = [light.sky.mean(), light.key.map_or([0.0; 3], |k| k.white)];
+        let strength = strength(light);
         let mut out = Vec::new();
         for z in -cells..=cells {
             for y in -cells..=cells {
@@ -1305,7 +1350,9 @@ impl LightGrid {
                     if let Some(at) = super::probe::open_place(map, l.at(probe), l.cell) {
                         let six = l.light[l.slot(l.wrap(probe))].map(|d| {
                             let [a, b] = d.map(unpack);
-                            std::array::from_fn(|j| a[j] * strength[0][j] + b[j] * strength[1][j])
+                            std::array::from_fn(|j| {
+                                a[j] * strength[0][j] + b[j] * strength[1][j] + strength[2][j]
+                            })
                         });
                         out.push((at, six));
                     }
@@ -1396,14 +1443,37 @@ fn overcast(s: &super::trace::Sky) -> f32 {
     }
 }
 
-/// How strong the light's two sources are.
-fn strength(light: &Lighting) -> [[f32; 3]; 2] {
+/// The angle between two skies' bright sides (degrees).
+fn sides_apart(a: &super::trace::Sky, b: &super::trace::Sky) -> f32 {
+    use super::trace::Sky::Clear;
+    match (a, b) {
+        // The same one is no turn, also when it is no direction at all (a
+        // sky that is not there yet): with a turn here the measuring would
+        // start over for ever.
+        (Clear { sun: a, .. }, Clear { sun: b, .. }) if a != b => {
+            let far = a.normalize_or_zero().dot(b.normalize_or_zero());
+            far.clamp(-1.0, 1.0).acos().to_degrees()
+        }
+        _ => 0.0,
+    }
+}
+
+/// How strong the light's two sources are, and the light on every side
+/// ([`Lighting::base`]).
+type Strength = [[f32; 3]; 3];
+
+/// Of `light`.
+fn strength(light: &Lighting) -> Strength {
     let key = light.key.filter(|k| k.dir.y > 0.0);
-    [light.sky.mean(), key.map_or([0.0; 3], |k| k.white)]
+    [
+        light.sky.mean(),
+        key.map_or([0.0; 3], |k| k.white),
+        light.base,
+    ]
 }
 
 /// How far two strengths are apart (a share of the brighter).
-fn apart(a: &[[f32; 3]; 2], b: &[[f32; 3]; 2]) -> f32 {
+fn apart(a: &Strength, b: &Strength) -> f32 {
     let most = a.iter().chain(b).flatten().fold(1e-9f32, |m, v| m.max(*v));
     let far = a
         .iter()

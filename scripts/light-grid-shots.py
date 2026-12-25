@@ -10,6 +10,10 @@ GI3): every place stands still and saves the same view with `light.grid off`
     scripts/light-grid-shots.py --riders [--ride | --web] [--only ...]
         stage GI4: the grid lights the world in both pictures, `before` the
         riders, bikes and vehicles without it (`light.grid world`)
+    scripts/light-grid-shots.py --night before|after [--ride] [--only ...]
+        stage GI5a: the moon in the grid. The grid is on in both, so `before`
+        is made by the build without the stage and `after` by the one with
+        it: OUT/PLACE-LIGHT-LABEL.png, with --ride OUT/ride-NAME-LABEL.mp4
     make web && scripts/light-grid-shots.py --web [--only ...]
         the browser app on WebGPU at High in headless Chromium, the first
         light of each place: OUT/web-PLACE-{before,after}.png, the frame times
@@ -131,6 +135,36 @@ RIDER_PLACES = [
     ("cars-open", "Cars on open land at the Schwarzwaldhochstrasse", BF, "-12902,30167",
      ["camera.orbit 12 8 8", CARS], [("noon", "2026-06-15 13:20", CLEAR)]),
 ]
+# Moonlight (`--night`, stage GI5a). The nights of the full moon of 24
+# November and of the new moon of 9 December 2026. The bike lamps are off
+# where only the moon is meant to light.
+FULL, NEW, DARK = "2026-11-25", "2026-12-09", "sky.lights off"
+SNOW = ["weather clear", "weather snowcover=1"]
+NIGHT_PLACES = [
+    ("snow-field", "A snow field at the Schwarzwaldhochstrasse", BF, "-12902,30167",
+     ["camera.orbit 200 9 8", DARK],
+     [("full-moon", f"{FULL} 01:00", SNOW), ("new-moon", f"{NEW} 01:00", SNOW)]),
+    ("narrow-street", "A narrow street, northern Black Forest", BF, "48.9410,8.4075",
+     ["camera.orbit 165 5 7"],
+     [("evening-moon", f"{FULL} 21:00", CLEAR), ("full-moon", f"{FULL} 01:00", CLEAR),
+      ("late-moon", f"{FULL} 04:30", CLEAR), ("new-moon", f"{NEW} 01:00", CLEAR)]),
+    ("village-street", "Cobbled street below Vaduz castle", LI, "-2219,2091",
+     ["camera.orbit 165 5 6.5", "camera.aim 8 3"],
+     [("full-moon", f"{FULL} 01:00", CLEAR), ("evening-moon", f"{FULL} 20:30", CLEAR),
+      ("new-moon", f"{NEW} 01:00", CLEAR)]),
+    ("teide-sand", "Sand and gravel in the Llano de Ucanca below the Teide", TF, "-11351,7961",
+     ["camera.orbit 207 5 6.5", "camera.aim -5 2", DARK], [("full-moon", f"{FULL} 01:00", CLEAR)]),
+    ("forest-road", "A forest road, northern Black Forest", BF, "6831,8577",
+     ["camera.orbit 160 6 6.5", DARK],
+     [("full-moon", f"{FULL} 01:00", CLEAR), ("new-moon", f"{NEW} 01:00", CLEAR)]),
+]
+# The dusk of 22 November: the sun sets at 16:34, the moon is up in the east.
+# 100 minutes in the ride's 20 seconds.
+NIGHT_RIDES = [
+    ("dusk", "From the sun to the moon on snow at the Schwarzwaldhochstrasse", BF,
+     "-12902,30167", "2026-11-22 16:15", 130,
+     ["camera.orbit 200 9 8", DARK, "time speed 300"], 20),
+]
 # Game seconds: the world loads; the grid is measured and shown.
 LOAD_S, GRID_S = 26, 14
 
@@ -191,15 +225,17 @@ def still(place, raw, states):
     return base(name, title, world, start, 0) | {"at": at, "video": 1, "warmup": t + 1}
 
 
-def ride(r, state, switch):
+def ride(r, state, switch, night=False):
     name, title, world, start, local, power, before, seconds = r
-    first, then = light(local, CLEAR)
+    first, then = light(local, SNOW if night else CLEAR)
     at = [f"1={c}" for c in before]
     for t in (4.0, 8.0):
         at += [f"{t:g}={c}" for c in first] + [f"{t + 0.7:g}={c}" for c in then]
     at += [f"10=light.grid {switch}", f"{LOAD_S - 1}=light.grid", f"{LOAD_S}=key.hold Down off",
            f"{LOAD_S}=sim.power {power}",
            f"{LOAD_S}=rider.gps", f"{LOAD_S + seconds - 2}=rider.gps"]
+    if night:
+        at += [f"{LOAD_S}=time resume"] + [f"{LOAD_S + k}=sky" for k in range(0, seconds, 2)]
     at += stay(start, 4.0, LOAD_S)
     title = f"{title}, light grid {switch}"
     return base(f"ride-{name}-{state}", title, world, start, 0) | {
@@ -319,9 +355,12 @@ def main():
                    help="--web: the browser's build (webgl2: never the grid)")
     p.add_argument("--riders", action="store_true",
                    help="the grid's light on riders and vehicles: `light.grid world` against `on`")
+    p.add_argument("--night", metavar="LABEL", choices=["before", "after"],
+                   help="the moon in the grid: this build's pictures, called so")
     a = p.parse_args()
-    states = RIDER_STATES if a.riders else STATES
-    chosen = [q for q in (RIDES if a.ride else RIDER_PLACES if a.riders else PLACES)
+    states = [(a.night, "on")] if a.night else RIDER_STATES if a.riders else STATES
+    places = NIGHT_PLACES if a.night else RIDER_PLACES if a.riders else PLACES
+    chosen = [q for q in ((NIGHT_RIDES if a.night else RIDES) if a.ride else places)
               if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not chosen:
         sys.exit("no such place")
@@ -334,7 +373,7 @@ def main():
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
     rel = os.path.relpath(raw, ROOT)
-    scenes = ([ride(r, *s) for r in chosen for s in states] if a.ride
+    scenes = ([ride(r, *s, night=bool(a.night)) for r in chosen for s in states] if a.ride
               else [still(q, rel, states) for q in chosen])
     (raw / "scenes.toml").write_text(look_suite.scenes_toml(scenes))
     env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
@@ -359,7 +398,7 @@ def main():
         for line in log.read_text(errors="replace").splitlines():
             if "light grid on" in line:
                 print(f"{log.stem}: {line.strip()}")
-    if not a.ride:
+    if not a.ride and not a.night:
         lines = []
         for f in made:
             if f.stem.endswith("-after") and (b := f.with_name(f.name.replace("after", "before"))).exists():
@@ -367,7 +406,7 @@ def main():
                 lines.append(f"{f.stem.removesuffix('-after'):24} whole {w1 / w0 - 1:+.0%}, lower half {l1 / l0 - 1:+.0%}")
         (out / "brightness.txt").write_text("\n".join(lines) + "\n")
         print("\n".join(lines))
-    want = len(chosen) * 2 if a.ride else sum(len(q[5]) for q in chosen) * 2
+    want = len(states) * (len(chosen) if a.ride else sum(len(q[5]) for q in chosen))
     print(f"light grid: {len(made)} of {want} in {out}")
     sys.exit(rc or (0 if len(made) >= want else 1))
 

@@ -345,9 +345,10 @@ pub(crate) fn apply_sky(
         Option<ResMut<AirFog>>,
         Option<Res<crate::sky_dome::DrawnSky>>,
     ),
-    (mut hemisphere, feed): (
+    (mut hemisphere, feed, pollution): (
         ResMut<crate::hemisphere::HemisphereLight>,
         Option<ResMut<crate::light_grid::Feed>>,
+        Option<Res<crate::night_sky::LightPollution>>,
     ),
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
@@ -576,10 +577,23 @@ pub(crate) fn apply_sky(
         // The same for the light grid, which finds the shade of a tunnel
         // by itself and is too slow for a heap's shadow or a flash.
         if let (Some(mut feed), Some(s)) = (feed, want) {
+            let el = sky.sky.sun.elevation_deg;
+            let pollution = pollution.map_or(0.0, |p| p.0);
+            let parts = ocw_sky::night::sky_parts(el, &light, &moonlight, pollution, grey);
+            let turn = grid_rotation(view.as_ref().map_or(0.0, |v| v.grid_north_deg));
+            let sides = [
+                sun_direction(sky.sky.sun.azimuth_deg, el),
+                sun_direction(moon.azimuth_deg, moon.elevation_deg),
+            ]
+            .map(|d| turn * d);
+            let (own, sky_side, base) = crate::light_grid::sky_of(&parts, sky_rgb, diffuse, sides);
             let want = crate::light_grid::Feed {
                 towards: key.towards,
                 key: crate::light_grid::white(key_lux * cl.map_or(1.0, |c| c.direct), key_rgb),
-                sky: sky_rgb * ambient_now,
+                moon: key.moon,
+                sky: own,
+                sky_side,
+                base,
                 overcast: grey,
                 flat: flat * ambient_now,
                 floor: s.floor,

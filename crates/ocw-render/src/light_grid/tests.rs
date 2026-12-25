@@ -12,6 +12,9 @@ use ocw_world::package::{Tile, TileKey};
 use super::*;
 use crate::hemisphere::{Ground, Hemisphere, Sources};
 
+#[path = "night_tests.rs"]
+mod night;
+
 /// The graphics card's texture, filled by nothing but the patches.
 struct Card {
     size: [u32; 3],
@@ -184,7 +187,10 @@ fn noon() -> Feed {
     Feed {
         towards: Vec3::new(0.2, 0.75, 0.6).normalize(),
         key: Vec3::new(9000.0, 8500.0, 7600.0),
+        moon: false,
         sky: Vec3::new(1700.0, 2000.0, 2500.0),
+        sky_side: Vec3::new(0.2, 0.75, 0.6).normalize(),
+        base: Vec3::ZERO,
         overcast: 0.0,
         flat: Vec3::splat(2000.0),
         floor: Vec3::splat(150.0),
@@ -198,7 +204,12 @@ fn order(pkg: &Arc<WorldPackage>, feed: &Feed, at: Vec3, dt: f32, budget: Budget
         look_version: 0,
         scene: 1,
         at: at.as_dvec3().to_array(),
-        light: lighting(feed, feed.towards, Default::default(), &mut None),
+        light: lighting(
+            feed,
+            [feed.towards, feed.sky_side],
+            Default::default(),
+            &mut None,
+        ),
         dt,
         budget,
     }
@@ -336,7 +347,12 @@ fn no_light_leaks_through_a_wall_or_a_deck_as_drawn() {
         assert!(spots.len() >= 8, "{what}: {}", spots.len());
         let (mut e, mut card) = (Engine::new(SMALL), Card::new(&SMALL));
         let u = settled(&mut e, &mut card, &pkg, &feed, at);
-        let light = lighting(&feed, feed.towards, Default::default(), &mut None);
+        let light = lighting(
+            &feed,
+            [feed.towards, feed.sky_side],
+            Default::default(),
+            &mut None,
+        );
         let exact = Tracer::new(e.map(), light);
         let flat = lum(feed.flat.to_array());
         let (mut sum, mut want_sum, mut n) = (0.0, 0.0, 0.0);
@@ -485,7 +501,12 @@ fn on_rider(u: &LightGridUniform, card: &Card, far: &Hemisphere, p: Vec3, n: Vec
 fn a_riders_six_sides_get_the_grids_light() {
     let (pkg, feed) = (Arc::new(town()), noon());
     let far = beyond(&feed);
-    let light = lighting(&feed, feed.towards, Default::default(), &mut None);
+    let light = lighting(
+        &feed,
+        [feed.towards, feed.sky_side],
+        Default::default(),
+        &mut None,
+    );
     let flat = lum(feed.flat.to_array());
     for (what, x, z, most_dark) in [
         ("bridge", 580.0, 512.0, 0.75),

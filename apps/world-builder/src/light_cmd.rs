@@ -233,6 +233,7 @@ fn lighting(e: &Entry, ms: i64, ramp: Ramp) -> Lighting {
             snow: e.snow,
             ramp,
         },
+        base: [0.0; 3],
     }
 }
 

@@ -49,6 +49,7 @@ fn light(a: &Args, t: f64) -> Lighting {
         key: Some(key),
         sky: Sky::clear([170.0, 200.0, 250.0], key.dir),
         weather: Default::default(),
+        base: [0.0; 3],
     }
 }
 

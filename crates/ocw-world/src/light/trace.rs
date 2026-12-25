@@ -21,6 +21,8 @@ pub struct KeyLight {
     pub dir: Vec3,
     /// What a white surface facing it shines: illuminance / π, by colour.
     pub white: [f32; 3],
+    /// The moon, not the sun.
+    pub moon: bool,
 }
 
 impl KeyLight {
@@ -35,6 +37,7 @@ impl KeyLight {
                 (-a.cos() * e.cos()) as f32,
             ),
             white: rgb.map(|c| c * lux / std::f32::consts::PI),
+            moon: false,
         }
     }
 }
@@ -141,6 +144,9 @@ pub struct Lighting {
     pub key: Option<KeyLight>,
     pub sky: Sky,
     pub weather: SurfaceWeather,
+    /// What the night brightness adds on every side, in the shade too: the
+    /// eye's, no light that rays could find (the tracer leaves it out).
+    pub base: [f32; 3],
 }
 
 /// The same random numbers everywhere (PCG, 32 bits out).
