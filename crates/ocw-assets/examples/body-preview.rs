@@ -21,6 +21,12 @@
 //!   stature below the sternal notch, mean ± 1 SD; light red), and a 5 cm
 //!   bar; the numbers are printed (cm for the drawn rider).
 //!
+//! With `shoulders` as a second argument it writes the shoulders instead,
+//! from the generator (no model files needed): `shoulder-<body>-<kit>-
+//! <pose>-<view>.png` for every body, each in another jersey, standing at
+//! ease, on the hoods, in the drops and out of the saddle, from behind,
+//! from behind-above and three-quarter from behind; `-far` the far model.
+//!
 //! One picture per file. The renderer reads only the model API that the
 //! commit before the chest's rework had too, so the same program draws the
 //! before and the after pictures.
@@ -122,7 +128,11 @@ fn looks() -> Vec<Look> {
 /// placed and the rider scaled.
 fn posed(look: &Look, p: &pose::Pose) -> Model {
     let f = Figure::new(look.c.base, ocw_core::KitCut::Auto);
-    let mut m = ocw_assets::shipped::rider_model_for(f).clone();
+    posed_model(ocw_assets::shipped::rider_model_for(f).clone(), look, p)
+}
+
+/// [`posed`] for the rider model `m`.
+fn posed_model(mut m: Model, look: &Look, p: &pose::Pose) -> Model {
     let c = &look.c;
     for i in 0..m.nodes.len() {
         m.nodes[i].translation = rider::node_translation(&m, i, c);
@@ -140,7 +150,18 @@ fn posed(look: &Look, p: &pose::Pose) -> Model {
 
 /// The rider's triangles in `m` (posed) for `look`, hands in `hands`.
 fn rider_tris(m: &Model, look: &Look, hands: [rider::hand::HandShape; 2], out: &mut Vec<Tri>) {
-    let shown = rider::visible(&look.c, &[]);
+    rider_tris_in(m, look, &[], hands, out);
+}
+
+/// [`rider_tris`] wearing the kit `kit`.
+fn rider_tris_in(
+    m: &Model,
+    look: &Look,
+    kit: &[&str],
+    hands: [rider::hand::HandShape; 2],
+    out: &mut Vec<Tri>,
+) {
+    let shown = rider::visible(&look.c, kit);
     let optional = rider::optional();
     let hand_nodes = rider::hand::nodes();
     let wanted = [
@@ -403,10 +424,86 @@ fn landmarks(look: &Look) -> (f32, f32, f32, f32, f32, f32) {
     )
 }
 
+/// The shoulders of every body, each in another jersey, posed, near and
+/// far (the generator's model).
+fn shoulders(dir: &str, all: &[Look]) {
+    use ocw_assets::rider::Detail;
+    let kits: [&[&str]; 5] = [
+        &[],
+        &["jersey-long-sleeve"],
+        &["jersey-aero"],
+        &["skinsuit"],
+        &["jersey-long-sleeve"],
+    ];
+    let profile = ProfileId::Road;
+    let (w, h) = (640usize, 480usize);
+    for (look, kit) in all.iter().zip(kits) {
+        let rig = ocw_assets::shipped::rider_rig().for_body(&look.c);
+        let bike = ocw_assets::shipped::bike_rig(profile);
+        let body = pose::BodyFit::new(&rig, &bike, look.c.scale());
+        let on = |p: PoseParams| pose::pose(&body.rider, &body.bike, &body.fit, &p);
+        let poses = [
+            ("standing", pose::idle(&rig, 0.0)),
+            ("hoods", on(PoseParams::default())),
+            (
+                "drops",
+                on(PoseParams {
+                    drops: 1.0,
+                    tuck: 1.0,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "out-of-saddle",
+                on(PoseParams {
+                    stand: 1.0,
+                    ..Default::default()
+                }),
+            ),
+        ];
+        let kit_name = kit.first().map_or("club", |k| k);
+        for (detail, tail) in [(Detail::High, ""), (Detail::Low, "-far")] {
+            let f = Figure::new(look.c.base, ocw_core::KitCut::Auto);
+            let model = ocw_assets::figure::shaped(&rider::build(detail), f);
+            for (pose_name, p) in &poses {
+                let m = posed_model(model.clone(), look, p);
+                let mut tris = Vec::new();
+                rider_tris_in(&m, look, kit, p.hand_shapes, &mut tris);
+                let at = |s: usize| m.world(m.node(nodes::UPPER_ARM[s]).unwrap()).translation;
+                let centre = Vec3::from(at(0) + at(1)) * 0.5 - Vec3::Y * 0.06;
+                for (name, yaw, pitch) in [
+                    ("behind", 0.0, 0.0),
+                    ("behind-above", 0.0, 35.0),
+                    ("three-quarter-behind", 40.0, 12.0),
+                ] {
+                    let view = View {
+                        yaw,
+                        pitch,
+                        centre,
+                        half: 0.24,
+                        w,
+                        h,
+                    };
+                    let (mut img, mut mask) = canvas(w, h);
+                    render(&tris, &view, &mut img, &mut mask);
+                    let path = format!(
+                        "{dir}/shoulder-{}-{kit_name}-{pose_name}-{name}{tail}.png",
+                        look.id
+                    );
+                    save(&path, &img, w, h);
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).expect("OUT_DIR");
     std::fs::create_dir_all(&dir).expect("OUT_DIR");
     let all = looks();
+    if std::env::args().nth(2).as_deref() == Some("shoulders") {
+        return shoulders(&dir, &all);
+    }
     let (sw, sh) = (640usize, 900usize);
     for look in &all {
         let (tris, centre) = standing(look);
