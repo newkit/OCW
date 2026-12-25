@@ -1808,6 +1808,8 @@ fn start_ride(world: &mut World, stream: &mut WorldStream, ride: WorldRide, now:
     let transport = crate::plugin::MakeTransport::for_config(world, &stream.session);
     let config = SessionConfig {
         start_m: 0.0,
+        // As set now: it may have changed while the world loaded.
+        roundabout_exit: ocw_ui::roundabout::exit_at_start(world),
         ..stream.session.clone()
     };
     let session = WebSession::start(ride.course, ride.client, &config, transport);

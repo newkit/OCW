@@ -83,6 +83,8 @@ impl Plugin for ConnectionPlugin {
         if !app.is_plugin_added::<ocw_ui::collisions::CollisionsPlugin>() {
             app.add_plugins((
                 ocw_ui::collisions::CollisionsPlugin,
+                // `ride.roundabout_exit` (spec 2.2.1).
+                ocw_ui::roundabout::RoundaboutPlugin,
                 ocw_ui::events::EventsPlugin,
                 // The rider status signs (spec §2.6).
                 ocw_ui::status::StatusPlugin,
@@ -185,6 +187,7 @@ pub fn rider_hello(world: &mut World) -> Vec<u8> {
         .with_parts(&parts)
         .with_damage(damage);
     client.set_access_token(crate::account::access_token(world));
+    client.set_roundabout_exit(ocw_ui::roundabout::exit_at_start(world));
     ocw_client::join::probe_hello(&client.hello())
 }
 
@@ -266,6 +269,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             .and_then(|i| i.grid.clone()),
     );
     client.set_hit_warning(rules.hit_warning);
+    client.set_roundabout_exit(ocw_ui::roundabout::exit_at_start(world));
     let start_m = match &course {
         Course::Route(route) => crate::start_point(&args, route),
         Course::FreeRide { .. } | Course::RouteRide { .. } => 0.0,
@@ -1725,6 +1729,84 @@ pub(crate) mod tests {
             vertices,
             boundary_vertices: Default::default(),
         }))
+    }
+
+    /// `ride.roundabout_exit` (spec 2.2.1 *Off the roundabout*) through the
+    /// plugins the app itself runs: a saved choice goes with the hello (of
+    /// a ride and of Ride → Join's probe) to the server's rider, and the
+    /// menu's line reaches them during the ride.
+    #[test]
+    fn the_roundabout_setting_reaches_the_server_rider() {
+        use ocw_world::network::ring::RingExit;
+        fn on_server(app: &App) -> Option<RingExit> {
+            let id = app.world().resource::<ClientState>().0.rider_id()?;
+            with_stepped_server(app.world(), |s| s.server().session().roundabout_exit(id))
+                .expect("the stepped server")
+        }
+        let dir = std::env::temp_dir().join("ocw-roundabout-setting-test");
+        let dir = dir.to_string_lossy().into_owned();
+        let mut saved = ocw_ui::settings::UserSettings {
+            settings: Default::default(),
+            store: None,
+        };
+        saved.settings.set("ride.roundabout_exit", "first").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(20),
+            ))
+            .insert_resource(Args::parse_from([
+                "ocw-desktop",
+                "--bots",
+                "0",
+                "--virtual",
+                "--capture",
+                &dir,
+            ]))
+            .insert_resource(RideView::new(Route::test_loop()))
+            .insert_resource(Ghosts(None))
+            .insert_resource(saved)
+            .insert_resource(FreeRideSetup {
+                net: crossroads(),
+                start: FreeRideStart {
+                    edge: 0,
+                    offset_m: 100.0,
+                    forward: true,
+                },
+                projection: ocw_world::geo::Projection::local(47.14, 9.52),
+                plan: None,
+            })
+            .add_plugins(crate::settings::SettingsPlugin)
+            .add_plugins((
+                ConnectionPlugin {
+                    route: Route::test_loop(),
+                },
+                crate::devices::DevicesPlugin,
+            ));
+        // Before the first frame: nothing but the start of the session
+        // has read the setting yet.
+        let client = &app.world().resource::<ClientState>().0;
+        assert_eq!(client.roundabout_exit(), RingExit::First, "the ride's");
+        let probe = rider_hello(app.world_mut());
+        let Ok(C::Hello(probe)) = ocw_protocol::decode_client(&probe) else {
+            panic!("a hello");
+        };
+        assert_eq!(
+            probe.roundabout_exit,
+            ocw_protocol::roundabout_to_wire(RingExit::First),
+            "the probe's"
+        );
+        for _ in 0..50 {
+            app.update();
+        }
+        assert_eq!(on_server(&app), Some(RingExit::First));
+        for exit in [RingExit::Random, RingExit::Straight, RingExit::MainRoad] {
+            run(&mut app, &format!("set ride.roundabout_exit {}", exit.id()));
+            for _ in 0..5 {
+                app.update();
+            }
+            assert_eq!(on_server(&app), Some(exit));
+        }
     }
 
     /// Bug of 2026-11-30 ("the junction choices did not have an effect")

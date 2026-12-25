@@ -532,3 +532,253 @@ fn a_planned_route_wins_on_a_ring() {
     let edges: Vec<usize> = p.edges().collect();
     assert_eq!(edges[..5], [0, 4, 5, 6, 3], "{chosen:?}");
 }
+
+const RULES: [RingExit; 4] = RingExit::ALL;
+
+/// The arm a rider with no input and the setting `exit` leaves by, started
+/// on `edge` with path step `step`, within one lap.
+fn leaves_choosing(
+    net: &Arc<RoadNetwork>,
+    (exit, seed): (RingExit, u64),
+    step: u64,
+    (edge, offset, forward): (usize, f64, bool),
+) -> Option<usize> {
+    let rule = RingRule { exit, seed };
+    let is_arc = |e: usize| net.edge(e).name.as_deref() == Some("Ring");
+    let mut p = RidePath::start(net.clone(), edge, offset, forward, 0.0, step).with_ring_rule(rule);
+    let arc = (0..net.graph().edges.len()).find(|&e| is_arc(e)).unwrap();
+    let lap = net.ring_of(arc, true).expect("a ring").length_m;
+    let end = lap + if is_arc(edge) { 0.0 } else { offset };
+    let mut d = 0.0;
+    while d <= end + 1.0 {
+        p.extend(d, &mut |j| j.default);
+        d += 1.0;
+    }
+    p.segments_from(0)
+        .iter()
+        .filter_map(|s| match s {
+            Segment::Edge { edge, .. } => Some(*edge),
+            _ => None,
+        })
+        .skip_while(|&e| !is_arc(e))
+        .find(|&e| !is_arc(e))
+}
+
+/// Entered by arm `k` with the setting `exit`.
+fn enters(net: &Arc<RoadNetwork>, exit: RingExit, k: usize) -> Option<usize> {
+    leaves_choosing(net, (exit, 7), 0, (k, 100.0, false))
+}
+
+#[test]
+fn the_choices_have_ids_and_straight_on_is_the_default() {
+    assert_eq!(RingExit::default(), RingExit::Straight);
+    for e in RULES {
+        assert_eq!(RingExit::from_id(e.id()), Some(e));
+    }
+    assert_eq!(RingExit::from_id("left"), None);
+}
+
+/// Main road first: the highest class up to 45 degrees beside straight
+/// across, not one further round; a small own road straight on gives way.
+#[test]
+fn the_main_road_is_taken_beside_straight_across() {
+    let mut g = roundabout(&[0.0, 60.0, 90.0, 180.0, 270.0], false);
+    g.edges[0].class = RoadClass::Primary;
+    g.edges[1].class = RoadClass::Secondary;
+    g.edges[2].class = RoadClass::Service;
+    let n = net(g.clone());
+    assert_eq!(enters(&n, RingExit::Straight, 4), Some(2), "straight on");
+    assert_eq!(enters(&n, RingExit::MainRoad, 4), Some(1), "30 degrees on");
+    // Equal classes: straight on again.
+    g.edges[2].class = RoadClass::Secondary;
+    assert_eq!(enters(&net(g.clone()), RingExit::MainRoad, 4), Some(2));
+    // The rider's own road counts however far it turns.
+    g.edges[0].name = g.edges[4].name.clone();
+    let n = net(g.clone());
+    assert_eq!(enters(&n, RingExit::MainRoad, 4), Some(0));
+    g.edges[0].class = RoadClass::Track;
+    let n = net(g);
+    assert_eq!(enters(&n, RingExit::Straight, 4), Some(0), "the own road");
+    assert_eq!(enters(&n, RingExit::MainRoad, 4), Some(2));
+}
+
+/// Without an exit near straight across, and for a start on the ring, the
+/// main road is the same as straight on.
+#[test]
+fn the_main_road_falls_back_to_straight_on() {
+    let mut g = roundabout(&[0.0, 170.0, 270.0], false);
+    g.edges[0].class = RoadClass::Service;
+    g.edges[1].class = RoadClass::Track;
+    let n = net(g);
+    let straight = enters(&n, RingExit::Straight, 2);
+    assert_eq!(straight, Some(1));
+    assert_eq!(enters(&n, RingExit::MainRoad, 2), straight);
+    let mut g = roundabout(&CROSS, false);
+    g.edges[2].class = RoadClass::Secondary;
+    let n = net(g);
+    for arc in 4..8 {
+        let on = |exit| leaves_choosing(&n, (exit, 0), 0, (arc, 1.0, true));
+        assert_eq!(on(RingExit::Straight), Some(2));
+        assert_eq!(on(RingExit::MainRoad), Some(2));
+    }
+}
+
+#[test]
+fn the_first_exit_is_the_next_one_in_riding_direction() {
+    for clockwise in [false, true] {
+        let n = net(roundabout(&CROSS, clockwise));
+        let next = |k: usize| (k + if clockwise { 3 } else { 1 }) % 4;
+        for k in 0..4 {
+            assert_eq!(enters(&n, RingExit::First, k), Some(next(k)));
+            let on = leaves_choosing(&n, (RingExit::First, 0), 0, (4 + k, 1.0, true));
+            assert_eq!(on, Some(next(k)), "started on arc {k}");
+        }
+    }
+}
+
+/// Another road at the entry's own vertex: on the side the ring leads to it
+/// is the first exit, on the other side the last.
+#[test]
+fn a_road_beside_the_entry_is_the_first_or_the_last_exit() {
+    for (x, first) in [(200.0, 8), (-200.0, 0)] {
+        let mut g = roundabout(&CROSS, false);
+        let mut e = g.edges[3].clone();
+        e.id = crate::graph::EdgeId(9_000);
+        e.osm_way = 9_000;
+        e.name = Some("Beside".into());
+        let end = [x, R + 200.0];
+        e.to = VertexId(g.vertices.len() as u32);
+        *e.points.last_mut().unwrap() = end;
+        g.vertices.push(end);
+        g.edges.push(e);
+        let mut p = RidePath::start(net(g), 3, 100.0, false, 0.0, 0).with_ring_rule(RingRule {
+            exit: RingExit::First,
+            seed: 0,
+        });
+        for d in 0..160 {
+            p.extend(f64::from(d), &mut |j| j.default);
+        }
+        let out = p.segments_from(1).into_iter().find_map(|s| match s {
+            Segment::Edge { edge, .. } if !(4..8).contains(&edge) => Some(edge),
+            _ => None,
+        });
+        assert_eq!(out, Some(first), "a road at x {x}");
+    }
+}
+
+/// Every choice keeps to the pool: open, live, no path, not back – and
+/// leaves the ring from every road and every piece of it.
+#[test]
+fn every_choice_keeps_to_the_good_exits() {
+    let blocked: [fn(&mut Edge); 3] = [
+        |e| e.dead_end_m = Some(300.0),
+        |e| e.class = RoadClass::Path,
+        |e| e.bike = BikeAccess::NoBicycles,
+    ];
+    for block in blocked {
+        let mut g = roundabout(&CROSS, false);
+        block(&mut g.edges[0]);
+        block(&mut g.edges[1]);
+        let n = net(g);
+        for exit in RULES {
+            for seed in 0..20 {
+                let from_south = leaves_choosing(&n, (exit, seed), 0, (3, 100.0, false));
+                assert_eq!(from_south, Some(2), "{exit:?}: the only good exit");
+                for arc in 4..8 {
+                    let on = leaves_choosing(&n, (exit, seed), 0, (arc, 1.0, true));
+                    assert!(matches!(on, Some(2 | 3)), "{exit:?} from arc {arc}: {on:?}");
+                }
+            }
+        }
+    }
+    // Nothing else left: back out, whatever the choice.
+    let n = net(roundabout(&[0.0], false));
+    for exit in RULES {
+        assert_eq!(enters(&n, exit, 0), Some(0), "{exit:?}");
+    }
+}
+
+/// Random: every good exit comes up, never the way back; the same rider at
+/// the same visit always gets the same one, the next visit another draw.
+#[test]
+fn a_random_exit_is_drawn_from_the_seed_and_the_visit() {
+    let n = net(roundabout(&CROSS, false));
+    let draw = |seed, step| {
+        leaves_choosing(&n, (RingExit::Random, seed), step, (3, 100.0, false))
+            .expect("off the ring within a lap")
+    };
+    let mut by_visit = [0; 4];
+    let mut by_seed = [0; 4];
+    for k in 0..120 {
+        assert_eq!(draw(5, k), draw(5, k));
+        by_visit[draw(5, k)] += 1;
+        by_seed[draw(k, 0)] += 1;
+    }
+    for c in [by_visit, by_seed] {
+        assert_eq!(c[3], 0, "never back");
+        assert!(c[..3].iter().all(|&n| n > 20), "{c:?}");
+    }
+    // The numbering of the roads in memory does not matter (a client holds
+    // the blocks in another order).
+    let mut g = roundabout(&CROSS, false);
+    g.edges.reverse();
+    let m = net(g);
+    for k in 0..40 {
+        let other = leaves_choosing(&m, (RingExit::Random, 5), k, (4, 100.0, false));
+        assert_eq!(other, Some(7 - draw(5, k)), "visit {k}");
+    }
+}
+
+/// A change on the ring waits for the next roundabout.
+#[test]
+fn a_changed_choice_holds_from_the_next_roundabout_on() {
+    let first = RingRule {
+        exit: RingExit::First,
+        seed: 0,
+    };
+    let n = net(roundabout(&CROSS, false));
+    let mut p = RidePath::start(n, 3, 60.0, false, 0.0, 0);
+    p.extend(55.0, &mut |j| j.default);
+    let on_ring = p.next_index() - 1;
+    assert_eq!(on_ring, 1, "on the ring's first piece");
+    p.set_ring_rule(first, on_ring);
+    let mut d = 55.0;
+    // Out to the north, round at its end and back onto the ring.
+    while d < 60.0 + 600.0 + 100.0 {
+        d += 1.0;
+        p.extend(d, &mut |j| j.default);
+    }
+    let mut arms: Vec<usize> = p
+        .segments_from(0)
+        .iter()
+        .filter_map(|s| match s {
+            Segment::Edge { edge, .. } if *edge < 4 => Some(*edge),
+            _ => None,
+        })
+        .collect();
+    arms.dedup();
+    assert_eq!(arms, [3, 1, 2], "straight on, then the first exit");
+}
+
+#[test]
+fn a_path_remembers_the_last_rules() {
+    let rule = |seed| RingRule {
+        exit: RingExit::Random,
+        seed,
+    };
+    let mut r = RingRules::default();
+    assert_eq!(r.at(9), RingRule::default());
+    r.set(rule(1), 5);
+    assert_eq!((r.at(4), r.at(5)), (RingRule::default(), rule(1)));
+    // A later message for an earlier step replaces what came after it.
+    r.set(rule(2), 3);
+    assert_eq!(
+        (r.at(2), r.at(3), r.latest()),
+        (RingRule::default(), rule(2), rule(2))
+    );
+    for k in 0..100 {
+        r.set(rule(k), 10 + k);
+    }
+    assert_eq!(r.0.len(), RULES_KEPT);
+    assert_eq!((r.at(0), r.at(109)), (r.0[0].1, rule(99)));
+}

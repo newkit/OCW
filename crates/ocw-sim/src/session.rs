@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use ocw_core::hearts::NoHearts;
 use ocw_core::{ProfileId, RiderId, RiderLook, RiderProfile, SIM_DT};
+use ocw_world::network::ring::{RingExit, RingRule};
 use ocw_world::network::splitmix;
 use ocw_world::{RidePath, RoadNetwork, Route, RoutePlan, Segment, Track};
 
@@ -255,6 +256,9 @@ struct Rider {
     /// Free ride: the rider's own path, the exit chosen for the next
     /// junction, and when the last manual U-turn was.
     path: Option<RidePath>,
+    /// Which exit of a roundabout the rider takes with no key pressed
+    /// (spec 2.2.1 *Off the roundabout*); every new path gets it.
+    ring: RingRule,
     /// The exits chosen for the junctions ahead, one per junction
     /// ([`freeride::set_pending`]).
     turns: Vec<TurnChoice>,
@@ -788,7 +792,50 @@ impl Session {
 
     /// Adds a rider controlled by a client.
     pub fn add_rider(&mut self, name: impl Into<String>, profile: RiderProfile) -> RiderId {
-        self.insert(name.into(), profile, Control::Client)
+        self.add_rider_choosing(name, profile, RingExit::default(), 0)
+    }
+
+    /// [`Self::add_rider`] with the rider's setting for roundabouts (spec
+    /// 2.2.1 *Off the roundabout*) and the session's seed for the random
+    /// ones ([`RingRule::of_rider`]): in force from the start, which may
+    /// lie right before a roundabout.
+    pub fn add_rider_choosing(
+        &mut self,
+        name: impl Into<String>,
+        profile: RiderProfile,
+        exit: RingExit,
+        session_seed: u64,
+    ) -> RiderId {
+        let ring = RingRule::of_rider(exit, session_seed, self.next_id);
+        self.insert(name.into(), profile, Control::Client, ring)
+    }
+
+    /// The rider's setting for roundabouts from now on: for those entered
+    /// by step `from` of their path or a later one (`None`: all the way,
+    /// a rejoin). `false` for an unknown rider and for bots.
+    pub fn set_roundabout_exit(
+        &mut self,
+        id: RiderId,
+        exit: RingExit,
+        session_seed: u64,
+        from: Option<u64>,
+    ) -> bool {
+        let Some(r) = self.riders.get_mut(&id) else {
+            return false;
+        };
+        if r.control != Control::Client {
+            return false;
+        }
+        r.ring = RingRule::of_rider(exit, session_seed, id.0);
+        if let Some(path) = &mut r.path {
+            path.set_ring_rule(r.ring, from.unwrap_or(0));
+        }
+        true
+    }
+
+    /// The rider's setting for roundabouts.
+    pub fn roundabout_exit(&self, id: RiderId) -> Option<RingExit> {
+        self.riders.get(&id).map(|r| r.ring.exit)
     }
 
     /// Adds a server-side test rider ("bot") riding around `base_power_w`.
@@ -816,6 +863,7 @@ impl Session {
                 base_power_w,
                 steady: false,
             },
+            RingRule::default(),
         );
         self.set_look(id, look);
         id
@@ -1037,7 +1085,13 @@ impl Session {
         }
     }
 
-    fn insert(&mut self, name: String, profile: RiderProfile, control: Control) -> RiderId {
+    fn insert(
+        &mut self,
+        name: String,
+        profile: RiderProfile,
+        control: Control,
+        ring: RingRule,
+    ) -> RiderId {
         let id = RiderId(self.next_id);
         self.next_id += 1;
         // Start formation (spec §6.1): the first free slot; the front row's
@@ -1079,7 +1133,8 @@ impl Session {
                     .map(|(id, r)| (*id, r.slot))
                     .collect();
                 for (other, s) in spots {
-                    let (path, distance) = self.start_spot(formation_slot(s, width).0);
+                    let (path, distance) =
+                        self.start_spot(formation_slot(s, width).0, self.riders[&other].ring);
                     let path = if matches!(self.riders[&other].control, Control::Bot { .. }) {
                         self.bot_on_roads(path, distance)
                     } else {
@@ -1095,7 +1150,7 @@ impl Session {
                 }
             }
         }
-        let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let (path, distance, line, rel) = self.start_pose(back, rel, width, ring);
         let path = if matches!(control, Control::Bot { .. }) {
             self.bot_on_roads(path, distance)
         } else {
@@ -1131,6 +1186,7 @@ impl Session {
                 last_steer_seq: 0,
                 path_reset: path.is_some(),
                 path,
+                ring,
                 turns: Vec::new(),
                 last_turn_seq: 0,
                 last_u_turn_s: None,
@@ -1189,8 +1245,14 @@ impl Session {
     /// formation offset `rel` (from the riding line, before
     /// [`formation_fit`]): the path, distance, riding line and fitted
     /// offset.
-    fn start_pose(&self, back: f64, rel: f64, width: f64) -> (Option<RidePath>, f64, f64, f64) {
-        let (path, distance) = self.start_spot(back);
+    fn start_pose(
+        &self,
+        back: f64,
+        rel: f64,
+        width: f64,
+        ring: RingRule,
+    ) -> (Option<RidePath>, f64, f64, f64) {
+        let (path, distance) = self.start_spot(back, ring);
         let line = match &path {
             Some(p) => ride::line(p, distance),
             None => ride::line(&self.route, distance),
@@ -1209,7 +1271,7 @@ impl Session {
             return true;
         }
         let width = self.start_width();
-        let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let (path, distance, line, rel) = self.start_pose(back, rel, width, RingRule::default());
         let here = match &path {
             Some(p) => p.sample(distance),
             None => self.route.sample(distance),
@@ -1288,8 +1350,9 @@ impl Session {
             return Err("not during an event you ride in: restart when it is over".into());
         }
         let width = self.start_width();
+        let ring = r.ring;
         let (slot, back, rel) = self.free_start_place(0, Some(id));
-        let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let (path, distance, line, rel) = self.start_pose(back, rel, width, ring);
         let lateral_offset = line + rel;
         let (steering, avoid) = start_steering(Control::Client, false, rel, lateral_offset);
         let tick = self.tick;
@@ -1384,13 +1447,14 @@ impl Session {
     /// their free-ride path (starting there, on the start edge; in a route
     /// ride at the route's start) and their distance. Never before the road
     /// begins.
-    fn start_spot(&self, back: f64) -> (Option<RidePath>, f64) {
+    fn start_spot(&self, back: f64, ring: RingRule) -> (Option<RidePath>, f64) {
         let behind = (back - self.front_shift_m).min(self.room_behind());
         match &self.free {
             Some((net, _)) if self.plan.is_some() => {
                 let plan = self.plan.as_ref().expect("checked");
                 let d = (-behind).max(0.0);
-                let mut p = RidePath::on_route(net.clone(), plan.clone(), 0.0, 0);
+                let mut p =
+                    RidePath::on_route(net.clone(), plan.clone(), 0.0, 0).with_ring_rule(ring);
                 p.extend(d, &mut |j| j.default);
                 (Some(p), d)
             }
@@ -1400,7 +1464,8 @@ impl Session {
                 } else {
                     s.offset_m + behind
                 };
-                let mut p = RidePath::start(net.clone(), s.edge, offset, s.forward, 0.0, 0);
+                let mut p = RidePath::start(net.clone(), s.edge, offset, s.forward, 0.0, 0)
+                    .with_ring_rule(ring);
                 p.extend(0.0, &mut |j| j.default);
                 (Some(p), 0.0)
             }
@@ -1452,7 +1517,12 @@ impl Session {
         if let Some(id) = self.echo_of(owner) {
             return Some(id);
         }
-        let id = self.insert(name.into(), RiderProfile::default(), Control::Echo);
+        let id = self.insert(
+            name.into(),
+            RiderProfile::default(),
+            Control::Echo,
+            RingRule::default(),
+        );
         let r = self.riders.get_mut(&id).expect("just inserted");
         r.echo_of = Some(owner);
         // Set directly: the look is no build change anyone is told of.
@@ -1912,7 +1982,8 @@ impl Session {
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
         let mut path = RidePath::start(net, edge, offset, forward, d, next)
-            .with_plan_after(self.plan.clone(), r.route_left.take());
+            .with_plan_after(self.plan.clone(), r.route_left.take())
+            .with_ring_rule(r.ring);
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -1956,7 +2027,7 @@ impl Session {
         let r = self.riders.get_mut(&id).expect("checked");
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
-        let mut path = RidePath::start(net, edge, offset, forward, d, next);
+        let mut path = RidePath::start(net, edge, offset, forward, d, next).with_ring_rule(r.ring);
         path.extend(d, &mut |j| j.default);
         let line = ride::line(&path, d);
         let (steering, avoid) = start_steering(Control::Client, false, 0.0, line);
@@ -1997,7 +2068,8 @@ impl Session {
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
         let mut path = RidePath::start(net, join.edge, join.offset_m, join.forward, d, next)
-            .with_plan_after(plan, r.route_left.take());
+            .with_plan_after(plan, r.route_left.take())
+            .with_ring_rule(r.ring);
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -2931,7 +3003,7 @@ impl Session {
             let mut p = if matches!(r.control, Control::Bot { .. }) && !plan.tracks.is_empty() {
                 bot_road_path(&net, &plan, next, distance)
             } else {
-                RidePath::on_route(net, plan, 0.0, next)
+                RidePath::on_route(net, plan, 0.0, next).with_ring_rule(r.ring)
             };
             p.extend(distance, &mut |j| j.default);
             p.trim_behind(distance);

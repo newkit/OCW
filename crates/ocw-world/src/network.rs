@@ -1184,11 +1184,27 @@ impl RoadNetwork {
         heading: [f64; 2],
         entry: Option<(usize, bool)>,
     ) -> Option<Junction> {
+        let ride = ring::RingRide {
+            entry,
+            ..Default::default()
+        };
+        self.junction_by(v, arrival, heading, &ride)
+    }
+
+    /// [`Self::junction_entered`] by the rider's own setting for
+    /// roundabouts ([`ring::RingExit`], spec 2.2.1 *Off the roundabout*).
+    pub fn junction_by(
+        &self,
+        v: VertexId,
+        arrival: Option<(usize, bool)>,
+        heading: [f64; 2],
+        ride: &ring::RingRide,
+    ) -> Option<Junction> {
         let exits = self.exits(v, arrival, heading);
         if exits.len() < 2 {
             return None;
         }
-        let default = match self.ring_exit(&exits, arrival, entry) {
+        let default = match self.ring_exit(&exits, arrival, ride) {
             Some(i) => i,
             None => self.default_exit(&exits, arrival.map(|a| a.0))?,
         };

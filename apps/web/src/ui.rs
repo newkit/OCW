@@ -353,7 +353,11 @@ impl Plugin for WebUiPlugin {
             ocw_ui::weather::WeatherPlugin,
             ocw_ui::timemachine::TimeMachinePlugin,
             ocw_ui::riders_page::RidersPagePlugin,
-            ocw_ui::collisions::CollisionsPlugin,
+            (
+                ocw_ui::collisions::CollisionsPlugin,
+                // `ride.roundabout_exit` (spec 2.2.1).
+                ocw_ui::roundabout::RoundaboutPlugin,
+            ),
             // Aircraft and UFOs (spec 14 Phase 18; road traffic is the
             // desktop's only, Q9).
             ocw_ui::traffic::TrafficPlugin,
@@ -1870,6 +1874,51 @@ mod tests {
             .add_plugins((crate::settings::WebSettingsPlugin, WebUiPlugin::default()));
         app.update();
         app
+    }
+
+    /// `ride.roundabout_exit` (spec 2.2.1 *Off the roundabout*) through the
+    /// plugins the page itself runs: the choice the page starts with goes
+    /// with the hello to the server's rider, and the menu's line reaches
+    /// them during the ride.
+    #[test]
+    fn the_roundabout_setting_reaches_the_server_rider() {
+        use ocw_world::network::ring::RingExit;
+        fn on_server(app: &App) -> Option<RingExit> {
+            let s = &app.world().resource::<crate::plugin::Session>().0;
+            let crate::session::ServerLink::Local(server) = &s.server else {
+                panic!("the page's own server");
+            };
+            let id = s.client.rider_id()?;
+            server.server().session().roundabout_exit(id)
+        }
+        let config = SessionConfig {
+            roundabout_exit: RingExit::First,
+            ..SessionConfig::default()
+        };
+        let mut app = app_with(DownloadLog::default(), config.clone());
+        // A free ride, as a world's (`WebSession::start`).
+        let net = std::sync::Arc::new(ocw_world::plan::test_grid());
+        let start = ocw_sim::FreeRideStart {
+            edge: 0,
+            offset_m: 20.0,
+            forward: true,
+        };
+        let client =
+            ocw_client::client::ClientCore::free_ride(net.clone(), "Ada Rider", Default::default());
+        let session = crate::session::WebSession::start(
+            ocw_server::Course::FreeRide { net, start },
+            client,
+            &config,
+            None,
+        );
+        app.insert_resource(crate::plugin::Session(session));
+        run_for(&mut app, 300);
+        assert_eq!(on_server(&app), Some(RingExit::First), "from the start");
+        for exit in [RingExit::Random, RingExit::Straight, RingExit::MainRoad] {
+            console(&mut app, &format!("set ride.roundabout_exit {}", exit.id()));
+            run_for(&mut app, 200);
+            assert_eq!(on_server(&app), Some(exit));
+        }
     }
 
     /// Spec 3.40: Tab completion with the shared value providers (the
