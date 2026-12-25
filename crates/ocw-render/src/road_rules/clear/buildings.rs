@@ -15,8 +15,13 @@
 //! - **on a junction surface or a place**: nothing is narrowed, the
 //!   building is cut back;
 //! - **the cut** on a grid of [`STEP_M`]: the footprint's cells on a road
-//!   surface, once with every road whole ([`Found::whole`]) and once with
-//!   the strips narrowed to [`MIN_LEFT_M`] first ([`Found::narrowed`]).
+//!   surface, once with every road whole ([`Found::whole`]), once with the
+//!   strips narrowed to [`MIN_LEFT_M`] first ([`Found::narrowed`]) and once
+//!   with a lane ([`LANE_M`]) kept on roads with cars ([`Found::lane`]).
+//!
+//! A junction surface belongs to a bridge or tunnel where the road nearest
+//! to the spot is one: a house over a junction under the ground is not cut
+//! for it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
@@ -25,7 +30,7 @@ use bevy::math::{Vec2, Vec3};
 use ocw_world::WorldPackage;
 use ocw_world::buildings::{Building, BuildingKind, BuildingUse};
 use ocw_world::graph::{Edge, Oneway, RoadClass, RoadGraph};
-use ocw_world::junction::ledge::keep_m;
+use ocw_world::junction::ledge::{LANE_M, keep_m};
 use ocw_world::package::TileKey;
 use ocw_world::passages::headroom_m;
 use ocw_world::riding_line::{EDGE_MARGIN_M, RoadLayout};
@@ -47,9 +52,10 @@ pub const ACROSS_M: f64 = 0.1;
 const IN_M: f64 = super::super::WALL_INSIDE_M as f64;
 /// A post stands this far outside the carriageway (m).
 const POST_M: f64 = 0.4;
-/// Almost nothing is left of a building: less than this (m²) …
+/// Almost nothing is left of a building: less than this (m²) after losing
+/// at least half …
 pub const GONE_M2: f64 = 4.0;
-/// … or this share of its footprint.
+/// … or less than this share of its footprint.
 pub const GONE_SHARE: f64 = 0.25;
 
 /// A part of a building that fills its footprint between two heights.
@@ -134,11 +140,12 @@ impl Solid {
     }
 }
 
-/// Every building of a world by place.
+/// Every building and road of a world by place.
 struct Town {
     all: Vec<Solid>,
     cells: HashMap<(i32, i32), Vec<u32>>,
-    of: HashMap<(TileKey, usize), u32>,
+    /// The edges whose own width can lie in a cell.
+    roads: HashMap<(i32, i32), Vec<u32>>,
 }
 
 const TOWN_CELL_M: f64 = 16.0;
@@ -148,14 +155,29 @@ fn town_cell(v: f64) -> i32 {
 }
 
 impl Town {
-    fn new(pkg: &WorldPackage) -> Self {
+    fn new(pkg: &WorldPackage, g: &RoadGraph) -> Self {
         let mut t = Self {
             all: Vec::new(),
             cells: HashMap::new(),
-            of: HashMap::new(),
+            roads: HashMap::new(),
         };
-        for (key, list) in pkg.buildings.iter().flatten() {
-            for (i, b) in list.iter().enumerate() {
+        for (i, e) in g.edges.iter().enumerate() {
+            let half = 0.5 * e.width_m;
+            for w in e.points.windows(2) {
+                let lo = [0, 1].map(|k| town_cell(w[0][k].min(w[1][k]) - half));
+                let hi = [0, 1].map(|k| town_cell(w[0][k].max(w[1][k]) + half));
+                for x in lo[0]..=hi[0] {
+                    for z in lo[1]..=hi[1] {
+                        let l = t.roads.entry((x, z)).or_default();
+                        if l.last() != Some(&(i as u32)) {
+                            l.push(i as u32);
+                        }
+                    }
+                }
+            }
+        }
+        for list in pkg.buildings.iter().flat_map(|b| b.values()) {
+            for b in list {
                 let s = Solid::of(b);
                 let id = t.all.len() as u32;
                 for x in town_cell(s.lo[0])..=town_cell(s.hi[0]) {
@@ -163,11 +185,20 @@ impl Town {
                         t.cells.entry((x, z)).or_default().push(id);
                     }
                 }
-                t.of.insert((*key, i), id);
                 t.all.push(s);
             }
         }
         t
+    }
+
+    /// The edges that can come into a box.
+    fn roads_in(&self, lo: [f64; 2], hi: [f64; 2]) -> BTreeSet<u32> {
+        (town_cell(lo[0])..=town_cell(hi[0]))
+            .flat_map(|x| (town_cell(lo[1])..=town_cell(hi[1])).map(move |z| (x, z)))
+            .filter_map(|c| self.roads.get(&c))
+            .flatten()
+            .copied()
+            .collect()
     }
 
     fn at(&self, p: [f64; 2], h: f64, headroom: f64) -> bool {
@@ -189,8 +220,10 @@ pub struct OnStrip {
     pub alone_m: f64,
     /// … and with every building of the stretch (m).
     pub left_m: f64,
-    /// Whether another building takes room at one of its stations.
+    /// Whether another building takes room at one of its stations …
     pub both: bool,
+    /// … and stands on the other side of the road there.
+    pub opposite: bool,
     /// The sides ([left, right]) it stands on.
     pub sides: [bool; 2],
     /// The nearest it comes to the centre line (m; 0: it covers it): a road
@@ -202,6 +235,8 @@ pub struct OnStrip {
     pub lanes_m: f64,
     /// Whether cars drive here.
     pub cars: bool,
+    /// Whether it is open in both directions.
+    pub two_way: bool,
     /// Whether a rider's line runs through a building today, and how far a
     /// line has to move to stay [`EDGE_MARGIN_M`] inside what is left (m).
     pub line_blocked: bool,
@@ -226,7 +261,7 @@ impl Cut {
     /// Almost nothing is left: the building would be left out.
     pub fn gone(&self) -> bool {
         self.removed_m2 > 0.0
-            && (self.left_m2 < GONE_M2
+            && ((self.left_m2 < GONE_M2 && self.removed_m2 >= self.left_m2)
                 || self.left_m2 < GONE_SHARE * (self.left_m2 + self.removed_m2))
     }
 }
@@ -263,8 +298,11 @@ pub struct Found {
     pub through: Vec<(u32, f64)>,
     /// The cut to the edge of the whole roads …
     pub whole: Cut,
-    /// … and with the strips narrowed to [`MIN_LEFT_M`] first.
+    /// … with the strips narrowed to [`MIN_LEFT_M`] first …
     pub narrowed: Cut,
+    /// … and with roads with cars keeping one lane ([`LANE_M`]), the others
+    /// [`MIN_LEFT_M`].
+    pub lane: Cut,
 }
 
 /// The cases of the rule.
@@ -283,16 +321,20 @@ pub enum Case {
     /// Its walls stand beside the road; only a doorstep, a balcony, a roof's
     /// edge or a post reaches in.
     Edge,
+    /// OSM has it under the ground: not cut, it must not be drawn above it.
+    /// Its tags say so, [`Found::case`] does not know.
+    Underground,
 }
 
 impl Case {
-    pub const ALL: [Case; 6] = [
+    pub const ALL: [Case; 7] = [
         Case::Narrow,
         Case::CutBack,
         Case::Junction,
         Case::Over,
         Case::Edge,
         Case::Structure,
+        Case::Underground,
     ];
 
     pub fn name(self) -> &'static str {
@@ -303,6 +345,7 @@ impl Case {
             Case::CutBack => "cut_back",
             Case::Narrow => "narrow",
             Case::Edge => "edge_only",
+            Case::Underground => "underground",
         }
     }
 }
@@ -372,9 +415,9 @@ fn stations(e: &Edge, lo: [f64; 2], hi: [f64; 2], reach: f64) -> Vec<(u32, [f64;
     out
 }
 
-/// The lane of [`MIN_LEFT_M`] kept at each station where less is left: the
-/// station's place, direction and the lane's middle.
-type Lanes = Vec<([f64; 2], [f64; 2], f64)>;
+/// The lane kept at each station where less is left: the station's place,
+/// direction, the lane's middle and half its width.
+type Lanes = Vec<([f64; 2], [f64; 2], f64, f64)>;
 
 /// What the measure reads.
 struct World<'a> {
@@ -383,9 +426,22 @@ struct World<'a> {
     pj: Option<&'a PackageJunctions>,
     town: &'a Town,
     keep_left: bool,
+    /// Ways through a building: streets, not tunnels.
+    passages: &'a HashSet<i64>,
 }
 
 impl World<'_> {
+    /// Whether an edge is a tunnel's road.
+    fn tunnel(&self, e: u32) -> bool {
+        let e = &self.g.edges[e as usize];
+        e.tunnel && !self.passages.contains(&e.osm_way)
+    }
+
+    /// Whether an edge is a bridge's or tunnel's road.
+    fn structure(&self, e: u32) -> bool {
+        self.g.edges[e as usize].bridge || self.tunnel(e)
+    }
+
     fn span(&self, ei: usize, s: f64) -> [f64; 2] {
         self.pj.map_or([0.5 * self.g.edges[ei].width_m; 2], |pj| {
             pj.set.edge_span(self.g, ei, s)
@@ -417,11 +473,12 @@ impl World<'_> {
         }
     }
 
-    /// A building on the strips of edge `ei`.
-    fn strip(&self, p: &Profile<'_>, own: &Solid, ei: usize) -> Option<(OnStrip, Lanes)> {
+    /// A building on the strips of edge `ei`, with the lanes to keep: of
+    /// [`MIN_LEFT_M`], and with a whole lane for cars.
+    fn strip(&self, p: &Profile<'_>, own: &Solid, ei: usize) -> Option<(OnStrip, [Lanes; 2])> {
         let e = &self.g.edges[ei];
         let head = headroom_m(e.class);
-        let mut lanes = Lanes::new();
+        let mut lanes = [Lanes::new(), Lanes::new()];
         let mut o = OnStrip {
             edge: ei as u32,
             stations: Vec::new(),
@@ -429,11 +486,13 @@ impl World<'_> {
             alone_m: f64::MAX,
             left_m: f64::MAX,
             both: false,
+            opposite: false,
             sides: [false; 2],
             half_free_m: f64::MAX,
             width_m: 0.0,
             lanes_m: keep_m(e),
             cars: self.cars(e),
+            two_way: e.oneway == Oneway::No,
             line_blocked: false,
             line_shift_m: 0.0,
             past: [false; 2],
@@ -479,7 +538,12 @@ impl World<'_> {
             o.narrow_m = o.narrow_m.max(l + r - alone);
             o.alone_m = o.alone_m.min(alone);
             o.left_m = o.left_m.min(left);
-            o.both |= left + 0.5 * ACROSS_M < alone;
+            if left + 0.5 * ACROSS_M < alone {
+                o.both = true;
+                // Which side of the road it is on, and one beyond the middle.
+                let on: f64 = (0..n).filter(|k| mine[*k]).map(side).sum();
+                o.opposite |= (0..n).any(|k| all[k] && !mine[k] && side(k) * on < 0.0);
+            }
             o.width_m = o.width_m.max(l + r);
             for (k, _) in mine.iter().enumerate().filter(|(_, m)| **m) {
                 let x = side(k);
@@ -504,10 +568,13 @@ impl World<'_> {
                     o.line_shift_m = o.line_shift_m.max((fit - x).abs());
                 }
             }
-            if left + 1e-6 < MIN_LEFT_M {
-                let half = 0.5 * MIN_LEFT_M;
-                let mid = if left > 0.0 { 0.5 * (from + to) } else { 0.0 };
-                lanes.push((c, d, mid.max(half - l).min(r - half)));
+            let car_lane = if o.cars { LANE_M } else { MIN_LEFT_M };
+            for (keep, out) in [MIN_LEFT_M, car_lane].into_iter().zip(&mut lanes) {
+                if left + 1e-6 < keep.min(l + r) {
+                    let half = 0.5 * keep.min(l + r);
+                    let mid = if left > 0.0 { 0.5 * (from + to) } else { 0.0 };
+                    out.push((c, d, mid.max(half - l).min(r - half), half));
+                }
             }
         }
         (!o.stations.is_empty()).then_some((o, lanes))
@@ -556,8 +623,8 @@ impl Grid {
         ]
     }
 
-    /// `skip(edge)`: a bridge's or tunnel's road, not cut here.
-    fn new(p: &Profile<'_>, g: &RoadGraph, own: &Solid, skip: &dyn Fn(u32) -> bool) -> Self {
+    /// `skip(surface, place)`: a bridge's or tunnel's road, not cut here.
+    fn new(p: &Profile<'_>, own: &Solid, skip: &dyn Fn(Who, [f64; 2]) -> bool) -> Self {
         let c = |v: f64| (v / f64::from(STEP_M)).floor() as i32;
         let from = own.lo.map(|v| c(v - GRID_ROUND_M));
         let to = own.hi.map(|v| c(v + GRID_ROUND_M) + 1);
@@ -573,14 +640,11 @@ impl Grid {
             out.own.push(own.pieces.iter().any(|x| x.covers(q)));
             let mut on = None;
             p.each_at(Vec2::new(q[0] as f32, q[1] as f32), |t, h| {
-                let head = f64::from(match t.who.edge() {
-                    Some(e) if skip(e as u32) => return,
-                    Some(e) => headroom_m(g.edges[e].class) as f32,
-                    None => p.headroom(t.who),
-                });
+                let head = f64::from(p.headroom(t.who));
                 let h = f64::from(h);
                 if own.pieces.iter().any(|x| x.reaches(h, head))
                     && (on.is_none() || t.who.edge().is_none())
+                    && !skip(t.who, q)
                 {
                     on = Some(t.who);
                 }
@@ -676,16 +740,12 @@ impl Grid {
 
 /// Whether `q` lies on the lane kept at the station nearest to it.
 fn on_lane(lanes: &Lanes, q: [f64; 2]) -> bool {
-    lanes
-        .iter()
-        .map(|(c, d, mid)| {
-            let v = [q[0] - c[0], q[1] - c[1]];
-            (
-                (v[0] * d[0] + v[1] * d[1]).abs(),
-                (v[1] * d[0] - v[0] * d[1] - mid).abs(),
-            )
-        })
-        .any(|(along, off)| along <= 0.5 * STATION_M + 0.05 && off <= 0.5 * MIN_LEFT_M)
+    lanes.iter().any(|(c, d, mid, half)| {
+        let v = [q[0] - c[0], q[1] - c[1]];
+        let along = (v[0] * d[0] + v[1] * d[1]).abs();
+        let off = (v[1] * d[0] - v[0] * d[1] - mid).abs();
+        along <= 0.5 * STATION_M + 0.05 && off <= *half
+    })
 }
 
 /// The longer side of a footprint's smallest box along one of its walls.
@@ -732,7 +792,7 @@ pub fn measure_buildings(pkg: &WorldPackage, passages: &HashSet<i64>) -> Report 
     let Some(g) = pkg.graph.as_deref() else {
         return Report::default();
     };
-    let town = Town::new(pkg);
+    let town = Town::new(pkg, g);
     let sum = Mutex::new(Report::default());
     let r = super::super::measure_with(pkg, None, &|c, pj, _| {
         let w = World {
@@ -741,8 +801,9 @@ pub fn measure_buildings(pkg: &WorldPackage, passages: &HashSet<i64>) -> Report 
             pj,
             town: &town,
             keep_left: drives_left(pkg),
+            passages,
         };
-        let one = tile(&w, c, passages);
+        let one = tile(&w, c);
         let mut s = sum.lock().unwrap_or_else(|e| e.into_inner());
         s.found.extend(one.found);
         s.places += one.places;
@@ -755,7 +816,23 @@ pub fn measure_buildings(pkg: &WorldPackage, passages: &HashSet<i64>) -> Report 
     out
 }
 
-fn tile(w: &World<'_>, c: &Ctx<'_>, passages: &HashSet<i64>) -> Report {
+/// The distance from `q` to an edge's centre line (m).
+fn off_edge(e: &Edge, q: [f64; 2]) -> f64 {
+    e.points
+        .windows(2)
+        .map(|s| ocw_world::obstacles::segment_distance(q, s[0], s[1]))
+        .fold(f64::MAX, f64::min)
+}
+
+/// The edge of `of` whose centre line lies nearest to `q`.
+fn nearest(g: &RoadGraph, of: &BTreeSet<u32>, q: [f64; 2]) -> Option<u32> {
+    let far = |e: u32| off_edge(&g.edges[e as usize], q);
+    of.iter()
+        .copied()
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+}
+
+fn tile(w: &World<'_>, c: &Ctx<'_>) -> Report {
     let (pkg, g, key) = (w.pkg, w.g, c.key);
     let mut out = Report::default();
     let (Some(list), Some(t)) = (
@@ -776,9 +853,26 @@ fn tile(w: &World<'_>, c: &Ctx<'_>, passages: &HashSet<i64>) -> Report {
     let look = crate::house_style::HouseLook::default();
     let mut specs = crate::package::tile_house_specs(pkg, key, list, &roofs, &look, &ground);
     let o = key.origin(f64::from(pkg.tile_size_m)).map(|v| v as f32);
-    let structure = |e: u32| {
-        let e = &g.edges[e as usize];
-        e.bridge || (e.tunnel && !passages.contains(&e.osm_way))
+    // The roads of the junction surfaces with a bridge or tunnel among them.
+    let mut mixed: HashMap<Who, BTreeSet<u32>> = HashMap::new();
+    for t in &near.0 {
+        let arms = t.arms.iter().map(|(v, l)| (Who::Patch(*v), l));
+        for (who, l) in arms.chain(t.places.iter().map(|(v, l)| (Who::Place(*v), l))) {
+            if l.iter().any(|e| w.structure(*e as u32)) {
+                mixed
+                    .entry(who)
+                    .or_default()
+                    .extend(l.iter().map(|e| *e as u32));
+            }
+        }
+    }
+    // The bridge's or tunnel's road a surface belongs to at a place.
+    let structure = |who: Who, q: [f64; 2]| -> Option<u32> {
+        match who {
+            Who::Edge(e) => Some(e),
+            _ => nearest(g, mixed.get(&who)?, q),
+        }
+        .filter(|e| w.structure(*e))
     };
     let mut seen: HashSet<(i32, i32)> = HashSet::new();
     let mut hits_all: Vec<Hit> = Vec::new();
@@ -809,64 +903,60 @@ fn tile(w: &World<'_>, c: &Ctx<'_>, passages: &HashSet<i64>) -> Report {
         };
         let (at, up_m) = (low.at, f64::from(low.up));
         let road_y = f64::from(low.at.y - low.up);
-        let on: BTreeSet<Who> = hits.iter().map(|h| h.on).collect();
+        let (mut on, mut structures) = (BTreeSet::new(), BTreeSet::new());
+        for h in &hits {
+            match structure(h.on, [f64::from(h.at.x), f64::from(h.at.z)]) {
+                Some(e) => structures.insert(e),
+                None => on.insert(h.on),
+            };
+        }
 
-        let grid = Grid::new(&p, g, &own, &structure);
+        let grid = Grid::new(&p, &own, &|who, q| structure(who, q).is_some());
         let roads: Vec<bool> = grid.road.iter().map(Option::is_some).collect();
-        // A junction surface is in it where the mesh found it, or where the
-        // footprint reaches as far onto one as the sweep's margin.
+        // It stands on a junction surface where its mesh was found on one,
+        // or where the footprint reaches as far onto one as the sweep's
+        // margin – but only with a part of the footprint: a roof's edge or
+        // a doorstep over it is nothing to cut.
         let squares: Vec<bool> = grid
             .road
             .iter()
             .map(|r| r.is_some_and(|r| r.edge().is_none()))
             .collect();
         let square = |who: &Who| who.edge().is_none();
-        let junction = on.iter().copied().find(square).or_else(|| {
+        let any = (0..squares.len()).any(|k| grid.own[k] && squares[k]);
+        let found = on.iter().copied().find(square).or_else(|| {
             let deep = grid.far_from(squares.iter().map(|s| !s));
             (0..deep.len())
                 .find(|&k| grid.own[k] && squares[k] && deep[k] > IN_M)
                 .and_then(|k| grid.road[k])
         });
+        let junction = found.filter(|_| any);
         let under: BTreeSet<u32> = (0..roads.len())
             .filter(|&k| grid.own[k])
             .filter_map(|k| grid.road[k]?.edge())
             .map(|e| e as u32)
             .collect();
         let mut strips = Vec::new();
-        let mut lanes = Lanes::new();
+        let mut lanes = [Lanes::new(), Lanes::new()];
         for &e in &under {
             let hit = on.contains(&Who::Edge(e));
             if let Some((s, l)) = w.strip(&p, &own, e as usize)
                 && (hit || s.narrow_m > IN_M)
             {
                 strips.push(s);
-                lanes.extend(l);
-            }
-        }
-        // Every road near whose centre line can run through it.
-        let mut ways: BTreeSet<u32> = under;
-        for who in on.iter().chain(&junction) {
-            match who {
-                Who::Edge(e) => {
-                    ways.insert(*e);
+                for (all, l) in lanes.iter_mut().zip(l) {
+                    all.extend(l);
                 }
-                Who::Patch(v) => ways.extend(
-                    near.0
-                        .iter()
-                        .filter_map(|t| t.arms.get(v))
-                        .flatten()
-                        .map(|e| *e as u32),
-                ),
-                Who::Place(v) => ways.extend(
-                    near.0
-                        .iter()
-                        .filter_map(|t| t.places.get(v))
-                        .flatten()
-                        .map(|e| *e as u32),
-                ),
-                _ => {}
             }
         }
+        // Every road here above the ground, also one hidden under a junction
+        // surface.
+        let ways: BTreeSet<u32> = w
+            .town
+            .roads_in(own.lo, own.hi)
+            .into_iter()
+            .filter(|e| !w.tunnel(*e))
+            .collect();
         let m2 = f64::from(STEP_M * STEP_M);
         let on_square: Vec<[f64; 2]> = (0..squares.len())
             .filter(|&k| grid.own[k] && squares[k])
@@ -875,15 +965,15 @@ fn tile(w: &World<'_>, c: &Ctx<'_>, passages: &HashSet<i64>) -> Report {
         let fill = on_square.iter().filter(|q| {
             !ways.iter().any(|e| {
                 let e = &g.edges[*e as usize];
-                e.points.windows(2).any(|s| {
-                    ocw_world::obstacles::segment_distance(**q, s[0], s[1]) <= 0.5 * e.width_m
-                })
+                off_edge(e, **q) <= 0.5 * e.width_m
             })
         });
         let fill_m2 = fill.count() as f64 * m2;
-        let kept: Vec<bool> = (0..roads.len())
-            .map(|k| squares[k] || (roads[k] && grid.own[k] && on_lane(&lanes, grid.point(k))))
-            .collect();
+        let kept = lanes.map(|l| -> Vec<bool> {
+            (0..roads.len())
+                .map(|k| squares[k] || (roads[k] && grid.own[k] && on_lane(&l, grid.point(k))))
+                .collect()
+        });
         out.found.push(Found {
             tile: key,
             index: i,
@@ -900,15 +990,11 @@ fn tile(w: &World<'_>, c: &Ctx<'_>, passages: &HashSet<i64>) -> Report {
             junction,
             square_m2: on_square.len() as f64 * m2,
             fill_m2,
-            structures: on
-                .iter()
-                .filter_map(|w| w.edge())
-                .map(|e| e as u32)
-                .filter(|e| structure(*e))
-                .collect(),
+            structures: structures.into_iter().collect(),
             through: w.through(&own, &ways),
             whole: grid.cut(&roads),
-            narrowed: grid.cut(&kept),
+            narrowed: grid.cut(&kept[0]),
+            lane: grid.cut(&kept[1]),
         });
         hits_all.extend(hits.into_iter().filter(|h| {
             seen.insert((

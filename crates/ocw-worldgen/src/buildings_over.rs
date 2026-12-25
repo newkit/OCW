@@ -57,6 +57,18 @@ impl Raised {
         }
     }
 
+    /// A roof on posts.
+    pub fn is_roof(self) -> bool {
+        matches!(
+            self,
+            Raised::FuelCanopy
+                | Raised::ShopCanopy
+                | Raised::StopRoof
+                | Raised::Carport
+                | Raised::OtherRoof
+        )
+    }
+
     /// The kind of a building by its own tags; `fuel`, `shop`: a fuel
     /// station round it, a shop's building beside it.
     pub fn of(tags: &Tags, fuel: bool, shop: bool) -> Option<Self> {
