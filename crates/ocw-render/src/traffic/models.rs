@@ -204,8 +204,8 @@ pub fn glow_levels(dark: bool) -> Vec4 {
     }
 }
 
-/// The kingpin to the trailer's middle axle (m; the T6 semi-trailer).
-pub const TRAILER_AXLES_M: f32 = 8.4;
+/// The kingpin to the semi-trailer's middle axle (m).
+pub const TRAILER_AXLES_M: f32 = 9.7;
 /// Far lamps stay this big on the screen (px).
 pub const DOT_PX: f32 = 2.0;
 /// A bus's doors open or close in this long (s).
@@ -436,7 +436,7 @@ fn model_parts(
                 let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
                 let dark = [0.03, 0.03, 0.035, 1.0];
                 if pivot.x >= 0.0 {
-                    let x = lo.x + 0.004;
+                    let x = lo.x - 0.01;
                     near.quad(
                         [
                             c(x, lo.y, hi.z),
@@ -450,7 +450,7 @@ fn model_parts(
                         0.8,
                     );
                 } else {
-                    let x = hi.x - 0.004;
+                    let x = hi.x + 0.01;
                     near.quad(
                         [
                             c(x, lo.y, lo.z),
@@ -1981,6 +1981,22 @@ mod tests {
             );
             assert_eq!(has(Role::Cargo), lorry, "{id:?}");
         }
+    }
+
+    /// The trailer follows its own middle axle.
+    #[test]
+    fn the_trailers_axles_are_where_it_is_steered_from() {
+        let m = ocw_assets::shipped::model(VehicleModel::ArticulatedLorry.id());
+        let t = m.node("trailer").unwrap();
+        let king = m.world(t).translation.z;
+        let mut axles: Vec<f32> = (0..m.nodes.len())
+            .filter(|&i| i != t && m.is_below(i, t) && m.nodes[i].name.starts_with("wheel_"))
+            .filter(|&i| !m.under_named(i, ocw_assets::model::is_far_level))
+            .map(|i| (m.world(i).translation.z - king).abs())
+            .collect();
+        axles.sort_by(f32::total_cmp);
+        let mid = axles[axles.len() / 2];
+        assert!((mid - TRAILER_AXLES_M).abs() < 0.01, "{axles:?}");
     }
 
     #[test]

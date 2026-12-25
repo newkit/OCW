@@ -108,7 +108,7 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   | plant in `flora/close/` | 2 500 | – |
   | plant in `flora/ground/`: `grass-…` / `fern-…` / `shrub-…` | 60 / 120 / 200 | – |
   | workshop piece | 10 000 | – |
-  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 3 000 / 1 500 / 2 000 | 300 / 400 / 250 / 300 |
+  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 6 000 / 1 500 / 4 800 | 300 / 600 / 250 / 450 |
   | vehicle: airliner / small plane, glider / helicopter / balloon / UFO | 3 000 / 1 500 / 2 500 / 1 000 / 1 500 | 300 / 200 / 300 / 150 / 200 |
 
   Textures (later): at most 1024², power of two, embedded. The validator
@@ -138,9 +138,9 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   `light_head`, `light_brake`, `light_indicator`, `light_nav_red`,
   `light_nav_green`, `light_white`, `light_glow` (the game lights them).
   The paint slot `body` (a bus: `livery`) is the colour the game varies per
-  vehicle; `glass`, `chrome`, `trim`, `plate`, `reflector`, `tyre`, `rim`
-  are the others. The front is +Z in the file like every model; no
-  physics or driving numbers (`mass`, `speed`, `power`, …) in any extras.
+  vehicle; `glass`, `chrome`, `trim`, `plate`, `reflector`, `tyre`, `rim`,
+  `display` (a bus's signs) are the others. The front is +Z in the file like
+  every model; no physics or driving numbers (`mass`, `speed`, `power`, …) in any extras.
 - **Names: function first, then shape:**
   `<folder>/<function>-<shape>[-<detail>][-<variant>].glb`, lower-case ASCII
   letters and digits with hyphens, no colours, no versions. The id of a file

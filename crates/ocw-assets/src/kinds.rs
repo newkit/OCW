@@ -111,9 +111,9 @@ impl Kind {
             Kind::Prop => (1_500, Some(300)),
             Kind::Plant => (2_000, Some(200)),
             Kind::Workshop => (10_000, None),
-            // The largest class's (lorry, bus, airliner); the validator
+            // The largest class's (lorry, bus); the validator
             // checks each file against its class ([`VehicleClass::budget`]).
-            Kind::Vehicle => (3_000, Some(400)),
+            Kind::Vehicle => (6_000, Some(600)),
         }
     }
 
@@ -223,9 +223,9 @@ impl VehicleClass {
     pub fn budget(self) -> (usize, usize) {
         match self {
             VehicleClass::Car | VehicleClass::Van => (2_000, 300),
-            VehicleClass::Lorry | VehicleClass::Bus => (3_000, 400),
+            VehicleClass::Lorry | VehicleClass::Bus => (6_000, 600),
             VehicleClass::Motorbike => (1_500, 250),
-            VehicleClass::Tractor => (2_000, 300),
+            VehicleClass::Tractor => (4_800, 450),
             VehicleClass::Airliner => (3_000, 300),
             VehicleClass::SmallPlane | VehicleClass::Glider => (1_500, 200),
             VehicleClass::Helicopter => (2_500, 300),
@@ -456,7 +456,7 @@ mod tests {
             }
         }
         assert_eq!(VehicleClass::Car.budget(), (2_000, 300));
-        assert_eq!(VehicleClass::Bus.budget(), (3_000, 400));
+        assert_eq!(VehicleClass::Bus.budget(), (6_000, 600));
         assert_eq!(VehicleClass::Motorbike.budget(), (1_500, 250));
         assert_eq!(VehicleClass::Balloon.budget(), (1_000, 150));
         assert_eq!(VehicleClass::Ufo.budget(), (1_500, 200));

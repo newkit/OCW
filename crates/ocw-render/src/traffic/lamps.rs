@@ -5,7 +5,7 @@
 //!   rain or fog and in tunnels (daytime running lights otherwise), brake
 //!   lamps from the braking flag, the indicators blinking at 1.5 Hz while
 //!   the vehicle turns or pulls out, a bus's interior lights when its
-//!   headlights are on;
+//!   headlights are on, a driving tractor's amber beacon;
 //! - [`tag`]: the state packed into the instance's tag the vehicle shader
 //!   reads (`vehicle.wesl`: the paint colour and the lamp bits), so every
 //!   vehicle of a model stays in one instanced draw;
@@ -33,6 +33,9 @@ pub const RAIN_LIGHTS_MM_H: f32 = 0.8;
 pub const FOG_LIGHTS_M: f32 = 1500.0;
 /// The indicators' rate (Hz; 60 – 120 a minute by law).
 pub const INDICATOR_HZ: f64 = 1.5;
+/// How often a tractor's beacon flashes (Hz), and which share of it is lit.
+pub const BEACON_HZ: f64 = 1.8;
+const BEACON_LIT: f64 = 0.3;
 
 /// What is lit on one vehicle now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,7 +48,7 @@ pub struct LampState {
     /// The left / right indicators lit in this phase of the blink.
     pub left: bool,
     pub right: bool,
-    /// A bus's lights inside.
+    /// A bus's lights inside; a tractor's beacon in its flash.
     pub interior: bool,
 }
 
@@ -74,7 +77,11 @@ pub fn lamps(scene: &LampScene, v: &VehicleView, in_tunnel: bool, t: f64) -> Lam
         brake: v.braking,
         left,
         right,
-        interior: v.class == VehicleClass::Bus && (scene.dark || in_tunnel),
+        interior: match v.class {
+            VehicleClass::Bus => scene.dark || in_tunnel,
+            VehicleClass::Tractor => (t * BEACON_HZ + phase).fract() < BEACON_LIT,
+            _ => false,
+        },
     }
 }
 
@@ -154,7 +161,8 @@ pub enum Role {
     Brake = 3,
     IndicatorLeft = 4,
     IndicatorRight = 5,
-    /// A bus's windows: lit from inside at night.
+    /// A bus's windows: lit from inside at night. On the tractor's sheet:
+    /// its beacon.
     Interior = 6,
     /// Bare metal (chrome, tanks, the engine).
     Metal = 7,
@@ -186,6 +194,8 @@ impl Role {
             "light_indicator" if x < 0.0 => Self::IndicatorLeft,
             "light_indicator" => Self::IndicatorRight,
             "glass" if bus => Self::Interior,
+            "light_glow" => Self::Interior,
+            "display" => Self::Sign,
             "glass" => Self::Glass,
             "chrome" | "metal" => Self::Metal,
             "rim" => Self::Rim,
@@ -327,6 +337,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tractors_beacon_flashes_by_day_and_night() {
+        let v = VehicleView {
+            class: VehicleClass::Tractor,
+            ..car(false, Indicator::Off)
+        };
+        for dark in [false, true] {
+            let scene = LampScene {
+                dark,
+                precip_mm_h: 0.0,
+                visibility_m: 30_000.0,
+            };
+            let lit: Vec<bool> = (0..5000)
+                .map(|i| lamps(&scene, &v, false, f64::from(i) * 0.001).interior)
+                .collect();
+            let share = lit.iter().filter(|l| **l).count();
+            assert!((1400..1600).contains(&share), "{share}");
+            // Nine flashes in five seconds (well under 3 a second).
+            let starts = lit.windows(2).filter(|w| !w[0] && w[1]).count();
+            assert!((8..=10).contains(&starts), "{starts}");
+            let parked = VehicleView { parked: true, ..v };
+            assert!(!lamps(&scene, &parked, false, 0.0).interior);
+        }
+    }
+
+    #[test]
     fn brake_lamps_and_indicators_blink() {
         let scene = LampScene {
             dark: true,
@@ -405,6 +440,8 @@ mod tests {
         );
         assert_eq!(Role::of("glass", 0.0, "livery", true), Role::Interior);
         assert_eq!(Role::of("glass", 0.0, "body", false), Role::Glass);
+        assert_eq!(Role::of("light_glow", 0.0, "body", false), Role::Interior);
+        assert_eq!(Role::of("display", 0.0, "livery", true), Role::Sign);
         assert_eq!(Role::of("light_head", -0.5, "body", false), Role::Head);
         assert_eq!(Role::of("rim", 0.5, "body", false), Role::Rim);
     }

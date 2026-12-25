@@ -95,9 +95,8 @@ pub mod common {
         [0.50, 0.0, 0.25, 0.25],
         [0.75, 0.0, 0.25, 0.25],
     ];
-    /// One side of a polygonal tyre: a road tread, a tractor's lugs.
+    /// One side of a polygonal tyre's road tread.
     pub const TREAD: Cell = [0.0, 0.25, 0.25, 0.125];
-    pub const LUGS: Cell = [0.25, 0.25, 0.25, 0.125];
     pub const LENS_HEAD: Cell = [0.50, 0.25, 0.125, 0.125];
     pub const LENS_REAR: Cell = [0.625, 0.25, 0.125, 0.125];
     pub const LENS_INDICATOR: Cell = [0.75, 0.25, 0.125, 0.125];
@@ -672,9 +671,9 @@ impl Sheet {
             (_, VehicleModel::Van) => d.van(),
             (_, VehicleModel::RigidLorry) => {
                 d.cab(-3.8, -1.55, 3.05);
-                d.box_body(-1.45, 4.4, 1.0, 3.65);
+                d.box_body(-1.40, 4.4, 1.10, 3.65);
             }
-            (_, VehicleModel::ArticulatedLorry) => d.cab(-3.15, -0.95, 3.25),
+            (_, VehicleModel::ArticulatedLorry) => d.cab(-3.15, -0.90, 3.25),
             (_, VehicleModel::Bus) => d.bus(),
             (_, VehicleModel::Motorbike) => d.motorbike(),
             (_, VehicleModel::Tractor) => d.tractor(),
@@ -698,16 +697,16 @@ impl Draw<'_> {
 
     /// The wheel wells: black over the wheels, with a rolled lip.
     fn arches(&mut self) {
-        if self.s.model == VehicleModel::Motorbike || self.s.layer == TRAILER {
+        // (The heavy ones' and the motorbike's are in their shape.)
+        if !matches!(
+            self.s.model,
+            VehicleModel::Hatchback | VehicleModel::Saloon | VehicleModel::Suv | VehicleModel::Van
+        ) {
             return;
         }
         let wheels = self.s.wheels.clone();
-        let tractor = self.s.model == VehicleModel::Tractor;
         let mut p = self.view(View::Side);
         for [z, y, r] in wheels {
-            if tractor {
-                continue;
-            }
             p.disc([z, y], r + 0.075, SOFT_GAP);
             p.ring([z, y], r + 0.06, 0.012, EDGE);
             p.disc([z, y], r + 0.045, Ink(Some(0.12), Some(1.0)));
@@ -730,27 +729,34 @@ impl Draw<'_> {
         p.rect(all, 0.0, Ink(Some(0.30), Some(0.0)));
         let y_top = s.hi[1];
         match s.model {
-            VehicleModel::Bus => {
-                // The windows opposite, a row of seats, the poles.
-                p.rect([-5.2, 1.36, 5.9, 2.72], 0.05, Ink(Some(0.5), Some(1.0)));
-                for k in 0..14 {
-                    let z = -3.9 + 0.72 * k as f32;
-                    p.rect([z, 0.6, z + 0.42, 1.95], 0.1, Ink(Some(0.55), Some(0.0)));
-                }
-                for k in 0..5 {
-                    let z = -4.2 + 2.3 * k as f32;
-                    p.rect([z, 0.6, z + 0.05, 2.9], 0.0, Ink(Some(0.95), Some(0.0)));
-                }
+            VehicleModel::Bus => bus_inside(&mut p),
+            VehicleModel::RigidLorry | VehicleModel::ArticulatedLorry => {
+                // The window opposite, the bunk's curtain, the driver.
+                let zf = s.lo[2];
+                p.rect(all, 0.0, Ink(Some(0.4), Some(0.05)));
+                p.rect(
+                    [zf + 0.4, 1.6, zf + 1.5, 3.0],
+                    0.05,
+                    Ink(Some(0.5), Some(0.75)),
+                );
+                p.rect(
+                    [zf + 0.2, 1.0, zf + 0.62, 1.84],
+                    0.06,
+                    Ink(Some(0.2), Some(0.0)),
+                );
+                driver_side(&mut p, zf + 1.22, 2.32);
+            }
+            VehicleModel::Tractor => {
+                // Glass all round: through it, the dashboard, the driver.
+                p.rect(all, 0.0, Ink(Some(0.5), Some(0.85)));
+                p.rect([-0.5, 0.9, 1.6, 1.22], 0.0, Ink(Some(0.2), Some(0.0)));
+                p.rect([-0.22, 1.0, 0.0, 1.72], 0.06, Ink(Some(0.2), Some(0.0)));
+                driver_side(&mut p, 0.58, 2.12);
             }
             _ => {
                 let Some(h) = s.house else {
-                    // A van's or a lorry's cab, a tractor's.
-                    let tractor = s.model == VehicleModel::Tractor;
-                    let (z, y) = if tractor {
-                        (0.55, 1.4)
-                    } else {
-                        (s.lo[2] + 1.55, s.map(View::Side).lo[1] + 0.55 * y_top)
-                    };
+                    // A van's cab.
+                    let (z, y) = (s.lo[2] + 1.55, s.map(View::Side).lo[1] + 0.55 * y_top);
                     p.rect(all, 0.0, Ink(Some(0.42), Some(0.7)));
                     p.rect(
                         [z, y - 0.6, z + 0.35, y + 0.55],
@@ -808,9 +814,55 @@ impl Draw<'_> {
             layer: self.layer,
         };
         let all = p.all();
+        match s.model {
+            VehicleModel::Bus => {
+                // The bus from its front to its rear window, the ceiling's
+                // lights, the first seats; the driver at the left.
+                p.rect(all, 0.0, Ink(Some(0.5), Some(0.0)));
+                p.rect([-1.3, 1.2, -0.95, 2.45], 0.0, Ink(Some(0.5), Some(0.8)));
+                p.rect([0.95, 1.2, 1.3, 2.45], 0.0, Ink(Some(0.5), Some(0.8)));
+                p.rect([-0.42, 1.70, 0.42, 2.18], 0.05, Ink(Some(0.6), Some(0.9)));
+                p.rect([-1.3, 2.42, 1.3, 3.2], 0.0, Ink(Some(0.72), Some(0.0)));
+                for x in [-0.62, 0.55] {
+                    p.rect([x, 2.44, x + 0.10, 3.0], 0.0, Ink(Some(1.0), Some(0.0)));
+                }
+                for (x, y) in [(0.36, 1.58), (0.82, 1.60), (-0.34, 1.52)] {
+                    let seat = Ink(Some(0.36), Some(0.0));
+                    p.rect([x - 0.2, 0.8, x + 0.2, y], 0.08, seat);
+                }
+                for x in [-0.24, 0.24] {
+                    p.rect(
+                        [x - 0.018, 0.9, x + 0.018, 2.5],
+                        0.0,
+                        Ink(Some(0.95), Some(0.0)),
+                    );
+                }
+                driver_front(&mut p, -0.62, 1.98);
+                p.rect([-1.3, 0.3, 1.3, 1.20], 0.05, Ink(Some(0.2), Some(0.0)));
+                return;
+            }
+            VehicleModel::RigidLorry | VehicleModel::ArticulatedLorry => {
+                p.rect(all, 0.0, Ink(Some(0.42), Some(0.03)));
+                for x in [-1.25f32, 0.93] {
+                    p.rect([x, 1.7, x + 0.32, 2.75], 0.04, Ink(Some(0.5), Some(0.85)));
+                }
+                let seat = Ink(Some(0.3), Some(0.0));
+                p.rect([0.32, 1.2, 0.84, 2.22], 0.1, seat);
+                p.rect([0.45, 2.15, 0.71, 2.42], 0.06, seat);
+                driver_front(&mut p, -0.58, 2.33);
+                p.rect([-1.3, 0.8, 1.3, 1.90], 0.05, Ink(Some(0.2), Some(0.0)));
+                return;
+            }
+            VehicleModel::Tractor => {
+                p.rect(all, 0.0, Ink(Some(0.5), Some(0.85)));
+                driver_front(&mut p, 0.0, 2.12);
+                p.rect([-0.30, 0.9, 0.30, 1.66], 0.08, Ink(Some(0.2), Some(0.0)));
+                return;
+            }
+            _ => {}
+        }
         let (y0, y1, w) = match (s.house, s.model) {
             (Some(h), _) => (h.foot[3], h.top[3], h.top[2]),
-            (_, VehicleModel::Bus) => (1.2, 2.8, 1.1),
             (_, VehicleModel::Van) => (1.2, 2.3, 0.85),
             _ => (0.62 * s.hi[1], 0.92 * s.hi[1], 0.9),
         };
@@ -1159,86 +1211,44 @@ impl Draw<'_> {
 
     /// A lorry's cab from `zf` to `zb`, its roof at `top`.
     fn cab(&mut self, zf: f32, zb: f32, top: f32) {
-        let mid = 0.55 + 0.5 * (top - 0.55);
         {
             let mut p = self.view(View::Side);
             p.shade([zf - 0.2, 0.0, zb, 1.2], |_, y| {
                 0.72 + 0.28 * ((y - 0.5) / 0.6).clamp(0.0, 1.0)
             });
-            // The door over the steps, its window's rubber, the handle.
-            let (a, b) = (zf + 0.20, zf + 1.13);
+            // The door round its window, the panel behind it, its vent.
+            let (a, b) = (zf + 0.58, zf + 1.49);
             p.gap(&[
-                [a + 0.1, top - 0.35],
-                [a, mid],
-                [a, 1.05],
-                [b, 1.05],
-                [b, top - 0.3],
-                [a + 0.1, top - 0.35],
+                [a + 0.11, top - 0.37],
+                [a, 1.74],
+                [a, 1.19],
+                [b, 1.19],
+                [b, top - 0.37],
+                [a + 0.11, top - 0.37],
             ]);
-            p.rect([b - 0.22, mid - 0.16, b - 0.06, mid - 0.11], 0.015, GAP);
-            for y in [0.68, 0.88] {
-                p.rect(
-                    [a + 0.15, y, b - 0.12, y + 0.07],
-                    0.01,
-                    Ink(Some(0.5), Some(1.0)),
-                );
-            }
-            // The panel behind the door.
-            p.gap(&[[b + 0.12, 1.05], [b + 0.12, top - 0.2]]);
+            p.gap(&[[b + 0.10, 1.05], [b + 0.10, top - 0.2]]);
             for k in 0..5 {
                 let y = 1.35 + 0.07 * k as f32;
-                p.rect([b + 0.3, y, zb - 0.2, y + 0.03], 0.01, GAP);
+                p.rect([b + 0.24, y, zb - 0.12, y + 0.03], 0.01, GAP);
             }
         }
-        {
-            let mut p = self.view(View::Front);
-            let g = [
-                -0.72,
-                0.55 + 0.18 * (top - 0.55),
-                0.72,
-                0.55 + 0.42 * (top - 0.55),
-            ];
-            slats(&mut p, g, 0.055, true);
-            p.gap(&[[-1.15, g[3] + 0.06], [1.15, g[3] + 0.06]]);
-            // The bumper's openings and fog lamps.
-            p.rect([-0.6, 0.5, 0.6, 0.56], 0.02, GAP);
-            // The rubber round the screen, wipers, the visor.
-            let y = 0.55 + 0.5 * (top - 0.55);
-            p.frame(
-                [-1.09, y + 0.0, 1.09, 0.55 + 0.86 * (top - 0.55)],
-                0.05,
-                0.05,
-                Ink(Some(0.2), None),
-            );
-            for x in [-0.95, -0.25, 0.4] {
-                p.line(
-                    &[[x, y + 0.03], [x + 0.55, y + 0.09]],
-                    0.02,
-                    Ink(Some(0.05), None),
-                );
-            }
-            p.rect(
-                [
-                    -1.12,
-                    0.55 + 0.875 * (top - 0.55),
-                    1.12,
-                    0.55 + 0.93 * (top - 0.55),
-                ],
-                0.03,
-                Ink(Some(0.45), Some(1.0)),
-            );
+        // The front's flap over the grille.
+        let mut p = self.view(View::Front);
+        p.gap(&[[-1.12, 1.03], [-1.12, 1.75], [1.12, 1.75], [1.12, 1.03]]);
+    }
+
+    /// The doors at a load's back: the joint, their seals.
+    fn load_doors(&mut self, y0: f32, y1: f32) {
+        let mut p = self.view(View::Rear);
+        p.rect([-0.012, y0, 0.012, y1 - 0.1], 0.0, GAP);
+        for x in [-0.61, 0.61] {
+            let r = [x - 0.57, y0 + 0.13, x + 0.57, y1 - 0.19];
+            p.frame(r, 0.02, 0.022, SOFT_GAP);
         }
-        let mut p = self.view(View::Top);
-        p.rect(
-            [zf + 0.7, -0.35, zf + 1.3, 0.35],
-            0.03,
-            Ink(Some(0.7), None),
-        );
-        p.frame([zf + 0.7, -0.35, zf + 1.3, 0.35], 0.03, 0.02, GAP);
     }
 
     /// A box body of plywood panels in aluminium frames: the haulier's
-    /// stripe (G) on its sides, bars and hinges at the back.
+    /// stripe (G) on its sides, two doors at the back.
     fn box_body(&mut self, z0: f32, z1: f32, y0: f32, y1: f32) {
         {
             let mut p = self.view(View::Side);
@@ -1253,28 +1263,7 @@ impl Draw<'_> {
             }
             frame_profile(&mut p, [z0, y0, z1, y1]);
         }
-        {
-            let mut p = self.view(View::Rear);
-            frame_profile(&mut p, [-1.27, y0, 1.27, y1]);
-            for x in [-0.95, -0.35, 0.35, 0.95] {
-                p.rect(
-                    [x - 0.02, y0 + 0.02, x + 0.02, y1 - 0.04],
-                    0.015,
-                    Ink(Some(0.55), Some(0.0)),
-                );
-                p.rect(
-                    [x - 0.012, y0 + 0.02, x + 0.004, y1 - 0.04],
-                    0.005,
-                    Ink(Some(1.0), Some(0.0)),
-                );
-                for y in [y0 + 0.1, y0 + 0.95, y1 - 0.2] {
-                    p.rect([x - 0.05, y, x + 0.05, y + 0.07], 0.01, GAP);
-                }
-            }
-        }
-        let mut p = self.view(View::Front);
-        // A cooling unit has its place over the cab.
-        slats(&mut p, [-0.75, y1 - 0.5, 0.75, y1 - 0.15], 0.05, false);
+        self.load_doors(y0, y1);
     }
 
     /// The semi-trailer's curtains: cloth in soft folds between the poles,
@@ -1320,21 +1309,7 @@ impl Draw<'_> {
                 );
             }
         }
-        let mut p = self.view(View::Rear);
-        frame_profile(&mut p, [-1.27, y0, 1.27, y1]);
-        for x in [-0.9, -0.3, 0.3, 0.9] {
-            p.rect(
-                [x - 0.022, y0 + 0.02, x + 0.022, y1 - 0.04],
-                0.015,
-                Ink(Some(0.5), Some(0.0)),
-            );
-            p.rect(
-                [x - 0.014, y0 + 0.02, x + 0.004, y1 - 0.04],
-                0.005,
-                Ink(Some(1.0), Some(0.0)),
-            );
-            p.rect([x - 0.06, y0 + 0.85, x + 0.06, y0 + 0.95], 0.01, GAP);
-        }
+        self.load_doors(y0, y1);
     }
 
     fn bus(&mut self) {
@@ -1349,50 +1324,30 @@ impl Draw<'_> {
                 (y - (0.67 + 0.012 * (z + 5.7).powi(2))).abs() - 0.02
             });
             // (The windows are glass there.)
-            p.rect([-4.3, 1.34, 5.98, 2.74], 0.0, OWN);
+            p.rect([-5.2, 1.28, 5.98, 2.62], 0.0, OWN);
             let all = p.all();
             p.shade(all, |_, y| 0.74 + 0.26 * ((y - 0.35) / 0.6).clamp(0.0, 1.0));
             // The flaps along the skirt, the rail over the windows.
-            for k in 0..9 {
-                let z = -4.4 + 1.25 * k as f32;
-                p.gap(&[[z, 0.40], [z, 1.18]]);
+            for z in [-2.3, -1.15, 1.75, 2.35, 3.7, 4.65, 5.6] {
+                p.gap(&[[z, 0.38], [z, 1.14]]);
             }
-            p.gap(&[[-5.6, 0.95], [6.2, 0.95]]);
-            p.gap(&[[-5.6, 2.78], [6.2, 2.78]]);
-            // The windows' black surround and their tilting tops.
-            for z in 0..8 {
-                let a = -4.2 + 1.27 * z as f32;
-                p.rect([a + 0.1, 2.36, a + 1.1, 2.385], 0.0, Ink(Some(0.25), None));
-            }
+            p.gap(&[[-5.1, 0.90], [6.0, 0.90]]);
+            p.gap(&[[-5.1, 1.20], [6.0, 1.20]]);
+            p.gap(&[[-5.1, 2.72], [6.0, 2.72]]);
         }
         {
             let mut p = self.view(View::Front);
-            let y = |v: f32| 0.32 + 2.73 * v;
-            for x in [-0.95, 0.12] {
-                p.line(
-                    &[[x, y(0.31)], [x + 0.7, y(0.36)]],
-                    0.022,
-                    Ink(Some(0.05), None),
-                );
-            }
-            p.gap(&[[-1.2, y(0.27)], [1.2, y(0.27)]]);
-            p.rect([-0.55, 0.78, 0.55, 0.95], 0.03, Ink(Some(0.3), None));
-            p.frame(
-                [-1.17, y(0.3), 1.17, y(0.9)],
-                0.06,
-                0.04,
-                Ink(Some(0.25), None),
-            );
+            p.gap(&[[-1.2, 0.965], [1.2, 0.965]]);
+            p.gap(&[[-0.62, 0.36], [-0.62, 0.965]]);
+            p.gap(&[[0.62, 0.36], [0.62, 0.965]]);
         }
         {
             let mut p = self.view(View::Rear);
             p.fill(p.all(), OTHER, |_, y| y - 1.72);
-            slats(&mut p, [-0.77, 0.70, 0.77, 1.31], 0.05, true);
-            p.frame([-0.92, 0.62, 0.92, 1.72], 0.05, 0.014, GAP);
-            p.frame([-1.0, 1.85, 1.0, 2.72], 0.06, 0.03, Ink(Some(0.3), None));
+            p.frame([-0.90, 0.76, 0.90, 1.70], 0.05, 0.014, GAP);
         }
         let mut p = self.view(View::Top);
-        for z in [-3.4, 3.6] {
+        for z in [-3.9, 0.95] {
             p.frame([z, -0.45, z + 0.8, 0.45], 0.05, 0.03, GAP);
         }
         p.shade([s.lo[2], -1.3, s.hi[2], 1.3], |z, _| {
@@ -1425,33 +1380,135 @@ impl Draw<'_> {
 
     fn tractor(&mut self) {
         {
+            // The bonnet: vents under a seam that rises with it, its rear
+            // part fixed.
             let mut p = self.view(View::Side);
-            // The bonnet: a black vent, louvres, the light stripe above.
-            slats(&mut p, [-1.95, 0.86, -1.15, 1.14], 0.05, true);
-            slats(&mut p, [-0.95, 0.80, -0.40, 1.14], 0.05, true);
-            p.rect([-2.2, 1.21, -0.2, 1.25], 0.0, Ink(Some(1.0), None));
-            p.gap(&[[-2.2, 1.18], [-0.2, 1.18]]);
-            p.gap(&[[-1.05, 0.62], [-1.05, 1.34]]);
-            // The cab: rubber round the glass, the door's frame and handle.
-            p.frame([-0.17, 1.42, 1.31, 2.68], 0.03, 0.06, Ink(Some(0.15), None));
-            p.rect([0.72, 1.4, 0.77, 2.7], 0.0, Ink(Some(0.15), None));
-            p.rect([0.55, 1.75, 0.69, 1.80], 0.01, Ink(Some(0.2), None));
+            slats(&mut p, [-1.95, 0.88, -1.15, 1.14], 0.05, true);
+            slats(&mut p, [-0.95, 0.88, -0.42, 1.22], 0.05, true);
+            p.gap(&[[-2.16, 1.21], [-0.24, 1.38]]);
+            p.gap(&[[-1.05, 0.74], [-1.05, 1.56]]);
         }
-        {
-            let mut p = self.view(View::Front);
-            slats(&mut p, [-0.3, 0.68, 0.3, 1.10], 0.045, true);
-            p.frame([-0.56, 1.42, 0.56, 2.68], 0.03, 0.05, Ink(Some(0.15), None));
-            p.line(&[[0.0, 1.46], [0.18, 2.0]], 0.018, Ink(Some(0.08), None));
-            // Weights side by side.
-            for k in 0..9 {
-                let x = -0.36 + 0.09 * k as f32;
-                p.gap(&[[x, 0.40], [x, 0.60]]);
-            }
-        }
-        let mut p = self.view(View::Rear);
-        p.frame([-0.56, 1.42, 0.56, 2.68], 0.03, 0.05, Ink(Some(0.15), None));
         let mut p = self.view(View::Top);
-        p.gap(&[[-2.1, 0.0], [-0.2, 0.0]]);
+        p.gap(&[[-2.1, 0.0], [-0.24, 0.0]]);
+        p.frame([0.25, -0.36, 1.0, 0.36], 0.05, 0.02, GAP);
+    }
+}
+
+/// The inside of a bus from its side: the windows opposite, the ceiling and
+/// its light, seats in rows with a few people, the poles, the driver.
+fn bus_inside(p: &mut Pen) {
+    let all = p.all();
+    p.rect(all, 0.0, Ink(Some(0.55), Some(0.0)));
+    for k in 0..8 {
+        let z = -4.9 + 1.34 * k as f32;
+        p.rect([z, 1.34, z + 1.24, 2.48], 0.04, Ink(Some(0.5), Some(0.9)));
+    }
+    p.rect([-6.0, 2.56, 6.6, 3.3], 0.0, Ink(Some(0.75), Some(0.0)));
+    p.rect([-4.2, 2.60, 5.8, 2.66], 0.0, Ink(Some(1.0), Some(0.0)));
+    p.rect([-6.0, 0.0, 6.6, 0.62], 0.0, Ink(Some(0.3), Some(0.0)));
+    let seat = Ink(Some(0.33), Some(0.0));
+    for k in 0..12 {
+        let z = -3.35 + 0.78 * k as f32;
+        // The room for prams at the middle door.
+        if (-0.3..1.5).contains(&z) {
+            continue;
+        }
+        p.poly(
+            &[
+                [z, 0.8],
+                [z + 0.12, 0.8],
+                [z + 0.22, 1.72],
+                [z + 0.13, 1.72],
+            ],
+            -0.03,
+            seat,
+        );
+        p.rect([z - 0.42, 0.72, z + 0.1, 0.86], 0.04, seat);
+        if k % 3 == 1 || k == 11 {
+            let y = 1.82 + 0.05 * (k % 2) as f32;
+            person(p, z - 0.02, y, 0.35 + 0.09 * (k % 4) as f32);
+        }
+    }
+    let rail = Ink(Some(0.95), Some(0.0));
+    for z in [-3.75, -1.0, 0.1, 1.2, 3.4, 5.2] {
+        p.rect([z, 0.6, z + 0.035, 2.6], 0.0, rail);
+    }
+    p.rect([-3.75, 2.28, 5.7, 2.31], 0.0, rail);
+    p.rect([-3.95, 0.6, -3.88, 2.35], 0.0, Ink(Some(0.3), Some(0.0)));
+    driver_side(p, -4.45, 1.98);
+}
+
+const HAIR: Ink = Ink(Some(0.18), Some(0.0));
+const FACE: Ink = Ink(Some(0.56), Some(0.0));
+
+/// Somebody sitting, facing the front: the head at (`z`, `y`), the clothes
+/// `shirt` bright.
+fn person(p: &mut Pen, z: f32, y: f32, shirt: f32) {
+    let cloth = Ink(Some(shirt), Some(0.0));
+    p.poly(
+        &[
+            [z - 0.13, y - 0.75],
+            [z + 0.15, y - 0.75],
+            [z + 0.13, y - 0.22],
+            [z - 0.06, y - 0.20],
+        ],
+        -0.03,
+        cloth,
+    );
+    p.line(&[[z + 0.02, y - 0.22], [z, y - 0.08]], 0.09, FACE);
+    p.disc([z + 0.012, y + 0.02], 0.112, HAIR);
+    p.disc([z - 0.028, y - 0.012], 0.088, FACE);
+}
+
+/// A driver from the side at their wheel, the head at (`z`, `y`).
+fn driver_side(p: &mut Pen, z: f32, y: f32) {
+    let seat = Ink(Some(0.28), Some(0.0));
+    p.rect([z + 0.10, y - 0.95, z + 0.27, y - 0.06], 0.06, seat);
+    p.rect([z + 0.13, y - 0.10, z + 0.23, y + 0.10], 0.04, seat);
+    person(p, z, y, 0.6);
+    let arm = [
+        [z + 0.03, y - 0.30],
+        [z - 0.15, y - 0.52],
+        [z - 0.42, y - 0.44],
+    ];
+    p.line(&arm, 0.095, Ink(Some(0.52), Some(0.0)));
+    p.disc([z - 0.44, y - 0.43], 0.045, FACE);
+    p.line(
+        &[[z - 0.60, y - 0.62], [z - 0.40, y - 0.34]],
+        0.03,
+        Ink(Some(0.12), Some(0.0)),
+    );
+}
+
+/// A driver from the front at their wheel, the head at (`x`, `y`).
+fn driver_front(p: &mut Pen, x: f32, y: f32) {
+    let seat = Ink(Some(0.28), Some(0.0));
+    p.rect([x - 0.26, y - 1.0, x + 0.26, y - 0.10], 0.1, seat);
+    p.rect([x - 0.13, y - 0.14, x + 0.13, y + 0.14], 0.05, seat);
+    let shirt = Ink(Some(0.6), Some(0.0));
+    p.rect([x - 0.21, y - 1.0, x + 0.21, y - 0.17], 0.1, shirt);
+    for s in [-1.0, 1.0] {
+        let arm = [
+            [x + 0.20 * s, y - 0.27],
+            [x + 0.29 * s, y - 0.50],
+            [x + 0.17 * s, y - 0.56],
+        ];
+        p.line(&arm, 0.1, Ink(Some(0.52), Some(0.0)));
+    }
+    p.line(&[[x, y - 0.20], [x, y - 0.06]], 0.1, FACE);
+    // The open collar.
+    p.line(
+        &[[x - 0.07, y - 0.17], [x, y - 0.26], [x + 0.07, y - 0.17]],
+        0.03,
+        Ink(Some(0.4), Some(0.0)),
+    );
+    p.disc([x, y + 0.025], 0.125, HAIR);
+    p.fill([x - 0.1, y - 0.13, x + 0.1, y + 0.08], FACE, |a, b| {
+        ((a - x) / 0.8).hypot(b - (y - 0.02)) - 0.10
+    });
+    p.ring([x, y - 0.66], 0.20, 0.03, Ink(Some(0.12), Some(0.0)));
+    for s in [-1.0, 1.0] {
+        p.disc([x + 0.18 * s, y - 0.57], 0.045, FACE);
     }
 }
 
@@ -1586,7 +1643,7 @@ fn wheel(p: &mut Pen, kind: usize) {
         }
         // A tractor's deep disc.
         2 => {
-            p.disc([0.0; 2], 0.53, Ink(Some(0.42), Some(0.0)));
+            p.disc([0.0; 2], 0.53, Ink(Some(0.62), Some(0.0)));
             p.disc([0.0; 2], 0.40, Ink(Some(0.75), Some(0.0)));
             for k in 0..8 {
                 p.disc(spoke(TAU * (k as f32 + 0.5) / 8.0, 0.46), 0.03, hole);
@@ -1625,7 +1682,7 @@ fn draw_common(layer: &mut Layer) {
     }
     let (o, l) = ([0.0; 2], [1.0; 2]);
     // The tread (up: round the wheel, across: its width): three grooves and
-    // the cuts between the blocks; the lugs in their herringbone.
+    // the cuts between the blocks.
     pen(TREAD, o, l, &mut |p| {
         for x in [0.25, 0.5, 0.75] {
             p.rect(
@@ -1640,18 +1697,6 @@ fn draw_common(layer: &mut Layer) {
             p.line(&[[1.0, y - 0.05], [0.78, y]], 0.025, SOFT_GAP);
             p.line(&[[0.3, y], [0.45, y + 0.04]], 0.02, SOFT_GAP);
             p.line(&[[0.55, y + 0.04], [0.7, y]], 0.02, SOFT_GAP);
-        }
-    });
-    pen(LUGS, o, l, &mut |p| {
-        p.rect([-0.2, -0.2, 1.2, 1.2], 0.0, Ink(Some(0.3), None));
-        for k in -1..3 {
-            let y = 0.5 * k as f32;
-            p.line(&[[0.0, y], [0.52, y + 0.42]], 0.17, Ink(Some(1.0), None));
-            p.line(
-                &[[1.0, y + 0.25], [0.48, y + 0.67]],
-                0.17,
-                Ink(Some(1.0), None),
-            );
         }
     });
     // A head lamp: a bright reflector, two round lenses in dark rings.
@@ -1882,7 +1927,6 @@ mod tests {
             .into_iter()
             .chain([
                 TREAD,
-                LUGS,
                 LENS_HEAD,
                 LENS_REAR,
                 LENS_INDICATOR,
@@ -1959,6 +2003,34 @@ mod tests {
                 "{:?}: the roof's edge",
                 s.model
             );
+        }
+    }
+    /// Somebody drives the heavy ones: a face behind the windscreen, at the
+    /// left, and beside them glass one can see through.
+    #[test]
+    fn a_driver_sits_behind_the_windscreen() {
+        let sheets = sheets();
+        let px = 512;
+        let data = bytes(&sheets, px);
+        let layer = data.len() / LAYERS;
+        for (m, x, y) in [
+            (VehicleModel::Bus, -0.62, 1.94),
+            (VehicleModel::RigidLorry, -0.58, 2.29),
+            (VehicleModel::ArticulatedLorry, -0.58, 2.29),
+            (VehicleModel::Tractor, 0.0, 2.08),
+        ] {
+            let s = sheets.iter().find(|s| s.model == m).unwrap();
+            let r = |x: f32, y: f32| {
+                let m = Map {
+                    cell: INSIDE_FRONT,
+                    ..s.map(View::Front)
+                };
+                let [u, v] = m.uv(x, y);
+                let (x, y) = ((u * px as f32) as usize, (v * px as f32) as usize);
+                data[s.layer * layer + 2 * (y * px + x)]
+            };
+            assert!(r(x, y) > 125, "{m:?}: a face, {}", r(x, y));
+            assert!(r(x, y - 0.93) < 90, "{m:?}: the dashboard");
         }
     }
 }

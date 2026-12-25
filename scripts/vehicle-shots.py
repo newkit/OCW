@@ -12,6 +12,10 @@ materials) and `full`, with the light grid shown in both.
         own, but the demo's): OUT/web-PLACE-{before,after}.png with
         `light.grid` off and on, any error of the page in OUT/web.json
 
+    scripts/remote.sh leela run 'scripts/vehicle-shots.py --shapes --only "bus-*"'
+        the models' shapes: every place once, as it is drawn (OUT/PLACE.png),
+        for comparisons between two builds; SHAPES are its places too
+
 OUT: --out, default test-output/vehicle-materials. Each place has its own
 seeded rider and vehicles; the worlds are cached as by light-grid-shots.py."""
 
@@ -33,7 +37,7 @@ LI, CLEAR = grid.LI, grid.CLEAR
 
 TOWN = "-2430,2220"
 NOON = "2026-06-21 13:20"
-STATES = [("before", "plain"), ("after", "full")]
+STATES = [("-before", "plain"), ("-after", "full")]
 
 
 def look(eye, at, fov):
@@ -85,9 +89,51 @@ PLACES = [
     ("street-parked", "A street in Vaduz with parked cars", LI, TOWN,
      ["traffic.demo parked", *look((-2.6, 34.0, 1.9), (2.0, 21.0, 0.8), 42)], NOON, CLEAR),
 ]
+# The heavy vehicles' shapes (realism plan VS3): from in front, the side,
+# behind as a rider sees them, at night, in the rain, in the shade.
+NIGHT = "2026-06-21 23:20"
+RAIN = ["weather rain"]
 
 
-def scene(place, raw):
+def around(name, demo, front, side, rear, night, behind=None):
+    """The views of one vehicle: `demo` its command, the others (eye, at,
+    field of view); `behind`: how far ahead it stands for those from behind."""
+    kind = demo.split(" --at")[0]
+
+    def place(view, title, cam, local, weather):
+        go = f"traffic.demo {f'{kind} --at {behind}' if behind and cam == rear else demo}"
+        return f"{name}-{view}", f"{title}: {name}", LI, TOWN, [go, *look(*cam)], local, weather
+
+    return [place("front", "From in front", front, NOON, CLEAR),
+            place("side", "From the side", side, NOON, CLEAR),
+            place("rear", "From behind", rear, NOON, CLEAR),
+            place("dark", "At night", night, NIGHT, CLEAR),
+            place("wet", "In the rain", front, NOON, RAIN),
+            (f"{name}-shade", f"In the shade of a bridge: {name}", grid.TF, "25453,-19461",
+             [f"traffic.demo {kind} --at 4", *look((-1.5, 17.0, 1.7), (1.8, 7.0, 1.5), 50)],
+             "2026-06-21 13:00", CLEAR)]
+
+
+# (Houses and trees stop the camera some 9 m beside the road.)
+BEHIND = ((5.0, -1.0, 1.7), (1.8, 8.0, 1.5), 50)
+CORNER = ((6.2, 23.0, 1.7), (1.8, 15.0, 1.5), 48)
+BACK = ((5.0, -1.0, 1.9), (1.8, 10.5, 1.3), 32)
+SHAPES = [
+    *around("bus", "bus 5 --at 12", CORNER, ((8.2, 11.5, 1.6), (1.8, 11.5, 1.5), 76), BEHIND, CORNER),
+    *around("rigid", "lorry 1 --at 12", ((5.6, 20.5, 1.7), (1.8, 14.0, 1.7), 48),
+            ((8.2, 12.0, 1.7), (1.8, 12.0, 1.7), 62), BEHIND, BEHIND),
+    # (Its middle stands at `--at`: the cab some 8 m further ahead.)
+    *around("artic", "lorry 2 --at 9", CORNER, ((8.2, 14.0, 1.8), (1.8, 14.0, 1.9), 62), BEHIND, BEHIND, 21),
+    *around("tractor", "tractor 4 --at 11", ((5.4, 15.6, 1.7), (1.8, 11.0, 1.3), 46),
+            ((7.6, 11.0, 1.6), (1.8, 11.0, 1.4), 46), BACK, BACK),
+    ("heavy-far", "A bus, far away: the second level", LI, TOWN,
+     ["traffic.demo bus 5 --at 170", *look((3.4, -1.0, 1.7), (1.8, 170.0, 1.5), 14)], NOON, CLEAR),
+    ("traffic-street", "A car, a bus, a van and a lorry on the street", LI, TOWN,
+     ["traffic.demo ahead", *look((0.0, -2.0, 1.8), (0.4, 14.0, 1.4), 58)], NOON, CLEAR),
+]
+
+
+def scene(place, raw, states=STATES):
     name, title, world, start, commands, local, weather = place
     at = [f"1={c}" for c in commands]
     first, then = grid.light(local, weather)
@@ -95,12 +141,12 @@ def scene(place, raw):
     for t in (4.0, 8.0):
         at += [f"{t:g}={c}" for c in first] + [f"{t + 0.7:g}={c}" for c in then]
     t = float(grid.LOAD_S + grid.GRID_S)
-    for state, look in STATES:
-        at.append(f"{t:g}=traffic.look {look}")
+    for state, dressed in states:
+        at.append(f"{t:g}=traffic.look {dressed}")
         # (The materials' pipelines are built at the first switch.)
         t += 3
         at += [f"{t:g}=light.grid", f"{t:g}=traffic.look",
-               f"{t + 0.5:g}=screenshot {raw}/{name}-{state}.png"]
+               f"{t + 0.5:g}=screenshot {raw}/{name}{state}.png"]
         t += 1.5
     at += grid.stay(start, 4.0, t)
     return grid.base(name, title, world, start, 0) | {"at": at, "video": 1, "warmup": t + 1}
@@ -111,9 +157,12 @@ def main():
     p.add_argument("--only", default="*", help="places (globs, comma-separated)")
     p.add_argument("--out", default="test-output/vehicle-materials")
     p.add_argument("--web", action="store_true", help="the browser app instead")
+    p.add_argument("--shapes", action="store_true", help="one picture a place, SHAPES too")
     p.add_argument("--gpu", choices=["webgpu", "webgl2"], default="webgpu", help="--web: its build")
     a = p.parse_args()
-    chosen = [q for q in PLACES if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
+    places = PLACES + (SHAPES if a.shapes else [])
+    states = [("", "full")] if a.shapes else STATES
+    chosen = [q for q in places if any(fnmatch.fnmatch(q[0], g) for g in a.only.split(","))]
     if not chosen:
         sys.exit("no such place")
     out = (ROOT / a.out).resolve()
@@ -126,7 +175,7 @@ def main():
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
     rel = os.path.relpath(raw, ROOT)
-    (raw / "scenes.toml").write_text(grid.look_suite.scenes_toml([scene(q, rel) for q in chosen]))
+    (raw / "scenes.toml").write_text(grid.look_suite.scenes_toml([scene(q, rel, states) for q in chosen]))
     env = dict(os.environ, OCW_AUDIO="off", OCW_FPS="0", OCW_PROFILE="release",
                OCW_TEST_OUTPUT="off", OCW_FLASH_CHECK="off")
     cache = env.setdefault("OCW_SCENES_WORLD_CACHE", str(Path.home() / ".cache/ocw-look/worlds"))
@@ -149,7 +198,7 @@ def main():
         for line in log.read_text(errors="replace").splitlines():
             if "light grid o" in line or "vehicles' materials" in line or "wgpu error" in line:
                 print(f"{log.stem}: {line.strip()[:300]}")
-    want = 2 * len(chosen)
+    want = len(states) * len(chosen)
     print(f"vehicle materials: {len(made)} of {want} in {out}")
     sys.exit(rc or (0 if len(made) >= want else 1))
 
