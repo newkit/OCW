@@ -29,7 +29,7 @@ pub const FRONT_M: f32 = 0.6;
 /// Samples along a wall at most this far apart (m).
 pub const SAMPLE_M: f32 = 0.5;
 /// Dips of the ground between the samples are looked for this often (m)…
-pub const FINE_M: f32 = 0.1;
+pub const FINE_M: f32 = 0.05;
 /// … round buildings whose ground varies by at least this much (m): less
 /// never shows a storey (2.2 m or more) and the plinth below the ground
 /// floor, however raised.
@@ -61,6 +61,11 @@ pub const BASEMENT_WINDOW_M: [f32; 3] = [0.9, 0.5, 0.35];
 /// floor shows where its floor lies at least this far above the ground in
 /// front of the wall (m); below it the wall is base.
 pub const PLINTH_M: f32 = 0.3;
+/// How far a plain base may stand over the rule before the check counts it
+/// (m): the plan and the check read the ground at points up to half a step
+/// ([`FINE_M`]) apart, which on a cliff at the wall is some centimetres of
+/// height (Tenerife: 0.11 m at 0.1 m steps).
+pub const BASE_TOLERANCE_M: f32 = 0.2;
 /// The storeys below the ground floor are drawn as storeys
 /// `LOWER_STOREYS - 1`, `- 2`, … of their own faces, above any real storey:
 /// no shop front or door (the shader's storey 0), and their windows are
@@ -1067,7 +1072,7 @@ pub fn count_buried(
             continue;
         };
         c.base_max = c.base_max.max(tall);
-        if tall <= limit + BURIED_M {
+        if tall <= limit + BASE_TOLERANCE_M {
             continue;
         }
         let at = on_wall(ring, p.wall, (p.a + p.b) / 2.0);
