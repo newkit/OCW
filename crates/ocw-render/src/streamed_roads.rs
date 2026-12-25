@@ -200,7 +200,8 @@ fn no_streamed_strip_stretches_its_texture() {
             lit: ocw_world::RoadLit::Unknown,
             condition: Default::default(),
         };
-        let m = with_ctx(|ctx| road_meshes_rows(&[s.clone()], &[Some(&rows)], ctx)).roads;
+        let m =
+            with_ctx(|ctx| road_meshes_rows(std::slice::from_ref(&s), &[Some(&rows)], ctx)).roads;
         let [all, twice, five] = stretched_area(&m);
         println!("{name}: {all:.0} m², over 2 times {twice:.2}, over 5 times {five:.2}");
         assert!(all > 10.0, "{name}: {all} m² drawn");
