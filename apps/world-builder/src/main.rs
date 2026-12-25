@@ -35,6 +35,7 @@ mod areas_index_cmd;
 #[cfg(test)]
 mod barrier_cut_tests;
 mod buildings_cmd;
+mod buildings_on_roads_cmd;
 mod catalogue_cmd;
 mod clear_cmd;
 mod dist;
@@ -1478,6 +1479,28 @@ enum Cmd {
         legacy: bool,
         /// Print this many of the worst places.
         #[arg(long, default_value_t = 20)]
+        top: usize,
+    },
+    /// Buildings standing in the roads (spec 4.8.13, report only): every
+    /// building in a way's clear profile with the case of the rule it falls
+    /// under – the road narrowed beside it, the building cut back, a canopy
+    /// or passage over the road –, by how much, on which kind of way, and
+    /// its OSM id. Writes `NAME-buildings.csv`, `NAME-roads.csv`,
+    /// `NAME-summary.csv` and `NAME.md` into `--out`.
+    #[command(name = "buildings-on-roads")]
+    BuildingsOnRoads {
+        #[arg(long)]
+        world: PathBuf,
+        /// The OSM extracts the world was built from (repeatable).
+        #[arg(long, required = true)]
+        pbf: Vec<PathBuf>,
+        /// The world's name in the files.
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// List this many of the hardest places.
+        #[arg(long, default_value_t = 10)]
         top: usize,
     },
     /// The holes in a package's road surface as both apps draw it (spec
@@ -7014,6 +7037,13 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
+        Cmd::BuildingsOnRoads {
+            world,
+            pbf,
+            name,
+            out,
+            top,
+        } => buildings_on_roads_cmd::run(&world, &pbf, &name, &out, top),
         Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
         Cmd::JunctionSteps {
             world,

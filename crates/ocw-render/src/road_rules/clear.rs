@@ -45,6 +45,8 @@ use crate::package::{MeshArrays, TileGround};
 use crate::road_mesh::Kind;
 use crate::tunnel_cut::{CutPiece, TunnelCut, inside, nearest_pieces, structure_cut_pieces};
 
+pub mod buildings;
+
 pub const TERRAIN: &str = "clear.terrain";
 pub const WATER: &str = "clear.water";
 pub const BUILDING: &str = "clear.building";
