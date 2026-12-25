@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::graph::{BikeAccess, RoadGraph};
+use crate::graph_route::RoutePlan;
 use crate::network::tests::graph;
 use crate::path::{RidePath, Segment};
 
@@ -352,4 +353,178 @@ fn a_bend_of_the_same_road_keeps_rule_1() {
         j.exits[j.default].edge, 1,
         "45 degrees left, not straight on"
     );
+}
+
+/// One closed piece of the ring opens no closed exit: a rider from an open
+/// road never takes one by default, nor one who starts on such a ring.
+#[test]
+fn a_closed_piece_of_the_ring_opens_no_closed_exit() {
+    let mut g = roundabout(&[0.0, 80.0, 180.0, 270.0], false);
+    g.edges[2].bike = BikeAccess::NoBicycles;
+    g.edges[2].class = RoadClass::Secondary;
+    for closed_arc in 4..8 {
+        let mut g = g.clone();
+        g.edges[closed_arc].bike = BikeAccess::NoBicycles;
+        let n = net(g);
+        assert_eq!(entered_by(&n, 0), Some(3), "arc {closed_arc}: entered");
+        for start in 4..8 {
+            let out = leaves_by(&n, start, 2.0, true);
+            assert!(
+                out.is_some_and(|e| e != 2),
+                "arc {closed_arc}, from {start}: {out:?}"
+            );
+        }
+    }
+    // On a closed road already: straight on along it (rule 7).
+    g.edges[0].bike = BikeAccess::NoBicycles;
+    assert_eq!(entered_by(&net(g), 0), Some(2));
+}
+
+/// A roundabout of one-way cycleways is left too.
+#[test]
+fn a_cycle_roundabout_is_a_ring() {
+    for class in [RoadClass::Cycleway, RoadClass::Path] {
+        let mut g = roundabout(&CROSS, false);
+        g.edges.iter_mut().for_each(|e| e.class = class);
+        let n = net(g);
+        for k in 0..4 {
+            assert_eq!(entered_by(&n, k), Some((k + 2) % 4), "{class:?} arm {k}");
+            assert!(leaves_by(&n, 4 + k, 2.0, true).is_some(), "{class:?}");
+        }
+    }
+}
+
+/// A one-way cycleway that leaves a road's ring on the inside does not
+/// hide the ring.
+#[test]
+fn a_cycleway_off_the_ring_does_not_hide_it() {
+    let mut g = roundabout(&CROSS, false);
+    let mut e = g.edges[1].clone();
+    e.id = crate::graph::EdgeId(3000);
+    e.osm_way = 3000;
+    e.class = RoadClass::Cycleway;
+    e.oneway = Oneway::Forward;
+    e.to = VertexId(g.vertices.len() as u32);
+    g.vertices.push([0.0, 0.0]);
+    e.points = vec![g.vertices[1], [0.0, 0.0]];
+    g.edges.push(e);
+    let n = net(g);
+    assert_eq!(n.ring_of(4, true).expect("the ring").edges.len(), 4);
+    assert_eq!(entered_by(&n, 0), Some(2));
+}
+
+/// An OSM way that covers a piece of the ring and runs out along a one-way
+/// exit does not hide the ring.
+#[test]
+fn a_way_running_off_the_ring_does_not_hide_it() {
+    for clockwise in [false, true] {
+        let mut g = roundabout(&CROSS, clockwise);
+        // Into arm 1 from the arc that ends there.
+        let arc = if clockwise { 6 } else { 4 };
+        g.edges[1].osm_way = g.edges[arc].osm_way;
+        g.edges[1].oneway = Oneway::Forward;
+        let n = net(g);
+        for e in 4..8 {
+            let r = n.ring_of(e, true).expect("the ring");
+            assert_eq!(r.edges.len(), 4, "from {e}");
+        }
+        for k in [0, 2, 3] {
+            let across = [2, 3, 0, 1][k];
+            assert_eq!(entered_by(&n, k), Some(across), "from arm {k}");
+        }
+    }
+}
+
+/// A one-way loop that hangs on a straight road (a turning loop, a
+/// crescent) does not pull the rider off it; a road that only crosses the
+/// island goes round the ring.
+#[test]
+fn a_loop_beside_a_straight_road_is_passed() {
+    // The road runs west – east through the ring's southernmost vertex;
+    // side streets leave the loop at the east, north and west.
+    let mut g = roundabout(&CROSS, false);
+    for e in &mut g.edges[4..] {
+        e.points.iter_mut().for_each(|p| {
+            p[0] *= 4.0;
+            p[1] *= 4.0;
+        });
+    }
+    for k in 0..4 {
+        let v = g.vertices[k].map(|x| x * 4.0);
+        g.vertices[k] = v;
+        g.edges[k].points[0] = v;
+    }
+    let [x, z] = g.vertices[3];
+    // Arm 3 becomes the road's western half, edge 8 the eastern.
+    g.vertices[7] = [x - 300.0, z];
+    g.edges[3].points = vec![[x, z], [x - 300.0, z]];
+    let mut east = g.edges[3].clone();
+    east.id = crate::graph::EdgeId(3000);
+    east.osm_way = 3000;
+    east.name = Some("Another Name".into());
+    east.to = VertexId(g.vertices.len() as u32);
+    east.points = vec![[x, z], [x + 300.0, z]];
+    g.vertices.push([x + 300.0, z]);
+    g.edges.push(east);
+    let past = |g: &RoadGraph, from: usize| {
+        let mut p = RidePath::start(net(g.clone()), from, 100.0, false, 0.0, 0);
+        p.extend(99.0, &mut |j| j.default);
+        p.edges().nth(1)
+    };
+    assert_eq!(past(&g, 3), Some(8), "eastwards");
+    assert_eq!(past(&g, 8), Some(3), "westwards");
+    // Closed ahead: round the loop rather than onto it (rule 7).
+    g.edges[8].bike = BikeAccess::NoBicycles;
+    assert_eq!(past(&g, 3), Some(7), "onto the loop");
+    // A way straight across the island is no road past the ring.
+    let mut g = roundabout(&CROSS, false);
+    let mut across = g.edges[0].clone();
+    across.id = crate::graph::EdgeId(3000);
+    across.osm_way = 3000;
+    (across.from, across.to) = (VertexId(0), VertexId(2));
+    across.points = vec![g.vertices[0], g.vertices[2]];
+    g.edges.push(across);
+    assert_eq!(entered_by(&net(g), 0), Some(2), "round the island");
+}
+
+/// A road that turns off sharply behind the ring is followed; the other
+/// leg of a road with two one-way legs is not, also where they never meet.
+#[test]
+fn a_sharp_turn_of_the_same_road_is_not_the_way_back() {
+    let mut g = roundabout(&[0.0, 35.0, 180.0], false);
+    g.edges[1].name = g.edges[0].name.clone();
+    assert_eq!(
+        entered_by(&net(g.clone()), 0),
+        Some(1),
+        "the road turns off"
+    );
+    g.edges[0].oneway = Oneway::Backward;
+    g.edges[1].oneway = Oneway::Forward;
+    assert_eq!(entered_by(&net(g), 0), Some(2), "its own other leg");
+}
+
+/// Route mode: the planned exit wins over rule 0, also round the ring past
+/// the exit across.
+#[test]
+fn a_planned_route_wins_on_a_ring() {
+    let n = net(roundabout(&CROSS, false));
+    // In from the east, past the exit across (arm 2) to the south (arm 3).
+    let steps = vec![
+        Segment::whole(&n, 0, false),
+        Segment::whole(&n, 4, true),
+        Segment::whole(&n, 5, true),
+        Segment::whole(&n, 6, true),
+        Segment::whole(&n, 3, true),
+    ];
+    let plan = Arc::new(RoutePlan::new(&n, "round", steps, false).unwrap());
+    let mut p = RidePath::on_route(n.clone(), plan, 0.0, 0);
+    let mut chosen = Vec::new();
+    for d in 0..380 {
+        p.extend(f64::from(d), &mut |j| {
+            chosen.push(j.exits[j.default].edge);
+            j.default
+        });
+    }
+    let edges: Vec<usize> = p.edges().collect();
+    assert_eq!(edges[..5], [0, 4, 5, 6, 3], "{chosen:?}");
 }

@@ -5,8 +5,9 @@
 //! `junction=roundabout` is only in the traffic rules, `TRFC`, which the
 //! browser app skips), so a ring is found in the graph itself – the same
 //! on the server, in every client and in every world as built: a closed
-//! walk along one-way roads that always keeps to the same side (the
-//! innermost one-way road at each vertex), at most [`RING_MAX_M`] round,
+//! walk along one-way roads that keeps to its OSM way or else always to the
+//! same side (the innermost one-way road at each vertex), at most
+//! [`RING_MAX_M`] round,
 //! that is about round ([`RING_ROUNDNESS`]) or that a rider with no input
 //! would ride for ever by the other rules.
 
@@ -36,6 +37,9 @@ const ARM_JOIN_M: f64 = 80.0;
 /// An exit of the entry's own road (way or name) further round than this
 /// from straight across leads back (degrees).
 const BACK_DEG: f64 = 135.0;
+/// A road that goes on within this angle past a loop beside it is ridden on
+/// (degrees).
+const PAST_DEG: f64 = 30.0;
 
 /// A roundabout's ring.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,16 +86,20 @@ impl RoadNetwork {
         if e.is_tombstone() || e.oneway == Oneway::No || !e.oneway.allows(forward) {
             return None;
         }
-        // Counter-clockwise first (right-hand traffic), then clockwise:
-        // found by the ring itself, not by the world's driving side.
-        self.ring_walk(edge, forward, -1.0)
-            .or_else(|| self.ring_walk(edge, forward, 1.0))
+        // Along the ring's own OSM way first, then by the side alone (a way
+        // can run off the ring into an exit). Counter-clockwise first
+        // (right-hand traffic), then clockwise: found by the ring itself,
+        // not by the world's driving side.
+        [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)]
+            .into_iter()
+            .find_map(|(by_way, side)| self.ring_walk(edge, forward, by_way, side))
     }
 
     /// Follows the one-way roads from `edge`, at each vertex the one
-    /// furthest to `side` (−1 left, 1 right; the same OSM way first), back
-    /// to `edge`.
-    fn ring_walk(&self, edge: usize, forward: bool, side: f64) -> Option<Ring> {
+    /// furthest to `side` (−1 left, 1 right; `by_way`: the same OSM way
+    /// first), back to `edge`. A cycleway or path only where no road goes
+    /// on, or along one: a cycle roundabout is a ring too.
+    fn ring_walk(&self, edge: usize, forward: bool, by_way: bool, side: f64) -> Option<Ring> {
         let mut edges = vec![(edge, forward)];
         let mut length_m = self.geometry(edge).length();
         let (mut e, mut f) = (edge, forward);
@@ -102,6 +110,7 @@ impl RoadNetwork {
             let v = self.end_vertex(e, f);
             let heading = self.arriving_direction(e, f, RING_DIR_M);
             let way = self.graph.edges[e].osm_way;
+            let on_minor = minor(self.graph.edges[e].class);
             let next = self
                 .edges_at(v)
                 .iter()
@@ -109,12 +118,12 @@ impl RoadNetwork {
                     let x = &self.graph.edges[o];
                     let fwd = x.oneway == Oneway::Forward;
                     let on = x.oneway != Oneway::No
-                        && !minor(x.class)
                         && self.start_vertex(o, fwd) == v
                         && (o != e || self.end_vertex(o, fwd) == v);
                     on.then(|| {
                         let dir = self.leaving_direction(o, fwd, RING_DIR_M);
-                        (o, fwd, x.osm_way != way, signed_angle(heading, dir) * side)
+                        let later = (!on_minor && minor(x.class), by_way && x.osm_way != way);
+                        (o, fwd, later, signed_angle(heading, dir) * side)
                     })
                 })
                 .min_by(|a, b| {
@@ -218,6 +227,21 @@ impl RoadNetwork {
         }
     }
 
+    /// Whether a rider arriving by `edge`, no road of `ring`, rides on past
+    /// it: the other rules take a road within [`PAST_DEG`] of straight on
+    /// that does not lead onto or across the ring. Not a path or cycleway
+    /// off a road: one that crosses at a roundabout is no way on.
+    fn goes_past(&self, ring: &Ring, exits: &[Exit], edge: usize) -> bool {
+        self.default_exit(exits, Some(edge)).is_some_and(|i| {
+            let x = &exits[i];
+            let is_minor = |e: usize| minor(self.graph.edges[e].class);
+            x.angle_deg.abs() <= PAST_DEG
+                && !ring.has(x.edge, x.forward)
+                && (is_minor(edge) || !is_minor(x.edge))
+                && !self.arm(ring, x.edge, x.forward).returns
+        })
+    }
+
     /// The default exit at a vertex of a roundabout's ring (spec 2.2.1
     /// rule 0): the index into `exits` of the ring's exit to take if it is
     /// here, else of the ring's next road; `None` when no exit goes on
@@ -234,6 +258,9 @@ impl RoadNetwork {
     /// - Entered by a road: the same road (way or name) going on, else the
     ///   exit most straight across, seen from the ring's centre.
     /// - Started on the ring: the first exit of the highest road class.
+    ///
+    /// A rider not on the ring yet whose road goes on past it (a turning
+    /// loop, a crescent beside the road) rides on: `None`.
     pub(super) fn ring_exit(
         &self,
         exits: &[Exit],
@@ -246,16 +273,16 @@ impl RoadNetwork {
             .find_map(|(i, x)| Some((i, self.ring_of(x.edge, x.forward)?)))?;
         let entry = match arrival {
             Some((e, f)) if ring.has(e, f) => entry,
+            Some((e, _)) if self.goes_past(&ring, exits, e) => return None,
             other => other,
         };
         let from = entry.map(|(e, f)| (e, self.arm(&ring, e, !f)));
-        // On a path or a closed road already (rules 6 and 7): the entry or
-        // the ring itself, so every vertex of the ring decides alike.
-        let on = |is: fn(&Edge) -> bool| {
-            entry
-                .iter()
-                .chain(&ring.edges)
-                .any(|&(e, _)| is(&self.graph.edges[e]))
+        // On a path or a closed road already (rules 6 and 7): the entry, or
+        // for a start on the ring the whole ring – not one piece of it, so
+        // every vertex of the ring decides alike.
+        let on = |is: fn(&Edge) -> bool| match entry {
+            Some((e, _)) => is(&self.graph.edges[e]),
+            None => ring.edges.iter().all(|&(e, _)| is(&self.graph.edges[e])),
         };
         let on_path = on(|e| e.class == RoadClass::Path);
         let on_closed = on(|e| e.bike.is_closed());
@@ -288,9 +315,14 @@ impl RoadNetwork {
                         .to_degrees()
                         .abs();
                         let same = same_road(edge, &self.graph.edges[*en]);
+                        // The road's other leg: only of a road that comes
+                        // and leaves on two one-way legs; a two-way road
+                        // just turns off sharply there.
+                        let legs =
+                            edge.oneway != Oneway::No && self.graph.edges[*en].oneway != Oneway::No;
                         back |= e == *en
                             || arm.reaches.iter().any(|v| came.reaches.contains(v))
-                            || (same && angle > BACK_DEG);
+                            || (same && legs && angle > BACK_DEG);
                         other_road = !same;
                         // The class decides only for a start on the ring.
                         class = RoadClass::Path;
