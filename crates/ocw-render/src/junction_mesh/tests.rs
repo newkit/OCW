@@ -1411,6 +1411,16 @@ fn no_junction_triangle_stretches_its_texture() {
             worst < 2.0,
             "{name}: the texture is stretched {worst} times"
         );
+        // Nor does the verge round it and beside its roads.
+        let (mut worst, mut all) = (0.0f32, 0.0f32);
+        for (_, m) in &parts {
+            let (s, area) = crate::road_mesh::verge_stretch(&m.roads);
+            worst = worst.max(s);
+            all += area;
+        }
+        println!("{name}: verge stretched {worst:.2} times at worst on {all:.0} m²");
+        assert!(all > 50.0, "{name}: {all} m² of verge");
+        assert!(worst < 2.0, "{name}: the verge is stretched {worst} times");
         // A through road's texture runs on between its two arms' vertices:
         // both frames give the ground halfway the same along coordinate.
         assert_eq!(p.through.is_some(), name == "a through road", "{name}");
