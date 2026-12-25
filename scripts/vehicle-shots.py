@@ -79,17 +79,19 @@ PLACES = [
      ["traffic.demo motorbike 21 --at 6", *look((3.6, -0.4, 1.7), (1.8, 6.0, 0.85), 24)], NOON, CLEAR),
     ("motorbike-wet", "A motorbike in the rain", LI, TOWN,
      ["traffic.demo motorbike 34", *look((4.6, 17.0, 1.5), (1.8, 14.0, 0.8), 34)], NOON, ["weather rain"]),
-    ("motorbike-shade", "A motorbike in the shade of a road bridge in Santa Cruz, Tenerife", grid.TF, "25453,-19461",
-     ["traffic.demo motorbike 45 --at 6", *look((3.6, -0.4, 1.7), (1.8, 6.0, 0.85), 24)], "2026-06-21 13:00", CLEAR),
+    ("motorbike-shade", "A motorbike in the evening shade of the houses", LI, TOWN,
+     ["traffic.demo motorbike 45 --at 6", *look((3.6, -0.4, 1.7), (1.8, 6.0, 0.85), 24)], "2026-06-21 19:40", CLEAR),
     ("motorbike-night", "A motorbike at night with its lamps", LI, TOWN,
      ["traffic.demo motorbike 58 --at 6", *look((3.6, -0.4, 1.7), (1.8, 6.0, 0.85), 24)], "2026-06-21 23:20", CLEAR),
     ("motorbike-night-front", "A motorbike coming at night", LI, TOWN,
      ["traffic.demo motorbike 66", *look((4.6, 18.5, 1.5), (1.8, 14.0, 0.8), 34)], "2026-06-21 23:20", CLEAR),
     ("motorbike-street", "Motorbikes between cars in both lanes", LI, TOWN,
      ["traffic.demo street", *look((0.9, -2.0, 2.1), (0.0, 14.0, 0.9), 42)], NOON, CLEAR),
-    # (Past `lod::NEAR_M`, through a long lens.)
-    ("motorbike-far", "A motorbike 160 m away, its second level", LI, TOWN,
-     ["traffic.demo motorbike 3 --at 160", *look((3.0, -5.0, 1.8), (1.8, 160.0, 0.9), 10)], NOON, CLEAR),
+    # (The path of a free ride ends some 60 m ahead. The levels go by a
+    # vehicle's size in the picture: a 120 degree lens makes it as small as
+    # 240 m do in the ride's. A few pixels; enlarge the middle.)
+    ("motorbike-far", "A motorbike's second level: as small as 240 m away", LI, TOWN,
+     ["traffic.demo motorbike 3 --at 58", *look((3.0, -5.0, 1.8), (1.8, 58.0, 0.9), 120)], NOON, CLEAR),
     ("tractor-sun", "A tractor in the sun", LI, TOWN,
      ["traffic.demo tractor 4", *look((6.4, 20.0, 1.8), (1.8, 14.0, 1.2), 42)], NOON, CLEAR),
     ("car-shade", "A car in the shade of a road bridge in Santa Cruz, Tenerife", grid.TF, "25453,-19461",

@@ -1428,8 +1428,8 @@ impl Draw<'_> {
                 p.disc([c[0] + r * co, c[1] + r * s], 0.006, GAP);
             }
         }
-        // The brake discs' holes.
-        for [z, y, _] in wheels {
+        // The front discs' holes (the rear one's would lie on the silencer).
+        for [z, y, _] in wheels.into_iter().filter(|w| w[0] < 0.0) {
             for (r, n) in [(0.120, 22), (0.142, 26)] {
                 for k in 0..n {
                     let (s, co) = (std::f32::consts::TAU * k as f32 / n as f32).sin_cos();
@@ -1444,8 +1444,7 @@ impl Draw<'_> {
             Ink(Some(1.0), None),
         );
         let mut p = self.view(View::Top);
-        // Round the filler cap; the seat's quilting.
-        p.ring([-0.205, 0.0], 0.046, 0.008, GAP);
+        // The seat's quilting.
         for k in 0..6 {
             let z = 0.20 + 0.09 * k as f32;
             p.line(&[[z, -0.13], [z, 0.13]], 0.008, SOFT_GAP);
