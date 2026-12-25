@@ -816,11 +816,11 @@ warmup = 4
 video = 21
 
 # God mode's inspection (spec §14 Phase 13D, G3): the panel (position,
-# latitude / longitude, tile, local time), the crosshair naming what it
-# points at, a pin (B) as a magenta beam.
+# latitude / longitude, tile, local time, what the middle of the view
+# points at – no crosshair), a pin (B) as a magenta beam.
 [[scene]]
 name = "god-inspect-vaduz"
-description = "God mode inspection over Vaduz (G3): the crosshair names the road below it (name, OSM way, class, surface, width, gradient) and the area, the panel shows position, latitude / longitude, tile and local time, a pin stands on the road"
+description = "God mode inspection over Vaduz (G3): the panel shows position, latitude / longitude, tile and local time and names the road in the middle of the view (name, OSM way, class, surface, width, gradient) and the area – no crosshair –, a pin stands on the road"
 world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0"]
 at = ["1=time 14:00", "2=god.flight hover", "3=god on", "4=god.pose here here 40 here -55", "5.5=god.pin", "6=god.pose here here 60 here -35", "7.5=god.inspect", "7.6=god.pins"]
@@ -836,9 +836,20 @@ args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-243
 at = ["1=time 14:00", "3=god on", "4=god.pose here here 250 here -20", "5=menu open", "5.3=menu down", "5.6=menu down", "5.9=menu select", "6.2=menu down", "6.5=menu down", "6.8=menu down", "7.1=menu down", "7.4=menu down"]
 shot = 8.5
 
+# Looking around with a touchpad (spec §14 Phase 13B *Touchpad*):
+# god.scroll sends the events a touchpad sends.
+[[scene]]
+name = "god-touchpad-look-video"
+description = "Video: the view turned with two fingers on a touchpad (spec §14 Phase 13B) – the unicorn flies straight on over Vaduz while injected touchpad scroll events look right, back left past the front, up and down; the course stays"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "200"]
+at = ["1=time 14:00", "3=god on", "4=god.pose -2700 2600 90 60 -10", "4.2=god.cruise 0.3 0 0", "5=god.scroll 160 0 1.5", "7=god.scroll -260 0 2", "9.5=god.scroll 0 -60 1", "10.8=god.scroll 90 110 1"]
+warmup = 4
+video = 9
+
 [[scene]]
 name = "god-inspect-tenerife"
-description = "God mode inspection over Las Cañadas on Tenerife (G3): the crosshair on the TF-21 below the Teide, the panel with position, latitude / longitude, tile and the local time (WET)"
+description = "God mode inspection over Las Cañadas on Tenerife (G3): the middle of the view on the TF-21 below the Teide, named in the panel with position, latitude / longitude, tile and the local time (WET) – no crosshair"
 world = "tenerife"
 args = ["--world", "{world}", "--free-ride", "--start", "-7500,5260", "--bots", "0"]
 at = ["0.5=time pause", "0.5=time 2026-11-13 14:00", "2=god.flight hover", "3=god on", "4=god.pose here here 40 here -55", "5.5=god.pin", "6=god.pose here here 120 here -35", "7.5=god.inspect", "7.6=god.pins"]
