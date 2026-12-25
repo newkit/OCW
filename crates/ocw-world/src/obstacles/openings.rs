@@ -38,14 +38,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
-    LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER, TileObstacles,
-    segment_distance,
+    LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, TileObstacles, segment_distance,
 };
 use crate::package::TileKey;
 
-/// Flag: a gate set in its line – the line is cut, the gate's width and
-/// angle are the opening's (written by [`open_barriers`]; older readers
-/// ignore it).
+/// Flag: a gate that was looked at: set in its line – the line is cut, the
+/// gate's width and angle are the opening's – or in none, as mapped (written
+/// by [`open_barriers`]; older readers ignore it).
 pub const IN_LINE: u8 = 8;
 
 /// A point stands on a line, and two lines lie on each other, within this
@@ -66,6 +65,8 @@ pub const CYCLE_SPAN_M: f64 = 2.1;
 pub const POST_OPENING_M: f64 = 1.5;
 /// The narrowest gate (m).
 pub const GATE_MIN_M: f64 = 0.8;
+/// A gate its neighbours leave less than this goes.
+const GATE_SLIT_M: f64 = 0.6;
 /// A gate way up to this long is one gate with the node on it (m); a longer
 /// one is a line with a gate in it.
 pub const GATE_WAY_MAX_M: f64 = 12.0;
@@ -838,7 +839,7 @@ impl Barriers {
         let ends = match (feet, exits.first()) {
             (Some([a, b]), _) => [a.1, b.1],
             (None, Some(e)) => {
-                // Beside or on a road, whose edge cut the line: from its
+                // On a road, whose edge cut the line: from its
                 // end to the end across the road, which stay as they are.
                 if let Some(feet) = self.across_road(g, &near, *e) {
                     return Set {
@@ -939,7 +940,7 @@ impl Barriers {
     /// The feet of road gate `g`, at the end of the line it leaves at
     /// `exit`: that end and the nearest line end on the other side.
     fn across_road(&self, g: &Gate, near: &BTreeSet<usize>, exit: (usize, P)) -> Option<[P; 2]> {
-        if g.p.flags & (ROAD_BARRIER | ON_ROAD) == 0 {
+        if g.p.flags & ON_ROAD == 0 {
             return None;
         }
         let ends = |l: usize| {
@@ -1029,25 +1030,55 @@ impl Barriers {
                 })
             })
             .collect();
-        // A gate in no line whose bars stand in another gate: the lesser
-        // one goes.
-        let free = |s: &Set| s.point.flags & IN_LINE == 0;
-        for i in 0..set.len() {
-            let Some(s) = &set[i] else { continue };
-            let Some(f) = s.feet.filter(|_| free(s)) else {
-                continue;
+        // No two gates in each other: one that opens a line stays before one
+        // hung between two lines' ends on a road, that before one in no
+        // line; else by their order.
+        let rank = |i: usize, s: &Set| {
+            let class = if s.point.flags & IN_LINE == 0 {
+                2
+            } else {
+                u8::from(
+                    self.gates[i].p.flags & IN_LINE == 0 && s.cuts.is_empty() && s.ways.is_empty(),
+                )
             };
-            let goes = set.iter().enumerate().any(|(j, o)| {
-                j != i
-                    && o.as_ref().is_some_and(|o| {
-                        o.feet.is_some_and(|g| in_each_other(f, g))
-                            && self.gates[i].tile.ring(self.gates[j].tile) <= 1
-                            && (!free(o) || self.gates[j].order() < self.gates[i].order())
-                    })
-            });
+            (class, self.gates[i].order())
+        };
+        let mut order: Vec<(_, usize, [P; 2])> = set
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().and_then(|s| Some((rank(i, s), i, s.feet?))))
+            .collect();
+        order.sort_by_key(|a| a.0);
+        let mut kept: Vec<(usize, [P; 2])> = Vec::with_capacity(order.len());
+        let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (_, i, f) in order {
+            // Squeezed to a slit: no gate.
+            if dist(f[0], f[1]) < GATE_SLIT_M && self.gates[i].p.flags & IN_LINE == 0 {
+                set[i] = None;
+                continue;
+            }
+            let at: Vec<(i32, i32)> = cells_of(f[0], f[1], GATE_LAT_M).collect();
+            let goes = at
+                .iter()
+                .flat_map(|c| cells.get(c).into_iter().flatten())
+                .any(|&k| {
+                    let (j, g) = kept[k];
+                    self.gates[i].tile.ring(self.gates[j].tile) <= 1
+                        && (in_each_other(f, g) || in_each_other(g, f))
+                });
             if goes {
                 set[i] = None;
+                continue;
             }
+            for c in at {
+                cells.entry(c).or_default().push(kept.len());
+            }
+            kept.push((i, f));
+        }
+        // Every gate was looked at: the ends its neighbours' openings leave
+        // are not new ones for it when this is done again.
+        for s in set.iter_mut().flatten().filter(|s| is_gate(s.point.kind)) {
+            s.point.flags |= IN_LINE;
         }
         set
     }

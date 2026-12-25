@@ -1,4 +1,4 @@
-use super::super::{WorldObstacles, read_obstacles, write_obstacles};
+use super::super::{ROAD_BARRIER, WorldObstacles, read_obstacles, write_obstacles};
 use super::*;
 
 const T0: TileKey = TileKey { x: 0, z: 0 };
@@ -356,6 +356,48 @@ fn a_gate_at_a_paths_edge_closes_the_path() {
     assert_ne!(r.tiles[&T0].lines[0], walls[0]);
 }
 
+/// Gates on a road hung between the fence's ends there (Karlsruhe): a gate
+/// and a lift gate 1 m apart in one gap are one (49.10298, 8.43472), and
+/// one that would stand in the garden gates beside it goes (49.01631,
+/// 8.32633) – theirs open the fence.
+#[test]
+fn road_gates_in_one_gap_are_one() {
+    let road = |x: f32, kind| PointObstacle {
+        kind,
+        flags: ROAD_BARRIER | ON_ROAD,
+        width_m: 3.5,
+        ..gate(x, 100.0, 0.3)
+    };
+    let fences = [
+        line(ObstacleKind::Fence, &[[20.0, 100.0], [48.0, 100.0]]),
+        line(ObstacleKind::Fence, &[[51.9, 100.0], [90.0, 100.0]]),
+    ];
+    let o = world(
+        &[
+            road(50.4, ObstacleKind::LiftGate),
+            road(49.6, ObstacleKind::Gate),
+        ],
+        &fences,
+    );
+    let r = holds(&o);
+    let t = &r.tiles[&T0];
+    assert_eq!(t.points.len(), 1);
+    assert_eq!(t.points[0].kind, ObstacleKind::Gate);
+    assert_eq!(t.lines, fences);
+    let side = |x: f32| PointObstacle {
+        flags: ROAD_BARRIER,
+        ..gate(x, 100.0, 0.3)
+    };
+    let o = world(
+        &[road(50.0, ObstacleKind::Gate), side(47.8), side(52.1)],
+        &fences,
+    );
+    let r = holds(&o);
+    let x: Vec<f32> = r.tiles[&T0].points.iter().map(|p| p.pos[0]).collect();
+    assert_eq!(x.len(), 2, "{x:?}");
+    assert!(x[0] < 49.0 && x[1] > 51.0, "{x:?}");
+}
+
 /// Two lines on the same nodes, or within 0.3 m side by side, are one: the
 /// wall before the hedge before the fence; a hedge behind a fence at its
 /// own distance, lines that meet or cross and kerbs stay.
@@ -533,15 +575,44 @@ fn made_up_worlds_hold_the_rule() {
                 line(kinds[(rnd() * 4.99) as usize], &p)
             })
             .collect();
-        let points: Vec<PointObstacle> = (0..2)
+        // Gates on the nodes or a little beside them, some on a road.
+        let points: Vec<PointObstacle> = (0..4)
             .map(|_| {
                 let p = pick(rnd());
-                gate(p[0], p[1], 3.0 * rnd())
+                let off = if rnd() < 0.5 { 4.0 } else { 0.0 };
+                let g = gate(
+                    p[0] + off * (rnd() - 0.5),
+                    p[1] + off * (rnd() - 0.5),
+                    3.0 * rnd(),
+                );
+                let kind = if rnd() < 0.3 {
+                    ObstacleKind::LiftGate
+                } else {
+                    ObstacleKind::Gate
+                };
+                match (rnd() * 4.0) as u8 {
+                    0 => PointObstacle {
+                        kind,
+                        flags: ROAD_BARRIER | ON_ROAD,
+                        width_m: 1.8 + 3.0 * rnd(),
+                        ..g
+                    },
+                    1 => PointObstacle {
+                        kind,
+                        flags: ROAD_BARRIER,
+                        ..g
+                    },
+                    _ => PointObstacle { kind, ..g },
+                }
             })
             .collect();
         let o = world(&points, &lines);
         let r = as_read(&o);
         assert_eq!(barriers_in_barriers(&r), vec![], "{o:?}\n{r:?}");
+        // The builder stores what the readers make of it.
+        let mut built = o.clone();
+        open_barriers(&mut built, SIZE);
+        assert_eq!(built.tiles, r.tiles, "{o:?}");
         let again = as_read(&r);
         for (k, t) in &r.tiles {
             assert_eq!(t.points, again.tiles[k].points, "{o:?}");
