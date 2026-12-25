@@ -8,8 +8,8 @@
 //!
 //! The rows' lines are console commands both apps have:
 //! [`OPEN_COMMAND`] (`world.open SPEC [--start X,Z | --at LAT,LON]`: the desktop switches
-//! the ride – in a shared session the host's `WorldRequest`; the browser
-//! opens the page of that world) and [`REFRESH_COMMAND`] (fetch the list
+//! the ride, the browser opens the page of that world – alone in both: a
+//! rider in a shared ride leaves it) and [`REFRESH_COMMAND`] (fetch the list
 //! again).
 //!
 //! **A start point on the globe** (spec 3.2.1 *Start point on the

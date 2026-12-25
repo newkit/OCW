@@ -1,8 +1,8 @@
 //! World → Change world's streamed worlds on the desktop (spec 3.2.1
 //! *World menu*): the server's world list (`ocw_ui::world_list`) fetched
 //! on a thread over the pinned hosts, and `world.open SPEC` as the ride
-//! switch (in a shared session the host's `WorldRequest`, as every
-//! switch). The list's URL follows the server the app uses
+//! switch: a ride alone there, also from a shared ride, which the rider
+//! leaves for it (as in the browser). The list's URL follows the server the app uses
 //! (`net.public_server` / `net.server`; `$OCW_WORLD_CATALOGUE` for a test
 //! site); a world installed here is ridden from its installed copy.
 
@@ -172,14 +172,19 @@ fn keep(path: &std::path::Path, old: &ListCache, new: &ListCache) -> Result<(), 
 /// package version), from the road nearest the start when given (a start
 /// point picked on the globe, spec 3.2.1 *Start point on the globe*). Why
 /// it does not start is the answer (`ocw_ui::world_list` says it on the
-/// screen).
+/// screen). In a shared ride - as its host too - the server is not asked:
+/// the rider leaves it once the world has loaded
+/// ([`super::begin_alone`]).
 pub(super) fn open(
     world: &mut World,
     spec: &str,
     start: Option<StartAt>,
 ) -> Result<String, String> {
     let choice = switch_choice(world, spec, start)?;
-    super::begin_switch(world, choice)
+    // The line that opens it again once its key is trusted: this one, not
+    // the switch the server would be asked for.
+    let again = ocw_client::menu::streamed::open_line_at(spec, start);
+    super::begin_alone(world, choice, again)
 }
 
 /// The ride switch of `world.open`.
@@ -210,6 +215,43 @@ fn switch_choice(world: &World, spec: &str, start: Option<StartAt>) -> Result<Ri
         world: target,
         mode: WorldMode::FreeRide { start },
     })
+}
+
+/// Where a streamed world's ride starts, for the loading line (its spec is
+/// a URL): the featured or recent place there, else the coordinates.
+/// `None`: not a streamed world (its own name says it).
+pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> {
+    use ocw_client::menu::places;
+    let RideChoice::World {
+        world: spec,
+        mode: WorldMode::FreeRide { start },
+    } = choice
+    else {
+        return None;
+    };
+    if !super::is_streamed_spec(spec) {
+        return None;
+    }
+    let at = match start {
+        Some(StartAt::LatLon(lat, lon)) => Some((*lat, *lon)),
+        Some(StartAt::Local(_)) => None,
+        None => ocw_worldstore::stream::grid::split_suffix(spec).2,
+    };
+    let Some(at) = at else {
+        return Some(match start {
+            Some(_) => "the picked start".into(),
+            None => "the streamed world".into(),
+        });
+    };
+    // The place itself (the start is at its coordinates), not one near by.
+    let place = ocw_ui::places::recent(world)
+        .into_iter()
+        .chain(places::featured())
+        .find(|p| !p.name.is_empty() && places::distance_km(at, (p.lat, p.lon)) < 0.05);
+    Some(place.map_or_else(
+        || ocw_client::menu::streamed::lat_lon_label(at.0, at.1),
+        |p| p.name,
+    ))
 }
 
 /// The rows' state with what this computer has: the worlds cached or

@@ -120,7 +120,7 @@ fn now_s(world: &World) -> f64 {
 
 /// A new session started (a join, leaving, a ride switch): no rejoin
 /// under way; `remote`: it rides on a server, whose link (Ride → Join)
-/// and join info are kept, else they go.
+/// and join info are kept, else they and the link's HUD line go.
 pub fn on_new_session(world: &mut World, remote: bool) {
     if let Some(mut r) = world.get_resource_mut::<Rejoin>() {
         r.flow.reset();
@@ -129,6 +129,11 @@ pub fn on_new_session(world: &mut World, remote: bool) {
             r.link = None;
             r.info = None;
         }
+    }
+    // Nothing else takes the old link's line ("reconnecting in 5 s") off the
+    // screen, and it hides the loading line and the ride's own notices.
+    if !remote && let Some(mut n) = world.get_resource_mut::<LinkNotice>() {
+        n.0 = None;
     }
 }
 

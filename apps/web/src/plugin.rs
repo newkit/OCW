@@ -346,6 +346,7 @@ fn frame(
     mut console: ResMut<ConsoleState>,
     grants: Option<ResMut<crate::voice::PendingVoiceGrants>>,
     mut next_log: Local<f64>,
+    mut commands: Commands,
 ) {
     let now = time.elapsed_secs_f64();
     let remote = session.0.is_remote();
@@ -382,6 +383,10 @@ fn frame(
                     info!("{text}");
                 }
                 console.print(text)
+            }
+            Notice::WorldRefused(why) => {
+                console.print(format!("error: {why}"));
+                commands.queue(move |w: &mut World| ocw_ui::world_list::say_refused(w, &why));
             }
             Notice::God { message, .. } => console.print(message),
             // The browser has no Restart (a page reload starts again).
