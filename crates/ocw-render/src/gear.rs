@@ -1949,6 +1949,23 @@ mod tests {
         }
     }
 
+    /// Start number 13 is worn upside down: the shader turns each paper's
+    /// digits like the Rust twin (`ocw_core::kit::number_ink`).
+    #[test]
+    fn the_shader_mounts_number_13_upside_down() {
+        let src = include_str!("gear.wesl");
+        let n = ocw_core::kit::layout::UPSIDE_DOWN_NUMBER;
+        for code in [
+            format!("const UPSIDE_DOWN_NUMBER: u32 = {n}u;"),
+            "let turn = select(1.0, -1.0, number == UPSIDE_DOWN_NUMBER);".into(),
+            "digits_cover(number, turn * uv.x, turn * uv.y, BIB_DIGIT, aa)".into(),
+            "let v = turn * (p.y - HIP_CENTRE.y);".into(),
+            "digits_cover(number, turn * u, v, HIP_DIGIT, aa)".into(),
+        ] {
+            assert!(src.contains(&code), "{code}");
+        }
+    }
+
     #[test]
     fn plain_looks_stay_plain() {
         for look in [RiderLook::default(), RiderLook::anonymous()] {
