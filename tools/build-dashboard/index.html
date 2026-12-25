@@ -243,8 +243,9 @@ function janitorLine(r, now) {
     const size = r.bytes ?? acts.reduce((a, x) => a + (x.bytes || 0), 0);
     const verb = r.mode === "dry-run" ? "would delete" : "deleted";
     txt = `last ${r.why === "routine" ? "routine " : ""}pass${ago}: disk ${esc(r.pct)} %, ` +
-      (n ? `${verb} ${n} item${n === 1 ? "" : "s"} (${bytes(size)})` : "nothing to do");
-    const shown = acts.filter((a) => a.result === "deleted" || a.result === "planned" || a.result === "failed");
+      (n ? `${verb} ${n} item${n === 1 ? "" : "s"} (${bytes(size)})` : r.later ? "nothing deleted" : "nothing to do") +
+      (r.later ? `, ${esc(r.later.count)} item${r.later.count === 1 ? "" : "s"} (${bytes(r.later.bytes)}) left for the next pass` : "");
+    const shown = acts.filter((a) => a.result === "deleted" || a.result === "planned" || a.result === "failed" || a.result === "partial");
     if (shown.length) txt += `<div class="cmd">${shown.slice(0, 8).map((a) => esc(`${a.result === "failed" ? "FAILED " : ""}${a.path} – ${a.reason}`)).join("<br>")}` +
       (shown.length > 8 || n > shown.length ? `<br>… (${n} in all; see janitor.jsonl)` : "") + `</div>`;
   }

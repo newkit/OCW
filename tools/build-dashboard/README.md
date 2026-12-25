@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.33.0 | 2026-12-25 | **The cleanup deletes gently on Linux and macOS** (spec 11.2 *Gentle deletions*): lowest CPU and idle I/O priority, large folders in portions with pauses, waiting while the I/O pressure is high, at most 60 GB per pass and machine (no limit above 90 % used) and 30 minutes; what is left goes in the next pass and is shown on the machine card. New settings `OCW_GC_PASS_*`, `OCW_GC_PORTION_*`, `OCW_GC_IO_*`; new results `partial` and `later` in `janitor.jsonl`. The unit is unchanged. |
 | 1.32.0 | 2026-12-24 | **A job that waits for memory says so, and a machine whose memory is taken up shows it** (spec 11.2 *Memory guard*): `hold` `memory` with the reason (`why`) in the queue; `memory_notes` on a Linux machine's card when a `/tmp` in memory holds more than 5 GB or less than 10 % of the swap is free (sizes only, never file names); `tmp_used` and `mem_pressure` in `/api/status`, which `scripts/pick-machine.sh` uses to leave out a machine short of memory. The unit is unchanged. |
 | 1.31.0 | 2026-12-24 | **Jobs and agents show the Claude model they run with** (spec 11.2.1): a small label ("Opus 5.6") on every agent of the Claude tasks and on every running or waiting job of an agent's checkout or of the main checkout; `model` / `model_id` in `/api/status`, the model in `--once`; nothing where it is not known. The unit is unchanged. |
 | 1.30.0 | 2026-12-23 | **Work landed on `realism` counts as finished in the cleanup, and a fast-filling disk gets its emergency pass sooner** (spec 11.2 *Disk – one rule set*): a branch contained in `main` or `realism` on origin (`OCW_GC_INTEGRATION_BRANCHES`) is merged, the reason names the branch, the integration branches are never finished and a branch without commits of its own stays protected; above 90 % the janitor's next pass of a machine comes after 10 minutes instead of an hour when the last pass saw 90 % or less or freed something. The unit is unchanged. |
@@ -531,7 +532,7 @@ not synced for 30 days (`OCW_GC_CHECKOUT_DAYS`), no local worktree uses the
 branch and it holds **no file under `test-output/` or `data/`** – output that
 may never have been fetched keeps the checkout, and the plan says so. Also
 removed: `target.ocw-gc.*` / `target.ocw-janitor.*` and `<checkout>.ocw-gc.*`
-left by a failed deletion (older than 1 h, `OCW_GC_STRAY_H`); the browser
+left by a failed or unfinished deletion (older than 1 h, `OCW_GC_STRAY_H`); the browser
 profiles our web tests leave in the temp directory (`ocw-chromium-*`, older
 than 24 h, `OCW_GC_TEMP_H`, not named by a running process); release output
 folders `~/ocw-release-X.Y.Z` older than the newest release and unchanged for
@@ -551,6 +552,21 @@ When it runs:
 | checkouts' disk > 75 % or < 40 GB free (`OCW_JANITOR_FREE_GB`): at once, at most once an hour per machine, the fullest first, also on machines disabled for building | the rules, and in the main checkout's `target/` the build units unused for 3 days that a newer unit of the same crate and kind replaced, and incremental session directories unused for 3 days |
 | > 90 % | also `target/` of the least recently used agent, merge, other and loose checkouts idle for at least 1 h (`OCW_GC_TARGET_IDLE_H`), oldest first (largest first among equal age), until the disk is estimated below 85 % |
 | > 92 % | red banner and a log line |
+
+**Deletions are gentle on Linux and macOS** (1.33.0; Windows deletes in one
+piece). The removal runs with `ionice -c3 nice -n 19` (without `ionice`:
+`nice` only). A folder from 256 MB on goes in portions of at most 1000 files
+and about 1 GB (`OCW_GC_PORTION_FILES`, `OCW_GC_PORTION_GB`) with a second
+between them (`OCW_GC_PORTION_PAUSE_S`), and no portion starts while
+`/proc/pressure/io` shows "some avg10" above 40 (`OCW_GC_IO_MAX_PCT`); after 10
+minutes of waiting (`OCW_GC_IO_WAIT_MIN`) the pass leaves the rest. A pass
+deletes at most 60 GB per machine (`OCW_GC_PASS_MAX_GB`, 0 = no limit), the
+oldest first, the largest first among equal age – above 90 % used
+(`OCW_GC_PASS_FULL_PCT`) there is no such limit – and ends after 30 minutes
+(`OCW_GC_PASS_MAX_MIN`). An unfinished folder stays as `*.ocw-gc.*` and goes
+first in the next pass: after an hour while the disk is above 75 %, after 10
+minutes above 90 %, else with the next daily pass. The main checkout's sweep
+keeps the same limits. In the log such an item is `partial` or `later`.
 
 Branch states come from this checkout's git (`cleanup_rules.git_facts`: a
 branch is "merged with commits of its own" when its tip is merged into main

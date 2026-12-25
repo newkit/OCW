@@ -25,6 +25,8 @@
         makes a scratch checkout there (<repo>-gc-selftest-N with paths longer
         than 260 characters in target/ and in a leftover target.ocw-gc.1) and
         deletes it with the real snippets: the check of the Windows deletion.
+        On Linux and macOS also a gentle deletion that stops at a small limit
+        and is finished by the next pass.
         In it a small src/ of its own shows the loose checkouts' rule: only
         the target/ of the folder with .ocw-sync/ and without .git goes
 
@@ -43,7 +45,10 @@ kept and why (-v: also every checkout without target/), totals per class
 and the space freed (or that would be freed). Only machine names are
 printed, never hosts. A checkout with a live task marker (running or
 waiting) is never touched: the machine checks again right before deleting,
-and a target/ or checkout is renamed before it is removed. Every deletion
+and a target/ or checkout is renamed before it is removed. On Linux and macOS
+the removal is gentle (above; the thresholds named "gentle deletion"):
+"PARTLY deleted" and "next pass" are what a limit left; the janitor's next
+pass takes it, or this command run again. Every deletion
 is logged to test-output/build-log/DAY/janitor.jsonl of the main checkout
 (machine, path, size, reason), like the janitor's (OCW_BUILD_LOG=0: no log).
 """
@@ -99,6 +104,42 @@ mkdir -p "$c/crates" && echo x >"$c/crates/lib.rs" && echo @@made
 """.replace("@REPO@", rules._sh_path(m.repo_path)).replace("@NAME@", name)
 
 
+def selftest_gentle(ssh, inner) -> tuple:
+    """(lines, ok): the gentle deletion on two 24 MB target/ folders of the
+    scratch checkout: a pass limited to 8 MB, in 2 MB portions, deletes a part
+    of the first and does not begin the second; the next pass finds the
+    leftover at once and deletes the rest."""
+    lines, ok = [], True
+
+    def check(good, text):
+        nonlocal ok
+        ok = ok and bool(good)
+        lines.append("  %-4s %s" % ("ok" if good else "FAIL", text))
+    src = rules._sh_path(inner.repo_path)
+    made = ssh(inner, "r=%s; for c in a b; do for d in deps build; do t=$r-bulk-$c/target/debug/$d; mkdir -p \"$t\" || exit 1; "
+                      "for i in 1 2 3 4 5 6; do dd if=/dev/urandom of=\"$t/f$i\" bs=1048576 count=2 2>/dev/null || exit 1; done; done; "
+                      "done; sync; echo @@made" % src, 300)
+    if "@@made" not in made:
+        return ["  FAIL could not make the scratch folders of the gentle deletion"], False
+    opts = dict(rules.gentle_opts(rules.limits({})), full_pct=101, max_kb=8192, kb=2048, small_kb=1024, big_kb=1024)
+    ops = ["target|OCW-bulk-a", "target|OCW-bulk-b"]
+    t0 = time.monotonic()
+    res = janitor.run_ops(ssh, inner, ops, gentle=opts)
+    a, b = res[ops[0]], res[ops[1]]
+    check(a["result"] == "partial" and a.get("why") == "limit" and 8e6 < (a["bytes"] or 0) < 16e6,
+          "%-9s %s: %.0f of 24 MB in %.0f s, stopped by: %s" % (a["result"], ops[0], (a["bytes"] or 0) / 1e6,
+                                                                time.monotonic() - t0, a.get("why")))
+    check(b["result"] == "later", "%-9s %s" % (b["result"], ops[1]))
+    inv = janitor.inventory(ssh, inner)
+    p = rules.plan(inv, rules.make_facts(["main"], merged=["main"]), rules.limits({}))
+    left = [i for i in p["items"] if i["kind"] == "stray" and i["delete"]]
+    check(len(left) == 1, "leftover found by the next pass: %s" % (", ".join(i["path"] for i in left) or "none"))
+    ops = [i["op"] for i in left] + [ops[1]]
+    for op, r in janitor.run_ops(ssh, inner, ops, gentle=dict(opts, max_kb=-1)).items():
+        check(r["result"] == "deleted", "%-9s %s" % (r["result"], op))
+    return lines, ok
+
+
 def selftest(m, ssh) -> tuple:
     """(lines, ok): the real delete snippets against a scratch checkout."""
     name = "%s-gc-selftest-%d" % (rules.base_name(m.repo_path), int(time.time()))
@@ -121,6 +162,10 @@ def selftest(m, ssh) -> tuple:
             got = janitor.run_ops(ssh, inner, [op], dry=not delete, recent_s=recent_s).get(op, {}).get("result")
             ok = ok and got == want
             lines.append("  %-4s %-9s %s" % ("ok" if got == want else "FAIL", got, op))
+        if m.os != "windows":
+            more, good = selftest_gentle(ssh, inner)
+            lines += more
+            ok = ok and good
         steps = [(["target|" + name, "stray|%s/target.ocw-gc.1" % name], False, "would"),
                  (["target|" + name, "stray|%s/target.ocw-gc.1" % name], True, "deleted"),
                  (["target|" + name], True, "gone"), (["branchco|" + name], False, "would"),
@@ -144,18 +189,22 @@ def gc_machine(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bo
         ssh(m, "'@@ok'" if m.os == "windows" else "echo @@ok", 45)
     except Exception as e:
         return ["== %s: unreachable, skipped (%s)" % (m.name, e)], 0
-    lines, freed = gc_tree(m, ssh, facts, lim, delete, branch, verbose, log, only)
+    left = {"until": time.monotonic() + lim.get("pass_max_min", 1800.0)}
+    lines, freed = gc_tree(m, ssh, facts, lim, delete, branch, verbose, log, only, left=left)
     for name, tree_facts in trees:
+        if lim.get("pass_max_gb"):
+            left["bytes"] = max(0, lim["pass_max_gb"] - freed)
         more, more_freed = gc_tree(rules.tree_machine(m, name), ssh, tree_facts, lim, delete, branch, verbose, log, only,
-                                   label="%s (%s)" % (m.name, name))
+                                   label="%s (%s)" % (m.name, name), left=left)
         lines += more
         freed += more_freed
     return lines, freed
 
 
 def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool, log, only: str | None = None,
-            label: str | None = None) -> tuple:
-    """(lines, bytes) for the checkouts next to `m.repo_path`."""
+            label: str | None = None, left: dict | None = None) -> tuple:
+    """(lines, bytes) for the checkouts next to `m.repo_path`. `left`: what
+    the machine's pass has left ({"bytes", "until"}, time.monotonic)."""
     label = label or m.name
     base = rules.base_name(m.repo_path)
     lines = []
@@ -174,28 +223,41 @@ def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool,
             lines.append("== %s: %s; %d checkouts" % (label, disks, len(inv["checkouts"])))
             lines += rules.plan_text(p, verbose, delete)
         todo = [i for i in items if i["delete"]]
+        budget = rules.NO_LIMIT
         if branch:
             lines.append("== %s" % label)
+        else:
+            budget = rules.pass_budget(lim, janitor.disk_pct(inv.get("disk") or {}), m.os)
+            if left is not None and left.get("bytes") is not None:
+                budget = min(budget, left["bytes"]) if budget != rules.NO_LIMIT else budget
+            todo, later = rules.pass_limit(todo, budget)
+            if later:
+                lines.append("  one pass deletes at most %s here (OCW_GC_PASS_MAX_GB); next pass: %d item(s), %s: %s" % (
+                    rules.gb(budget), len(later), rules.gb(sum(i["bytes"] or 0 for i in later)),
+                    ", ".join(i["path"] for i in later)))
         if not delete and not branch:
             freed = sum(i["bytes"] for i in todo)
         else:
-            res = janitor.run_ops(ssh, m, [i["op"] for i in todo], dry=not delete)
+            left_s = None if left is None else left["until"] - time.monotonic()
+            res = janitor.run_ops(ssh, m, [i["op"] for i in todo], dry=not delete,
+                                  gentle=rules.gentle_opts(lim, budget, left_s))
             freed = 0
             for i in todo:
                 r = res.get(i["op"], {"result": "failed"})
                 size = r.get("bytes") or 0
-                if r["result"] in ("deleted", "would"):
+                if r["result"] in ("deleted", "would", "partial"):
                     freed += size
                 if r["result"] == "gone" and branch:
                     lines.append("  (no target/ of %s)" % i["name"])
                 elif r["result"] != "gone":
                     word = {"deleted": "deleted", "would": "would delete", "busy": "in use now, kept",
                             "kept": "kept (output in it)", "recent": "used just now, kept", "refused": "refused",
-                            "failed": "DELETE FAILED"}[r["result"]]
-                    lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(size), i["path"], i["reason"]))
-                if r["result"] in ("deleted", "failed"):
+                            "failed": "DELETE FAILED", "partial": "PARTLY deleted", "later": "next pass"}[r["result"]]
+                    why = " (%s)" % rules.stopped_text(r) if r["result"] in ("partial", "later") else ""
+                    lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(size), i["path"], i["reason"] + why))
+                if r["result"] in ("deleted", "failed", "partial"):
                     log({"machine": m.name, "path": i["path"], "bytes": size, "reason": i["reason"], "kind": i["kind"],
-                         "class": i["cls"], "action": "delete" if r["result"] == "deleted" else "failed",
+                         "class": i["cls"], "action": "delete" if r["result"] == "deleted" else r["result"],
                          "mode": "on", "source": SOURCE})
     except Exception as e:
         return lines + ["== %s: failed (%s: %s)" % (label, type(e).__name__, e)], 0
@@ -326,16 +388,19 @@ def branch_cleanup(machines, ssh, delete: bool, branch: str, lim: dict, log, mai
             freed += size
             lines.append("  %-16s %9s  %-50s %s" % ("would delete", rules.gb(size), it["path"] + " (whole checkout)", it["reason"]))
         else:
-            out = janitor.run_ops(ssh, tm, [it["op"]], dry=False, recent_s=recent_s).get(it["op"], {"result": "failed"})
+            out = janitor.run_ops(ssh, tm, [it["op"]], dry=False, recent_s=recent_s, gentle=rules.gentle_opts(lim)).get(it["op"], {"result": "failed"})
             rr, b = out["result"], out.get("bytes") or 0
-            got = b if rr == "deleted" else 0
+            got = b if rr in ("deleted", "partial") else 0
             freed += got
             word = {"deleted": "deleted", "busy": "in use now, kept", "recent": "synced just now, kept", "kept": "kept",
-                    "refused": "refused", "failed": "DELETE FAILED", "gone": "gone"}.get(rr, rr)
-            lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(b), it["path"] + " (whole checkout)", it["reason"]))
-            if rr in ("deleted", "failed"):
+                    "refused": "refused", "failed": "DELETE FAILED", "gone": "gone", "partial": "PARTLY deleted",
+                    "later": "NOT deleted"}.get(rr, rr)
+            why = " (%s)" % rules.stopped_text(out) if rr == "partial" else (
+                " (%s; run it again)" % rules.STOPPED.get(out.get("why"), "stopped") if rr == "later" else "")
+            lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(b), it["path"] + " (whole checkout)", it["reason"] + why))
+            if rr in ("deleted", "failed", "partial"):
                 log({"machine": tm.name, "path": it["path"], "bytes": b, "reason": it["reason"], "kind": it["kind"],
-                     "class": it["cls"], "action": "delete" if rr == "deleted" else "failed", "mode": "on", "source": SOURCE})
+                     "class": it["cls"], "action": "delete" if rr == "deleted" else rr, "mode": "on", "source": SOURCE})
         if keep_data:
             lines.append("  %-16s %9s  %s/data (1 GB or more: kept, decide by hand)" % ("DATA KEPT", rules.gb(data_b), it["path"]))
         lines.append("  %s %s on %s" % ("freed" if delete else "would free", rules.gb(got), label))

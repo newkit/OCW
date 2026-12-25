@@ -107,6 +107,12 @@ users' files. Never: sources of a kept checkout,
 world data, the sccache cache (capped by `sccache_size`), task markers
 (`remote.sh` sweeps those of dead processes on every run).
 
+Deletions on Linux and macOS are gentle: lowest CPU and idle I/O priority; a folder above 256 MB goes in portions with a pause between them and
+none while the machine's I/O pressure is high; a pass deletes at most 60 GB
+per machine (no limit above 90 % used) and ends after 30 minutes. What it
+leaves of a renamed folder (`*.ocw-gc.*`) goes first in the next pass. Windows
+deletes in one piece as before.
+
 "Last synced" is read on the machine: the newest of the checkout's
 `.ocw-sync/` (rewritten by every sync), `.ocw-last-run` (touched by every
 run) and cargo's directories in `target/`; without any of them the
@@ -177,6 +183,18 @@ LIMITS = {
     "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
                                "delete the target/ of merged branches synced within target_idle_h, oldest first, "
                                "until this much is free (open branches stay)"),
+    # Gentle deletions (spec 11.2; Linux and macOS, Windows deletes as before)
+    "pass_max_gb": (60.0, 1e9, "gentle deletion: at most this many GB per pass and machine, the oldest / largest first; the "
+                               "rest goes in the next pass (0: no limit)"),
+    "pass_full_pct": (90.0, 1, "gentle deletion: above this many % of disk used OCW_GC_PASS_MAX_GB does not apply"),
+    "pass_max_min": (30.0, 60, "gentle deletion: a pass stops deleting after this many minutes; the rest goes in the next pass"),
+    "portion_files": (1000.0, 1, "gentle deletion: a large folder goes in portions of at most this many files"),
+    "portion_gb": (1.0, 1e9, "gentle deletion: … and about this many GB"),
+    "portion_pause_s": (1.0, 1, "gentle deletion: seconds between two portions"),
+    "io_max_pct": (40.0, 1, "gentle deletion: no further portion while the machine's I/O pressure (/proc/pressure/io, some "
+                            "avg10) is above this many % (macOS has no such file: not checked)"),
+    "io_wait_min": (10.0, 60, "gentle deletion: wait at most this many minutes for the pressure to fall, then leave the rest for "
+                              "the next pass"),
 }
 
 
@@ -556,11 +574,11 @@ def plan(inv: dict, facts: dict, lim: dict | None = None, now: float | None = No
             "merged_recent": bool(d.get("merged_recent"))})
         for s in c.get("strays", []):
             items.append(_aged("loose" if c["cls"] == "loose" else "stray", c["cls"], c["name"] + "/" + s["name"],
-                               c["name"] + "/" + s["name"], s, now, lim["stray_h"], "left by a failed deletion",
+                               c["name"] + "/" + s["name"], s, now, lim["stray_h"], "left by an unfinished deletion",
                                c.get("busy") or c.get("open")))
     for s in inv.get("strays", []):
         items.append(_aged("stray", "other", s["name"], s["name"] + "/", s, now, lim["stray_h"],
-                           "checkout left by a failed deletion", False))
+                           "checkout left by an unfinished deletion", False))
     for t in inv.get("temp", []):
         items.append(_aged("temp", "temp", t["name"], "tmp/" + t["name"], t, now, lim["temp_h"],
                            "browser profile of a web test", t.get("in_use"), "a running process uses it"))
@@ -648,6 +666,61 @@ def apply_low_disk(p: dict, disk: dict, lim: dict) -> list:
         free += i["bytes"] or 0
         out.append(i)
     return out
+
+
+# --------------------------------------------------------------------------
+# Gentle deletions: a pass's limit (spec 11.2)
+# --------------------------------------------------------------------------
+
+NO_LIMIT = float("inf")
+SMALL_KB = 262144      # a folder below 256 MB goes in one piece
+BIG_FILE_KB = 4096     # a file from 4 MB on is counted and removed by itself
+IO_POLL_S = 5          # between two looks at the I/O pressure
+
+
+def pass_budget(lim: dict, pct, os_name: str = "linux") -> float:
+    """How many bytes one pass may delete on a machine whose checkouts' disk
+    is `pct` % used: OCW_GC_PASS_MAX_GB; NO_LIMIT above OCW_GC_PASS_FULL_PCT
+    (a nearly full disk comes first), with the setting 0 and on Windows."""
+    most = lim.get("pass_max_gb", 60e9)
+    if os_name == "windows" or not most or (pct is not None and pct > lim.get("pass_full_pct", 90.0)):
+        return NO_LIMIT
+    return most
+
+
+def pass_limit(items: list, budget: float) -> tuple:
+    """(now, later): what one pass deletes of `items` ({"path", "bytes",
+    "idle", "level"?}). Within the budget: all, in the given order. Else
+    ordered by level, what an earlier pass left unfinished first, then the
+    oldest (whole hours), the largest first among equal age, until the budget
+    is reached. The item that crosses it is still in: the machine stops in
+    the middle of it and the next pass goes on there, so a folder larger than
+    the limit goes too."""
+    if sum(i.get("bytes") or 0 for i in items) <= budget:
+        return list(items), []
+    order = sorted(items, key=lambda i: (i.get("level") or 0, not is_stray(i["path"]), -int((i.get("idle") or 0) // 3600),
+                                         -(i.get("bytes") or 0)))
+    now, total = [], 0
+    for n, i in enumerate(order):
+        if total >= budget:
+            return now, order[n:]
+        now.append(i)
+        total += i.get("bytes") or 0
+    return now, []
+
+
+def gentle_opts(lim: dict | None = None, budget: float | None = None, left_s: float | None = None) -> dict:
+    """The settings of a gentle deletion for posix_delete and the janitor's
+    sweep. `budget`: bytes this call may delete (default: the pass's limit;
+    NO_LIMIT: all), `left_s`: seconds left of the pass."""
+    lim = limits() if lim is None else lim
+    get = lambda k: lim.get(k, LIMITS[k][0] * LIMITS[k][1])  # noqa: E731
+    budget = pass_budget(lim, None) if budget is None else budget
+    return {"max_kb": -1 if budget == NO_LIMIT else int(max(0, budget) // 1024), "full_pct": get("pass_full_pct"),
+            "max_s": int(max(0, get("pass_max_min") if left_s is None else min(left_s, get("pass_max_min")))),
+            "files": max(1, int(get("portion_files"))), "kb": max(1, int(get("portion_gb") // 1024)),
+            "pause_s": get("portion_pause_s"), "io_pct": int(get("io_max_pct")), "wait_s": int(get("io_wait_min")),
+            "small_kb": SMALL_KB, "big_kb": BIG_FILE_KB, "poll_s": IO_POLL_S}
 
 
 def totals(items: list) -> dict:
@@ -824,10 +897,96 @@ echo @@end
 """.replace("@REPO@", _sh_path(repo_path)).replace("@LOOSE@", _loose_sh(base_name(repo_path)))
 
 
+# The lowest priorities the machine has: `$gn CMD` (idle I/O class where there
+# is an ionice, macOS: nice only).
+POSIX_NICE = r'''gn=; nice -n 19 true 2>/dev/null && gn="nice -n 19"; ionice -c3 true 2>/dev/null && gn="ionice -c3 $gn"'''
+
+# `gentle DIR KB`: removes DIR (KB large); status 1 and the reason in $stop
+# (limit, time, io, error) when it left some of it for the next pass. A large
+# DIR goes in portions: find lists its files, xargs hands them in batches to a
+# shell that looks at the limits before each portion (exit 255 ends xargs);
+# the emptied directories go last. $OGC_ST holds "KB deleted so far, reason".
+# File names travel NUL-separated and as arguments only. A leftover
+# (*.ocw-gc.*) is dated back, so the next pass takes it at once; while it is
+# being deleted it is fresh, so no second pass works on it.
+# OCW_GC_PSI: another pressure file (the tests' fake reader).
+POSIX_GENTLE = r'''
+OGC_MAX=@MAXKB@; OGC_KB=@KB@; OGC_BIG=@BIG@; OGC_PAUSE=@PAUSE@; OGC_IO=@IO@; OGC_WAIT=@WAIT@; OGC_POLL=@POLL@
+OGC_END=$(( $(date +%s) + @MAXS@ )); OGC_PSI=${OCW_GC_PSI:-/proc/pressure/io}
+OGC_SF=-c; stat -c %b / >/dev/null 2>&1 || OGC_SF=-f
+df -Pk "$p" 2>/dev/null | tail -n 1 | awk -v f=@FULL@ '{ exit !($3 + $4 > 0 && 100 * $3 > f * ($3 + $4)) }' && OGC_MAX=-1
+OGC_ST=/dev/null
+if [ "$dry" = 0 ]; then OGC_ST=$(mktemp 2>/dev/null) || OGC_ST=/dev/null; fi
+[ "$OGC_ST" = /dev/null ] || trap 'rm -f "$OGC_ST"' EXIT
+export OGC_MAX OGC_KB OGC_BIG OGC_PAUSE OGC_IO OGC_WAIT OGC_POLL OGC_END OGC_PSI OGC_SF OGC_ST
+OGC_F='
+osave() { { echo "$ou $ow" >"$OGC_ST"; } 2>/dev/null; }
+oload() { ou=0; ow=; read -r ou ow <"$OGC_ST"; ou=${ou:-0}; }
+ook() {
+  if [ "$OGC_MAX" -ge 0 ] && [ "$ou" -ge "$OGC_MAX" ]; then ow=limit; return 1; fi
+  o0=$(date +%s)
+  while :; do
+    o1=$(date +%s)
+    if [ "$o1" -ge "$OGC_END" ]; then ow=time; return 1; fi
+    oq=$(sed -n "s/^some avg10=\([0-9]*\).*/\1/p" "$OGC_PSI" 2>/dev/null)
+    [ "${oq:-0}" -gt "$OGC_IO" ] || return 0
+    if [ $((o1 - o0)) -ge "$OGC_WAIT" ]; then ow=io; return 1; fi
+    sleep "$OGC_POLL"
+  done
+}
+'
+OGC_B='
+[ $# -gt 0 ] || exit 0
+oload; oa=0; os=0
+[ "$ou" -gt 0 ] && sleep "$OGC_PAUSE"
+ook || { osave; exit 255; }
+for ob in $(stat "$OGC_SF" %b -- "$@" 2>/dev/null); do
+  [ $# -gt 0 ] || break
+  of=$1; shift; ok=$((ob / 2))
+  if [ "$ok" -lt "$OGC_BIG" ]; then set -- "$@" "$of"; os=$((os + ok)); continue; fi
+  if [ "$oa" -ge "$OGC_KB" ]; then oa=0; osave; sleep "$OGC_PAUSE"; ook || { osave; exit 255; }; fi
+  rm -f -- "$of"; ou=$((ou + ok)); oa=$((oa + ok))
+done
+[ $# -eq 0 ] || rm -f -- "$@"
+ou=$((ou + os)); osave; exit 0
+'
+eval "$OGC_F"
+stop=; ou=0; ow=
+may() { [ -z "$stop" ] || return 1; ook || { stop=$ow; return 1; }; }
+gentle() {
+  o2=$ou
+  if [ "$2" -ge @SMALL@ ]; then
+    osave
+    if $gn find "$1" ! -type d -print0 </dev/null 2>/dev/null | $gn xargs -0 -n @FILES@ /bin/sh -c "$OGC_F$OGC_B" ogc 2>/dev/null; then ow=
+    else stop=error; fi
+    [ "$OGC_ST" = /dev/null ] || oload
+    [ -z "$stop" ] || stop=${ow:-error}
+    ow=
+    if [ -n "$stop" ]; then
+      case "$1" in *.ocw-gc.*|*.ocw-janitor.*) o3=$(( $(date +%s) - 86400 ))
+        touch -c -t "$(date -d "1970-01-01 UTC $o3 seconds" +%Y%m%d%H%M 2>/dev/null || date -r "$o3" +%Y%m%d%H%M)" "$1" 2>/dev/null ;; esac
+      ogone=$((ou - o2)); [ "$ogone" -le "$2" ] || ogone=$2
+      return 1
+    fi
+  fi
+  $gn rm -rf "$1" 2>/dev/null
+  ou=$((o2 + $2)); return 0
+}'''
+
+
+def _gentle_sh(o: dict) -> str:
+    out = POSIX_NICE + POSIX_GENTLE
+    for key, name in (("MAXKB", "max_kb"), ("MAXS", "max_s"), ("FULL", "full_pct"), ("FILES", "files"), ("KB", "kb"),
+                      ("PAUSE", "pause_s"), ("IO", "io_pct"), ("WAIT", "wait_s"), ("SMALL", "small_kb"), ("BIG", "big_kb"),
+                      ("POLL", "poll_s")):
+        out = out.replace("@%s@" % key, "%g" % o[name] if isinstance(o[name], float) else str(int(o[name])))
+    return out
+
+
 DATA_KEEP_KB = 1048576  # a branch checkout's data/ of this size (1 GB) or more stays when the checkout goes
 
 
-def posix_delete(repo_path: str, dry: bool = False, recent_s: int = 3600) -> str:
+def posix_delete(repo_path: str, dry: bool = False, recent_s: int = 3600, gentle: dict | None = None) -> str:
     """Deletes the ops read from stdin (lines "kind name", see ops_stdin):
     never the main checkout or <repo>-HEAD, never a checkout a live task
     marker names (checked right before each deletion), never a checkout with
@@ -837,8 +996,14 @@ def posix_delete(repo_path: str, dry: bool = False, recent_s: int = 3600) -> str
     if the folder proves to be one (POSIX_LOOSE), is used by no task and no
     process and was not synced or built in within `recent_s`; that is checked
     twice, the second time right before the rename. The names come on stdin, not in the command line, so `pgrep`
-    for a browser profile's name does not find this shell. Prints
-    "@@deleted|would|busy|gone|kept|recent|refused|failed KIND NAME [KB]"."""
+    for a browser profile's name does not find this shell. The removal is gentle
+    (POSIX_GENTLE with `gentle`, see gentle_opts): lowest priorities, large
+    folders in portions, waiting while the I/O pressure is high, and an end at
+    the pass's limits. Prints
+    "@@deleted|would|busy|gone|kept|recent|refused|failed KIND NAME [KB]",
+    "@@partial KIND NAME KB WHY" (KB of it gone, the rest is left for the next
+    pass) and "@@later KIND NAME 0 WHY" (not begun)."""
+    gentle = gentle_opts() if gentle is None else gentle
     return r"""
 export LC_ALL=C
 r=@REPO@; p=${r%/*}; b=${r##*/}; dry=@DRY@
@@ -846,6 +1011,7 @@ mt() { stat -c %Y "$@" 2>/dev/null || stat -f %m "$@" 2>/dev/null; }
 newest() { for f in "$@"; do [ -e "$f" ] && mt "$f"; done | sort -n | tail -n 1; }
 @BUSY@
 @LOOSE@
+@GENTLE@
 lstate() { loose "$1" || { echo refused; return; }
   if busy "$1" || open_in "$p/$1"; then echo busy; return; fi
   ly=$(newest "$p/$1/.ocw-sync" "$p/$1/.ocw-sync/synced.txt" "$p/$1/.ocw-last-run" "$p/$1/target" "$p/$1"/target/*/deps "$p/$1"/target/*/.fingerprint "$p/$1"/target/*/incremental)
@@ -892,12 +1058,13 @@ while read -r k n; do
     ot=$(du -sk "$x/test-output" 2>/dev/null | cut -f1); dk=$(du -sk "$x/data" 2>/dev/null | cut -f1); dk=${dk:-0}
     echo "@@sizes $k $n ${ot:-0} $dk"
   fi
-  s=$(du -sk "$x" 2>/dev/null | cut -f1)
+  if [ "$dry" = 0 ] && ! may; then echo "@@later $k $n 0 $stop"; continue; fi
+  s=$($gn du -sk "$x" 2>/dev/null | cut -f1)
   if [ "$k" = branchco ] && [ "$dk" -ge @DATAKEEP@ ]; then  # a big data/ stays in place, the rest goes
     if [ "$dry" = 1 ]; then echo "@@would $k $n $(( ${s:-0} - dk ))"; continue; fi
     if mv "$x" "$g" 2>/dev/null; then
       if mkdir "$x" && mv "$g/data" "$x/data"; then
-        rm -rf "$g" 2>/dev/null
+        gentle "$g" $(( ${s:-0} - dk )) || { echo "@@partial $k $n $ogone $stop"; continue; }
         if [ -e "$g" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n $(( ${s:-0} - dk ))"; fi
       else [ -e "$x" ] || mv "$g" "$x"; echo "@@failed $k $n"; fi
     else echo "@@failed $k $n"; fi
@@ -905,13 +1072,13 @@ while read -r k n; do
   fi
   if [ "$dry" = 1 ]; then echo "@@would $k $n ${s:-0}"; continue; fi
   if [ "$k" = loose ]; then ls=$(lstate "$c"); [ "$ls" = ok ] || { echo "@@$ls $k $n"; continue; }; fi  # du took its time
-  if [ -n "$g" ] && mv "$x" "$g" 2>/dev/null; then x=$g; fi  # rename failed (full disk): delete in place
-  rm -rf "$x" 2>/dev/null
+  if [ -n "$g" ] && mv "$x" "$g" 2>/dev/null; then x=$g; [ -L "$x" ] || touch -c "$x" 2>/dev/null; fi  # rename failed (full disk): delete in place
+  gentle "$x" "${s:-0}" || { echo "@@partial $k $n $ogone $stop"; continue; }
   if [ -e "$x" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n ${s:-0}"; fi
 done
 echo @@end
 """.replace("@REPO@", _sh_path(repo_path)).replace("@DRY@", "1" if dry else "0").replace("@BUSY@", POSIX_BUSY) \
-        .replace("@LOOSE@", _loose_sh(base_name(repo_path))) \
+        .replace("@LOOSE@", _loose_sh(base_name(repo_path))).replace("@GENTLE@", _gentle_sh(gentle)) \
         .replace("@RECENT@", str(int(recent_s))).replace("@DATAKEEP@", str(DATA_KEEP_KB)) \
         .replace("@ALLOWED@", "|".join(SCRATCH_ALLOWED))
 
@@ -1205,6 +1372,17 @@ def parse_windows_inventory(text: str, base: str) -> dict:
             "checkouts": checkouts, "strays": whole, "temp": temp, "relout": relout}
 
 
+# why a deletion stopped before its end (the snippets' WHY), for people
+STOPPED = {"limit": "the pass's limit is reached (OCW_GC_PASS_MAX_GB)", "time": "the pass's time is up (OCW_GC_PASS_MAX_MIN)",
+           "io": "the machine's I/O pressure stayed high (OCW_GC_IO_MAX_PCT)", "error": "the removal broke off"}
+
+
+def stopped_text(r: dict) -> str:
+    """For a "partial" or "later" result: what happened and why."""
+    return "%s: %s; the rest goes in the next pass" % ("partly deleted" if r.get("result") == "partial" else "not begun",
+                                                      STOPPED.get(r.get("why"), "stopped"))
+
+
 def parse_results(text: str) -> dict:
     """op ("kind|name") -> {"result", "bytes"} from the delete snippets' lines;
     a whole-checkout op also gets "test_output" and "data" (bytes, from its
@@ -1212,10 +1390,11 @@ def parse_results(text: str) -> dict:
     out = {}
     for l in text.splitlines():
         l = l.strip()
-        m = re.match(r"@@(deleted|would|busy|gone|kept|refused|failed|recent)\s+(\w+)\s+(\S+)(?:\s+(\d+))?\s*$", l)
+        m = re.match(r"@@(deleted|would|busy|gone|kept|refused|failed|recent|partial|later)\s+(\w+)\s+(\S+)(?:\s+(\d+)(?:\s+(\w+))?)?\s*$", l)
         if m:
             out.setdefault("%s|%s" % (m.group(2), m.group(3)), {}).update(
-                result=m.group(1), bytes=int(m.group(4)) * 1024 if m.group(4) else None)
+                result=m.group(1), bytes=int(m.group(4)) * 1024 if m.group(4) else None,
+                **({"why": m.group(5)} if m.group(5) else {}))
             continue
         m = re.match(r"@@sizes\s+(\w+)\s+(\S+)\s+(\d+)\s+(\d+)\s*$", l)
         if m:

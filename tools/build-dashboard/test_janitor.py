@@ -123,6 +123,17 @@ class DecisionTest(unittest.TestCase):
         inv["disk"] = disk(50)  # plenty free: the recent build stays
         self.assertEqual(j.plan_machine(inv, facts, NOW, day)["actions"], [])
 
+    def test_a_pass_takes_60_gb_the_next_one_the_rest(self):
+        inv = {"now": NOW, "disk": disk(85), "checkouts": [co("OCW", 30, 0.1)] + [
+            co("OCW-worktree-agent-gone%d" % i, gb=40, idle_h=i + 2) for i in range(6)]}
+        sweep = {"bytes": 5 * GB, "units": 12}
+        p = j.plan_machine(inv, FACTS, NOW, LIM, sweep)
+        self.assertEqual([a["path"] for a in p["actions"]], ["OCW-worktree-agent-gone5/target", "OCW-worktree-agent-gone4/target"])
+        self.assertEqual((len(p["later"]), p["later"][-1]["kind"]), (5, "sweep"))
+        inv["disk"] = disk(91)
+        p = j.plan_machine(inv, FACTS, NOW, LIM, sweep)
+        self.assertEqual((len(p["actions"]), p["later"]), (7, []), "above 90 % there is no limit")
+
     def test_busy_main_checkout_is_not_swept(self):
         p = j.plan_machine(self.inv(80, busy_main=True), FACTS, NOW, LIM, {"bytes": 5 * GB, "units": 12})
         self.assertNotIn("sweep", [a["kind"] for a in p["actions"]])
@@ -186,6 +197,27 @@ class SweepTest(unittest.TestCase):
             for p in kept:
                 self.assertTrue(p.exists(), p)
 
+    def test_a_gentle_sweep_stops_at_its_limits(self):
+        day = 86400
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "target"
+            for i in range(6):
+                self.unit(t / "debug", "c%d" % i, "%016x" % (2 * i), 5 * day)
+                self.unit(t / "debug", "c%d" % i, "%016x" % (2 * i + 1), 0.1 * day)
+            psi = Path(d) / "psi"
+            old = os.environ.get("OCW_GC_PSI")
+            os.environ["OCW_GC_PSI"] = str(psi)
+            self.addCleanup(lambda: os.environ.pop("OCW_GC_PSI") if old is None else os.environ.update(OCW_GC_PSI=old))
+            o = dict(rules.gentle_opts(LIM), pause_s=0, poll_s=0.01, wait_s=0.05, max_kb=2)
+            psi.write_text("some avg10=90.00 avg60=0\n")
+            s = j.sweep_units(str(t), time.time(), 3 * day, True, o)
+            self.assertEqual((s["units"], s["stopped"]), (0, "io"))
+            psi.write_text("some avg10=3.00 avg60=0\n")
+            s = j.sweep_units(str(t), time.time(), 3 * day, True, o)
+            self.assertEqual((s["units"], s["stopped"]), (3, "limit"))  # 1020 bytes each, 2 KB allowed
+            s = j.sweep_units(str(t), time.time(), 3 * day, True, dict(o, max_kb=-1))
+            self.assertEqual((s["units"], s.get("stopped")), (3, None))
+
     def test_script_for_the_machine_is_self_contained(self):
         src = j.sweep_script()
         self.assertIn("def sweep_units", src)
@@ -245,6 +277,21 @@ class LoopTest(unittest.TestCase):
         self.assertIsNone(jan.tick(self.state(80)), "a full disk: one pass an hour per machine")
         self.clock[0] += j.PRESSURE_INTERVAL_S
         self.assertIsNotNone(jan.tick(self.state(80)))
+
+    def test_an_unfinished_deletion_is_logged_and_counted(self):
+        jan, log = self.make("on", 80)
+        real = jan.ssh
+        jan.ssh = lambda m, script, timeout, stdin=None: (
+            "@@partial target OCW-worktree-agent-gone %d io\n@@end\n" % (5 * GB // 1024) if "@@deleted" in script
+            else real(m, script, timeout, stdin))
+        res = jan.tick(self.state(80))
+        self.assertEqual((res["actions"][0]["result"], res["freed"], res["count"]), ("partial", 5 * GB // 1024 * 1024, 1))
+        self.assertEqual(res["later"]["count"], 1)
+        self.assertAlmostEqual(res["later"]["bytes"], 15 * GB, delta=GB)
+        e = self.log_lines(log)[0]
+        self.assertEqual(e["action"], "partial")
+        self.assertIn("I/O pressure", e["reason"])
+        json.dumps(res)  # what the state file and /api/status hold
 
     def test_a_disk_newly_above_90_does_not_wait_an_hour(self):
         jan, _ = self.make("on", 85)

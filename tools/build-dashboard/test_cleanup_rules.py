@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -482,7 +483,7 @@ class LeftoverTest(unittest.TestCase):
         self.assertEqual(t["temp"], {"delete": [1, GB], "keep": [2, 2 * GB]})
         text = "\n".join(r.plan_text(p))
         self.assertIn("would delete", text)
-        self.assertIn("head: left by a failed deletion, 5d 0h old", text)
+        self.assertIn("head: left by an unfinished deletion, 5d 0h old", text)
         self.assertIn("per class:", text)
 
     def test_lru_candidates_oldest_first_never_main_head_release_or_busy(self):
@@ -702,6 +703,49 @@ def put(p: Path, size=10, age=0.0):
 
 
 @unittest.skipUnless(os.path.exists("/bin/sh") and shutil.which("du"), "needs a POSIX shell")
+class PassLimitTest(unittest.TestCase):
+    """How much one pass deletes (gentle deletions, spec 11.2)."""
+
+    def item(self, path, gb, idle_h, level=0):
+        return {"path": path, "bytes": gb * 10 ** 9, "idle": idle_h * H, "level": level}
+
+    def test_the_budget(self):
+        self.assertEqual(r.pass_budget(LIM, 80), 60e9)
+        self.assertEqual(r.pass_budget(LIM, 90), 60e9)
+        self.assertEqual(r.pass_budget(LIM, 90.1), r.NO_LIMIT, "a nearly full disk comes first")
+        self.assertEqual(r.pass_budget(LIM, None), 60e9)
+        self.assertEqual(r.pass_budget(LIM, 50, "windows"), r.NO_LIMIT)
+        self.assertEqual(r.pass_budget(r.limits({"OCW_GC_PASS_MAX_GB": "0"}), 50), r.NO_LIMIT)
+        self.assertEqual(r.pass_budget(r.limits({"OCW_GC_PASS_MAX_GB": "5", "OCW_GC_PASS_FULL_PCT": "70"}), 71), r.NO_LIMIT)
+
+    def test_within_the_budget_everything_goes_in_the_given_order(self):
+        items = [self.item("OCW-a/target", 10, 2), self.item("OCW-b/target", 20, 50)]
+        self.assertEqual(r.pass_limit(items, 60e9), (items, []))
+        self.assertEqual(r.pass_limit(items * 20, r.NO_LIMIT), (items * 20, []))
+
+    def test_over_it_leftovers_then_oldest_then_largest_and_the_rest_waits(self):
+        items = [self.item("OCW-new/target", 40, 2), self.item("OCW-old/target", 30, 90),
+                 self.item("OCW-lru/target", 90, 900, level=90), self.item("OCW-old2/target", 35, 90.5),
+                 self.item("OCW-x/target.ocw-gc.7", 5, 1.5)]
+        now, later = r.pass_limit(items, 60e9)
+        # 5 + 35 GB, then the 30 GB one that crosses 60 GB: the machine stops inside it
+        self.assertEqual([i["path"] for i in now], ["OCW-x/target.ocw-gc.7", "OCW-old2/target", "OCW-old/target"])
+        self.assertEqual([i["path"] for i in later], ["OCW-new/target", "OCW-lru/target"])
+
+    def test_a_folder_larger_than_the_limit_is_begun(self):
+        big = [self.item("OCW-merge/target", 177, 5)]
+        self.assertEqual(r.pass_limit(big, 60e9), (big, []))
+        self.assertEqual(r.pass_limit(big, 0), ([], big))
+
+    def test_options_for_the_machine(self):
+        o = r.gentle_opts(LIM)
+        self.assertEqual((o["max_kb"], o["full_pct"], o["max_s"], o["files"], o["pause_s"], o["io_pct"], o["wait_s"]),
+                         (58593750, 90, 1800, 1000, 1, 40, 600))
+        self.assertEqual(r.gentle_opts(LIM, r.NO_LIMIT, 100)["max_kb"], -1)
+        self.assertEqual(r.gentle_opts(LIM, 2048, 100)["max_s"], 100)
+        self.assertEqual((r.gentle_opts(LIM, -5, -5)["max_kb"], r.gentle_opts(LIM, 1, -5)["max_s"]), (0, 0))
+
+
 class PosixRunTest(unittest.TestCase):
     """The POSIX snippets against a scratch "machine" (HOME and TMPDIR moved)."""
 
@@ -750,7 +794,111 @@ class PosixRunTest(unittest.TestCase):
         put(self.tmp / "home" / "ocw-release-0.2.3" / "worlds" / "w.pkg", 100)
         put(self.tmp / "home" / "ocw-release-0.2.7-worlds" / "w.pkg", 100)
         self.env = dict(os.environ, HOME=str(self.tmp / "home"), TMPDIR=str(self.tmp / "tmp"),
-                        OCW_TASKS_DIR=str(self.tmp / "tasks"), OCW_GC_TMP=str(self.tmp / "tmp"))
+                        OCW_TASKS_DIR=str(self.tmp / "tasks"), OCW_GC_TMP=str(self.tmp / "tmp"),
+                        OCW_GC_PSI=str(self.tmp / "psi"))  # never this machine's real pressure
+        self.pressure(0)
+
+    def pressure(self, avg10):
+        (self.tmp / "psi").write_text("some avg10=%.2f avg60=0.00 avg300=0.00 total=1\n"
+                                      "full avg10=99.00 avg60=0.00 avg300=0.00 total=1\n" % avg10)
+
+    def gentle(self, ops, **kw):
+        """Deletes with small portions (5 files, 40 KB) and without pauses."""
+        o = dict(r.gentle_opts(LIM), full_pct=101, small_kb=1, big_kb=16, files=5, kb=40, pause_s=0, poll_s=1)
+        o.update(kw)
+        return r.parse_results(self.sh(r.posix_delete(str(self.repo), False, 0, o), r.ops_stdin(ops, "OCW")))
+
+    def bulk(self, name="OCW-bulk", n=20, size=8192):
+        t = self.repo.parent / name / "target"
+        for i in range(n):
+            put(t / "debug" / ("dir %d" % (i % 4)) / ("f'%d $x" % i), size)
+        put(t / "debug" / "deps" / "line\nbreak", 10)
+        (t / "debug" / "link").symlink_to(self.repo / "data")
+        return t
+
+    def left(self, t):
+        g = list(t.parent.glob("target.ocw-gc.*"))
+        return g[0] if g else None
+
+    def test_gentle_removes_a_large_folder_in_portions(self):
+        t = self.bulk()
+        put(t / "debug" / "big.rlib", 300000)
+        res = self.gentle(["target|OCW-bulk"])["target|OCW-bulk"]
+        self.assertEqual(res["result"], "deleted")
+        self.assertFalse(t.exists() or self.left(t))
+        self.assertTrue((self.repo / "data" / "pilot" / "world.pkg").is_file(), "a link's target is never followed")
+
+    def test_gentle_stops_at_the_limit_and_the_next_pass_goes_on(self):
+        t = self.bulk()
+        other = self.bulk("OCW-bulk2")
+        res = self.gentle(["target|OCW-bulk", "target|OCW-bulk2"], max_kb=60)
+        one = res["target|OCW-bulk"]
+        self.assertEqual((one["result"], one["why"]), ("partial", "limit"))
+        self.assertTrue(60 * 1024 <= one["bytes"] < 160 * 1024, one)
+        self.assertEqual(res["target|OCW-bulk2"], {"result": "later", "bytes": 0, "why": "limit"})
+        self.assertTrue(other.is_dir(), "not begun: not even renamed")
+        g = self.left(t)
+        files = [f for f in g.rglob("*") if f.is_file() and not f.is_symlink()]
+        self.assertTrue(0 < len(files) < 20)
+        # the leftovers rule takes it at once, first in the next pass
+        inv = self.inventory()
+        items = r.plan(inv, r.make_facts(["main"], merged=["main"]), LIM)["items"]
+        i = next(i for i in items if i["name"] == "OCW-bulk/" + g.name)
+        self.assertEqual((i["kind"], i["delete"]), ("stray", True))
+        self.assertEqual(self.gentle([i["op"]])[i["op"]]["result"], "deleted")
+        self.assertFalse(g.exists())
+
+    def test_the_limit_does_not_apply_on_a_nearly_full_disk(self):
+        t = self.bulk()
+        res = self.gentle(["target|OCW-bulk"], max_kb=60, full_pct=0)
+        self.assertEqual(res["target|OCW-bulk"]["result"], "deleted")
+        self.assertFalse(self.left(t))
+
+    def test_high_pressure_waits_then_leaves_it_for_the_next_pass(self):
+        t = self.bulk()
+        self.pressure(75)
+        t0 = time.time()
+        res = self.gentle(["target|OCW-bulk"], wait_s=2)
+        self.assertEqual(res["target|OCW-bulk"], {"result": "later", "bytes": 0, "why": "io"})
+        self.assertGreaterEqual(time.time() - t0, 1)
+        self.assertTrue(t.is_dir())
+
+    def test_it_goes_on_when_the_pressure_falls(self):
+        t = self.bulk()
+        self.pressure(75)
+        timer = threading.Timer(1.5, self.pressure, (12,))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertEqual(self.gentle(["target|OCW-bulk"], wait_s=60)["target|OCW-bulk"]["result"], "deleted")
+        self.assertFalse(t.exists())
+
+    def test_pressure_rising_in_the_middle_stops_between_two_portions(self):
+        t = self.bulk(n=40)
+        # a `sleep` (the pause between portions) that raises the pressure
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "sleep").write_text('#!/bin/sh\necho "some avg10=80.00 avg60=0" >"$OCW_GC_PSI"\n')
+        (bindir / "sleep").chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        res = self.gentle(["target|OCW-bulk"], wait_s=0)["target|OCW-bulk"]
+        self.assertEqual((res["result"], res["why"]), ("partial", "io"))
+        self.assertGreater(res["bytes"], 0)
+        self.assertTrue(self.left(t).is_dir())
+
+    def test_a_pass_out_of_time_begins_nothing(self):
+        t = self.bulk()
+        self.assertEqual(self.gentle(["target|OCW-bulk"], max_s=0)["target|OCW-bulk"]["why"], "time")
+        self.assertTrue(t.is_dir())
+
+    def test_without_ionice_and_a_pressure_file_it_still_deletes(self):
+        self.bulk()
+        (self.tmp / "psi").unlink()
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "ionice").write_text("#!/bin/sh\nexit 1\n")
+        (bindir / "ionice").chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        self.assertEqual(self.gentle(["target|OCW-bulk"])["target|OCW-bulk"]["result"], "deleted")
 
     def marker(self, pid, checkout):
         put(self.tmp / "tasks" / ("%d-1.json" % pid), 0)

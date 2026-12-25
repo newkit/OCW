@@ -23,6 +23,12 @@ fills up:
   above 85 %, idle more than 24 h); the routine rules use the same 1 h minimum;
 * above 92 %: an alert (red banner in the dashboard, a log line).
 
+A pass deletes gently on Linux and macOS (cleanup_rules.py, `OCW_GC_*`):
+lowest priorities, in portions, waiting while the I/O pressure is high, at
+most 60 GB per machine (no limit above 90 %) and 30 minutes. What is left
+goes in the next pass: an hour later while the disk is above 75 %, 10 minutes
+later above 90 %, else with the next routine pass.
+
 Never touched: the main checkout's sources, `<repo>-HEAD`, `<repo>-merge`, `<repo>-nightly`,
 `<repo>-trace` (of these four only a target/ above the size cap goes), checkouts with a
 running or waiting remote.sh task (checked again on the machine right
@@ -118,12 +124,14 @@ fmt_age = rules.fmt_age
 
 
 def plan_machine(inv: dict, facts: dict, now: float | None = None, lim: dict | None = None, sweep=None,
-                 free_min: float | None = None) -> dict:
+                 free_min: float | None = None, budget: float | None = None) -> dict:
     """What the janitor does on one machine now: {"pct", "level", "actions":
     [{"kind", "op", "path", "bytes", "reason", "cls", "level"}], "alert",
     "plan"}: everything the cleanup rules allow (level 0); above 75 % the
     main checkout's sweep (`sweep`: its dry run {"bytes", "units"} or None);
-    above 90 % the least recently used idle checkouts until below 85 %."""
+    above 90 % the least recently used idle checkouts until below 85 %.
+    `budget`: bytes this pass may delete (default: cleanup_rules.pass_budget);
+    what is over it is in "later", for the next pass."""
     disk = inv.get("disk") or {}
     pct = disk_pct(disk)
     level = level_for(pct, disk.get("free"), free_min)
@@ -148,11 +156,13 @@ def plan_machine(inv: dict, facts: dict, now: float | None = None, lim: dict | N
             actions.append(dict(_action(i), level=int(LEVEL_LRU),
                                 reason="least recently used, idle for %s (%s)" % (fmt_age(i["idle"]), i["reason"])))
             used -= i["bytes"]
-    return {"pct": pct, "level": level, "actions": actions, "alert": level >= LEVEL_ALERT, "plan": p, "lru": lru}
+    budget = rules.pass_budget(lim, pct) if budget is None else budget
+    actions, later = rules.pass_limit(actions, budget)
+    return {"pct": pct, "level": level, "actions": actions, "later": later, "budget": budget, "alert": level >= LEVEL_ALERT, "plan": p, "lru": lru}
 
 
 def _action(i: dict) -> dict:
-    return {"kind": i["kind"], "op": i["op"], "cls": i["cls"], "path": i["path"], "bytes": i["bytes"],
+    return {"kind": i["kind"], "op": i["op"], "cls": i["cls"], "path": i["path"], "bytes": i["bytes"], "idle": i.get("idle"),
             "reason": i["reason"] + ((" – " + i["note"]) if i.get("note") else "")}
 
 
@@ -179,7 +189,7 @@ def _gb(n) -> str:
 # --------------------------------------------------------------------------
 
 
-def sweep_units(target: str, now: float, age_s: float, delete: bool) -> dict:
+def sweep_units(target: str, now: float, age_s: float, delete: bool, gentle: dict | None = None) -> dict:
     """cargo-sweep-like cleanup of one target/ directory. A build unit is
     cargo's `<name>-<hash>` (16 hex digits): its `.fingerprint/` and
     `build/` directories and the `deps/` files with that hash. A unit goes
@@ -190,10 +200,13 @@ def sweep_units(target: str, now: float, age_s: float, delete: bool) -> dict:
     profile directory, so the crate's current build stays. Incremental session directories
     (`incremental/<crate>-<id>`) go when all their files are older.
     Self-contained (runs on the machine with python3 via ssh); returns
-    {"bytes", "units", "incremental", "deleted"}."""
+    {"bytes", "units", "incremental", "deleted"}. With `gentle`
+    (cleanup_rules.gentle_opts) it pauses between portions, waits while the
+    I/O pressure is high and ends at the limits: "stopped" then says why."""
     import os as _os
     import re as _re
     import shutil as _shutil
+    import time as _time
     hexre = _re.compile(r"-([0-9a-f]{16})(?=\.|$)")
     stats = {"bytes": 0, "units": 0, "incremental": 0, "deleted": delete}
 
@@ -215,6 +228,45 @@ def sweep_units(target: str, now: float, age_s: float, delete: bool) -> dict:
                 newest = max(newest, s.st_atime, s.st_mtime)
                 size += s.st_size
         return newest, size
+
+    began, part = _time.monotonic(), {"bytes": 0, "paths": 0}
+
+    def pressure():
+        try:
+            with open(_os.environ.get("OCW_GC_PSI") or "/proc/pressure/io") as f:
+                return float(_re.search(r"some avg10=([0-9.]+)", f.read()).group(1))
+        except (OSError, AttributeError, ValueError):
+            return 0.0
+
+    def may():
+        """Whether the next unit may go (pauses and waits as needed)."""
+        if not delete or not gentle:
+            return True
+        if stats.get("stopped"):
+            return False
+        if part["bytes"] >= gentle["kb"] * 1024 or part["paths"] >= gentle["files"]:
+            part.update(bytes=0, paths=0)
+            _time.sleep(gentle["pause_s"])
+        if 0 <= gentle["max_kb"] * 1024 <= stats["bytes"]:
+            stats["stopped"] = "limit"
+            return False
+        waited = _time.monotonic()
+        while True:
+            t = _time.monotonic()
+            if t - began >= gentle["max_s"]:
+                stats["stopped"] = "time"
+            elif pressure() <= gentle["io_pct"]:
+                return True
+            elif t - waited >= gentle["wait_s"]:
+                stats["stopped"] = "io"
+            if stats.get("stopped"):
+                return False
+            _time.sleep(gentle["poll_s"])
+
+    def gone(size, paths):
+        stats["bytes"] += size
+        part["bytes"] += size
+        part["paths"] += paths
 
     def remove(p):
         if _os.path.isdir(p) and not _os.path.islink(p):
@@ -269,9 +321,9 @@ def sweep_units(target: str, now: float, age_s: float, delete: bool) -> dict:
         for name, newest, size, paths in info:
             latest[name] = max(latest.get(name, 0), newest)
         for name, newest, size, paths in info:
-            if now - newest >= age_s and latest[name] > newest:
+            if now - newest >= age_s and latest[name] > newest and may():
                 stats["units"] += 1
-                stats["bytes"] += size
+                gone(size, len(paths))
                 if delete:
                     for p in paths:
                         remove(p)
@@ -280,9 +332,9 @@ def sweep_units(target: str, now: float, age_s: float, delete: bool) -> dict:
             for d in _os.listdir(inc):
                 p = _os.path.join(inc, d)
                 newest, size = walk(p)
-                if now - newest >= age_s:
+                if now - newest >= age_s and may():
                     stats["incremental"] += 1
-                    stats["bytes"] += size
+                    gone(size, 1)
                     if delete:
                         remove(p)
     return stats
@@ -292,7 +344,7 @@ def sweep_script() -> str:
     """A python3 program for the machine: sweep_units() on argv[1]."""
     return ("import json, sys, time\n" + inspect.getsource(sweep_units) +
             "\nprint('@@sweep ' + json.dumps(sweep_units(sys.argv[1], time.time(), float(sys.argv[2]),"
-            " sys.argv[3] == 'delete')))\n")
+            " sys.argv[3] == 'delete', json.loads(sys.argv[4]))))\n")
 
 
 # The Windows version of sweep_units (no python there).
@@ -345,9 +397,12 @@ def inventory(ssh, m) -> dict:
     return rules.parse_posix_inventory(ssh(m, rules.posix_inventory(m.repo_path), 1800), base)
 
 
-def run_ops(ssh, m, ops: list, dry: bool = False, recent_s: int = 3600) -> dict:
+def run_ops(ssh, m, ops: list, dry: bool = False, recent_s: int = 3600, gentle: dict | None = None) -> dict:
     """Deletes (or with `dry` only measures) the ops on machine `m`:
     op -> {"result", "bytes"}; an op without an answer counts as failed.
+    `gentle`: cleanup_rules.gentle_opts (default: from the environment); the
+    result "partial" (bytes: what went) or "later" leaves the rest for the
+    next pass. Windows deletes in one piece.
     Never on a deploy server (raises deploy_servers.NotForDeployServers)."""
     deploy_servers.refuse(m, "cleanup")
     base = rules.base_name(m.repo_path)
@@ -359,7 +414,9 @@ def run_ops(ssh, m, ops: list, dry: bool = False, recent_s: int = 3600) -> dict:
         for i in range(0, len(ops), 40):  # an encoded command line has a length limit
             res.update(rules.parse_results(ssh(m, rules.windows_delete(m.repo_path, ops[i:i + 40], dry, recent_s), 3600)))
     else:
-        res = rules.parse_results(ssh(m, rules.posix_delete(m.repo_path, dry, recent_s), 3600, stdin=rules.ops_stdin(ops, base)))
+        gentle = rules.gentle_opts() if gentle is None else gentle
+        res = rules.parse_results(ssh(m, rules.posix_delete(m.repo_path, dry, recent_s, gentle),
+                                      max(3600, gentle["max_s"] + 1800), stdin=rules.ops_stdin(ops, base)))
     return {op: (res[op] if "result" in res.get(op, {}) else dict(res.get(op, {}), result="failed", bytes=None))
             for op in ops}
 
@@ -495,14 +552,16 @@ class Janitor:
     def inventory(self, m) -> dict:
         return inventory(self.ssh, m)
 
-    def sweep(self, m, delete: bool):
+    def sweep(self, m, delete: bool, gentle: dict | None = None):
         target = m.repo_path.rstrip("\\/") + ("\\target" if m.os == "windows" else "/target")
         if m.os == "windows":
             ps = SWEEP_PS.replace("@TARGET@", _psq(target)).replace("@AGE@", str(int(SWEEP_AGE_S))) \
                 .replace("@DELETE@", "$true" if delete else "$false")
             return parse_sweep(self.ssh(m, ps, 1800))
-        cmd = "python3 - %s %d %s" % (_sh_path(target), SWEEP_AGE_S, "delete" if delete else "dry")
-        return parse_sweep(self.ssh(m, cmd, 1800, stdin=sweep_script()))
+        gentle = rules.gentle_opts(self.limits) if gentle is None else gentle
+        cmd = "%s\n$gn python3 - %s %d %s %s" % (rules.POSIX_NICE, _sh_path(target), SWEEP_AGE_S, "delete" if delete else "dry",
+                                                 _shq(json.dumps(gentle)))
+        return parse_sweep(self.ssh(m, cmd, max(1800, gentle["max_s"] + 1800), stdin=sweep_script()))
 
     def facts(self) -> dict:
         return rules.git_facts(self.repo)
@@ -518,7 +577,8 @@ class Janitor:
             main = next((c for c in inv["checkouts"] if c["cls"] == "main"), None)
             if main and not main["busy"]:
                 sweep = self.sweep(m, False)
-        return plan_machine(inv, self.facts(), now, self.limits, sweep, self.free_min)
+        return plan_machine(inv, self.facts(), now, self.limits, sweep, self.free_min,
+                            rules.pass_budget(self.limits, disk_pct(disk), m.os))
 
     def run_pass(self, name: str, why: str = "disk") -> dict:
         m = self.machines[name]
@@ -538,6 +598,9 @@ class Janitor:
         if p["alert"]:
             self.log({"machine": name, "action": "alert", "disk_pct": p["pct"], "mode": self.mode,
                       "reason": "disk above %d %%" % LEVEL_ALERT})
+        # one pass: its bytes and its time, shared by the machine's trees
+        res["until"] = time.monotonic() + self.limits["pass_max_min"]
+        later = list(p["later"])
         if self.mode == "dry-run":
             sig = [(a["path"], a["kind"]) for a in p["actions"]]
             if sig != self._last_dry.get(name):
@@ -546,10 +609,14 @@ class Janitor:
                 self._last_dry[name] = sig
             acts = [dict(a, result="planned") for a in p["actions"]]
         else:
-            acts = self.execute(m, p, name)
+            acts = self.execute(m, p, name, res["until"])
             res["freed"] = sum(a.get("freed") or 0 for a in acts)
-        acts += self.other_trees(m, name, now, res)
-        done = [a for a in acts if a["result"] in ("planned", "deleted")]
+        acts += self.other_trees(m, name, now, res, p["budget"], later)
+        del res["until"]
+        done = [a for a in acts if a["result"] in ("planned", "deleted", "partial")]
+        left = [a.get("bytes") or 0 for a in later] + [a.get("left") or 0 for a in acts if a["result"] in ("partial", "later")]
+        if left:
+            res["later"] = {"count": len(left), "bytes": sum(left)}
         res.update(count=len(done), bytes=sum(a.get("bytes") or 0 for a in done),
                    actions=[{k: a.get(k) for k in ("kind", "path", "bytes", "reason", "result")}
                             for a in acts[:KEEP_ACTIONS]])
@@ -557,39 +624,50 @@ class Janitor:
         self.save_state()
         return res
 
-    def other_trees(self, m, name: str, now: float, res: dict) -> list:
+    def other_trees(self, m, name: str, now: float, res: dict, budget: float, later: list) -> list:
         """The same rules for the other trees' checkouts on the machine
         (cleanup_rules.other_trees: only with their checkout here; never
-        their main checkout, no sweep): their actions, results set."""
+        their main checkout, no sweep): their actions, results set. They
+        share the pass's `budget` and time; what is over goes to `later`."""
         out = []
         for tree, local in rules.other_trees(self.repo):
             v = rules.tree_machine(m, tree)
             try:
                 inv = self.inventory(v)
-                p = plan_machine(inv, self.tree_facts(local), now, self.limits, None, self.free_min)
+                p = plan_machine(inv, self.tree_facts(local), now, self.limits, None, self.free_min,
+                                 max(0, budget - (res.get("freed") or 0)))
             except Exception as e:
                 self.log({"machine": name, "action": "error", "reason": "%s: %s: %s" % (tree, type(e).__name__, e)})
                 continue
+            later += p["later"]
             if self.mode == "dry-run":
                 out += [dict(a, result="planned") for a in p["actions"]]
             else:
-                acts = self.execute(v, p, name)
+                acts = self.execute(v, p, name, res["until"])
                 res["freed"] = (res.get("freed") or 0) + sum(a.get("freed") or 0 for a in acts)
                 out += acts
         return out
 
-    def execute(self, m, p: dict, name: str) -> list:
+    def execute(self, m, p: dict, name: str, until: float) -> list:
+        """Deletes what the plan says, within its budget and until `until`
+        (time.monotonic): the actions with their results; "left" is what an
+        unfinished one leaves for the next pass."""
+        def gentle(freed):
+            return rules.gentle_opts(self.limits, max(0, p["budget"] - freed), until - time.monotonic())
         out = []
         ops = [a for a in p["actions"] if a["kind"] != "sweep" and a.get("op")]
         if ops:
             try:
-                results = run_ops(self.ssh, m, [a["op"] for a in ops])
+                results = run_ops(self.ssh, m, [a["op"] for a in ops], gentle=gentle(0))
             except Exception as e:
                 results = {}
                 self.log({"machine": name, "action": "error", "reason": "%s: %s" % (type(e).__name__, e)})
             for a in ops:
                 r = results.get(a["op"], {"result": "failed"})
-                a = dict(a, result=r["result"], freed=(r.get("bytes") or 0) if r["result"] == "deleted" else 0)
+                a = dict(a, result=r["result"], freed=(r.get("bytes") or 0) if r["result"] in ("deleted", "partial") else 0)
+                if r["result"] in ("partial", "later"):
+                    a.update(left=max(0, (a["bytes"] or 0) - a["freed"]), bytes=a["freed"],
+                             reason="%s (%s)" % (a["reason"], rules.stopped_text(r)))
                 if r["result"] == "deleted":
                     a["bytes"] = r.get("bytes") or a["bytes"]
                 if r["result"] != "gone":
@@ -600,15 +678,18 @@ class Janitor:
             if a["kind"] != "sweep":
                 continue
             try:
-                s = self.sweep(m, True)
+                s = self.sweep(m, True, gentle(sum(x.get("freed") or 0 for x in out)))
             except Exception as e:
                 s = None
                 self.log({"machine": name, "action": "error", "reason": "sweep: %s" % e})
             a = dict(a, result="deleted" if s else "failed", freed=(s or {}).get("bytes") or 0,
                      units=(s or {}).get("units"))
             if s:
+                if s.get("stopped"):
+                    a.update(result="partial", left=max(0, (a["bytes"] or 0) - a["freed"]),
+                             reason="%s (%s)" % (a["reason"], rules.stopped_text({"result": "partial", "why": s["stopped"]})))
                 a["bytes"] = s.get("bytes") or 0
-            self.log(dict(_entry(name, a, p["pct"]), action="delete" if s else "failed", mode="on"))
+            self.log(dict(_entry(name, a, p["pct"]), action="partial" if a["result"] == "partial" else "delete" if s else "failed", mode="on"))
             out.append(a)
         return out
 

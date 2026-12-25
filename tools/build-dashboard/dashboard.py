@@ -62,7 +62,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.32.0"
+VERSION = "1.33.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1963,10 +1963,12 @@ def janitor_line(r: dict, now=None) -> str:
     acts = r.get("actions") or []
     verb = "would delete" if r.get("mode") == "dry-run" else "deleted"
     count = r.get("count", len(acts))
+    left = r.get("later") or {}
+    left = ", %d item(s) with %s left for the next pass" % (left["count"], fmt_bytes(left["bytes"])) if left.get("count") else ""
     if not count:
-        return "last pass%s: disk %s%%, nothing to do" % (ago, r.get("pct"))
+        return "last pass%s: disk %s%%, nothing %s%s" % (ago, r.get("pct"), "deleted" if left else "to do", left)
     size = r.get("bytes") if r.get("bytes") is not None else sum(a.get("bytes") or 0 for a in acts)
-    return "last pass%s: disk %s%%, %s %d item(s), %s" % (ago, r.get("pct"), verb, count, fmt_bytes(size))
+    return "last pass%s: disk %s%%, %s %d item(s), %s%s" % (ago, r.get("pct"), verb, count, fmt_bytes(size), left)
 
 
 def janitor_text(j: dict) -> list:
@@ -3410,7 +3412,8 @@ def janitor_plan_text(jan, machines: list) -> str:
         if err:
             out += ["== %s: unreachable, skipped (%s)" % (m.name, err), ""]
             continue
-        p = janitor.plan_machine(inv, facts, now, jan.limits, None, jan.free_min)
+        p = janitor.plan_machine(inv, facts, now, jan.limits, None, jan.free_min,
+                                 janitor.rules.pass_budget(jan.limits, janitor.disk_pct(inv.get("disk") or {}), m.os))
         disks = ", ".join("%s %s%% used, %s free" % (d["name"], janitor.disk_pct(d), gb(d.get("free")))
                           for d in inv["disks"])
         out.append("== %s: %s; level now: %s" % (m.name, disks, ("> %d %%" % p["level"]) if p["level"] else "below 75 %"))
@@ -3427,6 +3430,9 @@ def janitor_plan_text(jan, machines: list) -> str:
         if p["actions"]:
             out.append("  NOW (disk at %s%%) the janitor would delete %d item(s), %s" % (
                 p["pct"], len(p["actions"]), gb(sum(a["bytes"] for a in p["actions"]))))
+        if p["later"]:
+            out.append("  left for the next pass (at most %s per pass): %d item(s), %s" % (
+                gb(p["budget"]), len(p["later"]), gb(sum(a["bytes"] for a in p["later"]))))
         out.append("")
     return "\n".join(out)
 

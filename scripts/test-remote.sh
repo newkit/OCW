@@ -80,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -oE 'OCW_GC_[A-Z0-9_]+' | sort -u | wc -l)" 15 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -oE 'OCW_GC_[A-Z0-9_]+' | sort -u | wc -l)" 23 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
