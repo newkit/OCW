@@ -390,3 +390,80 @@ fn a_streamed_packages_versions_share_one_index_and_keep_no_old_ones() {
         "the index went with its junction index"
     );
 }
+
+/// Rocks on the TF-1 (2026-12-24): a road straight for 200 m has two
+/// points and rises 10 m between them; the space took the straight line
+/// between its ends, so nothing beside the road's crest was near a road.
+#[test]
+fn a_long_straight_road_is_met_at_its_profiles_height() {
+    use crate::junction::fixtures::{Road, graph};
+    let v = [[100.0, 500.0], [300.0, 500.0]];
+    let crest = |d: f64| 100.0 + 10.0 * (1.0 - ((d - 100.0) / 100.0).powi(2));
+    let mut pkg = world();
+    pkg.graph = Some(Arc::new(graph(
+        &v,
+        vec![Road::straight(&v, 0, 1, RoadClass::Trunk, 7.5, crest)],
+    )));
+    pkg.junctions = None;
+    let space = RoadSpace::for_tile(&pkg, TileKey { x: 0, z: 0 });
+    let hit = |x: f64, y: f64| space.carriageway_hit([x, 504.0], 1.0, y - 1.0, y + 1.0, &|_| false);
+    let c = hit(200.0, 110.0).expect("beside the crest");
+    assert!((c.y - 110.0).abs() < 0.1, "{}", c.y);
+    assert!(hit(200.0, 100.0).is_none(), "10 m under the crest");
+    assert!(hit(102.0, 100.4).is_some());
+}
+
+/// A vine row's end and a grid tree stood on squares (Tenerife,
+/// 2026-12-24): a square reaches beyond its roads' strips.
+#[test]
+fn a_plant_on_a_square_beside_the_strips_is_on_the_road() {
+    use crate::junction::place::{PlaceRing, StoredPlace};
+    let mut pkg = world();
+    let key = TileKey { x: 0, z: 0 };
+    let index = Arc::make_mut(
+        Arc::make_mut(pkg.junctions.as_mut().expect("junctions"))
+            .index
+            .as_mut()
+            .expect("the index"),
+    );
+    index.places = vec![StoredPlace {
+        centre: [250.0, 340.0],
+        outer: vec![PlaceRing {
+            pts: vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            ..Default::default()
+        }],
+        heights: vec![FLAT_Y; 4],
+        ..Default::default()
+    }];
+    let shape = PlantShape::of(Species::Lime, 1.0);
+    let space = RoadSpace::for_structures(&pkg, key);
+    let at = |x: f64, z: f64| space.conflict([x, f64::from(FLAT_Y), z], &shape);
+    let c = at(250.0, 340.0).expect("on the square");
+    assert_eq!((c.surface, c.part), (OnSurface::Junction, Part::Trunk));
+    // Beside it a crown may hang over: its rim is no lane.
+    assert!(at(250.0, 353.0).is_none());
+}
+
+/// Rocks of the ground over a shallow tunnel's end hung in its tube.
+#[test]
+fn the_ground_detail_keeps_off_a_tunnels_road() {
+    use crate::junction::fixtures::{Road, graph};
+    let v = [[100.0, 500.0], [300.0, 500.0]];
+    let mut g = graph(
+        &v,
+        vec![Road::straight(&v, 0, 1, RoadClass::Trunk, 7.5, |_| 100.0)],
+    );
+    g.edges[0].tunnel = true;
+    let mut pkg = world();
+    pkg.graph = Some(Arc::new(g));
+    pkg.junctions = None;
+    let key = TileKey { x: 0, z: 0 };
+    let hit = |s: &RoadSpace, y: f64| {
+        s.carriageway_hit([200.0, 500.0], 0.5, y - 4.5, y + 1.0, &|_| false)
+            .is_some()
+    };
+    let detail = RoadSpace::for_detail(&pkg, key);
+    assert!(hit(&detail, 104.0), "in the tube");
+    assert!(!hit(&detail, 106.0), "on the hill over it");
+    assert!(!hit(&RoadSpace::for_structures(&pkg, key), 104.0));
+}

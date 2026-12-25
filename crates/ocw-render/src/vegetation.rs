@@ -768,7 +768,7 @@ pub fn tile_plants_with(
     // (spec 14 Phase 13 Q10, `ocw_world::woods`).
     let gt = GridTrees::of_tile(pkg, key);
     let region = gt.region;
-    let roads = ocw_world::road_clear::RoadSpace::for_tile(pkg, key);
+    let roads = ocw_world::road_clear::RoadSpace::for_structures(pkg, key);
     let grid = |per: u32| -> Vec<TreeChunk> {
         let cs = size / per as f32;
         let n = per as usize;
@@ -1039,7 +1039,7 @@ fn stands(
     let n = veg.cells as usize;
     let cs = size / n as f64;
     let ni = n as i64;
-    let roads = ocw_world::road_clear::RoadSpace::for_tile(pkg, key);
+    let roads = ocw_world::road_clear::RoadSpace::for_structures(pkg, key);
     // The stand per crop at the cell's altitude band (100 m steps).
     let mut cache: std::collections::HashMap<(u8, i64), (f32, [f32; 3])> = Default::default();
     // Whether a stand is drawn in global cell (gc, gr) – its crop code, its

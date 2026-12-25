@@ -36,6 +36,7 @@ mod areas_index_cmd;
 mod barrier_cut_tests;
 mod buildings_cmd;
 mod catalogue_cmd;
+mod clear_cmd;
 mod dist;
 mod earth_cmd;
 mod earth_publish;
@@ -1299,7 +1300,10 @@ enum Cmd {
     /// road dress's walls (lips, skirts, retaining walls) as drawn,
     /// against the drawn road surfaces (strips, junction surfaces,
     /// places); lists the cases with their coordinates and exits 1 if there
-    /// is any. `check`, `verify` and `publish` refuse such a package too.
+    /// is any. Also sweeps the clear profile of every way for anything else
+    /// standing in it (terrain, rocks, buildings, posts, …; the rule of
+    /// 2026-12-24). `check`, `verify` and `publish` refuse such a package
+    /// too.
     WallsCheck {
         #[arg(long)]
         world: PathBuf,

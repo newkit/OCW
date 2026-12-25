@@ -742,7 +742,7 @@ pub fn build_vegetation(
         if t.trees.is_empty() {
             continue;
         }
-        let roads = ocw_world::road_clear::RoadSpace::for_tile(pkg, *key);
+        let roads = ocw_world::road_clear::RoadSpace::for_structures(pkg, *key);
         let gt = ocw_world::flora::GridTrees::of_tile(pkg, *key);
         for tr in &t.trees {
             let Some(y) = pkg.height(f64::from(tr.pos[0]), f64::from(tr.pos[1])) else {
