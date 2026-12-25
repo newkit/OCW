@@ -1028,7 +1028,7 @@ pub fn group(kind: &Kind) -> &'static str {
         Kind::Shop => "Shop",
         Kind::Paint(_) => "Paint (free)",
         Kind::Free(_) => "Free choice",
-        Kind::Design(_) => "Free design – ← / → change, Confirm applies",
+        Kind::Design(_) => "Free design",
         Kind::Pattern(_) => "Jersey designs (free)",
         Kind::Page(_) => "The bench",
         Kind::Frameset => "Framesets – a new bike on a new hook",
@@ -1705,6 +1705,11 @@ pub struct Picker {
     /// Set where `design` is; moved on to the draft when a choice is
     /// pressed.
     pub saved_look: Option<ocw_core::RiderLook>,
+    /// The race number's on-screen keys are open (4C *Race number*).
+    pub keypad: bool,
+    /// The race number is being typed: the next digit goes behind the last
+    /// one (else it starts a new number).
+    pub typing: bool,
 }
 
 /// A kit picker's row of colour swatches above its item tiles (spec §14
@@ -1803,6 +1808,8 @@ impl Picker {
             bench: None,
             swatches: None,
             saved_look: None,
+            keypad: false,
+            typing: false,
         }
     }
 
@@ -1994,9 +2001,66 @@ impl Picker {
         }
     }
 
+    /// The focus is on the designer's race number.
+    pub fn on_number(&self) -> bool {
+        self.is_designer() && self.design_field() == Some(Field::Number)
+    }
+
+    /// The draft's race number set with `f` (kept within 0, none, and
+    /// [`ocw_core::kit::MAX_RACE_NUMBER`]).
+    fn with_number(&mut self, f: impl FnOnce(i32) -> i32) {
+        if self.on_number()
+            && let Some((_, look)) = &mut self.design
+        {
+            let max = i32::from(ocw_core::kit::MAX_RACE_NUMBER);
+            look.design.number = f(i32::from(look.design.number)).clamp(0, max) as u16;
+        }
+    }
+
+    /// A digit typed on the race number: the first one starts a new
+    /// number, a fourth one is ignored.
+    pub fn type_digit(&mut self, d: u8) {
+        let fresh = !std::mem::replace(&mut self.typing, true);
+        let max = i32::from(ocw_core::kit::MAX_RACE_NUMBER);
+        self.with_number(|n| {
+            let next = if fresh { 0 } else { n * 10 } + i32::from(d);
+            if next > max { n } else { next }
+        });
+    }
+
+    /// Backspace on the race number: its last digit away.
+    pub fn erase_digit(&mut self) {
+        self.typing = true;
+        self.with_number(|n| n / 10);
+    }
+
+    /// No race number.
+    pub fn clear_number(&mut self) {
+        self.typing = false;
+        self.with_number(|_| 0);
+    }
+
+    /// ← / → held on the race number: by one, or on to the next ten; it
+    /// stops at none and at the highest number.
+    pub fn hold_number(&mut self, h: super::input::HoldStep) {
+        self.typing = false;
+        self.with_number(|n| match (h.tens, h.dir > 0) {
+            (true, true) => (n / 10 + 1) * 10,
+            (true, false) => (n - 1).div_euclid(10) * 10,
+            (false, up) => n + if up { 1 } else { -1 },
+        });
+    }
+
+    /// The race number's typing ends (its on-screen keys close).
+    pub fn end_typing(&mut self) {
+        self.keypad = false;
+        self.typing = false;
+    }
+
     /// ← / → on the designer: the focused field of the draft.
     pub fn step_design(&mut self, d: i32) {
         let Some(f) = self.design_field() else { return };
+        self.typing = false;
         if let Some((_, look)) = &mut self.design {
             *look = f.step(*look, d);
         }

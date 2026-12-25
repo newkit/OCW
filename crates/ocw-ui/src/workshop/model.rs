@@ -1543,6 +1543,12 @@ impl Workshop {
 
     fn act(&mut self, a: Act, ctx: &Ctx) -> Option<Out> {
         let l = ctx.layout;
+        // Backspace takes a digit of the race number away; everywhere else
+        // it goes back.
+        let a = match a {
+            Act::Erase if !self.picker.as_ref().is_some_and(Picker::on_number) => Act::Back,
+            a => a,
+        };
         // A tap or a click on "Dressing room ›" (at the right edge): the
         // dressing room – also when the button's own click does not come
         // (on a phone's touch the scene's tap came first and missed it).
@@ -1791,15 +1797,65 @@ impl Workshop {
             // The jersey designer: ← / → change the focused field.
             if let Some((_, draft)) = p.design.filter(|_| p.swatches.is_none()) {
                 let on_field = p.design_field().is_some();
-                // ← / → only preview (spec 4R): the field goes back to the
-                // saved look when the focus moves on or the pointer leaves.
+                // A field's value is changed on purpose (← / →, ‹ ›, typed),
+                // never by a hover: it stays a preview while the pointer
+                // moves about – to √, to the on-screen keys – and goes back
+                // to the saved look when another row is chosen or on Back
+                // (spec 4R, 4C *Race number*).
+                if p.is_designer() {
+                    match a {
+                        Act::RowLeave | Act::Compare => return None,
+                        Act::Row(_) if p.keypad || p.field_previewed() => return None,
+                        Act::Back | Act::BackButton if p.keypad => {
+                            p.restore_saved();
+                            p.end_typing();
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
                 let moves = match a {
                     Act::Up | Act::Down | Act::RowLeave => true,
-                    Act::Row(i) | Act::RowClick(i) => i != p.focus,
+                    Act::Row(i) | Act::RowClick(i) | Act::RowStep(i, _) | Act::RowShow(i) => {
+                        i != p.focus
+                    }
                     _ => false,
                 };
                 if moves && p.is_designer() {
                     p.restore_saved();
+                    p.end_typing();
+                }
+                // A press on the row whose value is previewed chooses it,
+                // as Confirm; so does the on-screen OK.
+                let press = match a {
+                    Act::Confirm | Act::Action => on_field,
+                    Act::RowClick(i) => i == p.focus && p.field_previewed(),
+                    Act::NumberOk => {
+                        let changed = p.on_number() && p.field_previewed();
+                        if !changed {
+                            p.end_typing();
+                        }
+                        changed
+                    }
+                    _ => false,
+                };
+                if press {
+                    let number = draft.design.number;
+                    let numbered = p.saved_look.is_some_and(|s| s.design.number != number);
+                    p.saved_look = Some(draft);
+                    p.end_typing();
+                    self.caption = Some(if p.slot.is_kit() {
+                        "Colour applied – free, looks only, and seen by everyone.".into()
+                    } else if numbered && number == 0 {
+                        "No race number any more.".into()
+                    } else if numbered {
+                        format!(
+                            "Race number {number} – on your back and both hips, seen by everyone."
+                        )
+                    } else {
+                        "Design applied – free, and seen by everyone.".into()
+                    });
+                    return self.line(super::designer::line(&draft));
                 }
                 match a {
                     Act::Left if on_field => {
@@ -1810,22 +1866,39 @@ impl Workshop {
                         p.step_design(1);
                         return None;
                     }
+                    // ‹ › of a row step it, as ← / →.
+                    Act::RowStep(i, d)
+                        if i < p.rows.len() && matches!(p.rows[i].kind, Kind::Design(_)) =>
+                    {
+                        p.focus = i;
+                        p.step_design(d);
+                        return None;
+                    }
+                    Act::Digit(d) if p.on_number() => {
+                        p.type_digit(d);
+                        return None;
+                    }
+                    Act::Erase => {
+                        p.erase_digit();
+                        return None;
+                    }
+                    Act::NoNumber if p.on_number() => {
+                        p.clear_number();
+                        return None;
+                    }
+                    Act::Hold(h) if p.on_number() => {
+                        p.hold_number(h);
+                        return None;
+                    }
                     // A click selects the row; it no longer steps its value
-                    // (spec 4R: stepping is ← / →, as a preview).
+                    // (spec 4R: stepping is ← / → and ‹ ›, as a preview). On
+                    // the race number it opens the on-screen keys.
                     Act::RowClick(i)
                         if i < p.rows.len() && matches!(p.rows[i].kind, Kind::Design(_)) =>
                     {
                         p.focus = i;
+                        p.keypad = p.on_number() && !p.keypad;
                         return None;
-                    }
-                    Act::Confirm | Act::Action if on_field => {
-                        p.saved_look = Some(draft);
-                        self.caption = Some(if p.slot.is_kit() {
-                            "Colour applied – free, looks only, and seen by everyone.".into()
-                        } else {
-                            "Design applied – free, and seen by everyone.".into()
-                        });
-                        return self.line(super::designer::line(&draft));
                     }
                     _ => {}
                 }
@@ -1844,7 +1917,7 @@ impl Workshop {
                 }
                 Act::Up => p.step(-1),
                 Act::Down => p.step(1),
-                Act::Row(i) if i < p.rows.len() => p.focus = i,
+                Act::Row(i) | Act::RowShow(i) if i < p.rows.len() => p.focus = i,
                 Act::RowClick(i) if i < p.rows.len() => {
                     p.focus = i;
                     // A free choice's tile applies at once, as Confirm.
@@ -4194,19 +4267,21 @@ pub(crate) mod tests {
         assert!(out.is_empty());
         assert_ne!(p.design.unwrap().1.design.socks, saved.design.socks);
         assert!(p.field_previewed() && p.previewing(&saved));
-        // A second click on the same row neither steps nor restores.
+        // A hover over another row, the pointer leaving: the preview stays
+        // (it was stepped on purpose; the way to √ crosses other rows).
         let before = p.design.unwrap().1;
-        world.step(&mut w, &[Act::RowClick(socks)]);
-        assert_eq!(w.picker.as_ref().unwrap().design.unwrap().1, before);
+        world.step(&mut w, &[Act::Row(socks + 1), Act::RowLeave]);
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!((p.focus, p.design.unwrap().1), (socks, before));
         // The focus moves on: the field is back to the saved one.
         world.step(&mut w, &[Act::Down]);
         let p = w.picker.as_ref().unwrap();
         assert_eq!(p.design.unwrap().1, saved);
         assert!(!p.previewing(&saved));
-        // Preview again, the pointer leaves: restored too.
+        // Preview again, a click on another row: restored too.
         world.step(&mut w, &[Act::Up, Act::Right]);
         assert!(w.picker.as_ref().unwrap().field_previewed());
-        world.step(&mut w, &[Act::RowLeave]);
+        world.step(&mut w, &[Act::RowClick(socks + 1), Act::RowClick(socks)]);
         assert_eq!(w.picker.as_ref().unwrap().design.unwrap().1, saved);
         // A press applies the design with the previewed socks.
         let out = world.step(&mut w, &[Act::Right, Act::Confirm]);
