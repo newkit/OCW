@@ -515,6 +515,24 @@ albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio
 normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio_tiles/patio_tiles_nor_gl_1k.jpg", sha256 = "984682eda2d632a1f45f0c4633079f43178450374ea5f2311a110f717f10f560" }
 arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/patio_tiles/patio_tiles_arm_1k.jpg", sha256 = "f41ad8d9af902ebccaadb888548dfc130d0b979da4f0e386b6b67cbd8c9fdeec" }
 
+# Dry stone walls of volcanic rock (realism stage TX13; licence, size and
+# picture checked on 2026-12-24 on the asset's page: CC0 1.0): the walls
+# beside the roads and the terraces of Tenerife.
+
+[[material]]
+id = "basalt_wall"
+name = "Dry basalt wall"
+group = "building"
+size_m = 1.8
+mean = [0.0795, 0.0670, 0.0535]
+license = "CC0-1.0"
+author = "Amal Kumar (Poly Haven)"
+title = "Rock Wall 08"
+source = "https://polyhaven.com/a/rock_wall_08"
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/rock_wall_08/rock_wall_08_diff_1k.jpg", sha256 = "9cd907e8d8ce9317bc51a840a9e87b547fdf768aa61f5288aaee0f6fbcaac2ac" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/rock_wall_08/rock_wall_08_nor_gl_1k.jpg", sha256 = "862f7ed95069bc629d63d0dc18c6c2ad7a96c7c9534b7629e9e90e3896793168" }
+arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/rock_wall_08/rock_wall_08_arm_1k.jpg", sha256 = "c53192d14045adae2f29eea048b58f30c74cfd935b268ab352b79f8c0c3bd403" }
+
 # --- Shutters and front doors (realism plan TX29a) ---------------------------
 # Sheets of eight cells drawn by our own code (`ocw_assets::joinery`), after
 # the building materials in the houses' texture array. Neutral: the colour is

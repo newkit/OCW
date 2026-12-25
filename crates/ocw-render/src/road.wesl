@@ -1081,7 +1081,9 @@ fn fragment(
     if kind == 1u || kind == 5u {
         // The road's edge (its lip, the skirts) darkens like the road, or it
         // is a bright line beside it; crossing paint soaks less.
-        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 5u), wetness);
+        // (A wall in the far mesh, `road_walls`: as its near one.)
+        let soak = mix(1.0, select(0.55, 0.72, kind == 5u), wetness);
+        albedo = albedo * select(soak, mix(1.0, 0.82, wetness), kind == 1u && lines > 0u);
     }
     if wetness > 0.0 && kind != 1u && kind != 5u {
         albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wetness);

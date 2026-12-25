@@ -288,7 +288,9 @@ fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
     let mut point_of: HashMap<[i32; 3], u32> = HashMap::new();
     let code = |i: u32| {
         let b = near.uvs_b[i as usize];
-        (b[0].round() as u32, b[1].to_bits())
+        // (A wall's second number is a place on it, `road_walls`.)
+        let wall = decode_b(b[0]).1 == Kind::Wall as u8;
+        (b[0].round() as u32, if wall { 0 } else { b[1].to_bits() })
     };
     let mut welded: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
     for t in tris {

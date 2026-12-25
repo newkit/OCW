@@ -1,0 +1,165 @@
+# Walls, fences, gates, hedges and guard rails beside the road (spec 4.8.3
+# *What the walls are built of*, realism plan TX13a), in the look suite's
+# format (scripts/look-shots.toml says what the keys mean): each of them
+# close by at riding distance, in the regions' materials, one wet, one in
+# snow, one at dusk, and a ride past a wall for the flash check.
+#
+# `start_at` is a place in degrees (the finder's), `start` one in metres.
+#
+#   scripts/test-look.sh --shots scripts/wall-fence-shots.toml --base REF --head REF
+
+[render]
+window = "1920x1080"
+hud = false
+fps = 25
+warmup = 30
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+seed = 20261224
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+place_at = [4, 8]
+
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+# --- walls of the road: stone with a coping, concrete, dry stone
+
+[[region]]
+name = "wall-andorra"
+title = "Andorra la Vella: a retaining wall beside the street"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "-6700,3"
+date = "2026-06-15"
+camera = "150 6 9"
+presets = ["noon", "dusk"]
+
+[[region]]
+name = "opening-tenerife"
+title = "Santa Cruz de Tenerife: the opening under a road, its walls and deck"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start = "25418,-19489"
+date = "2026-06-15"
+camera = "165 6 9"
+presets = ["noon"]
+
+[[region]]
+name = "wall-tenerife"
+title = "Tenerife: a mapped wall of dry stone beside a street"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start_at = "28.15777,-16.63661"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon", "rain"]
+
+[[region]]
+name = "wall-tenerife-low"
+title = "Tenerife: a low wall of dry stone beside a road in the hills"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start_at = "28.51649,-16.17180"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon"]
+
+[[region]]
+name = "wall-blackforest"
+title = "Black Forest north: a mapped stone wall beside a road"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.69640,8.17207"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon"]
+
+# --- fences and gates
+
+[[region]]
+name = "fence-vaduz"
+title = "Vaduz: a wooden fence and a gate"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-2219,2091"
+date = "2026-06-15"
+camera = "165 5 6.5"
+at = ["10=camera.aim 8 3"]
+presets = ["noon", "rain"]
+
+[[region]]
+name = "fence-blackforest"
+title = "Black Forest north: a wooden fence along a street"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.79768,8.29758"
+date = "2026-06-15"
+camera = "150 6 7"
+presets = ["noon"]
+
+# --- hedges, in summer and in winter
+
+[[region]]
+name = "hedge-blackforest"
+title = "Black Forest north: a hedge along a residential street"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.78623,8.20603"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon"]
+
+[[region]]
+name = "hedge-winter"
+title = "Black Forest north: the hedge in January"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.78623,8.20603"
+date = "2026-01-15"
+camera = "150 6 8"
+presets = ["noon"]
+
+# --- guard rails
+
+[[region]]
+name = "rail-blackforest"
+title = "Black Forest north: a guard rail beside a road in the hills"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.70945,8.32717"
+date = "2026-06-15"
+camera = "150 6 8"
+presets = ["noon"]
+
+[[region]]
+name = "rail-winter"
+title = "Black Forest north: the guard rail in snow"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start_at = "48.70945,8.32717"
+date = "2026-01-15"
+camera = "150 6 8"
+presets = ["snow"]
+
+[[preset]]
+name = "noon"
+time = "noon"
+weather = "clear"
+
+[[preset]]
+name = "dusk"
+time = "sunset"
+weather = "clear"
+
+[[preset]]
+name = "rain"
+time = "15:00"
+weather = "rain"
+
+[[preset]]
+name = "snow"
+time = "noon"
+weather = "snow"
+
+[[video]]
+name = "ride-wall"
+region = "wall-andorra"
+preset = "noon"
+camera = "165 6 8"
+seconds = 14
+warmup = 12
+power = 220
+window = "1280x720"

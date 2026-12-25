@@ -62,7 +62,7 @@ pub const ROAD_IDS: [&str; 7] = [
 
 /// Building materials (Phase 8 T4), in the order of the renderer's
 /// building layers (`ocw_render::house_style::Layer`).
-pub const BUILDING_IDS: [&str; 11] = [
+pub const BUILDING_IDS: [&str; 12] = [
     "roof_barrel",
     "plaster",
     "timber",
@@ -74,6 +74,7 @@ pub const BUILDING_IDS: [&str; 11] = [
     "roof_interlock",
     "roof_slate",
     "terrace_tiles",
+    "basalt_wall",
 ];
 
 /// Rider and bike materials (Phase 8 T6), in the order of the gear
@@ -1029,6 +1030,8 @@ mod tests {
             ("roof_interlock", "polyhaven.com/a/clay_roof_tiles_03", 2.6),
             ("roof_slate", "polyhaven.com/a/grey_roof_tiles_02", 1.5),
             ("terrace_tiles", "polyhaven.com/a/patio_tiles", 2.15),
+            // The dry stone walls of Tenerife (realism stage TX13).
+            ("basalt_wall", "polyhaven.com/a/rock_wall_08", 1.8),
             // The barrel tile and, despite its name, wooden shingles.
             ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
             ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),

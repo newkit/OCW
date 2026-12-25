@@ -124,8 +124,12 @@ def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | N
     rd = data["render"]
     window = (video or {}).get("window", rd.get("window", "1920x1080"))
     # A streamed world, or a built-in test route (`route`), which has none.
-    where = (["--route", region["route"]] if "route" in region else
-             ["--world", region["world"], "--free-ride", "--start", region["start"]])
+    # `start`: metres of the world; `start_at`: degrees.
+    if "route" in region:
+        where = ["--route", region["route"]]
+    else:
+        place = ["--start-at", region["start_at"]] if "start_at" in region else ["--start", region["start"]]
+        where = ["--world", region["world"], "--free-ride", *place]
     args = list(rd.get("args", [])) + where + ["--window", window]
     if video:
         # The ride: the video's power instead of 0 W.

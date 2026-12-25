@@ -9,10 +9,13 @@
 //! The point obstacles are model files (`artwork/3dmodels/props/`, spec
 //! §14 Phase 15, 15H MX: [`model_id_of`]), fitted to each one's height and
 //! width and set on the ground ([`ocw_assets::props::place`]); the line
-//! obstacles stay generated from the world data (15E). Both are merged in
-//! the vertex colours per 125 m chunk of a tile, drawn up to [`DRAW_M`]
-//! from the camera (`VisibilityRange`, the cheap level of detail). Tunnel walls and bridge railings have their
-//! own meshes (`tunnel`, `bridges`); kerbs are part of the road dress.
+//! obstacles stay generated from the world data (15E). Both are merged per
+//! 125 m chunk of a tile, drawn up to [`DRAW_M`] from the camera
+//! (`VisibilityRange`, the cheap level of detail), with the material of the
+//! houses and bridges: wood, zinc, paint, concrete, the region's stone
+//! ([`skin`]); the hedges apart, with the trees' leaves ([`Surface`]).
+//! Tunnel walls and bridge railings have their own meshes (`tunnel`,
+//! `bridges`); kerbs are part of the road dress.
 
 use std::sync::Arc;
 
@@ -21,11 +24,17 @@ use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_assets::model::Model;
 use ocw_assets::props::{Instance, Level, Placed, has_lod1, place_level};
+use ocw_sky::season::SeasonDay;
+use ocw_world::looks::wall_look::{Stand, WallLook, WallLooks};
 use ocw_world::obstacles::{LineObstacle, ObstacleKind, PointObstacle};
 use ocw_world::{TileKey, WorldPackage};
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use crate::package::{Keep, MeshArrays, TileGround};
+
+mod skin;
+
+use skin::Skin;
 
 /// Obstacles are drawn this far from the camera (m).
 pub const DRAW_M: f32 = 350.0;
@@ -42,6 +51,16 @@ pub struct ObstacleSettings {
 #[derive(Component)]
 pub struct RoadBarrierMesh;
 
+/// The material a chunk is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Surface {
+    /// The houses' and bridges' (`crate::building_material`).
+    #[default]
+    Built,
+    /// The trees' (hedges; `crate::see_through`).
+    Leaves,
+}
+
 /// One chunk of a tile's obstacles.
 #[derive(Default)]
 pub struct ObstacleChunk {
@@ -50,6 +69,7 @@ pub struct ObstacleChunk {
     /// from there).
     pub origin: [f32; 3],
     pub mesh: MeshArrays,
+    pub surface: Surface,
     /// Road barriers (toggled by the setting).
     pub road: bool,
     /// Which level of its props the mesh is (`None`: props without a
@@ -161,40 +181,19 @@ impl TileObstacleMeshes {
     }
 }
 
-fn lin(r: f32, g: f32, b: f32) -> [f32; 4] {
-    let c = Color::srgb(r, g, b).to_linear();
-    [c.red, c.green, c.blue, 1.0]
-}
-
-/// Colours of the line obstacles (the point obstacles are model files).
-struct Palette {
-    steel: [f32; 4],
-    wood: [f32; 4],
-    stone: [f32; 4],
-    hedge: [f32; 4],
-}
-
-impl Palette {
-    fn new() -> Self {
-        Self {
-            steel: lin(0.66, 0.68, 0.70),
-            wood: lin(0.45, 0.33, 0.22),
-            stone: lin(0.55, 0.52, 0.47),
-            hedge: lin(0.17, 0.32, 0.13),
-        }
-    }
-}
+/// Adds a vertex of a box: its place, its normal, how far it is along the
+/// box and across its face, and how high over the foot.
+type PutVertex<'a> = &'a dyn Fn(&mut MeshArrays, [f32; 3], [f32; 3], [f32; 2], f32);
 
 /// Adds a box along `a` → `b` (feet on the ground at both ends): `half`
 /// its half thickness, from `lo` to `hi` above the feet.
-fn beam(
+fn beam_of(
     m: &mut MeshArrays,
     a: [f32; 3],
     b: [f32; 3],
     half: f32,
-    lo: f32,
-    hi: f32,
-    colour: [f32; 4],
+    [lo, hi]: [f32; 2],
+    put: PutVertex<'_>,
 ) {
     let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
     let len = dx.hypot(dz);
@@ -203,43 +202,80 @@ fn beam(
     }
     let (fx, fz) = (dx / len, dz / len);
     let (rx, rz) = (-fz * half, fx * half);
-    let p = |q: [f32; 3], s: f32, y: f32| [q[0] + rx * s, q[1] + y, q[2] + rz * s];
-    let mut quad = |v: [[f32; 3]; 4], n: [f32; 3]| {
-        let base = m.positions.len() as u32;
-        for p in v {
-            m.positions.push(p);
-            m.normals.push(n);
-            m.colors.push(colour);
-        }
-        m.indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    };
+    // A corner: at which end, on which side, how high.
+    let mut quad =
+        |v: [(bool, f32, f32); 4], n: [f32; 3], uv: &dyn Fn(f32, f32, f32) -> [f32; 2]| {
+            let base = m.positions.len() as u32;
+            for (far, s, y) in v {
+                let q = if far { b } else { a };
+                let p = [q[0] + rx * s, q[1] + y, q[2] + rz * s];
+                put(m, p, n, uv(if far { len } else { 0.0 }, s * half, p[1]), y);
+            }
+            m.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        };
     let (r, l) = ([-fz, 0.0, fx], [fz, 0.0, -fx]);
+    let side = |s: f32, _: f32, y: f32| [s, y];
     quad(
-        [p(a, 1.0, lo), p(b, 1.0, lo), p(b, 1.0, hi), p(a, 1.0, hi)],
+        [
+            (false, 1.0, lo),
+            (true, 1.0, lo),
+            (true, 1.0, hi),
+            (false, 1.0, hi),
+        ],
         r,
+        &side,
     );
     quad(
         [
-            p(b, -1.0, lo),
-            p(a, -1.0, lo),
-            p(a, -1.0, hi),
-            p(b, -1.0, hi),
+            (true, -1.0, lo),
+            (false, -1.0, lo),
+            (false, -1.0, hi),
+            (true, -1.0, hi),
         ],
         l,
+        &side,
     );
+    // The top goes on from the right side.
     quad(
-        [p(a, 1.0, hi), p(b, 1.0, hi), p(b, -1.0, hi), p(a, -1.0, hi)],
+        [
+            (false, 1.0, hi),
+            (true, 1.0, hi),
+            (true, -1.0, hi),
+            (false, -1.0, hi),
+        ],
         [0.0, 1.0, 0.0],
+        &|s, across, y| [s, y + half - across],
     );
+    // The ends go round the corner from it.
     quad(
-        [p(a, -1.0, lo), p(a, 1.0, lo), p(a, 1.0, hi), p(a, -1.0, hi)],
+        [
+            (false, -1.0, lo),
+            (false, 1.0, lo),
+            (false, 1.0, hi),
+            (false, -1.0, hi),
+        ],
         [-fx, 0.0, -fz],
+        &|_, across, y| [across - half, y],
     );
     quad(
-        [p(b, 1.0, lo), p(b, -1.0, lo), p(b, -1.0, hi), p(b, 1.0, hi)],
+        [
+            (true, 1.0, lo),
+            (true, -1.0, lo),
+            (true, -1.0, hi),
+            (true, 1.0, hi),
+        ],
         [fx, 0.0, fz],
+        &|s, across, y| [s + half - across, y],
     );
+}
+
+/// [`beam_of`] of `skin`: a wall with level courses, a rail with its grain
+/// along it.
+fn beam(m: &mut MeshArrays, a: [f32; 3], b: [f32; 3], half: f32, [lo, hi]: [f32; 2], skin: Skin) {
+    beam_of(m, a, b, half, [lo, hi], &|m, p, n, uv, y| {
+        skin.put(m, p, n, uv, hi - y);
+    });
 }
 
 /// Adds an upright prism of `sides` sides around `c` (radius `r` at the
@@ -253,8 +289,10 @@ fn prism(
     lo: f32,
     hi: f32,
     sides: u32,
-    colour: [f32; 4],
+    skin: Skin,
 ) {
+    // Up along the first coordinate (the grain), round it along the other.
+    let wide = 2.0 * r * (std::f32::consts::PI / sides as f32).sin();
     for j in 0..sides {
         let (a0, a1) = (
             j as f32 / sides as f32 * std::f32::consts::TAU,
@@ -266,24 +304,22 @@ fn prism(
         let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         let n = [n[0] / l, n[1] / l, n[2] / l];
         let base = m.positions.len() as u32;
-        for p in [
-            at(a0, r, lo),
-            at(a1, r, lo),
-            at(a1, top, hi),
-            at(a0, top, hi),
+        let round = [j as f32 * wide, (j + 1) as f32 * wide];
+        for (p, uv) in [
+            (at(a0, r, lo), [lo, round[0]]),
+            (at(a1, r, lo), [lo, round[1]]),
+            (at(a1, top, hi), [hi, round[1]]),
+            (at(a0, top, hi), [hi, round[0]]),
         ] {
-            m.positions.push(p);
-            m.normals.push(n);
-            m.colors.push(colour);
+            skin.put(m, p, n, uv, 0.0);
         }
         m.indices
             .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         // The cap.
         let cap = m.positions.len() as u32;
         for p in [[c[0], c[1] + hi, c[2]], at(a0, top, hi), at(a1, top, hi)] {
-            m.positions.push(p);
-            m.normals.push([0.0, 1.0, 0.0]);
-            m.colors.push(colour);
+            let uv = [p[0] - c[0], p[2] - c[2]];
+            skin.put(m, p, [0.0, 1.0, 0.0], uv, 0.0);
         }
         m.indices.extend([cap, cap + 2, cap + 1]);
     }
@@ -355,11 +391,9 @@ pub fn point_mesh_level(
         reach_m: None,
     };
     let foot = Vec3::new(p.pos[0], ground(p.pos[0], p.pos[1]), p.pos[1]);
-    append(
-        m,
-        &place_level(model, &inst, foot, yaw_of(p.angle), ground, level),
-        |_| true,
-    );
+    for part in &place_level(model, &inst, foot, yaw_of(p.angle), ground, level).parts {
+        skin::append(m, part, foot);
+    }
 }
 
 /// A flat disc of `sides` around `c` in the plane of `right` and up,
@@ -371,19 +405,15 @@ fn disc(
     normal: [f32; 3],
     r: f32,
     sides: u32,
-    colour: [f32; 4],
+    skin: Skin,
 ) {
     let base = m.positions.len() as u32;
-    m.positions.push(c);
-    m.normals.push(normal);
-    m.colors.push(colour);
+    skin.put(m, c, normal, [0.0; 2], 0.0);
     for j in 0..sides {
         let a = j as f32 / sides as f32 * std::f32::consts::TAU;
         let (x, y) = (a.cos() * r, a.sin() * r);
-        m.positions
-            .push([c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x]);
-        m.normals.push(normal);
-        m.colors.push(colour);
+        let p = [c[0] + right[0] * x, c[1] + y, c[2] + right[2] * x];
+        skin.put(m, p, normal, [x, y], 0.0);
     }
     // Counter-clockwise seen from the front (`normal`).
     for j in 0..sides {
@@ -407,10 +437,10 @@ const SIGN_RING_R: f32 = 0.26;
 /// direction its face looks), its back plain grey.
 pub fn no_bike_sign(m: &mut MeshArrays, p: &PointObstacle, foot: f32) {
     let palette = (
-        lin(0.62, 0.64, 0.66),
-        lin(0.80, 0.08, 0.06),
-        lin(0.96, 0.96, 0.94),
-        lin(0.05, 0.05, 0.05),
+        skin::zinc(),
+        skin::paint(0.80, 0.08, 0.06),
+        skin::paint(0.96, 0.96, 0.94),
+        skin::paint(0.05, 0.05, 0.05),
     );
     let (grey, red, white, black) = palette;
     let top = p.height_m.max(1.5);
@@ -466,7 +496,7 @@ fn flat_bar(
     right: [f32; 3],
     normal: [f32; 3],
     w: f32,
-    colour: [f32; 4],
+    skin: Skin,
 ) {
     let (dx, dy, dz) = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
     let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
@@ -481,10 +511,13 @@ fn flat_bar(
         ]
     };
     let base = m.positions.len() as u32;
-    for q in [off(pa, 1.0), off(pb, 1.0), off(pb, -1.0), off(pa, -1.0)] {
-        m.positions.push(q);
-        m.normals.push(normal);
-        m.colors.push(colour);
+    for (q, uv) in [
+        (off(pa, 1.0), [0.0, w]),
+        (off(pb, 1.0), [len, w]),
+        (off(pb, -1.0), [len, -w]),
+        (off(pa, -1.0), [0.0, -w]),
+    ] {
+        skin.put(m, q, normal, uv, 0.0);
     }
     m.indices
         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -501,9 +534,9 @@ pub const DISMOUNT_PLATE_HALF: f32 = 0.3;
 /// bicycle, pushing it – an own simple design – facing the rider who comes
 /// onto the road (`p.angle`), its back plain grey.
 pub fn dismount_sign(m: &mut MeshArrays, p: &PointObstacle, foot: f32) {
-    let grey = lin(0.62, 0.64, 0.66);
-    let blue = lin(0.05, 0.25, 0.62);
-    let white = lin(0.96, 0.96, 0.94);
+    let grey = skin::zinc();
+    let blue = skin::paint(0.05, 0.25, 0.62);
+    let white = skin::paint(0.96, 0.96, 0.94);
     let top = p.height_m.max(1.5);
     let c = [p.pos[0], foot, p.pos[1]];
     prism(m, c, 0.035, 0.035, 0.0, top - 0.05, 8, grey);
@@ -581,64 +614,91 @@ pub fn model_id_of(kind: ObstacleKind) -> &'static str {
     kind.model_id().unwrap_or("props/barrier-post-hexagonal")
 }
 
-/// A line obstacle's mesh (per segment, feet on the terrain).
+/// What a tile's line obstacles are drawn with.
+struct LineLook<'a> {
+    /// The region's free walls.
+    wall: WallLook,
+    season: Option<&'a SeasonDay>,
+    /// Only evergreen hedges grow there.
+    mild: bool,
+}
+
+/// A line obstacle's mesh (per segment, feet on the terrain): hedges into
+/// `leaves`, all others into `m`.
 fn line_mesh(
-    m: &mut MeshArrays,
+    [m, leaves]: [&mut MeshArrays; 2],
     pkg: &WorldPackage,
     ground: &TileGround,
     l: &LineObstacle,
-    c: &Palette,
+    look: &LineLook,
 ) {
     let on_ground = |p: [f32; 2]| [p[0], foot(pkg, ground, p[0], p[1], false), p[1]];
     let h = l.height_m.max(0.3);
+    let Some(&first) = l.points.first() else {
+        return;
+    };
+    let wood = skin::fence_wood(first);
+    // The metres along it: a wall's picture runs on over its corners.
+    let mut along = 0.0;
     for w in l.points.windows(2) {
         let (a, b) = (on_ground(w[0]), on_ground(w[1]));
         let len = (b[0] - a[0]).hypot(b[2] - a[2]);
+        let at = |k: usize, n: usize| {
+            let t = k as f32 / n as f32;
+            [
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ]
+        };
         match l.kind {
-            ObstacleKind::Wall => beam(m, a, b, 0.2, -0.3, h, c.stone),
-            ObstacleKind::Hedge => beam(m, a, b, 0.5, -0.2, h, c.hedge),
+            ObstacleKind::Wall => {
+                beam(m, a, b, 0.2, [-0.3, h], skin::wall(&look.wall, along));
+            }
+            ObstacleKind::Hedge => {
+                let colour = skin::hedge_leaves(on_ground(first), look.season, look.mild);
+                beam_of(leaves, a, b, 0.5, [-0.2, h], &|m, p, n, _, y| {
+                    skin::leaf(m, p, n, colour, y);
+                });
+            }
             ObstacleKind::Fence | ObstacleKind::GateLine => {
                 let posts = (len / 2.5).ceil().max(1.0) as usize;
                 for k in 0..=posts {
-                    let t = k as f32 / posts as f32;
-                    let q = on_ground([
-                        w[0][0] + (w[1][0] - w[0][0]) * t,
-                        w[0][1] + (w[1][1] - w[0][1]) * t,
-                    ]);
-                    prism(m, q, 0.05, 0.05, -0.2, h, 4, c.wood);
+                    let q = at(k, posts);
+                    let post = skin::timber(wood, q, 0);
+                    prism(m, on_ground(q), 0.05, 0.05, -0.2, h, 4, post);
                 }
-                for k in [0.45, 0.9] {
-                    beam(m, a, b, 0.025, h * k - 0.04, h * k + 0.04, c.wood);
+                for (i, k) in [0.45, 0.9].into_iter().enumerate() {
+                    let rail = skin::timber(wood, w[0], 1 + i as u64);
+                    beam(m, a, b, 0.025, [h * k - 0.04, h * k + 0.04], rail);
                 }
             }
             ObstacleKind::GuardRail => {
                 let posts = (len / 4.0).ceil().max(1.0) as usize;
                 for k in 0..=posts {
-                    let t = k as f32 / posts as f32;
-                    let q = on_ground([
-                        w[0][0] + (w[1][0] - w[0][0]) * t,
-                        w[0][1] + (w[1][1] - w[0][1]) * t,
-                    ]);
-                    prism(m, q, 0.06, 0.06, -0.2, h - 0.05, 4, c.steel);
+                    let q = on_ground(at(k, posts));
+                    prism(m, q, 0.06, 0.06, -0.2, h - 0.05, 4, skin::zinc());
                 }
-                beam(m, a, b, 0.05, h - 0.33, h, c.steel);
+                beam(m, a, b, 0.05, [h - 0.33, h], skin::zinc());
             }
             // Kerbs are drawn with the road dress.
             _ => {}
         }
+        along += len;
     }
 }
 
 /// The obstacle meshes of tile `key`: per chunk the road barriers and the
-/// rest, only what `keep` accepts (by the first point).
+/// rest, only what `keep` accepts (by the first point); the hedges on the
+/// `season` day (`None`: in summer).
 pub fn tile_obstacle_meshes(
     pkg: &WorldPackage,
     key: TileKey,
     keep: Keep,
     ground: &TileGround,
+    season: Option<&SeasonDay>,
 ) -> TileObstacleMeshes {
     let shipped = |k: ObstacleKind| ocw_assets::shipped::model(model_id_of(k));
-    tile_obstacle_meshes_from(pkg, key, keep, ground, &shipped)
+    tile_obstacle_meshes_from(pkg, key, keep, ground, season, &shipped)
 }
 
 /// [`tile_obstacle_meshes`] with each kind's file from `model_of`: the
@@ -691,6 +751,7 @@ pub fn tile_obstacle_meshes_from(
     key: TileKey,
     keep: Keep,
     ground: &TileGround,
+    season: Option<&SeasonDay>,
     model_of: &dyn Fn(ObstacleKind) -> Arc<Model>,
 ) -> TileObstacleMeshes {
     let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(&key)) else {
@@ -705,15 +766,18 @@ pub fn tile_obstacle_meshes_from(
         (k * CHUNKS + i) as usize
     };
     let kept = |p: [f32; 2]| keep.is_none_or(|f| f([f64::from(p[0]), f64::from(p[1])]));
-    let colours = Palette::new();
+    let wall = WallLooks::of_tile(pkg, key, &[]).at([0.0; 3], Stand::Free);
+    let look = LineLook {
+        wall,
+        season,
+        mild: pkg.time_zone.as_deref() == Some("Atlantic/Canary"),
+    };
     let mut cells = LodCells::default();
     // The kinds' files, read once per tile.
     let mut models: Vec<(ObstacleKind, Arc<Model>)> = Vec::new();
     let n = (CHUNKS * CHUNKS) as usize;
-    let (mut road, mut rest): (Vec<MeshArrays>, Vec<MeshArrays>) = (
-        (0..n).map(|_| MeshArrays::default()).collect(),
-        (0..n).map(|_| MeshArrays::default()).collect(),
-    );
+    let empty = || -> Vec<MeshArrays> { (0..n).map(|_| MeshArrays::default()).collect() };
+    let (mut road, mut rest, mut leaves) = (empty(), empty(), empty());
     for p in t
         .points
         .iter()
@@ -778,13 +842,15 @@ pub fn tile_obstacle_meshes_from(
         .iter()
         .filter(|l| l.points.first().is_some_and(|p| kept(*p)))
     {
-        line_mesh(&mut rest[chunk_of(l.points[0])], pkg, ground, l, &colours);
+        let i = chunk_of(l.points[0]);
+        line_mesh([&mut rest[i], &mut leaves[i]], pkg, ground, l, &look);
     }
     let mut chunks = Vec::new();
-    for (mesh, is_road) in road
+    for (mesh, is_road, surface) in road
         .into_iter()
-        .map(|m| (m, true))
-        .chain(rest.into_iter().map(|m| (m, false)))
+        .map(|m| (m, true, Surface::Built))
+        .chain(rest.into_iter().map(|m| (m, false, Surface::Built)))
+        .chain(leaves.into_iter().map(|m| (m, false, Surface::Leaves)))
     {
         if !mesh.indices.is_empty() {
             let mut mesh = mesh;
@@ -795,6 +861,7 @@ pub fn tile_obstacle_meshes_from(
             chunks.push(ObstacleChunk {
                 origin,
                 mesh,
+                surface,
                 road: is_road,
                 level: None,
             });
@@ -807,6 +874,7 @@ pub fn tile_obstacle_meshes_from(
                     chunks.push(ObstacleChunk {
                         origin: cell.origin,
                         mesh,
+                        surface: Surface::Built,
                         road: layer == 1,
                         level: Some(level),
                     });
@@ -1062,7 +1130,7 @@ mod tests {
     fn road_barriers_and_the_rest_are_separate_chunks_on_the_ground() {
         let pkg = package();
         let ground = TileGround::new(&pkg, TileKey { x: 0, z: 0 }, None);
-        let mut m = tile_obstacle_meshes(&pkg, TileKey { x: 0, z: 0 }, None, &ground);
+        let mut m = tile_obstacle_meshes(&pkg, TileKey { x: 0, z: 0 }, None, &ground, None);
         // Back to package metres (the meshes are relative to their origin).
         for c in &mut m.chunks {
             assert_eq!(c.mesh.positions[0], [0.0; 3]);
@@ -1101,7 +1169,154 @@ mod tests {
         );
         // Kept out: nothing of a tile the keep filter refuses.
         let none: &(dyn Fn([f64; 2]) -> bool + Sync) = &|_| false;
-        assert!(tile_obstacle_meshes(&pkg, TileKey { x: 0, z: 0 }, Some(none), &ground).is_empty());
+        assert!(
+            tile_obstacle_meshes(&pkg, TileKey { x: 0, z: 0 }, Some(none), &ground, None)
+                .is_empty()
+        );
+    }
+
+    /// What the obstacles are made of (realism plan TX13): wood, zinc,
+    /// paint, concrete and the region's stone by their codes, hedges apart
+    /// with leaves; everything packs.
+    #[test]
+    fn fences_are_of_wood_and_guard_rails_of_zinc() {
+        use ocw_world::looks::bridge_look::{BEAM, EDGE, Finish};
+        use ocw_world::looks::house_style::Layer;
+        let pkg = package();
+        let key = TileKey { x: 0, z: 0 };
+        let ground = TileGround::new(&pkg, key, None);
+        let m = tile_obstacle_meshes(&pkg, key, None, &ground, None);
+        // The layers of the vertices in a strip across the lines.
+        let layers = |x: [f32; 2], z: f32| {
+            let mut out: Vec<u16> = Vec::new();
+            for c in m.chunks.iter().filter(|c| c.surface == Surface::Built) {
+                for (p, b) in c.mesh.positions.iter().zip(&c.mesh.uvs_b) {
+                    let at = [p[0] + c.origin[0], p[2] + c.origin[2]];
+                    if (x[0]..x[1]).contains(&at[0]) && (at[1] - z).abs() < 4.0 {
+                        out.push(b[0] as u16);
+                    }
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        let code = |l: Layer, f| ocw_world::looks::wall_look::surface_code(Finish::Layer(l), f);
+        let zinc = ocw_world::looks::wall_look::surface_code(Finish::Galvanised, 0);
+        let paint = ocw_world::looks::wall_look::surface_code(Finish::Painted, 0);
+        let line = [599.0, 701.0];
+        assert_eq!(layers(line, 400.0), [code(Layer::Timber, BEAM)]);
+        assert_eq!(layers(line, 410.0), [code(Layer::Stone, EDGE | BEAM)]);
+        assert_eq!(layers(line, 430.0), [zinc]);
+        assert_eq!(layers([199.0, 201.0], 500.0), [zinc], "the gate");
+        assert_eq!(layers([98.0, 102.0], 500.0), [paint], "the bollard");
+        assert_eq!(layers([498.0, 502.0], 500.0), [code(Layer::Timber, BEAM)]);
+        assert_eq!(layers([448.0, 452.0], 500.0), [code(Layer::Concrete, 0)]);
+        // The hedge.
+        let leaves: Vec<_> = (m.chunks.iter())
+            .filter(|c| c.surface == Surface::Leaves)
+            .collect();
+        assert_eq!(leaves.len(), 1);
+        let l = &leaves[0].mesh;
+        assert!((leaves[0].origin[2] - 420.0).abs() < 0.6 && l.uvs_b.is_empty());
+        let leaf = crate::crowns::code(crate::crowns::LEAF);
+        assert!(
+            l.uvs
+                .iter()
+                .all(|u| u[1] == leaf && (0.0..=1.2).contains(&u[0]))
+        );
+        for c in &m.chunks {
+            assert_eq!(c.mesh.positions.len(), c.mesh.uvs.len());
+            assert!(crate::package::pack_colors(&c.mesh.colors).is_some());
+            assert!(crate::package::pack_codes(&c.mesh.uvs_b).is_some());
+        }
+    }
+
+    /// A metre of a fence, a guard rail or a wall is a metre of its
+    /// picture, the grain runs along the rails and up the posts, a wall's
+    /// courses are level and run on from piece to piece.
+    #[test]
+    fn pictures_lie_at_true_size() {
+        let mut pkg = package();
+        let key = TileKey { x: 0, z: 0 };
+        // On a slope of 1 in 10.
+        pkg.tiles.get_mut(&key).unwrap().heights =
+            (0..121).map(|i| 10.0 + 10.0 * (i % 11) as f32).collect();
+        let t = pkg.obstacles.as_mut().unwrap().tiles.get_mut(&key).unwrap();
+        t.points.clear();
+        t.lines.retain(|l| l.kind != ObstacleKind::Hedge);
+        for l in &mut t.lines {
+            let z = l.points[0][1];
+            l.points.insert(1, [650.0, z + 3.0]);
+        }
+        let ground = TileGround::new(&pkg, key, None);
+        let m = tile_obstacle_meshes(&pkg, key, None, &ground, None);
+        let mut seen = [0usize; 2];
+        for c in &m.chunks {
+            let m = &c.mesh;
+            for t in m.indices.as_chunks::<3>().0 {
+                let p = t.map(|i| Vec3::from(m.positions[i as usize]));
+                let uv = t.map(|i| Vec2::from(m.uvs[i as usize]));
+                let area = (p[1] - p[0]).cross(p[2] - p[0]).length();
+                let laid = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs();
+                assert!((area - laid).abs() < 0.02 * area + 1e-4, "{area} {laid}");
+                let code = m.uvs_b[t[0] as usize][0] as u16;
+                let stone = code % 16 == ocw_world::looks::house_style::Layer::Stone as u16;
+                let n = m.normals[t[0] as usize];
+                if stone && n[1] == 0.0 {
+                    seen[0] += 1;
+                    for k in 0..3 {
+                        assert!((uv[k].y - p[k].y - c.origin[1]).abs() < 1e-3, "level");
+                    }
+                } else if !stone && n[1] == 0.0 {
+                    // The longest side of a rail or post is along the grain.
+                    let (a, b) = [(0, 1), (1, 2), (2, 0)]
+                        .into_iter()
+                        .max_by(|x, y| p[x.0].distance(p[x.1]).total_cmp(&p[y.0].distance(p[y.1])))
+                        .unwrap();
+                    let l = p[a].distance(p[b]);
+                    if l > 1.0 && code & ocw_world::looks::bridge_look::BEAM != 0 {
+                        seen[1] += 1;
+                        assert!((uv[a].x - uv[b].x).abs() > 0.95 * l);
+                    }
+                }
+            }
+        }
+        assert!(seen[0] >= 8 && seen[1] > 100, "{seen:?}");
+    }
+
+    /// Posts of one fence differ a little, by their place alone.
+    #[test]
+    fn posts_are_not_all_alike() {
+        let wood = skin::fence_wood([3.0, 4.0]);
+        let tone = |x: f32| skin::timber(wood, [x, 4.0], 0).colour[1] / wood[1];
+        let t: Vec<f32> = (0..40).map(|i| tone(i as f32 * 2.5)).collect();
+        assert!(t.iter().all(|t| (0.8..1.2).contains(t)));
+        let mut u = t.clone();
+        u.sort_by(f32::total_cmp);
+        assert!(u[35] - u[4] > 0.15, "{u:?}");
+        assert_eq!(t[7], tone(17.5));
+    }
+
+    /// Hedges follow the season: evergreens stay green, beech is brown in
+    /// winter and keeps its leaves; on the Canaries all are evergreen.
+    #[test]
+    fn hedges_have_the_colours_of_the_season() {
+        let m = ocw_sky::season::SeasonModel::for_place(47.14, 9.52);
+        let day = |doy: f64| m.day(doy);
+        let (june, january) = (day(170.0), day(15.0));
+        let green = |c: [f32; 3]| c[1] > 1.2 * c[0];
+        let mut brown = 0;
+        for i in 0..40 {
+            let at = [i as f32 * 7.0, 500.0, 3.0];
+            assert!(green(skin::hedge_leaves(at, Some(&june), false)));
+            assert!(green(skin::hedge_leaves(at, Some(&january), true)));
+            let c = skin::hedge_leaves(at, Some(&january), false);
+            brown += usize::from(!green(c));
+            // Dry leaves are pale, not copper.
+            assert!(c[0] < 2.0 * c[1], "{c:?}");
+        }
+        assert!((8..=32).contains(&brown), "{brown} of 40 beech");
     }
 
     /// Props whose file has a `lod1` (spec 16H Q24 (a)): near and far
@@ -1127,8 +1342,8 @@ mod tests {
                 m
             }
         };
-        let plain = tile_obstacle_meshes(&pkg, key, None, &ground);
-        let m = tile_obstacle_meshes_from(&pkg, key, None, &ground, &model_of);
+        let plain = tile_obstacle_meshes(&pkg, key, None, &ground, None);
+        let m = tile_obstacle_meshes_from(&pkg, key, None, &ground, None, &model_of);
         let levels: Vec<_> = m.chunks.iter().filter_map(|c| c.level).collect();
         assert_eq!(levels, [Level::Near, Level::Lod1], "one bollard, one cell");
         let near = m

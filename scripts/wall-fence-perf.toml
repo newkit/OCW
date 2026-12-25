@@ -1,0 +1,25 @@
+# What the materials of walls, fences and hedges cost (spec 4.8.3 *What the
+# walls are built of*, realism plan TX13a): streets between walls, and a
+# town's fences and hedges, ridden by two builds in turn:
+#
+#   scripts/perf-ab.sh OUT 'wf-*' 3 60 "--uncapped --scenes scripts/wall-fence-perf.toml" base:APP=BUILD new
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "200", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false", "--no-neighbours", "--bots", "0", "--free-ride"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "weather clear", "traffic road off", "traffic air off"]
+
+[[scene]]
+name = "wf-walls"
+description = "Andorra la Vella: a street along a retaining wall"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--start", "-6700,3"]
+
+[[scene]]
+name = "wf-opening"
+description = "Santa Cruz de Tenerife: the street between the walls under a road"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--start", "25418,-19489"]
+
+[[scene]]
+name = "wf-fences"
+description = "Vaduz: fences and hedges of the town"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--start", "-2219,2091"]

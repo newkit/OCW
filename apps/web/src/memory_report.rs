@@ -69,6 +69,7 @@ fn strip_uploaded(t: &mut TileMeshes, parts: &mut BTreeMap<&'static str, usize>)
     take("overlays", &mut t.overlays);
     take("water", &mut t.water);
     take("bridges", &mut t.bridges);
+    take("road walls", &mut t.road_walls);
     take("lamps", &mut t.lamps.poles);
     take("lamps", &mut t.lamps.heads);
     for p in t.houses.near.iter_mut() {

@@ -63,12 +63,15 @@ pub enum Layer {
     RoofSlate = 9,
     /// Terracotta tiles of a roof terrace.
     TerraceTiles = 10,
+    /// Dry volcanic stone, laid without mortar (walls beside the roads and
+    /// terraces of Tenerife, [`super::wall_look`]).
+    Basalt = 11,
     /// Untextured, glossy.
     Glass = 15,
 }
 
 /// Number of textured building layers.
-pub const LAYERS: usize = 11;
+pub const LAYERS: usize = 12;
 
 impl Layer {
     /// The textured layers, in the order of the texture arrays.
@@ -84,6 +87,7 @@ impl Layer {
         Layer::RoofInterlock,
         Layer::RoofSlate,
         Layer::TerraceTiles,
+        Layer::Basalt,
     ];
 
     /// The library material id of a textured layer.
@@ -100,6 +104,7 @@ impl Layer {
             Layer::RoofInterlock => "roof_interlock",
             Layer::RoofSlate => "roof_slate",
             Layer::TerraceTiles => "terrace_tiles",
+            Layer::Basalt => "basalt_wall",
             Layer::Glass => return None,
         })
     }
@@ -114,6 +119,7 @@ impl Layer {
             Layer::RoofShingles => [0.33, 0.25, 0.19],
             Layer::RoofSlate => [0.38, 0.40, 0.42],
             Layer::TerraceTiles => [0.68, 0.46, 0.30],
+            Layer::Basalt => [0.32, 0.29, 0.26],
             Layer::Metal => [0.56, 0.58, 0.60],
             Layer::Brick => [0.56, 0.29, 0.22],
             Layer::Stone => [0.62, 0.58, 0.50],
