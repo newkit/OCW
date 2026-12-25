@@ -551,9 +551,9 @@ mod tests {
             app.update();
         }
         let s = specimens(&mut app);
-        // Houses, bridges, the far view and far plants, rain, spray (the
-        // package's materials come with a package).
-        assert_eq!(s.len(), 6, "{s:?}");
+        // Houses, bridges, fences, the far view and far plants, rain, spray
+        // (the package's materials come with a package).
+        assert_eq!(s.len(), 7, "{s:?}");
         assert!(
             s.iter().all(|(_, p, at)| *p == cam && at.z < 0.0),
             "in front: {s:?}"
