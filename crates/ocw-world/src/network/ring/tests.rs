@@ -53,6 +53,19 @@ fn roundabout(at_deg: &[f64], clockwise: bool) -> RoadGraph {
 
 const CROSS: [f64; 4] = [0.0, 90.0, 180.0, 270.0];
 
+/// Makes the ring of a [`CROSS`] roundabout `by` times as wide.
+fn widen(g: &mut RoadGraph, by: f64) {
+    for e in &mut g.edges[4..] {
+        for p in &mut e.points {
+            *p = p.map(|x| x * by);
+        }
+    }
+    for k in 0..4 {
+        g.vertices[k] = g.vertices[k].map(|x| x * by);
+        g.edges[k].points[0] = g.vertices[k];
+    }
+}
+
 /// The arm a rider with no input leaves by, started on `edge`, within one
 /// lap; `None`: still on the ring.
 fn leaves_by(net: &Arc<RoadNetwork>, edge: usize, offset: f64, forward: bool) -> Option<usize> {
@@ -414,11 +427,12 @@ fn a_cycleway_off_the_ring_does_not_hide_it() {
 }
 
 /// An OSM way that covers a piece of the ring and runs out along a one-way
-/// exit does not hide the ring.
+/// exit does not hide a ring a rider would circle on.
 #[test]
 fn a_way_running_off_the_ring_does_not_hide_it() {
     for clockwise in [false, true] {
         let mut g = roundabout(&CROSS, clockwise);
+        widen(&mut g, 2.5);
         // Into arm 1 from the arc that ends there.
         let arc = if clockwise { 6 } else { 4 };
         g.edges[1].osm_way = g.edges[arc].osm_way;
@@ -443,17 +457,7 @@ fn a_loop_beside_a_straight_road_is_passed() {
     // The road runs west – east through the ring's southernmost vertex;
     // side streets leave the loop at the east, north and west.
     let mut g = roundabout(&CROSS, false);
-    for e in &mut g.edges[4..] {
-        e.points.iter_mut().for_each(|p| {
-            p[0] *= 4.0;
-            p[1] *= 4.0;
-        });
-    }
-    for k in 0..4 {
-        let v = g.vertices[k].map(|x| x * 4.0);
-        g.vertices[k] = v;
-        g.edges[k].points[0] = v;
-    }
+    widen(&mut g, 4.0);
     let [x, z] = g.vertices[3];
     // Arm 3 becomes the road's western half, edge 8 the eastern.
     g.vertices[7] = [x - 300.0, z];

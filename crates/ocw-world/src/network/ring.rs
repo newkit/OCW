@@ -87,7 +87,8 @@ impl RoadNetwork {
             return None;
         }
         // Along the ring's own OSM way first, then by the side alone (a way
-        // can run off the ring into an exit). Counter-clockwise first
+        // can run off the ring into an exit; only a loop a rider would
+        // circle on, else one-way blocks became rings). Counter-clockwise first
         // (right-hand traffic), then clockwise: found by the ring itself,
         // not by the world's driving side.
         [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)]
@@ -154,7 +155,8 @@ impl RoadNetwork {
         }
         let (area, centre) = area_centre(&line)?;
         let roundness = 4.0 * std::f64::consts::PI * area / (length_m * length_m);
-        (roundness >= RING_ROUNDNESS || self.circled(&edges)).then_some(Ring {
+        let round = by_way && roundness >= RING_ROUNDNESS;
+        (round || self.circled(&edges)).then_some(Ring {
             edges,
             length_m,
             centre,
