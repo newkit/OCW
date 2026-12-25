@@ -1307,9 +1307,10 @@ fn the_far_roads_cover_the_junctions_without_a_gap() {
 }
 
 /// Two junctions of Liechtenstein whose surface was half smeared
-/// (2026-12-25; spec 4.6 *Texture in bends*): two road vertices 16 – 20 m
-/// apart share one surface, and past the end of each road's line – on all
-/// the ground between them – the along texture coordinate stood still. And
+/// (2026-12-25; spec 4.6 *Texture in bends*): three road vertices 8 – 10 m
+/// apart in a row share one surface, and past the end of each road's line –
+/// on all the ground between them – the along texture coordinate stood
+/// still. And
 /// a cobbled bend at a vertex, smeared on its outside. The roads leave as
 /// there, straight on for 60 m.
 #[test]
@@ -1334,42 +1335,38 @@ fn no_junction_triangle_stretches_its_texture() {
                 fixtures::Road::straight(&v, a, b, *class, *w, |_| 0.0)
             })
             .collect();
-        if own.len() > 1 {
-            roads.push(fixtures::Road::straight(
-                &v,
-                0,
-                1,
-                Unclassified,
-                3.6,
-                |_| 0.0,
-            ));
+        for k in 1..own.len() as u32 {
+            let (class, w) = (Unclassified, 3.6);
+            roads.push(fixtures::Road::straight(&v, k - 1, k, class, w, |_| 0.0));
         }
         fixtures::graph(&v, roads)
     };
     let spots = [
         (
             "no through road",
-            2,
+            3,
             spot(
-                &[[8.5, -5.0], [-8.7, 5.2]],
+                &[[8.5, -5.0], [0.3, -0.2], [-8.7, 5.2]],
                 &[
+                    (1, Unclassified, 3.6, [-3.1, -5.0], false),
                     (0, Unclassified, 3.6, [12.6, -7.5], true),
                     (0, Service, 3.6, [11.0, -0.9], true),
-                    (1, Service, 3.6, [-6.0, 10.3], true),
-                    (1, Residential, 5.0, [-13.0, 7.8], false),
+                    (2, Service, 3.6, [-6.0, 10.3], true),
+                    (2, Residential, 5.0, [-13.0, 7.8], false),
                 ],
             ),
         ),
         (
             "a through road",
-            2,
+            3,
             spot(
-                &[[6.9, -4.1], [-6.8, 4.1]],
+                &[[6.9, -4.1], [0.0, 0.0], [-6.8, 4.1]],
                 &[
-                    (1, Service, 3.6, [-9.3, 0.0], true),
+                    (2, Service, 3.6, [-9.3, 0.0], true),
+                    (1, Service, 3.6, [-2.5, -4.0], false),
                     (0, Unclassified, 3.6, [10.8, -6.5], false),
                     (0, Service, 3.6, [9.1, -0.1], false),
-                    (1, Unclassified, 3.6, [-10.9, 6.6], true),
+                    (2, Unclassified, 3.6, [-10.9, 6.6], true),
                 ],
             ),
         ),
@@ -1388,7 +1385,7 @@ fn no_junction_triangle_stretches_its_texture() {
     for (name, vertices, g) in spots {
         let pj = PackageJunctions::of_graph(&g, SIZE);
         let p = pj.set.patch(&g, 0).expect("a junction surface");
-        assert_eq!(p.is_cluster(), vertices > 1, "{name}: one surface");
+        assert_eq!(p.members.len(), vertices, "{name}: one surface");
         let parts = parts(&g);
         let (_, m) = parts
             .iter()
@@ -1411,8 +1408,16 @@ fn no_junction_triangle_stretches_its_texture() {
         }
         println!("{name}: stretched {worst:.2} times at worst, {over:.2} of {all:.0} m² over 2");
         assert!(
-            worst < 2.5,
+            worst < 2.0,
             "{name}: the texture is stretched {worst} times"
         );
+        // A through road's texture runs on between its two arms' vertices:
+        // both frames give the ground halfway the same along coordinate.
+        assert_eq!(p.through.is_some(), name == "a through road", "{name}");
+        if let Some([a, b]) = p.through {
+            let f = p.wear_frame();
+            let (va, vb) = (f.uv(a, [0.05, 0.0])[1], f.uv(b, [0.05, 0.0])[1]);
+            assert!((va - vb).abs() < 0.1, "{name}: a step from {va} to {vb}");
+        }
     }
 }

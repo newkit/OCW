@@ -1339,7 +1339,7 @@ fn no_place_triangle_stretches_its_texture() {
         .filter_map(|t| crate::road_mesh::stretch(&m, t))
         .fold(0.0, f32::max);
     println!("stretched {worst:.2} times at worst");
-    assert!(worst < 2.5, "the texture is stretched {worst} times");
+    assert!(worst < 2.0, "the texture is stretched {worst} times");
 }
 
 /// A beam bridge carrying the T's main road across the place, its deck
