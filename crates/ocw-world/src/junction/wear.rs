@@ -27,6 +27,13 @@
 //! road's – gone below [`FADE_FROM_M`], full beyond [`FADE_TO_M`] – and
 //! comes back in full over the last [`MOUTH_RAMP_M`] before each mouth
 //! row, where the strip goes on with its wear.
+//!
+//! **Past the end of a line** – the ground between the vertices of a
+//! junction of several, across from a side road, outside a bend at the
+//! vertex – the frame runs on straight ([`WearLine::near`]): the texture is
+//! laid in the same coordinates, and with the along coordinate standing
+//! still there it was smeared over up to half of a junction surface (spec
+//! 4.6 *Texture in bends*).
 
 use super::place::StoredPlace;
 use super::{P2, Patch, add, dot, mul, norm, side_pos, sub, unit};
@@ -69,28 +76,38 @@ struct Near {
 }
 
 impl WearLine {
+    /// The nearest point of the line to `p`. Beyond the line's two ends the
+    /// along coordinate runs on straight, a metre per metre, as the ride's
+    /// (`road_feel`) does; the distance stays the one to the end.
     fn near(&self, p: P2) -> Near {
+        let segments = self.pts.len().saturating_sub(1);
         let mut best = Near {
             d: f64::INFINITY,
             u: 0.0,
             v: self.vs.first().copied().unwrap_or(0.0),
         };
-        for k in 0..self.pts.len().saturating_sub(1) {
+        for k in 0..segments {
             let (a, b) = (self.pts[k], self.pts[k + 1]);
             let ab = sub(b, a);
             let l = norm(ab);
             if l < 1e-9 {
                 continue;
             }
-            let t = (dot(sub(p, a), ab) / (l * l)).clamp(0.0, 1.0);
+            let raw = dot(sub(p, a), ab) / (l * l);
+            let t = raw.clamp(0.0, 1.0);
             let q = add(a, mul(ab, t));
             let d = norm(sub(p, q));
             if d < best.d {
                 let side = side_pos(mul(unit(ab), self.sigma));
+                let past = if (k == 0 && raw < 0.0) || (k + 1 == segments && raw > 1.0) {
+                    self.sigma * (raw - t) * l
+                } else {
+                    0.0
+                };
                 best = Near {
                     d,
                     u: dot(sub(p, q), side),
-                    v: self.vs[k] + t * (self.vs[k + 1] - self.vs[k]),
+                    v: self.vs[k] + t * (self.vs[k + 1] - self.vs[k]) + past,
                 };
             }
         }
@@ -149,11 +166,14 @@ impl Patch {
             .collect();
         if let Some([a, b]) = self.one_road() {
             // The second arm continues the first: its orientation and its
-            // along coordinate run on from the first's at the vertex.
+            // along coordinate run on from the first's at the vertex – on a
+            // junction of several vertices over the ground between the two
+            // arms' own.
             let (sa, v0) = (lines[a].1, lines[a].2);
+            let gap = norm(sub(lines[b].0.pts[0], lines[a].0.pts[0]));
             let g = lines[a].0.group;
             let l = &mut lines[b].0;
-            let mut c = 0.0;
+            let mut c = gap;
             l.vs = l
                 .pts
                 .iter()

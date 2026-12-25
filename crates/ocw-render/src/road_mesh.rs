@@ -2119,6 +2119,29 @@ fn crossing_overlays(
     }
 }
 
+/// How far a triangle stretches its texture at worst: metres of road
+/// drawn with one metre of the texture (`None`: a sliver).
+#[cfg(test)]
+pub(crate) fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
+    let p = t.map(|i| Vec3::from(m.positions[i as usize]));
+    let q = t.map(|i| Vec2::from(m.uvs[i as usize]));
+    let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+    let nrm = e1.cross(e2);
+    let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
+    if nrm.length() / longest < 0.01 {
+        return None;
+    }
+    // The texture coordinates' gradient in the triangle's plane, and
+    // its smaller singular value.
+    let x = e1.normalize();
+    let y = nrm.normalize().cross(x);
+    let gx = (q[1] - q[0]) / e1.length();
+    let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
+    let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
+    let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
+    Some(1.0 / least.sqrt().max(1e-6))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2236,33 +2259,6 @@ mod tests {
         assert_eq!(seen, 2 * WEDGE_COLUMNS);
     }
 
-    /// The defect "road above the ground" (Las Cañadas): on a flat plain
-    /// with the terrain settled 8 cm below the drawn surface, nothing of
-    /// the road edge stands above the terrain beyond the lip: the shoulder
-    /// slopes from 3 cm below the surface to under the terrain, and no
-    /// vertical face shows more than the lip.
-    /// How far a triangle stretches its texture at worst: metres of road
-    /// drawn with one metre of the texture (`None`: a sliver).
-    fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
-        let p = t.map(|i| Vec3::from(m.positions[i as usize]));
-        let q = t.map(|i| Vec2::from(m.uvs[i as usize]));
-        let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
-        let nrm = e1.cross(e2);
-        let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
-        if nrm.length() / longest < 0.01 {
-            return None;
-        }
-        // The texture coordinates' gradient in the triangle's plane, and
-        // its smaller singular value.
-        let x = e1.normalize();
-        let y = nrm.normalize().cross(x);
-        let gx = (q[1] - q[0]) / e1.length();
-        let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
-        let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
-        let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
-        Some(1.0 / least.sqrt().max(1e-6))
-    }
-
     /// The cobbled street below Vaduz castle (2026-12-25): two points of
     /// its centre line lie 1.4 cm apart in a bend, their rows 10° and more
     /// apart, so that the road's outer edge ran on by 1 m between them with
@@ -2341,6 +2337,11 @@ mod tests {
         }
     }
 
+    /// The defect "road above the ground" (Las Cañadas): on a flat plain
+    /// with the terrain settled 8 cm below the drawn surface, nothing of
+    /// the road edge stands above the terrain beyond the lip: the shoulder
+    /// slopes from 3 cm below the surface to under the terrain, and no
+    /// vertical face shows more than the lip.
     #[test]
     fn the_road_edge_blends_into_flat_terrain() {
         let road_y = 100.0f32;
