@@ -207,9 +207,17 @@ pub fn full_clusters_line(name: &str, indices: usize, clusters: UVec3) -> Option
     })
 }
 
+/// The browser apps' log filter: Bevy's, without its warning of full light
+/// clusters – it comes for every light too many in every frame, a street
+/// after dark filled the page's log with it ([`warn_full_clusters`] says it
+/// once, with the numbers).
+pub fn log_filter() -> String {
+    format!("{},bevy_pbr::cluster=error", bevy::log::DEFAULT_FILTER)
+}
+
 /// Bevy warns of full light clusters on every frame ("Clusterable object
-/// index lists are full", a flood in the page's log; the workshop app
-/// filters it out): here once per camera, with the numbers.
+/// index lists are full", which [`log_filter`] leaves out): here once per
+/// camera, with the numbers.
 fn warn_full_clusters(
     gl: Res<OnWebGl>,
     cams: Query<(Entity, &bevy::light::cluster::Clusters, Option<&Name>)>,
@@ -289,6 +297,14 @@ fn fill_empty_arrays<M: Asset + ArraySlots>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A street after dark: two of three lines in the page's log.
+    #[test]
+    fn the_browser_apps_drop_bevys_cluster_flood() {
+        let f = log_filter();
+        assert!(f.starts_with(bevy::log::DEFAULT_FILTER));
+        assert!(f.ends_with(",bevy_pbr::cluster=error"));
+    }
 
     #[test]
     fn the_placeholder_is_a_white_two_layer_array() {

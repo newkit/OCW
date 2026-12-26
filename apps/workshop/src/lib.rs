@@ -562,12 +562,6 @@ pub fn add_render_switches(app: &mut App, off: Option<ocw_render::switches::Shad
     }
 }
 
-/// The page's log filter: Bevy's, without Bevy's full-clusters warning of
-/// every frame (`ocw_render::webgl` tells it once, with the numbers).
-pub fn log_filter() -> String {
-    format!("{},bevy_pbr::cluster=error", bevy::log::DEFAULT_FILTER)
-}
-
 /// The menu's own camera (while the scene is closed).
 #[derive(Component, Debug)]
 pub struct MenuCamera;
@@ -636,7 +630,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
                 ..default()
             })
             .set(bevy::log::LogPlugin {
-                filter: log_filter(),
+                filter: ocw_render::webgl::log_filter(),
                 ..default()
             })
             // Everything the app loads is embedded: no `.meta` requests.

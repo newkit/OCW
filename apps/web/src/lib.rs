@@ -92,6 +92,7 @@ pub mod page_config;
 pub mod photo_wall;
 pub mod plugin;
 pub mod profile;
+pub mod reports;
 pub mod routes;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
@@ -448,6 +449,17 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // below.
             (k, _) if ocw_client::profile::KEYS.contains(&k) => {}
             ("log", _) => {}
+            // The memory guard's budget (`memory`; a test's).
+            ("guard-mb", _) => match value.parse::<u64>() {
+                Ok(m @ 1..=4096) => config.guard_mb = Some(m),
+                _ => bad(),
+            },
+            // The app's reports in that log every 2 s (`reports`).
+            ("reports", _) => match value.as_str() {
+                "1" | "on" => config.reports = true,
+                "0" | "off" => config.reports = false,
+                _ => bad(),
+            },
             // Riding together on the public server (spec 11.5 *Join info*):
             // index.html fetched its join info into server=, cert-hash=.
             ("together", _) => {}
@@ -818,6 +830,7 @@ pub fn app_with_settings(
             xr_level: config.xr_quality,
             xr_offered: None,
         });
+    app.insert_resource(reports::Reports::new(config.reports));
     let record = config.record;
     let route = config.route.clone();
     // The bisect switches (10G), before the render plugins read them.
@@ -872,6 +885,10 @@ pub fn app_with_settings(
             // Everything the app loads is embedded: no `.meta` requests.
             .set(AssetPlugin {
                 meta_check: bevy::asset::AssetMetaCheck::Never,
+                ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                filter: ocw_render::webgl::log_filter(),
                 ..default()
             }),
     )
@@ -950,7 +967,10 @@ pub fn app_with_settings(
     }
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
-    if let Some(guard) = memory::MemoryGuard::for_mode(memory) {
+    let budget = config
+        .guard_mb
+        .map(|m| memory::MemoryGuard::with_budget(m << 20));
+    if let Some(guard) = budget.or(memory::MemoryGuard::for_mode(memory)) {
         app.insert_resource(guard);
     }
     app.insert_resource(memory::AheadCap(memory.ahead_cap()));
