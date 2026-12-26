@@ -187,6 +187,8 @@ pub struct ModelView {
     pub style_dirty: bool,
     /// The level shown last frame and the camera's distance to the model.
     pub shown: Level,
+    /// … and whether a bike's close level was shown ([`models::close_shown`]).
+    pub shown_close: bool,
     pub distance: f32,
     pub status: String,
     /// Crank angle of the ride try-on (rad).
@@ -230,6 +232,7 @@ impl ModelView {
             dirty: true,
             style_dirty: true,
             shown: Level::Near,
+            shown_close: true,
             distance: 0.0,
             status: String::new(),
             crank: 0.0,
@@ -523,6 +526,8 @@ struct ViewPrim {
     node: usize,
     material: String,
     level: Level,
+    /// The close level's mesh, a group mesh it replaces, or neither.
+    detail: models::Detail,
     base: Handle<StandardMaterial>,
     /// Wire or normal lines (shown with their toggles), or the mesh.
     lines: Option<bool>,
@@ -847,6 +852,7 @@ fn spawn_model(
             .id();
         out[i] = e;
         let level = models::node_level(model, i);
+        let detail = models::node_detail(model, i);
         let (girth, shift) = body.map_or((Vec3::ONE, Vec3::ZERO), |c| {
             ocw_assets::rider::girth_transform(model, i, c)
         });
@@ -901,6 +907,7 @@ fn spawn_model(
                 node: i,
                 material: mat.name.clone(),
                 level,
+                detail,
                 base: base.clone(),
                 lines,
             };
@@ -1342,6 +1349,13 @@ fn style(
         view.shown = level;
         view.style_dirty = true;
     }
+    // A bike's close level: with `near` (the best level a file has) and
+    // close by with `auto`, as in the game.
+    let close = models::close_shown(view.lod, view.distance);
+    if close != view.shown_close {
+        view.shown_close = close;
+        view.style_dirty = true;
+    }
     if !view.style_dirty {
         return;
     }
@@ -1361,6 +1375,10 @@ fn style(
         let at_level = match p.level {
             Level::Collision => false,
             l => l == level || (p.part != Part::Main && p.part != Part::Copy && l == Level::Near),
+        } && match p.detail {
+            models::Detail::Both => true,
+            models::Detail::Close => close,
+            models::Detail::Group => !close,
         };
         let shown = at_level
             && match p.lines {
@@ -1836,9 +1854,10 @@ pub fn info_lines(view: &ModelView) -> Vec<String> {
             s.materials,
             s.triangles,
             s.near_triangles,
-            match (s.lod1_triangles, far) {
-                (Some(l), Some(f)) => format!(", lod1 {l} of {f}"),
-                (Some(l), None) => format!(", lod1 {l}"),
+            match (s.lod1_triangles, far, s.close_triangles) {
+                (Some(l), Some(f), Some(c)) => format!(", lod1 {l} of {f}, close level {c}"),
+                (Some(l), Some(f), None) => format!(", lod1 {l} of {f}"),
+                (Some(l), None, _) => format!(", lod1 {l}"),
                 _ => String::new(),
             },
             s.vertices,

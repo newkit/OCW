@@ -803,26 +803,35 @@ impl TubeDecal {
     }
 }
 
-/// A decal on a rim's face (the plane x = `x` about `hub`): decal u runs
-/// round the rim at radius `radius` (reading left to right seen from
-/// that side), v outwards; the origin at angle `at` (0: straight up,
-/// positive towards the rear, +Z).
+/// A decal on a rim's side wall about `hub`: the wall is straight in
+/// section from `foot` to `top` (each: distance from the wheel's middle
+/// plane, radius), on the side `side` (−1 / +1) – a flat face where both
+/// stand as far out, else a cone. Decal u runs round the rim at the
+/// wall's middle (reading left to right seen from that side), v up the
+/// wall; the origin at angle `at` (0: straight up, positive towards the
+/// rear, +Z).
 pub struct RimDecal {
     pub hub: Vec3,
-    pub x: f32,
-    pub radius: f32,
+    pub side: f32,
+    pub foot: Vec2,
+    pub top: Vec2,
     pub at: f32,
 }
 
 impl RimDecal {
     fn point(&self, p: Vec2) -> (Vec3, Vec3) {
-        let side = self.x.signum();
+        let mid = 0.5 * (self.foot + self.top);
+        let up = (self.top - self.foot).normalize_or(Vec2::Y);
         // Seen from +X the reader's right is the front (−Z): the angle
         // falls along u; from −X it grows.
-        let phi = self.at - side * p.x / self.radius;
-        let r = self.radius + p.y;
-        let q = self.hub + Vec3::new(self.x, r * phi.cos(), r * phi.sin());
-        (q, Vec3::X * side)
+        let phi = self.at - self.side * p.x / mid.y;
+        let at = mid + up * p.y;
+        let radial = Vec3::new(0.0, phi.cos(), phi.sin());
+        let q = self.hub + Vec3::X * (self.side * at.x) + radial * at.y;
+        // Out of the wall: away from the middle plane, towards the hub
+        // where the wall leans in.
+        let n = Vec3::X * (self.side * up.y) - radial * up.x;
+        (q, n)
     }
 
     pub fn emit(&self, shape: &mut Shape, flat: &Flat, lift: f32) {
@@ -1039,35 +1048,56 @@ impl TubeDecalFront {
     }
 }
 
-/// The rim decals on both faces of a deep rim (hub `hub`, faces at
-/// ±`half_width`, from radius `inner` to `outer`): "newk it" in its letters
-/// round the upper front, and opposite a panel – the front rim's pink
-/// with the name small in ink, the rear rim's yellow letters and a
-/// small yellow block.
+/// The rim decals on both flat faces of a deep rim (hub `hub`, faces at
+/// ±`half_width`, from radius `inner` to `outer`): [`rim_wall`] on a wall
+/// that stands straight.
 pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, rear: bool) {
-    let depth = outer - inner;
-    let mid = 0.5 * (inner + outer);
+    rim_wall(
+        p,
+        hub,
+        Vec2::new(half_width, inner),
+        Vec2::new(half_width, outer),
+        rear,
+    );
+}
+
+/// The rim decals on both side walls of a deep rim (hub `hub`; the wall
+/// straight in section from `foot` to `top`, each (distance from the
+/// middle plane, radius)): "newk it" in its letters round the upper
+/// front, and opposite a panel – the front rim's pink with the name
+/// small in ink, the rear rim's yellow letters and a small yellow block.
+/// The words follow the wall: whole on it, from its foot to its top.
+pub fn rim_wall(p: &mut Parts, hub: Vec3, foot: Vec2, top: Vec2, rear: bool) {
+    let depth = (top - foot).length();
     let colour = if rear { YELLOW } else { PINK };
-    // The word with its outline 0.85 of the rim's depth, as on the real
+    // The word with its outline 0.85 of the wall's height, as on the real
     // bike; the length follows from the letters' proportions.
     let xh = depth * 0.85 / (LETTER_HEIGHT * silhouette());
     let (letters, outline) = lettering(xh, 1.0);
-    for s in [-1.0f32, 1.0] {
-        let x = s * half_width;
+    // A leaning wall is a cone drawn in flat pieces: the decals stand a
+    // little higher over it than over a flat face.
+    let lift = if (top.x - foot.x).abs() > 1e-6 {
+        1.0
+    } else {
+        0.6
+    };
+    for side in [-1.0f32, 1.0] {
         // The letters round the upper front (45° ahead of the top).
         let d = RimDecal {
             hub,
-            x,
-            radius: mid,
+            side,
+            foot,
+            top,
             at: -PI / 4.0,
         };
-        d.emit(p.slot(LIGHT), &outline, LIFT_OUTLINE * 0.6);
-        d.emit(p.slot(colour), &letters, LIFT_FILL * 0.6);
+        d.emit(p.slot(LIGHT), &outline, LIFT_OUTLINE * lift);
+        d.emit(p.slot(colour), &letters, LIFT_FILL * lift);
         // The panel opposite, low behind.
         let panel = RimDecal {
             hub,
-            x,
-            radius: mid,
+            side,
+            foot,
+            top,
             at: 3.0 * PI / 4.0,
         };
         let len = if rear { 0.03 } else { 0.13 };
@@ -1078,10 +1108,10 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
             Ends::Square,
             0.008,
         );
-        panel.emit(p.slot(colour), &f, LIFT_FILL * 0.6);
+        panel.emit(p.slot(colour), &f, LIFT_FILL * lift);
         if !rear {
             let (small, _) = lettering(depth * 0.2, 0.0);
-            panel.emit(p.slot(INK), &small, LIFT_FILL);
+            panel.emit(p.slot(INK), &small, LIFT_FILL * (lift + 0.4));
         }
     }
 }

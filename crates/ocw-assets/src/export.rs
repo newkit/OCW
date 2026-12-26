@@ -126,7 +126,7 @@ pub fn bike_extras(p: ProfileId, rig: &BikeRig) -> serde_json::Value {
 /// names the profile and carries no physics values, like every bike.
 pub fn newkit_bike(near: &Model, low: &Model) -> (Entry, Model) {
     let p = ProfileId::RoadAero;
-    let mut m = bikes::build_with(p, near, low, &[crate::livery::FRAME_VARIANT]);
+    let mut m = bikes::build_file(p, near, low, &[crate::livery::FRAME_VARIANT]);
     let rig = BikeRig::from_model(&m).expect("bike rig");
     let mut e = entry(
         crate::livery::FILE,
@@ -176,7 +176,7 @@ pub fn models() -> Vec<(Entry, Model)> {
     let low = rider::build(rider::Detail::Low);
     let mut out = Vec::new();
     for p in ProfileId::ALL {
-        let mut m = bikes::build(p, &near, &low);
+        let mut m = bikes::build_file(p, &near, &low, &[]);
         let rig = BikeRig::from_model(&m).expect("bike rig");
         let mut e = entry(
             bike_file(p),

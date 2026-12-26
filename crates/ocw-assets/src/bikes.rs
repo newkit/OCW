@@ -24,6 +24,44 @@ use crate::model::{Model, Node};
 use crate::pose::{self, BikeRig, Fit, PoseParams, RiderRig, bike_nodes::*};
 use crate::rider;
 
+pub mod wheel;
+
+/// The level of detail a bike's parts are built at (spec 14 Phase 15, 15B
+/// *Three levels*): the same curves with fewer sides and stations from
+/// one level to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Level {
+    /// The workshop's stand and the nearest bikes on the road (below
+    /// 12 m): what a rider looks at.
+    Close,
+    /// Every other bike below 40 m: a group of riders (the level the
+    /// models had before the close one came).
+    Group,
+    /// Beyond 40 m: the bike and its rider in a few meshes (`lod1`).
+    Far,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Close, Level::Group, Level::Far];
+
+    /// The level a rider model's detail stands for (the bikes were built
+    /// at two before).
+    pub fn of(detail: rider::Detail) -> Self {
+        match detail {
+            rider::Detail::High => Level::Group,
+            rider::Detail::Low => Level::Far,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Close => "close",
+            Level::Group => "group",
+            Level::Far => "far",
+        }
+    }
+}
+
 /// Handlebars.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Bars {
@@ -811,20 +849,6 @@ fn frame_tube(s: &mut Shape, a: Vec3, b: Vec3, r: f32, aero: f32, sides: u32) {
     }
 }
 
-/// Tyre torus resolution (segments around the wheel, sides of the cross
-/// section). The polygon lies inside the round tyre, so its sag is a gap
-/// under the tyre: fine enough to stay within 2 mm of the road at any
-/// wheel angle (the near wheels turn, knobs on every other ring) and lean.
-/// The far LOD's wheels do not turn: a vertex points straight down, at the
-/// contact also on slopes (the bike pitches with the road).
-fn tyre_resolution(hi: bool, knobs: f32) -> (u32, u32) {
-    match (hi, knobs > 0.0) {
-        (true, true) => (96, 12),
-        (true, false) => (48, 12),
-        (false, _) => (12, 10),
-    }
-}
-
 /// Height above the ground contact of the line a leaning tyre rolls
 /// about: the centre of curvature of the tread's cross section (half the
 /// tyre width; knobs stretch the section radially, an ellipse of radius
@@ -833,150 +857,16 @@ fn tyre_crown(d: &Design) -> f32 {
     d.tyre * 0.5 / (1.0 + d.knobs)
 }
 
-fn wheel(
-    p: &mut Parts,
-    d: &Design,
-    kit: &Kit,
-    kind: Wheel,
-    hub: Vec3,
-    rear: bool,
-    lod: rider::Detail,
-) {
-    let hi = lod == rider::Detail::High;
+/// The far model's wheel: a coarse tyre whose vertex points straight down
+/// (the far wheels do not turn), a disc wheel's face.
+fn wheel_far(p: &mut Parts, d: &Design, kind: Wheel, hub: Vec3) {
     let r = d.wheel_radius;
-    let segs = if hi { 40 } else { 12 };
-    let knobs = if hi { d.knobs } else { 0.0 };
-    let (tyre_segs, tyre_sides) = tyre_resolution(hi, knobs);
-    // The outermost tread (the knob tips) is the wheel radius: the hub
-    // stands that high above the ground contact. The folding bike's tyres
-    // are coloured (hot pink in its file, the photo).
+    // The folding bike's tyres are coloured (hot pink in its file).
     p.slot(if d.folding { "tyre_colour" } else { "tyre" })
-        .torus(
-            hub,
-            Vec3::X,
-            r - d.tyre * 0.5 * (1.0 + knobs),
-            d.tyre * 0.5,
-            tyre_segs,
-            tyre_sides,
-            knobs,
-        );
-    let rim_out = r - d.tyre + 0.004;
-    let rim_in = r - d.tyre - d.rim_depth;
-    if !hi {
-        if kind == Wheel::Disc {
-            p.slot("tyre").annulus(hub, Vec3::X, 0.0, rim_out, 0.02, 10);
-        }
-        return;
-    }
-    if d.skinwall {
-        for s in [-1.0f32, 1.0] {
-            p.slot("tyre_wall").annulus(
-                hub + Vec3::X * s * d.tyre * 0.36,
-                Vec3::X,
-                r - d.tyre * 1.02,
-                r - d.tyre * 0.55,
-                0.003,
-                segs,
-            );
-        }
-    }
-    if kit.tyre_stripe {
-        for s in [-1.0f32, 1.0] {
-            p.slot("decal").annulus(
-                hub + Vec3::X * s * d.tyre * 0.4,
-                Vec3::X,
-                r - d.tyre * 0.62,
-                r - d.tyre * 0.5,
-                0.002,
-                segs,
-            );
-        }
-    }
-    match kind {
-        Wheel::Disc => {
-            // No white stripes on the faces (user, 2026-11-26: "remove
-            // the white squares on the frame and rims").
-            p.slot("rim")
-                .annulus(hub, Vec3::X, 0.0, rim_out, 0.024, segs);
-        }
-        Wheel::ThreeSpoke | Wheel::Spoked(_) => {
-            // Deep rims are plain rim colour: their white label panels
-            // are gone (user, 2026-11-26). The folding bike's are bright
-            // alloy (the photo).
-            p.slot(if d.folding { "metal" } else { "rim" }).annulus(
-                hub,
-                Vec3::X,
-                rim_in,
-                rim_out,
-                d.rim_width,
-                segs,
-            );
-        }
-    }
-    // The "newk it" wheels: the whole hub body in the green anodising and
-    // black spokes (the user's bike; user, 2026-12-21).
-    let newkit_hub = kit.green && kit.rim_livery;
-    let (hub_slot, spoke_slot) = if newkit_hub {
-        (crate::livery::ANODISED, crate::livery::SPOKE_BLACK)
-    } else {
-        ("metal", "metal")
-    };
-    match kind {
-        Wheel::Spoked(n) => {
-            for k in 0..n {
-                let a = k as f32 / n as f32 * TAU;
-                let side = if k % 2 == 0 { -1.0 } else { 1.0 };
-                let lace = if (k / 2) % 2 == 0 { 0.5 } else { -0.5 };
-                let dir = |a: f32| Vec3::new(0.0, a.cos(), a.sin());
-                let at_rim = hub + dir(a) * (rim_in + 0.002);
-                let at_hub = hub + Vec3::X * side * 0.032 + dir(a + lace) * 0.024;
-                p.slot(spoke_slot)
-                    .tube(at_hub, at_rim, 0.0016, 0.0016, 3, false);
-            }
-        }
-        Wheel::ThreeSpoke => {
-            for k in 0..3 {
-                let a = k as f32 / 3.0 * TAU;
-                let rot = Quat::from_rotation_x(a);
-                let len = rim_in - 0.02;
-                p.slot("rim").cuboid(
-                    hub + rot * Vec3::new(0.0, 0.02 + len * 0.5, 0.0),
-                    Vec3::new(0.01, len * 0.5 + 0.01, 0.026),
-                    rot,
-                );
-            }
-        }
-        Wheel::Disc => {}
-    }
-    // Hub, flanges.
-    p.slot(hub_slot).tube(
-        hub - Vec3::X * 0.05,
-        hub + Vec3::X * 0.05,
-        0.016,
-        0.016,
-        8,
-        true,
-    );
-    if let Wheel::Spoked(_) = kind {
-        for s in [-1.0f32, 1.0] {
-            p.slot(hub_slot)
-                .annulus(hub + Vec3::X * s * 0.032, Vec3::X, 0.0, 0.028, 0.004, 10);
-        }
-    }
-    if rear {
-        p.slot("metal")
-            .annulus(hub + Vec3::X * 0.042, Vec3::X, 0.012, 0.052, 0.022, 14);
-    }
-    if d.disc_brakes {
-        p.slot("metal")
-            .annulus(hub - Vec3::X * 0.048, Vec3::X, 0.058, 0.08, 0.002, 20);
-    }
-    // The "newk it" bike: green axle ends, its rims' letters.
-    if kit.green {
-        crate::livery::green_hub(p, hub, d.disc_brakes);
-    }
-    if kit.rim_livery && matches!(kind, Wheel::Spoked(_)) && d.rim_depth >= 0.04 {
-        crate::livery::rim(p, hub, d.rim_width * 0.5, rim_in, r - d.tyre - 0.002, rear);
+        .torus(hub, Vec3::X, r - d.tyre * 0.5, d.tyre * 0.5, 12, 10, 0.0);
+    if kind == Wheel::Disc {
+        let rim_out = r - d.tyre + 0.004;
+        p.slot("tyre").annulus(hub, Vec3::X, 0.0, rim_out, 0.02, 10);
     }
 }
 
@@ -1631,9 +1521,10 @@ pub fn build_with(
         // Drivetrain: chain runs, rear derailleur (the folding bike: one
         // sprocket, no derailleur, a chainguard over the ring).
         let ring = d.rings.0;
-        let cog = f.rear_hub + Vec3::X * 0.045;
+        // The chain runs on the cassette's middle cog.
+        let (cog_x, sprocket) = wheel::chain_cog(&d);
+        let cog = f.rear_hub + Vec3::X * cog_x;
         let chain_x = Vec3::X * 0.048;
-        let sprocket = if d.folding { 0.036 } else { 0.045 };
         p.slot("metal").tube(
             f.bb + chain_x + Vec3::Y * ring,
             cog + Vec3::Y * sprocket,
@@ -1869,7 +1760,7 @@ pub fn build_with(
             // and a seated rider, all in one node.
             let lod1 = m.add(Node::new(LOD1, Some(root), Vec3::ZERO));
             for (hub, kind, rear) in [(f.front_hub, d.front, false), (f.rear_hub, d.rear, true)] {
-                wheel(&mut p, &d, &kit, kind, hub, rear, lod);
+                wheel::build(&mut p, &d, &kit, kind, hub, rear, Level::Far);
             }
             bars(&mut p, &d, &kit, f.bar_clamp, 3, false);
             p.slot("component").cuboid(
@@ -1940,7 +1831,7 @@ pub fn build_with(
     ] {
         let n = m.add(Node::new(name, Some(root), hub));
         let mut p = Parts::new();
-        wheel(&mut p, &d, &kit, kind, hub, rear, rider::Detail::High);
+        wheel::build(&mut p, &d, &kit, kind, hub, rear, Level::Group);
         p.attach(&mut m, n);
     }
     // The centre of curvature of the tread's cross section at the contact:
@@ -2251,6 +2142,48 @@ pub fn build_with(
     m
 }
 
+/// The close level of [`build_with`]'s bike (spec 14 Phase 15, 15B *Three
+/// levels*): the rig nodes that have one (empty, at their places) with a
+/// `close_<node>` child each that holds the meshes shown instead of that
+/// node's when the bike is close to the camera – so far the wheels
+/// ([`wheel`]). [`build_file`] hangs it into the file; the game builds a
+/// fitted bike's only when it is first shown close.
+pub fn build_close(profile: ProfileId, rider_model: &Model, variants: &[&str]) -> Model {
+    let rig = RiderRig::from_model(rider_model).expect("rider rig");
+    let (d, kit) = configure(profile, variants);
+    let f = Frame::new(&design(profile), &rig);
+    let mut m = Model::default();
+    let root = m.add(Node::new(ROOT, None, Vec3::ZERO));
+    for (name, hub, kind, rear) in [
+        (WHEEL_FRONT, f.front_hub, d.front, false),
+        (WHEEL_REAR, f.rear_hub, d.rear, true),
+    ] {
+        let n = m.add(Node::new(name, Some(root), hub));
+        let c = m.add(Node::new(
+            &crate::model::close_name(name),
+            Some(n),
+            Vec3::ZERO,
+        ));
+        let mut p = Parts::new();
+        wheel::build(&mut p, &d, &kit, kind, hub, rear, Level::Close);
+        p.attach(&mut m, c);
+    }
+    m
+}
+
+/// The bike as its file holds it: [`build_with`]'s group and far levels
+/// and, under the same rig nodes, the close level of [`build_close`].
+pub fn build_file(
+    profile: ProfileId,
+    rider_model: &Model,
+    rider_low: &Model,
+    variants: &[&str],
+) -> Model {
+    let mut m = build_with(profile, rider_model, rider_low, variants);
+    m.merge_close(&build_close(profile, rider_model, variants));
+    m
+}
+
 /// Where the seat post leaves the frame: the top of the seat tube (the
 /// folding bike's long one), or the cluster of top tube and seat tube.
 fn seat_tube_top(d: &Design, f: &Frame) -> Vec3 {
@@ -2475,6 +2408,9 @@ pub fn rig(profile: ProfileId) -> BikeRig {
 }
 
 #[cfg(test)]
+mod golden;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::stable::Stable;
@@ -2511,6 +2447,343 @@ mod tests {
         (1..poly.len().saturating_sub(1))
             .map(|i| (poly[i] - poly[0]).cross(poly[i + 1] - poly[0]).length() * 0.5)
             .sum()
+    }
+
+    /// The eight bikes of the files: every profile's, and the "newk it"
+    /// bike on the aero frame.
+    fn eight_bikes() -> Vec<(&'static str, Model)> {
+        let (r, low) = riders();
+        let mut out: Vec<(&'static str, Model)> = ProfileId::ALL
+            .iter()
+            .map(|p| {
+                (
+                    crate::kinds::id_of(crate::export::bike_file(*p)),
+                    build(*p, &r, &low),
+                )
+            })
+            .collect();
+        out.push((
+            crate::kinds::id_of(crate::livery::FILE),
+            build_with(
+                ProfileId::RoadAero,
+                &r,
+                &low,
+                &[crate::livery::FRAME_VARIANT],
+            ),
+        ));
+        out
+    }
+
+    /// The rig nodes that carry meshes.
+    const MESH_NODES: [&str; 8] = [
+        ROOT,
+        WHEEL_FRONT,
+        WHEEL_REAR,
+        CRANK,
+        PEDAL[0],
+        PEDAL[1],
+        HANDLEBAR,
+        SADDLE,
+    ];
+
+    /// What [`golden`] holds of a bike, measured from its model: the rig
+    /// nodes' places, the lengths, the paint slots per rig node.
+    #[allow(clippy::type_complexity)]
+    fn measured(
+        m: &Model,
+    ) -> (
+        Vec<(String, Vec3)>,
+        Vec<(String, f32)>,
+        Vec<(String, Vec<String>)>,
+    ) {
+        let mut points = Vec::new();
+        let mut names: Vec<String> = [WHEEL_FRONT, WHEEL_REAR, TYRE_CROWN, CRANK, SADDLE]
+            .iter()
+            .chain(&PEDAL)
+            .chain(&HOODS)
+            .chain(&TOPS)
+            .chain(&DROPS)
+            .chain(&HOOD_BODY)
+            .chain(&HOTSPOTS)
+            .map(|n| n.to_string())
+            .collect();
+        names.push(HANDLEBAR.into());
+        names.push(FOLD_HINGE.into());
+        for n in names {
+            if let Some(p) = m.position(&n) {
+                points.push((n, p));
+            }
+        }
+        let mut scalars = Vec::new();
+        // The tyres' outer radius about their hubs (the tread's tips).
+        for node in [WHEEL_FRONT, WHEEL_REAR] {
+            let i = m.node(node).unwrap();
+            let r = m.nodes[i]
+                .primitives
+                .iter()
+                .filter(|p| m.materials[p.material].name.starts_with("tyre"))
+                .flat_map(|p| p.positions.iter())
+                .map(|v| v[1].hypot_st(v[2]))
+                .fold(0.0f32, f32::max);
+            scalars.push((format!("{node}.tyre_radius"), r));
+        }
+        // The saddle's top (what the rider sits on).
+        let i = m.node(SADDLE).unwrap();
+        let w = m.world(i);
+        let top = m.nodes[i]
+            .primitives
+            .iter()
+            .flat_map(|p| p.positions.iter())
+            .map(|v| w.transform_point3(Vec3::from(*v)).y)
+            .fold(f32::MIN, f32::max);
+        scalars.push(("saddle.top".into(), top));
+        let rig = BikeRig::from_model(m).unwrap();
+        scalars.push(("rig.wheel_radius".into(), rig.wheel_radius));
+        scalars.push(("rig.tyre_crown".into(), rig.tyre_crown));
+        scalars.push(("rig.wheelbase".into(), rig.wheelbase));
+        scalars.push(("rig.crank_length".into(), rig.crank_length));
+        scalars.push(("rig.pedal_x".into(), rig.pedal_x[1]));
+        for n in HOOD_BODY {
+            if let Some(i) = m.node(n) {
+                let (q, s) = (m.nodes[i].rotation, m.nodes[i].scale);
+                for (k, v) in [q.x, q.y, q.z, q.w, s.x, s.y, s.z].into_iter().enumerate() {
+                    scalars.push((
+                        format!("{n}.{}", ["qx", "qy", "qz", "qw", "sx", "sy", "sz"][k]),
+                        v,
+                    ));
+                }
+            }
+        }
+        let slots = MESH_NODES
+            .iter()
+            .map(|n| {
+                let mut s = slot_names(m, n);
+                s.sort();
+                s.dedup();
+                (n.to_string(), s)
+            })
+            .collect();
+        (points, scalars, slots)
+    }
+
+    /// The realistic bikes keep the rig (the realism plan's bikes, every
+    /// stage): hub centres, the tyres' outer radius, the tyre crown, the
+    /// crank and pedal axles, the saddle and its top, every grip and hood
+    /// node, the 17 hotspots and the fold hinge of all eight bikes are
+    /// where the generator of 2026-12-26 had them, to 0.1 mm – riders sit,
+    /// pedal, steer and hold the bars as before, whatever the shapes
+    /// become. `OCW_BIKE_GOLDEN=print` prints the table instead.
+    #[test]
+    fn the_rig_is_where_it_was() {
+        let bikes = eight_bikes();
+        if std::env::var("OCW_BIKE_GOLDEN").is_ok_and(|v| v == "print") {
+            println!("pub const BIKES: &[Golden] = &[");
+            for (id, m) in &bikes {
+                let (points, scalars, slots) = measured(m);
+                println!("    Golden {{\n        bike: {id:?},\n        points: &[");
+                for (n, p) in points {
+                    println!("            ({n:?}, [{:.5}, {:.5}, {:.5}]),", p.x, p.y, p.z);
+                }
+                println!("        ],\n        scalars: &[");
+                for (n, v) in scalars {
+                    println!("            ({n:?}, {v:.5}),");
+                }
+                println!("        ],\n        slots: &[");
+                for (n, s) in slots {
+                    println!("            ({n:?}, &{s:?}),");
+                }
+                println!("        ],\n    }},");
+            }
+            println!("];");
+            return;
+        }
+        assert_eq!(golden::BIKES.len(), 8, "the golden table is empty");
+        for (id, m) in &bikes {
+            let g = golden::BIKES
+                .iter()
+                .find(|g| g.bike == *id)
+                .unwrap_or_else(|| panic!("{id}: no golden numbers"));
+            let (points, scalars, _) = measured(m);
+            assert_eq!(
+                points.len(),
+                g.points.len(),
+                "{id}: a rig node came or went"
+            );
+            for (name, want) in g.points {
+                let got = points
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("{id}: no node {name}"))
+                    .1;
+                let off = got.distance(Vec3::from(*want));
+                assert!(
+                    off < 1e-4,
+                    "{id}: {name} moved by {:.2} mm ({got} from {want:?})",
+                    off * 1e3
+                );
+            }
+            assert_eq!(scalars.len(), g.scalars.len(), "{id}");
+            for (name, want) in g.scalars {
+                let got = scalars
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("{id}: no {name}"))
+                    .1;
+                assert!(
+                    (got - want).abs() < 1e-4,
+                    "{id}: {name} is {got:.5}, was {want:.5}"
+                );
+            }
+        }
+    }
+
+    /// The realistic bikes keep every paint zone (every stage): each paint
+    /// slot a rig node carried on 2026-12-26 is still on that node, at the
+    /// group level and at the close level – what the workshop paints and
+    /// swaps (frame, rims, tyres and their walls, tape, saddle, bottles,
+    /// the "newk it" colours) stays paintable. New slots may come.
+    #[test]
+    fn every_slot_is_still_there() {
+        assert_eq!(golden::BIKES.len(), 8, "the golden table is empty");
+        let (r, _) = riders();
+        for (id, m) in &eight_bikes() {
+            let g = golden::BIKES.iter().find(|g| g.bike == *id).unwrap();
+            let variants: &[&str] = if *id == crate::kinds::id_of(crate::livery::FILE) {
+                &[crate::livery::FRAME_VARIANT]
+            } else {
+                &[]
+            };
+            let profile = ProfileId::ALL
+                .into_iter()
+                .find(|p| crate::kinds::id_of(crate::export::bike_file(*p)) == *id)
+                .unwrap_or(ProfileId::RoadAero);
+            let close = build_close(profile, &r, variants);
+            for (node, slots) in g.slots {
+                let group = slot_names(m, node);
+                // The close level of a node: its `close_` child, or the
+                // group meshes where it has none.
+                let near = match close.node(&crate::model::close_name(node)) {
+                    Some(_) => slot_names(&close, &crate::model::close_name(node)),
+                    None => group.clone(),
+                };
+                // The wheels draw no more pieces than they did (BK1: the
+                // group level costs no more draws).
+                if matches!(*node, WHEEL_FRONT | WHEEL_REAR) {
+                    assert!(
+                        group.len() <= slots.len(),
+                        "{id}: {node} has new slots at the group level: {group:?}"
+                    );
+                }
+                for s in *slots {
+                    assert!(
+                        group.iter().any(|n| n == s),
+                        "{id}: {node} lost the slot {s} (group level)"
+                    );
+                    assert!(
+                        near.iter().any(|n| n == s),
+                        "{id}: {node} lost the slot {s} (close level)"
+                    );
+                }
+            }
+            for h in HOTSPOTS {
+                assert!(m.node(h).is_some(), "{id}: {h}");
+            }
+        }
+    }
+
+    /// The group and the far level cost no more than the bikes did on
+    /// 2026-12-26 (triangles of the near model and of `lod1`, draws of
+    /// both): the close level is what the realistic shapes add, and only
+    /// the nearest bikes show it.
+    #[test]
+    fn group_and_far_levels_are_no_heavier_than_they_were() {
+        // (file, near triangles, lod1 triangles, near draws, lod1 draws)
+        let was = [
+            ("bikes/bike-road-endurance", 5_528, 1_514, 22, 7),
+            ("bikes/bike-road-aero", 5_440, 1_514, 22, 7),
+            ("bikes/bike-road-climbing", 5_512, 1_514, 22, 7),
+            ("bikes/bike-tt", 4_756, 1_578, 21, 7),
+            ("bikes/bike-gravel", 9_256, 1_514, 24, 7),
+            ("bikes/bike-mtb-hardtail", 7_684, 1_430, 22, 7),
+            ("bikes/bike-folding", 8_912, 1_766, 23, 8),
+            ("bikes/bike-road-aero-newkit", 12_493, 1_514, 41, 8),
+        ];
+        let bikes = eight_bikes();
+        assert_eq!(bikes.len(), was.len());
+        for (id, m) in &bikes {
+            let (_, near, far, draws, far_draws) = *was
+                .iter()
+                .find(|w| w.0 == *id)
+                .unwrap_or_else(|| panic!("{id}"));
+            let lod1 = m.node(LOD1).unwrap();
+            let far_now = m.triangles_below(Some(lod1));
+            let near_now = m.triangles() - far_now;
+            let far_draws_now: usize = (0..m.nodes.len())
+                .filter(|i| m.is_below(*i, lod1))
+                .map(|i| m.nodes[i].primitives.len())
+                .sum();
+            let draws_now =
+                m.nodes.iter().map(|n| n.primitives.len()).sum::<usize>() - far_draws_now;
+            assert!(
+                !m.has_close_level(),
+                "{id}: `build_with` has no close level"
+            );
+            assert!(near_now <= near, "{id}: group level {near_now} > {near}");
+            assert!(far_now <= far, "{id}: far level {far_now} > {far}");
+            assert!(draws_now <= draws, "{id}: {draws_now} draws > {draws}");
+            assert!(
+                far_draws_now <= far_draws,
+                "{id}: {far_draws_now} far draws"
+            );
+        }
+    }
+
+    /// The file's close level (BK1): under the rig nodes, within its
+    /// budget, and the file read back splits into the levels the
+    /// generator built.
+    #[test]
+    fn the_file_holds_the_close_level_under_the_rig_nodes() {
+        let (r, low) = riders();
+        for p in ProfileId::ALL {
+            let group = build(p, &r, &low);
+            let file = build_file(p, &r, &low, &[]);
+            assert!(file.has_close_level(), "{p:?}");
+            for name in [WHEEL_FRONT, WHEEL_REAR] {
+                let close = file
+                    .node(&crate::model::close_name(name))
+                    .unwrap_or_else(|| panic!("{p:?}: no close {name}"));
+                assert_eq!(file.nodes[close].parent, file.node(name), "{p:?}");
+                assert!(!file.nodes[close].primitives.is_empty());
+            }
+            let budget = crate::kinds::close_budget_of(
+                crate::kinds::Kind::Bike,
+                crate::export::bike_file(p),
+            )
+            .unwrap();
+            let close = file.close_triangles();
+            assert!(close <= budget, "{p:?}: close level {close}");
+            assert!(close > group.triangles_below(group.node(WHEEL_FRONT)) * 4);
+            assert_eq!(
+                file.triangles() - file.close_only_triangles(),
+                group.triangles(),
+                "{p:?}: the group and far levels are `build_with`'s"
+            );
+            // Through a file and back: the levels come apart again.
+            let read = crate::glb::read(&crate::glb::write(&file)).unwrap();
+            let (back, close_part) = read.split_close();
+            let close_part = close_part.unwrap();
+            assert_eq!(back.nodes.len(), group.nodes.len(), "{p:?}");
+            for (a, b) in back.nodes.iter().zip(&group.nodes) {
+                assert_eq!((&a.name, a.parent), (&b.name, b.parent), "{p:?}");
+            }
+            assert_eq!(back.triangles(), group.triangles(), "{p:?}");
+            assert_eq!(
+                close_part.triangles(),
+                build_close(p, &r, &[]).triangles(),
+                "{p:?}"
+            );
+            assert!(BikeRig::from_model(&back).is_ok(), "{p:?}");
+        }
     }
 
     /// Regression (2026-12-23, seen in a close-up): the crank axle's round
@@ -2849,7 +3122,9 @@ mod tests {
             let lod1 = m.node(LOD1).unwrap();
             let far = m.triangles_below(Some(lod1));
             let near = m.triangles() - far;
-            assert!(far * 3 < near, "{p:?}: far {far} near {near}");
+            // The far model is well under half the group level (whose
+            // wheels are lighter than the plain ones were).
+            assert!(far * 5 < near * 2, "{p:?}: far {far} near {near}");
             assert!(near < 12_000, "{p:?}: {near}");
             // The far LOD is a handful of draw calls.
             assert!(m.nodes[lod1].primitives.len() <= 8, "{p:?}");
@@ -3260,11 +3535,12 @@ mod tests {
                 "{node}: hub shell"
             );
             assert!(x.fold(f32::MIN, f32::max) > 0.055, "{node}: hub shell");
-            for s in [-1.0f32, 1.0] {
+            for s in wheel::flanges(node == WHEEL_REAR) {
                 assert!(
-                    green.iter().any(
-                        |v| (v.x - s * 0.032).abs() < 0.003 && (radial(v) - 0.028).abs() < 1e-3
-                    ),
+                    green
+                        .iter()
+                        .any(|v| (v.x - s).abs() < 0.003
+                            && (radial(v) - wheel::FLANGE_R).abs() < 1e-3),
                     "{node}: the flange at {s} is not green"
                 );
             }

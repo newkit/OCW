@@ -728,6 +728,11 @@ struct Scene {
     /// Gear materials by surface (spec §14 Phase 8 T6).
     materials: HashMap<Vec<u32>, Handle<GearMaterial>>,
     meshes: HashMap<usize, NodeMeshes>,
+    /// The close levels of the bikes shown on the stand (the realism
+    /// plan's bikes, BK1), by their built bike: built when a bike first
+    /// stands there; and which spawned bike shows its close level.
+    close: HashMap<usize, Arc<(Model, NodeMeshes)>>,
+    close_shown: Vec<bool>,
     since_frame: f32,
 }
 
@@ -914,6 +919,8 @@ fn despawn_scene(commands: &mut Commands, scene: &mut Scene) {
     }
     scene.rider = None;
     scene.bikes.clear();
+    scene.close_shown.clear();
+    scene.close.clear();
 }
 
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
@@ -1622,6 +1629,7 @@ fn sync_bikes(
     let layout = ocw_assets::workshop::layout(view.bikes.len());
     let root = scene.root.expect("open");
     scene.bikes.resize(view.bikes.len(), None);
+    scene.close_shown.resize(view.bikes.len(), false);
     for (i, b) in view.bikes.iter().enumerate() {
         let built = models.get(b.profile, &b.variants);
         let mut key_variants = b.variants.clone();
@@ -1630,8 +1638,12 @@ fn sync_bikes(
         let key = (b.profile, key_variants);
         let paint = b.paint.unwrap_or(view.frame);
         let pose = bike_pose(&layout, i, view.stand, view.swap, &built);
+        // The bike on the stand is looked at from an arm's length: its
+        // close level; the bikes on the wall their group level.
+        let close = i == view.stand;
         let current = scene.bikes[i].as_ref();
-        let fresh = current.is_none_or(|(k, p, _, _)| *k != key || *p != paint);
+        let fresh = current.is_none_or(|(k, p, _, _)| *k != key || *p != paint)
+            || scene.close_shown[i] != close;
         if fresh {
             if let Some((_, _, e, _)) = scene.bikes[i].take() {
                 commands.entity(e).despawn();
@@ -1643,6 +1655,23 @@ fn sync_bikes(
                 .entry(ptr)
                 .or_insert_with(|| upload(model, &mut meshes, false))
                 .clone();
+            let close_level = close.then(|| {
+                scene
+                    .close
+                    .entry(ptr)
+                    .or_insert_with(|| {
+                        let ids: Vec<&str> = key.1.iter().map(String::as_str).collect();
+                        let m = ocw_assets::bikes::build_close(
+                            key.0,
+                            ocw_assets::shipped::rider_model(),
+                            &ids,
+                        );
+                        let handles = upload(&m, &mut meshes, false);
+                        Arc::new((m, handles))
+                    })
+                    .clone()
+            });
+            scene.close_shown[i] = close;
             let colours = bike_colours(paint);
             let bike = commands
                 .spawn((
@@ -1672,8 +1701,33 @@ fn sync_bikes(
                         layer(),
                     ))
                     .id();
-                for (mesh, mat) in &handles[n] {
-                    let m = &model.materials[*mat];
+                // The node's close level (`close_<node>` of the close
+                // model) in place of its group meshes, where it has one.
+                let replaced = close_level.as_deref().and_then(|(cm, ch)| {
+                    let k = cm.node(&ocw_assets::model::close_name(&node.name))?;
+                    (!ch[k].is_empty()).then_some((cm, k, &ch[k]))
+                });
+                let (from, list, under) = match replaced {
+                    Some((cm, k, list)) => {
+                        let c = &cm.nodes[k];
+                        let under = commands
+                            .spawn((
+                                Transform {
+                                    translation: c.translation,
+                                    rotation: c.rotation,
+                                    scale: c.scale,
+                                },
+                                Visibility::Inherited,
+                                ChildOf(e),
+                                layer(),
+                            ))
+                            .id();
+                        (cm, list, under)
+                    }
+                    None => (model, &handles[n], e),
+                };
+                for (mesh, mat) in list {
+                    let m = &from.materials[*mat];
                     let material = part_material(
                         &mut scene.materials,
                         &mut materials,
@@ -1685,7 +1739,7 @@ fn sync_bikes(
                     commands.spawn((
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(material),
-                        ChildOf(e),
+                        ChildOf(under),
                         layer(),
                     ));
                 }

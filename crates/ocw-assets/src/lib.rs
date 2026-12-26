@@ -310,14 +310,26 @@ pub mod shipped {
 
     /// The bike model of `p`.
     pub fn bike_model(p: ProfileId) -> &'static Model {
-        static M: OnceLock<Vec<Arc<Model>>> = OnceLock::new();
+        static M: OnceLock<Vec<Model>> = OnceLock::new();
         let all = M.get_or_init(|| {
             ProfileId::ALL
                 .iter()
-                .map(|p| model(crate::bike_id(*p)))
+                .map(|p| source_model(crate::bike_id(*p)).split_close().0)
                 .collect()
         });
         &all[index(p)]
+    }
+
+    /// The close level of profile `p`'s bike (the realism plan's bikes,
+    /// BK1): the file's `close_<node>` meshes under empty copies of their
+    /// rig nodes ([`Model::split_close`]); read when the first bike of
+    /// the profile is shown close, `None` for a file without one.
+    pub fn bike_close(p: ProfileId) -> Option<&'static Model> {
+        static M: OnceLock<Vec<OnceLock<Option<Model>>>> = OnceLock::new();
+        let all = M.get_or_init(|| ProfileId::ALL.iter().map(|_| OnceLock::new()).collect());
+        all[index(p)]
+            .get_or_init(|| source_model(crate::bike_id(p)).split_close().1)
+            .as_ref()
     }
 
     fn index(p: ProfileId) -> usize {

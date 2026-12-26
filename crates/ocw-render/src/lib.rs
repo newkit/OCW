@@ -15,6 +15,7 @@ pub mod aircraft;
 pub mod autoshot;
 pub mod bark;
 pub mod barrier_cut;
+pub mod bike_level;
 pub mod bridges;
 pub mod building_material;
 pub mod camera;

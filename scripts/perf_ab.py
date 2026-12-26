@@ -13,7 +13,9 @@ machine move both sides alike.
 `--set riders-light` compares riders and vehicles with and without the light
 grid's light instead (realism plan GI4, `scripts/riders-light-ab.toml`);
 `--set vehicles` the vehicles' materials, their flat colours and no vehicles
-at all (realism plan TX30, the same scenes).
+at all (realism plan TX30, the same scenes); `--set bikes` the bikes' levels
+of detail (realism plan, bikes BK1; `scripts/bikes-ab.toml`): every bike its
+close level, the game's rule (the nearest few) and no close level.
 """
 
 import json
@@ -35,6 +37,8 @@ SETS = {
     "riders-light": ([("grid", ["light.grid on"]), ("hemisphere", ["light.grid world"])], 44.0, 12),
     "vehicles": ([("full", ["traffic.look full"]), ("plain", ["traffic.look plain"]),
                   ("none", ["traffic.look none"])], 44.0, 8),
+    "bikes": ([("all-close", ["riders.bike_level close"]), ("auto", ["riders.bike_level auto"]),
+               ("group", ["riders.bike_level group"])], 24.0, 8),
 }
 # Left out after each switch: the chunks are built again.
 SETTLE_S = 1.5

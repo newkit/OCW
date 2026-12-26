@@ -468,14 +468,22 @@ pub fn hides_wheels(slot: &str) -> bool {
 }
 
 /// What of the rear wheel a drivetrain thumbnail keeps: the triangles
-/// within this distance of the hub's axis (m) – the hub, its flanges and
-/// the cassette (up to 0.052 m); the spokes, the rim, the tyre and a disc
-/// rotor reach further out and go.
+/// within this distance of the hub's axis (m) – the hub and its flanges;
+/// the spokes, the rim, the tyre and a disc rotor reach further out and
+/// go.
 pub const HUB_KEEP_R: f32 = 0.06;
+/// … and the whole cassette, whose large cogs reach past that (a 42-tooth
+/// cog 0.09 m): what lies further than [`CASSETTE_KEEP_X`] to the drive
+/// side of the hub's middle (the drive-side flange and the spokes end
+/// before it) and within [`CASSETTE_KEEP_R`] of the axis (the rim and the
+/// tyre of the smallest wheel begin beyond it).
+pub const CASSETTE_KEEP_X: f32 = 0.024;
+pub const CASSETTE_KEEP_R: f32 = 0.1;
 
 /// `model` as the drivetrain thumbnails draw it ([`hides_wheels`]): the
 /// front wheel without its geometry, of the rear wheel only the triangles
-/// whose corners all lie within [`HUB_KEEP_R`] of the hub's axis.
+/// whose corners all lie within [`HUB_KEEP_R`] of the hub's axis or in
+/// the cassette's place ([`CASSETTE_KEEP_X`], [`CASSETTE_KEEP_R`]).
 pub fn drivetrain_model(model: &ocw_assets::model::Model) -> ocw_assets::model::Model {
     let mut m = model.clone();
     for (name, keep_hub) in [
@@ -488,7 +496,8 @@ pub fn drivetrain_model(model: &ocw_assets::model::Model) -> ocw_assets::model::
         let axis = w.transform_vector3(Vec3::X).normalize_or(Vec3::X);
         let near = |v: &[f32; 3]| {
             let d = w.transform_point3(Vec3::from(*v)) - hub;
-            (d - axis * d.dot(axis)).length() < HUB_KEEP_R
+            let (x, r) = (d.dot(axis), (d - axis * d.dot(axis)).length());
+            r < HUB_KEEP_R || (x > CASSETTE_KEEP_X && r < CASSETTE_KEEP_R)
         };
         for prim in &mut m.nodes[i].primitives {
             if !keep_hub {
@@ -1542,16 +1551,29 @@ mod tests {
             let rear = shown.node(bike_nodes::WHEEL_REAR).unwrap();
             let w = shown.world(rear);
             let hub = w.transform_point3(Vec3::ZERO);
-            let mut cogs = false;
+            // (The folding bike has one small cog, the others a cassette
+            // whose largest cog is kept whole.)
+            let design = ocw_assets::bikes::design(profile);
+            let teeth = ocw_assets::bikes::wheel::cogs(&design);
+            let largest = ocw_assets::bikes::wheel::pitch_radius(teeth[0]);
+            let mut reach = 0.0f32;
             for p in &shown.nodes[rear].primitives {
                 for &k in &p.indices {
                     let d = w.transform_point3(Vec3::from(p.positions[k as usize])) - hub;
                     let r = Vec2::new(d.y, d.z).length();
-                    assert!(r < HUB_KEEP_R, "{profile:?}: rear wheel part at {r:.3} m");
-                    cogs |= d.x > 0.03 && r > 0.045;
+                    assert!(
+                        r < HUB_KEEP_R || (d.x > CASSETTE_KEEP_X && r < CASSETTE_KEEP_R),
+                        "{profile:?}: rear wheel part at {r:.3} m"
+                    );
+                    if d.x > CASSETTE_KEEP_X {
+                        reach = reach.max(r);
+                    }
                 }
             }
-            assert!(cogs, "{profile:?}: the cassette's cogs kept");
+            assert!(
+                reach > largest - 0.004 && largest < CASSETTE_KEEP_R - 0.006,
+                "{profile:?}: the cassette's cogs kept ({reach:.3} of {largest:.3} m)"
+            );
             // The rest of the bike as it is.
             let crank = shown.node(bike_nodes::CRANK).unwrap();
             assert_eq!(shown.nodes[crank], bike.model.nodes[crank]);

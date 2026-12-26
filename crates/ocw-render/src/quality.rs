@@ -178,6 +178,11 @@ pub struct QualityPreset {
     /// glowing lenses, halos and a drawn light pool on the road (spec 14
     /// Phase 9, 9I-S2 *Bike lights*: the light budget).
     pub rider_lights: usize,
+    /// The bikes that show their close level at most, the own bike among
+    /// them: the nearest within [`crate::bike_level::CLOSE_M`] of the
+    /// camera (spec 14 Phase 15, *Realistic bikes*; 1: the own bike
+    /// alone).
+    pub close_bikes: usize,
     /// The sun's (and moon's) shadow maps are drawn (`false`: no shadow
     /// pass at all – the `headset` level; the mountains' shadows from the
     /// height field stay, `terrain_shadow`).
@@ -286,6 +291,7 @@ impl QualityPreset {
                 ground_detail_m: 80.0,
                 max_riders: None,
                 rider_lights: 4,
+                close_bikes: 8,
                 sun_shadows: true,
                 road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
@@ -311,6 +317,7 @@ impl QualityPreset {
                 ground_detail_m: 55.0,
                 max_riders: None,
                 rider_lights: 3,
+                close_bikes: 4,
                 sun_shadows: true,
                 road_near_m: Some(1_500.0),
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
@@ -346,6 +353,7 @@ impl QualityPreset {
                 ground_detail_m: 40.0,
                 max_riders: None,
                 rider_lights: 2,
+                close_bikes: 1,
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
@@ -375,6 +383,7 @@ impl QualityPreset {
                 max_riders: None,
                 // WebGL 2 and phones: few lights per cluster.
                 rider_lights: 2,
+                close_bikes: 1,
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
@@ -405,6 +414,7 @@ impl QualityPreset {
                 ground_detail_m: 20.0,
                 max_riders: Some(QUEST1_MAX_RIDERS),
                 rider_lights: 1,
+                close_bikes: 1,
                 sun_shadows: true,
                 road_near_m: Some(1_000.0),
                 close_plants: None,
@@ -440,6 +450,7 @@ impl QualityPreset {
                 ground_detail_m: 0.0,
                 max_riders: Some(HEADSET_MAX_RIDERS),
                 rider_lights: 0,
+                close_bikes: 1,
                 sun_shadows: false,
                 road_near_m: Some(HEADSET_ROAD_NEAR_M),
                 close_plants: None,
