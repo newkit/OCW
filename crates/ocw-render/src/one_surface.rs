@@ -27,7 +27,7 @@
 //! package's pieces share the whole segment that crosses it, and both tiles
 //! drew it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::math::{DVec2, DVec3, Vec3Swizzles};
 use bevy::prelude::*;
@@ -370,8 +370,20 @@ impl Cells {
     }
 
     fn range(t: &Tri) -> ([i32; 2], [i32; 2]) {
+        Self::span(t.lo, t.hi)
+    }
+
+    /// The cells from `lo` to `hi`.
+    fn span(lo: DVec2, hi: DVec2) -> ([i32; 2], [i32; 2]) {
         let c = |v: DVec2| [(v.x / CELL_M).floor() as i32, (v.y / CELL_M).floor() as i32];
-        (c(t.lo), c(t.hi))
+        (c(lo), c(hi))
+    }
+
+    /// The cells the triangle `t` of `m` lies in.
+    fn of(m: &MeshArrays, t: &[u32; 3]) -> impl Iterator<Item = [i32; 2]> + use<> {
+        let p = t.map(|i| Vec3::from(m.positions[i as usize]).xz().as_dvec2());
+        let (a, b) = Self::span(p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        (a[1]..=b[1]).flat_map(move |z| (a[0]..=b[0]).map(move |x| [x, z]))
     }
 
     fn each(&mut self, t: &Tri, mut f: impl FnMut(&mut Self, usize)) {
@@ -384,16 +396,16 @@ impl Cells {
         }
     }
 
-    /// The triangles in the cells `t` lies in (each once, in order).
-    fn near(&self, t: &Tri, out: &mut Vec<u32>) {
+    /// The triangles in the cells `t` lies in that `of` names (each once,
+    /// in order).
+    fn near(&self, t: &Tri, of: impl Fn(u32) -> bool, out: &mut Vec<u32>) {
         out.clear();
         let (a, b) = Self::range(t);
         for z in a[1].max(self.lo[1])..=b[1].min(self.lo[1] + self.n[1] - 1) {
             for x in a[0].max(self.lo[0])..=b[0].min(self.lo[0] + self.n[0] - 1) {
                 let c = ((z - self.lo[1]) * self.n[0] + x - self.lo[0]) as usize;
-                out.extend_from_slice(
-                    &self.list[self.first[c] as usize..self.first[c + 1] as usize],
-                );
+                let list = &self.list[self.first[c] as usize..self.first[c + 1] as usize];
+                out.extend(list.iter().copied().filter(|&i| of(i)));
             }
         }
         out.sort_unstable();
@@ -441,10 +453,21 @@ fn pass(
     if m.uvs_b.len() != m.positions.len() || own.len() != m.indices.len() / 3 {
         return (done, Vec::new());
     }
+    // A later pass: only where the one before changed something.
+    let hot: Option<HashSet<[i32; 2]>> = look.map(|look| {
+        let all = m.indices.as_chunks::<3>().0.iter().zip(look);
+        all.filter(|(_, l)| **l)
+            .flat_map(|(t, _)| Cells::of(m, t))
+            .collect()
+    });
+    let cold = |m: &MeshArrays, t: &[u32; 3]| {
+        hot.as_ref()
+            .is_some_and(|h| !Cells::of(m, t).any(|c| h.contains(&c)))
+    };
     // Every carriageway triangle, by cells.
     let mut tris: Vec<Tri> = Vec::new();
     for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
-        if kind_of(m, t[0]) != Kind::Surface as u8 {
+        if kind_of(m, t[0]) != Kind::Surface as u8 || cold(m, t) {
             continue;
         }
         let v = t.map(|i| Vec3::from(m.positions[i as usize]));
@@ -470,7 +493,7 @@ fn pass(
     for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
         let kind = kind_of(m, t[0]);
         let road = kind == Kind::Surface as u8;
-        if !road && kind != Kind::Shoulder as u8 && kind != Kind::Sidewalk as u8 {
+        if !road && kind != Kind::Shoulder as u8 && kind != Kind::Sidewalk as u8 || cold(m, t) {
             continue;
         }
         let corners = t.map(|i| Vec3::from(m.positions[i as usize]));
@@ -482,11 +505,19 @@ fn pass(
         let Some(me) = Tri::new(ti, corners, rank, along) else {
             continue;
         };
-        cells.near(&me, &mut near);
-        if let Some(look) = look
-            && !look[ti]
-        {
-            near.retain(|&i| look.get(tris[i as usize].n).copied().unwrap_or(false));
+        let all = look.is_none_or(|look| look[ti]);
+        let of = |i: u32| {
+            let u = &tris[i as usize];
+            u.lo.x < me.hi.x
+                && u.lo.y < me.hi.y
+                && u.hi.x > me.lo.x
+                && u.hi.y > me.lo.y
+                && (!road || u.before(&me))
+                && (all || look.is_some_and(|l| l.get(u.n).copied().unwrap_or(false)))
+        };
+        cells.near(&me, of, &mut near);
+        if near.is_empty() {
+            continue;
         }
         let whole: Vec<DVec2> = me.flat().to_vec();
         // The surfaces that hold some of its ground.
@@ -498,13 +529,6 @@ fn pass(
         let mut over: Vec<(&Tri, Vec<DVec2>)> = near
             .iter()
             .map(|&i| &tris[i as usize])
-            .filter(|u| {
-                u.lo.x < me.hi.x
-                    && u.lo.y < me.hi.y
-                    && u.hi.x > me.lo.x
-                    && u.hi.y > me.lo.y
-                    && (!road || u.before(&me))
-            })
             .filter_map(|u| Some((u, held(&me, u, below, above)?)))
             .collect();
         if over.is_empty() {

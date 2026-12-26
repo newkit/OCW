@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, Weak};
 use bevy::prelude::*;
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::rank::Rank;
-use ocw_world::junction::section::{NO_EDGE, StripEdges};
+use ocw_world::junction::section::{StripEdges, checked_strips};
 use ocw_world::junction::{JunctionSet, Patch};
 use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CycleLane, MarkCode};
@@ -194,7 +194,7 @@ impl PackageJunctions {
     }
 
     /// The edge of each of the `count` strips of tile `key`: stored
-    /// (section `RDGE`), else matched by geometry.
+    /// (section `RDGE`; [`checked_strips`]), else matched by geometry.
     pub fn strip_edges(
         &self,
         g: &RoadGraph,
@@ -209,10 +209,7 @@ impl PackageJunctions {
             .and_then(|s| s.tile(key, strips.len()))
             .map(<[u32]>::to_vec);
         match stored {
-            Some(stored) => stored
-                .iter()
-                .map(|&e| (e != NO_EDGE && (e as usize) < g.edges.len()).then_some(e as usize))
-                .collect(),
+            Some(stored) => checked_strips(g, self.tile_edges(key), strips, &stored),
             None => match_strips(g, self.tile_edges(key), strips),
         }
     }

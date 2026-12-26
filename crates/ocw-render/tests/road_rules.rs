@@ -825,3 +825,58 @@ fn a_bend_on_the_edge_of_two_tiles_is_one_surface() {
         assert_eq!(count(&r, "road.overlap"), 0, "{x}: {:?}", r.findings);
     }
 }
+
+/// A road that leaves a grid block at a bend and comes back is three edges,
+/// the published tile files name the first for both strips in the first
+/// tile (Black Forest north, way 26999810): each strip is its own edge's,
+/// and the road lies nowhere on itself.
+#[test]
+fn a_road_that_leaves_a_block_and_comes_back_is_one_surface() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::junction::section::{JunctionData, StripEdges};
+    let v = [
+        [989.0, 479.0],
+        [1000.0, 500.0],
+        [1000.0, 501.24],
+        [967.0, 522.0],
+    ];
+    let res = RoadClass::Residential;
+    let road = |from: u32, to: u32| Road::straight(&v, from, to, res, 5.0, |_| 10.0);
+    let mut out = road(1, 2);
+    out.points = vec![v[1], [1000.5, 501.0], v[2]];
+    let mut g = graph(&v, vec![road(0, 1), out, road(2, 3)]);
+    g.edges.iter_mut().for_each(|e| e.osm_way = 7);
+    let mut pkg = package((47.0, 9.0), Vec::new());
+    let mut roads: BTreeMap<TileKey, Vec<RoadStrip>> = Default::default();
+    for ei in 0..g.edges.len() {
+        for (k, s) in ocw_world::junction::strips_of(&g, ei, 1000.0, |_, _, _| true) {
+            let one = ei != 1 && k.x == 1;
+            if !one {
+                roads.entry(k).or_default().push(s);
+            }
+        }
+    }
+    let (west, east) = (TileKey { x: 0, z: 0 }, TileKey { x: 1, z: 0 });
+    assert_eq!((roads[&west].len(), roads[&east].len()), (2, 1));
+    let plain = pkg.tiles.values().next().expect("a tile").clone();
+    for (k, r) in roads {
+        let mut t = plain.clone();
+        t.key = k;
+        t.roads = r;
+        pkg.tiles.insert(k, t);
+    }
+    pkg.junctions = Some(std::sync::Arc::new(JunctionData {
+        strip_edges: Some(StripEdges {
+            fingerprint: g.fingerprint(),
+            tiles: BTreeMap::from([(west, vec![0, 0]), (east, vec![1])]),
+        }),
+        ..Default::default()
+    }));
+    pkg.graph = Some(std::sync::Arc::new(g));
+    let pj = PackageJunctions::new(&pkg).expect("junctions");
+    let g = pkg.graph.as_deref().expect("graph");
+    let edges = pj.strip_edges(g, west, &pkg.tiles[&west].roads);
+    assert_eq!(edges, vec![Some(0), Some(2)]);
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(count(&r, "road.overlap"), 0, "{:?}", r.findings);
+}

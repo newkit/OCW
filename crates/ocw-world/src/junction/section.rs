@@ -442,6 +442,51 @@ pub fn tile_edges(g: &RoadGraph, size: f64) -> std::collections::HashMap<TileKey
     out
 }
 
+/// The middle of a strip's middle segment.
+fn strip_middle(s: &crate::package::RoadStrip) -> Option<[f64; 2]> {
+    let m = s.points.len().checked_sub(2)? / 2;
+    let (a, b) = (s.points[m], s.points[m + 1]);
+    Some([f64::from(a[0] + b[0]) / 2.0, f64::from(a[2] + b[2]) / 2.0])
+}
+
+/// The distance of `p` from the segment `a` – `b`.
+fn dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if l2 > 0.0 {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    super::len(a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1])
+}
+
+/// The strips' stored edges, each that its strip does not lie on matched
+/// anew: a road that leaves a grid block and comes back is two edges there,
+/// and the tile files of the published grids name the first for both.
+pub fn checked_strips(
+    g: &RoadGraph,
+    edges: &[u32],
+    strips: &[crate::package::RoadStrip],
+    stored: &[u32],
+) -> Vec<Option<usize>> {
+    strips
+        .iter()
+        .zip(stored)
+        .map(|(s, &e)| {
+            let e = (e != NO_EDGE && (e as usize) < g.edges.len()).then_some(e as usize)?;
+            let on = strip_middle(s).is_none_or(|p| {
+                let mut w = g.edges[e].points.windows(2);
+                w.any(|w| dist(p, w[0], w[1]) < MATCH_M)
+            });
+            if on {
+                return Some(e);
+            }
+            match_strips(g, edges, std::slice::from_ref(s))[0].or(Some(e))
+        })
+        .collect()
+}
+
 /// The edge of each strip among `edges` (`None`: unmatched): the edge whose
 /// polyline passes within [`MATCH_M`] of the strip's middle (its points lie
 /// on the edge's polyline).
@@ -466,28 +511,10 @@ pub fn match_strips(
             }
         }
     }
-    let dist = |p: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        let ab = [b[0] - a[0], b[1] - a[1]];
-        let l2 = ab[0] * ab[0] + ab[1] * ab[1];
-        let t = if l2 > 0.0 {
-            (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        super::len(a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1])
-    };
     strips
         .iter()
         .map(|s| {
-            let n = s.points.len();
-            if n < 2 {
-                return None;
-            }
-            let m = (n - 1) / 2;
-            let mid = [
-                f64::from(s.points[m][0] + s.points[m + 1][0]) / 2.0,
-                f64::from(s.points[m][2] + s.points[m + 1][2]) / 2.0,
-            ];
+            let mid = strip_middle(s)?;
             let mut best: Option<(usize, f64)> = None;
             for &(ei, si) in grid.get(&(k(mid[0]), k(mid[1]))).into_iter().flatten() {
                 let w = &g.edges[ei as usize].points[si as usize..si as usize + 2];
