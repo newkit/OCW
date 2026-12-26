@@ -2832,9 +2832,10 @@ fn stream_tiles(
         );
     }
     if let Some(r) = reach {
-        let beyond: Vec<TileId> = beyond_reach(set, streamer.loaded.keys(), p, &ahead, r + drop_margin(r))
-            .filter(|id| !far.contains(id))
-            .collect();
+        let beyond: Vec<TileId> =
+            beyond_reach(set, streamer.loaded.keys(), p, &ahead, r + drop_margin(r))
+                .filter(|id| !far.contains(id))
+                .collect();
         far.extend(beyond);
     }
     for id in far {
@@ -3667,11 +3668,9 @@ mod tests {
                 .next()
                 .is_none()
         );
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &ahead, 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &ahead, 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0)]);
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &[], 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &[], 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0), id(0, 1)]);
         // The memory guard's last reach keeps a neighbour twice as far, not
         // 150 m farther.

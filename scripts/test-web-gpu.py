@@ -327,8 +327,12 @@ LOGIC = r"""
         && c2.getContext("webgl2") === g2 && c1.getContext("2d") === null && !G.firstVertex(null)
         && !G.firstVertex({getExtension() { throw new Error("lost"); }}), JSON.stringify([g1.set, g2.set]));
   const real = document.createElement("canvas").getContext("webgl2");
-  check("webgl 2: this browser's own context has it", !real || !real.getSupportedExtensions().includes("WEBGL_provoking_vertex")
-        || real.getParameter(0x8E4F) === 0x8E4D, real ? String(real.getParameter(0x8E4F)) : "no WebGL 2");
+  // Says so where the browser has nothing to look at (WebKit's own context:
+  // scripts/test-web-ios.py, in the ride).
+  const has = !!real && real.getSupportedExtensions().includes("WEBGL_provoking_vertex");
+  check(has ? "webgl 2: the first vertex provokes in this browser's own context"
+            : "webgl 2: NOT CHECKED in this browser's own context, it has no WEBGL_provoking_vertex",
+        !has || real.getParameter(0x8E4F) === 0x8E4D, has ? String(real.getParameter(0x8E4F)) : "");
   const px = (rgb, n) => { const a = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) a.set([...rgb, 255], i * 4); return a; };
   check("one colour is uniform", G.uniform(px([0, 0, 0], 64)) && G.uniform(px([16, 20, 26], 64)), "");
   const drawn = px([90, 140, 200], 64); drawn.set([40, 60, 30, 255], 40 * 4);

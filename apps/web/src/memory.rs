@@ -363,7 +363,8 @@ fn look(world: &mut World, used: u64) {
             GuardStep::Shrink => "fewer world tiles kept, a shorter road ahead, smaller shadows",
             GuardStep::Least => "only the tiles around the rider and a few ahead",
             GuardStep::Bare => "no tiles ahead, no far plants, no ground detail",
-            GuardStep::Core => "only the rider's surroundings: neighbour tiles at the edge, one other rider in full",
+            GuardStep::Core =>
+                "only the rider's surroundings: neighbour tiles at the edge, one other rider in full",
             GuardStep::Over => "over its budget after every step",
         }
     );
@@ -932,7 +933,10 @@ mod tests {
         assert_eq!(guard_riders(GuardStep::Bare, riders), riders);
         let reach = MemoryMode::Minimal.near_reach_m();
         assert_eq!(MemoryGuard::reach(GuardStep::Bare, reach), reach);
-        assert_eq!(MemoryGuard::reach(GuardStep::Core, reach), Some(CORE_REACH_M));
+        assert_eq!(
+            MemoryGuard::reach(GuardStep::Core, reach),
+            Some(CORE_REACH_M)
+        );
         assert_eq!(MemoryGuard::reach(GuardStep::Shrink, None), None);
         let plants = MemoryMode::Minimal.plant_cap();
         assert!(MemoryGuard::plant_cap(GuardStep::Core, plants).near < plants.near);

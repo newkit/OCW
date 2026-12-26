@@ -963,7 +963,9 @@ pub fn app_with_settings(
     }
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
-    let budget = config.guard_mb.map(|m| memory::MemoryGuard::with_budget(m << 20));
+    let budget = config
+        .guard_mb
+        .map(|m| memory::MemoryGuard::with_budget(m << 20));
     if let Some(guard) = budget.or(memory::MemoryGuard::for_mode(memory)) {
         app.insert_resource(guard);
     }
