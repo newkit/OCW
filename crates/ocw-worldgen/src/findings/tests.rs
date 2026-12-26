@@ -98,9 +98,13 @@ fn every_check_has_its_class() {
     );
     assert_eq!(classify("side.corner").unwrap().invariant, "I13");
     assert_eq!(classify("seam.terrain").unwrap().invariant, "I16");
-    // Buildings on slopes (spec 4.8.11 (d)): a buried window or door
-    // fails the build.
-    for k in ["building.window_buried", "building.door_buried"] {
+    // Buildings on slopes (spec 4.8.11 (d)): a buried window or door and a
+    // plain base taller than a storey and the plinth fail the build.
+    for k in [
+        "building.window_buried",
+        "building.door_buried",
+        "building.base_over_storey",
+    ] {
         let w = classify(k).unwrap();
         assert_eq!((w.severity, w.gate), (Severity::Safety, Gate::Fail), "{k}");
     }

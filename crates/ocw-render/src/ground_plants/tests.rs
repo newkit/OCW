@@ -440,3 +440,27 @@ fn the_shader_copies_the_tree_shader_and_declares_what_it_calls() {
     }
     assert!(called > 5, "{called} calls");
 }
+
+/// The start compiles the pipelines of the simple bits and of the real
+/// plants (`warmup::SPECIMENS`): the specimens have their vertex layouts.
+#[test]
+fn the_warm_up_specimens_have_the_plants_layouts() {
+    let layout = |m: &Mesh| {
+        m.attributes()
+            .map(|(a, _)| (a.id, a.format))
+            .collect::<Vec<_>>()
+    };
+    let specimen = |name: &str| {
+        let s = crate::warmup::SPECIMENS.iter().find(|s| s.name == name);
+        layout(&crate::warmup::specimen_mesh(s.expect(name)))
+    };
+    let bits: Vec<Bit> = PAIRS
+        .iter()
+        .enumerate()
+        .map(|(i, (k, p))| bit(*k, *p, i as u32))
+        .collect();
+    let (simple, _) = crate::ground_detail::meshes(&bits, Vec3::ZERO, true);
+    assert_eq!(layout(&simple.mesh()), specimen("ground plants, simple"));
+    let real = real_mesh(&bits, Vec3::ZERO).mesh();
+    assert_eq!(layout(&real), specimen("ground plants"));
+}

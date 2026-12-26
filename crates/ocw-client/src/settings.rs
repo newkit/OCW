@@ -907,6 +907,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::NextStart,
         apply: Apply::Arg("random_start"),
     },
+    // Each rider's own, on every server (spec 2.2.1 *Off the roundabout*,
+    // Q2): the values are `ocw_world::network::ring::RingExit`'s ids.
+    SettingDef {
+        key: "ride.roundabout_exit",
+        kind: Kind::Choice(&["straight", "main_road", "first", "random"]),
+        default: "straight",
+        description: "Roundabout exit when you press nothing (free ride): straight (straight on: your road, else straight across), main_road (the biggest road up to 45 degrees beside straight on, your own road too if it turns off further), first (the first exit) or random (another exit each time); an exit you choose and a route come first",
+        scope: Scope::Live,
+        apply: Apply::Command("ride.roundabout_exit {}"),
+    },
     // Collisions (spec §14 Phase 12A, Q1 / Q3, 12D): the session's rules
     // (the host decides in shared rides) and an aid for manual steering.
     SettingDef {

@@ -33,6 +33,7 @@ pub use weather::{
 use ocw_core::RiderId;
 use ocw_sim::{Event, EventKind, EventPhase, EventSpec, RiderState, Standing, TurnChoice};
 use ocw_world::graph::{EdgeId, VertexId};
+use ocw_world::network::ring::RingExit;
 use ocw_world::{RoadNetwork, Segment, TurnReason};
 use prost::Message;
 
@@ -1727,6 +1728,36 @@ pub fn ride_restart_at(lat_deg: f64, lon_deg: f64) -> v1::ClientMessage {
     }))
 }
 
+/// The rider's setting for roundabouts (spec 2.2.1 *Off the roundabout*).
+pub fn roundabout_to_wire(exit: RingExit) -> i32 {
+    (match exit {
+        RingExit::Straight => v1::RoundaboutExit::Straight,
+        RingExit::MainRoad => v1::RoundaboutExit::MainRoad,
+        RingExit::First => v1::RoundaboutExit::First,
+        RingExit::Random => v1::RoundaboutExit::Random,
+    }) as i32
+}
+
+/// The setting as sent; absent or unknown: straight on.
+pub fn roundabout_from_wire(exit: i32) -> RingExit {
+    match v1::RoundaboutExit::try_from(exit) {
+        Ok(v1::RoundaboutExit::MainRoad) => RingExit::MainRoad,
+        Ok(v1::RoundaboutExit::First) => RingExit::First,
+        Ok(v1::RoundaboutExit::Random) => RingExit::Random,
+        Ok(v1::RoundaboutExit::Straight) | Err(_) => RingExit::Straight,
+    }
+}
+
+/// The setting changed during the ride: for roundabouts entered by path
+/// step `from_step` or a later one (only to servers whose
+/// `Welcome.roundabout_exits` is set).
+pub fn roundabout_choice(exit: RingExit, from_step: u64) -> v1::ClientMessage {
+    client_message(v1::client_message::Msg::Roundabout(v1::RoundaboutChoice {
+        exit: roundabout_to_wire(exit),
+        from_step,
+    }))
+}
+
 /// The world clock message for session time `t` (s).
 pub fn world_clock(
     c: &ocw_sky::WorldClock,
@@ -1824,6 +1855,26 @@ mod wire_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 2.2.1 *Off the roundabout*: the choices survive the wire; an
+    /// absent or unknown one is straight on.
+    #[test]
+    fn the_roundabout_exit_survives_the_wire() {
+        for exit in RingExit::ALL {
+            assert_eq!(roundabout_from_wire(roundabout_to_wire(exit)), exit);
+        }
+        assert_eq!(roundabout_from_wire(0), RingExit::Straight);
+        assert_eq!(roundabout_from_wire(99), RingExit::Straight);
+        assert_eq!(v1::Hello::default().roundabout_exit, 0);
+        let sent = encode(&roundabout_choice(RingExit::First, 12));
+        let Ok(v1::client_message::Msg::Roundabout(r)) = decode_client(&sent) else {
+            panic!("a roundabout choice");
+        };
+        assert_eq!(
+            (roundabout_from_wire(r.exit), r.from_step),
+            (RingExit::First, 12)
+        );
+    }
     use v1::client_message::Msg;
 
     /// A route sent as an edge list (spec 2.7 Q2 (a)) arrives as the same

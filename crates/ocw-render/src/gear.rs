@@ -397,6 +397,27 @@ pub struct GearExtension {
     pub normal: Option<Handle<Image>>,
 }
 
+impl GearExtension {
+    /// A plain part without a kit or textures (the pipeline warm-up's
+    /// specimens).
+    pub fn plain() -> Self {
+        Self {
+            look: GearLook {
+                mode: Vec4::ZERO,
+                params: Vec4::ZERO,
+                base: Vec4::ONE,
+                first: Vec4::ONE,
+                second: Vec4::ONE,
+                third: Vec4::ONE,
+                layers: DEFAULT_LAYERS,
+                name: UVec4::ZERO,
+            },
+            albedo: None,
+            normal: None,
+        }
+    }
+}
+
 impl From<&GearExtension> for GearLook {
     fn from(e: &GearExtension) -> Self {
         e.look

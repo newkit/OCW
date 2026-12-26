@@ -191,6 +191,7 @@ footer { padding: 0 16px 24px; font-size: 12px; color: var(--muted); }
 <section class="panel" id="checks" style="display:none"></section>
 <section class="panel" id="build-times" style="display:none"></section>
 <section class="panel" id="mergeq" style="display:none"></section>
+<section class="panel" id="githubci" style="display:none"></section>
 <section class="panel" id="worldq" style="display:none"></section>
 <footer>View of the machines in config/machines.toml (deploy servers apart: health only, never builds, tests or cleanups), polled over SSH every 5 s (also machines disabled for building: read-only probes); on the machines it only changes the janitor's cleanup (stale checkouts' target/, checkouts idle for 30 days, leftovers and temp folders: once a day and when a disk fills up). Enabled/Disabled, the build slots and the agents allowed on the coordinator (with the token) go to config/build-machines.toml, which scripts/remote.sh and scripts/agent-slots.sh read. Open questions: from SPECIFICATION.md of the main checkout. The coordinator card reads this machine's /proc (process names and RSS, never command lines); its samples go to test-output/build-log/DAY/deb.jsonl. Batteries (laptops, a Meta Quest on Link): read-only probes every 2 min, the headset's level from the Meta runtime's device cache and service log. Claude tasks: agents.jsonl, the task files' mtime and size (never their content) and git. JSON: <a href="api/status">/api/status</a></footer>
 <script>
@@ -838,6 +839,29 @@ function renderMergeQueue(q) {
   if (q.error) html += `<div class="cmd">${esc(q.error)}</div>`;
   el.innerHTML = html;
 }
+// GitHub's CI result of main (spec 11.2 *GitHub's CI is watched*): per
+// workflow green / red, since when it fails and the failing jobs' first error.
+function renderGithubCi(g) {
+  const el = $("githubci");
+  if (!g) { el.style.display = "none"; return; }
+  el.style.display = "";
+  const at = (t) => t ? esc(new Date(t).toLocaleString()) : "–";
+  const run = (w, txt) => /^https:\/\/github\.com\//.test(w.url || "") ? `<a href="${esc(w.url)}" target="_blank" rel="noopener">${txt}</a>` : txt;
+  const word = { pass: ["ok", "passed"], fail: ["bad", "failed"] };
+  let html = `<h2>GitHub CI <span class="badge ${g.level === "none" ? "" : esc(g.level)}">${g.level === "ok" ? "passed" : g.level === "bad" ? "failed" : "unknown"}</span>` +
+    `<span class="muted" style="font-size:12px;font-weight:400">main, asked every ${Math.round(g.every_s / 60)} min (scripts/ci-status.sh) · last answer ${at(g.answered_at)}</span></h2>`;
+  for (const w of g.workflows) {
+    const [cls, label] = word[w.state] || ["", "no result"];
+    html += `<div><span class="badge ${cls}">${label}</span> <b>${esc(w.name)}</b>` +
+      (w.number ? ` ${run(w, "run " + esc(w.number))} · ${esc(w.sha)} · ${at(w.time)}` : "") +
+      (w.state === "fail" ? ` · failing since ${w.since_known ? "" : "at least "}${at(w.since)} (${esc(w.since_sha)}), ${esc(w.failed_runs)} run${w.failed_runs === 1 ? "" : "s"}` : "") +
+      (w.newer ? ` <span class="muted">· ${esc(w.newer.sha)} ${w.newer.status === "in_progress" ? "running" : "waiting"}</span>` : "") + `</div>`;
+    if (w.state === "fail") for (const j of w.jobs) html += `<div class="cmd">${esc(j.job)}${j.step ? " · " + esc(j.step) : ""}${j.error ? ": " + esc(j.error) : ""}</div>`;
+  }
+  if (!g.workflows.length && !g.error) html += `<div class="empty">not asked yet</div>`;
+  if (g.error) html += `<div class="cmd">could not ask GitHub: ${esc(g.error)}</div>`;
+  el.innerHTML = html;
+}
 // The worlds' findings and quality levels (spec 4.8.10 W1, Q4 (a)):
 // per world the share of the road length free of quality findings against
 // its quality_min, the safety findings, the level per class, a per-tile map
@@ -1164,6 +1188,7 @@ function render(st) {
   renderChecks(st.checks);
   renderBuildTimes(st.build_times);
   renderMergeQueue(st.merge_queue);
+  renderGithubCi(st.github_ci);
   renderWorldQuality(st.world_quality);
   renderDeploy(st.deploy_servers, now);
   if (restarting && st.started_at && st.started_at !== restarting) restarting = 0;

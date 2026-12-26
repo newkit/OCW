@@ -596,6 +596,40 @@ class WasmSimd(unittest.TestCase):
             self.assertTrue(site.built_with_simd(d))
 
 
+class MeasureWebStart(unittest.TestCase):
+    """scripts/measure-web-start.py (spec 14I *The start on a standalone
+    headset*): the numbers it reads from the page's log."""
+
+    def test_the_summary_of_a_start(self):
+        mw = load("measure_web_start", "measure-web-start.py")
+        lines = [
+            (2.9, "ocw-web: module started in 2601 ms"),
+            (9.4, "INFO switches.rs:680 pipeline 5 ok in 500 ms: ground, 25 more queued"),
+            (33.3, "INFO grid zone 32N: 143 blocks, 8199 tiles"),
+            (33.5, "INFO world load: 49 first tiles asked for"),
+            (66.4, "INFO world load: first tiles here (49 tiles)"),
+            (66.6, "INFO rider joined rider = #6"),
+            (66.9, "INFO joined the local server rider = #6"),
+            (92.9, "INFO start cover off after 66.58 s (settled)"),
+            (95.0, "INFO switches.rs:680 pipeline 6 ok in 250 ms: road, 0 more queued"),
+            (96.0, "WARN allocator.rs:434 Mesh 823 contains no vertices."),
+        ]
+        s = mw.summary(lines, [[66.0, 4.4], [2.9, 6.2], [70.0, 0.3], [93.0, 0.2], [99.0, 0.5]])
+        self.assertEqual(s["times"], {"module": 2.9, "blocks": 33.3, "tiles_asked": 33.5,
+                                      "tiles_here": 66.4, "joined": 66.9, "cover_off": 92.9})
+        self.assertEqual((s["longest_gap_s"], s["gaps_over_1s"]), (6.2, 2))
+        self.assertEqual(s["ride_gaps"], [[99.0, 0.5], [93.0, 0.2]])
+        self.assertEqual((s["pipelines"], s["pipelines_s"], s["pipelines_after_cover"]), (2, 0.8, 1))
+        self.assertEqual(s["empty_meshes"], 1)
+
+    def test_its_marks_are_the_apps_own_lines(self):
+        mw = load("measure_web_start", "measure-web-start.py")
+        said = "".join(p.read_text(encoding="utf-8") for d in ("apps/web", "crates/ocw-ui/src")
+                       for p in (Path(HERE).parent / d).rglob("*") if p.suffix in (".rs", ".js", ".html"))
+        for mark in mw.MARKS.values():
+            self.assertIn(mark, said)
+
+
 class PreviewBuildId(unittest.TestCase):
     """The page log's "page build:" line needs config.json's build: the
     Makefile passes a build id (fix-site-build-id)."""
@@ -735,10 +769,14 @@ class PreviewXrSite(unittest.TestCase):
             self.assertIn("WebXR at xr/", said)
             a, b = self.files(plain), self.files(with_xr)
             # The normal preview: the same files with the same bytes (site.txt
-            # lists the xr/ files too).
+            # lists the xr/ files too, config.json names the VR page).
             for k, v in a.items():
-                if k != "site.txt":
+                if k not in ("site.txt", "config.json"):
                     self.assertEqual(b[k], v, k)
+            plain_config, main_config = json.loads(a["config.json"]), json.loads(b["config.json"])
+            self.assertNotIn("vr", plain_config, "no VR version, no VR box")
+            self.assertEqual(main_config.pop("vr"), "xr/")
+            self.assertEqual(main_config, plain_config)
             xr = {k for k in b if k.startswith("xr/")}
             self.assertEqual(set(b) - set(a), xr)
             self.assertIn("xr/ocw_web_webxr_bg.wasm", xr)
@@ -751,6 +789,14 @@ class PreviewXrSite(unittest.TestCase):
             self.assertTrue(config["build"].endswith("WebXR"), config["build"])
             self.assertEqual(config["worlds"], "../worlds/")
             self.assertEqual(config["channel"], "preview")
+            # The start page's VR box opens every ride there: the same
+            # server and voice, the site's SDK, the way back.
+            for k in ("server", "voice", "signin"):
+                self.assertEqual(config[k], main_config[k], k)
+            self.assertEqual(config["home"], "../")
+            self.assertEqual(config["voice_sdk"], "../livekit-client.umd.js")
+            self.assertIn("livekit-client.umd.js", b)
+            self.assertNotIn("vr", config)
             self.assertTrue(config["start"])
             self.assertTrue(all(r["query"].endswith("&xr=1") for r in config["start"]))
             self.assertIn("world=liechtenstein&route=vaduz-loop&xr=1", [r["query"] for r in config["start"]])
@@ -769,6 +815,7 @@ class PreviewXrSite(unittest.TestCase):
             self.release(os.path.join(root, "rel"))
             out, said = self.run_site(root, "--xr-build", os.path.join(root, "xr"))
             self.assertIn("no /xr/", said)
+            self.assertNotIn("vr", json.loads(Path(out, "config.json").read_text()))
             self.assertFalse(os.path.exists(os.path.join(out, "xr")))
 
     def test_the_size_limit_counts_xr(self):
@@ -782,6 +829,23 @@ class PreviewXrSite(unittest.TestCase):
                                 "--xr-build", os.path.join(root, "xr")], capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("GitHub Pages: 1 GB", r.stderr)
+
+
+class VrSiteWithTheServer(unittest.TestCase):
+    """The VR page rides on the public server like the normal page (its VR
+    box sends Ride together there); without a server neither does."""
+
+    def test_the_vr_page_names_the_same_server(self):
+        x = PreviewXrSite()
+        with tempfile.TemporaryDirectory() as root:
+            build = os.path.join(root, "xr")
+            x.build(build, ["index.html", "ocw_web_webxr.js", "ocw_web_webxr_bg.wasm"])
+            for server, want in (({"id": "w"}, site.PUBLIC_SERVER["join"]), (None, "")):
+                out = os.path.join(root, "site" + str(bool(server)))
+                self.assertGreater(site.xr_site(build, [], out, "abc 2026-12-26", None, server), 0)
+                cfg = json.loads(Path(out, "xr", "config.json").read_text())
+                self.assertEqual(cfg["server"], want)
+                self.assertEqual(cfg["voice"], site.PUBLIC_SERVER["voice"] if server else "")
 
 
 class PreviewWorldsIndex(unittest.TestCase):

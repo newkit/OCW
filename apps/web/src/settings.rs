@@ -15,6 +15,7 @@ use ocw_client::settings::Value;
 use ocw_render::console::ConsoleState;
 use ocw_ui::Platform;
 pub use ocw_ui::settings::{TextStore, UserSettings as WebSettings};
+use ocw_world::network::ring::RingExit;
 
 use crate::session::SessionConfig;
 
@@ -117,7 +118,7 @@ pub fn default_store() -> Option<Box<dyn TextStore>> {
 
 /// The settings read at the start, where the page's query does not give
 /// the option (`query_keys`: the keys it has): bots, the virtual power,
-/// recording the ride, autodrive.
+/// recording the ride, autodrive, the exit of a roundabout.
 pub fn apply_to_config(settings: &WebSettings, config: &mut SessionConfig, query_keys: &[&str]) {
     let given = |k: &str| query_keys.contains(&k);
     if !given("bots")
@@ -138,6 +139,8 @@ pub fn apply_to_config(settings: &WebSettings, config: &mut SessionConfig, query
         config.power_w = w as f64;
     }
     config.autodrive = settings.on("controls.autodrive");
+    config.roundabout_exit =
+        RingExit::from_id(&settings.value("ride.roundabout_exit").to_string()).unwrap_or_default();
 }
 
 /// The keys of a page query (`?a=1&b` → a, b).
@@ -275,6 +278,10 @@ mod tests {
         assert_eq!((c.bots, c.power_w), (2, 150.0));
         // Every ride records (spec 3.2.4a: no `ride.record` any more).
         assert!(c.record && !c.autodrive);
+        assert_eq!(c.roundabout_exit, RingExit::Straight);
+        ws.settings.set("ride.roundabout_exit", "first").unwrap();
+        apply_to_config(&ws, &mut c, &[]);
+        assert_eq!(c.roundabout_exit, RingExit::First);
         // The query wins.
         let mut c = SessionConfig {
             bots: 7,

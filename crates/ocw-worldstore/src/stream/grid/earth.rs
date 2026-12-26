@@ -321,7 +321,9 @@ pub(super) fn earth_root_routes(
 }
 
 /// [`earth_root_routes`] of a root kept on this device (its signature was
-/// checked when it was kept, its SHA-256 by the caller).
+/// checked when it was kept, its SHA-256 by the caller). Native only like its
+/// caller, `stream::file` (the browser keeps no roots on a disk).
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::stream) fn kept_earth_routes(
     bytes: &[u8],
     start: Option<(f64, f64)>,

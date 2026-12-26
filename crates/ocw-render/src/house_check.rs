@@ -1,36 +1,93 @@
 //! The world check of the houses on slopes (spec 4.8.11 (d)): the openings
 //! of a package's buildings as both apps draw them, against the drawn
-//! ground ([`crate::house_site::count_buried`]).
+//! ground ([`crate::house_site::count_buried`]), and the plain bases
+//! taller than a storey and the plinth (`building.base_over_storey`).
 
 use crate::house_site::{BuriedCount, count_buried};
 
-/// The buried openings of one package tile as both apps draw its houses
-/// (`sited`: on their sites, spec 4.8.11; else as before).
-pub fn tile_buried(
+/// How the houses are drawn for a measure: as both apps draw them, or as
+/// an earlier rule did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HouseDrawing {
+    /// Before spec 4.8.11 (`OCW_HOUSE_SITES=0`).
+    Before,
+    /// On their sites with one base up to the ground floor
+    /// (`OCW_HOUSE_BASE_PER_SIDE=0`).
+    OneBase,
+    /// As drawn: the base per side.
+    PerSide,
+}
+
+/// What a tile's houses are drawn from: its buildings, their looks and
+/// sites, and the drawn ground.
+pub fn with_tile_houses<R>(
     pkg: &ocw_world::WorldPackage,
     key: ocw_world::package::TileKey,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
-    sited: bool,
-) -> BuriedCount {
-    let mut out = BuriedCount::default();
-    let (Some(tile), Some(bs)) = (
-        pkg.tiles.get(&key),
-        pkg.buildings.as_ref().and_then(|b| b.get(&key)),
-    ) else {
-        return out;
-    };
+    drawing: HouseDrawing,
+    f: impl FnOnce(
+        &[ocw_world::buildings::Building],
+        &crate::houses::TileSpecs,
+        &crate::package::TileGround,
+    ) -> R,
+) -> Option<R> {
+    let tile = pkg.tiles.get(&key)?;
+    let bs = pkg.buildings.as_ref()?.get(&key)?;
     if bs.is_empty() {
-        return out;
+        return None;
     }
     let terrain = crate::package::drawn_terrain(pkg, key, tile, None, junctions);
     let ground = crate::package::TileGround::new(pkg, key, Some(&terrain));
     let roofs: Vec<_> = (0..bs.len()).map(|i| pkg.look.roof(key, i)).collect();
     let look = crate::house_style::HouseLook::default();
-    let specs = if sited {
-        crate::package::tile_house_specs(pkg, key, bs, &roofs, &look, &ground)
-    } else {
+    let mut specs = if drawing == HouseDrawing::Before {
         crate::houses::house_specs(pkg, bs, &roofs, &look)
+    } else {
+        crate::package::tile_house_specs(pkg, key, bs, &roofs, &look, &ground)
     };
+    for h in specs
+        .specs
+        .iter_mut()
+        .chain(specs.parts.iter_mut().flatten())
+    {
+        h.footing.per_side = drawing == HouseDrawing::PerSide;
+    }
+    Some(f(bs, &specs, &ground))
+}
+
+/// Triangles of a tile's houses in their near, mid and far level.
+pub fn tile_triangles(
+    pkg: &ocw_world::WorldPackage,
+    key: ocw_world::package::TileKey,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    drawing: HouseDrawing,
+) -> [usize; 3] {
+    with_tile_houses(pkg, key, junctions, drawing, |bs, specs, _| {
+        crate::houses::tile_houses(bs, specs, [0.0; 2], pkg.tile_size_m).triangles()
+    })
+    .unwrap_or_default()
+}
+
+/// The buried openings and the too tall bases of one package tile, its
+/// houses drawn as `drawing`.
+pub fn tile_buried(
+    pkg: &ocw_world::WorldPackage,
+    key: ocw_world::package::TileKey,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    drawing: HouseDrawing,
+) -> BuriedCount {
+    with_tile_houses(pkg, key, junctions, drawing, |bs, specs, ground| {
+        count_tile(bs, specs, ground)
+    })
+    .unwrap_or_default()
+}
+
+fn count_tile(
+    bs: &[ocw_world::buildings::Building],
+    specs: &crate::houses::TileSpecs,
+    ground: &crate::package::TileGround,
+) -> BuriedCount {
+    let mut out = BuriedCount::default();
     let height = |x: f32, z: f32| ground.height(f64::from(x), f64::from(z)).map(|h| h as f32);
     let windows = &crate::house_style::STYLES.windows;
     for (j, b) in bs.iter().enumerate() {
@@ -63,11 +120,12 @@ pub fn tile_buried(
 }
 
 /// The world check (spec 4.8.11 (d)): the openings of every building of
-/// `pkg` (or of `tiles`) and those under the drawn ground, on all cores.
+/// `pkg` (or of `tiles`) and those under the drawn ground, and the plain
+/// bases taller than a storey and the plinth, on all cores.
 pub fn measure_package(
     pkg: &ocw_world::WorldPackage,
     tiles: Option<&std::collections::BTreeSet<ocw_world::package::TileKey>>,
-    sited: bool,
+    drawing: HouseDrawing,
 ) -> BuriedCount {
     let keys: Vec<ocw_world::package::TileKey> = pkg
         .buildings
@@ -93,7 +151,7 @@ pub fn measure_package(
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(k) = keys.get(i) else { break };
-                        c.add(&tile_buried(pkg, *k, junctions.as_ref(), sited));
+                        c.add(&tile_buried(pkg, *k, junctions.as_ref(), drawing));
                     }
                     c
                 })
@@ -109,5 +167,7 @@ pub fn measure_package(
     }
     out.places
         .sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])));
+    out.base_places
+        .sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0[0].total_cmp(&b.0[0])));
     out
 }

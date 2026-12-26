@@ -102,6 +102,7 @@ ocw-desktop = [
     "scripts/kiosk.env",
     "scripts/ocw-kiosk.sh",
     "scripts/deploy-test.sh",
+    "scripts/build-web.sh",
 ]
 ocw-studio = [
     "artwork/logos/**",

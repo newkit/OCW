@@ -223,7 +223,10 @@ pub fn plants(pkg: &WorldPackage, r: &mut ocw_worldgen::lint::LintReport) {
     }
     for v in rep.violations {
         r.found.push(ocw_worldgen::lint::Found {
-            key: "plants.on_road".into(),
+            key: match v.conflict.surface {
+                ocw_world::road_clear::OnSurface::Tunnel(_) => "plants.in_tunnel".into(),
+                _ => "plants.on_road".into(),
+            },
             amount: 1.0,
             case: ocw_worldgen::lint::Case {
                 value: v.conflict.by_m,

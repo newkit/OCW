@@ -32,7 +32,8 @@ pub fn plants_came(mut world: DeferredWorld, _: HookContext) {
     }
 }
 
-/// The `on_add` hook of `ground_detail::LazyGround`.
+/// The `on_add` hook of `ground_detail::LazyGround` and of a tile's list
+/// of chunks (`ground_detail::GroundChunks`).
 pub fn ground_came(mut world: DeferredWorld, _: HookContext) {
     if let Some(mut c) = world.get_resource_mut::<ChunksCome>() {
         c.ground += 1;

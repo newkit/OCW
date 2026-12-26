@@ -1409,6 +1409,9 @@ pub struct CommandRun {
     pub panic: Option<String>,
     /// Not run without arguments: why.
     pub skipped: Option<&'static str>,
+    /// Without arguments it only says which it needs: its code did not run
+    /// (a walk with arguments has to).
+    pub needs_args: bool,
 }
 
 /// The message of a caught panic.
@@ -1465,13 +1468,18 @@ pub fn console_walk(make: &dyn Fn() -> App, skip: &[(&str, &'static str)]) -> Ve
             continue;
         }
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&mut app, &name, Permission::Admin);
+            let said = run(&mut app, &name, Permission::Admin);
             app.update();
             app.update();
+            said.iter()
+                .any(|l| l.contains("required") || l.contains("requires a subcommand"))
         }));
-        if let Err(e) = ran {
-            r.panic = Some(panic_text(e));
-            app = make();
+        match ran {
+            Ok(needs) => r.needs_args = needs,
+            Err(e) => {
+                r.panic = Some(panic_text(e));
+                app = make();
+            }
         }
         out.push(r);
     }
