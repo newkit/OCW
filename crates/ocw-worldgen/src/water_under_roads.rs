@@ -131,10 +131,16 @@ pub fn lower_water_under_roads(pkg: &mut WorldPackage, roads: &[[f64; 3]]) -> Le
         set(v, Some(new));
     }
     for (v, over) in gone {
-        stats.left_out.push(([v.0 as f64 * sp, v.1 as f64 * sp], over));
+        stats
+            .left_out
+            .push(([v.0 as f64 * sp, v.1 as f64 * sp], over));
         set(v, None);
     }
-    (stats.left_out).sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])).then(a.0[1].total_cmp(&b.0[1])));
+    (stats.left_out).sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then(a.0[0].total_cmp(&b.0[0]))
+            .then(a.0[1].total_cmp(&b.0[1]))
+    });
     stats
 }
 

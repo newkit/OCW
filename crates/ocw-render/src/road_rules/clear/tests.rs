@@ -474,9 +474,7 @@ fn the_ground_is_settled_on_a_tunnels_floor_but_not_over_it() {
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5);
         // What is left where it is does not lie on the road as drawn.
-        let on_road = |f: &RuleFinding| {
-            f.key == TERRAIN && (f.at[0] - x).hypot(f.at[2] - z) < 2.0
-        };
+        let on_road = |f: &RuleFinding| f.key == TERRAIN && (f.at[0] - x).hypot(f.at[2] - z) < 2.0;
         let lies = measure_clear(&pkg, None).findings.iter().any(on_road);
         assert!(buried || !lies, "{kind:?} {up}");
         buried

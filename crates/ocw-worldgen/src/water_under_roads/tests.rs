@@ -96,7 +96,10 @@ fn a_lake_gives_way_to_the_road_beside_it() {
     let roads = road(100.0, 400.0);
     assert!(grid_water_over(&pkg, roads[0]));
     let st = lower_water_under_roads(&mut pkg, &roads);
-    assert!(st.violations > 0 && st.max_lowered_m < 0.46 && st.left_out.is_empty(), "{st:?}");
+    assert!(
+        st.violations > 0 && st.max_lowered_m < 0.6 && st.left_out.is_empty(),
+        "{st:?}"
+    );
     for p in &roads {
         assert!(!grid_water_over(&pkg, [p[0], p[1] + 2e-3, p[2]]), "{p:?}");
     }

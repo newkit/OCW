@@ -215,7 +215,10 @@ fn a_hairpins_bank_over_its_lower_leg_is_the_roads_dress() {
     let r = measure_clear(&pkg, None);
     // Over the lower leg in the middle, higher than the passages look.
     let bank = |f: &&RuleFinding| {
-        let up = f.note.split_once(" from ").and_then(|n| n.1.split_once(" m "));
+        let up = f
+            .note
+            .split_once(" from ")
+            .and_then(|n| n.1.split_once(" m "));
         f.key == DRESS
             && (f.at[0] - 500.0).hypot(f.at[2] - 500.0) < 6.0
             && up.is_some_and(|u| u.0.parse::<f64>().is_ok_and(|u| (2.5..3.0).contains(&u)))
@@ -281,11 +284,7 @@ fn zigzag(v: i64) -> u64 {
 }
 
 /// An OSM extract of the roads of `pkg` and a stream, uncompressed.
-fn extract(
-    pkg: &WorldPackage,
-    stream: &[[f64; 2]],
-    proj: &ocw_world::geo::Projection,
-) -> Vec<u8> {
+fn extract(pkg: &WorldPackage, stream: &[[f64; 2]], proj: &ocw_world::geo::Projection) -> Vec<u8> {
     let g = pkg.graph.as_deref().expect("roads");
     let mut strings: Vec<String> = vec![String::new()];
     let mut id = |s: String| {
@@ -298,7 +297,11 @@ fn extract(
     let mut node = |nid: u64, p: [f64; 2]| {
         let (lat, lon) = proj.unproject(p);
         let deg = |v: f64| zigzag((v * 1e7).round() as i64);
-        let n = [number(1, zigzag(nid as i64)), number(8, deg(lat)), number(9, deg(lon))];
+        let n = [
+            number(1, zigzag(nid as i64)),
+            number(8, deg(lat)),
+            number(9, deg(lon)),
+        ];
         nodes.extend(field(1, &n.concat()));
     };
     for (i, v) in g.vertices.iter().enumerate() {
@@ -340,7 +343,10 @@ fn extract(
         ];
         ways.extend(field(3, &w.concat()));
     }
-    let table: Vec<u8> = strings.iter().flat_map(|s| field(1, s.as_bytes())).collect();
+    let table: Vec<u8> = strings
+        .iter()
+        .flat_map(|s| field(1, s.as_bytes()))
+        .collect();
     let block = [field(1, &table), field(2, &nodes), field(2, &ways)].concat();
     let header = [field(4, b"OsmSchema-V0.6"), field(4, b"DenseNodes")].concat();
     let blob = |kind: &[u8], payload: &[u8]| {
@@ -377,11 +383,15 @@ fn a_built_package_has_no_ground_and_no_water_on_its_roads() {
     let dir = tempfile::tempdir().expect("a folder");
     let at = |name: &str| dir.path().join(name);
     let cut = cut_out(SQUARE);
-    let stream = [[560.0, 440.0], [550.0, 480.0], [545.0, 520.0], [540.0, 560.0]];
+    let stream = [
+        [560.0, 440.0],
+        [550.0, 480.0],
+        [545.0, 520.0],
+        [540.0, 560.0],
+    ];
     let origin = (47.5, 9.5);
-    let proj = ocw_world::geo::Projection::Local(ocw_world::geo::LocalProjection::new(
-        origin.0, origin.1,
-    ));
+    let proj =
+        ocw_world::geo::Projection::Local(ocw_world::geo::LocalProjection::new(origin.0, origin.1));
     std::fs::write(at("a.osm.pbf"), extract(&cut, &stream, &proj)).expect("written");
     // A slope of 7 in 10, every 3 seconds.
     let slope: Vec<u8> = (0..1201 * 1201)

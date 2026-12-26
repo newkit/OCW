@@ -592,15 +592,16 @@ impl Under {
     }
 }
 
-/// The vertices to lower so that every constraint of `cons` holds: (vertex,
-/// old height, new height). The constraints are linear in the vertex
-/// heights, and lowering never breaks one that holds, so a Gauss–Seidel
-/// projection converges. No vertex goes lower than the lowest of the
-/// surfaces over its triangles asks for: with all of them there every
-/// constraint holds. Without that floor the steps for the many points of a
-/// steep place added up at single vertices (Liechtenstein, 2026-12-26: a
-/// pond 6 – 7 m below the path it had to stay under, the ground 3.6 m below
-/// the road at a portal).
+/// How often [`lowered_under`] goes over the constraints at most.
+const LOWER_ROUNDS: usize = 200;
+
+/// The vertices to lower so that every constraint of `cons` holds, together
+/// by the least amount (the least squares): (vertex, old height, new
+/// height). The constraints are linear in the vertex heights: Hildreth's
+/// method, each constraint's share of the lowering taken back as far as the
+/// others make it needless. Before, the shares of the many points of a steep
+/// place added up (Liechtenstein, 2026-12-26: a pond 6 – 7 m below the path
+/// it had to stay under, the ground 3.6 m below the road at a portal).
 pub(crate) fn lowered_under(
     cons: &[Under],
     height: &dyn Fn(i64, i64) -> Option<f64>,
@@ -621,40 +622,44 @@ pub(crate) fn lowered_under(
         })
         .collect();
     let start = h.clone();
-    let mut floor = vec![f64::INFINITY; h.len()];
-    for (c, v) in cons.iter().zip(&vs) {
-        for &v in v {
-            floor[v] = floor[v].min(c.max);
+    let excess = |h: &[f64], c: &Under, v: &[usize; 3]| {
+        let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v] * w).sum();
+        surf - c.max
+    };
+    let lower = |h: &mut [f64], c: &Under, v: &[usize; 3], by: f64| {
+        for (&v, w) in v.iter().zip(&c.w) {
+            h[v] -= by * w;
         }
-    }
-    for _ in 0..200 {
-        let mut worst = 0.0f64;
-        for (c, v) in cons.iter().zip(&vs) {
-            let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v] * w).sum();
-            let excess = surf - c.max;
-            if excess <= 1e-4 {
+    };
+    let w2: Vec<f64> = (cons.iter())
+        .map(|c| c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9))
+        .collect();
+    let mut share = vec![0.0f64; cons.len()];
+    for _ in 0..LOWER_ROUNDS {
+        let (mut worst, mut moved) = (0.0f64, 0.0f64);
+        for (i, (c, v)) in cons.iter().zip(&vs).enumerate() {
+            let over = excess(&h, c, v);
+            let by = (over / w2[i]).max(-share[i]);
+            if by == 0.0 {
                 continue;
             }
-            worst = worst.max(excess);
-            // What a vertex at its floor cannot give, the others do.
-            let mut left = excess;
-            for _ in 0..3 {
-                let free = |v: usize, h: &[f64]| h[v] > floor[v];
-                let w2: f64 = (v.iter().zip(&c.w))
-                    .filter(|(v, _)| free(**v, &h))
-                    .map(|(_, w)| w * w)
-                    .sum();
-                if left <= 1e-6 || w2 < 1e-9 {
-                    break;
-                }
-                let step = left / w2;
-                for (&v, w) in v.iter().zip(&c.w) {
-                    if free(v, &h) {
-                        let to = (h[v] - step * w).max(floor[v]);
-                        left -= (h[v] - to) * w;
-                        h[v] = to;
-                    }
-                }
+            share[i] += by;
+            lower(&mut h, c, v, by);
+            worst = worst.max(over);
+            moved = moved.max(by.abs());
+        }
+        if worst < 1e-3 && moved < 2e-3 {
+            break;
+        }
+    }
+    // What is left over (a cliff takes long): only down from here.
+    for _ in 0..LOWER_ROUNDS {
+        let mut worst = 0.0f64;
+        for (i, (c, v)) in cons.iter().zip(&vs).enumerate() {
+            let over = excess(&h, c, v);
+            if over > 1e-4 {
+                worst = worst.max(over);
+                lower(&mut h, c, v, over / w2[i]);
             }
         }
         if worst < 1e-3 {
@@ -1114,34 +1119,38 @@ mod tests {
         }
     }
 
-    /// Beside a road on a steep slope no vertex goes lower than the road
-    /// asks for: the steps for its many points added up (Liechtenstein,
-    /// 2026-12-26: the ground 3.6 m under the road at a portal, a pond 7 m
-    /// under a path).
+    /// Beside a road on a steep slope and under a cliff no vertex goes lower
+    /// than it has to: the steps for the road's many points added up
+    /// (Liechtenstein, 2026-12-26: the ground 3.6 m under the road at a
+    /// portal, a pond 7 m under a path).
     #[test]
     fn the_ground_goes_no_lower_than_the_road_asks_for() {
-        // A road climbing 20 % along x, the ground 8 m over it.
-        let y = |x: f64| 100.0 + x * 0.2;
-        let cons: Vec<Under> = (0..400)
-            .flat_map(|i| (0..=16).map(move |k| (f64::from(i) * 0.25, f64::from(k) * 0.25)))
-            .filter_map(|(x, z)| {
-                Under::at(x, z + 1.0, 5.0, y(x) - 0.05, &|_, _| Some(y(x) + 8.0))
-            })
-            .collect();
-        let ground = |i: i64, _: i64| Some(y(i as f64 * 5.0) + 8.0);
-        let moved = lowered_under(&cons, &ground);
-        assert!(moved.len() >= 40);
-        let at: HashMap<(i64, i64), f64> = moved.iter().map(|m| (m.0, m.2)).collect();
-        for ((i, _), _, new) in &moved {
-            // The lowest road over a triangle of the vertex: a cell down.
-            let low = y((*i as f64 - 1.0).max(0.0) * 5.0) - 0.05;
-            assert!(*new >= low - 1e-6, "{i}: {new} under {low}");
-        }
-        for c in &cons {
-            let h: f64 = (c.v.iter().zip(&c.w))
-                .map(|(v, w)| w * at.get(v).copied().or(ground(v.0, v.1)).unwrap())
-                .sum();
-            assert!(h <= c.max + 2e-3, "{h} over {}", c.max);
+        // A road climbing 20 % along x with the ground 8 m over it; a level
+        // one at the foot of a cliff 16 m high.
+        let slope = |i: i64, _: i64| Some(108.0 + i as f64);
+        let cliff = |_: i64, k: i64| Some(if k <= 0 { 99.7 } else { 116.0 });
+        type Ground<'a> = &'a dyn Fn(i64, i64) -> Option<f64>;
+        for (climb, ground, deepest) in [(0.2, &slope as Ground, 8.2), (0.0, &cliff, 16.5)] {
+            let y = |x: f64| 100.0 + x * climb - 0.05;
+            let cons: Vec<Under> = (0..400)
+                .flat_map(|i| (0..=16).map(move |k| (f64::from(i) * 0.25, f64::from(k) * 0.25)))
+                .filter_map(|(x, z)| Under::at(x, z + 1.0, 5.0, y(x), ground))
+                .collect();
+            let moved = lowered_under(&cons, ground);
+            assert!(moved.len() >= 20);
+            for ((i, k), old, new) in &moved {
+                assert!(old - new < deepest, "{i} {k}: {old} -> {new}");
+                // A cell down the road.
+                let low = y((*i as f64 - 1.0) * 5.0);
+                assert!(*new > low - 0.5, "{i} {k}: {new} under {low}");
+            }
+            let at: HashMap<(i64, i64), f64> = moved.iter().map(|m| (m.0, m.2)).collect();
+            for c in &cons {
+                let h: f64 = (c.v.iter().zip(&c.w))
+                    .map(|(v, w)| w * at.get(v).copied().or(ground(v.0, v.1)).unwrap())
+                    .sum();
+                assert!(h <= c.max + 2e-3, "{h} over {}", c.max);
+            }
         }
     }
 

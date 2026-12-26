@@ -33,7 +33,8 @@ pub fn points(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> V
 /// cut away or the hill over the roof.
 pub fn buried(pkg: &WorldPackage, under_m: f64) -> Vec<[f64; 3]> {
     let l = swept(pkg, &|key, pj| {
-        let mut cuts = super::clear::Cuts::of_tunnels(pkg, pj.map_or(&[], |j| j.passages.edges(key)));
+        let mut cuts =
+            super::clear::Cuts::of_tunnels(pkg, pj.map_or(&[], |j| j.passages.edges(key)));
         Box::new(move |p, roof| {
             let Some(h) = pkg.surface_height(p[0], p[2]) else {
                 return false;
