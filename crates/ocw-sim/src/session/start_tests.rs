@@ -191,3 +191,31 @@ fn a_restart_on_a_route_goes_back_to_its_start() {
     assert!((st.distance - start).abs() < 1e-9, "{st:?}");
     assert_eq!(st.speed, 0.0);
 }
+
+/// The rider's setting for roundabouts (spec 2.2.1 *Off the roundabout*)
+/// is on every path they get: at the join, after a restart, a teleport and
+/// a U-turn in wild mode; bots and unknown riders have none of their own.
+#[test]
+fn every_new_path_keeps_the_choice_for_roundabouts() {
+    let mut s = free_session();
+    let me = s.add_rider_choosing("Ada Rider", RiderProfile::default(), RingExit::Random, 11);
+    let rule = RingRule::of_rider(RingExit::Random, 11, me.0);
+    assert_ne!(rule, RingRule::of_rider(RingExit::Random, 11, me.0 + 1));
+    let on_path = |s: &Session| s.path(me).unwrap().ring_rule();
+    assert_eq!(on_path(&s), rule);
+    s.restart_rider(me).unwrap();
+    assert_eq!(on_path(&s), rule);
+    assert!(s.teleport_to(me, 900.0, 0.0));
+    assert_eq!(on_path(&s), rule);
+    let d = s.rider_state(me).unwrap().distance;
+    let turned = s.path(me).unwrap().turned_round(d).unwrap();
+    assert_eq!(turned.ring_rule(), rule);
+    assert!(s.set_roundabout_exit(me, RingExit::First, 11, Some(3)));
+    assert_eq!(s.roundabout_exit(me), Some(RingExit::First));
+    assert_eq!(on_path(&s).exit, RingExit::First);
+    let bot = s.add_bot("Bot", 150.0);
+    assert!(!s.set_roundabout_exit(bot, RingExit::First, 11, None));
+    assert_eq!(s.roundabout_exit(bot), Some(RingExit::Straight));
+    let bea = s.add_rider("Bea Climber", RiderProfile::default());
+    assert_eq!(s.roundabout_exit(bea), Some(RingExit::Straight));
+}

@@ -424,6 +424,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "house drawing (ocw-render house_site)",
             Fail,
         ),
+        // The base per side (4.8.11, decision 2026-12-25): a plain base
+        // taller than one storey and the plinth on a drawn wall.
+        "building.base_over_storey" => safety(
+            "I15",
+            "base_over_storey",
+            "m",
+            "house drawing (ocw-render house_site)",
+            Fail,
+        ),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
         }
@@ -464,6 +473,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "barrier_on_sidewalk",
             "m",
             "placement (barriers: occupancy)",
+        ),
+        // No fence in a fence (decision 2026-12-24): a barrier standing in
+        // or on another one, as the apps take the obstacles.
+        "occupancy.barrier_in_barrier" => safety(
+            "I23",
+            "barrier_in_barrier",
+            "m",
+            "placement (ocw_world obstacles::openings)",
+            Fail,
         ),
         _ => return None,
     })
@@ -900,7 +918,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 65] = [
+const KEYS: [&str; 67] = [
     "clear.detail",
     "plants.on_road",
     "plants.in_tunnel",
@@ -942,6 +960,7 @@ const KEYS: [&str; 65] = [
     "object.foot_off_ground",
     "building.window_buried",
     "building.door_buried",
+    "building.base_over_storey",
     "seam.terrain",
     "lamp.foot.in_carriageway",
     "water.missing",
@@ -965,6 +984,7 @@ const KEYS: [&str; 65] = [
     "crossing.twin",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
+    "occupancy.barrier_in_barrier",
     "road.sliver",
 ];
 

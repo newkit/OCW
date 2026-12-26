@@ -108,7 +108,9 @@ impl Plugin for WorkoutPlugin {
         app.insert_resource(Workouts(session)).add_systems(
             Update,
             (
-                drive_workout.before(crate::devices::control_trainer),
+                drive_workout
+                    .before(crate::devices::control_trainer)
+                    .run_if(ocw_ui::room::in_ride),
                 show_in_menu,
             ),
         );

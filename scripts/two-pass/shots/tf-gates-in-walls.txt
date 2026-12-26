@@ -1,0 +1,5 @@
+# Tenerife: gates in garden walls and fences (spec 14 Phase 12, 12B *Rule: no fence in a fence*).
+#   scripts/grid-world-shots.sh ocw-two-pass/tenerife-steps2-20261223/pieces/r0c0.ocwpkg 47911 --list scripts/two-pass/shots/tf-gates-in-walls.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:tenerife-wall-gate:16:dee:--free-ride --start -33119.9,-10526.3 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:30 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-33122.9+48.0+-10527.3+70+-12 --at 2=camera.path+key+-33122.9+48.0+-10527.3+70+-12 --at 2.5=camera.path+play+--seconds+600
+shot:tenerife-fence-gate:16:bea:--free-ride --start -32502.3,-10170.7 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:30 --at 0.5=weather+clear --at 0.5=hud+off --at 0.5=hud.profile+off --at 2=camera.path+key+-32502.9+109.3+-10174.6+54+-12 --at 2=camera.path+key+-32502.9+109.3+-10174.6+54+-12 --at 2.5=camera.path+play+--seconds+600

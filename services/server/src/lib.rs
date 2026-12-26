@@ -2014,6 +2014,13 @@ impl GameServer {
                 self.apply_turn(rider, &turn);
                 None
             }
+            (C::Roundabout(r), Some(rider)) => {
+                let exit = ocw_protocol::roundabout_from_wire(r.exit);
+                let seed = self.air_seed();
+                self.session
+                    .set_roundabout_exit(rider, exit, seed, Some(r.from_step));
+                None
+            }
             (C::UTurn(u), Some(rider)) => {
                 let from = (
                     f64::from(u.distance_cm) / 100.0,
@@ -2296,9 +2303,17 @@ impl GameServer {
         }
         hello.parts = parts;
         let resumed = taken_over.is_some();
+        // Which exit of a roundabout they take with no key pressed (spec
+        // 2.2.1 *Off the roundabout*); an older client: straight on.
+        let ring_exit = ocw_protocol::roundabout_from_wire(hello.roundabout_exit);
         let rider = match taken_over {
             Some((rider, _)) => rider,
-            None => self.session.add_rider(hello.display_name.clone(), profile),
+            None => self.session.add_rider_choosing(
+                hello.display_name.clone(),
+                profile,
+                ring_exit,
+                self.air_seed(),
+            ),
         };
         let name_note = match checked {
             Ok(n) => {
@@ -2319,6 +2334,12 @@ impl GameServer {
                 Some(note)
             }
         };
+        if resumed {
+            // Changed while the link was down.
+            let seed = self.air_seed();
+            self.session
+                .set_roundabout_exit(rider, ring_exit, seed, None);
+        }
         self.session.rename(rider, hello.display_name.clone());
         self.taken.store(
             conn,
@@ -2440,6 +2461,7 @@ impl GameServer {
             world_grid: self.world_grid.clone(),
             route_edges: self.sent_route.clone(),
             starts_at_place: self.starts_at_place(),
+            roundabout_exits: true,
         })
     }
 
@@ -3985,6 +4007,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
         })))
@@ -4014,6 +4037,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
             }))),
@@ -6636,6 +6660,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
             };

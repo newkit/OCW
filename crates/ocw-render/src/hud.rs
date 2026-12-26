@@ -48,6 +48,7 @@ impl Plugin for HudPlugin {
             .init_resource::<AppKeys>()
             .init_resource::<RideKeys>()
             .init_resource::<TopPanelWidth>()
+            .init_resource::<FlightKeysWidth>()
             .init_resource::<HudBoxes>()
             .init_resource::<HudDetails>()
             .init_resource::<KeyHelp>()
@@ -390,6 +391,7 @@ fn fit_top_panel(
     scale: Option<Res<UiScale>>,
     touch: Option<Res<crate::touch_hud::TouchHud>>,
     touch_layout: Option<Res<crate::touch_hud::TouchLayout>>,
+    (view, mut keys_width): (Option<Res<RideView>>, Option<ResMut<FlightKeysWidth>>),
 ) {
     /// The status line's widest row with the panel's padding (UI px).
     fn needed(status: Option<&crate::status_line::HudStatus>) -> f32 {
@@ -423,7 +425,16 @@ fn fit_top_panel(
         top_panel_width(ui_px, room, needed(status.as_deref()))
     };
     width.set_if_neq(TopPanelWidth(max));
-    let left = panel_size.single().map_or(TOP_MARGIN_PX, |p| {
+    // Unicorn mode with the inspection panel at the right: beside it.
+    let inspecting =
+        !narrow && view.is_some_and(|v| v.flight.as_ref().is_some_and(|f| !f.panel.is_empty()));
+    if let Some(k) = keys_width.as_mut() {
+        k.set_if_neq(FlightKeysWidth(
+            inspecting.then(|| flight_keys_width(ui_px)),
+        ));
+    }
+    let own = panel_size.single().ok().filter(|_| !inspecting);
+    let left = own.map_or(TOP_MARGIN_PX, |p| {
         let pw = (p.size().x * p.inverse_scale_factor()).min(max);
         top_panel_left(ui_px, pw, room).round()
     });
@@ -1591,6 +1602,17 @@ pub fn top_panel_height(big: &str, small: &str) -> f32 {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
 pub struct TopPanelWidth(pub f32);
 
+/// The width the flight's small lines (the keys) may take while the
+/// inspection panel stands at the right (UI px; `None`: the top panel's).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct FlightKeysWidth(pub Option<f32>);
+
+/// [`FlightKeysWidth`] in a UI `ui_px` wide: the top panel then stands at
+/// the left margin and its keys wrap before the inspection panel.
+fn flight_keys_width(ui_px: f32) -> f32 {
+    crate::inspect_hud::room_beside_panel(ui_px, TOP_MARGIN_PX).max(200.0)
+}
+
 /// The compass point of a heading (degrees, 0 = north).
 pub fn compass(deg: f64) -> &'static str {
     const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
@@ -1791,7 +1813,7 @@ fn update_hud(
     units: Res<Units>,
     app_keys: Res<AppKeys>,
     ride_keys: Option<Res<RideKeys>>,
-    panel: Res<TopPanelWidth>,
+    (panel, keys_width): (Res<TopPanelWidth>, Option<Res<FlightKeysWidth>>),
     layout: Option<Res<crate::hud_fit::HudLayout>>,
     touch: Option<Res<crate::touch_hud::TouchHud>>,
     details: Option<Res<HudDetails>>,
@@ -1848,7 +1870,12 @@ fn update_hud(
             lines.push('\n');
             lines.push_str(&view.status);
         }
-        let (line, lines) = panel_text(panel_px(&panel, &windows), &line, &lines);
+        let width = panel_px(&panel, &windows);
+        let (line, wide) = panel_text(width, &line, &lines);
+        let lines = match keys_width.and_then(|k| k.0) {
+            Some(k) => panel_text(Ok(width.unwrap_or(k).min(k)), "", &lines).1,
+            None => wide,
+        };
         set_text(&mut big, &mut big_node, &line);
         set_text(&mut small, &mut small_node, &lines);
         return;
@@ -2823,6 +2850,45 @@ mod tests {
         assert!(small(&mut app).contains("up: faster"), "F1 brings it back");
         press(&mut app);
         assert!(!small(&mut app).contains("up: faster"), "F1 hides it");
+    }
+
+    /// The flight's keys end before the inspection panel, so how to land
+    /// can be read with the panel on (it covered their right end).
+    #[test]
+    fn the_flights_keys_wrap_before_the_inspection_panel() {
+        let keys = "Up/Down: faster/slower, Left/Right: bank, G: land, ".repeat(6);
+        for ui_w in [1280.0, 1920.0, 3840.0] {
+            let k = flight_keys_width(ui_w);
+            let (_, text) = top_panel_text(k, "", &keys);
+            let widest = text.lines().map(|l| l.chars().count()).max().unwrap() as f32;
+            let right = TOP_MARGIN_PX + 2.0 * PANEL_PAD + widest * SMALL_CHAR_W;
+            // The panel at its widest: 45 % and its padding, 12 px from the edge.
+            assert!(right < ui_w * 0.55 - 28.0, "{ui_w}: {right}");
+            assert!(widest * SMALL_CHAR_W > ui_w * 0.3, "{ui_w}: uses the room");
+        }
+        // Through the HUD: narrower lines only while the width is set.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(RideView::new(ramp()))
+            .init_resource::<Units>()
+            .init_resource::<AppKeys>()
+            .insert_resource(TopPanelWidth(1700.0))
+            .init_resource::<FlightKeysWidth>()
+            .add_systems(Startup, spawn_hud)
+            .add_systems(Update, update_hud);
+        app.world_mut().resource_mut::<RideView>().flight = Some(crate::FlightView {
+            keys: keys.clone(),
+            ..Default::default()
+        });
+        let lines = |app: &mut App| {
+            app.update();
+            let w = app.world_mut();
+            let mut q = w.query_filtered::<&Text, With<HudSmallText>>();
+            q.single(w).unwrap().0.lines().count()
+        };
+        let wide = lines(&mut app);
+        app.insert_resource(FlightKeysWidth(Some(flight_keys_width(1920.0))));
+        assert!(lines(&mut app) > wide);
     }
 
     /// The road blocks are a HUD detail (debug, `hud.details`); the

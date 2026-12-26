@@ -13,6 +13,7 @@
 //! does this ([`crate::menu::model::Page::Sub`]).
 
 use ocw_render::navi_screens::NaviScreen;
+use ocw_world::network::ring::RingExit;
 
 use crate::riders::Riders;
 use crate::settings::{Kind, Settings, def};
@@ -872,7 +873,7 @@ impl Page {
                 "Each bot rides around its own average power in the range: random or evenly spread. From the next ride (R restarts).",
             ],
             Self::RidingAids => &[
-                "Chaotic bots make mistakes that can cause crashes. The aids never steer: an arrow to a rider close by, a warning before a hit or a slide.",
+                "Chaotic bots can cause crashes. The aids never steer, they only point and warn. Roundabout exit: the one a free ride takes when you press nothing.",
             ],
             Self::RiderList => {
                 &["The unicorn: flying in unicorn mode. The dot: hurt, or the bike damaged."]
@@ -891,7 +892,9 @@ impl Page {
             Self::TouchHand => &[
                 "Hand: where the menu and hide buttons sit. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
             ],
-            Self::UnicornFlight => &["Unicorn mode: cursor keys, + / -, gamepad; the mouse looks."],
+            Self::UnicornFlight => &[
+                "Unicorn mode: cursor keys, + / -, gamepad; the mouse, two fingers on a touchpad or A / D / F / X look.",
+            ],
             Self::Bindings => &[
                 "One or two keys and a gamepad button per ride action. The menu's keys, the sticks, the triggers and the unicorn's flight keys stay fixed.",
             ],
@@ -1276,6 +1279,17 @@ pub fn setting_row(settings: &Settings, key: &str, label: &str) -> Row {
         left: Some(set(-1)),
         right: Some(set(1)),
         confirm,
+    }
+}
+
+/// The exit of a roundabout with no key pressed (spec 2.2.1 *Off the
+/// roundabout*), its value in words.
+fn roundabout_row(settings: &Settings) -> Row {
+    let row = setting_row(settings, "ride.roundabout_exit", "Roundabout exit");
+    let words = |v: String| RingExit::from_id(&v).map_or(v, |e| e.label().to_owned());
+    Row {
+        value: row.value.map(words),
+        ..row
     }
 }
 
@@ -1801,6 +1815,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::UnicornFlight => vec![
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),
             setting_row(settings, "controls.god_flight", "Unicorn: flight"),
+            setting_row(settings, "controls.touchpad_look", "Touchpad look"),
+            setting_row(settings, "controls.touchpad_reverse", "Touchpad: reverse"),
         ],
         Page::Bindings | Page::BindGroup(_) | Page::BindReset => binding_rows(page, settings, true),
         Page::Hud => vec![
@@ -1931,6 +1947,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "ride.proximity_cue", "Proximity arrow and bell"),
             setting_row(settings, "ride.hit_warning", "Last-moment warning"),
             setting_row(settings, "display.camera_shake", "Camera shake"),
+            roundabout_row(settings),
         ],
         // From the session (`rider_list`).
         Page::RiderList => Vec::new(),

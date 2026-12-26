@@ -1,7 +1,8 @@
 //! God mode's inspection (spec §14 Phase 13D, milestone G3): the panel
 //! (I: position in package metres, latitude / longitude, tile, local
-//! time), the crosshair that names what it points at (a ray from the
-//! camera into the world, [`ocw_world::inspect`]), and the pins (B: kept
+//! time, and what the middle of the view points at: a ray from the camera
+//! into the world, [`ocw_world::inspect`]; nothing is drawn there, spec
+//! §14 Phase 13D *No crosshair*), and the pins (B: kept
 //! for the ride; `god.pins` lists them with a ready-to-copy `--start X,Z`).
 //!
 //! The texts and the pins are pure ([`panel_lines`], [`Pins`]); the Bevy
@@ -17,7 +18,7 @@ use ocw_world::TileKey;
 use ocw_world::geo::Projection;
 use ocw_world::inspect::{self as world_inspect, Inspection};
 
-/// The crosshair and the panel are refreshed this often (Hz).
+/// The panel and what it names are refreshed this often (Hz).
 pub const INSPECT_HZ: f64 = 5.0;
 
 /// A pin (B; P until the photo key took it, 2026-11-29): where and
@@ -25,9 +26,9 @@ pub const INSPECT_HZ: f64 = 5.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pin {
     pub number: u32,
-    /// Local metres (x, y, z): on the ground (or roof) the crosshair hit.
+    /// Local metres (x, y, z): on the ground (or roof) the view's ray hit.
     pub pos: [f64; 3],
-    /// What the crosshair named there (its first line).
+    /// What the inspection named there (its first line).
     pub label: String,
 }
 
@@ -63,7 +64,7 @@ impl Pins {
     pub fn lines(&self, geo: Option<Projection>) -> Vec<String> {
         if self.pins.is_empty() {
             return vec![
-                "no pins yet (P in unicorn mode puts one where the crosshair points)".into(),
+                "no pins yet (B in unicorn mode puts one in the middle of the view)".into(),
             ];
         }
         self.pins
@@ -155,11 +156,11 @@ pub fn panel_lines(f: &PanelFacts) -> Vec<String> {
     out
 }
 
-/// The inspection: shown or not (I), the last crosshair result, the pins.
+/// The inspection: shown or not (I), what the middle of the view points at, the pins.
 #[derive(Resource, Debug, Clone)]
 pub struct Inspector {
     pub shown: bool,
-    pub crosshair: Option<Inspection>,
+    pub centre: Option<Inspection>,
     pub panel: Vec<String>,
     pub pins: Pins,
     last_s: f64,
@@ -169,7 +170,7 @@ impl Default for Inspector {
     fn default() -> Self {
         Self {
             shown: true,
-            crosshair: None,
+            centre: None,
             panel: Vec::new(),
             pins: Pins::default(),
             last_s: f64::NEG_INFINITY,
@@ -215,7 +216,7 @@ fn with_ray_world<R>(world: &World, f: impl FnOnce(&RayWorld<'_>) -> R) -> R {
     f(&ray)
 }
 
-/// Casts the crosshair's ray from the camera along the view; returns the
+/// Casts the view's ray from the camera along the view; returns the
 /// hit and what is there (in the drawn metres).
 pub fn cast(
     client: &ClientCore,
@@ -277,7 +278,7 @@ pub(crate) fn inspect(world: &mut World) {
     let line = world.resource_scope(|world, mut inspector: Mut<Inspector>| {
         let world: &World = world;
         let Some(c) = crate::client(world).filter(|c| c.god().flying()) else {
-            inspector.crosshair = None;
+            inspector.centre = None;
             inspector.panel.clear();
             return None;
         };
@@ -288,7 +289,7 @@ pub(crate) fn inspect(world: &mut World) {
             }
             let line = pin.then(|| put_pin(c, ray, &mut inspector));
             if !inspector.shown {
-                inspector.crosshair = None;
+                inspector.centre = None;
                 inspector.panel.clear();
                 return line;
             }
@@ -296,7 +297,7 @@ pub(crate) fn inspect(world: &mut World) {
                 return line;
             }
             inspector.last_s = now;
-            inspector.crosshair = cast(c, ray);
+            inspector.centre = cast(c, ray);
             let g = c.god();
             let f = g.flight();
             let facts = PanelFacts {
@@ -322,7 +323,7 @@ pub(crate) fn inspect(world: &mut World) {
     }
 }
 
-/// Puts a pin where the crosshair points (below the unicorn when it
+/// Puts a pin where the middle of the view points (below the unicorn when it
 /// points at the sky).
 fn put_pin(c: &ClientCore, world: &RayWorld<'_>, inspector: &mut Inspector) -> String {
     // Pins are kept in the session's metres (spec 4.7.5 E3 part 2).
@@ -349,7 +350,19 @@ fn put_pin(c: &ClientCore, world: &RayWorld<'_>, inspector: &mut Inspector) -> S
     format!("pin {n} put: {line}")
 }
 
-/// The panel, the crosshair and the pins for the renderer.
+/// The panel's lines for what the middle of the view points at.
+fn centre_lines(hit: Option<&Inspection>) -> Vec<String> {
+    let mut lines = hit.map(Inspection::lines).unwrap_or_default();
+    if lines.is_empty() {
+        lines.push("sky".into());
+    }
+    let mut out = vec!["In the middle of the view:".to_string()];
+    out.extend(lines.into_iter().map(|l| format!("  {l}")));
+    out
+}
+
+/// The panel (with what the middle of the view points at; no mark there)
+/// and the pins for the renderer.
 pub(crate) fn update_view(
     inspector: Res<Inspector>,
     view: Option<ResMut<RideView>>,
@@ -374,10 +387,9 @@ pub(crate) fn update_view(
     }
     if let Some(f) = view.flight.as_mut() {
         f.panel.clone_from(&inspector.panel);
-        f.crosshair = (!inspector.panel.is_empty()).then(|| match &inspector.crosshair {
-            Some(i) => i.lines(),
-            None => vec!["Sky".into()],
-        });
+        if !inspector.panel.is_empty() {
+            f.panel.extend(centre_lines(inspector.centre.as_ref()));
+        }
     }
 }
 
@@ -398,7 +410,7 @@ pub(crate) fn register_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
-        Command::new("god.pin").about("Unicorn mode: put a pin where the crosshair points (B)"),
+        Command::new("god.pin").about("Unicorn mode: put a pin where the middle of the view points (B)"),
         |world, _| {
             if !crate::client(world).is_some_and(|c| c.god().flying()) {
                 return Err("not flying (god on first)".into());
@@ -414,7 +426,7 @@ pub(crate) fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("god.inspect")
-            .about("Unicorn mode: the inspection panel and the crosshair (I); without an argument: what the crosshair points at")
+            .about("Unicorn mode: the inspection panel (I); without an argument: what the middle of the view points at")
             .arg(Arg::new("state").value_parser(["on", "off"])),
         |world, m| {
             if let Some(s) = m.get_one::<String>("state") {
@@ -425,9 +437,9 @@ pub(crate) fn register_commands(app: &mut App) {
                 return Ok(format!("inspection {}", if on { "on" } else { "off" }));
             }
             let i = world.resource::<Inspector>();
-            match &i.crosshair {
+            match &i.centre {
                 Some(c) => Ok(c.lines().join("\n")),
-                None => Err("nothing under the crosshair (flying with the inspection on?)".into()),
+                None => Err("nothing in the middle of the view (flying with the inspection on?)".into()),
             }
         },
     ));

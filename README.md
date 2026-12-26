@@ -684,7 +684,10 @@ The WebXR build (spec 14 Phase 14, 14I) is published next to the preview
 at **https://ocw.newk.it/ride/xr/** (mirror:
 `https://newkit.github.io/OCW/xr/`; `make web-preview-xr`; locally
 `make web-xr` and `?xr=1`). It is a test build for the Meta Quest
-browser. For the first run (14I W4, about 10 minutes):
+browser. The normal ride page opens it too: tick **VR** under *Open
+console* on its start page and pick a ride. The box is greyed out, with
+the reason, where the site has no VR version or the browser finds no
+headset. For the first run (14I W4, about 10 minutes):
 
 1. **The desktop app** on a computer on the same network as the headset,
    with the trainer connected (the Wahoo KICKR): Settings → Devices →
@@ -800,7 +803,7 @@ keys are the desktop's (see [Controls](#controls)): ↑ / ↓ faster / slower,
 ← / → bank, **+ / −** climb and descend – matched by the character the key
 types (the browser's `KeyboardEvent.key`), so they work on a German or any
 other layout – Shift boost, Ctrl precise, the wheel the speed, **C** first
-person, **I** the inspection (panel and crosshair), **P** a pin
+person, **I** the inspection panel, **B** a pin
 (`god.pins` lists them), **L** looks ahead again. Gamepads fly as on the
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
@@ -809,10 +812,13 @@ The mouse looks around in the browser's **Pointer Lock**: the page asks for
 it when the flight starts (the key or click that started it is the user
 gesture the browser wants). **Esc** ends the lock (the browser does that
 itself), the next Esc opens the menu, a click locks the pointer again. If
-the browser refuses the lock, hold the left button to look. While flying,
+the browser refuses the lock, two fingers on a touchpad, the keys A / D and
+F / X or the left button held still look around (a line says so once). A
+pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
+Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
 server's rules apply as on the desktop: by default only the host flies.
-The settings (*Settings → Controls → Touch and unicorn*: invert Y, plane or hover; *Display*:
+The settings (*Settings → Controls → Touch and unicorn*: invert Y, plane or hover, the touchpad's look; *Display*:
 the rainbow trail) and the `god …` console commands are the desktop's.
 
 #### Touch steering in the browser
@@ -1202,6 +1208,7 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-webgl2` | Chromium without WebGPU: the page falls back to the WebGL 2 build and rides. Then WebGPU High against WebGL 2 Low in the same view, and the Graphics page. Then `test-web-gpu` |
 | `make test-web-gpu` | The page's GPU choice (`ocw-gpu.js`'s rules, pure), then WebGPU failures injected into the real app (a validation error, a refused device, no frame): each ride comes back on WebGL 2 with the note and draws; the remembered failure; `?gpu=webgpu`; a healthy WebGPU ride raises no alarm; Safari on an iPhone 15 takes WebGL 2 |
 | `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's WebGL 2 box ticked, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-vr-box` | The start page's *VR* box (Playwright, 1280 × 800 and 390 × 844): under *Open console*, its ride links, remembered, greyed out with its reason (no VR version, no WebXR, no headset); a ride opened through it loads the WebXR build and enters VR in an emulated Quest 3; pictures in `test-output/web-vr-box/` |
 | `make test-web-log` | The page log on phones (Playwright, `make deps-webkit`): WebKit as an iPhone 15 and Chromium as an Android phone – `?log=1` shows the panel before the wasm with the environment header and the page's, the app's (Rust) and the uncaught lines; Copy (the clipboard read back in Chromium), Download, the 2,000-line ring buffer, the load before after a reload and after a load killed without pagehide, five taps on the version stamp, and *Show log* on the too-old, blocked-wasm and no-GPU screens; into `test-output/web-log/` |
 | `make test-web-touch` | The on-screen touch controls (spec 3.2.3; Playwright, `make deps-webkit`): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 × 932, 932 × 430, 820 × 1180, 1180 × 820, touch emulation) on the virtual trainer – the menu and hide buttons, no stop / − / + buttons, the top of the screen is faster and the bottom slower (tap, hold, no step for drags, pinches or the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings and back, the ‹ › arrows, a text field through the page's text bar), the page log switches the zones off; screenshots and a screen video of the phone's touch session into `test-output/web-touch/` |
 | `make test-web-ios` | WebKit with the iPhone 15 profile, a long ride (`IOS_MINUTES`, 5) with the page hidden and shown every minute and the memory every 5 s; then the WebGL context lost while hidden (the app stops, the ride loads again once) and again (a message, no second reload) – the iPhone's restarts of 2026-11-22; `scripts/test-web-ios.py --world ID --route NAME --deaths` rides a world and emulates two kills of the tab (less memory, then a message instead of a restart loop) |
@@ -1424,7 +1431,8 @@ the defaults are saved (`[settings.keys]` and `[settings.pad]` of `ocw.toml`;
 the browser keeps them with its other settings), and every change applies at
 once. The menu reads its own keys, so no mapping can lock you out of it.
 Unicorn mode's flight keys (cursor keys, + / −, L) stay fixed – W A S D
-never fly. *Pad Confirm button* swaps the menu's Confirm and Back on a pad
+never fly; A / D and F / X look around there, unless you bind one to an
+action that also works in flight. *Pad Confirm button* swaps the menu's Confirm and Back on a pad
 (east: the Nintendo layout). From the console:
 
 ```text
@@ -1467,14 +1475,26 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click captures it again) | mouse | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
-| Base speed ×0.25 … ×8 (in the HUD) | mouse wheel | |
+| Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
 | First-person view from the unicorn's head | C | |
-| Inspection panel and crosshair on / off | I | |
-| Put a pin where the crosshair points (kept for the ride; `god.pins` lists them) | P | |
+| Inspection panel on / off | I | |
+| Put a pin where the middle of the view points (kept for the ride; `god.pins` lists them) | B | |
 | Navi: next screen (hidden after the last); the map's zoom | N; Z | LB tapped; D-pad down |
+
+**With a touchpad:** two fingers turn the view the way the mouse does (right
+turns right, up looks up, *Invert Y* counts). Most systems switch the
+touchpad off while a key is held, so look with A / D and F / X under the left
+hand while the right one flies with the arrows. *Settings → Controls → Touch
+and unicorn → Unicorn mode*: *Touchpad look* `auto` tells a touchpad from a
+mouse wheel by its small steps; set it `on` if your touchpad changes the
+speed instead of looking, `off` if a mouse wheel turns the view (some mice
+in a browser on a Mac, high-resolution wheels on Linux, on Windows and in
+browsers); *Touchpad:
+reverse* if the view turns the wrong way (a system with natural scrolling
+off).
 
 The **navigation map** stays on in flight: north-up, centred on the unicorn
 (its arrow points where it flies), zoomed out by the flight's speed and its
@@ -1488,12 +1508,11 @@ buttons at the right edge (shown for 8 s after a touch) climb and descend.
 
 **Inspection** (I, on by default): a panel top right with the altitude,
 speed, speed factor, heading, the position in package metres, latitude /
-longitude, the tile and the local time of the place; a crosshair in the
-middle names what it points at – the road (name, OSM way, class, surface,
+longitude, the tile and the local time of the place, and what the middle of
+the view points at (nothing is drawn there) – the road (name, OSM way, class, surface,
 width, bridge / tunnel, gradient in the looking direction), a building (its
 use, levels, roof shape and height), water, the land-use area and the
-elevation. B puts a magenta pin there (it was P until P became the photo
-key, which works in flight too); `god.pins` lists the pins with their
+elevation. B puts a magenta pin there; `god.pins` lists the pins with their
 coordinates and a `--start X,Z` to copy for a free ride from that spot.
 
 The speed grows with the height above the ground (20 m/s close to it, 400 m/s
@@ -3328,6 +3347,8 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `controls.autodrive` | on / off (on): autodrive at the start of a ride | next start |
 | `controls.invert_y` | on / off (off): god mode – moving the mouse up looks down | at once |
 | `controls.god_flight` | plane / hover (plane): god mode flies like a plane (always forward; ↑ ↓ throttle, ← → bank) or hovers (arrows move relative to the view, the mouse turns) | at once |
+| `controls.touchpad_look` | auto / on / off (auto): unicorn mode – two fingers on a touchpad turn the view and a wheel changes the speed; on: every scrolling turns the view; off: every scrolling changes the speed | at once |
+| `controls.touchpad_reverse` | on / off (off): unicorn mode – the touchpad's look the other way round (natural scrolling off) | at once |
 | `trainer.difficulty` | 0 to 100 (50): % of the road gradient in SIM mode | at once |
 | `trainer.virtual_power` | 0 to 2000 W (200): the virtual trainer at the start (`--power`) | next start |
 | `display.hud` | on / off (on) | at once |
@@ -3349,6 +3370,7 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `ride.random_start` | on / off (on): random start point (`--random-start`) | next start |
 | `activities.min_duration` | 0 to 120 (5): minutes; a ride shorter than this and than `activities.min_distance` is not saved – its FIT file, written to disk from the start, is deleted at the end ("Short ride – not saved (under 5 min and 1 km)."); 0 keeps every ride (spec 3.2.4a; every ride records, the old `ride.record` is gone) | at once |
 | `activities.min_distance` | 0 to 100000 (1000): metres; see `activities.min_duration` – a ride under both limits is not saved; 0 keeps every ride | at once |
+| `ride.roundabout_exit` | straight / main_road / first / random (straight): the exit of a roundabout you take in a free ride when you press nothing – straight on, the biggest road up to 45° beside straight on (your own road too if it turns off further), the first exit, or another one each time; an exit you choose and a route come first; Settings → Controls → Bots and riding aids | at once, from the next roundabout |
 | `ride.collisions` | on / off (on): rider collisions – soft bumps and crashes (group rides soft bumps only; in a shared ride the host decides, `ocw-server --collisions`); Settings → Controls | at once |
 | `ride.chaotic_bots` | on / off (off): bots that sometimes make mistakes (late reactions, wheel touches) that can cause crashes; Settings → Controls → Bots and riding aids | at once |
 | `ride.proximity_cue` | on / off (off): a soft bell and a HUD arrow pointing at someone within 1 m beside or 2 m in front or behind (an aid; it never steers); Settings → Controls → Bots and riding aids | at once |
@@ -3791,6 +3813,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `ride.junction` | Free ride: show the next junction's exits (and the route's) |
 | `ride.rejoin` | Route ride: back to the route after leaving it (key J) |
 | `ride.route` | Route ride: name, progress and whether you are on the route |
+| `ride.roundabout_exit straight\|main_road\|first\|random` | The exit of a roundabout when you press nothing (free ride; `set ride.roundabout_exit first` keeps it) |
 | `ride.collisions on\|off` | Collisions (spec §14 Phase 12; `set ride.collisions off` keeps it); the server answers, in shared rides only the host may |
 | `ride.chaotic_bots on\|off` | Bots that sometimes make mistakes |
 | `ride.proximity_cue on\|off` | The proximity cue (bell and HUD arrow) |
@@ -3821,10 +3844,12 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.view flight\|first` | The flight camera behind the unicorn, or first-person from its head (C) |
 | `god.pose X Z HEIGHT [YAW] [PITCH]` | Dev: move the unicorn to local X,Z metres, HEIGHT above the ground, heading YAW degrees (0 = north, 90 = east), PITCH up |
 | `god.cruise FORWARD [CLIMB] [TURN]` | Dev: fly by itself (−1 … 1, turn in deg/s, positive = left; `god.cruise 0` stops) – scenes and videos |
-| `god.inspect [on\|off]` | The inspection panel and the crosshair (I); without an argument: what the crosshair points at |
-| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (B); list the pins with coordinates and `--start X,Z`, or remove them |
+| `god.inspect [on\|off]` | The inspection panel (I); without an argument: what the middle of the view points at |
+| `god.pin`, `god.pins [list\|clear]` | Put a pin where the middle of the view points (B); list the pins with coordinates and `--start X,Z`, or remove them |
 | `ride.riders` | The riders of the ride and who of them flies in god mode |
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
+| `god.touchpad [auto\|on\|off]`, `god.touchpad_reverse on\|off` | Two fingers on a touchpad turn the unicorn's view (settings `controls.touchpad_look`, `controls.touchpad_reverse`) |
+| `god.scroll X Y [SECONDS]` | Dev: scroll with two fingers as a touchpad does (pixels per second) – scenes and videos |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
 | `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |

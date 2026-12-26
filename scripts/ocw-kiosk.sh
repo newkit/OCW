@@ -59,6 +59,13 @@
 # the server can be joined it switches back. Voice: the server's grants name
 # its voice URL (wss://ocw.newk.it); nothing to set here.
 #
+# A rider who picks a start (World -> Where to ride) or leaves the shared
+# ride rides on alone in the same app ("left the shared ride: ..." in its
+# log): the kiosk leaves that app alone. It is not restarted when the local
+# game server ends (the server starts again with the app's next start), when
+# the remote server can be joined again, or for a later join of the rider's
+# that fails. A new build, a crash or quitting the app start the show again.
+#
 # Settings file: OCW_KIOSK_DIR/kiosk.env (installed by scripts/deploy-test.sh
 # from scripts/kiosk.env) and OCW_KIOSK_DIR/kiosk-local.env (machine-local,
 # kept by deploys) hold OCW_KIOSK_*=VALUE lines; read at every kiosk start,
@@ -335,13 +342,24 @@ fallback() {
 pause() { sleep "$1" & wait $!; }
 
 # What the app's log $1 says since byte $2: "dropped<TAB>LINE" (a lost
-# connection or a failed join), "joined", or nothing.
+# connection or a failed join), "joined", "left" (the rider left the shared
+# ride and rides alone, until they join one again), or nothing. The app's own
+# rejoin ("game server: rejoined ...") is none of these: the ride goes on.
 app_link_state() {
-  local new line
-  new=$(tail -c +"$(($2 + 1))" "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
-  line=$(grep -a -m1 -oE '(Disconnected: |join failed: ).*' <<<"$new")
-  [ -n "$line" ] && { printf 'dropped\t%s\n' "$line"; return; }
-  grep -aqE 'joined [^ ]+: ' <<<"$new" && echo joined
+  tail -c +"$(($2 + 1))" "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | LC_ALL=C awk '
+    /left the shared ride: / { state = "left"; next }
+    / joined [^ ]+: / { if (state !~ /^dropped/) state = "joined"; next }
+    state !~ /^(dropped|left)/ && match($0, /(Disconnected: |join failed: ).*/) {
+      state = "dropped\t" substr($0, RSTART)
+    }
+    END { if (state != "") print state }'
+}
+
+# Whether the rider went off the ride the kiosk started the app on with its
+# local server: on alone, or into another shared ride.
+rider_went_on() {
+  case "$(app_link_state "$applog" "$1")" in left | joined) return 0 ;; esac
+  return 1
 }
 
 # Whether something listens on UDP port $1 on this machine.
@@ -479,7 +497,7 @@ run() {
       fi
       if [ "$FALLBACK" = 1 ] && [ "$(date +%s)" -ge "$next_probe" ]; then
         next_probe=$(($(date +%s) + remote_retry))
-        if remote_info; then
+        if ! rider_went_on "$offset" && remote_info; then
           say "the remote server can be joined again ($REMOTE_LINK), switching to it"
           FALLBACK=0
           remote_fails=$((remote_tries - 1))   # one more failure falls back at once
@@ -489,8 +507,12 @@ run() {
         fi
       fi
       if [ -n "$SERVER_PID" ] && ! kill -0 "$SERVER_PID" 2>/dev/null; then
-        say "game server exited, restarting both"
         SERVER_PID=""
+        if rider_went_on "$offset"; then
+          say "game server exited; the rider left its ride, so the app goes on (the server starts with the app's next start)"
+          continue
+        fi
+        say "game server exited, restarting both"
         stop_app "$child"
         break
       fi

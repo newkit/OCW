@@ -24,7 +24,8 @@ out=${1:-target/web}
 cache=target/web-vendor
 tgz=$cache/livekit-client-$version.tgz
 mkdir -p "$cache" "$out"
-ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$sha256" ]; }
+# macOS may only have shasum.
+ok() { [ -f "$1" ] && [ "$( (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1)" = "$sha256" ]; }
 if ! ok "$tgz"; then
   echo "fetching livekit-client $version (npm registry)"
   curl -sSfL --retry 3 -o "$tgz.part" \

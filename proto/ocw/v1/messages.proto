@@ -48,7 +48,36 @@ message ClientMessage {
     // message for its silence timeout, whatever the transport's
     // keep-alives do. Older servers drop the unknown message.
     Heartbeat heartbeat = 26;
+    // The rider changed which exit of a roundabout they take with no key
+    // pressed (spec 2.2.1 *Off the roundabout*). Only to servers whose
+    // Welcome says roundabout_exits; older servers drop the unknown message.
+    RoundaboutChoice roundabout = 27;
   }
+}
+
+// Which exit of a roundabout a rider in free ride takes who presses
+// nothing (spec 2.2.1 *Off the roundabout*, setting
+// `ride.roundabout_exit`). Each rider has their own; an unknown value is
+// straight on.
+enum RoundaboutExit {
+  // The road they came on, else straight across (also: an older client).
+  ROUNDABOUT_EXIT_STRAIGHT = 0;
+  // The highest road class up to 45 degrees beside straight across.
+  ROUNDABOUT_EXIT_MAIN_ROAD = 1;
+  // The first exit in riding direction.
+  ROUNDABOUT_EXIT_FIRST = 2;
+  // Drawn by the server and the client alike from Welcome.air_seed, the
+  // rider's id, the path step the rider enters by and the roundabout.
+  ROUNDABOUT_EXIT_RANDOM = 3;
+}
+
+// The rider's new choice during the ride. Reliable, no answer.
+message RoundaboutChoice {
+  RoundaboutExit exit = 1;
+  // It holds for roundabouts entered by this step of the rider's path
+  // (PathUpdate.first_index counts them) or a later one: the client is
+  // ahead of the server, and both change at the same roundabout.
+  uint64 from_step = 2;
 }
 
 // The client's "still here" (spec 6.2 *Silent riders*): sent on the stream
@@ -744,6 +773,11 @@ message Hello {
   // ride's start. Absent (every older client): the ride's start. An older
   // server ignores it.
   PlaceOnEarth start_at = 21;
+  // Which exit of a roundabout the rider takes with no key pressed (spec
+  // 2.2.1 *Off the roundabout*). Absent (every older client): straight on.
+  // An older server ignores it and takes every rider straight on
+  // (Welcome.roundabout_exits is false there).
+  RoundaboutExit roundabout_exit = 22;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1763,6 +1797,10 @@ message Welcome {
   // RideRestart.start_at): a free ride on the globe. False from older
   // servers.
   bool starts_at_place = 38;
+  // The server takes each rider off a roundabout by their own choice
+  // (Hello.roundabout_exit, RoundaboutChoice). False from older servers:
+  // straight on for everyone, and the client predicts and shows that.
+  bool roundabout_exits = 39;
 }
 
 enum ClockMode {

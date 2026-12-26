@@ -35,11 +35,13 @@ mod areas_index_cmd;
 #[cfg(test)]
 mod barrier_cut_tests;
 mod buildings_cmd;
+mod buildings_on_roads_cmd;
 mod catalogue_cmd;
 mod clear_cmd;
 mod dist;
 mod earth_cmd;
 mod earth_publish;
+mod fences_cmd;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
@@ -1317,6 +1319,23 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
+    /// No fence in a fence (the world-building rule of 2026-12-24): no
+    /// barrier – fence, wall, hedge, guard rail, gate – stands in or on
+    /// another one, as the apps draw and hit them; exits 1 if one does.
+    /// `walls-check`, `check`, `verify` and `publish` test it too.
+    FencesCheck {
+        #[arg(long)]
+        world: PathBuf,
+        /// List this many cases.
+        #[arg(long, default_value_t = 25)]
+        list: usize,
+        /// Only report (exit 0 with cases).
+        #[arg(long)]
+        report_only: bool,
+        /// Also list the places as stored (opened when read).
+        #[arg(long)]
+        stored: bool,
+    },
     /// Roofs (spec 4.8): triangulates every building and part like the
     /// renderer and reports those whose roof area is off by more than 1 %
     /// of the footprint (report only; `check`, `verify` and `publish`
@@ -1449,17 +1468,48 @@ enum Cmd {
     },
     /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
     /// houses as both apps draw them, and those under the drawn ground
-    /// (`building.window_buried`, `building.door_buried`; the target is
-    /// zero; either fails the build). `--legacy` also counts the drawing
-    /// before 4.8.11.
+    /// (`building.window_buried`, `building.door_buried`), and the plain
+    /// bases taller than one storey and the plinth
+    /// (`building.base_over_storey`); the target is zero, each fails the
+    /// build. `--legacy` also counts the drawings before (one base up to
+    /// the ground floor, and before 4.8.11) and the houses' triangles.
     #[command(name = "buildings-check")]
     BuildingsCheck {
         #[arg(long)]
         world: PathBuf,
         #[arg(long)]
         legacy: bool,
+        /// List the buildings near this place (X,Z in metres): what set
+        /// their ground floor, the ground and the base on every wall.
+        #[arg(long, value_name = "X,Z", allow_hyphen_values = true)]
+        near: Option<String>,
+        /// How far round `--near` (m).
+        #[arg(long, default_value_t = 60.0)]
+        radius: f32,
         /// Print this many of the worst places.
         #[arg(long, default_value_t = 20)]
+        top: usize,
+    },
+    /// Buildings standing in the roads (spec 4.8.13, report only): every
+    /// building in a way's clear profile with the case of the rule it falls
+    /// under – the road narrowed beside it, the building cut back, a canopy
+    /// or passage over the road –, by how much, on which kind of way, and
+    /// its OSM id. Writes `NAME-buildings.csv`, `NAME-roads.csv`,
+    /// `NAME-summary.csv` and `NAME.md` into `--out`.
+    #[command(name = "buildings-on-roads")]
+    BuildingsOnRoads {
+        #[arg(long)]
+        world: PathBuf,
+        /// The OSM extracts the world was built from (repeatable).
+        #[arg(long, required = true)]
+        pbf: Vec<PathBuf>,
+        /// The world's name in the files.
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// List this many of the hardest places.
+        #[arg(long, default_value_t = 10)]
         top: usize,
     },
     /// The holes in a package's road surface as both apps draw it (spec
@@ -6408,18 +6458,33 @@ fn zone_seams(world: &std::path::Path, across: &std::path::Path, dry_run: bool, 
         ocw_render::barrier_cut::cut_package_across(&mut b, &[&a])
     });
     println!("{}\n{}", ca.summary(), cb.summary());
+    println!("{}\n{}", open_barriers(&mut a), open_barriers(&mut b));
     write_package(&a, world);
     write_package(&b, across);
     println!("written: {} and {}", world.display(), across.display());
 }
 
 /// The barrier lines of `pkg` cut back at the kerb line (spec 4.8.10 W2c
-/// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored.
+/// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored,
+/// then opened at their gates ([`open_barriers`]).
 fn cut_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
-    stage("barriers cut at the kerb (OBST)", || {
+    let cut = stage("barriers cut at the kerb (OBST)", || {
         ocw_render::barrier_cut::cut_package(pkg)
+    });
+    format!("{}\n{}", cut.summary(), open_barriers(pkg))
+}
+
+/// No fence in a fence (decision 2026-12-24, spec 14 Phase 12, 12B): the
+/// gates of `pkg` set in their lines, one of two lines on each other left,
+/// stored as every reader takes them (`ocw_world::obstacles::openings`).
+fn open_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
+    let size = pkg.tile_size_m;
+    pkg.obstacles.as_mut().map_or_else(String::new, |o| {
+        stage("no fence in a fence (OBST)", || {
+            ocw_world::obstacles::open_barriers(o, size)
+        })
+        .summary()
     })
-    .summary()
 }
 
 /// `world-builder obstacles` (spec §14 Phase 12 K3), `street-lamps` (only
@@ -6981,7 +7046,20 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
-        Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
+        Cmd::BuildingsOnRoads {
+            world,
+            pbf,
+            name,
+            out,
+            top,
+        } => buildings_on_roads_cmd::run(&world, &pbf, &name, &out, top),
+        Cmd::BuildingsCheck {
+            world,
+            legacy,
+            near,
+            radius,
+            top,
+        } => buildings_cmd::run(&world, legacy, near.as_deref().map(|n| (n, radius)), top),
         Cmd::JunctionSteps {
             world,
             before,
@@ -7372,8 +7450,12 @@ fn main() {
                     b.len()
                 );
                 // Windows and doors under the drawn ground (4.8.11 (d)):
-                // a buried window or door fails the check.
-                buildings_cmd::enforce(&buildings_cmd::measure(&pkg, true));
+                // a buried window or door fails the check, a plain base
+                // over a storey too.
+                buildings_cmd::enforce(&buildings_cmd::measure(
+                    &pkg,
+                    ocw_render::house_site::HouseDrawing::PerSide,
+                ));
             } else {
                 println!("buildings: none");
             }
@@ -7800,6 +7882,12 @@ fn main() {
             report_only,
             strict,
         } => walls_cmd::run(&world, list, report_only, strict),
+        Cmd::FencesCheck {
+            world,
+            list,
+            report_only,
+            stored,
+        } => fences_cmd::run(&world, list, report_only, stored),
         Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {
             src,

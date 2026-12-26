@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use ocw_world::buildings::{Building, BuildingKind, Roof};
 use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
-use ocw_world::obstacles::{LineObstacle, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER};
+use ocw_world::obstacles::{
+    LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER,
+};
 use ocw_world::passages::fixture::{AT, LOWER_Y, Shape, world as cutting};
 use ocw_world::road_clear::Source;
 
@@ -167,6 +169,35 @@ fn a_post_on_the_road_is_found_but_no_mapped_barrier() {
         .points
         .push(post(ObstacleKind::Post, 0, street(&s, 30.0, 0.5)));
     assert_eq!(found(&pkg), BTreeMap::from([(POST, 1)]));
+}
+
+/// A gate on its own way opens the fence across it (12B *Rule: no fence in
+/// a fence*): neither is in the way. A fence without one is found, and a
+/// gate that is no road barrier is found as a gate, not as the fence whose
+/// opening it hangs in.
+#[test]
+fn a_gate_on_its_way_opens_the_fence_and_is_not_in_the_way() {
+    let s = Shape::default();
+    let free = world(&s);
+    let mut fence = free.clone();
+    let across = vec![street(&s, 40.0, -9.0), street(&s, 40.0, 9.0)];
+    wall(&mut fence, ObstacleKind::Fence, across);
+    let of = found(&fence);
+    assert!(of.len() == 1 && of.contains_key(LINE), "{of:?}");
+    let gate = |flags| {
+        let mut pkg = fence.clone();
+        let mut g = post(ObstacleKind::Gate, flags, street(&s, 40.0, 0.0));
+        g.width_m = 2.0 * HALF as f32 + 1.0;
+        obstacles(&mut pkg).points.push(g);
+        pkg
+    };
+    assert_eq!(found(&gate(ROAD_BARRIER | ON_ROAD)), BTreeMap::new());
+    let r = measure_clear(&gate(0), None);
+    assert!(!r.findings.is_empty());
+    for f in &r.findings {
+        assert_eq!(f.key, POST, "{}", f.note);
+        assert!(f.note.starts_with("gate "), "{}", f.note);
+    }
 }
 
 #[test]

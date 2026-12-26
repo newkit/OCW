@@ -276,6 +276,22 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("god.flight {}"),
     },
+    SettingDef {
+        key: "controls.touchpad_look",
+        kind: Kind::Choice(&["auto", "on", "off"]),
+        default: "auto",
+        description: "Unicorn mode: two fingers scrolling on a touchpad turn the view, pinching (or Ctrl + two fingers) changes the speed; auto (what looks like a touchpad; a mouse wheel changes the speed), on (every scrolling turns the view, for a touchpad taken for a wheel) or off (every scrolling changes the speed, for a wheel taken for a touchpad: some mice in a browser on a Mac, high-resolution wheels) (spec §14 Phase 13B)",
+        scope: Scope::Live,
+        apply: Apply::Command("god.touchpad {}"),
+    },
+    SettingDef {
+        key: "controls.touchpad_reverse",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Unicorn mode: the touchpad's two-finger look the other way round, both ways; for a system with natural scrolling off (off: with natural scrolling the view follows the fingers as it follows the mouse) (spec §14 Phase 13B)",
+        scope: Scope::Live,
+        apply: Apply::Command("god.touchpad_reverse {}"),
+    },
     // Touch mode (spec 3.2.2): read by `ocw_ui::touch` every frame.
     SettingDef {
         key: "controls.touch",
@@ -890,6 +906,16 @@ pub const SETTINGS: &[SettingDef] = &[
         description: "Start at a random point of the route or the road graph",
         scope: Scope::NextStart,
         apply: Apply::Arg("random_start"),
+    },
+    // Each rider's own, on every server (spec 2.2.1 *Off the roundabout*,
+    // Q2): the values are `ocw_world::network::ring::RingExit`'s ids.
+    SettingDef {
+        key: "ride.roundabout_exit",
+        kind: Kind::Choice(&["straight", "main_road", "first", "random"]),
+        default: "straight",
+        description: "Roundabout exit when you press nothing (free ride): straight (straight on: your road, else straight across), main_road (the biggest road up to 45 degrees beside straight on, your own road too if it turns off further), first (the first exit) or random (another exit each time); an exit you choose and a route come first",
+        scope: Scope::Live,
+        apply: Apply::Command("ride.roundabout_exit {}"),
     },
     // Collisions (spec §14 Phase 12A, Q1 / Q3, 12D): the session's rules
     // (the host decides in shared rides) and an aid for manual steering.

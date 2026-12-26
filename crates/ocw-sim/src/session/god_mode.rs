@@ -252,7 +252,7 @@ impl Session {
                 let d = god::lap_distance(frozen.distance, along, plan.length_m(), plan.is_loop);
                 let r = self.riders.get_mut(&id).expect("checked");
                 let next = r.path.as_ref().map_or(0, RidePath::next_index);
-                let mut p = RidePath::on_route(net, plan, 0.0, next);
+                let mut p = RidePath::on_route(net, plan, 0.0, next).with_ring_rule(r.ring);
                 p.extend(d, &mut |j| j.default);
                 p.trim_behind(d);
                 r.path = Some(p);

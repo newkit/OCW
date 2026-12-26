@@ -52,11 +52,15 @@
 //! with `--strict` ([`DRESS_PENDING`]). `check`, `verify` and `publish` run
 //! the same test, and `package` ends with it (I25; [`check`]); the build
 //! scripts run `walls-check` beside `plants-check`.
+//!
+//! And **no fence in a fence** (decision 2026-12-24): no barrier stands in or
+//! on another one ([`crate::fences_cmd`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::clear_cmd::Clear;
+use crate::fences_cmd::Fences;
 use ocw_render::junction_mesh::PackageJunctions;
 use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
 use ocw_render::portal_rules::{self, GAP, ON_ROAD, measure_portals};
@@ -240,6 +244,8 @@ pub struct Walls {
     pub why: Vec<(Why, String)>,
     /// … and why each of `concrete`'s faces lies there.
     pub why_concrete: Vec<(Why, String)>,
+    /// Barriers standing in or on another one (decision 2026-12-24).
+    pub fences: Fences,
 }
 
 impl Walls {
@@ -256,6 +262,7 @@ impl Walls {
             || self.unexplained() > 0
             || self.passages_of(CLOSED) > 0
             || self.portals_of(GAP) + self.portals_of(ON_ROAD) > 0
+            || !self.fences.read.is_empty()
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
     }
 
@@ -409,6 +416,7 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
         bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
         clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
         beside: roads.map_or_else(Vec::new, |(pj, g)| pj.set.ledge_stretches(g)),
+        fences: crate::fences_cmd::measure(pkg.obstacles.as_ref()),
         ..close_crossings(pkg)
     }
 }
@@ -433,6 +441,7 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
         beside: Vec::new(),
         why: Vec::new(),
         why_concrete: Vec::new(),
+        fences: Fences::default(),
     };
     let Some(g) = pkg.graph.as_deref() else {
         return w;
@@ -581,12 +590,14 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
     let _ = writeln!(out, "  {}", passages_line(w));
     let _ = writeln!(out, "  {}", portals_line(w));
     let _ = writeln!(out, "  {}", beside_line(w));
+    let _ = writeln!(out, "  {}", w.fences.line());
     if w.rebuild_needed() {
         let _ = writeln!(
             out,
             "  the package has no railing runs (section BRRL): built before the railing clip of 2026-12-20 – rebuild it with this world-builder"
         );
     }
+    out.push_str(&Fences::cases(pkg, &w.fences.read, list));
     let proj = pkg.projection();
     for c in w.structures.iter().take(list) {
         let (lat, lon) = proj.unproject([c.at[0], c.at[2]]);
@@ -764,7 +775,7 @@ fn obstructed(world: &Path, clear: &Clear) -> ! {
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
-        "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap or a floor over the road, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap or something over the road, {} wall(s) on a road, {} barrier(s) in another one – every way under a road stays open, no wall, railing or pillar may stand on a rideable road surface, and no fence in a fence (world-builder walls-check){}",
         world.display(),
         w.passages_of(CLOSED),
         w.portals_of(GAP) + w.portals_of(ON_ROAD),
@@ -774,6 +785,7 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
             } else {
                 w.unexplained()
             },
+        w.fences.read.len(),
         if w.rebuild_needed() {
             "; rebuild needed: the package was built before the railing clip (no section BRRL)"
         } else {
@@ -809,6 +821,7 @@ pub fn enforce(world: &Path) {
         );
         println!("  {}", passages_line(&w));
         println!("  {}", portals_line(&w));
+        println!("  {}", w.fences.line());
         let (dn, da) = w.dress_on_road();
         println!(
             "  concrete on roads (pending, {DRESS_PENDING}): bridge decks {} places, road dress {dn} places, {da:.1} m²",
@@ -824,10 +837,13 @@ pub fn enforce(world: &Path) {
     refuse(world, &w, false);
 }
 
-/// The walls on roads (I25) as lint findings, for the build's last check.
+/// The walls on roads (I25) and the barriers in barriers (I23) as lint
+/// findings, for the build's last check.
 pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
     Clear::measure(pkg).lint(pkg, r);
     let w = measure(pkg);
+    println!("{}", w.fences.line());
+    w.fences.findings(r);
     // (A deck lower than the headroom is the heights' `crossing.clearance`
     // / `crossing.short`: not counted twice.)
     for f in w.passages.findings.iter().filter(|f| f.key != LOW) {
@@ -987,6 +1003,7 @@ mod tests {
             beside: Vec::new(),
             why: Vec::new(),
             why_concrete: Vec::new(),
+            fences: Fences::default(),
         };
         assert!(w.rebuild_needed());
         assert!(w.fails(false));
@@ -1020,6 +1037,7 @@ mod tests {
             beside: Vec::new(),
             why: Vec::new(),
             why_concrete: Vec::new(),
+            fences: Fences::default(),
         };
         assert!(!w.rebuild_needed());
         w.why = vec![(Why::NoRoom, String::new())];
@@ -1027,6 +1045,61 @@ mod tests {
         assert!(w.fails(true));
         w.why = vec![(Why::Open, String::new())];
         assert!(w.fails(false));
+    }
+
+    /// No fence in a fence (decision 2026-12-24): a fence through a gate as
+    /// the packages before the rule hold it passes – the apps open it when
+    /// they read it – and is counted; one the readers leave fails the check
+    /// and the build at its gate.
+    #[test]
+    fn a_fence_in_a_gate_fails_the_package() {
+        use ocw_world::obstacles::{LineObstacle, ObstacleKind, Obstacles, PointObstacle};
+        let mut pkg = ocw_world::passages::fixture::world(&Default::default());
+        let mut o = Obstacles::new(pkg.tile_size_m);
+        o.add_point(
+            PointObstacle {
+                kind: ObstacleKind::Gate,
+                flags: 0,
+                pos: [50.0, 900.0],
+                angle: 0.4,
+                width_m: 0.0,
+                height_m: 1.2,
+            },
+            pkg.tile_size_m,
+        );
+        let t = o.tiles.values_mut().next().unwrap();
+        t.lines.push(LineObstacle {
+            kind: ObstacleKind::Fence,
+            flags: 0,
+            height_m: 1.2,
+            points: vec![[20.0, 900.0], [80.0, 900.0]],
+        });
+        pkg.obstacles = Some(o);
+        let mut w = measure(&pkg);
+        assert_eq!((w.fences.read.len(), w.fences.stored.len()), (0, 1));
+        assert!(!w.fails(false));
+        assert!(report_text("w", &pkg, &w, 9).contains("1 (fence in gate 1) as stored"));
+        w.fences.read = w.fences.stored.clone();
+        assert!(w.fails(false));
+        let mut r = LintReport {
+            keep_all: true,
+            ..Default::default()
+        };
+        w.fences.findings(&mut r);
+        let c = ocw_worldgen::findings::check_report(
+            "package",
+            &pkg,
+            &r,
+            ocw_worldgen::findings::Mode::Fail,
+        );
+        let (class, text) = c.failure.expect("I23 fails the build");
+        assert_eq!(class, "barrier_in_barrier");
+        assert!(text.starts_with("I23"), "{text}");
+        // Stored by the builder it holds none.
+        let o = pkg.obstacles.as_mut().unwrap();
+        ocw_world::obstacles::open_barriers(o, 1000.0);
+        let f = crate::fences_cmd::measure(pkg.obstacles.as_ref());
+        assert!(f.read.is_empty() && f.stored.is_empty());
     }
 
     /// The underpass beside a roundabout, made up as the one of the report
@@ -1097,6 +1170,7 @@ mod tests {
             beside: Vec::new(),
             why: Vec::new(),
             why_concrete: Vec::new(),
+            fences: Fences::default(),
         };
         assert_eq!(w.decks_on_road(), 1);
         assert_eq!(w.dress_on_road(), (1, 1.5));

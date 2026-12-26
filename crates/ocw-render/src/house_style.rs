@@ -852,9 +852,15 @@ pub struct HouseSpec {
 /// `wall_bottom`, the door on the longest wall).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Footing {
-    /// The base (plinth) from the wall's foot up to the ground floor;
-    /// `None`: drawn without a site.
+    /// The base (plinth) from the wall's foot up to the ground floor, or
+    /// (`per_side`) to the lowest storey the wall shows; `None`: drawn
+    /// without a site.
     pub base: Option<Base>,
+    /// The base is per side (decision 2026-12-25): the storeys go on below
+    /// the ground floor down to each wall's own ground
+    /// (`house_site::WallPlan::lower`); false: one base up to the ground
+    /// floor, as before.
+    pub per_side: bool,
     /// The door: on this outer wall, in this bay.
     pub door: Option<DoorAt>,
     pub garage: Option<GarageDoor>,
@@ -920,6 +926,17 @@ impl HouseSpec {
     /// Top of the building (ridge, spire or parapet).
     pub fn top(&self) -> f32 {
         self.eave_y + self.roof_h.max(self.parapet)
+    }
+
+    /// The height of the storeys below the ground floor (m): the
+    /// building's own, as the façade's shader draws it (whole decimetres).
+    pub fn lower_storey_m(&self) -> f32 {
+        (self.storey_h * 10.0).round() / 10.0
+    }
+
+    /// The top of the base below `down` storeys under the ground floor.
+    pub fn base_top(&self, down: u32) -> f32 {
+        self.ground_y - down as f32 * self.lower_storey_m()
     }
 }
 
@@ -1470,6 +1487,7 @@ fn footing(b: &Building, s: &Site, e: &Entry, f: &FootingInput) -> Footing {
     };
     let mut out = Footing {
         base: Some(base),
+        per_side: crate::house_site::base_per_side_on(),
         door: e.door,
         garage: None,
         raise: f.raise,

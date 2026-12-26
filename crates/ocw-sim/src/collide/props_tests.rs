@@ -376,3 +376,85 @@ fn dev_lamp_stages_a_bump_into_a_lamp_pole() {
     assert!(end.distance > start.distance + 4.0, "{start:?} {end:?}");
     assert!(end.speed < 0.5, "{end:?}");
 }
+
+/// No fence in a fence (decision 2026-12-24): a rider in wild mode hits the
+/// gate that stands in its fence's opening, at the fence's line and nowhere
+/// else; where the gate is one on the road (hidden, never solid) the line is
+/// open and the rider passes; beside the opening the fence stops both.
+#[test]
+fn a_rider_hits_the_gate_in_the_fence_and_passes_the_hidden_road_gate() {
+    use ocw_world::obstacles::{
+        LineObstacle, ON_ROAD, Obstacles, PointObstacle, ROAD_BARRIER, TileObstacles,
+    };
+    let world = |flags: u8| {
+        let mut pkg = lit_road_package();
+        // The way through the gate runs along x; stored at another road's
+        // angle, as an existing package has it.
+        let mut o = Obstacles::new(1000.0);
+        o.tiles.insert(
+            TileKey { x: 0, z: 0 },
+            TileObstacles {
+                points: vec![PointObstacle {
+                    kind: ObstacleKind::Gate,
+                    flags,
+                    pos: [500.0, 20.0],
+                    angle: if flags == 0 { 0.7 } else { 0.0 },
+                    width_m: 0.0,
+                    height_m: 1.2,
+                }],
+                lines: vec![LineObstacle {
+                    kind: ObstacleKind::Fence,
+                    flags: 0,
+                    height_m: 1.2,
+                    points: vec![[500.0, 5.0], [500.0, 40.0]],
+                }],
+                ..Default::default()
+            },
+        );
+        pkg.obstacles = Some(o);
+        WorldObstacles::from_package(&pkg).map(Arc::new)
+    };
+    let route = ocw_world::Route::from_points(
+        "straight",
+        "Straight",
+        vec![[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]],
+        false,
+        6.0,
+    )
+    .unwrap();
+    let ride = |world: &Option<Arc<WorldObstacles>>, z: f64| {
+        let mut s = crate::session::Session::new(route.clone());
+        s.set_collisions(true);
+        s.set_obstacles(world.clone());
+        let id = s.add_rider("ada", ocw_core::RiderProfile::default());
+        for _ in 0..=110 {
+            s.step();
+        }
+        let start = crate::physics::RiderState {
+            distance: 495.0,
+            lateral_offset: z,
+            speed: 8.0,
+            ..Default::default()
+        };
+        s.set_rider_state(id, start);
+        s.set_wild(id, true);
+        s.set_lean(id, 1, 0.0);
+        for _ in 0..150 {
+            s.step();
+        }
+        let kind = s.crash(id).map(|c| c.kind);
+        (kind, s.rider_state(id).unwrap().distance)
+    };
+    let hit = |k| Some(ContactKind::World(k));
+    let field = world(0);
+    // In its middle, and between it and a post.
+    for z in [20.0, 21.1, 18.9] {
+        assert_eq!(ride(&field, z).0, hit(ObstacleKind::Gate), "{z}");
+    }
+    assert_eq!(ride(&field, 24.0).0, hit(ObstacleKind::Fence));
+    let road = world(ROAD_BARRIER | ON_ROAD);
+    let (crash, x) = ride(&road, 20.0);
+    assert_eq!(crash, None);
+    assert!(x > 502.0, "{x}");
+    assert_eq!(ride(&road, 24.0).0, hit(ObstacleKind::Fence));
+}

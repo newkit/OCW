@@ -277,9 +277,13 @@ stop_app() {
 }
 
 # "dropped LINE" when the app's log since byte $1 says the join was given up.
+# Not for a rider who left the shared ride (a start picked in World -> Where
+# to ride) and rides alone: that app stays (as in ocw-kiosk.sh).
 link_dropped() {
-  tail -c +"$(($1 + 1))" "$applog" 2>/dev/null | sed $'s/\x1b\\[[0-9;]*m//g' |
-    grep -a -m1 -oE '(Disconnected: |join failed: ).*'
+  tail -c +"$(($1 + 1))" "$applog" 2>/dev/null | sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C awk '
+    /left the shared ride: / { left = 1; next }
+    / joined [^ ]+: / { left = 0; next }
+    !left && match($0, /(Disconnected: |join failed: ).*/) { print substr($0, RSTART); exit }'
 }
 
 run() {

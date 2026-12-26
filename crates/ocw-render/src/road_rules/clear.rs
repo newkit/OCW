@@ -45,6 +45,8 @@ use crate::package::{MeshArrays, TileGround};
 use crate::road_mesh::Kind;
 use crate::tunnel_cut::{CutPiece, TunnelCut, inside, nearest_pieces, structure_cut_pieces};
 
+pub mod buildings;
+
 pub const TERRAIN: &str = "clear.terrain";
 pub const WATER: &str = "clear.water";
 pub const BUILDING: &str = "clear.building";
@@ -819,9 +821,14 @@ pub(crate) fn clear(
             });
         }
     }
-    let stored = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(&key));
+    // As drawn: a gate stands in the opening of its line, not on the line.
+    let read = pkg
+        .obstacles
+        .as_ref()
+        .and_then(|o| ocw_world::obstacles::resolved_tile(o, key));
+    let read = read.as_deref();
     let line = |h: &Hit| {
-        stored.and_then(|t| {
+        read.and_then(|t| {
             t.lines.iter().find(|l| {
                 l.points.windows(2).any(|w| {
                     let (a, b) = (Vec2::from(w[0]), Vec2::from(w[1]));
@@ -841,8 +848,7 @@ pub(crate) fn clear(
         out,
     );
     let post = |h: &Hit| {
-        stored
-            .into_iter()
+        read.into_iter()
             .flat_map(|t| &t.points)
             .min_by(|a, b| {
                 let d = |p: [f32; 2]| Vec2::from(p).distance(h.at.xz());

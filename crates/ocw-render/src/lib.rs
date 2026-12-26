@@ -161,6 +161,10 @@ pub struct RideView {
     pub off_road: BTreeMap<RiderId, Arc<ocw_world::ground::OffRoadTrack>>,
     /// Free ride on the road graph (no route centre line or start arch).
     pub free_ride: bool,
+    /// No ride at all: the app is in its start room (spec 3.2.8).
+    /// [`Self::route`] is a placeholder then and nothing of it is drawn
+    /// (no terrain, road, trees or sun).
+    pub no_ride: bool,
     /// The junction ahead of the local rider (free ride, spec §2.2.1).
     pub junction: Option<JunctionView>,
     /// A message for the rider (e.g. "Dead end in 800 m", spec §2.2.2).
@@ -373,11 +377,9 @@ pub struct FlightView {
     /// (spec §14 Phase 13D).
     pub velocity: [f64; 2],
     /// The inspection panel (I): position, latitude / longitude, tile,
-    /// local time; empty = hidden.
+    /// local time, what the middle of the view points at (named here only:
+    /// nothing marks the middle of the picture); empty = hidden.
     pub panel: Vec<String>,
-    /// The crosshair (shown with the panel) and what it points at, one
-    /// line per thing; `None` = hidden.
-    pub crosshair: Option<Vec<String>>,
     /// The touch controls of the flight are shown (the last input was a
     /// touch, spec §3.2.2).
     pub touch: bool,
@@ -435,6 +437,7 @@ impl RideView {
             terrain_base: None,
             paths: BTreeMap::new(),
             free_ride: false,
+            no_ride: false,
             junction: None,
             notice: None,
             proximity: None,
