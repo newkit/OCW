@@ -254,6 +254,22 @@ pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> 
     ))
 }
 
+/// The route ridden on a streamed world, for the start room's strip (spec
+/// 3.2.8: "Vaduz - Malbun: loading …"; the world's spec is a URL). `None`:
+/// no streamed world, or no named route.
+pub(super) fn route_label(choice: &RideChoice) -> Option<String> {
+    let RideChoice::World { world, mode } = choice else {
+        return None;
+    };
+    let stem = |f: &std::path::Path| f.file_stem().map(|s| s.to_string_lossy().into_owned());
+    match mode {
+        _ if !super::is_streamed_spec(world) => None,
+        WorldMode::Route(r) => Some(r.clone()),
+        WorldMode::Gpx(f) | WorldMode::RouteFile(f) => stem(f),
+        _ => None,
+    }
+}
+
 /// The rows' state with what this computer has: the worlds cached or
 /// installed here and the world ridden now.
 pub fn shown(world: &World, c: &Catalog) -> StreamedWorlds {

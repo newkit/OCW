@@ -156,6 +156,7 @@ impl Plugin for MenuPlugin {
             app.add_plugins(crate::gpx_preview::GpxPreviewPlugin);
         }
         crate::text_entry::build(app);
+        crate::room::build(app);
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -364,6 +365,12 @@ impl MenuState {
     /// steering is held and released as the menu opens and closes).
     pub fn queue(&mut self, action: Action) {
         self.queued.push(action);
+    }
+
+    /// The queued actions, taken out (for tests without the menu's input).
+    #[cfg(test)]
+    pub(crate) fn take_queued(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.queued)
     }
 }
 
@@ -638,6 +645,10 @@ fn calendar_info(world: &World) -> &ocw_client::menu::calendar::CalendarInfo {
 
 /// Text of a page beyond its fixed description.
 fn page_text(world: &World, page: Page) -> Vec<String> {
+    // To the start room and back (spec 3.2.8).
+    if let Some(t) = crate::room::page_text(world, page) {
+        return t;
+    }
     // The import's progress, error or report (spec 2.7).
     if page == Page::Sub(sub::Page::GpxPreview) {
         return world
@@ -691,7 +702,7 @@ fn page_text(world: &World, page: Page) -> Vec<String> {
         .map_or_else(Vec::new, |h| (h.text)(world, page))
 }
 
-fn menu_input(world: &mut World) {
+pub(crate) fn menu_input(world: &mut World) {
     let platform = platform(world);
     {
         let mut state = world.resource_mut::<MenuState>();
@@ -711,6 +722,7 @@ fn menu_input(world: &mut World) {
         .map(|m| m.0)
         .unwrap_or_default();
     world.resource_mut::<MenuState>().menu.set_ride_mode(mode);
+    crate::room::follow_load(world);
     // Touch mode in a short window (spec 3.2.2): lists paged by the room
     // the renderer measured for finger-sized rows.
     let room = world
@@ -1124,6 +1136,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         // portrait) the panel stays where every page is.
         dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
             && crate::regions::globe_shown(world),
+        strip: None,
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
@@ -1131,6 +1144,18 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     }
     // A text field's cursor letter and hint (spec 3.2.1 *Text fields*).
     crate::text_entry::apply_view(world, &mut view);
+    // The loading strip in the start room (spec 3.2.8).
+    if page == Page::LoadingRide
+        && let Some(l) = world
+            .get_resource::<crate::room::RoomPages>()
+            .and_then(|p| p.loading.as_ref())
+    {
+        view.status = l.line();
+        view.strip = Some(ocw_render::menu::MenuStrip {
+            fraction: l.fraction,
+        });
+        view.wide = true;
+    }
     // The echo test page (spec 7.1.14): its live status, the server
     // test's lines and the meters; wide, so the strips' labels fit.
     if page == Page::Sub(sub::Page::EchoTest) {
@@ -1182,7 +1207,7 @@ fn trust_view(world: &World, menu: &Menu, page: Page) -> (String, Vec<String>, V
     }
 }
 
-fn write_view(world: &mut World) {
+pub(crate) fn write_view(world: &mut World) {
     // Values changed by the menu's commands (or the console) show at once.
     let new = world.resource_scope(|world, mut state: Mut<MenuState>| {
         state.menu.refresh(&|p| sub_rows(world, p));

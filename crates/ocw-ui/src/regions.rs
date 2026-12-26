@@ -491,7 +491,11 @@ impl Plugin for RegionsPlugin {
                 Update,
                 (
                     poll,
-                    place_globe.run_if(resource_exists::<crate::menu::MenuState>),
+                    // With its page, in the frame that opens it.
+                    place_globe
+                        .run_if(resource_exists::<crate::menu::MenuState>)
+                        .after(crate::menu::menu_input)
+                        .before(crate::menu::write_view),
                 ),
             )
             .console_command(ConsoleCommand::new(

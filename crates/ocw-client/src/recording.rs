@@ -61,6 +61,7 @@ pub struct RideMeta {
     pub folder: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct RideRecorder {
     route_name: String,
     start_unix_s: Option<i64>,
@@ -503,6 +504,11 @@ impl KeepRule {
     /// The note for a ride not kept: "Short ride – not saved (under 5 min
     /// and 1 km)."
     pub fn short_note(&self, units: ocw_render::hud::Units) -> String {
+        format!("Short ride – not saved ({}).", self.limits(units))
+    }
+
+    /// What a ride not kept is: "under 5 min and 1 km".
+    pub fn limits(&self, units: ocw_render::hud::Units) -> String {
         let min = self.min_duration_s / 60.0;
         let km = self.min_distance_m / 1000.0;
         let distance = if units == ocw_render::hud::Units::Imperial {
@@ -512,10 +518,7 @@ impl KeepRule {
         } else {
             format!("{} m", trim(self.min_distance_m))
         };
-        format!(
-            "Short ride – not saved (under {} min and {distance}).",
-            trim(min)
-        )
+        format!("under {} min and {distance}", trim(min))
     }
 }
 

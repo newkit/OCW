@@ -20,7 +20,7 @@ use crate::settings::RiderProfiles;
 use crate::walk_tests::{app_with, temp};
 
 /// Every file under `dir`.
-fn files(dir: &Path) -> Vec<String> {
+pub(crate) fn files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -34,7 +34,7 @@ fn files(dir: &Path) -> Vec<String> {
 }
 
 /// The loudest sample of the next `seconds` of the app's sound.
-fn loudest(app: &App, seconds: f32) -> f32 {
+pub(crate) fn loudest(app: &App, seconds: f32) -> f32 {
     let mixer = app
         .world()
         .resource::<crate::audio::GameAudio>()
@@ -46,7 +46,7 @@ fn loudest(app: &App, seconds: f32) -> f32 {
     buf.iter().fold(0.0, |a, x| a.max(x.abs()))
 }
 
-fn no_ride(app: &App) {
+pub(crate) fn no_ride(app: &App) {
     let w = app.world();
     assert!(ocw_ui::room::in_room(w));
     assert!(!w.contains_resource::<ClientState>(), "a client");
@@ -153,7 +153,7 @@ fn ten_minutes_in_the_start_room_start_nothing_of_a_ride() {
 }
 
 /// Runs console lines, a few frames each, and returns the log.
-fn run(app: &mut App, lines: &[&str]) -> String {
+pub(crate) fn run(app: &mut App, lines: &[&str]) -> String {
     for l in lines {
         app.world_mut().resource_mut::<ConsoleState>().queue(*l);
         for _ in 0..3 {
@@ -164,7 +164,7 @@ fn run(app: &mut App, lines: &[&str]) -> String {
 }
 
 /// A ride on the test loop out of the room, until the server has sent it.
-fn ride(app: &mut App) -> ocw_render::RiderView {
+pub(crate) fn ride(app: &mut App) -> ocw_render::RiderView {
     run(app, &["ride.switch --route loop"]);
     for _ in 0..2000 {
         app.update();
@@ -268,7 +268,7 @@ fn a_bike_kept_on_the_stand_is_the_one_ridden() {
 }
 
 /// Profiles that can be "saved" (the test app has no file for them).
-struct Kept;
+pub(crate) struct Kept;
 
 impl ocw_ui::profiles::ProfilesStore for Kept {
     fn write(&self, _: &str) -> Result<(), String> {
