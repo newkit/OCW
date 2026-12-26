@@ -63,6 +63,8 @@ mod road_rules_cmd;
 #[cfg(test)]
 mod road_rules_gate_tests;
 mod roads_cmd;
+#[cfg(test)]
+mod roads_free_tests;
 mod roofs_cmd;
 mod route_index_cmd;
 mod traffic_counts_cmd;
@@ -1713,6 +1715,23 @@ fn read_package(path: &std::path::Path) -> ocw_world::WorldPackage {
         eprintln!("{}: {e}", path.display());
         std::process::exit(1);
     })
+}
+
+/// A world to check: a package file, or a streamed grid version by its
+/// `root.json` or `grid.json` (spec 4.7.4), its tiles joined as the apps
+/// stream them.
+fn read_world(path: &std::path::Path) -> ocw_world::WorldPackage {
+    if path.extension().is_none_or(|e| e != "json") {
+        return read_package(path);
+    }
+    let cache = ocw_worldstore::WorldCache::new(std::env::temp_dir().join("ocw-no-cache"));
+    let opts = ocw_worldstore::LoadOptions::new(Default::default(), cache);
+    ocw_worldstore::load_world(&path.display().to_string(), &opts)
+        .unwrap_or_else(|e| {
+            eprintln!("{}: {e}", path.display());
+            std::process::exit(1);
+        })
+        .package
 }
 
 fn write_package(pkg: &ocw_world::WorldPackage, path: &std::path::Path) {
@@ -3709,6 +3728,75 @@ fn settle_junctions(pkg: &mut ocw_world::WorldPackage) -> ocw_worldgen::clean::S
     ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &samples)
 }
 
+/// Lays the ground and the water of `pkg` under its roads **as drawn**
+/// (spec 4.8.6 *Rule: nothing obstructs the road*, stage 3): the terrain
+/// grid under every carriageway point of the strips with their rounded
+/// corners, the junction surfaces and the places
+/// ([`settle_junctions`] knows the strips and junction surfaces of the
+/// graph only), the lakes' levels under the roads beside them, the streams
+/// cut where they cross one. After the junctions are stored; again after
+/// any step that raises the ground. Returns the report's lines.
+fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
+    use ocw_render::road_rules::drawn;
+    use ocw_worldgen::water_under_roads as wr;
+    let t = Instant::now();
+    let shared: &ocw_world::WorldPackage = pkg;
+    let ground = drawn::buried(shared, 0.05);
+    let s = ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &ground);
+    let mut out = vec![format!(
+        "clean: terrain settled under the roads as drawn: {} samples poked through, {} vertices lowered (up to {:.2} m)",
+        s.violations, s.vertices_lowered, s.max_lowered_m
+    )];
+    let shared: &ocw_world::WorldPackage = pkg;
+    let streams = wr::StreamCells::new(shared);
+    // A lake over a tunnel stays; a stream running into its mouth does not
+    // (one over its roof lies higher than any road's profile).
+    let wet = drawn::in_and_out(shared, &|p, roof| {
+        streams.holds(p) || (roof.is_none() && wr::grid_water_over(shared, p))
+    });
+    let open: Vec<[f64; 3]> = (wet.iter().filter(|w| w.1.is_none()))
+        .map(|w| w.0)
+        .collect();
+    let wet: Vec<[f64; 3]> = wet.into_iter().map(|w| w.0).collect();
+    let w = wr::lower_water_under_roads(pkg, &open);
+    let c = wr::cut_streams_at_roads(pkg, &wet);
+    out.push(format!(
+        "clean: water kept off the roads as drawn: {} samples covered by lakes and rivers, {} levels lowered (up to {:.2} m); {} stretches of streams cut under roads ({:.0} m), {:.0} m narrowed beside one; {:.1} s",
+        w.violations,
+        w.vertices_lowered,
+        w.max_lowered_m,
+        c.cuts,
+        c.cut_m,
+        c.narrowed_m,
+        t.elapsed().as_secs_f64()
+    ));
+    out
+}
+
+/// How often the ground is shaped round the tunnels and settled under the
+/// roads at most.
+const TUNNEL_ROUNDS: usize = 6;
+
+/// The roads as drawn within a mound's reach of the tunnels.
+fn drawn_near_tunnels(pkg: &ocw_world::WorldPackage) -> Vec<[f64; 3]> {
+    const CELL_M: f64 = 25.0;
+    let cell = |x: f64, z: f64| ((x / CELL_M).floor() as i64, (z / CELL_M).floor() as i64);
+    let mut near = std::collections::HashSet::new();
+    for e in pkg.graph.iter().flat_map(|g| &g.edges).filter(|e| e.tunnel) {
+        let n = (e.length_m() / 10.0).ceil() as usize;
+        for k in 0..=n {
+            let s = e.length_m() * k as f64 / n.max(1) as f64;
+            let p = ocw_world::tunnels::point_dir(&e.points, s).0;
+            let c = cell(p[0], p[1]);
+            near.extend((-1..=1).flat_map(|i| (-1..=1).map(move |k| (c.0 + i, c.1 + k))));
+        }
+    }
+    if near.is_empty() {
+        return Vec::new();
+    }
+    ocw_render::road_rules::drawn::points(pkg, &|p| near.contains(&cell(p[0], p[2])))
+}
+
 /// What a piece takes from its region's roads file besides the graph
 /// (spec 4.7.3 Q7 (C)).
 struct FromRoads {
@@ -4578,6 +4666,13 @@ fn package(args: PackageArgs) {
     {
         area_report.push(junction_summary(&j));
         pkg.junctions = Some(std::sync::Arc::new(j));
+    }
+    // The ground and the water under the roads as drawn: the rounded
+    // corners and the places are known only now.
+    if clean {
+        area_report.extend(stage("settle under the drawn roads", || {
+            settle_under_drawn_roads(&mut pkg)
+        }));
     }
     // The bridges' railings, abutments, piers and arches against the
     // stored junction surfaces and places (decision 2026-12-20: no wall on
@@ -5788,6 +5883,10 @@ fn junctions(
             println!("{line}");
         }
     }
+    let lines = stage("settle under the drawn roads", || {
+        settle_under_drawn_roads(&mut pkg)
+    });
+    lines.iter().for_each(|l| println!("{l}"));
     let path = out.unwrap_or_else(|| world.to_path_buf());
     // The post-step's invariants (spec 4.8.10 W1).
     quality_cmd::after_post_step("junctions", &pkg);
@@ -5863,6 +5962,10 @@ fn smooth_terrain(
         ocw_worldgen::terrain_smooth::smooth_package_terrain(&mut pkg, radius, max_change, true)
     });
     println!("{}", smooth_report(&st, &ss));
+    let lines = stage("settle under the drawn roads", || {
+        settle_under_drawn_roads(&mut pkg)
+    });
+    lines.iter().for_each(|l| println!("{l}"));
     let path = out.unwrap_or_else(|| world.to_path_buf());
     // The post-step's invariants (spec 4.8.10 W1).
     quality_cmd::after_post_step("smooth-terrain", &pkg);
@@ -5959,20 +6062,39 @@ fn tunnels(
     let buried = tn::buried_roads(&pkg);
     print!("{}", tn::format_report(&pkg, &before, &buried));
     if let Some(path) = out {
-        let st = stage("shape terrain", || tn::shape(&mut pkg, &tags));
-        println!(
-            "tunnels shaped: {} tunnels, {} vertices raised (up to {:.1} m), {} laid under open roads and galleries (moved up to {:.1} m), {} mound vertices kept (another road, or too high), {} left under a road more than {:.0} m above them, {:.0} m of bored stretches made open road (cutting or underpass), {:.0} m made cut-and-cover boxes",
-            st.tunnels,
-            st.raised,
-            st.max_raise_m,
-            st.laid,
-            st.max_lay_m,
-            st.kept_for_roads,
-            st.left_floating,
-            tn::FILL_MAX_M,
-            st.cut_open_m,
-            st.boxed_m
-        );
+        // Laying the ground under a square at a tunnel's mouth can bare the
+        // tube beside it: shaped again on that ground, its road is open
+        // there or in a box. Nothing changes once no tube is bare.
+        for round in 1..=TUNNEL_ROUNDS {
+            let st = stage("shape terrain", || {
+                let drawn = drawn_near_tunnels(&pkg);
+                tn::shape_beside(&mut pkg, &tags, &drawn)
+            });
+            println!(
+                "tunnels shaped: {} tunnels, {} vertices raised (up to {:.1} m), {} laid under open roads and galleries (moved up to {:.1} m), {} mound vertices kept (another road, or too high), {} left under a road more than {:.0} m above them, {:.0} m of bored stretches made open road (cutting or underpass), {:.0} m made cut-and-cover boxes",
+                st.tunnels,
+                st.raised,
+                st.max_raise_m,
+                st.laid,
+                st.max_lay_m,
+                st.kept_for_roads,
+                st.left_floating,
+                tn::FILL_MAX_M,
+                st.cut_open_m,
+                st.boxed_m
+            );
+            // A mound raised beside a road slopes over it between the
+            // grid's vertices.
+            let lines = stage("settle under the drawn roads", || {
+                settle_under_drawn_roads(&mut pkg)
+            });
+            lines.iter().for_each(|l| println!("{l}"));
+            let bare = tn::check(&pkg, &tags).len();
+            if bare == 0 {
+                break;
+            }
+            println!("round {round}: {bare} tube(s) bare after the settling");
+        }
         let after = tn::measure(&pkg, &tags);
         let report = tn::format_report(&pkg, &after, &[]);
         println!("after shaping: {}", report.lines().next().unwrap_or(""));

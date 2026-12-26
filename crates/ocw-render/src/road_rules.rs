@@ -70,6 +70,8 @@ use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clear;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drawn;
 pub mod sliver;
 pub use sliver::{SLIVER_M, slivers};
 

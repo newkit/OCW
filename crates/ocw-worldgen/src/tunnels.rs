@@ -329,12 +329,19 @@ fn band_of(kind: SectionKind, x: &AxisSample, width: f64, sp: f64) -> f64 {
     half + sp * 0.5
 }
 
+/// Where no mound is raised.
+struct Kept<'a> {
+    roads: ocw_world::occupancy::GroundRoads<'a>,
+    /// The vertices of the ground's triangles under drawn road surfaces.
+    drawn: std::collections::HashSet<(i64, i64)>,
+}
+
 /// Applies the raise (mounds: up only, never near another road) and lay
 /// (cut any, fill at most [`FILL_MAX_M`]) targets to the tiles; shared
 /// border vertices get the same value.
 fn apply(
     pkg: &mut WorldPackage,
-    roads: &ocw_world::occupancy::GroundRoads,
+    roads: &Kept<'_>,
     raise: &Targets,
     lay: &Targets,
     st: &mut ShapeStats,
@@ -366,7 +373,7 @@ fn apply(
                     let q = [v.0 as f64 * sp, v.1 as f64 * sp];
                     // Never under another road (it stays on its own
                     // terrain; a road over the tunnel is conformed).
-                    let busy = roads.covers(q, 3.0);
+                    let busy = roads.drawn.contains(&v) || roads.roads.covers(q, 3.0);
                     if busy || t - h > MOUND_RAISE_MAX_M {
                         kept.insert(v);
                     } else {
@@ -457,6 +464,15 @@ pub fn carve_open(secs: &[Section], a: f64, b: f64) -> Vec<Section> {
 /// stores their sections (section `TUNL`). Deterministic: the targets are
 /// collected per global grid vertex and applied in key order.
 pub fn shape(pkg: &mut WorldPackage, tags: &TunnelTags) -> ShapeStats {
+    shape_beside(pkg, tags, &[])
+}
+
+/// [`shape`] with the other roads' surfaces near the tunnels as drawn (x,
+/// height, z; `ocw_render::road_rules::drawn`): no mound is raised under
+/// them. A square at a tunnel's mouth is wider than its roads, and a mound
+/// raised beside the road stood on it; where the tube is bare then, its
+/// road is open in a cutting and the tube begins behind the square.
+pub fn shape_beside(pkg: &mut WorldPackage, tags: &TunnelTags, drawn: &[[f64; 3]]) -> ShapeStats {
     let mut st = ShapeStats::default();
     let Some(g) = pkg.graph.clone() else {
         return st;
@@ -464,7 +480,14 @@ pub fn shape(pkg: &mut WorldPackage, tags: &TunnelTags) -> ShapeStats {
     let g: &RoadGraph = &g;
     let sp = pkg.spacing_m();
     // The occupancy map's roads (spec 4.8.10 W1): bridges too.
-    let roads = ocw_world::occupancy::GroundRoads::but_tunnels(g);
+    let roads = Kept {
+        roads: ocw_world::occupancy::GroundRoads::but_tunnels(g),
+        drawn: drawn
+            .iter()
+            .flat_map(|p| crate::clean::Under::at(p[0], p[2], sp, f64::MIN, &|_, _| Some(0.0)))
+            .flat_map(|u| u.vertices())
+            .collect(),
+    };
     // Global vertex (gx, gz) → raise target (max) / lay target (min).
     let mut raise = Targets::new();
     let mut lay = Targets::new();

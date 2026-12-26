@@ -696,7 +696,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
 /// `walls-check`: exits 1 when a bridge structure stands on a road, or
 /// (`strict`) any wall (`report_only`: always 0).
 pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
-    let pkg = crate::read_package(world);
+    let pkg = crate::read_world(world);
     let t = std::time::Instant::now();
     let w = measure(&pkg);
     print!(
@@ -751,7 +751,7 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
 /// The test of `check`, `verify` and `publish`: a package with a wall on
 /// a road is refused (exit 1) with its first cases.
 pub fn enforce(world: &Path) {
-    let pkg = crate::read_package(world);
+    let pkg = crate::read_world(world);
     let clear = Clear::measure(&pkg);
     if clear.failing() > 0 {
         eprint!("{}", clear.text(&pkg, 10));

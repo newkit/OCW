@@ -1666,7 +1666,7 @@ pub fn colour_map_seasonal(
 /// to the outline along the shore: the shore is where the drawn terrain
 /// rises through the water). Each vertex carries the water's depth there
 /// (below 0 where the land is above the water) and its kind, the sea where
-/// the level is 0 m (`water::KIND_*`, `uv`).
+/// the level is 0 m (or lowered from it under a road) (`water::KIND_*`, `uv`).
 pub fn water_arrays(pkg: &WorldPackage, tile: &Tile, lu: &LandUseTile) -> MeshArrays {
     water_arrays_kept(pkg, tile, lu, None)
 }
@@ -1687,6 +1687,9 @@ pub fn water_arrays_kept(
     let o = tile.key.origin(f64::from(pkg.tile_size_m));
     let colour = lin(0.16, 0.30, 0.37);
     let mut vertex = vec![u32::MAX; n * n];
+    // The sea lies at 0 m, and lower only where it gives way to a road
+    // (spec 4.8.6 *Rule: nothing obstructs the road*).
+    let sea = lu.water.iter().any(|w| w.1 == 0.0);
     for &(idx, level) in &lu.water {
         let (i, k) = (idx as usize % n, idx as usize / n);
         vertex[idx as usize] = m.positions.len() as u32;
@@ -1698,7 +1701,7 @@ pub fn water_arrays_kept(
         m.normals.push([0.0, 1.0, 0.0]);
         m.colors.push(colour);
         let depth = tile.heights.get(idx as usize).map_or(1.0, |h| level - h);
-        let kind = if level == 0.0 {
+        let kind = if sea && level <= 0.0 {
             crate::water::KIND_SEA
         } else {
             crate::water::KIND_LAKE

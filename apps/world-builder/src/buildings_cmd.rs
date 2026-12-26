@@ -133,7 +133,7 @@ pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
 
 /// `world-builder buildings-check`: the counts and the worst places.
 pub fn run(world: &Path, legacy: bool, near: Option<(&str, f32)>, top: usize) {
-    let pkg = crate::read_package(world);
+    let pkg = crate::read_world(world);
     let proj = pkg.projection();
     let print = |c: &BuriedCount| {
         for (at, under, kind) in c.places.iter().take(top) {

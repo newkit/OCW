@@ -182,8 +182,6 @@ fn road_rule(
 /// only, with the stage they wait for; every other one fails the build.
 pub const CLEAR_OPEN: &[(&str, &str)] = &[
     ("clear.building", "4.8.13 (buildings in the road, stage 2)"),
-    ("clear.water", "4.8.6 stage 3 (water and terrain)"),
-    ("clear.terrain", "4.8.6 stage 3 (water and terrain)"),
     ("clear.dress", "4.8.6 stage 4 (own verges, tubes, railings)"),
     (
         "clear.tunnel",

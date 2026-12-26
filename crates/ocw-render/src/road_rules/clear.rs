@@ -83,13 +83,18 @@ pub const KEYS: [&str; 15] = [
 /// The profile starts this far above the drawn surface (m; as the
 /// passages': lower is a verge's or a joint's step).
 pub const FOOT_M: f32 = 0.15;
-/// Water shows on a road from this far above it (m).
-pub const WATER_FOOT_M: f32 = 0.03;
+/// Ground and water cover a road from this far above it (m): they are
+/// drawn instead of it, however little higher they lie – unlike a wall's
+/// foot or a joint's step ([`FOOT_M`]).
+pub const COVER_M: f32 = 0.02;
+/// … and count this far inside its edges (m; a wall's thickness has no
+/// part in it, so nearer than [`WALL_INSIDE_M`](super::WALL_INSIDE_M)).
+pub const COVER_INSIDE_M: f32 = 0.1;
 /// A point this near over a road surface, or under it, lies on that road
 /// (m).
 const ON_M: f32 = 0.3;
-/// The road's own dress higher than this over it hangs from another road
-/// (m; the passages' check).
+/// The dress of the road going on higher than this over it hangs from
+/// another road (m; the passages' check).
 const DRESS_MAX_UP_M: f32 = 2.2;
 /// The tunnels' roads are cut this fine along (m).
 const TUNNEL_STEP_M: f64 = 2.0;
@@ -187,11 +192,11 @@ impl<'a> Profile<'a> {
             .map_or(headroom_m(RoadClass::Path), |e| headroom_m(e.class)) as f32
     }
 
-    /// Whether `p` lies [`WALL_INSIDE_M`] inside the surface at height `h`.
-    fn within(&self, p: Vec2, h: f32) -> bool {
+    /// Whether `p` lies `inside` metres inside the surface at height `h`.
+    fn within(&self, p: Vec2, h: f32, inside: f32) -> bool {
         [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].into_iter().all(|d| {
             let mut on = false;
-            self.each_at(p + d * WALL_INSIDE_M, |_, h2| {
+            self.each_at(p + d * inside, |_, h2| {
                 on |= (h2 - h).abs() < 0.5;
             });
             on
@@ -214,7 +219,13 @@ impl<'a> Profile<'a> {
             }
         });
         let (on, up) = best.filter(|_| !on_a_road)?;
-        (up <= self.headroom(on) && self.within(q.xz(), q.y - up)).then_some((on, up))
+        // What covers a road counts nearer to its edge than what stands on it.
+        let inside = if foot < FOOT_M {
+            COVER_INSIDE_M
+        } else {
+            WALL_INSIDE_M
+        };
+        (up <= self.headroom(on) && self.within(q.xz(), q.y - up, inside)).then_some((on, up))
     }
 
     /// Whether a triangle's box can be in a way's profile.
@@ -350,7 +361,7 @@ impl Cuts<'_> {
 
 /// The road surfaces of the tunnels among `edges`: no strip of a tile (the
 /// tubes' meshes draw them), so made here from the graph.
-fn tunnel_roads(g: &RoadGraph, edges: &[u32]) -> Tagged {
+pub(super) fn tunnel_roads(g: &RoadGraph, edges: &[u32]) -> Tagged {
     let mut out = Tagged::default();
     for &ei in edges {
         let e = &g.edges[ei as usize];
@@ -468,10 +479,12 @@ impl<'a> Tubes<'a> {
 }
 
 /// The terrain in the profiles of the tile's own surfaces: on a tunnel's
-/// road up to its headroom, on any other however high it lies over it.
+/// road and on what of a square lies in a tube (`tubes`) up to the
+/// headroom, on any other however high it lies over it.
 fn terrain(
     c: &Ctx<'_>,
     tunnels: &Tagged,
+    tubes: &Tubes<'_>,
     p: &Profile<'_>,
     ground: &TileGround<'_>,
     cuts: &mut Cuts,
@@ -490,16 +503,22 @@ fn terrain(
                 return;
             };
             let (h, up) = (h as f32, h as f32 - y);
-            if up < FOOT_M || (tunnel && up > p.headroom(t.who)) {
+            // In a tube the hill lies over the lining.
+            let roofed = || {
+                let foot = [f64::from(q.x), f64::from(y), f64::from(q.y)];
+                tunnel || matches!(tubes.holds(foot, 0.5, &|_, _| 0.0), Some((_, u)) if u < 1.0)
+            };
+            if up < COVER_M || (up > p.headroom(t.who) && roofed()) {
                 return;
             }
-            // Under another road's surface it is that road's ground.
+            // Under another road's surface it is that road's ground (a
+            // square a little under the tunnel's road through it).
             let mut under = false;
             p.each_at(q, |_, h2| {
-                under |= h2 > y + ON_M && h2 > h - 1.0;
+                under |= h2 > h || (h2 > y + ON_M && h2 > h - 1.0);
             });
             let at = Vec3::new(q.x, h, q.y);
-            if under || !p.within(q, y) || cuts.cuts(at) {
+            if under || !p.within(q, y, COVER_INSIDE_M) || cuts.cuts(at) {
                 return;
             }
             seen.insert(cell);
@@ -514,20 +533,26 @@ fn terrain(
 /// what [`super::walls`] leaves out.
 fn dress(c: &Ctx<'_>, p: &Profile<'_>) -> Vec<Hit> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for t in &c.own.index.tris {
-        if t.kind == Kind::Surface as u8 || t.kind == Kind::Crossing as u8 {
-            continue;
+    // The road's very own over it: a hairpin's upper leg hangs its bank
+    // over the lower one at any height, and no passage looks there.
+    for same in [true, false] {
+        let mut hits = Vec::new();
+        let mut seen = HashSet::new();
+        for t in &c.own.index.tris {
+            if t.kind == Kind::Surface as u8 || t.kind == Kind::Crossing as u8 {
+                continue;
+            }
+            p.tri(
+                &t.v,
+                FOOT_M,
+                &mut seen,
+                &|q, on| (c.keep)(q) && (on == t.who) == same && !c.foreign(t.who, on, q.xz(), 8.0),
+                &mut hits,
+            );
         }
-        p.tri(
-            &t.v,
-            FOOT_M,
-            &mut seen,
-            &|q, on| (c.keep)(q) && !c.foreign(t.who, on, q.xz(), 8.0),
-            &mut out,
-        );
+        hits.retain(|h| same || h.up < DRESS_MAX_UP_M);
+        out.extend(hits);
     }
-    out.retain(|h| h.up < DRESS_MAX_UP_M);
     out
 }
 
@@ -704,6 +729,8 @@ pub(crate) fn clear(
             }
         }
     }
+    let bodies = structures.clone();
+    let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect());
     let mut cuts = Cuts {
         pkg,
         tunnels: structures,
@@ -713,20 +740,32 @@ pub(crate) fn clear(
     report(
         TERRAIN,
         key,
-        terrain(c, &roads, &p, &ground, &mut cuts),
+        terrain(c, &roads, &inside_of, &p, &ground, &mut cuts),
         &plain("terrain"),
         out,
     );
 
-    let mut hits = Vec::new();
-    p.mesh(&m.water, Vec3::ZERO, WATER_FOOT_M, &mut hits);
-    // Under the ground no water shows.
-    hits.retain(|h| {
-        ground
-            .height(f64::from(h.at.x), f64::from(h.at.z))
-            .is_none_or(|g| g < f64::from(h.at.y))
-    });
-    report(WATER, key, hits, &plain("water"), out);
+    // The areas (lakes, rivers, the sea) and the streams' ribbons.
+    for (ribbon, what) in [(false, "water"), (true, "a stream")] {
+        let part = MeshArrays {
+            positions: m.water.positions.clone(),
+            indices: (m.water.indices.as_chunks::<3>().0.iter())
+                .filter(|t| (m.water.uvs[t[0] as usize][1] == crate::water::KIND_RIVER) == ribbon)
+                .flatten()
+                .copied()
+                .collect(),
+            ..Default::default()
+        };
+        let mut hits = Vec::new();
+        p.mesh(&part, Vec3::ZERO, COVER_M, &mut hits);
+        // Under the ground no water shows.
+        hits.retain(|h| {
+            ground
+                .height(f64::from(h.at.x), f64::from(h.at.z))
+                .is_none_or(|g| g < f64::from(h.at.y))
+        });
+        report(WATER, key, hits, &plain(what), out);
+    }
 
     let mut hits = Vec::new();
     for part in &m.houses.near {
@@ -775,7 +814,6 @@ pub(crate) fn clear(
         }
     }
     report(TUNNEL, key, hits, &plain("a tunnel's wall or portal"), out);
-    let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&cuts.tunnels).collect());
     let mut in_tunnel: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
 
     let mut hits = Vec::new();

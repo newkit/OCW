@@ -203,15 +203,19 @@ fn a_gate_on_its_way_opens_the_fence_and_is_not_in_the_way() {
 #[test]
 fn terrain_standing_on_the_road_is_found() {
     let s = Shape::default();
-    let mut pkg = world(&s);
+    let pkg = world(&s);
     let at = street(&s, 40.0, 0.0);
     let n = pkg.samples as usize;
     let (i, k) = (
         (at[0] / 5.0).round() as usize,
         (at[1] / 5.0).round() as usize,
     );
-    pkg.tiles.get_mut(&KEY).expect("the tile").heights[k * n + i] += 1.5;
-    assert_eq!(found(&pkg), BTreeMap::from([(TERRAIN, 1)]));
+    // Ground a few centimetres up covers the road as well as a heap does.
+    for up in [0.16, 1.5] {
+        let mut pkg = pkg.clone();
+        pkg.tiles.get_mut(&KEY).expect("the tile").heights[k * n + i] += up;
+        assert_eq!(found(&pkg), BTreeMap::from([(TERRAIN, 1)]), "{up}");
+    }
 }
 
 #[test]
@@ -449,4 +453,106 @@ fn a_tree_and_a_post_inside_a_tunnel_are_found() {
     let wall = g.edges[edges[0] as usize].width_m / 2.0 + 1.0;
     assert!(at(0.0, 0.0) && at(wall - 0.1, 0.0) && at(0.0, -3.0));
     assert!(!at(0.0, 5.5) && !at(wall + 0.5, 0.0) && !at(0.0, -13.0));
+}
+
+/// The ground sloping in at a box's mouth is settled under its road, for a
+/// box is not cut out of the ground when drawn (Tenerife, 2026-12-26: way
+/// 61047469, 10 m² of its road); the hill over its roof and over a bored
+/// tube stays.
+#[test]
+fn the_ground_is_settled_in_a_boxs_mouth_but_not_over_a_tube() {
+    use ocw_world::tunnels::SectionKind;
+    let settled = |kind: SectionKind, up: f64| {
+        let shape = Shape {
+            tunnel: Some(kind),
+            ..Shape::default()
+        };
+        let mut pkg = world(&shape);
+        let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
+        tile.heights.fill((LOWER_Y + up) as f32);
+        let [x, z] = street(&shape, 0.0, 0.0).map(f64::from);
+        crate::road_rules::drawn::buried(&pkg, 0.05)
+            .iter()
+            .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5)
+    };
+    assert!(settled(SectionKind::Open, 0.5) && settled(SectionKind::Box, 0.5));
+    // What lies on a tube's floor is not cut out either.
+    assert!(settled(SectionKind::Bored, 0.1));
+    assert!(!settled(SectionKind::Box, 6.0) && !settled(SectionKind::Bored, 0.6));
+}
+
+/// Nothing of a tunnel's road counts as open where the tunnel bends: the
+/// hill over its outer side was dug down to the road (Andorra, 2026-12-26:
+/// 450 m deep, way 124673943 at -5750, 1890).
+#[test]
+fn a_bend_inside_a_tunnel_is_under_its_roof() {
+    use ocw_world::passages::fixture::UNDER;
+    use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
+    for kind in [
+        SectionKind::Bored,
+        SectionKind::Box,
+        SectionKind::Gallery { hill_right: true },
+    ] {
+        let mut pkg = world(&Shape::default());
+        let mut g = pkg.graph.as_deref().expect("roads").clone();
+        let e = &mut g.edges[UNDER];
+        let (a, b) = (e.points[0], *e.points.last().expect("points"));
+        let d = [b[0] - a[0], b[1] - a[1]];
+        // A bend of about 50 degrees in the middle.
+        let mid = [
+            (a[0] + b[0]) / 2.0 - d[1] * 0.25,
+            (a[1] + b[1]) / 2.0 + d[0] * 0.25,
+        ];
+        e.points = vec![a, mid, b];
+        let section = Section {
+            from: 0.0,
+            to: 100.0,
+            kind,
+        };
+        pkg.look.tunnels = Some(TunnelSections {
+            edges: [(e.id.0, vec![section])].into(),
+        });
+        pkg.graph = Some(std::sync::Arc::new(g));
+        let near = |p: [f64; 3]| (p[0] - mid[0]).hypot(p[2] - mid[1]) < 3.0;
+        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+            near(p) && (p[1] - LOWER_Y).abs() < 0.5
+        });
+        assert!(l.len() > 50);
+        assert!(l.iter().all(|(_, roof)| *roof == Some(kind)), "{kind:?}");
+    }
+}
+
+/// The road before a tube's portal is open road, also where the tunnel goes
+/// on in the open there as an edge of its own: only inside one edge the
+/// tube's approach is cut out of the ground (Andorra, 2026-12-26: way
+/// 124674263, 12 m² of ground on it).
+#[test]
+fn the_road_before_a_portal_is_open_up_to_it() {
+    use ocw_world::passages::fixture::BEFORE;
+    use ocw_world::tunnels::SectionKind;
+    let shape = Shape {
+        tunnel: Some(SectionKind::Bored),
+        ..Shape::default()
+    };
+    // The tunnel begins 8 m before the crossing.
+    let roofs = |also_before: bool, along: f64| {
+        let mut pkg = world(&shape);
+        if also_before {
+            let mut g = pkg.graph.as_deref().expect("roads").clone();
+            g.edges[BEFORE].tunnel = true;
+            pkg.graph = Some(std::sync::Arc::new(g));
+        }
+        let [x, z] = street(&shape, along, 0.0).map(f64::from);
+        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+            (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5
+        });
+        l.iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    let bored = Some(SectionKind::Bored);
+    let before = roofs(false, -9.0);
+    assert!(!before.is_empty() && before.iter().all(|r| r.is_none()));
+    assert!(roofs(false, -6.0).iter().all(|r| *r == bored));
+    // A tube through both: no gap at their joint.
+    let joint = roofs(true, -8.0);
+    assert!(!joint.is_empty() && joint.iter().all(|r| *r == bored));
 }

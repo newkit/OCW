@@ -388,3 +388,30 @@ fn open_stretches_are_road_strips_joining_the_adjoining_roads_without_a_seam() {
     assert_eq!(gal.len(), 2);
     assert!(gal[0].points.last().unwrap()[0] >= 400.0 && gal[1].points[0][0] <= 400.0);
 }
+
+/// A square drawn at the tunnel's mouth is wider than its roads: the mound
+/// over the tube stood 5.4 m high on it (Liechtenstein, 47.11504 N
+/// 9.56948 E). No mound is raised under it, and the bare tube behind it
+/// becomes open road.
+#[test]
+fn no_mound_is_raised_on_a_square_beside_the_tunnel() {
+    let shallow = ridge(3.3);
+    let square: Vec<[f64; 3]> = (0..=40)
+        .flat_map(|i| (0..=24).map(move |k| (f64::from(i) * 0.5, f64::from(k) * 0.5)))
+        .map(|(x, z)| [440.0 + x, 103.1, 504.0 + z])
+        .collect();
+    let over = |pkg: &WorldPackage| {
+        square
+            .iter()
+            .map(|p| pkg.surface_height(p[0], p[2]).expect("ground") - p[1])
+            .fold(f64::MIN, f64::max)
+    };
+    let mut pkg = package(&shallow, None);
+    shape(&mut pkg, &none());
+    assert!(over(&pkg) > 1.0, "{}", over(&pkg));
+    let mut pkg = package(&shallow, None);
+    let st = shape_beside(&mut pkg, &none(), &square);
+    assert!(over(&pkg) < 0.0, "{}", over(&pkg));
+    assert!(st.cut_open_m > 0.0, "{st:?}");
+    assert!(check(&pkg, &none()).is_empty());
+}

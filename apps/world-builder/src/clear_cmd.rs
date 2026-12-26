@@ -94,7 +94,7 @@ mod tests {
     use super::*;
     use ocw_worldgen::findings::{Gate, classify};
 
-    /// Rocks, shrubs and plants on a road fail a package; what is only
+    /// Rocks, plants, ground and water on a road fail a package; what is only
     /// listed is a class of the check with the stage it waits for.
     #[test]
     fn every_class_is_a_gate_or_waits_for_a_stage() {
@@ -107,7 +107,9 @@ mod tests {
             assert_eq!(c.invariant, "I25");
             assert_eq!(matches!(c.gate, Gate::Fail), open(k).is_none(), "{k}");
         }
-        assert!(open("clear.detail").is_none() && open("clear.plant").is_none());
+        for k in ["detail", "plant", "terrain", "water"] {
+            assert!(open(&format!("clear.{k}")).is_none(), "{k}");
+        }
     }
 
     #[test]
@@ -128,6 +130,8 @@ mod tests {
             Clear(r).failing()
         };
         assert_eq!(of("clear.detail"), 1);
+        assert_eq!(of("clear.terrain"), 1);
+        assert_eq!(of("clear.water"), 1);
         assert_eq!(of("clear.building"), 0);
     }
 }

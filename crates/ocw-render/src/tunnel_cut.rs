@@ -200,6 +200,10 @@ pub fn cut_pieces(
 /// Pieces of a straight run are joined up to this length (m), so a long
 /// gallery fits into [`MAX_CUT_PIECES`].
 pub const MAX_PIECE_M: f64 = 24.0;
+/// The road is this near to a piece's straight floor (m).
+const FLOOR_TOL_M: f64 = 0.01;
+/// A piece's floor goes down by at most this much at a bend (m).
+const FLOOR_DOWN_M: f32 = 0.1;
 
 /// The pieces to cut for the package's tunnels near the rider at `at`
 /// (each its axis samples and sections, [`ocw_world::tunnels`]): where a
@@ -261,6 +265,8 @@ pub fn structure_cut_pieces<'a>(
                 SectionKind::Bored => low_cover(x),
             })
             .collect();
+        // The piece before this one and its last sample.
+        let mut before: Option<(usize, usize)> = None;
         let mut i = 0;
         while i + 1 < samples.len() {
             if !(wanted[i] || wanted[i + 1]) {
@@ -270,7 +276,17 @@ pub fn structure_cut_pieces<'a>(
             // Extend while straight and wanted.
             let a = samples[i];
             let mut j = i + 1;
+            // A piece's floor is straight: over a hump or a dip it would
+            // leave ground lying on the road.
+            let level = |to: usize| {
+                let b = samples[to];
+                samples[i..to].iter().all(|x| {
+                    let t = (x.s - a.s) / (b.s - a.s).max(1e-6);
+                    (a.road_y + (b.road_y - a.road_y) * t - x.road_y).abs() < FLOOR_TOL_M
+                })
+            };
             while j + 1 < samples.len()
+                && level(j + 1)
                 && (wanted[j] || wanted[j + 1])
                 && samples[j + 1].s - a.s <= MAX_PIECE_M
                 && a.dir[0] * samples[j + 1].dir[0] + a.dir[1] * samples[j + 1].dir[1] > 0.9998
@@ -296,10 +312,36 @@ pub fn structure_cut_pieces<'a>(
                 grade: ((b.road_y - a.road_y) / len) as f32,
             };
             out.push(piece);
+            let this = out.len() - 1;
+            if let Some((last, _)) = before.filter(|b| b.1 == i) {
+                join_at_bend(&mut out, last, this);
+            }
+            before = Some((this, j));
             i = j;
         }
     }
     nearest_pieces(out.into_iter(), at)
+}
+
+/// Two pieces following each other round a bend leave a wedge between them
+/// on its outer side, where the ground stood in the tube (Tenerife,
+/// 2026-12-26: up to 1.6 m high in a gallery); both reach on until their
+/// outer sides meet. On a gradient the road's sides are higher or lower
+/// there than a straight floor, as its rows turn with the bend: both floors
+/// go down by as much (Andorra, 2026-12-26: 2 – 4 cm of ground on the road
+/// in the portal of way 6242756).
+fn join_at_bend(pieces: &mut [CutPiece], a: usize, b: usize) {
+    let turn = pieces[a].direction.angle_to(pieces[b].direction).abs();
+    // A hairpin inside a tube: its two tubes overlap by their width.
+    let reach = pieces[a].half_width * (turn / 2.0).tan().min(1.0);
+    let skew = pieces[a].half_width * turn.sin().abs();
+    for (i, on) in [(a, 1.0), (b, -1.0)] {
+        let p = &mut pieces[i];
+        p.centre.y -= (skew * p.grade.abs()).min(FLOOR_DOWN_M);
+        p.half_length += reach / 2.0;
+        let by = on * reach / 2.0;
+        p.centre += Vec3::new(p.direction.x, p.grade, p.direction.y) * by;
+    }
 }
 
 /// The [`MAX_CUT_PIECES`] of `pieces` nearest to `at` (x, z).
@@ -475,6 +517,159 @@ mod tests {
         assert!(inside(Vec3::new(97.0, 102.0, 0.0), &cut), "{pieces:?}");
         // 20 m out on the open road: nothing cut.
         assert!(!inside(Vec3::new(80.0, 101.0, 0.0), &cut));
+    }
+
+    /// Round a bend no wedge of ground is left on the outer side of a
+    /// gallery (Tenerife, 2026-12-26: way 23322059, 1.6 m high on its road).
+    #[test]
+    fn no_wedge_of_ground_is_left_at_a_bend() {
+        use ocw_world::tunnels::{AxisSample, Section, SectionKind};
+        let turn = 20.0f64.to_radians();
+        let out = [turn.cos(), turn.sin()];
+        // 20 m along x, then 20 m turned; every 2 m.
+        let samples: Vec<AxisSample> = (0..=20)
+            .map(|i| {
+                let s = f64::from(i) * 2.0;
+                let (p, dir) = if s < 20.0 {
+                    ([s, 0.0], [1.0, 0.0])
+                } else {
+                    let t = s - 20.0;
+                    ([20.0 + out[0] * t, out[1] * t], out)
+                };
+                AxisSample {
+                    s,
+                    p,
+                    road_y: 100.0,
+                    dir,
+                    half: 4.0,
+                    cover: [0.0; 5],
+                    centre: 1.0,
+                    side: [1.0; 2],
+                }
+            })
+            .collect();
+        let secs = [Section {
+            from: 0.0,
+            to: 40.0,
+            kind: SectionKind::Gallery { hill_right: true },
+        }];
+        let pieces = structure_cut_pieces(
+            std::iter::once((&samples[..], &secs[..])),
+            &|_, _| Some(101.0),
+            [20.0, 0.0],
+        );
+        let cut = TunnelCut::new(&pieces);
+        // The outer side (left) at the bend, all round the turn.
+        for k in 0..=10 {
+            let a = turn * f64::from(k) / 10.0;
+            let p = [20.0 + 3.8 * a.sin(), -3.8 * a.cos()].map(|v| v as f32);
+            assert!(
+                inside(Vec3::new(p[0], 101.0, p[1]), &cut),
+                "{k}: {pieces:?}"
+            );
+        }
+        assert!(!inside(Vec3::new(20.0, 101.0, -4.5), &cut));
+        assert!(!inside(Vec3::new(-0.5, 101.0, 0.0), &cut));
+    }
+
+    /// On a climbing bend the ground is cut down to the road on both of its
+    /// sides, whose rows turn with the road (Andorra, 2026-12-26: way
+    /// 6242756, 2 – 4 cm of ground left in the portal).
+    #[test]
+    fn the_cut_reaches_down_to_the_road_on_a_climbing_bend() {
+        use ocw_world::tunnels::{AxisSample, Section, SectionKind};
+        let (turn, grade) = (8.0f64.to_radians(), 0.1);
+        let out = [turn.cos(), turn.sin()];
+        let samples: Vec<AxisSample> = (0..=20)
+            .map(|i| {
+                let s = f64::from(i) * 2.0;
+                let (p, dir) = if s < 20.0 {
+                    ([s, 0.0], [1.0, 0.0])
+                } else {
+                    let t = s - 20.0;
+                    ([20.0 + out[0] * t, out[1] * t], out)
+                };
+                AxisSample {
+                    s,
+                    p,
+                    road_y: 100.0 + s * grade,
+                    dir,
+                    half: 4.0,
+                    cover: [0.0; 5],
+                    centre: 1.0,
+                    side: [1.0; 2],
+                }
+            })
+            .collect();
+        let secs = [Section {
+            from: 0.0,
+            to: 40.0,
+            kind: SectionKind::Bored,
+        }];
+        let pieces = structure_cut_pieces(
+            std::iter::once((&samples[..], &secs[..])),
+            &|_, _| Some(101.0),
+            [20.0, 0.0],
+        );
+        let cut = TunnelCut::new(&pieces);
+        // The road between its rows, as it is drawn: 2 cm over it is cut.
+        let lift = f64::from(crate::ROAD_SURFACE_LIFT_M);
+        for w in samples.windows(2).skip(6).take(8) {
+            for l in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let (a, b) = (w[0].at(l), w[1].at(l));
+                    let y = w[0].road_y + (w[1].road_y - w[0].road_y) * t;
+                    let q = Vec3::new(
+                        (a[0] + (b[0] - a[0]) * t) as f32,
+                        (y + lift + 0.02) as f32,
+                        (a[1] + (b[1] - a[1]) * t) as f32,
+                    );
+                    assert!(inside(q, &cut), "s {} side {l} at {t}", w[0].s);
+                }
+            }
+        }
+    }
+
+    /// The cut starts at the road over a crest too, not up to 8 cm above
+    /// it (Andorra, 2026-12-26: way 6242756).
+    #[test]
+    fn the_cut_follows_a_crest() {
+        use ocw_world::tunnels::{AxisSample, Section, SectionKind};
+        // 40 m over a crest, 0.1 % of gradient per metre.
+        let y = |s: f64| 100.0 - (s - 20.0) * (s - 20.0) * 0.0005;
+        let samples: Vec<AxisSample> = (0..=20)
+            .map(|i| {
+                let s = f64::from(i) * 2.0;
+                AxisSample {
+                    s,
+                    p: [s, 0.0],
+                    road_y: y(s),
+                    dir: [1.0, 0.0],
+                    half: 4.0,
+                    cover: [0.0; 5],
+                    centre: 1.0,
+                    side: [1.0; 2],
+                }
+            })
+            .collect();
+        let secs = [Section {
+            from: 0.0,
+            to: 40.0,
+            kind: SectionKind::Bored,
+        }];
+        let ground = |_: f64, _: f64| Some(101.0);
+        let pieces = structure_cut_pieces(
+            std::iter::once((&samples[..], &secs[..])),
+            &ground,
+            [20.0, 0.0],
+        );
+        let cut = TunnelCut::new(&pieces);
+        let lift = f64::from(crate::ROAD_SURFACE_LIFT_M);
+        for s in 1..40 {
+            let s = f64::from(s);
+            let q = Vec3::new(s as f32, (y(s) + lift + 0.015) as f32, 0.0);
+            assert!(inside(q, &cut), "{s}: {pieces:?}");
+        }
     }
 
     #[test]
