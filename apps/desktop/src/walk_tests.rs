@@ -409,6 +409,7 @@ const ROOM_LINES: &[&str] = &[
     "god.cruise 1 0 0",
     "god.pose 0 0 50 0 0",
     "god.scroll 1 1 0.1",
+    "god.pointer 1 1 0.1",
     "god.view first",
     "hud.navi.fields ride power,speed",
     "hud.units imperial",

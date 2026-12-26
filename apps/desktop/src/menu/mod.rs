@@ -9,8 +9,7 @@
 //! model → `MenuView`, menu functions as console lines) `ocw_ui::menu`.
 //! This module adds the desktop's own pages through [`MenuHooks`]: the
 //! world catalog (Change world, About this world), routes, rides, GPX
-//! import, workouts from the workouts folder, the rider profiles (god
-//! mode's captured pointer is the shared menu's, `ocw_ui::god`).
+//! import, workouts from the workouts folder, the rider profiles.
 //!
 //! [`ClientCore::hold_steering`]: crate::client::ClientCore::hold_steering
 

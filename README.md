@@ -810,12 +810,11 @@ person, **I** the inspection panel, **B** a pin
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
 
-The mouse looks around in the browser's **Pointer Lock**: the page asks for
-it when the flight starts (the key or click that started it is the user
-gesture the browser wants). **Esc** ends the lock (the browser does that
-itself), the next Esc opens the menu, a click locks the pointer again. If
-the browser refuses the lock, two fingers on a touchpad, the keys A / D and
-F / X or the left button held still look around (a line says so once). A
+The mouse looks around while its pointer is over the page, without a button;
+the pointer stays free and visible (the page asks for no Pointer Lock) and
+**Esc** opens the menu at once. Resting the pointer at the very edge of the
+page turns the view on gently, holding the left button and dragging works
+too, and so do two fingers on a touchpad and the keys A / D and F / X. A
 pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
 Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
@@ -1361,8 +1360,7 @@ keys new-signing`.
   solo only; for anything else you serve the page yourself. Multiplayer
   takes the server's self-signed certificate by hash, renewed every 11
   days.
-- Unicorn mode's touch controls are untried on real phones and tablets,
-  and so is the Pointer Lock in Safari and Firefox.
+- Unicorn mode's touch controls are untried on real phones and tablets.
 - The workshop and the character editor are locked: browser riders are
   anonymous ("log in to customize") and ride the plain grey bike and kit
   until accounts come (Phase 5). Their damage is not kept.
@@ -1477,7 +1475,7 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer stays free, at the screen's edge push on) | mouse, no button needed; two fingers on a touchpad; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
 | Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
@@ -3852,6 +3850,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | `god.touchpad [auto\|on\|off]`, `god.touchpad_reverse on\|off` | Two fingers on a touchpad turn the unicorn's view (settings `controls.touchpad_look`, `controls.touchpad_reverse`) |
 | `god.scroll X Y [SECONDS]` | Dev: scroll with two fingers as a touchpad does (pixels per second) – scenes and videos |
+| `god.pointer X Y [SECONDS]` | Dev: move the mouse pointer over the window (pixels per second) – scenes and videos |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
 | `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |

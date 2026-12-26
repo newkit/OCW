@@ -506,6 +506,30 @@ class UiTest:
         self.swipe(-9, 4)
         return self.cdp.eval("JSON.stringify(window.__wheels)")
 
+    def mouse_look_part(self):
+        """The free pointer (spec §14 Phase 13B *The pointer is never
+        caught*): moving it over the page, no button, looks around; no
+        Pointer Lock, also not after a click."""
+        def move(x, y):
+            self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+            self.pump(0.05)
+        move(640, 300)
+        a = self.god()
+        for k in range(1, 11):
+            move(640 + 6 * k, 300 - 8 * k)
+        b = self.god()
+        turn = ((b.get("yaw") or 0) - (a.get("yaw") or 0) + math.pi) % (2 * math.pi) - math.pi
+        up = (b.get("pitch") or 0) - (a.get("pitch") or 0)
+        self.check("unicorn: the mouse looks right and up without a button", turn < -0.15 and up > 0.2, (turn, up))
+        for t in ("mousePressed", "mouseReleased"):
+            self.cdp.call("Input.dispatchMouseEvent", {
+                "type": t, "x": 700, "y": 220, "button": "left", "clickCount": 1})
+        self.pump(0.5)
+        locked = self.cdp.eval("document.pointerLockElement !== null")
+        cursor = self.cdp.eval("getComputedStyle(document.getElementById('ocw-canvas')).cursor")
+        self.check("unicorn: the pointer is free and visible, after a click too",
+                   not locked and cursor != "none", (locked, cursor))
+
     def touchpad_part(self):
         """Looking around with a touchpad (spec §14 Phase 13B *Touchpad*):
         two fingers turn the view, also with a flight key held; a pinch and a
@@ -552,7 +576,7 @@ class UiTest:
 
     def god_part(self, height=None):
         """Unicorn mode (spec §14 Phase 13 G5): G flies, + climbs, I hides and
-        shows the inspection, B puts a pin, Esc (after the pointer) opens the
+        shows the inspection, B puts a pin, Esc opens the
         menu with World → Unicorn mode, G lands. `height`: first put the
         unicorn that high above the ground (a dev command; the world test's
         view over the town). Screenshots -unicorn-flight, -unicorn-inspect,
@@ -583,8 +607,7 @@ class UiTest:
         y1 = (g.get("pos") or [0, 0, 0])[1]
         self.check("unicorn: + climbs (by KeyboardEvent.key)", y1 > y0 + 5.0,
                    f"{y0:.1f} → {y1:.1f} m, {g.get('height_m')} m above ground")
-        self.check("unicorn: the pointer (Pointer Lock or freed when the browser refused it)",
-                   "captured" in g, g.get("captured"))
+        self.mouse_look_part()
         self.touchpad_part()
         # The inspection: shown by default; I hides it, I shows it again.
         self.wait_god(lambda g: g.get("panel"), timeout=3.0)
@@ -615,12 +638,9 @@ class UiTest:
         g = self.wait_god(lambda g: g.get("pins", 0) >= 1, timeout=3.0)
         self.check("unicorn: B puts a pin (P is the photo key)", g.get("pins", 0) >= 1, g.get("pins"))
         self.shot("unicorn-inspect")
-        # Esc: the first may only free the pointer (and the browser ends a
-        # Pointer Lock itself); then the menu, World → Unicorn mode.
-        for _ in range(3):
-            self.key("Escape")
-            if self.wait_menu(lambda m: m.get("open"), timeout=1.5).get("open"):
-                break
+        # The first Esc opens the menu; World → Unicorn mode.
+        self.key("Escape")
+        self.wait_menu(lambda m: m.get("open"), timeout=3.0)
         m = self.menu()
         self.check("unicorn: Esc opens the menu in flight", m.get("open"), m.get("title"))
         ok = self.open_item("World", "World")

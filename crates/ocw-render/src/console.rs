@@ -152,6 +152,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<Units>()
             .init_resource::<CameraMode>()
             .init_resource::<CameraOrbit>()
+            .init_resource::<crate::camera::FlightOrbit>()
             .init_resource::<crate::camera::SkyLook>()
             .init_resource::<crate::camera::CameraLens>()
             .init_resource::<CameraTilt>()
@@ -1272,7 +1273,7 @@ fn register_builtin_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         User,
         Command::new("camera.orbit")
-            .about("Orbit the chase camera: yaw (0 = behind, 180 = in front) and pitch in degrees, distance in m")
+            .about("Orbit the chase camera (in unicorn mode: around the unicorn, until you look around): yaw (0 = behind, 180 = in front) and pitch in degrees, distance in m")
             .arg(Arg::new("yaw").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
             .arg(Arg::new("pitch").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
             .arg(Arg::new("distance").value_parser(value_parser!(f32))),
@@ -1287,6 +1288,9 @@ fn register_builtin_commands(app: &mut App) {
             if let Some(d) = m.get_one::<f32>("distance") {
                 orbit.distance = d.clamp(MIN_DISTANCE, MAX_DISTANCE);
             }
+            let orbit = *orbit;
+            // In flight around the unicorn, until the rider looks around.
+            world.resource_mut::<crate::camera::FlightOrbit>().0 = Some(orbit);
             Ok(format!(
                 "camera orbit yaw {:.0}, pitch {:.0}, distance {:.1} m",
                 orbit.yaw.to_degrees(),

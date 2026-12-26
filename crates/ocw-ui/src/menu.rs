@@ -86,8 +86,7 @@ pub struct MenuHooks {
     pub text: fn(&World, Page) -> Vec<String>,
     /// The rider profiles (the Riders, Rider, Bike and Workshop pages).
     pub riders: for<'w> fn(&'w World) -> Option<&'w Riders>,
-    /// Esc while the menu is closed: `true` if the app used it (after
-    /// god mode's captured pointer, `crate::god::free_pointer`).
+    /// Esc while the menu is closed: `true` if the app used it.
     pub escape: fn(&mut World) -> bool,
 }
 
@@ -775,15 +774,14 @@ pub(crate) fn menu_input(world: &mut World) {
     }
     let console_open = world.resource::<ConsoleState>().is_open();
     let open = world.resource::<MenuState>().menu.is_open();
-    // God mode (spec §14 Phase 13A, both apps): Esc first frees the
-    // captured pointer; the next Esc opens the menu. Then the app's own
-    // use of Esc, if any.
+    // The app's own use of Esc, if any; else it opens the menu, in unicorn
+    // mode too (nothing to free there: the pointer is never caught).
     if pressed.escape && !open && !console_open {
         let escape = world
             .get_resource::<MenuHooks>()
             .map(|h| h.escape)
             .unwrap_or(|_| false);
-        if crate::god::free_pointer(world) || escape(world) {
+        if escape(world) {
             pressed.escape = false;
         }
     }
