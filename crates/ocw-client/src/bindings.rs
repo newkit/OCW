@@ -968,7 +968,7 @@ impl Bindings {
         );
         let exits = format!("{} {}: exit", k(Action::ExitLeft), k(Action::ExitRight));
         HudKeys {
-            short: format!("{base} | F1: all keys"),
+            short: format!("{base} | F1 or ?: all keys"),
             route: format!(
                 "{base}, {exits} (another than the route's leaves it), {}: rejoin the route, {}: U-turn, {}: autodrive",
                 k(Action::Rejoin),

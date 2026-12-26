@@ -57,7 +57,7 @@ gives the page a `navigator.gpu` with an adapter, as Safari 26 has:
            SIMD (window.ocwSimd);
   mac      Safari on macOS (1280 × 720): the Hills ride on WebGL 2, draws;
            the desktop HUD unchanged (not compact, scale 1, keys), the
-           Devices panel open, no touch buttons or hints.
+           Devices panel folded, no touch buttons or hints.
   world    (spec 14 Phase 10, 10G: the iPhone that closed the page while a
            world's base loaded, 2026-11-27) a mid-size world (--world,
            default liechtenstein, from target/web/worlds: `make web-worlds`;

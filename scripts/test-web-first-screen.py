@@ -19,10 +19,15 @@ WebGL 2 build, every page a first visit (an empty profile):
             buttons; at the usual sizes it shows;
   devices   (Chromium) with a made-up Web Bluetooth: folded too, the button says
             that a trainer connects there; a remembered trainer that does not
-            come back opens the box once, closed by the rider it stays closed;
+            come back opens the box once, closed by the rider it stays closed –
+            also when the heart-rate strap is back; with both back it stays
+            folded; on a phone and in a small window the box never opens by
+            itself: a few words at the button (a small window: the button) say
+            it, clear of everything, also of the junction picker's place;
   slow      the app's download held back for 45 s: "Show log" is offered while
             it loads and goes when the ride shows, the log still opens; the
-            same with a download that then fails: the offer stays;
+            same with a download that then fails: the offer stays, also when
+            the loading screen goes later;
   title     a grid world by its address and a room by its join info: every title
             of the loading screen from the first moment, none with a build's
             name, a version or a zone.
@@ -90,6 +95,10 @@ NO_CLICK = """for (const n of ['AudioContext', 'webkitAudioContext']) { const C 
   Object.defineProperty(C.prototype, 'state', {configurable: true, get: () => 'suspended'});
   C.prototype.resume = () => new Promise(() => {}); }"""
 REMEMBERED = "try { localStorage.setItem('ocw.devices', 'trainer\\tfake-trainer\\tKICKR TEST\\n'); } catch (e) {}"
+# A trainer and a strap this browser remembers (the devices of
+# web-ble-fake.js), of which the browser gives back only `permitted`.
+BOTH = """try { localStorage.setItem('ocw.devices', 'trainer\\tfake-ftms-0001\\tOCW Fake FTMS\\nhr\\tfake-hr-0001\\tOCW Fake HR\\n');
+  sessionStorage.setItem('ocwFakeBlePermitted', '%s'); } catch (e) {}"""
 # The hint's box and every box it must not cover, [left, top, right, bottom].
 HINT = """() => {
   const j = (f) => { try { return JSON.parse((window.ocw[f] && window.ocw[f]()) || '{}'); } catch (e) { return {}; } };
@@ -100,7 +109,10 @@ HINT = """() => {
   (hud.chevrons || []).forEach((b, i) => put('chevron ' + i, b));
   (hud.buttons || []).forEach((b, i) => put('button ' + i, b));
   if (map.shown) put('navi', map.rect);
-  for (const q of ['#ocw-devices', '#ocw-devices-show', '#ocw-preview-bar', '#ocw-log-offer', '#ocw-screen-tip']) {
+  const s = hud.ui_scale || 1, W = innerWidth, H = innerHeight;
+  put('picker place', [W / 2 - 150 * s, H - 188 * s, 300 * s, 182 * s]);
+  for (const q of ['#ocw-devices', '#ocw-devices-show', '#ocw-devices-note', '#ocw-preview-bar', '#ocw-log-offer',
+    '#ocw-screen-tip']) {
     const e = document.querySelector(q), r = e && e.getBoundingClientRect();
     if (r && r.width > 0 && getComputedStyle(e).visibility !== 'hidden') put(q, [r.left, r.top, r.width, r.height]);
   }
@@ -181,7 +193,7 @@ class Run:
             else:
                 key = [ln for ln in start.split("\n") if "faster" in ln or "F1" in ln]
                 self.check(f"{name}: one short key line when the ride shows", len(key) == 1
-                           and all(k in key[0] for k in ("faster", "stop", "steer", "F1: all keys"))
+                           and all(k in key[0] for k in ("faster", "stop", "steer", "F1 or ?: all keys"))
                            and "autodrive" not in start and "U-turn" not in start and "console" not in start, start)
                 # (By the ride's own clock: on a busy machine it runs behind the wall's.)
                 def clock(t):
@@ -225,7 +237,7 @@ class Run:
                 if not s["wanted"]:
                     self.check(f"{name}: the sound waits for a click", False, s)
                     continue
-                on = [n for n, b in s["boxes"].items() if s["hint"] and overlap(s["hint"], b)]
+                on = [n for n, b in s["boxes"].items() if n != "picker place" and s["hint"] and overlap(s["hint"], b)]
                 self.check(f"{name}: the sound's hint covers no number and no button", not on
                            and "top_panel" in s["boxes"], [on, s["hint"], s["boxes"]])
                 inside = not s["hint"] or (s["hint"][0] >= 0 and s["hint"][1] >= 0 and s["hint"][2] <= size[0]
@@ -267,8 +279,80 @@ class Run:
         self.shot(pg, "chromium-devices-remembered")
         pg.locator("#ocw-devices-hide").click()
         pg.wait_for_timeout(10000)
-        self.check("… closed by the rider it stays closed", panel()["collapsed"], panel())
+        self.check("… closed by the rider it stays closed, the button says which device is missing",
+                   panel()["collapsed"] and panel()["button"] == "Not connected: KICKR TEST", panel())
         ctx.close()
+        self.devices_strap(browser)
+        self.devices_small(browser)
+
+    def devices_strap(self, browser):
+        """A trainer and a strap are remembered, one of them or both come back."""
+        with open(os.path.join(HERE, "web-ble-fake.js")) as f:
+            fake = f.read()
+        for back, permitted in (("only the strap", '["hr"]'), ("only the trainer", '["trainer"]'),
+                                ("both", '["trainer","hr"]')):
+            ctx, pg = self.page(browser, "laptop", BOTH % permitted + ";" + fake)
+            panel = lambda: json.loads(pg.evaluate("window.ocwDevicesPanel()"))  # noqa: B023,E731
+            pg.goto(f"{self.root}?route=hills&{RIDE}")
+            self.shows(pg)
+            pg.wait_for_timeout(14000)
+            dev, said = panel(), pg.evaluate("document.getElementById('ocw-devices-list').textContent")
+            self.shot(pg, f"chromium-devices-back-{back.replace(' ', '-')}")
+            name = f"a remembered trainer and strap, {back} back"
+            if back == "both":
+                self.check(f"{name}: the box stays folded", dev["collapsed"] and not dev["lost"] and dev["connected"] == 2
+                           and "●" in dev["button"], [dev, said])
+            else:
+                gone = "OCW Fake FTMS" if back == "only the strap" else "OCW Fake HR"
+                self.check(f"{name}: the box opens, stays open and names the other", dev["expanded"] and dev["lost"]
+                           and dev["connected"] == 1 and f"{gone} – not connected" in said, [dev, said])
+            ctx.close()
+
+    def devices_small(self, browser):
+        """A phone and a small window: nothing opens over the road and the picker."""
+        for screen, size in (("phone", None), ("sideways", None), ("laptop", (844, 390)), ("laptop", (640, 360))):
+            touch = SCREENS[screen][1]
+            for case, init in (("first ride", BLUETOOTH), ("remembered", BLUETOOTH + REMEMBERED)):
+                if case == "first ride" and not touch:
+                    continue
+                ctx, pg = self.page(browser, screen, init)
+                if size:
+                    pg.set_viewport_size({"width": size[0], "height": size[1]})
+                panel = lambda: json.loads(pg.evaluate("window.ocwDevicesPanel()"))  # noqa: B023,E731
+                name = f"{screen if touch else '%dx%d' % size}, {case}"
+                pg.goto(f"{self.root}?route=hills&{RIDE}{TOUCH if touch else ''}")
+                self.shows(pg)
+                seen, opened, on, t0 = {}, 0, set(), time.time()
+                while time.time() - t0 < 14:
+                    s, dev = pg.evaluate(HINT), panel()
+                    opened += dev["expanded"]
+                    seen.setdefault(dev["note"], round(time.time() - t0, 1))
+                    note = s["boxes"].get("#ocw-devices-note")
+                    if note:
+                        on |= {n for n, b in s["boxes"].items() if n != "#ocw-devices-note" and overlap(note, b)}
+                        on |= {"hint"} if s["hint"] and overlap(note, s["hint"]) else set()
+                        if note[0] < 0 or note[1] < 0 or note[2] > s["size"][0] or note[3] > s["size"][1]:
+                            on.add("the window's edge")
+                    if note and "shot" not in seen:
+                        seen["shot"] = 1
+                        self.shot(pg, f"chromium-devices-{name.replace(', ', '-').replace(' ', '-')}")
+                    pg.wait_for_timeout(300)
+                dev = panel()
+                self.check(f"{name}: the box does not open by itself", not opened, [opened, dev])
+                if not touch:
+                    self.check(f"{name}: the button says which device is missing",
+                               dev["button"] == "Not connected: KICKR TEST" and not dev["note"], dev)
+                    self.shot(pg, f"chromium-devices-{name.replace(', ', '-')}")
+                    ctx.close()
+                    continue
+                want = "Connect a trainer" if case == "first ride" else "KICKR TEST is not connected"
+                self.check(f"{name}: a few words at the button say it, clear of everything", want in seen and not on
+                           and (dev["note"] == want) == (case == "remembered"), [seen, sorted(on), dev])
+                if case == "remembered":
+                    pg.locator("#ocw-devices-note").click()
+                    pg.wait_for_timeout(500)
+                    self.check(f"{name}: a tap on them opens the box", panel()["expanded"] and not panel()["note"], panel())
+                ctx.close()
 
     def slow(self, browser, engine):
         offered = "() => !!document.querySelector('#ocw-log-offer:not([hidden])')"
@@ -312,6 +396,9 @@ class Run:
                 self.check(f"{engine} slow {case}: after an error the offer stays", s == "error" and pg.evaluate(offered)
                            and "error" in state["offered"], [s, state["offered"]])
                 self.shot(pg, f"{engine}-slow-{case}")
+                pg.evaluate("document.getElementById('ocw-status').hidden = true")
+                pg.wait_for_timeout(1000)
+                self.check(f"{engine} slow {case}: … also when the loading screen goes later", pg.evaluate(offered), "")
             ctx.close()
 
     def title(self, browser, engine):

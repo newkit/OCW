@@ -115,7 +115,7 @@ pub struct RideKeys {
 }
 
 /// A ride's first line by default (spec 3.2 *The key help*).
-pub const SHORT_KEYS: &str = "up: faster, down: stop, left/right: steer | F1: all keys";
+pub const SHORT_KEYS: &str = "up: faster, down: stop, left/right: steer | F1 or ?: all keys";
 /// The route ride's keys by default.
 pub const ROUTE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
 /// The free ride's keys by default.

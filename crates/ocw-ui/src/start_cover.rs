@@ -449,6 +449,18 @@ mod tests {
         while app.world().resource::<StartCover>().covered() {
             app.update();
         }
+        // The workshop opens over the ride: the seconds wait again.
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = true;
+        assert_eq!(run(&mut app, 300), HelpLine::Short, "30 s in the workshop");
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = false;
+        run(&mut app, 1);
+        while app.world().resource::<StartCover>().covered() {
+            app.update();
+        }
         assert_eq!(run(&mut app, 70), HelpLine::Short, "7 s in sight");
         assert_eq!(run(&mut app, 20), HelpLine::None, "gone after 8 s");
     }
