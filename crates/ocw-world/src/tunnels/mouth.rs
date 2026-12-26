@@ -563,12 +563,15 @@ pub fn mouths(
                     len = len.min((far - COLLAR_M).max(0.0));
                 }
             }
+            // It ends at the next roof, not because no road goes on.
+            let mut roof_ahead = len < APPROACH_M;
             let road = if beyond == SectionKind::Open {
                 let on: Vec<(u32, bool, f64)> = next[end]
                     .into_iter()
                     .flat_map(Next::chain)
                     .map(|n| (n.0, n.1, open_in(g, n, stored)))
                     .collect();
+                roof_ahead |= on.iter().any(|n| n.2 < g.edges[n.0 as usize].length_m());
                 road_out(g, e, &on, s, sign, len)
             } else {
                 // Before a gallery: only the frame's floor.
@@ -599,7 +602,7 @@ pub fn mouths(
             // on while the hill still lies over the road, a step at least for
             // the frame.
             let on_road = road.len();
-            let end = if beyond == SectionKind::Open {
+            let end = if beyond == SectionKind::Open && !roof_ahead {
                 (n as f64 - 1.0) * MOUTH_STEP_M + END_M
             } else {
                 MOUTH_STEP_M
@@ -737,6 +740,35 @@ mod tests {
         // The other portal has nothing beside it.
         let back = after.iter().find(|m| m.out < 0.0).unwrap();
         assert!(back.others.is_empty());
+    }
+
+    /// Two tubes with 8 m of open road between them (Tenerife, 2026-12-26):
+    /// the road in front of the second ends at the first one's roof; it went
+    /// straight on there, and a wall stood across the lane in the tube.
+    #[test]
+    fn the_road_in_front_ends_at_the_next_roof() {
+        let pkg = world(&Shape::default());
+        let g = pkg.graph.as_ref().unwrap();
+        let e = &g.edges[TUNNEL];
+        let ground = |x: f64, z: f64| pkg.surface_height(x, z).map(|y| y + 20.0);
+        let sec = |from, to, kind| Section { from, to, kind };
+        let sections = [
+            sec(0.0, 100.0, SectionKind::Bored),
+            sec(100.0, 108.0, SectionKind::Open),
+            sec(108.0, 240.0, SectionKind::Bored),
+        ];
+        let m = mouths(g, e, &sections, [None; 2], None, &ground);
+        let between: Vec<_> = m
+            .iter()
+            .filter(|m| (100.0..=108.0).contains(&m.s))
+            .collect();
+        assert_eq!(between.len(), 2);
+        for m in between {
+            let last = m.road.last().unwrap().s;
+            assert_eq!(m.on_road, m.road.len());
+            assert!((1.0..=5.0).contains(&last), "{last}");
+            assert!(m.approach_m() <= last);
+        }
     }
 
     /// A road that climbs and turns off right at the portal: the floor lies

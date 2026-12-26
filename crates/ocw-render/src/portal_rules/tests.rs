@@ -80,6 +80,45 @@ fn a_gap_is_found() {
     assert!(level(scene(&walls)) > 20);
 }
 
+/// The first pictures of the closed portals (2026-12-26): a line of sky a
+/// centimetre high under the front edge of the lining's floor, too thin for
+/// the rays all round. Aimed at from outside, something is drawn there.
+#[test]
+fn no_line_of_sky_under_the_edge_of_the_linings_floor() {
+    for (name, s) in shapes() {
+        let pkg = world(&s);
+        let g = pkg.graph.as_deref().unwrap();
+        let i = ocw_world::tunnels::fixture::TUNNEL as u32;
+        let next = ocw_world::tunnels::mouth::goes_on(g, &[i])[&i];
+        let t = PackageTunnel::of(&pkg, g, i, next).unwrap();
+        let lit = &t.meshes(0).lit;
+        let tris: Vec<[Vec3; 3]> = lit
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|x| x.map(|i| Vec3::from(lit.positions[i as usize])))
+            .collect();
+        for m in &t.mouths {
+            let x = m.road[0];
+            let out = Vec3::new(x.dir[0] as f32, 0.0, x.dir[1] as f32);
+            for l in [-0.95, -0.6, -0.2, 0.3, 0.7, 0.95] {
+                let q = x.at(l * x.half);
+                let y = x.road_y as f32 + crate::ROAD_SURFACE_LIFT_M - 0.007;
+                let foot = Vec3::new(q[0] as f32, y, q[1] as f32);
+                let eye = foot + out * 4.0 + Vec3::Y * EYE_UP_M as f32;
+                let d = (foot - eye).normalize();
+                let far = eye.distance(foot);
+                let hit = tris
+                    .iter()
+                    .filter_map(|t| hit_tri(eye, d, t))
+                    .any(|h| (h - far).abs() < 0.05);
+                assert!(hit, "{name}: under the floor's edge at {foot:?}");
+            }
+        }
+    }
+}
+
 /// The video of the Steg tunnel (2026-12-24) at the layer it was seen: the
 /// tile as both apps build it, a spruce wood over the hill. Before, trees
 /// whose foot lay between the tube's floor and its crown stood in the tube,

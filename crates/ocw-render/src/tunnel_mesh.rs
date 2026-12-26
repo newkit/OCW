@@ -1131,6 +1131,8 @@ const OVER_MIN_M: f32 = 0.1;
 /// The floor beside the road in front of a portal lies this much lower than
 /// the road's surface (m: two surfaces at one height flicker).
 const APRON_DROP_M: f32 = 0.015;
+/// The front edge of the lining's floor reaches this far down (m).
+const EDGE_M: f32 = 0.1;
 
 /// The tube's outside: the lining's outer face, in daylight.
 fn shell_segment(m: &mut MeshArrays, a: &AxisPoint, b: &AxisPoint, boxed: bool, seed: u64) {
@@ -1398,6 +1400,10 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
             [l, -l].map(|l| floor_at(&stations[0], l)),
         );
         face(&mut bl, a, b, [0.0, depth], 0.8);
+        // The step from the lining's floor down to it: open, the sky under
+        // the hill showed as a thin bright line across the road.
+        let edge = |l: f32| [plane.at(l, -EDGE_M), plane.at(l, 0.0)];
+        face(&mut bl, edge(l), edge(-l), [l, -l], 0.12);
     }
     if matches!(mouth.beyond, SectionKind::Gallery { .. }) {
         return; // its floor and walls go on there ([`gallery_foot`])

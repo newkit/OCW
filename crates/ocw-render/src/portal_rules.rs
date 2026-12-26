@@ -251,6 +251,11 @@ impl Scene<'_> {
     }
 }
 
+/// A wall across the lane is looked for at these heights over the road (m),
+/// and this far on from the end of the road in front of a portal.
+const ACROSS_UP_M: [f32; 3] = [0.3, 1.0, 2.0];
+const AHEAD_M: f64 = 4.0;
+
 /// Where the floor or the walls a portal draws (`structure`) lie over the
 /// road's surface (`road`) in front of mouth `m`: how many of the places
 /// looked at, and the worst with its height (m) and whose it is.
@@ -298,6 +303,48 @@ fn over_the_road(
                     n += 1;
                     if worst.is_none_or(|x| s - r > x.1) {
                         worst = Some((Vec3::new(o.x, s, o.z), s - r, i));
+                    }
+                }
+            }
+        }
+    }
+    // A wall across a lane: looked for along the road, and a little on from
+    // where it ends.
+    let mut line: Vec<([f64; 2], f64, [f64; 2])> = on
+        .iter()
+        .filter(|x| x.s <= m.approach_m() + PAST_M)
+        .map(|x| (x.p, x.road_y, x.dir))
+        .collect();
+    if let Some(&(p, y, d)) = line.last() {
+        let grade = line.len().checked_sub(2).map_or(0.0, |i| y - line[i].1);
+        line.push((
+            [p[0] + d[0] * AHEAD_M, p[1] + d[1] * AHEAD_M],
+            y + grade * AHEAD_M,
+            d,
+        ));
+    }
+    for w in line.windows(2) {
+        for l in -4..=4 {
+            let l = f64::from(l) / 4.0 * half;
+            for up in ACROSS_UP_M {
+                let at = |x: &([f64; 2], f64, [f64; 2])| {
+                    let q = [x.0[0] - w[0].2[1] * l, x.0[1] + w[0].2[0] * l];
+                    Vec3::new(q[0] as f32, x.1 as f32 + up, q[1] as f32)
+                };
+                let (o, to) = (at(&w[0]), at(&w[1]));
+                if along(m, o) < 0.05 {
+                    continue;
+                }
+                let d = (to - o).normalize_or_zero();
+                for (i, tris) in structure {
+                    for h in tris.iter().filter_map(|t| hit_tri(o, d, t)) {
+                        if h > o.distance(to) {
+                            continue;
+                        }
+                        n += 1;
+                        if worst.is_none_or(|x| up > x.1) {
+                            worst = Some((o + d * h, up, *i));
+                        }
                     }
                 }
             }
