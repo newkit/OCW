@@ -205,7 +205,7 @@ class Tester:
         chromium += (["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if a.software
                      else ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPUService", "--use-angle=vulkan"]
                      if sys.platform == "linux" else [])
-        self.webkit = pw.webkit
+        self.webkit, self.contexts = pw.webkit, 0
         self.browsers = {
             "webkit": mute_browser(pw.webkit.launch()),
             "chromium": mute_browser(pw.chromium.launch(executable_path=web_browser.find(), args=chromium,
@@ -221,6 +221,13 @@ class Tester:
         d = DEVICES[name]
         w, h, dpr = d["size"]
         kw = {"is_mobile": True} if d["kind"] in ("phone", "tablet") else {}
+        # Playwright's WebKit on macOS loads nothing any more in its 64th
+        # context, not even a plain page: a fresh one in time.
+        self.contexts += d["engine"] == "webkit"
+        if self.contexts > 25 and not self.browsers["webkit"].contexts:
+            self.browsers["webkit"].close()
+            self.browsers["webkit"] = mute_browser(self.webkit.launch())
+            self.contexts = 1
         ctx = self.browsers[d["engine"]].new_context(viewport={"width": w, "height": h}, device_scale_factor=dpr,
                                                      has_touch=d["touch"] > 0, user_agent=d["ua"], **kw)
         ctx.add_init_script(device_script(d))
@@ -485,7 +492,7 @@ class Tester:
         pg.wait_for_timeout(11500)
         m = pg.evaluate(self.MARK)
         self.check("the page says every few seconds that the ride goes on",
-                   4 < m["rode"] < 13 and time.time() * 1000 - m["seen"] < 7000 and not m["hidden"], m)
+                   4 < m["rode"] <= (m["seen"] - m["at"]) / 1000 + 0.1 and time.time() * 1000 - m["seen"] < 7000 and not m["hidden"], m)
         pg.evaluate(self.BEHIND + "document.dispatchEvent(new Event('visibilitychange')); window.ocwRideMemory.close = () => {};")
         m = pg.evaluate(self.MARK)
         pg.reload()
