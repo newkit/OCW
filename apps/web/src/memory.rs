@@ -635,12 +635,10 @@ mod tests {
     /// also the one that closed a page before.
     #[test]
     fn a_quality_chosen_in_the_ride_is_told_once() {
-        use QualitySetting::{High, Low};
+        let [low, high] = ["low", "high"].map(|q| QualitySetting::parse(q).unwrap());
         let mut last = None;
-        let told: Vec<_> = [Low, Low, High, High, Low]
-            .map(|q| new_quality(&mut last, q))
-            .into();
-        assert_eq!(told, [None, None, Some(High), None, Some(Low)]);
+        let told = [low, low, high, high, low].map(|q| new_quality(&mut last, q));
+        assert_eq!(told, [None, None, Some(high), None, Some(low)]);
     }
 
     #[test]

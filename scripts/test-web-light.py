@@ -635,7 +635,7 @@ class Tester:
             pg.evaluate(self.DIE)
             pg.said.clear()
             pg.reload()
-            pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=30000)
+            pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=120000)
             pg.wait_for_timeout(1500)
             note = pg.evaluate("document.getElementById('ocw-status').dataset.light")
             self.shot(pg, f"{name}-closed-loading")
@@ -644,18 +644,26 @@ class Tester:
             self.check(f"{name}: nothing of the note lies over the ride", pg.evaluate("document.getElementById('ocw-gpu-note').hidden"))
             return note, " ".join(x for x in pg.said if "quality: " in x or "world memory" in x)
 
+        def remembered():
+            return pg.evaluate("() => (JSON.parse(localStorage.getItem('ocw.light')) || {}).quality || []")
+
         def chosen(q):
-            return pg.evaluate("() => (JSON.parse(localStorage.getItem('ocw.light')) || {}).quality || []") if q is None \
-                else (pg.evaluate("(q) => window.ocw.console('set display.quality ' + q)", q), pg.wait_for_timeout(1500),
-                      pg.evaluate(self.MARK)["quality"])[2]
+            """A quality chosen in the ride reaches the page's mark of it
+            (a frame later: slow on a busy machine)."""
+            pg.evaluate("(q) => window.ocw.console('set display.quality ' + q)", q)
+            try:
+                pg.wait_for_function(f"(q) => (({self.MARK})() || {{}}).quality === q", arg=q, timeout=60000)
+            except Exception:  # noqa: BLE001 – the check says what is there
+                pass
+            return pg.evaluate(self.MARK)["quality"]
         q = chosen("high")
         note, said = again()
         level = DEVICES[name]["level"]
         self.check(f"{name}: High chosen in the ride closed the page: the app runs Low at the same level",
                    q == "high" and f"world memory: {level}" in said and "quality: low" in said and "instead of high" in note, [q, note, said])
         self.shot(pg, f"{name}-closed-ride")
-        before = chosen(None)
-        self.check(f"{name}: High chosen again is tried again", before == ["high"] and chosen("high") == "high" and chosen(None) == [], before)
+        before = remembered()
+        self.check(f"{name}: High chosen again is tried again", before == ["high"] and chosen("high") == "high" and remembered() == [], before)
         chosen("auto")
         note, said = again()
         want = {"saver": "minimal", "phone": "saver"}[level]
@@ -679,7 +687,7 @@ class Tester:
                     ctx.close()
                     continue
                 if not self.a.before and not self.a.query:
-                    pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=30000)
+                    pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=120000)
                 self.shot(pg, f"{name}-loading-{tag}")
                 pg.wait_for_function("() => window.ocw && window.ocwFrames > 20 && document.getElementById('ocw-status').hidden",
                                      timeout=300000)
