@@ -29,7 +29,10 @@ use bevy::prelude::*;
 
 use crate::building_material::HouseMaterial;
 use crate::camera::FollowCamera;
+use crate::gear::GearMaterial;
+use crate::ground::TerrainMaterial;
 use crate::package::{MeshArrays, PackageMaterials};
+use crate::road_material::{RoadMaterial, RoadMaterials};
 
 /// The specimens are drawn at least this many frames after the scene is
 /// ready (a new mesh's pipeline is queued a frame or two after it shows).
@@ -60,6 +63,46 @@ pub enum SpecimenMaterial {
     Precipitation,
     /// The spray behind the wheels on a wet road (`spray.wesl`).
     Spray,
+    /// The road strips (`road.wesl`) and the overlays on them (blended).
+    Road,
+    RoadOverlay,
+    /// The tiles' terrain (`ground.wesl`).
+    Ground,
+    /// The near plants (`see_through.wesl`).
+    Plants,
+    /// The riders and bikes (`gear.wesl`): plain parts, paint (a clear
+    /// coat), brushed metal and lenses (blended).
+    Gear,
+    GearPaint,
+    GearMetal,
+    GearLens,
+}
+
+impl SpecimenMaterial {
+    /// The gear shader's variants by their base material.
+    fn gear(self) -> Option<GearMaterial> {
+        let base = StandardMaterial::default();
+        let base = match self {
+            Self::Gear => base,
+            Self::GearPaint => StandardMaterial {
+                clearcoat: 1.0,
+                ..base
+            },
+            Self::GearMetal => StandardMaterial {
+                anisotropy_strength: 0.5,
+                ..base
+            },
+            Self::GearLens => StandardMaterial {
+                alpha_mode: AlphaMode::Blend,
+                ..base
+            },
+            _ => return None,
+        };
+        Some(GearMaterial {
+            base,
+            extension: crate::gear::GearExtension::plain(),
+        })
+    }
 }
 
 /// A vertex attribute of a specimen's mesh ([`MeshArrays`]' arrays).
@@ -149,6 +192,55 @@ pub const SPECIMENS: &[Specimen] = &[
         name: "spray",
         material: SpecimenMaterial::Spray,
         attrs: &[Uv0],
+    },
+    // The ride's own first pipelines: the first tiles and the riders bring
+    // them anyway, but only after the world is there. A Quest 3 compiled
+    // them for 32 s then, while its GPU had nothing to do for the 16 s the
+    // tiles took to come (2026-12-26).
+    Specimen {
+        name: "roads",
+        material: SpecimenMaterial::Road,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "road overlays",
+        material: SpecimenMaterial::RoadOverlay,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "terrain",
+        material: SpecimenMaterial::Ground,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "plants",
+        material: SpecimenMaterial::Plants,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "gear",
+        material: SpecimenMaterial::Gear,
+        attrs: &[Normal, Uv0, Uv1],
+    },
+    Specimen {
+        name: "gear, coloured",
+        material: SpecimenMaterial::Gear,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "gear, paint",
+        material: SpecimenMaterial::GearPaint,
+        attrs: &[Normal, Uv0, Uv1],
+    },
+    Specimen {
+        name: "gear, metal",
+        material: SpecimenMaterial::GearMetal,
+        attrs: &[Normal, Uv0, Uv1],
+    },
+    Specimen {
+        name: "gear, lens",
+        material: SpecimenMaterial::GearLens,
+        attrs: &[Normal, Uv0, Uv1],
     },
 ];
 
@@ -282,6 +374,14 @@ impl Plugin for PipelineWarmupPlugin {
     }
 }
 
+/// The materials of the ride's own specimens (a renderer without the
+/// package's plugins has none).
+type RideMaterials<'w> = (
+    Option<ResMut<'w, Assets<RoadMaterial>>>,
+    Option<ResMut<'w, Assets<TerrainMaterial>>>,
+    Option<ResMut<'w, Assets<GearMaterial>>>,
+);
+
 /// Spawns the specimens in front of the follow camera while wanted (each
 /// once its material is there), steps the rule, removes them when done.
 #[allow(clippy::too_many_arguments)] // a Bevy system
@@ -298,6 +398,7 @@ fn warm_up(
     mut far: Option<ResMut<Assets<crate::far_terrain::FarMaterial>>>,
     mut precip: Option<ResMut<Assets<crate::weather::precipitation::PrecipMaterial>>>,
     mut spray: Option<ResMut<Assets<crate::weather::spray::SprayMaterial>>>,
+    (mut roads, mut ground, mut gear): RideMaterials,
     library: Option<Res<crate::shader_ready::ShaderLibrary>>,
 ) {
     if !warm.wanted || warm.done {
@@ -338,6 +439,31 @@ fn warm_up(
                 SpecimenMaterial::VertexColoured => package.as_deref().map(|p| {
                     commands.spawn((tag, mesh, MeshMaterial3d(p.vertex_coloured.clone())))
                 }),
+                SpecimenMaterial::Plants => package
+                    .as_deref()
+                    .map(|p| commands.spawn((tag, mesh, MeshMaterial3d(p.trees.clone())))),
+                SpecimenMaterial::Road | SpecimenMaterial::RoadOverlay => {
+                    roads.as_deref_mut().map(|a| {
+                        let style = &crate::road_style::styles()[0];
+                        let m = RoadMaterials::new(a, None, style);
+                        let m = match s.material {
+                            SpecimenMaterial::Road => m.strips,
+                            _ => m.overlays,
+                        };
+                        commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                    })
+                }
+                SpecimenMaterial::Ground => ground.as_deref_mut().map(|a| {
+                    let m = a.add(crate::ground::terrain_material(default(), &default()));
+                    commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                }),
+                SpecimenMaterial::Gear
+                | SpecimenMaterial::GearPaint
+                | SpecimenMaterial::GearMetal
+                | SpecimenMaterial::GearLens => gear
+                    .as_deref_mut()
+                    .zip(s.material.gear())
+                    .map(|(a, m)| commands.spawn((tag, mesh, MeshMaterial3d(a.add(m))))),
                 SpecimenMaterial::Far => far.as_deref_mut().map(|a| {
                     let m = a.add(crate::far_terrain::far_material());
                     commands.spawn((tag, mesh, MeshMaterial3d(m)))
@@ -525,6 +651,25 @@ pub(crate) mod tests {
         assert!(has(SpecimenMaterial::Far, &[Normal, Color, Uv0, Uv1]));
         // pbr.wesl: VERTEX_COLORS only.
         assert!(has(SpecimenMaterial::VertexColoured, &[Normal, Color]));
+        // The Quest 3's page log of 2026-12-26: only once the world was
+        // there came gear.wesl (four), road.wesl (both), ground.wesl and
+        // see_through.wesl, 1.2 – 2.4 s each.
+        for m in [
+            SpecimenMaterial::Road,
+            SpecimenMaterial::RoadOverlay,
+            SpecimenMaterial::Ground,
+            SpecimenMaterial::Plants,
+        ] {
+            assert!(has(m, &[Normal, Color, Uv0, Uv1]), "{m:?}");
+        }
+        for m in [
+            SpecimenMaterial::Gear,
+            SpecimenMaterial::GearPaint,
+            SpecimenMaterial::GearMetal,
+            SpecimenMaterial::GearLens,
+        ] {
+            assert!(has(m, &[Normal, Uv0, Uv1]) && m.gear().is_some(), "{m:?}");
+        }
         // That the tiles' own house and water meshes have these sets:
         // package::tests::the_warm_up_specimens_have_the_tiles_layouts.
     }

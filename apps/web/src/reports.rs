@@ -12,8 +12,12 @@ use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
-/// Asked for: all of them this often (s).
+/// Asked for: the streaming line and the ticks this often (s).
 pub const ASKED_S: f64 = 2.0;
+/// Asked for: the lines that count meshes, draws and entities this often
+/// (s): 8 – 17 ms of a frame each time on a Quest 3 (2026-12-26), a stutter
+/// every 2 s with the others.
+pub const COUNTS_ASKED_S: f64 = 10.0;
 /// The streaming line at the soonest (s), when something changed …
 pub const CHANGED_S: f64 = 10.0;
 /// … and at the latest. The lines that count meshes and entities come with
@@ -74,7 +78,8 @@ impl Reports {
             return None;
         }
         self.line = Some((now, state));
-        if self.asked || since(self.counts_s) >= STILL_S {
+        let pace = if self.asked { COUNTS_ASKED_S } else { STILL_S };
+        if since(self.counts_s) >= pace {
             self.counts_s = Some(now);
             return Some(Due::Counts);
         }
@@ -113,7 +118,7 @@ impl Plugin for ReportsPlugin {
         app.console_command(ConsoleCommand::new(
             Permission::User,
             Command::new("reports")
-                .about("The app's reports in the page's log (streaming, meshes, draws, entities): on = every 2 s, off = seldom")
+                .about("The app's reports in the page's log (streaming, meshes, draws, entities): on = every 2 s, the counts every 10 s; off = seldom")
                 .arg(Arg::new("what").value_parser(["on", "off"])),
             |world, m| {
                 let mut r = world.resource_mut::<Reports>();
@@ -164,11 +169,11 @@ mod tests {
     }
 
     #[test]
-    fn asked_for_every_line_comes_every_two_seconds() {
+    fn asked_for_the_line_comes_every_two_seconds_and_the_counts_every_ten() {
         let mut r = Reports::new(true);
         let (lines, counts) = minute(&mut r, 5.0, |_| state(1, 0, 0, 0));
         assert!((29..=30).contains(&lines), "{lines}");
-        assert_eq!(lines, counts);
+        assert_eq!(counts, 6);
         assert_eq!(r.groups(24), 24);
         assert_eq!(Reports::default().groups(24), GROUPS);
     }
