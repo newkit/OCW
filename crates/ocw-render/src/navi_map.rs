@@ -480,14 +480,16 @@ impl UiMaterial for NaviMapMaterial {
 
 /// An empty ring texture of `side` texels (sRGB, wrap-around, linear).
 pub fn ring_image(side: u32) -> Image {
-    let mut img = Image::new_fill(
+    // Zeroed memory: `Image::new_fill` writes these millions of texels one
+    // by one, at every new look of the map and every streamed tile.
+    let mut img = Image::new(
         Extent3d {
             width: side,
             height: side,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0, 0, 0, 0],
+        vec![0; side as usize * side as usize * 4],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
