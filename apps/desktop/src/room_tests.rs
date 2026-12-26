@@ -12,6 +12,7 @@ use ocw_core::ProfileId;
 use ocw_render::RideView;
 use ocw_render::console::ConsoleState;
 use ocw_ui::workshop::WorkshopState;
+use ocw_ui::workshop::model::RoomItem;
 
 use crate::connection::{ClientState, Link};
 use crate::ride::CurrentRide;
@@ -207,8 +208,29 @@ fn the_bike_on_the_stand_is_the_one_ridden() {
     let dir = temp("room-stand");
     let mut app = app_with(&dir, &["--start-room"]);
     assert_ne!(on_stand(&app), "mtb");
+    // The room's focus is on the stand's bike, before and after.
+    let focus = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        s.scene.as_ref().unwrap().room_sel
+    };
+    let bike_on_stand = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        RoomItem::Bike(s.scene.as_ref().unwrap().stand)
+    };
+    for _ in 0..300 {
+        app.update();
+    }
+    assert_eq!(focus(&app), Some(bike_on_stand(&app)));
     run(&mut app, &["bikes.select mtb"]);
     assert_eq!(on_stand(&app), "mtb");
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(
+        focus(&app),
+        Some(bike_on_stand(&app)),
+        "not the folding bike's hook"
+    );
     assert_eq!(ride(&mut app).bike, ProfileId::Mountain);
     let c = &app.world().resource::<ClientState>().0;
     assert_eq!(

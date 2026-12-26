@@ -1471,6 +1471,8 @@ impl Workshop {
             && let Some(i) = self.bikes.iter().position(|b| *b == g.active)
             && i != self.stand
         {
+            // The focus goes to it, as after a swap.
+            self.room_sel = None;
             self.stand = i;
             self.focus = i;
             self.hotspot = 0;
