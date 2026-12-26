@@ -49,6 +49,15 @@ fn not_found(e: &JsValue) -> bool {
         .is_some_and(|d| d.name() == "NotFoundError")
 }
 
+/// The page's decision for this ride (`window.ocwRideLevel`, JSON;
+/// `crate::memory::page_choice`); empty without one.
+pub fn ride_level() -> String {
+    web_sys::window()
+        .and_then(|w| Reflect::get(&w, &"ocwRideLevel".into()).ok())
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+}
+
 /// The wasm module's memory in bytes.
 pub fn memory_bytes() -> u64 {
     wasm_bindgen::memory()

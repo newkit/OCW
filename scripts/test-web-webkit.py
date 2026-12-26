@@ -674,7 +674,8 @@ def main():
                 pg.on("pageerror", lambda e, label=label, errors=errors: (
                     lines.append(f"[{label}] PAGEERROR {e}"), errors.append(str(e)[:300])))
                 if label == "iphone":
-                    # The preview's start page with its checkbox.
+                    # The preview's start page: the light version by itself
+                    # (scripts/test-web-light.py), nothing to tick.
                     pg.route("**/config.json", lambda route: route.fulfill(
                         status=200, content_type="application/json", body=PREVIEW_CONFIG))
                     pg.goto(root)
@@ -684,8 +685,8 @@ def main():
                     box = pg.evaluate("(() => { const r = document.querySelector('#ocw-start .opts label').getBoundingClientRect();"
                                       " return [r.width, r.height]; })()")
                     pg.screenshot(path=f"{base}-iphone-start.png")
-                    check("iPhone: the start page's WebGL 2 box is ticked, the ride link takes WebGL 2 low",
-                          ticked and "gpu=webgl2" in href and "quality=low" in href, href)
+                    check("iPhone: the start page's Full version box is not ticked, the ride link is the plain one",
+                          not ticked and href == "?route=hills", href)
                     check("iPhone: the box's label is a finger-sized target (≥ 44 px high)", box[1] >= 44, box)
                     pg.unroute("**/config.json")
                 if label in LAYOUTS:

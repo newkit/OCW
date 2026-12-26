@@ -11,12 +11,12 @@
 //! the tile budget, the sun's shadow map is 1024² and the unused point
 //! light shadow cube tiny, and a guard ([`MemoryGuard`]) steps down near
 //! the budget. The page draws at pixel ratio 1.5 there (`ocw-gpu.js`
-//! `pixelRatioCap`: WebKit cannot take the preset's cap). After a page
-//! died in a ride it rides on in `memory=saver`, after a second death in
-//! `memory=minimal`, then it stops (`ocw-gpu.js` `nextMemoryStep`);
-//! `memory=normal` is the desktop's. iPhones and iPads (iOS WebKit) start
-//! in the saver mode (spec 14 Phase 10, 10G, v6.77). Desktops are
-//! unchanged.
+//! `pixelRatioCap`: WebKit cannot take the preset's cap). Which mode a
+//! ride takes is the page's decision (`ocw-gpu.js` `ocwLight`: the light
+//! version; iPhones and iPads start in the saver mode, after a page died
+//! in a ride the next one takes a lighter mode, down to `minimal`), handed
+//! over in `window.ocwRideLevel` ([`page_choice`]); [`MemoryMode::resolve`]
+//! is the rule without it. `memory=normal` is the desktop's.
 
 use bevy::prelude::*;
 use ocw_client::quality::DeviceInfo;
@@ -369,6 +369,24 @@ pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders:
 #[derive(Resource, Debug, Clone, Copy)]
 struct GuardClock(f64);
 
+/// The page's decision for this ride (`window.ocwRideLevel`, JSON:
+/// `{"memory": "saver", "quality": null}`; spec 14 Phase 10, 10G *The light
+/// version*) over the address's options: the memory mode it names, and
+/// `low` in place of a quality that closed the page before. `null` or
+/// missing: the options stay.
+pub fn page_choice(config: &mut crate::session::SessionConfig, text: &str) {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    if let Some(Some(m)) = v["memory"].as_str().and_then(MemoryMode::parse) {
+        config.memory = Some(m);
+    }
+    if let Some(q) = v["quality"]
+        .as_str()
+        .and_then(ocw_client::quality::QualitySetting::parse)
+    {
+        config.quality = Some(q.name().into());
+    }
+}
+
 /// How much memory the world may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryMode {
@@ -512,7 +530,8 @@ impl MemoryMode {
         }
     }
 
-    /// The page's choice, else Saver on iOS / iPadOS (WebKit: the iPhone
+    /// The page's choice ([`page_choice`]; the address's `memory=`), else
+    /// – a page that decides nothing – Saver on iOS / iPadOS (WebKit: the iPhone
     /// of 2026-11-27 rode with shadows only in the saver mode, spec 14
     /// Phase 10, 10G), Phone on another phone or tablet, else Normal.
     pub fn resolve(page: Option<Self>, device: &DeviceInfo) -> Self {
@@ -557,6 +576,39 @@ mod tests {
 
     fn device(json: &str) -> DeviceInfo {
         DeviceInfo::from_json(json)
+    }
+
+    /// The page's decision reaches the ride: its memory mode and the lower
+    /// quality win over the address, nothing named changes nothing.
+    #[test]
+    fn the_pages_decision_is_the_rides() {
+        let parse = |q: &str| crate::parse_query(q, false).0;
+        let mut c = parse("route=hills");
+        page_choice(&mut c, r#"{"memory": "saver", "quality": null}"#);
+        assert_eq!(
+            (c.memory, c.quality.as_deref()),
+            (Some(MemoryMode::Saver), None)
+        );
+        let mut c = parse("route=hills&memory=phone&quality=high");
+        page_choice(&mut c, r#"{"memory": "minimal", "quality": "low"}"#);
+        assert_eq!(
+            (c.memory, c.quality.as_deref()),
+            (Some(MemoryMode::Minimal), Some("low"))
+        );
+        for text in [
+            "",
+            "null",
+            r#"{"memory": null}"#,
+            r#"{"memory": "auto", "quality": "ultra"}"#,
+        ] {
+            let mut c = parse("route=hills&memory=phone&quality=high");
+            page_choice(&mut c, text);
+            assert_eq!(
+                (c.memory, c.quality.as_deref()),
+                (Some(MemoryMode::Phone), Some("high")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

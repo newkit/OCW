@@ -15,8 +15,8 @@ counted too) or a crash – and our page itself reloads on a WebGPU failure
   - Playwright's WebKit with the iPhone 15 device (393 × 659, pixel ratio
     3, touch, Safari's user agent; `--landscape` turned), Safari 26's
     `navigator.gpu` given (the page must take WebGL 2), no element full
-    screen, as on the iPhone; the ride link the preview's start page makes
-    on a phone (`gpu=webgl2&quality=low`) unless `--query` says otherwise;
+    screen, as on the iPhone; the plain ride link (the light version by
+    itself, 10G), with `--query`'s options;
   - every `--background-every` seconds the page is hidden for 5 s and shown
     again (visibilitychange with document.hidden, as when the app goes to
     the background);
@@ -297,7 +297,7 @@ def main():
     p.add_argument("--budget-mb", type=float, default=None,
                    help="wasm + GPU memory the phone may use (MB; 0: no check; default 200 for a test route, "
                         "450 for a world: the iPhone 15 targets of v5.42)")
-    p.add_argument("--query", default="gpu=webgl2&quality=low", help="the start page's phone options")
+    p.add_argument("--query", default="", help="more page options (a phone's link has none: it rides the light version)")
     p.add_argument("--label", default=None)
     p.add_argument("--site", default=None,
                    help="ride a deployed site instead of --dir (e.g. https://newkit.github.io/OCW/)")
@@ -599,12 +599,13 @@ def main():
         def deaths():
             """iOS kills a tab that uses too much memory and Safari loads it
             again – without a pagehide. Emulated: the page's pagehide mark
-            switched off, then a reload. The first time the ride goes on
-            with memory=saver, the second time the page stops with the
-            reason instead of loading the ride again (no restart loop)."""
+            switched off, then a reload. From the iPhone's first level (saver)
+            the ride goes on at the lightest one, then the page stops with a
+            card instead of loading the ride again (no restart loop). (The
+            rules in full: scripts/test-web-light.py.)"""
             out = {}
             n0 = state().get("loads")
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
+            pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()
             try:
                 pg.wait_for_function("() => window.ocwGpu && window.ocwFrames > 20"
@@ -615,33 +616,19 @@ def main():
             note = pg.evaluate("document.getElementById('ocw-gpu-note').textContent")
             out["first"] = {"href": st.get("href"), "loads": st.get("loads"), "note": note}
             pg.screenshot(path=f"{base}-died-once.png")
-            check("died in the ride once: it rides on with memory=saver and says so",
-                  "memory=saver" in (st.get("href") or "") and "less detail" in note
+            check("died in the ride once: it rides on at the lightest level and says so, the address unchanged",
+                  pg.evaluate("window.ocwLightState.level") == "minimal" and "shows less" in note and "memory=" not in (st.get("href") or "")
                   and st.get("loads") == n0 + 1 and not st.get("status"), out["first"])
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
-            pg.reload()
-            try:
-                pg.wait_for_function("() => window.ocwGpu && window.ocwFrames > 20"
-                                     " && document.getElementById('ocw-status').hidden", timeout=240000)
-            except Exception as e:  # noqa: BLE001
-                out["wait2"] = str(e)[:300]
-            st = state()
-            note = pg.evaluate("document.getElementById('ocw-gpu-note').textContent")
-            out["second"] = {"href": st.get("href"), "loads": st.get("loads"), "note": note}
-            pg.screenshot(path=f"{base}-died-twice.png")
-            check("died again in the saver mode: it rides on with memory=minimal and says so",
-                  "memory=minimal" in (st.get("href") or "") and "least detail" in note
-                  and st.get("loads") == n0 + 2 and not st.get("status"), out["second"])
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
+            pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()
             pg.wait_for_timeout(8000)
             st = state()
             started = pg.evaluate("!!window.ocw")
-            out["third"] = {"loads": st.get("loads"), "status": st.get("status"), "module": started}
-            pg.screenshot(path=f"{base}-died-three-times.png")
-            check("died in the minimal mode too: the page stops with the reason and loads no ride (no restart loop)",
-                  "stopped 3 times" in (st.get("status") or "") and not started and st.get("loads") == n0 + 3,
-                  out["third"])
+            out["second"] = {"loads": st.get("loads"), "status": st.get("status"), "module": started}
+            pg.screenshot(path=f"{base}-died-twice.png")
+            check("died at the lightest level too: a card with what works, no ride loaded (no restart loop)",
+                  "needs more memory" in (st.get("status") or "") and not started and st.get("loads") == n0 + 2,
+                  out["second"])
             return out
 
         try:

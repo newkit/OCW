@@ -248,44 +248,10 @@ LOGIC = r"""
   let reloads = 0;
   for (let i = 0; i < 50; i++) if (G.mayReload(loop, t + i * 2000, "the same failure")) reloads++;
   check("reload: a failure that comes back every 2 s reloads once in 100 s", reloads === 1, reloads);
-  const rides = mem();
-  check("ride: none open at the first start", G.lastRideDied(rides, href).died === 0, "");
-  G.rideStarted(rides, href, 0);
-  let d = G.lastRideDied(rides, href);
-  check("ride: a page that died in the ride is noticed at the next start", d.died === 1 && d.same, JSON.stringify(d));
-  G.rideStarted(rides, G.saverUrl(href), 1);
-  d = G.lastRideDied(rides, G.saverUrl(href));
-  check("ride: … the second time counts 2", d.died === 2, JSON.stringify(d));
-  G.rideClosed(rides);
-  check("ride: a closed page (pagehide) is no death", G.lastRideDied(rides, href).died === 0, "");
-  check("ride: a storage that throws: no death, no exception", G.lastRideDied(broken, href).died === 0
-        && G.rideStarted(broken, href, 0) === false, "");
-  const su = new URL(G.saverUrl(href + "&quality=high&route=vaduz-malbun"));
-  check("saver URL keeps the ride, Low, memory=saver", su.searchParams.get("world") === "liechtenstein"
-        && su.searchParams.get("route") === "vaduz-malbun" && su.searchParams.get("quality") === "low"
-        && su.searchParams.get("memory") === "saver", su.toString());
-  // Each death one step further: saver, minimal, then none (v5.42).
-  const s1 = G.nextMemoryStep(href), s2 = s1 && G.nextMemoryStep(s1.href), s3 = s2 && G.nextMemoryStep(s2.href);
-  check("deaths: saver, then minimal, then stop (no loop)", s1 && s1.mode === "saver" && s2 && s2.mode === "minimal"
-        && s3 === null && new URL(s2.href).searchParams.get("quality") === "low"
-        && new URL(s2.href).searchParams.get("world") === "liechtenstein", JSON.stringify([s1, s2, s3]));
   const qs = (s) => new URLSearchParams(s);
-  // The death notes say what changes on the device (10G, v7.00): on an
-  // iPhone with WebGL 2 the shadows are off already – no "smallest shadows".
-  const ni = G.memoryStepNote("minimal", F.iphone, qs("world=europe/andorra&memory=minimal"));
-  const ns = G.memoryStepNote("saver", F.iphone, qs("world=europe/andorra&memory=saver"));
-  const nd = G.memoryStepNote("minimal", F.chrome, qs("world=liechtenstein&memory=minimal"));
-  const nw = G.memoryStepNote("minimal", F.iphone, qs("gpu=webgpu&memory=minimal"));
-  check("death notes: an iPhone on WebGL 2 is not promised smaller shadows (they are off already)",
-        !/shadows,|smallest shadows|smaller shadows/.test(ni) && /shadows are off here already/.test(ni)
-        && /one ring of world tiles/.test(ni) && /close to the route/.test(ni)
-        && !/fewer world tiles|smaller shadows/.test(ns) && /one pixel per point/.test(ns), JSON.stringify([ni, ns]));
-  check("death notes: desktops and an iPhone with its shadows on keep the smallest shadows",
-        /the smallest shadows/.test(nd) && !/off here already/.test(nd) && /the smallest shadows/.test(nw)
-        && /smaller shadows/.test(G.memoryStepNote("saver", F.chrome, qs(""))), JSON.stringify([nd, nw]));
-  check("pixel ratio: an iPhone in WebKit draws at 1.5, at 1 in the saver modes",
-        G.pixelRatioCap(F.iphone, qs(""), 3, false) === 1.5 && G.pixelRatioCap(F.iphone, qs("memory=saver"), 3, false) === 1
-        && G.pixelRatioCap(F.iphone, qs("memory=minimal"), 3, false) === 1, "");
+  check("pixel ratio: an iPhone in WebKit draws at 1.5, at 1 at the lightest level",
+        G.pixelRatioCap(F.iphone, qs(""), 3, false) === 1.5 && G.pixelRatioCap(F.iphone, qs(""), 3, false, "saver") === 1.5
+        && G.pixelRatioCap(F.iphone, qs(""), 3, false, "minimal") === 1, "");
   check("pixel ratio: desktops, Chromium phones (devicePixelContentBoxSize) and a ratio within the cap unchanged",
         G.pixelRatioCap(F.chrome, qs(""), 2, false) === null && G.pixelRatioCap(F.android, qs(""), 3, true) === null
         && G.pixelRatioCap(F.iphone, qs(""), 1, false) === null, "");
@@ -306,11 +272,22 @@ LOGIC = r"""
   let sp = G.startPage(F.chrome, null, true);
   check("start page, desktop Chrome: unticked; ticked adds gpu=webgl2&quality=low",
         !sp.ticked && sp.query(true) === "&gpu=webgl2&quality=low" && sp.query(false) === "", JSON.stringify(sp));
+  // Phones and tablets: the light version by itself (scripts/test-web-light.py),
+  // the box is the full one.
   sp = G.startPage(F.iphone, null, true);
-  check("start page, iPhone: ticked; unticked tries WebGPU",
-        sp.ticked && sp.query(false) === "&gpu=webgpu" && /not used in Safari/.test(sp.webgpuLabel), JSON.stringify(sp));
+  check("start page, iPhone: Full version, unticked, adds nothing",
+        !sp.ticked && /^Full version/.test(sp.label) && sp.query(false) === "" && sp.query(true) === "&light=off"
+        && /not used in Safari/.test(sp.webgpuLabel), JSON.stringify(sp));
   sp = G.startPage(F.android, null, true);
-  check("start page, Android phone: ticked; unticked: the default (WebGPU)", sp.ticked && sp.query(false) === "", JSON.stringify(sp));
+  check("start page, Android phone: the same", !sp.ticked && sp.query(false) === "" && sp.query(true) === "&light=off", JSON.stringify(sp));
+  sp = G.startPage(F.safari, null, true);
+  check("start page, Safari on a Mac: ticked; unticked tries WebGPU", sp.ticked && sp.query(false) === "&gpu=webgpu", JSON.stringify(sp));
+  c = await choose(F.android, "", {light: true});
+  check("the light version: WebGL 2 where WebGPU would run", c.api === "webgl2" && /light version/.test(c.reason) && !c.forced, JSON.stringify(c));
+  c = await choose(F.android, "gpu=webgpu", {light: true});
+  check("… gpu=webgpu still wins", c.api === "webgpu", JSON.stringify(c));
+  c = await choose(F.android, "", {light: true, webgl2: () => false});
+  check("… and without WebGL 2 WebGPU runs", c.api === "webgpu", JSON.stringify(c));
   sp = G.startPage(F.chrome, {reason: "x"}, true);
   check("start page after a failure: ticked", sp.ticked && sp.query(false) === "&gpu=webgpu", JSON.stringify(sp));
   sp = G.startPage(F.chrome, null, false);

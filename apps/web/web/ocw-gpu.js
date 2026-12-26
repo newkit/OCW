@@ -13,6 +13,8 @@
 //                                       the start page's checkbox
 //   ocwGpuChoice.uniform(rgba)          a sampled canvas of one colour
 //   ocwGpuChoice.watch({...})           the WebGPU watchdog (below)
+//   ocwLight                            the light version of phones and
+//                                       tablets (its own part, at the end)
 //   ocwGpuChoice.adapterRule(info, facts)
 //                                       WebGL 2 by default for this GPU?
 //                                       (Adreno / Quest: a reason, else null)
@@ -36,7 +38,8 @@
 //      PBR pipeline in the driver – CreateGraphicsPipelines returned
 //      VK_ERROR_UNKNOWN after 53 good ones (2026-12-19); no shader of ours
 //      is wrong, so there is nothing to change in them (`adapterRule`);
-//   5. a WebGPU adapter → WebGPU; else WebGL 2; else neither.
+//   5. the light version (phones and tablets, `ocwLight`) → WebGL 2;
+//   6. a WebGPU adapter → WebGPU; else WebGL 2; else neither.
 //
 // The watchdog (WebGPU only) reports a failure when the device is lost or
 // reports an uncaptured error, `requestDevice` fails, the module does not
@@ -73,22 +76,31 @@
     }
   }
 
+  // What the browser says about the device. `kind`: "phone", "tablet",
+  // "headset" (the Meta Quest's browser) or "computer"; `phone`: a phone or
+  // a tablet. A touch laptop is a computer, also folded into a tablet (its
+  // system says so); an Android tablet that asks for desktop pages ("X11;
+  // Linux") is found by its touch screen as the main pointer.
   function facts(nav, win) {
     nav = nav || {};
     win = win || {};
     const ua = String(nav.userAgent || "");
     const touch = Number(nav.maxTouchPoints || 0);
     // iPadOS asks for desktop pages: a "Mac" with a touch screen.
-    const ios = /iPhone|iPad|iPod/.test(ua) || (nav.platform === "MacIntel" && touch > 1);
+    const ios = /iPhone|iPad|iPod/.test(ua) || ((nav.platform === "MacIntel" || /Macintosh/.test(ua)) && touch > 1);
     // navigator.vendor is "Apple Computer, Inc." in WebKit only (Safari,
     // and every browser on iOS); Chromium says "Google Inc.", Firefox "".
     const webkit = /^Apple/.test(String(nav.vendor || "")) || ios;
     const coarse = !!(win.matchMedia && win.matchMedia("(pointer: coarse)").matches);
-    const mobile = ios || !!(nav.userAgentData ? nav.userAgentData.mobile
-      : /Android|iPhone|iPad|iPod|Mobile/i.test(ua));
+    const uaMobile = !!(nav.userAgentData && nav.userAgentData.mobile) || /Mobile/i.test(ua);
+    const mobile = ios || (nav.userAgentData && nav.userAgentData.mobile) || /Android|Mobile/i.test(ua);
     // The Meta Quest's own browser ("OculusBrowser/…", "Quest 3").
     const quest = /OculusBrowser|\bQuest\b/.test(ua);
-    return {ua, ios, webkit, mobile, coarse, quest, phone: mobile || (coarse && touch > 0)};
+    const pc = /Windows NT|CrOS|Macintosh/.test(ua) && !ios;
+    const kind = quest ? "headset"
+      : /iPhone|iPod/.test(ua) || (uaMobile && !ios) ? "phone"
+      : ios || mobile || (coarse && touch > 0 && !pc) ? "tablet" : "computer";
+    return {ua, ios, webkit, mobile: !!mobile, coarse, quest, kind, phone: kind === "phone" || kind === "tablet"};
   }
 
   // What the quality preset's `auto` and the phone's memory need to know
@@ -105,6 +117,8 @@
       mobile: !!(nav.userAgentData ? nav.userAgentData.mobile
         : /Android|iPhone|iPad|iPod|Mobile/i.test(String(nav.userAgent || ""))),
       coarse_pointer: !!(win.matchMedia && win.matchMedia("(pointer: coarse)").matches),
+      // The page's word for the device (`facts`): what the app goes by.
+      kind: facts(nav, win).kind,
       // Touch steering's hints (spec 3.2.3): a touch-first device, an
       // iPad that reports a Mac.
       max_touch_points: touch,
@@ -176,7 +190,8 @@
   }
 
   // The GPU API for this visit. `query`: URLSearchParams; `gpu`:
-  // navigator.gpu; `webgl2`: () => bool; `storage`: localStorage or null.
+  // navigator.gpu; `webgl2`: () => bool; `storage`: localStorage or null;
+  // `light`: the light version rides (`ocwLight.decide`).
   async function choose(o) {
     const q = o.query;
     const f = o.facts;
@@ -210,6 +225,10 @@
       return {api: "webgl2", forced: false, note: null,
         reason: "Safari's WebGPU (WebKit" + (f.ios ? ", iOS / iPadOS" : "")
           + ") is not used yet – no image on iOS 26 (spec §14 Phase 10 B7); ?gpu=webgpu tries it"};
+    }
+    if (o.light) {
+      return {api: "webgl2", forced: false, note: null,
+        reason: "the light version of phones and tablets draws with WebGL 2; ?gpu=webgpu tries WebGPU"};
     }
     const a = await probeAdapter(o.gpu);
     const rule = a.ok ? adapterRule(a.info, f) : null;
@@ -256,76 +275,6 @@
     return storageSet(storage, RELOAD_KEY, JSON.stringify({at: now, why: String(why || "").slice(0, 200)}));
   }
 
-  // A ride that ended without its page being closed (iOS Safari kills a
-  // tab that uses too much memory and loads it again, spec 14 Phase 10
-  // B2): `rideStarted` marks the ride in sessionStorage, `rideClosed`
-  // (pagehide) clears it; `lastRideDied` at the next start says the page
-  // before died in the ride, and how often in a row. The page then rides
-  // with less memory, and after two such ends shows the start page with
-  // the reason instead of loading the world again (no restart loop).
-  const RIDE_KEY = "ocw.page.ride";
-  function lastRideDied(storage, href) {
-    let r = null;
-    try { r = JSON.parse(storageGet(storage, RIDE_KEY) || "null"); } catch (e) { r = null; }
-    if (!r || !r.open) return {died: 0, href: null};
-    return {died: Number(r.died || 0) + 1, href: String(r.href || ""), same: r.href === href};
-  }
-  function rideStarted(storage, href, died) {
-    return storageSet(storage, RIDE_KEY, JSON.stringify({open: true, href, died: died || 0}));
-  }
-  function rideClosed(storage) { storageDel(storage, RIDE_KEY); }
-
-  // The same ride with less memory after the page died in it: Low
-  // graphics, the phone's memory saver, marked so the page says why.
-  function saverUrl(href) {
-    const u = new URL(href);
-    u.searchParams.set("quality", "low");
-    u.searchParams.set("memory", "saver");
-    return u.toString();
-  }
-
-  // Each death goes one step further (v5.42: the iPhone died in the saver
-  // mode too): the page's memory mode → saver → minimal → stop. Returns
-  // {href, mode} for the next try, or null when even the minimal mode
-  // died (the page stops and says so; never a loop).
-  const MEMORY_STEPS = ["saver", "minimal"];
-  function nextMemoryStep(href) {
-    const u = new URL(href);
-    const now = u.searchParams.get("memory");
-    const i = MEMORY_STEPS.indexOf(now);
-    if (i === MEMORY_STEPS.length - 1) return null;
-    const mode = MEMORY_STEPS[i + 1];
-    u.searchParams.set("quality", "low");
-    u.searchParams.set("memory", mode);
-    return {href: u.toString(), mode};
-  }
-
-  // The note after a death (the step `mode` of nextMemoryStep): what the
-  // next try changes on this device (`f`: gpuFacts; `query`: the page's
-  // URLSearchParams). On iPhones and iPads (iOS WebKit)
-  // with WebGL 2 the shadows are off already (spec 14 Phase 10, 10G) and
-  // the app rides in the saver memory mode from the start, so the notes
-  // say what really changes there (the user's iPhone, 2026-11-27: "the
-  // smallest shadows" on a page that had none).
-  function memoryStepNote(mode, f, query) {
-    const q = (k) => (query && query.get ? query.get(k) : null);
-    const ios = !!(f && f.ios);
-    const shadowsOff = q("noshadow") === "1" || q("ios") === "safe"
-      || (ios && q("gpu") !== "webgpu" && q("noshadow") !== "0" && !q("shadowmap"));
-    const pixels = f && f.phone && f.webkit ? "the picture at one pixel per point" : "a sharper limit on the picture's pixels";
-    const off = shadowsOff ? " (the shadows are off here already)" : "";
-    if (mode === "saver") {
-      const parts = ios
-        ? [pixels]
-        : ["fewer world tiles", shadowsOff ? null : "smaller shadows", pixels];
-      return "The page was closed in the ride (probably for memory) – riding on with less detail: "
-        + parts.filter(Boolean).join(", ") + off + ".";
-    }
-    const parts = ["one ring of world tiles", "every third tree", "the world's details only close to the route",
-      shadowsOff ? null : "the smallest shadows", "the picture at one pixel per point"];
-    return "The page was closed again – riding on with the least detail: " + parts.filter(Boolean).join(", ") + off + ".";
-  }
-
   // The canvas' pixel ratio for the app on a phone (spec 14 Phase 10 B7,
   // the iPhone's memory). WebKit (Safari, every browser on iOS) has no
   // `devicePixelContentBoxSize`, so winit sizes the canvas at the full
@@ -335,32 +284,36 @@
   // and iOS counts it against the tab. So the page tells the app a smaller
   // `devicePixelRatio` before it starts: the drawing buffer shrinks, the
   // CSS size stays (the browser scales the picture up). `?pixel-ratio=N`
-  // (0.5 – 4) chooses; else phones and tablets in WebKit get 1.5 (1 in the
-  // memory saver modes); elsewhere `null` (the device's own: desktops and
-  // Chromium phones, where the preset's cap works, are unchanged).
-  function pixelRatioCap(f, query, dpr, hasDeviceBox) {
+  // (0.5 – 4) chooses; else phones and tablets in WebKit get their level's
+  // (`ocwLight.PIXEL_RATIO`; no level: 1.5); elsewhere `null` (the
+  // device's own: desktops and Chromium phones, where the preset's cap
+  // works, are unchanged).
+  function pixelRatioCap(f, query, dpr, hasDeviceBox, level) {
     const q = Number(query && query.get ? query.get("pixel-ratio") : NaN);
     let cap = null;
     if (q >= 0.5 && q <= 4) cap = q;
-    else if (!hasDeviceBox && f && f.phone) {
-      const mem = query && query.get ? query.get("memory") : null;
-      cap = mem === "saver" || mem === "minimal" ? 1 : 1.5;
-    }
+    else if (!hasDeviceBox && f && f.phone) cap = PIXEL_RATIO[level] || 1.5;
     return cap !== null && Number(dpr || 1) > cap ? cap : null;
   }
 
-  // The start page's checkbox "WebGL 2 with low graphics": ticked where
-  // the page would take WebGL 2 anyway (Safari, the Quest's browser, a
-  // remembered failure, no WebGPU) and on phones and tablets. `query(checked)`: what a ride card
-  // adds to its options – the box unticked where the page would take
-  // WebGL 2 means "try WebGPU".
+  // The start page's graphics box. Computers and headsets: "WebGL 2 with
+  // low graphics", ticked where the page would take WebGL 2 anyway
+  // (Safari, the Quest's browser, a remembered failure, no WebGPU).
+  // Phones and tablets ride the light version by themselves: their box is
+  // "Full version", never ticked for them. `query(checked)`: what a ride
+  // card adds to its options – the first box unticked where the page would
+  // take WebGL 2 means "try WebGPU".
   function startPage(f, remembered, hasGpu) {
+    const webgpuLabel = f.webkit && hasGpu ? "WebGPU (not used in Safari yet)" : "WebGPU";
+    if (f.phone) {
+      return {ticked: false, label: "Full version (more detail; many phones and tablets close the page then)",
+        name: "Full version", query: (checked) => checked ? "&light=off" : "", webgpuLabel};
+    }
     const webgl2Anyway = !hasGpu || !!remembered || f.webkit || !!f.quest;
-    const ticked = webgl2Anyway || f.phone;
     return {
-      ticked,
+      ticked: webgl2Anyway, label: "WebGL 2 with low graphics (Safari, older GPUs)", name: "WebGL 2",
       query: (checked) => checked ? "&gpu=webgl2&quality=low" : (webgl2Anyway && hasGpu ? "&gpu=webgpu" : ""),
-      webgpuLabel: f.webkit && hasGpu ? "WebGPU (not used in Safari yet)" : "WebGPU",
+      webgpuLabel,
     };
   }
 
@@ -628,7 +581,259 @@
     return state;
   }
 
+  // ---- The light version (spec 14 Phase 10, 10G *The light version*) ----
+  //
+  // Phones and tablets ride a light version by themselves, whatever link
+  // they came by: WebGL 2, the Low graphics (the quality setting's `auto`),
+  // and one of the memory levels below (`ocw_web::memory::MemoryMode` has
+  // what each keeps). Computers ride the full version, headsets what the
+  // app decides for them. This is the only place that decides it.
+  //
+  //   ocwLight.decide({facts, query, kind, record, saved, after, anyway})
+  //        → {level, light, memory, quality, gpuLight, stop, why}
+  //   ocwLight.rides({...})   what this device remembers of its rides
+  //
+  // What the rider chose wins: a saved quality other than `auto`, and in
+  // the address `light=off|on|phone|saver|minimal`, `memory=`, `quality=`,
+  // `gpu=`.
+  //
+  // A ride the browser closed (iOS ends a page that takes too much memory
+  // and loads it again) leaves its mark in the page's own storage: that
+  // level is not used again for that kind of ride (a test route or a real
+  // map) until the app is updated, so the next ride starts at a level that
+  // may hold instead of dying down the same steps. Nothing is sent.
+
+  // The levels, the most detail first.
+  const LEVELS = ["full", "phone", "saver", "minimal"];
+  // Where a first ride starts on iPhones and iPads, and on other phones
+  // and tablets. Change it here, nowhere else.
+  const START = {ios: "saver", other: "phone"};
+  // The picture's pixels per point in WebKit (`pixelRatioCap`).
+  const PIXEL_RATIO = {full: 1.5, phone: 1.5, saver: 1.5, minimal: 1};
+  // The lightest level is not given up after a ride this long (s).
+  const LONG_RIDE_S = 300;
+  // A ride open in another tab, seen last this long ago, has died (ms).
+  const STALE_MS = 60 * 1000;
+  const RECORD_KEY = "ocw.light";
+  const OPEN_KEY = "ocw.light.open";
+  const TAB_KEY = "ocw.light.tab";
+
+  const startLevel = (f) => !(f && f.phone) ? "full" : f.ios ? START.ios : START.other;
+  // The next lighter level (null: there is none).
+  function nextLevel(level, f) {
+    if (level === "full") return f && f.phone ? startLevel(f) : "saver";
+    return LEVELS[LEVELS.indexOf(level) + 1] || null;
+  }
+
+  // The level the address asks for (`light=`, `memory=`), else null.
+  function askedLevel(query, f) {
+    const light = query && query.get("light");
+    if (/^(off|0|no|false|full)$/.test(light || "")) return "full";
+    if (/^(on|1|yes|true)$/.test(light || "")) return f && f.phone ? startLevel(f) : START.other;
+    if (LEVELS.includes(light)) return light;
+    const memory = query && query.get("memory");
+    if (memory === "normal") return "full";
+    return LEVELS.indexOf(memory) > 0 ? memory : null;
+  }
+
+  // `display.quality` as the rider saved it (the settings' text in
+  // localStorage `ocw-settings`, TOML), else "auto".
+  function savedQuality(storage) {
+    let section = "";
+    for (const line of String(storageGet(storage, "ocw-settings") || "").split("\n")) {
+      const head = /^\s*\[([^\]]+)\]/.exec(line);
+      if (head) section = head[1].trim();
+      const q = section === "display" && /^\s*quality\s*=\s*"([a-z0-9]+)"/.exec(line);
+      if (q) return q[1];
+    }
+    return "auto";
+  }
+  const heavy = (q) => !!q && q !== "auto" && q !== "low";
+
+  // What this device remembers of its rides. `o`: {facts, local
+  // (localStorage), tab (sessionStorage), build (the app's version; an
+  // update forgets), now}. Phones and tablets remember in localStorage;
+  // a computer only within the tab, until a ride is closed normally.
+  function rides(o) {
+    const now = o.now || (() => Date.now());
+    const build = String(o.build || "");
+    const phone = !!(o.facts && o.facts.phone);
+    const store = phone && storageSet(o.local, RECORD_KEY + ".test", "1") ? o.local : o.tab;
+    if (store === o.local) storageDel(store, RECORD_KEY + ".test");
+    const read = (key) => {
+      try {
+        const v = JSON.parse(storageGet(store, key) || "null");
+        return v && typeof v === "object" && v.build === build ? v : null;
+      } catch (e) { return null; }
+    };
+    const write = (key, v) => storageSet(store, key, JSON.stringify(Object.assign({build}, v)));
+    let id = storageGet(o.tab, TAB_KEY);
+    if (!id) {
+      id = Math.random().toString(36).slice(2) + now().toString(36);
+      storageSet(o.tab, TAB_KEY, id);
+    }
+    const record = () => {
+      const r = read(RECORD_KEY) || {};
+      return {died: r.died || {}, quality: r.quality || [], held: r.held || {}};
+    };
+    const self = {
+      record,
+      forget() { storageDel(store, RECORD_KEY); storageDel(store, OPEN_KEY); },
+      // A ride starts (before its module: a page may die there too).
+      start(ride) {
+        const at = now();
+        return write(OPEN_KEY, {tab: id, kind: ride.kind, level: ride.level, quality: ride.quality, at, seen: at,
+          rode: 0, hidden: false});
+      },
+      // Every few seconds: `rode`: the ride is on the screen.
+      beat(rode) {
+        const r = read(OPEN_KEY);
+        if (!r || r.tab !== id) return;
+        const at = now();
+        if (rode && !r.hidden) r.rode += Math.min(Math.max(at - r.seen, 0), 15000) / 1000;
+        r.seen = at;
+        write(OPEN_KEY, r);
+      },
+      // The page goes to the background: a page closed there says nothing
+      // about its memory (the phone took the browser away).
+      hidden(on) {
+        const r = read(OPEN_KEY);
+        if (r && r.tab === id) write(OPEN_KEY, Object.assign(r, {hidden: !!on, seen: now()}));
+      },
+      // The ride ends normally (pagehide, a failed start).
+      close() {
+        const r = read(OPEN_KEY);
+        if (!r || r.tab !== id) return;
+        storageDel(store, OPEN_KEY);
+        if (!phone) { storageDel(store, RECORD_KEY); return; }
+        if (r.rode < LONG_RIDE_S) return;
+        const rec = record();
+        rec.held[r.kind] = {level: r.level, s: Math.round(r.rode)};
+        write(RECORD_KEY, rec);
+      },
+      // At the start of a ride: the one before, if the browser closed its
+      // page, noted in the record. null: none; else {what, level, kind,
+      // rode}, `what`: "background" (nothing learned), "quality" (the
+      // chosen graphics quality was too much), "long" (the lightest level,
+      // after a long ride) or "level". `saved`: `savedQuality` now.
+      died(saved) {
+        const r = read(OPEN_KEY);
+        if (!r) return null;
+        if (r.tab !== id && (r.hidden || now() - r.seen < STALE_MS)) return null;
+        storageDel(store, OPEN_KEY);
+        const rec = record();
+        const out = {what: "level", level: r.level, kind: r.kind, rode: Math.round(r.rode)};
+        const q = [r.quality, saved].find((x) => heavy(x) && !rec.quality.includes(x));
+        if (r.hidden) return Object.assign(out, {what: "background"});
+        if (phone && q) {
+          rec.quality.push(q);
+          Object.assign(out, {what: "quality", quality: q});
+        } else if (r.level === LEVELS[LEVELS.length - 1] && r.rode >= LONG_RIDE_S) {
+          return Object.assign(out, {what: "long"});
+        } else {
+          const list = rec.died[r.kind] || (rec.died[r.kind] = []);
+          if (!list.includes(r.level)) list.push(r.level);
+        }
+        write(RECORD_KEY, rec);
+        return out;
+      },
+    };
+    return self;
+  }
+
+  // The version for this ride. `o`: facts; query (URLSearchParams); kind
+  // ("route": a test route, "world": a real map); record
+  // (`rides().record()`); saved (`savedQuality`); after (`rides().died()`);
+  // anyway (the rider pressed "Try again" after the last level).
+  // → level; light (the light version runs: say so); memory (the app's
+  // memory mode, null: the app's own rule); quality ("low" in place of the
+  // chosen one, else null); gpuLight (WebGL 2 by default); stop (no level
+  // is left: show `stopCard`); why.
+  function decide(o) {
+    const f = o.facts || {};
+    const record = o.record || {died: {}, quality: [], held: {}};
+    const died = record.died[o.kind] || [];
+    const after = o.after && o.after.kind === o.kind ? o.after : null;
+    const asked = askedLevel(o.query, f);
+    let level = asked || startLevel(f);
+    let why = asked ? "the address asks for it" : f.phone ? "a " + f.kind : "a " + (f.kind || "computer");
+    let stop = false;
+    if (after && after.what === "level") {
+      const next = nextLevel(after.level, f);
+      if (!next) stop = true;
+      else if (LEVELS.indexOf(next) > LEVELS.indexOf(level)) level = next;
+      why = "the browser closed the page at the level " + after.level;
+    } else if (!asked) {
+      while (level && died.includes(level)) level = nextLevel(level, f);
+      if (level !== startLevel(f)) why = "the browser closed rides with more detail here before";
+      if (!level) stop = true;
+    }
+    if (stop) level = LEVELS[LEVELS.length - 1];
+    // A ride that once held at the lightest level is worth its try.
+    const held = record.held[o.kind];
+    if (stop && (o.anyway || (!after && held && held.level === level))) stop = false;
+    const full = level === "full";
+    const explicit = o.query && o.query.get("quality");
+    const wanted = explicit || o.saved || "auto";
+    const closed = !!after && (after.what === "level" || after.what === "quality");
+    const quality = (heavy(wanted) && (closed || (!explicit && record.quality.includes(wanted))))
+      || (!full && !f.phone && !explicit) || (closed && !f.phone) ? "low" : null;
+    const lightDevice = !full && (!!f.phone || !!(o.query && o.query.get("light")));
+    return {level, stop, why, quality, gpuLight: lightDevice, light: lightDevice && !heavy(quality || wanted),
+      memory: !full ? level : asked || f.phone ? "normal" : null};
+  }
+
+  // The quiet line of the loading screen ("": nothing to say).
+  function line(d, f) {
+    if (!d.light || d.stop) return "";
+    return "Light version for " + (f.kind === "tablet" ? "tablets" : f.kind === "phone" ? "phones" : "small devices")
+      + " · more detail: Settings → Display → Graphics";
+  }
+
+  // What the page says after the browser closed the last ride (`after`:
+  // `rides().died()`, `d`: this ride's decision; "": nothing). On iPhones
+  // and iPads with WebGL 2 the shadows are off already (10G), so nothing
+  // is promised about them there.
+  function deathNote(d, after, f, query) {
+    if (!after || after.what === "background" || d.stop) return "";
+    const CLOSED = "The browser closed the last ride, probably because it took too much memory. ";
+    if (after.what === "long") {
+      return "The browser closed the ride after " + Math.round(after.rode / 60) + " minutes. It goes on in the lightest version.";
+    }
+    if (after.what === "quality") return CLOSED + "This ride uses the low graphics quality instead of " + after.quality + ".";
+    const q = (k) => (query && query.get ? query.get(k) : null);
+    const shadowsOff = q("noshadow") === "1" || q("ios") === "safe"
+      || (!!(f && f.ios) && q("gpu") !== "webgpu" && q("noshadow") !== "0" && !q("shadowmap"));
+    const parts = d.level === "minimal"
+      ? ["only the map around you", "fewer trees", shadowsOff ? null : "the smallest shadows", "a coarser picture"]
+      : ["a smaller piece of the map", "fewer trees", shadowsOff ? null : "smaller shadows"];
+    return CLOSED + "This ride shows less: " + parts.filter(Boolean).join(", ") + ".";
+  }
+
+  // The card when no level is left: always with something that works – the
+  // smallest test route in the lightest version (unless that was it); the
+  // link for a computer; the same ride once more. `href`: this ride's
+  // address.
+  function stopCard(kind, f, href) {
+    const device = f.kind === "tablet" ? "tablet" : f.kind === "phone" ? "phone" : "device";
+    const u = new URL(href);
+    const smallest = u.searchParams.get("route") === "loop" && u.searchParams.get("bots") === "0";
+    for (const k of ["light", "memory", "quality", "gpu"]) u.searchParams.delete(k);
+    return {
+      heading: kind === "world" ? "This map needs more memory" : "This ride needs more memory",
+      text: "The browser closed the ride on this " + device + ", also in the lightest version. That happens when a page takes "
+        + "more memory than the browser allows.",
+      links: [
+        !smallest ? {label: "Ride a small test route", href: "?route=loop&bots=0&light=minimal", main: true} : null,
+        {label: "Copy the link for a computer", copy: u.toString()},
+        {label: "Try again", again: true},
+      ].filter(Boolean),
+    };
+  }
+
+
   root.ocwGpuChoice = {adapterRule, guardErrors, describePipeline, FORCED_PARAM, facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
-    mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, lastRideDied, rideStarted, rideClosed, saverUrl, RIDE_KEY,
-    pixelRatioCap, nextMemoryStep, memoryStepNote, MEMORY_STEPS, simd, SIMD_TEST, TOO_OLD};
+    mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, pixelRatioCap, simd, SIMD_TEST, TOO_OLD};
+  root.ocwLight = {START, LEVELS, PIXEL_RATIO, LONG_RIDE_S, STALE_MS, RECORD_KEY, OPEN_KEY, startLevel, nextLevel, askedLevel,
+    savedQuality, rides, decide, line, deathNote, stopCard};
 })(typeof window !== "undefined" ? window : globalThis);

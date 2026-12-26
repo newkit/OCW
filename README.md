@@ -927,6 +927,18 @@ stops once none is left, as ↓ does; the top rides on again). The menu is
 the **☰** button at the top left. A
 larger HUD: *Settings → Display → Accessibility → HUD size*.
 
+#### The light version on phones and tablets
+
+Phones and tablets ride a light version by themselves, whatever link
+opened the ride: WebGL 2, Low graphics and less of the map in memory
+(spec 14 Phase 10, 10G *The light version*). The loading screen says so.
+More detail: *Settings → Display → Graphics* in the ride, or the box *Full
+version* on the start page. If the browser closes the page in a ride, the
+next ride starts with less detail until the app is updated; *Try more
+detail again* on the start page forgets that. In the address, on any
+device: `light=off` (the full version), `light=on`, or a level:
+`light=phone`, `light=saver`, `light=minimal`.
+
 #### A slow or broken download on the phone
 
 The app itself is one large file (the WebGL 2 build about 47 MB, 15 MB as
@@ -1207,7 +1219,8 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-xr` | The WebXR build (`make web-xr`) in an emulated Quest 1 (the Immersive Web Emulation Runtime, iwer, injected: `scripts/fetch-iwer.sh`): the sensor bridge's pairing panel, *Enter VR*, `local-floor` with the eye height of the real head (seated and standing) at the rider's eye point, the beacon's report queued, both eyes from the session's frames, head tracking, the copy into a framebuffer, visible-blurred, exit to the flat view, the note without a headset; pictures, a sweep video and the emulator's frame times into `test-output/web-xr/` |
 | `make test-web-webgl2` | Chromium without WebGPU: the page falls back to the WebGL 2 build and rides. Then WebGPU High against WebGL 2 Low in the same view, and the Graphics page. Then `test-web-gpu` |
 | `make test-web-gpu` | The page's GPU choice (`ocw-gpu.js`'s rules, pure), then WebGPU failures injected into the real app (a validation error, a refused device, no frame): each ride comes back on WebGL 2 with the note and draws; the remembered failure; `?gpu=webgpu`; a healthy WebGPU ride raises no alarm; Safari on an iPhone 15 takes WebGL 2 |
-| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's WebGL 2 box ticked, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's plain ride link, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-light` | The light version of phones and tablets (Playwright, WebKit and Chromium): iPhone, iPad, Android phone and tablet, Quest, touch laptops and desktop browsers by every way into a ride; a page the browser closed rides on one level lighter and remembers it until an update; the last card; then real rides of an iPhone and an Android phone with pictures, load time and memory. Into `test-output/web-light/` |
 | `make test-web-vr-box` | The start page's *VR* box (Playwright, 1280 × 800 and 390 × 844): under *Open console*, its ride links, remembered, greyed out with its reason (no VR version, no WebXR, no headset); a ride opened through it loads the WebXR build and enters VR in an emulated Quest 3; pictures in `test-output/web-vr-box/` |
 | `make test-web-log` | The page log on phones (Playwright, `make deps-webkit`): WebKit as an iPhone 15 and Chromium as an Android phone – `?log=1` shows the panel before the wasm with the environment header and the page's, the app's (Rust) and the uncaught lines; Copy (the clipboard read back in Chromium), Download, the 2,000-line ring buffer, the load before after a reload and after a load killed without pagehide, five taps on the version stamp, and *Show log* on the too-old, blocked-wasm and no-GPU screens; into `test-output/web-log/` |
 | `make test-web-touch` | The on-screen touch controls (spec 3.2.3; Playwright, `make deps-webkit`): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 × 932, 932 × 430, 820 × 1180, 1180 × 820, touch emulation) on the virtual trainer – the menu and hide buttons, no stop / − / + buttons, the top of the screen is faster and the bottom slower (tap, hold, no step for drags, pinches or the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings and back, the ‹ › arrows, a text field through the page's text bar), the page log switches the zones off; screenshots and a screen video of the phone's touch session into `test-output/web-touch/` |

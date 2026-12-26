@@ -413,8 +413,10 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
             ("webgpu-failed", _) | ("webgpu-forced", _) => {}
-            // The world's memory (`memory::MemoryMode`; the page sets
-            // `saver` after a page died in a ride, ocw-gpu.js).
+            // The light version (ocw-gpu.js `ocwLight`): the page decides
+            // and hands over `memory` and `quality` (`memory::page_choice`).
+            ("light", _) => {}
+            // The world's memory (`memory::MemoryMode`).
             ("memory", _) => match memory::MemoryMode::parse(value) {
                 Some(m) => config.memory = m,
                 None => bad(),
@@ -1655,6 +1657,7 @@ pub fn start() {
     let (query, account_start) = account::start_page(&query, page.account_server());
     let dev_page = is_dev_host(&host);
     let (mut config, mut warnings) = parse_query(&query, dev_page);
+    memory::page_choice(&mut config, &browser::ride_level());
     config.access_token = account::tab_access_token();
     netconn::set_default_mode(config.net_reader);
     warnings.extend(page_error);
