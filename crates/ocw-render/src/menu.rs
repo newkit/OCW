@@ -129,6 +129,16 @@ pub struct MenuView {
     /// without the veil: World → Regions, the globe on the window's left
     /// beside it (spec 4.7.4 R-2 / R-3).
     pub dock_right: bool,
+    /// A strip at the window's lower edge without the veil, so the room
+    /// behind it stays visible: a ride being loaded (spec 3.2.8).
+    pub strip: Option<MenuStrip>,
+}
+
+/// The loading strip ([`MenuView::strip`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MenuStrip {
+    /// The bar's filled part (0 – 1); `None`: how far is not known, no bar.
+    pub fraction: Option<f32>,
 }
 
 /// A month view (World → Time → Calendar): the buttons over the grid (items
@@ -543,6 +553,7 @@ impl Plugin for MenuPlugin {
                     quick_taps,
                     draw_menu,
                     fit_rows.after(draw_menu),
+                    draw_strip,
                     draw_chart,
                     crate::echo_scope::draw,
                     measure_menu,
@@ -558,6 +569,9 @@ pub(crate) const TEXT_VH: f32 = 3.2;
 pub(crate) const HINT_VH: f32 = 3.0;
 /// The emphasised lines (a fingerprint: monospaced, larger than the text).
 const EMPHASIS_VH: f32 = 4.0;
+/// The loading strip's bar and the room under the strip.
+const STRIP_BAR_VH: f32 = 1.2;
+const STRIP_MARGIN_VH: f32 = 4.0;
 
 /// The chart: bar area, the texts over and under the bars (vh).
 const CHART_BAR_VH: f32 = 9.0;
@@ -888,9 +902,14 @@ pub fn page_height_rows_vh(
     } else {
         0.0
     };
+    let bar = match view.strip {
+        Some(MenuStrip { fraction: Some(_) }) => STRIP_BAR_VH + PANEL_GAP_VH,
+        _ => 0.0,
+    };
     2.0 * (PANEL_PAD_Y_VH + PANEL_BORDER_VH)
         + chart
         + scope
+        + bar
         + 4.0 * PANEL_GAP_VH
         + lines(&view.title, TITLE_VH)
         + lines(&view.status, TEXT_VH)
@@ -1156,6 +1175,11 @@ struct MenuEmphasis;
 struct MenuList;
 #[derive(Component)]
 struct MenuHint;
+/// The loading strip's bar and its filled part.
+#[derive(Component)]
+struct MenuStripBar;
+#[derive(Component)]
+struct MenuStripFill;
 #[derive(Component)]
 struct MenuRow(usize);
 /// A grid cell's current-choice frame.
@@ -1196,6 +1220,9 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             // Above the HUD and the junction overlay.
             GlobalZIndex(100),
             MenuRoot,
+            // Also over the workshop's scene: the start room's pages, and a
+            // menu opened there has the input (spec 3.2.8).
+            crate::workshop::KeepInWorkshop,
             // The veil over the ride stays see-through with high contrast.
             crate::access::AccessExempt,
         ))
@@ -1260,6 +1287,28 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     TextColor(DIM),
                     MenuText,
                 ));
+                panel
+                    .spawn((
+                        Node {
+                            display: Display::None,
+                            width: percent(100),
+                            height: vh(STRIP_BAR_VH),
+                            border_radius: BorderRadius::all(vh(0.5 * STRIP_BAR_VH)),
+                            ..default()
+                        },
+                        BackgroundColor(ROW),
+                        MenuStripBar,
+                    ))
+                    .with_child((
+                        Node {
+                            width: percent(0),
+                            height: percent(100),
+                            border_radius: BorderRadius::all(vh(0.5 * STRIP_BAR_VH)),
+                            ..default()
+                        },
+                        BackgroundColor(FOCUS),
+                        MenuStripFill,
+                    ));
                 panel.spawn((
                     Node {
                         display: Display::None,
@@ -1830,6 +1879,7 @@ fn unicorn_mark(images: &mut Assets<Image>) -> Handle<Image> {
 type ListFilter = (
     With<MenuList>,
     Without<MenuRoot>,
+    Without<MenuTitle>,
     Without<MenuStatus>,
     Without<MenuText>,
     Without<MenuEmphasis>,
@@ -1837,6 +1887,7 @@ type ListFilter = (
 type PanelFilter = (
     With<MenuPanel>,
     Without<MenuRoot>,
+    Without<MenuTitle>,
     Without<MenuList>,
     Without<MenuStatus>,
     Without<MenuText>,
@@ -1868,7 +1919,7 @@ fn draw_menu(
         Option<Res<crate::echo_tag::EchoIcon>>,
     ),
     mut texts: ParamSet<(
-        Query<&mut Text, With<MenuTitle>>,
+        Query<(&mut Text, &mut Node), (With<MenuTitle>, Without<MenuRoot>)>,
         Query<(&mut Text, &mut Node), (With<MenuStatus>, Without<MenuRoot>)>,
         Query<(&mut Text, &mut Node), (With<MenuText>, Without<MenuRoot>)>,
         Query<&mut Text, With<MenuHint>>,
@@ -1982,7 +2033,7 @@ fn draw_menu(
     } else {
         JustifyContent::Center
     };
-    let docked = view.side || view.dock_right;
+    let docked = view.side || view.dock_right || view.strip.is_some();
     let veil_colour = Color::srgba(0.0, 0.0, 0.0, if docked { 0.0 } else { 0.45 });
     if veil.0 != veil_colour {
         veil.0 = veil_colour;
@@ -1996,6 +2047,20 @@ fn draw_menu(
         } else {
             UiRect::ZERO
         };
+    }
+    let align = if view.strip.is_some() {
+        AlignItems::FlexEnd
+    } else {
+        AlignItems::Center
+    };
+    let bottom = if view.strip.is_some() {
+        vh(STRIP_MARGIN_VH)
+    } else {
+        Val::ZERO
+    };
+    if node.align_items != align || node.padding.bottom != bottom {
+        node.align_items = align;
+        node.padding.bottom = bottom;
     }
     if !view.open {
         *page = None;
@@ -2066,13 +2131,38 @@ fn draw_menu(
             _ => Color::NONE,
         });
     }
-    set_text(&mut texts.p0(), &view.title);
+    set_text_or_hide(&mut texts.p0(), &view.title);
     set_text_or_hide(&mut texts.p1(), &view.status);
     // A page too tall for the window drops description paragraphs.
     let shown = fit.page.paragraphs.min(view.text.len());
     set_text_or_hide(&mut texts.p2(), &view.text[..shown].join("\n"));
     set_text(&mut texts.p3(), &view.hint);
     set_text_or_hide(&mut texts.p4(), &view.emphasis.join("\n"));
+}
+
+/// The loading strip's bar (spec 3.2.8).
+fn draw_strip(
+    view: Res<MenuView>,
+    mut bar: Query<&mut Node, (With<MenuStripBar>, Without<MenuStripFill>)>,
+    mut fill: Query<&mut Node, With<MenuStripFill>>,
+) {
+    let fraction = view.strip.and_then(|s| s.fraction);
+    let display = if fraction.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut n in &mut bar {
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    let width = percent(fraction.unwrap_or(0.0).clamp(0.0, 1.0) * 100.0);
+    for mut n in &mut fill {
+        if n.width != width {
+            n.width = width;
+        }
+    }
 }
 
 /// The ride map's picture (straight RGBA, [`MAP_PX`]²).
@@ -2955,6 +3045,76 @@ mod tests {
             .iter(app.world())
             .count();
         assert_eq!(bars, 0);
+    }
+
+    /// The loading strip (spec 3.2.8): at the lower edge, no veil, no empty
+    /// title line, its bar as far as the load; the next page is a page
+    /// again.
+    #[test]
+    fn the_loading_strip_lies_at_the_lower_edge_with_its_bar() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            MenuPlugin,
+        ));
+        app.init_asset::<Image>();
+        app.update();
+        let strip = |fraction| MenuView {
+            open: true,
+            status: "Vaduz – Malbun: loading roads, 62 %".into(),
+            items: vec!["Cancel".into()],
+            strip: Some(MenuStrip { fraction }),
+            wide: true,
+            ..default()
+        };
+        let mut look = |v: MenuView| {
+            *app.world_mut().resource_mut::<MenuView>() = v;
+            app.update();
+            app.update();
+            let w = app.world_mut();
+            let (root, veil) = w
+                .query_filtered::<(&Node, &BackgroundColor), With<MenuRoot>>()
+                .single(w)
+                .map(|(n, b)| (n.clone(), b.0.alpha()))
+                .unwrap();
+            let title = w
+                .query_filtered::<&Node, With<MenuTitle>>()
+                .single(w)
+                .unwrap()
+                .display;
+            let bar = w
+                .query_filtered::<&Node, With<MenuStripBar>>()
+                .single(w)
+                .unwrap()
+                .display;
+            let fill = w
+                .query_filtered::<&Node, With<MenuStripFill>>()
+                .single(w)
+                .unwrap()
+                .width;
+            (
+                root.align_items,
+                root.padding.bottom,
+                veil,
+                title,
+                bar,
+                fill,
+            )
+        };
+        let v = strip(Some(0.62));
+        // About a quarter of the window at most: the room stays visible.
+        assert!(page_height_vh(&v, 16.0 / 9.0, 0) < 28.0);
+        let (align, bottom, veil, title, bar, fill) = look(v);
+        assert_eq!((align, bottom), (AlignItems::FlexEnd, vh(STRIP_MARGIN_VH)));
+        assert_eq!((veil, title, bar), (0.0, Display::None, Display::Flex));
+        assert_eq!(fill, percent(62.0));
+        // Not known how far: no bar (no invented number).
+        assert_eq!(look(strip(None)).4, Display::None);
+        let (align, bottom, veil, title, bar, _) = look(page(&["Short."], 3));
+        assert_eq!((align, bottom), (AlignItems::Center, Val::ZERO));
+        assert!(veil > 0.4);
+        assert_eq!((title, bar), (Display::Flex, Display::None));
     }
 
     /// A ride's map (spec 14 Phase 7, 7A): beside the chart it takes no

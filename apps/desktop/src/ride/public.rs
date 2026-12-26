@@ -169,6 +169,42 @@ pub fn joined(world: &World) -> Option<Result<(), String>> {
     }
 }
 
+/// What the start room's strip says while the public server is asked or its
+/// world downloaded (spec 3.2.8).
+pub(super) fn loading(world: &World) -> Option<ocw_client::menu::room::LoadStrip> {
+    world.get_resource::<Task>()?;
+    let state = world
+        .get_resource::<JoinUi>()
+        .and_then(|j| j.info.public.as_ref())
+        .map(|p| &p.state);
+    let (place, step) = match state {
+        Some(PublicState::Downloading {
+            world, progress, ..
+        }) => (
+            world.clone(),
+            match progress.as_str() {
+                "" => "downloading".to_owned(),
+                p => format!("downloading, {p}"),
+            },
+        ),
+        _ => ("Public server".into(), "asking it what it rides".into()),
+    };
+    Some(ocw_client::menu::room::LoadStrip {
+        place,
+        step,
+        fraction: None,
+    })
+}
+
+/// Stops waiting for the public server (its thread's answer is not read).
+pub(super) fn cancel(world: &mut World) {
+    if world.remove_resource::<Task>().is_some()
+        && let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut()
+    {
+        p.state = PublicState::Idle;
+    }
+}
+
 /// Joins `pick`'s room of the public server at its place (`room.join`).
 pub fn start_room(world: &mut World, pick: Pick) -> Result<String, String> {
     start_with(world, false, Some(pick))
@@ -727,6 +763,9 @@ fn pump(world: &mut World) {
                 }
                 Err(e) => {
                     world.remove_resource::<super::join::StreamJoin>();
+                    if ocw_ui::room::in_room(world) {
+                        ocw_ui::room::failed(world, e.clone());
+                    }
                     format!("not joined: {e}")
                 }
             };
@@ -759,6 +798,9 @@ fn pump(world: &mut World) {
     .unwrap_or_default();
     if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
         p.state = state;
+    }
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, line.clone());
     }
     world.resource_mut::<ConsoleState>().print(line);
 }

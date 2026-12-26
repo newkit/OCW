@@ -340,6 +340,9 @@ fn console_walk_in_the_start_room() {
 /// start room: `console_lines_in_the_start_room` fails for a command that is
 /// missing here and in [`ROOM_SKIP`].
 const ROOM_LINES: &[&str] = &[
+    // The way to a ride and back (3.2.8 stage 2).
+    "ride.end room",
+    "ride.end room --yes",
     // The trainer and the sensors.
     "sim.power 100",
     "sim.power -50",

@@ -359,6 +359,10 @@ fn run(world: &mut World) {
         .unwrap_or_default();
     let out = {
         let Some(client) = crate::client(world) else {
+            // The ride ended (the start room, spec 3.2.8): the drone and
+            // the camera go with it.
+            set_view(world, None, &[]);
+            stop_drone_sound(world, hooks);
             return;
         };
         let times = client.server_time_s(now).zip(client.photo_time_s(now));
@@ -945,6 +949,27 @@ mod tests {
         assert_eq!(drawn, 1);
         assert!(flash, "the flash drawn");
         assert_eq!(shutters(&app), 1, "the shutter heard once");
+    }
+
+    /// The ride ends while the drone flies (back to the start room, spec
+    /// 3.2.8): its buzz ends too. It went on in the room.
+    #[test]
+    fn the_drone_goes_silent_when_the_ride_ends() {
+        let mut app = app();
+        joined(&mut app);
+        app.world_mut()
+            .resource_mut::<RidePhotographer>()
+            .drone_heard = true;
+        app.insert_resource(crate::RideAccess {
+            client: |_| None,
+            client_mut: |_| None,
+            send: |_, _| {},
+        });
+        app.world_mut().resource_mut::<Heard>().0.clear();
+        app.update();
+        app.update();
+        let heard = &app.world().resource::<Heard>().0;
+        assert!(matches!(heard[..], [MixerMsg::Drone(None)]), "{heard:?}");
     }
 
     /// Hidden (spec 2.11 Q5): `photographer others off` – the other
