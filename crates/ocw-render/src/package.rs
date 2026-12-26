@@ -224,7 +224,8 @@ pub struct TileBuildPace {
 /// A slice of tile building while the tiles around the rider are missing
 /// (the start, a teleport): long against the frame between two slices, so
 /// most of the page's time builds them, and short enough that the page's
-/// progress moves and its loader goes on …
+/// progress moves and its loader goes on (longer where the frames
+/// themselves are slow: [`Turns::grant_most`]) …
 pub const URGENT_SLICE: Duration = Duration::from_millis(400);
 /// … and while riding: a part of a tile a frame.
 pub const RIDE_SLICE: Duration = Duration::from_millis(4);
@@ -2712,9 +2713,11 @@ fn stream_tiles(
             .iter()
             .any(|id| !streamer.loaded.contains_key(id) && wanted.contains(id));
         GROUND_MISSING.store(missing, std::sync::atomic::Ordering::Relaxed);
-        streamer
-            .turns
-            .grant(if missing { URGENT_SLICE } else { RIDE_SLICE });
+        if missing {
+            streamer.turns.grant_most(URGENT_SLICE);
+        } else {
+            streamer.turns.grant(RIDE_SLICE);
+        }
     } else if jumped {
         // A teleport (or the start): the 3 × 3 tiles around the rider are
         // built now – their tasks run in parallel on the task pool, this

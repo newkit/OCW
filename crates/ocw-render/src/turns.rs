@@ -27,7 +27,37 @@ struct State {
     granted: Option<Duration>,
     /// The end of the slice that runs.
     until: Option<Instant>,
+    /// When the frame gave its slice, when the work began on it (until it
+    /// paused or was done) and how long it took.
+    frame: Option<Instant>,
+    began: Option<Instant>,
+    worked: Duration,
 }
+
+impl State {
+    /// The work of this frame pauses or is done.
+    fn stop(&mut self) {
+        if let Some(b) = self.began.take() {
+            self.worked += b.elapsed();
+        }
+    }
+
+    /// How long the last frame took without the work.
+    fn own_frame(&self) -> Duration {
+        self.frame
+            .map_or(Duration::ZERO, |f| f.elapsed().saturating_sub(self.worked))
+    }
+}
+
+/// The slice while the work comes first: `least`, on a device whose frames
+/// are slow themselves twice as long as the frame, so that at least two
+/// thirds of the time go into the work (frames of 2 s with slices of 0.4 s
+/// made such a start longer than one long frame) …
+fn share(own_frame: Duration, least: Duration) -> Duration {
+    (own_frame * 2).clamp(least, LONGEST_SLICE.max(least))
+}
+/// … and at most this.
+const LONGEST_SLICE: Duration = Duration::from_secs(3);
 
 /// Hands out the slices, one per frame.
 #[derive(Clone, Default)]
@@ -55,9 +85,22 @@ impl Turns {
 
     /// A slice of `slice` for the first work waiting: called once a frame.
     pub fn grant(&self, slice: Duration) {
+        self.give(|_| slice);
+    }
+
+    /// The same for work that comes before the frames: at least `least`,
+    /// longer where the frames themselves are slow ([`share`]).
+    pub fn grant_most(&self, least: Duration) {
+        self.give(|s| share(s.own_frame(), least));
+    }
+
+    fn give(&self, slice: impl Fn(&State) -> Duration) {
         let mut s = self.state();
-        s.granted = Some(slice);
+        s.stop();
+        s.granted = Some(slice(&s));
         s.until = None;
+        s.worked = Duration::ZERO;
+        s.frame = Some(Instant::now());
         wake_first(s);
     }
 }
@@ -93,11 +136,14 @@ impl Turn {
             // The slice begins when the work does, not when it was granted
             // (the rest of the frame comes in between).
             if let Some(slice) = s.granted.take() {
-                s.until = Some(Instant::now() + slice);
+                let now = Instant::now();
+                s.until = Some(now + slice);
+                s.began = Some(now);
             }
             if s.until.is_some_and(|t| Instant::now() < t) {
                 return Poll::Ready(());
             }
+            s.stop();
         }
         s.waiting.insert(*id, Some(cx.waker().clone()));
         Poll::Pending
@@ -109,6 +155,9 @@ impl Drop for Turn {
         if let Some((turns, id)) = &self.0 {
             let mut s = turns.state();
             s.waiting.remove(id);
+            if s.waiting.is_empty() {
+                s.stop();
+            }
             // The next one may use what is left of the slice.
             wake_first(s);
         }
@@ -171,6 +220,35 @@ mod tests {
         assert!(tiles.is_empty());
         let order: Vec<i32> = done.lock().unwrap().iter().map(|d| d.0).collect();
         assert_eq!(order, [0, 0, 0, 0, 0, 2, 2, 2, 2, 2]);
+    }
+
+    /// Slow frames get longer slices, the work's own time not counted in
+    /// them; quick ones keep the least.
+    #[test]
+    fn a_slow_frame_gives_a_longer_slice() {
+        let ms = Duration::from_millis;
+        assert_eq!(share(ms(120), ms(400)), ms(400));
+        assert_eq!(share(ms(900), ms(400)), ms(1800));
+        assert_eq!(share(ms(9000), ms(400)), LONGEST_SLICE);
+
+        let turns = Turns::default();
+        let turn = turns.work();
+        let mut work: Work = Box::pin(async move {
+            loop {
+                turn.pause().await;
+                std::thread::sleep(ms(30));
+            }
+        });
+        turns.grant_most(ms(1));
+        assert_eq!(turns.state().granted, Some(ms(1)), "no frame known yet");
+        assert!(!poll(&mut work));
+        std::thread::sleep(ms(5));
+        let s = turns.state();
+        let (own, all) = (s.own_frame(), s.frame.unwrap().elapsed());
+        drop(s);
+        assert!(own >= ms(5) && own + ms(29) <= all, "{own:?} of {all:?}");
+        turns.grant_most(ms(1));
+        assert!(turns.state().granted.unwrap() >= ms(10));
     }
 
     #[test]

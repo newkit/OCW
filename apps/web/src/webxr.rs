@@ -1502,7 +1502,8 @@ mod tests {
                 user_agent: ua.into(),
                 ..default()
             });
-            set_quality(&mut w, QualitySetting::Fixed(QualityLevel::Low));
+            // Low on WebGL 2 (another test reads the page's last setting).
+            set_quality(&mut w, QualitySetting::Auto);
             let drawn = |w: &mut World| {
                 xr_quality(w);
                 w.resource::<RenderQuality>().0.sun_shadows
