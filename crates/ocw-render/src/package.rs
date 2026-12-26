@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -33,9 +34,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use bevy::tasks::block_on;
-use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures::check_ready};
 use ocw_world::buildings::Building;
 use ocw_world::graph::RoadClass;
 use ocw_world::landuse::{LandClass, LandUseTile};
@@ -52,6 +51,7 @@ use crate::materials::MaterialLibrary;
 use crate::road_material::{RoadMaterial, RoadMaterials};
 use crate::see_through::{SeeThroughMaterial, see_through};
 use crate::tunnel_cut::TunnelCut;
+use crate::turns::{Turn, Turns};
 
 /// Tiles kept around the rider (radius in tiles; 2 = 5 × 5).
 pub const STREAM_RADIUS: i32 = 2;
@@ -213,7 +213,31 @@ pub struct TileBuildPace {
     /// dropped (1: 5 × 5 tiles stay meshed around a 3 × 3 ring; 0: only
     /// the wanted ones – a phone's 9 tiles' meshes instead of up to 25).
     pub keep_margin: i32,
+    /// The tiles are built in slices between the frames, never in one
+    /// (spec 14I *The start on a standalone headset*): the browser, whose
+    /// one thread built the 3 × 3 tiles of the start in a single frame –
+    /// 11.8 s on a Quest 3. Natively the urgent tiles are built on the
+    /// pool's threads while the frame waits.
+    pub between_frames: bool,
 }
+
+/// A slice of tile building while the ground around the rider is missing
+/// ([`GroundMissing`]: the start, a teleport): long against the frame
+/// between two slices, so most of the page's time builds the tiles, and
+/// short enough that the page's progress moves and its loader goes on
+/// (longer where the frames themselves are slow: [`Turns::grant_most`]) …
+pub const URGENT_SLICE: Duration = Duration::from_millis(400);
+/// … and while riding: one part of a tile a frame (a part is never cut,
+/// so most take longer than this on a slow device).
+pub const RIDE_SLICE: Duration = Duration::from_millis(4);
+
+/// The ground around the rider is missing after the start or a jump, or
+/// the rider's own tile is, and comes before the frames
+/// ([`TileBuildPace::between_frames`]; the start cover waits for it).
+/// Not when a ride crosses a tile border: the tiles that come into the
+/// ring then lie ahead of the rider and are built while riding.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroundMissing(pub bool);
 
 impl Default for TileBuildPace {
     fn default() -> Self {
@@ -221,6 +245,7 @@ impl Default for TileBuildPace {
             urgent_ring: URGENT_RING,
             max_pending: MAX_PENDING_TILES,
             keep_margin: 1,
+            between_frames: cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -232,6 +257,7 @@ impl TileBuildPace {
         urgent_ring: 0,
         max_pending: 1,
         keep_margin: 0,
+        between_frames: cfg!(target_arch = "wasm32"),
     };
 }
 /// Loads the tiles of member `i` of the world set again (verified), for
@@ -278,7 +304,8 @@ pub struct PackagePlugin;
 
 impl Plugin for PackagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TileStreamer>()
+        app.init_resource::<GroundMissing>()
+            .init_resource::<TileStreamer>()
             .init_resource::<NeighbourLoads>()
             // The streaming work's time budget a frame (spec 11.4.2 S4).
             .init_resource::<crate::stream_budget::FrameBudget>()
@@ -1845,6 +1872,26 @@ pub fn build_tile_meshes_with(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> Option<TileMeshes> {
+    crate::turns::at_once(build_tile_parts(
+        pkg,
+        key,
+        keep,
+        look,
+        junctions,
+        &Turn::none(),
+    ))
+}
+
+/// The meshes of a tile, one part after the other: between two parts it
+/// may pause for the frames ([`crate::turns`]; the browser's one thread).
+async fn build_tile_parts(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep<'_>,
+    look: &TileLook,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    turn: &Turn,
+) -> Option<TileMeshes> {
     let tile = pkg.tiles.get(&key)?;
     let mut classed: Vec<(TreeSite, Option<LandClass>)> =
         ocw_world::trees::classed_tree_sites(pkg, tile)
@@ -1857,6 +1904,7 @@ pub fn build_tile_meshes_with(
     if look.plant_thinning > 1 {
         classed.retain(|((p, _), _)| tree_kept(*p, look.plant_thinning));
     }
+    turn.pause().await;
     let lu = tile_landuse(pkg, key);
     // The kept buildings with their measured roof colours (section ROOF,
     // in the order of the tile's buildings).
@@ -1875,14 +1923,18 @@ pub fn build_tile_meshes_with(
         }
         None => (None, Vec::new()),
     };
+    turn.pause().await;
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
     let near = crate::bridges::bridges_near(pkg, key);
     let own = crate::bridges::own_bridges(pkg, key, keep);
     let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
+    turn.pause().await;
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    turn.pause().await;
     // The plants, the fields' stands, the lamps and the obstacles stand
     // on the ground as drawn (spec §4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
+    turn.pause().await;
     // Houses (spec §14 Phase 8 T4): the style of each on its site (the
     // drawn ground and the nearest road, spec 4.8.11), then its meshes in
     // three levels of detail.
@@ -1896,10 +1948,12 @@ pub fn build_tile_meshes_with(
             }
         })
         .unwrap_or_default();
+    turn.pause().await;
     let houses = kept.as_deref().map_or_else(Default::default, |b| {
         let o = key.origin(f64::from(pkg.tile_size_m));
         crate::houses::tile_houses(b, &specs, [o[0] as f32, o[1] as f32], pkg.tile_size_m)
     });
+    turn.pause().await;
     let solid = kept
         .as_deref()
         .map_or_else(SolidFootprints::default, |b| building_footprints(b, &specs));
@@ -1914,24 +1968,34 @@ pub fn build_tile_meshes_with(
         !look.lazy_far_plants,
     );
     plants.crowns.shrink_to_fit();
+    turn.pause().await;
     let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
+    turn.pause().await;
     let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
+    turn.pause().await;
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
+    turn.pause().await;
+    let colour_map = lu.map(|(lu, cells)| {
+        colour_map_seasonal(
+            pkg,
+            tile,
+            lu,
+            cells,
+            look.palette.as_deref(),
+            satellite.as_ref(),
+            look.season.as_deref(),
+        )
+    });
+    turn.pause().await;
+    // Each deck settled under the road surfaces drawn on it (no concrete
+    // on a road, 2026-12-21).
+    let bridges = crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own);
+    turn.pause().await;
     Some(TileMeshes {
         key,
         terrain,
-        colour_map: lu.map(|(lu, cells)| {
-            colour_map_seasonal(
-                pkg,
-                tile,
-                lu,
-                cells,
-                look.palette.as_deref(),
-                satellite.as_ref(),
-                look.season.as_deref(),
-            )
-        }),
+        colour_map,
         splat: lu.filter(|_| look.textured()).map(|(_, cells)| {
             let mix = look
                 .mix
@@ -1956,9 +2020,7 @@ pub fn build_tile_meshes_with(
         crowns: crate::flight_world::TreeCrowns::from_crowns(plants.crowns.clone()),
         plants,
         houses,
-        // Each deck settled under the road surfaces drawn on it (no
-        // concrete on a road, 2026-12-21).
-        bridges: crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own),
+        bridges,
         solid,
         near_tint: look.near_tint,
         lamps,
@@ -1982,7 +2044,7 @@ pub(crate) struct PackageMaterials {
     pub(crate) vertex_coloured: Handle<StandardMaterial>,
     /// Trees: the same, but see-through for the camera (they fade out where
     /// they block the view instead of moving it).
-    trees: Handle<SeeThroughMaterial>,
+    pub(crate) trees: Handle<SeeThroughMaterial>,
     pub(crate) water: Handle<crate::water::WaterMaterial>,
 }
 
@@ -2019,6 +2081,12 @@ pub(crate) struct TileStreamer {
     /// ([`crate::tile_swap`]; the new one is in `loaded`, hidden).
     pub(crate) swaps: HashMap<TileId, crate::tile_swap::Swap>,
     building: HashMap<TileId, Task<Option<TileMeshes>>>,
+    /// The builds' slices between the frames
+    /// ([`TileBuildPace::between_frames`]).
+    turns: Turns,
+    /// Since the last jump (the start is one) the tiles around the rider
+    /// were not all there yet ([`GroundMissing`]).
+    arriving: bool,
     ready: VecDeque<(TileId, TileMeshes)>,
     /// World set generation the loaded tiles were clipped for.
     generation: u64,
@@ -2231,6 +2299,9 @@ pub(crate) fn reset_streaming(world: &mut World) {
     if let Some(mut l) = world.get_resource_mut::<NeighbourLoads>() {
         l.tasks.clear();
     }
+    if let Some(mut m) = world.get_resource_mut::<GroundMissing>() {
+        m.0 = false;
+    }
     if let Some(mut far) = world.remove_resource::<crate::far_terrain::FarTerrain>() {
         far.clear(world);
         world.insert_resource(far);
@@ -2365,44 +2436,34 @@ pub fn far_tiles_for<'a>(
         .collect()
 }
 
-fn build_task(set: &Arc<WorldSet>, id: TileId, look: &TileLook) -> Task<Option<TileMeshes>> {
-    let set = set.clone();
-    let look = look.clone();
-    AsyncComputeTaskPool::get().spawn(async move { build_now(&set, id, &look) })
-}
-
-/// The meshes of a tile, built on this thread.
-fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
-    let pkg = set.members()[i].package()?.clone();
-    let junctions = crate::junction_mesh::package_junctions(&pkg);
-    if set.has_seams() {
-        let keep = |q: [f64; 2]| set.draws(i, q);
-        build_tile_meshes_with(&pkg, key, Some(&keep), look, junctions.as_deref())
-    } else {
-        build_tile_meshes_with(&pkg, key, None, look, junctions.as_deref())
-    }
-}
-
-/// An urgent tile (after a jump) in this frame: natively the frame waits
-/// for its task (they run in parallel); in the browser (spec §14 Phase 10
-/// B2) the task pool runs on this one thread, so waiting for it would
-/// never end – the tile is built right here instead.
-fn finish_now(
-    task: Task<Option<TileMeshes>>,
-    set: &WorldSet,
+/// A tile's meshes on the task pool; with `turns` (the browser) in slices
+/// between the frames.
+fn build_task(
+    set: &Arc<WorldSet>,
     id: TileId,
     look: &TileLook,
+    turns: Option<&Turns>,
+) -> Task<Option<TileMeshes>> {
+    let set = set.clone();
+    let look = look.clone();
+    let turn = turns.map_or_else(Turn::none, Turns::work);
+    AsyncComputeTaskPool::get().spawn(async move { build_tile(&set, id, &look, &turn).await })
+}
+
+/// The meshes of a tile of the world set.
+async fn build_tile(
+    set: &WorldSet,
+    (i, key): TileId,
+    look: &TileLook,
+    turn: &Turn,
 ) -> Option<TileMeshes> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (set, id, look);
-        block_on(task)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        drop(task);
-        build_now(set, id, look)
-    }
+    let pkg = set.members()[i].package()?.clone();
+    turn.pause().await;
+    let junctions = crate::junction_mesh::package_junctions(&pkg);
+    turn.pause().await;
+    let keep = |q: [f64; 2]| set.draws(i, q);
+    let keep: Keep = set.has_seams().then_some(&keep);
+    build_tile_parts(&pkg, key, keep, look, junctions.as_deref(), turn).await
 }
 
 /// Loads and drops neighbour tiles by the rider's distance (spec §2.2.2).
@@ -2478,7 +2539,7 @@ fn stream_tiles(
     mut commands: Commands,
     world: Res<PackageWorld>,
     view: Res<RideView>,
-    mut streamer: ResMut<TileStreamer>,
+    (mut streamer, mut ground_missing): (ResMut<TileStreamer>, ResMut<GroundMissing>),
     mut obstacles: ResMut<CameraObstacles>,
     mut flight_obstacles: ResMut<crate::flight_world::FlightObstacles>,
     library: Option<Res<MaterialLibrary>>,
@@ -2662,13 +2723,39 @@ fn stream_tiles(
         headroom.map(|h| h.saturating_sub(in_flight)),
         cost,
     );
+    let turns = streamer.turns.clone();
+    let turns = pace.between_frames.then_some(&turns);
     for id in start {
         streamer.stale.remove(&id);
         streamer
             .building
-            .insert(id, build_task(set, id, &look(id.0)));
+            .insert(id, build_task(set, id, &look(id.0), turns));
     }
-    if jumped {
+    if pace.between_frames {
+        // While the ground around the rider is missing after a jump (the
+        // start, a teleport), or under the rider, the tiles come first,
+        // then the frames ([`GroundMissing`]).
+        let lacking = |ring| {
+            let mut urgent = urgent_tiles_within(set, p, ring).into_iter();
+            urgent.any(|id| !streamer.loaded.contains_key(&id) && wanted.contains(&id))
+        };
+        // The first tiles of a place may still be on their way.
+        let placed = urgent_tiles_within(set, p, 0)
+            .iter()
+            .any(|id| streamer.loaded.contains_key(id));
+        let around = lacking(pace.urgent_ring);
+        let arriving = (jumped || streamer.arriving) && (around || !placed);
+        let missing = around && (arriving || lacking(0));
+        streamer.arriving = arriving;
+        if ground_missing.0 != missing {
+            ground_missing.0 = missing;
+        }
+        if missing {
+            streamer.turns.grant_most(URGENT_SLICE);
+        } else {
+            streamer.turns.grant(RIDE_SLICE);
+        }
+    } else if jumped {
         // A teleport (or the start): the 3 × 3 tiles around the rider are
         // built now – their tasks run in parallel on the task pool, this
         // frame waits for them – and uploaded in this frame, so the ground
@@ -2681,7 +2768,7 @@ fn stream_tiles(
         let mut done = Vec::new();
         for id in urgent {
             if let Some(task) = streamer.building.remove(&id)
-                && let Some(meshes) = finish_now(task, set, id, &look(id.0))
+                && let Some(meshes) = block_on(task)
             {
                 done.push((id, meshes));
             }
@@ -2694,7 +2781,10 @@ fn stream_tiles(
             streamer.ready.push_front(t);
         }
     }
-    let ids: Vec<TileId> = streamer.building.keys().copied().collect();
+    // The nearest first: of those done in one frame the rider's own tile
+    // is uploaded first.
+    let mut ids: Vec<TileId> = streamer.building.keys().copied().collect();
+    ids.sort_by_key(|id| wanted.iter().position(|w| w == id).unwrap_or(usize::MAX));
     for id in ids {
         let task = streamer.building.get_mut(&id).expect("key exists");
         if let Some(result) = check_ready(task) {
@@ -4206,6 +4296,151 @@ mod tests {
         assert!(!children.is_empty());
     }
 
+    /// Regression (a Quest 3's page log, 2026-12-26: one frame of 11.8 s
+    /// as the ride's first 49 tiles arrived): the browser built the 3 × 3
+    /// tiles around the rider in one frame on its one thread. Between the
+    /// frames no frame builds a tile, at most one comes a frame, the
+    /// rider's own first, and the cover hears of the missing ground until
+    /// they are there ([`GroundMissing`]).
+    #[test]
+    fn in_the_browser_no_frame_builds_the_first_tiles() {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        pkg.tiles = (0..3)
+            .map(|x| TileKey { x, z: 0 })
+            .map(|key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        ..tile.clone()
+                    },
+                )
+            })
+            .collect();
+        let mut app = stream_app(pkg);
+        // The rider on the middle tile.
+        app.world_mut().resource_mut::<RideView>().riders[0]
+            .state
+            .distance = 150.0;
+        app.insert_resource(TileBuildPace {
+            between_frames: true,
+            ..default()
+        });
+        let loaded = |app: &App| -> Vec<i32> {
+            let s = app.world().resource::<TileStreamer>();
+            s.loaded.keys().map(|(_, k)| k.x).collect()
+        };
+        app.update();
+        assert!(loaded(&app).is_empty(), "built within the first frame");
+        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        assert!(ground_missing(&app));
+        let mut before = 0;
+        for _ in 0..2000 {
+            app.update();
+            let now = loaded(&app);
+            assert!(now.len() <= before + 1, "{before} tiles, then {now:?}");
+            if now.len() == 1 {
+                assert_eq!(now, [1], "the rider's own tile first");
+            }
+            before = now.len();
+            if before == 3 && !ground_missing(&app) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(before, 3);
+        assert!(!ground_missing(&app));
+    }
+
+    /// Regression (the review of the slices, 2026-12-26): with 3 × 3 tiles
+    /// (a 1 km view, the headset level) each tile border brings tiles that
+    /// were missing around the rider, and every frame until they were
+    /// built gave them a long slice, 0.4 s and more, in the middle of the
+    /// ride. They lie ahead: they get the ride's slices, and are there
+    /// before the rider. A teleport still gets the long ones, also when
+    /// its tiles come only later, and so does a rider without ground.
+    #[test]
+    fn a_ride_over_a_tile_border_keeps_the_rides_slices() {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        let row = |keys: std::ops::Range<i32>| {
+            keys.map(|x| TileKey { x, z: 0 })
+                .map(|key| {
+                    let tile = tile.clone();
+                    (key, Tile { key, ..tile })
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mut set = |app: &mut App, keys| {
+            pkg.tiles = row(keys).into_iter().collect();
+            app.insert_resource(PackageWorld::single(Arc::new(pkg.clone())));
+        };
+        let mut app = stream_app(package());
+        set(&mut app, 0..6);
+        app.insert_resource(TileBuildPace {
+            between_frames: true,
+            ..default()
+        });
+        app.insert_resource(StreamRadius(1));
+        let place = |app: &mut App, m: f64| {
+            let mut view = app.world_mut().resource_mut::<RideView>();
+            view.riders[0].state.distance = m;
+        };
+        let missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        let slice = |app: &App| app.world().resource::<TileStreamer>().turns.last_slice();
+        let loaded = |app: &App, x: i32| {
+            let s = app.world().resource::<TileStreamer>();
+            s.loaded.contains_key(&(0, TileKey { x, z: 0 }))
+        };
+        place(&mut app, 150.0);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE, "the start");
+        until(&mut app, "the start's tiles", |app| {
+            !missing(app) && (0..3).all(|x| loaded(app, x))
+        });
+        // 1 m a frame over the borders at 200 and 300 m.
+        for m in 151..=350 {
+            place(&mut app, f64::from(m));
+            app.update();
+            assert!(!missing(&app), "at {m} m");
+            assert_eq!(slice(&app), RIDE_SLICE, "at {m} m");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        until(&mut app, "the tiles ahead", |app| {
+            assert_eq!(slice(app), RIDE_SLICE);
+            loaded(app, 3) && loaded(app, 4)
+        });
+        // Ridden onto a tile that is not there (the package ends at
+        // 600 m): it comes first once it is.
+        for m in (360..=610).step_by(10) {
+            place(&mut app, f64::from(m));
+            app.update();
+        }
+        assert!(!missing(&app), "nothing to build yet");
+        set(&mut app, 0..8);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE);
+        until(&mut app, "the tile under the rider", |app| loaded(app, 6));
+        app.update();
+        assert_eq!(slice(&app), RIDE_SLICE);
+        // A teleport whose tiles are not there yet: long slices once they
+        // come, for all of them.
+        place(&mut app, 850.0);
+        app.update();
+        app.update();
+        set(&mut app, 0..10);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE);
+        until(&mut app, "the tiles of the new place", |app| {
+            let all = (7..10).all(|x| loaded(app, x));
+            assert!(all || missing(app));
+            all
+        });
+        app.update();
+        assert_eq!(slice(&app), RIDE_SLICE);
+    }
+
     #[test]
     fn the_frame_transform_places_tiles_like_the_frame() {
         let set = two_packages();
@@ -4404,6 +4639,17 @@ mod tests {
         for part in houses.near.into_iter().chain(houses.mid).chain(houses.far) {
             assert_eq!(attr_set(&part.mesh.mesh()), spec("houses"));
         }
+        // The ride's first pipelines: the ground, the roads, the plants.
+        assert_eq!(attr_set(&m.terrain.mesh()), spec("terrain"));
+        assert_eq!(attr_set(&m.roads.mesh()), spec("roads"));
+        let plants = m
+            .plants
+            .chunks
+            .iter()
+            .map(|c| c.near.build())
+            .find(|p| !p.indices.is_empty())
+            .expect("plants");
+        assert_eq!(attr_set(&plants.mesh()), spec("plants"));
     }
 
     #[test]
@@ -4708,7 +4954,6 @@ mod tests {
                 .iter(w)
                 .map(|(l, v, r)| (l.built.is_some(), v, r))
                 .collect();
-            assert!(rows.iter().any(|r| !r.0), "placeholders left");
             for (built, vis, range) in rows {
                 assert_eq!((vis, range), (built, built), "built {built}");
             }
@@ -4730,6 +4975,48 @@ mod tests {
             .resource::<crate::far_terrain::FarTerrain>()
             .tile_count();
         assert_eq!(count::<crate::far_terrain::FarTile>(&mut app), far);
+    }
+
+    /// Ground detail costs no entity where no camera is near (7,487 of a
+    /// Quest 3's 11,725 entities, 2026-12-26): a tile's chunks are one
+    /// list, those near the camera get their entities and meshes, and give
+    /// them back when it goes away.
+    #[test]
+    fn ground_detail_has_entities_only_near_the_camera() {
+        use crate::ground_detail::{GroundChunks, LazyGround};
+        let mut app = stream_app(landuse_package());
+        let waiting = |app: &mut App| -> usize {
+            let w = app.world_mut();
+            let mut q = w.query::<&GroundChunks>();
+            q.iter(w).map(GroundChunks::waiting).sum()
+        };
+        let look_from = |app: &mut App, x: f32| {
+            let w = app.world_mut();
+            let mut q = w.query_filtered::<&mut GlobalTransform, With<Camera3d>>();
+            *q.single_mut(w).unwrap() = GlobalTransform::from_xyz(x, 7.0, 50.0);
+        };
+        look_from(&mut app, 90_000.0);
+        until(&mut app, "the tile", |app| waiting(app) > 0);
+        for _ in 0..20 {
+            app.update();
+        }
+        let all = waiting(&mut app);
+        assert_eq!(count::<LazyGround>(&mut app), 0, "no camera is near");
+        look_from(&mut app, 50.0);
+        until(&mut app, "ground detail near the camera", |app| {
+            let w = app.world_mut();
+            let mut q = w.query::<&LazyGround>();
+            let mut near = q.iter(w).peekable();
+            near.peek().is_some() && near.all(|l| l.built.is_some())
+        });
+        let near = count::<LazyGround>(&mut app);
+        assert_eq!(waiting(&mut app) + near, all, "every chunk is one of both");
+        look_from(&mut app, 90_000.0);
+        until(&mut app, "the chunks back in the list", |app| {
+            count::<LazyGround>(app) == 0
+        });
+        assert_eq!(waiting(&mut app), all);
+        assert_eq!(count::<crate::ground_detail::GroundPatches>(&mut app), 0);
     }
 
     /// The far plant meshes on the GPU now: (meshes, vertices) and the
