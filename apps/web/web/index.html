@@ -913,7 +913,9 @@
         const W = innerWidth, H = innerHeight, gap = 6;
         const left = insets.left + 8, right = W - insets.right - 8, bottom = H - insets.bottom - 8;
         el.style.maxWidth = `${Math.max(0, right - left)}px`;
-        const {width: w, height: h} = el.getBoundingClientRect();
+        el.style.whiteSpace = "";
+        el.style.left = "0px";
+        let {width: w, height: h} = el.getBoundingClientRect();
         const middle = (left + right - w) / 2;
         if (at) boxes.push(pickerPlace(hud));
         const clear = (x, y, all) => !all.some((b) => hits([x - gap, y - gap, w + 2 * gap, h + 2 * gap], b));
@@ -924,12 +926,21 @@
           return true;
         };
         if (at) {
-          const [l, t, r, b] = [at[0], at[1], at[0] + at[2], at[1] + at[3]], side = gap + 2, y = t + (b - t - h) / 2;
+          const [l, t, r, b] = [at[0], at[1], at[0] + at[2], at[1] + at[3]], side = gap + 2, y = () => t + (b - t - h) / 2;
           const bands = JSON.stringify(hud.zone_bands || []), rest = boxes.filter((x) => !bands.includes(JSON.stringify(x)));
-          for (const [x, yy] of [[r + side, y], [l - side - w, y], [Math.min(l, right - w), b + side],
+          for (const [x, yy] of [[r + side, y()], [l - side - w, y()], [Math.min(l, right - w), b + side],
             [Math.max(left, r - w), b + side]]) {
             if (x >= left - 0.5 && x + w <= right + 0.5 && yy >= insets.top && yy + h <= bottom && clear(x, yy, rest)) return put(x, yy);
           }
+          // Too long for the room beside the button: in two lines there.
+          const whole = {w, h};
+          el.style.whiteSpace = "normal";
+          el.style.maxWidth = `${Math.max(0, right - r - side)}px`;
+          ({width: w, height: h} = el.getBoundingClientRect());
+          if (right - r - side >= 100 && h < 2 * whole.h && clear(r + side, y(), rest)) return put(r + side, y());
+          el.style.whiteSpace = "";
+          el.style.maxWidth = `${Math.max(0, right - left)}px`;
+          ({w, h} = whole);
         }
         for (const [xs, low] of [[[middle], Math.min(bottom, H / 2)], [[middle, left, right - w], bottom]]) {
           for (let y = insets.top + 12; y + h <= low; y += 4) {
@@ -2312,11 +2323,13 @@
         const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
         if (panel.style.bottom !== above) panel.style.bottom = above;
         if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
-        // (In a low window the button has no room above the map: beside it.)
+        // (In a low window the button has no room above the map: in the
+        // corner under it, or beside it.)
         if (!(row && row.devices) && !show.hidden) {
-          const beside = map.shown && map.rect && map.rect[1] < show.getBoundingClientRect().height + 16;
-          if (beside) show.style.bottom = "";
-          const at = beside ? `${Math.round(window.innerWidth - map.rect[0] + 8)}px` : "";
+          const h = show.getBoundingClientRect().height;
+          const low = map.shown && map.rect && map.rect[1] < h + 16;
+          if (low) show.style.bottom = "";
+          const at = low && map.rect[1] + map.rect[3] + h + 44 > window.innerHeight ? `${Math.round(window.innerWidth - map.rect[0] + 8)}px` : "";
           if (show.style.right !== at) show.style.right = at;
         }
         // The voice status panel (spec 7.1.13) has the right edge under
