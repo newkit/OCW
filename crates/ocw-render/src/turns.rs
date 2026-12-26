@@ -101,6 +101,13 @@ impl Turns {
         self.state().last
     }
 
+    /// How much work is under way: it goes on one after the other, so one
+    /// less is the first in the row done.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.state().waiting.len()
+    }
+
     fn give(&self, slice: impl Fn(&State) -> Duration) {
         let mut s = self.state();
         s.stop();
