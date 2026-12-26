@@ -608,38 +608,36 @@ pub(crate) fn lowered_under(
 ) -> Vec<((i64, i64), f64, f64)> {
     // The vertices by index (the same arithmetic in the same order as with
     // a map lookup per use, which made this loop most of the pass).
-    let mut index: HashMap<(i64, i64), usize> = HashMap::new();
+    let mut index: HashMap<(i64, i64), u32> = HashMap::new();
     let mut h: Vec<f64> = Vec::new();
-    let vs: Vec<[usize; 3]> = cons
+    let vs: Vec<[u32; 3]> = cons
         .iter()
         .map(|c| {
             c.v.map(|v| {
                 *index.entry(v).or_insert_with(|| {
                     h.push(height(v.0, v.1).expect("checked"));
-                    h.len() - 1
+                    h.len() as u32 - 1
                 })
             })
         })
         .collect();
     let start = h.clone();
-    let excess = |h: &[f64], c: &Under, v: &[usize; 3]| {
-        let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v] * w).sum();
+    let excess = |h: &[f64], c: &Under, v: &[u32; 3]| {
+        let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v as usize] * w).sum();
         surf - c.max
     };
-    let lower = |h: &mut [f64], c: &Under, v: &[usize; 3], by: f64| {
+    let lower = |h: &mut [f64], c: &Under, v: &[u32; 3], by: f64| {
         for (&v, w) in v.iter().zip(&c.w) {
-            h[v] -= by * w;
+            h[v as usize] -= by * w;
         }
     };
-    let w2: Vec<f64> = (cons.iter())
-        .map(|c| c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9))
-        .collect();
+    let w2 = |c: &Under| c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9);
     let mut share = vec![0.0f64; cons.len()];
     for _ in 0..LOWER_ROUNDS {
         let (mut worst, mut moved) = (0.0f64, 0.0f64);
         for (i, (c, v)) in cons.iter().zip(&vs).enumerate() {
             let over = excess(&h, c, v);
-            let by = (over / w2[i]).max(-share[i]);
+            let by = (over / w2(c)).max(-share[i]);
             if by == 0.0 {
                 continue;
             }
@@ -655,11 +653,11 @@ pub(crate) fn lowered_under(
     // What is left over (a cliff takes long): only down from here.
     for _ in 0..LOWER_ROUNDS {
         let mut worst = 0.0f64;
-        for (i, (c, v)) in cons.iter().zip(&vs).enumerate() {
+        for (c, v) in cons.iter().zip(&vs) {
             let over = excess(&h, c, v);
             if over > 1e-4 {
                 worst = worst.max(over);
-                lower(&mut h, c, v, over / w2[i]);
+                lower(&mut h, c, v, over / w2(c));
             }
         }
         if worst < 1e-3 {
@@ -668,7 +666,7 @@ pub(crate) fn lowered_under(
     }
     let mut out: Vec<((i64, i64), f64, f64)> = index
         .into_iter()
-        .map(|(v, i)| (v, start[i], h[i]))
+        .map(|(v, i)| (v, start[i as usize], h[i as usize]))
         .filter(|(_, old, new)| *new < *old - 1e-6)
         .collect();
     out.sort_by_key(|o| o.0);

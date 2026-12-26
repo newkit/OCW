@@ -30,21 +30,36 @@ pub fn points(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> V
 /// the hill stands between walls beside the road, and laid under the road it
 /// would come off the tube behind the portal. Under a roof only what lies on
 /// the road there: the cut begins a little over it, and what is higher is
-/// cut away or the hill over the roof.
-pub fn buried(pkg: &WorldPackage, under_m: f64) -> Vec<[f64; 3]> {
+/// cut away or the hill over the roof (nothing there with `roofed` false:
+/// laying the ground again and again would eat into the hill). Of the many
+/// points close together only those the ground lies highest over: a whole
+/// island's took 4 GB (Tenerife, 2026-12-26).
+pub fn buried(pkg: &WorldPackage, under_m: f64, roofed: bool) -> Vec<[f64; 3]> {
     let l = swept(pkg, &|key, pj| {
         let mut cuts =
             super::clear::Cuts::of_tunnels(pkg, pj.map_or(&[], |j| j.passages.edges(key)));
+        let mut worst: HashMap<[i32; 3], f64> = HashMap::new();
         Box::new(move |p, roof| {
             let Some(h) = pkg.surface_height(p[0], p[2]) else {
                 return false;
             };
             let over = h - p[1];
-            over > -under_m
-                && match roof {
-                    Some(_) => over < ON_FLOOR_M,
-                    None => !cuts.cuts(crate::to_vec3([p[0], h, p[2]])),
-                }
+            if over <= -under_m {
+                return false;
+            }
+            // (Roads over each other apart: by their height too.)
+            let cell = [p[0] / THIN_M, p[1] / 2.0, p[2] / THIN_M].map(|v| v.floor() as i32);
+            if worst.get(&cell).is_some_and(|w| over < w + 0.005) {
+                return false;
+            }
+            let counts = match roof {
+                Some(_) => roofed && over < ON_FLOOR_M,
+                None => !cuts.cuts(crate::to_vec3([p[0], h, p[2]])),
+            };
+            if counts {
+                worst.insert(cell, over);
+            }
+            counts
         })
     });
     l.into_iter().map(|(p, _)| p).collect()
@@ -133,6 +148,8 @@ struct RoofedPiece {
 /// Pieces of the tunnels' axes, their grid (m).
 const ROOFED_STEP_M: f64 = 2.0;
 const ROOFED_CELL_M: f64 = 16.0;
+/// Of the points in a square of this side (m) the worst is enough.
+const THIN_M: f64 = 0.5;
 /// Ground up to this high over a tube's road lies on its floor (m).
 const ON_FLOOR_M: f64 = 0.5;
 /// This near beside and over a roofed road (m) is in its tube.

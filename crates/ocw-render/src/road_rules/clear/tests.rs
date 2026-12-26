@@ -470,7 +470,7 @@ fn the_ground_is_settled_on_a_tunnels_floor_but_not_over_it() {
         let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
         tile.heights.fill((LOWER_Y + up) as f32);
         let [x, z] = street(&shape, 0.0, 0.0).map(f64::from);
-        let buried = crate::road_rules::drawn::buried(&pkg, 0.05)
+        let buried = crate::road_rules::drawn::buried(&pkg, 0.05, true)
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5);
         // What is left where it is does not lie on the road as drawn.
@@ -503,7 +503,7 @@ fn the_ground_cut_away_before_a_portal_is_not_settled() {
         tile.heights.fill((LOWER_Y + 2.0) as f32);
         // The tunnel begins 8 m before the crossing.
         let [x, z] = street(&shape, -11.0, 0.0).map(f64::from);
-        crate::road_rules::drawn::buried(&pkg, 0.05)
+        crate::road_rules::drawn::buried(&pkg, 0.05, true)
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5)
     };

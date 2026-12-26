@@ -244,6 +244,64 @@ fn ground_raised_after_the_settling_is_laid_under_the_road_again() {
     assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
 
+/// The ground in front of a portal is cut away when drawn as far as it lies
+/// over the road: laid under a road crossing there it ends sooner, and what
+/// lies behind the crossing is settled too, on a tunnel's way in a cutting
+/// (no strip of the package's; Andorra, 2026-12-26:
+/// 44 m² on way 124674263).
+#[test]
+fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
+    let level = |n: usize| "100 ".repeat(n);
+    let mut text =
+        String::from("v 400 502.5\nv 500 502.5\nv 508 502.5\nv 600 502.5\nv 508 450\nv 508 555\n");
+    let mut road = |a: usize, b: usize, w: f64, tunnel: u8, p: [[f64; 2]; 2]| {
+        let l = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+        let n = (l / 5.0).ceil() as usize + 1;
+        text += &format!(
+            "e {a} {b} Residential {w} 0 {tunnel} No {a}{b};{} {} {} {};{}\n",
+            p[0][0],
+            p[0][1],
+            p[1][0],
+            p[1][1],
+            level(n)
+        );
+    };
+    road(0, 1, 3.0, 1, [[400.0, 502.5], [500.0, 502.5]]);
+    road(1, 2, 3.0, 0, [[500.0, 502.5], [508.0, 502.5]]);
+    road(2, 3, 3.0, 1, [[508.0, 502.5], [600.0, 502.5]]);
+    road(4, 2, 10.0, 0, [[508.0, 450.0], [508.0, 502.5]]);
+    road(2, 5, 10.0, 0, [[508.0, 502.5], [508.0, 555.0]]);
+    // A slope of 45 degrees over the tunnel, 2 m of ground over the roads.
+    let hill: String = (76..=123)
+        .map(|i: i32| format!("{} ", 102 + 5 * (100 - i).max(0)))
+        .collect();
+    for k in 86..=115 {
+        text += &format!("h {k} 76 {hill}\n");
+    }
+    let mut pkg = cut_out(&text);
+    use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
+    let whole = |kind| {
+        vec![Section {
+            from: 0.0,
+            to: 100.0,
+            kind,
+        }]
+    };
+    pkg.look.tunnels = Some(TunnelSections {
+        edges: [
+            (1, whole(SectionKind::Bored)),
+            (3, whole(SectionKind::Open)),
+        ]
+        .into(),
+    });
+    assert!(area(&pkg, TERRAIN) > 10.0);
+    settle_under_drawn_roads(&mut pkg);
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+    // Not dug down in front of the portal.
+    let h = pkg.surface_height(500.0, 502.5).expect("ground");
+    assert!(h > 99.8, "{h}");
+}
+
 /// The post-steps settle what they leave: run as the build runs them, on a
 /// package whose ground lies on a square.
 #[test]

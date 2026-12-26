@@ -3728,6 +3728,9 @@ fn settle_junctions(pkg: &mut ocw_world::WorldPackage) -> ocw_worldgen::clean::S
     ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &samples)
 }
 
+/// How often [`settle_under_drawn_roads`] lays the ground at most.
+const SETTLE_ROUNDS: usize = 6;
+
 /// Lays the ground and the water of `pkg` under its roads **as drawn**
 /// (spec 4.8.6 *Rule: nothing obstructs the road*, stage 3): the terrain
 /// grid under every carriageway point of the strips with their rounded
@@ -3740,9 +3743,21 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
     use ocw_render::road_rules::drawn;
     use ocw_worldgen::water_under_roads as wr;
     let t = Instant::now();
-    let shared: &ocw_world::WorldPackage = pkg;
-    let ground = drawn::buried(shared, 0.05);
-    let s = ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &ground);
+    // Again until nothing is left: how far the ground in front of a portal is
+    // cut away when drawn hangs on the ground there, and laid under a road
+    // beside it the cut can end sooner (Andorra, 2026-12-26: 44 m² of ground
+    // came out on the road of way 124674263).
+    let mut s = ocw_worldgen::clean::SettleStats::default();
+    for round in 0..SETTLE_ROUNDS {
+        let ground = drawn::buried(pkg, 0.05, round == 0);
+        let r = ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &ground);
+        s.violations += r.violations;
+        s.vertices_lowered += r.vertices_lowered;
+        s.max_lowered_m = s.max_lowered_m.max(r.max_lowered_m);
+        if r.max_lowered_m < 0.01 {
+            break;
+        }
+    }
     let mut out = vec![format!(
         "clean: terrain settled under the roads as drawn: {} samples poked through, {} vertices lowered (up to {:.2} m)",
         s.violations, s.vertices_lowered, s.max_lowered_m
