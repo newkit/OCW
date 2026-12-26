@@ -300,6 +300,8 @@ const RIDE_ONLY: &[&str] = &[
     "Confirm",
     "EndRide ",
     "Sub(WorldHome)",
+    "Sub(PlacesNear)",
+    "Sub(PlaceInfo)",
     "Sub(Weather",
     "Sub(Routes)",
     "Sub(Rides)",

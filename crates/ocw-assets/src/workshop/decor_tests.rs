@@ -365,6 +365,34 @@ fn the_decoration_keeps_its_budget() {
     }
 }
 
+/// The string at the start room's wall is as long as its pennants need: with
+/// one world ridden a bare line crossed the whole wall.
+#[test]
+fn the_front_string_ends_with_its_pennants() {
+    let l = layout(6);
+    let mut input = full_input(7);
+    for n in 1..=input.earned.worlds.len() {
+        let mut i = input.clone();
+        i.earned.worlds.truncate(n);
+        let plan = decor_plan(&l, &i);
+        let front = || wall_items(&plan).filter(|i| i.wall == Some(Wall::Front));
+        let s = front().find(|i| i.kind == ItemKind::String).expect("one");
+        let xs: Vec<f32> = front()
+            .filter(|i| matches!(i.kind, ItemKind::Pennant { .. }))
+            .map(|i| i.centre.x)
+            .collect();
+        assert_eq!(xs.len(), n.min(5));
+        let lo = xs.iter().copied().fold(f32::MAX, f32::min);
+        let hi = xs.iter().copied().fold(f32::MIN, f32::max);
+        let (a, b) = (s.centre.x - s.size.x * 0.5, s.centre.x + s.size.x * 0.5);
+        assert!(a < lo - 0.1 && a > lo - 0.5, "{n}: {a} {lo}");
+        assert!(b > hi + 0.1 && b < hi + 0.5, "{n}: {b} {hi}");
+    }
+    input.earned.worlds.clear();
+    let bare = decor_plan(&l, &input);
+    assert!(wall_items(&bare).all(|i| i.kind != ItemKind::String));
+}
+
 /// The plan on the smallest and the widest room: everything placed,
 /// posters straight on the walls, the photo wall on the front wall beside
 /// the places of the start room's objects, which stay free.

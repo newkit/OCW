@@ -183,6 +183,15 @@ fn strip(world: &World) -> Option<LoadStrip> {
     None
 }
 
+/// Whether something leads to another ride now: a load, the public server's
+/// answer, a join (its question of trust too).
+pub(super) fn ride_on_the_way(world: &World) -> bool {
+    strip(world).is_some()
+        || world
+            .get_resource::<JoinUi>()
+            .is_some_and(|j| j.info.flow.busy())
+}
+
 fn show_load(world: &mut World) {
     if !in_room(world) {
         return;

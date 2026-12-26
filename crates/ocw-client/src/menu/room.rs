@@ -410,9 +410,23 @@ mod tests {
             "host start --port 47801",
             "join",
             "join.public",
-            "room.join tuesday 47.1 9.5",
         ] {
             assert!(starts_ride(l), "{l}");
+        }
+        // As the rows write them: places and the globe, the rooms, a map, a
+        // GPX file, the library's and the rider's own routes.
+        use crate::menu::{gpx_preview, places, rooms, routes, streamed};
+        let p = places::Place::new("Vaduz", "town", 47.1410, 9.5209);
+        for l in [
+            places::go_line(&p),
+            places::go_line_with(&p, "tuesday"),
+            rooms::join_line("tuesday", 47.1, 9.5),
+            streamed::open_line_at("https://worlds.example.org/root.json", None),
+            gpx_preview::RIDE_COMMAND.to_owned(),
+            routes::library_line("hill-loop"),
+            gpx_preview::imported_line("my-loop"),
+        ] {
+            assert!(starts_ride(&l), "{l}");
         }
         for l in ["", "host stop", "workshop open", "devices.scan", "ride.end"] {
             assert!(!starts_ride(l), "{l}");

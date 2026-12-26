@@ -738,7 +738,7 @@ impl Page {
                 "Bike type and setup choose the physics profile (differences capped); colours are only for the looks. From the next start.",
             ],
             Self::Riders => &[
-                "Your local riders (kept in ocw.toml): weight, height, FTP. Ride locally rides the one chosen in the Workshop.",
+                "Your local riders (kept in ocw.toml): weight, height, FTP. You ride as the one chosen in the Workshop.",
             ],
             Self::Character => &["Who you are on the road: a look only, never physics."],
             Self::CharacterBody => {

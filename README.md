@@ -3279,7 +3279,7 @@ Windows `C:\Users\<you>\OCW`, the same names on every system):
 - **In `config/`** (spec 3.2.4): **`ocw.toml`**, one file with every
   local setting of this computer in sections – `[settings]` (all settings,
   below, as `[settings.audio]`, `[settings.display]`, …), `[riders]` (the local
-  riders: name, weight, height, FTP; *Ride locally* rides the chosen one),
+  riders: name, weight, height, FTP; you ride as the chosen one),
   `[devices]` (remembered trainers and sensors), `[servers]` (the recent
   servers of *Join with a link*), `[start]` (the last ride, for *Ride again*) and
   `[strava]` (`auto_upload`). Edit it by hand while the app is closed; the app
@@ -4133,7 +4133,7 @@ server moves or a list of public servers comes.
 
 | App | Where the public server is the default |
 |---|---|
-| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
+| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start room's *Open rooms*, `ocw-desktop --join public`, `join public` / `join.public` in the console. The app itself opens in the start room, on no server. |
 | Browser | `?together=1` (the preview's *Ride together*) fetches `config.json`'s `server`; a page whose `config.json` names no `server` (or has none) takes the public server. `"server": ""` turns it off. |
 | Kiosks | `OCW_KIOSK_REMOTE` (Linux and Windows) defaults to it. |
 | `ocw-bot` | No default: `--server` is required. Bots are test riders for your own servers, and the public server rides a world's road graph, which bots cannot ride. |

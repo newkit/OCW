@@ -11,7 +11,7 @@
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
-use ocw_client::menu::room::Again;
+use ocw_client::menu::room::{self, Again};
 use ocw_client::menu::rooms;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission, split_line};
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,8 @@ pub struct LastRides {
     current: bool,
     /// The workout loaded in this session, as its line.
     workout: Option<String>,
-    /// The workout that starts with the ride of this line.
+    /// The workout that starts with the ride of this line, while `ride.again`
+    /// brings it ([`settle`]).
     starts: Option<(String, String)>,
 }
 
@@ -122,6 +123,7 @@ pub(super) fn build(app: &mut App) {
         files,
         ..default()
     })
+    .add_systems(PreUpdate, settle.after(super::finish_switch))
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("ride.again")
@@ -151,6 +153,16 @@ pub(super) fn shown(world: &World) -> Option<Again> {
         .map(LastRide::shown)
 }
 
+/// The workout of a *Ride again* that was cancelled, failed or refused goes
+/// with it: the next ride – the same place chosen by hand too – has none
+/// that nobody asked for.
+fn settle(world: &mut World) {
+    if world.resource::<LastRides>().starts.is_none() || super::room::ride_on_the_way(world) {
+        return;
+    }
+    world.resource_mut::<LastRides>().starts = None;
+}
+
 /// `ride.again`.
 fn again(world: &mut World, alone: bool) -> Result<String, String> {
     let last = world
@@ -177,7 +189,14 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
                 .try_get_matches_from(&words)
                 .map_err(|e| e.to_string())?;
             let choice = RideChoice::from_switch(&SwitchArgs::from_matches(&m))?;
-            super::begin_switch(world, choice)
+            // Once an unknown world key is trusted: this again, with its
+            // workout.
+            let this = if alone {
+                room::AGAIN_ALONE
+            } else {
+                room::RIDE_AGAIN
+            };
+            super::begin_switch_as(world, choice, this.into())
         }
         Some(rooms::JOIN_COMMAND) => {
             let pick = public::Pick {

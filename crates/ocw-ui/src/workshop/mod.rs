@@ -1689,7 +1689,7 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     // reduced motion and not in a scripted capture (its frames are timed).
     // The start room's flight is part of a capture (the video of a start).
     let room = world.resource::<WorkshopState>().room;
-    let fly = fly && !crate::access::reduced_motion(world) && (room || !host(world).capture);
+    let fly = fly && !crate::access::wants_reduced_motion(world) && (room || !host(world).capture);
     // A touch-first device (a phone, a tablet) starts with the touch
     // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
     // hints and the torso's focus showed until the first tap).
@@ -2297,12 +2297,12 @@ fn workshop_input(
     let st = &mut *state;
     let mut acts = std::mem::take(&mut st.queued);
     let mut dt = dt;
-    let mut skipped = false;
     if let Some(scene) = st.scene.as_mut().filter(|s| s.cam.on_start_flight()) {
         // The flight at the app's start (spec 3.2.8): any key, button, click
-        // or tap ends it, and does nothing else. A long frame slows it down
+        // or tap ends it, and does nothing else: at the wall nothing of the
+        // room has the input ([`Workshop::act`]). A long frame slows it down
         // instead of making it jump.
-        skipped = keys
+        let skipped = keys
             .as_ref()
             .is_some_and(|k| k.get_just_pressed().next().is_some())
             || buttons
@@ -2315,8 +2315,32 @@ fn workshop_input(
         }
         dt = if st.hold_flight { 0.0 } else { dt.min(0.05) };
     }
+    // The device that worked the start room's list has the workshop's first
+    // hints too.
+    if st.room && *context == InputContext::Menu {
+        if !touch_events.is_empty() {
+            st.last_touch_s = now;
+            st.active = ActiveInput::Touch;
+        } else if pads.iter().any(|p| Pad::of(p).active()) {
+            st.active = ActiveInput::Gamepad;
+        } else if keys
+            .as_ref()
+            .is_some_and(|k| k.get_just_pressed().next().is_some())
+        {
+            st.active = ActiveInput::Keyboard;
+        } else if now - st.last_touch_s > 0.5
+            && (buttons
+                .as_ref()
+                .is_some_and(|b| b.get_just_pressed().next().is_some())
+                || motion
+                    .as_ref()
+                    .is_some_and(|m| m.delta.length() > input::MOUSE_NUDGE_PX))
+        {
+            st.active = ActiveInput::Mouse;
+        }
+    }
     // Devices only in the workshop's context (not under the console).
-    if *context == InputContext::Workshop && !skipped {
+    if *context == InputContext::Workshop {
         if let Some(k) = &keys {
             let a = input::keyboard(k, dt);
             if !a.is_empty() {
@@ -2918,6 +2942,8 @@ fn write_view(
         },
         hint: if home {
             String::new()
+        } else if state.room {
+            input::start_room_hint(state.active, hint_ctx)
         } else {
             input::hint(state.active, hint_ctx, own_back)
         },
@@ -2928,6 +2954,8 @@ fn write_view(
         ride_window: state.ride_window && !state.page_back,
         touch: state.active == ActiveInput::Touch,
         own_back: own_back && !home,
+        // The start room: the mouse has the ‹ Back button too.
+        back_by_mouse: state.room && state.active == ActiveInput::Mouse,
         wall_lights: state.room,
         // "‹ Workshop" at the left edge of the dressing room (the user's
         // iPhone, 2026-12-02): not during the fly-in, and not over an

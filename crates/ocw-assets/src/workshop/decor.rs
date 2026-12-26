@@ -891,12 +891,14 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
                 0.004,
             ));
         }
-        // And a second string under the ceiling near the front.
+        // And a second string under the ceiling near the front, as long as
+        // its pennants need.
+        let (x0, x1) = (3.4 - 0.7 * pennants.len().min(5) as f32, 3.4);
         items.push(Item::on_wall(
             ItemKind::String,
             Wall::Front,
-            Vec3::new(1.4, 2.93, hi.z),
-            Vec2::new(4.0, 0.01),
+            Vec3::new((x0 + x1) * 0.5, 2.93, hi.z),
+            Vec2::new(x1 - x0, 0.01),
             0.01,
         ));
         for (n, k) in pennants.iter().enumerate().take(5) {

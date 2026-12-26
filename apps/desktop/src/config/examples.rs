@@ -187,7 +187,7 @@ pub fn hand() -> Vec<Example> {
             "[riders]",
             "active",
             s("Ada Rider"),
-            "The rider *Ride locally* rides: a name of a [[riders.rider]] below; default: the first one".into(),
+            "Who rides: a name of a [[riders.rider]] below; default: the first one".into(),
         ),
         ex(
             C,

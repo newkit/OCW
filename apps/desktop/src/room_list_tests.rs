@@ -17,6 +17,7 @@ use ocw_devices::{DeviceEvent, DeviceHandle};
 use ocw_render::RideView;
 use ocw_render::console::ConsoleState;
 use ocw_render::menu::MenuView;
+use ocw_render::workshop::WorkshopView;
 use ocw_ui::menu::MenuState;
 use ocw_ui::menu_walk::{Driver, Via};
 use ocw_ui::room::RoomPages;
@@ -29,10 +30,12 @@ use crate::devices::DeviceIo;
 use crate::room_tests::{no_ride, run};
 use crate::walk_tests::{app_built, app_with, temp};
 
-/// Updates until the flight at the start is over and the list is open.
+/// Updates until the flight at the start is over and the list is open and
+/// takes Enter (0.3 s later).
 pub(crate) fn to_the_list(app: &mut App) {
     for _ in 0..400 {
         if page(app) == Some(Page::Room) {
+            frames(app, 16);
             return;
         }
         app.update();
@@ -130,6 +133,8 @@ fn the_app_opens_with_a_flight_to_the_wall_and_then_the_list() {
         list.iter()
             .all(|r| r.icon.is_some() && !r.second.is_empty())
     );
+    // The wall has its light.
+    assert!(app.world().resource::<WorkshopView>().wall_lights);
     // Nothing of a ride's HUD in the room.
     let r = app.world().resource::<RideView>();
     assert_eq!(r.status, "", "the HUD's status line in the room");
@@ -141,17 +146,18 @@ fn the_app_opens_with_a_flight_to_the_wall_and_then_the_list() {
 #[test]
 fn every_device_skips_the_flight() {
     type Press = fn(&mut App, Entity);
-    let devices: [(&str, Press); 5] = [
-        ("a key", |a, _| {
-            a.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::Space);
-        }),
-        ("Esc", |a, _| {
-            a.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::Escape);
-        }),
+    fn key(a: &mut App, k: KeyCode) {
+        a.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(k);
+    }
+    let devices: [(&str, Press); 9] = [
+        ("a key", |a, _| key(a, KeyCode::Space)),
+        ("Esc", |a, _| key(a, KeyCode::Escape)),
+        ("Enter", |a, _| key(a, KeyCode::Enter)),
+        ("an arrow", |a, _| key(a, KeyCode::ArrowRight)),
+        ("Tab", |a, _| key(a, KeyCode::Tab)),
+        ("V", |a, _| key(a, KeyCode::KeyV)),
         ("a gamepad", |a, pad| {
             a.world_mut()
                 .get_mut::<Gamepad>(pad)
@@ -197,8 +203,161 @@ fn every_device_skips_the_flight() {
         frames(&mut app, 3);
         assert_eq!(page(&app), Some(Page::Room), "{what}");
         assert_eq!(camera(&app).0, Some(View::Home), "{what}");
+        assert_eq!(view(&app).focused, 0, "{what}: a row");
+        no_ride(&app);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// An Enter or a click meant to skip the flight that comes just after it
+/// does not start the list's first row; 0.3 s later it does.
+#[test]
+fn a_late_skip_does_not_start_a_ride() {
+    let press = |app: &mut App, click: bool| {
+        if click {
+            let e = ocw_render::menu::MenuPointerEvent::Click(0);
+            app.world_mut()
+                .resource_mut::<ocw_render::menu::MenuPointer>()
+                .0
+                .push(e);
+        } else {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Enter);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        frames(app, 2);
+    };
+    for click in [false, true] {
+        let dir = temp(&format!("list-late-{click}"));
+        let mut app = app_with(&dir, &["--start-room"]);
+        while page(&app).is_none() {
+            app.update();
+        }
+        press(&mut app, click);
+        assert_eq!(page(&app), Some(Page::Room), "click {click}");
+        no_ride(&app);
+        frames(&mut app, 16);
+        press(&mut app, click);
+        until(&mut app, "the first ride", riding);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// *Reduced motion* in the settings: no flight, whatever has run of the
+/// settings' console lines when the room opens (the first frame).
+#[test]
+fn reduced_motion_opens_at_the_list() {
+    let dir = temp("list-motion");
+    let mut app = app_built(&dir, &["--start-room", "--virtual"], |a| {
+        let mut s = ocw_ui::settings::UserSettings::default();
+        s.settings.set("display.reduced_motion", "on").unwrap();
+        a.insert_resource(s);
+    });
+    for n in 0..10 {
+        assert!(!camera(&app).1, "the flight, frame {n}");
+        app.update();
+    }
+    assert_eq!(page(&app), Some(Page::Room));
+    assert_eq!(camera(&app).0, Some(View::Home));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The flight waits under the start cover, and frames of 0.2 s make it
+/// slower, not jump.
+#[test]
+fn the_flight_waits_for_the_cover_and_never_jumps() {
+    use bevy::time::TimeUpdateStrategy::ManualDuration;
+    use ocw_ui::start_cover::CoverFor;
+    let dir = temp("list-steady");
+    let mut app = app_with(&dir, &["--start-room"]);
+    app.insert_resource(StartCover::new(CoverFor::Workshop));
+    app.insert_resource(ManualDuration(Duration::from_millis(200)));
+    let eye = |a: &App| a.world().resource::<WorkshopView>().eye;
+    // (The frame that opens the room is before the first hold.)
+    frames(&mut app, 3);
+    let at = eye(&app);
+    frames(&mut app, 100);
+    assert!(
+        camera(&app).1 && eye(&app) == at,
+        "it flies under the cover"
+    );
+    app.world_mut().remove_resource::<StartCover>();
+    let (mut n, mut last) = (0, at);
+    while camera(&app).1 {
+        app.update();
+        let now = eye(&app);
+        assert!(now.distance(last) < 0.3, "a jump: {last} -> {now}");
+        (n, last) = (n + 1, now);
+        assert!(n < 1000);
+    }
+    assert!(n as f32 >= START_FLIGHT_S / 0.05 - 5.0, "{n} frames");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hint bar's text and whether the ‹ Back button is drawn, in the
+/// workshop.
+fn way_back(app: &App) -> (String, bool) {
+    let v = app.world().resource::<WorkshopView>();
+    (v.hint.clone(), (v.touch || v.back_by_mouse) && v.own_back)
+}
+
+/// The workshop by the mouse: it says how to get back, the button is there,
+/// and right click and the button both lead to the list.
+#[test]
+fn the_mouse_finds_the_way_back_from_the_workshop() {
+    use bevy::window::PrimaryWindow;
+    use ocw_render::menu::{MenuPointer, MenuPointerEvent};
+    use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent};
+    let dir = temp("list-mouse");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let mut window = Window::default();
+    window.set_cursor_position(Some(Vec2::new(640.0, 200.0)));
+    app.world_mut().spawn((window, PrimaryWindow));
+    to_the_list(&mut app);
+    let button = |app: &mut App, b: MouseButton| {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(b);
+        app.update();
+        let mut m = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        m.clear();
+        m.release(b);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+    };
+    for by_button in [false, true] {
+        let i = view(&app).items.iter().position(|r| r == "Workshop");
+        button(&mut app, MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<MenuPointer>()
+            .0
+            .push(MenuPointerEvent::Click(i.expect("the row")));
+        frames(&mut app, 80);
+        assert_eq!(camera(&app).0, Some(View::Overview));
+        let (hint, drawn) = way_back(&app);
+        assert!(
+            hint.contains("Right click: list") && drawn,
+            "{hint}, {drawn}"
+        );
+        if by_button {
+            app.world_mut()
+                .resource_mut::<WorkshopPointer>()
+                .0
+                .push(WorkshopPointerEvent::Back);
+        } else {
+            button(&mut app, MouseButton::Right);
+        }
+        frames(&mut app, 80);
+        assert_eq!(page(&app), Some(Page::Room), "button {by_button}");
+        assert_eq!(camera(&app).0, Some(View::Home));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every row of the list by keys, gamepad and touch: its page, and Back to
@@ -221,19 +380,61 @@ fn every_row_works_on_every_device() {
             assert!(hand.pick(&mut app, row), "{via:?}: {row}");
             app.update();
             assert_eq!(page(&app), Some(leads), "{via:?}: {row}");
+            if row == "Where to ride" {
+                // Nothing there speaks of a ride.
+                let v = view(&app);
+                let rides = |r: &String| r == "Near me" || r == "About this place";
+                assert!(!v.items.iter().any(rides), "{:?}", v.items);
+                assert!(!v.text.join(" ").contains("saved"), "{:?}", v.text);
+            }
             hand.back(&mut app);
             app.update();
             assert_eq!(page(&app), Some(Page::Room), "{via:?}: back from {row}");
             let v = view(&app);
             assert_eq!(v.items[v.focused], row, "{via:?}");
         }
-        // The workshop: the camera turns to the bikes, the list goes; Back
-        // brings both.
+        // The workshop: the camera turns to the bikes, the list goes; its
+        // hints are the device's and say the way back, which brings both.
+        if via == Via::Touch {
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                app.world_mut().write_message(TouchInput {
+                    phase,
+                    position: Vec2::new(300.0, 200.0),
+                    window: Entity::PLACEHOLDER,
+                    force: None,
+                    id: 1,
+                });
+                app.update();
+            }
+        }
         assert!(hand.pick(&mut app, "Workshop"));
         frames(&mut app, 80);
         assert_eq!(page(&app), None, "{via:?}");
         assert_eq!(camera(&app).0, Some(View::Overview), "{via:?}");
-        run(&mut app, &["workshop back"]);
+        let (hint, drawn) = way_back(&app);
+        match via {
+            Via::Keys => {
+                assert!(hint.contains("Esc: list"), "{hint}");
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(KeyCode::Escape);
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+            }
+            Via::Touch => {
+                assert!(drawn, "no ‹ Back: {hint}");
+                app.world_mut()
+                    .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+                    .0
+                    .push(ocw_render::workshop::WorkshopPointerEvent::Back);
+            }
+            _ => {
+                assert!(hint.contains("Ⓑ list"), "{hint}");
+                hand.back(&mut app);
+            }
+        }
         frames(&mut app, 80);
         assert_eq!(page(&app), Some(Page::Room), "{via:?}: back in the list");
         assert_eq!(camera(&app).0, Some(View::Home), "{via:?}");
@@ -433,6 +634,50 @@ fn ride_again_repeats_the_last_ride() {
         w.resource::<crate::workout::Workouts>().0.run().is_some()
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A *Ride again* that was cancelled, or whose load failed, leaves nothing:
+/// the same place chosen by hand has no workout nobody asked for.
+#[test]
+fn a_cancelled_ride_again_leaves_no_workout() {
+    use std::sync::atomic::Ordering;
+    let ride = "ride.switch --route hills";
+    for cancelled in [true, false] {
+        let dir = temp(&format!("list-again-off-{cancelled}"));
+        let files = crate::config::ConfigFiles::in_dir(&dir.join("config"));
+        let last = crate::ride::again::LastRide {
+            again: ride.into(),
+            place: "hills".into(),
+            workout: Some("workout start --example short-demo".into()),
+            ..Default::default()
+        };
+        crate::config::save_last_ride(&files, &last).unwrap();
+        let mut app = app_built(&dir, &["--start-room", "--virtual"], |a| {
+            a.insert_resource(files);
+        });
+        let (loads, go) = crate::there_and_back_tests::slow(&mut app);
+        to_the_list(&mut app);
+        run(&mut app, &["ride.again"]);
+        assert_eq!(loads.started.load(Ordering::SeqCst), 1);
+        if cancelled {
+            run(&mut app, &["ride.cancel"]);
+        }
+        go.send(Err("the map is broken".into())).unwrap();
+        if !cancelled {
+            until(&mut app, "the reason", |w| {
+                w.resource::<MenuState>().menu.page() == Some(Page::NotStarted)
+            });
+        }
+        frames(&mut app, 5);
+        no_ride(&app);
+        go.send(Ok(())).unwrap();
+        run(&mut app, &[ride]);
+        until(&mut app, "the ride by hand", riding);
+        frames(&mut app, 30);
+        let running = app.world().resource::<crate::workout::Workouts>().0.run();
+        assert!(running.is_none(), "cancelled {cancelled}: a workout runs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// *Ride again* in a room that is closed: why, and the choice of the same

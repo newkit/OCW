@@ -162,13 +162,13 @@ fn rides(dir: &Path) -> (usize, usize) {
 }
 
 /// Loads that wait to be let go, one after the other.
-struct Slow {
+pub(crate) struct Slow {
     go: Mutex<Receiver<Result<(), String>>>,
-    started: AtomicUsize,
+    pub(crate) started: AtomicUsize,
 }
 
 /// The app's loads wait until the test sends what becomes of them.
-fn slow(app: &mut App) -> (Arc<Slow>, Sender<Result<(), String>>) {
+pub(crate) fn slow(app: &mut App) -> (Arc<Slow>, Sender<Result<(), String>>) {
     let (tx, rx) = channel();
     let s = Arc::new(Slow {
         go: Mutex::new(rx),

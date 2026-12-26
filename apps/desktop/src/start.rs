@@ -202,10 +202,11 @@ mod tests {
         &["--virtual", "--power", "500", "--no-hearts"],
     ];
     /// The options of scripts that drive the app.
-    const SCRIPTED: [&[&str]; 5] = [
+    const SCRIPTED: [&[&str]; 6] = [
         &["--screenshot", "s.jpg"],
         &["--capture", "frames"],
         &["--cmd", "hud on"],
+        &["--exec", "scene.cfg"],
         &["--at", "2=hud on"],
         &["--relaunch-test", "reset,exit:7"],
     ];
@@ -290,6 +291,8 @@ mod tests {
             "$app",
             "$APP",
             "\"$OCW_APP\"",
+            "\"$DESKTOP\"",
+            "\"\\$DESKTOP\"",
             "/ocw-desktop",
             "/ocw-desktop\"",
             "ocw-desktop",
@@ -309,9 +312,11 @@ mod tests {
             .collect()
     }
 
-    /// Every script, kiosk file and Makefile target of ours starts as it did
-    /// before the room (spec 3.2.8 stage 3): each start of the app has an
-    /// option that decides.
+    /// The scripts, kiosk files and Makefile targets of ours start as they
+    /// did before the room (spec 3.2.8 stage 3): each start of the app found
+    /// ([`launches`]) has an option that decides. (`make run` is a rider's
+    /// start; a start under another name – `"$bin"`, a Python list, a
+    /// PowerShell call – is not seen here.)
     #[test]
     fn every_script_starts_as_before() {
         // `cargo run -p ocw-desktop` and packages, not starts of a script;
@@ -340,6 +345,8 @@ mod tests {
         let mut files = Vec::new();
         walk(&repo().join("scripts"), &mut files);
         walk(&repo().join(".claude/skills"), &mut files);
+        let make = std::fs::read_to_string(repo().join("Makefile")).unwrap();
+        files.push(("Makefile".into(), make));
         assert!(files.len() > 50, "{} files", files.len());
         let mut seen = 0;
         for (name, text) in &files {

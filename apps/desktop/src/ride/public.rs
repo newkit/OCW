@@ -2,7 +2,7 @@
 //! server as the default*, 3.2.1 *Join*): the server every app offers
 //! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
-//! `join public` (the page's first row, the start choice, `--join public`)
+//! `join public` (the page's first row, the start room's *Open rooms*, `--join public`)
 //! fetches the server's join info in the background (10 s, at most 64 kB),
 //! checks its world as the kiosk does – an installed package of the
 //! server's id whose SHA-256 is the server's, else its id and version –

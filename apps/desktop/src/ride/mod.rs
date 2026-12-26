@@ -666,6 +666,12 @@ fn refresh_on_menu_open(world: &mut World, mut was_open: Local<bool>) {
 /// a remote server asks the server to switch instead (see the module docs).
 pub fn begin_switch(world: &mut World, choice: RideChoice) -> Result<String, String> {
     let again = choice.to_line();
+    begin_switch_as(world, choice, again)
+}
+
+/// [`begin_switch`]; `again`: the line that starts it once the world's key
+/// is trusted.
+fn begin_switch_as(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
     if let Some(asked) = may_begin(world, &choice, again)? {
         return Ok(asked);
     }

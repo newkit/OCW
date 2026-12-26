@@ -109,6 +109,21 @@ pub const NOTE_S: f64 = 10.0;
 #[derive(Resource)]
 struct NoFlyIn;
 
+/// How long the list takes no Enter, A or tap after the flight to it (s): one
+/// meant to skip the flight must not start its first row.
+const LIST_QUIET_S: f64 = 0.3;
+
+/// Until when ([`crate::now`]) that is.
+#[derive(Resource)]
+struct ListQuiet(f64);
+
+/// Whether the list just opened after the flight ([`LIST_QUIET_S`]).
+pub(crate) fn list_just_opened(world: &World) -> bool {
+    world
+        .get_resource::<ListQuiet>()
+        .is_some_and(|q| crate::now(world) < q.0)
+}
+
 /// What a command that needs a ride answers in the room.
 pub const NOT_RIDING: &str = "not riding";
 
@@ -300,8 +315,10 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
         .get_resource::<crate::start_cover::StartCover>()
         .is_some_and(|c| c.covered());
     let menu = world.get_resource::<MenuState>().map(|m| m.menu.page());
+    let now = crate::now(world);
     let mut show = false;
     let mut hide = false;
+    let flew;
     {
         let mut s = world.resource_mut::<WorkshopState>();
         s.hold_flight = cover;
@@ -310,6 +327,7 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
         let layout = ocw_assets::workshop::layout(w.bikes.len());
         let home = w.view() == View::Home;
         let flying = w.cam.on_start_flight();
+        flew = flying;
         match menu {
             // Without a menu (a headless test of the scene) nothing leads.
             None => {}
@@ -332,6 +350,9 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
             }
         }
         *was_home = w.view() == View::Home;
+    }
+    if flew {
+        world.insert_resource(ListQuiet(now + LIST_QUIET_S));
     }
     if (show || hide)
         && let Some(mut m) = world.get_resource_mut::<MenuState>()

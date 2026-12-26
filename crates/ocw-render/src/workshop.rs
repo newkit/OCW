@@ -260,6 +260,9 @@ pub struct WorkshopView {
     /// page: its *Back to my account* is the only Back, the user,
     /// 2026-12-01).
     pub own_back: bool,
+    /// The ‹ Back button shows for the mouse too (the start room, spec
+    /// 3.2.8: nothing else there leads to its list).
+    pub back_by_mouse: bool,
     /// The dressing room's "‹ Workshop" at the left edge (spec 4C *Back
     /// to the workshop*; the user's iPhone, 2026-12-02: "add a clickable
     /// arrow on the left side that says < workshop"): `Some(focused)`
@@ -345,6 +348,7 @@ impl Default for WorkshopView {
             ride_window: true,
             touch: false,
             own_back: true,
+            back_by_mouse: false,
             to_workshop: None,
             to_dressing: None,
             go_ride: None,
@@ -1985,7 +1989,7 @@ fn draw_ui(
         };
     }
     if let Ok(mut n) = nodes.p3().single_mut() {
-        n.display = if view.touch && view.own_back {
+        n.display = if (view.touch || view.back_by_mouse) && view.own_back {
             Display::Flex
         } else {
             Display::None

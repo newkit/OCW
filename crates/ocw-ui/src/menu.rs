@@ -773,6 +773,13 @@ pub(crate) fn menu_input(world: &mut World) {
     if crate::text_entry::take_swallow(world) {
         pressed = Default::default();
     }
+    // An Enter, A or tap meant to skip the camera flight does not start the
+    // list's first row (spec 3.2.8).
+    let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
+        && crate::room::list_just_opened(world);
+    if quiet {
+        pressed.confirm = false;
+    }
     let console_open = world.resource::<ConsoleState>().is_open();
     let open = world.resource::<MenuState>().menu.is_open();
     // God mode (spec §14 Phase 13A, both apps): Esc first frees the
@@ -835,7 +842,7 @@ pub(crate) fn menu_input(world: &mut World) {
             MenuPointerEvent::Hover(i) => moved.then_some(Action::Hover(i)),
             // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
             MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
-            MenuPointerEvent::Click(i) => Some(Action::Click(i)),
+            MenuPointerEvent::Click(i) => (!quiet).then_some(Action::Click(i)),
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),
             // A swipe over the calendar: the next / previous month.
