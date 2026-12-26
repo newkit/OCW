@@ -86,7 +86,7 @@ def make_sites(build, top):
     """The three sites (see the top) under TOP, hard-linked from the build.
     Returns the normal page's rides."""
     site = load("web_preview_site", "web-preview-site.py")
-    rides = site.start_rides([])
+    rides = site.start_rides([], site.app_bytes(build))
     rides.insert(0, {"title": "Ride together", "text": "Everyone on the test server.", "query": "together=1"})
     for name in ("xr", "beside", "none"):
         d = os.path.join(top, name)
@@ -196,8 +196,10 @@ def main():
             def pages(size):
                 pg = open_page(size, HEADSET)
                 b = start(pg, root + "xr/")
-                gl = "&gpu=webgl2&quality=low"  # ticked by itself: this browser has no WebGPU
-                plain = ["?" + q + gl for q in rides]
+                # The WebGL 2 box is ticked by itself on phones.
+                low = "&gpu=webgl2&quality=low"
+                gl = SIZES[size][1]
+                plain = ["?" + q + (low if gl else "") for q in rides]
                 check(f"{size}: the VR box is under Open console, off at first, finger-sized, inside the window",
                       b["shown"] and b["under"] and b["wide"] and not b["ticked"] and not b["disabled"]
                       and b["h"] >= 44 and b["text"].startswith("VR (") and not b["note"], b)
@@ -208,8 +210,15 @@ def main():
                 check(f"{size}: ticked, every ride link opens the VR page with xr=1",
                       b["links"] == ["xr/?" + q + "&xr=1" for q in rides], b["links"])
                 check(f"{size}: … the WebGL 2 box rests and the note says why",
-                      b["webgl2"] == [True, True] and "always draws with WebGL 2" in b["note"] and b["wide"], b)
+                      b["webgl2"] == [gl, True] and "always draws with WebGL 2" in b["note"] and b["wide"], b)
                 shot(pg, f"{size}-ticked")
+                pg.click("#ocw-start-vr")
+                if not gl:
+                    pg.click("#ocw-start-webgl2")
+                b = pg.evaluate(BOX)
+                check(f"{size}: unticked again, the WebGL 2 box counts again",
+                      b["webgl2"] == [True, False] and b["links"] == ["?" + q + low for q in rides] and not b["note"], b)
+                pg.click("#ocw-start-vr")
                 pg.click("#ocw-start-console")
                 b = pg.evaluate(BOX)
                 check(f"{size}: with Open console: xr=1 and log=1",
@@ -226,7 +235,7 @@ def main():
                 b = start(pg, root + "none/")
                 check(f"{size}: a site without a VR version: disabled, says why, today's links",
                       b["disabled"] and not b["ticked"] and b["note"] == "Not available: this site has no VR version."
-                      and b["links"] == [x + "&log=1" for x in plain] and b["webgl2"] == [True, False] and b["wide"], b)
+                      and b["links"] == [x + "&log=1" for x in plain] and b["webgl2"] == [gl, False] and b["wide"], b)
                 # The VR page itself.
                 b = start(pg, root + "xr/xr/")
                 back = pg.evaluate("(() => { const p = document.getElementById('ocw-start-vr-site');"
@@ -283,9 +292,12 @@ def main():
                 check(f"ride {site}: it loads the WebXR build and no other",
                       want in mine and want.replace(".js", "_bg.wasm") in mine
                       and all("webxr" in u for u in mine), mine)
+                for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+                    pg.evaluate("(l) => window.ocw.console(l)", line)
                 bar = pg.evaluate("document.querySelector('#ocw-preview-bar a').href")
                 check(f"ride {site}: Rides leads back to the normal page", bar == root + site + "/", bar)
                 button = pg.wait_for_selector("#ocw-xr-enter:not([hidden]):not([disabled])", timeout=240000)
+                pg.wait_for_timeout(2000)
                 pg.screenshot(path=f"{base}-ride-{site}-offered.png")
                 shots.append(f"{base}-ride-{site}-offered.png")
                 button.click()
