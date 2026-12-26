@@ -38,6 +38,7 @@ use bevy::tasks::block_on;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use ocw_world::buildings::Building;
 use ocw_world::graph::RoadClass;
+use ocw_world::junction::rank::Rank;
 use ocw_world::landuse::{LandClass, LandUseTile};
 use ocw_world::package::{RoadStrip, Tile, TileKey, WorldPackage};
 use ocw_world::world_set::Residency;
@@ -1081,16 +1082,34 @@ pub fn tile_road_meshes(
     // The far roads of the headset level (spec 14I): from the strips as
     // the package has them (the junction surfaces are not drawn from afar),
     // as narrow beside a wall as they are near (4.8.6).
-    let narrowed: Vec<Option<ocw_world::junction::Shaped>> = match (junctions, pkg.graph.as_ref()) {
+    // One surface there too (4.8.10 R3): each strip ends at the tile's
+    // edge, the smaller way at the bigger one's.
+    let size = f64::from(pkg.tile_size_m);
+    let far: Vec<ocw_world::package::RoadStrip> = tile
+        .roads
+        .iter()
+        .map(|s| crate::one_surface::in_tile(s, tile.key, size).unwrap_or_else(|| s.clone()))
+        .collect();
+    let (narrowed, ranks) = match (junctions, pkg.graph.as_ref()) {
         (Some(pj), Some(g)) => pj
             .strip_edges(g, tile.key, &tile.roads)
             .into_iter()
-            .zip(&tile.roads)
-            .map(|(e, s)| pj.set.narrowed(g, e?, &s.points, s.width_m / 2.0))
-            .collect(),
-        _ => Vec::new(),
+            .zip(&far)
+            .enumerate()
+            .map(|(i, (e, s))| {
+                let Some(e) = e else {
+                    return (None, Rank::loose(s.class, f64::from(s.width_m), i));
+                };
+                let sh = (s.points.len() >= 2)
+                    .then(|| pj.set.narrowed(g, e, &s.points, s.width_m / 2.0));
+                (sh.flatten(), Rank::strip(g, e))
+            })
+            .unzip(),
+        _ => (Vec::new(), Vec::new()),
     };
-    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &narrowed, &ctx);
+    let (mut m, mut own) = crate::road_mesh::far_road_mesh_owned(&far, &narrowed, &ctx);
+    crate::one_surface::settle(&mut m, &mut own, &ranks, &[]);
+    meshes.far = m;
     meshes
 }
 

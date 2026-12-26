@@ -145,7 +145,6 @@ const MARKINGS: &str = "markings and crossings (per road piece, W2c (4))";
 /// until 4.8.10 Q11 is decided. Every other road rule fails the build at
 /// its first finding (W2c (7)).
 pub const ROAD_RULES_OPEN: &[&str] = &[
-    "road.overlap",
     "junction.mouth_step",
     "road.end_step",
     "kerb.on_road",
@@ -426,6 +425,14 @@ pub fn classify(key: &str) -> Option<Class> {
             "UTM-zone borders (package cut)",
         ),
         "road.overlap" => road_rule(k, "I18", "road_overlap", "m²", STRIPS),
+        // Ways over each other with less than a way's headroom between them.
+        "road.overlap.apart" => safety(
+            "I18",
+            "road_overlap_apart",
+            "m²",
+            STRIPS,
+            Pending("4.8.6 Q2"),
+        ),
         "road.sliver" => safety("I24", "road_sliver", "m²", STRIPS, Pending("W2c")),
         "junction.mouth_step" => road_rule(k, "I19", "mouth_step", "m", HEIGHTS),
         "road.end_step" => road_rule(k, "I19", "end_step", "m", HEIGHTS),
@@ -896,7 +903,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 63] = [
+const KEYS: [&str; 64] = [
     "clear.detail",
     "plants.on_road",
     "walls.on_road",
@@ -945,6 +952,7 @@ const KEYS: [&str; 63] = [
     "crossing.short",
     "road.holes.zone_border",
     "road.overlap",
+    "road.overlap.apart",
     "junction.mouth_step",
     "road.end_step",
     "kerb.on_road",

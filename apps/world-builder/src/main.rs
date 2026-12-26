@@ -1442,6 +1442,12 @@ enum Cmd {
         /// Print this many of the largest places per class.
         #[arg(long, default_value_t = 5)]
         top: usize,
+        /// Exit 1 when one of these classes is found (`road.overlap,…`):
+        /// the build driver runs it on the cut grid (spec 4.8.10 R3,
+        /// v-next: what a rider streams, not only the pieces it is cut
+        /// from).
+        #[arg(long, value_delimiter = ',')]
+        gate: Vec<String>,
     },
     /// Roads continuous across a UTM-zone border (spec 4.8.10 W2c (6),
     /// R4): every road crossing between the package and its neighbour in
@@ -7033,7 +7039,8 @@ fn main() {
             across,
             csv,
             top,
-        } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top),
+            gate,
+        } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top, &gate),
         Cmd::ZoneSeams {
             world,
             across,

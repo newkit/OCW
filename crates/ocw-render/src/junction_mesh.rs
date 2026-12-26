@@ -22,16 +22,17 @@ use std::sync::{Arc, Mutex, Weak};
 
 use bevy::prelude::*;
 use ocw_world::graph::RoadGraph;
+use ocw_world::junction::rank::Rank;
 use ocw_world::junction::section::{NO_EDGE, StripEdges};
 use ocw_world::junction::{JunctionSet, Patch};
 use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CycleLane, MarkCode};
 use ocw_world::{RoadDress, RoadSurface, TileKey, WorldPackage};
 
+use crate::one_surface::Round;
 use crate::package::MeshArrays;
 use crate::road_mesh::{
-    BAND_KERB_M, DressLook, Kind, RoadContext, RoadMeshes, SideDress, code_b, road_meshes_bands,
-    side_dress,
+    BAND_KERB_M, DressLook, Kind, RoadContext, RoadMeshes, SideDress, code_b, side_dress,
 };
 
 /// The terrain is kept this far under a patch's drawn surface (m).
@@ -48,6 +49,9 @@ pub struct PackageJunctions {
     /// user's log of 2026-12-14: every arrived tile rebuilt the whole
     /// zone's junctions, the browser at 4 fps).
     strip_edges: std::sync::RwLock<Option<StripEdges>>,
+    /// The surface and condition of the loaded tiles' roads, by edge: a
+    /// place's roads need not have a strip in the tile that draws it.
+    surfaces: std::sync::RwLock<HashMap<u32, (RoadSurface, ocw_world::RoadCondition)>>,
     /// The graph's fingerprint the strip edges must have (computed once).
     graph_fingerprint: std::sync::OnceLock<u64>,
     /// The package's profiles are reconciled with the junction surfaces
@@ -94,6 +98,9 @@ impl PackageJunctions {
                 .map(|m| m.vertices.clone())
                 .unwrap_or_default();
             pj.index_places(f64::from(pkg.tile_size_m));
+            if let Some(e) = j.strip_edges.as_ref().filter(|e| e.fingerprint == fp) {
+                pj.note_surfaces(pkg, e.tiles.iter());
+            }
         }
         Some(pj)
     }
@@ -170,6 +177,7 @@ impl PackageJunctions {
             set,
             tile_edges: ocw_world::junction::section::tile_edges(g, size),
             strip_edges: std::sync::RwLock::new(None),
+            surfaces: Default::default(),
             graph_fingerprint: std::sync::OnceLock::new(),
             settled: false,
             mini_roundabouts: Vec::new(),
@@ -209,6 +217,67 @@ impl PackageJunctions {
         }
     }
 
+    /// Keeps the surfaces of the roads of `tiles` (tile, its strips' edges).
+    fn note_surfaces<'a>(
+        &self,
+        pkg: &WorldPackage,
+        tiles: impl Iterator<Item = (&'a TileKey, &'a Vec<u32>)>,
+    ) {
+        let mut have = self.surfaces.write().unwrap_or_else(|e| e.into_inner());
+        for (k, edges) in tiles {
+            let Some(t) = pkg.tiles.get(k).filter(|t| t.roads.len() == edges.len()) else {
+                continue;
+            };
+            for (s, &e) in t.roads.iter().zip(edges) {
+                have.entry(e).or_insert((s.surface, s.condition));
+            }
+        }
+    }
+
+    /// The looks of edges `edges` in this tile: their strips' (`own`), else
+    /// the road's surface where a loaded tile has it, else that of another
+    /// of them of the same way or class – never first a guess from the
+    /// class (a tarmac track read as gravel, R3).
+    fn looks_of(
+        &self,
+        g: &RoadGraph,
+        own: &HashMap<usize, ArmLook>,
+        edges: &[usize],
+        plain: impl Fn(usize) -> ArmLook,
+    ) -> Vec<ArmLook> {
+        let mut out: Vec<Option<ArmLook>> = edges.iter().map(|e| own.get(e).cloned()).collect();
+        {
+            let have = self.surfaces.read().unwrap_or_else(|e| e.into_inner());
+            for (o, e) in out.iter_mut().zip(edges).filter(|(o, _)| o.is_none()) {
+                *o = have.get(&(*e as u32)).map(|&(surface, condition)| ArmLook {
+                    surface,
+                    condition,
+                    ..plain(*e)
+                });
+            }
+        }
+        let known = out.clone();
+        let like = |e: usize, same: &dyn Fn(usize) -> bool| {
+            edges
+                .iter()
+                .zip(&known)
+                .find(|(x, k)| **x != e && k.is_some() && same(**x))
+                .and_then(|(_, k)| k.clone())
+        };
+        for (o, &e) in out.iter_mut().zip(edges).filter(|(o, _)| o.is_none()) {
+            let me = &g.edges[e];
+            let from = like(e, &|x| g.edges[x].osm_way == me.osm_way)
+                .or_else(|| like(e, &|x| g.edges[x].class == me.class));
+            let mut look = plain(e);
+            if let Some(k) = from {
+                look.surface = k.surface;
+                look.condition = k.condition;
+            }
+            *o = Some(look);
+        }
+        out.into_iter().flatten().collect()
+    }
+
     /// Adds the strip edges of `pkg`'s tiles this one does not have
     /// (a streamed package's new tiles on the same graph; an edge of a
     /// tile never changes while the graph is the same).
@@ -230,6 +299,13 @@ impl PackageJunctions {
         if !missing {
             return;
         }
+        let known: std::collections::HashSet<TileKey> = {
+            let have = self.strip_edges.read().unwrap_or_else(|e| e.into_inner());
+            have.as_ref()
+                .map(|h| h.tiles.keys().copied().collect())
+                .unwrap_or_default()
+        };
+        self.note_surfaces(pkg, new.tiles.iter().filter(|(k, _)| !known.contains(k)));
         let mut have = self.strip_edges.write().unwrap_or_else(|e| e.into_inner());
         let h = have.get_or_insert_with(|| StripEdges {
             fingerprint: fp,
@@ -349,6 +425,22 @@ pub struct ShapedTile<'a> {
     /// The next tiles' roads that lie lower beside this one's, near the
     /// border: the walls end at their edges too (spec 4.8.6).
     pub lower_round: Vec<Vec<[[f32; 3]; 2]>>,
+    /// What the next tiles draw over or beside this one's ground (R3).
+    pub round: Vec<Round>,
+}
+
+/// A tile's road meshes with the owner of each triangle.
+pub struct Drawn {
+    pub meshes: RoadMeshes,
+    /// Per triangle of `meshes.roads`: `0..` the strips, then the junction
+    /// surfaces, then the places; [`crate::road_mesh::NO_STRIP`] for what
+    /// lies between strips.
+    pub own: Vec<u32>,
+    /// The same for the first triangles of `meshes.overlays`: the strips'.
+    pub overlay_own: Vec<u32>,
+    /// The owner of the first junction surface and of the first place.
+    pub first: [u32; 2],
+    pub settled: crate::one_surface::Settled,
 }
 
 /// How far round a tile the next tiles' lower roads are looked at (m).
@@ -425,6 +517,14 @@ pub fn shape_tile<'a>(
 ) -> ShapedTile<'a> {
     let edges = pj.tile_edges(key);
     let matched = pj.strip_edges(g, key, strips);
+    // Each up to the tile's edge: the next tile draws the rest (R3).
+    let strips: Vec<std::borrow::Cow<'_, RoadStrip>> = strips
+        .iter()
+        .map(|s| match crate::one_surface::in_tile(s, key, size) {
+            Some(cut) => std::borrow::Cow::Owned(cut),
+            None => std::borrow::Cow::Borrowed(s),
+        })
+        .collect();
     let mut out = ShapedTile {
         strips: Vec::with_capacity(strips.len()),
         rows: Vec::with_capacity(strips.len()),
@@ -440,11 +540,16 @@ pub fn shape_tile<'a>(
             let square = [lo, [lo[0] + size, lo[1] + size]];
             pj.set.lower_roads_round(g, edges, square, LOWER_ROUND_M)
         },
+        round: Vec::new(),
     };
     let placed = pj.set.has_places();
     // The look of each edge from its strip here (the patches' arms).
     let mut looks: HashMap<usize, ArmLook> = HashMap::new();
     for (i, (s, ei)) in strips.iter().zip(&matched).enumerate() {
+        let s: &RoadStrip = s;
+        if s.points.len() < 2 {
+            continue;
+        }
         let Some(ei) = *ei else {
             out.strips.push(s.clone());
             out.rows.push(None);
@@ -523,17 +628,12 @@ pub fn shape_tile<'a>(
                         out.discs.push((p, g.vertices[m as usize]));
                     }
                 }
+                let arms: Vec<usize> = p.arms.iter().map(|a| a.edge).collect();
                 let arm_looks = p
                     .arms
                     .iter()
-                    .map(|a| {
-                        let mut look = looks.get(&a.edge).cloned().unwrap_or_else(|| ArmLook {
-                            reversed: false,
-                            class: a.class,
-                            surface: RoadSurface::of_class(a.class),
-                            dress: RoadDress::of_class(a.class, (2.0 * a.half) as f32),
-                            condition: ocw_world::RoadCondition::UNKNOWN,
-                        });
+                    .zip(pj.looks_of(g, &looks, &arms, |e| crate::place_mesh::class_look(g, e)))
+                    .map(|(a, mut look)| {
                         // The bands of the paths along it at its mouth (J7):
                         // the corner's sidewalk goes on from them.
                         if !pj.bands.is_empty() {
@@ -568,20 +668,12 @@ pub fn shape_tile<'a>(
         let recs = pj.set.stored_places();
         for &i in pj.place_home.get(&key).map_or(&[][..], Vec::as_slice) {
             let i = i as usize;
-            let Some(surface) = pj.set.place_shown(g, i) else {
+            let Some(surface) = pj.set.place_surface(g, i) else {
                 continue;
             };
             let rec = &recs[i];
-            let looks = rec
-                .members
-                .iter()
-                .map(|m| {
-                    looks
-                        .get(&(m.edge as usize))
-                        .cloned()
-                        .unwrap_or_else(|| crate::place_mesh::class_look(g, m.edge as usize))
-                })
-                .collect();
+            let edges: Vec<usize> = rec.members.iter().map(|m| m.edge as usize).collect();
+            let looks = pj.looks_of(g, &looks, &edges, |e| crate::place_mesh::class_look(g, e));
             out.places.push(crate::place_mesh::PlaceDraw {
                 index: i,
                 rec,
@@ -590,7 +682,246 @@ pub fn shape_tile<'a>(
             });
         }
     }
+    out.round = round_tile(g, pj, key, size, &out);
     out
+}
+
+/// How far a road's surface reaches past its points (m; half the widest).
+const ROUND_M: f64 = 10.0;
+
+/// What the next tiles draw over or beside the ground tile `t` draws on
+/// ([`crate::one_surface::settle`]): their strips within [`ROUND_M`] of the
+/// tile (and of its places and junction surfaces that reach beyond it),
+/// their junction surfaces and places – made from the graph as those tiles
+/// make them, so both sides of the edge agree.
+fn round_tile(
+    g: &RoadGraph,
+    pj: &PackageJunctions,
+    key: TileKey,
+    size: f64,
+    t: &ShapedTile<'_>,
+) -> Vec<Round> {
+    let lo = [f64::from(key.x) * size, f64::from(key.z) * size];
+    let mut boxes: Vec<[[f64; 2]; 2]> = vec![[lo, [lo[0] + size, lo[1] + size]]];
+    let out_of =
+        |b: &[[f64; 2]; 2]| (0..2).any(|k| b[0][k] < lo[k] - 0.01 || b[1][k] > lo[k] + size + 0.01);
+    boxes.extend(t.patches.iter().map(|(p, _)| [p.min, p.max]).filter(out_of));
+    boxes.extend(
+        t.places
+            .iter()
+            .filter_map(|d| flat_box(&d.surface.vertices))
+            .filter(out_of),
+    );
+    let reach = |a: [f64; 2], b: [f64; 2], m: f64| {
+        boxes
+            .iter()
+            .any(|x| (0..2).all(|k| a[k] <= x[1][k] + m && b[k] >= x[0][k] - m))
+    };
+    let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+    let mut out = Vec::new();
+    let around: Vec<TileKey> = (-1..=1)
+        .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+        .filter(|d| *d != (0, 0))
+        .map(|(dx, dz)| TileKey {
+            x: key.x + dx,
+            z: key.z + dz,
+        })
+        .collect();
+    let mesh = |v: &[[f64; 3]], tris: &[[u32; 3]]| -> Vec<([Vec3; 3], f32)> {
+        tris.iter()
+            .map(|t| {
+                let mut q = t.map(|i| v3(v[i as usize]) + lift);
+                if (q[1] - q[0]).xz().perp_dot((q[2] - q[0]).xz()) > 0.0 {
+                    q.swap(1, 2);
+                }
+                (q, 0.0)
+            })
+            .collect()
+    };
+    let mut seen_edges = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    for k in &around {
+        for &i in pj.place_home.get(k).map_or(&[][..], Vec::as_slice) {
+            let i = i as usize;
+            let rec = &pj.set.stored_places()[i];
+            let c = rec.centre;
+            // Cheap first: a place's points are stored as offsets.
+            let r = rec
+                .outer
+                .iter()
+                .flat_map(|r| &r.pts)
+                .fold(0.0f64, |r, q| r.max(f64::from(q[0].hypot(q[1]))));
+            if !reach([c[0] - r, c[1] - r], [c[0] + r, c[1] + r], 0.0) {
+                continue;
+            }
+            if let Some(sf) = pj.set.place_surface(g, i) {
+                out.push(Round {
+                    rank: Rank::place(g, rec),
+                    tris: mesh(&sf.vertices, &sf.triangles),
+                });
+            }
+        }
+        for &ei in pj.tile_edges(*k) {
+            if !seen_edges.insert(ei) {
+                continue;
+            }
+            let ei = ei as usize;
+            let e = &g.edges[ei];
+            for v in [e.from.0 as usize, e.to.0 as usize] {
+                let c = g.vertices[v];
+                if !reach(c, c, NEAR_PATCH_M) || !seen.insert(v) {
+                    continue;
+                }
+                let home = TileKey::containing(c, size);
+                if home == key || !around.contains(&home) {
+                    continue;
+                }
+                if let Some(p) = pj.set.own_patch(g, v)
+                    && reach(p.min, p.max, 0.0)
+                    && !(pj.set.has_places() && pj.set.patch_place(g, p.vertex).is_some())
+                {
+                    out.push(Round {
+                        rank: Rank::patch(g, p),
+                        tris: mesh(&p.vertices, &p.triangles),
+                    });
+                }
+            }
+            if e.tunnel
+                || e.points.len() < 2
+                || pj.set.side_paths().get(ei).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            // Only where a segment outside the tile comes near.
+            let near = |a: [f64; 2], b: [f64; 2]| {
+                reach(
+                    [a[0].min(b[0]), a[1].min(b[1])],
+                    [a[0].max(b[0]), a[1].max(b[1])],
+                    ROUND_M,
+                )
+            };
+            if !e.points.windows(2).any(|w| {
+                near(w[0], w[1])
+                    && (TileKey::containing(w[0], size) != key
+                        || TileKey::containing(w[1], size) != key)
+            }) {
+                continue;
+            }
+            let mut last: Option<[Vec3; 2]> = None;
+            for s in ocw_world::junction::strips_of(g, ei, size, |p, q, k| k != key && near(p, q)) {
+                let (mut tris, ends) = strip_round(g, pj, ei, &s.1, s.0, size);
+                if let (Some(a), Some([b, _])) = (last, ends) {
+                    tris.extend(turn_between(a, b));
+                }
+                last = ends.map(|e| e[1]).or(last);
+                if !tris.is_empty() {
+                    out.push(Round {
+                        rank: Rank::strip(g, ei),
+                        tris,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A junction surface reaches at most this far from its vertex (m).
+const NEAR_PATCH_M: f64 = 60.0;
+
+/// The box of a mesh's vertices in the plane.
+fn flat_box(v: &[[f64; 3]]) -> Option<[[f64; 2]; 2]> {
+    let first = v.first()?;
+    Some(v.iter().fold(
+        [[first[0], first[2]], [first[0], first[2]]],
+        |[lo, hi], q| {
+            [
+                [lo[0].min(q[0]), lo[1].min(q[2])],
+                [hi[0].max(q[0]), hi[1].max(q[2])],
+            ]
+        },
+    ))
+}
+
+/// The wedge a road turns over where one piece of it ends in the row `a`
+/// and the next begins in `b` at the same point (a bend on a tile's edge).
+fn turn_between(a: [Vec3; 2], b: [Vec3; 2]) -> Vec<([Vec3; 3], f32)> {
+    let (p, q) = (0.5 * (a[0] + a[1]), 0.5 * (b[0] + b[1]));
+    if p.distance(q) > 0.05 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for k in 0..2 {
+        // Round, in the steps of `road_mesh::outer_fan`.
+        let (va, vb) = ((a[k] - p).xz(), (b[k] - p).xz());
+        let span = va.angle_to(vb);
+        let n = (span.abs() / 15f32.to_radians()).ceil().max(1.0) as u32;
+        let at = |i: u32| {
+            let t = i as f32 / n as f32;
+            let d = Vec2::from_angle(span * t).rotate(va.normalize_or_zero())
+                * va.length().lerp(vb.length(), t);
+            Vec3::new(p.x + d.x, a[k].y.lerp(b[k].y, t), p.z + d.y)
+        };
+        for i in 0..n {
+            let mut t = [p, at(i), at(i + 1)];
+            if (t[1] - p).xz().perp_dot((t[2] - p).xz()) > 0.0 {
+                t.swap(1, 2);
+            }
+            out.push((t, 0.0));
+        }
+    }
+    out
+}
+
+/// The carriageway triangles of a strip of edge `ei` as tile `key` draws
+/// it, and its first and last row.
+#[allow(clippy::type_complexity)]
+fn strip_round(
+    g: &RoadGraph,
+    pj: &PackageJunctions,
+    ei: usize,
+    s: &RoadStrip,
+    key: TileKey,
+    size: f64,
+) -> (Vec<([Vec3; 3], f32)>, Option<[[Vec3; 2]; 2]>) {
+    let cut = crate::one_surface::in_tile(s, key, size);
+    let s = cut.as_ref().unwrap_or(s);
+    if s.points.len() < 2 {
+        return (Vec::new(), None);
+    }
+    let half = s.width_m / 2.0;
+    let pieces = if pj.set.has_places() {
+        pj.set.shape_strip_pieces(g, ei, &s.points, half)
+    } else {
+        pj.set.shape_strip(g, ei, &s.points, half).map(|x| vec![x])
+    };
+    let mut out = Vec::new();
+    let mut ends: Option<[[Vec3; 2]; 2]> = None;
+    let mut add = |s: &RoadStrip, rows: Option<&crate::road_mesh::Rows>| {
+        let edges = crate::road_mesh::strip_edges(s, rows);
+        if let (Some(&a), Some(&b)) = (edges.first(), edges.last()) {
+            ends = Some([ends.map_or(a, |e| e[0]), b]);
+        }
+        let mut along = s.dress.start_m;
+        for (i, w) in edges.windows(2).enumerate() {
+            let ([l0, r0], [l1, r1]) = (w[0], w[1]);
+            out.push(([l0, r0, l1], along));
+            out.push(([r0, r1, l1], along));
+            along += Vec3::from(s.points[i]).distance(Vec3::from(s.points[i + 1]));
+        }
+    };
+    match pieces {
+        None => add(s, None),
+        Some(l) => {
+            for sh in l.into_iter().filter(|x| x.points.len() >= 2) {
+                let mut t = s.clone();
+                t.points = sh.points;
+                t.dress.start_m += sh.cut_m[0];
+                add(&t, Some(&sh.rows));
+            }
+        }
+    }
+    (out, ends)
 }
 
 /// A shaped strip (or a piece of one) into the tile.
@@ -779,15 +1110,36 @@ pub fn tile_carriageways(
 /// draws them, plus the patches).
 pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     let rows: Vec<Option<&crate::road_mesh::Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
+    let mut out = drawn_tile(t, ctx, true).meshes;
+    // The seams between the strips, the junction surfaces and the places
+    // closed: the same vertices on both sides (no hairline cracks, bug
+    // 2026-12-21, `road_seams`).
+    crate::road_seams::stitch(&mut out.roads);
+    // The openings of the ways passing under (spec 4.8.6).
+    if let Some(p) = ctx.passages {
+        let (ways, _, _) = tile_carriageways(t, &rows);
+        crate::passages::opening_mesh(&mut out.roads, p, &ways, ctx);
+    }
+    out
+}
+
+/// The road meshes of a shaped tile before the seams are stitched, with who
+/// drew what: one surface everywhere (`settle`: [`crate::one_surface`]; the
+/// makers' own meshes without it, for the count before / after).
+pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Drawn {
+    let rows: Vec<Option<&crate::road_mesh::Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
     let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
     let (ways, first_patch, first_place) = tile_carriageways(t, &rows);
     let with = |own: u32| RoadContext {
         clip: Some(crate::road_mesh::Clip { ways: &ways, own }),
         ..*ctx
     };
-    let mut out = road_meshes_bands(&t.strips, &rows, &bands, &with(u32::MAX));
+    let (mut out, [mut own, overlay_own]) =
+        crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, &with(u32::MAX));
     for (k, (p, looks)) in t.patches.iter().enumerate() {
-        patch_mesh(&mut out.roads, p, looks, &with(first_patch + k as u32));
+        let me = first_patch + k as u32;
+        patch_mesh(&mut out.roads, p, looks, &with(me));
+        own.resize(out.roads.indices.len() / 3, me);
     }
     for (p, c) in &t.discs {
         mini_disc(&mut out.overlays, p, *c, ctx);
@@ -798,9 +1150,10 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     // The places (spec 4.8.10 W2c (2b-4)).
     if let Some(g) = t.graph {
         for (k, d) in t.places.iter().enumerate() {
+            let me = first_place + k as u32;
             crate::place_mesh::place_mesh(&mut out.roads, g, d, ctx);
-            let own = with(first_place + k as u32);
-            crate::place_mesh::place_outline(&mut out.roads, g, d, &own);
+            crate::place_mesh::place_outline(&mut out.roads, g, d, &with(me));
+            own.resize(out.roads.indices.len() / 3, me);
             crate::place_mesh::place_markings(&mut out.overlays, g, d, ctx);
             crate::place_mesh::place_painted(&mut out.overlays, d, ctx);
         }
@@ -808,14 +1161,41 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
-    // The seams between the strips, the junction surfaces and the places
-    // closed: the same vertices on both sides (no hairline cracks, bug
-    // 2026-12-21, `road_seams`).
-    crate::road_seams::stitch(&mut out.roads);
-    // The openings of the ways passing under (spec 4.8.6).
-    if let Some(t) = ctx.passages {
-        crate::passages::opening_mesh(&mut out.roads, t, &ways, ctx);
+    // Where two of them lie on each other: one surface (R3).
+    let mut settled = Default::default();
+    if settle {
+        let ranks = tile_ranks(t);
+        settled = crate::one_surface::settle(&mut out.roads, &mut own, &ranks, &t.round);
     }
+    Drawn {
+        meshes: out,
+        own,
+        overlay_own,
+        first: [first_patch, first_place],
+        settled,
+    }
+}
+
+/// The rank of every owner of a tile's triangles ([`Drawn::own`]).
+fn tile_ranks(t: &ShapedTile<'_>) -> Vec<Rank> {
+    let strips = t.owners.iter().zip(&t.strips).enumerate();
+    let mut out: Vec<Rank> = strips
+        .map(|(i, (o, s))| match (o, t.graph) {
+            (Owner::Edge(e), Some(g)) => Rank::strip(g, *e),
+            _ => Rank::loose(s.class, f64::from(s.width_m), i),
+        })
+        .collect();
+    let g = t.graph;
+    out.extend(
+        t.patches
+            .iter()
+            .map(|(p, _)| g.map_or(Rank::LAST, |g| Rank::patch(g, p))),
+    );
+    out.extend(
+        t.places
+            .iter()
+            .map(|d| g.map_or(Rank::LAST, |g| Rank::place(g, d.rec))),
+    );
     out
 }
 
@@ -966,11 +1346,90 @@ pub(crate) fn vertex(
     m.uvs_b.push(b);
 }
 
+/// A junction surface's triangles by the road whose surface they have.
+struct PatchMesh {
+    vertices: Vec<[f64; 3]>,
+    /// The main road's.
+    main: Vec<[u32; 3]>,
+    /// The unpaved arms' own (the triangle, the arm).
+    arms: Vec<([u32; 3], usize)>,
+}
+
+impl PatchMesh {
+    /// `hard`: per arm whether it is paved.
+    fn new(p: &Patch, hard: &[bool]) -> Self {
+        let roads: Vec<(bool, f64, Vec<[f64; 2]>)> = p
+            .arms
+            .iter()
+            .zip(hard)
+            .map(|(a, h)| {
+                let line = if a.path.len() < 2 {
+                    vec![[a.centre[0] - a.t[0], a.centre[1] - a.t[1]], a.centre]
+                } else {
+                    a.path.clone()
+                };
+                (*h, a.half, line)
+            })
+            .collect();
+        let mut out = Self {
+            vertices: p.vertices.clone(),
+            main: Vec::new(),
+            arms: Vec::new(),
+        };
+        let Some(ms) = crate::place_mesh::Materials::new(&roads) else {
+            out.main = p.triangles.clone();
+            return out;
+        };
+        let frame = p.wear_frame();
+        for t in &p.triangles {
+            let v = t.map(|i| p.vertices[i as usize]);
+            let parts = ms.parts(&frame, v.map(|q| [q[0], q[2]]));
+            if let [(q, arm)] = &parts[..]
+                && q.len() == 3
+            {
+                if hard[*arm] {
+                    out.main.push(*t);
+                } else {
+                    out.arms.push((*t, *arm));
+                }
+                continue;
+            }
+            for (q, arm) in parts {
+                let base = out.vertices.len() as u32;
+                out.vertices.extend(
+                    q.iter()
+                        .map(|c| [c.x, crate::place_mesh::plane_at(&v, [c.x, c.y]), c.y]),
+                );
+                // Walked as an up-facing triangle.
+                for k in 1..q.len().max(2) as u32 - 1 {
+                    let t = [base, base + k, base + k + 1];
+                    if hard[arm] {
+                        out.main.push(t);
+                    } else {
+                        out.arms.push((t, arm));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A patch: its surface (two copies of the vertices where a through road's
 /// edge line breaks on one side only) and its outline's dress.
 pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadContext<'_>) {
     let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
-    let main = p.main_arm();
+    // A paved road before an unpaved one (R3): its carriageway is whole,
+    // the gravel begins at its edge.
+    let hard = |a: usize| crate::place_mesh::paved(looks[a].surface);
+    let main = match p.main_arm() {
+        a if hard(a) => a,
+        a => (0..p.arms.len())
+            .filter(|&i| hard(i))
+            .max_by(|&x, &y| p.arms[x].half.total_cmp(&p.arms[y].half))
+            .unwrap_or(a),
+    };
+    let mesh = PatchMesh::new(p, &(0..p.arms.len()).map(hard).collect::<Vec<bool>>());
     let look = &looks[main];
     let half = p.arms[main].half as f32;
     let layer = look.surface.code();
@@ -994,7 +1453,7 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
         ((0, plain), (0, plain))
     };
     let base = m.positions.len() as u32;
-    let uvs: Vec<[f64; 2]> = p.vertices.iter().map(|q| p.uv([q[0], q[2]])).collect();
+    let uvs: Vec<[f64; 2]> = mesh.vertices.iter().map(|q| p.uv([q[0], q[2]])).collect();
     let open = p.open_sides();
     let band = f64::from(half) - 1.2;
     let reaches_open = |t: &[u32; 3]| {
@@ -1013,7 +1472,7 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
         || code.cycle != [CycleLane::None; 2];
     if p.through.is_some() && painted {
         for (lines, extra) in [on, off] {
-            for (q, uv) in p.vertices.iter().zip(&uvs) {
+            for (q, uv) in mesh.vertices.iter().zip(&uvs) {
                 vertex(
                     m,
                     v3(*q) + lift,
@@ -1024,22 +1483,22 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
                 );
             }
         }
-        let nv = p.vertices.len() as u32;
-        for t in &p.triangles {
+        let nv = mesh.vertices.len() as u32;
+        for t in &mesh.main {
             let copy = if reaches_open(t) { nv } else { 0 };
             m.indices.extend(t.map(|i| base + copy + i));
         }
     } else {
         let frame = p.wear_frame();
         let xz = |i: u32| {
-            let q = p.vertices[i as usize];
+            let q = mesh.vertices[i as usize];
             [q[0], q[2]]
         };
         // Each triangle in the frame of the arm nearest its centroid
         // (shared vertices once per arm: no across coordinate interpolated
         // between two roads' frames).
         let mut made: HashMap<(u32, bool, usize), u32> = HashMap::new();
-        for t in &p.triangles {
+        for t in &mesh.main {
             let c = t
                 .iter()
                 .map(|&i| xz(i))
@@ -1056,7 +1515,7 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
                     let k = m.positions.len() as u32;
                     vertex(
                         m,
-                        v3(p.vertices[i as usize]) + lift,
+                        v3(mesh.vertices[i as usize]) + lift,
                         far,
                         half,
                         [uv[0] as f32, uv[1] as f32],
@@ -1070,6 +1529,35 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
                 })
             });
             m.indices.extend(tri);
+        }
+    }
+    // The unpaved arms' own ground, up to the paved roads' edge.
+    if !mesh.arms.is_empty() {
+        let frame = p.wear_frame();
+        for (t, arm) in &mesh.arms {
+            let look = &looks[*arm];
+            let layer = look.surface.code();
+            let c = crate::package::road_colour(look.class, look.surface);
+            let far = ctx.colour(layer, [c[0], c[1], c[2]]);
+            let code = MarkCode::of(&look.dress, look.class, look.surface, &look.condition);
+            for &i in t {
+                let q = mesh.vertices[i as usize];
+                let uv = frame.uv(*arm, [q[0], q[2]]);
+                let w = frame.weight_in(*arm, [q[0], q[2]]) as f32;
+                m.indices.push(m.positions.len() as u32);
+                vertex(
+                    m,
+                    v3(q) + lift,
+                    far,
+                    p.arms[*arm].half as f32,
+                    [uv[0] as f32, uv[1] as f32],
+                    [
+                        code_b(layer, Kind::Surface, code.plain_extra_code())
+                            - crate::road_mesh::WEAR_FADE_CODE * (1.0 - w),
+                        0.0,
+                    ],
+                );
+            }
         }
     }
     // The outline between the mouths.

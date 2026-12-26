@@ -642,6 +642,16 @@ pub fn far_road_mesh(
     narrowed: &[Option<ocw_world::junction::Shaped>],
     ctx: &RoadContext<'_>,
 ) -> MeshArrays {
+    far_road_mesh_owned(strips, narrowed, ctx).0
+}
+
+/// [`far_road_mesh`] and each triangle's strip.
+pub fn far_road_mesh_owned(
+    strips: &[RoadStrip],
+    narrowed: &[Option<ocw_world::junction::Shaped>],
+    ctx: &RoadContext<'_>,
+) -> (MeshArrays, Vec<u32>) {
+    let mut own: Vec<u32> = Vec::new();
     let mut m = MeshArrays::default();
     let lift = Vec3::Y * (crate::ROAD_SURFACE_LIFT_M + FAR_ROAD_LIFT_M);
     for (si, s) in strips.iter().enumerate() {
@@ -696,9 +706,10 @@ pub fn far_road_mesh(
                 base + 2 * i + 3,
             );
             m.indices.extend([l0, r0, l1, r0, r1, l1]);
+            own.extend([si as u32; 2]);
         }
     }
-    m
+    (m, own)
 }
 
 /// Quads between two vertex rows of `n` vertices each, starting at `a` and

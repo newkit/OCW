@@ -301,6 +301,36 @@ since = "W2c"
 note = "picture (1), R3"
 
 [[case]]
+name = "Straubenhardt: the end of a track no half disc on the other track"
+world = "blackforest-north"
+lat = 48.87615
+lon = 8.40607
+radius_m = 40.0
+class = "road_overlap"
+max_count = 0
+note = "R3, one surface for every way (2026-12-26); shots 1-half-disc-2451-* in scripts/two-pass/shots/one-road-surface.txt"
+
+[[case]]
+name = "Straubenhardt: a gravel track meets a tarmac one, one surface"
+world = "blackforest-north"
+lat = 48.87628
+lon = 8.40270
+radius_m = 40.0
+class = "road_overlap"
+max_count = 0
+note = "R3, one surface for every way (2026-12-26); shots 4-track-2204-*"
+
+[[case]]
+name = "Straubenhardt: two tracks at a road by the water, one surface"
+world = "blackforest-north"
+lat = 48.88026
+lon = 8.40751
+radius_m = 40.0
+class = "road_overlap"
+max_count = 0
+note = "R3, one surface for every way (2026-12-26); shots 2-tracks-2565-*"
+
+[[case]]
 name = "Ada-Landstrasse at 6.00 E: continuous across the UTM-zone border"
 world = "grid-west"
 lat = 47.4994

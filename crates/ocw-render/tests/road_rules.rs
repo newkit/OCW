@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use ocw_render::road_rules::{RuleReport, measure_package};
+use bevy::math::Vec2;
+use ocw_render::junction_mesh::PackageJunctions;
+use ocw_render::road_mesh::Kind;
+use ocw_render::road_rules::{RuleReport, measure_package, tile_roads};
 use ocw_world::graph::RoadClass;
 use ocw_world::obstacles::{LineObstacle, ObstacleKind, Obstacles, TileObstacles};
 use ocw_world::package::{RoadStrip, Tile, TileKey};
@@ -111,14 +114,15 @@ fn strips_lying_on_each_other_overlap() {
     }
     let r = measure_package(&package((47.0, 9.0), vec![main_road(), b]), None, &[]);
     assert!(count(&r, "road.overlap") >= 1, "{:?}", r.counts());
-    // About 400 m × (4 m − margins) once (the pair counted from one side).
+    // About 400 m × 4 m and what of the two verges lies on the other road,
+    // once.
     let area: f32 = r
         .findings
         .iter()
         .filter(|f| f.key == "road.overlap")
         .map(|f| f.value)
         .sum();
-    assert!((1200.0..1700.0).contains(&area), "{area}");
+    assert!((1500.0..2400.0).contains(&area), "{area}");
     assert!(
         count(&r, "marking.on_foreign_road") >= 1,
         "{:?}",
@@ -560,7 +564,8 @@ fn side_by_side(gap: f64, dh: f64) -> WorldPackage {
 fn roads_side_by_side_become_one_surface() {
     for gap in [0.6, 0.0, -1.0] {
         let r = measure_package(&side_by_side(gap, 0.0), None, &[]);
-        assert_eq!(count(&r, "road.sliver"), 0, "{gap}: {:?}", r.findings);
+        // (Only the corners between the round ends of the two roads.)
+        assert!(area(&r, "road.sliver") < 1.0, "{gap}: {:?}", r.findings);
         assert_eq!(count(&r, "road.overlap"), 0, "{gap}: {:?}", r.findings);
     }
     // 1.5 m apart: a verge of its own, left.
@@ -569,4 +574,254 @@ fn roads_side_by_side_become_one_surface() {
     // At different heights: not paved together.
     let r = measure_package(&side_by_side(0.6, 0.5), None, &[]);
     assert_eq!(count(&r, "road.sliver"), 1, "{:?}", r.findings);
+}
+
+fn area(r: &RuleReport, key: &str) -> f32 {
+    r.findings
+        .iter()
+        .filter(|f| f.key == key)
+        .map(|f| f.value)
+        .sum()
+}
+
+/// I18 (v-next) on ways lying on each other as loose strips, which nothing
+/// makes one surface: each case of 2026-12-26 is found with its area – a
+/// track along a road, one way mapped twice, two roads crossing without a
+/// surface –, a bridge over the road is no finding, and two carriageways
+/// less than a way's headroom apart are the listed class.
+#[test]
+fn every_way_on_a_way_is_found() {
+    let main = || {
+        strip(
+            vec![[100.0, 0.0, 500.0], [500.0, 0.0, 500.0]],
+            6.0,
+            RoadClass::Residential,
+        )
+    };
+    let on = |points: Vec<[f32; 3]>, w: f32| {
+        let pkg = package(
+            (47.0, 9.0),
+            vec![main(), strip(points, w, RoadClass::Track)],
+        );
+        let r = measure_package(&pkg, None, &[]);
+        (area(&r, "road.overlap"), area(&r, "road.overlap.apart"))
+    };
+    let near = |got: f32, want: f32| assert!((got - want).abs() < 0.12 * want, "{got} for {want}");
+    // Half on the road, 200 m long, with a verge on that side.
+    let (a, apart) = on(vec![[200.0, 0.03, 503.0], [400.0, 0.03, 503.0]], 3.0);
+    assert!((300.0..520.0).contains(&a), "{a}");
+    assert_eq!(apart, 0.0);
+    // The same way twice, exactly on itself.
+    near(
+        on(vec![[100.0, 0.0, 500.0], [500.0, 0.0, 500.0]], 6.0).0,
+        2400.0,
+    );
+    // Flat across it.
+    let a = on(vec![[300.0, 0.0, 450.0], [300.0, 0.0, 550.0]], 3.0).0;
+    assert!((18.0..40.0).contains(&a), "{a}");
+    // Over it on a bridge.
+    assert_eq!(
+        on(vec![[300.0, 5.0, 450.0], [300.0, 5.0, 550.0]], 3.0),
+        (0.0, 0.0)
+    );
+    // Over it without room for anything: listed.
+    let (a, apart) = on(vec![[300.0, 0.8, 450.0], [300.0, 0.8, 550.0]], 3.0);
+    // (Its verges come down to the road's height beside it.)
+    assert!(a < apart, "{a}");
+    near(apart, 18.0);
+}
+
+/// The networks of 2026-12-26 with their road graph, as both apps draw
+/// them: (name, graph).
+fn ways_on_ways() -> Vec<(&'static str, ocw_world::graph::RoadGraph)> {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let road = |v: &[[f64; 2]], a, b, class, w, h: f64| {
+        Road::straight(v, a, b, class, w, move |s| 0.02 * s + h)
+    };
+    let (res, track) = (RoadClass::Residential, RoadClass::Track);
+    let v = [[-100.0, 0.0], [100.0, 0.0]];
+    let along = [v[0], v[1], [-100.0, 2.0], [100.0, 2.0]];
+    let cross = [v[0], v[1], [10.0, -60.0], [10.0, 60.0]];
+    let slant = [v[0], v[1], [-100.0, -12.0], [100.0, 12.0]];
+    let level =
+        |v: &[[f64; 2]], a, b, class, w, h: f64| Road::straight(v, a, b, class, w, move |_| h);
+    vec![
+        (
+            "a track along a road",
+            graph(
+                &along,
+                vec![
+                    road(&along, 0, 1, res, 6.0, 0.0),
+                    road(&along, 2, 3, track, 3.0, 0.08),
+                ],
+            ),
+        ),
+        (
+            "one way twice",
+            graph(
+                &[v[0], v[1], v[0], v[1]],
+                vec![
+                    road(&[v[0], v[1], v[0], v[1]], 0, 1, track, 3.0, 0.0),
+                    road(&[v[0], v[1], v[0], v[1]], 2, 3, track, 3.0, 0.0),
+                ],
+            ),
+        ),
+        (
+            "a crossing without a surface",
+            graph(
+                &cross,
+                vec![
+                    level(&cross, 0, 1, res, 6.0, 0.0),
+                    level(&cross, 2, 3, track, 3.0, 0.1),
+                ],
+            ),
+        ),
+        (
+            "a flat crossing",
+            graph(
+                &slant,
+                vec![
+                    level(&slant, 0, 1, res, 5.0, 0.0),
+                    level(&slant, 2, 3, track, 3.0, -0.06),
+                ],
+            ),
+        ),
+    ]
+}
+
+/// R3 (v-next) at the drawn tile and under the rider's wheels: wherever a
+/// way of these networks goes there is exactly one carriageway, no
+/// `road.overlap`, no hole where the smaller way was cut back, and the
+/// height the server and the prediction ride – along both ways, on the
+/// middle and beside it – is the height of that surface.
+#[test]
+fn there_is_one_surface_and_every_way_rides_it() {
+    use ocw_world::RoadNetwork;
+    for (name, g) in ways_on_ways() {
+        let pkg = graph_package(g, true);
+        let r = measure_package(&pkg, None, &[]);
+        assert_eq!(count(&r, "road.overlap"), 0, "{name}: {:?}", r.findings);
+        assert_eq!(count(&r, "road.end_step"), 0, "{name}: {:?}", r.findings);
+        let pj = PackageJunctions::new(&pkg);
+        let key = TileKey { x: 0, z: 0 };
+        let drawn = tile_roads(&pkg, pj.as_ref(), key);
+        let net =
+            RoadNetwork::new(pkg.graph.clone().expect("a graph")).with_package_junctions(&pkg);
+        let mut worst = (0.0f64, String::new());
+        for (ei, e) in net.graph().edges.iter().enumerate() {
+            let (a, b) = (e.points[0], e.points[1]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+            for k in 4..(2.0 * len) as usize - 4 {
+                let s = 0.5 * k as f64;
+                for side in [0.0, -0.35, 0.35] {
+                    let o = side * e.width_m;
+                    let p = [a[0] + u[0] * s - u[1] * o, a[1] + u[1] * s + u[0] * o];
+                    let mut hits = Vec::new();
+                    // (Two edges may leave a centimetre of verge between
+                    // them.)
+                    for dz in [0.0, 0.03, -0.03] {
+                        let q = Vec2::new(p[0] as f32, p[1] as f32 + dz);
+                        if hits.is_empty() {
+                            drawn.index.each_at(q, |t, h| {
+                                if t.kind == Kind::Surface as u8 {
+                                    hits.push(f64::from(h - ocw_render::ROAD_SURFACE_LIFT_M));
+                                }
+                            });
+                        }
+                    }
+                    // One surface (on a shared edge the same height twice).
+                    let (lo, hi) = hits
+                        .iter()
+                        .fold((f64::MAX, f64::MIN), |m, h| (m.0.min(*h), m.1.max(*h)));
+                    assert!(!hits.is_empty(), "{name}: hole on {ei} at {s} {side}");
+                    assert!(hi - lo < 2e-3, "{name}: {ei} at {s} {side}: {hits:?}");
+                    // Close to the bigger way's edge the ridden height
+                    // leads evenly over what is drawn as an edge.
+                    let near = (net.graph().edges.iter().enumerate())
+                        .filter(|(o, _)| *o != ei)
+                        .any(|(o, x)| {
+                            let d = net.geometry(o).nearest_s(p).1 - 0.5 * x.width_m;
+                            (-0.05..3.0).contains(&d)
+                        });
+                    let off = (net.surface_height(ei, s, p) - lo).abs();
+                    assert!(off < 0.11, "{name}: ridden {off} m off {ei} at {s} {side}");
+                    if !near && off > worst.0 {
+                        worst = (off, format!("{ei} at {s} {side}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.0 < 0.01,
+            "{name}: ridden {} m off {}",
+            worst.0,
+            worst.1
+        );
+    }
+}
+
+/// The far roads of the headset level (spec 14I) are one surface too: no
+/// plain strip over another one beyond the near distance.
+#[test]
+fn far_roads_are_one_surface() {
+    use ocw_render::package::tile_road_meshes;
+    use ocw_render::road_holes::tri_at;
+    for (name, g) in ways_on_ways() {
+        let pkg = graph_package(g, true);
+        let pj = PackageJunctions::new(&pkg);
+        let tile = &pkg.tiles[&TileKey { x: 0, z: 0 }];
+        let far = tile_road_meshes(&pkg, tile, &[], None, pj.as_ref()).far;
+        let tris: Vec<[bevy::math::Vec3; 3]> = (far.indices.as_chunks::<3>().0.iter())
+            .map(|t| t.map(|i| bevy::math::Vec3::from(far.positions[i as usize])))
+            .collect();
+        let (mut on, mut twice) = (0, 0);
+        for i in 0..800 {
+            for k in 0..160 {
+                let p = Vec2::new(400.13 + 0.25 * i as f32, 480.07 + 0.25 * k as f32);
+                let n = tris.iter().filter(|t| tri_at(t, p).is_some()).count();
+                on += usize::from(n > 0);
+                twice += usize::from(n > 1);
+            }
+        }
+        assert!(on > 5000, "{name}: {on}");
+        assert!(twice * 200 < on, "{name}: {twice} of {on} twice");
+    }
+}
+
+/// A road bends on the very edge between two tiles and another begins
+/// there: the tile beside it draws nothing of the bend and still leaves the
+/// ground to it (Black Forest north, 2026-12-26: 3 m² of a side road on it).
+#[test]
+fn a_bend_on_the_edge_of_two_tiles_is_one_surface() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let (res, track) = (RoadClass::Residential, RoadClass::Track);
+    // Exactly on it, and where only `f32` puts it there.
+    for x in [1000.0, 999.999_99] {
+        let v = [[990.0, 470.0], [x, 500.0], [960.0, 522.0], [1040.0, 480.0]];
+        let mut bend = Road::straight(&v, 0, 2, res, 5.0, |_| 10.0);
+        bend.points = vec![v[0], v[1], v[2]];
+        let g = graph(
+            &v,
+            vec![bend, Road::straight(&v, 1, 3, track, 5.0, |_| 10.0)],
+        );
+        let mut pkg = package((47.0, 9.0), Vec::new());
+        let mut roads: std::collections::BTreeMap<TileKey, Vec<RoadStrip>> = Default::default();
+        for ei in 0..g.edges.len() {
+            for (k, s) in ocw_world::junction::strips_of(&g, ei, 1000.0, |_, _, _| true) {
+                roads.entry(k).or_default().push(s);
+            }
+        }
+        assert_eq!(roads.len(), 2);
+        let plain = pkg.tiles.values().next().expect("a tile").clone();
+        for (k, r) in roads {
+            let mut t = plain.clone();
+            t.key = k;
+            t.roads = r;
+            pkg.tiles.insert(k, t);
+        }
+        pkg.graph = Some(std::sync::Arc::new(g));
+        let r = measure_package(&pkg, None, &[]);
+        assert_eq!(count(&r, "road.overlap"), 0, "{x}: {:?}", r.findings);
+    }
 }

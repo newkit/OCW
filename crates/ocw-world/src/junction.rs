@@ -265,6 +265,68 @@ pub(crate) fn sample_along(points: &[P2]) -> Vec<(P2, f64)> {
     out
 }
 
+/// The strips of edge `ei` in tiles of `size` metres as the world builder
+/// cuts them (`ocw_worldgen::package::road_strips`: a run of points per
+/// tile with the points before and after it), only the runs of tiles and
+/// round segments `want` asks for (its ends, its tile), each trimmed to
+/// those segments. Class, width and length are the road's; its look is
+/// the class's.
+pub fn strips_of(
+    g: &RoadGraph,
+    ei: usize,
+    size: f64,
+    want: impl Fn(P2, P2, crate::package::TileKey) -> bool,
+) -> Vec<(crate::package::TileKey, crate::package::RoadStrip)> {
+    use crate::package::TileKey;
+    let e = &g.edges[ei];
+    let pts = sample_along(&e.points);
+    let key: Vec<TileKey> = pts.iter().map(|p| TileKey::containing(p.0, size)).collect();
+    let mut cum = vec![0.0f64; pts.len()];
+    let y: Vec<f64> = pts.iter().map(|p| height(e, p.1)).collect();
+    for i in 1..pts.len() {
+        let (a, b) = (pts[i - 1].0, pts[i].0);
+        cum[i] = cum[i - 1]
+            + ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (y[i] - y[i - 1]).powi(2)).sqrt();
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < pts.len() {
+        // The tile's run i .. j, with the points before and after it.
+        let k = key[i];
+        let mut j = i;
+        while j < pts.len() && key[j] == k {
+            j += 1;
+        }
+        let (a, b) = (i.saturating_sub(1), j.min(pts.len() - 1));
+        let hit: Vec<usize> = (a..b)
+            .filter(|&n| want(pts[n].0, pts[n + 1].0, k))
+            .collect();
+        if let (Some(&f), Some(&l)) = (hit.first(), hit.last()) {
+            // One segment more at each end: the rows there turn with it.
+            let (f, l) = (f.saturating_sub(1).max(a), (l + 2).min(b));
+            let mut dress = crate::RoadDress::of_class(e.class, e.width_m as f32);
+            dress.start_m = cum[f] as f32;
+            dress.edge_m = cum[pts.len() - 1] as f32;
+            out.push((
+                k,
+                crate::package::RoadStrip {
+                    class: e.class,
+                    width_m: e.width_m as f32,
+                    points: (f..=l)
+                        .map(|n| [pts[n].0[0] as f32, y[n] as f32, pts[n].0[1] as f32])
+                        .collect(),
+                    surface: crate::RoadSurface::of_class(e.class),
+                    dress,
+                    lit: crate::RoadLit::Unknown,
+                    condition: Default::default(),
+                },
+            ));
+        }
+        i = j;
+    }
+    out
+}
+
 /// [`cumulative`] for the renderer: the horizontal lengths along points.
 pub fn cumulative_lengths(points: &[P2]) -> Vec<f64> {
     cumulative(points)
@@ -3650,6 +3712,11 @@ impl JunctionSet {
             .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)))
     }
 
+    /// The edges near the box `min` – `max` ([`plan::EdgeGrid::near`]).
+    pub fn edges_near(&self, g: &RoadGraph, min: P2, max: P2) -> Vec<usize> {
+        self.grid(g).near(min, max)
+    }
+
     /// What the end of edge `ei` other than the one `at_from` names takes
     /// of it (m from that end) by `rule` (a rule of the vertex there):
     /// its surface's mouth on the edge, its mitre's shift; `None` where it
@@ -6180,6 +6247,7 @@ pub mod place;
 pub mod placed;
 pub mod plan;
 mod plane_mesh;
+pub mod rank;
 pub mod section;
 mod sides;
 mod union;

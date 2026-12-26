@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+pub mod over;
 pub mod ring;
 
 use crate::graph::{Edge, EdgeId, RoadClass, RoadGraph, VertexId};
@@ -289,6 +290,8 @@ pub struct RoadNetwork {
     /// Tenerife's 9,000 km of roads; a ride needs a few hundred edges).
     /// Shared: a grown network ([`Self::regrown`]) keeps what was made.
     geometry: Vec<std::sync::OnceLock<std::sync::Arc<EdgeGeometry>>>,
+    /// Per edge the stretches on a bigger way's ground ([`over`]).
+    over: Vec<std::sync::OnceLock<Vec<over::Stretch>>>,
     by_id: HashMap<EdgeId, usize>,
     /// Default rule 4 on equal roads: right (right-hand traffic) or left.
     pub keep_left: bool,
@@ -451,6 +454,9 @@ impl RoadNetwork {
     pub fn new(graph: impl Into<std::sync::Arc<RoadGraph>>) -> Self {
         let graph = graph.into();
         let adjacency = graph.adjacency();
+        let over = (0..graph.edges.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
         let geometry = (0..graph.edges.len())
             .map(|_| std::sync::OnceLock::new())
             .collect();
@@ -468,6 +474,7 @@ impl RoadNetwork {
             graph,
             adjacency,
             geometry,
+            over,
             by_id,
             keep_left: false,
             package: String::new(),
@@ -926,16 +933,29 @@ impl RoadNetwork {
     /// along an edge stands on it – the riders' paths
     /// ([`crate::RidePath`]) and the road vehicles alike.
     pub fn surface_height(&self, edge: usize, s: f64, p: [f64; 2]) -> f64 {
-        self.drawn_height(edge, s, p).unwrap_or_else(|| {
-            let half = 0.5 * self.edge(edge).width_m;
-            self.geometry(edge).strip_height(half, s, p)
-        })
+        self.drawn_height(edge, s, p)
+            .unwrap_or_else(|| self.strip_height(edge, s, p))
+    }
+
+    /// The height of the edge's own profile at `p` beside `s`.
+    pub(crate) fn strip_height(&self, edge: usize, s: f64, p: [f64; 2]) -> f64 {
+        let half = 0.5 * self.edge(edge).width_m;
+        self.geometry(edge).strip_height(half, s, p)
     }
 
     /// The surface drawn at `p` beside `s` metres along edge `edge` where
     /// it is not the edge's own strip: a stored place's, the strip of the
-    /// road that carries it, a junction's; `None` on its own strip.
+    /// road that carries it, a junction's, a bigger way's on whose ground
+    /// it runs ([`over`]); `None` on its own strip.
     pub fn drawn_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
+        let own = self.own_height(edge, s, p);
+        let h = own.unwrap_or_else(|| self.strip_height(edge, s, p));
+        self.over_height(edge, s, p, h).or(own)
+    }
+
+    /// [`Self::drawn_height`] of the edge's own surfaces: its places, its
+    /// junctions, its carrier.
+    pub(crate) fn own_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
         let (g, js) = (&self.graph, &self.junctions);
         js.place_height(g, edge, s, p)
             .or_else(|| self.carrier_height(edge, s, p))

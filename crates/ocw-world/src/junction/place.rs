@@ -255,6 +255,11 @@ fn unpinch(pts: &[P2], ring: Vec<usize>) -> Vec<Vec<usize>> {
     out
 }
 
+/// Whether `p` lies inside the closed loop `ring` (package metres).
+pub fn ring_holds(ring: &[P2], p: P2) -> bool {
+    ring.len() >= 3 && inside(ring, p)
+}
+
 /// The triangles of a place's points (by index into
 /// [`StoredPlace::points`]): each outer ring with the holes and inner
 /// points inside it, by constrained triangulation; a ring that touches
@@ -767,6 +772,8 @@ pub struct Places {
     by_edge: Vec<Vec<(u32, u32)>>,
     /// The solved places' junction surfaces (JNCT patch vertex → place).
     by_surface: std::collections::HashMap<u32, u32>,
+    /// Which of two that share a road holds the ground.
+    ranks: Vec<super::rank::Rank>,
 }
 
 impl Places {
@@ -791,6 +798,10 @@ impl Places {
             drawn: (0..places.len()).map(|_| OnceLock::new()).collect(),
             by_edge,
             by_surface,
+            ranks: places
+                .iter()
+                .map(|p| super::rank::Rank::place(g, p))
+                .collect(),
         }
     }
 
@@ -849,8 +860,8 @@ impl Places {
 
     /// The place (and member) whose surface holds `p` at `s` on edge `ei`:
     /// where the runs of two places overlap (a short road between two
-    /// junctions in both), the one `s` lies deeper in – furthest from its
-    /// run's ends – then the first. The drawing takes the same.
+    /// junctions in both), the one of the bigger road ([`super::rank`]: the
+    /// drawing takes the same).
     pub fn place_on(
         &self,
         places: &[StoredPlace],
@@ -858,7 +869,7 @@ impl Places {
         s: f64,
         p: P2,
     ) -> Option<(usize, usize)> {
-        let mut best: Option<(f64, usize, usize)> = None;
+        let mut best: Option<(super::rank::Rank, usize, usize)> = None;
         for &(i, m) in self.by_edge.get(ei)? {
             let pl = &places[i as usize];
             let mb = &pl.members[m as usize];
@@ -866,15 +877,15 @@ impl Places {
             if s < s0 - 1e-6 || s > s1 + 1e-6 {
                 continue;
             }
-            let depth = (s - s0).min(s1 - s);
-            if best.is_some_and(|b| depth <= b.0) {
+            let rank = self.ranks[i as usize];
+            if best.is_some_and(|b| rank >= b.0) {
                 continue;
             }
             let Some(surf) = self.surface(places, i as usize) else {
                 continue;
             };
             if surf.height_at(p).is_some() {
-                best = Some((depth, i as usize, m as usize));
+                best = Some((rank, i as usize, m as usize));
             }
         }
         best.map(|b| (b.1, b.2))
