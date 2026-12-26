@@ -41,7 +41,8 @@
 //   "Show log", offered by itself when the page shows an error (the
 //   status's class "error": too old, no WebGPU / WebGL 2, the module did
 //   not load, a renderer failure, the ride stopped after crashes) or the
-//   loading screen stays for 45 s.
+//   loading screen stays for 45 s (that offer goes when the ride shows, an
+//   error's stays).
 // Its buttons are icons that stand in one line with the ride's top-left
 // row (☰, the eye, the console button), on from the console button and
 // drawn like it: copy (the clipboard, else the text selected for the
@@ -926,11 +927,22 @@
     save();
     if (shown) render();
   }
-  // "Show log" on an error or a stuck loading screen.
-  function offer(why) {
-    if (!document.body) { document.addEventListener("DOMContentLoaded", function () { offer(why); }); return; }
-    if (offered) return;
+  // "Show log" on an error or a stuck loading screen. `slow`: only the
+  // slow load asked for it – withdrawn once the ride shows
+  // (withdrawSlow); an error's offer stays, also over a slow one's.
+  var offeredSlow = false;
+  function offer(why, slow) {
+    if (!document.body) { document.addEventListener("DOMContentLoaded", function () { offer(why, slow); }); return; }
+    if (offered) {
+      if (offeredSlow && !slow) {
+        offeredSlow = false;
+        offered = String(why || "offered");
+        add("page", "\"Show log\" stays: " + offered);
+      }
+      return;
+    }
     offered = String(why || "offered");
+    offeredSlow = slow === true;
     add("page", "\"Show log\" offered: " + offered);
     style();
     offerBtn = el("button", "", "Show log");
@@ -939,6 +951,16 @@
     offerBtn.onclick = show;
     offerBtn.hidden = shown;
     document.body.appendChild(offerBtn);
+  }
+  // The slow load ended in a ride: the offer goes (the log stays open if
+  // it is, and reachable from the button row, the console and ?log=1).
+  function withdrawSlow() {
+    if (!offered || !offeredSlow) return;
+    add("page", "\"Show log\" withdrawn: the loading screen is gone");
+    offered = "";
+    offeredSlow = false;
+    if (offerBtn) offerBtn.remove();
+    offerBtn = null;
   }
 
   // The crash panel (spec 4C *The crash panel*): a short text the rider
@@ -1108,6 +1130,7 @@
     var status = document.getElementById("ocw-status");
     if (!status) return;
     var check = function () {
+      if (status.hidden) withdrawSlow();
       if (!status.hidden && /\berror\b/.test(status.className)) {
         offer("the page shows an error: " + status.textContent.replace(/\s+/g, " ").trim().slice(0, 200));
       }
@@ -1122,7 +1145,7 @@
     setInterval(function () {
       if (status.hidden || /\berror\b/.test(status.className)) { since = 0; return; }
       if (!since) since = now();
-      if (now() - since > 45000) offer("still loading after 45 s: " + status.textContent.replace(/\s+/g, " ").trim().slice(0, 200));
+      if (now() - since > 45000) offer("still loading after 45 s: " + status.textContent.replace(/\s+/g, " ").trim().slice(0, 200), true);
     }, 5000);
   }
   var wanted = false;

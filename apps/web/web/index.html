@@ -186,6 +186,12 @@
       letter-spacing: 0.02em; text-align: center; }
     #ocw-status .ocw-load-lines { white-space: pre-wrap; max-width: 100%; }
     #ocw-status .ocw-load-time { color: #8a93a3; font-size: 13px; font-variant-numeric: tabular-nums; }
+    /* The map's own progress (blocks, tiles, megabytes): for whoever wants
+       to know, below everything else. */
+    #ocw-status .ocw-load-details { white-space: pre-wrap; max-width: 100%; color: #6b7484; font-size: 11px;
+      line-height: 1.45; overflow-wrap: anywhere; }
+    /* A phone held sideways has no room for it (the credits' line lies there). */
+    @media (max-height: 480px) { #ocw-status .ocw-load-details { display: none; } }
     #ocw-status .ocw-load-note { color: #ebcb8b; font: 14px/1.4 system-ui, sans-serif; max-width: 30em; text-align: center; }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
@@ -261,9 +267,11 @@
     #ocw-type-bar button { font: 16px system-ui, sans-serif; color: #10141a; background: #88c0d0; border: 0;
       border-radius: 6px; padding: 0 14px; min-height: 44px; min-width: 44px; cursor: pointer; }
     /* The sound's hint (B5): until the first click or key. The volumes and
-       the voice switches are the menu's Audio and Voice pages (B6). */
-    #ocw-sound-hint { position: fixed; top: calc(12px + var(--safe-top)); left: 50%; transform: translateX(-50%);
-      color: #10141a; background: #ebcb8b; border-radius: 4px; padding: 4px 10px;
+       the voice switches are the menu's Audio and Voice pages (B6). Its
+       place is the page's (soundHint): where it covers no number and no
+       button, or it does not show. */
+    #ocw-sound-hint { position: fixed; top: calc(12px + var(--safe-top)); left: calc(8px + var(--safe-left));
+      box-sizing: border-box; width: max-content; color: #10141a; background: #ebcb8b; border-radius: 4px; padding: 4px 10px;
       font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; pointer-events: none; }
     #ocw-sound-hint[hidden] { display: none; }
     /* The GPU note (B7): WebGPU failed here, the ride runs on WebGL 2. */
@@ -404,7 +412,39 @@
 </head>
 <body>
   <canvas id="ocw-canvas" tabindex="0"></canvas>
-  <div id="ocw-status" class="loading"><div class="ocw-load-head">Loading Open Cycling World …</div></div>
+  <div id="ocw-status" class="loading"><div class="ocw-load-head"></div></div>
+  <script>(() => {
+    // The place a world's address, region id or room names, for the title
+    // from the first moment ("Loading Liechtenstein", never a build's name,
+    // a version or a zone): the rule and the list of
+    // ocw_worldstore::stream::progress (place_name, PLACE_NAMES; a test
+    // compares them). "": nothing in it a person would know.
+    const PLACE_NAMES = [
+      ["liechtenstein", "Liechtenstein"],
+      ["andorra", "Andorra"],
+      ["tenerife", "Tenerife"],
+      ["bf-north", "Black Forest (north)"],
+      ["blackforest-north", "Black Forest (north)"],
+      ["black-forest-north", "Black Forest (north)"],
+      ["blackforest", "Black Forest"],
+      ["black-forest", "Black Forest"],
+    ];
+    const placeName = (spec) => {
+      const path = String(spec || "").split(/[#?]/)[0].replace(/^[^/]*:\/\/[^/]*/, "");
+      for (const part of path.split("/").reverse()) {
+        const id = part.split("@")[0].toLowerCase();
+        const hit = PLACE_NAMES.find(([k]) => id === k || id.startsWith(k + "-"));
+        if (hit) return hit[1];
+      }
+      return "";
+    };
+    window.ocwPlaceName = placeName;
+    const asked = new URLSearchParams(location.search);
+    // The app's title until the map says its own name (WorldOptions::place).
+    window.ocwPlace = placeName(asked.get("world")) || placeName(asked.get("room"));
+    document.querySelector("#ocw-status .ocw-load-head").textContent =
+      window.ocwPlace ? "Loading " + window.ocwPlace : "Loading Open Cycling World …";
+  })();</script>
   <section id="ocw-devices" hidden aria-label="Devices">
     <header><span>Devices</span><button id="ocw-devices-hide" title="Hide">×</button></header>
     <div class="add">
@@ -833,6 +873,39 @@
         tip.style.top = `${Math.round(y)}px`;
       };
       addEventListener("resize", () => setTimeout(placeTip, 100));
+      // The first free place for a small note `el` of the page: from the
+      // top in the middle of the upper half, else anywhere from the top, in
+      // the middle or at an edge; 6 px clear of every box of the app and
+      // the page – the numbers, the navi, the junction picker, the
+      // buttons. false: there is none, or the ride's menu is open (`el`
+      // stays where it is).
+      const placeNote = (el) => {
+        let menu = {};
+        try { menu = JSON.parse((window.ocw && window.ocw.menu && window.ocw.menu()) || "{}"); } catch (e) { menu = {}; }
+        if (menu.open) return false;
+        const {hud, boxes} = tipBoxes();
+        for (const k of ["junction_fan", "voice_panel", "voice_box", "credit", "devices_slot"]) if (hud[k]) boxes.push(hud[k]);
+        for (const q of ["#ocw-log .bar", "#ocw-log .box", "#ocw-log-offer", "#ocw-gpu-note", "#ocw-screen-tip",
+          "#ocw-back", "#ocw-type-bar", "#ocw-crash"]) {
+          const r = document.querySelector(q) && document.querySelector(q).getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) boxes.push([r.left, r.top, r.width, r.height]);
+        }
+        const W = innerWidth, H = innerHeight, gap = 6;
+        const left = insets.left + 8, right = W - insets.right - 8, bottom = H - insets.bottom - 8;
+        el.style.maxWidth = `${Math.max(0, right - left)}px`;
+        const {width: w, height: h} = el.getBoundingClientRect();
+        const middle = (left + right - w) / 2;
+        for (const [xs, low] of [[[middle], Math.min(bottom, H / 2)], [[middle, left, right - w], bottom]]) {
+          for (let y = insets.top + 12; y + h <= low; y += 4) {
+            const x = xs.find((x) => !boxes.some((b) => hits([x - gap, y - gap, w + 2 * gap, h + 2 * gap], b)));
+            if (x === undefined) continue;
+            el.style.left = `${Math.round(x)}px`;
+            el.style.top = `${Math.round(y)}px`;
+            return true;
+          }
+        }
+        return false;
+      };
       const hideTip = () => { if (!tip.hidden && tipKind === "turn") mark("ocw.tip.turn"); tip.hidden = true; tipKind = ""; };
       const touchFirst = () => !!(window.matchMedia && matchMedia("(pointer: coarse)").matches) && navigator.maxTouchPoints > 0;
       const portrait = () => innerHeight > innerWidth;
@@ -1046,6 +1119,7 @@
           setInterval(tips, 500);
         },
         overlay,
+        placeNote,
         state() {
           return JSON.stringify({riding, insets, fullscreen: !!fsElement(), fullscreen_api: fsSupported,
             standalone: standalone(), wake_lock: lockState, wake_lock_error: lockError,
@@ -1076,7 +1150,10 @@
       + `<div class="ocw-load-time">${loadingElapsed(Math.max(0, Math.floor(pageS)))}</div>`
       + (pageS >= STILL_WORKING_S ? `<div class="ocw-load-note">${loadingEsc(STILL_WORKING_NOTE)}</div>` : "");
     window.ocwLoadingHtml = loadingHtml;
-    let pageLoading = {heading: "Loading Open Cycling World …", lines: []};
+    // The place's name for the title and the app: window.ocwPlaceName, ocwPlace
+    // (the script beside the heading, before anything is drawn).
+    const placeName = window.ocwPlaceName;
+    let pageLoading = {heading: window.ocwPlace ? "Loading " + window.ocwPlace : "Loading Open Cycling World …", lines: []};
     const showLoading = (lines, heading) => {
       if (status.dataset.owner) return;
       pageLoading = {heading: heading || pageLoading.heading, lines};
@@ -1364,6 +1441,9 @@
           text = await r.text();
         }
         const info = JSON.parse(text);
+        // (A server's region is not always the room's or the address's name.)
+        window.ocwPlace = placeName(info.world) || placeName(info.world_grid_version) || window.ocwPlace;
+        if (window.ocwPlace) showLoading(pageLoading.lines, "Loading " + window.ocwPlace);
         const hashes = (info.cert_hashes || []).filter((h) => /^[0-9a-f]{64}$/.test(h));
         if (!/^https:\/\/[^/?#]+$/.test(info.webtransport || "") || !hashes.length) throw new Error("no WebTransport address in the join info");
         const p = new URLSearchParams(location.search);
@@ -2096,11 +2176,30 @@
           + (touchFirst ? "touch the top of the screen for faster, the bottom for slower" : "↑ / ↓")
           + "). Trainers connect in Chrome or Edge.";
       }
-      // A touch-first phone or tablet without Web Bluetooth (iOS: Safari
-      // and every browser there) can connect nothing: the panel starts
-      // collapsed to its button, so it does not cover the ride (spec 3.2
-      // *Phone layout*); a tap opens it.
-      if (!hasBt && touchFirst) toggle(false); else { panel.hidden = false; place(); }
+      // The panel starts folded into its button in every browser, so it
+      // does not cover the first view of the ride (spec 3.2 *Calm first
+      // screen*); a click opens it. Where a trainer can be connected the
+      // button says so until one is.
+      panel.hidden = true;
+      place();
+      const noDevice = hasBt ? "Devices: connect a trainer" : "Devices";
+      // It opens by itself once where the rider has to act: a device this
+      // browser knows did not come back within ACT_S of the ride's first
+      // picture (switched off, or the browser wants its chooser again) –
+      // not after the rider opened or closed it.
+      const ACT_S = 8;
+      let rideShows = null;
+      let touched = false;
+      for (const b of [show, document.getElementById("ocw-devices-hide")]) b.addEventListener("click", () => { touched = true; });
+      const mustAct = (j) => {
+        if (!document.getElementById("ocw-status").hidden) { rideShows = null; return false; }
+        if (rideShows === null) rideShows = performance.now();
+        if (touched || performance.now() - rideShows < ACT_S * 1000) return false;
+        touched = true;
+        // (A strap that shall not reconnect at the start waits for nobody.)
+        const wanted = j.remembered.filter((r) => j.hr_reconnect || r.id !== j.hr_paired);
+        return wanted.length > 0 && !j.devices.some((d) => d.state === "connected");
+      };
       const render = () => {
         // The in-game menu (B6) has the screen: the panel steps aside.
         let menu;
@@ -2114,7 +2213,13 @@
         try { map = JSON.parse(window.ocw.hudMap ? window.ocw.hudMap() || "{}" : "{}"); } catch (e) { map = {}; }
         const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
         if (panel.style.bottom !== above) panel.style.bottom = above;
-        if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
+        if (!(row && row.devices) && !show.hidden) {
+          // (In a low window there is no room above the map: beside it.)
+          const beside = above && map.rect[1] < show.getBoundingClientRect().height + 16;
+          const at = beside ? ["", `${Math.round(window.innerWidth - map.rect[0] + 8)}px`] : [above, ""];
+          if (show.style.bottom !== at[0]) show.style.bottom = at[0];
+          if (show.style.right !== at[1]) show.style.right = at[1];
+        }
         // The voice status panel (spec 7.1.13) has the right edge under
         // the HUD's top-right lines. The first time the open panel would
         // meet it, the panel collapses to its button (as when a device
@@ -2140,6 +2245,7 @@
         let j;
         try { j = JSON.parse(window.ocw.devices() || "null"); } catch (e) { j = null; }
         if (!j) return;
+        if (panel.hidden && mustAct(j)) toggle(true);
         const on = j.devices.filter((d) => d.state === "connected");
         if (on.length > connected) collapseAt = performance.now() + 2000;
         connected = on.length;
@@ -2149,7 +2255,7 @@
         }
         // The button says what is connected: "Devices ● KICKR 250 W".
         const first = on[0];
-        const label = !first ? "Devices"
+        const label = !first ? noDevice
           : `Devices ● ${first.name}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
             : first.heart_rate_bpm != null ? ` ${Math.round(first.heart_rate_bpm)} bpm` : ""}`
             + (on.length > 1 ? ` +${on.length - 1}` : "");
@@ -2182,12 +2288,17 @@
     // volumes and the voice are the menu's pages since B6.
     function soundHint() {
       const hint = document.getElementById("ocw-sound-hint");
-      setInterval(() => {
+      const step = () => {
         let a;
         try { a = JSON.parse(window.ocw.audio() || "null"); } catch (e) { a = null; }
-        hint.hidden = !(a && a.hint);
         hint.textContent = a && a.hint ? "▶ " + a.hint : "";
-      }, 500);
+        hint.hidden = !hint.textContent;
+        // Never over a number or a button: where there is no room, no hint
+        // (the first click or key starts the sound all the same).
+        if (!hint.hidden && !window.ocwScreen.placeNote(hint)) hint.hidden = true;
+      };
+      setInterval(step, 250);
+      addEventListener("resize", () => setTimeout(step, 100));
     }
   </script>
 </body>

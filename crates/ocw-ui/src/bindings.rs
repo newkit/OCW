@@ -564,6 +564,7 @@ fn refresh(
         // in effect (spec 3.2.5).
         let h = b.hud_lines();
         *hud = ocw_render::hud::RideKeys {
+            short: h.short,
             route: h.route,
             free: h.free,
             plain: h.plain,
@@ -1022,8 +1023,8 @@ mod tests {
         let h = Bindings::default().hud_lines();
         let d = ocw_render::hud::RideKeys::default();
         assert_eq!(
-            (h.route, h.free, h.plain, h.junction, h.pad),
-            (d.route, d.free, d.plain, d.junction, d.pad)
+            (h.short, h.route, h.free, h.plain, h.junction, h.pad),
+            (d.short, d.route, d.free, d.plain, d.junction, d.pad)
         );
         let mut app = app();
         run(&mut app, "bind exit_left F5");

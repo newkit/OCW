@@ -968,6 +968,7 @@ impl Bindings {
         );
         let exits = format!("{} {}: exit", k(Action::ExitLeft), k(Action::ExitRight));
         HudKeys {
+            short: format!("{base} | F1: all keys"),
             route: format!(
                 "{base}, {exits} (another than the route's leaves it), {}: rejoin the route, {}: U-turn, {}: autodrive",
                 k(Action::Rejoin),
@@ -1017,6 +1018,8 @@ impl Bindings {
 /// The HUD's key lines ([`Bindings::hud_lines`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HudKeys {
+    /// The one line of a ride's first seconds: faster, stop, steer, F1.
+    pub short: String,
     pub route: String,
     pub free: String,
     pub plain: String,
