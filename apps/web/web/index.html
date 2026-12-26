@@ -107,6 +107,11 @@
     and shows Enter VR when the browser has immersive VR (a headset's
     browser; HTTPS or localhost), else a note; xrscale=, xrfoveation= set
     the layer, xrcopy=fbo tests the copy into a framebuffer of our own.
+    The start page's box "VR" (10G) opens the rides that way: config.json's
+    "vr" names the folder of the page with that build – "xr/" on the
+    published site (web-preview-site.py), "./" beside this page (`make
+    web-xr`), no key: none, the box is disabled. The VR page's own
+    config.json has "home" (the normal ride page) and "voice_sdk".
   -->
   <style>
     /* Headings (spec 3.2.7 *Brand font*): the brand font Gobold Uplow when
@@ -354,6 +359,14 @@
     #ocw-start .opts { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; color: #c3cbd8; margin-top: 12px; }
     #ocw-start .opts input { accent-color: #88c0d0; width: 22px; height: 22px; margin: 0; flex: none; }
     #ocw-start .opts label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+    #ocw-start .opts label.off { cursor: not-allowed; }
+    #ocw-start .opts label.off span { opacity: 0.6; }
+    /* The VR box: a line of its own under "Open console", its reason or
+       what it changes below the text. */
+    #ocw-start .opts .vr { flex: 1 0 100%; }
+    #ocw-start .opts .vr[hidden] { display: none; }
+    #ocw-start-vr-note { margin: 0 0 0 32px; color: #ebcb8b; }
+    #ocw-start-vr-note[hidden] { display: none; }
     #ocw-start ul { margin: 0; padding-left: 20px; color: #c3cbd8; }
     #ocw-start .caps span { display: inline-block; margin-right: 14px; }
     #ocw-start .yes { color: #a3d9a5; } #ocw-start .no { color: #ebcb8b; }
@@ -429,9 +442,15 @@
         browser closes one, the page rides on with less detail.</p>
       <div class="rides" id="ocw-start-rides"></div>
       <div class="opts">
-        <label><input type="checkbox" id="ocw-start-webgl2"> WebGL 2 with low graphics (phones, Safari, older GPUs)</label>
+        <label><input type="checkbox" id="ocw-start-webgl2"> <span>WebGL 2 with low graphics (phones, Safari, older GPUs)</span></label>
         <label><input type="checkbox" id="ocw-start-console"> Open console (the log panel from the first moment of the ride, to read a crash's last lines)</label>
+        <div class="vr" id="ocw-start-vr-row">
+          <label><input type="checkbox" id="ocw-start-vr" aria-describedby="ocw-start-vr-note" disabled> <span>VR (the ride opens in the VR version, with an <i>Enter VR</i> button: for the Meta Quest's browser, or Chrome / Edge on a PC with a VR headset)</span></label>
+          <p id="ocw-start-vr-note" role="status" hidden></p>
+        </div>
       </div>
+      <p class="soon" id="ocw-start-vr-site" hidden>This is the VR version of the page: every ride here opens with
+        <i>Enter VR</i>. <a id="ocw-start-vr-home">The normal ride page</a></p>
       <h2>Riding</h2>
       <ul>
         <li><b>Virtual power:</b> ↑ more power, ↓ brake; A autodrive, ← / → your line or lean. Free ride: Delete / Page Down (or Q / E) the junction's exit to the left / right.</li>
@@ -1148,7 +1167,7 @@
           status.hidden = false;
           pageOwns(); status.className = "error";
           status.innerHTML = "<div>The graphics were taken away again (" + gpuContext.why.replace(/[&<>"]/g, "")
-            + ").<br><a href=\"\" onclick=\"location.reload(); return false\">Load the ride again</a> · <a href=\"./\">Rides</a></div>";
+            + ").<br><a href=\"\" onclick=\"location.reload(); return false\">Load the ride again</a> · <a href=\"" + ridesHref() + "\">Rides</a></div>";
         }
       };
       reloadWhenVisible();
@@ -1174,9 +1193,10 @@
     // WebXR is not shipped on the Quest 1). The VR preview site (/xr/:
     // config.json's build ends in "WebXR", scripts/web-preview-site.py)
     // has no other build, so it always takes it, with or without xr=1.
-    const xrAsked = ["1", "true", "on"].includes(new URLSearchParams(location.search).get("xr") || "");
+    // (`options`: also the query of before a sign-in.)
+    const xrAsked = () => ["1", "true", "on"].includes(options.get("xr") || "");
     const xrSite = () => /(^|· )WebXR$/.test(String(config.build || ""));
-    const chooseGpu = async () => xrAsked || xrSite()
+    const chooseGpu = async () => xrAsked() || xrSite()
       ? (hasWebgl2() ? {api: "webgl2", reason: xrSite() ? "the WebXR build (the VR site)" : "the WebXR build (xr=1)",
           forced: true, xr: true}
         : {api: null, reason: "no WebGL 2 for the WebXR build"})
@@ -1222,6 +1242,15 @@
         });
     }
     const preview = config.channel === "preview";
+    // The folder of the page with the WebXR build: "xr/", "./" (this page)
+    // or "" (this site has none). Only what the build wrote, never a guess.
+    const vrPage = typeof config.vr === "string" && /^(\.\/|[a-z0-9-]+\/)$/.test(config.vr) ? config.vr : "";
+    const START_VR_KEY = "ocw.start.vr";
+    const startVr = () => { try { return !!pageStorage && pageStorage.getItem(START_VR_KEY) === "1"; } catch (e) { return false; } };
+    // Where "Rides" leads: on the VR page, back to the normal ride page
+    // for a rider who came through its VR box, else this page's own rides.
+    const home = config.home === "../" ? config.home : "";
+    const ridesHref = () => home && startVr() ? home : "./";
     let query = new URLSearchParams(location.search);
     // The public server's join info (spec 11.5): config.server names it;
     // a page whose config names no server (no `server` key, e.g. without
@@ -1262,6 +1291,9 @@
     window.ocwSimd = ocwGpuChoice.simd(typeof WebAssembly !== "undefined" ? WebAssembly : null);
     if (!window.ocwSimd) {
       tooOld();
+    } else if (xrAsked() && riding && !pendingQuery && !xrSite() && vrPage && vrPage !== "./") {
+      // ?xr=1 on a site whose WebXR build has a page of its own.
+      location.replace(vrPage + location.search);
     } else if (preview && !riding && Array.isArray(config.start) && config.start.length) {
       // The preview's start page: nothing big is fetched until a ride is chosen.
       startPage();
@@ -1273,7 +1305,9 @@
       // fetches or parses its 500 kB (the iPhone's start, 2026-11-27).
       const bisectOn = (k) => { const v = query.get(k); return v !== null && !/^(0|off|false|no)$/.test(v); };
       const noVoice = query.has("novoice") ? bisectOn("novoice") : query.get("ios") === "safe";
-      window.ocwVoiceSdk = config.voice !== "" && !noVoice ? "livekit-client.umd.js" : "";
+      // (The VR page shares the site's copy: config.json's voice_sdk.)
+      const sdk = config.voice_sdk === "../livekit-client.umd.js" ? config.voice_sdk : "livekit-client.umd.js";
+      window.ocwVoiceSdk = config.voice !== "" && !noVoice ? sdk : "";
       if (noVoice) console.log("ocw-web: voice off for this visit (novoice / ios=safe): LiveKit's SDK is not loaded");
       await ride();
     }
@@ -1417,10 +1451,10 @@
         const a = document.createElement("a");
         a.textContent = k.label;
         if (k.url === "#cancel") {
-          a.href = "./";
+          a.href = ridesHref();
           a.onclick = (ev) => { ev.preventDefault(); if (onCancel) onCancel(); };
         } else if (k.url === "" || k.url === "./") {
-          a.href = k.url;
+          a.href = k.url && ridesHref();
         } else {
           try { a.href = new URL(k.url, joinInfo).href; } catch (e) { continue; }
           a.target = "_blank"; a.rel = "noopener";
@@ -1541,7 +1575,13 @@
       const consoleBox = document.getElementById("ocw-start-console");
       const CONSOLE_KEY = "ocw.start.console";
       try { consoleBox.checked = !!pageStorage && pageStorage.getItem(CONSOLE_KEY) === "1"; } catch (e) { consoleBox.checked = false; }
-      const href = (q) => "?" + q + choice.query(webgl2.checked) + keep + (consoleBox.checked ? "&log=1" : "");
+      // "VR" (10G, 14I): the rides open on the page with the WebXR build.
+      // That build is WebGL 2 and picks the headset's graphics itself, so
+      // the WebGL 2 box rests meanwhile and adds nothing.
+      const vrBox = document.getElementById("ocw-start-vr");
+      const href = (q) => vrBox.checked
+        ? (vrPage === "./" ? "" : vrPage) + "?" + q + "&xr=1" + keep + (consoleBox.checked ? "&log=1" : "")
+        : "?" + q + choice.query(webgl2.checked) + keep + (consoleBox.checked ? "&log=1" : "");
       const render = () => {
         box.innerHTML = config.start.map((r) =>
           `<a class="ride" href="${esc(href(r.query))}"><b>${esc(r.title)}</b><span>${esc(r.text || "")}</span>${r.size ? `<span class="size">${esc(r.size)}</span>` : ""}</a>`).join("");
@@ -1551,7 +1591,57 @@
         try { if (pageStorage) { if (consoleBox.checked) pageStorage.setItem(CONSOLE_KEY, "1"); else pageStorage.removeItem(CONSOLE_KEY); } } catch (e) { /* none */ }
         render();
       };
-      render();
+      const vrNote = document.getElementById("ocw-start-vr-note");
+      // `why`: the reason the box cannot be ticked ("": it can). A tick of
+      // before is kept in the storage and comes back with the headset.
+      const setVr = (why) => {
+        vrBox.disabled = !!why;
+        vrBox.checked = !why && startVr();
+        drawVr(why);
+      };
+      const drawVr = (why) => {
+        vrBox.closest("label").classList.toggle("off", vrBox.disabled);
+        webgl2.disabled = vrBox.checked;
+        webgl2.closest("label").classList.toggle("off", webgl2.disabled);
+        vrNote.textContent = why || (vrBox.checked
+          ? "The VR version always draws with WebGL 2 and picks the graphics for the headset: the WebGL 2 box above has no effect." : "");
+        vrNote.hidden = !vrNote.textContent;
+        render();
+      };
+      vrBox.onchange = () => {
+        try { if (pageStorage) { if (vrBox.checked) pageStorage.setItem(START_VR_KEY, "1"); else pageStorage.removeItem(START_VR_KEY); } } catch (e) { /* none */ }
+        drawVr("");
+      };
+      const xr = navigator.xr;
+      let asked = 0;
+      const askVr = async () => {
+        const n = ++asked;
+        let ok = false;
+        try { ok = await xr.isSessionSupported("immersive-vr"); } catch (e) { console.log("ocw-web: VR box: " + e); }
+        if (n === asked) setVr(ok ? "" : "Not available: this browser finds no VR headset.");
+      };
+      if (xrSite()) {
+        // The VR page itself: every ride is a VR ride, no box.
+        document.getElementById("ocw-start-vr-row").hidden = true;
+        if (home) {
+          document.getElementById("ocw-start-vr-home").href = home;
+          document.getElementById("ocw-start-vr-site").hidden = false;
+        }
+        render();
+      } else if (!vrPage) {
+        setVr("Not available: this site has no VR version.");
+      } else if (!window.isSecureContext) {
+        setVr("Not available: VR in the browser needs an https:// address.");
+      } else if (!xr || !xr.isSessionSupported) {
+        setVr("Not available: this browser has no VR (WebXR).");
+      } else if (!hasWebgl2()) {
+        setVr("Not available: this browser has no WebGL 2, which the VR version needs.");
+      } else {
+        setVr("Looking for a VR headset …");
+        askVr();
+        // A headset plugged in or switched on while the page is open.
+        if (xr.addEventListener) xr.addEventListener("devicechange", askVr);
+      }
       const caps = [
         [choice.webgpuLabel, !!navigator.gpu],
         ["WebGL 2", (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; } })()],
@@ -1577,7 +1667,7 @@
     // The preview's line in the ride (B8a): back to the rides, the credits.
     function previewBar() {
       const bar = document.getElementById("ocw-preview-bar");
-      bar.innerHTML = `<span class="lead">Browser preview · </span><a href="./">Rides</a> · <a href="credits.html">Credits</a>`
+      bar.innerHTML = `<span class="lead">Browser preview · </span><a href="${ridesHref()}">Rides</a> · <a href="credits.html">Credits</a>`
         + `<span class="osm"> · <span>© OpenStreetMap contributors</span></span>`;
       bar.querySelector(".osm").hidden = !query.has("world");
       bar.hidden = false;
@@ -1602,7 +1692,7 @@
         pageOwns(); status.className = "error";
         status.innerHTML = `<div>This ride stopped ${last.died} times, the last time with the least detail: the browser closed the page, most likely because the ride `
           + "needed more memory than this device gives a page.<br>"
-          + `<a href="${esc(location.href)}">Try again</a> · <a href="./">Rides</a> (the test routes need little memory)</div>`;
+          + `<a href="${esc(location.href)}">Try again</a> · <a href="${ridesHref()}">Rides</a> (the test routes need little memory)</div>`;
         return {go: false, died: last.died};
       }
       history.replaceState(null, "", next.href);
@@ -1748,7 +1838,7 @@
       console.error("Start failed: " + e);
       status.hidden = false;
       pageOwns(); status.className = "error";
-      status.innerHTML = `<div>Start failed: ${esc(e)}<br><a href="${esc(location.href)}" id="ocw-try-again">Try again</a> · <a href="./">Rides</a></div>`;
+      status.innerHTML = `<div>Start failed: ${esc(e)}<br><a href="${esc(location.href)}" id="ocw-try-again">Try again</a> · <a href="${ridesHref()}">Rides</a></div>`;
     }
 
     async function ride() {

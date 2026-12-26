@@ -196,13 +196,17 @@ cp crates/ocw-render/assets/fonts/Oswald-Bold.ttf "$out/fonts/"
 # The page configuration (B8a): the dev server's page keeps every option
 # (no server / voice / sign-in keys); the preview's site assembly
 # (scripts/web-preview-site.py) writes its own with the worlds and rides.
+# "vr": the WebXR build is beside the page (`make web-xr`; the start page's
+# VR box, spec 14 Phase 10 10G).
+vr=
+case " ${names[*]} " in *" ocw_web_webxr "*) vr=',\n  "vr": "./"' ;; esac
 if [ $preview = 1 ]; then
-  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n  "server": "",\n  "voice": "",\n  "signin": ""\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n  "server": "",\n  "voice": "",\n  "signin": ""'"$vr"'\n}\n' > "$out/config.json"
   # Voice with the public server (spec 11.5): the site rides together on
   # it with voice, so the preview needs LiveKit's JS SDK too (required).
   scripts/fetch-livekit-client.sh "$out"
 else
-  printf '{\n  "channel": "dev",\n  "worlds": "worlds/"\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "dev",\n  "worlds": "worlds/"'"$vr"'\n}\n' > "$out/config.json"
   # Voice (B5): LiveKit's JS SDK, pinned and hash-checked; without it the
   # page rides on, voice says "unavailable".
   scripts/fetch-livekit-client.sh "$out" ||
