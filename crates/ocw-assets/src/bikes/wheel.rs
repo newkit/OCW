@@ -210,12 +210,11 @@ struct Res {
 }
 
 fn res(level: Level, m: &Measures) -> Res {
-    let big = m.radius > 0.3;
     match level {
         Level::Close => Res {
             // A knobby tyre's outline is its blocks: the casing between
             // them is coarser, the more the deeper the tread.
-            tyre_segs: if big && !m.knobby() { 96 } else { 72 },
+            tyre_segs: if m.knobby() { 72 } else { 96 },
             tread_half: if !m.knobby() {
                 5
             } else if m.tread - m.casing >= MAX_KNOB {
@@ -224,7 +223,7 @@ fn res(level: Level, m: &Measures) -> Res {
                 4
             },
             wall: 2,
-            rim_segs: if big { 64 } else { 48 },
+            rim_segs: 64,
             shoulder: 2,
             nose: 2,
             spoke_sides: 4,
@@ -1044,34 +1043,82 @@ fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], m: &Measures, hub: Vec3, r: 
     }
 }
 
-/// The three airfoil spokes of a three-spoke wheel: lens sections, long
-/// in the wheel's plane, flaring into the hub's fairing and the rim.
-fn three_spokes(s: &mut Shape, m: &Measures, hub: Vec3, r: &Res) {
-    let (from, to) = (0.022, m.wall_foot.y + 0.004);
-    let stations: &[(f32, f32, f32)] = if r.fine {
-        // (along the spoke, half chord, half thickness)
-        &[
-            (0.0, 0.050, 0.016),
-            (0.10, 0.036, 0.013),
-            (0.30, 0.030, 0.0105),
-            (0.70, 0.031, 0.0085),
-            (0.90, 0.040, 0.0070),
-            (1.0, 0.060, 0.0052),
-        ]
+/// Half the chord of a three-spoke wheel's spoke along its length, and
+/// where its two fillets lie (m).
+const BLADE: f32 = 0.030;
+/// Two neighbouring spokes' outlines meet this far out along each spoke
+/// (on the line half-way between them, 60° from both).
+const BLADE_MEET: f32 = 0.030;
+const BLADE_ROOT: f32 = 0.076;
+/// The fillet into the rim: along the spoke and to each side.
+const BLADE_RIM: Vec2 = Vec2::new(0.050, 0.030);
+
+/// Half the chord of a three-spoke wheel's spoke `u` metres from the axle,
+/// where its fillet meets the rim at `rim`: at the hub the outlines of two
+/// spokes run into each other without a corner (each at 60° to the line
+/// between them), at the rim a quarter of an ellipse.
+fn blade_chord(u: f32, rim: f32) -> f32 {
+    // The slope that is square to the line half-way between two spokes.
+    let slope = 1.0 / 3.0f32.sqrt();
+    let root = 1.0 - (u - BLADE_MEET) / BLADE_ROOT;
+    let hub = if root <= 0.0 {
+        0.0
+    } else if u < BLADE_MEET {
+        slope * (0.5 * BLADE_ROOT + BLADE_MEET - u)
     } else {
-        &[
-            (0.0, 0.042, 0.015),
-            (0.5, 0.030, 0.0095),
-            (1.0, 0.050, 0.0052),
-        ]
+        slope * 0.5 * BLADE_ROOT * root * root
     };
-    let sides = if r.fine { 12 } else { 6 };
+    let t = ((u - rim) / BLADE_RIM.x + 1.0).clamp(0.0, 1.0);
+    BLADE + hub + BLADE_RIM.y * (1.0 - (1.0 - t * t).sqrt())
+}
+
+/// Half the thickness of that spoke.
+fn blade_thickness(u: f32, end: f32) -> f32 {
+    let t = (u / end).clamp(0.0, 1.0);
+    0.0052 + 0.0128 * (1.0 - t) * (1.0 - t) + 0.0022 * t * (1.0 - t)
+}
+
+/// The three airfoil spokes of a three-spoke wheel: lens sections, long
+/// in the wheel's plane. Each starts at the axle, so that at the hub the
+/// three run through each other and leave no gap beside its fairing, and
+/// ends inside the rim.
+fn three_spokes(s: &mut Shape, m: &Measures, hub: Vec3, r: &Res) {
+    let end = m.wall_foot.y + 0.004;
+    // Where the fillet's outer edge is inside the rim.
+    let widest = BLADE + BLADE_RIM.y;
+    let rim = ((m.rim_nose + 0.002).powi(2) - widest * widest).sqrt();
+    let foot = rim - BLADE_RIM.x;
+    let mut stations: Vec<f32> = Vec::new();
+    if r.fine {
+        stations.extend([0.0, BLADE_MEET]);
+        stations.extend([0.17, 0.36, 0.60, 1.0].map(|t| BLADE_MEET + BLADE_ROOT * t));
+        stations.push(foot);
+        // Even in the angle round the ellipse.
+        stations.extend([0.30f32, 0.56, 0.78, 0.93, 1.0].map(|t| foot + BLADE_RIM.x * t));
+    } else {
+        stations.extend([0.0, 0.075, foot]);
+    }
+    stations.push(end);
+    let at = |u: f32| {
+        // The group level's straight pieces keep near the curves.
+        if r.fine || u < rim {
+            (blade_chord(u, rim), blade_thickness(u, end))
+        } else {
+            (widest - 0.010, blade_thickness(u, end))
+        }
+    };
+    let sides = if r.fine { 16 } else { 6 };
     for k in 0..3 {
         let phi = k as f32 / 3.0 * TAU;
         let (out, across) = (dir(phi), dir(phi + PI * 0.5));
         let base = s.positions.len() as u32;
-        for (t, chord, thick) in stations {
-            let centre = hub + out * (from + (to - from) * t);
+        for u in &stations {
+            let (chord, thick) = at(*u);
+            // How both change along the spoke, for the normals.
+            let (c0, t0) = at((*u - 0.001).max(0.0));
+            let (c1, t1) = at((*u + 0.001).min(end));
+            let (dc, dt) = ((c1 - c0) / 0.002, (t1 - t0) / 0.002);
+            let centre = hub + out * *u;
             for i in 0..sides {
                 let a = i as f32 / sides as f32 * TAU;
                 // A lens: sharper at the edges than an ellipse.
@@ -1079,8 +1126,11 @@ fn three_spokes(s: &mut Shape, m: &Measures, hub: Vec3, r: &Res) {
                 let edge = c.abs().powf(0.8) * c.signum();
                 s.positions
                     .push(centre + across * (chord * edge) + Vec3::X * (thick * sn));
-                s.normals
-                    .push((across * (c * thick) + Vec3::X * (sn * chord)).normalize_or(Vec3::X));
+                let along = -(c * c * dc.clamp(-2.0, 2.0) * thick + sn * sn * dt * chord);
+                s.normals.push(
+                    (across * (c * thick) + Vec3::X * (sn * chord) + out * along)
+                        .normalize_or(Vec3::X),
+                );
             }
         }
         for j in 0..stations.len() as u32 - 1 {
@@ -1190,39 +1240,31 @@ pub(super) fn build(
         ),
         Wheel::ThreeSpoke | Wheel::Disc => {
             let cap = if kind == Wheel::Disc { 0.026 } else { 0.03 };
-            turn(
-                p.slot("rim"),
-                hub,
-                &[
-                    corner(-0.024, 0.009),
-                    corner(-0.022, cap),
-                    corner(0.022, cap),
-                    corner(0.024, 0.009),
-                ],
-                r.hub_sides,
-            );
-            turn(
-                p.slot("metal"),
-                hub,
-                &[
-                    corner(ends[0], 0.0),
-                    corner(ends[0], 0.007),
-                    corner(-0.026, 0.0095),
-                    corner(-0.022, 0.0095),
-                ],
-                r.hub_sides,
-            );
-            turn(
-                p.slot("metal"),
-                hub,
-                &[
-                    corner(0.022, 0.0095),
-                    corner(0.026, 0.0095),
-                    corner(ends[1], 0.007),
-                    corner(ends[1], 0.0),
-                ],
-                r.hub_sides,
-            );
+            // Rounded at the close level, and round.
+            let face = |s: f32| {
+                if r.fine {
+                    vec![
+                        corner(s * 0.024, 0.009),
+                        pt(s * 0.0235, cap - 0.006),
+                        pt(s * 0.0205, cap),
+                    ]
+                } else {
+                    vec![corner(s * 0.024, 0.009), corner(s * 0.022, cap)]
+                }
+            };
+            let mut fairing = face(-1.0);
+            fairing.extend(face(1.0).into_iter().rev());
+            let sides = if r.fine { 32 } else { r.hub_sides };
+            turn(p.slot("rim"), hub, &fairing, sides);
+            // The axle's ends, into the fairing.
+            let mut end = vec![corner(ends[0], 0.0), corner(ends[0], 0.007)];
+            if r.fine {
+                end.push(corner(-0.026, 0.0095));
+            }
+            end.push(corner(-0.022, 0.0095));
+            let mirrored: Vec<Pt> = end.iter().rev().map(|q| corner(-q.x, q.r)).collect();
+            turn(p.slot("metal"), hub, &end, r.hub_sides);
+            turn(p.slot("metal"), hub, &mirrored, r.hub_sides);
         }
     }
     // The "newk it" frame with other wheels: their hubs in metal, the
@@ -1431,6 +1473,50 @@ mod tests {
             assert!(radius.dot(wall).abs() < 1e-3, "{name}: {radius} {wall}");
             assert!(((m.wall_foot - c).length() - m.nose_r).abs() < 1e-5);
         }
+    }
+
+    /// The three-spoke wheel is one piece: seen along the axle nothing
+    /// shows through beside the hub's fairing, on any line between two
+    /// spokes out to where their outlines meet, and the outline of the
+    /// close level turns by less than 25° at any of its stations.
+    #[test]
+    fn the_three_spokes_are_one_piece_at_the_hub() {
+        let (d, _) = configure(ProfileId::TimeTrial, &[]);
+        assert_eq!(d.front, Wheel::ThreeSpoke);
+        let m = Measures::new(&d);
+        for level in [Level::Close, Level::Group] {
+            let mut s = Shape::default();
+            three_spokes(&mut s, &m, Vec3::ZERO, &res(level, &m));
+            for i in 0..72 {
+                for r in [0.004f32, 0.015, 0.03, 0.04, 0.05, 0.056] {
+                    let at = dir(i as f32 / 72.0 * TAU + 0.001) * r;
+                    for x in [-1.0f32, 1.0] {
+                        let hit = s.tris().any(|t| {
+                            crate::mesh::ray_triangle(at + Vec3::X * (0.1 * x), Vec3::X * -x, &t)
+                                .is_some()
+                        });
+                        assert!(hit, "{level:?}: a hole {r} m from the axle at {i}");
+                    }
+                }
+            }
+        }
+        let rim = 0.26;
+        let line: Vec<Vec2> = (0..=60)
+            .map(|i| BLADE_MEET + (rim - BLADE_RIM.x * 0.3 - BLADE_MEET) * i as f32 / 60.0)
+            .map(|u| Vec2::new(u, blade_chord(u, rim)))
+            .collect();
+        for w in line.windows(3) {
+            let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
+            assert!(
+                a.dot(b) > 0.99,
+                "a corner in the spoke's outline at {}",
+                w[1]
+            );
+        }
+        // On the line half-way between two spokes both outlines are square
+        // to it.
+        let c = blade_chord(BLADE_MEET, rim);
+        assert!((c - BLADE_MEET * 3.0f32.sqrt()).abs() < 0.001, "{c}");
     }
 
     /// The spokes run from the holes in the hub's flanges to the spoke
