@@ -1263,7 +1263,7 @@ the server's world is among the preview's worlds (the same package file).
 | Profile | `web-release`: `opt-level = "s"`, thin LTO | `web-preview-release`: the same with fat LTO and one codegen unit |
 | `wasm-opt` | `-Os` (`WEB_WASM_OPT=off`: none) | `-Oz`, always: `scripts/fetch-binaryen.sh` fetches the pinned binaryen (version_133, SHA-256-checked) into `~/.cache/ocw/tools/` when none is installed |
 | Trusted worlds | the production roots (none yet); on localhost also `trust-root`, `trust=dev`, `allow-unsigned` | only the **web preview's root** (`crates/ocw-worldstore/keys/preview-roots.json`, feature `preview` of `ocw-web`); the localhost-only options stay localhost-only |
-| `config.json` | `channel: dev`: changes nothing (`vr`: `./` after `make web-xr`) | `channel: preview`, `worlds/`, `server`: the public server's join info, `voice`: its `wss://` URL, empty `signin`, the start page's rides (`web-preview-site.py --no-server`: empty `server` and `voice`, no riding together) |
+| `config.json` | `channel: dev`: changes nothing | `channel: preview`, `worlds/`, `server`: the public server's join info, `voice`: its `wss://` URL, empty `signin`, the start page's rides (`web-preview-site.py --no-server`: empty `server` and `voice`, no riding together) |
 | Voice | LiveKit's SDK fetched | LiveKit's SDK fetched (required: voice on the public server) |
 
 Sizes of one module (the WebGPU build; the WebGL 2 build is 1.6 – 1.9 MiB

@@ -6,26 +6,27 @@
                                [--cases pages,rides] [--software] [--python PYTHON]
 
 Playwright (the venv of `make deps-webkit`) on target/web/ of `make web-xr`
-(the page with the WebXR module beside it). Three sites are served from it:
+(the page with the WebXR module beside it). These sites are served from it:
 
   xr      as published: the page and, under xr/, the VR page that
           scripts/web-preview-site.py's own `xr_site` makes; config.json as
           its `page_config` with "vr": "xr/";
-  beside  `make web-xr`: the module beside the page, "vr": "./";
+  dev     `make web-xr` as it is built, its own config.json untouched: no
+          start page and no box, ?xr=1 rides on the module beside the page;
   none    a site without a VR version (no "vr" key).
 
 The case "pages", at 1280 x 800 and as a phone at 390 x 844: the box is under
 "Open console"; unticked the ride links are the ones of before; ticked every
 link leads to the VR version with xr=1, together with Open console, the kept
-?bridge= and without the WebGL 2 box's part, which rests; remembered after a
+?bridge= and without the WebGL 2 box's part, which rests, and the rides on a real map say
+that a small map is better in a headset; remembered after a
 reload; disabled with its reason on a site without a VR version, in a browser
 without WebXR and without a headset (the tick of before kept); ticked again
 by itself when a headset is plugged in; the VR page has no box and a link
 back; its Rides lead back to the normal page.
 
 The case "rides" (a GPU, or --software): a ride opened by a click on its card
-with the box ticked asks for ocw_web_webxr.js – from xr/, and beside the page
-–, shows Enter VR, and a click on that enters VR in the emulated Quest 3 with
+with the box ticked asks for ocw_web_webxr.js from xr/, shows Enter VR, and a click on that enters VR in the emulated Quest 3 with
 a lit picture; unticked no WebXR file is asked for; ?xr=1 on a site with xr/
 goes there; a sign-in coming back keeps the WebXR build.
 
@@ -64,6 +65,7 @@ BOX = """() => { const e = (i) => document.getElementById(i), v = e('ocw-start-v
     under: r(v).top >= r(c).bottom - 0.5, wide: document.documentElement.scrollWidth <= innerWidth
       && n.getBoundingClientRect().right <= innerWidth && r(v).right <= innerWidth,
     webgl2: [g.checked, g.disabled],
+    hints: [...document.querySelectorAll('#ocw-start a.ride')].map((a) => /smaller the map/.test(a.textContent)),
     links: [...document.querySelectorAll('#ocw-start a.ride')].map((a) => a.getAttribute('href'))}; }"""
 
 
@@ -83,12 +85,14 @@ def load(name, file):
 
 
 def make_sites(build, top):
-    """The three sites (see the top) under TOP, hard-linked from the build.
+    """The sites (see the top) under TOP, hard-linked from the build.
     Returns the normal page's rides."""
     site = load("web_preview_site", "web-preview-site.py")
     rides = site.start_rides([], site.app_bytes(build))
     rides.insert(0, {"title": "Ride together", "text": "Everyone on the test server.", "query": "together=1"})
-    for name in ("xr", "beside", "none"):
+    rides.append({"title": "Made-up valley: free ride", "text": "A real map.", "query": "world=made-up&free=1"})
+    shutil.copytree(build, os.path.join(top, "dev"), copy_function=os.link, ignore=shutil.ignore_patterns("worlds"))
+    for name in ("xr", "none"):
         d = os.path.join(top, name)
         shutil.copytree(build, d, copy_function=os.link, ignore=shutil.ignore_patterns("worlds", "config.json"))
         config = site.page_config([], None, "test-web-vr-box", rides)
@@ -107,8 +111,7 @@ def make_sites(build, top):
                 json.dump(vr, f)
             for f in ("ocw_web_webxr.js", "ocw_web_webxr_bg.wasm"):
                 os.unlink(os.path.join(d, f))
-        if name != "none":
-            config["vr"] = {"xr": "xr/", "beside": "./"}[name]
+            config["vr"] = "xr/"
         with open(os.path.join(d, "config.json"), "w") as f:
             json.dump(config, f)
     return [r["query"] for r in rides]
@@ -147,9 +150,11 @@ def main():
         checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:800]})
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {str(detail)[:240]}", flush=True)
 
-    # The build says itself that it has the module.
+    # A developer's build has no start page, so it promises no VR box.
     with open(os.path.join(a.dir, "config.json")) as f:
-        check("the build's config.json names the WebXR build beside the page", json.load(f).get("vr") == "./")
+        dev = json.load(f)
+    check("make web-xr has no start page and its config.json names no VR page",
+          dev.get("channel") == "dev" and "start" not in dev and "vr" not in dev, dev)
 
     # Next to the build: hard links need the same file system.
     top = tempfile.mkdtemp(prefix="vr-box-", dir=os.path.dirname(os.path.abspath(a.dir)))
@@ -202,7 +207,7 @@ def main():
                 plain = ["?" + q + (low if gl else "") for q in rides]
                 check(f"{size}: the VR box is under Open console, off at first, finger-sized, inside the window",
                       b["shown"] and b["under"] and b["wide"] and not b["ticked"] and not b["disabled"]
-                      and b["h"] >= 44 and b["text"].startswith("VR (") and not b["note"], b)
+                      and b["h"] >= 44 and b["text"].startswith("VR (") and not b["note"] and not any(b["hints"]), b)
                 check(f"{size}: unticked, the ride links are the ones of before", b["links"] == plain, b["links"])
                 shot(pg, f"{size}-unticked")
                 pg.click("#ocw-start-vr")
@@ -211,13 +216,21 @@ def main():
                       b["links"] == ["xr/?" + q + "&xr=1" for q in rides], b["links"])
                 check(f"{size}: … the WebGL 2 box rests and the note says why",
                       b["webgl2"] == [gl, True] and "always draws with WebGL 2" in b["note"] and b["wide"], b)
+                on_map = ["world=" in q or "together=" in q for q in rides]
+                check(f"{size}: … the note and the rides on a real map say: start small in a headset",
+                      b["note"].startswith("In a headset, start with a test route or a small map") and b["hints"] == on_map
+                      and True in on_map and False in on_map, [b["note"], b["hints"]])
                 shot(pg, f"{size}-ticked")
+                pg.evaluate("document.querySelector('#ocw-start h2').scrollIntoView()")
+                pg.screenshot(path=f"{base}-{size}-ticked-rides.png")
+                shots.append(f"{base}-{size}-ticked-rides.png")
                 pg.click("#ocw-start-vr")
                 if not gl:
                     pg.click("#ocw-start-webgl2")
                 b = pg.evaluate(BOX)
                 check(f"{size}: unticked again, the WebGL 2 box counts again",
-                      b["webgl2"] == [True, False] and b["links"] == ["?" + q + low for q in rides] and not b["note"], b)
+                      b["webgl2"] == [True, False] and b["links"] == ["?" + q + low for q in rides] and not b["note"]
+                      and not any(b["hints"]), b)
                 pg.click("#ocw-start-vr")
                 pg.click("#ocw-start-console")
                 b = pg.evaluate(BOX)
@@ -229,9 +242,6 @@ def main():
                 b = start(pg, root + "xr/?bridge=TEST-CODE")
                 check(f"{size}: the kept query goes along", all(x.endswith("&xr=1&bridge=TEST-CODE&log=1") for x in b["links"]),
                       b["links"])
-                b = start(pg, root + "beside/")
-                check(f"{size}: the module beside the page: xr=1 on this page",
-                      b["ticked"] and b["links"] == ["?" + q + "&xr=1&log=1" for q in rides], b["links"])
                 b = start(pg, root + "none/")
                 check(f"{size}: a site without a VR version: disabled, says why, today's links",
                       b["disabled"] and not b["ticked"] and b["note"] == "Not available: this site has no VR version."
@@ -328,15 +338,17 @@ def main():
 
             def rides_case():
                 ride_through("xr", "xr/xr/ocw_web_webxr.js")
-                ride_through("beside", "beside/ocw_web_webxr.js")
                 got = asks("xr", quest, "?route=hills&gpu=webgl2&quality=low")
                 check("ride: unticked, the WebGL 2 build as before", got and all("webgl2" in u for u in got), got)
                 got = asks("xr", quest, "?route=hills&xr=1")
                 check("ride: ?xr=1 on a site with xr/ goes there", "xr/xr/ocw_web_webxr.js" in got
                       and not any("webgl2" in u for u in got), got)
-                got = asks("beside", quest, "?code=made-up&state=made-up",
+                got = asks("dev", quest, "?route=hills&xr=1")
+                check("ride: ?xr=1 on a page of make web-xr loads the WebXR build beside it", "dev/ocw_web_webxr.js" in got
+                      and not any("webgl2" in u for u in got), got)
+                got = asks("dev", quest, "?code=made-up&state=made-up",
                            "sessionStorage.setItem('ocw.account.pending', JSON.stringify({query: '?route=hills&xr=1'}))")
-                check("ride: a sign-in coming back keeps the WebXR build", "beside/ocw_web_webxr.js" in got
+                check("ride: a sign-in coming back keeps the WebXR build", "dev/ocw_web_webxr.js" in got
                       and not any("webgl2" in u for u in got), got)
 
             for case in a.cases.split(","):

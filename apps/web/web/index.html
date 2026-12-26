@@ -109,9 +109,9 @@
     the layer, xrcopy=fbo tests the copy into a framebuffer of our own.
     The start page's box "VR" (10G) opens the rides that way: config.json's
     "vr" names the folder of the page with that build – "xr/" on the
-    published site (web-preview-site.py), "./" beside this page (`make
-    web-xr`), no key: none, the box is disabled. The VR page's own
-    config.json has "home" (the normal ride page) and "voice_sdk".
+    published site (web-preview-site.py), no key: none, the box is
+    disabled. The VR page's own config.json has "home" (the normal ride
+    page) and "voice_sdk". (`make web-xr` has no start page: ?xr=1 there.)
   -->
   <style>
     /* Headings (spec 3.2.7 *Brand font*): the brand font Gobold Uplow when
@@ -366,6 +366,7 @@
     #ocw-start .opts .vr { flex: 1 0 100%; }
     #ocw-start .opts .vr[hidden] { display: none; }
     #ocw-start-vr-note { margin: 0 0 0 32px; color: #ebcb8b; }
+    #ocw-start .ride .vr-hint { color: #ebcb8b; }
     #ocw-start-vr-note[hidden] { display: none; }
     #ocw-start ul { margin: 0; padding-left: 20px; color: #c3cbd8; }
     #ocw-start .caps span { display: inline-block; margin-right: 14px; }
@@ -1242,9 +1243,9 @@
         });
     }
     const preview = config.channel === "preview";
-    // The folder of the page with the WebXR build: "xr/", "./" (this page)
-    // or "" (this site has none). Only what the build wrote, never a guess.
-    const vrPage = typeof config.vr === "string" && /^(\.\/|[a-z0-9-]+\/)$/.test(config.vr) ? config.vr : "";
+    // The folder of the page with the WebXR build ("xr/"), or "" (this site
+    // has none). Only what the build wrote, never a guess.
+    const vrPage = typeof config.vr === "string" && /^[a-z0-9-]+\/$/.test(config.vr) ? config.vr : "";
     const START_VR_KEY = "ocw.start.vr";
     const startVr = () => { try { return !!pageStorage && pageStorage.getItem(START_VR_KEY) === "1"; } catch (e) { return false; } };
     // Where "Rides" leads: on the VR page, back to the normal ride page
@@ -1291,7 +1292,7 @@
     window.ocwSimd = ocwGpuChoice.simd(typeof WebAssembly !== "undefined" ? WebAssembly : null);
     if (!window.ocwSimd) {
       tooOld();
-    } else if (xrAsked() && riding && !pendingQuery && !xrSite() && vrPage && vrPage !== "./") {
+    } else if (xrAsked() && riding && !pendingQuery && !xrSite() && vrPage) {
       // ?xr=1 on a site whose WebXR build has a page of its own.
       location.replace(vrPage + location.search);
     } else if (preview && !riding && Array.isArray(config.start) && config.start.length) {
@@ -1580,11 +1581,15 @@
       // the WebGL 2 box rests meanwhile and adds nothing.
       const vrBox = document.getElementById("ocw-start-vr");
       const href = (q) => vrBox.checked
-        ? (vrPage === "./" ? "" : vrPage) + "?" + q + "&xr=1" + keep + (consoleBox.checked ? "&log=1" : "")
+        ? vrPage + "?" + q + "&xr=1" + keep + (consoleBox.checked ? "&log=1" : "")
         : "?" + q + choice.query(webgl2.checked) + keep + (consoleBox.checked ? "&log=1" : "");
+      // Ticked, the rides on a real map say what the VR page's own list says
+      // of them: a headset's browser has little memory.
+      const vrHint = (q) => vrBox.checked && ["world", "together", "room"].some((k) => new URLSearchParams(q).has(k))
+        ? '<span class="vr-hint">VR on a real map is new: the smaller the map, the better in a headset.</span>' : "";
       const render = () => {
         box.innerHTML = config.start.map((r) =>
-          `<a class="ride" href="${esc(href(r.query))}"><b>${esc(r.title)}</b><span>${esc(r.text || "")}</span>${r.size ? `<span class="size">${esc(r.size)}</span>` : ""}</a>`).join("");
+          `<a class="ride" href="${esc(href(r.query))}"><b>${esc(r.title)}</b><span>${esc(r.text || "")}</span>${vrHint(r.query)}${r.size ? `<span class="size">${esc(r.size)}</span>` : ""}</a>`).join("");
       };
       webgl2.onchange = render;
       consoleBox.onchange = () => {
@@ -1604,7 +1609,7 @@
         webgl2.disabled = vrBox.checked;
         webgl2.closest("label").classList.toggle("off", webgl2.disabled);
         vrNote.textContent = why || (vrBox.checked
-          ? "The VR version always draws with WebGL 2 and picks the graphics for the headset: the WebGL 2 box above has no effect." : "");
+          ? "In a headset, start with a test route or a small map: a large map may need more memory than its browser has. The VR version always draws with WebGL 2 and picks the graphics for the headset: the WebGL 2 box above has no effect." : "");
         vrNote.hidden = !vrNote.textContent;
         render();
       };
