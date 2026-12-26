@@ -256,8 +256,10 @@ def main():
             pg.wait_for_function("() => window.ocwLog && window.ocwFrames > 5", timeout=120000)
         except Exception as e:  # noqa: BLE001
             lines.append(f"[{phone} {case}] early: {e}")
-        stored = pg.evaluate("""() => { const r = JSON.parse(sessionStorage.getItem('ocw.log.run') || '{}');
-            return {stored: (r.lines || []).length, lines: window.ocwLog.lines().length}; }""")
+        stored = pg.evaluate("""() => { let n = 0;
+            for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i);
+              if (k.startsWith('ocw.log.p.')) n += sessionStorage.getItem(k).split('\\u001e').length; }
+            return {stored: n, lines: window.ocwLog.lines().length}; }""")
         check(f"{phone} {case}: early lines are in sessionStorage at once", stored["stored"] == stored["lines"] > 0, stored)
         ride(pg, phone, case)
         if photo_wanted(phone, case):

@@ -154,6 +154,20 @@ pub fn road_ahead(view: &RideView, ahead_m: f64) -> Vec<[f64; 2]> {
 /// farther from it (m), so riding along a tile's edge does not rebuild it.
 pub const REACH_DROP_MARGIN_M: f64 = 150.0;
 
+/// The margin of a `reach` this short is the reach itself: the memory
+/// guard's last step (the browser app's `memory::GuardStep::Core`) is there
+/// to give the neighbour tiles' memory back.
+pub const TIGHT_REACH_M: f64 = 50.0;
+
+/// How much farther than `reach` a meshed tile stays (m).
+pub fn drop_margin(reach: f64) -> f64 {
+    if reach <= TIGHT_REACH_M {
+        reach
+    } else {
+        REACH_DROP_MARGIN_M
+    }
+}
+
 /// The distance (m, in the package's metres) from `p` (home metres) to
 /// the ground of tile `id` (0 on it).
 pub fn tile_distance(set: &WorldSet, id: TileId, p: [f64; 2]) -> f64 {
@@ -2601,7 +2615,7 @@ fn stream_tiles(
     let reach = reach.and_then(|r| r.0).filter(|_| riding);
     // The road ahead, a margin farther for the tiles already meshed.
     let ahead = reach.map_or_else(Vec::new, |r| {
-        road_ahead(&view, r * REACH_AHEAD + REACH_DROP_MARGIN_M)
+        road_ahead(&view, r * REACH_AHEAD + drop_margin(r))
     });
     let ahead_n = reach.map_or(0, |r| {
         ((r * REACH_AHEAD / REACH_AHEAD_STEP_M).ceil() as usize + 1).min(ahead.len())
@@ -2837,9 +2851,10 @@ fn stream_tiles(
         );
     }
     if let Some(r) = reach {
-        let beyond: Vec<TileId> = beyond_reach(set, streamer.loaded.keys(), p, &ahead, r)
-            .filter(|id| !far.contains(id))
-            .collect();
+        let beyond: Vec<TileId> =
+            beyond_reach(set, streamer.loaded.keys(), p, &ahead, r + drop_margin(r))
+                .filter(|id| !far.contains(id))
+                .collect();
         far.extend(beyond);
     }
     for id in far {
@@ -2860,20 +2875,20 @@ fn stream_tiles(
     }
 }
 
-/// The `loaded` tiles beyond `reach` + [`REACH_DROP_MARGIN_M`] of `p`
-/// and off the road `ahead` (sampled that margin farther; the rider's own
+/// The `loaded` tiles beyond `keep` (the reach and its [`drop_margin`])
+/// of `p` and off the road `ahead` (sampled that margin farther; the rider's own
 /// tile is at 0: never; [`NearTileReach`]).
 pub fn beyond_reach<'a>(
     set: &'a WorldSet,
     loaded: impl IntoIterator<Item = &'a TileId> + 'a,
     p: [f64; 2],
     ahead: &'a [[f64; 2]],
-    reach: f64,
+    keep: f64,
 ) -> impl Iterator<Item = TileId> + 'a {
     loaded
         .into_iter()
         .copied()
-        .filter(move |&id| !in_reach(set, id, p, ahead, reach + REACH_DROP_MARGIN_M))
+        .filter(move |&id| !in_reach(set, id, p, ahead, keep))
 }
 
 /// Tile builds running or waiting for their upload at a time, beyond the
@@ -3668,16 +3683,18 @@ mod tests {
         // never.
         let loaded = [id(0, 0), id(-1, 0), id(1, 0), id(0, 1)];
         assert!(
-            beyond_reach(&set, &loaded, at, &ahead, 30.0)
+            beyond_reach(&set, &loaded, at, &ahead, 30.0 + REACH_DROP_MARGIN_M)
                 .next()
                 .is_none()
         );
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &ahead, -REACH_DROP_MARGIN_M + 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &ahead, 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0)]);
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &[], -REACH_DROP_MARGIN_M + 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &[], 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0), id(0, 1)]);
+        // The memory guard's last reach keeps a neighbour twice as far, not
+        // 150 m farther.
+        assert_eq!(drop_margin(200.0), REACH_DROP_MARGIN_M);
+        assert_eq!(drop_margin(40.0), 40.0);
     }
 
     #[test]
