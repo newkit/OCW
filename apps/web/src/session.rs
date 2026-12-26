@@ -871,7 +871,24 @@ impl WebSession {
     /// the virtual trainer's; ↓ never brakes, with no keyboard power left
     /// it lowers the virtual trainer's power to 0 W).
     pub fn throttle(&mut self, key: &mut KeyThrottle, keys: ThrottleKeys, dt_s: f64, now_s: f64) {
-        let (msgs, virtual_w) = key.update(&mut self.client, keys, dt_s, now_s);
+        let out = key.update(&mut self.client, keys, dt_s, now_s);
+        self.throttled(out);
+    }
+
+    /// [`Self::throttle`] while flying as a unicorn (spec 3.2 *The rider's
+    /// watts in flight*).
+    pub fn throttle_in_flight(
+        &mut self,
+        key: &mut KeyThrottle,
+        keys: ThrottleKeys,
+        dt_s: f64,
+        now_s: f64,
+    ) {
+        let out = key.update_in_flight(&mut self.client, keys, dt_s, now_s);
+        self.throttled(out);
+    }
+
+    fn throttled(&mut self, (msgs, virtual_w): (Vec<Vec<u8>>, Option<f64>)) {
         if let Some(w) = virtual_w {
             self.set_power(w);
         }

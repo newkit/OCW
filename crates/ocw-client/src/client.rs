@@ -1192,6 +1192,19 @@ impl ClientCore {
         self.key_hint
     }
 
+    /// Why the power moves the rider not now, though it counts later: the
+    /// countdown holds him at the start, or he is down after a crash (the
+    /// line under the ride when ↑ is pressed then).
+    pub fn power_held_note(&self) -> Option<&'static str> {
+        if self.event.holds(self.rider_id) {
+            Some("held at the start: the watts count from the start signal")
+        } else if self.own_down() {
+            Some("you are down: the watts count when you are up again")
+        } else {
+            None
+        }
+    }
+
     /// ↓ is held this frame (`input::KeyThrottle`): with a trainer the
     /// brake holds while it is, whatever the power; let go, pedalling
     /// rides on (spec 3.2 *Power source and the power keys*).
@@ -5098,6 +5111,13 @@ impl ClientCore {
     pub fn state(&self) -> RiderState {
         self.predictor.state()
     }
+    /// What the server's last snapshot says of the own rider: the power it
+    /// rides him with (W) and his speed (m/s); `None` before the first.
+    pub fn confirmed_ride(&self) -> Option<(f64, f64)> {
+        let (_, power) = self.names.get(&self.rider_id?)?;
+        Some((*power, self.confirmed?.0.speed))
+    }
+
     /// The rider's power: the device's plus the keyboard's (↑ / ↓; spec
     /// 3.2 *Power source and the power keys*: always the sum, also with a
     /// trainer – 100 W on the KICKR and +100 W of keys ride at 200 W).

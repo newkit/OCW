@@ -111,4 +111,10 @@ pub fn fill(
             };
         }
     }
+    // Why ↓ or ↑ does nothing more (the soft lock at 0 W, the cap; spec 3.2
+    // *Power source and the power keys*): under every other line, for it
+    // was only on the navi's Status screen, which few riders have open.
+    if view.notice.is_none() {
+        view.notice = client.key_hint().map(str::to_owned);
+    }
 }

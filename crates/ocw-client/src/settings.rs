@@ -1667,6 +1667,28 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Navigation map zoom (auto, 1 - 7)"
     ),
+    keys_binding!(
+        "keys.rider_power_up",
+        "O",
+        "Key: In unicorn mode, more keyboard watts for the rider (there up / down are the unicorn's speed)"
+    ),
+    binding!(
+        "pad.rider_power_up",
+        "none",
+        PAD_CHOICES,
+        "Gamepad button: In unicorn mode, more keyboard watts for the rider"
+    ),
+    keys_binding!(
+        "keys.rider_power_down",
+        "K",
+        "Key: In unicorn mode, fewer keyboard watts for the rider, down to 0 W"
+    ),
+    binding!(
+        "pad.rider_power_down",
+        "none",
+        PAD_CHOICES,
+        "Gamepad button: In unicorn mode, fewer keyboard watts for the rider, down to 0 W"
+    ),
 ];
 
 /// Settings the browser app does not have (spec §14 Phase 10, B6): the

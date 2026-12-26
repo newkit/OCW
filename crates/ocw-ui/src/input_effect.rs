@@ -91,7 +91,9 @@ pub fn pad_press(a: Action) -> PadPress {
         | Action::MuteVoices
         | Action::EchoTest
         | Action::Map
-        | Action::MapZoom => bound(a.def().pad),
+        | Action::MapZoom
+        | Action::RiderPowerUp
+        | Action::RiderPowerDown => bound(a.def().pad),
     }
 }
 
@@ -139,6 +141,9 @@ pub fn touch_control(a: Action) -> Result<TouchControl, &'static str> {
         Action::EchoTest => Err("the menu's Voice page (Devices and options → Echo test)"),
         Action::Map => Ok(TouchControl::Navi),
         Action::MapZoom => Err("Settings → Display"),
+        Action::RiderPowerUp | Action::RiderPowerDown => {
+            Err("the screen flies the unicorn; in the ride the top and bottom zones set the watts")
+        }
     }
 }
 
@@ -290,6 +295,104 @@ pub fn hold_button(app: &mut App, b: GamepadButton, frames: usize) {
         p.digital_mut().clear();
     });
     app.update();
+}
+
+// ---------------------- the window's and the pads' own events (as winit
+// and gilrs send them): for bugs between the event and `ButtonInput`
+
+/// Adds Bevy's keyboard and gamepad systems, so rows can type with real
+/// events ([`type_key`], [`raw_axis`]). The rows' other helpers set
+/// `ButtonInput` directly, which these systems clear before `Update`: a
+/// test uses one way or the other.
+pub fn real_input(app: &mut App) {
+    use bevy::input::{InputSystems, gamepad as g, keyboard as k};
+    app.init_resource::<ButtonInput<k::Key>>()
+        .add_message::<k::KeyboardInput>()
+        .add_message::<k::KeyboardFocusLost>()
+        .add_message::<g::RawGamepadEvent>()
+        .add_message::<g::GamepadEvent>()
+        .add_message::<g::GamepadConnectionEvent>()
+        .add_message::<g::GamepadAxisChangedEvent>()
+        .add_message::<g::GamepadButtonStateChangedEvent>()
+        .add_message::<g::GamepadButtonChangedEvent>()
+        .add_systems(
+            PreUpdate,
+            (
+                k::keyboard_input_system,
+                (
+                    g::gamepad_connection_system,
+                    g::gamepad_event_processing_system,
+                )
+                    .chain(),
+            )
+                .in_set(InputSystems),
+        );
+}
+
+/// A key event of the window: `code` typing `logical`.
+pub fn key_event(app: &mut App, code: KeyCode, logical: bevy::input::keyboard::Key, pressed: bool) {
+    app.world_mut()
+        .write_message(bevy::input::keyboard::KeyboardInput {
+            key_code: code,
+            logical_key: logical,
+            state: if pressed {
+                bevy::input::ButtonState::Pressed
+            } else {
+                bevy::input::ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+}
+
+/// Types `code` through the window's events, held for `frames` frames.
+pub fn type_key(app: &mut App, code: KeyCode, frames: usize) {
+    use bevy::input::keyboard::Key;
+    let logical = match code {
+        KeyCode::ArrowUp => Key::ArrowUp,
+        KeyCode::ArrowDown => Key::ArrowDown,
+        c => Key::Character(
+            crate::bindings::key_name_of(c)
+                .unwrap_or("?")
+                .to_lowercase()
+                .into(),
+        ),
+    };
+    key_event(app, code, logical.clone(), true);
+    for _ in 0..frames.max(1) {
+        app.update();
+    }
+    key_event(app, code, logical, false);
+    app.update();
+}
+
+/// Connects a gamepad as gilrs reports it; its entity.
+pub fn connect_pad(app: &mut App, name: &str) -> Entity {
+    use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadEvent};
+    let e = app.world_mut().spawn_empty().id();
+    let event = GamepadConnectionEvent::new(
+        e,
+        GamepadConnection::Connected {
+            name: name.into(),
+            vendor_id: None,
+            product_id: None,
+        },
+    );
+    app.world_mut().write_message(event.clone());
+    app.world_mut()
+        .write_message(RawGamepadEvent::Connection(event));
+    app.update();
+    e
+}
+
+/// An axis event of a connected gamepad.
+pub fn raw_axis(app: &mut App, pad: Entity, axis: GamepadAxis, value: f32) {
+    use bevy::input::gamepad::{RawGamepadAxisChangedEvent, RawGamepadEvent};
+    app.world_mut()
+        .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
+            pad, axis, value,
+        )));
 }
 
 /// Holds the left stick at `x` for `frames` frames, then centres it.

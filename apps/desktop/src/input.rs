@@ -58,10 +58,14 @@ impl Plugin for InputPlugin {
             // flight.
             .add_systems(
                 Update,
-                (steer, throttle_and_brake)
+                (
+                    steer.run_if(crate::god::not_flying),
+                    // In flight the rider's own pair of keys (spec 3.2 *The
+                    // rider's watts in flight*).
+                    throttle_and_brake,
+                )
                     .run_if(ride_input)
-                    .run_if(ocw_ui::room::in_ride)
-                    .run_if(crate::god::not_flying),
+                    .run_if(ocw_ui::room::in_ride),
             );
     }
 }
@@ -168,18 +172,21 @@ fn throttle_and_brake(
     let b = bindings.as_deref().unwrap_or(&default);
     // The pads' throttle (shared with the browser app: `ocw_ui::controls`).
     let pad = ride_pads.read_bound(pads.iter(), b);
-    if pad.down_pressed {
-        info!("gamepad: power down");
-    }
     // With the touch zones (spec 3.2.3: the top of the screen is faster,
     // the bottom slower).
     let mut throttle = ocw_ui::controls::throttle_keys(b, &keys, &pad);
     if let Some(mut t) = touch_power {
         throttle = throttle.or(t.take());
     }
-    let (msgs, virtual_w) = key
-        .0
-        .update(&mut client.0, throttle, time.delta_secs_f64(), now);
+    let dt = time.delta_secs_f64();
+    let (msgs, virtual_w) = if client.0.god().active() {
+        // The arrows, the pads and the screen are the flight's.
+        let pads = pads.iter().map(|(_, p)| p);
+        let rider = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads);
+        key.0.update_in_flight(&mut client.0, rider, dt, now)
+    } else {
+        key.0.update(&mut client.0, throttle, dt, now)
+    };
     if let Some(w) = virtual_w {
         // ↓ with no keyboard power left lowers the virtual trainer's
         // (spec 3.2 *Power source and the power keys*).

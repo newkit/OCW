@@ -374,6 +374,9 @@ pub struct FlightView {
     pub leaving: bool,
     /// The keys line of the flight HUD.
     pub keys: String,
+    /// The rider's power while flying (spec 3.2 *The rider's watts in
+    /// flight*): "rider 220 W (+100 keys)"; empty: not shown.
+    pub rider: String,
     /// Horizontal velocity (m/s; x, z): the tiles stream ahead of it
     /// (spec §14 Phase 13D).
     pub velocity: [f64; 2],

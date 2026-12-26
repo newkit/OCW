@@ -531,6 +531,28 @@ fn row(a: Action, via: Via) {
             r.frames(2);
             assert_ne!(zoom(&r), before, "the zoom stepped");
         }
+        Action::RiderPowerUp | Action::RiderPowerDown => {
+            // Only in unicorn flight (spec 3.2 *The rider's watts in
+            // flight*); on the ground the key does nothing.
+            r.client_mut().override_key_power(200.0);
+            r.press(a, via, 1);
+            r.frames(5);
+            assert_eq!(r.client().key_power_w(), 200.0, "not in the ride");
+            ie::press(&mut r.app, Action::GodMode, Via::Key, 1);
+            assert!(r.until(300, |r| r.client().god().flying()), "flying");
+            r.press(a, via, 1);
+            r.frames(5);
+            let d = r.client().key_power_w() - 200.0;
+            let sign = if a == Action::RiderPowerUp { 1.0 } else { -1.0 };
+            assert!((25.0..=40.0).contains(&(d * sign)), "{d}");
+            assert!(!r.client().braking());
+            let want = r.client().power_w();
+            assert!(
+                r.until(100, |r| (r.on_server().power_w - want).abs() < 0.5),
+                "the server has {} W, not {want}",
+                r.on_server().power_w
+            );
+        }
     }
 }
 
@@ -594,6 +616,10 @@ rows! {
     map_by_touch: Map, Touch;
     map_zoom_by_key: MapZoom, Key;
     map_zoom_by_pad: MapZoom, Pad;
+    rider_power_up_by_key: RiderPowerUp, Key;
+    rider_power_up_by_pad: RiderPowerUp, Pad;
+    rider_power_down_by_key: RiderPowerDown, Key;
+    rider_power_down_by_pad: RiderPowerDown, Pad;
 }
 
 /// A camera row (spec 3.2.6): orbit or zoom by `via` through the app's
@@ -912,4 +938,266 @@ fn autodrive_from_wild_mode_rejoins_the_road() {
         assert!(r.client().autodrive() && !r.client().wild());
         r.assert_view_follows_server();
     }
+}
+
+/// The typed tests' rig (the same tests as the desktop's).
+fn rig(_name: &str) -> Rig {
+    Rig::new(Fixture::Route)
+}
+
+fn send(r: &mut Rig, bytes: Vec<u8>) {
+    r.app.world_mut().resource_mut::<Session>().0.send(&bytes);
+}
+
+/// A trainer's power sample through the browser's path.
+fn trainer_sample(r: &mut Rig, watts: f64, t: f64) {
+    let sample = {
+        let mut c = r.client_mut();
+        c.set_virtual_device(false);
+        c.on_device_event(ocw_devices::DeviceEvent::Power {
+            watts,
+            cadence_rpm: Some(if watts > 0.0 { 85.0 } else { 0.0 }),
+            timestamp: Duration::from_secs_f64(t),
+        })
+    };
+    if let Some(s) = sample {
+        send(r, s);
+    }
+}
+
+/// Esc opens the menu, which takes the keys; what the log says.
+fn take_the_keys(r: &mut Rig) -> &'static str {
+    ie::key_event(
+        &mut r.app,
+        KeyCode::Escape,
+        bevy::input::keyboard::Key::Escape,
+        true,
+    );
+    r.frames(2);
+    "no change: the menu has the keys"
+}
+
+/// Types through the window's own events (`ie::real_input`).
+fn type_n(r: &mut Rig, code: KeyCode, n: usize) {
+    for _ in 0..n {
+        ie::type_key(&mut r.app, code, 1);
+        r.frames(6);
+    }
+}
+
+fn last_power_line(r: &Rig) -> String {
+    r.app
+        .world()
+        .get_resource::<ocw_ui::power_keys::LastPowerKey>()
+        .map(|l| l.0.clone())
+        .unwrap_or_default()
+}
+
+/// The report of 2026-12-26 ("the up/down keys work [neither] in unicorn
+/// mode nor in ride mode", a KICKR connected): the window's key events on
+/// a trainer whose rider does not pedal (0 W), after a link drop too. ↑
+/// makes the power the server rides with and moves the rider, ↓ takes it
+/// back to the legs' own and stops there, saying how to brake.
+#[test]
+fn typed_up_and_down_work_on_an_idle_trainer_and_after_a_drop() {
+    let mut r = rig("typed-idle");
+    ie::real_input(&mut r.app);
+    r.client_mut().override_key_power(0.0);
+    trainer_sample(&mut r, 0.0, 0.0);
+    r.frames(400);
+    assert_eq!(r.client().power_w(), 0.0);
+    for round in 0..2 {
+        let t = 10.0 + 10.0 * f64::from(round);
+        let slow = r.on_server().state.speed;
+        type_n(&mut r, KeyCode::ArrowUp, 6);
+        trainer_sample(&mut r, 0.0, t);
+        let keys = r.client().key_power_w();
+        assert!(keys >= 150.0, "{keys}");
+        assert_eq!(r.view().key_power_w, keys, "the HUD's (+N keys)");
+        r.frames(300);
+        assert!((r.on_server().power_w - keys).abs() < 0.5);
+        let fast = r.on_server().state.speed;
+        assert!(fast > slow + 0.5, "round {round}: {slow} -> {fast} m/s");
+        assert!(last_power_line(&r).contains("key ArrowUp"));
+        // The link drops and comes back: the keys' part stays.
+        if let Some(s) = r.client_mut().power_source_lost() {
+            send(&mut r, s);
+        }
+        r.frames(20);
+        trainer_sample(&mut r, 0.0, t + 1.0);
+        r.frames(20);
+        assert_eq!(r.client().key_power_w(), keys);
+        // Down to the legs' own, and no lower however long it is held.
+        ie::key_event(
+            &mut r.app,
+            KeyCode::ArrowDown,
+            bevy::input::keyboard::Key::ArrowDown,
+            true,
+        );
+        r.frames(120);
+        assert_eq!(r.client().power_w(), 0.0, "the legs' own");
+        assert!(!r.client().braking());
+        assert_eq!(
+            r.view().notice.as_deref(),
+            Some(ocw_client::input::HINT_BRAKE),
+            "said on the screen"
+        );
+        ie::key_event(
+            &mut r.app,
+            KeyCode::ArrowDown,
+            bevy::input::keyboard::Key::ArrowDown,
+            false,
+        );
+        r.frames(400);
+        assert_eq!(r.on_server().power_w, 0.0);
+    }
+}
+
+/// The unicorn's own speed on ↑ / ↓ and the rider's watts on O / K while
+/// flying, through the window's events; after the landing the rider rides
+/// on with the watts set in the air and ↑ sets them again.
+#[test]
+fn in_flight_the_arrows_set_the_speed_and_o_k_the_riders_watts() {
+    let mut r = rig("typed-flight");
+    ie::real_input(&mut r.app);
+    r.client_mut().override_key_power(0.0);
+    trainer_sample(&mut r, 100.0, 0.0);
+    r.frames(100);
+    type_n(&mut r, KeyCode::KeyG, 1);
+    assert!(r.until(300, |r| r.client().god().flying()), "flying");
+    r.frames(60);
+    let speed = |r: &Rig| r.client().god().flight().speed();
+    let v0 = speed(&r);
+    ie::type_key(&mut r.app, KeyCode::ArrowUp, 60);
+    let v1 = speed(&r);
+    assert!(v1 > v0 + 1.0, "up: {v0} -> {v1} m/s");
+    assert!(
+        last_power_line(&r).contains("key ArrowUp released"),
+        "{}",
+        last_power_line(&r)
+    );
+    ie::type_key(&mut r.app, KeyCode::ArrowDown, 60);
+    let v2 = speed(&r);
+    assert!(v2 < v1 - 1.0, "down: {v1} -> {v2} m/s");
+    assert_eq!(r.client().key_power_w(), 0.0, "the arrows are the flight's");
+    // The rider's watts: O up, K down to the legs' and no lower.
+    type_n(&mut r, KeyCode::KeyO, 4);
+    let keys = r.client().key_power_w();
+    assert!(keys >= 100.0, "{keys}");
+    let f = r.view().flight.clone().expect("flying");
+    assert!(f.keys.contains("O/K: the rider's watts"), "{}", f.keys);
+    assert_eq!(
+        f.rider,
+        format!("rider {:.0} W ({keys:+.0} keys)", 100.0 + keys)
+    );
+    type_n(&mut r, KeyCode::KeyK, 12);
+    assert_eq!(r.client().power_w(), 100.0, "the legs' own");
+    assert!(!r.client().braking(), "no brake and no reverse in the air");
+    type_n(&mut r, KeyCode::KeyO, 4);
+    let keys = r.client().key_power_w();
+    type_n(&mut r, KeyCode::KeyG, 1);
+    assert!(
+        r.until(1500, |r| !r.client().god().active()),
+        "landed: {:?}",
+        r.client().god().phase()
+    );
+    trainer_sample(&mut r, 100.0, 60.0);
+    r.frames(300);
+    assert!((r.on_server().power_w - (100.0 + keys)).abs() < 0.5);
+    assert!(r.on_server().state.speed > 1.0, "rides on with them");
+    type_n(&mut r, KeyCode::ArrowUp, 2);
+    assert!(r.client().key_power_w() >= keys + 50.0, "up after landing");
+}
+
+/// A gamepad whose sticks rest at their end from the first event (a
+/// wireless keyboard's receiver that offers a gamepad it does not have):
+/// it holds neither the power in the ride nor the speed and the view in
+/// flight. Before, a stick at −1 held "stop" and took every ↑ back.
+#[test]
+fn a_gamepad_resting_at_its_end_does_not_take_the_keys() {
+    for end in [-1.0, 1.0] {
+        let mut r = rig(&format!("resting-pad-{end}"));
+        ie::real_input(&mut r.app);
+        r.client_mut().override_key_power(0.0);
+        trainer_sample(&mut r, 100.0, 0.0);
+        let pad = ie::connect_pad(&mut r.app, "2.4G Wireless Device");
+        r.frames(5);
+        for axis in [
+            GamepadAxis::LeftStickX,
+            GamepadAxis::LeftStickY,
+            GamepadAxis::RightStickX,
+            GamepadAxis::RightStickY,
+        ] {
+            ie::raw_axis(&mut r.app, pad, axis, end);
+        }
+        r.frames(50);
+        assert_eq!(r.client().power_w(), 100.0, "{end}: nothing held");
+        type_n(&mut r, KeyCode::ArrowUp, 4);
+        let keys = r.client().key_power_w();
+        assert!((100.0..=130.0).contains(&keys), "{end}: up adds {keys}");
+        // In flight: the course, the view and the speed are the keys'.
+        type_n(&mut r, KeyCode::KeyG, 1);
+        assert!(r.until(300, |r| r.client().god().flying()));
+        r.frames(60);
+        let at = |r: &Rig| {
+            let f = r.client().god().flight();
+            (f.speed(), f.yaw, f.view_pitch())
+        };
+        let (v0, yaw0, pitch0) = at(&r);
+        r.frames(60);
+        let (v1, yaw1, pitch1) = at(&r);
+        assert!((v1 - v0).abs() < 0.5, "{end}: speed {v0} -> {v1}");
+        assert!((yaw1 - yaw0).abs() < 1e-3, "{end}: yaw {yaw0} -> {yaw1}");
+        assert!(
+            (pitch1 - pitch0).abs() < 1e-3,
+            "{end}: {pitch0} -> {pitch1}"
+        );
+        ie::type_key(&mut r.app, KeyCode::ArrowUp, 60);
+        assert!(at(&r).0 > v1 + 1.0, "{end}: up in flight");
+        // A real stick that comes away from its end counts from then on.
+        ie::raw_axis(&mut r.app, pad, GamepadAxis::RightStickX, 0.0);
+        r.frames(2);
+        let yaw = r.client().god().flight().view_yaw();
+        ie::raw_axis(&mut r.app, pad, GamepadAxis::RightStickX, 0.6);
+        r.frames(20);
+        let turned = r.client().god().flight().view_yaw() - yaw;
+        assert!(turned.abs() > 0.05, "{end}: {turned}");
+    }
+}
+
+/// Every press leaves a line that says what came of it, or why nothing
+/// did: the next log answers "the up key does not work".
+#[test]
+fn a_press_that_does_nothing_says_why_in_the_log() {
+    let mut r = rig("power-log");
+    ie::real_input(&mut r.app);
+    r.client_mut().override_key_power(0.0);
+    trainer_sample(&mut r, 120.0, 0.0);
+    r.frames(20);
+    let press = |r: &mut Rig, code, key| {
+        ie::key_event(&mut r.app, code, key, true);
+        r.frames(1);
+        let line = last_power_line(r);
+        ie::key_event(&mut r.app, code, bevy::input::keyboard::Key::ArrowUp, false);
+        r.frames(1);
+        line
+    };
+    use bevy::input::keyboard::Key;
+    let line = press(&mut r, KeyCode::ArrowUp, Key::ArrowUp);
+    assert!(
+        line.contains("key ArrowUp pressed: power: trainer: 120 W + keys")
+            && !line.contains("no change"),
+        "{line}"
+    );
+    // A keypad's 8 with Num Lock off types an arrow, but is not bound.
+    let line = press(&mut r, KeyCode::Numpad8, Key::ArrowUp);
+    assert!(
+        line.contains("Numpad8") && line.contains("bound to nothing"),
+        "{line}"
+    );
+    let why = take_the_keys(&mut r);
+    let watts = r.client().key_power_w();
+    let line = press(&mut r, KeyCode::ArrowUp, Key::ArrowUp);
+    assert!(line.contains(why), "{line}");
+    assert_eq!(r.client().key_power_w(), watts);
 }

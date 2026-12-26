@@ -1860,8 +1860,14 @@ fn update_hud(
                 )
             })
             .unwrap_or_default();
+        // The rider's watts, with the keys' part (spec 3.2 *The rider's
+        // watts in flight*).
+        let rider = match f.rider.as_str() {
+            "" => String::new(),
+            r => format!(" | {r}"),
+        };
         let mut lines = format!(
-            "{}{ridden}{} | {}",
+            "{}{ridden}{rider}{} | {}",
             format_time(view.elapsed_s),
             attribution_suffix(&view),
             f.keys
