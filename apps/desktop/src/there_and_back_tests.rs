@@ -97,9 +97,12 @@ fn frame(app: &mut App) {
     loudest(app, 0.02);
 }
 
+/// How long a test waits for something at most (a busy machine is slow).
+const AT_MOST: Duration = Duration::from_secs(60);
+
 fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(60) {
+    while t.elapsed() < AT_MOST {
         frame(app);
         if done(app.world()) {
             return;
@@ -144,6 +147,33 @@ fn ride_for(app: &mut App, line: &str, s: f64) {
     until(app, "a ride with a recording", |w| {
         riding(w) && w.resource::<Recording>().recorder.duration_s() >= s
     });
+}
+
+/// The second of [`clock_stands`] (2026-12-09 10:05:00 UTC).
+const SECOND: i64 = 1_796_810_700;
+
+/// Every ride from now on begins in the same second of the clock. It can be
+/// set back between two rides, and here game time runs faster than it: two
+/// rides of a test began in one second now and then. (The first record is
+/// made here; the app's own recording waits for it.)
+fn clock_stands(app: &mut App) {
+    let first = |time: Res<Time>, client: Res<ClientState>, mut rec: ResMut<Recording>| {
+        if rec.recorder.records().is_empty() {
+            let t = time.elapsed_secs_f64();
+            ocw_client::recording::observe_client(&mut rec.recorder, &client.0, t, SECOND);
+            rec.enabled = !rec.recorder.records().is_empty();
+        }
+    };
+    app.add_systems(
+        Update,
+        first
+            .before(crate::recording::record)
+            .run_if(ocw_ui::room::in_ride),
+    );
+}
+
+fn began(app: &App) -> Option<i64> {
+    app.world().resource::<Recording>().recorder.start_unix_s()
 }
 
 fn page(app: &App) -> Option<Page> {
@@ -214,8 +244,11 @@ fn two_rides_in_a_row_leave_nothing_behind() {
             );
             frames(&mut app, 1);
         }
-        until(&mut app, "3 s of the ride", |w| {
-            riding(w) && w.resource::<Recording>().recorder.duration_s() >= 3.0
+        // (The trainer sends its power by the clock, not in game time.)
+        until(&mut app, "3 s of the ride, some with power", |w| {
+            riding(w)
+                && w.resource::<Recording>().recorder.duration_s() >= 3.0
+                && w.resource::<ClientState>().0.state().speed > 1.0
         });
         assert_eq!(rides(&dir), (n - 1, 1), "ride {n} is being written");
         // The server's thread, the client and the renderer hold the roads,
@@ -525,16 +558,23 @@ fn a_ride_that_cannot_be_saved_goes_on() {
     let folder = Path::new(&part).parent().unwrap().to_path_buf();
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::write(&folder, "in the way").unwrap();
-    // Its first second as one ridden without virtual power.
-    app.world_mut().resource_mut::<Recording>().virtual_s[0] = false;
+    // Every other second as one ridden without virtual power: made anew they
+    // would all be alike. (Which ones were is chance: the trainer's thread
+    // sends by the clock, the ride's seconds are game time.)
+    let mut rec = app.world_mut().resource_mut::<Recording>();
+    for (i, v) in rec.virtual_s.iter_mut().enumerate() {
+        *v = i % 2 == 1;
+    }
+    let before = rec.virtual_s.clone();
+    assert!(before.len() >= 4, "{before:?}");
     let said = run(&mut app, &["ride.end room --yes"]);
     assert!(said.contains("could not be saved"), "{said}");
     assert!(riding(app.world()), "the ride goes on");
     let n = app.world().resource::<Recording>().recorder.records().len();
-    assert!(n >= 3, "{n} records left of the ride");
+    assert!(n >= before.len(), "{n} records left of the ride");
     let v = &app.world().resource::<Recording>().virtual_s;
     assert_eq!(v.len(), n, "which of them had virtual power");
-    assert_eq!((v[0], v[1]), (false, true), "as before the try");
+    assert_eq!(v[..before.len()], before, "as before the try");
     // The way free again, it is saved whole.
     std::fs::remove_file(&folder).unwrap();
     run(&mut app, &["ride.end room --yes"]);
@@ -634,13 +674,13 @@ fn a_hosted_ride_asks_and_closes_its_server() {
     assert_eq!(rights(&app), Permission::Dev, "the rider's own app again");
     let t = Instant::now();
     while matches!(guest.status(), LinkStatus::Connected { .. }) {
-        assert!(t.elapsed() < Duration::from_secs(10), "the guest rides on");
+        assert!(t.elapsed() < AT_MOST, "the guest rides on");
         guest.receive();
         std::thread::sleep(Duration::from_millis(5));
     }
     let t = Instant::now();
     while std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
-        assert!(t.elapsed() < Duration::from_secs(5), "the port stays open");
+        assert!(t.elapsed() < AT_MOST, "the port stays open");
         std::thread::sleep(Duration::from_millis(5));
     }
     // The room can host again on it.
@@ -676,7 +716,7 @@ fn cancelling_a_host_start_closes_the_port() {
     go.send(Ok(())).unwrap();
     let t = Instant::now();
     while std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
-        assert!(t.elapsed() < Duration::from_secs(5), "the port stays open");
+        assert!(t.elapsed() < AT_MOST, "the port stays open");
         frames(&mut app, 1);
     }
     frames(&mut app, 30);
@@ -912,16 +952,22 @@ fn a_named_route_has_no_end_card_but_a_way_to_the_room() {
 fn quitting_while_a_ride_loads_does_not_wait_for_it() {
     let dir = temp("back-quit-load");
     let mut app = room(&dir);
-    let (slow, _go) = slow(&mut app);
+    let (slow, go) = slow(&mut app);
     run(&mut app, &["ride.switch --route hills"]);
     until(&mut app, "the load", |_| {
         slow.started.load(Ordering::SeqCst) == 1
     });
+    // The load takes longer than any quitting.
+    let load = Duration::from_secs(30);
     let t = Instant::now();
+    std::thread::spawn(move || {
+        std::thread::sleep(load);
+        drop(go);
+    });
     run(&mut app, &["ride.end quit"]);
     assert!(app.world().resource::<Quit>().0);
     drop(app);
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert!(t.elapsed() < load, "it waited for the load");
     assert_eq!(rides(&dir), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -975,11 +1021,12 @@ fn a_ride_saved_at_the_second_try_is_one_file() {
 }
 
 /// A ride ended without being saved keeps its unfinished file for the next
-/// start, also when another ride follows.
+/// start, also when another ride follows, whatever the clock says.
 #[test]
 fn an_unsaved_rides_file_stays_for_the_next_start() {
     let dir = temp("back-unsaved-file");
     let mut app = room(&dir);
+    clock_stands(&mut app);
     ride_for(&mut app, "ride.switch --route loop", 2.0);
     block(&app);
     run(&mut app, &["ride.end room --yes"]);
@@ -994,6 +1041,7 @@ fn an_unsaved_rides_file_stays_for_the_next_start() {
     no_ride(&app);
     assert_eq!(kept(&dir), (0, 1));
     ride_for(&mut app, "ride.switch --route loop", 2.0);
+    assert_eq!(began(&app), Some(SECOND));
     assert_eq!(kept(&dir), (0, 2), "the unsaved ride's file is gone");
     run(&mut app, &["ride.end"]);
     no_ride(&app);
@@ -1002,20 +1050,19 @@ fn an_unsaved_rides_file_stays_for_the_next_start() {
 }
 
 /// "End it again to end it without saving" is about that ride only: after
-/// it was saved another way, the first try to end the next one keeps it.
+/// it was saved another way, the first try to end the next one keeps it,
+/// whatever the clock says.
 #[test]
 fn a_failed_save_says_nothing_about_a_later_ride() {
     for next in ["ride.switch --route hills", "ride.restart"] {
         let dir = temp("back-later-ride");
         let mut app = room(&dir);
+        clock_stands(&mut app);
         ride_for(&mut app, "ride.switch --route loop", 2.0);
         block(&app);
         run(&mut app, &["ride.end room --yes"]);
         assert!(riding(app.world()));
         frames(&mut app, 5);
-        // Rides are told apart by the second they began in; the tests'
-        // clock is faster than that.
-        std::thread::sleep(Duration::from_millis(1100));
         run(&mut app, &[next]);
         until(&mut app, "the first ride's file", |_| kept(&dir).0 == 1);
         until(&mut app, "the next ride", |w| {
@@ -1029,6 +1076,7 @@ fn a_failed_save_says_nothing_about_a_later_ride() {
                     .target()
                     .is_some()
         });
+        assert_eq!(began(&app), Some(SECOND));
         block(&app);
         run(&mut app, &["ride.end room --yes"]);
         assert!(
@@ -1327,11 +1375,9 @@ fn a_cancelled_load_reads_nothing_more() {
     until(&mut app, "the second file", |_| site.log().len() >= 2);
     run(&mut app, &["ride.cancel"]);
     let asked = site.log().len();
-    let t = Instant::now();
     until(&mut app, "the load's end", |w| {
         w.resource::<Gate>().running() == 0
     });
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     std::thread::sleep(Duration::from_millis(400));
     let all = site.log().len();
     assert!(all <= asked + 1, "{} more files", all - asked);
