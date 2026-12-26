@@ -83,8 +83,22 @@
 // in use, when nothing arrives in its target the other one is tried
 // (`?xrlayer=webgl` / `projection` chooses the first).
 //
+// The start never waits for an answer the headset may leave open (14I *A
+// start that hung*, the Quest 3 of 2026-12-26: updateTargetFrameRate() was
+// waited for before the first frame was asked for, never settled, and no
+// frame was ever asked for). Once the session is granted, in this order and
+// without a pause: the listeners (end, visibilitychange), the way into the
+// headset, the page's frames taken over, the first XR frame asked for. Only
+// then the reference space (limited: SPACE_MS; frames until it is there
+// carry no pose) and, after the first frame came, the frame rate (nobody
+// waits for it). Each step is a line "ocw-xr: start: …" in the page log,
+// and a failed start names the last one. Every new await in enter() goes
+// through settle(), never bare.
+//
 // A silent black view is never left (14I, 2026-12-09): the session checks
-// itself – no XR frame within NO_FRAME_MS, nothing arriving in the
+// itself – no XR frame within NO_FRAME_MS in which the session was visible
+// (a system dialog in front hides it: that time does not count), nothing
+// arriving in the
 // headset's target (its status or the draw failing) on any way for
 // BLACK_MS, or the target all black through the first BLACK_MS – and then
 // ends with the reason: in the console (the page log, ?log=1, "Show log"),
@@ -130,6 +144,11 @@
     // "Preparing the headset view …" (see gate()): its timer, whether it
     // holds the button, and how long it held it (s).
     gateTimer: null, preparing: false, preparedS: null,
+    // The start (see the top): the attempt's number, when the button was
+    // pressed, the last step reached and all of them [{step, ms}], whether
+    // the rider asked for the end, what became of the frame rate, and
+    // whether a frame came at all.
+    attempt: 0, pressed: 0, step: "", steps: [], leaving: false, watch: null, rate: null, seen: false,
   };
 
   function newHealth() {
@@ -137,8 +156,8 @@
       delivered: 0, notDelivered: 0, failRun: 0, failSince: 0, switches: 0, layerChanges: 0,
       fbAtStart: {}, fbAtCopy: {}, errAtStart: "", errInApp: "", appMs: 0, statusFrames: 0, statusAt: 0};
   }
-  // The self-check: the first XR frame must come within NO_FRAME_MS of the
-  // session's start. The headset's target is probed in the first
+  // The self-check: the first XR frame must come within NO_FRAME_MS of
+  // visible session time. The headset's target is probed in the first
   // FIRST_PROBES frames, then every PROBE_FRAMES, and in every frame while
   // it fails. COPY_FAILS probes in a row that did not arrive switch to the
   // other way into the headset; with none left the session ends after
@@ -147,6 +166,16 @@
   // above LIT_LEVEL (of 255). A status line every STATUS_MS.
   const NO_FRAME_MS = 6000, COPY_FAILS = 3, FIRST_PROBES = 10, PROBE_FRAMES = 20, BLACK_MS = 8000,
     BLACK_SAMPLES = 5, LIT_LEVEL = 8, STATUS_MS = 5000;
+  // The limits of the start's questions to the browser (ms): the session
+  // itself (the browser may ask the rider first: a reminder in the log
+  // after SESSION_SLOW_MS), makeXRCompatible, each reference space and the
+  // frame rate (visible session time), and the session's end.
+  const SESSION_MS = 60000, SESSION_SLOW_MS = 10000, COMPATIBLE_MS = 5000, SPACE_MS = 5000, RATE_MS = 10000,
+    END_MS = 5000;
+  // How often a limit looks at the clock; one look counts at most
+  // TICK_MAX_MS, so a page that stood still (a long compile, the headset
+  // laid down) does not use the limit up in one go.
+  const TICK_MS = 250, TICK_MAX_MS = 1000;
   // How often the beacon reports during a session (ms).
   const BEACON_MS = 10000;
   // The left-eye pictures over the bridge: the first after FIRST_SHOT_MS,
@@ -377,6 +406,179 @@
     tick();
   }
 
+  // A step of the start, for the page log and the failure's text.
+  function step(name, session) {
+    const ms = Math.round(performance.now() - st.pressed);
+    st.step = name;
+    st.steps.push({step: name, ms});
+    console.log(`ocw-xr: start: ${name} (+${ms} ms${session ? `, the session is ${visibility(session)}` : ""})`);
+  }
+
+  function visibility(session) { return (session && session.visibilityState) || "visible"; }
+
+  // Where the start stands: the last step and the session's visibility.
+  function where(session) {
+    return `last step: ${st.step || "none"}; the session is ${visibility(session)}`;
+  }
+
+  // Calls look(counted ms) every TICK_MS until it returns true; only time in
+  // which the session is visible counts (all of it without a session).
+  // Returns a function that stops it.
+  function visibleClock(session, look) {
+    let counted = 0, last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      if (!session || visibility(session) === "visible") counted += Math.min(TICK_MAX_MS, now - last);
+      last = now;
+      if (look(counted)) clearInterval(timer);
+    }, TICK_MS);
+    return () => clearInterval(timer);
+  }
+
+  // The answer of `ask()` (a promise of the browser's), but never waited for
+  // longer than `ms`: then it is refused with the question's name. `over()`:
+  // the answer is not wanted any more (the session is gone).
+  function settle(name, ask, ms, session, over) {
+    return new Promise((resolve, reject) => {
+      let open = true;
+      const stop = visibleClock(session, (counted) => {
+        if (!open) return true;
+        if (over && over()) { open = false; reject(new Error(`${name}: the session ended first`)); return true; }
+        if (counted < ms) return false;
+        open = false;
+        reject(new Error(`${name}: no answer in ${ms / 1000} s`));
+        return true;
+      });
+      const answer = (how, done) => (v) => {
+        if (!open) {
+          if (!(over && over())) console.log(`ocw-xr: ${name}: ${how} after all, ${Math.round(performance.now() - st.pressed)} ms after the button`);
+          return;
+        }
+        open = false;
+        stop();
+        done(v);
+      };
+      let p;
+      try { p = ask(); } catch (e) { p = Promise.reject(e); }
+      Promise.resolve(p).then(answer("answered", resolve), answer("refused", (e) => reject(new Error(`${name}: ${e}`))));
+    });
+  }
+
+  // The session, while the click's user activation lasts. A session that
+  // comes after the limit is ended: nobody waits for it any more.
+  async function grantedSession() {
+    let late = false;
+    const slow = setTimeout(() => console.log("ocw-xr: start: still waiting for the headset to grant the session " +
+      "(the browser may be asking the rider)"), SESSION_SLOW_MS);
+    try {
+      return await settle("requestSession", () => {
+        const p = root.navigator.xr.requestSession("immersive-vr", {optionalFeatures: ["local-floor", "layers"]});
+        p.then((s) => { if (late) { console.warn("ocw-xr: the session came too late: ended"); s.end().catch(() => {}); } }, () => {});
+        return p;
+      }, SESSION_MS);
+    } catch (e) {
+      late = true;
+      throw e;
+    } finally {
+      clearTimeout(slow);
+    }
+  }
+
+  // The first way into the headset that can be made.
+  function firstOutput(session, gl) {
+    const ways = query.get("xrlayer") === "webgl" ? ["webgl", "projection"] : ["projection", "webgl"];
+    let failure = null;
+    st.tried = [];
+    for (const kind of ways) {
+      try {
+        const out = makeOutput(kind, session, gl);
+        if (out) return {out};
+      } catch (e) {
+        failure = e;
+        st.tried.push(kind);
+        console.warn(`ocw-xr: the ${kind} way into the headset failed: ${e}`);
+      }
+    }
+    return {failure};
+  }
+
+  // The output. The app's context is made XR-compatible when it is created
+  // (install()), so makeXRCompatible() is asked for only where the context
+  // says it is not, or where no output can be made without it.
+  async function outputFor(session, gl, over) {
+    const attrs = (gl.getContextAttributes && gl.getContextAttributes()) || {};
+    let r = attrs.xrCompatible === false ? {} : firstOutput(session, gl);
+    if (!r.out && gl.makeXRCompatible) {
+      try {
+        await settle("makeXRCompatible", () => gl.makeXRCompatible(), COMPATIBLE_MS, session, over);
+      } catch (e) {
+        console.warn("ocw-xr: " + e.message);
+      }
+      if (over()) return null;
+      r = firstOutput(session, gl);
+    }
+    if (!r.out) throw r.failure || new Error("no way into the headset (neither XRWebGLLayer nor a projection layer)");
+    return r.out;
+  }
+
+  // The session's next frame; one that comes after its end is left alone.
+  function askFrame(session) {
+    session.requestAnimationFrame((t, xrFrame) => { if (st.session === session) frame(t, xrFrame); });
+  }
+
+  // No frame at all: the session ends with the reason (never a black headset
+  // that only plays the sound). Only while the session is visible: behind a
+  // system dialog the browser gives no frames, and it goes on afterwards.
+  function watchFirstFrame(session) {
+    let waits = false;
+    st.watch = visibleClock(session, (counted) => {
+      if (st.session !== session || st.frames > 0) return true;
+      const v = visibility(session);
+      if ((v !== "visible") !== waits) {
+        waits = v !== "visible";
+        console.log(waits
+          ? `ocw-xr: no frame yet, but the session is ${v} (something of the headset is in front): the ${NO_FRAME_MS / 1000} s limit waits`
+          : `ocw-xr: the session is visible: the ${NO_FRAME_MS / 1000} s limit for the first frame runs`);
+      }
+      if (counted < NO_FRAME_MS) return false;
+      fail(`${st.seen ? "the headset's frames could not be drawn" : `no frame from the headset in ${NO_FRAME_MS / 1000} s`} (${where(session)})`);
+      return true;
+    });
+  }
+
+  // The frame rate the level asks for (the standalone levels: 72 Hz, the
+  // cheapest the Quests offer; the Quest 3 offers 72 / 80 / 90 / 120);
+  // ?xrrate= wins. Only a rate the headset lists. Asked for once frames
+  // come, and nobody waits for it: the answer may never come.
+  async function askRate(session) {
+    const rate = Number(query.get("xrrate")) || (st.level && st.level.frame_rate) || 0;
+    const rates = session.supportedFrameRates ? Array.from(session.supportedFrameRates) : [];
+    if (!rate || !session.updateTargetFrameRate || !rates.includes(rate) || session.frameRate === rate) return;
+    const r = st.rate = {asked: rate, answer: "none yet"};
+    const over = () => st.session !== session;
+    step(`frame rate asked (${rate} Hz)`, session);
+    try {
+      await settle(`updateTargetFrameRate(${rate})`, () => session.updateTargetFrameRate(rate), RATE_MS, session, over);
+      r.answer = "taken";
+      if (!over()) step(`frame rate answered (${session.frameRate || rate} Hz)`, session);
+    } catch (e) {
+      r.answer = String(e);
+      if (!over()) console.warn(`ocw-xr: ${e.message} – the ride goes on at ${session.frameRate ? session.frameRate + " Hz" : "the headset's own rate"}`);
+    }
+  }
+
+  // The reference space: the floor, else without one.
+  async function askSpace(session, over) {
+    try {
+      return [await settle("the reference space local-floor", () => session.requestReferenceSpace("local-floor"), SPACE_MS, session, over),
+        "local-floor"];
+    } catch (e) {
+      if (over()) throw e;
+      console.warn(`ocw-xr: ${e.message} – trying local`);
+    }
+    return [await settle("the reference space local", () => session.requestReferenceSpace("local"), SPACE_MS, session, over), "local"];
+  }
+
   async function enter() {
     if (st.session || st.state === "entering") return false;
     // The headset (14I W3: the Quest 1 gets the quest1 level).
@@ -384,69 +586,105 @@
     event("enter", "");
     const {button} = ui();
     button.disabled = true;
-    st.failed = "";
+    const attempt = ++st.attempt;
+    Object.assign(st, {failed: "", error: "", step: "", steps: [], pressed: performance.now(), leaving: false, rate: null,
+      seen: false, frames: 0, copies: 0, insidePresents: 0, outsidePresents: 0, workMs: [], space: null, spaceType: "", device: null});
     note("", false);
-    let session = null;
+    // gone: the headset ended the session; running: the page's frames come
+    // from it.
+    let session = null, gone = false, running = false;
+    const over = () => gone || (running && st.session !== session);
     try {
-      // First, while the click's user activation lasts.
-      session = await root.navigator.xr.requestSession("immersive-vr", {optionalFeatures: ["local-floor", "layers"]});
+      step("session asked");
+      session = await grantedSession();
+      // First the listeners: whatever happens from here on is seen.
+      session.addEventListener("end", () => { gone = true; if (st.session === session) ended(); });
+      session.addEventListener("visibilitychange", () => {
+        console.log(`ocw-xr: the session is ${session.visibilityState} (frame ${st.frames})`);
+        event("visibility", session.visibilityState);
+      });
+      session.addEventListener("frameratechange", () => console.log(`ocw-xr: the headset runs at ${session.frameRate} Hz`));
+      // Recentre (14I Q8): the headset's own recentring (the reference
+      // space is reset, below), or a squeeze – the app takes it only
+      // without controllers it reads (one grip is the bike computer's next
+      // screen).
+      session.addEventListener("squeeze", () => event("recentre", "squeeze"));
+      step("session granted", session);
       const canvas = doc.getElementById("ocw-canvas");
       const gl = canvas.getContext("webgl2");
       if (!gl) throw new Error("the app's canvas has no WebGL 2 context");
-      if (gl.makeXRCompatible) {
-        try { await gl.makeXRCompatible(); } catch (e) { console.warn("ocw-xr: makeXRCompatible: " + e); }
-      }
       let level = {};
       try { level = JSON.parse((st.app.xrLayer && st.app.xrLayer(root.navigator.userAgent)) || "{}"); } catch (e) { level = {}; }
       const scale = Number(query.get("xrscale")) || level.scale || 1.0;
       const foveation = query.has("xrfoveation") ? Number(query.get("xrfoveation")) : level.foveation;
       st.level = Object.assign({}, level, {scale, foveation: foveation == null ? null : foveation});
       st.health = newHealth();
-      st.tried = [];
       st.size = null;
-      const ways = query.get("xrlayer") === "webgl" ? ["webgl", "projection"] : ["projection", "webgl"];
-      let out = null, failure = null;
-      for (const kind of ways) {
-        try { out = makeOutput(kind, session, gl); } catch (e) {
-          failure = e;
-          st.tried.push(kind);
-          console.warn(`ocw-xr: the ${kind} way into the headset failed: ${e}`);
-        }
-        if (out) break;
-      }
-      if (!out) throw failure || new Error("no way into the headset (neither XRWebGLLayer nor a projection layer)");
-      st.out = out;
+      const out = await outputFor(session, gl, over);
+      if (gone) throw new Error("the headset ended the session");
       const layer = out.layer;
-      let space, type = "local-floor";
-      try { space = await session.requestReferenceSpace("local-floor"); } catch (e) {
-        type = "local";
-        space = await session.requestReferenceSpace("local");
-      }
-      Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, insidePresents: 0, outsidePresents: 0, workMs: [], error: ""});
-      // No frame at all: the session ends with the reason (never a black
-      // headset that only plays the sound).
-      setTimeout(() => {
-        if (st.session === session && st.frames === 0) fail(`no frame from the headset in ${NO_FRAME_MS / 1000} s`);
-      }, NO_FRAME_MS);
+      step(`output made (${out.kind})`, session);
+      // The page's frames come from the session now, and the first is asked
+      // for: from here on nothing the headset leaves open stops the ride.
+      Object.assign(st, {session, gl, layer, out, t0: performance.now()});
+      running = true;
       st.shots.next = FIRST_SHOT_MS;
-      // The frame rate the level asks for (the standalone levels: 72 Hz,
-      // the cheapest the Quests offer; the Quest 3 offers 72 / 80 / 90 /
-      // 120); ?xrrate= wins. Only a rate the headset lists.
-      const rate = Number(query.get("xrrate")) || level.frame_rate || 0;
-      const rates = session.supportedFrameRates ? Array.from(session.supportedFrameRates) : [];
-      let rateAsked = null;
-      if (rate && session.updateTargetFrameRate && rates.includes(rate) && session.frameRate !== rate) {
-        try {
-          await session.updateTargetFrameRate(rate);
-          rateAsked = rate;
-        } catch (e) {
-          console.warn("ocw-xr: updateTargetFrameRate(" + rate + "): " + e);
-        }
-      }
+      watchPresents(gl);
+      takeOverFrames();
+      askFrame(session);
+      step("first frame asked", session);
+      watchFirstFrame(session);
+      pairPanel().hidden = true;
+      st.beacon.timer = setInterval(() => report("periodic"), BEACON_MS);
+      st.health.statusAt = performance.now();
+      st.statusTimer = setInterval(statusLine, STATUS_MS);
+      button.textContent = "Exit VR";
+      button.disabled = false;
       // The facts W4 logs in the headset (spec 14A, W0's open points).
-      const exts = gl.getSupportedExtensions() || [];
+      facts(session, out);
+      const [space, type] = await askSpace(session, over);
+      if (over()) throw new Error("the headset ended the session");
+      st.space = space;
+      st.spaceType = type;
+      // (Frames without a space showed nothing: the session's clock, which
+      // the self-check judges by, starts here.)
+      st.t0 = performance.now();
+      if (space.addEventListener) space.addEventListener("reset", () => event("recentre", "reset"));
+      step(`reference space (${type})`, session);
+      event("started", type);
+      // A session that starts behind a dialog: the app hears it too.
+      if (visibility(session) !== "visible") event("visibility", visibility(session));
+      console.log(`ocw-xr: session running (${type}, framebuffer ${layerSize(layer).join("×")}, ` +
+        `${out.kind === "projection" ? "projection layer: copied" : layer.framebuffer ? "opaque framebuffer: copied" : "the canvas is the layer"}` +
+        `${session.frameRate ? `, ${session.frameRate} Hz` : ""})`);
+      return true;
+    } catch (e) {
+      // Ended while it was set up: ended() has cleaned up and said so.
+      if (running && st.session !== session) return false;
+      if (running) {
+        fail(`${e && e.message || e} (${where(session)})`);
+        return false;
+      }
+      const why = `${e && e.message || e}${session ? ` (${where(session)})` : ""}`;
+      st.error = why;
+      console.error("ocw-xr: entering VR failed: " + why);
+      event("failed", why);
+      // A session that was granted but could not be set up shows nothing:
+      // end it, or the headset stays black.
+      if (session && !gone) session.end().catch(() => {});
+      note("Entering VR failed: " + why, true);
+      offerLog("entering VR failed: " + why);
+      return false;
+    } finally {
+      if (attempt === st.attempt) button.disabled = false;
+    }
+  }
+
+  function facts(session, out) {
+    const exts = st.gl.getSupportedExtensions() || [];
+    const layer = out.layer;
+    try {
       st.device = {
-        rateAsked,
         userAgent: root.navigator.userAgent,
         nativeScale: root.XRWebGLLayer.getNativeFramebufferScaleFactor ? root.XRWebGLLayer.getNativeFramebufferScaleFactor(session) : null,
         output: out.kind,
@@ -459,49 +697,36 @@
         foveation: "fixedFoveation" in layer ? layer.fixedFoveation : null,
       };
       console.log("ocw-xr: device " + JSON.stringify(st.device));
-      session.addEventListener("end", ended);
-      session.addEventListener("visibilitychange", () => {
-        console.log(`ocw-xr: the session is ${session.visibilityState} (frame ${st.frames})`);
-        event("visibility", session.visibilityState);
-      });
-      // Recentre (14I Q8): the headset's own recentring (the reference
-      // space is reset), or a squeeze – the app takes it only without
-      // controllers it reads (one grip is the bike computer's next screen).
-      session.addEventListener("squeeze", () => event("recentre", "squeeze"));
-      if (space.addEventListener) space.addEventListener("reset", () => event("recentre", "reset"));
-      pairPanel().hidden = true;
-      st.beacon.timer = setInterval(() => report("periodic"), BEACON_MS);
-      st.health.statusAt = performance.now();
-      st.statusTimer = setInterval(statusLine, STATUS_MS);
-      watchPresents(gl);
-      takeOverFrames();
-      session.requestAnimationFrame(frame);
-      event("started", type);
-      button.textContent = "Exit VR";
-      console.log(`ocw-xr: session running (${type}, framebuffer ${layerSize(layer).join("×")}, ` +
-        `${out.kind === "projection" ? "projection layer: copied" : layer.framebuffer ? "opaque framebuffer: copied" : "the canvas is the layer"}` +
-        `${session.frameRate ? `, ${session.frameRate} Hz` : ""})`);
-      return true;
     } catch (e) {
-      st.error = String(e);
-      console.error("ocw-xr: entering VR failed: " + e);
-      event("failed", String(e));
-      // A session that was granted but could not be set up shows nothing:
-      // end it, or the headset stays black.
-      if (session && st.session !== session) session.end().catch(() => {});
-      note("Entering VR failed: " + e, true);
-      offerLog("entering VR failed: " + e);
-      return false;
-    } finally {
-      button.disabled = false;
+      console.warn("ocw-xr: the device's facts: " + e);
     }
   }
 
   async function exit() {
-    if (st.session) await st.session.end().catch((e) => console.warn("ocw-xr: end: " + e));
+    st.leaving = true;
+    if (st.session) await endSession(st.session);
+  }
+
+  // Ends the session. The browser says so with the end event; if that does
+  // not come, the flat view goes on all the same.
+  async function endSession(session) {
+    setTimeout(() => {
+      if (st.session !== session) return;
+      console.warn(`ocw-xr: the headset did not confirm the session's end in ${END_MS / 1000} s`);
+      ended();
+    }, END_MS);
+    try { await session.end(); } catch (e) { console.warn("ocw-xr: end: " + e); }
   }
 
   function ended() {
+    // Over before the ride was seen, and neither the rider nor the page
+    // asked for it: said like a failure.
+    if (st.session && !st.frames && !st.failed && !st.leaving) {
+      st.failed = `the headset ended the session before its first frame (${where(st.session)})`;
+      st.error = st.error || st.failed;
+      console.error("ocw-xr: " + st.failed);
+    }
+    if (st.watch) { st.watch(); st.watch = null; }
     if (st.beacon.timer) { clearInterval(st.beacon.timer); st.beacon.timer = null; }
     if (st.statusTimer) { clearInterval(st.statusTimer); st.statusTimer = null; }
     statusLine();
@@ -523,6 +748,7 @@
     const {button} = ui();
     button.textContent = "Enter VR";
     button.hidden = false;
+    button.disabled = false;
     console.log(`ocw-xr: session ended after ${st.frames} frames; the flat view again` +
       ` (the app presented ${st.insidePresents} times inside the XR frames, ${st.outsidePresents} outside)`);
     if (st.failed) {
@@ -540,7 +766,7 @@
     st.error = st.error || why;
     console.error("ocw-xr: VR stopped: " + why + " " + JSON.stringify(st.health));
     try { report("failed: " + why); } catch (e) { /* the bridge may be off */ }
-    exit();
+    endSession(st.session);
   }
 
   function offerLog(why) {
@@ -661,10 +887,15 @@
   function frame(t, xrFrame) {
     const session = st.session;
     if (!session) return;
-    session.requestAnimationFrame(frame);
+    askFrame(session);
     const w0 = performance.now();
+    const first = !st.seen;
+    // The session's clock starts with its first frame: before it the
+    // headset may have shown a dialog for any time.
+    if (first) { st.seen = true; st.t0 = Math.min(w0, t); step("first frame", session); }
     const h = st.health;
-    const pose = xrFrame.getViewerPose(st.space);
+    // (No reference space yet: a frame without a pose.)
+    const pose = st.space ? xrFrame.getViewerPose(st.space) : null;
     const views = pose ? pose.views : [];
     const probing = st.frames < FIRST_PROBES || st.frames % PROBE_FRAMES === 0 || h.failRun > 0;
     // The target first: its state before the app does anything.
@@ -708,7 +939,7 @@
       d.set(v.projectionMatrix, o + 5);
       put(o + 21, v.transform);
     }
-    try { if (st.app.xrPads) st.app.xrPads(padData(session, xrFrame)); } catch (e) { st.error = "xrPads: " + e; }
+    try { if (st.app.xrPads && st.space) st.app.xrPads(padData(session, xrFrame)); } catch (e) { st.error = "xrPads: " + e; }
     try { st.app.xrFrame(d); } catch (e) { st.error = "xrFrame: " + e; }
     // Only a present inside this XR frame counts: one from another task
     // (a redraw outside the XR frames) was composited and cleared since.
@@ -746,6 +977,7 @@
       leftEyeShot(target, views, t);
     }
     st.frames++;
+    if (first) askRate(session);
     st.lastWork = performance.now() - w0;
     st.workMs.push(st.lastWork);
     if (st.workMs.length > 600) st.workMs.shift();
@@ -1232,6 +1464,7 @@
       framebuffer: st.layer ? st.size || layerSize(st.layer) : null,
       output: st.out ? st.out.kind : null, tried: st.tried,
       work_ms_p50: q(0.5), work_ms_p95: q(0.95), device: st.device || null,
+      step: st.step, steps: st.steps, rate: st.rate,
       beacon: {sent: st.beacon.sent, last: st.beacon.last, error: st.beacon.error},
       level: st.level, pads: st.pads,
       canvas: (() => { const c = doc.getElementById("ocw-canvas"); return c ? [c.width, c.height] : null; })(),
