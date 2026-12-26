@@ -22,6 +22,9 @@ struct TunnelCut {
     // Two per piece: (centre xyz, half length), (direction xz, half width,
     // grade).
     pieces: array<vec4<f32>, 128>,
+    // Two per piece: its outline's corners (along, to the side), back left
+    // and right, front left and right.
+    corners: array<vec4<f32>, 128>,
 }
 
 struct TerrainLook {
@@ -83,6 +86,25 @@ var ortho_sampler: sampler;
 const ROCK: u32 = 3u;
 const LAYERS: u32 = 9u;
 
+// Whether q is not farther than 2 cm beside the edge a – b (turn: the side
+// the triangle lies on).
+fn cut_beside(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>, turn: f32) -> bool {
+    let e = b - a;
+    let d = q - a;
+    return (e.x * d.y - e.y * d.x) * turn >= -0.02 * length(e);
+}
+
+fn cut_triangle(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
+    let u = b - a;
+    let v = c - a;
+    let area = u.x * v.y - u.y * v.x;
+    if abs(area) < 0.0001 {
+        return false;
+    }
+    let turn = sign(area);
+    return cut_beside(q, a, b, turn) && cut_beside(q, b, c, turn) && cut_beside(q, c, a, turn);
+}
+
 fn tunnel_cut_inside(p: vec3<f32>) -> bool {
     let n = u32(tunnel_cut.shape.x);
     let wall = tunnel_cut.shape.y;
@@ -92,13 +114,33 @@ fn tunnel_cut_inside(p: vec3<f32>) -> bool {
         let b = tunnel_cut.pieces[2u * i + 1u];
         let d = p - a.xyz;
         let along = dot(d, vec3<f32>(b.x, 0.0, b.y));
-        if abs(along) > a.w {
+        let side = dot(d, vec3<f32>(-b.y, 0.0, b.x));
+        if abs(along) > abs(a.w) || abs(side) > abs(b.z) {
             continue;
         }
-        let lateral = abs(dot(d, vec3<f32>(-b.y, 0.0, b.x))) / b.z;
-        let h = d.y - along * b.w;
-        if lateral > 1.0 || h <= 0.0 {
+        let back = tunnel_cut.corners[2u * i];
+        let front = tunnel_cut.corners[2u * i + 1u];
+        let q = vec2<f32>(along, side);
+        if !cut_triangle(q, back.xy, back.zw, front.zw)
+            && !cut_triangle(q, back.xy, front.zw, front.xy) {
             continue;
+        }
+        let lateral = abs(side) / abs(b.z);
+        let h = d.y - along * b.w;
+        if h <= 0.0 {
+            continue;
+        }
+        // A negative half length: under a box's flat roof (a negative half
+        // width too: a gallery's, 0.5 m higher).
+        if a.w < 0.0 {
+            if h <= tunnel_cut.shape.w + select(0.0, 0.5, b.z < 0.0) {
+                return true;
+            }
+            continue;
+        }
+        // A negative half width: open to the sky (in front of a portal).
+        if b.z < 0.0 {
+            return true;
         }
         if h <= wall {
             return true;

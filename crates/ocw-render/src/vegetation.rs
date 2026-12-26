@@ -828,6 +828,18 @@ pub fn tile_plants_with(
             Some(g) => Vec3::new(base.x, g as f32 - PLANT_SINK_M, base.z),
             None => base,
         };
+        // Never in a tunnel, nor in the cut in front of its portal, also on
+        // the ground as drawn (2026-12-24): the drawn ground can lie lower
+        // than the package's.
+        if roads
+            .in_tunnel(
+                [f64::from(base.x), f64::from(base.y), f64::from(base.z)],
+                &ocw_world::road_clear::PlantShape::of(sp, scale),
+            )
+            .is_some_and(|(h, _)| !mapped || h.foot_inside)
+        {
+            return;
+        }
         // Plants drawn only up close go to the detail chunks.
         let ch = if near_only {
             &mut chunks[detail_of(base.x, base.z)]

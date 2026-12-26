@@ -31,6 +31,12 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
         name,
         pkg.tiles.len()
     );
+    println!(
+        "  in tunnels: {} plants inside the clear profile; left out: {} OSM-mapped trees, {} stored trunks (out of the riders' reach)",
+        r.in_tunnels(),
+        r.mapped_in_tunnels(),
+        r.trunks_in_tunnels
+    );
     mapped_text(&mut out, pkg, r, list);
     if r.violations.is_empty() {
         return out;

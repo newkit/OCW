@@ -55,6 +55,8 @@ use crate::flora::{Habit, Species};
 use crate::graph::{RoadClass, RoadGraph};
 use crate::junction::section::{JunctionData, StoredRule};
 use crate::package::{TileKey, WorldPackage};
+use crate::tunnels::mouth::Next;
+use crate::tunnels::space::Volume;
 
 /// Height above the road a crown must leave free over the lane (m): the
 /// clearance of the vehicles (lorries, buses) under trees.
@@ -238,6 +240,9 @@ pub enum OnSurface {
     Road(RoadClass),
     /// A junction surface (spec 4.8.8).
     Junction,
+    /// Not on it but in it: inside a tunnel, a box or a gallery (spec 4.6.1
+    /// *In a tunnel*, 2026-12-24), of a road of this class.
+    Tunnel(RoadClass),
 }
 
 impl OnSurface {
@@ -245,6 +250,7 @@ impl OnSurface {
         match self {
             Self::Road(c) => format!("{} road", format!("{c:?}").to_lowercase()),
             Self::Junction => "junction".into(),
+            Self::Tunnel(c) => format!("tunnel ({} road)", format!("{c:?}").to_lowercase()),
         }
     }
 }
@@ -395,6 +401,9 @@ struct GraphIndex {
     /// (positions in the section's `rules`) with a surface within
     /// [`MAX_REACH_M`] of it.
     tiles: std::collections::HashMap<TileKey, (Vec<u32>, Vec<u32>)>,
+    /// What each tunnel's way goes on as at its ends
+    /// ([`crate::tunnels::mouth::goes_on`]).
+    goes_on: std::collections::BTreeMap<u32, [Option<Next>; 2]>,
 }
 
 /// The tiles from `lo` to `hi` (package metres) widened by the index's
@@ -669,7 +678,21 @@ fn build_index(
             let (lo, hi) = seg_box(&s);
             enter(&mut ix, lo, hi, i as u32, false);
         }
+        if e.tunnel && e.points.len() >= 2 {
+            // The inside of a tunnel, the cut before its portals included
+            // (it reaches on beyond the way's ends).
+            let r = crate::tunnels::half_width(e.width_m) + crate::tunnels::mouth::APPROACH_M;
+            for w in e.points.windows(2) {
+                let lo = [w[0][0].min(w[1][0]) - r, w[0][1].min(w[1][1]) - r];
+                let hi = [w[0][0].max(w[1][0]) + r, w[0][1].max(w[1][1]) + r];
+                enter(&mut ix, lo, hi, i as u32, false);
+            }
+        }
     }
+    let ways: Vec<u32> = (0..g.edges.len() as u32)
+        .filter(|&i| g.edges[i as usize].tunnel && g.edges[i as usize].points.len() >= 2)
+        .collect();
+    ix.goes_on = crate::tunnels::mouth::goes_on(g, &ways);
     if let Some(index) = junction_index(g, junctions) {
         // The road's height at each vertex: an edge's profile end there.
         let mut at_vertex = vec![f64::NAN; g.vertices.len()];
@@ -738,6 +761,29 @@ pub struct RoadSpace {
     /// The stored places within reach of the tile
     /// ([`Self::for_structures`] only).
     places: Vec<PlaceSurf>,
+    /// The insides of the tunnels within reach of the tile …
+    tubes: Vec<Volume>,
+    /// … by cell (empty without a tunnel).
+    tube_cells: Vec<Vec<u32>>,
+}
+
+/// The insides of tunnel edge `i` of `pkg`'s graph and the cut in front of
+/// its portals ([`crate::tunnels::space::volumes`]), over the package's
+/// ground.
+pub fn tunnel_volumes(
+    pkg: &WorldPackage,
+    g: &RoadGraph,
+    i: u32,
+    next: [Option<Next>; 2],
+) -> Vec<Volume> {
+    let e = &g.edges[i as usize];
+    let stored = pkg.look.tunnels.as_ref();
+    let sections = stored.and_then(|t| t.edges.get(&e.id.0)).map(Vec::as_slice);
+    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    let mouths = sections.map_or_else(Vec::new, |s| {
+        crate::tunnels::mouth::mouths(g, e, s, next, stored, &ground)
+    });
+    crate::tunnels::space::volumes(e, i, sections, &mouths)
 }
 
 impl RoadSpace {
@@ -756,6 +802,8 @@ impl RoadSpace {
             segs: Vec::new(),
             patches: Vec::new(),
             places: Vec::new(),
+            tubes: Vec::new(),
+            tube_cells: Vec::new(),
         };
         if let Some(tile) = pkg.tiles.get(&key) {
             for strip in &tile.roads {
@@ -793,6 +841,15 @@ impl RoadSpace {
                         let (lo, hi) = seg_box(sg);
                         reaches(lo, hi)
                     }));
+                if e.tunnel && e.points.len() >= 2 {
+                    let next = ix.goes_on.get(&i).copied().unwrap_or_default();
+                    s.tubes
+                        .extend(tunnel_volumes(pkg, g, i, next).into_iter().filter(|v| {
+                            let lo = [v.a[0].min(v.b[0]) - v.half, v.a[1].min(v.b[1]) - v.half];
+                            let hi = [v.a[0].max(v.b[0]) + v.half, v.a[1].max(v.b[1]) + v.half];
+                            reaches(lo, hi)
+                        }));
+                }
             }
             if let Some(index) = junction_index(g, pkg.junctions.as_deref()) {
                 for &k in rules {
@@ -817,7 +874,18 @@ impl RoadSpace {
         }
         for i in 0..s.segs.len() {
             let sg = s.segs[i];
-            s.enter_seg(sg.a, sg.b, sg.half + MAX_REACH_M, i as u32);
+            for c in s.cells_near(sg.a, sg.b, sg.half + MAX_REACH_M) {
+                s.cells[c].push(i as u32);
+            }
+        }
+        if !s.tubes.is_empty() {
+            s.tube_cells = vec![Vec::new(); n * n];
+            for i in 0..s.tubes.len() {
+                let v = s.tubes[i];
+                for c in s.cells_near(v.a, v.b, v.half + MAX_REACH_M) {
+                    s.tube_cells[c].push(i as u32);
+                }
+            }
         }
         s
     }
@@ -861,7 +929,9 @@ impl RoadSpace {
         ((v - lo) / CELL_M).floor() as isize
     }
 
-    fn enter_seg(&mut self, a: [f64; 2], b: [f64; 2], r: f64, item: u32) {
+    /// The cells within `r` of the segment `a` – `b`.
+    fn cells_near(&self, a: [f64; 2], b: [f64; 2], r: f64) -> Vec<usize> {
+        let mut out = Vec::new();
         let n = self.n as isize;
         let x0 = self.cell_of(a[0].min(b[0]) - r, self.lo[0]).max(0);
         let x1 = self.cell_of(a[0].max(b[0]) + r, self.lo[0]).min(n - 1);
@@ -875,30 +945,110 @@ impl RoadSpace {
                     self.lo[1] + (z as f64 + 0.5) * CELL_M,
                 ];
                 if seg_dist(c, a, b).0 <= reach {
-                    self.cells[z as usize * self.n + x as usize].push(item);
+                    out.push(z as usize * self.n + x as usize);
                 }
             }
         }
+        out
     }
 
     fn items(&self, p: [f64; 2]) -> &[u32] {
+        self.cell_at(p).map_or(&[], |c| &self.cells[c])
+    }
+
+    /// The tunnels' insides near `p`.
+    fn tubes_near(&self, p: [f64; 2]) -> impl Iterator<Item = &Volume> {
+        let c = if self.tube_cells.is_empty() {
+            None
+        } else {
+            self.cell_at(p)
+        };
+        c.map_or(&[][..], |c| &self.tube_cells[c])
+            .iter()
+            .map(|&i| &self.tubes[i as usize])
+    }
+
+    fn cell_at(&self, p: [f64; 2]) -> Option<usize> {
         let (x, z) = (
             self.cell_of(p[0], self.lo[0]),
             self.cell_of(p[1], self.lo[1]),
         );
         let n = self.n as isize;
         if x < 0 || z < 0 || x >= n || z >= n {
-            return &[];
+            return None;
         }
-        &self.cells[z as usize * self.n + x as usize]
+        Some(z as usize * self.n + x as usize)
+    }
+
+    /// How a thing of `shape` standing at `foot` reaches into a tunnel's
+    /// clear profile (a tube, a box, a gallery) or stands in the cut in
+    /// front of its portal ([`Volume::hit`]); `None`: it does not – like
+    /// the forest on the hill over it. What reaches in under a roof comes
+    /// before what stands in a cut, the deepest first.
+    pub fn in_tunnel(
+        &self,
+        foot: [f64; 3],
+        shape: &PlantShape,
+    ) -> Option<(crate::tunnels::space::Hit, RoadClass)> {
+        self.tubes_near([foot[0], foot[2]])
+            .filter_map(|v| v.hit(foot, shape).map(|h| (h, v.class)))
+            .max_by(|a, b| (b.0.outside.cmp(&a.0.outside)).then(a.0.by_m.total_cmp(&b.0.by_m)))
+    }
+
+    /// The insides of the tunnels within reach of the tile.
+    pub fn tunnels(&self) -> &[Volume] {
+        &self.tubes
     }
 
     /// The worst conflict of a plant of `shape` standing at `foot` (x, y,
     /// z, package metres) with the road surfaces ([`PlantShape::need`]);
-    /// `None`: it is off the road.
+    /// `None`: it is off the road. What reaches into a tunnel comes first
+    /// ([`Self::in_tunnel`]): it stands under a roof whatever the road
+    /// there says.
     pub fn conflict(&self, foot: [f64; 3], shape: &PlantShape) -> Option<Conflict> {
+        let tunnel = self.in_tunnel(foot, shape).map(|(h, class)| {
+            let surface = if h.outside {
+                OnSurface::Road(class)
+            } else {
+                OnSurface::Tunnel(class)
+            };
+            Conflict {
+                surface,
+                part: h.part,
+                at: h.at,
+                by_m: h.by_m,
+                edge_m: h.edge_m,
+            }
+        });
+        match tunnel {
+            Some(c) if matches!(c.surface, OnSurface::Tunnel(_)) => Some(c),
+            t => self.road_conflict(foot, shape, t),
+        }
+    }
+
+    /// [`Self::conflict`] for an OSM-mapped tree: it stands where it is
+    /// mapped, also over a tunnel with little ground on it (the street
+    /// trees on a covered road, Santa Cruz de Tenerife); only one whose
+    /// foot is inside the tube is in the tunnel.
+    pub fn mapped_conflict(&self, foot: [f64; 3], shape: &PlantShape) -> Option<Conflict> {
+        let inside = self
+            .tubes_near([foot[0], foot[2]])
+            .any(|v| v.hit(foot, shape).is_some_and(|h| h.foot_inside));
+        if inside {
+            self.conflict(foot, shape)
+        } else {
+            self.road_conflict(foot, shape, None)
+        }
+    }
+
+    /// The conflict with the road surfaces, or `worst` if that is worse.
+    fn road_conflict(
+        &self,
+        foot: [f64; 3],
+        shape: &PlantShape,
+        mut worst: Option<Conflict>,
+    ) -> Option<Conflict> {
         let p = [foot[0], foot[2]];
-        let mut worst: Option<Conflict> = None;
         let mut consider = |c: Conflict| {
             if worst.is_none_or(|w| c.by_m > w.by_m) {
                 worst = Some(c);
@@ -1004,9 +1154,15 @@ impl RoadSpace {
         self.items(p).iter().any(|&i| {
             let s = &self.segs[i as usize];
             seg_dist(p, s.a, s.b).0 - s.half < r
-        }) || self.patches.iter().any(|pa| {
-            p[0] > pa.lo[0] - r && p[0] < pa.hi[0] + r && p[1] > pa.lo[1] - r && p[1] < pa.hi[1] + r
-        })
+        }) || self
+            .tubes_near(p)
+            .any(|v| v.nearest(p).0 - v.half - crate::tunnels::LINING_M < r)
+            || self.patches.iter().any(|pa| {
+                p[0] > pa.lo[0] - r
+                    && p[0] < pa.hi[0] + r
+                    && p[1] > pa.lo[1] - r
+                    && p[1] < pa.hi[1] + r
+            })
     }
 }
 
@@ -1051,7 +1207,9 @@ impl RoadSpace {
                     continue;
                 }
                 let at = s.segs.len() as u32;
-                s.enter_seg(sg.a, sg.b, sg.half + MAX_REACH_M, at);
+                for c in s.cells_near(sg.a, sg.b, sg.half + MAX_REACH_M) {
+                    s.cells[c].push(at);
+                }
                 s.segs.push(sg);
             }
         }
@@ -1165,14 +1323,19 @@ pub enum MappedSpot {
     Junction,
     Kerb,
     Beside,
+    /// Inside a tunnel, or its crown reaching in: never drawn there
+    /// (2026-12-24).
+    InTunnel,
 }
 
 impl MappedSpot {
     pub fn of(c: &Conflict) -> Self {
-        if c.edge_m < -EDGE_M {
+        if matches!(c.surface, OnSurface::Tunnel(_)) {
+            Self::InTunnel
+        } else if c.edge_m < -EDGE_M {
             match c.surface {
                 OnSurface::Road(_) => Self::Carriageway,
-                OnSurface::Junction => Self::Junction,
+                _ => Self::Junction,
             }
         } else if c.edge_m < 0.0 {
             Self::Kerb
@@ -1187,6 +1350,7 @@ impl MappedSpot {
             Self::Junction => "inside a junction surface",
             Self::Kerb => "on the kerb's lip",
             Self::Beside => "beside the surface (verge, sidewalk)",
+            Self::InTunnel => "inside a tunnel (left out)",
         }
     }
 
@@ -1230,7 +1394,9 @@ pub fn tree_spot(
     foot: [f64; 3],
     shape: &PlantShape,
 ) -> Option<(MappedSpot, Conflict)> {
-    space.conflict(foot, shape).map(|c| (MappedSpot::of(&c), c))
+    space
+        .mapped_conflict(foot, shape)
+        .map(|c| (MappedSpot::of(&c), c))
 }
 
 /// Where an OSM-mapped tree of `shape` mapped at `foot` stands
@@ -1252,9 +1418,12 @@ pub fn mapped_tree_foot_with(
     foot: [f64; 3],
     shape: &PlantShape,
 ) -> Option<[f64; 3]> {
-    let Some(c) = space.conflict(foot, shape) else {
+    let Some(c) = space.mapped_conflict(foot, shape) else {
         return Some(foot);
     };
+    if MappedSpot::of(&c) == MappedSpot::InTunnel {
+        return None;
+    }
     if !MappedSpot::of(&c).on_carriageway() {
         return Some(foot);
     }
@@ -1267,7 +1436,7 @@ pub fn mapped_tree_foot_with(
             // through its nearest edge.
             let d = match c.surface {
                 OnSurface::Road(_) => [p[0] - c.at[0], p[1] - c.at[1]],
-                OnSurface::Junction => [c.at[0] - p[0], c.at[1] - p[1]],
+                _ => [c.at[0] - p[0], c.at[1] - p[1]],
             };
             let n = crate::junction::len(d[0], d[1]);
             let d = if n > 1e-6 {
@@ -1279,8 +1448,13 @@ pub fn mapped_tree_foot_with(
             let (x, z) = (p[0] + d[0] * by, p[1] + d[1] * by);
             let y = pkg.height(x, z).map_or(foot[1], |h| h - 0.3);
             let to = [x, y, z];
-            match space.conflict(to, shape) {
-                Some(c) if MappedSpot::of(&c).on_carriageway() => None,
+            match space.mapped_conflict(to, shape) {
+                Some(c)
+                    if MappedSpot::of(&c).on_carriageway()
+                        || MappedSpot::of(&c) == MappedSpot::InTunnel =>
+                {
+                    None
+                }
                 _ => Some(to),
             }
         }
@@ -1563,6 +1737,10 @@ pub struct TileFindings {
     /// OSM-mapped trees on or at a road (decision 2026-12-11: they stand
     /// where mapped and never fail the build; reported only).
     pub mapped: Vec<Violation>,
+    /// Trunks `OBST` stores inside a tunnel (packages built before
+    /// 2026-12-24): the apps and the server leave them out of the riders'
+    /// reach there ([`crate::obstacles`]); a new build stores none.
+    pub trunks_in_tunnels: usize,
 }
 
 /// Whether `source` is an OSM-mapped tree (a `natural=tree`, a tree
@@ -1585,9 +1763,16 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
         ..Default::default()
     };
     for (plant, mapped) in plants {
-        let Some(conflict) = space.conflict(plant.foot, &plant.shape) else {
-            continue;
+        let conflict = if mapped {
+            space.mapped_conflict(plant.foot, &plant.shape)
+        } else {
+            space.conflict(plant.foot, &plant.shape)
         };
+        let Some(conflict) = conflict else { continue };
+        if plant.source == Source::StoredTrunk && matches!(conflict.surface, OnSurface::Tunnel(_)) {
+            out.trunks_in_tunnels += 1;
+            continue;
+        }
         let v = Violation {
             tile: key,
             plant,
@@ -1637,9 +1822,28 @@ pub struct Report {
     /// OSM-mapped trees on or at a road surface, standing where mapped
     /// (decision 2026-12-11): reported, never a failure.
     pub mapped: Vec<Violation>,
+    /// [`TileFindings::trunks_in_tunnels`].
+    pub trunks_in_tunnels: usize,
 }
 
 impl Report {
+    /// The OSM-mapped trees left out because they would stand inside a
+    /// tunnel.
+    pub fn mapped_in_tunnels(&self) -> usize {
+        self.mapped
+            .iter()
+            .filter(|v| v.plant.source == Source::StoredTree && v.spot() == MappedSpot::InTunnel)
+            .count()
+    }
+
+    /// The plants inside a tunnel's clear profile.
+    pub fn in_tunnels(&self) -> usize {
+        self.violations
+            .iter()
+            .filter(|v| matches!(v.conflict.surface, OnSurface::Tunnel(_)))
+            .count()
+    }
+
     /// The count per (source, part).
     pub fn by_source(&self) -> std::collections::BTreeMap<(Source, Part), usize> {
         let mut m = std::collections::BTreeMap::new();
@@ -1685,6 +1889,7 @@ pub fn check_package(pkg: &WorldPackage) -> Report {
         r.plants += f.plants;
         r.violations.extend(f.violations);
         r.mapped.extend(f.mapped);
+        r.trunks_in_tunnels += f.trunks_in_tunnels;
     }
     r
 }
