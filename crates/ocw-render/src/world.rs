@@ -55,6 +55,11 @@ pub(crate) fn spawn_world(
     mut tree_materials: ResMut<Assets<SeeThroughMaterial>>,
     quality: Option<Res<crate::quality::RenderQuality>>,
 ) {
+    if view.no_ride {
+        // The start room (spec 3.2.8): the route is a placeholder. The
+        // ride's scene comes with the ride ([`crate::rebuild_scene`]).
+        return;
+    }
     let route = &view.route;
 
     // Sun: placed and coloured by the sky state (`sky.rs`, spec §14 Phase 9).
@@ -518,6 +523,25 @@ pub fn fog() -> DistanceFog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The start room (spec 3.2.8): the placeholder route is not drawn.
+    #[test]
+    fn without_a_ride_nothing_of_the_world_is_drawn() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SeeThroughMaterial>>()
+            .insert_resource(RideView {
+                no_ride: true,
+                ..RideView::new(Route::test_hills())
+            })
+            .add_systems(Startup, spawn_world);
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Mesh3d>().iter(world).count(), 0);
+        assert_eq!(world.query::<&DirectionalLight>().iter(world).count(), 0);
+    }
 
     /// Regression (user, 2026-11-13): with the sun following the time of
     /// day (spec 2.33) the white centre markings cast a shadow beside
