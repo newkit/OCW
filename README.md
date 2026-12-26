@@ -5280,13 +5280,13 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it/join.json`. It rides the server's main world, or the room `OCW_KIOSK_ROOM` names. The server's streamed worlds (`grid/…`) need no package on the machine. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
-3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
+3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version. A streamed world (`grid/…`) has no package: the link then names the address the app streams it from (`world=https://…/root.json#28N`, or the pinned earth root), and `room=ID` for a room;
 4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only echo bots for riders who turn the voice echo test on: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
 Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk app is built with `voice` (where clang 21 is installed).
@@ -5296,7 +5296,8 @@ Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk 
 - If the join info cannot be fetched (or names no link), the kiosk tries again 3 times, after 5, 10 and 20 s.
 - If a join fails (`join failed: …` in the app log, e.g. a lost UDP flow), the app is restarted with fresh join info, with the same pauses.
 - If the server's world package is not installed here, or differs from the server's, the kiosk does not retry.
-- In all three cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
+- If the server has no room `OCW_KIOSK_ROOM`, the kiosk logs the rooms there are and does not retry either; a room that is still loading or full is tried again like a failed fetch.
+- In all these cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
 - A dropped connection the app rejoins by itself (`Connection lost: … reconnecting`, then `rejoined …`); only when it gives up (`Disconnected: …`, e.g. the restarted server has a certificate the link cannot know, or rides another world) does the kiosk restart it after 5 s with freshly fetched join info.
 
 I chose to fall back rather than wait without riding: the screen keeps showing a ride, and the switch back happens by itself.
@@ -5305,6 +5306,7 @@ I chose to fall back rather than wait without riding: the screen keeps showing a
 |---|---|
 | `OCW_KIOSK_SERVER` | `remote`: join the remote server; `1`: the local server (default without `kiosk.env`); `0`, `join` as above |
 | `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it/join.json`, the deploy server) |
+| `OCW_KIOSK_ROOM` | The room to join: an id of the join info's `rooms`, e.g. `tenerife` (default `main`: the server's main world) |
 | `OCW_KIOSK_REMOTE_TIMEOUT_S` | Fetch timeout (10) |
 | `OCW_KIOSK_REMOTE_TRIES` | Attempts in a row before the fallback (3) |
 | `OCW_KIOSK_REMOTE_DELAY_S` | First pause between attempts, doubled each time (5) |
@@ -5317,8 +5319,9 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 ```bash
 /var/tmp/ocw/ocw-kiosk.sh dry-run
 # server mode: remote (settings from kiosk*.env: OCW_KIOSK_SERVER OCW_KIOSK_REMOTE)
-# join link: ocw://213.188.222.85?cert=…&world=liechtenstein@10
-# world: liechtenstein@10 -> /var/tmp/ocw/liechtenstein.ocwpkg (SHA-256 matches)
+# join link: ocw://…?cert=…&world=https%3A%2F%2Focw-files.newk.it%2Fworlds%2Fgrid%2F…%2Froot.json%2328N
+# room: main
+# world: grid/28n/tenerife -> streamed from https://ocw-files.newk.it/worlds/grid/…/root.json#28N
 # app command:
 #   OCW_ARGS_FILE=~/.local/state/ocw/remote.args /var/tmp/ocw/ocw-desktop --join 'ocw://…'
 /var/tmp/ocw/ocw-kiosk.sh status                 # server mode: remote, the last join link
@@ -5326,7 +5329,7 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 
 **Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins the public server (the deploy server) right away.
 
-**The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). The server's package must be in `worlds\`, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
+**The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). A package world must be in `worlds\`, a streamed one needs nothing there, `OCW_KIOSK_ROOM` works as above, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
 
 **Setting up a kiosk**, once, as the user of the machine's desktop session (in
 a terminal on that desktop, not over SSH), after the first deploy:
