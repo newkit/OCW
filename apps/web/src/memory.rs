@@ -298,23 +298,29 @@ pub fn headroom(world: &mut World) {
 /// has landed, not after.
 pub fn guard_memory(world: &mut World) {
     let now = world.resource::<Time>().elapsed_secs_f64();
-    let Some(mut guard) = world.get_resource::<MemoryGuard>().copied() else {
+    if !world.contains_resource::<MemoryGuard>() {
         return;
-    };
+    }
     let last = world.get_resource::<GuardClock>().map_or(f64::MIN, |c| c.0);
     if now - last < GUARD_INTERVAL_S {
         return;
     }
     world.insert_resource(GuardClock(now));
-    let Some(used) = projected_now() else {
+    if let Some(used) = projected_now() {
+        look(world, used);
+    }
+}
+
+/// One look of the guard at `used` bytes: the step that is due, done.
+fn look(world: &mut World, used: u64) {
+    let mut guard = world.resource_mut::<MemoryGuard>();
+    // Also without a step: the guard counts its looks over the budget.
+    let step = guard.check(used);
+    let guard = *guard;
+    report(&guard, used);
+    let Some(step) = step else {
         return;
     };
-    report(&guard, used);
-    let Some(step) = guard.check(used) else {
-        return;
-    };
-    report(&guard, used);
-    world.insert_resource(guard);
     if let Some(mut stream) = world.get_resource_mut::<crate::world::WorldStream>() {
         stream.options.residency = MemoryGuard::residency(step, stream.options.residency);
     }
@@ -930,6 +936,27 @@ mod tests {
         assert_eq!(MemoryGuard::reach(GuardStep::Shrink, None), None);
         let plants = MemoryMode::Minimal.plant_cap();
         assert!(MemoryGuard::plant_cap(GuardStep::Core, plants).near < plants.near);
+    }
+
+    /// The same in the app's world, look by look (the first build kept the
+    /// guard only when a step was due, so the count of looks never grew).
+    #[test]
+    fn the_guards_last_step_comes_in_the_app_too() {
+        use ocw_render::package::NearTileReach;
+        let mut world = World::new();
+        world.insert_resource(MemoryGuard::with_budget(100 << 20));
+        world.insert_resource(NearTileReach(MemoryMode::Minimal.near_reach_m()));
+        world.insert_resource(MemoryMode::Minimal.rider_budget());
+        look(&mut world, 101 << 20);
+        assert_eq!(world.resource::<NearTileReach>().0, Some(MINIMAL_REACH_M));
+        for _ in 0..CORE_LOOKS {
+            assert_eq!(world.resource::<MemoryGuard>().stage, 3);
+            look(&mut world, 101 << 20);
+        }
+        assert_eq!(world.resource::<MemoryGuard>().stage, 4);
+        assert_eq!(world.resource::<NearTileReach>().0, Some(CORE_REACH_M));
+        let riders = world.resource::<ocw_render::riders::RiderBudget>();
+        assert_eq!((riders.full, riders.signs), (Some(1), Some(0)));
     }
 
     /// The road ahead a phone streams is cut to its nearest tiles (the

@@ -222,7 +222,10 @@ def web_serve():
 
 
 def children(pid):
-    """All descendants of `pid` (Linux /proc)."""
+    """All descendants of `pid` (Linux /proc; none elsewhere, where the
+    processes' memory is the footprint at the end, `gpu_footprint`)."""
+    if not os.path.isdir("/proc"):
+        return []
     kids = {}
     for d in os.listdir("/proc"):
         if not d.isdigit():
