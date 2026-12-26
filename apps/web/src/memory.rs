@@ -19,7 +19,7 @@
 //! is the rule without it. `memory=normal` is the desktop's.
 
 use bevy::prelude::*;
-use ocw_client::quality::DeviceInfo;
+use ocw_client::quality::{DeviceInfo, QualitySetting};
 use ocw_worldstore::stream::resident::Residency;
 
 /// The memory guard (v5.42, the iPhone's memory): what a phone's tab may
@@ -379,12 +379,32 @@ pub fn page_choice(config: &mut crate::session::SessionConfig, text: &str) {
     if let Some(Some(m)) = v["memory"].as_str().and_then(MemoryMode::parse) {
         config.memory = Some(m);
     }
-    if let Some(q) = v["quality"]
-        .as_str()
-        .and_then(ocw_client::quality::QualitySetting::parse)
-    {
+    if let Some(q) = v["quality"].as_str().and_then(QualitySetting::parse) {
         config.quality = Some(q.name().into());
     }
+}
+
+/// The graphics quality the rider chose in the ride: `now` when it is not
+/// what the ride went by (`last`; the first one is the ride's start, no
+/// choice).
+fn new_quality(last: &mut Option<QualitySetting>, now: QualitySetting) -> Option<QualitySetting> {
+    let before = last.replace(now);
+    before.is_some_and(|b| b != now).then_some(now)
+}
+
+/// Tells the page of a graphics quality chosen in the ride, for its memory
+/// of the rides the browser closed (`ocw-gpu.js` `ocwLight`).
+pub fn tell_the_page(
+    choice: Option<Res<ocw_ui::quality::QualityChoice>>,
+    mut last: Local<Option<QualitySetting>>,
+) {
+    let Some(chosen) = choice.and_then(|c| new_quality(&mut last, c.setting)) else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    crate::browser::quality_chosen(chosen.name());
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = chosen;
 }
 
 /// How much memory the world may take.
@@ -582,15 +602,16 @@ mod tests {
     /// quality win over the address, nothing named changes nothing.
     #[test]
     fn the_pages_decision_is_the_rides() {
-        let parse = |q: &str| crate::parse_query(q, false).0;
-        let mut c = parse("route=hills");
-        page_choice(&mut c, r#"{"memory": "saver", "quality": null}"#);
+        let ride = |q: &str, level: &str| crate::ride_options(q, false, level).0;
+        let c = ride("route=hills", r#"{"memory": "saver", "quality": null}"#);
         assert_eq!(
             (c.memory, c.quality.as_deref()),
             (Some(MemoryMode::Saver), None)
         );
-        let mut c = parse("route=hills&memory=phone&quality=high");
-        page_choice(&mut c, r#"{"memory": "minimal", "quality": "low"}"#);
+        let c = ride(
+            "route=hills&memory=phone&quality=high",
+            r#"{"memory": "minimal", "quality": "low"}"#,
+        );
         assert_eq!(
             (c.memory, c.quality.as_deref()),
             (Some(MemoryMode::Minimal), Some("low"))
@@ -601,14 +622,25 @@ mod tests {
             r#"{"memory": null}"#,
             r#"{"memory": "auto", "quality": "ultra"}"#,
         ] {
-            let mut c = parse("route=hills&memory=phone&quality=high");
-            page_choice(&mut c, text);
+            let c = ride("route=hills&memory=phone&quality=high", text);
             assert_eq!(
                 (c.memory, c.quality.as_deref()),
                 (Some(MemoryMode::Phone), Some("high")),
                 "{text}"
             );
         }
+    }
+
+    /// The quality a ride starts with is no new choice, a later one is –
+    /// also the one that closed a page before.
+    #[test]
+    fn a_quality_chosen_in_the_ride_is_told_once() {
+        use QualitySetting::{High, Low};
+        let mut last = None;
+        let told: Vec<_> = [Low, Low, High, High, Low]
+            .map(|q| new_quality(&mut last, q))
+            .into();
+        assert_eq!(told, [None, None, Some(High), None, Some(Low)]);
     }
 
     #[test]

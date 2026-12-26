@@ -190,6 +190,20 @@
     #ocw-status .ocw-load-lines { white-space: pre-wrap; max-width: 100%; }
     #ocw-status .ocw-load-time { color: #8a93a3; font-size: 13px; font-variant-numeric: tabular-nums; }
     #ocw-status .ocw-load-note { color: #ebcb8b; font: 14px/1.4 system-ui, sans-serif; max-width: 30em; text-align: center; }
+    /* "Light version …" (10G), or what the ride leaves out after the browser
+       closed the last one (data-closed): the last line of the loading
+       screen's own column, gone with it – never over the ride. */
+    #ocw-status.loading[data-light]::after { content: attr(data-light); color: #8a93a3; max-width: 30em;
+      font: 13px/1.4 system-ui, sans-serif; text-align: center; white-space: normal; }
+    #ocw-status.loading[data-closed]::after { color: #ebcb8b; font-size: 14px; }
+    /* A phone held sideways: everything still fits. */
+    @media (max-height: 360px) {
+      #ocw-status.loading { gap: 7px; }
+      #ocw-status.loading::before { width: 26px; height: 26px; }
+      #ocw-status .ocw-load-head { font-size: 21px; }
+      /* They come back with the ride. */
+      #ocw-status.loading:not([hidden]) ~ :is(#ocw-preview-bar, #ocw-devices-show) { visibility: hidden; }
+    }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
     /* No WebAssembly SIMD (Q10 (a)): the browser is too old. */
@@ -274,24 +288,23 @@
       max-width: calc(100% - 32px); box-sizing: border-box; color: #10141a; background: #88c0d0;
       border-radius: 4px; padding: 4px 10px; font: 13px system-ui, sans-serif; pointer-events: none; }
     #ocw-gpu-note[hidden] { display: none; }
-    /* "Light version …" (10G): one quiet line at the foot of the loading
-       screen, gone with it – never over the ride. */
-    #ocw-light-note { position: fixed; bottom: calc(56px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
-      box-sizing: border-box; width: max-content; max-width: calc(100% - 32px); text-align: center; color: #8a93a3;
-      font: 13px/1.4 system-ui, sans-serif; pointer-events: none; }
-    #ocw-light-note[hidden] { display: none; }
     /* The last level's card (10G): what still works on this device. */
     #ocw-status .ocw-stop-links { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; width: min(20em, 100%); }
     #ocw-status .ocw-stop-links a { display: block; min-height: 44px; box-sizing: border-box; padding: 11px 16px;
       border: 1px solid #4c566a; border-radius: 8px; text-decoration: none; }
     #ocw-status .ocw-stop-links a.main { background: #88c0d0; border-color: #88c0d0; color: #10141a; font-weight: 600; }
+    @media (max-height: 420px) and (min-width: 480px) {
+      #ocw-status .ocw-stop-links { display: grid; grid-template-columns: 1fr 1fr; width: min(36em, 100%); }
+    }
     #ocw-status a { color: #88c0d0; pointer-events: auto; }
     /* Waiting for a hosted ride's room (spec 6.2 *Waiting for a ride's
        room*, R2 – R5): the card before the room opens (the date and the
        calendar, or the live countdown) and the clear end states; the cover's
        colour, the app is not loaded yet. */
-    #ocw-status.room-wait { background: #10141a; color: #d8dee9; z-index: 20; pointer-events: auto; }
-    #ocw-status .ocw-wait { max-width: 36em; text-align: center; font: 16px/1.45 system-ui, sans-serif;
+    #ocw-status.room-wait { background: #10141a; color: #d8dee9; z-index: 20; pointer-events: auto;
+      align-items: flex-start; overflow-y: auto; }
+    /* In the middle, and scrolled from its top where it is too high. */
+    #ocw-status .ocw-wait { margin: auto; max-width: 36em; text-align: center; font: 16px/1.45 system-ui, sans-serif;
       display: flex; flex-direction: column; gap: 10px; align-items: center; }
     #ocw-status .ocw-wait-head { font: 700 28px/1.2 "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
       letter-spacing: 0.02em; color: #eceff4; }
@@ -441,7 +454,6 @@
   </div>
   <div id="ocw-sound-hint" hidden></div>
   <div id="ocw-gpu-note" hidden></div>
-  <div id="ocw-light-note" hidden role="status"></div>
   <div id="ocw-preview-bar" hidden></div>
   <nav id="ocw-back" hidden aria-label="Account"><a id="ocw-back-link" hidden>← Back to my account</a><span id="ocw-back-status" role="status"></span></nav>
   <div id="ocw-screen-tip" hidden role="status"></div>
@@ -1225,7 +1237,7 @@
     // The light version (ocw-gpu.js `ocwLight`): this ride's decision, and
     // what this device remembers of its rides until the app is updated.
     let lightState = null;
-    const rideMemory = () => ocwLight.rides({facts: gpuFacts, local: pageStorage, tab: tabStorage,
+    const rideMemory = () => ocwLight.rides({facts: gpuFacts, local: pageStorage, tab: tabStorage, locks: navigator.locks,
       build: [config.version, config.build].filter(Boolean).join(" ")});
     // The page configuration (spec §14 Phase 10 B8a): config.json next to
     // this page; the app reads window.ocwConfig (its text). Without the
@@ -1716,10 +1728,10 @@
     // link copied from here is no light one. null: no level is left, the
     // page offers what works instead of loading the world once more.
     // window.ocwLightState is for the tests.
-    function chooseVersion(memory) {
+    function chooseVersion(memory, alive) {
       const kind = ["world", "together", "room", "server"].some((k) => options.has(k)) ? "world" : "route";
       const saved = ocwLight.savedQuality(pageStorage);
-      const after = deepLink ? null : memory.died(saved);
+      const after = deepLink ? null : memory.died(alive);
       let anyway = false;
       try {
         anyway = tabStorage.getItem("ocw.light.anyway") === "1";
@@ -1739,21 +1751,10 @@
         window.ocwDeviceInfo = JSON.stringify(Object.assign(JSON.parse(window.ocwDeviceInfo), {kind: "computer"}));
       }
       const died = ocwLight.deathNote(d, after, gpuFacts, options);
-      if (died) gpuNote(died); else lightNote(ocwLight.line(d, gpuFacts));
+      const line = died || ocwLight.line(d);
+      if (line) status.dataset.light = line;
+      if (died) status.dataset.closed = "";
       return {kind, level: d.level, quality: d.quality || options.get("quality") || saved};
-    }
-
-    // The quiet line, as long as the loading screen shows.
-    function lightNote(text) {
-      const el = document.getElementById("ocw-light-note");
-      el.textContent = text;
-      el.hidden = !text;
-      if (!text) return;
-      const gone = setInterval(() => {
-        if (!status.hidden && status.className === "loading") return;
-        el.hidden = true;
-        clearInterval(gone);
-      }, 200);
     }
 
     // No level is left: the card with what still works.
@@ -1932,14 +1933,15 @@
 
     async function ride() {
     const memory = rideMemory();
-    const version = chooseVersion(memory);
+    const version = chooseVersion(memory, await ocwLight.living(navigator.locks));
     if (!version) return;
     if (!deepLink) {
-      memory.start(version);
+      const hidden = () => document.visibilityState !== "visible";
+      memory.start(version, hidden());
       window.ocwRideMemory = memory;
       addEventListener("pagehide", () => window.ocwRideMemory.close());
-      addEventListener("pageshow", (e) => { if (e.persisted) memory.start(version); });
-      document.addEventListener("visibilitychange", () => memory.hidden(document.visibilityState !== "visible"));
+      addEventListener("pageshow", (e) => { if (e.persisted) memory.start(version, hidden()); });
+      document.addEventListener("visibilitychange", () => memory.hidden(hidden()));
       setInterval(() => memory.beat(status.hidden), 5000);
     }
     // A phone in WebKit draws at a smaller pixel ratio (ocw-gpu.js

@@ -59,6 +59,19 @@ pub fn ride_level() -> String {
         .unwrap_or_default()
 }
 
+/// The rider chose another graphics quality in the ride: the page's memory
+/// of its rides goes by it (`window.ocwRideMemory.quality`, ocw-gpu.js
+/// `ocwLight`; spec 14 Phase 10, 10G *The light version*).
+pub fn quality_chosen(name: &str) {
+    let get = |of: &JsValue, key: &str| Reflect::get(of, &key.into()).ok();
+    let Some(memory) = web_sys::window().and_then(|w| get(&w, "ocwRideMemory")) else {
+        return;
+    };
+    if let Some(f) = get(&memory, "quality").and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+        let _ = f.call1(&memory, &name.into());
+    }
+}
+
 /// The wasm module's memory in bytes.
 pub fn memory_bytes() -> u64 {
     wasm_bindgen::memory()

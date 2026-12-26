@@ -2,7 +2,7 @@
 """The light version of phones and tablets (spec 14 Phase 10, 10G; 11.4).
 
     scripts/test-web-light.py [--dir target/web] [--out test-output/web-light]
-                              [--cases links,closed,rides] [--software]
+                              [--cases links,closed,looks,rides] [--software]
 
 The real page (index.html, ocw-gpu.js) in WebKit (iPhone, iPad, Safari on a
 Mac) and Chromium (Android phone and tablet, Quest, a touch laptop, Chrome,
@@ -18,15 +18,19 @@ Firefox), each with that device's user agent, touch points and pointer:
            lighter each time, remembered for the next visit, forgotten by an
            update of the app; not when the page was in the background; after
            the last level a card with a test route that starts;
+  looks    a phone held sideways: nothing on the loading screen lies on
+           another line of it, the last card can be scrolled;
   rides    the real app by its plain link on an iPhone and an Android phone:
            the light version runs, its quiet line stands on the loading
-           screen and is gone in the ride; pictures, load time, memory.
+           screen and is gone in the ride; a closed page and a quality
+           chosen in the ride reach the app and the page's memory of them;
+           pictures, load time, memory.
            With --before (a build without the light version) only the
            pictures and numbers.
 
-`links` and `closed` load a stand-in for the app's module (the page's own
+`links`, `closed` and `looks` load a stand-in for the app's module (the page's own
 part is what they test), so they take seconds. The rules alone are also
-tested as a table with Node.js (scripts/test_web_scripts.py), with DEVICES
+tested as a table with Node.js (scripts/test_web_light_rules.py), with DEVICES
 below. Needs `make web` and `make deps-webkit`; exits 0 when all passed.
 """
 
@@ -136,7 +140,10 @@ export default async function init(o) {
   try { const r = await o.module_or_path; if (r && r.body) await r.arrayBuffer(); } catch (e) { /* the page's */ }
   window.__started = (window.__started || 0) + 1;
   const status = document.getElementById("ocw-status");
-  if (status) status.hidden = true;
+  if (status && window.__stay) {
+    status.dataset.owner = "app";
+    status.innerHTML = window.ocwLoadingHtml("Loading Liechtenstein …", window.__stay, 31);
+  } else if (status) status.hidden = true;
 }
 export const menu = () => "{}", hudMap = () => "{}", hudLayout = () => "{}", steer = () => "{}", audio = () => "null",
   devices = () => "null", connectDevice = () => "", addAntStick = () => "";
@@ -261,9 +268,10 @@ class Tester:
         pg.wait_for_function("() => window.__started || (window.ocwLightState && window.ocwLightState.stop)", timeout=30000)
         return pg.evaluate("""() => ({light: window.ocwLightState, level: JSON.parse(window.ocwRideLevel || "null"),
           gpu: (window.ocwGpu || {}).api, search: location.search, started: window.__started || 0,
-          info: JSON.parse(window.ocwDeviceInfo), line: document.getElementById("ocw-light-note").textContent,
-          line_hidden: document.getElementById("ocw-light-note").hidden,
-          note: document.getElementById("ocw-gpu-note").textContent, status: document.getElementById("ocw-status").hidden
+          info: JSON.parse(window.ocwDeviceInfo),
+          line: "closed" in document.getElementById("ocw-status").dataset ? "" : document.getElementById("ocw-status").dataset.light || "",
+          note: "closed" in document.getElementById("ocw-status").dataset ? document.getElementById("ocw-status").dataset.light : "",
+          over_the_ride: !document.getElementById("ocw-gpu-note").hidden, status: document.getElementById("ocw-status").hidden
             ? "" : document.getElementById("ocw-status").innerText, pixels: window.ocwPixelRatio})""")
 
     def go(self, pg, way):
@@ -376,6 +384,17 @@ class Tester:
         pg.reload()
         return self.state(pg)
 
+    # The tab's ride as the page noted it.
+    MARK = """() => Object.values((JSON.parse(localStorage.getItem("ocw.light.open")) || {rides: {}}).rides)
+      .find((r) => r.level === window.ocwLightState.level)"""
+    BEHIND = "Object.defineProperty(document, 'visibilityState', {get: () => 'hidden', configurable: true});"
+
+    def leave(self, pg):
+        """The rider goes away and closes the tab (Playwright's close()
+        alone sends no pagehide)."""
+        pg.goto("about:blank")
+        pg.close()
+
     def closed(self):
         ladder = {"iphone": ["saver", "minimal"], "android-phone": ["phone", "saver", "minimal"],
                   "ipad-as-mac": ["saver", "minimal"], "android-tablet": ["phone", "saver", "minimal"]}
@@ -392,11 +411,11 @@ class Tester:
             self.check(f"{name}: each closed page rides on one level lighter and says so in words",
                        seen == levels and all(n.startswith("The browser closed the last ride") and "shows less" in n for n in notes)
                        and s["search"] == world, [seen, notes, s["search"]])
+            self.check(f"{name}: the note lies on nothing of the ride", not s["over_the_ride"] and not s["status"], s)
             if name == "iphone":
-                self.shot(pg, "closed-once-note")
                 self.check("iphone: nothing is promised about shadows, which are off there", "shadow" not in notes[0], notes)
             # A new visit (another tab) starts where a ride may hold.
-            pg.close()
+            self.leave(pg)
             pg = self.page(ctx, f"{name}, closed, later")
             s = self.go(pg, "?together=1")
             self.check(f"{name}: the next visit starts at {levels[-1]} at once, with the quiet line",
@@ -441,32 +460,89 @@ class Tester:
         ctx = self.context("iphone")
         pg = self.page(ctx, "iphone, background")
         self.go(pg, world)
-        pg.evaluate("window.ocwRideMemory.hidden(true)")
-        s = self.die(pg)
-        self.check("a page closed in the background (the phone took the browser away) changes nothing",
-                   s["light"]["level"] == "saver" and s["light"]["after"]["what"] == "background" and not s["note"], s)
+        pg.wait_for_timeout(11500)
+        m = pg.evaluate(self.MARK)
+        self.check("the page says every few seconds that the ride goes on",
+                   4 < m["rode"] < 13 and time.time() * 1000 - m["seen"] < 7000 and not m["hidden"], m)
+        pg.evaluate(self.BEHIND + "document.dispatchEvent(new Event('visibilitychange')); window.ocwRideMemory.close = () => {};")
+        m = pg.evaluate(self.MARK)
+        pg.reload()
         s = self.state(pg)
+        self.check("a page closed in the background (the phone took the browser away) changes nothing",
+                   m["hidden"] and s["light"]["level"] == "saver" and s["light"]["after"]["what"] == "background" and not s["note"], [m, s])
         pg.reload()
         s = self.state(pg)
         self.check("a normal reload is no closed ride", s["light"]["after"] is None and s["light"]["level"] == "saver", s["light"])
-        # Safari closed, the tab gone; the next day a new tab.
+        self.leave(pg)
+        # Opened in a new tab behind, closed there, never looked at.
+        pg = self.page(ctx, "iphone, opened behind")
+        pg.add_init_script(f"if (location.search.includes('behind=1')) {{ {self.BEHIND} }}")
+        self.go(pg, world + "&behind=1")
+        m = pg.evaluate(self.MARK)
+        pg.evaluate("window.ocwRideMemory.close = () => {}")
+        s = self.go(pg, world)
+        self.check("a ride opened behind and closed there is none either", m["hidden"] and s["light"]["level"] == "saver"
+                   and s["light"]["after"]["what"] == "background" and not s["note"], [m, s])
+        # Safari closed, the tab gone: the next tab knows at once by the
+        # browser's locks, and without them after a while.
+        pg.wait_for_function("() => Object.values(JSON.parse(localStorage.getItem('ocw.light.open')).rides).every((r) => r.locked)")
         pg.evaluate(self.DIE)
-        pg.evaluate("""() => { window.ocwRideMemory.beat = () => {};
-          const r = JSON.parse(localStorage.getItem("ocw.light.open")); r.seen -= 24 * 3600e3;
-          localStorage.setItem("ocw.light.open", JSON.stringify(r)); }""")
         pg.close()
-        s = self.go(self.page(ctx, "iphone, next day"), world)
-        self.check("a ride whose tab is gone is noticed by the next tab", s["light"]["level"] == "minimal", s["light"])
-        s = self.go(self.page(ctx, "iphone, two tabs"), "?route=hills")
-        self.check("a ride that goes on in another tab is none", s["light"]["after"] is None and s["light"]["level"] == "saver", s["light"])
+        pg = self.page(ctx, "iphone, next tab")
+        s = self.go(pg, world)
+        self.check("a ride whose tab died is noticed by the next tab at once", s["light"]["level"] == "minimal", s["light"])
+        s = self.go(self.page(ctx, "iphone, two tabs"), world)
+        self.check("a ride that goes on in another tab is none", s["light"]["after"] is None and s["light"]["level"] == "minimal", s["light"])
+        ctx.close()
+
+        ctx = self.context("iphone")
+        ctx.add_init_script("Object.defineProperty(Navigator.prototype, 'locks', {get: () => undefined, configurable: true})")
+        pg = self.page(ctx, "iphone, no locks")
+        self.go(pg, world)
+        pg.evaluate(self.DIE)
+        pg.close()
+        pg = self.page(ctx, "iphone, no locks, at once")
+        first = self.go(pg, world)["light"]
+        pg.evaluate("""() => { const o = JSON.parse(localStorage.getItem("ocw.light.open"));
+          for (const r of Object.values(o.rides)) r.seen -= 25000; localStorage.setItem("ocw.light.open", JSON.stringify(o)); }""")
+        s = self.go(self.page(ctx, "iphone, no locks, later"), world)
+        self.check("without the browser's locks the closed ride is not lost: noticed once it is old enough",
+                   first["level"] == "saver" and s["light"]["level"] == "minimal", [first, s["light"]])
+        ctx.close()
+
+        # The page's process really ends (Chromium only).
+        ctx = self.context("android-phone")
+        pg = self.page(ctx, "android, crash")
+        self.go(pg, world)
+        crashed = []
+        pg.on("crash", lambda _p: crashed.append(1))
+        try:
+            pg.goto("chrome://crash", timeout=2000)
+        except Exception:  # noqa: BLE001 – it never answers
+            pass
+        pg = self.page(ctx, "android, crash, next tab")
+        for _ in range(100):  # the dump takes the dying process a moment
+            if crashed:
+                break
+            pg.wait_for_timeout(100)
+        s = self.go(pg, world)
+        self.check("Chromium's page crashes and the link is opened again in a new tab: one level lighter, said in words",
+                   s["light"]["level"] == "saver" and s["note"].startswith("The browser closed"), s)
+        # An old WebGPU failure says nothing on a phone, least of all in
+        # place of the note.
+        pg.evaluate("""() => localStorage.setItem("ocw.gpu.webgpu-failed",
+          JSON.stringify({ua: navigator.userAgent, reason: "device lost", at: "2026-12-01"}))""")
+        s = self.die(pg)
+        self.check("an old WebGPU failure does not hide the note", s["light"]["level"] == "minimal" and "coarser picture" in s["note"]
+                   and not s["over_the_ride"], s)
         ctx.close()
 
         ctx = self.context("iphone")
         pg = self.page(ctx, "iphone, long ride")
         self.go(pg, world)
         self.die(pg)
-        s = self.die(pg, """() => { const r = JSON.parse(localStorage.getItem("ocw.light.open")); r.rode = 1500;
-          localStorage.setItem("ocw.light.open", JSON.stringify(r)); }""")
+        s = self.die(pg, """() => { const o = JSON.parse(localStorage.getItem("ocw.light.open"));
+          Object.values(o.rides)[0].rode = 1500; localStorage.setItem("ocw.light.open", JSON.stringify(o)); }""")
         self.check("a long ride closed at the lightest level goes on there", s["light"]["level"] == "minimal" and s["started"] == 1
                    and "after 25 minutes" in s["note"], s)
         # "Try more detail again" on the start page.
@@ -495,7 +571,94 @@ class Tester:
         self.check("… and a new tab rides the full version again", s["light"]["level"] == "full", s["light"])
         ctx.close()
 
+    # A phone held sideways, Safari's bars on: the real loading text after
+    # 30 s, and the last card.
+    def looks(self):
+        for name, sizes in {"iphone": [(393, 740), (844, 340), (667, 298), (568, 256)], "android-phone": [(412, 780), (915, 340)]}.items():
+            for w, h in sizes:
+                ctx = self.context(name)
+                pg = self.page(ctx, f"{name}, {w} x {h}")
+                pg.set_viewport_size({"width": w, "height": h})
+                pg.add_init_script("window.__stay = ['World base: 12.4 of 38.0 MB', 'Tiles around the start: 3 of 9'];")
+                pg.goto(self.root + "?world=liechtenstein&free=1")
+                fits = """() => { const s = document.getElementById("ocw-status"), top = s.children[0].getBoundingClientRect().top;
+                  const spin = parseFloat(getComputedStyle(s, "::before").height) + parseFloat(getComputedStyle(s).rowGap);
+                  // The column's box: in the middle, as wide as its widest line.
+                  const c = s.getBoundingClientRect(), half = c.height / 2 - (top - spin);
+                  const wide = Math.max(parseFloat(getComputedStyle(s, "::after").width), ...[...s.children].map((x) => x.offsetWidth)) / 2;
+                  const on = ["ocw-preview-bar", "ocw-devices-show", "ocw-sound-hint", "ocw-gpu-note"].filter((id) => {
+                    const e = document.getElementById(id), r = e.getBoundingClientRect();
+                    return !e.hidden && getComputedStyle(e).visibility === "visible" && r.width > 0
+                      && r.bottom > c.height / 2 - half && r.top < c.height / 2 + half
+                      && r.right > c.width / 2 - wide && r.left < c.width / 2 + wide; });
+                  return {top: top - spin, on, half, wide, over: s.scrollHeight - s.clientHeight, rows: s.children.length,
+                    said: getComputedStyle(s, "::after").content, position: getComputedStyle(s, "::after").position}; }"""
+                got = []
+                for closed in (False, True):
+                    if closed:
+                        self.state(pg)
+                        pg.evaluate(self.DIE)
+                        pg.reload()
+                    self.state(pg)
+                    pg.wait_for_function("() => document.querySelector('#ocw-status .ocw-load-note')")
+                    got.append(pg.evaluate(fits))
+                    self.shot(pg, f"loading-{name}-{w}x{h}{'-closed' if closed else ''}")
+                self.check(f"{name} {w} x {h}: the loading screen's lines fit, one below the other, nothing on them",
+                           all(g["top"] >= 0 and not g["on"] and g["over"] <= 0 and g["rows"] == 4 and g["position"] == "static" for g in got)
+                           and "Light version" in got[0]["said"] and "shows less" in got[1]["said"], got)
+                # The last card, all of it within reach.
+                for _ in range(3):
+                    if pg.evaluate("window.ocwLightState.stop"):
+                        break
+                    self.die(pg)
+                card = pg.evaluate("""() => { const s = document.getElementById("ocw-status"), a = [...s.querySelectorAll("a")];
+                  s.scrollTop = 0;
+                  const top = s.querySelector(".ocw-wait-head").getBoundingClientRect().top;
+                  s.scrollTop = 1e6;
+                  const bottom = Math.max(...a.map((x) => x.getBoundingClientRect().bottom)), n = a.length;
+                  s.scrollTop = 0;
+                  return {top, bottom, n, h: innerHeight, low: Math.min(...a.map((x) => x.getBoundingClientRect().height))}; }""")
+                self.check(f"{name} {w} x {h}: the last card can be read and pressed from top to bottom",
+                           card["top"] >= 0 and card["bottom"] <= card["h"] and card["n"] == 4 and card["low"] >= 44, card)
+                self.shot(pg, f"card-{name}-{w}x{h}")
+                ctx.close()
+
     # The real app by the plain link. Different riders on the two phones.
+    READY = "() => window.ocw && window.ocwFrames > 20 && document.getElementById('ocw-status').hidden"
+
+    def real_closed(self, pg, name):
+        """The app itself after closed pages: what it says it runs."""
+        def again():
+            pg.evaluate(self.DIE)
+            pg.said.clear()
+            pg.reload()
+            pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=30000)
+            pg.wait_for_timeout(1500)
+            note = pg.evaluate("document.getElementById('ocw-status').dataset.light")
+            self.shot(pg, f"{name}-closed-loading")
+            pg.wait_for_function(self.READY, timeout=300000)
+            pg.wait_for_timeout(500)
+            self.check(f"{name}: nothing of the note lies over the ride", pg.evaluate("document.getElementById('ocw-gpu-note').hidden"))
+            return note, " ".join(x for x in pg.said if "quality: " in x or "world memory" in x)
+
+        def chosen(q):
+            return pg.evaluate("() => (JSON.parse(localStorage.getItem('ocw.light')) || {}).quality || []") if q is None \
+                else (pg.evaluate("(q) => window.ocw.console('set display.quality ' + q)", q), pg.wait_for_timeout(1500),
+                      pg.evaluate(self.MARK)["quality"])[2]
+        q = chosen("high")
+        note, said = again()
+        level = DEVICES[name]["level"]
+        self.check(f"{name}: High chosen in the ride closed the page: the app runs Low at the same level",
+                   q == "high" and f"world memory: {level}" in said and "quality: low" in said and "instead of high" in note, [q, note, said])
+        self.shot(pg, f"{name}-closed-ride")
+        before = chosen(None)
+        self.check(f"{name}: High chosen again is tried again", before == ["high"] and chosen("high") == "high" and chosen(None) == [], before)
+        chosen("auto")
+        note, said = again()
+        want = {"saver": "minimal", "phone": "saver"}[level]
+        self.check(f"{name}: a closed page: the app itself runs one level lighter",
+                   f"world memory: {want}" in said and "shows less" in note, [note, said])
+
     LOOKS = {"iphone": "Ada Rider", "android-phone": "Bea Climber"}
 
     def rides(self):
@@ -513,7 +676,7 @@ class Tester:
                     ctx.close()
                     continue
                 if not self.a.before and not self.a.query:
-                    pg.wait_for_function("() => !document.getElementById('ocw-light-note').hidden", timeout=30000)
+                    pg.wait_for_function("() => document.getElementById('ocw-status').dataset.light", timeout=30000)
                 self.shot(pg, f"{name}-loading-{tag}")
                 pg.wait_for_function("() => window.ocw && window.ocwFrames > 20 && document.getElementById('ocw-status').hidden",
                                      timeout=300000)
@@ -538,7 +701,8 @@ class Tester:
                     self.check(f"{name}: the plain link rides the light version ({d['level']}, WebGL 2, Low)",
                                n["gpu"] == "webgl2" and f"world memory: {d['level']}" in said and "quality: low" in said, said)
                     self.check(f"{name}: the quiet line is gone with the loading screen",
-                               pg.evaluate("document.getElementById('ocw-light-note').hidden && document.getElementById('ocw-gpu-note').hidden"))
+                               pg.evaluate("document.getElementById('ocw-status').hidden && document.getElementById('ocw-gpu-note').hidden"))
+                    self.real_closed(pg, name)
                 ctx.close()
 
 
@@ -546,7 +710,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
     p.add_argument("--out", default="test-output/web-light")
-    p.add_argument("--cases", default="links,closed,rides")
+    p.add_argument("--cases", default="links,closed,looks,rides")
     p.add_argument("--before", action="store_true", help="a build without the light version: pictures and numbers only")
     p.add_argument("--ride", default="route=hills", help="the real rides' link, e.g. world=liechtenstein&route=vaduz-malbun")
     p.add_argument("--query", default="", help="more page options for the real rides (numbers only: a phone's link has none)")

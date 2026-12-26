@@ -605,6 +605,7 @@ def main():
             rules in full: scripts/test-web-light.py.)"""
             out = {}
             n0 = state().get("loads")
+            said = len(lines)
             pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()
             try:
@@ -613,11 +614,12 @@ def main():
             except Exception as e:  # noqa: BLE001
                 out["wait"] = str(e)[:300]
             st = state()
-            note = pg.evaluate("document.getElementById('ocw-gpu-note').textContent")
+            note = pg.evaluate("document.getElementById('ocw-status').dataset.light || ''")
             out["first"] = {"href": st.get("href"), "loads": st.get("loads"), "note": note}
             pg.screenshot(path=f"{base}-died-once.png")
             check("died in the ride once: it rides on at the lightest level and says so, the address unchanged",
-                  pg.evaluate("window.ocwLightState.level") == "minimal" and "shows less" in note and "memory=" not in (st.get("href") or "")
+                  pg.evaluate("window.ocwLightState.level") == "minimal" and "shows less" in note
+                  and any("world memory: minimal" in x for x in lines[said:]) and "memory=" not in (st.get("href") or "")
                   and st.get("loads") == n0 + 1 and not st.get("status"), out["first"])
             pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()

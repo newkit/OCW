@@ -199,7 +199,8 @@
     const failedBefore = q.has(FAILED_PARAM);
     const remembered = recall(o.storage, f.ua);
     const webgl2 = () => { try { return !!o.webgl2(); } catch (e) { return false; } };
-    const note = failedBefore || remembered
+    // Phones and tablets take WebGL 2 anyway: an old failure is no news.
+    const note = failedBefore || (remembered && !o.light)
       ? (q.has(FORCED_PARAM) ? "WebGPU (forced by gpu=webgpu) failed" : "WebGPU failed in this browser")
         + (remembered ? " (" + remembered.reason + ")" : "")
         + " – using WebGL 2. ?gpu=webgpu tries WebGPU again."
@@ -592,6 +593,7 @@
   //   ocwLight.decide({facts, query, kind, record, saved, after, anyway})
   //        → {level, light, memory, quality, gpuLight, stop, why}
   //   ocwLight.rides({...})   what this device remembers of its rides
+  //   ocwLight.living(locks)  which tabs' rides live
   //
   // What the rider chose wins: a saved quality other than `auto`, and in
   // the address `light=off|on|phone|saver|minimal`, `memory=`, `quality=`,
@@ -612,8 +614,9 @@
   const PIXEL_RATIO = {full: 1.5, phone: 1.5, saver: 1.5, minimal: 1};
   // The lightest level is not given up after a ride this long (s).
   const LONG_RIDE_S = 300;
-  // A ride open in another tab, seen last this long ago, has died (ms).
-  const STALE_MS = 60 * 1000;
+  // A ride open in another tab, seen last this long ago, has died (ms;
+  // it is seen every 5 s, and a page in the background says so).
+  const STALE_MS = 20 * 1000;
   const RECORD_KEY = "ocw.light";
   const OPEN_KEY = "ocw.light.open";
   const TAB_KEY = "ocw.light.tab";
@@ -650,10 +653,24 @@
   }
   const heavy = (q) => !!q && q !== "auto" && q !== "low";
 
+  // The tabs whose ride lives (their ids), from the browser's own locks: a
+  // ride holds one, and the browser drops it with the page, however the
+  // page ended. null: this browser cannot say (no Web Locks, no answer).
+  const LOCK = "ocw.light.ride.";
+  async function living(locks) {
+    try {
+      const got = await Promise.race([locks.query(), new Promise((res) => setTimeout(res, 500, null))]);
+      return got && new Set(got.held.map((l) => l.name).filter((n) => n.startsWith(LOCK)).map((n) => n.slice(LOCK.length)));
+    } catch (e) { return null; }
+  }
+
   // What this device remembers of its rides. `o`: {facts, local
-  // (localStorage), tab (sessionStorage), build (the app's version; an
-  // update forgets), now}. Phones and tablets remember in localStorage;
-  // a computer only within the tab, until a ride is closed normally.
+  // (localStorage), tab (sessionStorage), locks (navigator.locks), build
+  // (the app's version; an update forgets), now}. Phones and tablets
+  // remember in localStorage; a computer only within the tab, until a ride
+  // is closed normally. Each tab's ride has its own mark ({kind, level,
+  // quality, at, seen, rode, hidden, locked}), so no ride writes over
+  // another tab's.
   function rides(o) {
     const now = o.now || (() => Date.now());
     const build = String(o.build || "");
@@ -672,39 +689,89 @@
       id = Math.random().toString(36).slice(2) + now().toString(36);
       storageSet(o.tab, TAB_KEY, id);
     }
+    const open = () => (read(OPEN_KEY) || {}).rides || {};
+    const mark = (all) => Object.keys(all).length ? write(OPEN_KEY, {rides: all}) : storageDel(store, OPEN_KEY);
+    // This page's ride, and the end of its lock.
+    let mine = null, release = null;
+    const save = () => { if (mine) mark(Object.assign(open(), {[id]: mine})); };
     const record = () => {
       const r = read(RECORD_KEY) || {};
       return {died: r.died || {}, quality: r.quality || [], held: r.held || {}};
+    };
+    const hold = () => {
+      const ride = mine;
+      try {
+        o.locks.request(LOCK + id, () => {
+          if (mine !== ride) return null;
+          mine.locked = true;
+          save();
+          return new Promise((res) => { release = res; });
+        }).catch(() => { /* the page goes: no lock */ });
+      } catch (e) { /* no Web Locks */ }
+    };
+    // One ride the browser closed, noted in `rec`.
+    const note = (r, rec) => {
+      const out = {what: "level", level: r.level, kind: r.kind, rode: Math.round(r.rode)};
+      if (r.hidden) return Object.assign(out, {what: "background"});
+      if (phone && heavy(r.quality)) {
+        // Too much for any level: it says nothing about this one.
+        if (!rec.quality.includes(r.quality)) rec.quality.push(r.quality);
+        return Object.assign(out, {what: "quality", quality: r.quality});
+      }
+      if (r.level === LEVELS[LEVELS.length - 1] && r.rode >= LONG_RIDE_S) return Object.assign(out, {what: "long"});
+      const list = rec.died[r.kind] || (rec.died[r.kind] = []);
+      if (!list.includes(r.level)) list.push(r.level);
+      return out;
     };
     const self = {
       record,
       forget() { storageDel(store, RECORD_KEY); storageDel(store, OPEN_KEY); },
       // A ride starts (before its module: a page may die there too).
-      start(ride) {
+      // `hidden`: the page is in the background (opened in a new tab).
+      start(ride, hidden) {
         const at = now();
-        return write(OPEN_KEY, {tab: id, kind: ride.kind, level: ride.level, quality: ride.quality, at, seen: at,
-          rode: 0, hidden: false});
+        mine = {kind: ride.kind, level: ride.level, quality: ride.quality, at, seen: at, rode: 0, hidden: !!hidden};
+        save();
+        if (o.locks) hold();
       },
       // Every few seconds: `rode`: the ride is on the screen.
       beat(rode) {
-        const r = read(OPEN_KEY);
-        if (!r || r.tab !== id) return;
+        if (!mine) return;
         const at = now();
-        if (rode && !r.hidden) r.rode += Math.min(Math.max(at - r.seen, 0), 15000) / 1000;
-        r.seen = at;
-        write(OPEN_KEY, r);
+        if (rode && !mine.hidden) mine.rode += Math.min(Math.max(at - mine.seen, 0), 15000) / 1000;
+        mine.seen = at;
+        save();
       },
       // The page goes to the background: a page closed there says nothing
       // about its memory (the phone took the browser away).
       hidden(on) {
-        const r = read(OPEN_KEY);
-        if (r && r.tab === id) write(OPEN_KEY, Object.assign(r, {hidden: !!on, seen: now()}));
+        if (!mine) return;
+        mine.hidden = !!on;
+        mine.seen = now();
+        save();
+      },
+      // The rider chose a graphics quality in the ride (the app says so):
+      // the ride goes on with it, and one that closed a page before is
+      // tried again.
+      quality(q) {
+        if (!mine) return;
+        mine.quality = String(q);
+        save();
+        const rec = record();
+        if (!rec.quality.includes(mine.quality)) return;
+        rec.quality = rec.quality.filter((x) => x !== mine.quality);
+        write(RECORD_KEY, rec);
       },
       // The ride ends normally (pagehide, a failed start).
       close() {
-        const r = read(OPEN_KEY);
-        if (!r || r.tab !== id) return;
-        storageDel(store, OPEN_KEY);
+        const r = mine;
+        if (!r) return;
+        mine = null;
+        if (release) release();
+        release = null;
+        const all = open();
+        delete all[id];
+        mark(all);
         if (!phone) { storageDel(store, RECORD_KEY); return; }
         if (r.rode < LONG_RIDE_S) return;
         const rec = record();
@@ -714,27 +781,28 @@
       // At the start of a ride: the one before, if the browser closed its
       // page, noted in the record. null: none; else {what, level, kind,
       // rode}, `what`: "background" (nothing learned), "quality" (the
-      // chosen graphics quality was too much), "long" (the lightest level,
-      // after a long ride) or "level". `saved`: `savedQuality` now.
-      died(saved) {
-        const r = read(OPEN_KEY);
-        if (!r) return null;
-        if (r.tab !== id && (r.hidden || now() - r.seen < STALE_MS)) return null;
-        storageDel(store, OPEN_KEY);
-        const rec = record();
-        const out = {what: "level", level: r.level, kind: r.kind, rode: Math.round(r.rode)};
-        const q = [r.quality, saved].find((x) => heavy(x) && !rec.quality.includes(x));
-        if (r.hidden) return Object.assign(out, {what: "background"});
-        if (phone && q) {
-          rec.quality.push(q);
-          Object.assign(out, {what: "quality", quality: q});
-        } else if (r.level === LEVELS[LEVELS.length - 1] && r.rode >= LONG_RIDE_S) {
-          return Object.assign(out, {what: "long"});
-        } else {
-          const list = rec.died[r.kind] || (rec.died[r.kind] = []);
-          if (!list.includes(r.level)) list.push(r.level);
+      // graphics quality it ran was too much), "long" (the lightest level,
+      // after a long ride) or "level". `alive`: `living()` now. This tab's
+      // mark is a closed ride's; another tab's once its lock is gone or it
+      // was not seen for STALE_MS (else it stays for the next start).
+      died(alive) {
+        const all = open(), rec = record();
+        let out = null;
+        const news = (n) => n && n.what !== "background";
+        const others = Object.keys(all).filter((t) => t !== id).sort((x, y) => all[x].seen - all[y].seen);
+        for (const t of [...others, id]) {
+          const r = all[t];
+          if (!r) continue;
+          // In the background: no news, and a ride that comes back marks
+          // itself again.
+          const gone = t === id || r.hidden || (alive && r.locked && !alive.has(t)) || now() - r.seen >= STALE_MS;
+          if (!gone) continue;
+          delete all[t];
+          const n = t === id || !r.hidden ? note(r, rec) : null;
+          if (news(n) || !news(out)) out = n || out;
         }
-        write(RECORD_KEY, rec);
+        mark(all);
+        if (news(out)) write(RECORD_KEY, rec);
         return out;
       },
     };
@@ -748,7 +816,8 @@
   // → level; light (the light version runs: say so); memory (the app's
   // memory mode, null: the app's own rule); quality ("low" in place of the
   // chosen one, else null); gpuLight (WebGL 2 by default); stop (no level
-  // is left: show `stopCard`); why.
+  // is left: show `stopCard`); less (what the closed ride changes in this
+  // one: "level", "quality", "long" or null, for `deathNote`); why.
   function decide(o) {
     const f = o.facts || {};
     const record = o.record || {died: {}, quality: [], held: {}};
@@ -758,13 +827,20 @@
     let level = asked || startLevel(f);
     let why = asked ? "the address asks for it" : f.phone ? "a " + f.kind : "a " + (f.kind || "computer");
     let stop = false;
+    // The next level that did not close a page: none as heavy as the
+    // lightest one that did.
+    const lowest = Math.max(-1, ...died.map((l) => LEVELS.indexOf(l)));
+    const holds = (l) => {
+      while (l && LEVELS.indexOf(l) <= lowest) l = nextLevel(l, f);
+      return l;
+    };
     if (after && after.what === "level") {
-      const next = nextLevel(after.level, f);
+      const next = holds(nextLevel(after.level, f));
       if (!next) stop = true;
       else if (LEVELS.indexOf(next) > LEVELS.indexOf(level)) level = next;
       why = "the browser closed the page at the level " + after.level;
     } else if (!asked) {
-      while (level && died.includes(level)) level = nextLevel(level, f);
+      level = holds(level);
       if (level !== startLevel(f)) why = "the browser closed rides with more detail here before";
       if (!level) stop = true;
     }
@@ -778,8 +854,10 @@
     const closed = !!after && (after.what === "level" || after.what === "quality");
     const quality = (heavy(wanted) && (closed || (!explicit && record.quality.includes(wanted))))
       || (!full && !f.phone && !explicit) || (closed && !f.phone) ? "low" : null;
+    const less = after && after.what !== "quality" && after.what !== "background" ? after.what
+      : o.after && o.after.what === "quality" && quality === "low" ? "quality" : null;
     const lightDevice = !full && (!!f.phone || !!(o.query && o.query.get("light")));
-    return {level, stop, why, quality, gpuLight: lightDevice, light: lightDevice && !heavy(quality || wanted),
+    return {level, stop, why, quality, less, gpuLight: lightDevice, light: lightDevice && !heavy(quality || wanted),
       memory: !full ? level : asked || f.phone ? "normal" : null};
   }
 
@@ -794,12 +872,12 @@
   // and iPads with WebGL 2 the shadows are off already (10G), so nothing
   // is promised about them there.
   function deathNote(d, after, f, query) {
-    if (!after || after.what === "background" || d.stop) return "";
+    if (!after || !d.less || d.stop) return "";
     const CLOSED = "The browser closed the last ride, probably because it took too much memory. ";
-    if (after.what === "long") {
+    if (d.less === "long") {
       return "The browser closed the ride after " + Math.round(after.rode / 60) + " minutes. It goes on in the lightest version.";
     }
-    if (after.what === "quality") return CLOSED + "This ride uses the low graphics quality instead of " + after.quality + ".";
+    if (d.less === "quality") return CLOSED + "This ride uses the low graphics quality instead of " + after.quality + ".";
     const q = (k) => (query && query.get ? query.get(k) : null);
     const shadowsOff = q("noshadow") === "1" || q("ios") === "safe"
       || (!!(f && f.ios) && q("gpu") !== "webgpu" && q("noshadow") !== "0" && !q("shadowmap"));
@@ -834,5 +912,5 @@
   root.ocwGpuChoice = {adapterRule, guardErrors, describePipeline, FORCED_PARAM, facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
     mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, pixelRatioCap, simd, SIMD_TEST, TOO_OLD};
   root.ocwLight = {START, LEVELS, PIXEL_RATIO, LONG_RIDE_S, STALE_MS, RECORD_KEY, OPEN_KEY, startLevel, nextLevel, askedLevel,
-    savedQuality, rides, decide, line, deathNote, stopCard};
+    savedQuality, living, rides, decide, line, deathNote, stopCard};
 })(typeof window !== "undefined" ? window : globalThis);
