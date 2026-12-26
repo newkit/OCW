@@ -1688,6 +1688,9 @@ mod tests {
             window.resolution.set_scale_factor(1.25);
             window.resolution.set_scale_factor_override(cap);
             let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+            // The app's first frame, which spawns the camera, is over.
+            app.world_mut()
+                .spawn((Transform::default(), ocw_render::camera::FollowCamera));
             let logical_per_css = app.world().get::<Window>(win).unwrap().width() / css.x;
             run_for(&mut app, 600);
             console(&mut app, "set controls.camera_return stay");
