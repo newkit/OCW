@@ -973,7 +973,7 @@ pub fn app_with_settings(
     app.add_plugins(ui::WebUiPlugin { record });
     // WebXR (spec §14 Phase 14, 14I W1): the immersive session's eyes.
     #[cfg(feature = "webxr")]
-    app.add_plugins(webxr::WebXrPlugin);
+    app.add_plugins(webxr::WebXrPlugin::default());
     // The frame's time by part, in the page log (14I *Profiling*).
     app.add_plugins(profile::plugin(profile_options));
     app

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The start and the first ride of the browser app on a slow device, as
-numbers (spec 14I *The flat VR page*, 11.4.2): the VR page in headless
-Chromium with the emulated Quest 3 present, the page thread slowed down.
+numbers (spec 14I *The start on a standalone headset*, 11.4.2): the VR page
+in headless Chromium with the emulated Quest 3 present, the page thread
+slowed down.
 
     scripts/measure-web-start.py --label before [--dir target/web-preview-xr]
         [--query 'world=…/root.json%2332N&free=1&quality=low'] [--slow 4]
@@ -11,7 +12,8 @@ Chromium with the emulated Quest 3 present, the page thread slowed down.
 It rides flat (Enter VR is never pressed) and prints one JSON line, also
 in OUT/LABEL.json: when the world was asked for, there, ridden, when the
 start cover went and the headset view was ready; the page's longest gaps
-between two animation frames (`gaps`: [at, seconds]); the pipelines and
+between two animation frames (`gaps`: [at, seconds]; `ride_gaps` those
+after the cover: --ride 70 with `&power=1000` crosses a tile border); the pipelines and
 their time; the last `prof` lines of the ride (time per part, draw calls,
 entities). OUT/LABEL.log is the console, OUT/LABEL.jpg the picture at the
 end (OUT/LABEL-start.jpg --shot-at seconds after the cover went, the rider
@@ -91,6 +93,7 @@ def summary(lines, gaps):
         "longest_gap_s": max((g[1] for g in gaps), default=0),
         "gaps_over_1s": len([g for g in gaps if g[1] > 1]),
         "gaps": sorted(gaps, key=lambda g: -g[1])[:12],
+        "ride_gaps": sorted((g for g in gaps if off is not None and g[0] > off), key=lambda g: -g[1])[:12],
         "pipelines": len(compiles),
         "pipelines_s": round(sum(ms for _, ms in compiles) / 1000, 1),
         "pipelines_after_cover": len([1 for t, _ in compiles if off is not None and t > off]),

@@ -727,6 +727,32 @@ mod tests {
         );
     }
 
+    /// The plugin gives the renderer's pipeline cache the budget and its
+    /// time limit (a device without a GPU: `wgpu`'s "noop").
+    #[test]
+    fn the_plugin_limits_the_frames_compiles() {
+        use bevy::render::renderer::RenderDevice;
+        let limits = |budget| {
+            let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            let mut render = SubApp::new();
+            render.add_schedule(Render::base_schedule());
+            render.insert_resource(PipelineCache::new(RenderDevice::from(device), true));
+            let mut app = App::new();
+            app.insert_sub_app(RenderApp, render);
+            app.insert_resource(RenderSwitches {
+                compile_budget: budget,
+                ..default()
+            })
+            .add_plugins(SwitchesPlugin);
+            let w = app.sub_app_mut(RenderApp).world_mut();
+            w.run_schedule(Render);
+            let c = w.resource::<PipelineCache>();
+            (c.compile_budget, c.compile_slice)
+        };
+        assert_eq!(limits(Some(4)), (Some(4), Some(COMPILE_SLICE)));
+        assert_eq!(limits(None), (None, None));
+    }
+
     #[test]
     fn nothing_is_off_by_default() {
         let s = RenderSwitches::default();

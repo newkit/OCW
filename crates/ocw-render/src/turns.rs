@@ -25,6 +25,8 @@ struct State {
     waiting: BTreeMap<u64, Option<Waker>>,
     /// The slice granted by the frame and not begun yet.
     granted: Option<Duration>,
+    /// The slice of the last frame.
+    last: Duration,
     /// The end of the slice that runs.
     until: Option<Instant>,
     /// When the frame gave its slice, when the work began on it (until it
@@ -94,10 +96,16 @@ impl Turns {
         self.give(|s| share(s.own_frame(), least));
     }
 
+    /// The slice the last frame gave.
+    pub fn last_slice(&self) -> Duration {
+        self.state().last
+    }
+
     fn give(&self, slice: impl Fn(&State) -> Duration) {
         let mut s = self.state();
         s.stop();
-        s.granted = Some(slice(&s));
+        s.last = slice(&s);
+        s.granted = Some(s.last);
         s.until = None;
         s.worked = Duration::ZERO;
         s.frame = Some(Instant::now());

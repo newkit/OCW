@@ -1082,8 +1082,6 @@ mod tests {
         assert_eq!(VrMirror::default(), VrMirror::Eye);
     }
 
-    /// The eye projection is ocw_xr's: Bevy gets the same matrix and the
-    /// same frustum.
     /// The eyes take the perspective pipelines ([`eyes_share_the_pipelines`]):
     /// the depth formulas of Bevy's perspective shaders (`-near / z`, near
     /// from the matrix) must hold for an eye's off-centre matrix, and only
@@ -1120,6 +1118,38 @@ mod tests {
         ));
     }
 
+    /// The same through the plugin: the renderer's pipelines are chosen
+    /// (from `PrepareAssets` on) for eyes that are perspective views.
+    #[test]
+    fn the_vr_plugin_gives_the_eyes_the_flat_views_pipelines() {
+        use bevy::render::{Render, RenderApp, RenderSystems};
+        #[derive(Resource, Default)]
+        struct Seen(Vec<bool>);
+        let mut render = SubApp::new();
+        render.add_schedule(Render::base_schedule());
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, render);
+        app.add_plugins(VrPlugin);
+        let render = app.sub_app_mut(RenderApp);
+        render.init_resource::<Seen>().add_systems(
+            Render,
+            (|views: Query<&Projection>, mut seen: ResMut<Seen>| {
+                seen.0.extend(
+                    views
+                        .iter()
+                        .map(|p| matches!(p, Projection::Perspective(_))),
+                );
+            })
+            .in_set(RenderSystems::PrepareAssets),
+        );
+        let w = render.world_mut();
+        w.spawn(Projection::custom(EyeProjection::default()));
+        w.run_schedule(Render);
+        assert_eq!(w.resource::<Seen>().0, [true]);
+    }
+
+    /// The eye projection is ocw_xr's: Bevy gets the same matrix and the
+    /// same frustum.
     #[test]
     fn the_eye_projection_is_bevys_custom_projection() {
         let p = EyeProjection::default();

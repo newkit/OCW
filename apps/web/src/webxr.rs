@@ -400,7 +400,18 @@ fn page_user_agent() -> String {
     ua
 }
 
-pub struct WebXrPlugin;
+pub struct WebXrPlugin {
+    /// The page's user agent ([`page_user_agent`]; tests give a headset's).
+    pub user_agent: fn() -> String,
+}
+
+impl Default for WebXrPlugin {
+    fn default() -> Self {
+        Self {
+            user_agent: page_user_agent,
+        }
+    }
+}
 
 impl Plugin for WebXrPlugin {
     fn build(&self, app: &mut App) {
@@ -410,7 +421,7 @@ impl Plugin for WebXrPlugin {
         app.add_plugins(VrLogPlugin)
             .insert_resource(VrLogSource(page_log_tail));
         app.insert_resource(WebXr {
-            user_agent: page_user_agent(),
+            user_agent: (self.user_agent)(),
             ..default()
         })
         .init_resource::<crate::XrCanvas>()
@@ -1439,6 +1450,10 @@ mod tests {
     }
 
     fn app() -> App {
+        app_of(WebXrPlugin::default())
+    }
+
+    fn app_of(plugin: WebXrPlugin) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1449,7 +1464,7 @@ mod tests {
         .init_asset::<Image>()
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
-        .add_plugins(WebXrPlugin);
+        .add_plugins(plugin);
         // A 1280 × 720 canvas.
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn((
@@ -1512,6 +1527,30 @@ mod tests {
             w.resource_mut::<WebXr>().state = XrState::Offered;
             assert_eq!(drawn(&mut w), shadows, "{ua}");
         }
+    }
+
+    /// The same through the plugin: it knows the headset from the start,
+    /// so the frame that hears of VR draws no shadow maps any more. (Not
+    /// whole frames: those would take the events of the page's one inbox
+    /// from the session's test.)
+    #[test]
+    fn the_plugin_knows_the_headset_before_enter_vr() {
+        use ocw_render::quality::RenderQuality;
+        use ocw_ui::quality::{QualityContext, set_quality};
+        let mut app = app_of(WebXrPlugin {
+            user_agent: || "Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/35.0".into(),
+        });
+        app.insert_resource(QualityContext {
+            api: GpuApi::WebGl2,
+            ..default()
+        });
+        set_quality(app.world_mut(), QualitySetting::Auto);
+        let drawn = |app: &App| app.world().resource::<RenderQuality>().0.sun_shadows;
+        app.world_mut().run_schedule(Update);
+        assert!(drawn(&app), "nobody knows yet whether VR is there");
+        app.world_mut().resource_mut::<WebXr>().state = XrState::Offered;
+        app.world_mut().run_schedule(Update);
+        assert!(!drawn(&app));
     }
 
     /// Spec 3.2 H4: on the Quest a tap on one grip is the bike computer's

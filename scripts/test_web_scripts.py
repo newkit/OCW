@@ -576,10 +576,11 @@ class MeasureWebStart(unittest.TestCase):
             (95.0, "INFO switches.rs:680 pipeline 6 ok in 250 ms: road, 0 more queued"),
             (96.0, "WARN allocator.rs:434 Mesh 823 contains no vertices."),
         ]
-        s = mw.summary(lines, [[66.0, 4.4], [2.9, 6.2], [70.0, 0.3]])
+        s = mw.summary(lines, [[66.0, 4.4], [2.9, 6.2], [70.0, 0.3], [93.0, 0.2], [99.0, 0.5]])
         self.assertEqual(s["times"], {"module": 2.9, "blocks": 33.3, "tiles_asked": 33.5,
                                       "tiles_here": 66.4, "joined": 66.9, "cover_off": 92.9})
         self.assertEqual((s["longest_gap_s"], s["gaps_over_1s"]), (6.2, 2))
+        self.assertEqual(s["ride_gaps"], [[99.0, 0.5], [93.0, 0.2]])
         self.assertEqual((s["pipelines"], s["pipelines_s"], s["pipelines_after_cover"]), (2, 0.8, 1))
         self.assertEqual(s["empty_meshes"], 1)
 

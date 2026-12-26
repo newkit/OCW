@@ -921,6 +921,9 @@ async fn run<F: RangeFetch, S: ChunkStore>(
         if let Some(l) = &later
             && l.flush_one().await
         {
+            if let Some(e) = l.take_error() {
+                warn!("world: a file was not kept on this device: {e}");
+            }
             idle = 0;
             continue;
         }

@@ -23,7 +23,10 @@ struct Queue {
     files: VecDeque<Waiting>,
     /// Being written now (still read from here).
     writing: Vec<Waiting>,
-    failed: u64,
+    /// The first write that failed, until it was told
+    /// ([`LaterStore::take_error`]).
+    error: Option<String>,
+    failed: bool,
 }
 
 /// A [`ChunkStore`] that keeps writes in memory until they are flushed.
@@ -52,10 +55,11 @@ impl<S: ChunkStore> LaterStore<S> {
         self.queue().files.iter().map(|f| f.1.len() as u64).sum()
     }
 
-    /// Writes that failed (no quota …): their files are simply not on the
-    /// device, the cache finds that out when it reads them.
-    pub fn failed(&self) -> u64 {
-        self.queue().failed
+    /// Why the first write failed (no quota …), once: [`ChunkStore::write`]
+    /// has long said yes then, so the owner logs it. Such files are simply
+    /// not on the device; the cache finds that out when it reads them.
+    pub fn take_error(&self) -> Option<String> {
+        self.queue().error.take()
     }
 
     /// Writes the oldest waiting file; `false` when none waits.
@@ -71,7 +75,11 @@ impl<S: ChunkStore> LaterStore<S> {
         let result = self.store.write(&next.0, &next.1).await;
         let mut q = self.queue();
         q.writing.retain(|w| !Arc::ptr_eq(&w.1, &next.1));
-        q.failed += u64::from(result.is_err());
+        if let Err(e) = result
+            && !std::mem::replace(&mut q.failed, true)
+        {
+            q.error = Some(e);
+        }
         true
     }
 }
@@ -165,10 +173,37 @@ mod tests {
         assert_eq!(ready(cache.get(&tiles[7].0)).as_ref(), Some(&tiles[7].1));
         while ready(later.flush_one()) {}
         assert_eq!(device.writes.load(Relaxed), 50, "49 tiles and one index");
-        assert_eq!((later.waiting(), later.failed()), (0, 0));
+        assert_eq!((later.waiting(), later.take_error()), (0, None));
         // The next visit finds them.
         let again = ready(ChunkCache::open(&device, 1 << 30));
         assert_eq!(ready(again.get(&tiles[48].0)).as_ref(), Some(&tiles[48].1));
+    }
+
+    /// A device without room: the ride goes on, and the first failure is
+    /// told once.
+    #[test]
+    fn a_failed_write_is_told_once() {
+        struct Full;
+        impl ChunkStore for Full {
+            async fn read(&self, _: &str) -> Result<Option<Vec<u8>>, String> {
+                Ok(None)
+            }
+            async fn write(&self, _: &str, _: &[u8]) -> Result<(), String> {
+                Err("no room".into())
+            }
+            async fn remove(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let later = LaterStore::new(Full, 1000);
+        for i in 0..3 {
+            ready(later.write(&format!("f{i}"), &[i; 100])).unwrap();
+        }
+        assert_eq!(later.take_error(), None);
+        while ready(later.flush_one()) {}
+        assert_eq!(later.take_error().as_deref(), Some("no room"));
+        assert_eq!(later.take_error(), None);
+        assert_eq!(ready(later.read("f0")), Ok(None));
     }
 
     /// Beyond the limit the oldest are written at once (a phone's memory);

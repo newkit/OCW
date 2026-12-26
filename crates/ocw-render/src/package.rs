@@ -221,14 +221,23 @@ pub struct TileBuildPace {
     pub between_frames: bool,
 }
 
-/// A slice of tile building while the tiles around the rider are missing
-/// (the start, a teleport): long against the frame between two slices, so
-/// most of the page's time builds them, and short enough that the page's
-/// progress moves and its loader goes on (longer where the frames
-/// themselves are slow: [`Turns::grant_most`]) …
+/// A slice of tile building while the ground around the rider is missing
+/// ([`GroundMissing`]: the start, a teleport): long against the frame
+/// between two slices, so most of the page's time builds the tiles, and
+/// short enough that the page's progress moves and its loader goes on
+/// (longer where the frames themselves are slow: [`Turns::grant_most`]) …
 pub const URGENT_SLICE: Duration = Duration::from_millis(400);
-/// … and while riding: a part of a tile a frame.
+/// … and while riding: one part of a tile a frame (a part is never cut,
+/// so most take longer than this on a slow device).
 pub const RIDE_SLICE: Duration = Duration::from_millis(4);
+
+/// The ground around the rider is missing after the start or a jump, or
+/// the rider's own tile is, and comes before the frames
+/// ([`TileBuildPace::between_frames`]; the start cover waits for it).
+/// Not when a ride crosses a tile border: the tiles that come into the
+/// ring then lie ahead of the rider and are built while riding.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroundMissing(pub bool);
 
 impl Default for TileBuildPace {
     fn default() -> Self {
@@ -295,7 +304,8 @@ pub struct PackagePlugin;
 
 impl Plugin for PackagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TileStreamer>()
+        app.init_resource::<GroundMissing>()
+            .init_resource::<TileStreamer>()
             .init_resource::<NeighbourLoads>()
             // The streaming work's time budget a frame (spec 11.4.2 S4).
             .init_resource::<crate::stream_budget::FrameBudget>()
@@ -2074,6 +2084,9 @@ pub(crate) struct TileStreamer {
     /// The builds' slices between the frames
     /// ([`TileBuildPace::between_frames`]).
     turns: Turns,
+    /// Since the last jump (the start is one) the tiles around the rider
+    /// were not all there yet ([`GroundMissing`]).
+    arriving: bool,
     ready: VecDeque<(TileId, TileMeshes)>,
     /// World set generation the loaded tiles were clipped for.
     generation: u64,
@@ -2285,6 +2298,9 @@ pub(crate) fn reset_streaming(world: &mut World) {
     }
     if let Some(mut l) = world.get_resource_mut::<NeighbourLoads>() {
         l.tasks.clear();
+    }
+    if let Some(mut m) = world.get_resource_mut::<GroundMissing>() {
+        m.0 = false;
     }
     if let Some(mut far) = world.remove_resource::<crate::far_terrain::FarTerrain>() {
         far.clear(world);
@@ -2523,7 +2539,7 @@ fn stream_tiles(
     mut commands: Commands,
     world: Res<PackageWorld>,
     view: Res<RideView>,
-    mut streamer: ResMut<TileStreamer>,
+    (mut streamer, mut ground_missing): (ResMut<TileStreamer>, ResMut<GroundMissing>),
     mut obstacles: ResMut<CameraObstacles>,
     mut flight_obstacles: ResMut<crate::flight_world::FlightObstacles>,
     library: Option<Res<MaterialLibrary>>,
@@ -2716,12 +2732,24 @@ fn stream_tiles(
             .insert(id, build_task(set, id, &look(id.0), turns));
     }
     if pace.between_frames {
-        // While the ground around the rider is missing (the start, a
-        // teleport) the tiles come first, then the frames.
-        let missing = urgent_tiles_within(set, p, pace.urgent_ring)
+        // While the ground around the rider is missing after a jump (the
+        // start, a teleport), or under the rider, the tiles come first,
+        // then the frames ([`GroundMissing`]).
+        let lacking = |ring| {
+            let mut urgent = urgent_tiles_within(set, p, ring).into_iter();
+            urgent.any(|id| !streamer.loaded.contains_key(&id) && wanted.contains(&id))
+        };
+        // The first tiles of a place may still be on their way.
+        let placed = urgent_tiles_within(set, p, 0)
             .iter()
-            .any(|id| !streamer.loaded.contains_key(id) && wanted.contains(id));
-        GROUND_MISSING.store(missing, std::sync::atomic::Ordering::Relaxed);
+            .any(|id| streamer.loaded.contains_key(id));
+        let around = lacking(pace.urgent_ring);
+        let arriving = (jumped || streamer.arriving) && (around || !placed);
+        let missing = around && (arriving || lacking(0));
+        streamer.arriving = arriving;
+        if ground_missing.0 != missing {
+            ground_missing.0 = missing;
+        }
         if missing {
             streamer.turns.grant_most(URGENT_SLICE);
         } else {
@@ -2899,15 +2927,6 @@ static TILES_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// page waits for them before VR, spec 14I *The headset level*).
 pub fn tiles_in_flight() -> usize {
     TILES_IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// See [`ground_missing`].
-static GROUND_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether tiles right around the rider are still being built between the
-/// frames ([`TileBuildPace::between_frames`]; the start cover stays).
-pub fn ground_missing() -> bool {
-    GROUND_MISSING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Tiles with their meshes in the world (as of the last frame).
@@ -4282,7 +4301,7 @@ mod tests {
     /// tiles around the rider in one frame on its one thread. Between the
     /// frames no frame builds a tile, at most one comes a frame, the
     /// rider's own first, and the cover hears of the missing ground until
-    /// they are there ([`ground_missing`]).
+    /// they are there ([`GroundMissing`]).
     #[test]
     fn in_the_browser_no_frame_builds_the_first_tiles() {
         let mut pkg = package();
@@ -4314,7 +4333,8 @@ mod tests {
         };
         app.update();
         assert!(loaded(&app).is_empty(), "built within the first frame");
-        assert!(ground_missing());
+        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        assert!(ground_missing(&app));
         let mut before = 0;
         for _ in 0..2000 {
             app.update();
@@ -4324,13 +4344,101 @@ mod tests {
                 assert_eq!(now, [1], "the rider's own tile first");
             }
             before = now.len();
-            if before == 3 && !ground_missing() {
+            if before == 3 && !ground_missing(&app) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(before, 3);
-        assert!(!ground_missing());
+        assert!(!ground_missing(&app));
+    }
+
+    /// Regression (the review of the slices, 2026-12-26): with 3 × 3 tiles
+    /// (a 1 km view, the headset level) each tile border brings tiles that
+    /// were missing around the rider, and every frame until they were
+    /// built gave them a long slice, 0.4 s and more, in the middle of the
+    /// ride. They lie ahead: they get the ride's slices, and are there
+    /// before the rider. A teleport still gets the long ones, also when
+    /// its tiles come only later, and so does a rider without ground.
+    #[test]
+    fn a_ride_over_a_tile_border_keeps_the_rides_slices() {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        let row = |keys: std::ops::Range<i32>| {
+            keys.map(|x| TileKey { x, z: 0 })
+                .map(|key| {
+                    let tile = tile.clone();
+                    (key, Tile { key, ..tile })
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mut set = |app: &mut App, keys| {
+            pkg.tiles = row(keys).into_iter().collect();
+            app.insert_resource(PackageWorld::single(Arc::new(pkg.clone())));
+        };
+        let mut app = stream_app(package());
+        set(&mut app, 0..6);
+        app.insert_resource(TileBuildPace {
+            between_frames: true,
+            ..default()
+        });
+        app.insert_resource(StreamRadius(1));
+        let place = |app: &mut App, m: f64| {
+            let mut view = app.world_mut().resource_mut::<RideView>();
+            view.riders[0].state.distance = m;
+        };
+        let missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        let slice = |app: &App| app.world().resource::<TileStreamer>().turns.last_slice();
+        let loaded = |app: &App, x: i32| {
+            let s = app.world().resource::<TileStreamer>();
+            s.loaded.contains_key(&(0, TileKey { x, z: 0 }))
+        };
+        place(&mut app, 150.0);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE, "the start");
+        until(&mut app, "the start's tiles", |app| {
+            !missing(app) && (0..3).all(|x| loaded(app, x))
+        });
+        // 1 m a frame over the borders at 200 and 300 m.
+        for m in 151..=350 {
+            place(&mut app, f64::from(m));
+            app.update();
+            assert!(!missing(&app), "at {m} m");
+            assert_eq!(slice(&app), RIDE_SLICE, "at {m} m");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        until(&mut app, "the tiles ahead", |app| {
+            assert_eq!(slice(app), RIDE_SLICE);
+            loaded(app, 3) && loaded(app, 4)
+        });
+        // Ridden onto a tile that is not there (the package ends at
+        // 600 m): it comes first once it is.
+        for m in (360..=610).step_by(10) {
+            place(&mut app, f64::from(m));
+            app.update();
+        }
+        assert!(!missing(&app), "nothing to build yet");
+        set(&mut app, 0..8);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE);
+        until(&mut app, "the tile under the rider", |app| loaded(app, 6));
+        app.update();
+        assert_eq!(slice(&app), RIDE_SLICE);
+        // A teleport whose tiles are not there yet: long slices once they
+        // come, for all of them.
+        place(&mut app, 850.0);
+        app.update();
+        app.update();
+        set(&mut app, 0..10);
+        app.update();
+        assert!(missing(&app) && slice(&app) >= URGENT_SLICE);
+        until(&mut app, "the tiles of the new place", |app| {
+            let all = (7..10).all(|x| loaded(app, x));
+            assert!(all || missing(app));
+            all
+        });
+        app.update();
+        assert_eq!(slice(&app), RIDE_SLICE);
     }
 
     #[test]
