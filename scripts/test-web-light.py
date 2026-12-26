@@ -502,7 +502,7 @@ class Tester:
         for name, rider in self.LOOKS.items():
             d = DEVICES[name]
             tag = "before" if self.a.before else "after"
-            for way, q in (("start", ""), ("ride", f"?route=hills&name={rider.replace(' ', '%20')}{self.a.query and '&' + self.a.query}")):
+            for way, q in (("start", ""), ("ride", f"?{self.a.ride}&name={rider.replace(' ', '%20')}{self.a.query and '&' + self.a.query}")):
                 ctx = self.context(name, stub=False, fake_gpu=d["engine"] == "webkit")
                 pg = self.page(ctx, f"{name}, real {way}")
                 t = time.time()
@@ -548,6 +548,7 @@ def main():
     p.add_argument("--out", default="test-output/web-light")
     p.add_argument("--cases", default="links,closed,rides")
     p.add_argument("--before", action="store_true", help="a build without the light version: pictures and numbers only")
+    p.add_argument("--ride", default="route=hills", help="the real rides' link, e.g. world=liechtenstein&route=vaduz-malbun")
     p.add_argument("--query", default="", help="more page options for the real rides (numbers only: a phone's link has none)")
     p.add_argument("--seconds", type=float, default=15.0, help="riding before the memory is read")
     p.add_argument("--software", action="store_true", help="Chromium's WebGL 2 on SwiftShader")
