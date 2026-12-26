@@ -305,6 +305,8 @@ impl Plugin for WorkshopPlugin {
             .add_systems(
                 Update,
                 (
+                    // The start room is this scene (spec 3.2.8).
+                    crate::room::keep_open,
                     read_ride,
                     follow_account,
                     earn_hearts,
@@ -1681,6 +1683,31 @@ fn open(world: &mut World) -> Result<String, String> {
     }
     info!("workshop opened");
     Ok(String::new())
+}
+
+/// The start room (spec 3.2.8): the scene opens by itself.
+pub(crate) fn open_room(world: &mut World) {
+    if let Err(e) = open(world) {
+        warn!("start room: {e}");
+    }
+}
+
+/// A ride starts out of the start room (spec 3.2.8): the scene closes. A
+/// bike changed there is the riding rider's now, for the ride's hello;
+/// `workshop.apply` then sends the server its paint too, as when the
+/// workshop closes over a ride.
+pub(crate) fn close_for_ride(world: &mut World) {
+    let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
+        return;
+    };
+    s.page_back = false;
+    s.queued.clear();
+    if s.scene.take().is_some_and(|w| w.changed) {
+        apply_bike(world);
+        if let Some(mut c) = world.get_resource_mut::<ConsoleState>() {
+            c.queue("workshop.apply");
+        }
+    }
 }
 
 /// The room's decoration for the open scene, and the photo wall's photos

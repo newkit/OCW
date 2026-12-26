@@ -22,7 +22,7 @@ use ocw_world::Route;
 use crate::Args;
 
 /// A temporary folder for one app (rides, config, account, data).
-fn temp(name: &str) -> PathBuf {
+pub(crate) fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ocw-walk-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temporary folder");
@@ -44,19 +44,28 @@ impl crate::ant_access::Runner for NoPkexec {
 /// The desktop's plugins as far as they run without a window, on the
 /// test loop, with everything they write in `dir`.
 fn app(dir: &Path) -> App {
-    let args = Args::parse_from([
+    app_with(dir, &["--start-choice", "local"])
+}
+
+/// [`app`] with its start options: a ride, or `--start-room` (spec 3.2.8).
+/// Set up as `main` does it.
+pub(crate) fn app_with(dir: &Path, start: &[&str]) -> App {
+    let capture = dir.join("capture");
+    let cache = dir.join("no-cache");
+    let mut argv = vec![
         "ocw-desktop",
         "--bots",
         "0",
         "--virtual",
         "--capture",
-        dir.join("capture").to_str().unwrap(),
+        capture.to_str().unwrap(),
         // An empty world cache: the World list is the test routes only.
         "--world-cache",
-        dir.join("no-cache").to_str().unwrap(),
-        "--start-choice",
-        "local",
-    ]);
+        cache.to_str().unwrap(),
+    ];
+    argv.extend_from_slice(start);
+    let args = Args::parse_from(argv);
+    let mode = crate::start::start_mode(&args);
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -69,7 +78,6 @@ fn app(dir: &Path) -> App {
         // The bridge's QR code is an image.
         .init_resource::<Assets<Image>>()
         .insert_resource(args.clone())
-        .insert_resource(RideView::new(Route::test_loop()))
         .insert_resource(crate::connection::Ghosts(None))
         // One rider profile (the Riders list has its page).
         .insert_resource(crate::settings::RiderProfiles {
@@ -88,10 +96,13 @@ fn app(dir: &Path) -> App {
             runner: std::sync::Arc::new(NoPkexec),
             path: dir.join("udev-rule"),
         });
-    crate::ride::insert_setup(
-        app.world_mut(),
-        crate::ride::setup::build(&args).expect("the test loop"),
-    );
+    let setup = (mode != crate::start::StartMode::Room)
+        .then(|| crate::ride::setup::build(&args).expect("the test route"));
+    crate::start::insert_start(app.world_mut(), setup);
+    if app.world().contains_resource::<crate::ride::CurrentRide>() {
+        // The walks ride the test loop.
+        app.insert_resource(RideView::new(Route::test_loop()));
+    }
     app.add_plugins((
         crate::settings::SettingsPlugin,
         crate::connection::ConnectionPlugin {
@@ -135,11 +146,7 @@ fn app(dir: &Path) -> App {
             open_url: Some(|_| Ok(())),
             data_dir: Some(dir.join("data")),
         },
-        crate::start::StartPlugin {
-            mode: Some(crate::start::StartMode::Go(
-                ocw_client::menu::start::Choice::Local,
-            )),
-        },
+        crate::start::StartPlugin { mode: Some(mode) },
     ));
     app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
     for _ in 0..5 {
@@ -275,8 +282,24 @@ fn the_navi_shows_what_the_menu_was_told_to() {
     }
 }
 
+/// The same walk by keys in the start room (spec 3.2.8): every page the
+/// menu reaches there works without a ride.
+#[test]
+fn menu_walk_in_the_start_room() {
+    let dir = temp("menu-room");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let w = menu_walk::walk(&mut app, Via::Keys);
+    println!(
+        "start room: {} pages reached, {} lines",
+        w.reached.len(),
+        w.lines.len()
+    );
+    assert!(ocw_ui::room::in_room(app.world()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The commands not run without arguments in the walk, and why.
-const SKIP: &[(&str, &str)] = &[
+pub(crate) const SKIP: &[(&str, &str)] = &[
     ("signin", "opens the browser for the accounts server"),
     ("strava.connect", "opens the browser for Strava"),
     ("strava.open", "opens Strava in the browser"),
@@ -298,7 +321,18 @@ const SKIP: &[(&str, &str)] = &[
 /// command without arguments may save a file there).
 #[test]
 fn console_walk_desktop() {
-    let dir = temp("console");
+    console_walk_of("ride");
+}
+
+/// Every command in the start room (spec 3.2.8): one that needs a ride
+/// says so instead of ending the app.
+#[test]
+fn console_walk_in_the_start_room() {
+    console_walk_of("room");
+}
+
+fn console_walk_of(place: &str) {
+    let dir = temp(&format!("console-{place}"));
     let exe = std::env::current_exe().expect("the test binary");
     let out = std::process::Command::new(exe)
         .args([
@@ -308,7 +342,7 @@ fn console_walk_desktop() {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("OCW_WALK_CHILD", "1")
+        .env("OCW_WALK_CHILD", place)
         .env("OCW_DATA_DIR", dir.join("data"))
         .env("OCW_CONFIG_DIR", dir.join("config"))
         .env("HOME", &dir)
@@ -352,11 +386,15 @@ fn console_walk_desktop() {
 #[test]
 #[ignore = "run by console_walk_desktop in a child process with temporary folders"]
 fn console_walk_desktop_child() {
-    if std::env::var_os("OCW_WALK_CHILD").is_none() {
+    let Ok(place) = std::env::var("OCW_WALK_CHILD") else {
         return;
-    }
+    };
     let dir = temp("console-child");
-    let runs = menu_walk::console_walk(&|| app(&dir), SKIP);
+    let start: &[&str] = match place.as_str() {
+        "room" => &["--start-room"],
+        _ => &["--start-choice", "local"],
+    };
+    let runs = menu_walk::console_walk(&|| app_with(&dir, start), SKIP);
     report(&runs);
 }
 
