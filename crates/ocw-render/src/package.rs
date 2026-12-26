@@ -2076,6 +2076,8 @@ pub(crate) struct TileStreamer {
     /// ([`crate::tile_swap`]; the new one is in `loaded`, hidden).
     pub(crate) swaps: HashMap<TileId, crate::tile_swap::Swap>,
     building: HashMap<TileId, Task<Option<TileMeshes>>>,
+    /// Those of `building` in the order they were asked for.
+    asked: Vec<TileId>,
     /// The builds' slices between the frames
     /// ([`TileBuildPace::between_frames`]).
     turns: Turns,
@@ -2757,6 +2759,8 @@ fn stream_tiles(
     let turns = pace.between_frames.then_some(&turns);
     for id in start {
         streamer.stale.remove(&id);
+        streamer.asked.retain(|a| *a != id);
+        streamer.asked.push(id);
         streamer
             .building
             .insert(id, build_task(set, id, &look(id.0), turns));
@@ -2812,21 +2816,38 @@ fn stream_tiles(
         }
     }
     // The nearest first: of those done in one frame the rider's own tile
-    // is uploaded first.
-    let mut ids: Vec<TileId> = streamer.building.keys().copied().collect();
-    ids.sort_by_key(|id| wanted.iter().position(|w| w == id).unwrap_or(usize::MAX));
+    // is uploaded first. Between the frames they are built one after the
+    // other as they were asked for (nearest first then): in that order, a
+    // later one never before one whose task has not said yet that it is
+    // done (test threads under load).
+    let in_turn = pace.between_frames;
+    let ids: Vec<TileId> = if in_turn {
+        let TileStreamer {
+            asked, building, ..
+        } = &mut *streamer;
+        asked.retain(|id| building.contains_key(id));
+        asked.clone()
+    } else {
+        let mut ids: Vec<TileId> = streamer.building.keys().copied().collect();
+        ids.sort_by_key(|id| wanted.iter().position(|w| w == id).unwrap_or(usize::MAX));
+        ids
+    };
     for id in ids {
         let task = streamer.building.get_mut(&id).expect("key exists");
-        if let Some(result) = check_ready(task) {
-            streamer.building.remove(&id);
-            if let Some(meshes) = result {
-                let b = tile_bytes(&meshes);
-                streamer.tile_cost = match streamer.tile_cost {
-                    0 => b,
-                    c => (c * 3 + b) / 4,
-                };
-                streamer.ready.push_back((id, meshes));
+        let Some(result) = check_ready(task) else {
+            if in_turn {
+                break;
             }
+            continue;
+        };
+        streamer.building.remove(&id);
+        if let Some(meshes) = result {
+            let b = tile_bytes(&meshes);
+            streamer.tile_cost = match streamer.tile_cost {
+                0 => b,
+                c => (c * 3 + b) / 4,
+            };
+            streamer.ready.push_back((id, meshes));
         }
     }
     TILE_BUILD_BYTES.store(
