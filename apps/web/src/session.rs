@@ -81,12 +81,18 @@ pub struct SessionConfig {
     /// headset say (page option `xrquality`, spec 14I *The headset level*:
     /// for comparisons, e.g. `xrquality=low` against the `headset` level).
     pub xr_quality: Option<ocw_render::quality::QualityLevel>,
+    /// The app's reports in the page's log every 2 s (`?reports=1`; else
+    /// seldom, `crate::reports`).
+    pub reports: bool,
     /// Touch steering for this visit (page option `touch=auto|on|off`,
     /// spec §3.2.3: a temporary `controls.touch_steer`).
     pub touch: Option<String>,
     /// The world's memory for this visit (page option `memory`; `None`:
     /// by the device, `crate::memory`).
     pub memory: Option<crate::memory::MemoryMode>,
+    /// The memory guard's budget in MB (page option `guard-mb`, for tests;
+    /// `None`: the memory mode's).
+    pub guard_mb: Option<u64>,
     /// The signed-in rider's access token for a remote ride's hello (spec
     /// §9.1; this tab's, from the account's sign-in).
     pub access_token: Option<String>,
@@ -135,8 +141,10 @@ impl Default for SessionConfig {
             roundabout_exit: Default::default(),
             quality: None,
             xr_quality: None,
+            reports: false,
             touch: None,
             memory: None,
+            guard_mb: None,
             access_token: None,
             voice_off: None,
             net_reader: Default::default(),

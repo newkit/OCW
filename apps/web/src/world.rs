@@ -45,36 +45,6 @@ pub const PLAN_INTERVAL_S: f64 = 0.25;
 pub const PUBLISH_INTERVAL_S: f64 = 1.0;
 /// Seconds between two computations of the road ahead (as the desktop).
 pub const AHEAD_INTERVAL_S: f64 = 1.0;
-/// Seconds between the streaming lines in the log (the browser test reads
-/// them).
-pub const LOG_INTERVAL_S: f64 = 2.0;
-/// Seconds between the lines that count every mesh and entity by kind: 8 –
-/// 17 ms of a frame each time on a Quest 3 (2026-12-26), a stutter every
-/// 2 s with the others.
-pub const COUNT_INTERVAL_S: f64 = 10.0;
-
-/// The streaming lines' clock.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct LogClock {
-    lines_s: f64,
-    /// `None`: not counted yet (the first lines count).
-    counts_s: Option<f64>,
-}
-
-impl LogClock {
-    /// Whether the lines are due at `now`, and with them the counts.
-    fn due(&mut self, now: f64) -> Option<bool> {
-        if now - self.lines_s < LOG_INTERVAL_S {
-            return None;
-        }
-        self.lines_s = now;
-        let counts = self.counts_s.is_none_or(|t| now - t >= COUNT_INTERVAL_S);
-        if counts {
-            self.counts_s = Some(now);
-        }
-        Some(counts)
-    }
-}
 
 /// The base sections the browser neither fetches nor decodes: the road
 /// traffic's rules, signals, bus lines and car parks (`TRFC`; Tenerife 3
@@ -956,7 +926,6 @@ pub struct WorldStream {
     pub failed: BTreeSet<TileKey>,
     last_plan_s: f64,
     last_publish_s: f64,
-    log: LogClock,
     /// The loading screen's lines (shown by the page while loading).
     pub screen: Vec<String>,
     /// The trust dialog was opened for the driver's question.
@@ -1042,7 +1011,6 @@ impl WorldStream {
             failed: BTreeSet::new(),
             last_plan_s: f64::NEG_INFINITY,
             last_publish_s: f64::NEG_INFINITY,
-            log: LogClock::default(),
             screen,
             asked: false,
             road_feel: None,
@@ -1568,22 +1536,42 @@ pub fn stream_world(world: &mut World) {
             stage(&format!("riding {:.1} s", now - stream.started_s));
         }
     }
-    if stream.started
-        && let Some(counts) = stream.log.due(now)
-    {
-        info!("{}", stream.status_line(crate::wasm_memory_bytes()));
-        info!("{}", ecs_line(world));
-        if counts {
-            info!(
-                "{}",
-                crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
-            );
-            let draws = ocw_render::mesh_kind::draw_sums(world);
-            info!("{}", ocw_render::mesh_kind::draws_line(&draws, 24));
-            info!("{}", ocw_render::mesh_kind::entities_line(world, 16));
-        }
+    if stream.started {
+        report(world, &stream, now);
     }
     world.insert_resource(stream);
+}
+
+/// The streaming's lines in the page's log, when they are due
+/// (`crate::reports`: seldom, every 2 s when somebody asked).
+fn report(world: &mut World, stream: &WorldStream, now: f64) {
+    let Some(r) = stream.resident.as_ref() else {
+        return;
+    };
+    let g = crate::gpu_memory::GpuMemory::now();
+    let state = crate::reports::state(
+        r.loaded_total,
+        r.dropped_total,
+        crate::heap::live(),
+        g.slab_bytes.max(g.mesh_bytes) + g.image_bytes,
+    );
+    let mut reports = world.get_resource_or_init::<crate::reports::Reports>();
+    let Some(due) = reports.stream(now, state) else {
+        return;
+    };
+    let (kinds, groups) = (reports.groups(24), reports.groups(16));
+    info!("{}", stream.status_line(crate::wasm_memory_bytes()));
+    if due == crate::reports::Due::Line {
+        return;
+    }
+    info!("{}", ecs_line(world));
+    info!(
+        "{}",
+        crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
+    );
+    let draws = ocw_render::mesh_kind::draw_sums(world);
+    info!("{}", ocw_render::mesh_kind::draws_line(&draws, kinds));
+    info!("{}", ocw_render::mesh_kind::entities_line(world, groups));
 }
 
 /// The rider's place as the streaming saw it last (home metres;
@@ -2126,23 +2114,6 @@ pub(crate) mod tests {
     use ocw_world::package::{RoadStrip, Tile};
     use ocw_world::{GraphRoute, RoadDress, RoadSurface, RouteStep};
     use ocw_worldstore::stream::{MemoryFetch, MemoryStore};
-
-    /// The streaming lines come every 2 s (the browser tests read them),
-    /// the counts over all meshes and entities – a stutter on a Quest 3 –
-    /// with the first ones and then every 10 s.
-    #[test]
-    fn the_costly_counts_are_logged_every_ten_seconds() {
-        let mut log = LogClock::default();
-        let (mut lines, mut counts) = (0, 0);
-        for frame in 0..60 * 60 {
-            if let Some(c) = log.due(30.0 + f64::from(frame) / 60.0) {
-                assert!(c || lines > 0, "the first lines count");
-                lines += 1;
-                counts += u32::from(c);
-            }
-        }
-        assert_eq!((lines, counts), (30, 6));
-    }
 
     /// The render distance's ring (10G) narrows the streaming, never past
     /// the page's own policy.

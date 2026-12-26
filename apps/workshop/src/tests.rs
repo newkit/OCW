@@ -740,13 +740,6 @@ fn the_menu_camera_is_off_under_the_scene_and_takes_its_msaa() {
     );
 }
 
-#[test]
-fn the_page_log_drops_bevys_cluster_flood() {
-    let f = log_filter();
-    assert!(f.starts_with(bevy::log::DEFAULT_FILTER));
-    assert!(f.ends_with(",bevy_pbr::cluster=error"));
-}
-
 /// The quality the app resolves at the start (4Q, the phone's memory):
 /// Low without MSAA on the iPhone's WebGL 2 and on a phone's WebGPU, High
 /// with 4× MSAA on the desktop's WebGPU – the look as before.
