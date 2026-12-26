@@ -921,7 +921,9 @@ a phone-sized screen – the bike computer shows power, speed, cadence and
 gradient in two lines at the top, with the weather,
 wind, clock, place and time in a few short lines below; the key help is
 left out while you steer by touch, and the Devices panel starts as a
-small button where nothing can connect (iOS has no Web Bluetooth).
+small button, on a phone the icon with the radio waves (iOS has no Web
+Bluetooth, nothing can connect there). In Android's Chrome a few words at
+the icon say so in the first seconds: *Connect a trainer*.
 Without a trainer, **touch the top of the screen for faster and the bottom
 for slower** (*The on-screen controls* above: a tap at the top adds 25 W,
 hold it to keep adding, as ↑ does; a tap at the bottom takes 10 W away and

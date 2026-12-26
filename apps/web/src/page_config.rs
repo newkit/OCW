@@ -411,6 +411,30 @@ mod tests {
         );
     }
 
+    /// The loading screen's title before the app runs: the page's list of
+    /// places is the app's (`ocw_worldstore::stream::progress`), so the
+    /// title does not change its name when the app takes over.
+    #[test]
+    fn the_page_names_the_places_as_the_app_does() {
+        let page = include_str!("../web/index.html");
+        let list = page
+            .split_once("const PLACE_NAMES = [")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .expect("the page's list")
+            .0;
+        let lines: Vec<String> = list
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let app: Vec<String> = ocw_worldstore::stream::progress::PLACE_NAMES
+            .iter()
+            .map(|(id, name)| format!("[\"{id}\", \"{name}\"],"))
+            .collect();
+        assert_eq!(lines, app);
+        assert!(!page.contains("Loading world"), "no build name's title");
+    }
+
     /// Spec 4.7.4 *The join of a grid world*, the browser's side: a join
     /// info naming `world_grid_version` (the test server's, 2026-12-13)
     /// becomes `world=` the version's root on the join info's site with
