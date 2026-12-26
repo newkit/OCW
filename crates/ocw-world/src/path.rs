@@ -488,6 +488,7 @@ impl RidePath {
     /// *Off the roundabout*), in force all the way.
     pub fn with_ring_rule(mut self, rule: RingRule) -> Self {
         self.ring_rules = RingRules::new(rule);
+        self.junction = None;
         self
     }
 
@@ -495,6 +496,8 @@ impl RidePath {
     /// those they enter by path step `from` or a later one.
     pub fn set_ring_rule(&mut self, rule: RingRule, from: u64) {
         self.ring_rules.set(rule, from);
+        // The junction the path ends at has its default by the rule before.
+        self.junction = None;
     }
 
     /// The setting for roundabouts in force ahead.

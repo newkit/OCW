@@ -760,6 +760,50 @@ fn a_changed_choice_holds_from_the_next_roundabout_on() {
     assert_eq!(arms, [3, 1, 2], "straight on, then the first exit");
 }
 
+/// The path remembers the junction it ends at; a change of the setting
+/// that holds there gives it another default (merge of 2026-12-26: it kept
+/// the old one, so a rider who started on the ring or rejoined the ride
+/// left by the exit of the setting before).
+#[test]
+fn a_change_moves_the_exit_of_the_junction_ahead() {
+    let first = RingRule {
+        exit: RingExit::First,
+        seed: 0,
+    };
+    let taken = |p: &RidePath| {
+        let (j, _) = p.next_junction().expect("a junction ahead");
+        j.exits[j.default].edge
+    };
+    // The main road runs east to west: a start on the ring passes the north.
+    let mut g = roundabout(&CROSS, false);
+    g.edges[0].class = RoadClass::Secondary;
+    g.edges[2].class = RoadClass::Secondary;
+    let n = net(g);
+    // Started on the ring, then changed; changed for the whole path (a
+    // rejoin) on the ring's first piece after the arm.
+    for ((edge, offset, forward), at, exit) in
+        [((4, 0.5, true), 0.0, 1), ((3, 60.0, false), 55.0, 0)]
+    {
+        let mut p = RidePath::start(n.clone(), edge, offset, forward, 0.0, 0);
+        p.extend(at, &mut |j| j.default);
+        assert!(taken(&p) >= 4, "straight on: past arm {exit}");
+        p.set_ring_rule(first, 0);
+        assert_eq!(taken(&p), exit, "the first exit");
+        for d in 0..30 {
+            p.extend(at + f64::from(d), &mut |j| j.default);
+        }
+        assert!(
+            p.edges().any(|e| e == exit),
+            "ridden: {:?}",
+            p.edges().collect::<Vec<_>>()
+        );
+        // The same for a rule set for the whole path at once.
+        let mut q = RidePath::start(n.clone(), edge, offset, forward, 0.0, 0);
+        q.extend(at, &mut |j| j.default);
+        assert_eq!(taken(&q.with_ring_rule(first)), exit);
+    }
+}
+
 #[test]
 fn a_path_remembers_the_last_rules() {
     let rule = |seed| RingRule {
