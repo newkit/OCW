@@ -71,6 +71,11 @@ pub struct CurrentRide {
     pub switched: bool,
 }
 
+/// The rider the start room opened with (spec 3.2.8): while
+/// [`Args::name`] is theirs, the name follows the rider chosen in the room.
+#[derive(Resource, Debug, Clone)]
+pub struct RoomRider(pub String);
+
 /// What is ridden now, for a console command; an answer without a ride
 /// (the start room, spec 3.2.8).
 fn current_ride(world: &World) -> Result<&CurrentRide, String> {
@@ -1369,9 +1374,16 @@ fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_l
     if !ocw_ui::room::in_room(world) {
         save_ride(world);
     }
+    if let Some(shown) = world.remove_resource::<RoomRider>() {
+        // Out of the start room: its rider rides (a choice applies there at
+        // once), under their own name unless `--name` gave another.
+        if args.name == shown.0 {
+            args.name = crate::settings::local_rider(world).name;
+        }
+    }
     // The rider chosen now (the Workshop's choice applies from the next
     // ride), unless the command line named one.
-    if let Some(mut p) = world.get_resource_mut::<crate::settings::RiderProfiles>()
+    else if let Some(mut p) = world.get_resource_mut::<crate::settings::RiderProfiles>()
         && args.rider.is_none()
     {
         let active = p.riders.active();

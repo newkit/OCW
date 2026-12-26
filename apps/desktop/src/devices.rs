@@ -584,9 +584,13 @@ impl Devices {
 
     /// Tells a ride that starts out of the start room what the running
     /// sensors and steering plates said about themselves before it (the
-    /// FIT file's sensors, the plate's calibration; spec 3.2.8).
+    /// FIT file's sensors, the plate's calibration; spec 3.2.8). One whose
+    /// link is lost is not in the ride; it is told when it is back.
     fn introduce(&mut self, client: &mut ocw_client::client::ClientCore) {
         for r in self.running() {
+            if !matches!(r.link, Link::Connected(_)) {
+                continue;
+            }
             let plate = r.about.iter().any(|e| matches!(e, DeviceEvent::Steerer(_)));
             if plate && let Link::Connected(kind) = &r.link {
                 client.note_steer_device(&r.handle.name, &format!("connected ({kind})"), None);
@@ -1591,6 +1595,15 @@ fn poll_devices(
         if first_of_ride && is_reading(&event) {
             continue;
         }
+        // A sensor back after its link was lost says nothing about itself
+        // again: what it said before (spec 3.2.8).
+        if matches!(event, DeviceEvent::Connected { .. }) {
+            for e in &devices.running()[i].about {
+                if matches!(e, DeviceEvent::Info(_)) {
+                    client.0.on_device_event(*e);
+                }
+            }
+        }
         // Power from the virtual trainer earns no hearts (spec §14 Phase
         // 4, 4E): the samples say so.
         if matches!(event, DeviceEvent::Power { .. }) {
@@ -2150,12 +2163,10 @@ fn register_commands(app: &mut App) {
             let which = m.get_one::<String>("device").expect("required").clone();
             let (line, sensor) = world.resource_mut::<Devices>().use_for_cadence(&which)?;
             // A trainer or power meter chosen: its power events' cadence
-            // again (a sensor chosen takes over with its next reading).
-            if !sensor {
-                world
-                    .resource_mut::<ClientState>()
-                    .0
-                    .cadence_sensor_lost(false);
+            // again (a sensor chosen takes over with its next reading). In
+            // the start room the choice is kept for the ride (spec 3.2.8).
+            if !sensor && let Some(mut c) = world.get_resource_mut::<ClientState>() {
+                c.0.cadence_sensor_lost(false);
             }
             Ok(line)
         },
@@ -2374,17 +2385,23 @@ fn register_commands(app: &mut App) {
             if !(min..=2500.0).contains(&watts) {
                 return Err(format!("power must be between {min:.0} and 2500 W"));
             }
+            // In the start room (spec 3.2.8) the virtual trainer takes its
+            // power for the ride; the keys' part is the ride's.
+            if watts < 0.0 && !world.contains_resource::<ClientState>() {
+                return Err(ocw_ui::room::NOT_RIDING.into());
+            }
             world
                 .resource::<Devices>()
                 .command_all(DeviceCommand::SetVirtualPower(watts.max(0.0)));
             // Below 0 W the keys' part makes the total negative (spec 3.2
             // *Negative watts reverse*); at 0 W and more it is 0.
             let sample = world
-                .resource_mut::<ClientState>()
-                .0
-                .override_key_power(watts.min(0.0));
-            if let Some(s) = sample {
-                world.resource::<ServerLink>().send_bytes(s);
+                .get_resource_mut::<ClientState>()
+                .and_then(|mut c| c.0.override_key_power(watts.min(0.0)));
+            if let Some(s) = sample
+                && let Some(link) = world.get_resource::<ServerLink>()
+            {
+                link.send_bytes(s);
             }
             if watts < 0.0 {
                 return Ok(format!("virtual power 0 W, keys {watts:.0} W: reverse"));
@@ -3998,13 +4015,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// Spec 3.2.8 stage 1: in the start room the trainer connects and its
-    /// page shows its power, but nothing it measured there – also not what
-    /// waits unread when the ride starts – gets into the ride; the ride
-    /// still learns which sensors there are.
-    #[test]
-    fn readings_in_the_start_room_never_reach_the_ride() {
-        let path = temp_file("room");
+    /// An app in the start room (spec 3.2.8) with a trainer connected.
+    fn room_app(name: &str) -> (App, Mock) {
+        let path = temp_file(name);
         KnownDevices {
             devices: vec![KnownDevice {
                 id: KICKR.into(),
@@ -4045,6 +4058,60 @@ mod tests {
                 kind: "Wahoo KICKR",
             },
         );
+        (app, mock)
+    }
+
+    /// *Use for cadence* on the Devices page (`devices.cadence`) in the
+    /// room: it ended the app there. The choice is kept.
+    #[test]
+    fn the_cadence_choice_works_in_the_start_room() {
+        let (mut app, _mock) = room_app("room-cadence");
+        app.update();
+        let said = run(&mut app, &format!("devices.cadence {KICKR}"));
+        assert!(said.contains("gives the cadence"), "{said}");
+        let kept = |app: &App| app.world().resource::<Devices>().known.cadence.clone();
+        assert_eq!(kept(&app).as_deref(), Some(KICKR));
+        crate::connection::start_session(app.world_mut(), Route::test_loop());
+        app.update();
+        assert_eq!(kept(&app).as_deref(), Some(KICKR));
+        let said = run(&mut app, "devices.cadence auto");
+        assert!(said.contains("first device that sends one"), "{said}");
+    }
+
+    /// A sensor whose link was lost in the room is not one of the ride's;
+    /// back again it is, though it says nothing about itself twice.
+    #[test]
+    fn a_sensor_lost_in_the_start_room_joins_the_ride_when_it_is_back() {
+        let (mut app, mock) = room_app("room-lost");
+        let sensor = ocw_devices::SensorInfo::new(ocw_devices::SensorSource::AntPlus {
+            device_type: 11,
+            device_number: 4711,
+            trans_type: 5,
+        });
+        mock.send(KICKR, DeviceEvent::Info(sensor));
+        mock.send(KICKR, DeviceEvent::Disconnected);
+        app.update();
+        crate::connection::start_session(app.world_mut(), Route::test_loop());
+        app.update();
+        let known = |app: &App| app.world().resource::<ClientState>().0.sensors().len();
+        assert_eq!(known(&app), 0, "a lost sensor in the ride");
+        mock.send(
+            KICKR,
+            DeviceEvent::Connected {
+                kind: "Wahoo KICKR",
+            },
+        );
+        app.update();
+        assert_eq!(known(&app), 1);
+    }
+
+    /// Spec 3.2.8 stage 1: in the start room the trainer connects and its
+    /// page shows its power, but nothing it measured there – also not what
+    /// waits unread when the ride starts – gets into the ride; the ride
+    /// still learns which sensors there are.
+    #[test]
+    fn readings_in_the_start_room_never_reach_the_ride() {
+        let (mut app, mock) = room_app("room");
         let sensor = ocw_devices::SensorInfo::new(ocw_devices::SensorSource::AntPlus {
             device_type: 11,
             device_number: 4711,

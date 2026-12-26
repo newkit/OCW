@@ -74,9 +74,11 @@ pub enum StartMode {
 /// Whether the options name a ride (or have the app do something else
 /// than ride): then `--start-room` does nothing (spec 3.2.8 Q2 (b): a given
 /// world or route rides at once). Scripted options (`--cmd`,
-/// `--screenshot`, …) name none: they work in the room too.
+/// `--screenshot`, …) name none: they work in the room too. A start choice
+/// given on the command line counts as one, `ask` too.
 fn names_a_ride(args: &Args) -> bool {
-    args.server.is_some()
+    args.start_choice.is_some()
+        || args.server.is_some()
         || args.join.is_some()
         || args.world.is_some()
         || args.route.is_some()
@@ -98,6 +100,8 @@ fn names_a_ride(args: &Args) -> bool {
 pub fn insert_start(world: &mut World, setup: Option<RideSetup>) -> Route {
     let Some(setup) = setup else {
         ocw_ui::room::start_in_room(world);
+        let rider = crate::settings::local_rider(world).name;
+        world.insert_resource(crate::ride::RoomRider(rider));
         return world.resource::<RideView>().route.clone();
     };
     let (route, terrain_base) = (setup.route.clone(), setup.terrain_base.clone());
@@ -373,6 +377,10 @@ mod tests {
             &["--join", "ocw://127.0.0.1:47800"],
             &["--vr"],
             &["--no-hearts"],
+            &["--start-choice", "ask"],
+            &["--start-choice", "public"],
+            &["--start-choice", "server"],
+            &["--start-choice", "local"],
         ] {
             let a: Vec<&str> = ["--start-room"].iter().chain(ride).copied().collect();
             assert_eq!(start_mode(&args(&a)), start_mode(&args(ride)), "{ride:?}");

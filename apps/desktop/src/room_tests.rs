@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use ocw_core::ProfileId;
 use ocw_render::RideView;
 use ocw_render::console::ConsoleState;
 use ocw_ui::workshop::WorkshopState;
 
 use crate::connection::{ClientState, Link};
 use crate::ride::CurrentRide;
+use crate::settings::RiderProfiles;
 use crate::walk_tests::{app_with, temp};
 
 /// Every file under `dir`.
@@ -82,6 +84,29 @@ fn ten_minutes_in_the_start_room_start_nothing_of_a_ride() {
         .collect();
     assert!(written.is_empty(), "{written:?}");
 
+    // Only the menu can be heard in the room: weather left in the view (the
+    // room's is empty now) makes no rain.
+    let rain = ocw_weather::presets::preset("heavy-rain").expect("a preset");
+    app.world_mut().resource_mut::<RideView>().weather = Some(ocw_render::weather::WeatherView {
+        ground: ocw_weather::Ground::settled(&rain),
+        wind_mps: 12.0,
+        gust: 0.5,
+        strikes: Vec::new(),
+        summary: rain.hud(),
+        attribution: None,
+        session_s: 0.0,
+        snow: None,
+        rider_wind: None,
+        physics: false,
+        state: rain,
+    });
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(app.world().resource::<RideView>().weather.is_some());
+    assert_eq!(loudest(&app, 1.0), 0.0, "rain in the room");
+    app.world_mut().resource_mut::<RideView>().weather = None;
+
     // Closing the workshop does not leave the room, and there is no ride
     // to save.
     app.world_mut()
@@ -123,6 +148,183 @@ fn ten_minutes_in_the_start_room_start_nothing_of_a_ride() {
     assert!(!v.riders.is_empty(), "the rider rides");
     // (The measurement of the silence above hears a ride.)
     assert!(loudest(&app, 1.0) > 0.0, "the ride has its sound");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs console lines, a few frames each, and returns the log.
+fn run(app: &mut App, lines: &[&str]) -> String {
+    for l in lines {
+        app.world_mut().resource_mut::<ConsoleState>().queue(*l);
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+    app.world().resource::<ConsoleState>().log().join("\n")
+}
+
+/// A ride on the test loop out of the room, until the server has sent it.
+fn ride(app: &mut App) -> ocw_render::RiderView {
+    run(app, &["ride.switch --route loop"]);
+    for _ in 0..2000 {
+        app.update();
+        // (The bike with its paint follows the hello by one message.)
+        if let Some(r) = app.world().resource::<RideView>().local()
+            && app
+                .world()
+                .resource::<ConsoleState>()
+                .log()
+                .join("\n")
+                .contains("> workshop.apply")
+        {
+            let r = r.clone();
+            for _ in 0..100 {
+                app.update();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let now = app.world().resource::<RideView>().local().cloned();
+            assert_eq!(now.as_ref().map(|n| n.bike), Some(r.bike), "the bike stays");
+            return now.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!(
+        "no ride: {}",
+        app.world().resource::<ConsoleState>().log().join("\n")
+    );
+}
+
+/// The bike shown on the room's stand.
+fn on_stand(app: &App) -> String {
+    let w = app.world().resource::<WorkshopState>().scene.as_ref();
+    let w = w.expect("the room");
+    w.bikes[w.stand].clone()
+}
+
+/// The bike on the stand is the one ridden (spec 3.2.8): chosen by the
+/// console, not by the scene's own swap, by a rider without a profile.
+#[test]
+fn the_bike_on_the_stand_is_the_one_ridden() {
+    let dir = temp("room-stand");
+    let mut app = app_with(&dir, &["--start-room"]);
+    assert_ne!(on_stand(&app), "mtb");
+    run(&mut app, &["bikes.select mtb"]);
+    assert_eq!(on_stand(&app), "mtb");
+    assert_eq!(ride(&mut app).bike, ProfileId::Mountain);
+    let c = &app.world().resource::<ClientState>().0;
+    assert_eq!(
+        c.profile().bike,
+        ProfileId::Mountain,
+        "the prediction's bike"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same when the garage kept another bike from an earlier session than
+/// the rider's: nothing was changed in the room.
+#[test]
+fn a_bike_kept_on_the_stand_is_the_one_ridden() {
+    let dir = temp("room-kept");
+    let mut app = app_with(&dir, &["--start-room"]);
+    {
+        // As the wallet's file brings it: on the stand from the start.
+        let w = app.world_mut();
+        w.resource_mut::<WorkshopState>()
+            .wallet
+            .select("Rider", "mtb")
+            .unwrap();
+        w.resource_mut::<WorkshopState>().scene = None;
+    }
+    app.update();
+    assert_eq!(on_stand(&app), "mtb");
+    let changed = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        s.scene.as_ref().unwrap().changed
+    };
+    assert!(!changed(&app));
+    assert_eq!(ride(&mut app).bike, ProfileId::Mountain);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Profiles that can be "saved" (the test app has no file for them).
+struct Kept;
+
+impl ocw_ui::profiles::ProfilesStore for Kept {
+    fn write(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn describe(&self) -> String {
+        "nowhere".into()
+    }
+}
+
+/// The room shows the bikes of the rider chosen now, and that rider rides
+/// (spec 3.2.8): also after bikes were changed for another one before.
+#[test]
+fn the_room_follows_the_chosen_rider_and_they_ride() {
+    let dir = temp("room-rider");
+    let mut app = app_with(&dir, &["--start-room"]);
+    app.world_mut().resource_mut::<RiderProfiles>().path = Some(std::sync::Arc::new(Kept));
+    let shown = |app: &App| app.world().resource::<RiderProfiles>().riding.name.clone();
+    assert_eq!(shown(&app), "Rider");
+    run(&mut app, &["bikes.select mtb"]);
+    let log = run(
+        &mut app,
+        &[
+            "riders.add \"Bea Climber\" --weight 58 --bike gravel",
+            "riders.select \"Bea Climber\"",
+        ],
+    );
+    assert_eq!(shown(&app), "Bea Climber", "{log}");
+    assert!(!log.contains("next start"), "{log}");
+    assert_eq!(
+        on_stand(&app),
+        "gravel",
+        "her bike, not the bike of \"Rider\""
+    );
+    // Her bike on the Riders page goes on the stand too.
+    run(&mut app, &["riders.edit \"Bea Climber\" --bike tt"]);
+    assert_eq!(on_stand(&app), "tt");
+    run(&mut app, &["bikes.select mtb"]);
+    assert_eq!(on_stand(&app), "mtb");
+    let r = ride(&mut app);
+    assert_eq!(
+        (r.name.as_str(), r.bike),
+        ("Bea Climber", ProfileId::Mountain)
+    );
+    let c = &app.world().resource::<ClientState>().0;
+    assert_eq!(c.profile().rider_mass_kg, 58.0);
+    // In the ride a choice waits for the next ride, as before.
+    let log = run(&mut app, &["riders.select \"Ada Rider\""]);
+    assert!(log.contains("next start"), "{log}");
+    assert_eq!(shown(&app), "Bea Climber");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--name` stays the ride's name, whoever is chosen in the room.
+#[test]
+fn a_name_given_at_the_start_stays_out_of_the_room() {
+    let dir = temp("room-name");
+    let mut app = app_with(&dir, &["--start-room", "--name", "Guest"]);
+    app.world_mut().resource_mut::<RiderProfiles>().path = Some(std::sync::Arc::new(Kept));
+    run(&mut app, &["riders.select \"Ada Rider\""]);
+    assert_eq!(ride(&mut app).name, "Guest");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `sim.power` in the room sets the virtual trainer for the ride; the
+/// keys' negative watts are the ride's alone.
+#[test]
+fn the_virtual_trainers_power_set_in_the_room_is_ridden() {
+    let dir = temp("room-power");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let log = run(&mut app, &["sim.power 123"]);
+    assert!(log.contains("virtual power 123 W"), "{log}");
+    let log = run(&mut app, &["sim.power -50"]);
+    assert!(log.contains(ocw_ui::room::NOT_RIDING), "{log}");
+    no_ride(&app);
+    ride(&mut app);
+    let c = &app.world().resource::<ClientState>().0;
+    assert_eq!(c.device_power_w(), 123.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

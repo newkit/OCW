@@ -62,7 +62,7 @@ pub fn start_in_room(world: &mut World) {
 }
 
 /// A ride session starts: out of the room, if the rider is in it (`true`).
-/// The room closes – a bike changed there is the one ridden – and the view
+/// The room closes – the bike on its stand is the one ridden – and the view
 /// may draw a ride again. The app calls it before it reads the rider for
 /// the session's hello.
 pub fn enter_ride(world: &mut World) -> bool {
@@ -78,10 +78,11 @@ pub fn enter_ride(world: &mut World) -> bool {
     true
 }
 
-/// Opens the room's scene and keeps it open while the rider is in the
-/// room (the head of the workshop's systems).
-pub(crate) fn keep_open(world: &mut World) {
+/// Opens the room's scene, keeps it open and up to date with the rider
+/// while the rider is in the room (the head of the workshop's systems).
+pub(crate) fn keep_open(world: &mut World, mut seen: Local<Option<crate::workshop::RoomSeen>>) {
     if !in_room(world) {
+        *seen = None;
         return;
     }
     let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
@@ -90,9 +91,7 @@ pub(crate) fn keep_open(world: &mut World) {
     if !s.page_back {
         s.page_back = true;
     }
-    if s.scene.is_none() {
-        crate::workshop::open_room(world);
-    }
+    crate::workshop::follow_room(world, &mut seen);
 }
 
 #[cfg(test)]

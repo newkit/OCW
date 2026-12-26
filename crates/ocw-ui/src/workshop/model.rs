@@ -1463,6 +1463,20 @@ impl Workshop {
         self.hotspot = 0;
     }
 
+    /// The garage's active bike changed outside the scene (the start room,
+    /// spec 3.2.8): it is on the stand. A running swap ends by itself.
+    pub fn put_active_on_stand(&mut self, g: &Garage) {
+        self.sync_bikes(g);
+        if self.swap.is_none()
+            && let Some(i) = self.bikes.iter().position(|b| *b == g.active)
+            && i != self.stand
+        {
+            self.stand = i;
+            self.focus = i;
+            self.hotspot = 0;
+        }
+    }
+
     /// Opens a page of the bench catalogue (spec 4D).
     fn open_bench(&mut self, page: BenchPage, ctx: &Ctx) {
         let pinned = self.picker.as_ref().and_then(|p| p.pinned.clone());
