@@ -1961,9 +1961,13 @@ mod tests {
         assert!(out.contains("° N") && out.contains("° E"), "{out}");
     }
 
+    /// `ms` of frames, 10 ms each: on a busy machine, where one frame can
+    /// take longer than all of them should, still every frame.
     fn run_for(app: &mut App, ms: u64) {
         let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_millis(ms) {
+        let mut frames = 0;
+        while frames < ms / 10 || start.elapsed() < std::time::Duration::from_millis(ms) {
+            frames += 1;
             app.update();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

@@ -205,6 +205,7 @@ class Tester:
         chromium += (["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if a.software
                      else ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPUService", "--use-angle=vulkan"]
                      if sys.platform == "linux" else [])
+        self.webkit = pw.webkit
         self.browsers = {
             "webkit": mute_browser(pw.webkit.launch()),
             "chromium": mute_browser(pw.chromium.launch(executable_path=web_browser.find(), args=chromium,
@@ -256,6 +257,27 @@ class Tester:
         pg.on("console", said)
         pg.on("pageerror", lambda e: self.lines.append(f"[{label}] PAGEERROR {e}"))
         return pg
+
+    def answers(self):
+        """After a page that did not load: who hangs, the server here or the
+        browser (a fresh one asks too)."""
+        import urllib.request
+        for what, ask in (("this script", lambda: urllib.request.urlopen(self.root, timeout=5).status),
+                          ("the same WebKit", lambda: self.ask(self.browsers["webkit"])),
+                          ("a fresh WebKit", lambda: self.ask(None))):
+            try:
+                print(f"  the page's server answers {what}: {ask()}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"  the page's server does not answer {what}: {str(e)[:120]}", flush=True)
+
+    def ask(self, browser):
+        fresh = browser or mute_browser(self.webkit.launch())
+        try:
+            pg = fresh.new_context().new_page()
+            return pg.goto(self.root + "ocw-gpu.js", timeout=8000).status
+        finally:
+            if not browser:
+                fresh.close()
 
     def shot(self, pg, name):
         path = f"{self.base}-{name}.png"
@@ -754,6 +776,7 @@ def main():
                 getattr(t, case)()
             except Exception as e:  # noqa: BLE001
                 t.check(f"{case}: the run finished", False, repr(e) + " | " + " | ".join(t.lines[-12:]))
+                t.answers()
         for b in t.browsers.values():
             b.close()
     httpd.shutdown()
