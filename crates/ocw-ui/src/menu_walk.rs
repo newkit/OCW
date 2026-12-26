@@ -130,6 +130,11 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::HostBrowser => only_browser("the desktop hosts rides"),
         Page::ConfirmRestart => only_desktop("a reload restarts the browser app"),
         Page::ConfirmQuit => only_desktop("the browser's tab closes"),
+        // Where the start room is (spec 3.2.8); *Quit* elsewhere.
+        Page::EndRide => App("a ride that can end in the start room"),
+        Page::ConfirmEndHosted => App("a hosted ride others have joined ends"),
+        Page::RideEnded => App("a route's end"),
+        Page::LoadingRide | Page::NotStarted => App("a ride loaded from the start room"),
         Page::Captures => only_browser("the desktop saves files"),
         Page::WorkshopLocked => only_browser("the desktop's workshop is a scene"),
         Page::ConfirmTrust => App("a world signed by an unknown key asks"),
@@ -404,6 +409,11 @@ pub fn all_pages() -> Vec<Page> {
         Page::Settings,
         Page::ConfirmRestart,
         Page::ConfirmQuit,
+        Page::EndRide,
+        Page::ConfirmEndHosted,
+        Page::RideEnded,
+        Page::LoadingRide,
+        Page::NotStarted,
         Page::ConfirmSwitch,
         Page::ConfirmEvent,
         Page::Captures,
@@ -463,15 +473,15 @@ fn menu(app: &App) -> &ocw_client::menu::model::Menu {
     &app.world().resource::<MenuState>().menu
 }
 
-/// Drives the menu with one device.
-struct Driver {
+/// Drives the menu with one device (also for the apps' own tests).
+pub struct Driver {
     via: Via,
     pad: Option<Entity>,
     inputs: usize,
 }
 
 impl Driver {
-    fn new(app: &mut App, via: Via) -> Self {
+    pub fn new(app: &mut App, via: Via) -> Self {
         let pad = (via == Via::Pad).then(|| app.world_mut().spawn(Gamepad::default()).id());
         if via == Via::Touch {
             app.insert_resource(MenuTouch(true));
@@ -560,7 +570,8 @@ impl Driver {
         }
     }
 
-    fn open(&mut self, app: &mut App) {
+    /// The menu button: Esc, Start, ☰.
+    pub fn open(&mut self, app: &mut App) {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Escape),
             Via::Pad => self.button(app, GamepadButton::Start),
@@ -596,7 +607,8 @@ impl Driver {
         }
     }
 
-    fn back(&mut self, app: &mut App) {
+    /// One page back: Backspace, B, the back gesture.
+    pub fn back(&mut self, app: &mut App) {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Backspace),
             Via::Pad => self.button(app, GamepadButton::East),
@@ -626,7 +638,7 @@ impl Driver {
 
     /// Focuses item `i` and confirms it; `false` if the device cannot
     /// focus it.
-    fn select(&mut self, app: &mut App, i: usize) -> bool {
+    pub fn select(&mut self, app: &mut App, i: usize) -> bool {
         if self.via == Via::Touch {
             self.pointer(app, MenuPointerEvent::Click(i));
             return true;
@@ -679,7 +691,7 @@ impl Driver {
 
     /// Confirms the item called `name` (its number and value aside),
     /// turning a paged list to it.
-    fn pick(&mut self, app: &mut App, name: &str) -> bool {
+    pub fn pick(&mut self, app: &mut App, name: &str) -> bool {
         self.find(app, name).is_some_and(|i| self.select(app, i))
     }
 
@@ -853,6 +865,10 @@ fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
                     }
                     ItemKind::Command { line, .. } => {
                         lines.push(line.to_owned());
+                        Step::Stay
+                    }
+                    ItemKind::EndRide(to) => {
+                        lines.push(to.line().to_owned());
                         Step::Stay
                     }
                     ItemKind::Resume
