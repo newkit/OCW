@@ -464,6 +464,10 @@ impl LazyBuild {
     }
 }
 
+/// In the browser a frame builds near meshes for this long (and at least
+/// one), the others in the next frames.
+const IN_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
+
 /// Builds the near meshes of the chunks near a camera – those in view at
 /// once (in this frame), the others ahead on the task pool,
 /// [`PREBUILD_PER_FRAME`] a frame (nearest first, at most
@@ -488,6 +492,7 @@ pub fn lazy_plants(
     quality: Option<Res<crate::quality::RenderQuality>>,
     cap: Option<Res<PlantCap>>,
     headroom: Option<Res<crate::package::MemoryHeadroom>>,
+    pace: Option<Res<crate::package::TileBuildPace>>,
 ) {
     // Near a phone's memory budget no far mesh is built ahead (B7 *A tile
     // crossing on a phone*): the near ones in view still are.
@@ -593,7 +598,7 @@ pub fn lazy_plants(
         }
         match lazy.step(d, built) {
             LazyStep::Build if hidden(parent) => ahead.push((d, e)),
-            LazyStep::Build => now.push((e, lazy.plants.clone(), lazy.material.clone())),
+            LazyStep::Build => now.push((d, e, lazy.plants.clone(), lazy.material.clone())),
             LazyStep::Prebuild => ahead.push((d, e)),
             LazyStep::Drop => {
                 commands.entity(e).try_remove::<(
@@ -605,21 +610,31 @@ pub fn lazy_plants(
         }
     }
     // The chunks in view are built in this frame (a teleport, a new tile:
-    // like the urgent tiles), in parallel on the desktop.
-    #[cfg(not(target_arch = "wasm32"))]
-    let built: Vec<MeshArrays> = {
+    // like the urgent tiles), in parallel on the desktop; in the browser,
+    // one after the other on the page's thread, the nearest first and the
+    // rest in the next frames ([`IN_FRAME`]).
+    now.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let built: Vec<MeshArrays> = if pace.is_some_and(|p| p.between_frames) {
+        let start = bevy::platform::time::Instant::now();
+        let mut out = Vec::new();
+        for (_, _, plants, _) in &now {
+            if !out.is_empty() && start.elapsed() >= IN_FRAME {
+                break;
+            }
+            out.push(plants.build());
+        }
+        out
+    } else {
         let tasks: Vec<Task<MeshArrays>> = now
             .iter()
-            .map(|(_, plants, _)| {
+            .map(|(_, _, plants, _)| {
                 let plants = plants.clone();
                 AsyncComputeTaskPool::get().spawn(async move { plants.build() })
             })
             .collect();
         tasks.into_iter().map(bevy::tasks::block_on).collect()
     };
-    #[cfg(target_arch = "wasm32")]
-    let built: Vec<MeshArrays> = now.iter().map(|(_, plants, _)| plants.build()).collect();
-    for ((e, _, material), m) in now.into_iter().zip(built) {
+    for ((_, e, _, material), m) in now.into_iter().zip(built) {
         commands.entity(e).late_insert(
             "plants",
             (
@@ -1004,13 +1019,16 @@ pub fn in_lane(lanes: &[Vec<[f64; 2]>], x: f64, z: f64, cs: f64) -> bool {
 /// touch): the least over the segment's points, sampled finely enough
 /// for a few-metre box.
 fn segment_box_distance(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> f64 {
+    // Squared: the square root of 82 points, per field cell and lane
+    // segment, was an eighth of a tile's building in the browser (its
+    // `hypot` is a careful software one).
     let box_d = |p: [f64; 2]| {
         let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.0);
         let dz = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.0);
-        dx.hypot(dz)
+        dx * dx + dz * dz
     };
-    // The distance to a convex box along a segment is convex in t: a
-    // ternary search finds its least.
+    // The distance to a convex box along a segment is convex in t (and so
+    // is its square): a ternary search finds its least.
     let at = |t: f64| box_d([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
     let (mut l, mut r) = (0.0, 1.0);
     for _ in 0..40 {
@@ -1021,7 +1039,7 @@ fn segment_box_distance(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) ->
             l = m1;
         }
     }
-    at((l + r) / 2.0).min(at(0.0)).min(at(1.0))
+    at((l + r) / 2.0).min(at(0.0)).min(at(1.0)).sqrt()
 }
 
 /// The stands of maize, cereals, sunflowers, rapeseed and potatoes: a
@@ -1918,6 +1936,51 @@ mod tests {
             "the least wins"
         );
         assert_eq!(PlantCap::default().min(PlantCap::PHONE), PlantCap::PHONE);
+    }
+
+    /// In the browser a frame builds only as many near meshes as fit
+    /// [`IN_FRAME`], the nearest first (the first tiles' all in one frame
+    /// were part of the Quest 3's 11.8 s, 2026-12-26); all come.
+    #[test]
+    fn in_the_browser_the_plants_in_view_come_over_several_frames() {
+        const N: usize = 600;
+        let pkg = worst_tile(47.14, 9.52, LandClass::Forest, None);
+        let m = crate::package::build_tile_meshes(&pkg, TileKey { x: 0, z: 0 }).unwrap();
+        let near = std::sync::Arc::new(m.plants.chunks[0].near.clone());
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<crate::see_through::SeeThroughMaterial>()
+            .insert_resource(crate::package::TileBuildPace {
+                between_frames: true,
+                ..default()
+            })
+            .add_systems(Update, lazy_plants);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera::default(),
+            GlobalTransform::default(),
+        ));
+        let chunks: Vec<Entity> = (0..N)
+            .map(|i| {
+                let at = Vec3::new(20.0 + 0.1 * i as f32, 0.0, 0.0) - near.centre();
+                let lazy = LazyPlants::near_shared(near.clone(), Handle::default());
+                let at = GlobalTransform::from_translation(at);
+                app.world_mut().spawn((lazy, at)).id()
+            })
+            .collect();
+        app.update(); // Just spawned: no position yet.
+        app.update();
+        let built = |app: &App| {
+            let has = |e: &&Entity| app.world().get::<Mesh3d>(**e).is_some();
+            chunks.iter().take_while(has).count()
+        };
+        let first = built(&app);
+        assert!((1..N).contains(&first), "{first} of {N} in one frame");
+        for _ in 0..N {
+            app.update();
+        }
+        assert_eq!(built(&app), N);
     }
 
     /// The chunks' near meshes are built near the camera only (the nearest

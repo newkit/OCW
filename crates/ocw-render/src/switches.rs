@@ -315,6 +315,12 @@ pub fn shader_or_default(plain: bool, shader: bevy::shader::ShaderRef) -> bevy::
     }
 }
 
+/// With a budget ([`RenderSwitches::compile_budget`]) a frame starts no
+/// further pipeline after this long: on a Quest 3 four in one frame took up
+/// to 4.4 s (2026-12-26), and the world's loader, which goes on between
+/// the frames of the page's one thread, stood still for it.
+pub const COMPILE_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+
 pub struct SwitchesPlugin;
 
 impl Plugin for SwitchesPlugin {
@@ -341,6 +347,7 @@ impl Plugin for SwitchesPlugin {
                     if let Some(mut cache) = cache {
                         if cache.compile_budget != budget || cache.compile_log.is_none() {
                             cache.compile_budget = budget;
+                            cache.compile_slice = budget.map(|_| COMPILE_SLICE);
                             cache.compile_log = Some(on_compile as fn(&PipelineCompileReport));
                         }
                         PENDING.store(cache.waiting_pipelines().count(), Ordering::Relaxed);
@@ -699,6 +706,52 @@ pub fn compile_line(r: &PipelineCompileReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame compiles its budget of quick pipelines, but no second one
+    /// after a slow one: the page's thread gets back to the loader.
+    #[test]
+    fn a_slow_pipeline_ends_the_frames_compiles() {
+        use bevy::render::render_resource::may_compile;
+        let ms = std::time::Duration::from_millis;
+        let started = |each: u64| {
+            (0..)
+                .take_while(|n| may_compile(*n, 4, ms(each * *n as u64), Some(COMPILE_SLICE)))
+                .count()
+        };
+        assert_eq!(started(5), 4);
+        assert_eq!(started(30), 2);
+        assert_eq!(started(1100), 1);
+        assert!(
+            may_compile(3, 4, ms(9000), None),
+            "no slice: by number only"
+        );
+    }
+
+    /// The plugin gives the renderer's pipeline cache the budget and its
+    /// time limit (a device without a GPU: `wgpu`'s "noop").
+    #[test]
+    fn the_plugin_limits_the_frames_compiles() {
+        use bevy::render::renderer::RenderDevice;
+        let limits = |budget| {
+            let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            let mut render = SubApp::new();
+            render.add_schedule(Render::base_schedule());
+            render.insert_resource(PipelineCache::new(RenderDevice::from(device), true));
+            let mut app = App::new();
+            app.insert_sub_app(RenderApp, render);
+            app.insert_resource(RenderSwitches {
+                compile_budget: budget,
+                ..default()
+            })
+            .add_plugins(SwitchesPlugin);
+            let w = app.sub_app_mut(RenderApp).world_mut();
+            w.run_schedule(Render);
+            let c = w.resource::<PipelineCache>();
+            (c.compile_budget, c.compile_slice)
+        };
+        assert_eq!(limits(Some(4)), (Some(4), Some(COMPILE_SLICE)));
+        assert_eq!(limits(None), (None, None));
+    }
 
     #[test]
     fn nothing_is_off_by_default() {

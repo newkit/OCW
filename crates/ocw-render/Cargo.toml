@@ -62,6 +62,8 @@ png = "0.18"
 # `tests/shipped_assets.rs` loads every model with Bevy's own glTF loader
 # (the app reads them with ocw-assets and has no glTF loader or scenes).
 bevy = { workspace = true, features = ["bevy_gltf", "scene", "bevy_animation"] }
+# A device without a GPU for the pipeline cache's test (`switches`).
+wgpu = { version = "=30.0.1", default-features = false, features = ["noop"] }
 
 [lints]
 workspace = true

@@ -558,6 +558,40 @@ class WasmSimd(unittest.TestCase):
             self.assertTrue(site.built_with_simd(d))
 
 
+class MeasureWebStart(unittest.TestCase):
+    """scripts/measure-web-start.py (spec 14I *The start on a standalone
+    headset*): the numbers it reads from the page's log."""
+
+    def test_the_summary_of_a_start(self):
+        mw = load("measure_web_start", "measure-web-start.py")
+        lines = [
+            (2.9, "ocw-web: module started in 2601 ms"),
+            (9.4, "INFO switches.rs:680 pipeline 5 ok in 500 ms: ground, 25 more queued"),
+            (33.3, "INFO grid zone 32N: 143 blocks, 8199 tiles"),
+            (33.5, "INFO world load: 49 first tiles asked for"),
+            (66.4, "INFO world load: first tiles here (49 tiles)"),
+            (66.6, "INFO rider joined rider = #6"),
+            (66.9, "INFO joined the local server rider = #6"),
+            (92.9, "INFO start cover off after 66.58 s (settled)"),
+            (95.0, "INFO switches.rs:680 pipeline 6 ok in 250 ms: road, 0 more queued"),
+            (96.0, "WARN allocator.rs:434 Mesh 823 contains no vertices."),
+        ]
+        s = mw.summary(lines, [[66.0, 4.4], [2.9, 6.2], [70.0, 0.3], [93.0, 0.2], [99.0, 0.5]])
+        self.assertEqual(s["times"], {"module": 2.9, "blocks": 33.3, "tiles_asked": 33.5,
+                                      "tiles_here": 66.4, "joined": 66.9, "cover_off": 92.9})
+        self.assertEqual((s["longest_gap_s"], s["gaps_over_1s"]), (6.2, 2))
+        self.assertEqual(s["ride_gaps"], [[99.0, 0.5], [93.0, 0.2]])
+        self.assertEqual((s["pipelines"], s["pipelines_s"], s["pipelines_after_cover"]), (2, 0.8, 1))
+        self.assertEqual(s["empty_meshes"], 1)
+
+    def test_its_marks_are_the_apps_own_lines(self):
+        mw = load("measure_web_start", "measure-web-start.py")
+        said = "".join(p.read_text(encoding="utf-8") for d in ("apps/web", "crates/ocw-ui/src")
+                       for p in (Path(HERE).parent / d).rglob("*") if p.suffix in (".rs", ".js", ".html"))
+        for mark in mw.MARKS.values():
+            self.assertIn(mark, said)
+
+
 class PreviewBuildId(unittest.TestCase):
     """The page log's "page build:" line needs config.json's build: the
     Makefile passes a build id (fix-site-build-id)."""

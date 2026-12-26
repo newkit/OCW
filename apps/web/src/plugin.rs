@@ -277,11 +277,14 @@ fn cover_ride(
     session: Option<ResMut<Session>>,
     place: Option<Res<Place>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
+    ground: Option<Res<ocw_render::package::GroundMissing>>,
     mut ready: ResMut<ocw_ui::start_cover::RideReady>,
 ) {
-    // Ready once the rider is in (joined): its meshes and the others'
-    // come in under the cover, their pipelines compile there.
+    // Ready once the rider is in (joined) and the ground around it is
+    // drawn (its tiles are built between the frames): the meshes come in
+    // under the cover, their pipelines compile there.
     let riding = place.is_some()
+        && !ground.is_some_and(|g| g.0)
         && session
             .as_ref()
             .is_some_and(|s| s.0.client.rider_id().is_some());
@@ -1517,6 +1520,40 @@ mod tests {
         .expect("a Status screen while riding")
         .text();
         assert!(screen.contains("Device Virtual trainer"), "{screen}");
+    }
+
+    /// The start cover waits for the ground around the rider (14I *The
+    /// start on a standalone headset*): joined alone is not ready while
+    /// its tiles are still built between the frames.
+    #[test]
+    fn the_start_cover_waits_for_the_ground() {
+        use ocw_render::package::GroundMissing;
+        use ocw_ui::start_cover::RideReady;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .insert_resource(GroundMissing(true))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig::default(),
+            });
+        let start = std::time::Instant::now();
+        let joined = |app: &App| {
+            let s = app.world().get_resource::<Session>();
+            s.is_some_and(|s| s.0.client.rider_id().is_some())
+        };
+        while !joined(&app) && start.elapsed() < std::time::Duration::from_secs(60) {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(joined(&app));
+        for _ in 0..3 {
+            app.update();
+            assert!(!app.world().resource::<RideReady>().0, "no ground yet");
+        }
+        app.insert_resource(GroundMissing(false));
+        app.update();
+        assert!(app.world().resource::<RideReady>().0);
     }
 
     /// A remote session (B3) through the plugin: the transport comes from

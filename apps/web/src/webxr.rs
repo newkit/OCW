@@ -213,8 +213,9 @@ pub struct WebXr {
     /// Q8 with them).
     pub eye_above_road_m: Option<f32>,
     pub eye_from_point_m: Option<f32>,
-    /// The browser's user agent (the page's `device` event): which
-    /// headset (14I W3).
+    /// The browser's user agent: which headset (14I W3). From the start
+    /// ([`page_user_agent`]: the flat page asks too) and again with the
+    /// page's `device` event at Enter VR.
     pub user_agent: String,
     /// The controllers of the last frame.
     pub pads: Vec<XrPad>,
@@ -244,9 +245,9 @@ pub struct XrEyeCamera(pub usize);
 
 /// The warm-up eye (14I; the Quest 3 of 2026-12-09 stalled about 20 s
 /// entering VR: some 25 pipelines compiled for the eyes, 0.5 – 1.4 s
-/// each). An eye's projection is not a perspective one, so every material
-/// needs its own pipeline variant for the eyes (Bevy's
-/// `VIEW_PROJECTION_NONSTANDARD`), which the chase camera never compiled.
+/// each). The eyes share the chase camera's pipelines
+/// (`ocw_render::vr`), but what the chase camera does not see – the VR
+/// layer, a river behind – has none yet.
 /// While VR is offered, this camera – an eye in all that decides the
 /// variant (projection, layers, fog, exposure, MSAA, atmosphere, shadow
 /// filter) – draws one small frame into a picture of its own every
@@ -388,7 +389,29 @@ fn parse_log_tail(json: &str) -> LogTail {
     }
 }
 
-pub struct WebXrPlugin;
+/// The browser's user agent (`""` outside a browser).
+fn page_user_agent() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let ua = web_sys::window()
+        .and_then(|w| w.navigator().user_agent().ok())
+        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ua = String::new();
+    ua
+}
+
+pub struct WebXrPlugin {
+    /// The page's user agent ([`page_user_agent`]; tests give a headset's).
+    pub user_agent: fn() -> String,
+}
+
+impl Default for WebXrPlugin {
+    fn default() -> Self {
+        Self {
+            user_agent: page_user_agent,
+        }
+    }
+}
 
 impl Plugin for WebXrPlugin {
     fn build(&self, app: &mut App) {
@@ -397,46 +420,49 @@ impl Plugin for WebXrPlugin {
         }
         app.add_plugins(VrLogPlugin)
             .insert_resource(VrLogSource(page_log_tail));
-        app.init_resource::<WebXr>()
-            .init_resource::<crate::XrCanvas>()
-            .add_systems(First, take_inbox)
-            .add_systems(
-                Update,
-                (
-                    vr_session,
-                    xr_canvas,
-                    xr_update_mode,
-                    xr_quality,
-                    park_flat_ui,
-                )
-                    .chain(),
+        app.insert_resource(WebXr {
+            user_agent: (self.user_agent)(),
+            ..default()
+        })
+        .init_resource::<crate::XrCanvas>()
+        .add_systems(First, take_inbox)
+        .add_systems(
+            Update,
+            (
+                vr_session,
+                xr_canvas,
+                xr_update_mode,
+                xr_quality,
+                park_flat_ui,
             )
-            .add_systems(
-                PostUpdate,
-                // After the transforms (the bike's place this frame), before
-                // the frusta and culling (the eyes' places this frame).
-                (
-                    manage_eyes,
-                    place_eyes,
-                    place_controllers,
-                    warm_eye_pipelines,
-                    // Shared with the desktop's VR (`ocw_render::vr`).
-                    ocw_render::vr::copy_camera_look::<XrEyeCamera>,
-                    ocw_render::vr::copy_camera_look::<XrWarmCamera>,
-                    publish,
-                )
-                    .chain()
-                    .after(TransformSystems::Propagate)
-                    // The panel placed before the laser pointer meets it.
-                    .before(ocw_render::vr::pointer::VrPointerSet)
-                    .before(VisibilitySystems::UpdateFrusta)
-                    // Cameras switched on or off here must be so before the
-                    // shadow cascades are built: they are built only for
-                    // active cameras, and the renderer unwraps a camera's
-                    // cascades (bevy_pbr light.rs: the chase camera switched
-                    // back on after the session panicked there).
-                    .before(SimulationLightSystems::UpdateDirectionalLightCascades),
-            );
+                .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            // After the transforms (the bike's place this frame), before
+            // the frusta and culling (the eyes' places this frame).
+            (
+                manage_eyes,
+                place_eyes,
+                place_controllers,
+                warm_eye_pipelines,
+                // Shared with the desktop's VR (`ocw_render::vr`).
+                ocw_render::vr::copy_camera_look::<XrEyeCamera>,
+                ocw_render::vr::copy_camera_look::<XrWarmCamera>,
+                publish,
+            )
+                .chain()
+                .after(TransformSystems::Propagate)
+                // The panel placed before the laser pointer meets it.
+                .before(ocw_render::vr::pointer::VrPointerSet)
+                .before(VisibilitySystems::UpdateFrusta)
+                // Cameras switched on or off here must be so before the
+                // shadow cascades are built: they are built only for
+                // active cameras, and the renderer unwraps a camera's
+                // cascades (bevy_pbr light.rs: the chase camera switched
+                // back on after the session panicked there).
+                .before(SimulationLightSystems::UpdateDirectionalLightCascades),
+        );
     }
 }
 
@@ -638,9 +664,10 @@ const XR_CANVAS_MAX_PX: u32 = 4096;
 /// level; after the session the flat view's level again. Also keeps what
 /// `window.ocw.xrLayer` decides by.
 fn xr_quality(world: &mut World) {
-    let (in_session, ua) = {
+    let (in_session, offered, ua) = {
         let xr = world.resource::<WebXr>();
-        (xr.state.in_session(), xr.user_agent.clone())
+        let offered = !matches!(xr.state, XrState::Unknown | XrState::Unsupported);
+        (xr.state.in_session(), offered, xr.user_agent.clone())
     };
     let Some(mut ctx) = world
         .get_resource::<ocw_ui::quality::QualityContext>()
@@ -658,13 +685,23 @@ fn xr_quality(world: &mut World) {
             *q = Some(want);
         }
     }
-    let want = in_session.then(|| headset_of(&ua, ctx.device.mobile));
-    if ctx.xr == want {
+    let headset = headset_of(&ua, ctx.device.mobile);
+    let want = in_session.then_some(headset);
+    // The flat page of a standalone headset (`QualityContext::shadows`).
+    let offered = (offered && matches!(headset, XrHeadset::Quest1 | XrHeadset::Standalone))
+        .then_some(headset);
+    if ctx.xr == want && ctx.xr_offered == offered {
         return;
     }
+    let session = ctx.xr != want;
     ctx.xr = want;
+    ctx.xr_offered = offered;
     world.insert_resource(ctx);
     ocw_ui::quality::set_quality(world, setting);
+    if !session {
+        info!("xr: the flat page: {}", ocw_ui::quality::describe(world));
+        return;
+    }
     let level = world
         .get_resource::<ocw_ui::quality::QualityChoice>()
         .map(|c| (c.level, c.reason));
@@ -838,8 +875,7 @@ fn warm_eye_pipelines(
                 ..default()
             },
             RenderTarget::Image(picture.into()),
-            // Not the eyes' asymmetric frusta, but the same kind of
-            // projection: that decides the pipeline variant.
+            // The eyes' kind of projection (not their asymmetric frusta).
             Projection::custom(EyeProjection::from_tangents(
                 [-1.2, 1.2, -0.7, 0.7],
                 xr::EYE_NEAR_M,
@@ -1414,6 +1450,10 @@ mod tests {
     }
 
     fn app() -> App {
+        app_of(WebXrPlugin::default())
+    }
+
+    fn app_of(plugin: WebXrPlugin) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1424,7 +1464,7 @@ mod tests {
         .init_asset::<Image>()
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
-        .add_plugins(WebXrPlugin);
+        .add_plugins(plugin);
         // A 1280 × 720 canvas.
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn((
@@ -1452,6 +1492,65 @@ mod tests {
             .world_mut()
             .query_filtered::<&Camera, With<FollowCamera>>();
         q.single(app.world()).unwrap().is_active
+    }
+
+    /// The Quest 3's flat page (page log of 2026-12-26, 462 of 908 draw
+    /// calls for shadow maps): once the page offers VR on a standalone
+    /// headset no shadow maps are drawn, before Enter VR – the `device`
+    /// event comes only with it –; a computer's page with a headset on a
+    /// cable keeps them.
+    #[test]
+    fn the_flat_page_drops_the_shadow_maps_once_a_standalone_headset_is_there() {
+        use ocw_render::quality::RenderQuality;
+        use ocw_ui::quality::{QualityContext, set_quality};
+        let quest = "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 \
+                     OculusBrowser/35.0 Chrome/128.0 VR Safari/537.36";
+        let desktop = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                       Chrome/131.0 Safari/537.36";
+        for (ua, shadows) in [(quest, false), (desktop, true)] {
+            let mut w = World::new();
+            w.insert_resource(QualityContext {
+                api: GpuApi::WebGl2,
+                ..default()
+            });
+            w.insert_resource(WebXr {
+                user_agent: ua.into(),
+                ..default()
+            });
+            // Low on WebGL 2 (another test reads the page's last setting).
+            set_quality(&mut w, QualitySetting::Auto);
+            let drawn = |w: &mut World| {
+                xr_quality(w);
+                w.resource::<RenderQuality>().0.sun_shadows
+            };
+            assert!(drawn(&mut w), "nobody knows yet whether VR is there");
+            w.resource_mut::<WebXr>().state = XrState::Offered;
+            assert_eq!(drawn(&mut w), shadows, "{ua}");
+        }
+    }
+
+    /// The same through the plugin: it knows the headset from the start,
+    /// so the frame that hears of VR draws no shadow maps any more. (Not
+    /// whole frames: those would take the events of the page's one inbox
+    /// from the session's test.)
+    #[test]
+    fn the_plugin_knows_the_headset_before_enter_vr() {
+        use ocw_render::quality::RenderQuality;
+        use ocw_ui::quality::{QualityContext, set_quality};
+        let mut app = app_of(WebXrPlugin {
+            user_agent: || "Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/35.0".into(),
+        });
+        app.insert_resource(QualityContext {
+            api: GpuApi::WebGl2,
+            ..default()
+        });
+        set_quality(app.world_mut(), QualitySetting::Auto);
+        let drawn = |app: &App| app.world().resource::<RenderQuality>().0.sun_shadows;
+        app.world_mut().run_schedule(Update);
+        assert!(drawn(&app), "nobody knows yet whether VR is there");
+        app.world_mut().resource_mut::<WebXr>().state = XrState::Offered;
+        app.world_mut().run_schedule(Update);
+        assert!(!drawn(&app));
     }
 
     /// Spec 3.2 H4: on the Quest a tap on one grip is the bike computer's

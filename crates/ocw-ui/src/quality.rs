@@ -25,6 +25,33 @@ pub struct QualityContext {
     /// `xrquality=`, spec 14I *The headset level*; `None`: by the rules,
     /// `ocw_client::quality::resolve_xr`).
     pub xr_level: Option<QualityLevel>,
+    /// The page offers VR on this standalone headset, in the flat view
+    /// ([`Self::shadows`]); `None`: any other screen.
+    pub xr_offered: Option<XrHeadset>,
+}
+
+impl QualityContext {
+    /// Whether the sun's shadow maps are drawn, as far as the headset goes
+    /// (`setting`: the chosen one). The flat view keeps its chosen level,
+    /// but on a standalone headset that offers VR it draws no shadow maps
+    /// when the level in VR has none: half the draw calls of the Quest 3's
+    /// flat page were theirs (462 of 908, 2026-12-26), for a picture the
+    /// rider leaves with Enter VR, and their pipelines compiled first.
+    pub fn shadows(&self, setting: QualitySetting) -> bool {
+        self.xr.is_some()
+            || self.xr_offered.is_none()
+            || QualityPreset::of(
+                resolve_session(
+                    setting,
+                    self.xr_level,
+                    self.api,
+                    &self.device,
+                    self.xr_offered,
+                )
+                .0,
+            )
+            .sun_shadows
+    }
 }
 
 /// The chosen setting and the level it resolved to.
@@ -207,6 +234,7 @@ mod tests {
             device: DeviceInfo::default(),
             xr: None,
             xr_level: None,
+            xr_offered: None,
         });
         let out = run(&mut web, "quality auto");
         assert!(out.contains("quality: low (auto: WebGL 2)"), "{out}");
@@ -246,6 +274,7 @@ mod tests {
             device: DeviceInfo::default(),
             xr: None,
             xr_level: None,
+            xr_offered: None,
         });
         let out = run(&mut web, "quality low");
         assert!(out.contains("shadows 2048² × 1 over 70 m"), "{out}");
@@ -282,6 +311,7 @@ mod tests {
             device: DeviceInfo::default(),
             xr,
             xr_level,
+            xr_offered: None,
         };
         let mut web = app(quest3(None, None));
         let out = run(&mut web, "quality low");
@@ -317,5 +347,35 @@ mod tests {
             .insert_resource(quest3(None, Some(QualityLevel::Low)));
         let out = run(&mut web, "quality auto");
         assert!(out.contains("quality: low (auto: WebGL 2)"), "{out}");
+    }
+
+    /// The Quest 3's flat page before Enter VR (page log of 2026-12-26):
+    /// Low as chosen, but no shadow maps – the level in VR draws none; with
+    /// them where VR draws them (`xrquality=low`), on a PC headset's page
+    /// and on any other screen.
+    #[test]
+    fn the_flat_page_of_a_standalone_headset_draws_no_shadow_maps() {
+        let page = |xr_offered, xr_level| QualityContext {
+            api: GpuApi::WebGl2,
+            xr_level,
+            xr_offered,
+            ..default()
+        };
+        let mut web = app(page(Some(XrHeadset::Standalone), None));
+        let out = run(&mut web, "quality low");
+        assert!(out.contains("quality: low (chosen)"), "{out}");
+        assert!(out.contains("shadows off"), "{out}");
+        let mut low = QualityPreset::of(QualityLevel::Low);
+        low.sun_shadows = false;
+        assert_eq!(web.world().resource::<RenderQuality>().0, low);
+        for ctx in [
+            page(Some(XrHeadset::Standalone), Some(QualityLevel::Low)),
+            page(Some(XrHeadset::Other), None),
+            page(None, None),
+        ] {
+            web.insert_resource(ctx);
+            run(&mut web, "quality low");
+            assert!(web.world().resource::<RenderQuality>().0.sun_shadows);
+        }
     }
 }

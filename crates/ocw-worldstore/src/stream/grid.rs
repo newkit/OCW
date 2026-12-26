@@ -897,19 +897,21 @@ pub async fn get_block<F: RangeFetch>(fetch: &F, url: &str, size: u64) -> Result
 }
 
 /// [`get_block`] checked against `sha`; a block that does not match (a
-/// part damaged on the way) is fetched once more. The result may still not
-/// match: the caller refuses it.
+/// part damaged on the way) is fetched once more. `None`: that one does not
+/// match either.
 async fn get_block_checked<F: RangeFetch>(
     fetch: &F,
     url: &str,
     size: u64,
     sha: &ocw_world::manifest::Sha256Hash,
-) -> Result<Vec<u8>, String> {
-    let bytes = get_block(fetch, url, size).await?;
-    if sha256(&bytes) == *sha && bytes.len() as u64 == size {
-        return Ok(bytes);
+) -> Result<Option<Vec<u8>>, String> {
+    for _ in 0..2 {
+        let bytes = get_block(fetch, url, size).await?;
+        if bytes.len() as u64 == size && sha256(&bytes) == *sha {
+            return Ok(Some(bytes));
+        }
     }
-    get_block(fetch, url, size).await
+    Ok(None)
 }
 
 async fn get_all<F: RangeFetch>(fetch: &F, url: &str) -> Result<Vec<u8>, String> {
@@ -1098,8 +1100,9 @@ pub async fn fetch_block<F: RangeFetch, S: super::ChunkStore>(
         return Err(block_too_large(&b.path, b.size));
     }
     let url = format!("{base_url}{}", b.path);
-    let bytes = get_block_checked(fetch, &url, b.size, &b.sha256).await?;
-    if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
+    // Hashed once: the browser hashes on the page's thread, and the first
+    // blocks were hashed three times over (2026-12-26).
+    let Some(bytes) = get_block_checked(fetch, &url, b.size, &b.sha256).await? else {
         return Err(format!(
             "{}: does not match its SHA-256 in the {}",
             b.path,
@@ -1109,8 +1112,10 @@ pub async fn fetch_block<F: RangeFetch, S: super::ChunkStore>(
                 "grid index"
             }
         ));
+    };
+    if let Some(k) = keep {
+        let _ = k.write(&b.sha256.to_string(), &bytes).await;
     }
-    put_kept(keep, &bytes).await;
     Ok((bytes, false))
 }
 
@@ -1569,15 +1574,15 @@ mod tests {
             .unwrap()
             .insert((URL.to_string(), 9 << 20), 1);
         let got = ready(get_block_checked(&f, URL, data.len() as u64, &sha)).unwrap();
-        assert!(got == data);
-        // Damaged for good: the result stays wrong, so the caller refuses it.
+        assert!(got == Some(data.clone()));
+        // Damaged for good: refused.
         let f = served(&data);
         f.corrupt
             .lock()
             .unwrap()
             .insert((URL.to_string(), 9 << 20), 9);
         let got = ready(get_block_checked(&f, URL, data.len() as u64, &sha)).unwrap();
-        assert_ne!(sha256(&got), sha);
+        assert!(got.is_none());
     }
 
     #[test]
