@@ -6,7 +6,7 @@
 //! with teeth), the **group** one (the near model every reader knows) and
 //! the **far** one (`lod1`). The close level is for the few bikes a rider
 //! can look at: the nearest within [`CLOSE_M`] of the camera, at most as
-//! many as the quality level allows ([`cap`]: 8 on High, 4 on Medium, the
+//! many as the quality level allows ([`cap`]: 5 on High, 4 on Medium, the
 //! own bike alone on Low, on phones, on WebGL 2 and in headsets).
 //!
 //! Each such bike has a **limit** (m): nearer than it the close level
@@ -262,11 +262,11 @@ mod tests {
         Candidate { distance, own, has }
     }
 
-    /// The caps (8 on High, 4 on Medium, the own bike alone on Low, in
+    /// The caps (5 on High, 4 on Medium, the own bike alone on Low, in
     /// headsets, on WebGL 2 and on phones).
     #[test]
     fn the_cap_follows_the_quality_level() {
-        assert_eq!(cap_of(QualityLevel::High), 8);
+        assert_eq!(cap_of(QualityLevel::High), 5);
         assert_eq!(cap_of(QualityLevel::Medium), 4);
         for l in [
             QualityLevel::Low,
@@ -277,7 +277,7 @@ mod tests {
             assert_eq!(cap_of(l), 1, "{l:?}");
         }
         let high = QualityPreset::of(QualityLevel::High);
-        assert_eq!(cap(&high, false, false), 8);
+        assert_eq!(cap(&high, false, false), 5);
         assert_eq!(cap(&high, true, false), 1, "WebGL 2");
         assert_eq!(cap(&high, false, true), 1, "phones");
     }

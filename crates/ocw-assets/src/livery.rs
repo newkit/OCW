@@ -15,15 +15,16 @@
 //! colour-shift pearl – is the renderer's `flake`
 //! material (`ocw-render::gear`).
 //!
-//! Decals lie on the drawn surface: a tube is a prism of `sides` facets,
-//! so every decal triangle is clipped at the facets' edges and laid flat
-//! on its facet, a hair above it; a rim face is a plane.
+//! Decals lie on the drawn surface: every decal triangle is cut at the
+//! edges of the tube's mesh and laid flat on its facets, a hair above them,
+//! with the surface's own normals; a rim face is a plane.
 
 use crate::stable::Stable;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3};
 
+use crate::bikes::surface::{Net, Tube};
 use crate::mesh::{Parts, Shape};
 
 /// The bike's name in the garage (the user's brand, used with permission).
@@ -674,132 +675,150 @@ pub fn emit_mapped(shape: &mut Shape, flat: &Flat, lift: f32, map: impl Fn(Vec2)
 
 // --- Surfaces ----------------------------------------------------------------
 
-/// The drawn cross-section of a frame tube: a polygon of `n` corners on
-/// the ellipse with half-axes `a` along `e1` and `b` along `e2` (the
-/// vertices `a cos θ e1 + b sin θ e2`, θ = 2πk/n – `Shape::loft`).
+/// A decal's place on a tube's mesh: a drawing board beside the surface
+/// ([`Board::drape`] presses the drawing onto the mesh along `side`).
+/// Decal u runs along `right`, v along `up`, from `origin`; `right` × `up`
+/// = `side`, the direction the drawing is seen from.
 #[derive(Debug, Clone, Copy)]
-pub struct Section {
-    pub e1: Vec3,
-    pub e2: Vec3,
-    pub a: f32,
-    pub b: f32,
-    pub n: u32,
-}
-
-impl Section {
-    /// The section of `frame_tube(a → b, r, aero, sides)` (bikes.rs): an
-    /// ellipse with `r` across the bike (X) and `r·aero` in its plane, or
-    /// a circle (its loft's own start direction).
-    pub fn of_tube(axis: Vec3, r: f32, aero: f32, sides: u32) -> Self {
-        let d = axis.normalize();
-        if (aero - 1.0).abs() < 0.05 {
-            let u = d.any_orthonormal_vector();
-            Self {
-                e1: u,
-                e2: d.cross(u),
-                a: r,
-                b: r,
-                n: sides,
-            }
-        } else {
-            let u = (Vec3::X - d * Vec3::X.dot(d)).normalize();
-            Self {
-                e1: u,
-                e2: d.cross(u),
-                a: r,
-                b: r * aero,
-                n: sides,
-            }
-        }
-    }
-
-    fn corner(&self, k: u32) -> Vec2 {
-        let t = (k % self.n) as f32 / self.n as f32 * TAU;
-        Vec2::new(self.a * t.cos(), self.b * t.sin())
-    }
-
-    fn to3(&self, p: Vec2) -> Vec3 {
-        self.e1 * p.x + self.e2 * p.y
-    }
-
-    fn to2(&self, v: Vec3) -> Vec2 {
-        Vec2::new(v.dot(self.e1), v.dot(self.e2))
-    }
-
-    /// The point of the section's outline on the side `side` (a direction
-    /// across the tube) whose coordinate along `across` (⟂ `side`) is
-    /// `c`, and its facet's outward normal (both 3D, from the axis).
-    pub fn at(&self, side: Vec3, across: Vec3, c: f32) -> (Vec3, Vec3) {
-        let (s2, a2) = (self.to2(side).normalize(), self.to2(across).normalize());
-        // Within the outline's extent on that side.
-        let (lo, hi) = (0..self.n)
-            .map(|k| self.corner(k))
-            .filter(|p| p.dot(s2) > -1e-6)
-            .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
-                (lo.min(p.dot(a2)), hi.max(p.dot(a2)))
-            });
-        let c = c.clamp(lo, hi);
-        let mut best: Option<(f32, Vec2, Vec2)> = None;
-        for k in 0..self.n {
-            let (p, q) = (self.corner(k), self.corner(k + 1));
-            let (cp, cq) = (p.dot(a2), q.dot(a2));
-            let (lo, hi) = (cp.min(cq), cp.max(cq));
-            if c < lo - 1e-7 || c > hi + 1e-7 || (hi - lo) < 1e-9 {
-                continue;
-            }
-            let mid = (p + q) * 0.5;
-            let facing = mid.normalize().dot(s2);
-            if facing <= 0.0 || best.is_some_and(|(f, _, _)| f >= facing) {
-                continue;
-            }
-            let t = ((c - cp) / (cq - cp)).clamp(0.0, 1.0);
-            let e = q - p;
-            let mut nrm = Vec2::new(e.y, -e.x).normalize();
-            if nrm.dot(mid) < 0.0 {
-                nrm = -nrm;
-            }
-            best = Some((facing, p.lerp(q, t), nrm));
-        }
-        let (_, p, nrm) = best.expect("a facet on that side");
-        (self.to3(p), self.to3(nrm).normalize())
-    }
-
-    /// The across-coordinates of the corners on the side `side` (where a
-    /// decal must be cut so that each piece lies on one facet).
-    pub fn creases(&self, side: Vec3, across: Vec3) -> Vec<f32> {
-        let (s2, a2) = (self.to2(side).normalize(), self.to2(across).normalize());
-        (0..self.n)
-            .map(|k| self.corner(k))
-            .filter(|p| p.dot(s2) > -1e-6)
-            .map(|p| p.dot(a2))
-            .collect()
-    }
-}
-
-/// A decal on the side of a straight tube: decal u runs along `along`
-/// (a unit vector along the tube), v along `across`; the origin is
-/// `origin` on the axis.
-pub struct TubeDecal {
+pub struct Board {
     pub origin: Vec3,
-    pub along: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
     pub side: Vec3,
-    pub across: Vec3,
-    pub section: Section,
 }
 
-impl TubeDecal {
-    fn point(&self, p: Vec2) -> (Vec3, Vec3) {
-        let (q, n) = self.section.at(self.side, self.across, p.y);
-        (self.origin + self.along * p.x + q, n)
+/// A flat piece of a tube's mesh seen from a [`Board`]: its corners on the
+/// board and in space, their normals.
+struct Facet {
+    flat: Vec<Vec2>,
+    pos: [Vec3; 3],
+    nrm: [Vec3; 3],
+}
+
+impl Board {
+    fn on(&self, p: Vec3) -> Vec2 {
+        let v = p - self.origin;
+        Vec2::new(v.dot(self.right), v.dot(self.up))
     }
 
-    /// Lays `flat` on the tube, `lift` above it, into `shape`.
-    pub fn emit(&self, shape: &mut Shape, flat: &Flat, lift: f32) {
-        let mut f = flat.clone();
-        for c in self.section.creases(self.side, self.across) {
-            f.split(1, c);
+    /// The pieces of `net` that look at the board.
+    fn facets(&self, net: &Net) -> Vec<Facet> {
+        let mut out = Vec::new();
+        for i in 0..net.rows - 1 {
+            for k in 0..net.sides {
+                let Some(q) = net.quad(i, k) else { continue };
+                if q.iter().any(|&v| !net.out[v]) {
+                    continue;
+                }
+                let p = q.map(|v| net.pos[v]);
+                let n = q.map(|v| net.nrm[v]);
+                let face = (p[2] - p[0]).cross(p[3] - p[1]).normalize_or_zero();
+                if face.dot(self.side) < 0.05 {
+                    continue;
+                }
+                // The net draws the quad as two triangles along its shorter
+                // diagonal; one flat piece where they lie in a plane.
+                let bend = (p[3] - p[0])
+                    .dot((p[1] - p[0]).cross(p[2] - p[0]).normalize_or(face))
+                    .abs();
+                let mut add = |c: &[usize]| {
+                    let t = [c[0], c[1], c[2]];
+                    let flat: Vec<Vec2> = c.iter().map(|&i| self.on(p[i])).collect();
+                    if (flat[1] - flat[0]).perp_dot(flat[2] - flat[0]) > 1e-10 {
+                        out.push(Facet {
+                            flat,
+                            pos: t.map(|i| p[i]),
+                            nrm: t.map(|i| n[i]),
+                        });
+                    }
+                };
+                if bend < 3e-5 {
+                    add(&[0, 1, 2, 3]);
+                } else if p[0].distance_squared(p[2]) <= p[1].distance_squared(p[3]) {
+                    add(&[0, 1, 2]);
+                    add(&[0, 2, 3]);
+                } else {
+                    add(&[0, 1, 3]);
+                    add(&[1, 2, 3]);
+                }
+            }
         }
-        emit_with(shape, &f, lift, |p| self.point(p));
+        out
+    }
+
+    /// Lays `flat` on `net`, `lift` above it: cut at the mesh's edges, each
+    /// piece flat on its facet with the surface's own normals, so that the
+    /// paint's highlight runs through it.
+    pub fn drape(&self, shape: &mut Shape, flat: &Flat, net: &Net, lift: f32) {
+        let facets = self.facets(net);
+        for t in &flat.tris {
+            let tri = t.map(|i| flat.pts[i as usize]);
+            let (lo, hi) = (
+                tri[0].min(tri[1]).min(tri[2]),
+                tri[0].max(tri[1]).max(tri[2]),
+            );
+            for f in &facets {
+                let (a, b) = f
+                    .flat
+                    .iter()
+                    .fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+                if a.x > hi.x || a.y > hi.y || b.x < lo.x || b.y < lo.y {
+                    continue;
+                }
+                let mut poly = tri.to_vec();
+                if (tri[1] - tri[0]).perp_dot(tri[2] - tri[0]) < 0.0 {
+                    poly.reverse();
+                }
+                for k in 0..f.flat.len() {
+                    let (p, q) = (f.flat[k], f.flat[(k + 1) % f.flat.len()]);
+                    let side = |v: Vec2| (q - p).perp_dot(v - p);
+                    let mut cut = Vec::with_capacity(poly.len() + 1);
+                    for i in 0..poly.len() {
+                        let (u, v) = (poly[i], poly[(i + 1) % poly.len()]);
+                        let (su, sv) = (side(u), side(v));
+                        if su >= 0.0 {
+                            cut.push(u);
+                        }
+                        if (su > 0.0 && sv < 0.0) || (su < 0.0 && sv > 0.0) {
+                            cut.push(u.lerp(v, su / (su - sv)));
+                        }
+                    }
+                    poly = cut;
+                    if poly.len() < 3 {
+                        break;
+                    }
+                }
+                poly.dedup_by(|a, b| a.distance(*b) < 1e-6);
+                if poly.len() < 3 {
+                    continue;
+                }
+                let [a, b, c] = [f.flat[0], f.flat[1], f.flat[2]];
+                let all = (b - a).perp_dot(c - a);
+                let verts: Vec<(Vec3, Vec3)> = poly
+                    .iter()
+                    .map(|v| {
+                        let w = Vec3::new(
+                            (b - *v).perp_dot(c - *v),
+                            (c - *v).perp_dot(a - *v),
+                            (a - *v).perp_dot(b - *v),
+                        ) / all;
+                        let mix = |q: &[Vec3; 3]| q[0] * w.x + q[1] * w.y + q[2] * w.z;
+                        let n = mix(&f.nrm).normalize_or(self.side);
+                        (mix(&f.pos) + n * lift, n)
+                    })
+                    .collect();
+                let tris: Vec<[u32; 3]> = (1..verts.len() as u32 - 1)
+                    .map(|k| [0, k, k + 1])
+                    .filter(|t| {
+                        let [a, b, c] = t.map(|i| poly[i as usize]);
+                        (b - a).perp_dot(c - a) > 2e-9
+                    })
+                    .collect();
+                if !tris.is_empty() {
+                    shape.add_shaded(&verts, &tris);
+                }
+            }
+        }
     }
 }
 
@@ -867,73 +886,61 @@ fn emit_with(shape: &mut Shape, flat: &Flat, lift: f32, map: impl Fn(Vec2) -> (V
 
 // --- The pieces of the livery ------------------------------------------------
 
+/// How much of the down tube's depth the word with its outline takes.
+const WORD_ON_TUBE: f32 = 0.84;
 /// The decal lifts above the surface (m): outline, fill, details.
-const LIFT_OUTLINE: f32 = 0.0004;
-const LIFT_FILL: f32 = 0.0007;
+const LIFT_OUTLINE: f32 = 0.00045;
+const LIFT_FILL: f32 = 0.00075;
 const LIFT_DETAIL: f32 = 0.001;
 
-/// "newk it" along both sides of the down tube (from `a`, the bottom
-/// bracket end, to `b`), on a tube of radius `r` and depth ratio `aero`
-/// drawn with `sides` facets: hot pink, a light outline, italic, reading
-/// from the rear to the front seen from either side (the user's bike:
-/// from the head tube down on the left, up on the right), the tops of
-/// the letters towards the top tube.
-pub fn down_tube_text(p: &mut Parts, a: Vec3, b: Vec3, r: f32, aero: f32, sides: u32) {
-    let section = Section::of_tube(b - a, r, aero, sides);
-    let along = (b - a).normalize();
-    // As on the real bike: the word with its outline fills 88 % of the
-    // tube's visible side (2 b), 68 mm on the aero tube; the length
-    // follows from the letters' proportions.
-    let xh = 1.76 * section.b / (LETTER_HEIGHT * silhouette());
+/// "newk it" along both sides of the down tube `tube`, on its mesh `net`:
+/// hot pink, a light outline, italic, reading from the rear to the front
+/// seen from either side (the user's bike: from the head tube down on the
+/// left, up on the right), the tops of the letters towards the top tube.
+pub fn down_tube_text(p: &mut Parts, net: &Net, tube: &Tube) {
+    let (middle, along, front, sec) = tube.frame(0.5);
+    // As on the real bike: the word with its outline fills most of the
+    // tube's flat side; the length follows from the letters' proportions.
+    let xh = WORD_ON_TUBE * (sec.f + sec.r) / (LETTER_HEIGHT * silhouette());
     let (fill, line) = lettering(xh, 1.0);
-    // Up: the side of the section towards the top tube.
-    let up0 = (Vec3::Y - along * Vec3::Y.dot(along)).normalize();
-    // Centred along the tube, between the head tube and the bottom bracket.
-    let origin = a.lerp(b, 0.5);
+    // The ink's middle on the side's: half-way down the tube's depth.
+    let up = -front;
+    let origin = middle + up * (0.5 * (sec.r - sec.f) - LETTER_RAISE * xh);
     for s in [-1.0f32, 1.0] {
-        let side = Vec3::X * s;
-        let decal = TubeDecal {
+        let board = Board {
             origin,
             // From +X the reader's right is the front (−Z): up the tube.
-            along: along * s,
-            side,
-            across: up0,
-            section,
+            right: along * s,
+            up,
+            side: Vec3::X * s,
         };
-        decal.emit(p.slot(LIGHT), &line, LIFT_OUTLINE);
-        decal.emit(p.slot(PINK), &fill, LIFT_FILL);
+        board.drape(p.slot(LIGHT), &line, net, LIFT_OUTLINE);
+        board.drape(p.slot(PINK), &fill, net, LIFT_FILL);
     }
 }
 
-/// The unicorn head on the front of the head tube (from `bottom` to
-/// `top`, radius `r`, depth ratio `aero`, `sides` facets): our own
-/// drawing in the style of the user's sticker – a white head facing
-/// left with a closed eye, a golden horn, a rainbow mane (pink, yellow,
-/// blue, green) curling round the right and under the chin.
-pub fn unicorn(p: &mut Parts, bottom: Vec3, top: Vec3, r: f32, aero: f32, sides: u32) {
-    let section = Section::of_tube(top - bottom, r, aero, sides);
+/// The unicorn head on the front of the head tube (its mesh `net`, from
+/// `bottom` to `top`, `half` its width at the waist): our own drawing in
+/// the style of the user's sticker – a white head facing left with a
+/// closed eye, a golden horn, a rainbow mane (pink, yellow, blue, green)
+/// curling round the right and under the chin.
+pub fn unicorn(p: &mut Parts, net: &Net, bottom: Vec3, top: Vec3, half: f32) {
     let up = (top - bottom).normalize();
-    // The tube's front: forward (−Z) square to its axis.
-    let front = (Vec3::NEG_Z - up * Vec3::NEG_Z.dot(up)).normalize();
-    // Seen from the front the viewer's right is the bike's left (−X).
-    let right = (Vec3::NEG_X - up * Vec3::NEG_X.dot(up)).normalize();
-    // The drawing's unit: about 7 mm on the aero head tube.
-    let unit = (0.34 * section.a).min(0.0072);
-    let centre = bottom.lerp(top, 0.55);
-    // A decal on the front: u to the viewer's right, v up the tube.
-    let decal = TubeDecalFront {
-        inner: TubeDecal {
-            origin: centre,
-            along: up,
-            side: front,
-            across: right,
-            section,
-        },
+    // The tube's front: forward (−Z) square to its axis; seen from there
+    // the viewer's right is the bike's left (−X).
+    let side = (Vec3::NEG_Z - up * Vec3::NEG_Z.dot(up)).normalize();
+    let board = Board {
+        origin: bottom.lerp(top, 0.55),
+        right: Vec3::NEG_X,
+        up,
+        side,
     };
+    // The drawing's unit: about 7 mm on the aero head tube.
+    let unit = (0.34 * half).min(0.0072);
     // The drawing's box centred on the tube's front.
     let d = Vec2::new(-0.285, -0.125);
     let put = |p: &mut Parts, slot: &'static str, f: Flat, lift: f32| {
-        decal.emit(p.slot(slot), &f.transformed(unit, d * unit), lift);
+        board.drape(p.slot(slot), &f.transformed(unit, d * unit), net, lift);
     };
     // The mane: four bands round the back of the head, the pink one
     // curling forward under the chin.
@@ -1029,25 +1036,6 @@ pub fn unicorn(p: &mut Parts, bottom: Vec3, top: Vec3, r: f32, aero: f32, sides:
     put(p, INK, ink, LIFT_DETAIL + 0.0002);
 }
 
-/// [`TubeDecal`] on the front of a tube (the creases cut across u).
-struct TubeDecalFront {
-    inner: TubeDecal,
-}
-
-impl TubeDecalFront {
-    fn emit(&self, shape: &mut Shape, flat: &Flat, lift: f32) {
-        let t = &self.inner;
-        let mut f = flat.clone();
-        for c in t.section.creases(t.side, t.across) {
-            f.split(0, c);
-        }
-        emit_with(shape, &f, lift, |p| {
-            let (q, n) = t.section.at(t.side, t.across, p.x);
-            (t.origin + t.along * p.y + q, n)
-        });
-    }
-}
-
 /// The rim decals on both flat faces of a deep rim (hub `hub`, faces at
 /// ±`half_width`, from radius `inner` to `outer`): [`rim_wall`] on a wall
 /// that stands straight.
@@ -1114,18 +1102,6 @@ pub fn rim_wall(p: &mut Parts, hub: Vec3, foot: Vec2, top: Vec2, rear: bool) {
             panel.emit(p.slot(INK), &small, LIFT_FILL * (lift + 0.4));
         }
     }
-}
-
-/// The fork's pink inner faces: a pink strip along the inside of each
-/// blade (centre line `path`, radii `radii`, `side` −1 / +1).
-pub fn fork_inner(p: &mut Parts, path: &[Vec3], radii: &[f32], side: f32, sides: u32) {
-    let inner: Vec<Vec3> = path
-        .iter()
-        .zip(radii)
-        .map(|(c, r)| *c - Vec3::X * side * r * 0.42)
-        .collect();
-    let r: Vec<f32> = radii.iter().map(|r| r * 0.62).collect();
-    p.slot(PINK).sweep(&inner, &r, sides, true);
 }
 
 /// The green anodised thru-axle ends and the rotor's lock ring of a hub.
@@ -1316,28 +1292,53 @@ mod tests {
         }
     }
 
-    /// Decals lie on the drawn tube: every vertex on (a hair above) a
-    /// facet of the polygonal section, the normals out.
+    /// Decals lie on the drawn tube: every vertex a hair above a facet of
+    /// its mesh, the normals out, the word on both sides as large as drawn.
     #[test]
-    fn tube_decals_lie_on_the_facets() {
+    fn tube_decals_lie_on_the_mesh() {
+        use crate::bikes::surface::{Body, End, grid, oval};
         let a = Vec3::new(0.0, 0.3, 0.1);
         let b = Vec3::new(0.0, 0.75, -0.45);
-        let (r, aero) = (0.0184, 2.1);
-        let mut parts = Parts::new();
-        down_tube_text(&mut parts, a, b, r, aero, 8);
-        let s = Section::of_tube(b - a, r, aero, 8);
-        let axis = (b - a).normalize();
-        let shape = parts.slot(PINK);
-        assert!(shape.triangles() > 50);
-        for (p, n) in shape.positions.iter().zip(&shape.normals) {
-            let q = *p - a;
-            let q = q - axis * q.dot(axis);
-            let c = Vec2::new(q.dot(s.e1), q.dot(s.e2));
-            // Within the ellipse's bounding box, outside the polygon's
-            // inscribed circle; the normal points away from the axis.
-            assert!(c.x.abs() <= s.a + 0.002 && c.y.abs() <= s.b + 0.002);
-            assert!(n.dot(q) > 0.0);
-            assert!(q.length() > s.a * 0.7);
+        for sides in [8, 24] {
+            let mut body = Body::default();
+            let front = Vec3::new(0.0, -1.0, -1.0);
+            body.add(Tube::bar(a, b, front, oval(20.0, 35.0, 2.8), 0.0));
+            let net = Net::new(&body, 0, grid(sides, 5, 1.0), [End::Flat(0.0); 2]);
+            let mut parts = Parts::new();
+            down_tube_text(&mut parts, &net, &body.tubes[0]);
+            let shape = parts.slot(PINK);
+            assert!(shape.triangles() > 50);
+            let mut area = [0.0f32; 2];
+            for (t, tri) in shape.indices.chunks(3).zip(shape.tris()) {
+                let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+                let side = shape.normals[t[0] as usize].x.signum();
+                assert!(n.x * side >= 0.0, "faces in");
+                // Its area as seen from the side is the drawing's.
+                area[usize::from(side > 0.0)] += 0.5 * n.x.abs();
+            }
+            assert!((area[0] - area[1]).abs() < 0.01 * area[0]);
+            let xh = WORD_ON_TUBE * 0.070 / (LETTER_HEIGHT * silhouette());
+            let (fill, _) = lettering(xh, 1.0);
+            let drawn: f32 = fill
+                .tris
+                .iter()
+                .map(|t| {
+                    let p = t.map(|i| fill.pts[i as usize]);
+                    0.5 * (p[1] - p[0]).perp_dot(p[2] - p[0]).abs()
+                })
+                .sum();
+            assert!(
+                (area[0] / drawn - 1.0).abs() < 0.02,
+                "{sides}: the word is whole: {} of {drawn}",
+                area[0]
+            );
+            for (p, n) in shape.positions.iter().zip(&shape.normals) {
+                let d = body.distance(*p);
+                // A coarse mesh lies up to a few millimetres inside.
+                let low = if sides == 8 { -0.004 } else { -0.0004 };
+                assert!((low..0.001).contains(&d), "{sides}: {d}");
+                assert!(n.x.abs() > 0.05);
+            }
         }
     }
 

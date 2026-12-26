@@ -207,6 +207,8 @@ struct Res {
     /// Teeth on the cogs, the valve, blocks on knobby tyres, the hub's
     /// finer profile.
     fine: bool,
+    /// The tyre closed under its beads.
+    under_beads: bool,
 }
 
 fn res(level: Level, m: &Measures) -> Res {
@@ -232,6 +234,7 @@ fn res(level: Level, m: &Measures) -> Res {
             hub_sides: 16,
             rotor_cols: 36,
             fine: true,
+            under_beads: true,
         },
         // The far level is the plain wheel of `bikes::wheel_far`.
         Level::Group | Level::Far => Res {
@@ -247,6 +250,7 @@ fn res(level: Level, m: &Measures) -> Res {
             hub_sides: 8,
             rotor_cols: 24,
             fine: false,
+            under_beads: false,
         },
     }
 }
@@ -353,6 +357,22 @@ pub fn turn_strip(s: &mut Shape, hub: Vec3, rows: &[Row], segs: u32) {
 pub fn turn(s: &mut Shape, hub: Vec3, pts: &[Pt], segs: u32) {
     for run in strips(pts) {
         turn_strip(s, hub, &run, segs);
+    }
+}
+
+/// Turns the outline of a solid round the axle (a hub, a cassette, an
+/// axle's end), whichever way it runs: its outside is the side away from
+/// the axle.
+pub fn turn_solid(s: &mut Shape, hub: Vec3, pts: &[Pt], segs: u32) {
+    let along: f32 = pts
+        .windows(2)
+        .map(|w| (w[1].x - w[0].x) * (w[0].r + w[1].r))
+        .sum();
+    if along > 0.0 {
+        let back: Vec<Pt> = pts.iter().rev().copied().collect();
+        turn(s, hub, &back, segs);
+    } else {
+        turn(s, hub, pts, segs);
     }
 }
 
@@ -479,14 +499,17 @@ fn tyre(p: &mut Parts, d: &Design, kit: &Kit, m: &Measures, hub: Vec3, r: &Res, 
             from = i;
         }
     }
-    // Closed under the beads, inside the rim.
-    let (first, last) = (pts[0], pts[pts.len() - 1]);
-    turn(
-        p.slot(main),
-        hub,
-        &[corner(last.x, last.r), corner(first.x, first.r)],
-        r.tyre_segs,
-    );
+    // Closed under the beads, inside the rim, where nobody sees it (the
+    // group level leaves it out).
+    if r.under_beads {
+        let (first, last) = (pts[0], pts[pts.len() - 1]);
+        turn(
+            p.slot(main),
+            hub,
+            &[corner(last.x, last.r), corner(first.x, first.r)],
+            r.tyre_segs,
+        );
+    }
     if blocks {
         knobs(p.slot(main), d, m, hub);
     }
@@ -799,7 +822,7 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
             cog_x(0, 1),
             if fine { root(c[0]) } else { pitch_radius(c[0]) },
         );
-        turn(
+        turn_solid(
             s,
             hub,
             &[
@@ -828,7 +851,7 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
             pts.push(corner(cog_x(*i, n) + 0.001, r));
         }
         pts.push(corner(end, 0.012));
-        turn(s, hub, &pts, 12);
+        turn_solid(s, hub, &pts, 12);
         return;
     } else {
         // The body under the cogs, and the lock ring at its end.
@@ -841,7 +864,7 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
             corner(end, 0.0145),
             corner(end, 0.009),
         ]);
-        turn(s, hub, &body, 10);
+        turn_solid(s, hub, &body, 10);
     }
     if !fine {
         return;
@@ -1232,7 +1255,7 @@ pub(super) fn build(
     // The hub: a spoked wheel's with its flanges; the others' a fairing
     // of the wheel's own material with the axle's ends in metal.
     match kind {
-        Wheel::Spoked(_) => turn(
+        Wheel::Spoked(_) => turn_solid(
             p.slot(hub_slot),
             hub,
             &hub_profile(fl, ends, d.disc_brakes, r.fine),
@@ -1255,7 +1278,7 @@ pub(super) fn build(
             let mut fairing = face(-1.0);
             fairing.extend(face(1.0).into_iter().rev());
             let sides = if r.fine { 32 } else { r.hub_sides };
-            turn(p.slot("rim"), hub, &fairing, sides);
+            turn_solid(p.slot("rim"), hub, &fairing, sides);
             // The axle's ends, into the fairing.
             let mut end = vec![corner(ends[0], 0.0), corner(ends[0], 0.007)];
             if r.fine {
@@ -1263,8 +1286,8 @@ pub(super) fn build(
             }
             end.push(corner(-0.022, 0.0095));
             let mirrored: Vec<Pt> = end.iter().rev().map(|q| corner(-q.x, q.r)).collect();
-            turn(p.slot("metal"), hub, &end, r.hub_sides);
-            turn(p.slot("metal"), hub, &mirrored, r.hub_sides);
+            turn_solid(p.slot("metal"), hub, &end, r.hub_sides);
+            turn_solid(p.slot("metal"), hub, &mirrored, r.hub_sides);
         }
     }
     // The "newk it" frame with other wheels: their hubs in metal, the
@@ -1320,6 +1343,31 @@ mod tests {
 
     fn is_tyre(slot: &str) -> bool {
         slot.starts_with("tyre") || slot == "decal"
+    }
+
+    /// Regression (2026-12-26, seen in a preview): hubs and cassettes were
+    /// drawn towards +x and showed their insides. A turned solid's faces
+    /// look out whichever way its profile runs, at every level.
+    #[test]
+    fn turned_parts_show_their_outside() {
+        let volume =
+            |s: &Shape| -> f32 { s.tris().map(|t| t[0].dot(t[1].cross(t[2])) / 6.0).sum() };
+        let mut pts = vec![
+            corner(-0.05, 0.0),
+            corner(-0.05, 0.02),
+            corner(0.05, 0.02),
+            corner(0.05, 0.0),
+        ];
+        for _ in 0..2 {
+            let mut s = Shape::default();
+            turn_solid(&mut s, Vec3::ZERO, &pts, 48);
+            let v = volume(&s);
+            assert!((v / (PI * 0.02 * 0.02 * 0.1) - 1.0).abs() < 0.01, "{v}");
+            for (p, n) in s.positions.iter().zip(&s.normals) {
+                assert!(p.dot(*n) > 0.0, "{p}: {n}");
+            }
+            pts.reverse();
+        }
     }
 
     /// The tyre's outline is the one the bikes always had, at the close
@@ -1400,7 +1448,10 @@ mod tests {
                         }
                     }
                     // The turned tyre and rim alone (no blocks, no valve).
-                    let r = res(level, &m);
+                    let r = Res {
+                        under_beads: true,
+                        ..res(level, &m)
+                    };
                     let mut tp = Parts::new();
                     tyre(&mut tp, &d, &kit, &m, Vec3::ZERO, &r, false);
                     let mut rim = Shape::default();

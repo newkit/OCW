@@ -291,7 +291,7 @@ impl QualityPreset {
                 ground_detail_m: 80.0,
                 max_riders: None,
                 rider_lights: 4,
-                close_bikes: 8,
+                close_bikes: 5,
                 sun_shadows: true,
                 road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
