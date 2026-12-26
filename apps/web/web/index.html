@@ -2291,12 +2291,13 @@
         try { map = JSON.parse(window.ocw.hudMap ? window.ocw.hudMap() || "{}" : "{}"); } catch (e) { map = {}; }
         const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
         if (panel.style.bottom !== above) panel.style.bottom = above;
+        if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
+        // (In a low window the button has no room above the map: beside it.)
         if (!(row && row.devices) && !show.hidden) {
-          // (In a low window there is no room above the map: beside it.)
-          const beside = above && map.rect[1] < show.getBoundingClientRect().height + 16;
-          const at = beside ? ["", `${Math.round(window.innerWidth - map.rect[0] + 8)}px`] : [above, ""];
-          if (show.style.bottom !== at[0]) show.style.bottom = at[0];
-          if (show.style.right !== at[1]) show.style.right = at[1];
+          const beside = map.shown && map.rect && map.rect[1] < show.getBoundingClientRect().height + 16;
+          if (beside) show.style.bottom = "";
+          const at = beside ? `${Math.round(window.innerWidth - map.rect[0] + 8)}px` : "";
+          if (show.style.right !== at) show.style.right = at;
         }
         // The voice status panel (spec 7.1.13) has the right edge under
         // the HUD's top-right lines. The first time the open panel would
@@ -2380,8 +2381,8 @@
         list.innerHTML = rows.join("");
         say(j, gone, s);
       };
-      setInterval(render, 500);
       addEventListener("resize", () => setTimeout(render, 100));
+      setInterval(render, 500);
     }
 
     // The sound's hint (spec §14 Phase 10 B5) until the first gesture; the
