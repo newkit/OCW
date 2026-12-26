@@ -330,29 +330,50 @@ fn outer_fan(
     };
     // Polar road coordinates: across grows with the radius (tyre tracks
     // and wear run round the bend), along with the arc (no rings of the
-    // surface's noise).
-    code(m, c, [0.0, v]);
+    // surface's noise). The centre has a vertex per piece, with the along
+    // coordinate of the piece's middle: with one for all, the far pieces
+    // of a wide fan were sheared over the whole arc's length.
+    let mut arc = 0.0;
+    let mut last = a.with_y(0.0);
     for k in 0..=pieces {
         let t = k as f32 / pieces as f32;
         let ang = aa + span * t;
         let r = ra + (rb - ra) * t;
         let y = a.y + (b.y - a.y) * t;
         let q = Vec3::new(c.x + r * ang.cos(), y, c.z + r * ang.sin());
-        code(m, q, [u_rim, v + (span * t).abs() * r]);
+        // The rim's own length: where the road's width changes at the
+        // corner it runs out as well as round.
+        arc += last.distance(q.with_y(0.0));
+        last = q.with_y(0.0);
+        code(m, q, [u_rim, v + arc]);
     }
+    let painted = {
+        let extra = decode_b(look.b[0]).2;
+        MarkCode::decode(look.b[1] as u32, extra).painted()
+    };
     for k in 0..pieces {
-        let (i, j) = (base + 1 + k, base + 2 + k);
+        let (i, j) = (base + k, base + k + 1);
+        let mid = 0.5 * (m.uvs[i as usize][1] + m.uvs[j as usize][1]);
+        let centre = m.positions.len() as u32;
+        code(m, c, [0.0, mid]);
         let (pc, pi, pj) = (
-            Vec3::from(m.positions[base as usize]),
+            Vec3::from(m.positions[centre as usize]),
             Vec3::from(m.positions[i as usize]),
             Vec3::from(m.positions[j as usize]),
         );
         // Up-facing: negative 2D cross product in (x, z).
         let d = (pi.xz() - pc.xz()).perp_dot(pj.xz() - pc.xz());
         if d < 0.0 {
-            m.indices.extend([base, i, j]);
+            m.indices.extend([centre, i, j]);
         } else {
-            m.indices.extend([base, j, i]);
+            m.indices.extend([centre, j, i]);
+        }
+        // The rim lies further out than the road is wide, or the ground is
+        // steep.
+        if !painted {
+            let rim = (pj - pi).with_y(0.0);
+            let from = m.indices.len() - 3;
+            lay_flat(m, from..from + 3, [f64::from(rim.x), f64::from(rim.z)]);
         }
     }
 }
@@ -783,6 +804,126 @@ pub(crate) fn strip_edges(s: &RoadStrip, rows: Option<&Rows>) -> Vec<[Vec3; 2]> 
     edges
 }
 
+/// Carriageway stretched more than this many times gets its texture laid
+/// anew (spec 4.6 step 6 *Texture in bends*).
+pub(crate) const STRETCH_MOST: f32 = 2.0;
+
+/// How far a triangle stretches its texture at worst: metres of road
+/// drawn with one metre of the texture (`None`: a sliver, less than 1 cm
+/// wide).
+pub(crate) fn stretched(p: [Vec3; 3], uv: [[f32; 2]; 3]) -> Option<f32> {
+    let q = uv.map(Vec2::from);
+    let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+    let nrm = e1.cross(e2);
+    let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
+    if nrm.length() < 0.01 * longest || longest <= 0.0 {
+        return None;
+    }
+    // The texture coordinates' gradient in the triangle's plane, and
+    // its smaller singular value.
+    let x = e1.normalize();
+    let y = nrm.normalize().cross(x);
+    let gx = (q[1] - q[0]) / e1.length();
+    let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
+    let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
+    let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
+    Some(1.0 / least.sqrt().max(1e-6))
+}
+
+/// The texture coordinates of the triangle `p` laid down in its own plane,
+/// a metre per metre: `mid` at its middle, the along coordinate growing
+/// along `dir` (x, z). For the triangles of junction surfaces and places
+/// that the frame of the road's line would stretch ([`STRETCH_MOST`]):
+/// outside a bend within the line, where many points have the same nearest
+/// point on it, and on the steep ground between two roads.
+pub(crate) fn laid_flat(p: [Vec3; 3], mid: [f64; 2], dir: [f64; 2]) -> [[f32; 2]; 3] {
+    let mut nrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+    if nrm.y < 0.0 {
+        nrm = -nrm;
+    }
+    let ahead = Vec3::new(dir[0] as f32, 0.0, dir[1] as f32).normalize_or(Vec3::X);
+    let v = (ahead - nrm * nrm.dot(ahead)).normalize_or(Vec3::Y);
+    let u = v.cross(nrm);
+    let c = (p[0] + p[1] + p[2]) / 3.0;
+    p.map(|q| {
+        [
+            (mid[0] + f64::from((q - c).dot(u))) as f32,
+            (mid[1] + f64::from((q - c).dot(v))) as f32,
+        ]
+    })
+}
+
+/// The corners and texture coordinates of the triangle at `m.indices[k..]`.
+fn triangle(m: &MeshArrays, k: usize) -> ([Vec3; 3], [[f32; 2]; 3]) {
+    let t: [usize; 3] = std::array::from_fn(|c| m.indices[k + c] as usize);
+    (t.map(|i| Vec3::from(m.positions[i])), t.map(|i| m.uvs[i]))
+}
+
+/// Whether that triangle stretches its texture ([`STRETCH_MOST`]).
+fn streaked(m: &MeshArrays, k: usize) -> bool {
+    let (p, uv) = triangle(m, k);
+    stretched(p, uv).is_some_and(|s| s > STRETCH_MOST)
+}
+
+/// Lays the stretched ones of the triangles `span` of `m` down in their own
+/// plane ([`laid_flat`]), along `dir` (x, z). Only where no lines are
+/// painted: the across coordinate changes.
+pub(crate) fn lay_flat(m: &mut MeshArrays, span: std::ops::Range<usize>, dir: [f64; 2]) {
+    for k in span.step_by(3) {
+        if !streaked(m, k) {
+            continue;
+        }
+        let (p, uv) = triangle(m, k);
+        let mid = [0, 1].map(|c| f64::from(uv[0][c] + uv[1][c] + uv[2][c]) / 3.0);
+        for (c, uv) in laid_flat(p, mid, dir).into_iter().enumerate() {
+            let i = m.indices[k + c];
+            let j = recoded(m, i, m.uvs_b[i as usize][0]);
+            m.uvs[j as usize] = uv;
+            m.indices[k + c] = j;
+        }
+    }
+}
+
+/// Lays the texture of the carriageway between two rows (the triangles
+/// `span` of `m`) square to the road where one of them stretches it
+/// ([`STRETCH_MOST`]): the along coordinate of every point is that of the
+/// centre line beside it – `at` with `along`, going on along `dir`. The
+/// rows of a sharp bend lie askew to the road, and with one along
+/// coordinate for a whole row the texture was sheared. The across
+/// coordinate stays: painted lines keep their place across the road. Along
+/// it the dashes of edge and lane lines may begin elsewhere there, by as far
+/// as the row lies askew (the centre line's only where a row's middle is not
+/// on it). What is
+/// stretched across as well – a path nearly as steep as a wall where it
+/// meets a higher road, a row far wider than its road – is laid down in its
+/// own plane ([`laid_flat`]), where the road has no painted lines.
+fn lay_square(
+    m: &mut MeshArrays,
+    span: std::ops::Range<usize>,
+    at: Vec3,
+    along: f32,
+    dir: Vec3,
+    painted: bool,
+) {
+    if dir == Vec3::ZERO || !span.clone().step_by(3).any(|k| streaked(m, k)) {
+        return;
+    }
+    let mut made: Vec<(u32, u32)> = Vec::new();
+    for k in span.clone() {
+        let i = m.indices[k];
+        let j = made.iter().find(|x| x.0 == i).map(|x| x.1);
+        m.indices[k] = j.unwrap_or_else(|| {
+            let j = recoded(m, i, m.uvs_b[i as usize][0]);
+            m.uvs[j as usize][1] = along + (Vec3::from(m.positions[i as usize]) - at).dot(dir);
+            made.push((i, j));
+            j
+        });
+    }
+    if !painted {
+        lay_flat(m, span, [f64::from(dir.x), f64::from(dir.z)]);
+    }
+}
+
 /// The least texture a metre of a road's edge gets (m) before it is laid
 /// anew ([`edge_along`]) …
 pub(crate) const EDGE_LEAST: f32 = 0.5;
@@ -936,10 +1077,24 @@ fn strip_mesh(
     }
     for i in 0..n as u32 - 1 {
         let q = [edges[i as usize], edges[i as usize + 1]];
+        let from = m.indices.len();
+        let ahead = (p[i as usize + 1] - p[i as usize]).normalize_or_zero();
+        let square = |m: &mut MeshArrays| {
+            let span = from..m.indices.len();
+            lay_square(
+                m,
+                span,
+                p[i as usize],
+                along[i as usize],
+                ahead,
+                code.painted(),
+            );
+        };
         if rows.is_some()
             && ((q[1][1] - q[1][0]).length() - (q[0][1] - q[0][0]).length()).abs() > WEDGE_M
         {
             wedge(m, base + 2 * i);
+            square(m);
             continue;
         }
         let (l0, r0, l1, r1) = (
@@ -949,6 +1104,7 @@ fn strip_mesh(
             base + 2 * i + 3,
         );
         m.indices.extend([l0, r0, l1, r0, r1, l1]);
+        square(m);
     }
     let surface_span = surface_from..m.indices.len();
     let surface = SurfaceLook {
@@ -2192,27 +2348,13 @@ fn crossing_overlays(
     }
 }
 
-/// How far a triangle stretches its texture at worst: metres of road
-/// drawn with one metre of the texture (`None`: a sliver).
+/// [`stretched`] of a triangle of `m`.
 #[cfg(test)]
 pub(crate) fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
-    let p = t.map(|i| Vec3::from(m.positions[i as usize]));
-    let q = t.map(|i| Vec2::from(m.uvs[i as usize]));
-    let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
-    let nrm = e1.cross(e2);
-    let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
-    if nrm.length() / longest < 0.01 {
-        return None;
-    }
-    // The texture coordinates' gradient in the triangle's plane, and
-    // its smaller singular value.
-    let x = e1.normalize();
-    let y = nrm.normalize().cross(x);
-    let gx = (q[1] - q[0]) / e1.length();
-    let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
-    let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
-    let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
-    Some(1.0 / least.sqrt().max(1e-6))
+    stretched(
+        t.map(|i| Vec3::from(m.positions[i as usize])),
+        t.map(|i| m.uvs[i as usize]),
+    )
 }
 
 /// The worst [`stretch`] of `m`'s verges, and their area (m²).
@@ -2407,6 +2549,90 @@ mod tests {
                 let got = m.uvs[v][1] - s.dress.start_m;
                 assert!((got - want).abs() < 1e-3, "{name} {v}: {got} vs {want}");
             }
+        }
+    }
+
+    /// The round corner between two strips: also where the road gets wider
+    /// at the corner (a trunk road in Andorra), where its rim lies further
+    /// out than the narrower road reaches, and right round a turn back. With
+    /// painted lines nothing is laid flat afterwards: there the centre
+    /// vertex of each piece alone keeps the far pieces from being sheared,
+    /// and every corner keeps its place across the road.
+    #[test]
+    fn no_round_corner_stretches_its_texture() {
+        let lines = MarkCode {
+            lanes: [1, 1],
+            centre: CentreLine::Dashed,
+            edge_lines: true,
+            ..Default::default()
+        };
+        assert!(lines.painted() && !MarkCode::default().painted());
+        for (ra, rb, half, turn, code) in [
+            (3.75, 3.75, 3.75, 0.8f32, MarkCode::default()),
+            (3.75, 3.75, 3.75, 3.1, MarkCode::default()),
+            (1.75, 3.75, 3.75, 0.05, MarkCode::default()),
+            (2.5, 2.5, 0.9, 0.7, MarkCode::default()),
+            (3.75, 3.75, 3.75, 0.8, lines),
+            (3.75, 3.75, 3.75, 2.0, lines),
+            (3.75, 3.75, 3.75, 3.1, lines),
+            // The rim further out than the lines' road is wide: left
+            // stretched rather than moving a line.
+            (2.5, 2.5, 0.9, 0.7, lines),
+        ] {
+            let mut m = MeshArrays::default();
+            let at = |r: f32, a: f32| Vec3::new(r * a.cos(), 0.0, r * a.sin());
+            let look = SurfaceLook {
+                far: [1.0; 3],
+                half,
+                b: [
+                    code_b(0, Kind::Surface, code.extra_code()),
+                    code.lines_code() as f32,
+                ],
+            };
+            let via = at(1.0, turn / 2.0);
+            let rim = [at(ra, 0.0), at(rb, turn)];
+            outer_fan(&mut m, Vec3::ZERO, rim, via, look, half, 100.0);
+            let worst = (m.indices.as_chunks::<3>().0.iter())
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            let painted = code.painted();
+            println!("{ra} to {rb} m, {turn}, painted {painted}: stretched {worst:.2} times");
+            let kept = painted && ra > half;
+            assert!(
+                kept || (0.9..2.01).contains(&worst),
+                "{ra} {rb} {turn} {painted} {worst}"
+            );
+            if painted {
+                assert!(m.uvs.iter().all(|uv| uv[0] == 0.0 || uv[0] == half));
+            }
+        }
+    }
+
+    /// The round end of a path in a steep slope lies on the ground there:
+    /// its texture goes up the slope.
+    #[test]
+    fn a_dead_end_on_a_slope_does_not_stretch_its_texture() {
+        let mut s = strip(RoadClass::Path, 1.8, 0.0, RoadDress::default());
+        s.surface = RoadSurface::Gravel;
+        let st = style();
+        for rise in [0.0, 1.0, 4.0f32] {
+            let ground = |_: f32, z: f32| Some(rise * (z - 50.0) - 0.1);
+            let ctx = RoadContext {
+                colours: None,
+                ground: &ground,
+                deck: &|_| false,
+                style: &st,
+                dead_ends: &[[100.0, 50.0]],
+                clip: None,
+                passages: None,
+            };
+            let m = road_meshes(std::slice::from_ref(&s), &ctx).roads;
+            let worst = (m.indices.as_chunks::<3>().0.iter())
+                .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Surface as u8)
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            println!("rising {rise}: stretched {worst:.2} times");
+            assert!(worst < 2.01, "{rise}: {worst}");
         }
     }
 

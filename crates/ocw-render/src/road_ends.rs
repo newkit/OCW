@@ -377,6 +377,7 @@ pub(crate) fn cap_mesh(
             vertex(m, q, Vec3::Y, look.far, look.half, uv(q), look.b);
         }
     }
+    let from = m.indices.len();
     let ring = |k: u32, j: u32| base + 1 + (k - 1) * (CAP_PIECES + 1) + j;
     for j in 0..CAP_PIECES {
         crate::junction_mesh::push_up(m, [base, ring(1, j), ring(1, j + 1)]);
@@ -391,6 +392,11 @@ pub(crate) fn cap_mesh(
             crate::junction_mesh::push_up(m, [a1, b0, b1]);
         }
     }
+    // Where the ground falls away steeply its texture goes down it (spec
+    // 4.6 step 6 *Texture in bends*); a cap has no lines.
+    let to = m.indices.len();
+    let ahead = end.out * end.dv;
+    crate::road_mesh::lay_flat(m, from..to, [f64::from(ahead.x), f64::from(ahead.z)]);
     // The dress round the rim: the strip's left side turned round the end
     // (the rim runs from the left corner of `out`, the outside on its
     // left).

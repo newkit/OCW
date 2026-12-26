@@ -724,6 +724,15 @@ impl MarkCode {
         }
     }
 
+    /// Whether the road has painted lines (centre, edge, lane or cycle
+    /// lane lines).
+    pub fn painted(&self) -> bool {
+        self.centre != CentreLine::None
+            || self.edge_lines
+            || self.lane_lines
+            || self.cycle != [CycleLane::None; 2]
+    }
+
     /// The first integer (`uv_b.y`, < 2^18, exact in an interpolated
     /// `f32`): lanes, centre, edges, lane lines, town and the damage seed.
     pub fn lines_code(&self) -> u32 {

@@ -30,8 +30,8 @@ use ocw_world::{RoadDress, RoadSurface, TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
 use crate::road_mesh::{
-    BAND_KERB_M, DressLook, Kind, RoadContext, RoadMeshes, SideDress, code_b, road_meshes_bands,
-    side_dress,
+    BAND_KERB_M, DressLook, Kind, RoadContext, RoadMeshes, STRETCH_MOST, SideDress, code_b,
+    laid_flat, road_meshes_bands, side_dress, stretched,
 };
 
 /// The terrain is kept this far under a patch's drawn surface (m).
@@ -885,6 +885,22 @@ pub const HATCH_CODE: f32 = 16.0;
 /// A painted island's edge line is this wide (m).
 pub const ISLAND_LINE_M: f64 = 0.12;
 
+/// The texture coordinates of a triangle of a junction surface or place
+/// where the frame of its nearest road's line (`arm`) stretches it: laid
+/// down in its own plane, by the frame at its middle `c` (spec 4.6 *Texture
+/// in bends*). `None`: the frame's own do. `at`: its corners from above.
+pub(crate) fn laid_anew(
+    frame: &ocw_world::junction::wear::WearFrame,
+    arm: usize,
+    c: [f64; 2],
+    at: [[f64; 2]; 3],
+    p: [Vec3; 3],
+) -> Option<[[f32; 2]; 3]> {
+    let uv = at.map(|q| frame.uv(arm, q).map(|x| x as f32));
+    (stretched(p, uv)? > STRETCH_MOST)
+        .then(|| laid_flat(p, frame.uv(arm, c), frame.along_dir(arm, c)))
+}
+
 /// Pushes triangle `t` (indices into `m`) facing up (as the road strips:
 /// a negative cross product in (x, z)).
 pub(crate) fn push_up(m: &mut MeshArrays, t: [u32; 3]) {
@@ -1066,11 +1082,7 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
     // patch; everywhere else the wear follows each arm's own centre line
     // and fades out where the roads come together (spec 4.6 *Wear on
     // junction surfaces*, `ocw_world::junction::wear`).
-    let painted = code.centre != ocw_world::road_dress::CentreLine::None
-        || code.edge_lines
-        || code.lane_lines
-        || code.cycle != [CycleLane::None; 2];
-    if p.through.is_some() && painted {
+    if p.through.is_some() && code.painted() {
         for (lines, extra) in [on, off] {
             for (q, uv) in p.vertices.iter().zip(&uvs) {
                 vertex(
@@ -1106,6 +1118,18 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
             let arm = frame.nearest(c);
             let open_copy = reaches_open(t);
             let (lines, extra) = if open_copy { off } else { on };
+            let at = t.map(|i| v3(p.vertices[i as usize]) + lift);
+            if let Some(uv) = laid_anew(&frame, arm, c, t.map(xz), at) {
+                let from = m.positions.len() as u32;
+                for k in 0..3 {
+                    let w = frame.weight_in(arm, xz(t[k])) as f32;
+                    let fade = crate::road_mesh::WEAR_FADE_CODE * (1.0 - w);
+                    let code = code_b(layer, Kind::Surface, extra) - fade;
+                    vertex(m, at[k], far, half, uv[k], [code, lines as f32]);
+                }
+                m.indices.extend([from, from + 1, from + 2]);
+                continue;
+            }
             let tri = t.map(|i| {
                 *made.entry((i, open_copy, arm)).or_insert_with(|| {
                     let uv = frame.uv(arm, xz(i));

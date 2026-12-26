@@ -27,8 +27,8 @@ use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode,
 use ocw_world::{RoadDress, RoadSurface};
 
 use crate::junction_mesh::{
-    ArmLook, HATCH_CODE, ISLAND_LINE_M, MINI_DISC_CODE, TERRAIN_UNDER_M, TerrainGrid, push_up,
-    vertex,
+    ArmLook, HATCH_CODE, ISLAND_LINE_M, MINI_DISC_CODE, TERRAIN_UNDER_M, TerrainGrid, laid_anew,
+    push_up, vertex,
 };
 use crate::package::MeshArrays;
 use crate::road_mesh::{
@@ -427,13 +427,29 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
         k
     };
     for t in &d.surface.triangles {
-        let arm = (!frame.is_empty()).then(|| {
-            let c = t
-                .iter()
-                .map(|&i| xz(i))
-                .fold([0.0; 2], |a, q| [a[0] + q[0] / 3.0, a[1] + q[1] / 3.0]);
-            frame.nearest(c)
-        });
+        let c = t
+            .iter()
+            .map(|&i| xz(i))
+            .fold([0.0; 2], |a, q| [a[0] + q[0] / 3.0, a[1] + q[1] / 3.0]);
+        let arm = (!frame.is_empty()).then(|| frame.nearest(c));
+        // Stretched there: laid down in the triangle's own plane (spec 4.6
+        // *Texture in bends*).
+        if let Some(a) = arm {
+            let p = t.map(|i| {
+                let v = d.surface.vertices[i as usize];
+                Vec3::new(v[0] as f32, v[1] as f32 + lift, v[2] as f32)
+            });
+            if let Some(uv) = laid_anew(&frame, a, c, t.map(xz), p) {
+                let from = m.positions.len() as u32;
+                for k in 0..3 {
+                    let w = frame.weight_in(a, xz(t[k])) as f32;
+                    let fade = crate::road_mesh::WEAR_FADE_CODE * (1.0 - w);
+                    vertex(m, p[k], far, half, uv[k], [b[0] - fade, b[1]]);
+                }
+                push_up(m, [from, from + 1, from + 2]);
+                continue;
+            }
+        }
         let tri = t.map(|i| push(m, i, arm));
         push_up(m, tri);
     }
