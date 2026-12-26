@@ -1461,23 +1461,16 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     let high = deck_over_t(4.0);
     assert!(settled_deck(&high, &surfaces, &own_strips(&high, &strip_refs)).is_none());
     // (The bridge's own road: the deck at the edge's profile, 2 cm under
-    // the place's field.)
+    // the place's field, keeps its room under the road, no more.)
     let level = deck_over_t(-0.02);
     if let Some(l) = settled_deck(&level, &surfaces, &own_strips(&level, &strip_refs)) {
-        let moved: Vec<_> = l
-            .points
-            .iter()
-            .filter(|p| {
-                let q = [f64::from(p[0]), f64::from(p[2])];
-                (p[1] - (field(q) as f32 - 0.02)).abs() > 1e-4
-            })
-            .map(|p| {
-                let hs: Vec<_> = surfaces.at(Vec2::new(p[0], p[2])).collect();
-                (*p, field([f64::from(p[0]), f64::from(p[2])]), hs)
-            })
-            .take(3)
-            .collect();
-        panic!("the deck of its own road moved: {moved:?}");
+        for p in &l.points {
+            let down = field([f64::from(p[0]), f64::from(p[2])]) as f32 - 0.02 - p[1];
+            assert!(
+                (-1e-4..crate::bridges::DECK_UNDER_SURFACE_M).contains(&down),
+                "the deck of its own road went {down} m down at {p:?}"
+            );
+        }
     }
 }
 

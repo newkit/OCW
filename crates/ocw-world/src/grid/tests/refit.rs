@@ -150,7 +150,7 @@ fn places_on_a_cut_road_lie_where_the_whole_road_had_them() {
     let pkg = with_places();
     check(
         pkg.graph.as_deref().unwrap(),
-        { pkg.junctions.as_ref().unwrap().index.as_deref().unwrap() },
+        pkg.junctions.as_ref().unwrap().index.as_deref().unwrap(),
         true,
     );
     let (zone, files) = grid_files(&pkg).unwrap();
