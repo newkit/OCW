@@ -693,6 +693,16 @@ fn update_proxy(
     }
     state.at = Some((at, map.generation, radius));
     let tris = proxy_quads(grid, lines, at, radius, towards);
+    // Never a new mesh in place on the casting entity (see
+    // [`PROXY_OVERLAP_FRAMES`]): a new entity, the old one retires.
+    if let Some(old) = state.entity.take() {
+        state.retiring.push((old, PROXY_OVERLAP_FRAMES));
+    }
+    // No ridge shades the ride here: nothing to cast, no empty mesh (one
+    // was made, uploaded and warned about every tenth of the reach).
+    if tris.is_empty() {
+        return;
+    }
     let mut mesh = Mesh::new(
         bevy::mesh::PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -710,11 +720,6 @@ fn update_proxy(
             })
         })
         .clone();
-    // Never a new mesh in place on the casting entity (see
-    // [`PROXY_OVERLAP_FRAMES`]): a new entity, the old one retires.
-    if let Some(old) = state.entity.take() {
-        state.retiring.push((old, PROXY_OVERLAP_FRAMES));
-    }
     state.entity = Some(
         commands
             .spawn((
@@ -1075,6 +1080,31 @@ mod tests {
             .grid_built((2, 3), None);
         app.update();
         assert!(proxies(&mut app).is_empty());
+    }
+
+    /// Regression (a Quest 3's page log, 2026-12-26: "Mesh … contains no
+    /// vertices" every 1.6 s): riding where no mountain shades the ride,
+    /// an empty proxy mesh was made and uploaded every tenth of the
+    /// shadows' reach. Nothing to cast: no mesh; back in the shade the
+    /// casters come.
+    #[test]
+    fn a_ride_in_the_sun_makes_no_empty_proxy_meshes() {
+        let mut app = proxy_app();
+        let ride = |app: &mut App, x: f32| {
+            for i in 0..60 {
+                *app.world_mut()
+                    .query_filtered::<&mut GlobalTransform, With<crate::camera::FollowCamera>>()
+                    .single_mut(app.world_mut())
+                    .unwrap() = GlobalTransform::from_xyz(x, 2.0, 400.0 + 5.0 * i as f32);
+                app.update();
+                for (_, m) in app.world().resource::<Assets<Mesh>>().iter() {
+                    assert!(m.count_vertices() > 0, "an empty mesh");
+                }
+            }
+            proxies(app).len()
+        };
+        assert_eq!(ride(&mut app, 5600.0), 0, "the sunny side");
+        assert!(ride(&mut app, 4000.0) > 0, "the shaded side");
     }
 
     /// The casters while they are rebuilt as the camera moves (with the

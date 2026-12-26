@@ -411,6 +411,9 @@ pub struct GroundExtension {
     /// Two per piece, see [`TunnelCut`].
     #[uniform(100)]
     pub cut_pieces: [Vec4; 2 * MAX_CUT_PIECES],
+    /// Two per piece, see [`TunnelCut`].
+    #[uniform(100)]
+    pub cut_corners: [Vec4; 2 * MAX_CUT_PIECES],
     #[uniform(101)]
     pub look: TerrainLook,
     #[texture(102)]
@@ -442,6 +445,7 @@ impl GroundExtension {
         Self {
             cut_shape: cut.shape,
             cut_pieces: cut.pieces,
+            cut_corners: cut.corners,
             look: TerrainLook::default(),
             splat_a: None,
             splat_b: None,
@@ -457,12 +461,14 @@ impl GroundExtension {
         TunnelCut {
             shape: self.cut_shape,
             pieces: self.cut_pieces,
+            corners: self.cut_corners,
         }
     }
 
     pub fn set_cut(&mut self, cut: &TunnelCut) {
         self.cut_shape = cut.shape;
         self.cut_pieces = cut.pieces;
+        self.cut_corners = cut.corners;
     }
 }
 

@@ -320,7 +320,7 @@ fn report(
 /// under roads), as the shader takes them: the pieces nearest the place.
 struct Cuts<'a> {
     pkg: &'a WorldPackage,
-    tunnels: Vec<crate::passages::Structure>,
+    tunnels: Vec<crate::tunnel::PackageTunnel>,
     openings: Vec<CutPiece>,
     at: HashMap<(i32, i32), TunnelCut>,
 }
@@ -335,7 +335,9 @@ impl Cuts<'_> {
         let cut = self.at.entry(c).or_insert_with(|| {
             let mid = [f64::from(c.0) * 10.0 + 5.0, f64::from(c.1) * 10.0 + 5.0];
             let tunnels = structure_cut_pieces(
-                tunnels.iter().map(|(a, b)| (&a[..], &b[..])),
+                tunnels
+                    .iter()
+                    .map(|t| (&t.samples[..], &t.sections[..], &t.mouths[..])),
                 &|x, z| pkg.surface_height(x, z),
                 mid,
             );
@@ -397,8 +399,8 @@ fn in_tunnel(near: &Near<'_>, g: &RoadGraph, who: Who) -> bool {
 
 /// The insides of the tunnels' roofed stretches near a tile.
 struct Tubes<'a> {
-    /// The edge, its axis and sections.
-    tubes: Vec<(u32, &'a crate::passages::Structure)>,
+    /// The edge and its tunnel.
+    tubes: Vec<(u32, &'a crate::tunnel::PackageTunnel)>,
     /// The axis pieces (tube, piece) per cell of [`TUBE_CELL_M`].
     cells: HashMap<(i32, i32), Vec<(usize, usize)>>,
 }
@@ -409,11 +411,11 @@ const TUBE_CELL_M: f64 = 8.0;
 const TUBE_REACH_M: f64 = 6.0;
 
 impl<'a> Tubes<'a> {
-    fn new(tubes: Vec<(u32, &'a crate::passages::Structure)>) -> Self {
+    fn new(tubes: Vec<(u32, &'a crate::tunnel::PackageTunnel)>) -> Self {
         let g = |v: f64| (v / TUBE_CELL_M).floor() as i32;
         let mut cells: HashMap<(i32, i32), Vec<(usize, usize)>> = HashMap::new();
-        for (ti, (_, (samples, _))) in tubes.iter().enumerate() {
-            for (k, w) in samples.windows(2).enumerate() {
+        for (ti, (_, t)) in tubes.iter().enumerate() {
+            for (k, w) in t.samples.windows(2).enumerate() {
                 let r = w[0].half + TUBE_REACH_M;
                 let lo = [0, 1].map(|i| g(w[0].p[i].min(w[1].p[i]) - r));
                 let hi = [0, 1].map(|i| g(w[0].p[i].max(w[1].p[i]) + r));
@@ -440,7 +442,8 @@ impl<'a> Tubes<'a> {
         use ocw_world::tunnels::{BOX_ROOF_M, GALLERY_ROOF_M, SectionKind, roof_height};
         let c = [foot[0], foot[2]].map(|v| (v / TUBE_CELL_M).floor() as i32);
         self.cells.get(&(c[0], c[1]))?.iter().find_map(|&(ti, k)| {
-            let (ei, (samples, secs)) = &self.tubes[ti];
+            let (ei, tunnel) = &self.tubes[ti];
+            let (samples, secs) = (&tunnel.samples, &tunnel.sections);
             let (a, b) = (&samples[k], &samples[k + 1]);
             let d = [b.p[0] - a.p[0], b.p[1] - a.p[1]];
             let len2 = d[0] * d[0] + d[1] * d[1];

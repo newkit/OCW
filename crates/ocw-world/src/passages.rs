@@ -272,6 +272,13 @@ fn runs_along(e: &Edge, tunnels: Option<&TunnelSections>, which: Stretches) -> V
         .collect()
 }
 
+/// The length of `d` (m). `hypot` guards against overflows no road has,
+/// and in the browser it is a slow software one: with the lanes of the
+/// field stands a quarter of a tile's building (2026-12-26).
+fn len(d: [f64; 2]) -> f64 {
+    (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
 impl LowerWays {
     /// The ways of `edges` of `g` with a point in the box `lo` – `hi`.
     /// `adj`: the edges at each vertex ([`RoadGraph::adjacency`]).
@@ -292,7 +299,7 @@ impl LowerWays {
             if e.points.len() < 2 || e.profile.is_empty() {
                 continue;
             }
-            let len = e.length_m();
+            let whole = e.length_m();
             let goes_on = [e.from, e.to].map(|v| {
                 adj.get(v.0 as usize)
                     .is_some_and(|l| l.iter().any(|&o| o != ei as usize))
@@ -301,7 +308,7 @@ impl LowerWays {
                 let mut s0 = 0.0;
                 for w in e.points.windows(2) {
                     let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
-                    let l = d[0].hypot(d[1]);
+                    let l = len(d);
                     let (t0, t1) = ((from - s0).max(0.0), (to - s0).min(l));
                     let near = (0..2)
                         .all(|k| w[0][k].min(w[1][k]) <= hi[k] && w[0][k].max(w[1][k]) >= lo[k]);
@@ -325,7 +332,7 @@ impl LowerWays {
                                 headroom: headroom_m(e.class),
                                 on: [
                                     s0 + q0 > 1e-3 || goes_on[0],
-                                    s0 + q1 < len - 1e-3 || goes_on[1],
+                                    s0 + q1 < whole - 1e-3 || goes_on[1],
                                 ],
                                 roofed,
                             });
@@ -359,21 +366,29 @@ impl LowerWays {
         let r = e.width_m / 2.0;
         let mut s = 0.0;
         e.points.windows(2).any(|w| {
-            let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            let l = len([w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+            let from = s;
+            s += l;
+            // The highest piece in the cells the segment runs through: none
+            // for most segments, whose heights nobody needs then.
+            let mut top = f64::NEG_INFINITY;
+            for x in cell(w[0][0].min(w[1][0]) - r)..=cell(w[0][0].max(w[1][0]) + r) {
+                for z in cell(w[0][1].min(w[1][1]) - r)..=cell(w[0][1].max(w[1][1]) + r) {
+                    for &i in self.cells.get(&(x, z)).into_iter().flatten() {
+                        let p = &self.pieces[i as usize];
+                        top = top.max(p.a[1]).max(p.b[1]);
+                    }
+                }
+            }
+            if top == f64::NEG_INFINITY {
+                return false;
+            }
             // The lowest road height along the segment.
             let n = (l / crate::graph::PROFILE_STEP_M).ceil() as usize + 1;
             let low = (0..=n)
-                .filter_map(|k| e.height_at(s + l * k as f64 / n as f64))
+                .filter_map(|k| e.height_at(from + l * k as f64 / n as f64))
                 .fold(f64::INFINITY, f64::min);
-            s += l;
-            (cell(w[0][0].min(w[1][0]) - r)..=cell(w[0][0].max(w[1][0]) + r)).any(|x| {
-                (cell(w[0][1].min(w[1][1]) - r)..=cell(w[0][1].max(w[1][1]) + r)).any(|z| {
-                    self.cells.get(&(x, z)).into_iter().flatten().any(|&i| {
-                        let p = &self.pieces[i as usize];
-                        p.a[1].max(p.b[1]) >= low + MIN_GAP_M
-                    })
-                })
-            })
+            top >= low + MIN_GAP_M
         })
     }
 
@@ -387,14 +402,14 @@ impl LowerWays {
             .filter_map(move |&i| {
                 let w = &self.pieces[i as usize];
                 let d = [w.b[0] - w.a[0], w.b[2] - w.a[2]];
-                let l = d[0].hypot(d[1]);
+                let l = len(d);
                 let q = [p[0] - w.a[0], p[1] - w.a[2]];
                 let s = (q[0] * d[0] + q[1] * d[1]) / l;
                 if (s < 0.0 && !w.on[0]) || (s > l && !w.on[1]) {
                     return None;
                 }
                 let t = (s / l).clamp(0.0, 1.0);
-                let lat = (q[0] - d[0] * t).hypot(q[1] - d[1] * t);
+                let lat = len([q[0] - d[0] * t, q[1] - d[1] * t]);
                 (lat <= w.half + side).then(|| (w, w.a[1] + (w.b[1] - w.a[1]) * t, lat))
             })
     }

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 use js_sys::{Promise, Reflect, Uint8Array};
 use ocw_worldstore::stream::driver::{StreamDriver, StreamShared};
+use ocw_worldstore::stream::later::LaterStore;
 use ocw_worldstore::stream::progress::Stage;
 use ocw_worldstore::stream::{ChunkStore, HttpResponse, RangeFetch};
 use wasm_bindgen::{JsCast, JsValue};
@@ -742,6 +743,12 @@ async fn drive(
     } else {
         None
     };
+    // Written between the tiles: nothing waits for the device's store.
+    let limit = match config.keep {
+        Some(_) => PHONE_WAITING_BYTES,
+        None => WAITING_BYTES,
+    };
+    let store = store.map(|s| Arc::new(LaterStore::new(s, limit)));
     let (quota, persisted) = storage_estimate(store.is_some()).await;
     {
         let mut s = shared.lock().expect("not poisoned");
@@ -820,9 +827,10 @@ async fn drive(
             }
         );
         if lean.is_some() {
-            wasm_bindgen_futures::spawn_local(fetch_blocks(shared.clone(), use_cache));
+            wasm_bindgen_futures::spawn_local(fetch_blocks(shared.clone(), store.clone()));
         }
         let base = g.base.clone();
+        let later = store.clone();
         let d = StreamDriver::new(g.fetch(BrowserFetch), store, config, Box::new(now_ms))
             .with_known_base(
                 base.manifest.clone(),
@@ -838,24 +846,28 @@ async fn drive(
             s.lean_zone = lean.as_ref().map(|(z, _)| Arc::new(z.clone()));
             s.lean = lean;
         }
-        run(d, shared).await;
+        run(d, shared, later).await;
         return;
     }
+    let later = store.clone();
     let d = StreamDriver::new(BrowserFetch, store, config, Box::new(now_ms));
-    run(d, shared).await;
+    run(d, shared, later).await;
 }
+
+/// The device's store, written between the tiles.
+type Later = Arc<LaterStore<OpfsStore>>;
+
+/// The most bytes that wait to be written (a phone's memory: a few
+/// tiles); a write beyond it writes the oldest first.
+const WAITING_BYTES: u64 = 32 << 20;
+const PHONE_WAITING_BYTES: u64 = 2 << 20;
 
 /// A lean grid ride's next graph blocks (spec 4.7.4 *The browser's lean
 /// grid ride*): those the app asks for (`StreamShared::block_requests`,
 /// `world::grow_lean`) are fetched one at a time – from the device's
 /// store, else over the network, checked against their SHA-256 in the
 /// signed block manifest – and handed back (`blocks_arrived`).
-async fn fetch_blocks(shared: Arc<Mutex<StreamShared>>, use_cache: bool) {
-    let store = if use_cache {
-        OpfsStore::open().await.ok()
-    } else {
-        None
-    };
+async fn fetch_blocks(shared: Arc<Mutex<StreamShared>>, store: Option<Later>) {
     loop {
         let next = {
             let mut s = shared.lock().expect("not poisoned");
@@ -896,10 +908,22 @@ async fn fetch_blocks(shared: Arc<Mutex<StreamShared>>, use_cache: bool) {
 async fn run<F: RangeFetch, S: ChunkStore>(
     mut d: StreamDriver<F, S>,
     shared: Arc<Mutex<StreamShared>>,
+    later: Option<Later>,
 ) {
     let mut idle = 0u32;
     loop {
-        if d.step(&shared).await {
+        let busy = d.step(&shared).await;
+        if busy {
+            idle = 0;
+            continue;
+        }
+        // One by one while the ride asks for no tile.
+        if let Some(l) = &later
+            && l.flush_one().await
+        {
+            if let Some(e) = l.take_error() {
+                warn!("world: a file was not kept on this device: {e}");
+            }
             idle = 0;
             continue;
         }

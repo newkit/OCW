@@ -140,3 +140,53 @@ fn the_cells_are_bounded() {
         cache.wood_bytes()
     );
 }
+
+/// A rider through a tunnel under a wood (2026-12-24): the trunks `OBST`
+/// stores on the hill over it, and one an older world builder stored in the
+/// tube itself, are not in the rider's way; on the hill they are.
+#[test]
+fn a_rider_in_a_tunnel_passes_under_the_trees_on_the_hill() {
+    use ocw_world::obstacles::PointObstacle;
+    use ocw_world::tunnels::fixture::{LEVEL, Shape as Hill, world};
+    let mut pkg = world(&Hill::default());
+    let mut o = Obstacles::new(1000.0);
+    let points = (0..20)
+        .map(|k| PointObstacle {
+            kind: ObstacleKind::PlantedTree,
+            flags: 0,
+            pos: [405.0 + 10.0 * k as f32, 501.0],
+            angle: 0.0,
+            width_m: 0.6,
+            height_m: 18.0,
+        })
+        .collect();
+    o.tiles.insert(
+        KEY,
+        TileObstacles {
+            points,
+            ..Default::default()
+        },
+    );
+    pkg.obstacles = Some(o);
+    let mut cache = WorldCache::new(WorldObstacles::from_package(&pkg).map(Arc::new));
+    let mut scratch = Vec::new();
+    let mut hits = |y: f64| {
+        (0..400)
+            .filter(|k| {
+                let mut b = Body::on_path(
+                    RiderId(1),
+                    402.0 + 0.5 * f64::from(*k),
+                    501.0,
+                    0.0,
+                    9.0,
+                    80.0,
+                );
+                b.manual = true;
+                let r = cache.resolve(&b, y, 1, Mode::Full, 1.5, false, &mut scratch);
+                r != Response::default()
+            })
+            .count()
+    };
+    assert_eq!(hits(LEVEL), 0, "in the tunnel");
+    assert!(hits(LEVEL + 30.0) > 20, "on the hill");
+}

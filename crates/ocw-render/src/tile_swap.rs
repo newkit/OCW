@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::close_plants::ClosePlants;
 use crate::ground::TerrainMaterial;
-use crate::ground_detail::{GroundDetailMaterials, GroundDetailSettings, LazyGround};
+use crate::ground_detail::{GroundChunks, GroundDetailMaterials, GroundDetailSettings, LazyGround};
 use crate::package::{MemoryHeadroom, TileStreamer};
 use crate::vegetation::{FAR_HEADROOM_BYTES, LazyPlants, LazyStep};
 
@@ -93,6 +93,7 @@ pub(crate) fn finish_swaps(
     children: Query<&Children>,
     plants: Query<(&GlobalTransform, &LazyPlants, Has<Mesh3d>)>,
     ground: Query<(&GlobalTransform, &LazyGround)>,
+    far_ground: Query<(&GlobalTransform, &GroundChunks)>,
     close: Option<Res<ClosePlants>>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     (settings, ground_materials): (
@@ -120,6 +121,9 @@ pub(crate) fn finish_swaps(
         }
         if let Ok((g, lazy)) = ground.get(e) {
             return lazy.built.is_none() && nearest(&eyes, g.translation()) < ground_m;
+        }
+        if let Ok((g, list)) = far_ground.get(e) {
+            return list.any_within(g, &eyes, ground_m);
         }
         false
     };

@@ -75,6 +75,8 @@ pub mod photographer;
 pub mod place_mesh;
 pub mod platform;
 // The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod portal_rules;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
@@ -115,6 +117,7 @@ pub mod traffic;
 pub mod tunnel;
 pub mod tunnel_cut;
 pub mod tunnel_mesh;
+pub mod turns;
 pub mod ufo;
 pub mod unicorn;
 pub mod vegetation;
