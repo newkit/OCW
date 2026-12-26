@@ -73,10 +73,11 @@ use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clear;
-pub mod overlap;
 pub mod sliver;
-pub use overlap::overlaps;
 pub use sliver::{SLIVER_M, slivers};
+
+pub mod overlap;
+pub use overlap::overlaps;
 
 /// Samples this far apart (m).
 pub const STEP_M: f32 = 0.25;
