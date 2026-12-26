@@ -19,6 +19,9 @@
 //   ocwGpuChoice.guardErrors(win, log)  WebGPU errors wgpu cannot take
 //                                       (GPUInternalError) made into ones
 //                                       it can, the failing pipeline named
+//   ocwGpuChoice.firstVertex(gl)        a WebGL 2 context's provoking vertex
+//                                       is the first (installed for every
+//                                       canvas of the page, below)
 //   ocwGpuChoice.simd(WebAssembly)      WebAssembly SIMD there? (Q10 (a):
 //                                       both builds use it; the page says
 //                                       "too old" without, TOO_OLD)
@@ -628,7 +631,49 @@
     return state;
   }
 
-  root.ocwGpuChoice = {adapterRule, guardErrors, describePipeline, FORCED_PARAM, facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
+  // The first vertex of a triangle provokes (spec 14 Phase 10, 10G *The
+  // index copies*). WebGL's default is the last one, Metal only knows the
+  // first – so for every draw whose shader has a `flat` input (each of
+  // Bevy's meshes: `instance_index`) ANGLE in WebKit rewrites the indices
+  // into a buffer of its own, as big as the draw's offset in the index
+  // buffer plus its indices. All meshes share one index buffer of 3 – 5
+  // MB, so that was one more of these per draw: 200 of them, 1.2 GB in
+  // WebKit's GPU process, which none of our counters saw and which iOS
+  // counts for the page (the iPhone that closed the ride after 292 s,
+  // 2026-12-26). Our `flat` values are the same at all three corners, so
+  // the picture does not change. In every WebKit since Safari 16.4; a
+  // browser without the extension keeps the default.
+  function firstVertex(gl) {
+    try {
+      const e = gl && gl.getExtension("WEBGL_provoking_vertex");
+      if (!e) return false;
+      e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Every WebGL 2 context a canvas of this page makes gets it, before the
+  // app draws with it (wgpu makes the ride's inside the module).
+  function installFirstVertex(win) {
+    const proto = win.HTMLCanvasElement && win.HTMLCanvasElement.prototype;
+    if (!proto || !proto.getContext) return;
+    const get = proto.getContext, seen = new WeakSet();
+    proto.getContext = function (type) {
+      const gl = get.apply(this, arguments);
+      if (gl && type === "webgl2" && !seen.has(gl)) {
+        seen.add(gl);
+        const first = firstVertex(gl);
+        if (this.id) console.log("webgl 2: " + (first ? "the first vertex provokes (no index copies)"
+                                                      : "no WEBGL_provoking_vertex here"));
+      }
+      return gl;
+    };
+  }
+  installFirstVertex(root);
+
+  root.ocwGpuChoice = {firstVertex, installFirstVertex, adapterRule, guardErrors, describePipeline, FORCED_PARAM, facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
     mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, lastRideDied, rideStarted, rideClosed, saverUrl, RIDE_KEY,
     pixelRatioCap, nextMemoryStep, memoryStepNote, MEMORY_STEPS, simd, SIMD_TEST, TOO_OLD};
 })(typeof window !== "undefined" ? window : globalThis);

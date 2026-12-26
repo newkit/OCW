@@ -16,6 +16,15 @@
 // iOS makes after it killed the page), so the next load shows the previous
 // page load's log.
 //
+// What the log costs (spec 14 Phase 10, 10G *The log's own cost*; the
+// iPhone whose page died 292 s into a ride, 2026-12-26: the whole log,
+// 370,000 characters by then, was written again every 1.5 s): it is stored
+// in pieces of about PIECE_MAX characters. A save writes only the piece
+// that grows, the full ones stay as they are; past STORE_MAX the oldest
+// pieces go – never the first one (the browser, the build, the options) –
+// and of those that go the errors and warnings stay (KEPT_MAX). The next
+// load takes the pieces where they lie, nothing is copied.
+//
 // The early log (spec 14 Phase 10, 10G *Bisecting a phone's crash*; the
 // iPhone that lost the page 2 s into the first frames, 2026-11-27): for
 // the first EARLY_MS every line is written to sessionStorage at once
@@ -26,6 +35,11 @@
 // second passed, and each sample goes to its own small key (KEY_PULSE): the
 // next load says when the page last showed a sign of life. The app's
 // pipeline compiles (name, ms) come as its own lines.
+//
+// The signs of life go on through the ride (BEAT_MS): the time, the wasm
+// memory, the renderer's GPU memory and the frames a second of the last
+// two minutes in the same small key, so the load after a death shows how
+// the ride ran up to it.
 //
 // The world load's stages (10G: the iPhone that closed the page while a
 // world's base was decoded, 2026-11-27): every "world load: …" line of the
@@ -75,11 +89,18 @@
   if (window.ocwLog) return;
   var LIMIT = 2000;
   var LINE_MAX = 4000;
-  // Each page load's stored log stays below this many characters (the
-  // page's own sessionStorage keys need room too).
-  var STORE_MAX = 700000;
+  // Each page load's stored log stays below this many characters, in
+  // pieces of about PIECE_MAX (a save writes one of them), with at most
+  // KEPT_MAX characters of the errors and warnings of the pieces dropped.
+  var STORE_MAX = 150000;
+  var PIECE_MAX = 4000;
+  var KEPT_MAX = 12000;
   var KEY_RUN = "ocw.log.run";
   var KEY_PREV = "ocw.log.prev";
+  // A piece: KEY_PIECE + the load's id + "." + its number; the lines
+  // between RS.
+  var KEY_PIECE = "ocw.log.p.";
+  var RS = "\u001e";
   var KEY_SHOW = "ocw.log.show";
   var KEY_SIZE = "ocw.log.size";
   var KEY_PULSE = "ocw.log.pulse";
@@ -89,11 +110,15 @@
   var stages = [];
   var EARLY_MS = 15000;
   var FRAMES_LOGGED = 30;
+  var BEAT_MS = 5000;
+  var BEATS = 24;
   var t0 = (window.performance && performance.timeOrigin) || Date.now();
   var now = function () { return window.performance && performance.now ? performance.now() : Date.now() - t0; };
   var started = new Date(t0).toISOString();
   var lines = [];
   var dropped = 0;
+  // The lines not in a piece yet (at most the buffer's: no storage).
+  var unsaved = [];
   var listeners = [];
   var storage = (function () { try { return window.sessionStorage; } catch (e) { return null; } })();
   var sget = function (k) { try { return storage ? storage.getItem(k) : null; } catch (e) { return null; } };
@@ -181,11 +206,13 @@
       if (/has an unresolved import/.test(text)) text += " [not yet loaded – tried again later, see the pipeline lines]";
     }
     if (text.length > LINE_MAX) text = text.slice(0, LINE_MAX) + " … (" + text.length + " characters)";
-    var line = stamp(now()) + " " + lv + " " + scrub(text);
+    var line = (stamp(now()) + " " + lv + " " + scrub(text)).split(RS).join(" ");
     lines.push(line);
+    unsaved.push(line);
     if (lines.length > LIMIT + 200) {
       dropped += lines.length - LIMIT;
       lines.splice(0, lines.length - LIMIT);
+      if (unsaved.length > LIMIT) unsaved.splice(0, unsaved.length - LIMIT);
     }
     // A world load's stage: at once in its own small key (the page may be
     // killed in the next step of the load).
@@ -299,11 +326,34 @@
   }
   var pulseTimer = 0;
   // The last sign of life: one small key, written with every early line
-  // and sample (cheap: a few dozen bytes).
+  // and sample and every BEAT_MS of the ride (a few hundred bytes): the
+  // time, the memory, the frames, the frames a second since the beat
+  // before, and the last BEATS of them ([s, frames a second, wasm MB,
+  // renderer's GPU MB]).
+  var beats = [], beatAt = 0, beatFrames = 0, fps = null;
   function pulse() {
     if (!storage) return;
     sset(KEY_PULSE, JSON.stringify({started: started, t: Math.round(now()), wasm: wasmBytes(), js: jsHeap(),
-      gpu: gpuBytes(), frames: window.ocwFrames || 0, last: lines.length ? lines[lines.length - 1].slice(0, 200) : ""}));
+      gpu: gpuBytes(), frames: window.ocwFrames || 0, fps: fps, beats: beats,
+      last: lines.length ? lines[lines.length - 1].slice(0, 200) : ""}));
+  }
+  function beat() {
+    // Not on the start page: nothing runs there.
+    if (!wasmBytes()) return;
+    var t = now(), f = window.ocwFrames || 0;
+    // Hidden, the browser draws no frames: no rate.
+    fps = document.hidden || t <= beatAt ? null : Math.round((f - beatFrames) / (t - beatAt) * 10000) / 10;
+    beatAt = t;
+    beatFrames = f;
+    beats.push([Math.round(t / 1000), fps, Math.round(wasmBytes() / 1048576), Math.round(gpuBytes() / 1048576)]);
+    if (beats.length > BEATS) beats.shift();
+    pulse();
+  }
+  setInterval(beat, BEAT_MS);
+  function beatsText(list) {
+    return "signs of life (time: frames a second, wasm / renderer's GPU MB): " + list.map(function (b) {
+      return "+" + b[0] + " s: " + (b[1] === null ? "hidden" : b[1]) + ", " + b[2] + " / " + b[3];
+    }).join("; ");
   }
   var sampled = {t: -1e9, wasm: 0, js: 0, gpu: 0};
   function sample() {
@@ -335,55 +385,123 @@
   })();
 
   // sessionStorage: this load's lines (at most every 1.5 s, at once when
-  // the page is hidden or closed); the load before moves to KEY_PREV.
+  // the page is hidden or closed) in pieces under KEY_PIECE, and KEY_RUN
+  // {v, id, started, page, query, ended, dropped, pieces: [their numbers],
+  // kept: [errors and warnings of the dropped ones]}, written when a piece
+  // is full. The load before moves to KEY_PREV; its pieces stay.
+  var id = Math.round(t0).toString(36);
+  function readPieces(m) {
+    var out = [], n = 0;
+    var take = function (k) {
+      var raw = sget(KEY_PIECE + m.id + "." + k);
+      if (raw !== null) out = out.concat(raw.split(RS));
+      return raw !== null;
+    };
+    for (var i = 0; i < m.pieces.length; i++) {
+      take(m.pieces[i]);
+      n = m.pieces[i] + 1;
+      if (i === 0 && m.dropped) {
+        out.push("… " + m.dropped + " lines dropped here"
+          + (m.kept && m.kept.length ? "; their errors and warnings:" : ""));
+        out = out.concat(m.kept || []);
+      }
+    }
+    // The piece that grew when the page ended.
+    while (take(n)) n++;
+    return out;
+  }
   var previous = null;
   (function () {
     var raw = sget(KEY_RUN);
     if (raw) { sset(KEY_PREV, raw); sdel(KEY_RUN); } else raw = sget(KEY_PREV);
-    if (!raw) return;
+    var p = null;
+    try { p = JSON.parse(raw || "null"); } catch (e) { p = null; }
+    if (p && p.pieces) p.lines = readPieces(p);
+    // Pieces of older loads (and of a load before without its KEY_RUN).
     try {
-      var p = JSON.parse(raw);
-      if (p && p.lines && p.lines.length) previous = p;
-    } catch (e) { previous = null; }
+      var old = [];
+      for (var k = 0; storage && k < storage.length; k++) {
+        var name = storage.key(k);
+        if (name.indexOf(KEY_PIECE) === 0 && !(p && p.id && name.indexOf(KEY_PIECE + p.id + ".") === 0)) old.push(name);
+      }
+      old.forEach(sdel);
+    } catch (e) { /* none */ }
+    if (!p || !p.lines || !p.lines.length) return;
+    previous = p;
     // The world load's stages its saved lines missed (written after its
-    // last save), and the last one.
+    // last save), the last one, and its last sign of life: kept with it.
+    var more = false;
     try {
       var st = JSON.parse(sget(KEY_STAGES) || "null");
-      if (st && previous && st.started === previous.started && st.lines && st.lines.length) {
+      if (st && st.started === p.started && st.lines && st.lines.length) {
         var have = {};
-        for (var i = 0; i < previous.lines.length; i++) have[previous.lines[i]] = true;
-        var missed = st.lines.filter(function (l) { return !have[l]; });
-        if (missed.length) previous.lines = previous.lines.concat(missed);
-        previous.stage = st.lines[st.lines.length - 1];
-        sset(KEY_PREV, JSON.stringify(previous));
+        for (var i = 0; i < p.lines.length; i++) have[p.lines[i]] = true;
+        p.missed = st.lines.filter(function (l) { return !have[l]; });
+        p.stage = st.lines[st.lines.length - 1];
+        more = true;
       }
     } catch (e) { /* none */ }
-    // Its last sign of life (the early log's pulse), kept with it.
-    if (previous && !previous.pulse) {
-      try {
-        var q = JSON.parse(sget(KEY_PULSE) || "null");
-        if (q && q.started === previous.started) { previous.pulse = q; sset(KEY_PREV, JSON.stringify(previous)); }
-      } catch (e) { /* none */ }
+    try {
+      var q = JSON.parse(sget(KEY_PULSE) || "null");
+      if (!p.pulse && q && q.started === p.started) { p.pulse = q; more = true; }
+    } catch (e) { /* none */ }
+    if (p.missed && p.missed.length) p.lines = p.lines.concat(p.missed);
+    if (more) {
+      sset(KEY_PREV, JSON.stringify(p, function (k, v) { return k === "lines" && p.pieces ? undefined : v; }));
     }
   })();
   var saveTimer = 0, ended = "";
+  // The full pieces {n, lines, chars, kept: [errors and warnings]}, the
+  // growing one, and what was dropped.
+  var full = [], piece = {n: 0, lines: [], chars: 0}, storedChars = 0, storeDropped = 0, kept = [], keptChars = 0;
   function dirty() {
     if (!saveTimer && storage) saveTimer = setTimeout(function () { saveTimer = 0; save(); }, 1500);
   }
+  function saveRun() {
+    return sset(KEY_RUN, JSON.stringify({v: 2, id: id, started: started, page: location.pathname, query: query(),
+      ended: ended, dropped: storeDropped, pieces: full.map(function (p) { return p.n; }).concat([piece.n]), kept: kept}));
+  }
+  // The oldest full piece but the first goes; its errors and warnings stay.
+  function dropPiece() {
+    if (full.length < 2) return false;
+    var p = full.splice(1, 1)[0];
+    sdel(KEY_PIECE + id + "." + p.n);
+    storedChars -= p.chars;
+    storeDropped += p.count;
+    p.kept.forEach(function (l) { kept.push(l); keptChars += l.length; });
+    while (keptChars > KEPT_MAX) keptChars -= kept.shift().length;
+    return true;
+  }
+  function writePiece() {
+    var text = piece.lines.join(RS);
+    while (!sset(KEY_PIECE + id + "." + piece.n, text)) {
+      // No room (another page's keys): with less of the older log.
+      if (!dropPiece()) return;
+    }
+  }
   function save(end) {
     if (!storage) return;
-    if (end) ended = end;
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
-    var keep = lines;
-    var chars = 0, from = keep.length;
-    while (from > 0 && chars + keep[from - 1].length < STORE_MAX) { from--; chars += keep[from].length + 4; }
-    keep = keep.slice(from);
-    for (var tries = 0; tries < 3; tries++) {
-      var rec = JSON.stringify({v: 1, started: started, page: location.pathname, query: query(),
-        ended: ended, dropped: dropped + (lines.length - keep.length), lines: keep});
-      if (sset(KEY_RUN, rec)) return;
-      keep = keep.slice(Math.floor(keep.length / 2));
+    var run = !full.length && !piece.lines.length;
+    if (end) { ended = end; run = true; }
+    var add = unsaved;
+    unsaved = [];
+    for (var i = 0; i < add.length; i++) {
+      if (piece.lines.length && piece.chars + add[i].length > PIECE_MAX) {
+        writePiece();
+        full.push({n: piece.n, chars: piece.chars, count: piece.lines.length, kept: piece.lines.filter(function (l) {
+          return /^\+\s*[\d.]+ [EW!] /.test(l);
+        }).map(function (l) { return l.slice(0, 600); })});
+        piece = {n: piece.n + 1, lines: [], chars: 0};
+        run = true;
+      }
+      piece.lines.push(add[i]);
+      piece.chars += add[i].length + 1;
+      storedChars += add[i].length + 1;
     }
+    while (storedChars > STORE_MAX && dropPiece()) run = true;
+    if (add.length) writePiece();
+    if (run) saveRun();
   }
 
   // The crash panel's breadcrumb (spec 4C *The crash panel*; the user's
@@ -553,18 +671,29 @@
   }
   function previousTitle() {
     return "--- the page load before: started " + previous.started + ", " + previous.lines.length + " lines"
-      + (previous.dropped ? " (" + previous.dropped + " older ones dropped)" : "") + ", "
+      + (previous.dropped ? " (" + previous.dropped + " in the middle dropped)" : "") + ", "
       + (previous.ended || "ended without pagehide – the browser closed or killed the page (memory?), or it crashed")
       + (previous.pulse ? "; last sign of life at +" + (previous.pulse.t / 1000).toFixed(1) + " s (wasm " + mb(previous.pulse.wasm)
         + (previous.pulse.js ? ", JS heap " + mb(previous.pulse.js) : "")
-        + (previous.pulse.gpu ? ", gpu renderer " + mb(previous.pulse.gpu) : "") + ", frames " + previous.pulse.frames + ")" : "")
+        + (previous.pulse.gpu ? ", gpu renderer " + mb(previous.pulse.gpu) : "") + ", frames " + previous.pulse.frames
+        + (typeof previous.pulse.fps === "number" ? ", " + previous.pulse.fps + " frames a second" : "") + ")" : "")
       + (previous.stage ? "; last world load stage: " + previous.stage.replace(/^.*?world load: /, "") : "") + " ---";
+  }
+  // The load before's signs of life, after its lines ("" without any).
+  function previousBeats() {
+    var b = previous && previous.pulse && previous.pulse.beats;
+    return b && b.length ? beatsText(b) : "";
   }
   function report() {
     return header().then(function (h) {
       var out = [h, ""];
-      if (previous) out.push(previousTitle(), previous.lines.join("\n"), "");
+      if (previous) {
+        out.push(previousTitle(), previous.lines.join("\n"));
+        if (previousBeats()) out.push(previousBeats());
+        out.push("");
+      }
       out.push("--- this page load (" + started + ") ---", lines.join("\n"));
+      if (beats.length) out.push(beatsText(beats));
       return out.join("\n") + "\n";
     });
   }
@@ -711,6 +840,7 @@
     if (previous) {
       frag.appendChild(el("div", "sec", previousTitle()));
       for (var i = 0; i < previous.lines.length; i++) frag.appendChild(lineEl(previous.lines[i], true));
+      if (previousBeats()) frag.appendChild(el("div", "P prev", previousBeats()));
     }
     frag.appendChild(el("div", "sec", "--- this page load (" + started + ") ---"));
     for (var j = 0; j < lines.length; j++) frag.appendChild(lineEl(lines[j], false));
@@ -918,12 +1048,22 @@
   }
   function clear() {
     lines = [];
+    unsaved = [];
     dropped = 0;
+    if (previous && previous.pieces) {
+      for (var i = previous.pieces[previous.pieces.length - 1] + 1; sget(KEY_PIECE + previous.id + "." + i) !== null; i++) previous.pieces.push(i);
+      previous.pieces.forEach(function (n) { sdel(KEY_PIECE + previous.id + "." + n); });
+    }
     previous = null;
     sdel(KEY_PREV);
+    full.concat([piece]).forEach(function (p) { sdel(KEY_PIECE + id + "." + p.n); });
+    full = [];
+    piece = {n: 0, lines: [], chars: 0};
+    kept = [];
+    storedChars = storeDropped = keptChars = 0;
     sdel(KEY_STAGES);
     stages = [];
-    save();
+    sdel(KEY_RUN);
     if (shown) render();
   }
   // "Show log" on an error or a stuck loading screen.

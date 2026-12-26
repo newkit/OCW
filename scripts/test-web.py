@@ -281,6 +281,10 @@ def streaming_line(text):
 
 def visit(cdp, url, a, base, lines, label, world, stats):
     """Loads `url`, rides, takes the screenshots; returns the visit's summary."""
+    # The app's reports every 2 s: a ride writes them seldom by itself
+    # (10G *The log's own cost*), and this measures with them.
+    if "reports=" not in url:
+        url += ("&" if "?" in url else "?") + "reports=1"
     for k in list(stats):
         stats[k] = 0
     seen = len(cdp.events)

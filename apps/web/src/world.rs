@@ -45,9 +45,6 @@ pub const PLAN_INTERVAL_S: f64 = 0.25;
 pub const PUBLISH_INTERVAL_S: f64 = 1.0;
 /// Seconds between two computations of the road ahead (as the desktop).
 pub const AHEAD_INTERVAL_S: f64 = 1.0;
-/// Seconds between the streaming lines in the log (the browser test reads
-/// them).
-pub const LOG_INTERVAL_S: f64 = 2.0;
 
 /// The base sections the browser neither fetches nor decodes: the road
 /// traffic's rules, signals, bus lines and car parks (`TRFC`; Tenerife 3
@@ -924,7 +921,6 @@ pub struct WorldStream {
     pub failed: BTreeSet<TileKey>,
     last_plan_s: f64,
     last_publish_s: f64,
-    last_log_s: f64,
     /// The loading screen's lines (shown by the page while loading).
     pub screen: Vec<String>,
     /// The trust dialog was opened for the driver's question.
@@ -1006,7 +1002,6 @@ impl WorldStream {
             failed: BTreeSet::new(),
             last_plan_s: f64::NEG_INFINITY,
             last_publish_s: f64::NEG_INFINITY,
-            last_log_s: 0.0,
             screen: Vec::new(),
             asked: false,
             road_feel: None,
@@ -1532,19 +1527,42 @@ pub fn stream_world(world: &mut World) {
             stage(&format!("riding {:.1} s", now - stream.started_s));
         }
     }
-    if stream.started && now - stream.last_log_s >= LOG_INTERVAL_S {
-        stream.last_log_s = now;
-        info!("{}", stream.status_line(crate::wasm_memory_bytes()));
-        info!("{}", ecs_line(world));
-        info!(
-            "{}",
-            crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
-        );
-        let draws = ocw_render::mesh_kind::draw_sums(world);
-        info!("{}", ocw_render::mesh_kind::draws_line(&draws, 24));
-        info!("{}", ocw_render::mesh_kind::entities_line(world, 16));
+    if stream.started {
+        report(world, &stream, now);
     }
     world.insert_resource(stream);
+}
+
+/// The streaming's lines in the page's log, when they are due
+/// (`crate::reports`: seldom, every 2 s when somebody asked).
+fn report(world: &mut World, stream: &WorldStream, now: f64) {
+    let Some(r) = stream.resident.as_ref() else {
+        return;
+    };
+    let g = crate::gpu_memory::GpuMemory::now();
+    let state = crate::reports::state(
+        r.loaded_total,
+        r.dropped_total,
+        crate::heap::live(),
+        g.slab_bytes.max(g.mesh_bytes) + g.image_bytes,
+    );
+    let mut reports = world.get_resource_or_init::<crate::reports::Reports>();
+    let Some(due) = reports.stream(now, state) else {
+        return;
+    };
+    let (kinds, groups) = (reports.groups(24), reports.groups(16));
+    info!("{}", stream.status_line(crate::wasm_memory_bytes()));
+    if due == crate::reports::Due::Line {
+        return;
+    }
+    info!("{}", ecs_line(world));
+    info!(
+        "{}",
+        crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
+    );
+    let draws = ocw_render::mesh_kind::draw_sums(world);
+    info!("{}", ocw_render::mesh_kind::draws_line(&draws, kinds));
+    info!("{}", ocw_render::mesh_kind::entities_line(world, groups));
 }
 
 /// The rider's place as the streaming saw it last (home metres;

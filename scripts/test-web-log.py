@@ -26,6 +26,11 @@ WebGL 2 – headless WebGPU is not a phone's). For each phone:
             shows as ended without pagehide, with its last line; a world
             load's stage line ("world load: …", 10G) is stored at once in
             its own key and the next load names it as the last stage;
+  death     a ride whose page dies after the early log (10G *The log's own
+            cost*): half a minute writes less than 100,000 characters into
+            the storage, never more than a piece at once, and the next load
+            has the last line, an early error and the last sign of life
+            (time, memory, frames a second);
   taps      without ?log=1 five taps on the version stamp (bottom right)
             open it;
   too-old   no WebAssembly SIMD: the "too old" screen offers Show log, and
@@ -394,6 +399,43 @@ def main():
         shot(pg, phone, "killed")
         ctx.close()
 
+    def death_case(browser, pw, phone):
+        """A ride whose page dies later than the early log: what the log
+        writes in half a minute, and what the next load knows of the end."""
+        ctx, pg = context(browser, pw, phone, """
+          window.__stored = {chars: 0, most: 0};
+          const set = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (k, v) {
+            if (String(k).startsWith("ocw.log.")) { const n = String(v).length; __stored.chars += n; __stored.most = Math.max(__stored.most, n); }
+            return set.call(this, k, v);
+          };""")
+        url = root + "?route=hills&bots=1&touch=on&gpu=webgl2&quality=low"
+        pg.goto(url)
+        wait_ride(pg, phone)
+        pg.evaluate("console.error('ocw-test: an early error')")
+        pg.wait_for_function("performance.now() > 17000", timeout=60000)
+        n0 = pg.evaluate("(() => { __stored.chars = __stored.most = 0; return window.ocwLog.lines().length; })()")
+        pg.wait_for_timeout(30000)
+        cost = pg.evaluate("Object.assign({lines: window.ocwLog.lines().length}, __stored)")
+        check(f"{phone} death: half a minute of the ride writes little into the storage (a few pieces, never the whole log)",
+              0 < cost["chars"] < 100000 and cost["most"] < 16000, cost)
+        check(f"{phone} death: the app reports seldom", cost["lines"] - n0 < 40, {"before": n0, "after": cost["lines"]})
+        end = pg.evaluate("""(() => { window.ocwLog.add('ocw-test: the last line before the death'); return performance.now(); })()""")
+        pg.wait_for_timeout(2500)
+        pg.evaluate("window.__noPagehide = true")
+        pg.goto(url)
+        pg.wait_for_function("() => window.ocwLog", timeout=30000)
+        st, text = state(pg), report(pg)
+        q = st.get("previous_pulse") or {}
+        check(f"{phone} death: the last sign of life is from the ride's end, with the time, the memory and the frame rate",
+              q.get("t", 0) > end - 6000 and q.get("wasm", 0) > 0 and (q.get("fps") or 0) > 0 and len(q.get("beats", [])) >= 6, q)
+        before = text.split("--- this page load")[0]
+        check(f"{phone} death: the report has the last line, the early error and the signs of life",
+              all(t in before for t in ("the last line before the death", "ocw-test: an early error", "frames a second)",
+                                        "signs of life (time:", "page log started")), before[-600:])
+        save_text(phone, "death", text)
+        ctx.close()
+
     def taps_case(browser, pw, phone):
         ctx, pg = context(browser, pw, phone)
         pg.goto(root + "?route=hills&bots=1&touch=on&gpu=webgl2&quality=low")
@@ -533,6 +575,7 @@ window.fetch = function (input, init) {
                     browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS]))
                 summary[phone] = browser.version
                 ride_case(browser, pw, phone)
+                death_case(browser, pw, phone)
                 taps_case(browser, pw, phone)
                 offer_case(browser, pw, phone, "too-old", NO_SIMD,
                            root + "?route=hills&bots=1", "no WebAssembly SIMD")

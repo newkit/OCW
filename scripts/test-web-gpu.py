@@ -315,6 +315,20 @@ LOGIC = r"""
   check("start page after a failure: ticked", sp.ticked && sp.query(false) === "&gpu=webgpu", JSON.stringify(sp));
   sp = G.startPage(F.chrome, null, false);
   check("start page without WebGPU: ticked, unticked adds nothing", sp.ticked && sp.query(false) === "", JSON.stringify(sp));
+  // The first vertex provokes (10G *The index copies*): set on every WebGL 2
+  // context a canvas makes, once, and nothing breaks without the extension.
+  const fakeGl = (ext) => ({set: [], getExtension(n) { return ext && n === "WEBGL_provoking_vertex"
+    ? {FIRST_VERTEX_CONVENTION_WEBGL: 0x8E4D, provokingVertexWEBGL: (m) => this.set.push(m)} : null; }});
+  const fakeWin = (gl) => { const w = {HTMLCanvasElement: class { getContext(t) { return t === "webgl2" ? gl : null; } }};
+    G.installFirstVertex(w); return new w.HTMLCanvasElement(); };
+  const g1 = fakeGl(true), c1 = fakeWin(g1), g2 = fakeGl(false), c2 = fakeWin(g2);
+  check("webgl 2: the first vertex provokes in a canvas's context, set once; without the extension the context as it is",
+        c1.getContext("webgl2") === g1 && c1.getContext("webgl2") === g1 && String(g1.set) === String([0x8E4D])
+        && c2.getContext("webgl2") === g2 && c1.getContext("2d") === null && !G.firstVertex(null)
+        && !G.firstVertex({getExtension() { throw new Error("lost"); }}), JSON.stringify([g1.set, g2.set]));
+  const real = document.createElement("canvas").getContext("webgl2");
+  check("webgl 2: this browser's own context has it", !real || !real.getSupportedExtensions().includes("WEBGL_provoking_vertex")
+        || real.getParameter(0x8E4F) === 0x8E4D, real ? String(real.getParameter(0x8E4F)) : "no WebGL 2");
   const px = (rgb, n) => { const a = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) a.set([...rgb, 255], i * 4); return a; };
   check("one colour is uniform", G.uniform(px([0, 0, 0], 64)) && G.uniform(px([16, 20, 26], 64)), "");
   const drawn = px([90, 140, 200], 64); drawn.set([40, 60, 30, 255], 40 * 4);

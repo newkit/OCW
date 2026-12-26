@@ -330,7 +330,7 @@ def main():
             version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
             os.makedirs(os.path.join(site_dir, "worlds", "grid"))
             os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
-            world_q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&"
+            world_q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&reports=1&"
         httpd = tw.web_serve().server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{httpd.server_address[1]}/?{world_q}{a.query}"
