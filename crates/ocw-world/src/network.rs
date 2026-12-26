@@ -290,8 +290,12 @@ pub struct RoadNetwork {
     /// Tenerife's 9,000 km of roads; a ride needs a few hundred edges).
     /// Shared: a grown network ([`Self::regrown`]) keeps what was made.
     geometry: Vec<std::sync::OnceLock<std::sync::Arc<EdgeGeometry>>>,
-    /// Per edge the stretches on a bigger way's ground ([`over`]).
-    over: Vec<std::sync::OnceLock<Vec<over::Stretch>>>,
+    /// Per edge the stretches on a bigger way's ground ([`over`]). Shared
+    /// like the geometry.
+    over: Vec<std::sync::OnceLock<std::sync::Arc<Vec<over::Stretch>>>>,
+    /// The tunnels' sections: where a tunnel road lies in the open or in a
+    /// gallery, it is drawn as road like any other.
+    tunnels: Option<std::sync::Arc<crate::tunnels::TunnelSections>>,
     by_id: HashMap<EdgeId, usize>,
     /// Default rule 4 on equal roads: right (right-hand traffic) or left.
     pub keep_left: bool,
@@ -475,6 +479,7 @@ impl RoadNetwork {
             adjacency,
             geometry,
             over,
+            tunnels: None,
             by_id,
             keep_left: false,
             package: String::new(),
@@ -518,8 +523,9 @@ impl RoadNetwork {
 
     /// [`Self::regrown`] on a network made before ([`Self::prepared`]).
     pub fn regrown_on(&self, mut n: Self, pkg: &crate::WorldPackage) -> Self {
-        // A road that stays keeps its dense geometry: nobody makes it again
-        // in the tick or frame after a block came.
+        // A road that stays keeps its dense geometry, and its stretches on
+        // bigger ways' ground if the roads round it stay ([`over`]): nobody
+        // makes them again in the tick or frame after a block came.
         for (e, g) in self.geometry.iter().enumerate() {
             if let Some(g) = g.get()
                 && n.graph.edges.get(e).is_some_and(|x| !x.is_tombstone())
@@ -527,6 +533,7 @@ impl RoadNetwork {
                 let _ = n.geometry[e].set(g.clone());
             }
         }
+        self.keep_over(&n);
         n.keep_left = self.keep_left;
         n.package = self.package.clone();
         n.obstacles = self.obstacles.clone();
@@ -871,7 +878,8 @@ impl RoadNetwork {
             .as_ref()
             .and_then(|j| j.wire.clone())
             .filter(|w| w.keys.len() == self.graph.vertices.len());
-        let n = self.with_junction_index(index);
+        let mut n = self.with_junction_index(index);
+        n.tunnels = pkg.look.tunnels.clone().map(std::sync::Arc::new);
         match wire {
             Some(w) => n.with_wire_numbering(Some(w)),
             None => n,

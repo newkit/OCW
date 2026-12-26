@@ -549,6 +549,9 @@ pub struct PackageSample {
     pub edge: Option<usize>,
     /// Terrain height under the sample less the sample's height (m).
     pub ground_dy: Option<f32>,
+    /// The ground was covered before the smaller ways were cut back at the
+    /// bigger ones ([`crate::one_surface`]): the cut opened the hole.
+    pub opened: bool,
 }
 
 impl PackageSample {
@@ -595,6 +598,9 @@ pub struct PackageHoles {
     pub folds: Vec<(TileKey, f32, [f32; 2], f32)>,
     /// The places of holes (spots), the largest first.
     pub places: Vec<HolePlace>,
+    /// The same of the holes the cut to one surface opened alone (R3:
+    /// neither two roads on one ground nor none).
+    pub opened: Vec<HolePlace>,
     /// The probed tiles with triangles of mixed vertex codes
     /// ([`mixed_code_triangles`], road and overlay meshes; the shader cuts
     /// them open): (tile, their number, their area (m²), the first one's
@@ -651,6 +657,11 @@ impl PackageHoles {
     /// The places above [`TOLERANCE_M2`]: the build's findings (I14).
     pub fn findings(&self) -> impl Iterator<Item = &HolePlace> {
         self.places.iter().filter(|p| p.area_m2 > TOLERANCE_M2)
+    }
+
+    /// The places above [`TOLERANCE_M2`] the cut to one surface opened.
+    pub fn opened_findings(&self) -> impl Iterator<Item = &HolePlace> {
+        self.opened.iter().filter(|p| p.area_m2 > TOLERANCE_M2)
     }
 
     /// Hole area of every place, small ones included (m²).
@@ -714,6 +725,8 @@ pub fn measure_package(
         f32,
         Option<([f32; 2], f32)>,
         Vec<([f32; 3], f32)>,
+        // The roads before the cut to one surface, made where a hole is.
+        std::sync::OnceLock<SurfaceIndex>,
     );
     let mesh = |k: &TileKey| -> (TileKey, Meshed) {
         let mut index = SurfaceIndex::new();
@@ -727,7 +740,7 @@ pub fn measure_package(
             mixed.extend(mixed_code_triangles(&m.overlays));
             index.add(&m.roads);
         }
-        (*k, (index, inv, fold, mixed))
+        (*k, (index, inv, fold, mixed, Default::default()))
     };
     let around = |k: TileKey| {
         (-1..=1).flat_map(move |dz| {
@@ -795,11 +808,29 @@ pub fn measure_package(
                 (0.0..size).contains(&x) && (0.0..size).contains(&z)
             };
             let (n, holes) = probe_strips(&strips, &index, &keep);
+            let covered_before = |h: &HoleSample| {
+                around(*k).any(|n| {
+                    let (Some(m), Some(t)) = (meshed.get(&n), pkg.tiles.get(&n)) else {
+                        return false;
+                    };
+                    let raw = m.4.get_or_init(|| {
+                        let near = crate::bridges::bridges_near(pkg, n);
+                        let pj = junctions.as_ref();
+                        let m = crate::package::tile_road_meshes_as(pkg, t, &near, None, pj, false);
+                        let mut index = SurfaceIndex::new();
+                        index.add(&m.roads);
+                        index
+                    });
+                    raw.probe(h.at.xz(), h.at.y) == Probe::Covered
+                })
+            };
             let found = holes
                 .into_iter()
                 .map(|h| {
                     let s = &strips[h.strip];
+                    let hole = h.dy.is_none_or(|d| d.abs() > STEP_DY_M);
                     PackageSample {
+                        opened: hole && covered_before(&h),
                         h,
                         tile: *k,
                         class: s.class,
@@ -819,7 +850,7 @@ pub fn measure_package(
             out.found.extend(found);
         }
         for k in keys {
-            if let Some((_, inv, fold, mixed)) = meshed.get(k) {
+            if let Some((_, inv, fold, mixed, _)) = meshed.get(k) {
                 out.inverted_m2 += inv;
                 if let Some((at, a)) = fold {
                     out.folds.push((*k, *inv, *at, *a));
@@ -832,19 +863,25 @@ pub fn measure_package(
         }
         out.tiles += keys.len();
     }
-    // The places: the hole samples grouped into spots (a spot's `strip` is
-    // the index of its first sample in `found`).
-    let indexed: Vec<HoleSample> = out
-        .found
+    out.places = places(&out.found, PackageSample::is_hole);
+    out.opened = places(&out.found, |f| f.opened);
+    out
+}
+
+/// The samples of `found` that `take` picks, grouped into spots (a spot's
+/// `strip` is the index of its first sample in `found`), the largest first.
+#[cfg(not(target_arch = "wasm32"))]
+fn places(found: &[PackageSample], take: impl Fn(&PackageSample) -> bool) -> Vec<HolePlace> {
+    let indexed: Vec<HoleSample> = found
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.is_hole())
+        .filter(|(_, f)| take(f))
         .map(|(i, f)| HoleSample { strip: i, ..f.h })
         .collect();
-    out.places = spots(&indexed)
+    spots(&indexed)
         .into_iter()
         .map(|s| {
-            let f = &out.found[s.strip];
+            let f = &found[s.strip];
             HolePlace {
                 at: [f64::from(s.at.x), f64::from(s.at.y), f64::from(s.at.z)],
                 area_m2: s.area_m2(),
@@ -858,8 +895,7 @@ pub fn measure_package(
                 first: s.strip,
             }
         })
-        .collect();
-    out
+        .collect()
 }
 
 #[cfg(test)]

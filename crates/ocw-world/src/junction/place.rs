@@ -389,6 +389,11 @@ impl PlaceSurface {
         None
     }
 
+    /// The triangles within `r` of `p` and a few round them.
+    pub(crate) fn triangles_near(&self, p: P2, r: f64) -> Vec<u32> {
+        self.index.near(p, r)
+    }
+
     /// The height a rider on member `m` of `place` at `s` (m along its
     /// edge) and `p` (x, z) rides and the renderer draws: the surface,
     /// blended from the strip's own height (`strip`) over the first

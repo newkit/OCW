@@ -9,9 +9,13 @@
 //! height. On its ground the height is that surface's; over [`TURN_M`]
 //! beside it, along the way and across it, the edge's own height leads
 //! there evenly, so where the smaller way joins the bigger one nothing
-//! jumps.
+//! jumps. Nor where the two part in height on the same ground: from
+//! [`ONE_HEIGHT_M`] apart on the smaller way is drawn at its own height, a
+//! step of that much in the picture; the ride leads over it ([`lead`]).
+//!
+//! A tunnel's open and gallery stretches are roads like any other (they
+//! are drawn as such); inside its tube nothing else has the ground.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::RoadNetwork;
@@ -65,37 +69,55 @@ impl Stretch {
     }
 }
 
-/// A road near the one looked at.
+/// Where the bigger way lies this far over or under the smaller one's
+/// height on its ground (m), the ride has left it.
+const PARTED_M: f64 = 0.45;
+
+/// How much the bigger way's height holds on its ground, `dy` (m) over or
+/// under the smaller one's: all of it where only it is drawn.
+fn lead(dy: f64) -> f64 {
+    ((PARTED_M - dy.abs()) / (PARTED_M - ONE_HEIGHT_M)).clamp(0.0, 1.0)
+}
+
+/// A junction surface reaches at most this far from its vertex (m).
+const PATCH_REACH_M: f64 = 60.0;
+
+/// A road near the one looked at: what of it is bigger.
 struct Other {
-    rank: Rank,
+    edge: usize,
+    /// Its box.
+    lo: [f64; 2],
+    hi: [f64; 2],
+    /// Its strip's rank, if that is bigger.
+    strip: Option<Rank>,
     cum: Vec<f64>,
-    /// Its places and its run in each.
-    places: Vec<(usize, f64, f64)>,
-    /// The junction surfaces at its ends.
-    patches: Vec<(Rank, usize)>,
+    /// The bigger places on it with its run in each.
+    places: Vec<(Rank, usize, f64, f64)>,
+    /// The junction surfaces at its ends, looked up when first near.
+    patches: [Option<Option<(Rank, usize)>>; 2],
 }
 
 impl Other {
-    fn new(net: &RoadNetwork, o: usize) -> Self {
+    fn new(net: &RoadNetwork, o: usize, mine: Rank) -> Self {
         let (g, js) = (&net.graph, &net.junctions);
         let x = &g.edges[o];
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &x.points {
+            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+        }
         Self {
-            rank: Rank::strip(g, o),
+            edge: o,
+            lo,
+            hi,
+            strip: Some(Rank::strip(g, o)).filter(|r| *r < mine),
             cum: cumulative_lengths(&x.points),
             places: js
-                .place_runs(g, o)
-                .iter()
-                .map(|r| (r.place, r.s0, r.s1))
+                .places_along(g, o)
+                .map(|(i, s0, s1)| (js.place_rank(g, i), i, s0, s1))
+                .filter(|p| p.0 < mine)
                 .collect(),
-            patches: [x.from, x.to]
-                .into_iter()
-                .zip(js.mouths(g, o))
-                .filter(|(_, m)| *m > 0.0)
-                .filter_map(|(v, _)| {
-                    let v = v.0 as usize;
-                    js.patch(g, v).map(|p| (Rank::patch(g, p), v))
-                })
-                .collect(),
+            patches: [None; 2],
         }
     }
 }
@@ -103,65 +125,126 @@ impl Other {
 impl RoadNetwork {
     /// The stretches of edge `ei` on a bigger way's ground.
     pub fn over_stretches(&self, ei: usize) -> &[Stretch] {
-        self.over[ei].get_or_init(|| self.find_over(ei))
+        self.over[ei].get_or_init(|| Arc::new(self.find_over(ei)))
+    }
+
+    /// Gives `n`, this network grown ([`RoadNetwork::regrown_on`]), the
+    /// stretches found here of every road round which no road came or went.
+    pub(super) fn keep_over(&self, n: &Self) {
+        let live = |g: &crate::graph::RoadGraph, e: usize| {
+            g.edges.get(e).is_some_and(|x| !x.is_tombstone())
+        };
+        for (e, found) in self.over.iter().enumerate() {
+            let Some(found) = found.get().filter(|_| live(&n.graph, e)) else {
+                continue;
+            };
+            let was = self.edges_along(e, REACH_M + PATCH_REACH_M);
+            let is = n.edges_along(e, REACH_M + PATCH_REACH_M);
+            if was.iter().all(|&o| live(&n.graph, o)) && is.iter().all(|&o| live(&self.graph, o)) {
+                let _ = n.over[e].set(found.clone());
+            }
+        }
+    }
+
+    /// The roads that may pass within `reach` of edge `ei` (sorted, without
+    /// it; from the 100 m cells).
+    fn edges_along(&self, ei: usize, reach: f64) -> Vec<usize> {
+        let grid = self
+            .edge_grid
+            .get_or_init(|| super::EdgeGrid::of(&self.graph));
+        let cell = |v: f64| (v / super::EDGE_CELL_M).floor() as i32;
+        let mut cells: Vec<(i32, i32)> = Vec::new();
+        for w in self.graph.edges[ei].points.windows(2) {
+            let lo = [0, 1].map(|k| cell(w[0][k].min(w[1][k]) - reach));
+            let hi = [0, 1].map(|k| cell(w[0][k].max(w[1][k]) + reach));
+            for x in lo[0]..=hi[0] {
+                cells.extend((lo[1]..=hi[1]).map(|z| (x, z)));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let mut out: Vec<usize> = cells
+            .iter()
+            .filter_map(|c| grid.cells.get(c))
+            .flatten()
+            .map(|&o| o as usize)
+            .filter(|&o| o != ei)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The height at `p` beside `s` metres along edge `ei` where a bigger
     /// way holds the ground there or leads to it (`own`: the edge's own
     /// height at `p`); `None`: the edge's own.
     pub(crate) fn over_height(&self, ei: usize, s: f64, p: [f64; 2], own: f64) -> Option<f64> {
+        // How far `s` lies outside a stretch as it was looked for.
+        let past = |o: &Stretch| (o.s0 - s).max(s - o.s1) - STEP_M;
         let near: Vec<&Stretch> = self
             .over_stretches(ei)
             .iter()
-            .filter(|o| s >= o.s0 - TURN_M - STEP_M && s <= o.s1 + TURN_M + STEP_M)
+            .filter(|o| past(o) < TURN_M)
             .collect();
         if near.is_empty() {
             return None;
         }
         let me = self.holder(ei, s, p);
-        let on = |o: &Stretch, p: [f64; 2]| {
-            self.height_over(&o.over, p)
-                .filter(|h| o.rank < me && (h - own).abs() <= ONE_HEIGHT_M)
-        };
-        if let Some(h) = near.iter().find_map(|o| on(o, p)) {
-            return Some(h);
-        }
-        // Beside it: what lies between the two at the nearest point of its
-        // ground, less with the distance.
-        let a = self.geometry(ei).point_at((s - 0.5).max(0.0));
-        let b = self.geometry(ei).point_at(s + 0.5);
-        let dir = super::unit([b[0] - a[0], b[2] - a[2]]);
-        let (mut sum, mut weights, mut top) = (0.0, 0.0, 0.0f64);
-        for o in near {
-            let Some(q) = self.edge_of(&o.over, p, dir) else {
-                continue;
+        let mut dir = None;
+        // The biggest way first; what it does not hold is the next one's.
+        let (mut h, mut left) = (own, 1.0);
+        for o in near.iter().filter(|o| o.rank < me) {
+            let holds = 1.0 - past(o).max(0.0) / TURN_M;
+            let (w, dy) = match self.height_over(&o.over, p) {
+                Some(y) => (lead(y - own).min(holds), y - own),
+                None => {
+                    let dir = *dir.get_or_insert_with(|| {
+                        let geo = self.geometry(ei);
+                        let (a, b) = (geo.point_at((s - 0.5).max(0.0)), geo.point_at(s + 0.5));
+                        super::unit([b[0] - a[0], b[2] - a[2]])
+                    });
+                    self.beside(ei, &o.over, p, dir, holds)
+                        .unwrap_or((0.0, 0.0))
+                }
             };
-            let Some(h) = self.height_over(&o.over, q) else {
-                continue;
-            };
-            let (sq, _) = self.geometry(ei).nearest_s(q);
-            let own_q = self
-                .own_height(ei, sq, q)
-                .unwrap_or_else(|| self.strip_height(ei, sq, q));
-            if (h - own_q).abs() > ONE_HEIGHT_M {
-                continue;
+            h += left * w * dy;
+            left *= 1.0 - w;
+            if left < 1e-9 {
+                break;
             }
-            let v = [q[0] - p[0], q[1] - p[1]];
-            let (along, aside) = (v[0] * dir[0] + v[1] * dir[1], v[1] * dir[0] - v[0] * dir[1]);
-            let t = 1.0 - (along / TURN_M).hypot(aside / SIDE_M);
-            if t <= 0.0 {
-                continue;
-            }
-            let w = t * t * (3.0 - 2.0 * t);
-            sum += w * (h - own_q);
-            weights += w;
-            top = top.max(w);
         }
-        (weights > 0.0).then(|| own + top * sum / weights)
+        (left < 1.0).then_some(h)
+    }
+
+    /// Beside `over`'s ground: how much its height leads there (at most
+    /// `holds` on it), and how far it lies over edge `ei`'s own at the
+    /// nearest point of its ground.
+    fn beside(
+        &self,
+        ei: usize,
+        over: &Over,
+        p: [f64; 2],
+        dir: [f64; 2],
+        holds: f64,
+    ) -> Option<(f64, f64)> {
+        let q = self.edge_of(over, p, dir)?;
+        let v = [q[0] - p[0], q[1] - p[1]];
+        let (along, aside) = (v[0] * dir[0] + v[1] * dir[1], v[1] * dir[0] - v[0] * dir[1]);
+        let t = 1.0 - (along / TURN_M).hypot(aside / SIDE_M);
+        if t <= 0.0 {
+            return None;
+        }
+        let h = self.height_over(over, q)?;
+        let (sq, _) = self.geometry(ei).nearest_s(q);
+        let own = self
+            .own_height(ei, sq, q)
+            .unwrap_or_else(|| self.strip_height(ei, sq, q));
+        let dy = h - own;
+        Some((t * t * (3.0 - 2.0 * t) * lead(dy).min(holds), dy))
     }
 
     /// The nearest point of `over`'s ground to `p` beside it (within
-    /// [`TURN_M`]; along `dir` or across it).
+    /// [`TURN_M`] along `dir`, [`SIDE_M`] across it).
     fn edge_of(&self, over: &Over, p: [f64; 2], dir: [f64; 2]) -> Option<[f64; 2]> {
         if let Over::Strip(o) = over {
             let geo = self.geometry(*o);
@@ -175,29 +258,71 @@ impl RoadNetwork {
             let q = [c[0] + (p[0] - c[0]) * t, c[2] + (p[1] - c[2]) * t];
             return Some(q);
         }
-        let mut best: Option<([f64; 2], f64)> = None;
-        for u in [
-            dir,
-            [-dir[0], -dir[1]],
-            [-dir[1], dir[0]],
-            [dir[1], -dir[0]],
-        ] {
-            let at = |d: f64| [p[0] + u[0] * d, p[1] + u[1] * d];
-            let on = |d: f64| self.height_over(over, at(d)).is_some();
-            let far = best.map_or(TURN_M, |b| b.1);
-            let Some(k) = (1..=(2.0 * far) as usize).find(|k| on(0.5 * *k as f64)) else {
-                continue;
-            };
-            let (mut lo, mut hi) = (0.5 * (k - 1) as f64, 0.5 * k as f64);
-            for _ in 0..12 {
-                let mid = 0.5 * (lo + hi);
-                if on(mid) { hi = mid } else { lo = mid }
+        // The nearest point of its triangles, near as [`Self::beside`]
+        // counts it: it moves on evenly with `p` whatever the outline does
+        // (looked for along four lines only, it came and went beside a
+        // place's corner, 28 cm up and down within a metre).
+        let near = |v: &[[f64; 3]], t: [u32; 3], best: &mut Option<([f64; 2], f64)>| {
+            // In the way's own frame, a metre along and across as wide as
+            // the lead reaches.
+            let q = t.map(|i| {
+                let v = v[i as usize];
+                let d = [v[0] - p[0], v[2] - p[1]];
+                [
+                    (d[0] * dir[0] + d[1] * dir[1]) / TURN_M,
+                    (d[1] * dir[0] - d[0] * dir[1]) / SIDE_M,
+                ]
+            });
+            for k in 0..3 {
+                let (a, b) = (q[k], q[(k + 1) % 3]);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+                let f = if l2 > 0.0 {
+                    (-(a[0] * ab[0] + a[1] * ab[1]) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let c = [a[0] + ab[0] * f, a[1] + ab[1] * f];
+                let far = c[0].hypot(c[1]);
+                if far < best.map_or(1.0, |b| b.1) {
+                    let (x, z) = (c[0] * TURN_M, c[1] * SIDE_M);
+                    *best = Some((
+                        [
+                            p[0] + x * dir[0] - z * dir[1],
+                            p[1] + x * dir[1] + z * dir[0],
+                        ],
+                        far,
+                    ));
+                }
             }
-            if best.is_none_or(|b| hi < b.1) {
-                best = Some((at(hi), hi));
+        };
+        let mut best = None;
+        let mut on_place = |sf: &PlaceSurface| {
+            for t in sf.triangles_near(p, TURN_M) {
+                near(&sf.vertices, sf.triangles[t as usize], &mut best);
             }
+        };
+        match over {
+            Over::Place(sf, _) => on_place(sf),
+            Over::Patch(v) => {
+                let (g, js) = (&self.graph, &self.junctions);
+                let patch = js.patch(g, *v)?;
+                match js.patch_place(g, patch.vertex) {
+                    Some(i) => on_place(js.place_surface(g, i)?.as_ref()),
+                    None => {
+                        for &t in &patch.triangles {
+                            near(&patch.vertices, t, &mut best);
+                        }
+                    }
+                }
+            }
+            Over::Strip(_) => {}
         }
-        best.map(|b| b.0)
+        let (q, _) = best?;
+        // A hair inside: its height is asked for there.
+        let v = [q[0] - p[0], q[1] - p[1]];
+        let l = v[0].hypot(v[1]).max(1e-9);
+        Some([q[0] + v[0] / l * 1e-6, q[1] + v[1] / l * 1e-6])
     }
 
     /// The height of `over` at `p`, if it reaches there.
@@ -212,6 +337,10 @@ impl RoadNetwork {
                 let half = 0.5 * g.edges[*o].width_m;
                 if d > half {
                     return None;
+                }
+                if g.edges[*o].tunnel {
+                    // Drawn plain, where it lies in the open.
+                    return self.open_at(*o, s).then(|| geo.strip_at(half, s, p))?;
                 }
                 // Its own strip only: elsewhere a junction or place is
                 // drawn, looked at as such.
@@ -247,10 +376,20 @@ impl RoadNetwork {
             .map_or_else(|| Rank::strip(g, ei), |q| Rank::patch(g, q))
     }
 
+    /// Whether tunnel edge `ei` is drawn as a road at `s`: in the open or
+    /// in a gallery.
+    fn open_at(&self, ei: usize, s: f64) -> bool {
+        self.tunnels.as_ref().is_some_and(|t| {
+            t.drawn_spans(self.graph.edges[ei].id.0)
+                .iter()
+                .any(|(a, b)| s >= *a && s <= *b)
+        })
+    }
+
     fn find_over(&self, ei: usize) -> Vec<Stretch> {
         let (g, js) = (&self.graph, &self.junctions);
         let e = &g.edges[ei];
-        if e.tunnel || e.points.len() < 2 || e.profile.is_empty() {
+        if e.points.len() < 2 || e.profile.is_empty() || (e.tunnel && self.tunnels.is_none()) {
             return Vec::new();
         }
         let geo = self.geometry(ei);
@@ -258,63 +397,84 @@ impl RoadNetwork {
         let n = (len / STEP_M).ceil().max(1.0) as usize;
         let half = 0.5 * e.width_m;
         let mine = Rank::strip(g, ei);
-        let mut others: HashMap<usize, Option<Other>> = HashMap::new();
+        let side = js.side_paths();
+        let mut others: Vec<Other> = self
+            .edges_along(ei, REACH_M)
+            .into_iter()
+            .filter(|&o| {
+                let x = &g.edges[o];
+                x.points.len() >= 2
+                    && !side.get(o).copied().unwrap_or(false)
+                    && (!x.tunnel || self.tunnels.is_some())
+            })
+            .map(|o| Other::new(self, o, mine))
+            .collect();
         let mut out: Vec<Stretch> = Vec::new();
         let mut open: Vec<Stretch> = Vec::new();
         let own_at = |s: f64, p: [f64; 2]| {
             self.own_height(ei, s, p)
                 .unwrap_or_else(|| geo.strip_height(half, s, p))
         };
+        // What bigger ways may draw at a point.
+        let mut may: Vec<(Rank, Over)> = Vec::new();
         for k in 0..=n {
             let s = len * k as f64 / n as f64;
             let c = geo.point_at(s);
-            let (a, b) = (
-                geo.point_at((s - 0.5).max(0.0)),
-                geo.point_at((s + 0.5).min(len)),
-            );
-            let l = (b[0] - a[0]).hypot(b[2] - a[2]).max(1e-9);
-            let r = [-(b[2] - a[2]) / l, (b[0] - a[0]) / l];
-            let mut hits: Vec<(Rank, Over)> = Vec::new();
-            // What bigger ways may draw here.
-            let mut may: Vec<(Rank, Over)> = Vec::new();
-            for o in js.edges_near(
-                g,
-                [c[0] - REACH_M, c[2] - REACH_M],
-                [c[0] + REACH_M, c[2] + REACH_M],
-            ) {
-                let x = &g.edges[o];
-                let Some(info) = others
-                    .entry(o)
-                    .or_insert_with(|| {
-                        (o != ei
-                            && !x.tunnel
-                            && x.points.len() >= 2
-                            && !js.side_paths().get(o).copied().unwrap_or(false))
-                        .then(|| Other::new(self, o))
-                    })
-                    .as_ref()
-                else {
+            may.clear();
+            let shown = !e.tunnel || self.open_at(ei, s);
+            for o in others.iter_mut().filter(|_| shown) {
+                if c[0] < o.lo[0] - REACH_M
+                    || c[2] < o.lo[1] - REACH_M
+                    || c[0] > o.hi[0] + REACH_M
+                    || c[2] > o.hi[1] + REACH_M
+                {
                     continue;
-                };
-                let (so, d) = station(x, &info.cum, [c[0], c[2]]);
+                }
+                let x = &g.edges[o.edge];
+                let (so, d) = station(x, &o.cum, [c[0], c[2]]);
                 if d.abs() > REACH_M {
                     continue;
                 }
-                for (i, s0, s1) in &info.places {
-                    if so >= s0 - REACH_M && so <= s1 + REACH_M {
-                        may.extend(
-                            js.place_surface(g, *i)
-                                .map(|sf| (js.place_rank(g, *i), Over::Place(sf, *i))),
-                        );
+                let mut add = |rank: Rank, over: Over| {
+                    if rank < mine && !may.iter().any(|m| m.1.same(&over)) {
+                        may.push((rank, over));
+                    }
+                };
+                for &(rank, i, s0, s1) in &o.places {
+                    if so >= s0 - REACH_M
+                        && so <= s1 + REACH_M
+                        && let Some(sf) = js.place_surface(g, i)
+                    {
+                        add(rank, Over::Place(sf, i));
                     }
                 }
-                may.extend(info.patches.iter().map(|&(r, v)| (r, Over::Patch(v))));
-                if d.abs() <= 0.5 * x.width_m + half {
-                    may.push((info.rank, Over::Strip(o)));
+                let all = o.cum.last().copied().unwrap_or(0.0);
+                for (k, (v, far)) in [(x.from, so), (x.to, all - so)].into_iter().enumerate() {
+                    if far > PATCH_REACH_M {
+                        continue;
+                    }
+                    let p = *o.patches[k].get_or_insert_with(|| {
+                        js.patch(g, v.0 as usize)
+                            .map(|p| (Rank::patch(g, p), p.vertex as usize))
+                    });
+                    if let Some((rank, v)) = p {
+                        add(rank, Over::Patch(v));
+                    }
+                }
+                if let Some(rank) = o.strip
+                    && d.abs() <= 0.5 * x.width_m + half
+                {
+                    add(rank, Over::Strip(o.edge));
                 }
             }
-            may.retain(|m| m.0 < mine);
+            let mut hits: Vec<(Rank, Over)> = Vec::new();
             if !may.is_empty() {
+                let (a, b) = (
+                    geo.point_at((s - 0.5).max(0.0)),
+                    geo.point_at((s + 0.5).min(len)),
+                );
+                let l = (b[0] - a[0]).hypot(b[2] - a[2]).max(1e-9);
+                let r = [-(b[2] - a[2]) / l, (b[0] - a[0]) / l];
                 for u in [0.0, -0.6 * half, 0.6 * half] {
                     let p = [c[0] + r[0] * u, c[2] + r[1] * u];
                     let me = self.holder(ei, s, p);

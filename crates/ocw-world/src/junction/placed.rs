@@ -287,6 +287,23 @@ impl JunctionSet {
             .collect()
     }
 
+    /// The stored places on edge `ei` with their runs (from, to: m), drawn
+    /// or not (no surface is made for it: [`Self::place_runs`] does).
+    pub fn places_along(
+        &self,
+        g: &RoadGraph,
+        ei: usize,
+    ) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        let (recs, places) = self.place_data(g).unzip();
+        places
+            .map_or(&[][..], |p| p.on_edge(ei))
+            .iter()
+            .filter_map(move |&(i, m)| {
+                let mb = &recs?[i as usize].members[m as usize];
+                Some((i as usize, f64::from(mb.s0), f64::from(mb.s1)))
+            })
+    }
+
     /// The drawn place that takes in the junction surface (JNCT patch) of
     /// vertex `v`.
     pub fn patch_place(&self, g: &RoadGraph, v: u32) -> Option<usize> {

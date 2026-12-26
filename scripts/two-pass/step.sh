@@ -271,6 +271,8 @@ case $ACTION in
       # cut grid joined as the apps join it, not only its pieces.
       for z in $(python3 -c 'import json,sys; print(*[z["zone"] for z in json.load(open(sys.argv[1]))["zones"]])' "$VD/grid.json"); do
         step "$D" "road-rules-$z" "$CAP_PIECE" "$WB" road-rules --world "$VD/grid.json#$z" --gate road.overlap --top 10
+        # And no road gone where the smaller of two ways was cut back.
+        step "$D" "holes-$z" "$CAP_PIECE" "$WB" holes --world "$VD/grid.json#$z" --opened --top 10
       done
       # A partial version shows the far view built before the pieces.
       if [ -n "$PARTIAL" ] && [ -f "$OUT/far/lod.json" ]; then

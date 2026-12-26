@@ -42,6 +42,8 @@ pub const TERRAIN_UNDER_M: f32 = 0.05;
 pub struct PackageJunctions {
     pub set: JunctionSet,
     tile_edges: HashMap<TileKey, Vec<u32>>,
+    /// The tunnel edges near each tile (their open stretches are drawn).
+    tunnel_tiles: HashMap<TileKey, Vec<u32>>,
     /// The edge of every strip (section `RDGE`), if the package has it for
     /// its graph: no geometric matching then. A streamed package's tiles
     /// bring theirs as they come (spec 4.7.4 Q11 (a)): added here by
@@ -176,6 +178,7 @@ impl PackageJunctions {
         Self {
             set,
             tile_edges: ocw_world::junction::section::tile_edges(g, size),
+            tunnel_tiles: ocw_world::junction::section::tunnel_tiles(g, size),
             strip_edges: std::sync::RwLock::new(None),
             surfaces: Default::default(),
             graph_fingerprint: std::sync::OnceLock::new(),
@@ -424,19 +427,89 @@ pub struct ShapedTile<'a> {
     pub lower_round: Vec<Vec<[[f32; 3]; 2]>>,
     /// What the next tiles draw over or beside this one's ground (R3).
     pub round: Vec<Round>,
+    /// The open and gallery stretches of the tunnels in this tile with
+    /// their edges ([`Self::with_tunnels`]) …
+    pub open: Vec<(usize, RoadStrip)>,
+    /// … and the tile's strips they join.
+    pub open_joins: Vec<RoadStrip>,
+}
+
+impl ShapedTile<'_> {
+    /// Adds the open and gallery stretches of the tunnels `tunnels` in this
+    /// tile (of side `size`, its strips `roads`) and what the next tiles
+    /// draw of them: road like any other (R3: until the review of
+    /// 2026-12-26 they were drawn after the roads had been cut at each
+    /// other, up to 100 m² over the road beside them, and the detectors did
+    /// not know them).
+    pub fn with_tunnels(
+        mut self,
+        pj: &PackageJunctions,
+        key: TileKey,
+        size: f64,
+        roads: &[RoadStrip],
+        tunnels: Option<&ocw_world::tunnels::TunnelSections>,
+    ) -> Self {
+        let (Some(g), Some(t)) = (self.graph, tunnels) else {
+            return self;
+        };
+        let strips = |k: TileKey, roads: &[RoadStrip]| {
+            let edges = pj.tunnel_tiles.get(&k).map_or(&[][..], Vec::as_slice);
+            let edges = edges.iter().map(|&e| e as usize);
+            ocw_world::tunnels::surface_strips_of(g, t, k, size, roads, edges)
+                .into_iter()
+                .map(move |(e, s)| (e, crate::one_surface::in_tile(&s, k, size).unwrap_or(s)))
+                .filter(|(_, s)| s.points.len() >= 2)
+        };
+        self.open = strips(key, roads).collect();
+        self.open_joins = crate::road_mesh::meeting(&self.open, roads);
+        let lo = [f64::from(key.x) * size, f64::from(key.z) * size];
+        let (lo, hi) = (
+            lo.map(|v| (v - ROUND_M) as f32),
+            lo.map(|v| (v + size + ROUND_M) as f32),
+        );
+        for k in around(key) {
+            for (e, s) in strips(k, &[]) {
+                let (mut tris, _) = strip_tris(&s, None, [s.dress.start_m, 1.0]);
+                tris.retain(|(v, _)| {
+                    [(0, 0), (2, 1)].iter().all(|&(c, i)| {
+                        v.iter().any(|q| q[c] >= lo[i]) && v.iter().any(|q| q[c] <= hi[i])
+                    })
+                });
+                if !tris.is_empty() {
+                    self.round.push(Round {
+                        rank: Rank::strip(g, e),
+                        tris,
+                    });
+                }
+            }
+        }
+        self
+    }
+}
+
+/// The eight tiles round `key`.
+fn around(key: TileKey) -> impl Iterator<Item = TileKey> {
+    (-1..=1)
+        .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+        .filter(|d| *d != (0, 0))
+        .map(move |(dx, dz)| TileKey {
+            x: key.x + dx,
+            z: key.z + dz,
+        })
 }
 
 /// A tile's road meshes with the owner of each triangle.
 pub struct Drawn {
     pub meshes: RoadMeshes,
     /// Per triangle of `meshes.roads`: `0..` the strips, then the junction
-    /// surfaces, then the places; [`crate::road_mesh::NO_STRIP`] for what
-    /// lies between strips.
+    /// surfaces, then the places, then the tunnels' open stretches;
+    /// [`crate::road_mesh::NO_STRIP`] for what lies between strips.
     pub own: Vec<u32>,
     /// The same for the first triangles of `meshes.overlays`: the strips'.
     pub overlay_own: Vec<u32>,
-    /// The owner of the first junction surface and of the first place.
-    pub first: [u32; 2],
+    /// The owner of the first junction surface, of the first place and of
+    /// the first open stretch of a tunnel.
+    pub first: [u32; 3],
     pub settled: crate::one_surface::Settled,
 }
 
@@ -538,6 +611,8 @@ pub fn shape_tile<'a>(
             pj.set.lower_roads_round(g, edges, square, LOWER_ROUND_M)
         },
         round: Vec::new(),
+        open: Vec::new(),
+        open_joins: Vec::new(),
     };
     let placed = pj.set.has_places();
     // The look of each edge from its strip here (the patches' arms).
@@ -679,7 +754,13 @@ pub fn shape_tile<'a>(
             });
         }
     }
-    out.round = round_tile(g, pj, key, size, &out);
+    let mut mine: HashMap<usize, Vec<&RoadStrip>> = HashMap::new();
+    for (s, e) in strips.iter().zip(&matched) {
+        if let Some(e) = e.filter(|_| s.points.len() >= 2) {
+            mine.entry(e).or_default().push(s);
+        }
+    }
+    out.round = round_tile(g, pj, key, size, &out, &mine);
     out
 }
 
@@ -691,12 +772,20 @@ const ROUND_M: f64 = 10.0;
 /// tile (and of its places and junction surfaces that reach beyond it),
 /// their junction surfaces and places – made from the graph as those tiles
 /// make them, so both sides of the edge agree.
+///
+/// The graph does not know where exactly the builder cut a road into its
+/// tiles: a road that a grid block's line cut has its points elsewhere than
+/// the strips. So never where this tile has the road's own strip (`mine`):
+/// that piece is drawn here, whatever the graph's points say
+/// ([`beside_mine`]; a gravel track crossing a tile's corner lost 3.7 m
+/// there, the review of 2026-12-26).
 fn round_tile(
     g: &RoadGraph,
     pj: &PackageJunctions,
     key: TileKey,
     size: f64,
     t: &ShapedTile<'_>,
+    mine: &HashMap<usize, Vec<&RoadStrip>>,
 ) -> Vec<Round> {
     let lo = [f64::from(key.x) * size, f64::from(key.z) * size];
     let mut boxes: Vec<[[f64; 2]; 2]> = vec![[lo, [lo[0] + size, lo[1] + size]]];
@@ -716,14 +805,7 @@ fn round_tile(
     };
     let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
     let mut out = Vec::new();
-    let around: Vec<TileKey> = (-1..=1)
-        .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
-        .filter(|d| *d != (0, 0))
-        .map(|(dx, dz)| TileKey {
-            x: key.x + dx,
-            z: key.z + dz,
-        })
-        .collect();
+    let around: Vec<TileKey> = around(key).collect();
     let mesh = |v: &[[f64; 3]], tris: &[[u32; 3]]| -> Vec<([Vec3; 3], f32)> {
         tris.iter()
             .map(|t| {
@@ -805,8 +887,14 @@ fn round_tile(
                 continue;
             }
             let mut last: Option<[Vec3; 2]> = None;
-            for s in ocw_world::junction::strips_of(g, ei, size, |p, q, k| k != key && near(p, q)) {
-                let (mut tris, ends) = strip_round(g, pj, ei, &s.1, s.0, size);
+            let own = mine.get(&ei).map_or(&[][..], Vec::as_slice);
+            let strips =
+                ocw_world::junction::strips_of(g, ei, size, |p, q, k| k != key && near(p, q));
+            for (s, along) in strips.into_iter().flat_map(|(k, s)| {
+                let s = crate::one_surface::in_tile(&s, k, size).unwrap_or(s);
+                beside_mine(e, own, s)
+            }) {
+                let (mut tris, ends) = strip_round(g, pj, ei, &s, along);
                 if let (Some(a), Some([b, _])) = (last, ends) {
                     tris.extend(turn_between(a, b));
                 }
@@ -870,52 +958,141 @@ fn turn_between(a: [Vec3; 2], b: [Vec3; 2]) -> Vec<([Vec3; 3], f32)> {
     out
 }
 
-/// The carriageway triangles of a strip of edge `ei` as tile `key` draws
-/// it, and its first and last row.
+/// Strip `s` of edge `e` as a next tile may draw it, without the pieces
+/// this tile's strips `own` of the edge lie on; each with how far along the
+/// road it begins and which way that runs (as `own` count it: a cut road's
+/// strips count from the whole road's start, its edge from the cut).
+fn beside_mine(
+    e: &ocw_world::graph::Edge,
+    own: &[&RoadStrip],
+    s: RoadStrip,
+) -> Vec<(RoadStrip, [f32; 2])> {
+    if s.points.len() < 2 {
+        return Vec::new();
+    }
+    if own.is_empty() {
+        let along = [s.dress.start_m, 1.0];
+        return vec![(s, along)];
+    }
+    let cum = ocw_world::junction::cumulative_lengths(&e.points);
+    let at = |q: [f32; 3]| {
+        let p = [f64::from(q[0]), f64::from(q[2])];
+        ocw_world::junction::placed::station(e, &cum, p).0
+    };
+    let len = |a: [f32; 3], b: [f32; 3]| f64::from(Vec3::from(a).distance(Vec3::from(b)));
+    // Mine: from – to on the edge and what `along` is there.
+    let mine: Vec<[[f64; 2]; 2]> = own
+        .iter()
+        .map(|o| {
+            let (a, b) = (o.points[0], o.points[o.points.len() - 1]);
+            let l: f64 = o.points.windows(2).map(|w| len(w[0], w[1])).sum();
+            let s0 = f64::from(o.dress.start_m);
+            [[at(a), s0], [at(b), s0 + l]]
+        })
+        .collect();
+    // The strip's points by where they lie on the edge.
+    let mut pts: Vec<(f64, [f32; 3])> = Vec::with_capacity(s.points.len());
+    let mut t = at(s.points[0]);
+    for (i, q) in s.points.iter().enumerate() {
+        if i > 0 {
+            let p = s.points[i - 1];
+            t += f64::from((q[0] - p[0]).hypot(q[2] - p[2]));
+        }
+        pts.push((t, *q));
+    }
+    let mut keep = vec![[pts[0].0, t]];
+    for [a, b] in &mine {
+        let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+        keep = keep
+            .into_iter()
+            .flat_map(|[f, t]| [[f, t.min(lo)], [f.max(hi), t]])
+            .filter(|[f, t]| t - f > 0.02)
+            .collect();
+    }
+    let point = |s: f64| -> [f32; 3] {
+        let i = pts.partition_point(|q| q.0 < s).clamp(1, pts.len() - 1);
+        let (a, b) = (pts[i - 1], pts[i]);
+        let f = ((s - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0) as f32;
+        std::array::from_fn(|k| a.1[k] + (b.1[k] - a.1[k]) * f)
+    };
+    keep.into_iter()
+        .map(|[f, t]| {
+            let mut c = s.clone();
+            c.points = std::iter::once(point(f))
+                .chain(
+                    pts.iter()
+                        .filter(|q| q.0 > f + 0.01 && q.0 < t - 0.01)
+                        .map(|q| q.1),
+                )
+                .chain([point(t)])
+                .collect();
+            // From the nearest end of mine on.
+            let near = |e: &[f64; 2]| (e[0] - f).abs().min((e[0] - t).abs());
+            let (e, way) = mine
+                .iter()
+                .flat_map(|[a, b]| {
+                    let way = if b[0] >= a[0] { 1.0 } else { -1.0 };
+                    [(*a, way), (*b, way)]
+                })
+                .min_by(|x, y| near(&x.0).total_cmp(&near(&y.0)))
+                .expect("mine");
+            (c, [(e[1] + way * (f - e[0])) as f32, way as f32])
+        })
+        .collect()
+}
+
+/// The carriageway triangles of the strip `s` drawn along `rows` (else
+/// straight across) and its first and last row; `along`: where along its
+/// road it begins (m) and which way that runs.
+#[allow(clippy::type_complexity)]
+fn strip_tris(
+    s: &RoadStrip,
+    rows: Option<&crate::road_mesh::Rows>,
+    [mut along, way]: [f32; 2],
+) -> (Vec<([Vec3; 3], f32)>, Option<[[Vec3; 2]; 2]>) {
+    let edges = crate::road_mesh::strip_edges(s, rows);
+    let ends = edges.first().zip(edges.last()).map(|(&a, &b)| [a, b]);
+    let mut out = Vec::with_capacity(2 * edges.len());
+    for (i, w) in edges.windows(2).enumerate() {
+        let ([l0, r0], [l1, r1]) = (w[0], w[1]);
+        let next = along + way * Vec3::from(s.points[i]).distance(Vec3::from(s.points[i + 1]));
+        let from = along.min(next);
+        out.push(([l0, r0, l1], from));
+        out.push(([r0, r1, l1], from));
+        along = next;
+    }
+    (out, ends)
+}
+
+/// The carriageway triangles of a strip of edge `ei` as its tile draws it,
+/// and its first and last row (`along`: [`strip_tris`]).
 #[allow(clippy::type_complexity)]
 fn strip_round(
     g: &RoadGraph,
     pj: &PackageJunctions,
     ei: usize,
     s: &RoadStrip,
-    key: TileKey,
-    size: f64,
+    along: [f32; 2],
 ) -> (Vec<([Vec3; 3], f32)>, Option<[[Vec3; 2]; 2]>) {
-    let cut = crate::one_surface::in_tile(s, key, size);
-    let s = cut.as_ref().unwrap_or(s);
-    if s.points.len() < 2 {
-        return (Vec::new(), None);
-    }
     let half = s.width_m / 2.0;
     let pieces = if pj.set.has_places() {
         pj.set.shape_strip_pieces(g, ei, &s.points, half)
     } else {
         pj.set.shape_strip(g, ei, &s.points, half).map(|x| vec![x])
     };
+    let Some(pieces) = pieces else {
+        return strip_tris(s, None, along);
+    };
     let mut out = Vec::new();
     let mut ends: Option<[[Vec3; 2]; 2]> = None;
-    let mut add = |s: &RoadStrip, rows: Option<&crate::road_mesh::Rows>| {
-        let edges = crate::road_mesh::strip_edges(s, rows);
-        if let (Some(&a), Some(&b)) = (edges.first(), edges.last()) {
+    for sh in pieces.into_iter().filter(|x| x.points.len() >= 2) {
+        let mut t = s.clone();
+        t.points = sh.points;
+        let from = [along[0] + along[1] * sh.cut_m[0], along[1]];
+        let (tris, e) = strip_tris(&t, Some(&sh.rows), from);
+        out.extend(tris);
+        if let Some([a, b]) = e {
             ends = Some([ends.map_or(a, |e| e[0]), b]);
-        }
-        let mut along = s.dress.start_m;
-        for (i, w) in edges.windows(2).enumerate() {
-            let ([l0, r0], [l1, r1]) = (w[0], w[1]);
-            out.push(([l0, r0, l1], along));
-            out.push(([r0, r1, l1], along));
-            along += Vec3::from(s.points[i]).distance(Vec3::from(s.points[i + 1]));
-        }
-    };
-    match pieces {
-        None => add(s, None),
-        Some(l) => {
-            for sh in l.into_iter().filter(|x| x.points.len() >= 2) {
-                let mut t = s.clone();
-                t.points = sh.points;
-                t.dress.start_m += sh.cut_m[0];
-                add(&t, Some(&sh.rows));
-            }
         }
     }
     (out, ends)
@@ -1106,8 +1283,18 @@ pub fn tile_carriageways(
 /// The road meshes of a shaped tile (all strips together, as the renderer
 /// draws them, plus the patches).
 pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
+    shaped_meshes_as(t, ctx, true)
+}
+
+/// [`shaped_meshes`]; without `settle` as if every maker drew its own
+/// ground ([`drawn_tile`]).
+pub(crate) fn shaped_meshes_as(
+    t: &ShapedTile<'_>,
+    ctx: &RoadContext<'_>,
+    settle: bool,
+) -> RoadMeshes {
     let rows: Vec<Option<&crate::road_mesh::Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
-    let mut out = drawn_tile(t, ctx, true).meshes;
+    let mut out = drawn_tile(t, ctx, settle).meshes;
     // The seams between the strips, the junction surfaces and the places
     // closed: the same vertices on both sides (no hairline cracks, bug
     // 2026-12-21, `road_seams`).
@@ -1158,6 +1345,18 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
+    // The tunnels' open stretches.
+    let first_open = first_place + t.places.len() as u32;
+    if !t.open.is_empty() {
+        let strips: Vec<RoadStrip> = t.open.iter().map(|o| o.1.clone()).collect();
+        let (mut m, [o, _]) = crate::road_mesh::road_meshes_owned(&strips, &[], &[], ctx);
+        crate::road_mesh::open_joints(&mut m.roads, &strips, &t.open_joins, ctx);
+        let no = crate::road_mesh::NO_STRIP;
+        own.extend(o.iter().map(|&k| if k == no { no } else { first_open + k }));
+        out.roads.append(m.roads);
+        own.resize(out.roads.indices.len() / 3, no);
+        out.overlays.append(m.overlays);
+    }
     // Where two of them lie on each other: one surface (R3).
     let mut settled = Default::default();
     if settle {
@@ -1168,7 +1367,7 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
         meshes: out,
         own,
         overlay_own,
-        first: [first_patch, first_place],
+        first: [first_patch, first_place, first_open],
         settled,
     }
 }
@@ -1192,6 +1391,11 @@ fn tile_ranks(t: &ShapedTile<'_>) -> Vec<Rank> {
         t.places
             .iter()
             .map(|d| g.map_or(Rank::LAST, |g| Rank::place(g, d.rec))),
+    );
+    out.extend(
+        t.open
+            .iter()
+            .map(|(e, _)| g.map_or(Rank::LAST, |g| Rank::strip(g, *e))),
     );
     out
 }

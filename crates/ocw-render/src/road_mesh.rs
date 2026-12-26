@@ -449,30 +449,34 @@ fn joint_fans(m: &mut MeshArrays, ends: &[StripEnd]) {
     }
 }
 
+/// Whether two strip ends are one joint.
+fn ends_meet(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0] - b[0]).hypot(a[2] - b[2]) < JOINT_M && (a[1] - b[1]).abs() < JOINT_DY_M
+}
+
+/// The strips of `roads` ending where one of `open` (a tunnel's open
+/// stretch, with its edge) ends: what [`open_joints`] joins them to.
+pub(crate) fn meeting(open: &[(usize, RoadStrip)], roads: &[RoadStrip]) -> Vec<RoadStrip> {
+    let ends = |s: &RoadStrip| [s.points.first().copied(), s.points.last().copied()];
+    let joints: Vec<[f32; 3]> = open.iter().flat_map(|o| ends(&o.1)).flatten().collect();
+    let at = |p: [f32; 3]| joints.iter().any(|&j| ends_meet(j, p));
+    roads
+        .iter()
+        .filter(|s| ends(s).into_iter().flatten().any(at))
+        .cloned()
+        .collect()
+}
+
 /// The fans ([`joint_fans`]) between the strips `open` of the tunnels'
-/// open stretches, meshed on their own, and the strips `roads` of the tile
-/// they go on in, where just these two meet: the wedge at a bend there
+/// open stretches, meshed on their own, and the strips `near` of the tile
+/// they go on in ([`meeting`]), where just these two meet: the wedge at a bend there
 /// showed the ground as a thin line across the road (Ordino, 2026-12-23).
 pub(crate) fn open_joints(
     m: &mut MeshArrays,
     open: &[RoadStrip],
-    roads: &[RoadStrip],
+    near: &[RoadStrip],
     ctx: &RoadContext<'_>,
 ) {
-    let ends = |s: &RoadStrip| [s.points.first().copied(), s.points.last().copied()];
-    let meets = |a: [f32; 3], b: [f32; 3]| {
-        (a[0] - b[0]).hypot(a[2] - b[2]) < JOINT_M && (a[1] - b[1]).abs() < JOINT_DY_M
-    };
-    let joints: Vec<[f32; 3]> = open.iter().flat_map(ends).flatten().collect();
-    let near: Vec<&RoadStrip> = roads
-        .iter()
-        .filter(|s| {
-            ends(s)
-                .into_iter()
-                .flatten()
-                .any(|p| joints.iter().any(|&j| meets(j, p)))
-        })
-        .collect();
     let mut scratch = MeshArrays::default();
     let mut of = |s: &RoadStrip| -> Vec<StripEnd> {
         strip_mesh(
@@ -489,9 +493,9 @@ pub(crate) fn open_joints(
         .collect()
     };
     let a: Vec<StripEnd> = open.iter().flat_map(&mut of).collect();
-    let b: Vec<StripEnd> = near.into_iter().flat_map(&mut of).collect();
+    let b: Vec<StripEnd> = near.iter().flat_map(&mut of).collect();
     for e in &a {
-        let at = |x: &&StripEnd| meets(e.at.to_array(), x.at.to_array());
+        let at = |x: &&StripEnd| ends_meet(e.at.to_array(), x.at.to_array());
         let other: Vec<&StripEnd> = b.iter().filter(at).collect();
         if let [o] = other[..]
             && a.iter().filter(at).count() == 1

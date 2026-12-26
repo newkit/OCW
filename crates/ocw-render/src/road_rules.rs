@@ -433,6 +433,13 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                 f64::from(pkg.tile_size_m),
                 &tile.roads,
                 style,
+            )
+            .with_tunnels(
+                pj,
+                key,
+                f64::from(pkg.tile_size_m),
+                &tile.roads,
+                pkg.look.tunnels.as_ref(),
             );
             out = shaped_roads(g, pj, t, &ctx, key);
         }
@@ -492,6 +499,10 @@ pub fn shaped_roads(
     let whose = |o: u32| -> Who {
         if o == NO_STRIP {
             Who::Joint
+        } else if o >= drawn.first[2] {
+            t.open
+                .get((o - drawn.first[2]) as usize)
+                .map_or(Who::Joint, |s| Who::Edge(s.0 as u32))
         } else if o >= drawn.first[1] {
             t.places
                 .get((o - drawn.first[1]) as usize)

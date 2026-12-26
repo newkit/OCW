@@ -1056,10 +1056,12 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
     .roads
 }
 
-/// The open and gallery stretches of the tunnels in a tile (spec 3.2): road
-/// strips like any other, the same meshes and materials as the road they
-/// continue (the tunnel drawing adds only the gallery's structure).
-pub(crate) fn tunnel_road_meshes(
+/// The open and gallery stretches of the tunnels in a tile (spec 3.2) for a
+/// world without junctions; with them they are part of the shaped tile
+/// ([`crate::junction_mesh::ShapedTile::with_tunnels`]): road strips like
+/// any other, the same meshes and materials as the road they continue (the
+/// tunnel drawing adds only the gallery's structure).
+fn tunnel_road_meshes(
     pkg: &WorldPackage,
     tile: &Tile,
     ctx: &crate::road_mesh::RoadContext<'_>,
@@ -1075,7 +1077,10 @@ pub(crate) fn tunnel_road_meshes(
         return None;
     }
     let mut m = crate::road_mesh::road_meshes(&open, ctx);
-    crate::road_mesh::open_joints(&mut m.roads, &open, &tile.roads, ctx);
+    let open: Vec<(usize, RoadStrip)> = open.into_iter().map(|s| (0, s)).collect();
+    let near = crate::road_mesh::meeting(&open, &tile.roads);
+    let open: Vec<RoadStrip> = open.into_iter().map(|o| o.1).collect();
+    crate::road_mesh::open_joints(&mut m.roads, &open, &near, ctx);
     Some(m)
 }
 
@@ -1089,6 +1094,20 @@ pub fn tile_road_meshes(
     bridges: &[&ocw_world::bridges::Bridge],
     colours: Option<&[[f32; 3]]>,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> crate::road_mesh::RoadMeshes {
+    tile_road_meshes_as(pkg, tile, bridges, colours, junctions, true)
+}
+
+/// [`tile_road_meshes`]; without `settle` the near roads as if every maker
+/// drew its own ground: what the measure of holes compares with
+/// ([`crate::road_holes::PackageHoles::opened`]).
+pub(crate) fn tile_road_meshes_as(
+    pkg: &WorldPackage,
+    tile: &Tile,
+    bridges: &[&ocw_world::bridges::Bridge],
+    colours: Option<&[[f32; 3]]>,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    settle: bool,
 ) -> crate::road_mesh::RoadMeshes {
     let style = crate::road_style::style_for(pkg.time_zone.as_deref());
     let ground = |x: f32, z: f32| {
@@ -1120,15 +1139,25 @@ pub fn tile_road_meshes(
                 f64::from(pkg.tile_size_m),
                 &tile.roads,
                 style,
+            )
+            .with_tunnels(
+                pj,
+                tile.key,
+                f64::from(pkg.tile_size_m),
+                &tile.roads,
+                pkg.look.tunnels.as_ref(),
             );
-            crate::junction_mesh::shaped_meshes(&shaped, &ctx)
+            crate::junction_mesh::shaped_meshes_as(&shaped, &ctx, settle)
         }
-        _ => crate::road_mesh::road_meshes(&tile.roads, &ctx),
+        _ => {
+            let mut meshes = crate::road_mesh::road_meshes(&tile.roads, &ctx);
+            if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
+                meshes.roads.append(m.roads);
+                meshes.overlays.append(m.overlays);
+            }
+            meshes
+        }
     };
-    if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
-        meshes.roads.append(m.roads);
-        meshes.overlays.append(m.overlays);
-    }
     // The far roads of the headset level (spec 14I): from the strips as
     // the package has them (the junction surfaces are not drawn from afar),
     // as narrow beside a wall as they are near (4.8.6).

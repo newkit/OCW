@@ -421,9 +421,23 @@ pub const TILE_REACH_M: f64 = 6.0;
 /// The edges that may have strips in each tile of `size` metres (by their
 /// bounding box, tunnels left out: they have no strips).
 pub fn tile_edges(g: &RoadGraph, size: f64) -> std::collections::HashMap<TileKey, Vec<u32>> {
+    edges_by_tile(g, size, false)
+}
+
+/// The tunnel edges near each tile: their open and gallery stretches are
+/// drawn as road there ([`crate::tunnels::surface_strips_of`]).
+pub fn tunnel_tiles(g: &RoadGraph, size: f64) -> std::collections::HashMap<TileKey, Vec<u32>> {
+    edges_by_tile(g, size, true)
+}
+
+fn edges_by_tile(
+    g: &RoadGraph,
+    size: f64,
+    tunnels: bool,
+) -> std::collections::HashMap<TileKey, Vec<u32>> {
     let mut out: std::collections::HashMap<TileKey, Vec<u32>> = Default::default();
     for (ei, e) in g.edges.iter().enumerate() {
-        if e.tunnel || e.points.is_empty() {
+        if e.tunnel != tunnels || e.points.is_empty() {
             continue;
         }
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);

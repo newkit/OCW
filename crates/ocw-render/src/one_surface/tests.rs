@@ -114,6 +114,56 @@ fn a_verge_never_lies_on_a_road() {
     assert!((of(&m, &own, 1).0 - 60.0).abs() < 1e-3);
 }
 
+/// The lip of a band 5 cm over a road stays only beside the road: on it, it
+/// stood as a dark line (Black Forest north, 2026-12-26). The road's own lip
+/// along its edge stays, and so does a wall 1 m high.
+#[test]
+fn a_cut_ways_lip_goes_with_its_ground() {
+    let upright = |m: &mut MeshArrays, x: [f32; 2], z: f32, y: [f32; 2]| {
+        let i = m.positions.len() as u32;
+        for (px, py) in [(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])] {
+            m.positions.push([px, py, z]);
+            m.normals.push([0.0, 0.0, 1.0]);
+            m.colors.push([1.0; 4]);
+            m.uvs.push([z, px]);
+            m.uvs_b.push([code(Kind::Wall), 0.0]);
+        }
+        m.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    };
+    let mut m = MeshArrays::default();
+    slab(&mut m, [0.0, 20.0], [0.0, 6.0], 1.0, Kind::Surface);
+    slab(&mut m, [-5.0, 15.0], [4.0, 9.0], 1.05, Kind::Sidewalk);
+    // The road's lip, the band's, a wall of the band's way on the road.
+    upright(&mut m, [0.0, 20.0], 6.0, [0.9, 1.0]);
+    upright(&mut m, [-5.0, 15.0], 4.0, [0.99, 1.04]);
+    upright(&mut m, [2.0, 8.0], 3.0, [0.8, 2.0]);
+    let mut own = vec![0, 0, 1, 1, 0, 0, 1, 1, 1, 1];
+    let ranks = [rank(RoadClass::Residential, 0), rank(RoadClass::Path, 1)];
+    let s = settle(&mut m, &mut own, &ranks, &[]);
+    assert_eq!(s.lips, 2);
+    assert_eq!(own.len(), m.indices.len() / 3);
+    let long = |z: f32, o: u32| -> (f32, f32) {
+        let mut area = 0.0;
+        let mut most = f32::MIN;
+        for (t, w) in m.indices.as_chunks::<3>().0.iter().zip(&own) {
+            let v = t.map(|i| Vec3::from(m.positions[i as usize]));
+            if *w == o && v.iter().all(|q| q.z == z) {
+                area += (v[1] - v[0]).cross(v[2] - v[0]).length() * 0.5;
+                most = v.iter().map(|q| q.x).fold(most, f32::max);
+            }
+        }
+        (area, most)
+    };
+    assert!((long(6.0, 0).0 - 2.0).abs() < 1e-3);
+    assert!((long(3.0, 1).0 - 7.2).abs() < 1e-3);
+    // The band's lip: the 5 m before the road.
+    let (area, most) = long(4.0, 1);
+    assert!(
+        (area - 5.0 * 0.05).abs() < 1e-3 && most < 1e-3,
+        "{area} {most}"
+    );
+}
+
 /// The bank of a hairpin's upper leg reaches over the lower leg, 1.2 m
 /// higher: it ends at the road's edge with a face down to the road, not on
 /// the road and not in the air (Andorra and the Black Forest, 2026-12-26).

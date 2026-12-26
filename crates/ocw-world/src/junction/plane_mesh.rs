@@ -359,4 +359,19 @@ impl CellIndex {
         }
         &self.cells[z as usize * self.nx + x as usize]
     }
+
+    /// The triangles in the cells within `r` of `p` (each once).
+    pub(super) fn near(&self, p: P2, r: f64) -> Vec<u32> {
+        let range = |k: usize, m: usize| {
+            let c = |v: f64| ((v - self.origin[k]) / CELL_M).floor().max(0.0) as usize;
+            c(p[k] - r)..(c(p[k] + r) + 1).min(m)
+        };
+        let mut out: Vec<u32> = range(1, self.nz)
+            .flat_map(|z| range(0, self.nx).map(move |x| z * self.nx + x))
+            .flat_map(|c| self.cells[c].iter().copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }

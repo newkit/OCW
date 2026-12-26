@@ -880,3 +880,182 @@ fn a_road_that_leaves_a_block_and_comes_back_is_one_surface() {
     let r = measure_package(&pkg, None, &[]);
     assert_eq!(count(&r, "road.overlap"), 0, "{:?}", r.findings);
 }
+
+/// How often the drawn carriageways (`meshes`: the final road meshes, as
+/// the app uploads them) cover each point of the box twice within 0.3 m,
+/// and at all (m²).
+fn twice_drawn(meshes: &[ocw_render::package::MeshArrays], lo: [f32; 2], hi: [f32; 2]) -> [f32; 2] {
+    use ocw_render::road_holes::tri_at;
+    let tris: Vec<[bevy::math::Vec3; 3]> = meshes
+        .iter()
+        .flat_map(|m| {
+            m.indices.as_chunks::<3>().0.iter().filter_map(|t| {
+                let kind = ocw_render::road_mesh::decode_b(m.uvs_b[t[0] as usize][0]).1;
+                (kind == Kind::Surface as u8)
+                    .then(|| t.map(|i| bevy::math::Vec3::from(m.positions[i as usize])))
+            })
+        })
+        .collect();
+    const STEP: f32 = 0.2;
+    let mut out = [0.0; 2];
+    for i in 0..((hi[0] - lo[0]) / STEP) as u32 {
+        for k in 0..((hi[1] - lo[1]) / STEP) as u32 {
+            let p = Vec2::new(
+                lo[0] + (i as f32 + 0.487) * STEP,
+                lo[1] + (k as f32 + 0.513) * STEP,
+            );
+            let mut h: Vec<f32> = tris
+                .iter()
+                .filter_map(|t| tri_at(t, p).filter(|h| h.1).map(|h| h.0))
+                .collect();
+            h.sort_by(f32::total_cmp);
+            out[0] += f32::from(u8::from(h.windows(2).any(|w| w[1] - w[0] <= 0.3)));
+            out[1] += f32::from(u8::from(!h.is_empty()));
+        }
+    }
+    out.map(|n| n * STEP * STEP)
+}
+
+/// The open stretch of a tunnel is road like any other (the review of
+/// 2026-12-26: it was drawn after the roads had been cut at each other, up
+/// to 102 m² of it over the road beside it in Tenerife, and `road.overlap`
+/// said 0): a track on the open metres in front of a portal gives way to it
+/// in what the app draws, the detector sees that surface, and the track is
+/// ridden at its height.
+#[test]
+fn an_open_tunnel_stretch_is_one_surface_with_the_road_beside_it() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
+    let v = [
+        [300.0, 500.0],
+        [380.0, 500.0],
+        [600.0, 500.0],
+        [700.0, 500.0],
+        [310.0, 501.5],
+        [430.0, 501.5],
+    ];
+    let main = |a: u32, b: u32| Road::straight(&v, a, b, RoadClass::Secondary, 6.5, |_| 100.0);
+    let mut g = graph(
+        &v,
+        vec![
+            main(0, 1),
+            main(1, 2),
+            main(2, 3),
+            Road::straight(&v, 4, 5, RoadClass::Track, 3.0, |_| 100.04),
+        ],
+    );
+    g.edges[1].tunnel = true;
+    let id = g.edges[1].id.0;
+    let mut pkg = ocw_world::passages::fixture::package("Hill", g, &|_, _| 99.5);
+    let sec = |from, to, kind| Section { from, to, kind };
+    pkg.look.tunnels = Some(TunnelSections {
+        edges: BTreeMap::from([(
+            id,
+            vec![
+                sec(0.0, 60.0, SectionKind::Open),
+                sec(60.0, 200.0, SectionKind::Bored),
+                sec(200.0, 220.0, SectionKind::Open),
+            ],
+        )]),
+    });
+    let key = TileKey { x: 0, z: 0 };
+    let pj = PackageJunctions::new(&pkg);
+    let m =
+        ocw_render::package::tile_road_meshes(&pkg, &pkg.tiles[&key], &[], None, pj.as_ref()).roads;
+    let [twice, all] = twice_drawn(&[m], [320.0, 494.0], [436.0, 506.0]);
+    assert!(all > 700.0, "{all}");
+    assert!(twice < 0.5, "{twice} m² of {all} drawn twice");
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(count(&r, "road.overlap"), 0, "{:?}", r.findings);
+    // The detector looks at the open stretch …
+    let drawn = tile_roads(&pkg, pj.as_ref(), key);
+    let there = drawn.carriageway_heights(410.0, 497.7);
+    assert!(!there.is_empty(), "the detector knows the open stretch");
+    assert!(there.iter().all(|h| (h - 100.0).abs() < 1e-3), "{there:?}");
+    // … and finds the track on it where nothing makes them one.
+    let there = |settle: bool| {
+        let t = ocw_render::junction_mesh::shape_tile(
+            pkg.graph.as_deref().expect("a graph"),
+            pj.as_ref().expect("junctions"),
+            key,
+            1000.0,
+            &pkg.tiles[&key].roads,
+            &Default::default(),
+        )
+        .with_tunnels(
+            pj.as_ref().expect("junctions"),
+            key,
+            1000.0,
+            &pkg.tiles[&key].roads,
+            pkg.look.tunnels.as_ref(),
+        );
+        let ctx = ocw_render::road_mesh::RoadContext {
+            colours: None,
+            ground: &|_, _| None,
+            deck: &|_| false,
+            style: &Default::default(),
+            dead_ends: &[],
+            clip: None,
+            passages: None,
+        };
+        let m = ocw_render::junction_mesh::drawn_tile(&t, &ctx, settle).meshes;
+        twice_drawn(&[m.roads], [385.0, 494.0], [425.0, 506.0])[0]
+    };
+    let (raw, one) = (there(false), there(true));
+    assert!(raw > 100.0 && one < 0.5, "{raw} -> {one}");
+    // The track is ridden on the road's surface, before the portal and on
+    // the open stretch; the road notices nothing.
+    let net = ocw_world::RoadNetwork::new(pkg.graph.clone().expect("a graph"))
+        .with_package_junctions(&pkg);
+    for x in [340.0, 390.0, 420.0] {
+        let h = net.surface_height(3, x - 310.0, [x, 501.5]);
+        assert!((h - 100.0).abs() < 1e-6, "{x}: {h}");
+    }
+    assert!((net.surface_height(1, 30.0, [410.0, 501.5]) - 100.0).abs() < 1e-6);
+}
+
+/// A road crosses the corner of a tile: which of its points lie in the
+/// corner depends on where the counting began, and a road a grid block's
+/// line cut counts from the cut, its strips from the whole road's start.
+/// The tile of the corner took the piece for a neighbour's and left a hole
+/// of 11 m² (Black Forest north, way 908428840 at (2000, 4002), the review
+/// of 2026-12-26).
+#[test]
+fn a_road_across_a_tiles_corner_has_no_hole() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let track = |from: [f64; 2]| {
+        let v = [from, [900.0, 903.0]];
+        graph(
+            &v,
+            vec![Road::straight(&v, 0, 1, RoadClass::Track, 3.0, |_| 10.0)],
+        )
+    };
+    let corner = TileKey { x: 0, z: 1 };
+    let mut seen = 0;
+    for k in 0..10 {
+        // The edge begins at the cut, the strips count from 0 – 4.5 m before.
+        let before = 0.5 * f64::from(k) * std::f64::consts::FRAC_1_SQRT_2;
+        let whole = track([1050.0 + before, 1053.0 + before]);
+        let mut pkg = package((47.0, 9.0), Vec::new());
+        let plain = pkg.tiles.values().next().expect("a tile").clone();
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let key = TileKey { x, z };
+            let t = Tile {
+                key,
+                ..plain.clone()
+            };
+            pkg.tiles.insert(key, t);
+        }
+        for (k, s) in ocw_world::junction::strips_of(&whole, 0, 1000.0, |_, _, _| true) {
+            seen += usize::from(k == corner);
+            pkg.tiles.get_mut(&k).expect("a tile").roads.push(s);
+        }
+        pkg.graph = Some(std::sync::Arc::new(track([1050.0, 1053.0])));
+        let h = ocw_render::road_holes::measure_package(&pkg, None);
+        assert_eq!(h.findings().count(), 0, "{k}: {:?}", h.places);
+        assert!(h.opened.is_empty(), "{k}: {:?}", h.opened);
+        let r = measure_package(&pkg, None, &[]);
+        assert_eq!(count(&r, "road.overlap"), 0, "{k}: {:?}", r.findings);
+    }
+    assert!((2..10).contains(&seen), "{seen}");
+}
