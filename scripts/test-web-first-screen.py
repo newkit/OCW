@@ -22,8 +22,9 @@ WebGL 2 build, every page a first visit (an empty profile):
             come back opens the box once, closed by the rider it stays closed –
             also when the heart-rate strap is back; with both back it stays
             folded; on a phone and in a small window the box never opens by
-            itself: a few words at the button (a small window: the button) say
-            it, clear of everything, also of the junction picker's place;
+            itself: a few words at the button say it, clear of everything,
+            and neither they nor the button lie where the junction picker
+            comes up;
   slow      the app's download held back for 45 s: "Show log" is offered while
             it loads and goes when the ride shows, the log still opens; the
             same with a download that then fails: the offer stays, also when
@@ -322,12 +323,15 @@ class Run:
                 name = f"{screen if touch else '%dx%d' % size}, {case}"
                 pg.goto(f"{self.root}?route=hills&{RIDE}{TOUCH if touch else ''}")
                 self.shows(pg)
-                seen, opened, on, t0 = {}, 0, set(), time.time()
+                seen, opened, on, under, t0 = {}, 0, set(), set(), time.time()
                 while time.time() - t0 < 14:
                     s, dev = pg.evaluate(HINT), panel()
                     opened += dev["expanded"]
                     seen.setdefault(dev["note"], round(time.time() - t0, 1))
-                    note = s["boxes"].get("#ocw-devices-note")
+                    note, button = s["boxes"].get("#ocw-devices-note"), s["boxes"].get("#ocw-devices-show")
+                    if button:
+                        under |= {n for n in ("picker place", "navi", "top_panel", "profile")
+                                  if n in s["boxes"] and overlap(button, s["boxes"][n])}
                     if note:
                         on |= {n for n, b in s["boxes"].items() if n != "#ocw-devices-note" and overlap(note, b)}
                         on |= {"hint"} if s["hint"] and overlap(note, s["hint"]) else set()
@@ -339,15 +343,13 @@ class Run:
                     pg.wait_for_timeout(300)
                 dev = panel()
                 self.check(f"{name}: the box does not open by itself", not opened, [opened, dev])
-                if not touch:
-                    self.check(f"{name}: the button says which device is missing",
-                               dev["button"] == "Not connected: KICKR TEST" and not dev["note"], dev)
-                    self.shot(pg, f"chromium-devices-{name.replace(', ', '-')}")
-                    ctx.close()
-                    continue
+                self.check(f"{name}: the button covers nothing, nor the picker's place", not under, sorted(under))
                 want = "Connect a trainer" if case == "first ride" else "KICKR TEST is not connected"
                 self.check(f"{name}: a few words at the button say it, clear of everything", want in seen and not on
                            and (dev["note"] == want) == (case == "remembered"), [seen, sorted(on), dev])
+                if note:
+                    away = max(note[0] - button[2], button[0] - note[2], note[1] - button[3], button[1] - note[3])
+                    self.check(f"{name}: … beside or under the button", away < 12 or not touch, [note, button])
                 if case == "remembered":
                     pg.locator("#ocw-devices-note").click()
                     pg.wait_for_timeout(500)
