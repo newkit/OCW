@@ -359,7 +359,7 @@ pub fn roads_near(world: &World, lat: f64, lon: f64, radius_m: f64) -> Vec<Vec<[
 fn forget_on_close(world: &mut World, mut was_open: Local<bool>) {
     let open = world
         .get_resource::<crate::menu::MenuState>()
-        .is_some_and(|m| m.menu.is_open());
+        .is_some_and(|m| m.menu.on_a_page());
     let closed = *was_open && !open;
     *was_open = open;
     if !closed || world.resource::<StreamedWorldsMenu>().0.pick.is_none() {

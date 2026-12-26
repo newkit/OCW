@@ -1,6 +1,7 @@
-//! The way between the start room and a ride (spec 3.2.8 stage 2): what the
-//! loading strip, *End ride*, the hosted ride's question and the end card
-//! say. Bevy-free, the same for both apps; the pages themselves are in
+//! The start room's list (spec 3.2.8 stage 3: [`RoomList`], what its rows
+//! say and lead to) and the way between the room and a ride (stage 2): what
+//! the loading strip, *End ride*, the hosted ride's question and the end
+//! card say. Bevy-free, the same for both apps; the pages themselves are in
 //! [`super::model`].
 
 use ocw_fit::Record;
@@ -18,6 +19,177 @@ pub const CANCEL_LOAD: &str = "ride.cancel";
 /// The console line that rides the same again (a shared ride: its server
 /// puts the rider back at the start).
 pub const AGAIN: &str = "ride.restart";
+
+/// The console line that rides without waiting for the trainer (under the
+/// ride's cover).
+pub const WITHOUT_TRAINER: &str = "ride.without-trainer";
+/// *Ride again*: the last ride (the app keeps it), and its place alone.
+pub const RIDE_AGAIN: &str = "ride.again";
+pub const AGAIN_ALONE: &str = "ride.again --alone";
+/// *First ride*, while there is nothing to ride again: the built-in test
+/// route, which needs no network.
+pub const FIRST_RIDE: &str = "ride.switch --route hills";
+
+/// The rider's trainer as the room's list shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TrainerNow {
+    /// None is chosen: *Connect your trainer* leads the list, and a ride
+    /// asks once.
+    #[default]
+    Missing,
+    /// The rider asked for the test rider (`--virtual`).
+    TestRider,
+    /// A remembered or chosen one that is not there yet.
+    Connecting(String),
+    Connected(String),
+}
+
+/// What the room's list shows (the app sets it every frame while the rider
+/// is in the room, [`super::model::Menu::set_room_list`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomList {
+    /// Who rides.
+    pub rider: String,
+    pub again: Option<Again>,
+    pub trainer: TrainerNow,
+    /// The app uses the public server (`net.public_server`).
+    pub public: bool,
+}
+
+/// What *Ride again* repeats.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Again {
+    /// What the row says: the place or route, the workout, and alone or
+    /// in which room.
+    pub says: String,
+    /// It was a ride with others, whose place can be ridden alone: offered
+    /// when its room is closed.
+    pub alone: bool,
+}
+
+/// A row of the list: its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RoomRow {
+    Connect,
+    Again,
+    Where,
+    Rooms,
+    Planned,
+    Workshop,
+    Trainer,
+    More,
+}
+
+impl RoomRow {
+    /// The small second line of its row. What stages 5 to 9 bring is not
+    /// promised here.
+    pub fn second(self, l: &RoomList) -> String {
+        let s = match self {
+            Self::Connect => "none chosen yet",
+            Self::Again => match &l.again {
+                Some(a) => return a.says.clone(),
+                None => "a short test route, alone",
+            },
+            Self::Where => "a place on the globe",
+            Self::Rooms if l.public => "public server, or a link",
+            Self::Rooms => "with a link",
+            Self::Planned => "not in the app yet",
+            Self::Workshop => "bike, clothes, rider",
+            Self::Trainer => match &l.trainer {
+                TrainerNow::Missing => "none chosen yet",
+                TrainerNow::TestRider => "the test rider pedals",
+                TrainerNow::Connecting(n) => return format!("connecting to {n}"),
+                TrainerNow::Connected(n) => return n.clone(),
+            },
+            Self::More => "settings, my rides, quit",
+        };
+        s.to_owned()
+    }
+
+    /// Its picture.
+    pub fn icon(self) -> ocw_render::menu::RowIcon {
+        use ocw_render::menu::RowIcon as I;
+        match self {
+            Self::Connect | Self::Trainer => I::Trainer,
+            Self::Again => I::Again,
+            Self::Where => I::Globe,
+            Self::Rooms => I::Door,
+            Self::Planned => I::Calendar,
+            Self::Workshop => I::Bike,
+            Self::More => I::More,
+        }
+    }
+}
+
+/// A row's second line as it fits: a longer one goes on in a second line
+/// after a comma, and each is cut to `chars`.
+pub fn second_lines(text: &str, chars: usize) -> String {
+    let cut = |s: &str| super::pages::short_label(s, chars);
+    if text.chars().count() <= chars {
+        return text.to_owned();
+    }
+    let at = text
+        .match_indices(", ")
+        .map(|(i, _)| i + 1)
+        .take_while(|i| text[..*i].chars().count() <= chars)
+        .last()
+        .or_else(|| text.find(", ").map(|i| i + 1));
+    match at {
+        Some(i) => format!("{}\n{}", cut(&text[..i]), cut(text[i..].trim_start())),
+        None => cut(text),
+    }
+}
+
+/// Whether a console line starts a ride: from the room it asks once where
+/// no trainer is chosen.
+pub fn starts_ride(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("host") => words.next() == Some("start"),
+        Some(w) => [
+            "ride.switch",
+            RIDE_AGAIN,
+            super::streamed::OPEN_COMMAND,
+            super::places::GO_COMMAND,
+            super::rooms::JOIN_COMMAND,
+            super::gpx_preview::RIDE_COMMAND,
+            super::routes::LIBRARY_COMMAND,
+            super::gpx_preview::IMPORTED_COMMAND,
+            "join",
+            "join.go",
+            "join.public",
+        ]
+        .contains(&w),
+        None => false,
+    }
+}
+
+/// The trainer as the devices say it: one that gives power and is
+/// connected, else one that is being connected (a failed try is followed by
+/// the next), else `base` – what the app rides with.
+pub fn trainer_now(devices: &super::devices::DevicesInfo, base: TrainerNow) -> TrainerNow {
+    use super::devices::Link;
+    let power = || devices.entries.iter().filter(|e| e.role.delivers_power());
+    if let Some(e) = power().find(|e| matches!(e.link, Link::Connected(_))) {
+        return TrainerNow::Connected(e.name.clone());
+    }
+    match power().find(|e| e.link.running()) {
+        Some(e) => TrainerNow::Connecting(e.name.clone()),
+        None => base,
+    }
+}
+
+/// The text of the trainer question ([`super::model::Page::NoTrainer`]).
+pub fn no_trainer_text(l: &RoomList) -> Vec<String> {
+    vec![match &l.trainer {
+        TrainerNow::Missing => {
+            "No trainer is chosen. Without one the test rider pedals for you.".into()
+        }
+        TrainerNow::TestRider => "The test rider pedals for you.".into(),
+        TrainerNow::Connecting(n) => format!("Connecting to {n}. The ride waits for it."),
+        TrainerNow::Connected(n) => format!("{n} is connected."),
+    }]
+}
 
 /// A ride being loaded while the rider is in the room.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -226,6 +398,115 @@ mod tests {
         assert_eq!(s.line(), "Vaduz – Malbun: loading roads");
         s.place.clear();
         assert_eq!(s.line(), "loading roads");
+    }
+
+    /// Only lines that bring the rider into a ride ask for the trainer.
+    #[test]
+    fn the_lines_that_start_a_ride_are_known() {
+        for l in [
+            FIRST_RIDE,
+            RIDE_AGAIN,
+            AGAIN_ALONE,
+            "host start --port 47801",
+            "join",
+            "join.public",
+            "room.join tuesday 47.1 9.5",
+        ] {
+            assert!(starts_ride(l), "{l}");
+        }
+        for l in ["", "host stop", "workshop open", "devices.scan", "ride.end"] {
+            assert!(!starts_ride(l), "{l}");
+        }
+    }
+
+    /// Every row has a picture and a second line that fits the list.
+    #[test]
+    fn every_row_says_something_that_fits() {
+        let mut l = RoomList {
+            rider: "Ada Rider".into(),
+            ..RoomList::default()
+        };
+        let rows = [
+            RoomRow::Connect,
+            RoomRow::Again,
+            RoomRow::Where,
+            RoomRow::Rooms,
+            RoomRow::Planned,
+            RoomRow::Workshop,
+            RoomRow::Trainer,
+            RoomRow::More,
+        ];
+        for trainer in [TrainerNow::Missing, TrainerNow::TestRider] {
+            for public in [true, false] {
+                (l.trainer, l.public) = (trainer.clone(), public);
+                for r in rows {
+                    let s = r.second(&l);
+                    let n = s.chars().count();
+                    assert!(
+                        n > 0 && n <= ocw_render::menu::LIST_SECOND_CHARS,
+                        "{r:?}: {s}"
+                    );
+                }
+            }
+        }
+        l.trainer = TrainerNow::Connecting("Made-up Trainer".into());
+        assert_eq!(RoomRow::Trainer.second(&l), "connecting to Made-up Trainer");
+        l.again = Some(Again {
+            says: "Vaduz, alone".into(),
+            alone: false,
+        });
+        assert_eq!(RoomRow::Again.second(&l), "Vaduz, alone");
+    }
+
+    #[test]
+    fn a_long_second_line_goes_on_in_a_second_one() {
+        assert_eq!(second_lines("Vaduz, alone", 26), "Vaduz, alone");
+        assert_eq!(
+            second_lines("Vaduz - Malbun, sweet-spot, alone", 26),
+            "Vaduz - Malbun,\nsweet-spot, alone"
+        );
+        let l = second_lines("A road of a very long name in the valley, alone", 26);
+        let lines: Vec<&str> = l.lines().collect();
+        assert_eq!(lines[1], "alone");
+        assert!(lines[0].chars().count() <= 26, "{l}");
+        assert!(second_lines(&"x".repeat(40), 26).chars().count() <= 26);
+    }
+
+    /// A trainer of the devices goes before what the app rides with; one
+    /// that is only known (idle) does not count, nor does a strap.
+    #[test]
+    fn the_trainer_is_the_connected_one_then_the_connecting_one() {
+        use crate::menu::devices::{DevicesInfo, Entry, Link, Role};
+        let entry = |name: &str, role: Role, link: Link| Entry {
+            id: name.into(),
+            name: name.into(),
+            role,
+            rssi: None,
+            link,
+            remembered: true,
+            heart_rate: None,
+            cadence: None,
+            reading: None,
+            calibration: None,
+            trainer: None,
+        };
+        let now = |entries: Vec<Entry>| {
+            let d = DevicesInfo {
+                entries,
+                ..DevicesInfo::default()
+            };
+            trainer_now(&d, TrainerNow::Missing)
+        };
+        let strap = entry("Strap", Role::HeartRate, Link::Connected("HRM".into()));
+        let idle = entry("Old Trainer", Role::Trainer, Link::Idle);
+        assert_eq!(now(vec![strap, idle]), TrainerNow::Missing);
+        let a = entry("Trainer A", Role::Trainer, Link::Reconnecting);
+        let b = entry("Trainer B", Role::Trainer, Link::Connected("FTMS".into()));
+        assert_eq!(
+            now(vec![a.clone()]),
+            TrainerNow::Connecting("Trainer A".into())
+        );
+        assert_eq!(now(vec![a, b]), TrainerNow::Connected("Trainer B".into()));
     }
 
     #[test]

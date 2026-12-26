@@ -647,13 +647,13 @@ pub fn hand() -> Vec<Example> {
             s("ant"),
             "How it is reached; default: Bluetooth (no key); ant = an ANT+ sensor through the ANT USB stick".into(),
         ),
-        // Recent servers and the start choice.
+        // Recent servers and the last ride.
         ex(
             C,
             "[[servers.recent]]",
             "link",
             s("ocw://rides.example.org:47800"),
-            "A recent server of *Connect to a server* (one [[servers.recent]] each, newest first; written by the app): its join link".into(),
+            "A recent server of *Join with a link* (one [[servers.recent]] each, newest first; written by the app): its join link".into(),
         ),
         ex(
             C,
@@ -665,9 +665,37 @@ pub fn hand() -> Vec<Example> {
         ex(
             C,
             "[start]",
-            "choice",
-            s(ocw_client::menu::start::Choice::Local.id()),
-            "The last start choice, preselected at the next start; default local; public, server, local".into(),
+            "again",
+            s("ride.switch --route hills"),
+            "The last ride, for Ride again in the start room: its console line (ride.switch …, room.join ID LAT LON, join LINK); written by the app; default none".into(),
+        ),
+        ex(
+            C,
+            "[start]",
+            "place",
+            s("Vaduz"),
+            "Where that ride was, as the row says it; default none".into(),
+        ),
+        ex(
+            C,
+            "[start]",
+            "with",
+            s("Tuesday ride"),
+            "The room or server it was ridden in; default none (alone)".into(),
+        ),
+        ex(
+            C,
+            "[start]",
+            "alone",
+            s("ride.switch --route hills"),
+            "The same place alone, offered when that room is closed (a ride.switch line); default none".into(),
+        ),
+        ex(
+            C,
+            "[start]",
+            "workout",
+            s("workout start --example sweet-spot"),
+            "The workout ridden there (a workout start line); default none".into(),
         ),
         // The OCW folder's first-start move (spec 3.2.4a).
         ex(
@@ -991,7 +1019,7 @@ mod tests {
             fields::<crate::known_devices::KnownDevice>(),
         );
         need(C, "[[servers.recent]]", &["link", "world"]);
-        need(C, "[start]", &["choice"]);
+        need(C, "[start]", fields::<crate::ride::again::LastRide>());
         need(C, "[files]", &["migrate"]);
         // Strava: the credentials are secrets, `auto_upload` is the setting
         // `strava.auto_upload` (in ocw.toml, checked above).
@@ -1100,7 +1128,8 @@ mod tests {
         let d: crate::known_devices::KnownDevices = toml::from_str(&section("devices")).unwrap();
         assert_eq!(d.devices.len(), 1);
         assert!(t["servers"]["recent"].as_array().is_some());
-        assert_eq!(t["start"]["choice"].as_str(), Some("local"));
+        let last: crate::ride::again::LastRide = t["start"].clone().try_into().unwrap();
+        assert!(last.is_valid(), "{last:?}");
         assert_eq!(t["files"]["migrate"].as_str(), Some("ask"));
         assert_eq!(t["strava"]["auto_upload"].as_bool(), Some(true));
         let secrets = uncomment(&block(File::Secrets));
@@ -1124,14 +1153,14 @@ mod tests {
 
     #[test]
     fn fill_adds_only_what_is_missing_once_and_keeps_the_text() {
-        let old = "# my notes\n[settings.audio]\n# quieter at night\nmaster = 30\n\n[start]\nchoice = \"server\"\n";
+        let old = "# my notes\n[settings.audio]\n# quieter at night\nmaster = 30\n\n[start]\nagain = \"ride.switch --route loop\"\n";
         let new = fill(File::Config, old).unwrap().unwrap();
         // The file before stays byte for byte; the block follows.
         assert!(new.starts_with(old), "{new}");
         assert_eq!(new.matches(BLOCK_MARK).count(), 1);
         // Keys with a value get no example; the others do.
         assert!(!new.contains("# master = "), "{new}");
-        assert!(!new.contains("# choice = "), "{new}");
+        assert!(!new.contains("# again = "), "{new}");
         assert!(new.contains("# [settings.audio]\n"), "{new}");
         assert!(new.contains("\n# effects = "), "{new}");
         assert!(
@@ -1141,7 +1170,10 @@ mod tests {
         // The values are untouched.
         let t: toml::Table = toml::from_str(&new).unwrap();
         assert_eq!(t["settings"]["audio"]["master"].as_integer(), Some(30));
-        assert_eq!(t["start"]["choice"].as_str(), Some("server"));
+        assert_eq!(
+            t["start"]["again"].as_str(),
+            Some("ride.switch --route loop")
+        );
         // Idempotent.
         assert_eq!(fill(File::Config, &new).unwrap(), None);
         // A new key later (one example taken out): only it comes back.

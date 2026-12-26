@@ -366,8 +366,8 @@ fn the_decoration_keeps_its_budget() {
 }
 
 /// The plan on the smallest and the widest room: everything placed,
-/// posters straight on the walls, the photo wall on the front wall
-/// between the roller door and the map.
+/// posters straight on the walls, the photo wall on the front wall beside
+/// the places of the start room's objects, which stay free.
 #[test]
 fn the_plan_on_the_smallest_and_the_widest_room() {
     for bikes in [0, 24] {
@@ -388,9 +388,19 @@ fn the_plan_on_the_smallest_and_the_widest_room() {
         }
         assert_eq!(p.photos().len(), PHOTOS_DESKTOP);
         let (c, size) = photo_wall_area(&l);
-        assert!(size.x >= 3.0, "{bikes}: {size}");
+        assert!(size.x >= 1.8, "{bikes}: {size}");
         let (shutter, ss) = l.shutter;
-        assert!(c.x - size.x * 0.5 > shutter.x + ss.x * 0.5);
+        let (x0, x1) = l.wall_places_span();
+        assert!(x0 > shutter.x + ss.x * 0.5 && c.x - size.x * 0.5 > x1);
+        // Nothing hangs where the three objects come (spec 3.2.8).
+        let half = crate::workshop::WALL_OBJECT * 0.5;
+        for it in wall_items(&p).filter(|i| i.wall == Some(Wall::Front)) {
+            for at in l.wall_places() {
+                let clear = (it.centre.x - at.x).abs() >= half.x + it.size.x * 0.5
+                    || (it.centre.y - at.y).abs() >= half.y + it.size.y * 0.5;
+                assert!(clear, "{bikes}: {:?} at {}", it.kind, it.centre);
+            }
+        }
         // The phone: the best 9.
         let mut phone = input.clone();
         phone.phone = true;

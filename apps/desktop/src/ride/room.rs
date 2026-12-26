@@ -22,7 +22,10 @@ use std::sync::atomic::Ordering;
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::menu::model::{Action, EndTo};
-use ocw_client::menu::room::{FinishWatch, Keeping, LoadStrip, ride_numbers, saved_note};
+use ocw_client::menu::room::{
+    FinishWatch, Keeping, LoadStrip, RoomList, TrainerNow, WITHOUT_TRAINER, ride_numbers,
+    saved_note,
+};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_ui::join::JoinUi;
 use ocw_ui::menu::MenuState;
@@ -34,11 +37,12 @@ use crate::Args;
 use crate::connection::{self, ClientState, Link, SessionStart};
 use crate::recording::{Ended, Recording};
 
-/// Whether this start's rides may end in the room. Until stage 3 the room
-/// has no list, so only `--start-room` leads there: any other start keeps
-/// *Quit*. A kiosk (`--no-hearts`), VR and a portrait never have it.
+/// Whether this start's rides may end in the room: a start in the room and
+/// its rides, always; a start that rode at once when the rider asks for it
+/// (*End ride*), nothing opens it there by itself. A kiosk (`--no-hearts`),
+/// VR and a portrait never have it.
 pub fn access(args: &Args) -> RoomAccess {
-    if !args.start_room || args.no_hearts || args.vr || args.vr_sim || args.portrait.is_some() {
+    if args.no_hearts || args.vr || args.vr_sim || args.portrait.is_some() {
         RoomAccess::Never
     } else if crate::start::start_mode(args) == crate::start::StartMode::Room {
         RoomAccess::Home
@@ -83,7 +87,63 @@ pub(super) fn build(app: &mut App) {
             Permission::User,
             Command::new("ride.cancel").about("Give up the ride being loaded in the start room"),
             |world, _| cancel(world),
-        ));
+        ))
+        .console_command(ConsoleCommand::new(
+            Permission::User,
+            Command::new(WITHOUT_TRAINER)
+                .about("Ride now, without waiting for the trainer that is connecting: the test rider pedals until it is there"),
+            |world, _| {
+                let waited = world
+                    .get_resource_mut::<RoomPages>()
+                    .and_then(|mut p| p.waiting.take());
+                let name = waited.ok_or("no ride waits for a trainer")?;
+                test_rider(world);
+                Ok(format!("riding without {name} until it is connected"))
+            },
+        ))
+        .add_systems(
+            PreUpdate,
+            fill_list.after(super::finish_switch).before(show_load),
+        );
+}
+
+/// Somebody pedals: the test rider, until a trainer is connected.
+fn test_rider(world: &mut World) {
+    if let Some(mut d) = world.get_resource_mut::<crate::devices::Devices>() {
+        d.ensure_virtual();
+    }
+}
+
+/// What only the app knows of the room's list (spec 3.2.8): who rides, the
+/// last ride, whether there is a public server and whether the test rider
+/// was asked for.
+fn fill_list(world: &mut World) {
+    if !in_room(world) {
+        return;
+    }
+    let args = world.resource::<Args>();
+    // `--name` gave another name than the rider's?
+    let own = world
+        .get_resource::<super::RoomRider>()
+        .is_none_or(|r| r.0 == args.name);
+    let list = RoomList {
+        rider: if own {
+            crate::settings::local_rider(world).name
+        } else {
+            args.name.clone()
+        },
+        again: super::again::shown(world),
+        trainer: if args.virtual_trainer {
+            TrainerNow::TestRider
+        } else {
+            TrainerNow::Missing
+        },
+        public: public::url(world).is_some(),
+    };
+    let mut pages = world.get_resource_or_init::<RoomPages>();
+    if pages.list != list {
+        pages.list = list;
+    }
 }
 
 // ---------------------------------------------------------------- there
@@ -160,6 +220,7 @@ fn end_load(world: &mut World) {
         p.progress.cancel();
     }
     world.resource_mut::<super::Loading>().0 = None;
+    uncover(world);
 }
 
 /// Ends whatever leads to another ride: the load, a join, a host start.
@@ -175,13 +236,37 @@ fn give_up(world: &mut World) {
 /// A ride out of the room comes in under the ride's cover: until its server
 /// answered and the frames are steady.
 pub(crate) fn cover(world: &mut World) {
+    // Without a trainer the test rider pedals: the rider was asked.
+    if matches!(
+        ocw_ui::room::trainer(world),
+        TrainerNow::Missing | TrainerNow::TestRider
+    ) {
+        test_rider(world);
+    }
     world.insert_resource(RideReady(false));
     world.insert_resource(StartCover::new(CoverFor::Ride));
 }
 
-/// The ride is there: its server placed the rider.
-fn ride_ready(client: Option<Res<ClientState>>, ready: Option<ResMut<RideReady>>) {
-    let on = client.is_some_and(|c| c.0.rider_id().is_some());
+/// The cover of a ride that does not come after all goes.
+pub(super) fn uncover(world: &mut World) {
+    if in_room(world)
+        && world
+            .get_resource::<StartCover>()
+            .is_some_and(|c| c.cover == CoverFor::Ride)
+    {
+        world.remove_resource::<StartCover>();
+    }
+}
+
+/// The ride is there: its server placed the rider, and the trainer it waits
+/// for (spec 3.2.8) is connected or not waited for any more.
+fn ride_ready(
+    client: Option<Res<ClientState>>,
+    pages: Option<Res<RoomPages>>,
+    ready: Option<ResMut<RideReady>>,
+) {
+    let on = client.is_some_and(|c| c.0.rider_id().is_some())
+        && pages.is_none_or(|p| p.waiting.is_none());
     if let Some(mut r) = ready
         && r.0 != on
     {
@@ -346,6 +431,7 @@ pub(crate) fn go_to_room(world: &mut World) {
 /// The ride is saved, then everything of it ends; the room opens.
 fn leave_ride(world: &mut World) -> Result<String, String> {
     let note = save(world)?;
+    super::again::left(world);
     let rider = world
         .get_resource::<crate::settings::RiderProfiles>()
         .map(|p| p.riding.name.clone());

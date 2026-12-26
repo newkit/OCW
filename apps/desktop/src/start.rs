@@ -1,43 +1,38 @@
-//! The start choice of the desktop app (spec 3.2.4 Q3, Q5): at every start
-//! that the command line does not decide, the menu opens on *Ride on the
-//! public server* (spec 11.5, when `net.public_server` names one) /
-//! *Connect to a server* / *Ride locally* with the last choice focused, so
-//! Enter takes it (before any choice: *Ride locally* – a solo ride stays
-//! local). *Ride on the public server* runs `join public` and opens Ride →
-//! Join, which shows how far it is. *Connect to a server* opens Ride → Join (the address field and the
-//! recent servers of `ocw.toml [servers]`); *Ride locally* closes the menu
-//! and rides on with the local rider in Training mode (every bike and all
-//! gear, no hearts; Campaign mode is postponed, see
-//! [`ocw_client::menu::start::LocalMode`]). The choice is kept in
-//! `ocw.toml [start] choice`.
+//! Where the desktop app starts (spec 3.2.8): **in the start room**, unless
+//! the command line decides ([`decided_by`]): a world or route, a server, a
+//! join link, a workout, screenshots and captures, scripted commands, VR, the
+//! kiosk / show mode. Such a start rides at once, as ever – without a world
+//! on the built-in test route – so kiosks, scripts and tests never stop at a
+//! list.
 //!
-//! Never asked when an option already decides ([`decided_by`]): a server,
-//! a join link, a world or route, screenshots and captures, scripted
-//! commands, the kiosk / show mode – so kiosks and tests never stop at the
-//! question. `--start-choice ask|local|server` decides explicitly.
+//! The question of 3.2.4 (*Connect to a server* / *Ride locally*) is gone:
+//! the room's list has both. `--start-choice` still decides explicitly:
+//! `local` rides the built-in route at once, `ask` starts in the room,
+//! `server` there with *Join with a link* open, `public` there joining the
+//! public server. `--start-room` starts in the room although a script drives
+//! the app (its own pictures and tests).
 
 use bevy::prelude::*;
-use clap::{Arg, Command};
 use ocw_client::menu::model::Action;
 use ocw_client::menu::pages::Page as SubPage;
-use ocw_client::menu::start::{Choice, LocalMode};
 use ocw_render::RideView;
-use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_ui::menu::MenuState;
 use ocw_world::Route;
 
 use crate::Args;
-use crate::config::{self, ConfigFiles};
 use crate::ride::setup::RideSetup;
 
-/// The option that decides the start, if one does (`None`: ask).
+/// The option that decides the start, if one does (`None`: the room).
 pub fn decided_by(args: &Args) -> Option<&'static str> {
-    let flags: [(bool, &'static str); 20] = [
+    names_a_ride(args).or_else(|| scripted(args))
+}
+
+/// The option that names a ride, or has the app do something else than ride
+/// (spec 3.2.8 Q2 (b): a given world or route rides at once). It wins over
+/// `--start-room`.
+fn names_a_ride(args: &Args) -> Option<&'static str> {
+    let flags = [
         (args.server.is_some(), "--server"),
-        // A ride in the headset (or `vr.enabled`): the question would wait
-        // on a panel the rider may not see yet – ride locally (the first
-        // WiVRn run on leela, 2026-12-16, spec 14 Phase 11, 11K).
-        (args.vr, "--vr"),
         (args.join.is_some(), "--join"),
         (args.world.is_some(), "--world"),
         (args.route.is_some(), "--route"),
@@ -47,51 +42,75 @@ pub fn decided_by(args: &Args) -> Option<&'static str> {
         (args.start.is_some(), "--start"),
         (args.start_at.is_some(), "--start-at"),
         (args.workout.is_some(), "--workout"),
-        (args.screenshot.is_some(), "--screenshot"),
-        (args.capture.is_some(), "--capture"),
+        // A ride in the headset (or `vr.enabled`): VR has no room (the
+        // first WiVRn run on leela, 2026-12-16, spec 14 Phase 11, 11K).
+        (args.vr, "--vr"),
+        (args.vr_sim, "--vr-sim"),
         (args.portrait.is_some(), "--portrait"),
         // The kiosk's show mode (scripts/kiosk-show.args).
         (args.no_hearts, "--no-hearts"),
         (args.fetch_world.is_some(), "--fetch-world"),
+        (args.keep_region.is_some(), "--keep-region"),
         (args.list_worlds, "--list-worlds"),
-        // Scripted runs drive the app themselves.
+    ];
+    first(&flags)
+}
+
+/// The option of a script that drives the app itself.
+fn scripted(args: &Args) -> Option<&'static str> {
+    let flags = [
+        (args.screenshot.is_some(), "--screenshot"),
+        (args.capture.is_some(), "--capture"),
         (!args.commands.is_empty(), "--cmd"),
         (!args.exec.is_empty(), "--exec"),
         (!args.timed.is_empty(), "--at"),
+        (args.relaunch_test.is_some(), "--relaunch-test"),
     ];
-    flags.into_iter().find(|(on, _)| *on).map(|(_, name)| name)
+    first(&flags)
 }
 
-/// What the start does: ask, or one choice right away.
+fn first(flags: &[(bool, &'static str)]) -> Option<&'static str> {
+    flags.iter().find(|(on, _)| *on).map(|(_, name)| *name)
+}
+
+/// Where the app starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMode {
-    Ask,
-    Go(Choice),
-    /// `--start-room`: in the start room, without a ride (spec 3.2.8).
+    /// In a ride.
+    Ride,
+    /// In the start room, without a ride (spec 3.2.8).
     Room,
 }
 
-/// Whether the options name a ride (or have the app do something else
-/// than ride): then `--start-room` does nothing (spec 3.2.8 Q2 (b): a given
-/// world or route rides at once). Scripted options (`--cmd`,
-/// `--screenshot`, …) name none: they work in the room too. A start choice
-/// given on the command line counts as one, `ask` too.
-fn names_a_ride(args: &Args) -> bool {
-    args.start_choice.is_some()
-        || args.server.is_some()
-        || args.join.is_some()
-        || args.world.is_some()
-        || args.route.is_some()
-        || args.route_file.is_some()
-        || args.route_gpx.is_some()
-        || args.free_ride
-        || args.start.is_some()
-        || args.start_at.is_some()
-        || args.workout.is_some()
-        || args.vr
-        || args.vr_sim
-        || args.portrait.is_some()
-        || args.no_hearts
+/// See the module's documentation.
+pub fn start_mode(args: &Args) -> StartMode {
+    if names_a_ride(args).is_some() {
+        return StartMode::Ride;
+    }
+    if args.start_room {
+        return StartMode::Room;
+    }
+    match args.start_choice.as_deref() {
+        Some("local") => StartMode::Ride,
+        Some(_) => StartMode::Room,
+        None if decided_by(args).is_some() => StartMode::Ride,
+        None => StartMode::Room,
+    }
+}
+
+/// What opens at the start (`--start-choice server|public`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opens {
+    Join,
+    Public,
+}
+
+fn opens(args: &Args) -> Option<Opens> {
+    match args.start_choice.as_deref() {
+        Some("server") => Some(Opens::Join),
+        Some("public") => Some(Opens::Public),
+        _ => None,
+    }
 }
 
 /// Sets the app's start up in `world`, before its plugins: the ride
@@ -115,313 +134,246 @@ pub fn insert_start(world: &mut World, setup: Option<RideSetup>) -> Route {
     route
 }
 
-/// `--start-choice`, else ask unless an option decides (then local, as
-/// before).
-pub fn start_mode(args: &Args) -> StartMode {
-    if args.start_room && !names_a_ride(args) {
-        return StartMode::Room;
-    }
-    match args.start_choice.as_deref() {
-        Some("ask") => StartMode::Ask,
-        Some(c) => StartMode::Go(Choice::parse(c).unwrap_or_default()),
-        None if decided_by(args).is_some() => StartMode::Go(Choice::Local),
-        None => StartMode::Ask,
-    }
-}
-
-/// The last choice and where it is kept.
-#[derive(Resource, Debug, Clone)]
-pub struct StartChoice {
-    pub last: Choice,
-    pub files: Option<ConfigFiles>,
-    /// The mode of *Ride locally* (Training mode; Campaign mode later).
-    pub local_mode: LocalMode,
-}
-
-impl StartChoice {
-    fn choose(&mut self, c: Choice) -> Result<(), String> {
-        self.last = c;
-        match &self.files {
-            Some(f) => config::save_start_choice(f, c),
-            None => Ok(()),
-        }
-    }
-}
-
-/// The start choice: the page's rows come from `ocw_client::menu::start`
-/// (the desktop's menu hooks), this plugin opens it and runs its lines.
-#[derive(Default)]
-pub struct StartPlugin {
-    /// Overrides [`start_mode`] (tests).
-    pub mode: Option<StartMode>,
-}
+/// Opens what `--start-choice` asks for.
+pub struct StartPlugin;
 
 impl Plugin for StartPlugin {
     fn build(&self, app: &mut App) {
-        let files = app.world().get_resource::<ConfigFiles>().cloned();
-        let last = files
-            .as_ref()
-            .and_then(config::load_start_choice)
-            .unwrap_or_default();
-        let mode = self.mode.unwrap_or_else(|| {
-            app.world()
-                .get_resource::<Args>()
-                .map_or(StartMode::Go(Choice::Local), start_mode)
-        });
-        app.insert_resource(StartChoice {
-            last,
-            files,
-            local_mode: LocalMode::Training,
-        })
-        .insert_resource(OpenAtStart(mode))
-        .add_systems(Startup, open_at_start);
-        app.console_command(ConsoleCommand::new(
-            Permission::User,
-            Command::new("start.choose")
-                .about("The start choice: connect to a server (Ride -> Join) or ride locally (Training mode); kept for the next start")
-                .arg(
-                    Arg::new("choice")
-                        .required(true)
-                        .value_parser(["public", "server", "local"]),
-                ),
-            |world, m| {
-                let c = Choice::parse(m.get_one::<String>("choice").expect("required"))
-                    .expect("checked");
-                let mut s = world.resource_mut::<StartChoice>();
-                let saved = s.choose(c);
-                let mode = s.local_mode;
-                let mut out = match c {
-                    Choice::Public => {
-                        let hooks = *world.resource::<ocw_ui::join::JoinHooks>();
-                        (hooks.public)(world, false)?
-                    }
-                    Choice::Server => {
-                        "Connect to a server: type its address (Enter), paste a link, or pick a recent server".to_string()
-                    }
-                    Choice::Local => format!(
-                        "riding locally as {} ({}: every bike and all gear, no hearts)",
-                        crate::settings::local_rider(world).name,
-                        mode.name()
-                    ),
-                };
-                if let Err(e) = saved {
-                    out.push_str(&format!(" (choice not saved: {e})"));
-                }
-                Ok(out)
-            },
-        ))
-        .console_command(ConsoleCommand::new(
-            Permission::User,
-            Command::new("start.ask")
-                .about("Show the start choice (Connect to a server / Ride locally) again"),
-            |world, _| {
-                open(world);
-                Ok(String::new())
-            },
-        ));
+        app.add_systems(Startup, open_at_start);
     }
-}
-
-#[derive(Resource)]
-struct OpenAtStart(StartMode);
-
-/// Opens the page with the last choice focused (Enter takes it).
-fn open(world: &mut World) {
-    let public = crate::ride::public::url(world).is_some();
-    let last = match world.resource::<StartChoice>().last {
-        Choice::Public if !public => Choice::Server,
-        c => c,
-    };
-    let row = last.row(public);
-    let mut m = world.resource_mut::<MenuState>();
-    m.queue(Action::OpenSub(SubPage::Start));
-    m.queue(Action::Hover(row));
 }
 
 fn open_at_start(world: &mut World) {
-    match world.resource::<OpenAtStart>().0 {
-        StartMode::Ask => {
-            info!("start choice: asking (connect to a server or ride locally)");
-            open(world);
-        }
-        StartMode::Go(Choice::Server) => {
-            world
-                .resource_mut::<MenuState>()
-                .queue(Action::OpenSub(SubPage::Join));
-        }
-        StartMode::Go(Choice::Public) => {
-            world
-                .resource_mut::<MenuState>()
-                .queue(Action::OpenSub(SubPage::Join));
-            world
-                .resource_mut::<ocw_render::console::ConsoleState>()
-                .queue("join public");
-        }
-        // The start room opens by itself (`ocw_ui::room`).
-        StartMode::Go(Choice::Local) | StartMode::Room => {}
+    let args = world.resource::<Args>();
+    match (start_mode(args), decided_by(args)) {
+        (StartMode::Room, _) => info!("start: in the room"),
+        (StartMode::Ride, by) => info!(
+            "start: riding at once ({})",
+            by.unwrap_or("--start-choice local")
+        ),
     }
-}
-
-/// The rows of the page (for the desktop's menu hooks).
-pub fn rows(world: &World) -> Vec<ocw_client::menu::pages::Row> {
-    let last = world
-        .get_resource::<StartChoice>()
-        .map(|s| s.last)
-        .unwrap_or_default();
-    ocw_client::menu::start::rows(
-        last,
-        &crate::settings::local_rider(world).name,
-        crate::ride::public::url(world).as_deref(),
-    )
+    let Some(o) = opens(args) else { return };
+    world
+        .resource_mut::<MenuState>()
+        .queue(Action::OpenSub(SubPage::Join));
+    if o == Opens::Public {
+        world
+            .resource_mut::<ocw_render::console::ConsoleState>()
+            .queue("join public");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
 
     fn args(v: &[&str]) -> Args {
         Args::parse_from(std::iter::once("ocw-desktop").chain(v.iter().copied()))
     }
 
+    /// The options that name a ride.
+    const RIDES: [&[&str]; 18] = [
+        &["--world", "w.ocwpkg"],
+        &[
+            "--world",
+            "https://worlds.example.org/grid/latest/root.json",
+        ],
+        &["--route", "loop"],
+        &["--route-file", "r.toml"],
+        &["--world", "w.ocwpkg", "--route-gpx", "r.gpx"],
+        &["--free-ride", "--world", "w.ocwpkg"],
+        &["--start", "1,2"],
+        &[
+            "--keep-region",
+            "https://worlds.example.org/grid/latest/root.json",
+        ],
+        &["--start-at", "47.1,9.5"],
+        &["--server", "127.0.0.1:47800"],
+        &["--join", "ocw://127.0.0.1:47800"],
+        &["--join", "public"],
+        // What a browser's link button hands over.
+        &["ocw://127.0.0.1:47800"],
+        &["--workout", "w.zwo"],
+        &["--vr"],
+        &["--vr-sim"],
+        &["--portrait", "p.png"],
+        // The kiosk's show mode (scripts/kiosk-show.args).
+        &["--virtual", "--power", "500", "--no-hearts"],
+    ];
+    /// The options of scripts that drive the app.
+    const SCRIPTED: [&[&str]; 5] = [
+        &["--screenshot", "s.jpg"],
+        &["--capture", "frames"],
+        &["--cmd", "hud on"],
+        &["--at", "2=hud on"],
+        &["--relaunch-test", "reset,exit:7"],
+    ];
+
+    fn parsed(v: &[&str]) -> Args {
+        let mut a = args(v);
+        a.adopt_link();
+        a
+    }
+
     #[test]
-    fn a_plain_start_asks_and_deciding_options_skip_the_question() {
-        assert_eq!(start_mode(&args(&[])), StartMode::Ask);
-        // Settings that do not decide where to ride still ask.
-        assert_eq!(
-            start_mode(&args(&[
-                "--fullscreen",
-                "--name",
-                "Ada Rider",
-                "--bots",
-                "3"
-            ])),
-            StartMode::Ask
-        );
-        for deciding in [
-            &["--server", "127.0.0.1:47800"][..],
-            &["--world", "w.ocwpkg"],
-            &["--route", "loop"],
-            &["--screenshot", "s.jpg"],
-            &["--capture", "frames"],
-            // The kiosk's show mode (scripts/kiosk-show.args).
-            &["--virtual", "--power", "500", "--no-hearts"],
-            &["--cmd", "hud on"],
-            &["--at", "2=hud on"],
-            &["--join", "ocw://127.0.0.1:47800"],
-            &["--vr"],
+    fn a_plain_start_opens_in_the_room_and_a_named_ride_rides_at_once() {
+        assert_eq!(start_mode(&args(&[])), StartMode::Room);
+        // Settings that do not say where to ride.
+        for plain in [
+            &["--fullscreen", "--name", "Ada Rider", "--bots", "3"][..],
+            &["--virtual", "--power", "200"],
+            &["--rider", "Bea Climber"],
         ] {
-            let a = args(deciding);
-            assert!(decided_by(&a).is_some(), "{deciding:?}");
-            assert_eq!(start_mode(&a), StartMode::Go(Choice::Local), "{deciding:?}");
+            assert_eq!(start_mode(&args(plain)), StartMode::Room, "{plain:?}");
         }
-        // Explicitly.
-        assert_eq!(
-            start_mode(&args(&["--start-choice", "ask", "--screenshot", "s.jpg"])),
-            StartMode::Ask
-        );
-        assert_eq!(
-            start_mode(&args(&["--start-choice", "server"])),
-            StartMode::Go(Choice::Server)
-        );
-        assert_eq!(
-            start_mode(&args(&["--start-choice", "public"])),
-            StartMode::Go(Choice::Public)
-        );
-        // A plain start never goes online by itself (the start choice
-        // asks; riding locally is the choice marked before any other).
-        assert_eq!(Choice::default(), Choice::Local);
-        // `--join public` decides: the public server, no question.
+        for deciding in RIDES.iter().chain(&SCRIPTED) {
+            let a = parsed(deciding);
+            assert!(decided_by(&a).is_some(), "{deciding:?}");
+            assert_eq!(start_mode(&a), StartMode::Ride, "{deciding:?}");
+            assert_eq!(opens(&a), None, "{deciding:?}");
+        }
         let a = args(&["--join", "public"]);
-        assert_eq!(decided_by(&a), Some("--join"));
         assert_eq!(
             crate::ride::join::startup_line(a.join.as_deref().unwrap()),
             "join \"public\""
         );
+    }
+
+    #[test]
+    fn the_start_choice_decides_explicitly() {
+        for (choice, mode, open) in [
+            ("ask", StartMode::Room, None),
+            ("server", StartMode::Room, Some(Opens::Join)),
+            ("public", StartMode::Room, Some(Opens::Public)),
+            ("local", StartMode::Ride, None),
+        ] {
+            let a = args(&["--start-choice", choice]);
+            assert_eq!((start_mode(&a), opens(&a)), (mode, open), "{choice}");
+            // Also for a script.
+            let a = args(&["--start-choice", choice, "--screenshot", "s.jpg"]);
+            assert_eq!((start_mode(&a), opens(&a)), (mode, open), "{choice}");
+            // A named ride is ridden, whatever opens over it.
+            let a = args(&["--start-choice", choice, "--route", "loop"]);
+            assert_eq!((start_mode(&a), opens(&a)), (StartMode::Ride, open));
+        }
         assert!(Args::try_parse_from(["ocw-desktop", "--start-choice", "later"]).is_err());
     }
 
-    /// The kiosk's default arguments never stop at the question.
+    /// `--start-room`: a script in the room; an option that names a ride
+    /// still rides at once.
     #[test]
-    fn the_kiosk_show_arguments_decide() {
-        let text = include_str!("../../../scripts/kiosk-show.args");
-        let words = crate::argsfile::split(text).unwrap();
-        let argv: Vec<String> = std::iter::once("ocw-desktop".to_string())
-            .chain(words)
-            .collect();
-        let a = Args::parse_from(argv);
-        assert_ne!(start_mode(&a), StartMode::Ask);
-        assert_eq!(start_mode(&a), StartMode::Go(Choice::Local));
-    }
-
-    /// Spec 3.2.8 stage 1: the start room is only there on request, and an
-    /// option that names a ride still rides at once.
-    #[test]
-    fn the_start_room_needs_its_option_and_a_named_ride_wins() {
-        assert_eq!(start_mode(&args(&["--start-room"])), StartMode::Room);
-        // Scripts and pictures of the room.
-        for scripted in [
-            &["--screenshot", "s.jpg"][..],
-            &["--capture", "frames"],
-            &["--cmd", "fps on"],
-            &["--at", "2=fps on"],
-            &["--virtual", "--power", "200"],
-        ] {
-            let a: Vec<&str> = ["--start-room"].iter().chain(scripted).copied().collect();
+    fn a_script_may_ask_for_the_room_and_a_named_ride_wins() {
+        for scripted in SCRIPTED.iter().chain(&[&["--virtual"][..]]) {
+            let a: Vec<&str> = ["--start-room"].iter().chain(*scripted).copied().collect();
             assert_eq!(start_mode(&args(&a)), StartMode::Room, "{scripted:?}");
         }
-        for ride in [
-            &["--world", "w.ocwpkg"][..],
-            &["--route", "loop"],
-            &["--server", "127.0.0.1:47800"],
-            &["--join", "ocw://127.0.0.1:47800"],
-            &["--vr"],
-            &["--no-hearts"],
-            &["--start-choice", "ask"],
-            &["--start-choice", "public"],
-            &["--start-choice", "server"],
-            &["--start-choice", "local"],
-        ] {
+        for ride in RIDES {
             let a: Vec<&str> = ["--start-room"].iter().chain(ride).copied().collect();
-            assert_eq!(start_mode(&args(&a)), start_mode(&args(ride)), "{ride:?}");
-            assert_ne!(start_mode(&args(&a)), StartMode::Room, "{ride:?}");
+            assert_eq!(start_mode(&parsed(&a)), StartMode::Ride, "{ride:?}");
         }
-        let help = <Args as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
+        let help = Args::command().render_long_help().to_string();
         assert!(!help.contains("--start-room"), "hidden from riders");
     }
 
-    /// No script, kiosk file or Makefile target starts in the room: what
-    /// they start is as before.
+    fn repo() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// The commands of a script (continued lines joined) that start this
+    /// app itself, not through `drive.sh`.
+    fn launches(text: &str) -> Vec<String> {
+        let text = text.replace("\\\n", " ").replace("`\n", " ");
+        let own = [
+            "\"$app\"",
+            "\"$APP\"",
+            "$app",
+            "$APP",
+            "\"$OCW_APP\"",
+            "/ocw-desktop",
+            "/ocw-desktop\"",
+            "ocw-desktop",
+        ];
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with(['#', '*']))
+            // `cargo build -p ocw-desktop --features …` builds it.
+            .filter(|l| !l.contains("cargo build") && !l.contains("build --release"))
+            .filter(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                words.windows(2).any(|w| {
+                    let program = own.contains(&w[0]) || w[0].ends_with("/ocw-desktop");
+                    program && (w[1].starts_with("--") && w[1] != "--help" && w[1] != "--version")
+                })
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every script, kiosk file and Makefile target of ours starts as it did
+    /// before the room (spec 3.2.8 stage 3): each start of the app has an
+    /// option that decides.
     #[test]
-    fn no_script_starts_in_the_room() {
-        fn walk(dir: &std::path::Path, seen: &mut usize) {
+    fn every_script_starts_as_before() {
+        // `cargo run -p ocw-desktop` and packages, not starts of a script;
+        // the room's own pictures.
+        const NOT: [&str; 1] = ["start-room-shots.sh"];
+        let deciding: Vec<String> = Args::command()
+            .get_arguments()
+            .filter_map(|a| a.get_long().map(|l| format!("--{l}")))
+            .filter(|l| {
+                RIDES.iter().chain(&SCRIPTED).any(|o| {
+                    o.contains(&l.as_str()) && !["--virtual", "--power"].contains(&l.as_str())
+                })
+            })
+            .collect();
+        assert!(deciding.len() > 15, "{deciding:?}");
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
-                    walk(&p, seen);
-                } else if p.ends_with("scripts/start-room-shots.sh") {
-                    // The room's own pictures.
+                    walk(&p, out);
                 } else if let Ok(text) = std::fs::read_to_string(&p) {
-                    *seen += 1;
-                    assert!(!text.contains("--start-room"), "{}", p.display());
+                    out.push((e.file_name().to_string_lossy().into_owned(), text));
                 }
             }
         }
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        walk(&repo().join("scripts"), &mut files);
+        walk(&repo().join(".claude/skills"), &mut files);
+        assert!(files.len() > 50, "{} files", files.len());
         let mut seen = 0;
-        walk(&repo.join("scripts"), &mut seen);
-        walk(&repo.join(".claude/skills"), &mut seen);
-        assert!(seen > 50, "{seen} files");
-        let make = std::fs::read_to_string(repo.join("Makefile")).unwrap();
-        assert!(!make.contains("--start-room"));
+        for (name, text) in &files {
+            if NOT.contains(&name.as_str()) {
+                continue;
+            }
+            assert!(!text.contains("--start-room"), "{name}");
+            for l in launches(text) {
+                seen += 1;
+                assert!(
+                    deciding.iter().any(|d| l.contains(&format!("{d} ")))
+                        // The script's own options hold one.
+                        || l.contains("VIDEO_APP_ARGS")
+                        || l.contains("APP_ARGS"),
+                    "{name} starts in the room: {l}"
+                );
+            }
+        }
+        assert!(seen >= 3, "{seen} starts found");
+        // The driver of nearly all pictures and videos.
+        let drive = files.iter().find(|f| f.0 == "drive.sh").expect("drive.sh");
+        assert!(drive.1.contains("--screenshot") && drive.1.contains("--capture"));
+        // The restart test starts plain, with its steps.
+        for name in ["test-relaunch.py", "test-relaunch.ps1"] {
+            let f = files.iter().find(|f| f.0 == name).expect("the script");
+            assert!(f.1.contains("--relaunch-test"), "{name}");
+        }
+        // The kiosks: their arguments, and what the supervisor adds.
         for file in ["kiosk.args", "kiosk-show.args"] {
-            let text = std::fs::read_to_string(repo.join("scripts").join(file)).unwrap();
+            let text = std::fs::read_to_string(repo().join("scripts").join(file)).unwrap();
             let words = crate::argsfile::split(&text).unwrap();
             let argv = std::iter::once("ocw-desktop".to_string()).chain(words);
             let a = Args::parse_from(argv);
-            assert_ne!(start_mode(&a), StartMode::Room, "{file}");
+            assert_eq!(start_mode(&a), StartMode::Ride, "{file}");
         }
     }
 }

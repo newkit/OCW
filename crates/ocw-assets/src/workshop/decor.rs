@@ -727,7 +727,8 @@ fn poster_slots(l: &Layout) -> Vec<(Wall, Vec3)> {
     // The right wall: one event poster towards the front.
     out.push((Wall::Right, Vec3::new(hi.x, y, 4.35)));
     // The front wall's far end (wide rooms).
-    let mut x = 4.75;
+    let (photos, size) = photo_wall_area(l);
+    let mut x = photos.x + size.x * 0.5 + 0.55;
     while x + 0.3 < hi.x - 0.3 {
         out.push((Wall::Front, Vec3::new(x, y, hi.z)));
         x += 0.75;
@@ -1101,7 +1102,7 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
             Wall::Front,
             Vec3::new(
                 wall_c.x + (k as f32 - 1.0) * wall_size.x * 0.33,
-                wall_c.y + wall_size.y * 0.5 + 0.2,
+                wall_c.y + wall_size.y * 0.5 + 0.15,
                 hi.z,
             ),
             Vec2::new(0.7, 0.04),
@@ -1111,11 +1112,8 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
     items.push(Item::on_wall(
         ItemKind::Map { cell: cells::map() },
         Wall::Front,
-        Vec3::new(
-            (wall_c.x + wall_size.x * 0.5 + 0.55).min(hi.x - 0.5),
-            1.65,
-            hi.z,
-        ),
+        // Over the roller door.
+        Vec3::new(l.shutter.0.x, 3.05, hi.z),
         Vec2::new(0.8, 0.6),
         0.02,
     ));
@@ -1123,14 +1121,14 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
 }
 
 /// The photo wall's area on the front wall: its centre (on the face) and
-/// size (4 m × 1.5 m, from 1.0 to 2.5 m high).
+/// size (up to 4 m × 1.9 m, from 0.7 to 2.6 m high), beside the places of
+/// the start room's objects ([`Layout::wall_places`]).
 pub fn photo_wall_area(l: &Layout) -> (Vec3, Vec2) {
-    let (shutter, ssize) = l.shutter;
-    let x0 = shutter.x + ssize.x * 0.5 + 0.3;
-    let x1 = (x0 + 4.0).min(l.bounds.1.x - 1.0);
+    let x0 = l.wall_places_span().1 + 0.35;
+    let x1 = (x0 + 4.0).min(l.bounds.1.x - 0.15);
     (
-        Vec3::new((x0 + x1) * 0.5, 1.75, FRONT_Z),
-        Vec2::new(x1 - x0, 1.5),
+        Vec3::new((x0 + x1) * 0.5, 1.65, FRONT_Z),
+        Vec2::new(x1 - x0, 1.9),
     )
 }
 

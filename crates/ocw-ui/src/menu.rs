@@ -891,7 +891,6 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let Some(page) = menu.page() else {
         return MenuView::default();
     };
-    let def = page.def();
     let weather = world.get_resource::<WeatherMenu>();
     let rider_list = world.get_resource::<RiderList>();
     let history = match page {
@@ -925,12 +924,17 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 | Page::ConfirmPatch
                 | Page::Sub(sub::Page::HostGpx | sub::Page::GpxPreview)
         ),
-        title: def.title.into(),
+        title: menu.title().into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
         // shows power, speed, trainer and autodrive.
         status: match (page, world.get_resource::<RideView>(), weather) {
             _ if !trust_status.is_empty() => trust_status,
+            // The start room's list says who rides (spec 3.2.8).
+            (Page::Room, _, _) => menu
+                .room_list()
+                .map(|l| l.rider.clone())
+                .unwrap_or_default(),
             // The weather now and who sets it (spec §14 Phase 9, S5).
             (Page::Sub(p), _, Some(w)) if p.is_weather_page() => {
                 ocw_client::menu::weather::status(p, w, menu.focus())
@@ -1137,6 +1141,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
             && crate::regions::globe_shown(world),
         strip: None,
+        // The room's list, at the left of its wall.
+        list: (page == Page::Room).then(|| crate::room::list_rows(menu)),
+        over_cover: page == Page::WaitTrainer,
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {

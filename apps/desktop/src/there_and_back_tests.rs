@@ -279,10 +279,6 @@ fn the_room_after_a_ride_has_its_rider_and_no_camera_flight() {
         ],
     );
     until(&mut app, "the ride", riding);
-    // As in the app: a scripted capture has no camera flight.
-    app.world_mut()
-        .resource_mut::<ocw_ui::workshop::WorkshopHost>()
-        .capture = false;
     // Chosen in the ride: for the next one, as ever.
     run(&mut app, &["riders.select \"Ada Rider\"", "ride.end"]);
     no_ride(&app);
@@ -292,6 +288,7 @@ fn the_room_after_a_ride_has_its_rider_and_no_camera_flight() {
     };
     assert!(!flies(&app), "a camera flight after a ride");
     // (Any other opening has one: this test would see it.)
+    app.world_mut().resource_mut::<MenuState>().menu.hide();
     app.world_mut().resource_mut::<WorkshopState>().scene = None;
     app.update();
     assert!(flies(&app));
@@ -350,7 +347,7 @@ fn cancel_gives_the_load_up_on_every_device() {
                 hand.back(&mut app);
             }
             frames(&mut app, 3);
-            assert_eq!(page(&app), None, "{via:?}: the strip is gone");
+            assert_eq!(page(&app), Some(Page::Room), "{via:?}: the strip is gone");
             assert!(log(&app).contains("cancelled"));
             // The load ends; nobody rides it.
             go.send(Ok(())).unwrap();
@@ -359,7 +356,7 @@ fn cancel_gives_the_load_up_on_every_device() {
             });
             frames(&mut app, 30);
             no_ride(&app);
-            assert_eq!(page(&app), None);
+            assert_eq!(page(&app), Some(Page::Room));
         }
         assert_eq!(slow.started.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
@@ -441,7 +438,7 @@ fn a_failed_load_says_why_in_the_room() {
     frames(&mut app, 20);
     assert_eq!(page(&app), Some(Page::NotStarted), "it stays until read");
     Driver::new(&mut app, Via::Keys).back(&mut app);
-    assert_eq!(page(&app), None);
+    assert_eq!(page(&app), Some(Page::Room), "back on the list");
     no_ride(&app);
     app.world_mut().remove_resource::<LoaderFor>();
     run(&mut app, &["ride.switch --route loop"]);
@@ -463,7 +460,7 @@ fn an_open_page_of_the_ride_goes_with_it() {
     run(&mut app, &["ride.end room --yes"]);
     frames(&mut app, 3);
     no_ride(&app);
-    assert_eq!(page(&app), None);
+    assert_eq!(page(&app), Some(Page::Room));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -490,7 +487,7 @@ fn end_ride_leads_to_the_room_on_every_device() {
         assert!(hand.pick(&mut app, "Back to the room"), "{via:?}");
         frames(&mut app, 3);
         no_ride(&app);
-        assert_eq!(page(&app), None);
+        assert_eq!(page(&app), Some(Page::Room));
         assert_eq!(rides(&dir), (1, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -862,9 +859,10 @@ fn the_kiosks_ride_goes_on_at_its_end() {
     }
 }
 
-/// Which starts have the room (until stage 3 only `--start-room`).
+/// Which starts have the room: a plain one opens there, one that rides at
+/// once may end there, a kiosk, VR and a portrait never.
 #[test]
-fn only_the_option_leads_to_the_room() {
+fn every_start_but_the_kiosk_has_the_room() {
     use clap::Parser;
     let access = |a: &[&str]| {
         crate::ride::room::access(&Args::parse_from(
@@ -872,8 +870,13 @@ fn only_the_option_leads_to_the_room() {
         ))
     };
     use RoomAccess::*;
-    assert_eq!(access(&[]), Never);
-    assert_eq!(access(&["--route", "hills"]), Never);
+    assert_eq!(access(&[]), Home);
+    assert_eq!(access(&["--virtual"]), Home);
+    assert_eq!(access(&["--route", "hills"]), Asked);
+    assert_eq!(access(&["--screenshot", "s.jpg"]), Asked);
+    assert_eq!(access(&["--no-hearts"]), Never);
+    assert_eq!(access(&["--vr"]), Never);
+    assert_eq!(access(&["--portrait", "p.png"]), Never);
     assert_eq!(access(&["--start-room"]), Home);
     assert_eq!(access(&["--start-room", "--route", "hills"]), Asked);
     assert_eq!(access(&["--start-room", "--no-hearts"]), Never);
@@ -1010,6 +1013,9 @@ fn a_failed_save_says_nothing_about_a_later_ride() {
         run(&mut app, &["ride.end room --yes"]);
         assert!(riding(app.world()));
         frames(&mut app, 5);
+        // Rides are told apart by the second they began in; the tests'
+        // clock is faster than that.
+        std::thread::sleep(Duration::from_millis(1100));
         run(&mut app, &[next]);
         until(&mut app, "the first ride's file", |_| kept(&dir).0 == 1);
         until(&mut app, "the next ride", |w| {
@@ -1254,7 +1260,7 @@ fn every_way_into_a_ride_says_why_it_failed() {
             .resource_mut::<MenuState>()
             .queue(Action::Close);
         frames(app, 3);
-        assert_eq!(page(app), None);
+        assert_eq!(page(app), Some(Page::Room));
     };
     let (addr, cert, stop, server) = crate::connection::tests::remote_server(0);
     // Another server's certificate.
@@ -1284,7 +1290,7 @@ fn every_way_into_a_ride_says_why_it_failed() {
         w.resource::<Gate>().running() == 0
     });
     frames(&mut app, 20);
-    assert_eq!(page(&app), None, "nobody takes its result");
+    assert_eq!(page(&app), Some(Page::Room), "nobody takes its result");
     // The public server does not answer; its answer has no usable link.
     app.insert_resource(PublicFetcher(Arc::new(|_: &str| {
         Err("https://rides.example.org/join.json: connection refused".into())

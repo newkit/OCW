@@ -27,6 +27,7 @@
 //! connection ([`follow_world_change`]). Test routes and the user's own
 //! route files are not offered to a shared ride.
 
+pub mod again;
 pub mod catalog;
 pub mod choice;
 pub mod gpx_host;
@@ -128,7 +129,17 @@ struct Load {
     /// What is loaded, for the start room's strip.
     place: String,
     progress: progress::Progress,
+    /// What it gave, while the ride's cover comes up over the room.
+    got: Mutex<Option<Loaded>>,
+    /// The frames drawn since then ([`COVER_FRAMES`]).
+    covered: u8,
 }
+
+/// The frames a ride out of the start room waits with its cover up before
+/// the world is built (spec 3.2.8): that frame takes 2 – 3 s with a large
+/// world, and a cover inserted only then stood under a still picture of the
+/// room. Two reach the screen for certain (the drawing runs one behind).
+const COVER_FRAMES: u8 = 3;
 
 /// The step of a load that is done ([`progress::Step`]).
 const LOADED: &str = "ready";
@@ -632,6 +643,7 @@ impl Plugin for RidePlugin {
         public::build(app);
         streamed::build(app);
         host::build(app);
+        again::build(app);
         room::build(app);
         gpx_host::build(app);
         library::build(app);
@@ -642,7 +654,7 @@ impl Plugin for RidePlugin {
 fn refresh_on_menu_open(world: &mut World, mut was_open: Local<bool>) {
     let open = world
         .get_resource::<crate::menu::MenuState>()
-        .is_some_and(|m| m.menu.is_open());
+        .is_some_and(|m| m.menu.on_a_page());
     if open && !*was_open {
         library::refresh_index(world);
         refresh_catalog(world);
@@ -1130,6 +1142,8 @@ fn start_load(
         follow,
         place: streamed::route_label(&choice).unwrap_or_else(|| shown.clone()),
         progress,
+        got: Mutex::default(),
+        covered: 0,
     });
     world.resource_mut::<Loading>().0 = Some(format!("Loading {shown} ..."));
     info!("ride switch: loading {what}");
@@ -1148,19 +1162,32 @@ fn finish_switch(world: &mut World) {
     if hosting && !host::services_ready(world) {
         return;
     }
+    let in_room = ocw_ui::room::in_room(world);
     let (result, follow) = {
         let mut pending = world.resource_mut::<Pending>();
-        let Some(load) = pending.0.as_ref() else {
+        let Some(load) = pending.0.as_mut() else {
             return;
         };
-        let r = match load.done.lock().expect("not poisoned").try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => (
-                Args::default_for_error(),
-                Err("the loading thread ended".into()),
-            ),
+        let had = load.got.get_mut().expect("not poisoned").take();
+        let r = match had {
+            Some(r) => r,
+            None => match load.done.lock().expect("not poisoned").try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => (
+                    Args::default_for_error(),
+                    Err("the loading thread ended".into()),
+                ),
+            },
         };
+        if in_room && r.1.is_ok() && load.covered < COVER_FRAMES {
+            *load.got.get_mut().expect("not poisoned") = Some(r);
+            load.covered += 1;
+            if load.covered == 1 {
+                room::cover(world);
+            }
+            return;
+        }
         let follow = pending.0.take().and_then(|l| l.follow);
         (r, follow)
     };
@@ -1209,6 +1236,7 @@ fn finish_switch(world: &mut World) {
     match result {
         (mut args, Ok(setup)) => {
             let what = setup.choice.describe();
+            let choice = setup.choice.clone();
             let ready = match then {
                 Some(Then::Join) => join::take_link(world, &mut args),
                 Some(Then::Host) => host::take_server(world),
@@ -1216,6 +1244,7 @@ fn finish_switch(world: &mut World) {
             };
             if let Err(e) = ready {
                 warn!("ride switch: {e}");
+                room::uncover(world);
                 if ocw_ui::room::in_room(world) {
                     ocw_ui::room::failed(world, e.clone());
                 }
@@ -1237,8 +1266,10 @@ fn finish_switch(world: &mut World) {
                 Some(Then::Host) => host::started(world),
                 _ => {}
             }
+            again::rode(world, &choice, then);
         }
         (_, Err(e)) if then == Some(Then::Join) => {
+            room::uncover(world);
             join::load_failed(world, &e);
         }
         (_, Err(e)) if then == Some(Then::Host) => {
@@ -4366,6 +4397,8 @@ pub(crate) mod tests {
             follow: Some(alone),
             place: String::new(),
             progress: Default::default(),
+            got: Mutex::default(),
+            covered: 0,
         });
         app.world_mut()
             .resource_mut::<connection::WorldChangeInbox>()
@@ -6167,6 +6200,8 @@ pub(crate) mod tests {
             follow: None,
             place: String::new(),
             progress: Default::default(),
+            got: Mutex::default(),
+            covered: 0,
         });
         run(&mut app, line);
         app.update();
