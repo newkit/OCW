@@ -17,8 +17,8 @@
 // An element that has a better place to go moves there first: on the
 // window's "ocw-junction" event or with the CSS variable
 // --junction-bottom, the height from the window's lower edge up to 8 px
-// above the choice (0px: none). window.ocwJunction.top is the choice's
-// upper edge in CSS px (null: none).
+// above the choice (0px: none). window.ocwJunction.box is the choice's box,
+// window.ocwJunction.top its upper edge in CSS px (null: none).
 //
 // An app that stops calling (a crash, a hidden tab) holds nothing back:
 // after QUIET_MS everything is there again.
@@ -27,13 +27,20 @@
   var MARK = "data-junction-aside", QUIET_MS = 1500, TICK_MS = 100, SCREEN = 0.98;
   var box = null, told = "null", heard = 0, timer = 0, watch = null, due = false;
 
+  // Computed colours: "rgba(r, g, b, a)" or "name(... / a)"; without an
+  // alpha they are opaque ("rgb(204, 0, 0)").
   function clear(colour) {
-    return !colour || colour === "transparent" || /[,/]\s*0(\.0+)?%?\)$/.test(colour);
+    return !colour || colour === "transparent" || /(^rgba\(.*,|\/)\s*0(\.0+)?%?\s*\)$/.test(colour);
+  }
+  // Something drawn by ::before or ::after.
+  function pseudo(e, which) {
+    return !/^(none|normal|)$/.test(getComputedStyle(e, which).content);
   }
   // Whether the element itself draws something (its children aside).
   function paints(e, cs) {
     if (/^(IMG|CANVAS|SVG|VIDEO|IFRAME|INPUT|TEXTAREA|SELECT|BUTTON|OBJECT|PROGRESS|HR)$/i.test(e.tagName)) return true;
     if (!clear(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.boxShadow !== "none") return true;
+    if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && !clear(cs.outlineColor)) return true;
     var sides = ["Top", "Right", "Bottom", "Left"];
     for (var i = 0; i < 4; i++) {
       if (parseFloat(cs["border" + sides[i] + "Width"]) > 0 && !clear(cs["border" + sides[i] + "Color"])) return true;
@@ -41,7 +48,7 @@
     for (var n = e.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === 3 && n.data.trim()) return true;
     }
-    return false;
+    return pseudo(e, "::before") || pseudo(e, "::after");
   }
   function touches(r) {
     return r.right > box[0] + 0.5 && r.left < box[2] - 0.5 && r.bottom > box[1] + 0.5 && r.top < box[3] - 0.5;
@@ -53,8 +60,9 @@
     var r = e.getBoundingClientRect(), here = touches(r);
     seen = seen && parseFloat(cs.opacity) > 0;
     if (r.width && r.height && cs.visibility === "visible") {
-      var drawn = seen && paints(e, cs);
-      if (drawn && r.width >= SCREEN * innerWidth && r.height >= SCREEN * innerHeight) return;
+      var whole = r.width >= SCREEN * innerWidth && r.height >= SCREEN * innerHeight;
+      var drawn = seen && (here || whole) && paints(e, cs);
+      if (drawn && whole) return;
       if (here && (drawn || cs.pointerEvents !== "none")) {
         found.push(e);
         return;
@@ -84,6 +92,7 @@
   }
   function set(next) {
     box = next;
+    window.ocwJunction.box = box;
     window.ocwJunction.top = box ? box[1] : null;
     var up = box ? Math.max(0, Math.round(innerHeight - box[1] + 8)) : 0;
     document.documentElement.style.setProperty("--junction-bottom", up + "px");
@@ -111,7 +120,7 @@
     try { b = JSON.parse(json); } catch (e) { b = null; }
     set(Array.isArray(b) && b.length === 4 && document.body ? b : null);
   };
-  window.ocwJunction.top = null;
+  window.ocwJunction.box = window.ocwJunction.top = null;
   addEventListener("resize", function () { if (box) set(box); });
   var s = document.createElement("style");
   s.textContent = "[" + MARK + "],[" + MARK + "] *{visibility:hidden!important;pointer-events:none!important}";

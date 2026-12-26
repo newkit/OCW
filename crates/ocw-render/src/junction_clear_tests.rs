@@ -180,11 +180,22 @@ fn over_the_choice(app: &mut App) -> (Vec<String>, usize) {
         .filter(|(e, c, _, v)| {
             let drawn = v.get() && c.size().min_element() > 0.0 && !own.contains(e);
             n += usize::from(drawn);
+            let says = |e: Entity| {
+                world.get::<Text>(e).is_some_and(|t| !t.0.is_empty())
+                    || world.get::<TextSpan>(e).is_some_and(|t| !t.0.is_empty())
+            };
             let paint = world
                 .get::<BackgroundColor>(*e)
                 .is_some_and(|b| b.0.alpha() > 0.0)
-                || world.get::<Text>(*e).is_some_and(|t| !t.0.is_empty())
+                || world.get::<Text>(*e).is_some() && family(world, *e).into_iter().any(says)
                 || world.get::<ImageNode>(*e).is_some()
+                || world.get::<BackgroundGradient>(*e).is_some()
+                || world
+                    .get::<BoxShadow>(*e)
+                    .is_some_and(|s| s.iter().any(|s| s.color.alpha() > 0.0))
+                || world
+                    .get::<Outline>(*e)
+                    .is_some_and(|o| o.color.alpha() > 0.0)
                 || (c.border.min_inset + c.border.max_inset).max_element() > 0.0
                     && world
                         .get::<BorderColor>(*e)
@@ -355,6 +366,74 @@ fn a_new_part_makes_way_by_itself() {
     app.update();
     app.update();
     assert_eq!(seen(&app, new), [true, true, false]);
+}
+
+/// Whatever a node draws with counts: words only in the text's spans, a
+/// shadow, a gradient, an outline (also one that only reaches over from
+/// beside the arrows) – and nothing that draws nothing.
+#[test]
+fn every_way_to_draw_makes_way() {
+    let mut app = full_app(430.0, 731.0, 3.0);
+    app.world_mut().resource_mut::<RideView>().junction = Some(junction(3));
+    settle(&mut app);
+    let (fan, k) = (
+        app.world().resource::<JunctionBox>().rect.unwrap(),
+        app.world().resource::<UiScale>().0,
+    );
+    let red = Color::srgb(0.8, 0.0, 0.0);
+    // (In UI px, over the middle of the arrows, or right above their box.)
+    let node = |above: f32| Node {
+        position_type: PositionType::Absolute,
+        left: px(fan.center().x / k - 30.0),
+        top: px(if above > 0.0 {
+            fan.min.y / k - 20.0 - above
+        } else {
+            fan.center().y / k
+        }),
+        width: px(60),
+        height: px(20),
+        ..default()
+    };
+    let world = app.world_mut();
+    let spans = world.spawn((node(0.0), Text::new(""))).id();
+    world.entity_mut(spans).with_child(TextSpan::new("12 km/h"));
+    let hollow = world.spawn((node(0.0), Text::new(""))).id();
+    world.entity_mut(hollow).with_child(TextSpan::new(""));
+    let shadow = |c| BoxShadow::new(c, px(0), px(2), px(0), px(6));
+    let gradient = LinearGradient::to_right(vec![red.into(), Color::BLACK.into()]);
+    let way = [
+        spans,
+        world.spawn((node(0.0), shadow(red))).id(),
+        world
+            .spawn((node(0.0), BackgroundGradient::from(gradient)))
+            .id(),
+        world
+            .spawn((node(0.0), Outline::new(px(2), px(0), red)))
+            .id(),
+        world
+            .spawn((node(4.0), Outline::new(px(4), px(4), red)))
+            .id(),
+    ];
+    let stay = [
+        hollow,
+        world.spawn((node(0.0), shadow(Color::NONE))).id(),
+        world
+            .spawn((node(0.0), Outline::new(px(2), px(0), Color::NONE)))
+            .id(),
+        world
+            .spawn((node(4.0), Outline::new(px(2), px(0), red)))
+            .id(),
+    ];
+    app.update();
+    let made_way = app.world().resource::<MadeWay>();
+    for (i, e) in way.into_iter().enumerate() {
+        assert!(made_way.contains(e), "{i} stays over the arrows");
+    }
+    for (i, e) in stay.into_iter().enumerate() {
+        assert!(!made_way.contains(e), "{i} went for nothing");
+    }
+    let (bad, _) = over_the_choice(&mut app);
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// The menu, opened on purpose, stays over the junction, and a line at the

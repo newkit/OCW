@@ -22,6 +22,7 @@
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::entity::EntityHashSet;
+use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 
@@ -77,7 +78,7 @@ pub(crate) fn plugin(app: &mut App) {
 /// Boxes that share less than this (UI px) only stand side by side.
 const TOUCH_PX: f32 = 0.5;
 /// A root this large (share of the UI area, both ways) is a screen of its
-/// own if it paints, else a frame around the HUD's parts.
+/// own if it fills it, else a frame around the HUD's parts.
 const SCREEN_SHARE: f32 = 0.98;
 /// A transparent box at most this large (share of the UI area, both ways)
 /// holds the parts of one element (a chevron's two bars), a larger one is
@@ -89,41 +90,71 @@ type NodeData = (
     Entity,
     &'static ComputedNode,
     &'static UiGlobalTransform,
-    Option<&'static BackgroundColor>,
-    Option<&'static BorderColor>,
-    Option<&'static Text>,
-    Has<ImageNode>,
-    Has<MaterialNode<crate::navi_map::NaviMapMaterial>>,
+    Paint,
     Option<&'static ComputedUiTargetCamera>,
 );
 
-/// The node's box (physical px, a turned one's bounding box).
-fn bounds(c: &ComputedNode, t: &UiGlobalTransform) -> Rect {
-    let m = t.matrix2;
-    let half = c.size() * 0.5;
-    let half = (m.x_axis * half.x).abs() + (m.y_axis * half.y).abs();
-    Rect::from_center_half_size(t.translation, half)
+/// Everything a UI node can draw with (`bevy_ui_render`'s extractors).
+#[derive(QueryData)]
+struct Paint {
+    background: Option<&'static BackgroundColor>,
+    gradient: Option<&'static BackgroundGradient>,
+    picture: Has<ImageNode>,
+    map: Has<MaterialNode<crate::navi_map::NaviMapMaterial>>,
+    text: Option<&'static Text>,
+    border: Option<&'static BorderColor>,
+    border_gradient: Option<&'static BorderGradient>,
+    outline: Option<&'static Outline>,
+    shadow: Option<&'static BoxShadow>,
 }
 
-/// Whether the node itself draws something (its children aside).
-fn paints(
-    c: &ComputedNode,
-    background: Option<&BackgroundColor>,
-    border: Option<&BorderColor>,
-    text: Option<&Text>,
-    picture: bool,
-) -> bool {
-    let b = c.border;
-    let edge = b.min_inset.max_element().max(b.max_inset.max_element()) > 0.0;
-    picture
-        || text.is_some_and(|t| !t.0.is_empty())
-        || background.is_some_and(|c| c.0.alpha() > 0.0)
-        || (edge
-            && border.is_some_and(|c| {
-                [c.top, c.right, c.bottom, c.left]
-                    .iter()
-                    .any(|c| c.alpha() > 0.0)
-            }))
+impl PaintItem<'_, '_> {
+    /// Whether the node fills its box.
+    fn fills(&self) -> bool {
+        self.picture
+            || self.map
+            || self.background.is_some_and(|c| c.0.alpha() > 0.0)
+            || self.gradient.is_some_and(|g| !g.0.is_empty())
+    }
+
+    /// The outline's reach outside the box (physical px).
+    fn outline(&self, c: &ComputedNode) -> f32 {
+        match self.outline {
+            Some(o) if o.color.alpha() > 0.0 && c.outline_width > 0.0 => {
+                c.outline_width + c.outline_offset
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the node itself draws something (its children aside);
+    /// `words`: the text has any.
+    fn draws(&self, c: &ComputedNode, words: bool) -> bool {
+        let b = c.border;
+        let edge = b.min_inset.max_element().max(b.max_inset.max_element()) > 0.0;
+        self.fills()
+            || words
+            || self.outline(c) > 0.0
+            || self
+                .shadow
+                .is_some_and(|s| s.0.iter().any(|s| s.color.alpha() > 0.0))
+            || (edge
+                && (self.border_gradient.is_some_and(|g| !g.0.is_empty())
+                    || self.border.is_some_and(|c| {
+                        [c.top, c.right, c.bottom, c.left]
+                            .iter()
+                            .any(|c| c.alpha() > 0.0)
+                    })))
+    }
+}
+
+/// The node's box (physical px, a turned one's bounding box), `reach` wider
+/// on every side.
+fn bounds(c: &ComputedNode, t: &UiGlobalTransform, reach: f32) -> Rect {
+    let m = t.matrix2;
+    let half = c.size() * 0.5 + reach;
+    let half = (m.x_axis * half.x).abs() + (m.y_axis * half.y).abs();
+    Rect::from_center_half_size(t.translation, half)
 }
 
 fn touch(a: Rect, b: Rect, slack: f32) -> bool {
@@ -142,6 +173,7 @@ fn clear_the_choice(
     nodes: Query<NodeData>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
+    spans: Query<&TextSpan>,
     wanted: Query<&Visibility>,
     mut drawn: Query<&mut InheritedVisibility>,
     mut made_way: ResMut<MadeWay>,
@@ -157,6 +189,15 @@ fn clear_the_choice(
             }
         }
         true
+    };
+    // A text's words are its own or those of its spans.
+    let words = |e: Entity, text: Option<&Text>| {
+        text.is_some_and(|t| {
+            !t.0.is_empty()
+                || children
+                    .iter_descendants(e)
+                    .any(|c| spans.get(c).is_ok_and(|s| !s.0.is_empty()))
+        })
     };
     let in_ride = context.is_none_or(|c| {
         matches!(
@@ -176,32 +217,32 @@ fn clear_the_choice(
         let on = |c: Option<&ComputedUiTargetCamera>| c.and_then(ComputedUiTargetCamera::get);
         let window = on(camera);
         // The fan and what it draws outside its box (the exit keys).
-        let mut keep_out = bounds(c, t);
+        let mut keep_out = bounds(c, t, 0.0);
         for e in children.iter_descendants(fan) {
-            if let Ok((_, c, t, _, _, Some(text), ..)) = nodes.get(e)
-                && !text.0.is_empty()
+            if let Ok((_, c, t, paint, _)) = nodes.get(e)
+                && words(e, paint.text)
                 && !c.is_empty()
                 && shown(e)
             {
-                keep_out = keep_out.union(bounds(c, t));
+                keep_out = keep_out.union(bounds(c, t, 0.0));
             }
         }
         let logical = c.inverse_scale_factor() * scale.map_or(1.0, |s| s.0);
         let on_window = |r: Rect| Rect::from_corners(r.min * logical + off, r.max * logical + off);
         rect = Some(on_window(keep_out));
-        fan_rect = Some(on_window(bounds(c, t)));
+        fan_rect = Some(on_window(bounds(c, t, 0.0)));
         let whole = size / logical;
         let share = |c: &ComputedNode| (c.size() / whole).min_element();
         let slack = TOUCH_PX / c.inverse_scale_factor();
-        for (e, c, t, background, border, text, image, map, camera) in &nodes {
+        for (e, c, t, paint, camera) in &nodes {
             // (Another camera's UI: the VR computer's screen.)
             let screen =
                 |e: Entity, c: &ComputedNode| share(c) >= SCREEN_SHARE && !parents.contains(e);
             if c.is_empty()
                 || on(camera) != window
                 || screen(e, c)
-                || !touch(bounds(c, t), keep_out, slack)
-                || !paints(c, background, border, text, image || map)
+                || !touch(bounds(c, t, paint.outline(c)), keep_out, slack)
+                || !paint.draws(c, words(e, paint.text))
                 || !shown(e)
             {
                 continue;
@@ -212,14 +253,15 @@ fn clear_the_choice(
             let mut stays = keep.contains(e);
             for a in parents.iter_ancestors(e) {
                 stays |= keep.contains(a);
-                let Ok((_, c, _, background, border, text, image, map, _)) = nodes.get(a) else {
+                let Ok((_, c, _, paint, _)) = nodes.get(a) else {
                     break;
                 };
-                let paints = paints(c, background, border, text, image || map);
                 if screen(a, c) {
                     // Inside a screen of its own.
-                    stays |= paints;
-                } else if paints || (c.size() / whole).max_element() <= GROUP_SHARE {
+                    stays |= paint.fills();
+                } else if paint.draws(c, words(a, paint.text))
+                    || (c.size() / whole).max_element() <= GROUP_SHARE
+                {
                     element = a;
                 }
             }
