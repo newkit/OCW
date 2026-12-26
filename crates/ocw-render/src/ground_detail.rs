@@ -1111,6 +1111,20 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                     }
                                 }
                             }
+                            // Nor in a tunnel or in the cut in front of its
+                            // portal, at the height of its own ground: the
+                            // hill's slope over a portal is ground beside
+                            // the road too (the ferns on the Steg tunnel's
+                            // floor, 2026-12-24).
+                            if ctx.roads.is_some_and(|r| {
+                                let shape = ocw_world::road_clear::PlantShape::hedge(
+                                    f64::from(size),
+                                    f64::from(size),
+                                );
+                                r.in_tunnel([x, y, z], &shape).is_some()
+                            }) {
+                                continue;
+                            }
                             let pos = Vec3::new(at.x, y as f32, at.z);
                             out.push(Bit {
                                 kind,

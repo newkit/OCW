@@ -1031,6 +1031,29 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
     .roads
 }
 
+/// The open and gallery stretches of the tunnels in a tile (spec 3.2): road
+/// strips like any other, the same meshes and materials as the road they
+/// continue (the tunnel drawing adds only the gallery's structure).
+pub(crate) fn tunnel_road_meshes(
+    pkg: &WorldPackage,
+    tile: &Tile,
+    ctx: &crate::road_mesh::RoadContext<'_>,
+) -> Option<crate::road_mesh::RoadMeshes> {
+    let open = ocw_world::tunnels::surface_strips(
+        pkg.graph.as_ref()?,
+        pkg.look.tunnels.as_ref()?,
+        tile.key,
+        f64::from(pkg.tile_size_m),
+        &tile.roads,
+    );
+    if open.is_empty() {
+        return None;
+    }
+    let mut m = crate::road_mesh::road_meshes(&open, ctx);
+    crate::road_mesh::open_joints(&mut m.roads, &open, &tile.roads, ctx);
+    Some(m)
+}
+
 /// The road meshes of a tile of `pkg`: the terrain beside the roads from
 /// the package (the shoulders blend into it), no skirts on bridge decks;
 /// with `junctions`, the junction surfaces of spec §4.8.8 (J1,
@@ -1077,23 +1100,9 @@ pub fn tile_road_meshes(
         }
         _ => crate::road_mesh::road_meshes(&tile.roads, &ctx),
     };
-    // The open and gallery stretches of the tunnels (spec 3.2): road strips
-    // like any other, the same meshes and materials as the road they
-    // continue (the tunnel drawing adds only the gallery's structure).
-    if let (Some(g), Some(t)) = (pkg.graph.as_ref(), pkg.look.tunnels.as_ref()) {
-        let open = ocw_world::tunnels::surface_strips(
-            g,
-            t,
-            tile.key,
-            f64::from(pkg.tile_size_m),
-            &tile.roads,
-        );
-        if !open.is_empty() {
-            let m = crate::road_mesh::road_meshes(&open, &ctx);
-            meshes.roads.append(m.roads);
-            meshes.overlays.append(m.overlays);
-            crate::road_mesh::open_joints(&mut meshes.roads, &open, &tile.roads, &ctx);
-        }
+    if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
+        meshes.roads.append(m.roads);
+        meshes.overlays.append(m.overlays);
     }
     // The far roads of the headset level (spec 14I): from the strips as
     // the package has them (the junction surfaces are not drawn from afar),

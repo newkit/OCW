@@ -36,6 +36,15 @@ impl RiderProfiles {
             None => Err("no configuration directory".into()),
         }
     }
+
+    /// Without a ride, after the profiles changed: a riding rider who has
+    /// no profile (the default one, or a deleted one) makes place for the
+    /// chosen one. `--rider`'s stays: they have one.
+    pub(crate) fn ride_a_profile(&mut self) {
+        if !self.riders.riders.is_empty() && self.riders.find(&self.riding.name).is_none() {
+            self.riding = self.riders.active();
+        }
+    }
 }
 
 /// The physics profile and display name of the local rider: from

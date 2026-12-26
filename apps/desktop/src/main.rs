@@ -42,6 +42,8 @@ mod regions;
 mod restart;
 mod ride;
 mod riders_page;
+#[cfg(test)]
+mod room_tests;
 mod settings;
 mod start;
 mod strava;
@@ -69,9 +71,9 @@ use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode, WindowResolution};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use ocw_core::SIM_TICK_HZ;
+use ocw_render::OcwRenderPlugins;
 use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::hud::VersionLabel;
-use ocw_render::{OcwRenderPlugins, RideView};
 use ocw_world::Route;
 
 impl Args {
@@ -367,6 +369,14 @@ pub struct Args {
     /// --route, --screenshot, --capture, --cmd, the kiosk's --no-hearts …).
     #[arg(long, value_name = "CHOICE", value_parser = ["ask", "local", "server", "public"])]
     pub start_choice: Option<String>,
+    /// For developers (spec 3.2.8, stage 1 of the start room; not shown to
+    /// riders yet): the app starts in the workshop without a ride – no
+    /// world, no local server, no recording, no ride sound; the trainer
+    /// connects, its power goes nowhere. An option that names a ride wins
+    /// and rides at once: a world, route, server, join link, workout,
+    /// --vr, --portrait or the kiosk's --no-hearts.
+    #[arg(long, hide = true)]
+    pub start_room: bool,
     /// Ride as this rider profile (the local riders of ocw.toml) for this
     /// session, instead of the one chosen in the Workshop.
     #[arg(long, value_name = "NAME")]
@@ -794,7 +804,9 @@ fn main() -> AppExit {
     // draws needs no coarse far level (`worlds::far_level_spacing`).
     let far_index = worlds::far_view_index(&args);
     worlds::far_view_loaded(far_index.clone());
-    let setup = {
+    // The start room (spec 3.2.8): no ride is loaded.
+    let room = start::start_mode(&args) == start::StartMode::Room;
+    let setup = (!room).then(|| {
         let mut build = args.clone();
         if consent.is_some() {
             build.world = None;
@@ -809,7 +821,7 @@ fn main() -> AppExit {
             eprintln!("{e}");
             std::process::exit(1);
         })
-    };
+    });
     // VR (spec §14 Phase 11): OpenXR makes the GPU device, so it starts
     // before the renderer.
     let mut vr_start = vr::prepare(&args);
@@ -826,15 +838,13 @@ fn main() -> AppExit {
     app.insert_resource(workshop::PlayMode::Training);
     // Started into the workshop (`--cmd "workshop open"`): the start
     // cover hides the ride until the workshop's scene is there (3.2
-    // *Start*; the user, 2026-12-01).
-    if starts_in_workshop(&args.commands) {
+    // *Start*; the user, 2026-12-01); the start room's too.
+    if room || starts_in_workshop(&args.commands) {
         app.insert_resource(ocw_ui::start_cover::StartCover::new(
             ocw_ui::start_cover::CoverFor::Workshop,
         ));
     }
-    let (route, terrain_base) = (setup.route.clone(), setup.terrain_base.clone());
-    ride::insert_setup(app.world_mut(), setup);
-    let free_ride = app.world().contains_resource::<connection::FreeRideSetup>();
+    let route = start::insert_start(app.world_mut(), setup);
     // With a headset the frames are paced by the headset, not the monitor.
     let vsync = !args.no_vsync && !vr_start.paced_by_headset();
     let mut plugins = DefaultPlugins
@@ -900,11 +910,6 @@ fn main() -> AppExit {
     app.add_plugins(plugins)
         // The client prediction runs in FixedUpdate at the same rate as the server tick.
         .insert_resource(Time::<Fixed>::from_hz(f64::from(SIM_TICK_HZ)))
-        .insert_resource(RideView {
-            terrain_base,
-            free_ride,
-            ..RideView::new(route.clone())
-        })
         .insert_resource(args.clone())
         .insert_resource(VersionLabel(build_id().to_string()))
         // In a headset session never more frames than the headset shows

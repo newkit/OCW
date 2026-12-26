@@ -74,6 +74,8 @@ pub mod photographer;
 pub mod place_mesh;
 pub mod platform;
 // The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod portal_rules;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
@@ -160,6 +162,10 @@ pub struct RideView {
     pub off_road: BTreeMap<RiderId, Arc<ocw_world::ground::OffRoadTrack>>,
     /// Free ride on the road graph (no route centre line or start arch).
     pub free_ride: bool,
+    /// No ride at all: the app is in its start room (spec 3.2.8).
+    /// [`Self::route`] is a placeholder then and nothing of it is drawn
+    /// (no terrain, road, trees or sun).
+    pub no_ride: bool,
     /// The junction ahead of the local rider (free ride, spec §2.2.1).
     pub junction: Option<JunctionView>,
     /// A message for the rider (e.g. "Dead end in 800 m", spec §2.2.2).
@@ -432,6 +438,7 @@ impl RideView {
             terrain_base: None,
             paths: BTreeMap::new(),
             free_ride: false,
+            no_ride: false,
             junction: None,
             notice: None,
             proximity: None,
