@@ -496,13 +496,13 @@ class Tester:
         ctx.close()
 
     # The real app by the plain link. Different riders on the two phones.
-    LOOKS = {"iphone": ("Ada Rider", 11), "android-phone": ("Bea Climber", 42)}
+    LOOKS = {"iphone": "Ada Rider", "android-phone": "Bea Climber"}
 
     def rides(self):
-        for name, (rider, _seed) in self.LOOKS.items():
+        for name, rider in self.LOOKS.items():
             d = DEVICES[name]
             tag = "before" if self.a.before else "after"
-            for way, q in (("start", ""), ("ride", f"?route=hills&name={rider.replace(' ', '%20')}")):
+            for way, q in (("start", ""), ("ride", f"?route=hills&name={rider.replace(' ', '%20')}{self.a.query and '&' + self.a.query}")):
                 ctx = self.context(name, stub=False, fake_gpu=d["engine"] == "webkit")
                 pg = self.page(ctx, f"{name}, real {way}")
                 t = time.time()
@@ -512,7 +512,7 @@ class Tester:
                     self.shot(pg, f"{name}-start-{tag}")
                     ctx.close()
                     continue
-                if not self.a.before:
+                if not self.a.before and not self.a.query:
                     pg.wait_for_function("() => !document.getElementById('ocw-light-note').hidden", timeout=30000)
                 self.shot(pg, f"{name}-loading-{tag}")
                 pg.wait_for_function("() => window.ocw && window.ocwFrames > 20 && document.getElementById('ocw-status').hidden",
@@ -529,10 +529,11 @@ class Tester:
                      "pixels": pg.evaluate("window.ocwPixelRatio"),
                      "canvas": pg.evaluate("[document.getElementById('ocw-canvas').width, document.getElementById('ocw-canvas').height]"),
                      "frames": pg.evaluate("window.ocwFrames"),
+                     "textures": json.loads(pg.evaluate("window.ocw.gpuTextures()") or "[]"),
                      "said": [x for x in pg.said if "quality: " in x or "world memory" in x or "GPU API" in x or "version, level" in x]}
                 self.numbers.setdefault("rides", {})[f"{name}-{tag}"] = n
                 print(json.dumps({name: n}), flush=True)
-                if not self.a.before:
+                if not self.a.before and not self.a.query:
                     said = " ".join(n["said"])
                     self.check(f"{name}: the plain link rides the light version ({d['level']}, WebGL 2, Low)",
                                n["gpu"] == "webgl2" and f"world memory: {d['level']}" in said and "quality: low" in said, said)
@@ -547,6 +548,7 @@ def main():
     p.add_argument("--out", default="test-output/web-light")
     p.add_argument("--cases", default="links,closed,rides")
     p.add_argument("--before", action="store_true", help="a build without the light version: pictures and numbers only")
+    p.add_argument("--query", default="", help="more page options for the real rides (numbers only: a phone's link has none)")
     p.add_argument("--seconds", type=float, default=15.0, help="riding before the memory is read")
     p.add_argument("--software", action="store_true", help="Chromium's WebGL 2 on SwiftShader")
     p.add_argument("--python", default=None)

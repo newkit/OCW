@@ -1285,7 +1285,7 @@ class LightVersion(unittest.TestCase):
             pixels = 1.5 if d["engine"] == "webkit" and light else None
             self.assertEqual(got, {"kind": d["kind"], "info": d["kind"], "level": d["level"], "memory": d["memory"],
                                    "quality": None, "light": light, "pixels": pixels,
-                                   "line": f"Light version for {d['kind']}s · more detail: Settings → Display → Graphics"
+                                   "line": "Light version · more detail: Settings → Display"
                                    if light else ""}, name)
 
     def test_the_levels_are_the_apps_and_the_start_is_one_of_them(self):

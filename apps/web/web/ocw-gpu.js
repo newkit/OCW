@@ -784,10 +784,9 @@
   }
 
   // The quiet line of the loading screen ("": nothing to say).
-  function line(d, f) {
+  function line(d) {
     if (!d.light || d.stop) return "";
-    return "Light version for " + (f.kind === "tablet" ? "tablets" : f.kind === "phone" ? "phones" : "small devices")
-      + " · more detail: Settings → Display → Graphics";
+    return "Light version · more detail: Settings → Display";
   }
 
   // What the page says after the browser closed the last ride (`after`:
