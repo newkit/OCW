@@ -205,13 +205,13 @@ def serve_plain(httpd):
 # The 2 s ride line: "… distance_m=… speed_kmh=12.3 power_w=200 …".
 SPEED = re.compile(r"distance_m=([0-9.]+) speed_kmh=([0-9.]+)")
 
-# "far view 82.8 MB (… ; 8133)" in the renderer's mesh line every 2 s.
+# "far view 82.8 MB (… ; 8133)" in the renderer's mesh line every 10 s (`reports=1`).
 FAR_VIEW = re.compile(r"far view ([0-9.]+) MB \([^;]*; (\d+)\)")
 
 
 def far_view_churn(lines, ride_start):
     """The far view's mesh churn while riding (spec 4.7.4 S-3b): its mesh
-    counts from the 2 s mesh lines, how often the count fell (a rebuild
+    counts from the mesh lines, how often the count fell (a rebuild
     despawns them) and by how many meshes in all; the render distance's
     steps ("view distance: …")."""
     counts = []
@@ -334,8 +334,8 @@ def main():
         httpd = tw.web_serve().server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{httpd.server_address[1]}/?{world_q}{a.query}"
-    sep = "&" if "?" in url else "?"
-    url += f"{sep}name={a.name.replace(' ', '%20')}"
+    # Speeds, far-view changes, draws and meshes come from the reports.
+    url = tw.with_reports(url) + f"&name={a.name.replace(' ', '%20')}"
     w, h = (int(x) for x in a.size.split("x"))
     profile = scratch("ocw-chromium-")
     log = open(os.path.join(out, f"{a.label}-browser.log"), "w")

@@ -94,7 +94,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download the app from the
-[latest release (0.2.16)](https://github.com/newkit/OCW/releases/tag/v0.2.16) (Linux, Windows,
+[latest release (0.2.17)](https://github.com/newkit/OCW/releases/tag/v0.2.17) (Linux, Windows,
 macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
 no package bundles a world: the worlds stream from the public server
 (https://ocw.newk.it) when you join it, and **World → Change world** picks a
@@ -430,6 +430,8 @@ console:
 | `free=1` | With `world=`: a free ride on its road network instead of a route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
 | `tiles=1–8`, `keep=2–12` | With `world=`: fetch radius and keep radius in tiles around the rider |
 | `memory-mb=N`, `cache-mb=N`, `cache=0` | With `world=`: memory for loaded tiles, the browser cache's budget, no cache |
+| `reports=1` | The page log gets the app's reports (streaming, meshes, draws, entities) every 2 s, for measuring; without it one when something changed, at most every 10 s. In a ride: `reports on` in the console |
+| `guard-mb=N` | The memory guard's budget in MB instead of the memory mode's (for tests) |
 | `trust-root=HEX`, `trust=dev`, `allow-unsigned=1` | With `world=`, on localhost pages only: trust a development root key, the dev keys, or unsigned packages (chunks are still checked) |
 | `server=https://HOST:PORT`, `cert-hash=HEX[,HEX]` | Join a game server over WebTransport (below) |
 

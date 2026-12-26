@@ -121,10 +121,6 @@ fn page_save(name: &str, bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-/// Seconds between the server's progress lines in the log (the headless
-/// browser test reads them from the console).
-pub const TICK_LOG_INTERVAL_S: f64 = 2.0;
-
 pub struct WebSessionPlugin {
     pub config: SessionConfig,
 }
@@ -348,7 +344,7 @@ fn frame(
     mut session: ResMut<Session>,
     mut console: ResMut<ConsoleState>,
     grants: Option<ResMut<crate::voice::PendingVoiceGrants>>,
-    mut next_log: Local<f64>,
+    mut reports: ResMut<crate::reports::Reports>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs_f64();
@@ -396,8 +392,11 @@ fn frame(
             Notice::Voice(_) | Notice::WorldChange(_) | Notice::Restarted => {}
         }
     }
-    if now >= *next_log {
-        *next_log = now + TICK_LOG_INTERVAL_S;
+    let count = match session.0.remote_link() {
+        Some(r) => r.timing.snapshots(),
+        None => session.0.ticks,
+    };
+    if reports.ticks(now, count) {
         let s = &session.0;
         let state = s.client.state();
         if let Some(r) = s.remote_link() {
@@ -859,6 +858,7 @@ fn net_check(world: &mut World, arg: &str) -> Result<String, String> {
 }
 
 fn register_commands(app: &mut App) {
+    app.add_plugins(crate::reports::ReportsPlugin);
     app.add_systems(Update, net_check_lines);
     app.console_command(ConsoleCommand::new(
         Permission::User,
