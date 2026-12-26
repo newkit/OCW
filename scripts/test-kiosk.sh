@@ -262,6 +262,86 @@ pkill -f "sleep 60[01]" 2>/dev/null || true
 join_json "" "$sha"
 dry=$(scripts/ocw-kiosk.sh dry-run 2>&1)
 echo "$dry" | grep -q -- "--join 'https://203.0.113.7:47801?cert-hash=$wt&world=kioskworld@3'" || { echo "FAIL: WebTransport link: $dry"; fail=1; }
+# Streamed worlds (grid/..., spec 4.7.4, 4.7.5) and rooms (OCW_KIOSK_ROOM): no
+# package needed; the link names the address to stream from and the room.
+streamed_json() {
+  cat > "$t/www/.j" <<JSON && mv -f "$t/www/.j" "$t/www/join.json"
+{"webtransport": "https://203.0.113.7:47811", "cert_hashes": ["$wt"], "voice": "wss://voice.example.org",
+ "world": "grid/32n/made-up-hills", "world_sha256": "$sha", "earth_version": "2026.12.22.2", "earth_root_sha256": "$sha",
+ "start": {"lat": 48.5, "lon": 8.25, "name": "Made-up Lane"},
+ "join": "ocw://203.0.113.7:47810?cert=$fp1&world=grid/32n/made-up-hills", "any_start": true, "rooms": [
+ {"id": "island", "title": "Island", "world": "grid/28n/made-up-island", "world_grid_version": "island-1",
+  "world_manifest": "https://files.example.org/worlds/grid/island-1/root.json", "state": "open", "riders": 0},
+ {"id": "here", "world": "grid/28n/made-up-island", "world_grid_version": "island-1", "state": "open"},
+ {"id": "volcano", "world": "grid/28n/made-up-island", "earth_version": "2026.12.22.2", "earth_root_sha256": "$sha",
+  "start": {"lat": 28.30446, "lon": -16.56647}, "state": "open"},
+ {"id": "packed", "world": "kioskworld", "world_version": 3, "route": "Lake Loop", "state": "open"},
+ {"id": "soon", "world": "grid/28n/made-up-island", "world_grid_version": "island-1", "state": "loading"},
+ {"id": "full", "world": "grid/28n/made-up-island", "world_grid_version": "island-1", "state": "open", "full": true},
+ {"id": "dots", "world": "grid/28n/made-up-island", "world_grid_version": "../../x", "state": "open"},
+ {"id": "quote", "world": "grid/28n/made-up-island", "world_grid_version": "v1", "world_manifest": "https://files.example.org/x' --server y/v1/root.json", "state": "open"},
+ {"id": "x'; touch pwned; '", "world": "grid/28n/made-up-island", "state": "open"}, 7]}
+JSON
+}
+streamed_json
+printf '%s\n' '--world /w/tenerife.ocwpkg' '--route "Puerto de la Cruz - Teide"' '--no-neighbours' '--start-at 1,2' '--virtual' > "$OCW_KIOSK_DIR/ocw-desktop.args"
+room_dry() { OCW_KIOSK_ROOM=$1 scripts/ocw-kiosk.sh dry-run 2>&1; }
+joins() { # $1 room, $2 the link's world, $3 what follows it
+  dry=$(room_dry "$1")
+  echo "$dry" | grep -qF -- "--join 'ocw://203.0.113.7:47810?cert=$fp1&world=$2$3'" || { echo "FAIL: room '$1': $dry"; fail=1; }
+}
+earth="http%3A%2F%2F127.0.0.1%3A$port%2Fworlds%2Fearth%2Fversions%2F2026.12.22.2.json%23"
+joins "" "${earth}48.500000%2C8.250000" ""
+joins main "${earth}48.500000%2C8.250000" ""
+joins volcano "${earth}28.304460%2C-16.566470" "&room=volcano"
+joins island "https%3A%2F%2Ffiles.example.org%2Fworlds%2Fgrid%2Fisland-1%2Froot.json%2328N" "&room=island"
+echo "$dry" | grep -q "streamed from https://files.example.org/worlds/grid/island-1/root.json#28N" || { echo "FAIL: dry-run stream: $dry"; fail=1; }
+echo "$dry" | grep -qx "  --virtual" && ! echo "$dry" | grep -qE "^  --(world|route|no-neighbours|start-at)" || { echo "FAIL: streamed args: $dry"; fail=1; }
+joins here "http%3A%2F%2F127.0.0.1%3A$port%2Fworlds%2Fgrid%2Fisland-1%2Froot.json%2328N" "&room=here"
+# An address that is not one is not used: the version's place on the server's site.
+joins quote "http%3A%2F%2F127.0.0.1%3A$port%2Fworlds%2Fgrid%2Fv1%2Froot.json%2328N" "&room=quote"
+# A room on a package world still needs the package (here by its manifest).
+refused() { # $1 room, $2 why
+  dry=$(room_dry "$1")
+  echo "$dry" | grep -qF "not joinable: " && echo "$dry" | grep -qF "$2" && ! echo "$dry" | grep -q -- "--join" || { echo "FAIL: room '$1' not refused ($2): $dry"; fail=1; }
+}
+refused packed "the server rides the world kioskworld@3, which is not installed"
+printf '{"signed": {"id": "kioskworld", "version": 3}}\n' > "$OCW_KIOSK_DIR/kioskworld.ocwpkg.manifest.json"
+joins packed "kioskworld@3" "&room=packed"
+echo "$dry" | grep -q "kioskworld.ocwpkg" || { echo "FAIL: a room's package: $dry"; fail=1; }
+rm -f "$OCW_KIOSK_DIR/kioskworld.ocwpkg.manifest.json"
+refused nowhere "the server has no room nowhere (its rooms: main, island, here, volcano, packed, soon, full, dots, quote)"
+refused soon "the room soon is not open yet"
+refused full "the room full is full"
+refused dots "does not say which version"
+refused "x'; touch pwned; '" "OCW_KIOSK_ROOM is not a room id"
+# Run: the room from kiosk-local.env.
+cp "$OCW_KIOSK_DIR/kiosk-local.env" "$t/local.env"
+echo "OCW_KIOSK_ROOM=island" >> "$OCW_KIOSK_DIR/kiosk-local.env"
+rm -f "$t/runs" "$t/srv"
+scripts/ocw-kiosk.sh run &
+kiosk=$!
+wait_for '[ "$(runs)" -ge 1 ]' "app started for the room"
+tail -1 "$t/runs" | grep -q -- "--join ocw://203.0.113.7:47810?.*&room=island argsfile=" || { echo "FAIL: room join args: $(tail -1 "$t/runs")"; fail=1; }
+[ ! -f "$t/srv" ] || { echo "FAIL: a local server beside the room"; fail=1; }
+grep -q "joining the remote server: .*room island" "$XDG_STATE_HOME/ocw/kiosk.log" || { echo "FAIL: room log"; fail=1; }
+kill -TERM "$kiosk"; wait "$kiosk" 2>/dev/null || true
+pkill -f "sleep 60[01]" 2>/dev/null || true
+# A room the server does not have: said, the local mode at once, and the
+# switch once the server has it.
+sed 's/=island$/=later/' "$OCW_KIOSK_DIR/kiosk-local.env" > "$t/later.env" && cp "$t/later.env" "$OCW_KIOSK_DIR/kiosk-local.env"
+rm -f "$t/runs" "$t/srv"
+scripts/ocw-kiosk.sh run &
+kiosk=$!
+wait_for '[ "$(runs)" -ge 1 ]' "app started without the room"
+tail -1 "$t/runs" | grep -q -- "--server 127.0.0.1" || { echo "FAIL: no local fallback without the room: $(tail -1 "$t/runs")"; fail=1; }
+grep -q "the server has no room later .*falling back to the local mode" "$XDG_STATE_HOME/ocw/kiosk.log" || { echo "FAIL: missing room log"; fail=1; }
+sed 's/"id": "here"/"id": "later"/' "$t/www/join.json" > "$t/www/.j" && mv -f "$t/www/.j" "$t/www/join.json"
+wait_for 'tail -1 "$t/runs" | grep -q -- "&room=later"' "switch once the room is there"
+kill -TERM "$kiosk"; wait "$kiosk" 2>/dev/null || true
+pkill -f "sleep 60[01]" 2>/dev/null || true
+cp "$t/local.env" "$OCW_KIOSK_DIR/kiosk-local.env"
+join_json "$fp1" "$sha"
 # The join info cannot be fetched: retried, then the local mode.
 kill "$www" 2>/dev/null || true; wait "$www" 2>/dev/null || true; www=""
 dry=$(scripts/ocw-kiosk.sh dry-run 2>&1)
