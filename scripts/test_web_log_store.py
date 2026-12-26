@@ -3,7 +3,7 @@
 storage during a ride, and what the next load finds after the page died
 (spec 14 Phase 10, 10G *The log's own cost*): the cases of
 scripts/web_log_cases.js on a clock of their own. Needs Node.js, no browser;
-about a second.
+a few seconds.
 
     python3 scripts/test_web_log_store.py
 
@@ -32,7 +32,7 @@ class LogStore(unittest.TestCase):
         r = subprocess.run([node, str(HERE / "web_log_cases.js"), str(LOG)], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
-        self.assertGreaterEqual(len(got), 7)
+        self.assertGreaterEqual(len(got), 13)
         for name, why in got.items():
             with self.subTest(name):
                 self.assertEqual(why, "")

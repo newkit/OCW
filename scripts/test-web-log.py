@@ -30,7 +30,13 @@ WebGL 2 – headless WebGPU is not a phone's). For each phone:
             cost*): half a minute writes less than 100,000 characters into
             the storage, never more than a piece at once, and the next load
             has the last line, an early error and the last sign of life
-            (time, memory, frames a second);
+            (time, memory, frames a second). The death is a page that never
+            hears its pagehide – its process lives on, so this does not show
+            what a kill takes with it;
+  kill      (Android) the page's process really ended in the ride (DevTools
+            Page.crash) and the tab loaded again: the same is there, but for
+            at most the last 1.5 s before a save, and an error flood of the
+            minute before pushed nothing out;
   taps      without ?log=1 five taps on the version stamp (bottom right)
             open it;
   too-old   no WebAssembly SIMD: the "too old" screen offers Show log, and
@@ -436,6 +442,67 @@ def main():
         save_text(phone, "death", text)
         ctx.close()
 
+    def kill_case(phone):
+        """The page's process killed in the ride. Playwright is done with a
+        crashed page, so through the DevTools pipe of test-web.py."""
+        import tempfile
+        tw = load("test_web", "test-web.py")
+        profile = tempfile.mkdtemp(prefix="ocw-chromium-")
+        with open(f"{base}-{phone}-kill-chromium.log", "w") as log:
+            proc, cdp = tw.start_browser(load("web_browser", "web_browser.py").find(),
+                                         tw.chromium_flags(profile, 1100, 700, "webgl2", a.software), log)
+            try:
+                target = next(t for t in cdp.call("Target.getTargets", session=False)["targetInfos"] if t["type"] == "page")
+                cdp.session = cdp.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
+                                       session=False)["sessionId"]
+                for m in ("Runtime.enable", "Page.enable", "Inspector.enable"):
+                    cdp.call(m)
+
+                def until(what, seconds):
+                    end = time.time() + seconds
+                    while time.time() < end:
+                        cdp.pump(0.3)
+                        if cdp.eval(what):
+                            return True
+                    return False
+
+                cdp.call("Page.navigate", {"url": root + "?route=hills&bots=1&gpu=webgl2&quality=low"})
+                check(f"{phone} kill: the ride draws", until("(window.ocwFrames || 0) > 20", 150))
+                cdp.eval("console.error('ocw-test: an early error')")
+                until("performance.now() > 20000", 60)
+                # A warning in every frame for 20 s, and an error under it.
+                cdp.eval("window.__flood = setInterval(() => console.warn('ocw-test: the same warning ' + 'x'.repeat(200)), 25)")
+                until("performance.now() > 30000", 30)
+                cdp.eval("console.error('ocw-test: an error in the flood')")
+                until("performance.now() > 40000", 30)
+                cdp.eval("clearInterval(window.__flood); console.log('ocw-test: before the kill')")
+                until("false", 2.5)
+                end = cdp.eval("performance.now()")
+                seen = len(cdp.events)
+                cdp.send("Page.crash")
+                stop = time.time() + 15
+                while time.time() < stop and not any(e["method"] == "Inspector.targetCrashed" for e in cdp.events[seen:]):
+                    cdp.pump(0.3)
+                check(f"{phone} kill: the page's process ended",
+                      any(e["method"] == "Inspector.targetCrashed" for e in cdp.events[seen:]))
+                cdp.call("Page.reload")
+                until("!!window.ocwLog && ocwLog.lines().length > 0", 40)
+                got = json.loads(cdp.eval("JSON.stringify({p: ocwLog.previous(), s: JSON.parse(ocwLog.state())})") or "{}")
+                p, q = got.get("p") or {}, (got.get("s") or {}).get("previous_pulse") or {}
+                before = "\n".join(p.get("lines", []))
+                check(f"{phone} kill: the next load says it did not close", p and not p.get("ended"), p.get("ended"))
+                check(f"{phone} kill: the start, the errors before and in the flood and the last line are there",
+                      all(t in before for t in ("page log started", "ocw-test: an early error", "ocw-test: an error in the flood",
+                                                "ocw-test: before the kill")), before[-600:])
+                n = before.count("ocw-test: the same warning")
+                check(f"{phone} kill: the flood is a few lines with its count", 3 <= n <= 8 and " times more]" in before, n)
+                check(f"{phone} kill: the last sign of life is from the ride's end", q.get("t", 0) > end - 6500 and q.get("wasm", 0) > 0,
+                      {k: q.get(k) for k in ("t", "wasm", "fps")})
+                save_text(phone, "kill", before)
+            finally:
+                proc.kill()
+                proc.wait()
+
     def taps_case(browser, pw, phone):
         ctx, pg = context(browser, pw, phone)
         pg.goto(root + "?route=hills&bots=1&touch=on&gpu=webgl2&quality=low")
@@ -588,6 +655,8 @@ window.fetch = function (input, init) {
                     offer_case(browser, pw, phone, "no-gpu", NO_GPU, root + "?route=hills&bots=1",
                                "neither WebGPU nor WebGL 2")
                 browser.close()
+                if phone == "android":
+                    kill_case(phone)
             except Exception as e:  # noqa: BLE001
                 summary.setdefault("errors", []).append(f"{phone}: {e!r}")
                 check(f"{phone}: the run finished", False, repr(e))

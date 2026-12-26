@@ -886,6 +886,10 @@ pub fn app_with_settings(
             .set(AssetPlugin {
                 meta_check: bevy::asset::AssetMetaCheck::Never,
                 ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                filter: ocw_render::webgl::log_filter(),
+                ..default()
             }),
     )
     // A renderer error goes to the page (B7): WebGPU falls back to WebGL 2,

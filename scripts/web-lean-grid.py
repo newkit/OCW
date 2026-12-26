@@ -330,12 +330,12 @@ def main():
             version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
             os.makedirs(os.path.join(site_dir, "worlds", "grid"))
             os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
-            world_q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&reports=1&"
+            world_q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&"
         httpd = tw.web_serve().server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{httpd.server_address[1]}/?{world_q}{a.query}"
-    sep = "&" if "?" in url else "?"
-    url += f"{sep}name={a.name.replace(' ', '%20')}"
+    # Speeds, far-view changes, draws and meshes come from the reports.
+    url = tw.with_reports(url) + f"&name={a.name.replace(' ', '%20')}"
     w, h = (int(x) for x in a.size.split("x"))
     profile = scratch("ocw-chromium-")
     log = open(os.path.join(out, f"{a.label}-browser.log"), "w")

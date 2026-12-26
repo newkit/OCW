@@ -22,8 +22,14 @@
 // in pieces of about PIECE_MAX characters. A save writes only the piece
 // that grows, the full ones stay as they are; past STORE_MAX the oldest
 // pieces go – never the first one (the browser, the build, the options) –
-// and of those that go the errors and warnings stay (KEPT_MAX). The next
-// load takes the pieces where they lie, nothing is copied.
+// and of those that go the errors and warnings stay (KEPT_MAX; more than
+// that: the ones that say the same again go first). The next load takes
+// the pieces where they lie, nothing is copied.
+//
+// A flood of one error or warning (Bevy wrote the same one in nearly every
+// frame of a street with lamps at night: 596 of 841 stored lines) must not
+// push the others out: after REPEAT_FIRST times the same words are only
+// counted, one line every REPEAT_MS says how often they came again.
 //
 // The early log (spec 14 Phase 10, 10G *Bisecting a phone's crash*; the
 // iPhone that lost the page 2 s into the first frames, 2026-11-27): for
@@ -95,6 +101,8 @@
   var STORE_MAX = 150000;
   var PIECE_MAX = 4000;
   var KEPT_MAX = 12000;
+  var REPEAT_FIRST = 3;
+  var REPEAT_MS = 10000;
   var KEY_RUN = "ocw.log.run";
   var KEY_PREV = "ocw.log.prev";
   // A piece: KEY_PIECE + the load's id + "." + its number; the lines
@@ -206,6 +214,32 @@
       if (/has an unresolved import/.test(text)) text += " [not yet loaded – tried again later, see the pipeline lines]";
     }
     if (text.length > LINE_MAX) text = text.slice(0, LINE_MAX) + " … (" + text.length + " characters)";
+    if (/[EW!]/.test(lv) && again(lv + " " + text)) return;
+    put(lv, text);
+  }
+  // The errors and warnings since the last REPEAT_MS: {level and words:
+  // [times, times only counted]}. again(): this one is only counted.
+  var repeats = new Map();
+  function again(key) {
+    var r = repeats.get(key);
+    if (!r) {
+      // Many different ones: what comes first is watched.
+      if (repeats.size < 200) repeats.set(key, [1, 0]);
+      return false;
+    }
+    if (++r[0] <= REPEAT_FIRST) return false;
+    r[1]++;
+    return true;
+  }
+  function tellRepeats() {
+    repeats.forEach(function (r, key) {
+      if (!r[1]) { repeats.delete(key); return; }
+      put(key.charAt(0), key.slice(2) + " [" + r[1] + " times more]");
+      r[1] = 0;
+    });
+  }
+  setInterval(tellRepeats, REPEAT_MS);
+  function put(lv, text) {
     var line = (stamp(now()) + " " + lv + " " + scrub(text)).split(RS).join(" ");
     lines.push(line);
     unsaved.push(line);
@@ -271,8 +305,16 @@
     add("page", "page " + document.visibilityState);
     save();
   });
-  addEventListener("pageshow", function (e) { if (e.persisted) add("page", "page shown again from the back/forward cache"); });
+  addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    // It lives on: a death from here on is one.
+    ended = "";
+    add("page", "page shown again from the back/forward cache");
+    save();
+    saveRun();
+  });
   addEventListener("pagehide", function () {
+    tellRepeats();
     add("page", "pagehide (a reload, a link or the tab closed)");
     save("closed normally (pagehide at " + stamp(now()).trim() + " s)");
   });
@@ -333,9 +375,11 @@
   var beats = [], beatAt = 0, beatFrames = 0, fps = null;
   function pulse() {
     if (!storage) return;
-    sset(KEY_PULSE, JSON.stringify({started: started, t: Math.round(now()), wasm: wasmBytes(), js: jsHeap(),
+    var text = JSON.stringify({started: started, t: Math.round(now()), wasm: wasmBytes(), js: jsHeap(),
       gpu: gpuBytes(), frames: window.ocwFrames || 0, fps: fps, beats: beats,
-      last: lines.length ? lines[lines.length - 1].slice(0, 200) : ""}));
+      last: lines.length ? lines[lines.length - 1].slice(0, 200) : ""});
+    write(KEY_PULSE, function () { return text; });
+    if (squeezed) { saveRun(); squeezed = false; }
   }
   function beat() {
     // Not on the start page: nothing runs there.
@@ -387,8 +431,9 @@
   // sessionStorage: this load's lines (at most every 1.5 s, at once when
   // the page is hidden or closed) in pieces under KEY_PIECE, and KEY_RUN
   // {v, id, started, page, query, ended, dropped, pieces: [their numbers],
-  // kept: [errors and warnings of the dropped ones]}, written when a piece
-  // is full. The load before moves to KEY_PREV; its pieces stay.
+  // kept: [errors and warnings of the dropped ones], forgotten: how many of
+  // those are gone too}, written when a piece is full or was dropped. The
+  // load before moves to KEY_PREV; its pieces stay while there is room.
   var id = Math.round(t0).toString(36);
   function readPieces(m) {
     var out = [], n = 0;
@@ -397,20 +442,24 @@
       if (raw !== null) out = out.concat(raw.split(RS));
       return raw !== null;
     };
+    // What was dropped lay after the first piece – or it was the first.
+    var gap = m.dropped ? (m.pieces[0] === 0 ? 1 : 0) : -1;
     for (var i = 0; i < m.pieces.length; i++) {
-      take(m.pieces[i]);
-      n = m.pieces[i] + 1;
-      if (i === 0 && m.dropped) {
+      if (i === gap) {
         out.push("… " + m.dropped + " lines dropped here"
-          + (m.kept && m.kept.length ? "; their errors and warnings:" : ""));
+          + (m.kept && m.kept.length ? "; their errors and warnings" + (m.forgotten ? " (" + m.forgotten + " of them left out)" : "") + ":" : ""));
         out = out.concat(m.kept || []);
       }
+      take(m.pieces[i]);
+      n = m.pieces[i] + 1;
     }
     // The piece that grew when the page ended.
     while (take(n)) n++;
     return out;
   }
-  var previous = null;
+  // The load before as shown is in memory; its stored copy is the first to
+  // go for want of room (the next load shows this one).
+  var previous = null, older = null;
   (function () {
     var raw = sget(KEY_RUN);
     if (raw) { sset(KEY_PREV, raw); sdel(KEY_RUN); } else raw = sget(KEY_PREV);
@@ -428,6 +477,10 @@
     } catch (e) { /* none */ }
     if (!p || !p.lines || !p.lines.length) return;
     previous = p;
+    older = [KEY_PREV];
+    for (var j = 0; storage && j < storage.length; j++) {
+      if (p.id && storage.key(j).indexOf(KEY_PIECE + p.id + ".") === 0) older.push(storage.key(j));
+    }
     // The world load's stages its saved lines missed (written after its
     // last save), the last one, and its last sign of life: kept with it.
     var more = false;
@@ -451,33 +504,92 @@
     }
   })();
   var saveTimer = 0, ended = "";
-  // The full pieces {n, lines, chars, kept: [errors and warnings]}, the
+  // The full pieces {n, chars, count, kept: [errors and warnings]}, the
   // growing one, and what was dropped.
-  var full = [], piece = {n: 0, lines: [], chars: 0}, storedChars = 0, storeDropped = 0, kept = [], keptChars = 0;
+  var full = [], piece = {n: 0, lines: [], chars: 0}, storedChars = 0, storeDropped = 0;
+  var kept = [], keptChars = 0, forgotten = 0;
   function dirty() {
     if (!saveTimer && storage) saveTimer = setTimeout(function () { saveTimer = 0; save(); }, 1500);
   }
-  function saveRun() {
-    return sset(KEY_RUN, JSON.stringify({v: 2, id: id, started: started, page: location.pathname, query: query(),
-      ended: ended, dropped: storeDropped, pieces: full.map(function (p) { return p.n; }).concat([piece.n]), kept: kept}));
+  function runText() {
+    return JSON.stringify({v: 2, id: id, started: started, page: location.pathname, query: query(),
+      ended: ended, dropped: storeDropped, pieces: full.map(function (p) { return p.n; }).concat([piece.n]),
+      kept: kept, forgotten: forgotten});
   }
-  // The oldest full piece but the first goes; its errors and warnings stay.
+  function saveRun() { return write(KEY_RUN, runText); }
+  // The oldest full piece goes, the page's first one last; its errors and
+  // warnings stay.
   function dropPiece() {
-    if (full.length < 2) return false;
-    var p = full.splice(1, 1)[0];
+    var p = full.splice(full.length > 1 && full[0].n === 0 ? 1 : 0, 1)[0];
     sdel(KEY_PIECE + id + "." + p.n);
     storedChars -= p.chars;
     storeDropped += p.count;
     p.kept.forEach(function (l) { kept.push(l); keptChars += l.length; });
-    while (keptChars > KEPT_MAX) keptChars -= kept.shift().length;
+    if (keptChars > KEPT_MAX) forget(KEPT_MAX);
+  }
+  // Kept errors and warnings go until `max` characters are left: of the
+  // words (numbers aside) that take the most room the second oldest line,
+  // so the first and the last of each kind stay as long as there is room.
+  function forget(max) {
+    var kinds = new Map();
+    var words = function (l) { return l.replace(/^\+\s*[\d.]+ /, "").replace(/\d+/g, "#"); };
+    kept.forEach(function (l) {
+      var k = words(l), g = kinds.get(k) || {lines: [], chars: 0};
+      g.lines.push(l);
+      g.chars += l.length;
+      kinds.set(k, g);
+    });
+    var gone = new Set();
+    while (keptChars > max) {
+      var most = null;
+      kinds.forEach(function (g) {
+        if (g.lines.length > 2 && (!most || g.chars > most.chars)) most = g;
+      });
+      // Only different ones: the oldest.
+      var l = most ? most.lines.splice(1, 1)[0] : kept.find(function (x) { return !gone.has(x); });
+      if (l === undefined) break;
+      if (most) most.chars -= l.length;
+      gone.add(l);
+      keptChars -= l.length;
+    }
+    forgotten += kept.length;
+    kept = kept.filter(function (x) { return !gone.has(x); });
+    forgotten -= kept.length;
+    keptChars = kept.reduce(function (n, x) { return n + x.length; }, 0);
+  }
+  // Makes room when the storage takes no more (another page's keys): the
+  // newest lines win. false: nothing is left to give.
+  function squeeze() {
+    if (older) {
+      older.forEach(sdel);
+      older = null;
+    } else if (full.length) {
+      dropPiece();
+    } else if (kept.length) {
+      forget(keptChars > 500 ? keptChars / 2 : 0);
+      sset(KEY_RUN, runText());
+    } else if (piece.lines.length > 1) {
+      sdel(KEY_PIECE + id + "." + piece.n);
+      storeDropped += piece.lines.splice(0, piece.lines.length >> 1).length;
+      storedChars -= piece.chars;
+      piece.chars = piece.lines.reduce(function (n, l) { return n + l.length + 1; }, 0);
+      storedChars += piece.chars;
+      piece.n++;
+      sset(KEY_PIECE + id + "." + piece.n, piece.lines.join(RS));
+    } else {
+      return false;
+    }
+    squeezed = true;
+    return true;
+  }
+  var squeezed = false;
+  // sset, with room made for it; `text()` again after each step.
+  function write(key, text) {
+    while (!sset(key || KEY_PIECE + id + "." + piece.n, text())) if (!squeeze()) return false;
     return true;
   }
   function writePiece() {
-    var text = piece.lines.join(RS);
-    while (!sset(KEY_PIECE + id + "." + piece.n, text)) {
-      // No room (another page's keys): with less of the older log.
-      if (!dropPiece()) return;
-    }
+    return write(null, function () { return piece.lines.join(RS); });
   }
   function save(end) {
     if (!storage) return;
@@ -499,9 +611,11 @@
       piece.chars += add[i].length + 1;
       storedChars += add[i].length + 1;
     }
-    while (storedChars > STORE_MAX && dropPiece()) run = true;
+    while (storedChars > STORE_MAX && full.length > 1) { dropPiece(); run = true; }
     if (add.length) writePiece();
-    if (run) saveRun();
+    // After a piece went for want of room too: its errors are in there.
+    if (run || squeezed) saveRun();
+    squeezed = false;
   }
 
   // The crash panel's breadcrumb (spec 4C *The crash panel*; the user's
@@ -1060,7 +1174,9 @@
     full = [];
     piece = {n: 0, lines: [], chars: 0};
     kept = [];
-    storedChars = storeDropped = keptChars = 0;
+    older = null;
+    repeats.clear();
+    storedChars = storeDropped = keptChars = forgotten = 0;
     sdel(KEY_STAGES);
     stages = [];
     sdel(KEY_RUN);

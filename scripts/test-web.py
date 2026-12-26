@@ -279,12 +279,15 @@ def streaming_line(text):
     return s
 
 
+def with_reports(url):
+    """The page asked for the app's reports every 2 s: a ride writes them
+    seldom by itself (10G *The log's own cost*); who reads them asks."""
+    return url if "reports=" in url else url + ("&" if "?" in url else "?") + "reports=1"
+
+
 def visit(cdp, url, a, base, lines, label, world, stats):
     """Loads `url`, rides, takes the screenshots; returns the visit's summary."""
-    # The app's reports every 2 s: a ride writes them seldom by itself
-    # (10G *The log's own cost*), and this measures with them.
-    if "reports=" not in url:
-        url += ("&" if "?" in url else "?") + "reports=1"
+    url = with_reports(url)
     for k in list(stats):
         stats[k] = 0
     seen = len(cdp.events)

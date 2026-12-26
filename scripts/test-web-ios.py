@@ -147,9 +147,10 @@ GL_TRACK = """
 })();
 """
 
-# PROVOKING_VERTEX_WEBGL is FIRST_VERTEX_CONVENTION_WEBGL in the app's context.
+# PROVOKING_VERTEX_WEBGL is FIRST_VERTEX_CONVENTION_WEBGL in the app's
+# context; null without the extension.
 FIRST_VERTEX_JS = """() => { const gl = document.getElementById("ocw-canvas").getContext("webgl2");
-    return gl && gl.getParameter(0x8E4F) === 0x8E4D; }"""
+    return gl && gl.getSupportedExtensions().includes("WEBGL_provoking_vertex") ? gl.getParameter(0x8E4F) === 0x8E4D : null; }"""
 
 
 def measure_ride():
@@ -534,6 +535,8 @@ def main():
                 s["distance_m"] = round(float(json.loads(pg.evaluate("window.ocw && window.ocw.netStats ? window.ocw.netStats() : '{}'") or "{}").get("distance_m") or 0))
             except Exception:  # noqa: BLE001
                 s["distance_m"] = None
+            # (The ride as on a phone, without `reports=1`: the line comes
+            # within 10 s of a change.)
             tiles = [x for x in lines if "world streaming:" in x]
             m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
             s["tiles_resident"] = int(m.group(1)) if m else None
@@ -838,7 +841,12 @@ def main():
             # WebKit's GPU process held 1.2 GB of rewritten indices that no
             # counter of ours saw – so ask the system, and the context.
             summary["gpu_process_mb"] = gpu_process
-            check("the first vertex provokes in the ride's WebGL context (no index copies)", first_vertex is True, first_vertex)
+            if first_vertex is None and sys.platform != "darwin":
+                # WebKit on Linux has no such extension (and no Metal).
+                print("NOT CHECKED: the first vertex provokes – no WEBGL_provoking_vertex in this WebKit", flush=True)
+                summary["first_vertex"] = "not checked: no WEBGL_provoking_vertex"
+            else:
+                check("the first vertex provokes in the ride's WebGL context (no index copies)", first_vertex is True, first_vertex)
             if gpu_process is None:
                 print("  (the GPU process's footprint: macOS only)", flush=True)
             else:
