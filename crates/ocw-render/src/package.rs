@@ -4803,10 +4803,9 @@ mod tests {
         m.terrain.drop_white();
         m.terrain.uvs_b[0][0] = 0.3;
         assert_eq!(layout(&m.terrain.mesh()), layout(&find("terrain")));
-        assert_eq!(
-            layout(&m.roads.road_mesh()),
-            layout(&find("roads with verges"))
-        );
+        let verges = layout(&find("roads with verges"));
+        assert_eq!(layout(&m.roads.road_mesh()), verges);
+        assert_eq!(layout(&m.roads_far.road_mesh()), verges);
         let street = MeshArrays {
             positions: vec![[0.0; 3]; 3],
             normals: vec![[0.0, 1.0, 0.0]; 3],
@@ -4818,11 +4817,8 @@ mod tests {
         };
         let street = layout(&street.road_mesh());
         assert_eq!(street, layout(&find("roads")));
-        for (mesh, name) in [(m.roads_far, "far"), (m.overlays, "overlays")] {
-            if !mesh.indices.is_empty() {
-                let l = layout(&mesh.road_mesh());
-                assert_eq!(l, street, "{name}");
-            }
+        if !m.overlays.indices.is_empty() {
+            assert_eq!(layout(&m.overlays.road_mesh()), street);
         }
         assert_eq!(street, layout(&find("road overlays")));
     }

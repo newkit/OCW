@@ -835,13 +835,14 @@ pub(crate) mod tests {
         // The Quest 3's page log of 2026-12-26: only once the world was
         // there came gear.wesl (four), road.wesl (both), ground.wesl and
         // see_through.wesl (the trees above), 1.2 – 2.4 s each.
-        for m in [
-            SpecimenMaterial::Road,
-            SpecimenMaterial::RoadOverlay,
-            SpecimenMaterial::Ground,
-        ] {
+        for m in [SpecimenMaterial::Road, SpecimenMaterial::RoadOverlay] {
             assert!(has(m, &[Normal, PackedColor, Uv0, Uv1]), "{m:?}");
         }
+        assert!(has(
+            SpecimenMaterial::Road,
+            &[Normal, PackedColor, Uv0, Uv1Exact]
+        ));
+        assert!(has(SpecimenMaterial::Ground, &[Normal, Uv0, Uv1Exact]));
         for m in [
             SpecimenMaterial::Gear,
             SpecimenMaterial::GearPaint,
