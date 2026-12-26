@@ -164,14 +164,20 @@ fn feed(
     menu: Option<Res<MenuView>>,
     workouts: Option<Res<crate::workout::Workouts>>,
     audio: Res<GameAudio>,
+    at: Option<Res<ocw_ui::room::Whereabouts>>,
     mut feed: Local<AudioFeed>,
 ) {
+    // The start room (spec 3.2.8): only the menu's clicks, nothing of a ride.
+    let ride = ocw_ui::room::in_ride(at);
     let msgs = feed.frame(&FeedFrame {
         client: client.as_deref().map(|c| &c.0),
-        view: view.as_deref(),
-        tunnels: tunnels.as_deref(),
+        view: view.as_deref().filter(|_| ride),
+        tunnels: tunnels.as_deref().filter(|_| ride),
         menu: menu.as_deref(),
-        workout_laps: workouts.as_deref().map(|w| w.0.lap_count()),
+        workout_laps: workouts
+            .as_deref()
+            .filter(|_| ride)
+            .map(|w| w.0.lap_count()),
         dt_s: time.delta_secs_f64(),
     });
     for m in msgs {

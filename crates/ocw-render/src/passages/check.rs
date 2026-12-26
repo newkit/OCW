@@ -38,6 +38,7 @@ use crate::junction_mesh::PackageJunctions;
 use crate::package::MeshArrays;
 use crate::road_mesh::Kind;
 use crate::road_rules::{RuleFinding, RuleReport, Who};
+use crate::tunnel::PackageTunnel;
 use crate::tunnel_cut::{TunnelCut, inside};
 
 /// Something stands in a passage's clear profile.
@@ -347,52 +348,30 @@ fn add(out: &mut Vec<Obstacle>, m: &MeshArrays, part: &'static str, who: Option<
     }
 }
 
-/// A tunnel's axis and its sections.
-pub(crate) type Structure = (
-    Vec<ocw_world::tunnels::AxisSample>,
-    Vec<ocw_world::tunnels::Section>,
-);
-
 /// The meshes of the tunnels among `edges` (their tubes, portals and
-/// galleries), and their axes with sections, for the terrain cut out there.
+/// galleries), and the tunnels, for the terrain cut out there.
 pub(crate) fn tunnel_structures(
     pkg: &WorldPackage,
     edges: &[u32],
-) -> (Vec<(u32, MeshArrays)>, Vec<Structure>) {
+) -> (Vec<(u32, MeshArrays)>, Vec<PackageTunnel>) {
     let (mut meshes, mut structures) = (Vec::new(), Vec::new());
-    let (Some(g), Some(t)) = (pkg.graph.as_deref(), pkg.look.tunnels.as_ref()) else {
+    let Some(g) = pkg.graph.as_deref().filter(|_| pkg.look.tunnels.is_some()) else {
         return (meshes, structures);
     };
-    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
-    for &ei in edges {
-        let e = &g.edges[ei as usize];
-        if !e.tunnel {
+    let ways: Vec<u32> = edges
+        .iter()
+        .copied()
+        .filter(|&i| g.edges[i as usize].tunnel)
+        .collect();
+    for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &ways) {
+        let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
             continue;
-        }
-        let samples = ocw_world::tunnels::probe(e, &ground);
-        if samples.len() < 2 {
-            continue;
-        }
-        let secs = ocw_world::tunnels::TunnelSections::sections_of(Some(t), e, &samples);
-        let lanes = ocw_world::tunnels::lamp_lanes(e.class, e.width_m, None);
-        let axis: Vec<_> = samples
-            .iter()
-            .map(|x| {
-                crate::tunnel_mesh::AxisPoint::from_sample(
-                    x,
-                    e.width_m,
-                    lanes,
-                    crate::ROAD_SURFACE_LIFT_M,
-                )
-            })
-            .collect();
-        let open = |x: &ocw_world::tunnels::AxisSample| x.roof_cover() < 1.0;
-        let portals = [open(&samples[0]), open(&samples[samples.len() - 1])];
-        let m = crate::tunnel_mesh::tunnel_meshes_with(&axis, &secs, 0, portals, true);
+        };
+        let m = t.meshes(0);
         let mut all = m.tube;
         all.append(m.lit);
         meshes.push((ei, all));
-        structures.push((samples, secs));
+        structures.push(t);
     }
     (meshes, structures)
 }
@@ -577,7 +556,9 @@ pub fn measure_passages(
                     let mid = c[c.len() / 2].p;
                     TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
                         crate::tunnel_cut::structure_cut_pieces(
-                            structures.iter().map(|(a, b)| (&a[..], &b[..])),
+                            structures
+                                .iter()
+                                .map(|t| (&t.samples[..], &t.sections[..], &t.mouths[..])),
                             &ground,
                             mid,
                         )

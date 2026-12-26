@@ -59,6 +59,8 @@ jobs:
         run: cargo clippy --workspace --all-targets
       - name: Unit and integration tests (make test-unit)
         run: cargo test --workspace
+      - name: The start of a VR session in the browser, with Node.js (part of make test-unit)
+        run: OCW_NEED_NODE=1 python3 scripts/test_web_xr_start.py
       - name: Kiosk script with a fake app (make test-kiosk)
         run: scripts/test-kiosk.sh
       - name: Multiplayer over loopback QUIC, ocw-server + ocw-bot (make test-multiplayer-local)

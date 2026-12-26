@@ -3761,15 +3761,25 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
     let w = wr::lower_water_under_roads(pkg, &open);
     let c = wr::cut_streams_at_roads(pkg, &wet);
     out.push(format!(
-        "clean: water kept off the roads as drawn: {} samples covered by lakes and rivers, {} levels lowered (up to {:.2} m); {} stretches of streams cut under roads ({:.0} m), {:.0} m narrowed beside one; {:.1} s",
+        "clean: water kept off the roads as drawn: {} samples covered by lakes and rivers, {} levels lowered (up to {:.2} m), {} left out; {} stretches of streams cut under roads ({:.0} m), {:.0} m narrowed beside one; {:.1} s",
         w.violations,
-        w.vertices_lowered,
+        w.lowered,
         w.max_lowered_m,
+        w.left_out.len(),
         c.cuts,
         c.cut_m,
         c.narrowed_m,
         t.elapsed().as_secs_f64()
     ));
+    if !w.left_out.is_empty() {
+        let worst: Vec<String> = (w.left_out.iter().take(10))
+            .map(|(p, over)| format!("{:.0},{:.0} ({over:.1} m)", p[0], p[1]))
+            .collect();
+        out.push(format!(
+            "clean: water levels too high for the road beside them (the water ends before it), the worst at x,z: {}",
+            worst.join("; ")
+        ));
+    }
     out
 }
 

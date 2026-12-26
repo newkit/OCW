@@ -24,6 +24,7 @@
 //! the vertex colours hides the repetition.
 
 use bevy::prelude::*;
+use ocw_world::tunnels::mouth::{Mouth, roofed};
 use ocw_world::tunnels::{
     self as tn, AxisSample, BOX_ROOF_M, CROWN_M, GALLERY_PILLAR_STEP_M, GALLERY_ROOF_M,
     GALLERY_SLAB_M, SectionKind, WALL_M,
@@ -45,9 +46,7 @@ pub const LIGHT_BAND_M: f64 = 1.6;
 /// `road_dress::KERBS_ENABLED`, spec 4.8.10 W2d: the walkways lie flush,
 /// and while sidewalks are off they are asphalt shoulders).
 pub const WALKWAY_M: f32 = ocw_world::road_dress::kerb_used_const(0.2);
-/// The tube reaches this far out of a bored section's end (the portal's
-/// collar, m).
-pub const COLLAR_M: f64 = 1.5;
+pub use ocw_world::tunnels::COLLAR_M;
 const REFLECTOR_STEP_M: f64 = 25.0;
 const NICHE_STEP_M: f64 = 150.0;
 const FAN_STEP_M: f64 = 200.0;
@@ -515,10 +514,11 @@ pub fn tunnel_meshes(axis: &[AxisPoint], sections: &[tn::Section], seed: u64) ->
     tunnel_meshes_with(axis, sections, seed, [true, true], false)
 }
 
-/// [`tunnel_meshes`]; `portals` says whether each end of the axis is a
-/// portal (false where the tunnel goes on in the next edge of the graph:
-/// no frame inside the hill). `roads_drawn`: the package draws the road
-/// of the open and gallery stretches as road strips
+/// [`tunnel_meshes_at`] without the terrain round it: a frame at every
+/// open end of a roofed stretch, no walls in front. `portals` says whether
+/// each end of the axis is one (false where the tunnel goes on in the next
+/// edge of the graph: no frame inside the hill). `roads_drawn`: the package
+/// draws the road of the open and gallery stretches as road strips
 /// (`ocw_world::tunnels::surface_strips`, with the road meshes and
 /// materials of the road they continue): no road surface of our own there,
 /// only the gallery's structure.
@@ -527,6 +527,59 @@ pub fn tunnel_meshes_with(
     sections: &[tn::Section],
     seed: u64,
     portals: [bool; 2],
+    roads_drawn: bool,
+) -> TunnelMeshes {
+    let mouths = plain_mouths(axis, sections, portals);
+    tunnel_meshes_at(axis, sections, seed, &mouths, &[], roads_drawn)
+}
+
+/// The mouths of a tunnel with no terrain known: only their planes.
+fn plain_mouths(axis: &[AxisPoint], sections: &[tn::Section], portals: [bool; 2]) -> Vec<Mouth> {
+    let mut out = Vec::new();
+    if axis.len() < 2 {
+        return out;
+    }
+    let total = axis.last().map_or(0.0, |a| a.s);
+    for (i, k) in sections.iter().enumerate().filter(|(_, k)| roofed(k.kind)) {
+        for (sign, at) in [(-1.0, k.from), (1.0, k.to)] {
+            let beside = if sign < 0.0 {
+                i.checked_sub(1).map(|j| sections[j])
+            } else {
+                sections.get(i + 1).copied()
+            };
+            if beside.is_some_and(|b| roofed(b.kind))
+                || (beside.is_none() && !portals[usize::from(sign > 0.0)])
+            {
+                continue;
+            }
+            let s = (at + sign * COLLAR_M).clamp(0.0, total);
+            out.push(Mouth {
+                s,
+                out: sign,
+                kind: k.kind,
+                beyond: beside.map_or(SectionKind::Open, |b| b.kind),
+                road: Vec::new(),
+                on_road: 0,
+                others: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// The meshes of a tunnel in its terrain: its axis, its `sections`, its
+/// `mouths` with the road and the ground in front of them
+/// ([`ocw_world::tunnels::mouth`]) and the axis `samples` (where little or
+/// no ground covers the tube, its outside is drawn). The lining ends
+/// exactly in the portal's plane, the frame stands on it, and in front of
+/// it the floor reaches from the road to the walls that hold the ground
+/// back (spec 3.2 *Tunnels*, *The portals close*, 2026-12-24).
+pub fn tunnel_meshes_at(
+    axis: &[AxisPoint],
+    sections: &[tn::Section],
+    seed: u64,
+    mouths: &[Mouth],
+    samples: &[AxisSample],
     roads_drawn: bool,
 ) -> TunnelMeshes {
     let mut out = TunnelMeshes::default();
@@ -539,10 +592,18 @@ pub fn tunnel_meshes_with(
             .find(|k| s >= k.from - 1e-6 && s <= k.to + 1e-6)
             .map_or(SectionKind::Open, |k| k.kind)
     };
-    let total = axis.last().map_or(0.0, |a| a.s);
+    // Points of the axis exactly where a stretch ends and where a portal
+    // stands: the lining was made of whole 2 m pieces, and ended up to a
+    // metre before its frame (the Steg tunnel, 2026-12-24).
+    let axis = &split_axis(
+        axis,
+        sections
+            .iter()
+            .flat_map(|k| [k.from, k.to])
+            .chain(mouths.iter().map(|m| m.s)),
+    )[..];
     // Roofed stretches (bored tubes, boxes) with their collars (into the
     // next section).
-    let roofed = |k: SectionKind| matches!(k, SectionKind::Bored | SectionKind::Box);
     let bored: Vec<(f64, f64, bool)> = sections
         .iter()
         .filter(|k| roofed(k.kind))
@@ -568,10 +629,14 @@ pub fn tunnel_meshes_with(
         let mid = (a.s + b.s) / 2.0;
         if let Some(boxed) = in_tube(mid) {
             tube_segment(&mut out, a, b, &lamps, seed, boxed);
+            if bare(samples, a.s, b.s, boxed) {
+                shell_segment(&mut out.lit, &a, &b, boxed, seed);
+            }
         } else {
             match kind_at(mid) {
                 SectionKind::Gallery { hill_right } => {
                     gallery_segment(&mut out, a, b, hill_right, seed, !roads_drawn);
+                    gallery_foot(&mut out.lit, a, b, hill_right, seed, samples);
                 }
                 _ if roads_drawn => {}
                 _ => open_segment(&mut out, a, b),
@@ -639,42 +704,20 @@ pub fn tunnel_meshes_with(
             }
             s += REFLECTOR_STEP_M;
         }
-        // The portal frames at both ends (where the tube leaves the hill);
-        // where a tube meets a box inside, a bulkhead closes the arch over
+        // Where a tube meets a box inside, a bulkhead closes the arch over
         // the box's roof.
-        for (s, out_dir) in [(from - COLLAR_M, -1.0f32), (to + COLLAR_M, 1.0)] {
-            if s < -COLLAR_M - 0.5 || s > total + COLLAR_M + 0.5 {
-                continue;
-            }
-            if (out_dir < 0.0 && from <= 0.5 && !portals[0])
-                || (out_dir > 0.0 && to >= total - 0.5 && !portals[1])
-            {
-                continue;
-            }
-            let beyond = kind_at((s + f64::from(out_dir) * 1.0).clamp(0.0, total));
-            let at = if out_dir < 0.0 { from } else { to };
-            if roofed(beyond)
-                && (s + f64::from(out_dir) * 1.0) > 0.0
-                && (s + f64::from(out_dir)) < total
-            {
-                if !boxed && beyond == SectionKind::Box {
-                    bulkhead(&mut out.fittings, &point_at(at));
-                }
-                continue;
-            }
-            let p = point_at(s.clamp(0.0, total));
-            portal_frame(&mut out.lit, &p, out_dir, s.clamp(0.0, total) as f32, boxed);
-            // Wing walls along the cut in front of the portal (the terrain is
-            // cut out of the tube's profile there, `tunnel_cut`): they face
-            // the cut, so no slope is seen through.
-            if !boxed {
-                let a = s.clamp(0.0, total);
-                let b = (s + f64::from(out_dir) * WING_WALL_M).clamp(0.0, total);
-                if (b - a).abs() > 0.5 {
-                    wing_walls(&mut out.lit, &point_at(a), &point_at(b), seed);
-                }
+        for at in [from, to] {
+            let meets = |k: &tn::Section| {
+                k.kind == SectionKind::Box
+                    && ((k.from - at).abs() < 1e-6 || (k.to - at).abs() < 1e-6)
+            };
+            if !boxed && sections.iter().any(meets) {
+                bulkhead(&mut out.fittings, &point_at(at));
             }
         }
+    }
+    for m in mouths {
+        portal(&mut out.lit, axis, m, seed);
     }
     // The lamps on the ceilings, over the road's centre or its lanes.
     let mut glow = Builder { m: &mut out.glow };
@@ -971,38 +1014,460 @@ fn gallery_segment(
     // The lamps under the slab: [`tunnel_lamps`].
 }
 
+/// What closes a gallery to the ground: the floor from the road's edges to
+/// the wall and the parapet, and on the valley side a wall from under the
+/// road up to the parapet, higher where the ground beside it lies higher –
+/// it is cut away inside the gallery, so without them the hill was open
+/// there (2026-12-24).
+fn gallery_foot(
+    m: &mut MeshArrays,
+    a: AxisPoint,
+    b: AxisPoint,
+    hill_right: bool,
+    seed: u64,
+    samples: &[AxisSample],
+) {
+    let v = GALLERY_CONCRETE * 0.85 * (0.9 + 0.1 * noise1(a.s / 9.0, seed));
+    let c = [[v * 1.02, v, v * 0.95, 1.0]; 4];
+    let tm = TEX_REPEAT_M;
+    let u = [a.s as f32 / tm, b.s as f32 / tm];
+    let mut bl = Builder { m };
+    let mut face = |a: [Vec3; 2], b: [Vec3; 2]| {
+        let w = a[0].distance(a[1]).max(b[0].distance(b[1])) / tm;
+        let uv = [[u[0], 0.0], [u[0], w], [u[1], 0.0], [u[1], w]];
+        bl.quad([a[0], a[1], b[0], b[1]], uv, c);
+    };
+    // Just under the floor of a tube's frame that stands in the gallery.
+    let y = -APRON_DROP_M - 0.003;
+    let half = a.half();
+    let rh = (a.width / 2.0) as f32 - 0.05;
+    for (r, l) in [(half, rh), (-rh, -half)] {
+        face([a.at(r, y), a.at(l, y)], [b.at(r, y), b.at(l, y)]);
+    }
+    let sg: f32 = if hill_right { -1.0 } else { 1.0 };
+    let (inner, outer) = (sg * (half - 0.25), sg * (half + 0.05));
+    let top = |p: &AxisPoint| {
+        let g = over_at(samples, p.s, sg * half).max(over_at(samples, p.s, sg * (half + 0.3)));
+        (g + WING_WALL_OVER_M).clamp(PARAPET_FOOT_M, GALLERY_ROOF_M as f32)
+    };
+    let ring = |p: &AxisPoint| {
+        let t = top(p);
+        [
+            p.at(inner, -FOOT_M),
+            p.at(inner, t),
+            p.at(outer, t),
+            p.at(outer, -FOOT_M),
+        ]
+    };
+    let (ra, rb) = (ring(&a), ring(&b));
+    for k in 0..3 {
+        let (p, q) = if sg < 0.0 { (k + 1, k) } else { (k, k + 1) };
+        face([ra[q], ra[p]], [rb[q], rb[p]]);
+    }
+}
+
+/// The parapet of a gallery begins this high over the road (m).
+const PARAPET_FOOT_M: f32 = 0.11;
+
+/// The ground over the road (m) at `s`, `l` metres beside its centre, from
+/// the axis `samples` (none: under it).
+fn over_at(samples: &[AxisSample], s: f64, l: f32) -> f32 {
+    let i = samples.partition_point(|x| x.s < s);
+    let at = |i: usize| samples.get(i).or(samples.last());
+    let (Some(a), Some(b)) = (at(i.saturating_sub(1)), at(i)) else {
+        return -1.0;
+    };
+    let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0) as f32;
+    ground_over(a, l) * (1.0 - t) + ground_over(b, l) * t
+}
+
 fn open_segment(out: &mut TunnelMeshes, a: AxisPoint, b: AxisPoint) {
     road_surface(&mut out.lit, a, b, a.half(), [1.0, 1.0], false, true);
 }
 
-/// Length of the wing walls in front of a portal (m): the terrain cut of
-/// `tunnel_cut::PORTAL_APPROACH_M` plus a little.
-pub const WING_WALL_M: f64 = 7.0;
-
-/// The two wing walls of a portal from `a` (at the portal's collar) to `b`
-/// (out along the road): concrete faces on both sides of the tube's
-/// profile, from below the road to the wall height at the portal, falling
-/// to 1.5 m at the far end.
-fn wing_walls(m: &mut MeshArrays, a: &AxisPoint, b: &AxisPoint, seed: u64) {
-    let half = a.half() + 0.05;
-    let top_a = tn::CROWN_M as f32 - 0.5;
-    let top_b = 1.5f32;
-    let c = {
-        let v = GALLERY_CONCRETE * (0.9 + 0.1 * noise1(a.s / 7.0, seed));
-        [v * 1.02, v, v * 0.95, 1.0]
+/// `axis` with points at every one of `at` inside it.
+fn split_axis(axis: &[AxisPoint], at: impl Iterator<Item = f64>) -> Vec<AxisPoint> {
+    let mut out = axis.to_vec();
+    let (Some(first), Some(last)) = (axis.first(), axis.last()) else {
+        return out;
     };
+    for s in at {
+        let near = |p: &AxisPoint| (p.s - s).abs() < 1e-6;
+        if s > first.s && s < last.s && !out.iter().any(near) {
+            out.push(axis_point_at(axis, s));
+        }
+    }
+    out.sort_by(|a, b| a.s.total_cmp(&b.s));
+    out
+}
+
+/// Whether little ground (or none) lies over the tube between `a` and `b`
+/// (its outside shows, or nearly).
+fn bare(samples: &[AxisSample], a: f64, b: f64, boxed: bool) -> bool {
+    samples
+        .iter()
+        .filter(|x| x.s >= a - tn::STEP_M && x.s <= b + tn::STEP_M)
+        .any(|x| {
+            let c = if boxed { x.box_cover() } else { x.roof_cover() };
+            c < SHELL_COVER_M
+        })
+}
+
+/// The tube's outside is drawn where less ground than this covers it (m).
+const SHELL_COVER_M: f64 = 0.5;
+/// The tube's outside lies this far outside its inside (m): just over the
+/// terrain's cut, so that it does not stand up through a road on the tunnel.
+const SHELL_M: f32 = 0.06;
+/// How deep walls, frames and floors in front of a portal reach below the
+/// road (m).
+const FOOT_M: f32 = 0.6;
+/// The thickness of the walls that hold the ground back in front of a
+/// portal (m).
+pub const WING_WALL_T_M: f32 = 0.3;
+/// They stand this much higher than the ground behind them (m).
+pub const WING_WALL_OVER_M: f32 = 0.35;
+/// And at least this much, also where another way runs (m).
+const OVER_MIN_M: f32 = 0.1;
+/// The floor beside the road in front of a portal lies this much lower than
+/// the road's surface (m: two surfaces at one height flicker).
+const APRON_DROP_M: f32 = 0.015;
+/// The front edge of the lining's floor reaches this far down (m).
+const EDGE_M: f32 = 0.1;
+
+/// The tube's outside: the lining's outer face, in daylight.
+fn shell_segment(m: &mut MeshArrays, a: &AxisPoint, b: &AxisPoint, boxed: bool, seed: u64) {
+    let v = GALLERY_CONCRETE * 0.9 * (0.9 + 0.1 * noise1(a.s / 7.0, seed));
+    let c = [v * 1.02, v, v * 0.95, 1.0];
+    let (ring_a, ring_b) = (
+        outer_profile(a.half(), SHELL_M, boxed),
+        outer_profile(b.half(), SHELL_M, boxed),
+    );
     let tm = TEX_REPEAT_M;
     let mut bl = Builder { m };
-    for side in [-1.0f32, 1.0] {
-        let l = side * half;
-        let v = [a.at(l, -0.3), a.at(l, top_a), b.at(l, -0.3), b.at(l, top_b)];
+    for k in 0..ring_a.len() - 1 {
+        // From right to left, so the faces look out.
+        let ((l0, h0), (l1, h1)) = (ring_a[k + 1], ring_a[k]);
+        let ((p0, g0), (p1, g1)) = (ring_b[k + 1], ring_b[k]);
         let uv = [
-            [a.s as f32 / tm, 0.0],
-            [a.s as f32 / tm, top_a / tm],
-            [b.s as f32 / tm, 0.0],
-            [b.s as f32 / tm, top_b / tm],
+            [a.s as f32 / tm, (l0 + h0) / tm],
+            [a.s as f32 / tm, (l1 + h1) / tm],
+            [b.s as f32 / tm, (l0 + h0) / tm],
+            [b.s as f32 / tm, (l1 + h1) / tm],
         ];
-        bl.quad(v, uv, [c; 4]);
+        bl.quad(
+            [a.at(l0, h0), a.at(l1, h1), b.at(p0, g0), b.at(p1, g1)],
+            uv,
+            [c; 4],
+        );
+    }
+}
+
+/// [`vault_profile`] `by` metres farther out, down to [`FOOT_M`] below the
+/// road.
+fn outer_profile(half: f32, by: f32, boxed: bool) -> Vec<(f32, f32)> {
+    let mut p: Vec<(f32, f32)> = vault_profile(half, boxed)
+        .into_iter()
+        .map(|(l, h)| (l * (half + by) / half, h))
+        .collect();
+    let wall = if boxed { BOX_ROOF_M } else { WALL_M } as f32;
+    for q in &mut p {
+        if boxed && q.1 >= wall {
+            q.1 += by;
+        } else if q.1 > wall {
+            let rise = (CROWN_M - WALL_M) as f32;
+            q.1 = wall + (q.1 - wall) * (rise + by) / rise;
+        }
+    }
+    p.insert(0, (-half - by, -FOOT_M));
+    p.push((half + by, -FOOT_M));
+    p
+}
+
+/// The ground over the road (m) `l` metres beside the centre of `x`, from
+/// its probes.
+fn ground_over(x: &AxisSample, l: f32) -> f32 {
+    let h = x.half as f32;
+    let beside = h + tn::SIDE_PROBE_M as f32;
+    let pts = [
+        (-beside, x.side[0] as f32),
+        (-h, x.over(0) as f32),
+        (-h / 2.0, x.over(1) as f32),
+        (0.0, x.over(2) as f32),
+        (h / 2.0, x.over(3) as f32),
+        (h, x.over(4) as f32),
+        (beside, x.side[1] as f32),
+    ];
+    let i = pts.partition_point(|p| p.0 < l).clamp(1, pts.len() - 1);
+    let (a, b) = (pts[i - 1], pts[i]);
+    a.1 + (b.1 - a.1) * ((l - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+}
+
+/// A place in front of a portal: the road there and the ground over it at
+/// any offset.
+struct Station {
+    at: AxisPoint,
+    /// So far in front of the portal (m).
+    s: f64,
+    ground: [(AxisSample, f32); 2],
+    /// A road is drawn up to here.
+    road: bool,
+    /// The floor lies so far under the road's surface (m).
+    drop: f32,
+    /// No wall is higher than this over the road (left, right: another way
+    /// runs there), but for the ground it holds back.
+    limit: [f32; 2],
+}
+
+impl Station {
+    fn over(&self, l: f32) -> f32 {
+        self.ground.iter().map(|(x, w)| ground_over(x, l) * w).sum()
+    }
+
+    /// From where beside the middle the floor is drawn: the road's edge, or
+    /// the middle where there is no road.
+    fn edge(&self) -> f32 {
+        if self.road {
+            (self.at.width / 2.0) as f32 - 0.05
+        } else {
+            0.0
+        }
+    }
+
+    /// The top of the wall beside the road on `side`, over the road: a
+    /// little over the ground behind it, or no wall (just under the floor)
+    /// where the ground lies lower than the road.
+    fn wall_top(&self, side: f32) -> f32 {
+        let h = self.at.half();
+        let at = self.over(side * h);
+        let g = at.max(self.over(side * (h + WING_WALL_T_M)));
+        if g > 0.0 {
+            // Higher where the ground behind it climbs steeply.
+            let slope = (at - self.over(side * h / 2.0)).max(0.0) / (h / 2.0);
+            let limit = self.limit[usize::from(side > 0.0)].max(g + OVER_MIN_M);
+            (g + WING_WALL_OVER_M + slope * WING_WALL_T_M).min(limit)
+        } else {
+            -self.drop
+        }
+    }
+}
+
+/// The road at sample `x` in front of a portal (its forward out of the
+/// tunnel).
+fn road_point(x: &AxisSample) -> AxisPoint {
+    AxisPoint::from_sample(
+        x,
+        (x.half - tn::SIDE_M) * 2.0,
+        0,
+        crate::ROAD_SURFACE_LIFT_M,
+    )
+}
+
+/// A portal: the frame on the lining's end, the wall over it up to the
+/// ground, and in front of it the floor from the road's edges to the walls
+/// that hold the ground back, as far as it lies over the road. Nothing of it
+/// stands within the tube's width.
+fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
+    let tube = roofed(mouth.kind);
+    let boxed = mouth.kind == SectionKind::Box;
+    // The lining's own end, turned to look out.
+    let mut plane = axis_point_at(axis, mouth.s);
+    if mouth.out < 0.0 {
+        plane.right = -plane.right;
+    }
+    if tube {
+        portal_frame(m, &plane, mouth.s as f32, boxed);
+    }
+    let (Some(&x0), Some(&x1)) = (mouth.road.first(), mouth.road.get(1)) else {
+        return;
+    };
+    let depth = if tube { tn::FRAME_M as f32 } else { 0.0 };
+    let t = depth / (x1.s - x0.s).max(1e-6) as f32;
+    let mut front = plane;
+    front.pos += plane.forward() * depth;
+    front.pos.y += (x1.road_y - x0.road_y) as f32 * t;
+    let drop = |s: f64| APRON_DROP_M + mouth.floor_drop(s) as f32;
+    let limit = |x: &AxisSample| {
+        [-1.0, 1.0].map(|side| {
+            let at = |t: f64| mouth.top_limit(x.at(side * (x.half + t)), x.road_y);
+            at(0.0).min(at(f64::from(WING_WALL_T_M))) as f32
+        })
+    };
+    let mut stations = vec![Station {
+        limit: limit(&x0),
+        s: f64::from(depth),
+        at: front,
+        ground: [(x0, 1.0 - t), (x1, t)],
+        road: true,
+        drop: drop(f64::from(depth)),
+    }];
+    // At least a step, so that the floor closes to the ground.
+    let far = mouth.approach_m().max(if tube { 1.0 } else { 0.0 });
+    stations.extend(
+        mouth
+            .road
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, x)| x.s <= far + 1e-9)
+            .map(|(i, x)| Station {
+                at: road_point(x),
+                ground: [(*x, 1.0), (*x, 0.0)],
+                road: i < mouth.on_road,
+                drop: drop(x.s),
+                limit: limit(x),
+                s: x.s,
+            }),
+    );
+    let v = GALLERY_CONCRETE * (0.9 + 0.1 * noise1(mouth.s / 7.0, seed));
+    let c = [v * 1.02, v, v * 0.95, 1.0];
+    let tm = TEX_REPEAT_M;
+    let mut bl = Builder { m };
+    // A quad between two rings of (lateral, height), textured in metres.
+    let mut along = 0.0f32;
+    let face = |bl: &mut Builder, a: [Vec3; 2], b: [Vec3; 2], u: [f32; 2], f: f32| {
+        let across = a[0].distance(a[1]).max(b[0].distance(b[1]));
+        let uv = [
+            [u[0] / tm, 0.0],
+            [u[0] / tm, across / tm],
+            [u[1] / tm, 0.0],
+            [u[1] / tm, across / tm],
+        ];
+        bl.quad([a[0], a[1], b[0], b[1]], uv, [scale(c, f); 4]);
+    };
+    // The wall over the frame, up to the ground that is cut in front of it.
+    let first = &stations[0];
+    let cut = mouth.approach_m() > 0.0;
+    if cut {
+        let half = first.at.half();
+        let edge = half + WING_WALL_T_M;
+        let inner = |l: f32| {
+            if boxed {
+                BOX_ROOF_M as f32
+            } else if tube {
+                tn::roof_height(f64::from(l), f64::from(half)) as f32
+            } else {
+                (GALLERY_ROOF_M + GALLERY_SLAB_M) as f32
+            }
+        };
+        const N: usize = 12;
+        let col = |k: usize| {
+            let l = -edge + 2.0 * edge * k as f32 / N as f32;
+            let foot = inner(l) + if tube { 0.1 } else { -0.1 };
+            let q = first.at.at(l, 0.0);
+            let y = f64::from(first.at.pos.y - crate::ROAD_SURFACE_LIFT_M);
+            let limit = mouth.top_limit([f64::from(q.x), f64::from(q.z)], y) as f32;
+            let ground = first.over(l);
+            let top = (ground + WING_WALL_OVER_M).min(limit.max(ground + OVER_MIN_M));
+            (l, foot, top.max(foot))
+        };
+        let back = first.at.forward() * -0.02;
+        let deep = first.at.forward() * -WING_WALL_T_M;
+        for k in 0..N {
+            let ((l0, f0, t0), (l1, f1, t1)) = (col(k), col(k + 1));
+            if t0 <= f0 && t1 <= f1 {
+                continue;
+            }
+            let at = |l: f32, h: f32| first.at.at(l, h) + back;
+            face(
+                &mut bl,
+                [at(l1, f1), at(l1, t1)],
+                [at(l0, f0), at(l0, t0)],
+                [l1 + edge, l0 + edge],
+                1.0,
+            );
+            face(
+                &mut bl,
+                [at(l0, t0), at(l0, t0) + deep],
+                [at(l1, t1), at(l1, t1) + deep],
+                [l0 + edge, l1 + edge],
+                0.9,
+            );
+        }
+    }
+    // The floor `l` beside the middle of a station.
+    let floor_at = |s: &Station, l: f32| {
+        let q = s.at.at(l, 0.0);
+        let y = f64::from(s.at.pos.y - crate::ROAD_SURFACE_LIFT_M);
+        let drop = mouth.floor_drop_at(s.s, [f64::from(q.x), f64::from(q.z)], y);
+        s.at.at(l, -APRON_DROP_M - drop as f32)
+    };
+    // The floor under the frame, from the lining's, under the road too: the
+    // road in front can begin at an angle to the lining's end.
+    if tube {
+        let l = plane.half();
+        let (a, b) = (
+            [l, -l].map(|l| plane.at(l, -APRON_DROP_M)),
+            [l, -l].map(|l| floor_at(&stations[0], l)),
+        );
+        face(&mut bl, a, b, [0.0, depth], 0.8);
+        // The step from the lining's floor down to it: open, the sky under
+        // the hill showed as a thin bright line across the road.
+        let edge = |l: f32| [plane.at(l, -EDGE_M), plane.at(l, 0.0)];
+        face(&mut bl, edge(l), edge(-l), [l, -l], 0.12);
+    }
+    if matches!(mouth.beyond, SectionKind::Gallery { .. }) {
+        return; // its floor and walls go on there ([`gallery_foot`])
+    }
+    for w in stations.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let step = a.at.pos.distance(b.at.pos);
+        let u = [along, along + step];
+        along += step;
+        for side in [-1.0f32, 1.0] {
+            // Under the whole width where no road goes on or the road
+            // leaves at an angle.
+            let chord = (b.at.pos - a.at.pos).normalize_or_zero();
+            let straight = chord.dot(a.at.forward()).min(chord.dot(b.at.forward())) > 0.998;
+            let floor = |s: &Station| {
+                let rh = if b.road && straight { s.edge() } else { 0.0 };
+                let (x, y) = (side * rh, side * s.at.half());
+                [floor_at(s, x.max(y)), floor_at(s, x.min(y))]
+            };
+            face(&mut bl, floor(a), floor(b), u, 0.8);
+            // The wall: towards the road, its top, its back.
+            let ring = |s: &Station| {
+                let (l, top) = (s.at.half(), s.wall_top(side));
+                [
+                    s.at.at(side * l, -FOOT_M),
+                    s.at.at(side * l, top),
+                    s.at.at(side * (l + WING_WALL_T_M), top),
+                    s.at.at(side * (l + WING_WALL_T_M), -FOOT_M),
+                ]
+            };
+            let (ra, rb) = (ring(a), ring(b));
+            for (k, f) in [(0, 1.0), (1, 0.95), (2, 0.9)] {
+                // So wound that each face looks out of the wall.
+                let (p, q) = if side < 0.0 { (k + 1, k) } else { (k, k + 1) };
+                face(&mut bl, [ra[q], ra[p]], [rb[q], rb[p]], u, f);
+            }
+        }
+    }
+    // The far end: beside the road up to the ground where that is still
+    // higher (it goes on there as the road's own bank), and the walls' ends.
+    if let Some(e) = stations.last().filter(|_| stations.len() > 1) {
+        const N: usize = 4;
+        for side in [-1.0f32, 1.0] {
+            let rh = e.edge();
+            let l = e.at.half();
+            let top = |x: f32| (e.over(side * x) + 0.05).max(-e.drop);
+            let col = |k: usize| rh + (l - rh) * k as f32 / N as f32;
+            let mut parts: Vec<[f32; 4]> = (0..N)
+                .map(|k| [col(k), top(col(k)), col(k + 1), top(col(k + 1))])
+                .collect();
+            let wall = e.wall_top(side);
+            parts.push([l, wall, l + WING_WALL_T_M, wall]);
+            for [x, tx, y, ty] in parts {
+                let (p, q) = ((side * x, tx), (side * y, ty));
+                let (p, q) = if p.0 < q.0 { (p, q) } else { (q, p) };
+                face(
+                    &mut bl,
+                    [e.at.at(p.0, -FOOT_M), e.at.at(p.0, p.1)],
+                    [e.at.at(q.0, -FOOT_M), e.at.at(q.0, q.1)],
+                    [0.0, q.0 - p.0],
+                    0.9,
+                );
+            }
+        }
     }
 }
 
@@ -1058,13 +1523,15 @@ pub const DECK_MARGIN_M: f32 = 1.5;
 /// The deck slab's thickness (m).
 pub const DECK_SLAB_M: f32 = 0.7;
 
-/// A concrete frame round the tube's mouth at `p`, facing `out_dir`
-/// along the axis (−1 at the start, +1 at the end).
-fn portal_frame(m: &mut MeshArrays, p: &AxisPoint, out_dir: f32, s: f32, boxed: bool) {
+/// A concrete frame round the tube's mouth at `p`, whose forward looks out
+/// of the tunnel, its feet below the road.
+fn portal_frame(m: &mut MeshArrays, p: &AxisPoint, s: f32, boxed: bool) {
     let half = p.half();
-    let prof = vault_profile(half, boxed);
-    let fwd = p.forward() * out_dir;
-    let depth = 0.6;
+    let mut prof = vault_profile(half, boxed);
+    prof.insert(0, (-half, -FOOT_M));
+    prof.push((half, -FOOT_M));
+    let fwd = p.forward();
+    let depth = tn::FRAME_M as f32;
     let c = grey(0.55);
     let mut bl = Builder { m };
     let rim = 0.9f32;
@@ -1361,21 +1828,55 @@ mod tests {
                 kind: SectionKind::Open,
             },
         ];
-        let m = tunnel_meshes_with(&axis(400.0), &secs, 2, [true, true], true);
+        // The slope comes down over the road from 8 m in front of each
+        // portal's plane: 3 m over the road at the plane.
+        let sample = |x: f64, dir: f64, s: f64| AxisSample {
+            s,
+            ..tn::sample_at(
+                s,
+                [x, 0.0],
+                [dir, 0.0],
+                100.0,
+                tn::half_width(7.0),
+                &|x, _| {
+                    let d = (98.5 - x).max(x - 301.5);
+                    Some(99.7 + ((8.0 - d) * 0.41).clamp(0.0, 30.0))
+                },
+            )
+            .unwrap()
+        };
+        let mouth = |s: f64, out: f64| Mouth {
+            s,
+            out,
+            kind: SectionKind::Bored,
+            beyond: SectionKind::Open,
+            road: (0..=14)
+                .map(|k| sample(s + out * f64::from(k), out, f64::from(k)))
+                .collect(),
+            on_road: 15,
+            others: Vec::new(),
+        };
+        let mouths = [mouth(98.5, -1.0), mouth(301.5, 1.0)];
+        let m = tunnel_meshes_at(&axis(400.0), &secs, 2, &mouths, &[], true);
         let half = axis(10.0)[0].half();
-        // Walls beside the profile, out to WING_WALL_M beyond the collar,
-        // high at the portal: both portals, both sides.
-        for (lo, hi) in [(91.0f32, 98.6f32), (301.4, 309.0)] {
+        // Walls beside the profile, from the frame out as far as the ground
+        // lies over the road, higher than the ground: both portals and sides.
+        for (lo, hi) in [(90.0f32, 98.0f32), (302.0, 310.0)] {
             for side in [-1.0f32, 1.0] {
                 let wall: Vec<_> = m
                     .lit
                     .positions
                     .iter()
-                    .filter(|p| p[0] >= lo && p[0] <= hi && (p[2] - side * half).abs() < 0.2)
+                    .filter(|p| p[0] >= lo && p[0] <= hi && (p[2] - side * half).abs() < 0.01)
                     .collect();
-                assert!(wall.iter().any(|p| p[1] > 104.0), "{lo} {side}");
-                assert!(wall.iter().any(|p| p[1] < 100.0), "{lo} {side}");
+                assert!(wall.iter().any(|p| p[1] > 102.9), "{lo} {side}");
+                assert!(wall.iter().any(|p| p[1] < 99.5), "{lo} {side}");
             }
+        }
+        // Nothing within the walls stands over the road in front.
+        for p in &m.lit.positions {
+            let front = p[0] < 97.8 || p[0] > 302.2;
+            assert!(!front || p[2].abs() > half - 0.01 || p[1] < 100.1, "{p:?}");
         }
         // Not out on the open road.
         assert!(

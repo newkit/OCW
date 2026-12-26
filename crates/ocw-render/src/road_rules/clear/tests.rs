@@ -455,12 +455,11 @@ fn a_tree_and_a_post_inside_a_tunnel_are_found() {
     assert!(!at(0.0, 5.5) && !at(wall + 0.5, 0.0) && !at(0.0, -13.0));
 }
 
-/// The ground sloping in at a box's mouth is settled under its road, for a
-/// box is not cut out of the ground when drawn (Tenerife, 2026-12-26: way
-/// 61047469, 10 m² of its road); the hill over its roof and over a bored
-/// tube stays.
+/// What lies on the road under a roof is settled; what is higher is cut out
+/// of the ground when drawn, in a box as in a tube, or is the hill over the
+/// roof. An open road is settled at any height.
 #[test]
-fn the_ground_is_settled_in_a_boxs_mouth_but_not_over_a_tube() {
+fn the_ground_is_settled_on_a_tunnels_floor_but_not_over_it() {
     use ocw_world::tunnels::SectionKind;
     let settled = |kind: SectionKind, up: f64| {
         let shape = Shape {
@@ -471,14 +470,47 @@ fn the_ground_is_settled_in_a_boxs_mouth_but_not_over_a_tube() {
         let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
         tile.heights.fill((LOWER_Y + up) as f32);
         let [x, z] = street(&shape, 0.0, 0.0).map(f64::from);
+        let buried = crate::road_rules::drawn::buried(&pkg, 0.05)
+            .iter()
+            .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5);
+        // What is left where it is does not lie on the road as drawn.
+        let on_road = |f: &RuleFinding| {
+            f.key == TERRAIN && (f.at[0] - x).hypot(f.at[2] - z) < 2.0
+        };
+        let lies = measure_clear(&pkg, None).findings.iter().any(on_road);
+        assert!(buried || !lies, "{kind:?} {up}");
+        buried
+    };
+    for up in [0.1, 0.6, 6.0] {
+        assert!(settled(SectionKind::Open, up));
+        for kind in [SectionKind::Box, SectionKind::Bored] {
+            assert_eq!(settled(kind, up), up < 0.5, "{kind:?} {up}");
+        }
+    }
+}
+
+/// In front of a portal the ground over the road is cut away between the
+/// walls there: it is not dug down to the road, or the tube behind the
+/// portal comes out of the hill.
+#[test]
+fn the_ground_cut_away_before_a_portal_is_not_settled() {
+    use ocw_world::tunnels::SectionKind;
+    let buried = |tunnel: Option<SectionKind>| {
+        let shape = Shape {
+            tunnel,
+            ..Shape::default()
+        };
+        let mut pkg = world(&shape);
+        let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
+        tile.heights.fill((LOWER_Y + 2.0) as f32);
+        // The tunnel begins 8 m before the crossing.
+        let [x, z] = street(&shape, -11.0, 0.0).map(f64::from);
         crate::road_rules::drawn::buried(&pkg, 0.05)
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5)
     };
-    assert!(settled(SectionKind::Open, 0.5) && settled(SectionKind::Box, 0.5));
-    // What lies on a tube's floor is not cut out either.
-    assert!(settled(SectionKind::Bored, 0.1));
-    assert!(!settled(SectionKind::Box, 6.0) && !settled(SectionKind::Bored, 0.6));
+    assert!(buried(None));
+    assert!(!buried(Some(SectionKind::Bored)) && !buried(Some(SectionKind::Box)));
 }
 
 /// Nothing of a tunnel's road counts as open where the tunnel bends: the
@@ -523,8 +555,7 @@ fn a_bend_inside_a_tunnel_is_under_its_roof() {
 }
 
 /// The road before a tube's portal is open road, also where the tunnel goes
-/// on in the open there as an edge of its own: only inside one edge the
-/// tube's approach is cut out of the ground (Andorra, 2026-12-26: way
+/// on in the open there as an edge of its own (Andorra, 2026-12-26: way
 /// 124674263, 12 m² of ground on it).
 #[test]
 fn the_road_before_a_portal_is_open_up_to_it() {

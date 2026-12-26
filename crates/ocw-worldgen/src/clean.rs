@@ -592,10 +592,15 @@ impl Under {
     }
 }
 
-/// The vertices to lower so that every constraint of `cons` holds, each by
-/// the least amount: (vertex, old height, new height). The constraints are
-/// linear in the vertex heights, and lowering never breaks one that holds,
-/// so a Gauss–Seidel projection converges.
+/// The vertices to lower so that every constraint of `cons` holds: (vertex,
+/// old height, new height). The constraints are linear in the vertex
+/// heights, and lowering never breaks one that holds, so a Gauss–Seidel
+/// projection converges. No vertex goes lower than the lowest of the
+/// surfaces over its triangles asks for: with all of them there every
+/// constraint holds. Without that floor the steps for the many points of a
+/// steep place added up at single vertices (Liechtenstein, 2026-12-26: a
+/// pond 6 – 7 m below the path it had to stay under, the ground 3.6 m below
+/// the road at a portal).
 pub(crate) fn lowered_under(
     cons: &[Under],
     height: &dyn Fn(i64, i64) -> Option<f64>,
@@ -616,6 +621,12 @@ pub(crate) fn lowered_under(
         })
         .collect();
     let start = h.clone();
+    let mut floor = vec![f64::INFINITY; h.len()];
+    for (c, v) in cons.iter().zip(&vs) {
+        for &v in v {
+            floor[v] = floor[v].min(c.max);
+        }
+    }
     for _ in 0..200 {
         let mut worst = 0.0f64;
         for (c, v) in cons.iter().zip(&vs) {
@@ -625,9 +636,25 @@ pub(crate) fn lowered_under(
                 continue;
             }
             worst = worst.max(excess);
-            let w2: f64 = c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9);
-            for (&v, w) in v.iter().zip(&c.w) {
-                h[v] -= excess * w / w2;
+            // What a vertex at its floor cannot give, the others do.
+            let mut left = excess;
+            for _ in 0..3 {
+                let free = |v: usize, h: &[f64]| h[v] > floor[v];
+                let w2: f64 = (v.iter().zip(&c.w))
+                    .filter(|(v, _)| free(**v, &h))
+                    .map(|(_, w)| w * w)
+                    .sum();
+                if left <= 1e-6 || w2 < 1e-9 {
+                    break;
+                }
+                let step = left / w2;
+                for (&v, w) in v.iter().zip(&c.w) {
+                    if free(v, &h) {
+                        let to = (h[v] - step * w).max(floor[v]);
+                        left -= (h[v] - to) * w;
+                        h[v] = to;
+                    }
+                }
             }
         }
         if worst < 1e-3 {
@@ -1084,6 +1111,37 @@ mod tests {
                     assert!(h <= 99.95 + 2e-3, "{up} {x} {off}: {h}");
                 }
             }
+        }
+    }
+
+    /// Beside a road on a steep slope no vertex goes lower than the road
+    /// asks for: the steps for its many points added up (Liechtenstein,
+    /// 2026-12-26: the ground 3.6 m under the road at a portal, a pond 7 m
+    /// under a path).
+    #[test]
+    fn the_ground_goes_no_lower_than_the_road_asks_for() {
+        // A road climbing 20 % along x, the ground 8 m over it.
+        let y = |x: f64| 100.0 + x * 0.2;
+        let cons: Vec<Under> = (0..400)
+            .flat_map(|i| (0..=16).map(move |k| (f64::from(i) * 0.25, f64::from(k) * 0.25)))
+            .filter_map(|(x, z)| {
+                Under::at(x, z + 1.0, 5.0, y(x) - 0.05, &|_, _| Some(y(x) + 8.0))
+            })
+            .collect();
+        let ground = |i: i64, _: i64| Some(y(i as f64 * 5.0) + 8.0);
+        let moved = lowered_under(&cons, &ground);
+        assert!(moved.len() >= 40);
+        let at: HashMap<(i64, i64), f64> = moved.iter().map(|m| (m.0, m.2)).collect();
+        for ((i, _), _, new) in &moved {
+            // The lowest road over a triangle of the vertex: a cell down.
+            let low = y((*i as f64 - 1.0).max(0.0) * 5.0) - 0.05;
+            assert!(*new >= low - 1e-6, "{i}: {new} under {low}");
+        }
+        for c in &cons {
+            let h: f64 = (c.v.iter().zip(&c.w))
+                .map(|(v, w)| w * at.get(v).copied().or(ground(v.0, v.1)).unwrap())
+                .sum();
+            assert!(h <= c.max + 2e-3, "{h} over {}", c.max);
         }
     }
 

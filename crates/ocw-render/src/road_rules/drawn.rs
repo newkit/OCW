@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use ocw_world::WorldPackage;
 use ocw_world::graph::{Edge, VertexId};
 use ocw_world::package::TileKey;
-use ocw_world::tunnels::{BOX_ROOF_M, SectionKind};
+use ocw_world::tunnels::SectionKind;
 
 use super::{Kind, on_cores, tile_roads, tri_samples};
 use crate::junction_mesh::PackageJunctions;
@@ -25,29 +25,46 @@ pub fn points(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> V
 }
 
 /// The points of [`points`] the ground lies over, or nearer than `under_m`
-/// below: what it is settled under. Among them the road in a box where the
-/// ground slopes in at its mouth under its roof. A bored tube and a gallery
-/// are cut out of the ground when drawn
-/// ([`crate::tunnel_cut::structure_cut_pieces`]) from their floor up: there
-/// only what lies on the floor.
+/// below: what it is settled under. Not where the drawing cuts the ground
+/// away ([`crate::tunnel_cut::structure_cut_pieces`]): in front of a portal
+/// the hill stands between walls beside the road, and laid under the road it
+/// would come off the tube behind the portal. Under a roof only what lies on
+/// the road there: the cut begins a little over it, and what is higher is
+/// cut away or the hill over the roof.
 pub fn buried(pkg: &WorldPackage, under_m: f64) -> Vec<[f64; 3]> {
-    let over = |p: [f64; 3]| pkg.surface_height(p[0], p[2]).map(|h| h - p[1]);
-    let l = in_and_out(pkg, &|p, roof| {
-        let top = match roof {
-            None => f64::INFINITY,
-            Some(SectionKind::Box) => BOX_ROOF_M,
-            Some(_) => ON_FLOOR_M,
-        };
-        over(p).is_some_and(|h| h > -under_m && h < top)
+    let l = swept(pkg, &|key, pj| {
+        let mut cuts = super::clear::Cuts::of_tunnels(pkg, pj.map_or(&[], |j| j.passages.edges(key)));
+        Box::new(move |p, roof| {
+            let Some(h) = pkg.surface_height(p[0], p[2]) else {
+                return false;
+            };
+            let over = h - p[1];
+            over > -under_m
+                && match roof {
+                    Some(_) => over < ON_FLOOR_M,
+                    None => !cuts.cuts(crate::to_vec3([p[0], h, p[2]])),
+                }
+        })
     });
     l.into_iter().map(|(p, _)| p).collect()
 }
+
+/// What of a tile's points is taken (a point with the roof over it).
+type Wanted<'a> = Box<dyn FnMut([f64; 3], Option<SectionKind>) -> bool + 'a>;
 
 /// The points `want` takes, the roads inside tunnels too: each with the
 /// roof over it, if it has one.
 pub fn in_and_out(
     pkg: &WorldPackage,
     want: &(dyn Fn([f64; 3], Option<SectionKind>) -> bool + Sync),
+) -> Vec<([f64; 3], Option<SectionKind>)> {
+    swept(pkg, &|_, _| Box::new(want))
+}
+
+/// The points each tile's `wanted` takes.
+fn swept<'a>(
+    pkg: &'a WorldPackage,
+    wanted: &(dyn Fn(TileKey, Option<&PackageJunctions>) -> Wanted<'a> + Sync),
 ) -> Vec<([f64; 3], Option<SectionKind>)> {
     let pj = PackageJunctions::new(pkg);
     let roofed = Roofed::new(pkg);
@@ -64,6 +81,7 @@ pub fn in_and_out(
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let per = on_cores(&keys, workers, |k| {
         let t = tile_roads(pkg, pj.as_ref(), *k);
+        let mut want = wanted(*k, pj.as_ref());
         let mut out = Vec::new();
         let bare = match (&pkg.graph, tunnels.get(k)) {
             (Some(g), Some(l)) => super::clear::tunnel_roads(g, l),
@@ -101,9 +119,7 @@ struct Roofed {
 struct RoofedPiece {
     /// Both ends of its axis (x, height, z).
     ends: [[f64; 3]; 2],
-    /// Whether the roof ends there and nothing before it is roofed (but not
-    /// before a bored stretch inside a tunnel: its approach is cut out of
-    /// the ground too, [`crate::tunnel_cut::PORTAL_APPROACH_M`]).
+    /// Whether the roof ends there and nothing before it is roofed.
     /// Everywhere else the pieces overlap, or a bend's outer side is left
     /// between two of them and the hill dug away over it (Andorra,
     /// 2026-12-26: 450 m deep).
@@ -118,8 +134,7 @@ const ROOFED_STEP_M: f64 = 2.0;
 const ROOFED_CELL_M: f64 = 16.0;
 /// Ground up to this high over a tube's road lies on its floor (m).
 const ON_FLOOR_M: f64 = 0.5;
-/// This near beside, over and (a bored tube, whose approach is cut out too)
-/// before a roofed road (m) is in its portal.
+/// This near beside and over a roofed road (m) is in its tube.
 const ROOFED_BESIDE_M: f64 = 1.0;
 
 impl Roofed {
@@ -164,8 +179,7 @@ impl Roofed {
                 if kind == SectionKind::Open {
                     continue;
                 }
-                let opens =
-                    |k: usize| kind != SectionKind::Bored && kind_of(k) == SectionKind::Open;
+                let opens = |k: usize| kind_of(k) == SectionKind::Open;
                 let mouth = [
                     if k == 0 { ends(e.from) } else { opens(k - 1) },
                     if k + 1 == n { ends(e.to) } else { opens(k + 1) },

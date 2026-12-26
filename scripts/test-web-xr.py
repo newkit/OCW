@@ -101,6 +101,20 @@ only inside the XR frame, read by the test itself at the end of each frame –
   f. the GPU pack state as the app's own readback (the ride photo of a
      streamed ride) leaves it: the page still reads its picture.
 
+After them the start of a session (scripts/web_xr_start.js; `--only start`
+runs just this; the Quest 3 of 2026-12-26, where a question left open kept
+the first frame from ever being asked for; 14I *A start that hung*):
+
+  a. `rate-never`: updateTargetFrameRate() never settles – frames come all
+     the same;
+  b. `rate-refused`: it is refused – a line in the log, the ride goes on;
+  c. `no-frames`: the headset delivers none – the session ends naming the
+     last step and its visibility, the flat ride goes on, and a second
+     press of Enter VR (the headset well again) rides, without a reload –
+     `-start-no-frames.jpg`, `-start-again.jpg`;
+  d. `hidden`: granted behind a system dialog for longer than the limit –
+     not ended, said in the log, and the ride comes when it is visible.
+
 Each state is waited for as the page reports it (app started, offered, the
 world drawn, entered, the verdict), with generous limits; a state that
 never comes is named on stderr and in the summary ("never").
@@ -297,6 +311,94 @@ def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
         if name == "broken-layers":
             checks["headset_falls_back_to_the_opaque_framebuffer"] = r["tried"] == ["projection", "webgl"] \
                 and got.get("way") == "webgl"
+
+
+# The start of a session (see the top): case → what the headset does.
+STARTS = {
+    "rate-never": {"rate": "never"},
+    "rate-refused": {"rate": "refused"},
+    "no-frames": {"rate": "never", "frames": False},
+    "hidden": {"rate": "never", "hidden": True},
+}
+# The page's limit for the first frame is 6 s of visible session time.
+HIDDEN_S = 9.0
+
+
+def start_cases(run, cdp, root, a, iwer, base, s, checks, lines):
+    """The start of a session in a headset that leaves questions open."""
+    fake = open(os.path.join(HERE, "web_xr_start.js"), encoding="utf-8").read()
+    s["start"] = {}
+    for name, cfg in STARTS.items():
+        script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                          {"source": emulator_script(iwer, a.eye_height, "metaQuest3")
+                           + f"window.ocwFakeStart = {json.dumps(cfg)};\n" + fake})["identifier"]
+        run.ticking = False
+        first = len(lines)
+        # (Nothing here looks at the picture: no waiting for the warm-up.)
+        cdp.call("Page.navigate", {"url": f"{root}?xr=1&xrwarm=0&xrcopy={a.copy}&{a.query}"})
+        r = s["start"][name] = {"never": None}
+        riding = lambda: run.page_xr().get("state") == "running" and (run.page_xr().get("frames") or 0) > 10  # noqa: E731
+        flat = lambda: run.js("window.ocwFrames") or 0  # noqa: E731
+        log = lambda: [t for t in lines[first:] if "ocw-xr:" in t]  # noqa: E731
+
+        def reach(what, cond, limit, r=r, name=name):
+            why = r["never"] or run.reach(what, cond, limit)
+            if why and not r["never"]:
+                r["never"] = why
+                s.setdefault("never", []).append(f"start {name}: {why}")
+                print(f"start {name}: {why}", file=sys.stderr)
+            return not why
+
+        reach("the app started", lambda: run.ticking, STARTED_S)
+        reach("offered (Enter VR on the page)", lambda: run.page_xr().get("state") == "offered", OFFERED_S)
+        run.click("ocw-xr-enter")
+        key = "start_" + name.replace("-", "_")
+        if name in ("rate-never", "rate-refused"):
+            ok = reach("frames from the headset", riding, ENTERED_S)
+            # Past the limit that ended the Quest 3's session.
+            run.wait(8.0)
+            r["page"] = run.page_xr()
+            ok = ok and riding() and run.js("window.ocwStart.rateAsked") == 72
+            steps = [x["step"] for x in r["page"].get("steps") or []]
+            checks[key + "_still_rides"] = ok and steps[:4] == [
+                "session asked", "session granted", steps[2] if len(steps) > 2 else "", "first frame asked"] \
+                and "first frame" in steps
+            if name == "rate-refused":
+                checks[key + "_is_logged"] = any("not today" in t and "the ride goes on" in t for t in log())
+        elif name == "no-frames":
+            ok = reach("the session ended by the page", lambda: run.page_xr().get("state") == "ended", 30)
+            r["page"] = page = run.page_xr()
+            r["note"] = run.js("document.getElementById('ocw-xr-note').textContent") or ""
+            failed = page.get("failed") or ""
+            checks[key + "_names_the_step"] = ok and "no frame from the headset in 6 s" in failed \
+                and "last step: " in failed and "the session is visible" in failed and failed in r["note"]
+            f0 = flat()
+            run.wait(3.0)
+            r["flat_frames_in_3s"] = flat() - f0
+            checks[key + "_the_flat_ride_goes_on"] = ok and r["flat_frames_in_3s"] > 3
+            s["shots"]["start_no_frames"] = run.shot(f"{base}-start-no-frames.jpg")
+            run.js("window.ocwStart.frames(true)")
+            run.click("ocw-xr-enter")
+            again = ok and run.until(riding, 60)
+            run.wait(2.0)
+            r["again"] = run.page_xr()
+            s["shots"]["start_again"] = run.shot(f"{base}-start-again.jpg")
+            checks[key + "_enter_vr_works_again"] = bool(again) and not r["again"].get("failed")
+        else:
+            ok = reach("the session asked for a frame", lambda: "first frame asked" in (run.page_xr().get("step") or "")
+                       or "reference space" in (run.page_xr().get("step") or ""), 60)
+            run.wait(HIDDEN_S)
+            r["hidden"] = page = run.page_xr()
+            checks[key + "_is_not_ended"] = ok and page.get("state") == "running" and not page.get("failed") \
+                and page.get("frames") == 0 and any("the session is hidden" in t and "limit waits" in t for t in log())
+            run.js("window.ocwStart.show()")
+            checks[key + "_then_rides"] = bool(ok and run.until(riding, 60))
+            r["page"] = run.page_xr()
+        r["log"] = log()[:60]
+        if run.page_xr().get("state") == "running":
+            run.js("window.ocwXr.exit()")
+        run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
 
 
 def quat(yaw_deg, pitch_deg):
@@ -623,8 +725,8 @@ def main():
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
     p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
                    help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
-    p.add_argument("--only", default=None, choices=("headset",),
-                   help="only the headset's side of the picture (the first cases)")
+    p.add_argument("--only", default=None, choices=("headset", "start"),
+                   help="only the headset's side of the picture (headset) or the start of a session (start)")
     p.add_argument("--sweep", action="store_true",
                    help="only the VR profile's sweep (14I *Profiling*): its lines into OUT/profile-*.txt")
     p.add_argument("--flat", action="store_true",
@@ -688,8 +790,11 @@ def main():
             sys.exit(0 if ok else 1)
         if a.measure:
             sys.exit(0 if measure(run, cdp, a, url, iwer, base, w, h) else 1)
-        headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
-        if a.only == "headset":
+        if a.only != "start":
+            headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
+        if a.only != "headset":
+            start_cases(run, cdp, root, a, iwer, base, s, checks, lines)
+        if a.only:
             raise Done()
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height)})["identifier"]

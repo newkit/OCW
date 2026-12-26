@@ -28,6 +28,8 @@
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
 //!   `leave` (spec §3.2.1, §6.2 *Join links*),
 //! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`,
+//! - [`room`]: the start room (spec 3.2.8) – whether the rider is in it
+//!   or in a ride,
 //! - [`log_ring`]: the app's own log kept for that panel (desktop VR),
 //! - [`profile`]: the frame profile in the log (spec 14I *Profiling*),
 //!   `vrprofile`.
@@ -89,6 +91,8 @@ pub mod profiles;
 pub mod quality;
 // What the region page's dropdowns (R-2) and the globe (R-3) share.
 pub mod region_select;
+// The start room: in the room or in a ride (spec 3.2.8).
+pub mod room;
 pub mod rooms;
 pub mod roundabout;
 // World → Regions (spec 4.7.4 R-2): the page, the downloads, `region …`.

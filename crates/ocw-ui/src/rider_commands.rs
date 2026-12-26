@@ -4,9 +4,9 @@
 //! `ocw.toml [riders]`) and the browser's workshop app (the page's
 //! storage, spec 14 Phase 4, 4Q), over [`RiderProfiles`].
 //!
-//! Without a ride (the workshop app, [`RidersApplyNow`]) choosing a rider
-//! or changing the riding one applies at once; in a ride the riding rider
-//! stays until the next start.
+//! Without a ride (the workshop app, [`RidersApplyNow`]; the start room,
+//! spec 3.2.8) choosing a rider or changing the riding one applies at once;
+//! in a ride the riding rider stays until the next start.
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -45,10 +45,11 @@ impl NextStart for RiderProfiles {
     }
 }
 
-/// Without a ride the riders' commands apply at once ([`RidersApplyNow`]);
-/// not while the account's rider is the riding one (signed in, W5b).
+/// Without a ride the riders' commands apply at once ([`RidersApplyNow`],
+/// the start room); not while the account's rider is the riding one (signed in, W5b).
 fn applies_now(world: &World) -> bool {
-    world.contains_resource::<RidersApplyNow>() && !crate::profiles::account_rider(world)
+    (world.contains_resource::<RidersApplyNow>() || crate::room::in_room(world))
+        && !crate::profiles::account_rider(world)
 }
 
 fn rider_args(c: Command) -> Command {
@@ -198,8 +199,8 @@ fn register_commands(app: &mut App) {
                 p.riders.edit(&rider.name, bike)?
             };
             p.save()?;
-            if now && !p.riders.riders.is_empty() {
-                p.riding = p.riders.active();
+            if now {
+                p.ride_a_profile();
             }
             Ok(format!(
                 "added {}: {}{}",
@@ -268,10 +269,13 @@ fn register_commands(app: &mut App) {
                 || edit.pattern.is_some();
             let now = applies_now(world);
             let mut p = world.resource_mut::<RiderProfiles>();
+            let rides = p.riding.name.eq_ignore_ascii_case(&name);
             let r = p.riders.edit(&name, edit)?;
             p.save()?;
-            if now && !p.riders.riders.is_empty() {
-                p.riding = p.riders.active();
+            if now && rides {
+                p.riding = r.clone();
+            } else if now {
+                p.ride_a_profile();
             }
             let bike = if bike_changed {
                 format!("; {}", r.bike_summary())
@@ -297,8 +301,8 @@ fn register_commands(app: &mut App) {
             let mut p = world.resource_mut::<RiderProfiles>();
             let r = p.riders.remove(name)?;
             p.save()?;
-            if now && !p.riders.riders.is_empty() {
-                p.riding = p.riders.active();
+            if now {
+                p.ride_a_profile();
             }
             Ok(format!("deleted {}{}", r.name, p.next_start_note()))
         },

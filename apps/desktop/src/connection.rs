@@ -14,6 +14,7 @@ use ocw_server::Course;
 use ocw_server::local::{LocalConnection, LocalServer, SteppedServer};
 use ocw_server::net::{ClientOptions, LinkStatus, NetClient, ServerTrust};
 use ocw_sim::FreeRideStart;
+use ocw_ui::room::{NOT_RIDING, in_ride};
 use ocw_world::{RoadNetwork, Route, RoutePlan};
 
 use crate::Args;
@@ -39,7 +40,11 @@ pub struct FreeRideSetup {
 
 impl Plugin for ConnectionPlugin {
     fn build(&self, app: &mut App) {
-        start_session(app.world_mut(), self.route.clone());
+        // In the start room no ride runs yet (spec 3.2.8): the session
+        // starts with the ride.
+        if !ocw_ui::room::in_room(app.world()) {
+            start_session(app.world_mut(), self.route.clone());
+        }
         if !app.world().contains_resource::<Ghosts>() {
             app.insert_resource(Ghosts(crate::ghost::default_dir().map(GhostStore::new)));
         }
@@ -67,18 +72,25 @@ impl Plugin for ConnectionPlugin {
                 PreUpdate,
                 (poll_server, link_status, crate::reconnect::drive)
                     .chain()
-                    .after(ocw_ui::net::CatchUpSet),
+                    .after(ocw_ui::net::CatchUpSet)
+                    .run_if(in_ride),
             )
             .add_systems(Update, dev_from_server)
-            .add_systems(PreUpdate, clock_catch_up.before(ocw_ui::net::CatchUpSet))
-            .add_systems(FixedUpdate, (step_server, predict).chain())
+            .add_systems(
+                PreUpdate,
+                clock_catch_up
+                    .before(ocw_ui::net::CatchUpSet)
+                    .run_if(in_ride),
+            )
+            .add_systems(FixedUpdate, (step_server, predict).chain().run_if(in_ride))
             .add_systems(
                 Update,
                 (
                     send_steer,
                     ghost_io,
                     update_view.in_set(ocw_ui::RideViewSet),
-                ),
+                )
+                    .run_if(in_ride),
             );
         if !app.is_plugin_added::<ocw_ui::collisions::CollisionsPlugin>() {
             app.add_plugins((
@@ -199,6 +211,12 @@ pub struct WorldChangeInbox(pub Option<v1::WorldChange>);
 /// and the new client joins on it (after the host switched the world: the
 /// server restarted its session, the connection order – the host – stays).
 pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
+    // Out of the start room (spec 3.2.8), if the rider is in it.
+    let from_room = ocw_ui::room::enter_ride(world);
+    if from_room {
+        // The ride's folder is named after its own start.
+        world.remove_resource::<crate::activities::SessionFolder>();
+    }
     let args = world.resource::<Args>().clone();
     let free = world.get_resource::<FreeRideSetup>().cloned();
     // Where the session is on the globe (the server fetches real weather
@@ -426,6 +444,12 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     // No rejoin from the old session; a remote one keeps the link it
     // joined by (spec 6.2 *Rejoin*).
     crate::reconnect::on_new_session(world, remote);
+    if from_room
+        && let Some(mut s) = world.get_resource_mut::<crate::strava::recording::StravaRec>()
+    {
+        // Set up without a route in the room.
+        s.0.set_route(client.course_name());
+    }
     world.insert_resource(ClientState(client));
     world.insert_resource(SessionStart(now));
 }
@@ -574,6 +598,29 @@ impl Link {
 
 #[derive(Resource)]
 pub struct ClientState(pub ClientCore);
+
+/// The ride's client for a console command; an answer without a ride (the
+/// start room, spec 3.2.8).
+fn ride(world: &World) -> Result<&ClientCore, String> {
+    match world.get_resource::<ClientState>() {
+        Some(c) => Ok(&c.0),
+        None => Err(NOT_RIDING.into()),
+    }
+}
+
+/// [`ride`], mutable.
+fn ride_mut(world: &mut World) -> Result<Mut<'_, ClientState>, String> {
+    world
+        .get_resource_mut::<ClientState>()
+        .ok_or_else(|| NOT_RIDING.into())
+}
+
+/// The ride's link to its server, for a console command.
+fn ride_link(world: &World) -> Result<&Link, String> {
+    world
+        .get_resource::<Link>()
+        .ok_or_else(|| NOT_RIDING.into())
+}
 
 /// A remote server that accepts dev commands (`ocw-server --dev-commands`,
 /// for tests; its welcome says so) allows the dev console commands, as the
@@ -810,7 +857,7 @@ fn send_steer(time: Res<Time>, link: Res<Link>, mut client: ResMut<ClientState>)
 /// (spec 4.7.5 W3 (a), E5), each with a start 120 m before it on its road
 /// (`--free-ride --start X,Z`) and whether that start rides towards it.
 fn built_edges(world: &mut World, gpx: Option<std::path::PathBuf>) -> Result<String, String> {
-    let c = &world.resource::<ClientState>().0;
+    let c = ride(world)?;
     let net = c.free_network().ok_or("free ride only")?.clone();
     let view = world.resource::<RideView>();
     let at = view
@@ -1007,10 +1054,10 @@ fn edge_trial_gpx(
 /// Free ride: a U-turn (key U, console `ride.uturn`); sends it to the server.
 pub fn u_turn(world: &mut World) -> Result<String, String> {
     let now = world.resource::<Time>().elapsed_secs_f64();
-    let msg = world.resource_mut::<ClientState>().0.u_turn(now);
+    let msg = ride_mut(world)?.0.u_turn(now);
     match msg {
         Some(m) => {
-            world.resource::<Link>().send_bytes(m);
+            ride_link(world)?.send_bytes(m);
             Ok("U-turn".into())
         }
         None => Err("no U-turn possible (free ride only, at most every 10 s)".into()),
@@ -1019,8 +1066,8 @@ pub fn u_turn(world: &mut World) -> Result<String, String> {
 
 /// Route ride: back to the route (key J, console `ride.rejoin`).
 pub fn rejoin_route(world: &mut World) -> Result<String, String> {
-    let msg = world.resource_mut::<ClientState>().0.rejoin_route()?;
-    world.resource::<Link>().send_bytes(msg);
+    let msg = ride_mut(world)?.0.rejoin_route()?;
+    ride_link(world)?.send_bytes(msg);
     Ok("rejoining the route".into())
 }
 
@@ -1109,7 +1156,7 @@ fn bot_bike_command() -> Command {
 }
 
 fn run_bot_bike(world: &mut World, m: &clap::ArgMatches) -> Result<String, String> {
-    let link = world.get_resource::<Link>().ok_or("not riding")?;
+    let link = ride_link(world)?;
     let bike = m.get_one::<String>("bike").cloned().unwrap_or_default();
     let mut parts: Vec<String> = m
         .get_many::<String>("parts")
@@ -1144,7 +1191,7 @@ fn register_commands(app: &mut App) {
             .arg(Arg::new("km").required(true).value_parser(value_parser!(f64))),
         |world, m| {
             let km = *m.get_one::<f64>("km").expect("required");
-            world.resource::<Link>().send(C::Dev(v1::DevCommand {
+            ride_link(world)?.send(C::Dev(v1::DevCommand {
                 cmd: Some(v1::dev_command::Cmd::TeleportDistanceM(km * 1000.0)),
             }));
             // The server confirms; the prediction snaps on the next snapshot.
@@ -1159,10 +1206,10 @@ fn register_commands(app: &mut App) {
         |world, m| {
             if m.get_one::<String>("format").is_some() {
                 let now = world.resource::<Time>().elapsed_secs_f64();
-                let c = &world.resource::<ClientState>().0;
+                let c = ride(world)?;
                 return Ok(format!("NET-JSON {}", c.net_json(now)));
             }
-            let mode = match &*world.resource::<Link>().server.lock().expect("not poisoned") {
+            let mode = match &*ride_link(world)?.server.lock().expect("not poisoned") {
                 ServerLink::Threaded(_) => "local (in-process thread)".to_owned(),
                 ServerLink::Stepped(_) => "local (stepped, frame capture)".to_owned(),
                 ServerLink::Remote(c) => format!(
@@ -1178,7 +1225,7 @@ fn register_commands(app: &mut App) {
                         .unwrap_or_default()
                 ),
             };
-            let c = &world.resource::<ClientState>().0;
+            let c = ride(world)?;
             let s = c.stats();
             Ok(format!(
                 "server: {}\nrider: {}\nmessages in: {} ({} malformed)\nsnapshots: {} (last server tick {}, {} out of order)\nsamples out: {}\nprediction error at last snapshot: {:.3} m\n{}",
@@ -1209,7 +1256,7 @@ fn register_commands(app: &mut App) {
             ),
         |world, m| {
             let target = *m.get_one::<f64>("metres").expect("required");
-            let mut c = world.resource_mut::<ClientState>();
+            let mut c = ride_mut(world)?;
             c.0.steer_to(target);
             match c.0.lateral_target() {
                 Some(t) => Ok(format!("steering to {t:+.1} m")),
@@ -1229,7 +1276,7 @@ fn register_commands(app: &mut App) {
             ),
         |world, m| {
             let deg = *m.get_one::<f64>("degrees").expect("required");
-            let mut c = world.resource_mut::<ClientState>();
+            let mut c = ride_mut(world)?;
             c.0.set_lean(deg.to_radians());
             match c.0.lean() {
                 Some(l) => Ok(format!("leaning {:+.0}°", l.to_degrees())),
@@ -1244,7 +1291,7 @@ fn register_commands(app: &mut App) {
             .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
         |world, m| {
             let on = m.get_one::<String>("on").expect("required") == "on";
-            let mut c = world.resource_mut::<ClientState>();
+            let mut c = ride_mut(world)?;
             if c.0.rider_id().is_none() {
                 return Err("not riding yet".into());
             }
@@ -1261,7 +1308,7 @@ fn register_commands(app: &mut App) {
             .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
         |world, m| {
             let on = m.get_one::<String>("on").expect("required") == "on";
-            world.resource_mut::<ClientState>().0.set_wild(on);
+            ride_mut(world)?.0.set_wild(on);
             Ok(format!("wild mode {}", if on { "on" } else { "off" }))
         },
     ))
@@ -1269,7 +1316,7 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("rider.state").about("Print the local rider's state"),
         |world, _| {
-            let c = &world.resource::<ClientState>().0;
+            let c = ride(world)?;
             let s = c.state();
             // Where the rider is in the world (x, z, local metres) and the
             // way they travel (degrees from +x towards +z).
@@ -1302,7 +1349,7 @@ fn register_commands(app: &mut App) {
             .arg(Arg::new("exit").required(true).allow_hyphen_values(true)),
         |world, m| {
             let exit = m.get_one::<String>("exit").expect("required").clone();
-            let mut c = world.resource_mut::<ClientState>();
+            let mut c = ride_mut(world)?;
             let said = match exit.as_str() {
                 "+" => c.0.turn(1),
                 "-" => c.0.turn(-1),
@@ -1346,7 +1393,7 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("ride.route").about("Route ride: the route's name, progress and whether you are on it"),
         |world, _| {
-            let c = &world.resource::<ClientState>().0;
+            let c = ride(world)?;
             c.route_status()
                 .map(|s| match c.on_route() {
                     Some(false) => format!("{s}\nride.rejoin (key J) returns to the route"),
@@ -1359,7 +1406,7 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("ride.junction").about("Show the next junction's exits (free ride)"),
         |world, _| {
-            let c = &world.resource::<ClientState>().0;
+            let c = ride(world)?;
             let Some(j) = c.junction_view() else {
                 return Ok("no junction ahead within the look-ahead".into());
             };
@@ -1405,7 +1452,7 @@ fn register_commands(app: &mut App) {
         |world, m| {
             let x = *m.get_one::<f64>("x").expect("required");
             let z = *m.get_one::<f64>("z").expect("required");
-            world.resource::<Link>().send(C::Dev(v1::DevCommand {
+            ride_link(world)?.send(C::Dev(v1::DevCommand {
                 cmd: Some(v1::dev_command::Cmd::TeleportPoint(v1::TeleportPoint {
                     x_m: x,
                     z_m: z,

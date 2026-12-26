@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ocw_render::road_rules::RuleFinding;
 use ocw_render::road_rules::clear::{DRESS, TERRAIN, WATER, measure_clear};
 use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
 use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
@@ -13,7 +14,7 @@ use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::water_lines::{WaterLine, WaterLines};
 use ocw_worldgen::road_places;
 
-use crate::settle_under_drawn_roads;
+use crate::{PackageArgs, SourceArgs, settle_under_drawn_roads};
 
 const KEY: TileKey = TileKey { x: 0, z: 0 };
 const N: usize = 201;
@@ -211,8 +212,16 @@ fn a_stream_ends_at_a_path_without_a_bridge() {
 #[test]
 fn a_hairpins_bank_over_its_lower_leg_is_the_roads_dress() {
     let pkg = cut_out(include_str!("fixtures/hairpin.txt"));
-    let dress = area(&pkg, DRESS);
-    assert!(dress > 0.5, "{dress} m²");
+    let r = measure_clear(&pkg, None);
+    // Over the lower leg in the middle, higher than the passages look.
+    let bank = |f: &&RuleFinding| {
+        let up = f.note.split_once(" from ").and_then(|n| n.1.split_once(" m "));
+        f.key == DRESS
+            && (f.at[0] - 500.0).hypot(f.at[2] - 500.0) < 6.0
+            && up.is_some_and(|u| u.0.parse::<f64>().is_ok_and(|u| (2.5..3.0).contains(&u)))
+    };
+    let high: f32 = r.findings.iter().filter(bank).map(|f| f.value).sum();
+    assert!(high > 0.5, "{:#?}", r.findings);
     assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
 
@@ -230,4 +239,206 @@ fn ground_raised_after_the_settling_is_laid_under_the_road_again() {
     assert!(area(&pkg, TERRAIN) > 0.0);
     settle_under_drawn_roads(&mut pkg);
     assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
+/// The post-steps settle what they leave: run as the build runs them, on a
+/// package whose ground lies on a square.
+#[test]
+fn the_steps_after_the_package_lay_the_ground_under_the_roads() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let pkg = cut_out(include_str!("fixtures/square.txt"));
+    assert!(area(&pkg, TERRAIN) > 1.0);
+    let before = dir.path().join("before.ocwpkg");
+    std::fs::write(&before, pkg.to_bytes()).expect("written");
+    let after = |name: &str| dir.path().join(format!("{name}.ocwpkg"));
+    crate::tunnels(&before, Some(after("tunnels")), &[], true, None);
+    let pkg = crate::read_package(&after("tunnels"));
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
+/// A protobuf field with its bytes.
+fn field(n: u64, b: &[u8]) -> Vec<u8> {
+    [varint(n << 3 | 2), varint(b.len() as u64), b.to_vec()].concat()
+}
+
+fn varint(mut v: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while v >= 128 {
+        out.push(v as u8 | 128);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out
+}
+
+/// A field with a number.
+fn number(n: u64, v: u64) -> Vec<u8> {
+    [varint(n << 3), varint(v)].concat()
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+/// An OSM extract of the roads of `pkg` and a stream, uncompressed.
+fn extract(
+    pkg: &WorldPackage,
+    stream: &[[f64; 2]],
+    proj: &ocw_world::geo::Projection,
+) -> Vec<u8> {
+    let g = pkg.graph.as_deref().expect("roads");
+    let mut strings: Vec<String> = vec![String::new()];
+    let mut id = |s: String| {
+        strings.iter().position(|x| *x == s).unwrap_or_else(|| {
+            strings.push(s);
+            strings.len() - 1
+        }) as u64
+    };
+    let (mut nodes, mut ways) = (Vec::new(), Vec::new());
+    let mut node = |nid: u64, p: [f64; 2]| {
+        let (lat, lon) = proj.unproject(p);
+        let deg = |v: f64| zigzag((v * 1e7).round() as i64);
+        let n = [number(1, zigzag(nid as i64)), number(8, deg(lat)), number(9, deg(lon))];
+        nodes.extend(field(1, &n.concat()));
+    };
+    for (i, v) in g.vertices.iter().enumerate() {
+        node(1 + i as u64, *v);
+    }
+    let mut next = 1000;
+    let mut lines = Vec::new();
+    for e in &g.edges {
+        let mut refs = vec![u64::from(e.from.0) + 1];
+        for p in &e.points[1..e.points.len() - 1] {
+            next += 1;
+            node(next, *p);
+            refs.push(next);
+        }
+        refs.push(u64::from(e.to.0) + 1);
+        let class = format!("{:?}", e.class).to_lowercase();
+        lines.push((refs, [("highway", class), ("width", e.width_m.to_string())]));
+    }
+    let refs = (stream.iter())
+        .map(|p| {
+            next += 1;
+            node(next, *p);
+            next
+        })
+        .collect();
+    lines.push((refs, [("waterway", "stream".into()), ("width", "3".into())]));
+    for (i, (refs, tags)) in lines.into_iter().enumerate() {
+        let packed = |l: Vec<u64>| l.into_iter().flat_map(varint).collect::<Vec<u8>>();
+        let keys = packed(tags.iter().map(|t| id(t.0.into())).collect());
+        let values = packed(tags.iter().map(|t| id(t.1.clone())).collect());
+        let steps = (0..refs.len())
+            .map(|k| refs[k] as i64 - if k == 0 { 0 } else { refs[k - 1] as i64 })
+            .map(zigzag);
+        let w = [
+            number(1, 1 + i as u64),
+            field(2, &keys),
+            field(3, &values),
+            field(8, &packed(steps.collect())),
+        ];
+        ways.extend(field(3, &w.concat()));
+    }
+    let table: Vec<u8> = strings.iter().flat_map(|s| field(1, s.as_bytes())).collect();
+    let block = [field(1, &table), field(2, &nodes), field(2, &ways)].concat();
+    let header = [field(4, b"OsmSchema-V0.6"), field(4, b"DenseNodes")].concat();
+    let blob = |kind: &[u8], payload: &[u8]| {
+        let b = [field(1, payload), number(2, payload.len() as u64)].concat();
+        let h = [field(1, kind), number(3, b.len() as u64)].concat();
+        [&(h.len() as u32).to_be_bytes()[..], &h, &b].concat()
+    };
+    [blob(b"OSMHeader", &header), blob(b"OSMData", &block)].concat()
+}
+
+/// Streets meeting at three corners close to each other: a square.
+const SQUARE: &str = "\
+v 494 500
+v 506 500
+v 500 510
+v 420 480
+v 580 490
+v 505 590
+v 500 420
+e 0 1 Residential 5 0 0 No 1; 494 500 506 500; 0
+e 1 2 Residential 5 0 0 No 2; 506 500 500 510; 0
+e 2 0 Residential 5 0 0 No 3; 500 510 494 500; 0
+e 3 0 Residential 5 0 0 No 4; 420 480 494 500; 0
+e 1 4 Residential 5 0 0 No 5; 506 500 580 490; 0
+e 2 5 Residential 5 0 0 No 6; 500 510 505 590; 0
+e 0 6 Residential 5 0 0 No 7; 494 500 500 420; 0
+h 0 0 0";
+
+/// `package` settles the ground and cuts the streams under the roads it
+/// makes at its end: streets and a stream built from an extract and a slope,
+/// as a world build does.
+#[test]
+fn a_built_package_has_no_ground_and_no_water_on_its_roads() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| dir.path().join(name);
+    let cut = cut_out(SQUARE);
+    let stream = [[560.0, 440.0], [550.0, 480.0], [545.0, 520.0], [540.0, 560.0]];
+    let origin = (47.5, 9.5);
+    let proj = ocw_world::geo::Projection::Local(ocw_world::geo::LocalProjection::new(
+        origin.0, origin.1,
+    ));
+    std::fs::write(at("a.osm.pbf"), extract(&cut, &stream, &proj)).expect("written");
+    // A slope of 7 in 10, every 3 seconds.
+    let slope: Vec<u8> = (0..1201 * 1201)
+        .flat_map(|i| {
+            let (r, c) = (f64::from(i / 1201), f64::from(i % 1201));
+            let h = 4000.0 + (c - 600.0) * 62.6 * 0.5 - (r - 600.0) * 92.6 * 0.5;
+            (h.clamp(0.0, 8000.0) as i16).to_be_bytes()
+        })
+        .collect();
+    std::fs::write(at("N47E009.hgt"), slope).expect("written");
+    let (w, e, s, n) = (9.495, 9.515, 47.485, 47.505);
+    std::fs::write(
+        at("a.poly"),
+        format!("a\n1\n {w} {s}\n {e} {s}\n {e} {n}\n {w} {n}\n {w} {s}\nEND\nEND\n"),
+    )
+    .expect("written");
+    // The steep crossing of these streets breaks other rules.
+    crate::quality_cmd::set_mode(ocw_worldgen::findings::Mode::Report);
+    crate::package(PackageArgs {
+        src: SourceArgs {
+            pbf: vec![at("a.osm.pbf")],
+            poly: vec![at("a.poly")],
+            hgt: vec![at("N47E009.hgt")],
+            dem: Vec::new(),
+            dem_cell: None,
+        },
+        name: "A square".into(),
+        samples: 201,
+        margin_tiles: 0,
+        tiles_near_roads: true,
+        land_tiles: false,
+        landuse_cells: ocw_worldgen::landuse::CELLS,
+        no_areas: false,
+        no_clean: false,
+        bbox: None,
+        origin: Some(origin),
+        projection: ocw_worldgen::build::ProjectionChoice::Local,
+        time_zone: None,
+        out: at("a.ocwpkg"),
+        patches: Vec::new(),
+        strict_patch: false,
+        dem_cache_mb: 64,
+        dem_spill_dir: None,
+        roads: None,
+        piece_margin_tiles: 2,
+    });
+    let pkg = crate::read_package(&at("a.ocwpkg"));
+    let index = pkg.junctions.as_ref().and_then(|j| j.index.clone());
+    assert!(index.is_some_and(|i| !i.places.is_empty()), "no square");
+    assert!(pkg.look.water_lines.is_some(), "no stream");
+    assert_eq!((area(&pkg, TERRAIN), area(&pkg, WATER)), (0.0, 0.0));
+    // The build has settled it: once more moves nothing.
+    let mut again = pkg.clone();
+    settle_under_drawn_roads(&mut again);
+    assert_eq!(again.look.water_lines, pkg.look.water_lines);
+    for (a, b) in again.tiles.values().zip(pkg.tiles.values()) {
+        let moved = (a.heights.iter().zip(&b.heights)).fold(0.0f32, |m, (a, b)| m.max(b - a));
+        assert!(moved < 0.003, "{moved} m");
+    }
 }

@@ -55,7 +55,10 @@ pub(super) fn build(app: &mut App, api: bool, auto: bool) {
     // the stop notice says whether it goes by itself.
     rec.auto = auto;
     app.insert_resource(StravaRec(rec, None))
-        .add_systems(Update, (strava_key, show_in_hud))
+        .add_systems(
+            Update,
+            (strava_key.run_if(ocw_ui::room::in_ride), show_in_hud),
+        )
         .add_systems(Last, stop_on_exit);
     app.console_command(ConsoleCommand::new(
         Permission::User,
@@ -80,6 +83,9 @@ pub(super) fn build(app: &mut App, api: bool, auto: bool) {
                 }
                 "start" | "stop" | "toggle" => {}
                 other => return Err(format!("expected start, stop, toggle or status, not {other:?}")),
+            }
+            if ocw_ui::room::in_room(world) {
+                return Err(ocw_ui::room::NOT_RIDING.into());
             }
             let out = {
                 let mut s = world.resource_mut::<StravaRec>();

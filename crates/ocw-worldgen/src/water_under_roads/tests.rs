@@ -96,7 +96,7 @@ fn a_lake_gives_way_to_the_road_beside_it() {
     let roads = road(100.0, 400.0);
     assert!(grid_water_over(&pkg, roads[0]));
     let st = lower_water_under_roads(&mut pkg, &roads);
-    assert!(st.violations > 0 && st.max_lowered_m < 1.5, "{st:?}");
+    assert!(st.violations > 0 && st.max_lowered_m < 0.46 && st.left_out.is_empty(), "{st:?}");
     for p in &roads {
         assert!(!grid_water_over(&pkg, [p[0], p[1] + 2e-3, p[2]]), "{p:?}");
     }
@@ -219,4 +219,37 @@ fn ground_and_water_give_way_in_the_worlds_last_cell() {
     assert!(pkg.surface_height(p[0], p[2]).unwrap() < 398.951);
     lower_water_under_roads(&mut pkg, &[p]);
     assert!(!grid_water_over(&pkg, [p[0], p[1] + 2e-3, p[2]]));
+}
+
+/// A pond on a slope, its one level 6 m over the path at its foot: it ends
+/// before the path instead of bending down to it, and what stays is level
+/// (Liechtenstein, 2026-12-26: -1057, -6967).
+#[test]
+fn a_pond_far_over_a_path_ends_before_it() {
+    let mut pkg = world();
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(
+            TileKey { x: 0, z: 0 },
+            LandUseTile {
+                classes: vec![LandClass::Water; 4],
+                water: (0..N * N).map(|i| (i, 406.0)).collect(),
+            },
+        )]
+        .into(),
+    });
+    // The path climbs 1 in 5 along the pond.
+    let mut roads = road(52.0, 400.0);
+    for p in &mut roads {
+        p[1] += p[2] * 0.05;
+    }
+    let st = lower_water_under_roads(&mut pkg, &roads);
+    assert_eq!(st.lowered, 0, "{st:?}");
+    assert!(st.left_out.len() >= 2 * N as usize && st.left_out[0].1 >= 6.0);
+    assert!(roads.iter().all(|p| !grid_water_over(&pkg, *p)));
+    let t = &pkg.landuse.as_ref().unwrap().tiles[&TileKey { x: 0, z: 0 }];
+    assert!(t.water.iter().all(|w| w.1 == 406.0));
+    for i in [0, 8, 13, 20] {
+        assert!(t.water_level(i).is_some(), "{i}");
+    }
 }

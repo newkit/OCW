@@ -25,6 +25,8 @@ Inputs:
              /xr/ next to the normal preview, which stays as it is). Its
              page shares the site's worlds (../worlds/), its rides open
              the WebXR module (xr=1), its credits link goes to the site's.
+             The normal page's config.json then says so ("vr": "xr/"): its
+             start page's VR box opens the rides there.
              Skipped with a note when the directory has no WebXR module.
   --workshop-build optional: the workshop app's preview build (`make
              workshop-web-preview`: `WEB_APP=workshop scripts/build-web.sh
@@ -248,7 +250,7 @@ def size_line(app, world=0):
             f" (all of it: {load_time(app + world)} at {LINE_MBIT} Mbit/s); cached for the next visit.")
 
 
-def xr_site(xr_build, found, out, build_id="", info=None):
+def xr_site(xr_build, found, out, build_id="", info=None, server=None):
     """The WebXR preview under OUT/xr/ (14I Q6 (a)): the XR build's page and
     module, a config.json with the site's worlds (../worlds/) and the rides
     with xr=1, a credits.html that leads to the site's. Returns the number
@@ -271,7 +273,13 @@ def xr_site(xr_build, found, out, build_id="", info=None):
     config = {
         "channel": "preview",
         "worlds": "../worlds/",
-        "server": "", "voice": "", "signin": PUBLIC_SERVER["signin"], "brand_font": PUBLIC_SERVER["font"],
+        # The normal page's VR box opens every ride here, Ride together too:
+        # the same server, its voice with the site's copy of LiveKit's SDK.
+        "server": PUBLIC_SERVER["join"] if server else "", "voice": PUBLIC_SERVER["voice"] if server else "",
+        "voice_sdk": "../livekit-client.umd.js",
+        "signin": PUBLIC_SERVER["signin"], "brand_font": PUBLIC_SERVER["font"],
+        # The normal ride page (the way back).
+        "home": "../",
         "build": (build_id + " · WebXR").strip(" ·"),
         "start": rides,
     }
@@ -584,11 +592,13 @@ def main():
     config["version"] = info["version"]
     config["commit"] = info["commit"]
     config["commit_full"] = info["commit_full"]
+    xr_files = xr_site(a.xr_build, found, a.out, a.build_id, info, server) if a.xr_build else 0
+    if xr_files:
+        config["vr"] = "xr/"
     with open(os.path.join(a.out, "config.json"), "w") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
     credits(found, crates_table(a.crates) if a.crates else [], a.out, info)
-    xr_files = xr_site(a.xr_build, found, a.out, a.build_id, info) if a.xr_build else 0
     workshop_files = workshop_site(a.workshop_build, a.out, a.build_id, info) if a.workshop_build else 0
     open(os.path.join(a.out, ".nojekyll"), "w").close()
     # version.json: what the site is built from, for pages elsewhere (the

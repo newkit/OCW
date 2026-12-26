@@ -71,6 +71,19 @@ pub struct CurrentRide {
     pub switched: bool,
 }
 
+/// The rider the start room opened with (spec 3.2.8): while
+/// [`Args::name`] is theirs, the name follows the rider chosen in the room.
+#[derive(Resource, Debug, Clone)]
+pub struct RoomRider(pub String);
+
+/// What is ridden now, for a console command; an answer without a ride
+/// (the start room, spec 3.2.8).
+fn current_ride(world: &World) -> Result<&CurrentRide, String> {
+    world
+        .get_resource::<CurrentRide>()
+        .ok_or_else(|| ocw_ui::room::NOT_RIDING.into())
+}
+
 #[derive(Clone)]
 pub struct CurrentWorld {
     pub spec: String,
@@ -558,7 +571,8 @@ pub struct RidePlugin;
 
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
-        if !app.world().contains_resource::<CurrentRide>() {
+        // (None in the start room, spec 3.2.8: nothing is ridden.)
+        if !app.world().contains_resource::<CurrentRide>() && !ocw_ui::room::in_room(app.world()) {
             // Apps (tests) that set the ride up without `insert_setup`.
             let choice = RideChoice::from_args(app.world().resource::<Args>());
             app.insert_resource(CurrentRide {
@@ -736,7 +750,10 @@ fn is_streamed_spec(spec: &str) -> bool {
 
 /// A shared ride: the host asks the server to switch (it checks again).
 fn ask_server(world: &mut World, choice: &RideChoice) -> Result<String, String> {
-    let client = &world.resource::<ClientState>().0;
+    let client = &world
+        .get_resource::<ClientState>()
+        .ok_or(ocw_ui::room::NOT_RIDING)?
+        .0;
     if !client.may_switch_world() {
         return Err(format!(
             "{} sets the world of this shared ride",
@@ -784,7 +801,10 @@ pub(super) fn ask_server_edges(
     spec: &str,
     edges: ocw_protocol::v1::RouteEdges,
 ) -> Result<String, String> {
-    let client = &world.resource::<ClientState>().0;
+    let client = &world
+        .get_resource::<ClientState>()
+        .ok_or(ocw_ui::room::NOT_RIDING)?
+        .0;
     if !client.may_switch_world() {
         return Err(format!(
             "{} sets the route of this shared ride",
@@ -1350,11 +1370,20 @@ fn clear_view(world: &mut World) {
 /// join again on the remote server's connection (the server switched the
 /// world).
 fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_link: bool) {
-    // 1. The old ride is over.
-    save_ride(world);
+    // 1. The old ride is over (none out of the start room, spec 3.2.8).
+    if !ocw_ui::room::in_room(world) {
+        save_ride(world);
+    }
+    if let Some(shown) = world.remove_resource::<RoomRider>() {
+        // Out of the start room: its rider rides (a choice applies there at
+        // once), under their own name unless `--name` gave another.
+        if args.name == shown.0 {
+            args.name = crate::settings::local_rider(world).name;
+        }
+    }
     // The rider chosen now (the Workshop's choice applies from the next
     // ride), unless the command line named one.
-    if let Some(mut p) = world.get_resource_mut::<crate::settings::RiderProfiles>()
+    else if let Some(mut p) = world.get_resource_mut::<crate::settings::RiderProfiles>()
         && args.rider.is_none()
     {
         let active = p.riders.active();
@@ -1485,8 +1514,8 @@ pub fn import_gpx_with(
         return import_gpx_on_grid(world, file, dir, ride, opts, &specs);
     }
     let rule = opts.rule;
-    let cur = world.resource::<CurrentRide>();
-    let w = cur.world.as_ref().ok_or(
+    let cur = world.get_resource::<CurrentRide>();
+    let w = cur.and_then(|c| c.world.as_ref()).ok_or(
         "no world package loaded: GPX routes are matched onto its roads (ride.switch --world PKG first)",
     )?;
     let net = w
@@ -1624,7 +1653,7 @@ fn register_commands(app: &mut App) {
             if on_shared_ride(world) {
                 return restart_shared(world);
             }
-            let choice = world.resource::<CurrentRide>().choice.clone();
+            let choice = current_ride(world)?.choice.clone();
             begin_switch(world, choice)
         },
     ))
@@ -1632,7 +1661,7 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("ride.current").about("What is ridden now, as a ride.switch line"),
         |world, _| {
-            let c = world.resource::<CurrentRide>();
+            let c = current_ride(world)?;
             Ok(format!("{}\n{}", c.choice.describe(), c.choice.to_line()))
         },
     ))

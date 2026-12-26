@@ -5,10 +5,11 @@
 //!
 //! - **Water on the grid** (lakes, wide river areas, the sea):
 //!   [`lower_water_under_roads`] brings the levels of the vertices round
-//!   the road down until the drawn water lies under the road's surface –
-//!   the same least lowering as the terrain's
-//!   ([`crate::clean::settle_terrain_under_surfaces`]), so a causeway or a
-//!   bank road stands out of the water and the next cell is level again.
+//!   the road down until the drawn water lies under the road's surface, as
+//!   the terrain's ([`crate::clean::settle_terrain_under_surfaces`]): never
+//!   lower than the road asks for, so a causeway or a bank road stands out
+//!   of the water and the next cell is level again. Where the level would
+//!   go below its own bed, the water ends before the road.
 //! - **Rivers and streams along their course** (section `WATR`):
 //!   [`cut_streams_at_roads`] ends the ribbon at the road's edge and lets it
 //!   go on behind it (a culvert), or keeps it as wide as the room beside a
@@ -22,7 +23,8 @@ use std::collections::{HashMap, HashSet};
 use ocw_world::package::WorldPackage;
 use ocw_world::water_lines::WaterLine;
 
-use crate::clean::{SettleStats, Under, holders, lowered_under};
+use crate::clean::{Under, holders, lowered_under};
+use crate::landuse::WATER_DEPTH_M;
 
 /// The water lies this far under a road's surface (m; as the terrain).
 pub const UNDER_M: f64 = 0.05;
@@ -60,39 +62,79 @@ pub fn grid_water_over(pkg: &WorldPackage, p: [f64; 3]) -> bool {
     .is_some()
 }
 
+/// What [`lower_water_under_roads`] did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelStats {
+    /// Road points the water stood over.
+    pub violations: usize,
+    /// Levels brought down, and by how much at most (m).
+    pub lowered: usize,
+    pub max_lowered_m: f64,
+    /// Vertices the water was taken from: x, z, and how far its level stood
+    /// over what the road there allows (m); the worst first.
+    pub left_out: Vec<([f64; 2], f64)>,
+}
+
 /// Lowers the grid's water levels under the road points `roads` (x, road
-/// height, z).
-pub fn lower_water_under_roads(pkg: &mut WorldPackage, roads: &[[f64; 3]]) -> SettleStats {
+/// height, z). A level that would have to go below its own bed
+/// ([`WATER_DEPTH_M`] under it) is not the water's there: a pond on a slope
+/// has one level, metres over a path at its foot, and bent down to the path
+/// it was a sheet standing on edge (Liechtenstein, 2026-12-26: 12 m within
+/// one cell). The water ends a cell before the road instead.
+pub fn lower_water_under_roads(pkg: &mut WorldPackage, roads: &[[f64; 3]]) -> LevelStats {
     let sp = pkg.spacing_m();
+    let step = i64::from(pkg.samples) - 1;
     let shared: &WorldPackage = pkg;
-    let level = |i, k| water_level(shared, i, k);
-    let cons: Vec<Under> = roads
-        .iter()
-        .filter_map(|p| Under::at(p[0], p[2], sp, p[1] - UNDER_M, &level))
-        .collect();
-    let mut stats = SettleStats {
-        violations: cons.len(),
-        ..Default::default()
+    let mut stats = LevelStats::default();
+    let mut gone: HashMap<Cell, f64> = HashMap::new();
+    let moved = loop {
+        let level = |i, k| {
+            (!gone.contains_key(&(i, k)))
+                .then(|| water_level(shared, i, k))
+                .flatten()
+        };
+        let cons: Vec<Under> = roads
+            .iter()
+            .filter_map(|p| Under::at(p[0], p[2], sp, p[1] - UNDER_M, &level))
+            .collect();
+        stats.violations = stats.violations.max(cons.len());
+        let moved = lowered_under(&cons, &level);
+        let deep: Vec<_> = (moved.iter())
+            .filter(|(_, old, new)| old - new > WATER_DEPTH_M)
+            .map(|(v, old, new)| (*v, old - new))
+            .collect();
+        if deep.is_empty() {
+            break moved;
+        }
+        gone.extend(deep);
     };
-    let moved = lowered_under(&cons, &level);
-    let n = pkg.samples;
-    let step = i64::from(n) - 1;
-    let Some(lu) = pkg.landuse.as_mut() else {
-        return stats;
-    };
-    for ((gi, gk), old, new) in moved {
-        stats.vertices_lowered += 1;
-        stats.max_lowered_m = stats.max_lowered_m.max(old - new);
+    let mut set = |(gi, gk): Cell, to: Option<f64>| {
+        let Some(lu) = pkg.landuse.as_mut() else {
+            return;
+        };
         // Every tile that holds the vertex (tiles hold both borders).
         for (key, at) in holders(gi, gk, step) {
             let idx = at as u32;
             if let Some(t) = lu.tiles.get_mut(&key)
                 && let Ok(at) = t.water.binary_search_by_key(&idx, |w| w.0)
             {
-                t.water[at].1 = new as f32;
+                match to {
+                    Some(l) => t.water[at].1 = l as f32,
+                    None => drop(t.water.remove(at)),
+                }
             }
         }
+    };
+    for (v, old, new) in moved {
+        stats.lowered += 1;
+        stats.max_lowered_m = stats.max_lowered_m.max(old - new);
+        set(v, Some(new));
     }
+    for (v, over) in gone {
+        stats.left_out.push(([v.0 as f64 * sp, v.1 as f64 * sp], over));
+        set(v, None);
+    }
+    (stats.left_out).sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])).then(a.0[1].total_cmp(&b.0[1])));
     stats
 }
 

@@ -22,7 +22,7 @@ use ocw_world::Route;
 use crate::Args;
 
 /// A temporary folder for one app (rides, config, account, data).
-fn temp(name: &str) -> PathBuf {
+pub(crate) fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ocw-walk-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temporary folder");
@@ -44,19 +44,28 @@ impl crate::ant_access::Runner for NoPkexec {
 /// The desktop's plugins as far as they run without a window, on the
 /// test loop, with everything they write in `dir`.
 fn app(dir: &Path) -> App {
-    let args = Args::parse_from([
+    app_with(dir, &["--start-choice", "local"])
+}
+
+/// [`app`] with its start options: a ride, or `--start-room` (spec 3.2.8).
+/// Set up as `main` does it.
+pub(crate) fn app_with(dir: &Path, start: &[&str]) -> App {
+    let capture = dir.join("capture");
+    let cache = dir.join("no-cache");
+    let mut argv = vec![
         "ocw-desktop",
         "--bots",
         "0",
         "--virtual",
         "--capture",
-        dir.join("capture").to_str().unwrap(),
+        capture.to_str().unwrap(),
         // An empty world cache: the World list is the test routes only.
         "--world-cache",
-        dir.join("no-cache").to_str().unwrap(),
-        "--start-choice",
-        "local",
-    ]);
+        cache.to_str().unwrap(),
+    ];
+    argv.extend_from_slice(start);
+    let args = Args::parse_from(argv);
+    let mode = crate::start::start_mode(&args);
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -69,7 +78,6 @@ fn app(dir: &Path) -> App {
         // The bridge's QR code is an image.
         .init_resource::<Assets<Image>>()
         .insert_resource(args.clone())
-        .insert_resource(RideView::new(Route::test_loop()))
         .insert_resource(crate::connection::Ghosts(None))
         // One rider profile (the Riders list has its page).
         .insert_resource(crate::settings::RiderProfiles {
@@ -88,10 +96,13 @@ fn app(dir: &Path) -> App {
             runner: std::sync::Arc::new(NoPkexec),
             path: dir.join("udev-rule"),
         });
-    crate::ride::insert_setup(
-        app.world_mut(),
-        crate::ride::setup::build(&args).expect("the test loop"),
-    );
+    let setup = (mode != crate::start::StartMode::Room)
+        .then(|| crate::ride::setup::build(&args).expect("the test route"));
+    crate::start::insert_start(app.world_mut(), setup);
+    if app.world().contains_resource::<crate::ride::CurrentRide>() {
+        // The walks ride the test loop.
+        app.insert_resource(RideView::new(Route::test_loop()));
+    }
     app.add_plugins((
         crate::settings::SettingsPlugin,
         crate::connection::ConnectionPlugin {
@@ -135,11 +146,7 @@ fn app(dir: &Path) -> App {
             open_url: Some(|_| Ok(())),
             data_dir: Some(dir.join("data")),
         },
-        crate::start::StartPlugin {
-            mode: Some(crate::start::StartMode::Go(
-                ocw_client::menu::start::Choice::Local,
-            )),
-        },
+        crate::start::StartPlugin { mode: Some(mode) },
     ));
     app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
     for _ in 0..5 {
@@ -275,8 +282,28 @@ fn the_navi_shows_what_the_menu_was_told_to() {
     }
 }
 
+/// The same walk in the start room (spec 3.2.8): every page the menu has
+/// is reached there and works without a ride. By touch: the keys do not
+/// open the menu in the room yet (stage 3).
+#[test]
+fn menu_walk_in_the_start_room() {
+    let dir = temp("menu-room");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let w = menu_walk::walk(&mut app, Via::Touch);
+    let fails = menu_walk::verdict(&w, Platform::Desktop, Via::Touch);
+    println!(
+        "start room: {} pages reached, {} lines",
+        w.reached.len(),
+        w.lines.len()
+    );
+    assert!(fails.is_empty(), "{fails:#?}\n{}", w.trace.join("\n"));
+    assert!(w.reached.len() > 50, "{} pages", w.reached.len());
+    assert!(ocw_ui::room::in_room(app.world()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The commands not run without arguments in the walk, and why.
-const SKIP: &[(&str, &str)] = &[
+pub(crate) const SKIP: &[(&str, &str)] = &[
     ("signin", "opens the browser for the accounts server"),
     ("strava.connect", "opens the browser for Strava"),
     ("strava.open", "opens Strava in the browser"),
@@ -298,7 +325,244 @@ const SKIP: &[(&str, &str)] = &[
 /// command without arguments may save a file there).
 #[test]
 fn console_walk_desktop() {
-    let dir = temp("console");
+    console_walk_of("ride");
+}
+
+/// Every command in the start room (spec 3.2.8): one that needs a ride
+/// says so instead of ending the app.
+#[test]
+fn console_walk_in_the_start_room() {
+    console_walk_of("room");
+}
+
+/// Lines with valid arguments for every command that needs some (without
+/// them it stops at its usage text and its code is not reached), for the
+/// start room: `console_lines_in_the_start_room` fails for a command that is
+/// missing here and in [`ROOM_SKIP`].
+const ROOM_LINES: &[&str] = &[
+    // The trainer and the sensors.
+    "sim.power 100",
+    "sim.power -50",
+    "devices.cadence auto",
+    "devices.trainer auto",
+    "devices.hr auto",
+    "devices.autozero none on",
+    "devices.calibrate none",
+    "devices.forget none",
+    "devices.virtual 150",
+    "hr.pair none",
+    "hr.reconnect off",
+    "hr.test 120 130 1",
+    "trainer.mode erg",
+    "trainer.mode sim",
+    "trainer.difficulty 50",
+    "erg.target 180",
+    // The ride.
+    "teleport 1.2",
+    "teleport.xz 10 20",
+    "rider.steer 1.5",
+    "rider.lean 5",
+    "rider.autodrive on",
+    "rider.wild on",
+    "ride.turn +",
+    "ride.turn left",
+    "ride.chaotic_bots on",
+    "ride.collisions on",
+    "ride.hit_warning on",
+    "ride.proximity_cue on",
+    "ride.roundabout_exit random",
+    "ride.import-gpx /nowhere/track.gpx",
+    "ride.library-route none",
+    "steer.dead_zone 1",
+    "steer.invert on",
+    "steer.sensitivity 1",
+    "key.tap ArrowUp",
+    "key.hold ArrowUp on",
+    "key.hold ArrowUp off",
+    "event race",
+    "event group --watts 150",
+    "event cancel",
+    "workout list",
+    "workout start --example 1",
+    "workout skip",
+    "workout pause",
+    "workout stop",
+    "dev.bot_bike 0 --best",
+    "dev.damage frame 50",
+    "dev.grip draped",
+    "dev.steer 5",
+    // The view.
+    "air.follow list",
+    "air.follow pick",
+    "blink on",
+    "camera.aim 10 5",
+    "camera.closeup face",
+    "camera.closeup off",
+    "camera.fov 60",
+    "camera.look 10 5",
+    "camera.mode side",
+    "camera.mode chase",
+    "camera.orbit 10 5",
+    "god.cruise 1 0 0",
+    "god.pose 0 0 50 0 0",
+    "god.scroll 1 1 0.1",
+    "god.view first",
+    "hud.navi.fields ride power,speed",
+    "hud.units imperial",
+    "ui.palette standard",
+    "ui.scale 1",
+    // The sound and the voice.
+    "audio.output none",
+    "audio.play bell",
+    "audio.volume 50",
+    "voice.block 1",
+    "voice.mute 1",
+    "voice.select 1",
+    "voice.volume 1 50",
+    "voice.echo-test-fake off",
+    // The files.
+    "files.migrate ask",
+    "files.move cancel",
+    "history.delete 1",
+    "history.export 1",
+    "history.photos 1",
+    "history.show 1",
+    "strava.mark-uploaded none",
+    "strava.waiting no",
+    "set ride.bots 3",
+    "start.choose local",
+    // The worlds.
+    "host.plan bots +1",
+    "world list",
+    "world info",
+    "world.pick 47.14 9.52",
+    // The riders and the workshop.
+    "hearts.grant 500",
+    "bikes.buy none",
+    "bikes.hang 1",
+    "bikes.sell none",
+    "bikes.select mtb",
+    "bikes.select road --now",
+    "riders.add \"Bea Climber\" --weight 58",
+    "riders.edit \"Bea Climber\" --bike tt",
+    "riders.select \"Bea Climber\"",
+    "riders.remove \"Bea Climber\"",
+    "workshop.buy none",
+    "workshop.equip none",
+    "workshop.sell none",
+    "workshop.unequip saddle",
+    "workshop.paint #336699",
+    "workshop.damage frame 50",
+    "workshop.repair frame",
+    "workshop.mirror on",
+    "workshop.mirror off",
+    "workshop.ride_window off",
+];
+
+/// Lines that lead to a ride: run last, each in a room of its own.
+const LEAVING: &[&str] = &[
+    "ride.switch --route hills",
+    "world switch none",
+    "host start --port 48931 --upnp off --voice off",
+    // (Nobody answers there.)
+    "join 127.0.0.1:48932",
+];
+
+/// Commands with arguments not run in the start room, and why ([`SKIP`]
+/// too).
+const ROOM_SKIP: &[(&str, &str)] = &[
+    ("devices.connect", "Bluetooth (hardware)"),
+    ("exec", "runs a file of commands"),
+    ("files.home", "a folder dialog"),
+    ("host", "opens a port on the network (LEAVING has it)"),
+    ("place.go", "loads a streamed world"),
+    ("room.join", "fetches the public server's rooms"),
+    (
+        "world.list-refresh",
+        "fetches the public server's world list",
+    ),
+    ("world.open", "loads a streamed world"),
+];
+
+/// Every command with arguments, and every line a row of the menu runs, in
+/// the start room (spec 3.2.8): `devices.cadence` and `sim.power` ended the
+/// app there, which a walk without arguments does not find.
+#[test]
+fn console_lines_in_the_start_room() {
+    console_walk_of("room-lines");
+}
+
+/// The child of [`console_lines_in_the_start_room`].
+fn room_lines(dir: &Path) {
+    let make = || app_with(dir, &["--start-room"]);
+    let first = |l: &str| l.split_whitespace().next().unwrap_or_default().to_owned();
+    let skipped = |l: &str| {
+        let c = first(l);
+        ROOM_SKIP.iter().chain(SKIP).any(|(n, _)| *n == c)
+    };
+    // What needs arguments has a line here.
+    let runs = menu_walk::console_walk(&make, SKIP);
+    for r in runs.iter().filter(|r| r.needs_args) {
+        if !skipped(&r.name) && !ROOM_LINES.iter().any(|l| first(l) == r.name) {
+            println!("WALK panic {}: no line in ROOM_LINES", r.name);
+        }
+    }
+    println!("WALK commands {}", runs.len());
+    let menu = menu_walk::walk(&mut make(), Via::Touch).lines;
+    assert!(menu.len() > 500, "{} lines of the menu", menu.len());
+    let lines: Vec<(&str, bool)> = ROOM_LINES
+        .iter()
+        .map(|l| (*l, true))
+        .chain(menu.iter().map(|l| (l.as_str(), false)))
+        .filter(|(l, _)| !skipped(l))
+        .collect();
+    println!("WALK subcommands {} lines", lines.len());
+    let mut app = make();
+    for (line, ours) in lines {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let said = menu_walk::run(&mut app, line, Permission::Admin);
+            app.update();
+            app.update();
+            said
+        }));
+        match ran {
+            Ok(said) if ours && said.iter().any(|l| l.contains("Usage:")) => {
+                println!("WALK panic {line}: not valid: {}", said.join(" | "));
+            }
+            Ok(_) if !ocw_ui::room::in_room(app.world()) => {
+                println!("WALK panic {line}: left the room (LEAVING)");
+                app = make();
+            }
+            Ok(_) => {}
+            Err(_) => {
+                println!("WALK panic {line}");
+                app = make();
+            }
+        }
+    }
+    for line in LEAVING {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut app = make();
+            let said = menu_walk::run(&mut app, line, Permission::Admin);
+            assert!(!said.iter().any(|l| l.contains("Usage:")), "{said:?}");
+            for _ in 0..300 {
+                app.update();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            !ocw_ui::room::in_room(app.world())
+        }));
+        match ran {
+            Ok(rides) => println!(
+                "WALK skipped {line}: {}",
+                if rides { "rides" } else { "in the room" }
+            ),
+            Err(_) => println!("WALK panic {line}"),
+        }
+    }
+}
+
+fn console_walk_of(place: &str) {
+    let dir = temp(&format!("console-{place}"));
     let exe = std::env::current_exe().expect("the test binary");
     let out = std::process::Command::new(exe)
         .args([
@@ -308,7 +572,7 @@ fn console_walk_desktop() {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("OCW_WALK_CHILD", "1")
+        .env("OCW_WALK_CHILD", place)
         .env("OCW_DATA_DIR", dir.join("data"))
         .env("OCW_CONFIG_DIR", dir.join("config"))
         .env("HOME", &dir)
@@ -352,11 +616,18 @@ fn console_walk_desktop() {
 #[test]
 #[ignore = "run by console_walk_desktop in a child process with temporary folders"]
 fn console_walk_desktop_child() {
-    if std::env::var_os("OCW_WALK_CHILD").is_none() {
+    let Ok(place) = std::env::var("OCW_WALK_CHILD") else {
         return;
-    }
+    };
     let dir = temp("console-child");
-    let runs = menu_walk::console_walk(&|| app(&dir), SKIP);
+    let start: &[&str] = match place.as_str() {
+        "room" => &["--start-room"],
+        _ => &["--start-choice", "local"],
+    };
+    if place == "room-lines" {
+        return room_lines(&dir);
+    }
+    let runs = menu_walk::console_walk(&|| app_with(&dir, start), SKIP);
     report(&runs);
 }
 
