@@ -698,6 +698,7 @@ fn app_with(storage: &PageStorage, open: Open, api: GpuApi, device: DeviceInfo) 
         device,
         xr: None,
         xr_level: None,
+        xr_offered: None,
     });
     app
 }

@@ -1795,17 +1795,72 @@ pub struct LazyGround {
     /// Its blended patches' entity (a child).
     pub patches: Option<Entity>,
     pub bits: usize,
+    /// The tile's [`GroundChunks`] it goes back to far away.
+    home: Entity,
 }
 
-impl LazyGround {
-    pub fn new(src: Arc<DetailSource>, chunk: DetailChunk) -> Self {
-        Self {
-            src,
-            chunk,
-            built: None,
-            patches: None,
-            bits: 0,
+/// A tile's chunks of ground detail no camera is near: a list on one
+/// entity, not an entity each. A chunk gets its entity ([`LazyGround`])
+/// when it is to be built and gives it back far away: the ~800 chunks a
+/// tile were most of the app's entities (7,487 of 11,725 on a Quest 3,
+/// 2026-12-26), walked by every pass over the transforms and the changes,
+/// for the few dozen within the preset's 35 m.
+#[derive(Component)]
+pub struct GroundChunks {
+    src: Arc<DetailSource>,
+    far: Vec<DetailChunk>,
+}
+
+impl GroundChunks {
+    /// The chunks that wait without an entity.
+    pub fn waiting(&self) -> usize {
+        self.far.len()
+    }
+
+    /// Whether one of them is within `m` of an eye (`at`: the tile).
+    pub fn any_within(&self, at: &GlobalTransform, eyes: &[Vec3], m: f32) -> bool {
+        self.far.iter().any(|c| {
+            let p = at.transform_point(Vec3::from(c.centre));
+            eyes.iter().any(|e| e.distance(p) < m)
+        })
+    }
+
+    /// Entities for the chunks `near` (places in the list, ascending), as
+    /// children of the tile. A chunk waits as a bare placeholder until its
+    /// meshes come ([`put_ground`]): no visibility components, no range.
+    fn wake(mut holder: EntityWorldMut, near: &[usize]) {
+        let home = holder.id();
+        let Some(&ChildOf(tile)) = holder.get::<ChildOf>() else {
+            return;
+        };
+        let Some(mut list) = holder.get_mut::<GroundChunks>() else {
+            return;
+        };
+        let src = list.src.clone();
+        let mut chunks: Vec<DetailChunk> = Vec::with_capacity(near.len());
+        for &i in near.iter().rev() {
+            if i < list.far.len() {
+                chunks.push(list.far.swap_remove(i));
+            }
         }
+        holder.world_scope(|w| {
+            for chunk in chunks {
+                w.spawn((
+                    Transform::from_translation(Vec3::from(chunk.centre)),
+                    LazyGround {
+                        src: src.clone(),
+                        chunk,
+                        built: None,
+                        patches: None,
+                        bits: 0,
+                        home,
+                    },
+                    NotShadowCaster,
+                    Name::new("ground detail"),
+                    ChildOf(tile),
+                ));
+            }
+        });
     }
 }
 
@@ -1956,6 +2011,7 @@ pub fn lazy_ground(
         Option<&mut GroundBuild>,
         Option<&mut VisibilityRange>,
     )>,
+    homes: Query<(Entity, Ref<GlobalTransform>, &GroundChunks)>,
 ) {
     let Some(materials) = materials else {
         return;
@@ -1968,7 +2024,7 @@ pub fn lazy_ground(
         .is_some_and(|w| w.ground.snow_cover() >= SNOW_HIDES_SMALL);
     let want = BuildKey { density, snow };
     // A full pass over the chunks (some 20,000 with the tiles of a world
-    // set) every [`SCAN_EVERY`] frames while nothing is being built and
+    // set, nearly all in the tiles' lists) every [`SCAN_EVERY`] frames while nothing is being built and
     // nothing changed: at 40 km/h the rider moves less than a metre.
     last.0 = last.0.wrapping_add(1);
     if last.1 == Some(want) && building.is_empty() && !last.0.is_multiple_of(SCAN_EVERY) {
@@ -1983,7 +2039,7 @@ pub fn lazy_ground(
         .collect();
     let mut todo: Vec<(f32, Entity)> = Vec::new();
     let mut busy = 0;
-    for (e, g, mut lazy, task, vr) in &mut chunks {
+    for (e, g, lazy, task, vr) in &mut chunks {
         if g.is_added() {
             continue;
         }
@@ -2060,23 +2116,43 @@ pub fn lazy_ground(
             continue;
         }
         let built = lazy.built.is_some();
+        // Far away: back into its tile's list, its meshes gone.
+        if draw_m <= 0.0 || d > draw_m + DROP_MARGIN_M {
+            let chunk = lazy.chunk.clone();
+            commands
+                .entity(lazy.home)
+                .late("ground detail", move |mut h| {
+                    if let Some(mut list) = h.get_mut::<GroundChunks>() {
+                        list.far.push(chunk);
+                    }
+                });
+            commands.entity(e).try_despawn();
+            continue;
+        }
         match ground_step(d, draw_m, built, lazy.built == Some(want)) {
             GroundStep::Build => todo.push((d, e)),
-            GroundStep::Drop => {
-                commands
-                    .entity(e)
-                    .try_remove::<(
-                        Mesh3d,
-                        MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                    )>()
-                    .try_remove::<Drawn>();
-                if let Some(old) = lazy.patches.take() {
-                    commands.entity(old).try_despawn();
-                }
-                lazy.built = None;
-                lazy.bits = 0;
-            }
-            GroundStep::Keep => {}
+            GroundStep::Drop | GroundStep::Keep => {}
+        }
+    }
+    // The tiles' chunks that came near.
+    for (e, at, list) in &homes {
+        // Spawned this frame: no global position yet.
+        if at.is_added() || draw_m <= 0.0 {
+            continue;
+        }
+        let near: Vec<usize> = (0..list.far.len())
+            .filter(|&i| {
+                let p = at.transform_point(Vec3::from(list.far[i].centre));
+                eyes.iter()
+                    .any(|e| e.distance(p) <= draw_m + BUILD_MARGIN_M)
+            })
+            .collect();
+        if !near.is_empty() {
+            commands
+                .entity(e)
+                .late("ground detail", move |h| GroundChunks::wake(h, &near));
+            // They have their places in the next frame: looked at then.
+            last.1 = None;
         }
     }
     todo.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2102,7 +2178,8 @@ pub fn lazy_ground(
     }
 }
 
-/// Spawns a tile's ground detail chunks as children of its entity.
+/// Spawns a tile's ground detail chunks as a child of its entity: one
+/// list ([`GroundChunks`]).
 pub fn spawn_chunks(
     c: &mut bevy::ecs::relationship::RelatedSpawnerCommands<ChildOf>,
     pkg: &Arc<WorldPackage>,
@@ -2118,21 +2195,11 @@ pub fn spawn_chunks(
         member,
         tile,
     });
-    // A chunk waits as a bare placeholder: no visibility components (and
-    // no level-of-detail range) until its meshes come ([`put_ground`]) –
-    // the ~1,600 chunks a tile (17,600 entities with a grid's tiles) were
-    // walked by the visibility systems every frame although only those
-    // within the preset's few tens of metres are ever drawn (spec 14
-    // Phase 10, 10G *Draws by kind*).
-    for chunk in chunks {
-        let at = Transform::from_translation(Vec3::from(chunk.centre));
-        c.spawn((
-            LazyGround::new(src.clone(), chunk),
-            at,
-            NotShadowCaster,
-            Name::new("ground detail"),
-        ));
-    }
+    c.spawn((
+        GroundChunks { src, far: chunks },
+        Transform::IDENTITY,
+        Name::new("ground detail far"),
+    ));
 }
 
 /// The setting and its console command alone (`ground_detail`; the
@@ -2149,15 +2216,6 @@ impl Plugin for GroundDetailCommandPlugin {
 type SolidPart = (
     Mesh3d,
     MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-);
-/// What a chunk carries while it has meshes (a placeholder has none of
-/// it): drawn, at the preset's range, hidden high up like the trees.
-type Drawn = (
-    Visibility,
-    InheritedVisibility,
-    ViewVisibility,
-    VisibilityRange,
-    crate::flight_world::TileDetail,
 );
 type PatchPart = (
     Mesh3d,
@@ -2240,8 +2298,10 @@ fn register_command(app: &mut App) {
                     .map(|q| q.0)
                     .unwrap_or_default();
                 let (share, draw) = level(&preset, &settings);
+                let mut far = world.query::<&GroundChunks>();
+                let mut chunks: usize = far.iter(world).map(GroundChunks::waiting).sum();
                 let mut q = world.query::<&LazyGround>();
-                let (mut chunks, mut built, mut bits) = (0, 0, 0);
+                let (mut built, mut bits) = (0, 0);
                 for l in q.iter(world) {
                     chunks += 1;
                     if l.built.is_some() {

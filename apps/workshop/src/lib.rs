@@ -670,6 +670,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         device,
         xr: None,
         xr_level: None,
+        xr_offered: None,
     })
     .add_systems(Startup, || info!("{TITLE} {} starting", build_id()))
     .insert_resource(start)

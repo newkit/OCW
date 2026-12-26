@@ -446,6 +446,33 @@ impl Plugin for VrPlugin {
             pointer::plugin,
         ));
         app.add_systems(PreUpdate, headset_pixels);
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            use bevy::render::{Render, RenderSystems};
+            render.add_systems(
+                Render,
+                eyes_share_the_pipelines
+                    .after(RenderSystems::ExtractCommands)
+                    .before(RenderSystems::PrepareAssets),
+            );
+        }
+    }
+}
+
+/// The eyes are drawn with the flat camera's pipelines. Bevy keys every
+/// material's pipelines by the kind of the view's projection and takes a
+/// custom one for unknown: its shaders then multiply the matrix out where
+/// the perspective ones divide by the near distance. An
+/// [`EyeProjection`] is a perspective one – off-centre, but with the same
+/// infinite reverse Z –, so the shorter way gives the same depths, and
+/// what compiled for the flat view is there at Enter VR. (A Quest 3
+/// compiled the whole set twice at the start, 2026-12-26: 20 s more.)
+/// Render world only: culling, cascades and the matrices are made from
+/// the main world's projection.
+fn eyes_share_the_pipelines(mut views: Query<&mut Projection>) {
+    for mut p in &mut views {
+        if matches!(&*p, Projection::Custom(c) if c.get::<EyeProjection>().is_some()) {
+            *p = Projection::Perspective(PerspectiveProjection::default());
+        }
     }
 }
 
@@ -1057,6 +1084,42 @@ mod tests {
 
     /// The eye projection is ocw_xr's: Bevy gets the same matrix and the
     /// same frustum.
+    /// The eyes take the perspective pipelines ([`eyes_share_the_pipelines`]):
+    /// the depth formulas of Bevy's perspective shaders (`-near / z`, near
+    /// from the matrix) must hold for an eye's off-centre matrix, and only
+    /// the eyes' projections are replaced.
+    #[test]
+    fn the_eyes_share_the_flat_cameras_pipelines() {
+        let eye = EyeProjection::from_tangents([-1.37, 0.84, -1.42, 0.96], 0.07);
+        let m = eye.get_clip_from_view();
+        assert!((m.w_axis.z - 0.07).abs() < 1e-6);
+        for z in [-0.07f32, -0.5, -3.0, -40.0, -900.0] {
+            for (x, y) in [(0.0, 0.0), (0.3, -0.2)] {
+                let p = m * Vec4::new(x, y, z, 1.0);
+                let ndc = p.z / p.w;
+                let near = m.w_axis.z;
+                assert!((ndc + near / z).abs() < 1e-6, "depth at {z}");
+                assert!((-near / ndc - z).abs() < 1e-3 * -z, "z at {z}");
+            }
+        }
+        let mut w = World::new();
+        let e = w.spawn(Projection::custom(eye)).id();
+        let o = w
+            .spawn(Projection::Orthographic(
+                OrthographicProjection::default_3d(),
+            ))
+            .id();
+        w.run_system_cached(eyes_share_the_pipelines).unwrap();
+        assert!(matches!(
+            w.get::<Projection>(e),
+            Some(Projection::Perspective(_))
+        ));
+        assert!(matches!(
+            w.get::<Projection>(o),
+            Some(Projection::Orthographic(_))
+        ));
+    }
+
     #[test]
     fn the_eye_projection_is_bevys_custom_projection() {
         let p = EyeProjection::default();

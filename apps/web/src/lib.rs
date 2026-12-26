@@ -409,6 +409,13 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 Some(l) => config.xr_quality = Some(l),
                 None => bad(),
             },
+            // The page's own headset switches (index.html, ocw-xr.js): the
+            // VR page and its trials, read there.
+            (
+                "xr" | "xrwarm" | "xrscale" | "xrfoveation" | "xrlayer" | "xrrate" | "xrcopy"
+                | "xrdraw" | "xrfault",
+                _,
+            ) => {}
             // The page's choice of build (index.html, B7), and its mark of
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
@@ -809,6 +816,7 @@ pub fn app_with_settings(
             // An immersive session sets it (14I W3, `webxr`).
             xr: None,
             xr_level: config.xr_quality,
+            xr_offered: None,
         });
     let record = config.record;
     let route = config.route.clone();
@@ -1956,6 +1964,29 @@ mod tests {
             Some("https://ocw.newk.it/id"),
         );
         assert!(r.unwrap_err().contains("refused"));
+    }
+
+    /// The headset switches the page reads itself (`xr=1`: the VR page) are
+    /// no unknown options: the Quest's page log warned of "xr=1: ignored"
+    /// at every start.
+    #[test]
+    fn the_pages_own_headset_switches_are_known() {
+        let page = include_str!("../web/ocw-xr.js");
+        let mut keys: Vec<&str> = page
+            .split("query.get(\"")
+            .skip(1)
+            .filter_map(|s| s.split('"').next())
+            .filter(|k| k.starts_with("xr"))
+            .chain(["xr"])
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert!(keys.len() > 5, "{keys:?}");
+        for k in keys {
+            let (_, w) = parse_query(&format!("{k}=1"), false);
+            assert!(w.is_empty(), "{w:?}");
+        }
+        assert_eq!(parse_query("xrwhat=1", false).1.len(), 1);
     }
 
     /// The world options (B2): with `world`, `route` names a package route;

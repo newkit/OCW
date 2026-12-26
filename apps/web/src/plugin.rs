@@ -279,9 +279,11 @@ fn cover_ride(
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
     mut ready: ResMut<ocw_ui::start_cover::RideReady>,
 ) {
-    // Ready once the rider is in (joined): its meshes and the others'
-    // come in under the cover, their pipelines compile there.
+    // Ready once the rider is in (joined) and the ground around it is
+    // drawn (its tiles are built between the frames): the meshes come in
+    // under the cover, their pipelines compile there.
     let riding = place.is_some()
+        && !ocw_render::package::ground_missing()
         && session
             .as_ref()
             .is_some_and(|s| s.0.client.rider_id().is_some());
