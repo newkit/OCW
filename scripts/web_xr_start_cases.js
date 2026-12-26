@@ -1,6 +1,6 @@
 // The start of a VR session (apps/web/web/ocw-xr.js, spec 14I *A start that
 // hung*) against a made-up headset, on a clock of the test's own: no
-// browser, no picture. Run by scripts/test_web_scripts.py (class XrStart):
+// browser, no picture. Run by scripts/test_web_xr_start.py (make test-unit):
 //
 //   node scripts/web_xr_start_cases.js apps/web/web/ocw-xr.js
 //
@@ -162,7 +162,7 @@ const cases = {
   },
   async "a hidden session is not ended by the limit"() {
     const p = page({hidden: true, rate: never});
-    await p.offer(); p.press(); await p.run(60000);
+    await p.offer(); p.press(); await p.run(50000);
     is(p, "ended while hidden", p.xr.state().state === "running" && !p.xr.state().failed);
     is(p, "the log does not say so", p.said("the session is hidden") && p.said("limit waits"));
     is(p, "the app was not told", p.events.includes("visibility hidden"));
@@ -170,6 +170,40 @@ const cases = {
     p.sessions[0].visibilityState = "visible"; p.sessions[0].fire("visibilitychange");
     await p.run(2000);
     is(p, "no ride afterwards", riding(p));
+  },
+  async "a session that stays hidden"() {
+    const p = page({hidden: true, rate: never});
+    await p.offer(); p.press(); await p.run(55000);
+    is(p, "ended too early", p.xr.state().state === "running");
+    await p.run(10000);
+    const st = p.xr.state();
+    is(p, "never ended", st.state === "ended" && p.sessions[0].over);
+    is(p, "the reason", /did not show the session: hidden for 60 s, without a first frame \(last step: reference space \(local-floor\); the session is hidden\)/.test(st.failed));
+    is(p, "the page does not say it", p.elements["ocw-xr-note"].textContent.includes(st.failed));
+    is(p, "the app was not told", p.events.includes("ended"));
+    await wellAgain(p);
+  },
+  async "a session that stays hidden, and no reference space"() {
+    const p = page({hidden: true, space: never});
+    await p.offer(); p.press(); await p.run(65000);
+    is(p, "never ended", p.xr.state().state === "ended" && p.sessions[0].over && p.xr.state().failed.includes("hidden for 60 s"));
+    await wellAgain(p);
+  },
+  async "hidden after a frame, and no reference space"() {
+    const p = page({space: never});
+    await p.offer(); p.press(); await p.run(1000);
+    is(p, "no frame came", p.xr.state().frames > 0);
+    p.sessions[0].visibilityState = "hidden"; p.sessions[0].fire("visibilitychange");
+    await p.run(125000);
+    is(p, "never ended", p.xr.state().state === "ended" && p.sessions[0].over
+      && p.xr.state().failed.includes("the reference space local: no answer in 60 s with the session hidden"));
+    await wellAgain(p);
+  },
+  async "hidden, and an incompatible context whose question stays open"() {
+    const p = page({hidden: true, attrs: {xrCompatible: false}, compatible: never, layer() { throw new Error("not compatible"); }});
+    await p.offer(); p.press(); await p.run(65000);
+    is(p, "waited for ever", p.said("makeXRCompatible: no answer in 60 s with the session hidden") && p.sessions[0].over);
+    await wellAgain(p);
   },
   async "hidden, then visible without frames"() {
     const p = page({hidden: true, frames: false});

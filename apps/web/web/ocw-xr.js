@@ -97,7 +97,8 @@
 //
 // A silent black view is never left (14I, 2026-12-09): the session checks
 // itself – no XR frame within NO_FRAME_MS in which the session was visible
-// (a system dialog in front hides it: that time does not count), nothing
+// (a system dialog in front hides it: that time does not count, but a
+// session hidden for HIDDEN_MS before its first frame ends too), nothing
 // arriving in the
 // headset's target (its status or the draw failing) on any way for
 // BLACK_MS, or the target all black through the first BLACK_MS – and then
@@ -157,14 +158,16 @@
       fbAtStart: {}, fbAtCopy: {}, errAtStart: "", errInApp: "", appMs: 0, statusFrames: 0, statusAt: 0};
   }
   // The self-check: the first XR frame must come within NO_FRAME_MS of
-  // visible session time. The headset's target is probed in the first
+  // visible session time – and a session that stays hidden is waited for
+  // HIDDEN_MS, not for ever (a dialog takes a moment; a headset whose start
+  // is stuck also says "hidden"). The headset's target is probed in the first
   // FIRST_PROBES frames, then every PROBE_FRAMES, and in every frame while
   // it fails. COPY_FAILS probes in a row that did not arrive switch to the
   // other way into the headset; with none left the session ends after
   // BLACK_MS of it. If every sample of the first BLACK_MS (at least
   // BLACK_SAMPLES) is black the session ends too. A pixel counts as lit
   // above LIT_LEVEL (of 255). A status line every STATUS_MS.
-  const NO_FRAME_MS = 6000, COPY_FAILS = 3, FIRST_PROBES = 10, PROBE_FRAMES = 20, BLACK_MS = 8000,
+  const NO_FRAME_MS = 6000, HIDDEN_MS = 60000, COPY_FAILS = 3, FIRST_PROBES = 10, PROBE_FRAMES = 20, BLACK_MS = 8000,
     BLACK_SAMPLES = 5, LIT_LEVEL = 8, STATUS_MS = 5000;
   // The limits of the start's questions to the browser (ms): the session
   // itself (the browser may ask the rider first: a reminder in the log
@@ -421,32 +424,36 @@
     return `last step: ${st.step || "none"}; the session is ${visibility(session)}`;
   }
 
-  // Calls look(counted ms) every TICK_MS until it returns true; only time in
-  // which the session is visible counts (all of it without a session).
-  // Returns a function that stops it.
+  // Calls look(visible ms, hidden ms) every TICK_MS until it returns true:
+  // the time in which the session was visible (all of it without a session)
+  // and the time in which it was not. A limit of the visible time needs one
+  // of the hidden time beside it (HIDDEN_MS), or a session that is never
+  // shown is waited for for ever. Returns a function that stops it.
   function visibleClock(session, look) {
-    let counted = 0, last = performance.now();
+    let counted = 0, hidden = 0, last = performance.now();
     const timer = setInterval(() => {
       const now = performance.now();
-      if (!session || visibility(session) === "visible") counted += Math.min(TICK_MAX_MS, now - last);
+      const passed = Math.min(TICK_MAX_MS, now - last);
+      if (!session || visibility(session) === "visible") counted += passed; else hidden += passed;
       last = now;
-      if (look(counted)) clearInterval(timer);
+      if (look(counted, hidden)) clearInterval(timer);
     }, TICK_MS);
     return () => clearInterval(timer);
   }
 
   // The answer of `ask()` (a promise of the browser's), but never waited for
-  // longer than `ms`: then it is refused with the question's name. `over()`:
+  // longer than `ms` (or HIDDEN_MS with the session hidden): then it is
+  // refused with the question's name. `over()`:
   // the answer is not wanted any more (the session is gone).
   function settle(name, ask, ms, session, over) {
     return new Promise((resolve, reject) => {
       let open = true;
-      const stop = visibleClock(session, (counted) => {
+      const stop = visibleClock(session, (counted, hidden) => {
         if (!open) return true;
         if (over && over()) { open = false; reject(new Error(`${name}: the session ended first`)); return true; }
-        if (counted < ms) return false;
+        if (counted < ms && hidden < HIDDEN_MS) return false;
         open = false;
-        reject(new Error(`${name}: no answer in ${ms / 1000} s`));
+        reject(new Error(`${name}: no answer in ${counted < ms ? `${HIDDEN_MS / 1000} s with the session hidden` : `${ms / 1000} s`}`));
         return true;
       });
       const answer = (how, done) => (v) => {
@@ -527,18 +534,26 @@
   }
 
   // No frame at all: the session ends with the reason (never a black headset
-  // that only plays the sound). Only while the session is visible: behind a
-  // system dialog the browser gives no frames, and it goes on afterwards.
+  // that only plays the sound). The limit counts while the session is
+  // visible: behind a system dialog the browser gives no frames, and it goes
+  // on afterwards. But a headset that never shows the session says "hidden"
+  // too, so that has a limit of its own, a generous one.
   function watchFirstFrame(session) {
     let waits = false;
-    st.watch = visibleClock(session, (counted) => {
+    st.watch = visibleClock(session, (counted, hidden) => {
       if (st.session !== session || st.frames > 0) return true;
       const v = visibility(session);
       if ((v !== "visible") !== waits) {
         waits = v !== "visible";
         console.log(waits
-          ? `ocw-xr: no frame yet, but the session is ${v} (something of the headset is in front): the ${NO_FRAME_MS / 1000} s limit waits`
+          ? `ocw-xr: no frame yet, but the session is ${v} (a system dialog is in front, or the headset does not show it yet): ` +
+            `the ${NO_FRAME_MS / 1000} s limit waits, for ${HIDDEN_MS / 1000} s at most`
           : `ocw-xr: the session is visible: the ${NO_FRAME_MS / 1000} s limit for the first frame runs`);
+      }
+      if (hidden >= HIDDEN_MS) {
+        fail(`the headset did not show the session: hidden for ${HIDDEN_MS / 1000} s, ` +
+          `${st.seen ? "and no frame could be drawn" : "without a first frame"} (${where(session)})`);
+        return true;
       }
       if (counted < NO_FRAME_MS) return false;
       fail(`${st.seen ? "the headset's frames could not be drawn" : `no frame from the headset in ${NO_FRAME_MS / 1000} s`} (${where(session)})`);

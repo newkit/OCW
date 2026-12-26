@@ -1160,34 +1160,6 @@ class RoomWaitPage(unittest.TestCase):
             self.assertIn("ocw-room-wait.js", (HERE / f).read_text(), f)
 
 
-class XrStart(unittest.TestCase):
-    """The start of a VR session (apps/web/web/ocw-xr.js) against a made-up
-    headset that leaves questions open (scripts/web_xr_start_cases.js; spec
-    14 Phase 14, 14I *A start that hung*)."""
-
-    def test_no_open_question_stops_the_start(self):
-        node = shutil.which("node") or shutil.which("nodejs")
-        if not node:
-            self.skipTest("no Node.js here")
-        r = subprocess.run([node, str(HERE / "web_xr_start_cases.js"), str(HERE.parent / "apps/web/web/ocw-xr.js")],
-                           capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = json.loads(r.stdout)
-        self.assertGreaterEqual(len(got), 16)
-        for name, why in got.items():
-            with self.subTest(name):
-                self.assertEqual(why, "")
-
-    def test_every_question_of_the_start_has_a_limit(self):
-        # A bare await of a browser's promise in enter() is how the Quest 3
-        # hung (2026-12-26): each goes through settle().
-        page = (HERE.parent / "apps/web/web/ocw-xr.js").read_text()
-        start = page[page.index("async function grantedSession()"):page.index("async function exit()")]
-        for ask in ("requestSession(", "makeXRCompatible()", "requestReferenceSpace(", "updateTargetFrameRate("):
-            self.assertIn(ask, start)
-            self.assertIsNone(__import__("re").search(r"await [\w.]+\." + __import__("re").escape(ask), start), ask)
-
-
 class RoomImage(unittest.TestCase):
     """scripts/test-web-room-image.py's pure parts (spec 11.4)."""
 
