@@ -431,7 +431,7 @@ def main():
             query += f"&net-worker={a.net_worker}"
         if a.frame_ms:
             query += f"&frame-ms={a.frame_ms:g}"
-        url = f"http://127.0.0.1:{httpd.server_address[1]}/?{query}"
+        url = tw.with_reports(f"http://127.0.0.1:{httpd.server_address[1]}/?{query}")
         summary["url"] = url
         proc, cdp, profile, flags = start_chromium(a, log)
         summary["flags"] = flags

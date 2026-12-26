@@ -69,7 +69,7 @@ def main():
     os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
     httpd = serve.server(site_dir, stats={})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&gpu=webgl2&name=Ada%20Rider"
+    q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&gpu=webgl2&reports=1&name=Ada%20Rider"
     if a.query:
         q += "&" + a.query
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?{q}"
