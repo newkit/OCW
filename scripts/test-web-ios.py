@@ -147,6 +147,29 @@ GL_TRACK = """
 })();
 """
 
+# PROVOKING_VERTEX_WEBGL is FIRST_VERTEX_CONVENTION_WEBGL in the app's
+# context; null without the extension.
+FIRST_VERTEX_JS = """() => { const gl = document.getElementById("ocw-canvas").getContext("webgl2");
+    return gl && gl.getSupportedExtensions().includes("WEBGL_provoking_vertex") ? gl.getParameter(0x8E4F) === 0x8E4D : null; }"""
+
+
+def measure_ride():
+    """scripts/measure-web-ride.py (WebKit's processes, their footprint)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("measure_web_ride", os.path.join(HERE, "measure-web-ride.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def gpu_footprint(before):
+    """The MB of the GPU processes started since `before` (None off macOS)."""
+    m = measure_ride()
+    if sys.platform != "darwin":
+        return None
+    return sum(m.footprint(p)[0] or 0 for p, kind in m.webkit_pids().items() if kind == "gpu" and p not in before)
+
+
 STATE_JS = """() => JSON.stringify({gpu: window.ocwGpu || null, frames: window.ocwFrames || 0,
     gl: window.__glMemory ? window.__glMemory() : null,
     failure: window.ocwGpuFailure || null, loads: window.__loads,
@@ -200,7 +223,10 @@ def web_serve():
 
 
 def children(pid):
-    """All descendants of `pid` (Linux /proc)."""
+    """All descendants of `pid` (Linux /proc; none elsewhere, where the
+    processes' memory is the footprint at the end, `gpu_footprint`)."""
+    if not os.path.isdir("/proc"):
+        return []
     kids = {}
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -332,6 +358,8 @@ def main():
     p.add_argument("--bots", type=int, default=None,
                    help="with --grid: this many in-page bots ride along (the page option bots=N; the iPhone of "
                         "2026-12-20 rode with 41 others)")
+    p.add_argument("--gpu-process-mb", type=float, default=450.0,
+                   help="the most WebKit's GPU process may hold at the ride's end (macOS `footprint`)")
     p.add_argument("--sample-every", type=float, default=5.0,
                    help="seconds between two memory samples (1 to see a tile crossing's burst)")
     p.add_argument("--tile-m", type=float, default=1000.0, help="the grid's tile size (m), for the crossings")
@@ -447,6 +475,7 @@ def main():
 
     summary = {"ok": False, "url": url, "label": label}
     with sync_playwright() as pw:
+        webkit_before = set(measure_ride().webkit_pids())
         browser = mute_browser(pw.webkit.launch())
         summary["webkit"] = browser.version
         dev = dict(pw.devices["iPhone 15 landscape" if a.landscape else "iPhone 15"])
@@ -506,6 +535,8 @@ def main():
                 s["distance_m"] = round(float(json.loads(pg.evaluate("window.ocw && window.ocw.netStats ? window.ocw.netStats() : '{}'") or "{}").get("distance_m") or 0))
             except Exception:  # noqa: BLE001
                 s["distance_m"] = None
+            # (The ride as on a phone, without `reports=1`: the line comes
+            # within 10 s of a change.)
             tiles = [x for x in lines if "world streaming:" in x]
             m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
             s["tiles_resident"] = int(m.group(1)) if m else None
@@ -752,6 +783,8 @@ def main():
                 if now >= next_shot:
                     pg.screenshot(path=f"{base}-{int((now - ready_t) / 60)}min.png")
                     next_shot += 60
+            first_vertex = None if crashes else pg.evaluate(FIRST_VERTEX_JS)
+            gpu_process = gpu_footprint(webkit_before)
             st = sample("end")
             summary["heap_end"] = st.get("heap")
             # Where the heap that stayed was taken: per frame stage (1:
@@ -793,6 +826,21 @@ def main():
                   {"navigations": navigations[:6], "loads": st.get("loads")})
             check("no crash of the web process", not crashes, crashes)
             check("no page errors", not errors, errors[:5])
+            # The iPhone's death of 2026-12-26 (10G *The index copies*):
+            # WebKit's GPU process held 1.2 GB of rewritten indices that no
+            # counter of ours saw – so ask the system, and the context.
+            summary["gpu_process_mb"] = gpu_process
+            if first_vertex is None and sys.platform != "darwin":
+                # WebKit on Linux has no such extension (and no Metal).
+                print("NOT CHECKED: the first vertex provokes – no WEBGL_provoking_vertex in this WebKit", flush=True)
+                summary["first_vertex"] = "not checked: no WEBGL_provoking_vertex"
+            else:
+                check("the first vertex provokes in the ride's WebGL context (no index copies)", first_vertex is True, first_vertex)
+            if gpu_process is None:
+                print("  (the GPU process's footprint: macOS only)", flush=True)
+            else:
+                check(f"WebKit's GPU process holds at most {a.gpu_process_mb:g} MB (macOS footprint)",
+                      gpu_process <= a.gpu_process_mb, f"{gpu_process:.0f} MB")
             if not a.no_context_loss and not crashes:
                 summary["context_loss"] = context_loss()
             if a.deaths and not crashes:
