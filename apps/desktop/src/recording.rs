@@ -276,7 +276,7 @@ impl Plugin for RecordingPlugin {
     }
 }
 
-fn record(
+pub(crate) fn record(
     time: Res<Time>,
     client: Res<ClientState>,
     workouts: Option<Res<crate::workout::Workouts>>,
@@ -474,7 +474,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     // Kept until the file is written: a ride that cannot be saved is not
     // lost (the recording goes on with it).
     let before = (rec.recorder.clone(), rec.hearts_start, rec.workout.clone());
-    let start = rec.recorder.start_unix_s();
+    let id = rec.recorder.id();
     let ride = rec.recorder.finish();
     rec.hearts_start = None;
     rec.workout = None;
@@ -490,7 +490,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     }
     let (Some(ride), true) = (ride, keep) else {
         if let Some(mut f) = world.get_resource_mut::<RideFile>() {
-            f.discard(start);
+            f.discard(id);
         }
         return Ok(if keep {
             Ended::Nothing
@@ -515,7 +515,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
         }
     };
     if let Some(mut f) = world.get_resource_mut::<RideFile>() {
-        f.written(ride.activity.start_unix_s);
+        f.written(id);
     }
     if gpx {
         write_gpx(&path, &ride.meta.name, &ride.activity);
