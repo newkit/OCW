@@ -610,6 +610,11 @@ pub fn cuts(t: &TilePassages, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<C
                 half_length: (len / 2.0 + 0.1) as f32,
                 half_width: (p.half + SIDE_M + INTO_WALL_M) as f32,
                 grade: ((b.y - a.y) / len) as f32,
+                corners: CutPiece::square(
+                    (len / 2.0 + 0.1) as f32,
+                    (p.half + SIDE_M + INTO_WALL_M) as f32,
+                ),
+                roof: crate::tunnel_cut::CutRoof::Arch,
             });
             i = j;
         }
@@ -622,7 +627,7 @@ mod check;
 #[cfg(not(target_arch = "wasm32"))]
 pub use check::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages, sweep};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use check::{Structure, bridge_parts, tunnel_structures};
+pub(crate) use check::{bridge_parts, tunnel_structures};
 
 #[cfg(test)]
 mod tests;

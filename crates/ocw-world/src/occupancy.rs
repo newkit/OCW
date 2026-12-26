@@ -168,7 +168,7 @@ impl<'a> Occupancy<'a> {
         // Only the foot on the surface counts, not a reach over it.
         (c.edge_m < r).then_some(Hit {
             kind: match c.surface {
-                OnSurface::Road(class) => Kind::Carriageway(class),
+                OnSurface::Road(class) | OnSurface::Tunnel(class) => Kind::Carriageway(class),
                 OnSurface::Junction => Kind::Junction,
             },
             depth_m: r - c.edge_m,

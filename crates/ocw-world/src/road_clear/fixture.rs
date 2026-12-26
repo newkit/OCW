@@ -292,3 +292,15 @@ pub fn with_tunnel(pkg: &mut WorldPackage) {
         )]),
     });
 }
+
+/// Raises the ground over [`with_tunnel`]'s bored stretch and its box by
+/// `by` m (a hill round x = 300 … 400 and one round x = 700 at z = 500).
+pub fn hills_over_the_tunnel(pkg: &mut WorldPackage, by: f32) {
+    let t = pkg
+        .tiles
+        .get_mut(&TileKey { x: 0, z: 0 })
+        .expect("the tile");
+    for i in [3usize, 4, 7] {
+        t.heights[5 * 11 + i] += by;
+    }
+}

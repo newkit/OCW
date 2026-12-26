@@ -24,9 +24,6 @@ use crate::tunnel::{TUBE_CROWN_M, TUBE_SIDE_M, TUBE_WALL_M};
 
 /// At most this many pieces are cut at a time (the nearest to the rider).
 pub const MAX_CUT_PIECES: usize = 64;
-/// In front of a bored section's portals the tube's profile is cut over
-/// this length too (m): the camera follows the rider there.
-pub const PORTAL_APPROACH_M: f64 = 6.0;
 /// Length of a piece along the track (m); pieces overlap a little.
 pub const CUT_STEP_M: f64 = 2.0;
 /// Pieces are cut where the terrain beside or above the road is less than
@@ -35,6 +32,41 @@ pub const CUT_COVER_M: f64 = 1.5;
 /// The cut is this much larger than the tube (m), so no terrain is left
 /// on the tube's inside.
 const CUT_MARGIN_M: f64 = 0.03;
+
+/// A tunnel's cut begins this far under the road's surface (m): just under
+/// the floor in front of its portals, so no edge of the ground shows there
+/// (less than [`CUT_MARGIN_M`], as the roof moves down with it).
+const CUT_UNDER_M: f32 = 0.02;
+
+/// Every piece is this much longer at each end (m), so no sliver stays
+/// between two.
+const PIECE_OVERLAP_M: f64 = 0.1;
+
+/// The outline of a piece is this much wider (m), so no sliver stays
+/// between two.
+const OUTLINE_TOL_M: f32 = 0.02;
+
+/// Pieces are joined where the road's height is this straight (m).
+const LEVEL_M: f64 = 0.01;
+
+/// A gallery's roof is this much higher than a box's (m; the same number in
+/// `ground.wesl`).
+const GALLERY_OVER_BOX_M: f32 = 0.5;
+
+/// How high a piece is cut.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CutRoof {
+    /// Under the tube's arch.
+    #[default]
+    Arch,
+    /// Under a box's flat roof.
+    Flat,
+    /// Under a gallery's flat roof.
+    Gallery,
+    /// Everything over the road: in front of a portal, between the walls
+    /// that hold the ground back ([`crate::tunnel_mesh`]).
+    Sky,
+}
 
 /// One straight piece of a tunnel tube.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,9 +81,26 @@ pub struct CutPiece {
     pub half_width: f32,
     /// Gradient of the road (rise over run).
     pub grade: f32,
+    /// Its outline: the corners (along [`Self::direction`], to the side) in
+    /// metres from the centre, back left and right, front left and right. At
+    /// a bend its ends are those of the walls, so no wedge of ground stays
+    /// on the outer side and none is cut behind the walls on the inner one.
+    pub corners: [Vec2; 4],
+    pub roof: CutRoof,
 }
 
 impl CutPiece {
+    /// The side the corners count to.
+    fn lateral(direction: Vec2) -> Vec2 {
+        Vec2::new(-direction.y, direction.x)
+    }
+
+    /// The corners of a piece with square ends.
+    pub fn square(half_length: f32, half_width: f32) -> [Vec2; 4] {
+        [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .map(|(x, y)| Vec2::new(x * half_length, y * half_width))
+    }
+
     /// The piece moved by a rigid frame (package metres to home metres).
     pub fn framed(&self, f: &ocw_world::world_set::Frame) -> Self {
         let q = f.apply([f64::from(self.centre.x), f64::from(self.centre.z)]);
@@ -68,11 +117,15 @@ impl CutPiece {
 /// [`crate::ground::GroundExtension`]).
 #[derive(Reflect, Debug, Clone, PartialEq)]
 pub struct TunnelCut {
-    /// x: number of pieces; y: tube wall height; z: crown height (m).
+    /// x: number of pieces; y: tube wall height; z: crown height; w: a
+    /// box's roof height (m).
     pub shape: Vec4,
     /// Two per piece: (centre xyz, half length), (direction xz, half
-    /// width, grade).
+    /// width, grade). A negative half length: under a flat roof; a negative
+    /// half width: open to the sky; both: under a gallery's ([`CutRoof`]).
     pub pieces: [Vec4; 2 * MAX_CUT_PIECES],
+    /// Two per piece: the corners of its outline ([`CutPiece::corners`]).
+    pub corners: [Vec4; 2 * MAX_CUT_PIECES],
 }
 
 impl Default for TunnelCut {
@@ -100,19 +153,31 @@ impl TunnelCut {
     /// The uniform for `pieces` (at most [`MAX_CUT_PIECES`]).
     pub fn new(pieces: &[CutPiece]) -> Self {
         let mut packed = [Vec4::ZERO; 2 * MAX_CUT_PIECES];
+        let mut corners = [Vec4::ZERO; 2 * MAX_CUT_PIECES];
         let n = pieces.len().min(MAX_CUT_PIECES);
         for (i, p) in pieces.iter().take(n).enumerate() {
-            packed[2 * i] = p.centre.extend(p.half_length);
-            packed[2 * i + 1] = Vec4::new(p.direction.x, p.direction.y, p.half_width, p.grade);
+            let (mut length, mut width) = (p.half_length, p.half_width);
+            match p.roof {
+                CutRoof::Arch => {}
+                CutRoof::Flat => length = -length,
+                CutRoof::Gallery => (length, width) = (-length, -width),
+                CutRoof::Sky => width = -width,
+            }
+            packed[2 * i] = p.centre.extend(length);
+            packed[2 * i + 1] = Vec4::new(p.direction.x, p.direction.y, width, p.grade);
+            let [a, b, c, d] = p.corners;
+            corners[2 * i] = Vec4::new(a.x, a.y, b.x, b.y);
+            corners[2 * i + 1] = Vec4::new(c.x, c.y, d.x, d.y);
         }
         Self {
             shape: Vec4::new(
                 n as f32,
                 (TUBE_WALL_M + CUT_MARGIN_M) as f32,
                 (TUBE_CROWN_M + CUT_MARGIN_M) as f32,
-                0.0,
+                (ocw_world::tunnels::BOX_ROOF_M + CUT_MARGIN_M) as f32,
             ),
             pieces: packed,
+            corners,
         }
     }
 
@@ -123,6 +188,19 @@ impl TunnelCut {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Whether `q` lies in the triangle `a`, `b`, `c` or at most
+/// [`OUTLINE_TOL_M`] beside it; mirrors `ground.wesl`.
+fn in_triangle(q: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let turn = (b - a).perp_dot(c - a);
+    if turn.abs() < 1e-4 {
+        return false;
+    }
+    let beside = |a: Vec2, b: Vec2| {
+        (b - a).perp_dot(q - a) * turn.signum() >= -OUTLINE_TOL_M * (b - a).length()
+    };
+    beside(a, b) && beside(b, c) && beside(c, a)
 }
 
 /// Whether a terrain fragment at `p` is inside one of the tubes (and is
@@ -137,13 +215,28 @@ pub fn inside(p: Vec3, cut: &TunnelCut) -> bool {
         let d = p - a.truncate();
         let dir = Vec3::new(b.x, 0.0, b.y);
         let along = d.dot(dir);
-        if along.abs() > a.w {
+        let side = d.xz().dot(CutPiece::lateral(b.xy()));
+        if along.abs() > a.w.abs() || side.abs() > b.z.abs() {
             return false;
         }
-        let lateral = d.dot(Vec3::new(-b.y, 0.0, b.x)).abs() / b.z;
-        let h = d.y - along * b.w;
-        if lateral > 1.0 || h <= 0.0 {
+        let (back, front) = (cut.corners[2 * i], cut.corners[2 * i + 1]);
+        let q = Vec2::new(along, side);
+        if !in_triangle(q, back.xy(), back.zw(), front.zw())
+            && !in_triangle(q, back.xy(), front.zw(), front.xy())
+        {
             return false;
+        }
+        let lateral = side.abs() / b.z.abs();
+        let h = d.y - along * b.w;
+        if h <= 0.0 {
+            return false;
+        }
+        if a.w < 0.0 {
+            let more = if b.z < 0.0 { GALLERY_OVER_BOX_M } else { 0.0 };
+            return h <= cut.shape.w + more;
+        }
+        if b.z < 0.0 {
+            return true;
         }
         if h <= wall {
             return true;
@@ -188,6 +281,8 @@ pub fn cut_pieces(
                 half_length: (CUT_STEP_M / 2.0 + 0.1) as f32,
                 half_width: half as f32,
                 grade: s.grade as f32,
+                corners: CutPiece::square((CUT_STEP_M / 2.0 + 0.1) as f32, half as f32),
+                roof: CutRoof::Arch,
             };
             out.push(((d - rider_m).abs(), piece));
         }
@@ -202,9 +297,11 @@ pub fn cut_pieces(
 pub const MAX_PIECE_M: f64 = 24.0;
 
 /// The pieces to cut for the package's tunnels near the rider at `at`
-/// (each its axis samples and sections, [`ocw_world::tunnels`]): where a
-/// bored stretch's terrain beside or over the road is less than
-/// [`CUT_COVER_M`] above the crown (the portals) and along galleries;
+/// (each its axis samples, sections and mouths, [`ocw_world::tunnels`]):
+/// where a roofed stretch's terrain beside or over the road is less than
+/// [`CUT_COVER_M`] above its roof (the portals), along galleries, and in
+/// front of the mouths everything over the road as far as the ground lies
+/// on it (the walls of [`crate::tunnel_mesh`] stand round that cut);
 /// straight runs joined up to [`MAX_PIECE_M`], the nearest
 /// [`MAX_CUT_PIECES`] to the rider.
 pub fn structure_cut_pieces<'a>(
@@ -212,35 +309,22 @@ pub fn structure_cut_pieces<'a>(
         Item = (
             &'a [ocw_world::tunnels::AxisSample],
             &'a [ocw_world::tunnels::Section],
+            &'a [ocw_world::tunnels::mouth::Mouth],
         ),
     >,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
     at: [f64; 2],
 ) -> Vec<CutPiece> {
-    use ocw_world::tunnels::SectionKind;
+    use ocw_world::tunnels::{AxisSample, BOX_ROOF_M, COLLAR_M, FRAME_M, SectionKind};
     let mut out: Vec<CutPiece> = Vec::new();
-    for (samples, sections) in structures {
+    for (samples, sections, mouths) in structures {
         let kind = |s: f64| {
             sections
                 .iter()
                 .find(|k| s >= k.from - 1e-6 && s <= k.to + 1e-6)
                 .map_or(SectionKind::Open, |k| k.kind)
         };
-        let bored: Vec<(f64, f64)> = sections
-            .iter()
-            .filter(|k| k.kind == SectionKind::Bored)
-            .map(|k| (k.from, k.to))
-            .collect();
-        // In front of a portal: the camera behind a rider entering or
-        // leaving the tube is there, and the mound's slope reaches into
-        // the tube's profile (the Arcalís portal, 2026-11-28: it hid the
-        // rider for half a second).
-        let approach = |s: f64| {
-            bored.iter().any(|&(a, b)| {
-                (s >= a - PORTAL_APPROACH_M && s < a) || (s > b && s <= b + PORTAL_APPROACH_M)
-            })
-        };
-        let low_cover = |x: &ocw_world::tunnels::AxisSample| {
+        let low_cover = |x: &AxisSample, roof: f64| {
             let low = [-x.half, 0.0, x.half]
                 .into_iter()
                 .filter_map(|l| {
@@ -248,58 +332,185 @@ pub fn structure_cut_pieces<'a>(
                     ground(q[0], q[1]).map(|h| h - x.road_y)
                 })
                 .fold(f64::INFINITY, f64::min);
-            low < TUBE_CROWN_M + CUT_COVER_M
+            low < roof + CUT_COVER_M
         };
-        let wanted: Vec<bool> = samples
-            .iter()
-            .map(|x| match kind(x.s) {
-                SectionKind::Gallery { .. } => true,
-                // Boxes lie under laid terrain (cities, road embankments):
-                // cutting the tube's arch would open the ground over them.
-                SectionKind::Box => false,
-                SectionKind::Open => approach(x.s),
-                SectionKind::Bored => low_cover(x),
-            })
-            .collect();
-        let mut i = 0;
-        while i + 1 < samples.len() {
-            if !(wanted[i] || wanted[i + 1]) {
-                i += 1;
+        let wanted = |x: &AxisSample| match kind(x.s) {
+            SectionKind::Gallery { .. } => Some(CutRoof::Gallery),
+            SectionKind::Box => low_cover(x, BOX_ROOF_M).then_some(CutRoof::Flat),
+            SectionKind::Open => None,
+            SectionKind::Bored => low_cover(x, TUBE_CROWN_M).then_some(CutRoof::Arch),
+        };
+        pieces_along(samples, &wanted, &mut out);
+        for m in mouths {
+            // The tube's collar, beyond its stretch, and the frame, which
+            // stands in front of the edge where the way ends at the portal.
+            let roof = match m.kind {
+                SectionKind::Bored => Some(CutRoof::Arch),
+                SectionKind::Box => Some(CutRoof::Flat),
+                _ => None,
+            };
+            let depth = if roof.is_some() { FRAME_M } else { 0.0 };
+            if let Some(roof) = roof
+                && samples.len() >= 2
+            {
+                let total = samples[samples.len() - 1].s;
+                let (a, b) = (m.s - m.out * COLLAR_M, m.s);
+                let (a, b) = (a.min(b).max(0.0), a.max(b).min(total));
+                if b > a {
+                    out.push(piece(&lerp(samples, a), &lerp(samples, b), roof));
+                }
+                if m.road.len() >= 2 {
+                    let mut end = front(m, depth);
+                    end.road_y -= m.floor_drop(depth);
+                    out.push(piece(&m.road[0], &end, roof));
+                }
+            }
+            // The road in front of it, open to the sky.
+            let far = m.approach_m();
+            if far <= depth || m.road.len() < 2 {
                 continue;
             }
-            // Extend while straight and wanted.
-            let a = samples[i];
-            let mut j = i + 1;
-            while j + 1 < samples.len()
-                && (wanted[j] || wanted[j + 1])
-                && samples[j + 1].s - a.s <= MAX_PIECE_M
-                && a.dir[0] * samples[j + 1].dir[0] + a.dir[1] * samples[j + 1].dir[1] > 0.9998
-            {
-                j += 1;
+            // (The last piece's overlap ends where the walls do.)
+            let mut road = vec![front(m, depth)];
+            road.extend(
+                m.road
+                    .iter()
+                    .filter(|x| x.s > depth + 1e-6 && x.s < far - PIECE_OVERLAP_M),
+            );
+            road.push(lerp(&m.road, (far - PIECE_OVERLAP_M).max(depth + 0.05)));
+            for x in &mut road {
+                x.road_y -= m.floor_drop(x.s);
             }
-            let b = samples[j];
-            let len = (b.p[0] - a.p[0]).hypot(b.p[1] - a.p[1]).max(1e-6);
-            let dir = Vec2::new(
-                ((b.p[0] - a.p[0]) / len) as f32,
-                ((b.p[1] - a.p[1]) / len) as f32,
-            );
-            let centre = Vec3::new(
-                ((a.p[0] + b.p[0]) / 2.0) as f32,
-                ((a.road_y + b.road_y) / 2.0) as f32 + crate::ROAD_SURFACE_LIFT_M,
-                ((a.p[1] + b.p[1]) / 2.0) as f32,
-            );
-            let piece = CutPiece {
-                centre,
-                direction: dir,
-                half_length: (len / 2.0 + 0.1) as f32,
-                half_width: (a.half + CUT_MARGIN_M) as f32,
-                grade: ((b.road_y - a.road_y) / len) as f32,
-            };
-            out.push(piece);
-            i = j;
+            pieces_along(&road, &|_| Some(CutRoof::Sky), &mut out);
         }
     }
     nearest_pieces(out.into_iter(), at)
+}
+
+/// The frame's front, `depth` straight out of the portal's plane, as
+/// [`crate::tunnel_mesh`] builds it.
+fn front(m: &ocw_world::tunnels::mouth::Mouth, depth: f64) -> ocw_world::tunnels::AxisSample {
+    let x = m.road[0];
+    ocw_world::tunnels::AxisSample {
+        s: depth,
+        p: [x.p[0] + x.dir[0] * depth, x.p[1] + x.dir[1] * depth],
+        road_y: lerp(&m.road, depth).road_y,
+        ..x
+    }
+}
+
+/// The point of `samples` at `s` (interpolated).
+fn lerp(samples: &[ocw_world::tunnels::AxisSample], s: f64) -> ocw_world::tunnels::AxisSample {
+    let i = samples
+        .partition_point(|x| x.s < s)
+        .clamp(1, samples.len() - 1);
+    let (a, b) = (samples[i - 1], samples[i]);
+    let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0);
+    let mix = |a: f64, b: f64| a + (b - a) * t;
+    let dir = [mix(a.dir[0], b.dir[0]), mix(a.dir[1], b.dir[1])];
+    let l = dir[0].hypot(dir[1]).max(1e-6);
+    ocw_world::tunnels::AxisSample {
+        s,
+        p: [mix(a.p[0], b.p[0]), mix(a.p[1], b.p[1])],
+        road_y: mix(a.road_y, b.road_y),
+        dir: [dir[0] / l, dir[1] / l],
+        half: a.half.max(b.half),
+        ..a
+    }
+}
+
+/// The straight piece from `a` to `b`, its ends along those samples' own
+/// sides (as the walls stand).
+fn piece(
+    a: &ocw_world::tunnels::AxisSample,
+    b: &ocw_world::tunnels::AxisSample,
+    roof: CutRoof,
+) -> CutPiece {
+    let len = (b.p[0] - a.p[0]).hypot(b.p[1] - a.p[1]).max(1e-6);
+    let direction = [(b.p[0] - a.p[0]) / len, (b.p[1] - a.p[1]) / len];
+    let centre = [(a.p[0] + b.p[0]) / 2.0, (a.p[1] + b.p[1]) / 2.0];
+    let corner = |x: &ocw_world::tunnels::AxisSample, side: f64, out: f64| {
+        let q = x.at(side * (x.half + CUT_MARGIN_M));
+        // (A little longer, so the next piece overlaps.)
+        let d = [
+            q[0] - centre[0] + out * PIECE_OVERLAP_M * direction[0],
+            q[1] - centre[1] + out * PIECE_OVERLAP_M * direction[1],
+        ];
+        Vec2::new(
+            (d[0] * direction[0] + d[1] * direction[1]) as f32,
+            (d[1] * direction[0] - d[0] * direction[1]) as f32,
+        )
+    };
+    let corners = [
+        corner(a, -1.0, -1.0),
+        corner(a, 1.0, -1.0),
+        corner(b, -1.0, 1.0),
+        corner(b, 1.0, 1.0),
+    ];
+    let most = corners.iter().fold(Vec2::ZERO, |m, c| m.max(c.abs()));
+    // Where the road leaves a line at an angle, the piece's corners lie far
+    // along its short middle: the slope between the two would lift the cut
+    // off the floor there. Level then, at the lower end.
+    let turned = [a.dir, b.dir]
+        .iter()
+        .any(|d| d[0] * direction[0] + d[1] * direction[1] < 0.98);
+    let (y, grade) = if turned {
+        (a.road_y.min(b.road_y), 0.0)
+    } else {
+        ((a.road_y + b.road_y) / 2.0, (b.road_y - a.road_y) / len)
+    };
+    CutPiece {
+        centre: Vec3::new(
+            centre[0] as f32,
+            y as f32 + crate::ROAD_SURFACE_LIFT_M - CUT_UNDER_M,
+            centre[1] as f32,
+        ),
+        direction: Vec2::new(direction[0] as f32, direction[1] as f32),
+        half_length: most.x,
+        half_width: most.y,
+        grade: grade as f32,
+        corners,
+        roof,
+    }
+}
+
+/// Pieces along `samples` where `wanted` says how high, straight runs
+/// joined.
+fn pieces_along(
+    samples: &[ocw_world::tunnels::AxisSample],
+    wanted: &dyn Fn(&ocw_world::tunnels::AxisSample) -> Option<CutRoof>,
+    out: &mut Vec<CutPiece>,
+) {
+    let roofs: Vec<Option<CutRoof>> = samples.iter().map(wanted).collect();
+    let step = |i: usize| roofs[i].or(roofs[i + 1]);
+    let mut i = 0;
+    while i + 1 < samples.len() {
+        let Some(roof) = step(i) else {
+            i += 1;
+            continue;
+        };
+        // Extend while straight and wanted.
+        let a = samples[i];
+        // The road between lies on the line: the ground is cut from there up.
+        let level = |to: usize| {
+            let b = samples[to];
+            samples[i..to].iter().all(|x| {
+                let t = (x.s - a.s) / (b.s - a.s).max(1e-9);
+                (a.road_y + (b.road_y - a.road_y) * t - x.road_y).abs() < LEVEL_M
+            })
+        };
+        let mut j = i + 1;
+        while j + 1 < samples.len()
+            && step(j) == Some(roof)
+            && samples[j + 1].s - a.s <= MAX_PIECE_M
+            && a.dir[0] * samples[j + 1].dir[0] + a.dir[1] * samples[j + 1].dir[1] > 0.9998
+            && level(j + 1)
+        {
+            j += 1;
+        }
+        out.push(piece(&a, &samples[j], roof));
+        i = j;
+    }
 }
 
 /// The [`MAX_CUT_PIECES`] of `pieces` nearest to `at` (x, z).
@@ -420,8 +631,8 @@ mod tests {
     /// Regression (the Arcalís portal, 2026-11-28): the mound's slope in
     /// front of a portal reached into the tube's profile where the camera
     /// follows the rider in, and hid the rider for half a second. The
-    /// profile is cut over [`PORTAL_APPROACH_M`] in front of the portal too,
-    /// not further out.
+    /// ground is cut in front of the portal too, open to the sky as far as it
+    /// lies over the road, not further out.
     #[test]
     fn the_mound_in_front_of_a_portal_is_cut_where_the_camera_follows() {
         use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, VertexId};
@@ -465,14 +676,25 @@ mod tests {
                 kind: SectionKind::Bored,
             },
         ];
+        let g = ocw_world::graph::RoadGraph {
+            vertices: vec![[0.0, 0.0], [300.0, 0.0]],
+            edges: vec![e.clone()],
+            boundary_vertices: Default::default(),
+        };
+        let mouths = ocw_world::tunnels::mouth::mouths(&g, &e, &secs, [None; 2], None, &ground);
         let pieces = structure_cut_pieces(
-            std::iter::once((&samples[..], &secs[..])),
+            std::iter::once((&samples[..], &secs[..], &mouths[..])),
             &ground,
             [97.0, 0.0],
         );
         let cut = TunnelCut::new(&pieces);
         // The slope 3 m in front of the portal, 2 m over the road: cut.
         assert!(inside(Vec3::new(97.0, 102.0, 0.0), &cut), "{pieces:?}");
+        // … and nothing of the hill stays hanging over the road there.
+        assert!(inside(Vec3::new(97.0, 112.0, 0.0), &cut), "{pieces:?}");
+        assert!(!inside(Vec3::new(97.0, 102.0, 4.2), &cut), "{pieces:?}");
+        // Over the tube the hill stays.
+        assert!(!inside(Vec3::new(104.0, 107.0, 0.0), &cut), "{pieces:?}");
         // 20 m out on the open road: nothing cut.
         assert!(!inside(Vec3::new(80.0, 101.0, 0.0), &cut));
     }
@@ -491,10 +713,25 @@ mod tests {
             half_length: 1.1,
             half_width: 4.0,
             grade: 0.1,
+            corners: CutPiece::square(1.1, 4.0),
+            roof: CutRoof::Arch,
         };
         let cut = TunnelCut::new(&[piece]);
         assert!(inside(Vec3::new(501.0, 50.1 + 0.2, 0.0), &cut));
         assert!(!inside(Vec3::new(501.0, 50.1 - 0.05, 0.0), &cut));
+        // A slanted front end reaches further on its one side.
+        let mut corners = piece.corners;
+        corners[3].x += 2.0;
+        let bent = TunnelCut::new(&[CutPiece {
+            half_length: 3.1,
+            corners,
+            ..piece
+        }]);
+        for (z, far) in [(3.0, true), (-3.0, false)] {
+            let p = Vec3::new(502.0, 50.6, z);
+            assert!(!inside(p, &cut));
+            assert_eq!(inside(p, &bent), far, "{z}");
+        }
         // Many tunnels: at most MAX_CUT_PIECES, the nearest.
         let low = |_: f64, _: f64| Some(-10.0);
         let all = cut_pieces(&r, &low, &[(0.0, 1000.0)], 500.0);
@@ -522,6 +759,8 @@ mod tests {
             half_length: 1.0,
             half_width: 4.0,
             grade: 0.0,
+            corners: CutPiece::square(1.0, 4.0),
+            roof: CutRoof::Arch,
         };
         app.world_mut().resource_mut::<crate::tunnel::Tunnels>().cut = TunnelCut::new(&[piece]);
         app.update();
