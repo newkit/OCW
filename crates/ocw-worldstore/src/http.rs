@@ -23,8 +23,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::ops::Range;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::stream::{HttpResponse, RangeFetch};
@@ -192,7 +192,14 @@ pub struct HttpConfig {
     /// The back-off after failures (2, 4, 8 … 60 s; the last repeats).
     pub backoff: Vec<Duration>,
     pub max_redirects: u32,
+    /// Set: nobody wants the answers any more ([`STOPPED`]; the desktop's
+    /// cancelled load, spec 3.2.8). No request starts, and a body being
+    /// read ends at its next piece.
+    pub stop: Option<Arc<AtomicBool>>,
 }
+
+/// What a request answers once [`HttpConfig::stop`] is set.
+pub const STOPPED: &str = "stopped";
 
 impl Default for HttpConfig {
     fn default() -> Self {
@@ -204,6 +211,7 @@ impl Default for HttpConfig {
                 .map(Duration::from_secs)
                 .collect(),
             max_redirects: 5,
+            stop: None,
         }
     }
 }
@@ -218,7 +226,29 @@ impl HttpConfig {
             answer_timeout: Duration::from_secs(60),
             backoff: vec![Duration::from_millis(50), Duration::from_millis(100)],
             max_redirects: 5,
+            stop: None,
         }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+    }
+}
+
+/// A body that ends with [`STOPPED`] once `stop` is set.
+struct UntilStopped<R> {
+    body: R,
+    stop: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for UntilStopped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other(STOPPED));
+        }
+        self.body.read(buf)
     }
 }
 
@@ -306,6 +336,9 @@ fn send(
 ) -> Result<Answer, NetError> {
     let mut url = url.to_string();
     for _ in 0..=config.max_redirects {
+        if config.stopped() {
+            return Err(NetError::Refused(STOPPED.into()));
+        }
         config.hosts.check(&url).map_err(NetError::Refused)?;
         // Never a compressed body: a CDN (GitHub Pages) compresses on the
         // fly and then answers a range request with `Content-Range` of
@@ -350,12 +383,19 @@ fn send(
         }
         let etag = header("etag");
         let range_start = header("content-range").and_then(|v| content_range_start(&v));
+        let body = resp.into_body().into_reader();
         return Ok(Answer {
             status,
             etag,
             range_start,
             url,
-            body: Box::new(resp.into_body().into_reader()),
+            body: match &config.stop {
+                Some(stop) => Box::new(UntilStopped {
+                    body,
+                    stop: stop.clone(),
+                }),
+                None => Box::new(body),
+            },
         });
     }
     Err(NetError::Refused(format!("{url}: too many redirects")))
@@ -782,6 +822,31 @@ mod tests {
         assert_eq!(f.mirrored.load(Ordering::Relaxed), 2);
         // Without a mirror nothing changes.
         assert!(!f.damaged("http://127.0.0.1:1/x"));
+    }
+
+    /// Stopped (the rider cancelled the load): no request goes out any
+    /// more, also to no mirror, a body being read ends, and the source does
+    /// not count as offline.
+    #[test]
+    fn a_stopped_source_asks_for_nothing_more() {
+        let srv = RangeServer::memory(files());
+        let stop = Arc::new(AtomicBool::new(false));
+        let cfg = HttpConfig {
+            stop: Some(stop.clone()),
+            ..HttpConfig::fast(HostList::local_only())
+        };
+        let url = format!("{}/w/b.txt", srv.url());
+        let mut open = request(&agent(&cfg), &cfg, &url, None, false, None).unwrap();
+        let f = HttpRangeFetch::new(cfg);
+        f.add_mirror(&format!("{}/w/", srv.url()), &format!("{}/w/", srv.url()));
+        assert_eq!(f.get_blocking(&url, None).unwrap().body, b"hello");
+        let asked = srv.log().len();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(f.get_blocking(&url, None).unwrap_err(), STOPPED);
+        let e = open.body.read_to_end(&mut Vec::new()).unwrap_err();
+        assert_eq!(e.to_string(), STOPPED);
+        assert_eq!(srv.log().len(), asked);
+        assert!(f.online());
     }
 
     #[test]

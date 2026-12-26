@@ -51,6 +51,8 @@ use ocw_worldstore::stream::lean_ride::LeanRide;
 use ocw_worldstore::stream::resident::{Residency, ResidentTiles};
 use ocw_worldstore::stream::schedule::{CORRIDOR_M, STEP_M, corridor_tiles, junction_fan};
 
+use crate::ride::progress;
+
 /// Seconds between residency plans while riding.
 pub const PLAN_INTERVAL_S: f64 = 0.25;
 /// Seconds between two updates of the renderer's package.
@@ -346,6 +348,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
         pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
         http: HttpRangeFetch::new(HttpConfig {
             hosts,
+            stop: progress::stop(),
             ..HttpConfig::default()
         }),
     };
@@ -353,6 +356,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
         far_spacing_m: crate::worlds::far_level_spacing(args, url),
         ..OpenParams::default()
     };
+    progress::step("reading the map's index");
     // A grid version on the files site (spec 4.7.4 S-3e): `…/grid/latest`
     // (pinned for this ride) or `…/grid/<version>/root.json`.
     let o = if ocw_worldstore::stream::grid::is_grid_url(url) {
@@ -362,6 +366,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
             let mut shown = 0usize;
             let o =
                 ocw_worldstore::stream::file::open_grid_http(url, http, params, None, &mut |b| {
+                    progress::blocks(b);
                     if b.done == b.wanted.len() || b.done >= shown + 4 || b.done == 0 {
                         shown = b.done;
                         let line = b.line();
@@ -371,6 +376,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
                 })?;
             info!("Preparing the roads …");
             println!("Preparing the roads …");
+            progress::go_on()?;
             o
         }
     } else {
@@ -434,7 +440,9 @@ pub fn open_lean(
     };
     let reach = ocw_world::grid::feed::KEEP_REACH_M;
     let mut shown = 0usize;
+    progress::step("reading the map's index");
     let mut on_block = |b: &ocw_worldstore::stream::grid::BlockProgress| {
+        progress::blocks(b);
         if b.done == b.wanted.len() || b.done >= shown + 4 || b.done == 0 {
             shown = b.done;
             let line = b.line();
@@ -457,6 +465,7 @@ pub fn open_lean(
             pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
             http: HttpRangeFetch::new(HttpConfig {
                 hosts,
+                stop: progress::stop(),
                 ..HttpConfig::default()
             }),
         };
@@ -475,6 +484,8 @@ pub fn open_lean(
         ocw_worldstore::stream::file::open_grid_lean_at(&g, &opts, params, at, reach, &mut on_block)
             .map_err(|e| e.to_string())?
     };
+    progress::go_on()?;
+    progress::step("preparing the roads");
     let ride = LeanRide::new(
         &lean.blocks.zone.clone(),
         lean.part,
@@ -502,13 +513,15 @@ pub fn open(args: &crate::Args, spec: &str) -> Result<OpenedPackage, String> {
         return open_url(args, spec);
     }
     let opts = crate::worlds::load_options(args)?;
-    let o = ocw_worldstore::stream::file::open_package(
+    progress::step("reading the map's index");
+    let o = ocw_worldstore::stream::file::open_package_with(
         spec,
         &opts,
         OpenParams {
             far_spacing_m: crate::worlds::far_level_spacing(args, spec),
             ..OpenParams::default()
         },
+        &mut progress::blocks,
     )
     .map_err(|e| {
         format!(
@@ -703,6 +716,8 @@ fn wait_first(
         .count();
     let mut left = first.len();
     while left > 0 || orthos_waiting > 0 {
+        progress::tiles(first.len() - left, first.len());
+        progress::go_on()?;
         let (tiles, orthos) = service.take();
         for (k, r) in tiles {
             left = left.saturating_sub(1);
@@ -748,6 +763,7 @@ impl DesktopStream {
             return Ok(());
         };
         for r in set.plan_residency(start, &BTreeSet::new()) {
+            progress::go_on()?;
             let ocw_world::world_set::Residency::Load(i) = r else {
                 continue;
             };
