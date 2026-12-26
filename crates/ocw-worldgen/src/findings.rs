@@ -222,6 +222,16 @@ pub fn classify(key: &str) -> Option<Class> {
         // Lining, frame, floor, walls and ground close at every portal
         // (decision 2026-12-24, `ocw_render::portal_rules`).
         "portal.gap" => safety("I25", "portal_gap", "place", "tunnels (tunnel_mesh)", Fail),
+        // … and nothing of it lies on the road in front of it.
+        "portal.on_road" => safety("I25", "portal_on_road", "m", "tunnels (tunnel_mesh)", Fail),
+        // Another tunnel's tube there: twin tunnels mapped in each other.
+        "portal.tubes" => safety(
+            "I25",
+            "portal_tubes",
+            "place",
+            "tunnels (tunnel_mesh)",
+            Pending("4.8.6 Q2"),
+        ),
         // No wall, railing or pillar on a road surface (decision
         // 2026-12-20, `world-builder walls-check`).
         "walls.on_road" => safety("I25", "wall_on_road", "m", "bridges (bridge_clip)", Fail),
@@ -890,11 +900,13 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 63] = [
+const KEYS: [&str; 65] = [
     "clear.detail",
     "plants.on_road",
     "plants.in_tunnel",
     "portal.gap",
+    "portal.on_road",
+    "portal.tubes",
     "walls.on_road",
     "passage.closed",
     "passage.no_gap",

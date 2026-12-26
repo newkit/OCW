@@ -360,7 +360,9 @@ pub fn structure_cut_pieces<'a>(
                     out.push(piece(&lerp(samples, a), &lerp(samples, b), roof));
                 }
                 if m.road.len() >= 2 {
-                    out.push(piece(&m.road[0], &front(m, depth), roof));
+                    let mut end = front(m, depth);
+                    end.road_y -= m.floor_drop(depth);
+                    out.push(piece(&m.road[0], &end, roof));
                 }
             }
             // The road in front of it, open to the sky.
@@ -376,6 +378,9 @@ pub fn structure_cut_pieces<'a>(
                     .filter(|x| x.s > depth + 1e-6 && x.s < far - PIECE_OVERLAP_M),
             );
             road.push(lerp(&m.road, (far - PIECE_OVERLAP_M).max(depth + 0.05)));
+            for x in &mut road {
+                x.road_y -= m.floor_drop(x.s);
+            }
             pieces_along(&road, &|_| Some(CutRoof::Sky), &mut out);
         }
     }
@@ -443,16 +448,27 @@ fn piece(
         corner(b, 1.0, 1.0),
     ];
     let most = corners.iter().fold(Vec2::ZERO, |m, c| m.max(c.abs()));
+    // Where the road leaves a line at an angle, the piece's corners lie far
+    // along its short middle: the slope between the two would lift the cut
+    // off the floor there. Level then, at the lower end.
+    let turned = [a.dir, b.dir]
+        .iter()
+        .any(|d| d[0] * direction[0] + d[1] * direction[1] < 0.98);
+    let (y, grade) = if turned {
+        (a.road_y.min(b.road_y), 0.0)
+    } else {
+        ((a.road_y + b.road_y) / 2.0, (b.road_y - a.road_y) / len)
+    };
     CutPiece {
         centre: Vec3::new(
             centre[0] as f32,
-            ((a.road_y + b.road_y) / 2.0) as f32 + crate::ROAD_SURFACE_LIFT_M - CUT_UNDER_M,
+            y as f32 + crate::ROAD_SURFACE_LIFT_M - CUT_UNDER_M,
             centre[1] as f32,
         ),
         direction: Vec2::new(direction[0] as f32, direction[1] as f32),
         half_length: most.x,
         half_width: most.y,
-        grade: ((b.road_y - a.road_y) / len) as f32,
+        grade: grade as f32,
         corners,
         roof,
     }

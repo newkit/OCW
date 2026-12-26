@@ -232,6 +232,19 @@ pub fn road_out(
     pts
 }
 
+/// The road in front of a portal counts as bent where it runs at more than
+/// this to the walls' direction (a cosine; 3.6 degrees).
+const STRAIGHT_COS: f64 = 0.998;
+/// The floor under a bend lies this much under the road (m).
+const BEND_DROP_M: f64 = 0.12;
+/// And this much under another way beside it (m), from so far beside that on.
+const OTHER_DROP_M: f64 = 0.03;
+const BESIDE_M: f64 = 1.0;
+/// Another way this much lower is a road of its own level (m).
+const LEVEL_M: f64 = 0.6;
+/// No wall stands closer to another way's edge than this (m).
+const CLEAR_M: f64 = 0.3;
+
 /// The mouth of a roofed stretch: its portal and the road in front of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mouth {
@@ -250,6 +263,30 @@ pub struct Mouth {
     /// So many of them lie on a road; those after it are straight on where
     /// no road goes on.
     pub on_road: usize,
+    /// Other ways beside or over the road in front of the portal (a fork's
+    /// arms, a twin tunnel's road, a road on the hill): points along them
+    /// every [`MOUTH_STEP_M`] with their height and half their width
+    /// ([`find_others`]; empty until then).
+    pub others: Vec<Vec<([f64; 2], f64, f64)>>,
+}
+
+/// The height of the line `pts` where it is nearest to `q`, and how far it
+/// is from there.
+fn nearest_y(pts: impl Iterator<Item = ([f64; 2], f64)>, q: [f64; 2]) -> Option<(f64, f64)> {
+    let mut last = None::<([f64; 2], f64)>;
+    let mut best = None::<(f64, f64)>;
+    for (p, y) in pts {
+        let (a, ya) = last.replace((p, y)).unwrap_or((p, y));
+        let d = [p[0] - a[0], p[1] - a[1]];
+        let t =
+            ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9);
+        let t = t.clamp(0.0, 1.0);
+        let off = (a[0] + d[0] * t - q[0]).hypot(a[1] + d[1] * t - q[1]);
+        if best.is_none_or(|b| off < b.1) {
+            best = Some((ya + (y - ya) * t, off));
+        }
+    }
+    best
 }
 
 /// Whether the ground lies over the road's surface somewhere between the
@@ -315,6 +352,86 @@ impl Mouth {
             }
         }
         last
+    }
+
+    /// How much lower than the road the floor beside and under it lies `s`
+    /// metres in front of the portal, and the terrain's cut with it (m):
+    /// where the road bends, floor and road surface do not run along the
+    /// same lines (the floor would come up through the road), and on a slope
+    /// the road's surface lies lower beside its middle than the walls'
+    /// lines say; and as low as another way beside it (a fork's arm, a twin
+    /// tunnel's road) where the floor reaches over that.
+    /// This is the lowest place across; [`Self::floor_drop_at`] a single one.
+    pub fn floor_drop(&self, s: f64) -> f64 {
+        let on = &self.road[..self.on_road.min(self.road.len())];
+        let bent = self.bent(s);
+        let drop = if bent { BEND_DROP_M } else { 0.0 };
+        if !bent && self.others.is_empty() {
+            return drop;
+        }
+        let i = on.partition_point(|x| x.s < s);
+        let Some((a, b)) = on.get(i.saturating_sub(1)).zip(on.get(i).or(on.last())) else {
+            return drop;
+        };
+        let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0);
+        let y = a.road_y + (b.road_y - a.road_y) * t;
+        (-4..=4)
+            .map(|k| {
+                let l = f64::from(k) / 4.0 * a.half;
+                let (p, q) = (a.at(l), b.at(l));
+                let q = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+                self.floor_drop_at(s, q, y)
+            })
+            .fold(drop, f64::max)
+    }
+
+    /// Whether the road bends within a step of `s`.
+    fn bent(&self, s: f64) -> bool {
+        self.road[..self.on_road.min(self.road.len())]
+            .windows(2)
+            .filter(|w| w[0].s < s + MOUTH_STEP_M && w[1].s > s - MOUTH_STEP_M)
+            .any(|w| {
+                let d = [w[1].p[0] - w[0].p[0], w[1].p[1] - w[0].p[1]];
+                let l = d[0].hypot(d[1]).max(1e-9);
+                w.iter()
+                    .any(|x| (d[0] * x.dir[0] + d[1] * x.dir[1]) / l < STRAIGHT_COS)
+            })
+    }
+
+    /// How much lower than the road's middle (its height `y`, `s` metres in
+    /// front of the portal) the floor lies at `q` between the walls there.
+    pub fn floor_drop_at(&self, s: f64, q: [f64; 2], y: f64) -> f64 {
+        let mut drop = 0.0f64;
+        if self.bent(s) {
+            let near = self.road[..self.on_road.min(self.road.len())]
+                .iter()
+                .filter(|x| (x.s - s).abs() <= x.half + MOUTH_STEP_M)
+                .map(|x| (x.p, x.road_y));
+            let there = nearest_y(near, q).map_or(y, |n| n.0.min(y));
+            drop = y - there + BEND_DROP_M;
+        }
+        for o in &self.others {
+            if let Some((there, off)) = nearest_y(o.iter().map(|x| (x.0, x.1)), q)
+                && off <= o[0].2 + BESIDE_M
+                && (0.0..LEVEL_M).contains(&(y - there))
+            {
+                drop = drop.max(y - there + OTHER_DROP_M);
+            }
+        }
+        drop
+    }
+
+    /// How high something may stand at `q` over the road's height `y` (m):
+    /// just under the surface of another way there or right beside it (one
+    /// well below is under the ground); infinite where there is none.
+    pub fn top_limit(&self, q: [f64; 2], y: f64) -> f64 {
+        self.others
+            .iter()
+            .filter_map(|o| {
+                let (there, off) = nearest_y(o.iter().map(|x| (x.0, x.1)), q)?;
+                (off <= o[0].2 + CLEAR_M && there > y - 1.5).then_some(there - y - 0.05)
+            })
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// The length the ground is cut and held back by walls (m): as far as
@@ -511,8 +628,138 @@ pub fn mouths(
                 beyond,
                 road,
                 on_road,
+                others: Vec::new(),
             });
         }
     }
     out
+}
+
+/// Fills in [`Mouth::others`] of tunnel edge `tunnel`'s `mouths`; `next` as
+/// they were found with. One pass over the graph.
+pub fn find_others(g: &RoadGraph, tunnel: u32, next: [Option<Next>; 2], mouths: &mut [Mouth]) {
+    // As far as anything of the portal reaches beside its road.
+    const REACH_M: f64 = 2.0;
+    let boxes: Vec<_> = mouths
+        .iter()
+        .map(|m| {
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for x in &m.road {
+                for j in 0..2 {
+                    lo[j] = lo[j].min(x.p[j] - x.half - REACH_M);
+                    hi[j] = hi[j].max(x.p[j] + x.half + REACH_M);
+                }
+            }
+            (lo, hi)
+        })
+        .collect();
+    for (i, o) in g.edges.iter().enumerate() {
+        let i = i as u32;
+        if i == tunnel || o.profile.is_empty() {
+            continue;
+        }
+        let r = o.width_m / 2.0;
+        let mut pts = None;
+        for (m, (lo, hi)) in mouths.iter_mut().zip(&boxes) {
+            let end = usize::from(m.out > 0.0);
+            let own = next[end].is_some_and(|n| n.chain().any(|c| c.0 == i));
+            let near = |w: &[[f64; 2]]| {
+                (0..2).all(|j| w[0][j].min(w[1][j]) - r < hi[j] && w[0][j].max(w[1][j]) + r > lo[j])
+            };
+            if own || !o.points.windows(2).any(near) {
+                continue;
+            }
+            let pts = pts.get_or_insert_with(|| road_out(g, o, &[], 0.0, 1.0, o.length_m()));
+            let near = |q: &RoadPoint| {
+                m.road
+                    .iter()
+                    .any(|x| (x.p[0] - q.p[0]).hypot(x.p[1] - q.p[1]) < x.half + r + REACH_M)
+            };
+            let (Some(from), Some(to)) = (pts.iter().position(near), pts.iter().rposition(near))
+            else {
+                continue;
+            };
+            let part = &pts[from.saturating_sub(1)..(to + 2).min(pts.len())];
+            m.others.push(part.iter().map(|x| (x.p, x.y, r)).collect());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixture::{LEVEL, Shape, TO, TUNNEL, world};
+    use super::*;
+    use crate::graph::{RoadClass, VertexId};
+
+    /// The mouths of the made-up tunnel in graph `g`, sorted by `s`.
+    fn of(g: &RoadGraph, pkg: &crate::package::WorldPackage) -> Vec<Mouth> {
+        let i = TUNNEL as u32;
+        let stored = pkg.look.tunnels.as_ref();
+        let e = &g.edges[TUNNEL];
+        let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+        let next = goes_on(g, &[i])[&i];
+        let sections = &stored.unwrap().edges[&e.id.0];
+        let mut m = mouths(g, e, sections, next, stored, &ground);
+        find_others(g, i, next, &mut m);
+        m
+    }
+
+    /// Two tunnels side by side (Andorra, 2026-12-25): the floor of the higher one lay 9 cm over the
+    /// other's lane.
+    #[test]
+    fn floor_and_walls_keep_off_another_way_beside_the_portal() {
+        let pkg = world(&Shape::default());
+        let mut g = (**pkg.graph.as_ref().unwrap()).clone();
+        let before = of(&g, &pkg);
+        let out = before.iter().find(|m| m.out > 0.0).unwrap();
+        assert!(out.others.is_empty());
+        assert_eq!(out.floor_drop(2.0), 0.0);
+        // The other arm, 13 cm lower, 6.6 m beside it, back into the hill.
+        let mut e = g.edges[TUNNEL].clone();
+        e.id.0 = 99;
+        e.class = RoadClass::Secondary;
+        let end = e.to;
+        e.from = end;
+        e.to = VertexId(0);
+        e.points = vec![[TO + 20.0, 500.0], [TO + 18.0, 506.6], [TO - 60.0, 506.6]];
+        for (k, y) in e.profile.iter_mut().enumerate() {
+            *y = if k == 0 { LEVEL } else { LEVEL - 0.13 };
+        }
+        g.edges.push(e);
+        let after = of(&g, &pkg);
+        let out = after.iter().find(|m| m.out > 0.0).unwrap();
+        assert_eq!(out.others.len(), 1);
+        // No wall higher than its lane, any height on the other side.
+        assert!(out.top_limit([TO + 4.0, 505.0], LEVEL) < 0.0);
+        assert!(out.top_limit([TO + 4.0, 495.0], LEVEL).is_infinite());
+        let d = out.floor_drop(2.0);
+        assert!((d - 0.16).abs() < 0.02, "{d}");
+        // The other portal has nothing beside it.
+        let back = after.iter().find(|m| m.out < 0.0).unwrap();
+        assert!(back.others.is_empty());
+    }
+
+    /// A road that climbs and turns off right at the portal: the floor lies
+    /// under it everywhere between the walls.
+    #[test]
+    fn the_floor_lies_under_a_climbing_corner() {
+        let s = Shape {
+            joined: true,
+            turn: 80.0,
+            grade: 0.12,
+            ..Shape::default()
+        };
+        let pkg = world(&s);
+        for m in of(pkg.graph.as_ref().unwrap(), &pkg) {
+            for x in m.road[..m.on_road].iter().take(8) {
+                for l in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    let q = x.at(l * x.half);
+                    let line = m.road[..m.on_road].iter().map(|x| (x.p, x.road_y));
+                    let (y, off) = nearest_y(line, q).unwrap();
+                    let floor = x.road_y - m.floor_drop(x.s);
+                    assert!(off > x.half || floor < y - 0.1, "{} {l}: {floor} {y}", x.s);
+                }
+            }
+        }
+    }
 }

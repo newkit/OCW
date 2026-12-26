@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::prelude::*;
 use ocw_world::package::{TileKey, WorldPackage};
-use ocw_world::tunnels::AxisSample;
 use ocw_world::tunnels::mouth::{Mouth, Next, roofed};
 use ocw_world::tunnels::space::{Roof, Volume};
+use ocw_world::tunnels::{AxisSample, FRAME_M};
 
 use crate::road_rules::{RuleFinding, RuleReport, Who};
 use crate::tunnel::PackageTunnel;
@@ -25,6 +25,15 @@ use crate::tunnel_cut::{TunnelCut, inside, structure_cut_pieces};
 
 /// The key of a gap at a portal; `value` is the share of the rays (%).
 pub const GAP: &str = "portal.gap";
+/// … and what a portal draws over the road in front of it.
+pub const ON_ROAD: &str = "portal.on_road";
+/// Another tunnel's tube standing on the road in front of a portal (twin
+/// tunnels in each other as mapped; listed, spec 4.8.6 Q2).
+pub const TUBES: &str = "portal.tubes";
+/// Looked for this high over and deep under the road (m), up to this far
+/// beside its edge's inside.
+const LAYER_M: f32 = 0.5;
+const EDGE_IN_M: f64 = 0.15;
 /// The eyes stand so far in front of the portal's plane (negative: in the
 /// tunnel; m) …
 const EYES_M: [f64; 11] = [-8.0, -5.0, -3.0, -1.5, -0.5, 0.3, 1.0, 2.0, 4.0, 7.0, 11.0];
@@ -242,6 +251,74 @@ impl Scene<'_> {
     }
 }
 
+/// Where the floor or the walls a portal draws (`structure`) lie over the
+/// road's surface (`road`) in front of mouth `m`: how many of the places
+/// looked at, and the worst with its height (m) and whose it is.
+fn over_the_road(
+    m: &Mouth,
+    width: f64,
+    structure: &[(u32, Vec<[Vec3; 3]>)],
+    road: &[[Vec3; 3]],
+) -> (usize, Option<(Vec3, f32, u32)>) {
+    let top = |o: Vec3, tris: &[[Vec3; 3]]| {
+        tris.iter()
+            .filter_map(|t| hit_tri(o, Vec3::NEG_Y, t))
+            .filter(|h| *h < 2.0 * LAYER_M)
+            .min_by(f32::total_cmp)
+            .map(|h| o.y - h)
+    };
+    let half = (width / 2.0 - EDGE_IN_M).max(0.1);
+    let (mut n, mut worst) = (0, None::<(Vec3, f32, u32)>);
+    let on = &m.road[..m.on_road.min(m.road.len())];
+    for w in on.windows(2).filter(|w| w[0].s <= m.approach_m()) {
+        for k in 0..4 {
+            let t = (f64::from(k) + 0.5) / 4.0;
+            let mix = |i: usize| w[0].p[i] + (w[1].p[i] - w[0].p[i]) * t;
+            let y = (w[0].road_y + (w[1].road_y - w[0].road_y) * t) as f32;
+            for l in -4..=4 {
+                let l = f64::from(l) / 4.0 * half;
+                let side = [-w[0].dir[1] * l, w[0].dir[0] * l];
+                let o = Vec3::new(
+                    (mix(0) + side[0]) as f32,
+                    y + LAYER_M,
+                    (mix(1) + side[1]) as f32,
+                );
+                // (Where a road turns off right at the portal, its inner
+                // side passes behind the frame.)
+                if along(m, o) < 0.05 {
+                    continue;
+                }
+                let highest = structure
+                    .iter()
+                    .filter_map(|(i, t)| Some((top(o, t)?, *i)))
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                if let (Some((s, i)), Some(r)) = (highest, top(o, road))
+                    && s > r + 0.003
+                {
+                    n += 1;
+                    if worst.is_none_or(|x| s - r > x.1) {
+                        worst = Some((Vec3::new(o.x, s, o.z), s - r, i));
+                    }
+                }
+            }
+        }
+    }
+    (n, worst)
+}
+
+/// Whether triangle `v` of a tunnel belongs to what stands in front of one
+/// of its `mouths` (floor, walls), not to its tube.
+fn in_front(mouths: &[Mouth], v: &[Vec3; 3]) -> bool {
+    let c = (v[0] + v[1] + v[2]) / 3.0;
+    mouths.iter().any(|m| {
+        let Some(x) = m.road.first() else {
+            return false;
+        };
+        let off = (f64::from(c.x) - x.p[0]).hypot(f64::from(c.z) - x.p[1]);
+        along(m, c) > FRAME_M && off < m.approach_m() + x.half + 2.0
+    })
+}
+
 /// How far `p` lies in front of `m`'s plane (m).
 fn along(m: &Mouth, p: Vec3) -> f64 {
     m.road.first().map_or(0.0, |x| {
@@ -394,16 +471,35 @@ pub fn measure_portals(
             let mid = Vec2::new(at[0] as f32, at[1] as f32);
             let r = NEAR_M as f32;
             let mut tris: Vec<[Vec3; 3]> = Vec::new();
-            for (_, (t, _)) in &near {
+            // What stands in front of the portals, and other tunnels' tubes.
+            let mut structure: Vec<(u32, Vec<[Vec3; 3]>)> = Vec::new();
+            let mut tubes = structure.clone();
+            for (j, (t, _)) in &near {
                 let m = t.meshes(0);
                 for part in [&m.tube, &m.lit] {
+                    let from = tris.len();
                     tris.extend(part.indices.as_chunks::<3>().0.iter().filter_map(|x| {
                         let v = x.map(|i| Vec3::from(part.positions[i as usize]));
                         v.iter().any(|v| v.xz().distance(mid) < r).then_some(v)
                     }));
+                    if std::ptr::eq(part, &m.tube) {
+                        let (front, tube) = tris[from..]
+                            .iter()
+                            .copied()
+                            .partition(|v| **j == i || in_front(&t.mouths, v));
+                        structure.push((**j, front));
+                        tubes.push((**j, tube));
+                    }
                 }
             }
-            c.near.tris_in(mid - r, mid + r, |t| tris.push(t.v));
+            let mut surface: Vec<[Vec3; 3]> = Vec::new();
+            c.near.tris_in(mid - r, mid + r, |t| {
+                tris.push(t.v);
+                if t.kind == crate::road_mesh::Kind::Surface as u8 {
+                    surface.push(t.v);
+                }
+            });
+            let own = tris.len();
             for k in around(c.key) {
                 tris.extend(
                     roads
@@ -412,6 +508,31 @@ pub fn measure_portals(
                         .flatten()
                         .filter(|v| v.iter().any(|v| v.xz().distance(mid) < r)),
                 );
+            }
+            surface.extend(&tris[own..]);
+            let e = &g.edges[i as usize];
+            for (key, parts) in [(ON_ROAD, &structure), (TUBES, &tubes)] {
+                let (n, Some((p, by, whose))) = over_the_road(m, t.width, parts, &surface) else {
+                    continue;
+                };
+                let other = (whose != i).then(|| g.edges[whose as usize].osm_way);
+                out.push(RuleFinding {
+                    key,
+                    at: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
+                    value: by,
+                    samples: n,
+                    tile: c.key,
+                    who: Who::Edge(i),
+                    other: other.map(|_| Who::Edge(whose)),
+                    note: format!(
+                        "the portal at {:.1} m of way {}: {}{} up to {:.1} cm over the road in front of it ({n} places)",
+                        m.s,
+                        e.osm_way,
+                        if key == TUBES { "the tube" } else { "floor or walls" },
+                        other.map_or(String::new(), |o| format!(" of way {o}")),
+                        100.0 * by,
+                    ),
+                });
             }
             let pieces = structure_cut_pieces(
                 near.iter()

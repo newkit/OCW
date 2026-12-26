@@ -393,7 +393,8 @@ impl PackageTunnel {
         // As the world builder decided them (section TUNL), else from the
         // terrain.
         let sections = tn::TunnelSections::sections_of(stored, e, &samples);
-        let mouths = tn::mouth::mouths(g, e, &sections, next, stored, &ground);
+        let mut mouths = tn::mouth::mouths(g, e, &sections, next, stored, &ground);
+        tn::mouth::find_others(g, i, next, &mut mouths);
         let joins = [0, 1].map(|end| {
             let n = next[end]?;
             let o = &g.edges[n.edge as usize];
@@ -433,6 +434,10 @@ impl PackageTunnel {
         {
             x.p = f.apply(x.p);
             x.dir = f.turn(x.dir);
+        }
+        let others = self.mouths.iter_mut().flat_map(|m| m.others.iter_mut());
+        for x in others.flatten() {
+            x.0 = f.apply(x.0);
         }
         self.joins = self.joins.map(|d| d.map(|d| f.turn(d)));
         self

@@ -118,7 +118,8 @@ pub fn world(s: &Shape) -> WorldPackage {
         behind[0],
     ];
     let (end, start) = if s.dead_end { (4, 5) } else { (1, 2) };
-    let (shape, first) = (*s, before[0][0]);
+    // (The road's heights go by its length, also where it turns off.)
+    let (shape, first) = (*s, a - 80.0);
     let road = |from: u32, to: u32, points: Vec<[f64; 2]>, x0: f64| Road {
         from,
         to,
@@ -200,6 +201,7 @@ pub fn shapes() -> Vec<(&'static str, Shape)> {
                 joined: true,
                 skew: 0.7,
                 radius: 40.0,
+                grade: 0.08,
                 ..d
             },
         ),
@@ -218,6 +220,26 @@ pub fn shapes() -> Vec<(&'static str, Shape)> {
                 turn: 80.0,
                 width_m: 3.0,
                 before_m: 3.0,
+                ..d
+            },
+        ),
+        (
+            "turning off at the portal, climbing",
+            Shape {
+                joined: true,
+                turn: 35.0,
+                grade: 0.08,
+                ..d
+            },
+        ),
+        (
+            "a corner at the portal, climbing",
+            Shape {
+                joined: true,
+                turn: 80.0,
+                width_m: 3.0,
+                before_m: 3.0,
+                grade: 0.06,
                 ..d
             },
         ),

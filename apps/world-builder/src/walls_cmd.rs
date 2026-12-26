@@ -59,7 +59,7 @@ use std::path::Path;
 use crate::clear_cmd::Clear;
 use ocw_render::junction_mesh::PackageJunctions;
 use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
-use ocw_render::portal_rules::measure_portals;
+use ocw_render::portal_rules::{self, GAP, ON_ROAD, measure_portals};
 use ocw_render::road_rules::{RuleFinding, RuleReport, Who, measure_concrete, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
@@ -255,8 +255,17 @@ impl Walls {
         !self.structures.is_empty()
             || self.unexplained() > 0
             || self.passages_of(CLOSED) > 0
-            || !self.portals.findings.is_empty()
+            || self.portals_of(GAP) + self.portals_of(ON_ROAD) > 0
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
+    }
+
+    /// The tunnels' portals under `key`.
+    fn portals_of(&self, key: &str) -> usize {
+        self.portals
+            .findings
+            .iter()
+            .filter(|f| f.key == key)
+            .count()
     }
 
     /// The passages' findings of a kind.
@@ -488,9 +497,11 @@ fn passages_line(w: &Walls) -> String {
 /// The line of the tunnels' portals.
 fn portals_line(w: &Walls) -> String {
     format!(
-        "tunnel portals: {} with a gap of {}",
-        w.portals.findings.len(),
-        w.portal_count
+        "tunnel portals: {} with a gap, {} with something over the road, of {}; {} with another tunnel's tube in the road (listed)",
+        w.portals_of(GAP),
+        w.portals_of(ON_ROAD),
+        w.portal_count,
+        w.portals_of(portal_rules::TUBES)
     )
 }
 
@@ -753,10 +764,10 @@ fn obstructed(world: &Path, clear: &Clear) -> ! {
 
 fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
-        "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap or a floor over the road, {} wall(s) on a road – every way under a road stays open, and no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
         world.display(),
         w.passages_of(CLOSED),
-        w.portals.findings.len(),
+        w.portals_of(GAP) + w.portals_of(ON_ROAD),
         w.structures.len()
             + if strict {
                 w.dress.findings.len() + w.concrete.findings.len()
