@@ -581,12 +581,15 @@ class Tester:
                 pg.set_viewport_size({"width": w, "height": h})
                 pg.add_init_script("window.__stay = ['World base: 12.4 of 38.0 MB', 'Tiles around the start: 3 of 9'];")
                 pg.goto(self.root + "?world=liechtenstein&free=1")
-                fits = """() => { const s = document.getElementById("ocw-status"), top = s.children[0].getBoundingClientRect().top;
+                fits = """() => { const tip = document.getElementById("ocw-screen-tip");
+                  tip.hidden = false;  // as on a first ride
+                  if (!tip.textContent) tip.textContent = "Full screen: Share → Add to Home Screen";
+                  const s = document.getElementById("ocw-status"), top = s.children[0].getBoundingClientRect().top;
                   const spin = parseFloat(getComputedStyle(s, "::before").height) + parseFloat(getComputedStyle(s).rowGap);
                   // The column's box: in the middle, as wide as its widest line.
                   const c = s.getBoundingClientRect(), half = c.height / 2 - (top - spin);
                   const wide = Math.max(parseFloat(getComputedStyle(s, "::after").width), ...[...s.children].map((x) => x.offsetWidth)) / 2;
-                  const on = ["ocw-preview-bar", "ocw-devices-show", "ocw-sound-hint", "ocw-gpu-note"].filter((id) => {
+                  const on = ["ocw-preview-bar", "ocw-devices-show", "ocw-sound-hint", "ocw-gpu-note", "ocw-screen-tip"].filter((id) => {
                     const e = document.getElementById(id), r = e.getBoundingClientRect();
                     return !e.hidden && getComputedStyle(e).visibility === "visible" && r.width > 0
                       && r.bottom > c.height / 2 - half && r.top < c.height / 2 + half

@@ -196,6 +196,8 @@
     #ocw-status.loading[data-light]::after { content: attr(data-light); color: #8a93a3; max-width: 30em;
       font: 13px/1.4 system-ui, sans-serif; text-align: center; white-space: normal; }
     #ocw-status.loading[data-closed]::after { color: #ebcb8b; font-size: 14px; }
+    /* The full-screen tip waits for the ride: it lay on the spinner. */
+    #ocw-status.loading:not([hidden]) ~ #ocw-screen-tip { visibility: hidden; }
     /* A phone held sideways: everything still fits. */
     @media (max-height: 360px) {
       #ocw-status.loading { gap: 7px; }
