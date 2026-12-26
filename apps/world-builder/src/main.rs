@@ -3819,7 +3819,7 @@ fn drawn_near_tunnels(pkg: &ocw_world::WorldPackage) -> Vec<[f64; 3]> {
     if near.is_empty() {
         return Vec::new();
     }
-    ocw_render::road_rules::drawn::points(pkg, &|p| near.contains(&cell(p[0], p[2])))
+    ocw_render::road_rules::drawn::touched(pkg, &|p| near.contains(&cell(p[0], p[2])))
 }
 
 /// What a piece takes from its region's roads file besides the graph

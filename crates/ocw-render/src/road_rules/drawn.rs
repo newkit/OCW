@@ -5,7 +5,7 @@
 //! package's strips alone, whose straight pieces leave the corners and the
 //! squares out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ocw_world::WorldPackage;
 use ocw_world::graph::{Edge, VertexId};
@@ -21,6 +21,24 @@ use crate::junction_mesh::PackageJunctions;
 /// roads inside tunnels ([`Roofed`]).
 pub fn points(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> Vec<[f64; 3]> {
     let l = in_and_out(pkg, &|p, roof| roof.is_none() && want(p));
+    l.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Of the [`points`] one in each triangle of the terrain a tile's
+/// carriageways lie over: which ground is under a road (all of them were 53
+/// million on Tenerife, 2026-12-26: 5 GB).
+pub fn touched(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> Vec<[f64; 3]> {
+    let sp = pkg.spacing_m();
+    let l = swept(pkg, &|_, _| {
+        let mut had = HashSet::new();
+        Box::new(move |p, roof| {
+            let (x, z) = (p[0] / sp, p[2] / sp);
+            let (fx, fz) = (x - x.floor(), z - z.floor());
+            // (Whichever way a cell is split in two.)
+            let at = (x.floor() as i64, z.floor() as i64, fx > fz, fx + fz > 1.0);
+            roof.is_none() && !had.contains(&at) && want(p) && had.insert(at)
+        })
+    });
     l.into_iter().map(|(p, _)| p).collect()
 }
 
@@ -66,7 +84,7 @@ pub fn buried(pkg: &WorldPackage, under_m: f64, roofed: bool) -> Vec<[f64; 3]> {
 }
 
 /// What of a tile's points is taken (a point with the roof over it).
-type Wanted<'a> = Box<dyn FnMut([f64; 3], Option<SectionKind>) -> bool + 'a>;
+pub(super) type Wanted<'a> = Box<dyn FnMut([f64; 3], Option<SectionKind>) -> bool + 'a>;
 
 /// The points `want` takes, the roads inside tunnels too: each with the
 /// roof over it, if it has one.
@@ -77,12 +95,25 @@ pub fn in_and_out(
     swept(pkg, &|_, _| Box::new(want))
 }
 
+/// So many tiles are swept with one set of junctions. The set keeps all it
+/// has worked out, 3 MB a tile: 8 GB for the whole of Tenerife, which its
+/// build did not have (2026-12-26).
+const BATCH_TILES: usize = 384;
+
 /// The points each tile's `wanted` takes.
 fn swept<'a>(
     pkg: &'a WorldPackage,
     wanted: &(dyn Fn(TileKey, Option<&PackageJunctions>) -> Wanted<'a> + Sync),
 ) -> Vec<([f64; 3], Option<SectionKind>)> {
-    let pj = PackageJunctions::new(pkg);
+    swept_by(pkg, BATCH_TILES, wanted)
+}
+
+/// [`swept`], `batch` tiles at a time.
+pub(super) fn swept_by<'a>(
+    pkg: &'a WorldPackage,
+    batch: usize,
+    wanted: &(dyn Fn(TileKey, Option<&PackageJunctions>) -> Wanted<'a> + Sync),
+) -> Vec<([f64; 3], Option<SectionKind>)> {
     let roofed = Roofed::new(pkg);
     // The tunnels' roads by their tile (no strips: their tubes draw them).
     let size = f64::from(pkg.tile_size_m);
@@ -95,30 +126,35 @@ fn swept<'a>(
     }
     let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let per = on_cores(&keys, workers, |k| {
-        let t = tile_roads(pkg, pj.as_ref(), *k);
-        let mut want = wanted(*k, pj.as_ref());
-        let mut out = Vec::new();
-        let bare = match (&pkg.graph, tunnels.get(k)) {
-            (Some(g), Some(l)) => super::clear::tunnel_roads(g, l),
-            _ => Default::default(),
-        };
-        for tri in t.index.of_kind(Kind::Surface).chain(&bare.tris) {
-            tri_samples(&tri.v, |q, y| {
-                let p = [
-                    f64::from(q.x),
-                    f64::from(y - crate::ROAD_SURFACE_LIFT_M),
-                    f64::from(q.y),
-                ];
-                let roof = roofed.holds(p);
-                if want(p, roof) {
-                    out.push((p, roof));
-                }
-            });
-        }
-        out
-    });
-    per.into_iter().flatten().collect()
+    let mut all = Vec::new();
+    for keys in keys.chunks(batch.max(1)) {
+        let pj = PackageJunctions::new(pkg);
+        let per = on_cores(keys, workers, |k| {
+            let t = tile_roads(pkg, pj.as_ref(), *k);
+            let mut want = wanted(*k, pj.as_ref());
+            let mut out = Vec::new();
+            let bare = match (&pkg.graph, tunnels.get(k)) {
+                (Some(g), Some(l)) => super::clear::tunnel_roads(g, l),
+                _ => Default::default(),
+            };
+            for tri in t.index.of_kind(Kind::Surface).chain(&bare.tris) {
+                tri_samples(&tri.v, |q, y| {
+                    let p = [
+                        f64::from(q.x),
+                        f64::from(y - crate::ROAD_SURFACE_LIFT_M),
+                        f64::from(q.y),
+                    ];
+                    let roof = roofed.holds(p);
+                    if want(p, roof) {
+                        out.push((p, roof));
+                    }
+                });
+            }
+            out
+        });
+        all.extend(per.into_iter().flatten());
+    }
+    all
 }
 
 /// The tunnels' roads where they have a roof (all of a tunnel before the

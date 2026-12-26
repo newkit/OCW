@@ -585,3 +585,52 @@ fn the_road_before_a_portal_is_open_up_to_it() {
     let joint = roofs(true, -8.0);
     assert!(!joint.is_empty() && joint.iter().all(|r| *r == bored));
 }
+
+/// Tenerife's build ran out of its memory on two things here (2026-12-26):
+/// one set of junctions for all tiles keeps 8 GB, and every point near a
+/// tunnel was taken to know the ground under the roads, 53 million.
+#[test]
+fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
+    use crate::road_rules::drawn;
+    use std::collections::BTreeSet;
+    let mut pkg = world(&Shape::default());
+    let tile = pkg.tiles[&KEY].clone();
+    for (dx, dz) in [(1, 0), (0, 1)] {
+        let key = TileKey {
+            x: KEY.x + dx,
+            z: KEY.z + dz,
+        };
+        let mut t = tile.clone();
+        t.roads.clear();
+        pkg.tiles.insert(key, t);
+    }
+    let sets = std::sync::Mutex::new(BTreeSet::new());
+    let swept = |batch: usize| {
+        sets.lock().expect("sets").clear();
+        let l = drawn::swept_by(&pkg, batch, &|key, pj| {
+            assert!(pj.is_some());
+            sets.lock().expect("sets").insert((key.x, key.z));
+            Box::new(|_, _| true)
+        });
+        assert_eq!(sets.lock().expect("sets").len(), 3);
+        l
+    };
+    let whole = swept(usize::MAX);
+    assert!(whole.len() > 1000 && swept(1) == whole && swept(2) == whole);
+
+    let sp = pkg.spacing_m();
+    let triangles = |l: &[[f64; 3]]| -> BTreeSet<(i64, i64, bool)> {
+        let at = |p: &[f64; 3]| {
+            let (x, z) = (p[0] / sp, p[2] / sp);
+            let half = x - x.floor() + z - z.floor() > 1.0;
+            (x.floor() as i64, z.floor() as i64, half)
+        };
+        l.iter().map(at).collect()
+    };
+    let (all, few) = (
+        drawn::points(&pkg, &|_| true),
+        drawn::touched(&pkg, &|_| true),
+    );
+    assert_eq!(triangles(&all), triangles(&few));
+    assert!(few.len() * 20 < all.len(), "{} of {}", few.len(), all.len());
+}
