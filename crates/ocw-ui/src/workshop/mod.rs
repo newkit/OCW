@@ -1695,8 +1695,9 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
 /// (without a second fly-in); the garage's active bike on the stand when it
 /// changed by other means than the scene's own swap (`bikes.select`, the
 /// account's garage); the bike chosen on the Riders page. So the bike on
-/// the stand is the one a ride takes ([`close_for_ride`]).
-pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>) {
+/// the stand is the one a ride takes ([`close_for_ride`]). `fly`: with the
+/// fly-in (not back from a ride).
+pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>, fly: bool) {
     let (name, profile) = rider(world);
     let open = world.resource::<WorkshopState>().scene.is_some();
     let same = seen.as_ref().filter(|o| o.name == name);
@@ -1706,7 +1707,7 @@ pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>) {
             info!(rider = %name, "start room: another rider");
             world.resource_mut::<WorkshopState>().scene = None;
         }
-        if let Err(e) = open_scene(world, !other) {
+        if let Err(e) = open_scene(world, fly && !other) {
             warn!("start room: {e}");
         }
     } else if let Some(o) = same {

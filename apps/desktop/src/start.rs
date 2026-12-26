@@ -401,6 +401,8 @@ mod tests {
                 let p = e.path();
                 if p.is_dir() {
                     walk(&p, seen);
+                } else if p.ends_with("scripts/start-room-shots.sh") {
+                    // The room's own pictures.
                 } else if let Ok(text) = std::fs::read_to_string(&p) {
                     *seen += 1;
                     assert!(!text.contains("--start-room"), "{}", p.display());

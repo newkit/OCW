@@ -61,6 +61,7 @@ pub struct RideMeta {
     pub folder: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct RideRecorder {
     route_name: String,
     start_unix_s: Option<i64>,

@@ -164,6 +164,16 @@ impl AudioFeed {
     /// The messages for this frame (changes only; cues stamped now).
     pub fn frame(&mut self, f: &FeedFrame) -> Vec<MixerMsg> {
         let mut out = Vec::new();
+        if f.view.is_none() {
+            // Out of a ride (the start room, spec 3.2.8): the next one's
+            // cues are counted from the start.
+            self.heard_strikes.clear();
+            self.watch = CueWatch {
+                menu: std::mem::take(&mut self.watch.menu),
+                workout: f.workout_laps.and(self.watch.workout),
+                ..Default::default()
+            };
+        }
         let ride = ride_params_of(f.client);
         if ride != self.ride {
             out.push(MixerMsg::Ride(ride));
@@ -386,7 +396,14 @@ impl AudioFeed {
     /// per kilometre after the flash; in game time, so frame captures keep
     /// it).
     fn weather(&mut self, f: &FeedFrame, out: &mut Vec<MixerMsg>) {
-        let Some(view) = f.view else { return };
+        let Some(view) = f.view else {
+            // The ride ended: its rain and wind too.
+            if self.weather != WeatherParams::default() {
+                self.weather = WeatherParams::default();
+                out.push(MixerMsg::Weather(self.weather));
+            }
+            return;
+        };
         let params = view.weather.as_ref().map_or_else(Default::default, |w| {
             let speed = view.local().map_or(0.0, |l| l.state.speed as f32);
             let sheltered = ocw_render::sky::daylight_at_rider(Some(view), f.tunnels) < 0.5;
@@ -712,6 +729,29 @@ mod tests {
             ..Default::default()
         });
         assert!(!after.iter().any(|m| matches!(m, MixerMsg::Others(_))));
+    }
+
+    /// Out of a ride into the start room (spec 3.2.8): its rain and wind
+    /// end, once, and the next ride's vehicles are heard from the first.
+    #[test]
+    fn the_rides_weather_ends_with_it() {
+        let mut feed = AudioFeed {
+            weather: WeatherParams {
+                rain: 0.8,
+                wind: 0.5,
+                ..Default::default()
+            },
+            others_sent_empty: true,
+            ..Default::default()
+        };
+        feed.watch.vehicle_cue = 7;
+        let msgs = feed.frame(&FeedFrame::default());
+        assert!(
+            matches!(msgs[..], [MixerMsg::Weather(w)] if w == WeatherParams::default()),
+            "{msgs:?}"
+        );
+        assert_eq!(feed.watch.vehicle_cue, 0);
+        assert!(feed.frame(&FeedFrame::default()).is_empty(), "once");
     }
 
     /// The cues: a menu opening, a crash nearby, the workout's steps, a

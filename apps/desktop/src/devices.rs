@@ -4146,5 +4146,40 @@ mod tests {
         app.update();
         let c = &app.world().resource::<ClientState>().0;
         assert_eq!(c.device_power_w(), 180.0);
+
+        // Back in the room and into a second ride (stage 2): the same again.
+        // The trainer, held at 250 W, gets a flat road.
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins((crate::menu::MenuPlugin, crate::ride::RidePlugin));
+        app.world_mut()
+            .resource_mut::<Trainer>()
+            .0
+            .set_mode(ocw_client::trainer::TrainerMode::Erg { target_w: 250.0 });
+        mock.commands(KICKR);
+        run(&mut app, "ride.end");
+        app.update();
+        assert!(ocw_ui::room::in_room(app.world()));
+        let sent = mock.commands(KICKR);
+        assert!(
+            matches!(sent.last(), Some(DeviceCommand::SetSimulation(p)) if p.grade == 0.0),
+            "{sent:?}"
+        );
+        for s in 103..140 {
+            mock.send(KICKR, watts(710.0, s));
+            app.update();
+        }
+        mock.send(KICKR, watts(710.0, 141));
+        crate::connection::start_session(app.world_mut(), Route::test_loop());
+        for _ in 0..5 {
+            app.update();
+            let c = &app.world().resource::<ClientState>().0;
+            assert_eq!(c.device_power_w(), 0.0, "old power in the second ride");
+        }
+        let c = &app.world().resource::<ClientState>().0;
+        assert_eq!(c.sensors().len(), 1, "the second ride knows the sensor");
+        mock.send(KICKR, watts(190.0, 142));
+        app.update();
+        let c = &app.world().resource::<ClientState>().0;
+        assert_eq!(c.device_power_w(), 190.0);
     }
 }

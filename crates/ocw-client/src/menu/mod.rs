@@ -40,6 +40,8 @@ pub mod offline_area;
 pub mod places;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;
+// The way between the start room and a ride (spec 3.2.8).
+pub mod room;
 pub mod rooms;
 pub mod routes;
 pub mod sharing;
@@ -74,6 +76,10 @@ pub fn status_line(view: &RideView, units: ocw_render::hud::Units) -> String {
 pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
     let back = if depth > 1 { "back" } else { "close" };
     match page {
+        // The loading strip has one button, and Esc is the same (3.2.8).
+        Page::LoadingRide => return "Enter/A or Esc/B cancel".into(),
+        Page::NotStarted => return "Enter/A or Esc/B close".into(),
+        Page::RideEnded => return "Up/Down move   Enter/A select   Esc/B ride on".into(),
         // The calendar (spec §14 Phase 9, S9a): day, week, month.
         Page::Sub(pages::Page::Calendar(_)) => {
             return format!("←→ day  ↑↓ week  PgUp/PgDn, LB/RB month  Enter/A set  Esc/B {back}");

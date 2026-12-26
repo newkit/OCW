@@ -465,6 +465,21 @@ mod tests {
                     "142.3 km in 10:22:05 (moving 10:20:11), 2512 m up, 4060 kJ, 1328 hearts.".to_string(),
                     "Power 215 W, NP 231 W, max 1640 W; heart rate 142 / 171 bpm; 12 crashes; rider 92 %, bike 88 %; workout: Over-unders with a long n...".to_string(),
                 ],
+                // Into a ride and out of it (spec 3.2.8) at their longest.
+                Page::ConfirmEndHosted => vec!["128 riders will be disconnected.".to_string()],
+                Page::EndRide => ocw_client::menu::room::end_text(
+                    ocw_client::menu::model::RideMode::Hosting { riders: 129 },
+                ),
+                Page::RideEnded => vec![
+                    "142.3 km in 10:22:05, 2512 m up".to_string(),
+                    "Average speed 13.7 km/h".to_string(),
+                    "Power 215 W on average, 1640 W at most".to_string(),
+                    "Heart rate 142 bpm on average, 171 bpm at most".to_string(),
+                    "Cadence 84 rpm on average".to_string(),
+                ],
+                Page::NotStarted => vec![
+                    "Could not load the ride: https://worlds.example.org/grids/liechtenstein-and-the-valley/2026-12-24/root.json: error sending the request (dns error: failed to lookup address information: Temporary failure in name resolution)".to_string(),
+                ],
                 // The delete question with everything it can say (7A).
                 Page::ConfirmDelete => vec![
                     "The ride (142.3 km in Black Forest - north - Route t...) leaves the training history and its FIT file is deleted. This cannot be undone.".to_string(),
@@ -529,6 +544,7 @@ mod tests {
                             .unwrap_or_default()
                     }
                     Page::Sub(settings_pages::Page::Calendar(_)) => "Read only, set by the organizer · Wed 30 Sep 2026: sunrise 07:22 · sunset 19:14 · day 11 h 52 min · beech in autumn colours · snow line 2,750 m · first quarter".into(),
+                    Page::LoadingRide => "Santa Cruz de Tenerife, over the Anaga ridge to Chamorga and back: waiting for the cancelled ride to stop loading".into(),
                     _ => String::new(),
                 },
                 text: def
@@ -580,6 +596,9 @@ mod tests {
                 // World → Regions beside the globe (spec 4.7.4): the
                 // normal width, docked right.
                 dock_right: matches!(page, Page::Sub(p) if ocw_ui::regions::with_globe(p)),
+                // The loading strip with its bar (3.2.8).
+                strip: (page == Page::LoadingRide)
+                    .then_some(ocw_render::menu::MenuStrip { fraction: Some(0.62) }),
             });
         }
         assert!(

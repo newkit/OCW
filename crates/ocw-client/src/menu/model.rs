@@ -71,6 +71,34 @@ pub enum Action {
     /// Open the menu at this page (over the top page): an app's question
     /// (Strava's waiting recordings, spec §2.8.1) or a test run's view.
     OpenSub(sub::Page),
+    /// Show this page alone, without the top page under it: the app's own
+    /// pages of the start room and the end card (spec 3.2.8,
+    /// [`Page::alone`]).
+    Show(Page),
+    /// Close the menu if it shows this page (the load is over).
+    Hide(Page),
+    /// Ask before a hosted ride with other riders ends (`ride.end` on the
+    /// console; spec 3.2.8).
+    AskEndHosted(EndTo),
+}
+
+/// Where *End ride* leads (spec 3.2.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndTo {
+    /// Back to the start room.
+    Room,
+    /// Out of the app.
+    Quit,
+}
+
+impl EndTo {
+    /// The line that does it, the question being answered.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::Room => super::room::TO_ROOM,
+            Self::Quit => super::room::QUIT,
+        }
+    }
 }
 
 /// What the app does after an action.
@@ -101,6 +129,19 @@ pub enum Page {
     Sub(sub::Page),
     ConfirmRestart,
     ConfirmQuit,
+    /// *End ride* (spec 3.2.8): back to the start room, or quit the app.
+    EndRide,
+    /// "End the shared ride?": a hosted ride others have joined, before it
+    /// ends ([`Menu::pending`]); Cancel is focused.
+    ConfirmEndHosted,
+    /// The end card at a route's end: the ride's numbers (from the app),
+    /// *Back to the room*, *Ride again*, *Ride on*.
+    RideEnded,
+    /// The loading strip in the start room: what loads and how far, with
+    /// *Cancel*.
+    LoadingRide,
+    /// A ride that did not start: why (from the app), in the room.
+    NotStarted,
     /// "Change the ride?" before a `ride.switch` line ([`Menu::pending`]).
     ConfirmSwitch,
     /// "Start the event?" before an `event …` line ([`Menu::pending`]).
@@ -154,6 +195,9 @@ pub enum ItemKind {
     /// Run the asked line and go back to the list the ride's pages came
     /// from (deleting a ride: its pages are gone).
     RunPendingLeaveRide,
+    /// End the ride ([`EndTo::line`]); first the question while others
+    /// ride on this app's server.
+    EndRide(EndTo),
     /// While hosting: "Hosting – N riders", opens the rider list.
     Hosting,
     /// Shown dimmed; opens a page that says why.
@@ -198,12 +242,18 @@ pub enum When {
     Hosting,
     /// Alone or in a shared ride, not while hosting.
     NotHosting,
+    /// The ride can end in the start room ([`Menu::set_ends_in_room`]) …
+    EndsInRoom,
+    /// … or not: the app has no room (the kiosk, VR).
+    NoRoom,
 }
 
 impl When {
-    fn shows(self, mode: RideMode) -> bool {
+    fn shows(self, mode: RideMode, ends_in_room: bool) -> bool {
         match self {
             Self::Always => true,
+            Self::EndsInRoom => ends_in_room,
+            Self::NoRoom => !ends_in_room,
             Self::NotHosting => !matches!(mode, RideMode::Hosting { .. }),
             Self::Alone => mode == RideMode::Alone,
             Self::Joined => matches!(mode, RideMode::Joined | RideMode::Reconnecting),
@@ -283,7 +333,15 @@ const TOP_ITEMS: &[Item] = &[
     ),
     item("Navi", ItemKind::Open(Page::Navi)),
     item("Settings", ItemKind::Open(Page::Settings)),
-    only(Platform::Desktop, "Quit", ItemKind::Open(Page::ConfirmQuit)),
+    // One of the two (spec 3.2.8): *End ride* where the start room is.
+    when(
+        When::EndsInRoom,
+        only(Platform::Desktop, "End ride", ItemKind::Open(Page::EndRide)),
+    ),
+    when(
+        When::NoRoom,
+        only(Platform::Desktop, "Quit", ItemKind::Open(Page::ConfirmQuit)),
+    ),
     // The browser has no files: screenshots, videos and the ride's FIT
     // file are downloads (spec §14 Phase 10, B6).
     only(
@@ -568,6 +626,28 @@ const QUIT_ITEMS: &[Item] = &[
     ),
     item("Cancel", ItemKind::Back),
 ];
+const END_RIDE_ITEMS: &[Item] = &[
+    item("Back to the room", ItemKind::EndRide(EndTo::Room)),
+    item("Quit the app", ItemKind::EndRide(EndTo::Quit)),
+    item("Cancel", ItemKind::Back),
+];
+const END_HOSTED_ITEMS: &[Item] = &[
+    item("End it for everyone", ItemKind::RunPending),
+    item("Cancel", ItemKind::Back),
+];
+const RIDE_ENDED_ITEMS: &[Item] = &[
+    item("Back to the room", ItemKind::EndRide(EndTo::Room)),
+    item(
+        "Ride again",
+        ItemKind::Command {
+            line: super::room::AGAIN,
+            close: true,
+        },
+    ),
+    item("Ride on", ItemKind::Resume),
+];
+const LOADING_ITEMS: &[Item] = &[item("Cancel", ItemKind::Back)];
+const NOT_STARTED_ITEMS: &[Item] = &[item("Close", ItemKind::Resume)];
 const SWITCH_ITEMS: &[Item] = &[
     item("Ride now", ItemKind::RunPending),
     item("Cancel", ItemKind::Back),
@@ -722,6 +802,39 @@ impl Page {
                 items: QUIT_ITEMS,
                 initial_focus: 1,
             },
+            Page::EndRide => PageDef {
+                title: "End ride?",
+                text: &["The ride is saved first."],
+                items: END_RIDE_ITEMS,
+                // Cancel, as on every question that ends something.
+                initial_focus: 2,
+            },
+            Page::ConfirmEndHosted => PageDef {
+                title: "End the shared ride?",
+                // How many riders are disconnected: from the app.
+                text: &[],
+                items: END_HOSTED_ITEMS,
+                initial_focus: 1,
+            },
+            Page::RideEnded => PageDef {
+                title: "You finished the route",
+                text: &[],
+                items: RIDE_ENDED_ITEMS,
+                initial_focus: 0,
+            },
+            // The strip has no title: its line says the place.
+            Page::LoadingRide => PageDef {
+                title: "",
+                text: &[],
+                items: LOADING_ITEMS,
+                initial_focus: 0,
+            },
+            Page::NotStarted => PageDef {
+                title: "The ride did not start",
+                text: &[],
+                items: NOT_STARTED_ITEMS,
+                initial_focus: 0,
+            },
             Page::ConfirmSwitch => PageDef {
                 title: "Change the ride?",
                 text: &[
@@ -799,6 +912,13 @@ impl Page {
     }
 }
 
+impl Page {
+    /// A page the app shows by itself, alone ([`Action::Show`]).
+    pub fn alone(self) -> bool {
+        matches!(self, Page::LoadingRide | Page::NotStarted | Page::RideEnded)
+    }
+}
+
 /// One open page: which, the focused item, the shown part of a paged list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Level {
@@ -850,6 +970,9 @@ pub struct Menu {
     /// top page and Settings page have only what the app has
     /// ([`WORKSHOP_TOP_ITEMS`], [`WORKSHOP_SETTINGS_ITEMS`]).
     workshop_app: bool,
+    /// The ride can end in the start room (spec 3.2.8): the top page's
+    /// last row is *End ride*, not *Quit*.
+    ends_in_room: bool,
 }
 
 impl Menu {
@@ -880,6 +1003,12 @@ impl Menu {
 
     pub fn ride_mode(&self) -> RideMode {
         self.ride
+    }
+
+    /// The ride can end in the start room: *End ride* instead of *Quit*
+    /// (the app sets it every frame, spec 3.2.8).
+    pub fn set_ends_in_room(&mut self, on: bool) {
+        self.ends_in_room = on;
     }
 
     /// How many items a page has room for (the renderer measures it in
@@ -995,7 +1124,7 @@ impl Menu {
             };
             items
                 .iter()
-                .filter(|i| self.platform.shows(i) && i.when.shows(self.ride))
+                .filter(|i| self.platform.shows(i) && i.when.shows(self.ride, self.ends_in_room))
                 .copied()
                 .collect()
         })
@@ -1317,6 +1446,11 @@ impl Menu {
         if self.stack.is_empty() {
             return Effect::None;
         }
+        // The strip goes with its load only: leaving it gives the load up
+        // (the app then hides it).
+        if self.page() == Some(Page::LoadingRide) {
+            return Effect::Command(super::room::CANCEL_LOAD.into());
+        }
         self.stack.clear();
         self.rows.clear();
         self.pending = None;
@@ -1471,6 +1605,13 @@ impl Menu {
                 Some(line) => self.run_and_close(line),
                 None => self.back(),
             },
+            ItemKind::EndRide(to) => {
+                if super::room::others(self.ride) > 0 {
+                    self.ask_on(Page::ConfirmEndHosted, to.line().to_owned())
+                } else {
+                    self.run_and_close(to.line().to_owned())
+                }
+            }
             ItemKind::RunPendingBack => {
                 let line = self.pending.take();
                 self.back();
@@ -1646,6 +1787,7 @@ impl Menu {
                 self.page(),
                 Some(
                     Page::ConfirmSwitch
+                        | Page::ConfirmEndHosted
                         | Page::ConfirmEvent
                         | Page::ConfirmForget
                         | Page::ConfirmDelete
@@ -1692,6 +1834,30 @@ impl Menu {
         if action == Action::PatchDialog {
             return self.open_dialog(Page::ConfirmPatch);
         }
+        if let Action::AskEndHosted(to) = action {
+            let e = self.open_dialog(Page::ConfirmEndHosted);
+            self.pending = Some(to.line().to_owned());
+            return e;
+        }
+        if let Action::Show(p) = action {
+            if self.page() == Some(p) {
+                return Effect::None;
+            }
+            let opened = !self.is_open();
+            self.stack.clear();
+            self.rows.clear();
+            self.pending = None;
+            self.push(p);
+            return if opened { Effect::Opened } else { Effect::None };
+        }
+        if let Action::Hide(p) = action {
+            if self.page() != Some(p) {
+                return Effect::None;
+            }
+            self.stack.clear();
+            self.rows.clear();
+            return Effect::Closed;
+        }
         if let Action::OpenSub(p) = action {
             // Not a page this platform lacks (`menu strava` in the
             // browser).
@@ -1720,6 +1886,9 @@ impl Menu {
             | Action::RiderPage
             | Action::TrustDialog
             | Action::PatchDialog
+            | Action::Show(_)
+            | Action::Hide(_)
+            | Action::AskEndHosted(_)
             | Action::OpenSub(_) => Effect::None,
             Action::Fine(d) => self.apply_generic(if d < 0 { Action::Left } else { Action::Right }),
             // A grid: the arrows move the focus in two directions.
@@ -1942,6 +2111,106 @@ mod tests {
 
     use crate::riders::{Rider, Riders};
     use crate::settings::Settings;
+
+    /// *End ride* (spec 3.2.8): the top page's last row where the ride can
+    /// end in the start room, *Quit* elsewhere; Cancel is focused, both
+    /// rows run their line and close the menu.
+    #[test]
+    fn end_ride_takes_quits_place_where_the_room_is() {
+        let mut m = Menu::default();
+        m.apply(Action::Open);
+        assert_eq!(m.labels().last().unwrap(), "Quit");
+        m.set_ends_in_room(true);
+        assert_eq!(m.labels().len(), 7);
+        assert_eq!(m.labels().last().unwrap(), "End ride");
+        m.apply(Action::Click(6));
+        assert_eq!(m.page(), Some(Page::EndRide));
+        assert_eq!(m.labels(), ["Back to the room", "Quit the app", "Cancel"]);
+        assert_eq!(m.labels()[m.focus()], "Cancel");
+        let mut back = m.clone();
+        back.apply(Action::Confirm);
+        assert_eq!(back.page(), Some(Page::Top));
+        let mut quit = m.clone();
+        assert_eq!(
+            quit.apply(Action::Click(1)),
+            Effect::Command("ride.end quit --yes".into())
+        );
+        assert_eq!(
+            m.apply(Action::Click(0)),
+            Effect::Command("ride.end room --yes".into())
+        );
+        assert!(!m.is_open());
+    }
+
+    /// A host with riders is asked first, from *End ride*, the end card
+    /// and the console; nobody joined: no second question.
+    #[test]
+    fn a_hosted_ride_asks_before_it_ends() {
+        let at = |riders| {
+            let mut m = Menu::default();
+            m.set_ends_in_room(true);
+            m.set_ride_mode(RideMode::Hosting { riders });
+            m.apply(Action::Open);
+            m.apply(Action::Click(6));
+            m
+        };
+        let mut m = at(4);
+        assert_eq!(m.apply(Action::Click(0)), Effect::None);
+        assert_eq!(m.page(), Some(Page::ConfirmEndHosted));
+        assert_eq!(m.labels(), ["End it for everyone", "Cancel"]);
+        assert_eq!(m.focus(), 1);
+        let mut no = m.clone();
+        no.apply(Action::Confirm);
+        assert_eq!((no.page(), no.pending()), (Some(Page::EndRide), None));
+        assert_eq!(
+            m.apply(Action::Click(0)),
+            Effect::Command("ride.end room --yes".into())
+        );
+        assert!(!m.is_open());
+        assert_eq!(
+            at(1).apply(Action::Click(0)),
+            Effect::Command("ride.end room --yes".into()),
+            "alone on the own server"
+        );
+        // The console's `ride.end quit`.
+        let mut m = Menu::default();
+        m.set_ride_mode(RideMode::Hosting { riders: 2 });
+        assert_eq!(m.apply(Action::AskEndHosted(EndTo::Quit)), Effect::Opened);
+        assert_eq!(
+            m.apply(Action::Click(0)),
+            Effect::Command("ride.end quit --yes".into())
+        );
+    }
+
+    /// The app's own pages stand alone: the strip is left only by giving
+    /// the load up, the end card by riding on.
+    #[test]
+    fn the_strip_and_the_end_card_stand_alone() {
+        let mut m = Menu::default();
+        assert_eq!(m.apply(Action::Show(Page::LoadingRide)), Effect::Opened);
+        assert_eq!((m.depth(), m.labels()), (1, vec!["Cancel".to_owned()]));
+        for a in [
+            Action::Confirm,
+            Action::Back,
+            Action::Close,
+            Action::Click(0),
+        ] {
+            assert_eq!(m.apply(a), Effect::Command("ride.cancel".into()), "{a:?}");
+            assert!(m.is_open(), "until the load is gone");
+        }
+        assert_eq!(m.apply(Action::Hide(Page::NotStarted)), Effect::None);
+        assert_eq!(m.apply(Action::Hide(Page::LoadingRide)), Effect::Closed);
+        assert!(!m.is_open());
+        m.apply(Action::Show(Page::RideEnded));
+        assert_eq!(m.labels(), ["Back to the room", "Ride again", "Ride on"]);
+        let mut again = m.clone();
+        assert_eq!(
+            again.apply(Action::Click(1)),
+            Effect::Command("ride.restart".into())
+        );
+        assert!(!again.is_open());
+        assert_eq!(m.apply(Action::Back), Effect::Closed);
+    }
 
     fn riders() -> Riders {
         let mut r = Riders::default();
@@ -2510,6 +2779,11 @@ mod tests {
                 Page::Settings,
                 Page::ConfirmRestart,
                 Page::ConfirmQuit,
+                Page::EndRide,
+                Page::ConfirmEndHosted,
+                Page::RideEnded,
+                Page::LoadingRide,
+                Page::NotStarted,
                 Page::ConfirmSwitch,
                 Page::ConfirmEvent,
                 Page::Captures,
@@ -2522,17 +2796,19 @@ mod tests {
                     RideMode::Reconnecting,
                     RideMode::Hosting { riders: 12 },
                 ] {
-                    let n = d
-                        .items
-                        .iter()
-                        .filter(|i| platform.shows(i) && i.when.shows(mode))
-                        .count();
-                    assert!(n > 0 && n <= 7, "{platform:?} {page:?} {mode:?}: {n}");
+                    for room in [false, true] {
+                        let n = d
+                            .items
+                            .iter()
+                            .filter(|i| platform.shows(i) && i.when.shows(mode, room))
+                            .count();
+                        assert!(n > 0 && n <= 7, "{platform:?} {page:?} {mode:?}: {n}");
+                    }
                 }
                 let items: Vec<&Item> = d
                     .items
                     .iter()
-                    .filter(|i| platform.shows(i) && i.when.shows(RideMode::Alone))
+                    .filter(|i| platform.shows(i) && i.when.shows(RideMode::Alone, false))
                     .collect();
                 assert!(d.initial_focus < items.len(), "{page:?}");
                 // Every character has a glyph in the bundled UI font.
@@ -2542,7 +2818,10 @@ mod tests {
                 }
                 // Every sub page can be left with an item, not only with Back.
                 if page != Page::Top {
-                    assert!(items.iter().any(|i| i.kind == ItemKind::Back), "{page:?}");
+                    let leaves = |i: &&Item| {
+                        i.kind == ItemKind::Back || page.alone() && i.kind == ItemKind::Resume
+                    };
+                    assert!(items.iter().any(leaves), "{page:?}");
                 }
             }
         }

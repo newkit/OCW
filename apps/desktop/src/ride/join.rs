@@ -181,6 +181,16 @@ fn leave(world: &mut World) -> Result<String, String> {
     if world.resource::<Args>().server.is_none() {
         return Err("not in a shared ride".into());
     }
+    // Out of the start room: back there (spec 3.2.8). Any other start – a
+    // kiosk – rides on alone.
+    if ocw_ui::room::from_room(world) {
+        let how = super::room::ToRoom {
+            left: true,
+            ..Default::default()
+        };
+        super::room::to_room(world, how);
+        return Ok("leaving the shared ride".into());
+    }
     super::restart_alone(world);
     let msg = format!("{LEFT_MARK}riding on alone");
     info!("{msg}");
@@ -192,6 +202,9 @@ fn fail(world: &mut World, why: JoinFailure) {
     cancel(world);
     let msg = why.message();
     warn!("join failed: {msg}");
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, msg.clone());
+    }
     world.resource_mut::<JoinUi>().info.flow.fail(why);
     world
         .resource_mut::<ConsoleState>()
@@ -660,6 +673,13 @@ pub(super) fn left(world: &mut World) {
         cancel(world);
     }
     world.resource_mut::<JoinUi>().info.flow.leave();
+}
+
+/// The join waits for the trust dialog's answer.
+pub(super) fn waits_for_trust(world: &World) -> bool {
+    world
+        .get_resource::<Probe>()
+        .is_some_and(|p| p.waiting.is_some())
 }
 
 /// Riding on the server now.

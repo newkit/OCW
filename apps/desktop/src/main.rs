@@ -48,6 +48,8 @@ mod settings;
 mod start;
 mod strava;
 mod surface;
+#[cfg(test)]
+mod there_and_back_tests;
 mod timemachine;
 mod video;
 mod voice;

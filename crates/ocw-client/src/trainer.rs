@@ -201,6 +201,43 @@ impl TrainerControl {
         }
     }
 
+    /// The ride is over (back in the start room, spec 3.2.8): a flat road
+    /// without wind instead of the last climb or target power, and the next
+    /// ride's first update is sent at once. `None` where the app does not
+    /// control the trainer.
+    pub fn rest(&mut self) -> Option<DeviceCommand> {
+        if self.mode == TrainerMode::Off {
+            return None;
+        }
+        let settings = *self.sim.settings();
+        let fresh = || SimController::new(settings, &self.profile);
+        let rolling = self
+            .profile
+            .surface_factor(ocw_world::Surface::Asphalt.rolling_factor());
+        let target = fresh().update_in(0.0, 0.0, 0.0, rolling, None, 0.0);
+        self.sim = fresh();
+        self.erg = ErgController::new(ErgSettings::default());
+        self.last_grade = None;
+        self.last_wind = 0.0;
+        self.flat = false;
+        self.down = false;
+        self.pulse = None;
+        self.road_kick = None;
+        self.last_bump = None;
+        self.last_road_bump = 0;
+        self.wind = None;
+        target.map(|t| {
+            DeviceCommand::SetSimulation(SimulationParameters {
+                grade: t.grade,
+                wind_speed_mps: t.wind_speed_mps,
+                crr: t.crr,
+                cw_kg_per_m: t.cw_kg_per_m,
+                mass_kg: self.profile.rider_mass_kg + self.profile.bike_mass_kg,
+                wind_grade: t.wind_grade,
+            })
+        })
+    }
+
     pub fn difficulty(&self) -> f64 {
         self.sim.settings().difficulty
     }
@@ -345,6 +382,30 @@ mod tests {
         assert!(t.status().contains("+3.0 %"));
         // Rate limited and at most 2 Hz: nothing new 0.1 s later.
         assert_eq!(t.update(0.1, &route(), at(500.8, 8.0), Some(90.0)), None);
+    }
+
+    /// Back in the start room (spec 3.2.8): a flat road instead of the last
+    /// climb or target power, and the next ride's load comes at once.
+    #[test]
+    fn at_rest_the_trainer_is_flat_and_the_next_ride_starts_afresh() {
+        let mut t = TrainerControl::new(RiderProfile::default());
+        let grade = |c: Option<DeviceCommand>| match c {
+            Some(DeviceCommand::SetSimulation(p)) => p.grade,
+            c => panic!("expected a SIM command, not {c:?}"),
+        };
+        assert!(grade(t.update(0.0, &route(), at(500.0, 8.0), None)) > 0.02);
+        t.set_down(true);
+        assert_eq!(grade(t.rest()), 0.0);
+        assert!(!t.is_down());
+        assert!(grade(t.update(0.1, &route(), at(500.0, 8.0), None)) > 0.02);
+        t.set_mode(TrainerMode::Erg { target_w: 250.0 });
+        assert!(
+            t.update(1.0, &route(), at(500.0, 8.0), Some(90.0))
+                .is_some()
+        );
+        assert_eq!(grade(t.rest()), 0.0, "no target power in the room");
+        t.set_mode(TrainerMode::Off);
+        assert_eq!(t.rest(), None, "not controlled");
     }
 
     /// Spec §14 Phase 9, S6 / Q5: while the weather affects the physics,

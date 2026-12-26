@@ -34,7 +34,9 @@ pub mod host;
 pub mod join;
 pub mod library;
 pub mod pages;
+pub mod progress;
 pub mod public;
+pub mod room;
 pub mod setup;
 pub mod streamed;
 pub mod world;
@@ -117,7 +119,25 @@ pub struct RideCatalog(pub Catalog);
 /// `follow`: the server switched the world (join again on its link,
 /// check the package's hash).
 #[derive(Resource, Default)]
-struct Pending(Option<(Mutex<Receiver<Loaded>>, Option<Follow>)>);
+struct Pending(Option<Load>);
+
+/// A ride being loaded ([`Pending`]).
+struct Load {
+    done: Mutex<Receiver<Loaded>>,
+    follow: Option<Follow>,
+    /// What is loaded, for the start room's strip.
+    place: String,
+    progress: progress::Progress,
+}
+
+/// The step of a load that is done ([`progress::Step`]).
+const LOADED: &str = "ready";
+
+type Loader = dyn Fn(&Args) -> Result<RideSetup, String> + Send + Sync;
+
+/// Another loader than [`setup::build`] (tests: a slow or failing one).
+#[derive(Resource, Clone)]
+pub(crate) struct LoaderFor(pub std::sync::Arc<Loader>);
 
 /// A world change of the server being followed, a join or a host start.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,13 +222,16 @@ pub fn insert_setup(world: &mut World, setup: RideSetup) {
                 }
             }
         }
-        None => {
-            world.remove_resource::<crate::worlds::WorldInfo>();
-            world.remove_resource::<ocw_render::package::PackageWorld>();
-            world.remove_resource::<crate::world_stream::DesktopStream>();
-        }
+        None => remove_world(world),
     }
     world.insert_resource(current);
+}
+
+/// No world any more: the package, and its stream with the tile thread.
+fn remove_world(world: &mut World) {
+    world.remove_resource::<crate::worlds::WorldInfo>();
+    world.remove_resource::<ocw_render::package::PackageWorld>();
+    world.remove_resource::<crate::world_stream::DesktopStream>();
 }
 
 /// The system's data folder for what is not the user's (spec 3.2.4a: the
@@ -583,6 +606,7 @@ impl Plugin for RidePlugin {
         }
         app.init_resource::<Loading>()
             .init_resource::<Pending>()
+            .init_resource::<progress::Gate>()
             .init_resource::<PendingFollow>()
             .init_resource::<RideCatalog>()
             .init_resource::<WorldMemo>()
@@ -608,6 +632,7 @@ impl Plugin for RidePlugin {
         public::build(app);
         streamed::build(app);
         host::build(app);
+        room::build(app);
         gpx_host::build(app);
         library::build(app);
     }
@@ -1040,6 +1065,16 @@ pub fn leave_shared_ride(world: &mut World) -> Result<String, String> {
 /// Leaves the shared ride with `why`: the connection ends, a solo ride on
 /// the built-in loop starts (no world the user did not accept is ridden).
 fn leave_with(world: &mut World, why: String) -> String {
+    // Out of the start room: back there (spec 3.2.8).
+    if ocw_ui::room::from_room(world) {
+        warn!("{why} Back to the room.");
+        let how = room::ToRoom {
+            why: Some(why.clone()),
+            ..Default::default()
+        };
+        room::to_room(world, how);
+        return why;
+    }
     world.resource_mut::<Args>().server = None;
     let msg = format!("{why} Riding alone on the built-in loop.");
     warn!("{msg}");
@@ -1068,15 +1103,34 @@ fn start_load(
     }
     let what = choice.describe();
     let (tx, rx) = std::sync::mpsc::channel();
+    let progress = progress::Progress::default();
+    let gate = world.resource::<progress::Gate>().clone();
+    let loader = world.get_resource::<LoaderFor>().cloned();
+    let p = progress.clone();
     std::thread::Builder::new()
         .name("ocw-ride-load".into())
         .spawn(move || {
-            let result = setup::build(&new);
+            let Some(_pass) = gate.enter(&p) else {
+                return;
+            };
+            let result = progress::with(&p, || {
+                let r = match &loader {
+                    Some(l) => (l.0)(&new),
+                    None => setup::build(&new),
+                };
+                progress::step(LOADED);
+                r
+            });
             let _ = tx.send((new, result));
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
-    world.resource_mut::<Pending>().0 = Some((Mutex::new(rx), follow));
     let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    world.resource_mut::<Pending>().0 = Some(Load {
+        done: Mutex::new(rx),
+        follow,
+        place: streamed::route_label(&choice).unwrap_or_else(|| shown.clone()),
+        progress,
+    });
     world.resource_mut::<Loading>().0 = Some(format!("Loading {shown} ..."));
     info!("ride switch: loading {what}");
     Ok(format!("loading {what}"))
@@ -1090,16 +1144,16 @@ fn finish_switch(world: &mut World) {
         .resource::<Pending>()
         .0
         .as_ref()
-        .is_some_and(|(_, f)| f.as_ref().is_some_and(|f| f.then == Then::Host));
+        .is_some_and(|l| l.follow.as_ref().is_some_and(|f| f.then == Then::Host));
     if hosting && !host::services_ready(world) {
         return;
     }
     let (result, follow) = {
         let mut pending = world.resource_mut::<Pending>();
-        let Some((rx, _)) = pending.0.as_ref() else {
+        let Some(load) = pending.0.as_ref() else {
             return;
         };
-        let r = match rx.lock().expect("not poisoned").try_recv() {
+        let r = match load.done.lock().expect("not poisoned").try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => (
@@ -1107,7 +1161,7 @@ fn finish_switch(world: &mut World) {
                 Err("the loading thread ended".into()),
             ),
         };
-        let follow = pending.0.take().and_then(|(_, f)| f);
+        let follow = pending.0.take().and_then(|l| l.follow);
         (r, follow)
     };
     world.resource_mut::<Loading>().0 = None;
@@ -1162,6 +1216,9 @@ fn finish_switch(world: &mut World) {
             };
             if let Err(e) = ready {
                 warn!("ride switch: {e}");
+                if ocw_ui::room::in_room(world) {
+                    ocw_ui::room::failed(world, e.clone());
+                }
                 world.resource_mut::<ConsoleState>().print(e);
                 return;
             }
@@ -1193,7 +1250,10 @@ fn finish_switch(world: &mut World) {
                 .resource_mut::<ConsoleState>()
                 .print(format!("ride switch failed: {e}"));
             let notice = load_failed_notice(&e);
-            if then == Some(Then::Alone) {
+            if ocw_ui::room::in_room(world) {
+                // Why, in the room (spec 3.2.8).
+                ocw_ui::room::failed(world, notice);
+            } else if then == Some(Then::Alone) {
                 let msg = format!("{notice}. You are still in the shared ride.");
                 ocw_ui::world_list::say(world, msg);
             } else {
@@ -1242,13 +1302,24 @@ impl Args {
 /// Saves the ride so far like on exit (a ride under 5 min and 1 km is not
 /// kept, with the note on the screen: spec 3.2.4a).
 pub(crate) fn save_ride(world: &mut World) {
+    match try_save_ride(world) {
+        Ok(Ended::Short(note)) => crate::ride_file::notify(world, &note),
+        Ok(_) => {}
+        Err(e) => error!("cannot save ride: {e}"),
+    }
+}
+
+/// [`save_ride`], saying what became of it; the caller tells the rider of a
+/// short ride. `Err`: not written, the recording goes on with the ride.
+fn try_save_ride(world: &mut World) -> Result<Ended, String> {
     if !world.get_resource::<Recording>().is_some_and(|r| r.enabled) {
-        return;
+        return Ok(Ended::Nothing);
     }
     // The FIT file and the training history (spec §14 Phase 7).
     let rule = crate::recording::keep_rule(world);
-    match crate::recording::save_now(world, rule) {
-        Ok(Ended::Saved(path)) => {
+    let ended = crate::recording::save_now(world, rule)?;
+    match &ended {
+        Ended::Saved(path) => {
             info!(path = %path.display(), "ride saved");
             if let Some(s) = world.get_resource::<crate::strava::Strava>() {
                 s.ride_saved();
@@ -1260,10 +1331,10 @@ pub(crate) fn save_ride(world: &mut World) {
             // notice at the end of a ride; a running Strava recording's
             // stop said where it goes.
         }
-        Ok(Ended::Short(note)) => crate::ride_file::notify(world, &note),
-        Ok(Ended::Nothing) => info!("nothing recorded"),
-        Err(e) => error!("cannot save ride: {e}"),
+        Ended::Short(_) => {}
+        Ended::Nothing => info!("nothing recorded"),
     }
+    Ok(ended)
 }
 
 /// Starts a new session on the course ridden now (the same world, route
@@ -1371,7 +1442,9 @@ fn clear_view(world: &mut World) {
 /// world).
 fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_link: bool) {
     // 1. The old ride is over (none out of the start room, spec 3.2.8).
-    if !ocw_ui::room::in_room(world) {
+    if ocw_ui::room::in_room(world) {
+        room::cover(world);
+    } else {
         save_ride(world);
     }
     if let Some(shown) = world.remove_resource::<RoomRider>() {
@@ -1622,7 +1695,11 @@ fn register_commands(app: &mut App) {
             let done = begin_switch(world, choice);
             if let Err(e) = &done {
                 // A menu row asked for it: never without a word.
-                ocw_ui::world_list::say(world, format!("This ride did not start: {e}"));
+                if ocw_ui::room::in_room(world) && world.resource::<Pending>().0.is_none() {
+                    ocw_ui::room::failed(world, e.clone());
+                } else {
+                    ocw_ui::world_list::say(world, format!("This ride did not start: {e}"));
+                }
             }
             done
         },
@@ -4264,7 +4341,12 @@ mod tests {
             then: Then::Alone,
             hint: None,
         };
-        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), Some(alone)));
+        app.world_mut().resource_mut::<Pending>().0 = Some(Load {
+            done: Mutex::new(rx),
+            follow: Some(alone),
+            place: String::new(),
+            progress: Default::default(),
+        });
         app.world_mut()
             .resource_mut::<connection::WorldChangeInbox>()
             .0 = Some(ocw_protocol::v1::WorldChange {
@@ -6060,7 +6142,12 @@ mod tests {
         let line = "world.open \"/no/such/world.ocwpkg\" --start 1,2";
         // A load in progress.
         let (_tx, rx) = std::sync::mpsc::channel();
-        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), None));
+        app.world_mut().resource_mut::<Pending>().0 = Some(Load {
+            done: Mutex::new(rx),
+            follow: None,
+            place: String::new(),
+            progress: Default::default(),
+        });
         run(&mut app, line);
         app.update();
         assert!(
