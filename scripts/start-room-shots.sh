@@ -86,7 +86,8 @@ for scene in "${SCENES[@]}"; do
         a+=(--at "$(shot "$(awk -v i="$i" 'BEGIN{printf "%.2f",6+(i<9?i*0.05:0.4+(i-8)*0.2)}')" "strip-$(printf %02d "$i")")")
       done
       a+=(--at "40=menu open" --at "40.4=menu up" --at "40.8=menu select" --at "$(shot 42 end-ride)")
-      a+=(--at "44=menu close" --at "45=ride.end")
+      a+=(--at "42.4=set activities.min_duration 5" --at "42.6=set activities.min_distance 1000" --at "$(shot 43 end-ride-short)")
+      a+=(--at "43.6=set activities.min_duration 0" --at "44=menu close" --at "45=ride.end")
       for i in 1 2 3 4 5 6 8 10 15 20 30; do
         a+=(--at "$(shot "$(awk -v i="$i" 'BEGIN{printf "%.2f",45+i*0.1}')" "back-$(printf %02d "$i")")")
       done
@@ -109,7 +110,7 @@ for scene in "${SCENES[@]}"; do
       for km in $(seq "${ROUTE_END%.*}"); do jumps+=(--at "$((16 + km * 3))=teleport $km"); done
       room card 100 dee --at "5=ride.switch --world $WORLD --route \"$ROUTE\"" --at "14=sim.power 900" \
         "${jumps[@]}" --at "64=teleport $ROUTE_END" \
-        --at "$(shot 84 end-card)" --at "86=menu select" --at "$(shot 90 room-after)" ;;
+        --at "$(shot 84 end-card)" --at "86=menu up" --at "86.4=menu up" --at "86.8=menu select" --at "$(shot 90 room-after)" ;;
     mem)
       room mem 170 ada --at "10=ride.switch --world $WORLD --route \"$ROUTE\"" --at "50=ride.end" \
         --at "70=ride.switch --world $WORLD --route \"$ROUTE\"" --at "110=ride.end" \

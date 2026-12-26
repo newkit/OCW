@@ -466,9 +466,13 @@ mod tests {
                     "Power 215 W, NP 231 W, max 1640 W; heart rate 142 / 171 bpm; 12 crashes; rider 92 %, bike 88 %; workout: Over-unders with a long n...".to_string(),
                 ],
                 // Into a ride and out of it (spec 3.2.8) at their longest.
-                Page::ConfirmEndHosted => vec!["128 riders will be disconnected.".to_string()],
+                Page::ConfirmEndHosted => ocw_client::menu::room::end_hosted_text(
+                    ocw_client::menu::model::RideMode::Hosting { riders: 129 },
+                    &ocw_client::menu::room::Keeping::Short("under 10 min and 1.5 km".into()),
+                ),
                 Page::EndRide => ocw_client::menu::room::end_text(
                     ocw_client::menu::model::RideMode::Hosting { riders: 129 },
+                    &ocw_client::menu::room::Keeping::Short("under 10 min and 1.5 km".into()),
                 ),
                 Page::RideEnded => vec![
                     "142.3 km in 10:22:05, 2512 m up".to_string(),
@@ -477,9 +481,9 @@ mod tests {
                     "Heart rate 142 bpm on average, 171 bpm at most".to_string(),
                     "Cadence 84 rpm on average".to_string(),
                 ],
-                Page::NotStarted => vec![
-                    "Could not load the ride: https://worlds.example.org/grids/liechtenstein-and-the-valley/2026-12-24/root.json: error sending the request (dns error: failed to lookup address information: Temporary failure in name resolution)".to_string(),
-                ],
+                Page::NotStarted => ocw_client::menu::room::failed_text(
+                    "Could not load the ride: https://worlds.example.org/grids/liechtenstein-and-the-valley/2026-12-24/root.json: error sending the request (dns error: failed to lookup address information: Temporary failure in name resolution)",
+                ),
                 // The delete question with everything it can say (7A).
                 Page::ConfirmDelete => vec![
                     "The ride (142.3 km in Black Forest - north - Route t...) leaves the training history and its FIT file is deleted. This cannot be undone.".to_string(),

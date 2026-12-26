@@ -689,6 +689,7 @@ impl Plugin for WorkshopPlugin {
                     cycle_lens,
                     sync_helmet_hook,
                     draw_ui,
+                    quiet_under_strip,
                 )
                     .chain()
                     .in_set(WorkshopDrawSet),
@@ -700,6 +701,33 @@ impl Plugin for WorkshopPlugin {
                     .after(bevy::ui::UiSystems::Layout)
                     .after(bevy::transform::TransformSystems::Propagate),
             );
+    }
+}
+
+/// What tells the room's keys: the hint bar and the ring.
+type KeyHints = (Or<(With<HintBar>, With<Markers>)>, Without<FocusLabel>);
+
+/// While the loading strip lies over the start room (spec 3.2.8) it has the
+/// keys: the hint bar under it, the ring round what the keys chose and its
+/// name are not shown.
+fn quiet_under_strip(
+    menu: Option<Res<crate::menu::MenuView>>,
+    mut hint: Query<&mut Node, KeyHints>,
+    mut label: Query<&mut Node, With<FocusLabel>>,
+) {
+    let strip = menu.is_some_and(|m| m.open && m.strip.is_some());
+    let display = if strip { Display::None } else { Display::Flex };
+    for mut n in &mut hint {
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    if strip {
+        for mut n in &mut label {
+            if n.display != Display::None {
+                n.display = Display::None;
+            }
+        }
     }
 }
 
@@ -761,6 +789,9 @@ struct StatusText;
 struct HeartsText;
 #[derive(Component)]
 struct HintText;
+/// The bar [`HintText`] stands in.
+#[derive(Component)]
+struct HintBar;
 #[derive(Component)]
 struct CaptionText;
 #[derive(Component)]
@@ -1381,6 +1412,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.7)),
+                HintBar,
                 children![(
                     Text::new(""),
                     font(3.0),
@@ -4588,6 +4620,31 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The loading strip has the keys (spec 3.2.8): what the room says about
+    /// them, and the focused marker's name, are not shown under it.
+    #[test]
+    fn the_rooms_hints_go_under_the_loading_strip() {
+        let mut app = App::new();
+        app.init_resource::<crate::menu::MenuView>()
+            .add_systems(Update, quiet_under_strip);
+        let bar = app.world_mut().spawn((Node::default(), HintBar)).id();
+        let ring = app.world_mut().spawn((Node::default(), Markers)).id();
+        let name = app.world_mut().spawn((Node::default(), FocusLabel)).id();
+        let mut shown = |strip: bool| {
+            *app.world_mut().resource_mut::<crate::menu::MenuView>() = crate::menu::MenuView {
+                open: strip,
+                strip: strip.then(Default::default),
+                ..default()
+            };
+            app.update();
+            [bar, ring, name].map(|e| app.world().get::<Node>(e).unwrap().display)
+        };
+        assert_eq!(shown(false), [Display::Flex; 3]);
+        assert_eq!(shown(true), [Display::None; 3]);
+        // (The name comes back as the room draws it.)
+        assert_eq!(shown(false), [Display::Flex, Display::Flex, Display::None]);
+    }
 
     /// The phone's memory budget (spec 4C; the user's iPhone, 2026-12-02:
     /// "the dressing room still crashes on ios"): on WebGL 2 the mirror's

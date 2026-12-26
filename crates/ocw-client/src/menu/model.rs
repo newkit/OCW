@@ -804,7 +804,9 @@ impl Page {
             },
             Page::EndRide => PageDef {
                 title: "End ride?",
-                text: &["The ride is saved first."],
+                // Whether it is saved, and what a shared ride does: from
+                // the app.
+                text: &[],
                 items: END_RIDE_ITEMS,
                 // Cancel, as on every question that ends something.
                 initial_focus: 2,
@@ -820,7 +822,9 @@ impl Page {
                 title: "You finished the route",
                 text: &[],
                 items: RIDE_ENDED_ITEMS,
-                initial_focus: 0,
+                // *Ride on*: the card comes by itself, and a key pressed for
+                // something else in that moment must not end the ride.
+                initial_focus: 2,
             },
             // The strip has no title: its line says the place.
             Page::LoadingRide => PageDef {

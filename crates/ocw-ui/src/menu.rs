@@ -366,6 +366,12 @@ impl MenuState {
     pub fn queue(&mut self, action: Action) {
         self.queued.push(action);
     }
+
+    /// The queued actions, taken out (for tests without the menu's input).
+    #[cfg(test)]
+    pub(crate) fn take_queued(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.queued)
+    }
 }
 
 /// The settings to show (the defaults without the settings plugin).
@@ -696,7 +702,7 @@ fn page_text(world: &World, page: Page) -> Vec<String> {
         .map_or_else(Vec::new, |h| (h.text)(world, page))
 }
 
-fn menu_input(world: &mut World) {
+pub(crate) fn menu_input(world: &mut World) {
     let platform = platform(world);
     {
         let mut state = world.resource_mut::<MenuState>();
@@ -1201,7 +1207,7 @@ fn trust_view(world: &World, menu: &Menu, page: Page) -> (String, Vec<String>, V
     }
 }
 
-fn write_view(world: &mut World) {
+pub(crate) fn write_view(world: &mut World) {
     // Values changed by the menu's commands (or the console) show at once.
     let new = world.resource_scope(|world, mut state: Mut<MenuState>| {
         state.menu.refresh(&|p| sub_rows(world, p));

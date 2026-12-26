@@ -63,8 +63,72 @@ pub fn disconnected(mode: RideMode) -> Option<String> {
     }
 }
 
-/// What *End ride* does to a shared ride (its page's text).
-pub fn end_text(mode: RideMode) -> Vec<String> {
+/// What becomes of the recording when the ride ends now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Keeping {
+    #[default]
+    Saved,
+    /// Under both limits of the settings ("under 5 min and 1 km",
+    /// `KeepRule::limits`): not kept.
+    Short(String),
+    /// Nothing is recorded (`--record false`, a scripted run).
+    Off,
+}
+
+impl Keeping {
+    /// What the pages that end the ride say.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Saved => "The ride is saved first.".into(),
+            Self::Short(limits) => format!("The ride is still short ({limits}): it is not saved."),
+            Self::Off => "The ride is not recorded.".into(),
+        }
+    }
+}
+
+/// Why a ride did not start: where the network is the reason, a sentence
+/// for riders before the reason as the app has it.
+pub fn failed_text(why: &str) -> Vec<String> {
+    let low = why.to_ascii_lowercase();
+    let network = [
+        "connection refused",
+        "connection reset",
+        "dns error",
+        "failed to lookup",
+        "timed out",
+        "timeout",
+        "network is unreachable",
+        "http status 5",
+        "offline (",
+        ": io: ",
+    ];
+    let mut out = Vec::new();
+    if low.contains("http") && network.iter().any(|m| low.contains(m)) {
+        out.push(
+            "The server with the map does not answer. Check the network, then try again.".into(),
+        );
+    }
+    out.push(why.to_owned());
+    out
+}
+
+/// The question's text before a hosted ride with others in it ends.
+pub fn end_hosted_text(mode: RideMode, keeping: &Keeping) -> Vec<String> {
+    let mut out: Vec<String> = disconnected(mode).into_iter().collect();
+    out.push("Your server closes with the ride.".into());
+    out.push(keeping.line());
+    out
+}
+
+/// The text of *End ride*: what it does to a shared ride, and to the
+/// recording.
+pub fn end_text(mode: RideMode, keeping: &Keeping) -> Vec<String> {
+    let mut out = shared_text(mode);
+    out.push(keeping.line());
+    out
+}
+
+fn shared_text(mode: RideMode) -> Vec<String> {
     match mode {
         RideMode::Alone => Vec::new(),
         RideMode::Joined | RideMode::Reconnecting => {
@@ -72,7 +136,7 @@ pub fn end_text(mode: RideMode) -> Vec<String> {
         }
         RideMode::Hosting { .. } => vec![match disconnected(mode) {
             Some(d) => format!("You host this ride: {d}"),
-            None => "You host this ride; nobody has joined it. Your server is closed.".into(),
+            None => "You host this ride; nobody has joined it. Your server closes with it.".into(),
         }],
     }
 }
@@ -186,9 +250,47 @@ mod tests {
             disconnected(host(4)).as_deref(),
             Some("3 riders will be disconnected.")
         );
-        assert!(end_text(RideMode::Alone).is_empty());
-        assert!(end_text(host(4))[0].contains("3 riders"));
-        assert!(end_text(host(1))[0].contains("nobody has joined"));
+        let saved = &Keeping::Saved;
+        assert_eq!(
+            end_text(RideMode::Alone, saved),
+            ["The ride is saved first."]
+        );
+        assert!(end_text(host(4), saved)[0].contains("3 riders"));
+        assert!(end_text(host(1), saved)[0].contains("nobody has joined"));
+        assert_eq!(
+            end_hosted_text(host(4), saved),
+            [
+                "3 riders will be disconnected.",
+                "Your server closes with the ride.",
+                "The ride is saved first."
+            ]
+        );
+    }
+
+    /// No page promises to save a ride that is not kept.
+    #[test]
+    fn the_pages_say_whether_the_ride_is_saved() {
+        let short = Keeping::Short("under 5 min and 1 km".into());
+        let line = "The ride is still short (under 5 min and 1 km): it is not saved.";
+        assert_eq!(end_text(RideMode::Alone, &short), [line]);
+        let host = RideMode::Hosting { riders: 2 };
+        assert_eq!(end_hosted_text(host, &short).last().unwrap(), line);
+        assert_eq!(
+            end_text(RideMode::Joined, &Keeping::Off).last().unwrap(),
+            "The ride is not recorded."
+        );
+    }
+
+    #[test]
+    fn a_dead_network_is_said_in_plain_words() {
+        let e = "Could not load the ride: http://127.0.0.1:9/grid/latest: io: Connection refused (os error 111) (and no version kept here)";
+        let t = failed_text(e);
+        assert!(t[0].contains("does not answer"), "{t:?}");
+        assert_eq!(t[1], e);
+        let e = "Could not load the ride: the map's index is damaged";
+        assert_eq!(failed_text(e), [e]);
+        let e = "UDP port 47801 is in use (os error 98)";
+        assert_eq!(failed_text(e), [e]);
     }
 
     #[test]

@@ -348,6 +348,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
         pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
         http: HttpRangeFetch::new(HttpConfig {
             hosts,
+            stop: progress::stop(),
             ..HttpConfig::default()
         }),
     };
@@ -464,6 +465,7 @@ pub fn open_lean(
             pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
             http: HttpRangeFetch::new(HttpConfig {
                 hosts,
+                stop: progress::stop(),
                 ..HttpConfig::default()
             }),
         };
@@ -761,6 +763,7 @@ impl DesktopStream {
             return Ok(());
         };
         for r in set.plan_residency(start, &BTreeSet::new()) {
+            progress::go_on()?;
             let ocw_world::world_set::Residency::Load(i) = r else {
                 continue;
             };

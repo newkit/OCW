@@ -23,7 +23,7 @@
 
 use bevy::prelude::*;
 use ocw_client::menu::model::{Action, Page, RideMode};
-use ocw_client::menu::room::LoadStrip;
+use ocw_client::menu::room::{Keeping, LoadStrip};
 use ocw_render::RideView;
 use ocw_world::Route;
 
@@ -78,6 +78,9 @@ pub struct RoomPages {
     pub loading: Option<LoadStrip>,
     /// Why the last ride did not start.
     pub failed: String,
+    /// Whether the ride would be saved if it ended now (the app sets it
+    /// while riding).
+    pub keeping: Keeping,
     /// The end card's numbers.
     pub ended: Vec<String>,
     /// A line at the room's upper edge, and how long it stays (s).
@@ -153,7 +156,11 @@ pub fn say(world: &mut World, text: impl Into<String>) {
 
 /// A ride did not start: its page in the room says `why`.
 pub fn failed(world: &mut World, why: impl Into<String>) {
-    world.get_resource_or_init::<RoomPages>().failed = why.into();
+    let mut pages = world.get_resource_or_init::<RoomPages>();
+    pages.failed = why.into();
+    // The strip goes with its load at once: one that failed within a frame
+    // would open over this page and take it along.
+    pages.loading = None;
     if let Some(mut m) = world.get_resource_mut::<MenuState>() {
         m.queue(Action::Show(Page::NotStarted));
     }
@@ -174,18 +181,14 @@ pub(crate) fn page_text(world: &World, page: Page) -> Option<Vec<String>> {
         .get_resource::<crate::menu::MenuRideMode>()
         .map_or(RideMode::Alone, |m| m.0);
     let pages = world.get_resource::<RoomPages>();
+    let keeping = pages.map(|p| p.keeping.clone()).unwrap_or_default();
     match page {
-        Page::EndRide => Some(room::end_text(mode)),
-        Page::ConfirmEndHosted => Some(
-            room::disconnected(mode)
-                .into_iter()
-                .chain(["Your server is closed. Your own ride is saved first.".to_owned()])
-                .collect(),
-        ),
+        Page::EndRide => Some(room::end_text(mode, &keeping)),
+        Page::ConfirmEndHosted => Some(room::end_hosted_text(mode, &keeping)),
         // *Quit* where there is no room: a host is told the same.
         Page::ConfirmQuit => Some(room::disconnected(mode).into_iter().collect()),
         Page::RideEnded => Some(pages.map(|p| p.ended.clone()).unwrap_or_default()),
-        Page::NotStarted => Some(vec![pages.map(|p| p.failed.clone()).unwrap_or_default()]),
+        Page::NotStarted => Some(room::failed_text(pages.map_or("", |p| &p.failed))),
         _ => None,
     }
 }
@@ -427,6 +430,88 @@ mod tests {
             .iter(app.world())
             .count();
         assert_eq!(left, 0);
+    }
+
+    /// Back in the room nothing of a flight is left: no unicorn mode, the
+    /// mouse pointer free.
+    #[test]
+    fn a_flight_ends_with_its_ride() {
+        use crate::god::{FlightPointer, GodStatus};
+        let mut app = App::new();
+        app.insert_resource(GodStatus {
+            active: true,
+            flying: true,
+            asking: false,
+        })
+        .insert_resource(FlightPointer { captured: true });
+        back_to_room(app.world_mut());
+        let w = app.world();
+        assert_eq!(*w.resource::<GodStatus>(), GodStatus::default());
+        assert!(!w.resource::<FlightPointer>().captured);
+    }
+
+    /// A ride that fails within a frame of its strip (a join refused on the
+    /// same machine) shows its page, whether the strip was open or not.
+    #[test]
+    fn a_ride_that_fails_at_once_still_says_so() {
+        for open in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<MenuState>()
+                .init_resource::<RoomPages>();
+            start_in_room(app.world_mut());
+            app.world_mut().resource_mut::<RoomPages>().loading = Some(LoadStrip {
+                place: "Shared ride".into(),
+                step: "connecting to the server".into(),
+                fraction: None,
+            });
+            let frame = |app: &mut App| {
+                follow_load(app.world_mut());
+                let mut m = app.world_mut().resource_mut::<MenuState>();
+                for a in m.take_queued() {
+                    m.menu.apply(a);
+                }
+            };
+            if open {
+                frame(&mut app);
+                let m = app.world().resource::<MenuState>();
+                assert_eq!(m.menu.page(), Some(Page::LoadingRide));
+            }
+            failed(app.world_mut(), "refused");
+            for _ in 0..3 {
+                frame(&mut app);
+                let m = app.world().resource::<MenuState>();
+                assert_eq!(m.menu.page(), Some(Page::NotStarted), "open {open}");
+            }
+        }
+    }
+
+    /// [`say`]'s line stands for ten seconds and goes.
+    #[test]
+    fn the_rooms_line_goes_after_ten_seconds() {
+        use bevy::time::TimeUpdateStrategy::ManualDuration;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(ManualDuration(std::time::Duration::from_millis(100)));
+        build(&mut app);
+        start_in_room(app.world_mut());
+        app.update();
+        say(app.world_mut(), "Ride saved: 6.0 km in 10:00");
+        let shown = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<&Text, With<NoteText>>()
+                .iter(app.world())
+                .map(|t| t.0.clone())
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..95 {
+            app.update();
+        }
+        assert_eq!(shown(&mut app), ["Ride saved: 6.0 km in 10:00"]);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(shown(&mut app).is_empty());
+        assert_eq!(app.world().resource::<RoomPages>().note, None);
     }
 
     #[test]

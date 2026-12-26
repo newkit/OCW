@@ -7,7 +7,8 @@
 //!
 //! A load that runs cannot be stopped from outside: *Cancel* sets
 //! [`Progress::cancel`], the app takes no result any more, and the load
-//! gives up at its next check ([`go_on`]). [`Gate`] keeps it at one such
+//! gives up at its next check ([`go_on`]) – over the network at once: its
+//! requests carry [`stop`]. [`Gate`] keeps it at one such
 //! left-over: a third load waits until one of the two has ended.
 
 use std::cell::RefCell;
@@ -100,6 +101,13 @@ pub fn go_on() -> Result<(), String> {
     if off { Err(CANCELLED.into()) } else { Ok(()) }
 }
 
+/// Set once the rider cancels the load of this thread: for its network
+/// requests (`HttpConfig::stop`). They stay with the ride's stream; a load
+/// whose ride came is not cancelled any more.
+pub fn stop() -> Option<Arc<AtomicBool>> {
+    NOW.with(|n| n.borrow().as_ref().map(|p| p.cancelled.clone()))
+}
+
 /// What a cancelled load answers (nobody reads it).
 pub const CANCELLED: &str = "cancelled";
 
@@ -160,6 +168,7 @@ mod tests {
     fn the_step_is_the_loading_threads_own() {
         let p = Progress::default();
         step("nobody listens");
+        assert!(stop().is_none());
         assert_eq!(p.now(), Step::default());
         with(&p, || {
             step("preparing the roads");
@@ -184,7 +193,10 @@ mod tests {
             assert_eq!(p.now().text, "preparing the roads");
             assert_eq!(p.now().fraction, None);
             assert!(go_on().is_ok());
+            let stop = stop().unwrap();
+            assert!(!stop.load(Ordering::Relaxed));
             p.cancel();
+            assert!(stop.load(Ordering::Relaxed));
             assert!(go_on().is_err());
         });
         assert!(go_on().is_ok(), "the next load on this thread");

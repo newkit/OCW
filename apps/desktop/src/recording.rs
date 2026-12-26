@@ -474,6 +474,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     // Kept until the file is written: a ride that cannot be saved is not
     // lost (the recording goes on with it).
     let before = (rec.recorder.clone(), rec.hearts_start, rec.workout.clone());
+    let start = rec.recorder.start_unix_s();
     let ride = rec.recorder.finish();
     rec.hearts_start = None;
     rec.workout = None;
@@ -489,7 +490,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     }
     let (Some(ride), true) = (ride, keep) else {
         if let Some(mut f) = world.get_resource_mut::<RideFile>() {
-            f.discard();
+            f.discard(start);
         }
         return Ok(if keep {
             Ended::Nothing
@@ -513,6 +514,9 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
             return Err(e);
         }
     };
+    if let Some(mut f) = world.get_resource_mut::<RideFile>() {
+        f.written(ride.activity.start_unix_s);
+    }
     if gpx {
         write_gpx(&path, &ride.meta.name, &ride.activity);
     }

@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::menu::model::{Action, EndTo};
-use ocw_client::menu::room::{FinishWatch, LoadStrip, ride_numbers, saved_note};
+use ocw_client::menu::room::{FinishWatch, Keeping, LoadStrip, ride_numbers, saved_note};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_ui::join::JoinUi;
 use ocw_ui::menu::MenuState;
@@ -52,7 +52,10 @@ pub(super) fn build(app: &mut App) {
     app.insert_resource(access)
         .add_systems(First, go_to_room)
         .add_systems(PreUpdate, show_load.after(super::finish_switch))
-        .add_systems(Update, (ride_ready, end_card))
+        .add_systems(
+            Update,
+            (ride_ready, end_card, keeping.run_if(ocw_ui::room::in_ride)),
+        )
         .console_command(ConsoleCommand::new(
             Permission::User,
             Command::new("ride.end")
@@ -143,12 +146,25 @@ fn cancel(world: &mut World) -> Result<String, String> {
     Ok("cancelled".into())
 }
 
-/// Ends whatever leads to another ride: the load, a join, a host start.
-fn give_up(world: &mut World) {
+/// The load for `then` ends, if that is the one that runs.
+pub(super) fn drop_load(world: &mut World, then: Then) {
+    let p = world.resource::<Pending>();
+    let its = |p: &super::Load| p.follow.as_ref().is_some_and(|f| f.then == then);
+    if p.0.as_ref().is_some_and(its) {
+        end_load(world);
+    }
+}
+
+fn end_load(world: &mut World) {
     if let Some(p) = world.resource_mut::<Pending>().0.take() {
         p.progress.cancel();
     }
     world.resource_mut::<super::Loading>().0 = None;
+}
+
+/// Ends whatever leads to another ride: the load, a join, a host start.
+fn give_up(world: &mut World) {
+    end_load(world);
     public::cancel(world);
     host::cancel_start(world);
     if world.contains_resource::<JoinUi>() {
@@ -158,7 +174,7 @@ fn give_up(world: &mut World) {
 
 /// A ride out of the room comes in under the ride's cover: until its server
 /// answered and the frames are steady.
-pub(super) fn cover(world: &mut World) {
+pub(crate) fn cover(world: &mut World) {
     world.insert_resource(RideReady(false));
     world.insert_resource(StartCover::new(CoverFor::Ride));
 }
@@ -175,10 +191,37 @@ fn ride_ready(client: Option<Res<ClientState>>, ready: Option<ResMut<RideReady>>
 
 // ----------------------------------------------------------------- back
 
-/// The last try to end the ride failed because it could not be saved: the
-/// next one ends it all the same.
-#[derive(Resource)]
-struct NotSaved;
+/// Whether the ride would be saved if it ended now (the pages' text).
+fn keeping(world: &mut World) {
+    let Some(rec) = world.get_resource::<Recording>() else {
+        return;
+    };
+    let rule = crate::recording::keep_rule(world);
+    let r = &rec.recorder;
+    let now = if !rec.enabled {
+        Keeping::Off
+    } else if rule.keeps(r.duration_s(), r.distance_m()) {
+        Keeping::Saved
+    } else {
+        Keeping::Short(rule.limits(ocw_ui::settings::units(world)))
+    };
+    let mut pages = world.get_resource_or_init::<RoomPages>();
+    if pages.keeping != now {
+        pages.keeping = now;
+    }
+}
+
+/// The last try to end the ride whose recording began then could not save
+/// it: the next one ends that ride – no other – all the same.
+#[derive(Resource, PartialEq)]
+struct NotSaved(Option<i64>);
+
+/// The recording's start: which ride [`NotSaved`] is about.
+fn recording_start(world: &World) -> Option<i64> {
+    world
+        .get_resource::<Recording>()
+        .and_then(|r| r.recorder.start_unix_s())
+}
 
 /// `ride.end` (see the module docs).
 fn end(world: &mut World, to: EndTo, yes: bool) -> Result<String, String> {
@@ -232,6 +275,7 @@ fn save(world: &mut World) -> Result<String, String> {
         (r.recorder.distance_m(), r.recorder.duration_s())
     });
     let units = ocw_ui::settings::units(world);
+    let this = NotSaved(recording_start(world));
     // (Also where nothing is recorded: a Strava recording has its own file.)
     crate::strava::recording::stop(world);
     match super::try_save_ride(world) {
@@ -245,10 +289,10 @@ fn save(world: &mut World) -> Result<String, String> {
         }
         Err(e) => {
             error!("cannot save ride: {e}");
-            if world.remove_resource::<NotSaved>().is_some() {
+            if world.remove_resource::<NotSaved>().as_ref() == Some(&this) {
                 return Ok(format!("The ride could not be saved: {e}"));
             }
-            world.insert_resource(NotSaved);
+            world.insert_resource(this);
             let msg = format!(
                 "The ride could not be saved, so it goes on: {e}. End it again to end it without saving."
             );
@@ -284,7 +328,8 @@ pub(crate) fn go_to_room(world: &mut World) {
         return;
     }
     if how.why.is_some() {
-        world.insert_resource(NotSaved);
+        let this = NotSaved(recording_start(world));
+        world.insert_resource(this);
     }
     let said = match leave_ride(world) {
         Ok(said) if how.left => format!("{}{said}", join::LEFT_MARK),

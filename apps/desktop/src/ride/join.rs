@@ -203,6 +203,9 @@ fn fail(world: &mut World, why: JoinFailure) {
     let msg = why.message();
     warn!("join failed: {msg}");
     if ocw_ui::room::in_room(world) {
+        // The server went while the course loads: its load ends with the
+        // join, or the strip would lie over the reason.
+        super::room::drop_load(world, super::Then::Join);
         ocw_ui::room::failed(world, msg.clone());
     }
     world.resource_mut::<JoinUi>().info.flow.fail(why);

@@ -1825,7 +1825,7 @@ fn register_commands(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use clap::Parser;
@@ -2825,7 +2825,7 @@ mod tests {
     /// the route "Long Road Out" in its graph blocks, its root key trusted
     /// by `app`. The site, the version's root URL with its zone and the
     /// root's SHA-256.
-    fn grid_site(
+    pub(crate) fn grid_site(
         app: &mut App,
         rides: &std::path::Path,
         version: &str,
@@ -3180,23 +3180,22 @@ mod tests {
         std::net::UdpSocket::bind(("0.0.0.0", port)).expect("the port was closed");
     }
 
-    /// Host a ride with voice and the router (spec §7.1.6 V2): the hosting
-    /// starts the voice server (a fake `livekit-server`) through the
-    /// launcher and opens the ports on the router (one in memory); the
-    /// join link names the router's public address, the hosted server
-    /// offers voice, the pages list the ports; Stop ends the voice server
-    /// and removes the mappings.
+    /// What a hosting starts beside its server, made up in `dir` (new): a
+    /// `livekit-server` that writes its process id to `pid` and waits, and
+    /// a router in memory with its table; the voice server's ports.
     #[cfg(unix)]
-    #[test]
-    fn hosting_starts_the_voice_server_and_opens_the_router_ports() {
+    pub(crate) fn fake_host_services(
+        world: &mut World,
+        dir: &Path,
+    ) -> (
+        ocw_server::portmap::RouterTable,
+        ocw_server::voice::launcher::VoicePorts,
+    ) {
         use ocw_server::hosting::VoicePlan;
         use ocw_server::voice::launcher::{LaunchOptions, VoicePorts};
         use std::os::unix::fs::PermissionsExt;
-        let (mut app, _) = app("host-voice");
-        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
-        let dir = std::env::temp_dir().join(format!("ocw-host-voice-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
         let bin = dir.join("livekit-server");
         std::fs::write(
             &bin,
@@ -3241,14 +3240,46 @@ mod tests {
             ..Default::default()
         };
         let table = router.table.clone();
-        app.world_mut().insert_resource(host::HostServicesFor {
+        world.insert_resource(host::HostServicesFor {
             voice: Mutex::new(Some(VoicePlan {
                 launch,
                 public_host: None,
             })),
             router: Mutex::new(Some(router.discover())),
         });
-        let port = free_udp();
+        (table, ports)
+    }
+
+    /// Whether the fake voice server of [`fake_host_services`] in `dir`
+    /// runs.
+    #[cfg(unix)]
+    pub(crate) fn fake_voice_runs(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
+            std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// Host a ride with voice and the router (spec §7.1.6 V2): the hosting
+    /// starts the voice server (a fake `livekit-server`) through the
+    /// launcher and opens the ports on the router (one in memory); the
+    /// join link names the router's public address, the hosted server
+    /// offers voice, the pages list the ports; Stop ends the voice server
+    /// and removes the mappings.
+    #[cfg(unix)]
+    #[test]
+    fn hosting_starts_the_voice_server_and_opens_the_router_ports() {
+        let (mut app, _) = app("host-voice");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let dir = std::env::temp_dir().join(format!("ocw-host-voice-{}", std::process::id()));
+        let (table, ports) = fake_host_services(app.world_mut(), &dir);
+        let port = std::net::UdpSocket::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         run(&mut app, "host.plan world 0");
         run(&mut app, "host.plan route loop");
         run(&mut app, "host.plan bots 0");
@@ -3292,21 +3323,10 @@ mod tests {
                 .contains(&format!("voice TCP {}", ports.signal)),
             "{ports_row:?}"
         );
-        let pid: u32 = std::fs::read_to_string(dir.join("pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let alive = |pid: u32| {
-            std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .is_ok_and(|s| s.success())
-        };
-        assert!(alive(pid), "the voice server runs while hosting");
+        assert!(fake_voice_runs(&dir), "the voice server runs while hosting");
         // Stop: the voice server ends, the router's ports close.
         assert!(run(&mut app, "host stop").contains("hosting stopped"));
-        assert!(update_until(&mut app, |_| !alive(pid)
+        assert!(update_until(&mut app, |_| !fake_voice_runs(&dir)
             && table.lock().unwrap().is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
