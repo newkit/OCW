@@ -235,6 +235,10 @@ pub struct PipelineCache {
     /// (`None`: all of them at once, Bevy's behaviour). A pipeline whose
     /// shader or import is not loaded yet does not count.
     pub compile_budget: Option<usize>,
+    /// OCW patch: with a budget, no further pipeline starts in a frame
+    /// whose compiles took this long already (WebGL 2 compiles on the page's
+    /// thread: four slow ones made one frame of 4 s).
+    pub compile_slice: Option<core::time::Duration>,
     /// OCW patch (vendor/README.md): called after each attempt to compile
     /// a pipeline, with what it compiled.
     pub compile_log: Option<fn(&PipelineCompileReport)>,
@@ -258,6 +262,18 @@ pub struct PipelineCompileReport<'a> {
     pub outcome: &'static str,
     /// The pipelines still waiting after this one (this frame's queue).
     pub queued: usize,
+}
+
+/// OCW patch: whether another pipeline may start compiling in a frame that
+/// `started` some already, for `spent`: at most `max`, and none after
+/// `slice` (the first always).
+pub fn may_compile(
+    started: usize,
+    max: usize,
+    spent: core::time::Duration,
+    slice: Option<core::time::Duration>,
+) -> bool {
+    started < max && (started == 0 || slice.is_none_or(|s| spent < s))
 }
 
 impl PipelineCache {
@@ -313,6 +329,7 @@ impl PipelineCache {
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
             compile_budget: None,
+            compile_slice: None,
             compile_log: None,
         }
     }
@@ -913,10 +930,15 @@ impl PipelineCache {
             ids.sort_unstable();
         }
         let mut started = 0;
+        let begin = bevy_platform::time::Instant::now();
         let total = ids.len();
         for (n, id) in ids.into_iter().enumerate() {
             let queued = matches!(pipelines[id].state, CachedPipelineState::Queued);
-            if queued && self.compile_budget.is_some_and(|max| started >= max) {
+            if queued
+                && self.compile_budget.is_some_and(|max| {
+                    !may_compile(started, max, begin.elapsed(), self.compile_slice)
+                })
+            {
                 self.waiting_pipelines.insert(id);
                 continue;
             }

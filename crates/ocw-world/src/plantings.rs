@@ -431,11 +431,17 @@ pub fn stand_blocked(pkg: &WorldPackage, x: f64, z: f64) -> bool {
         t.roads.iter().any(|r| {
             let reach = f64::from(r.width_m) / 2.0 + 4.0;
             r.points.windows(2).any(|w| {
-                crate::obstacles::segment_distance(
-                    [x, z],
-                    [f64::from(w[0][0]), f64::from(w[0][2])],
-                    [f64::from(w[1][0]), f64::from(w[1][2])],
-                ) < reach
+                let a = [f64::from(w[0][0]), f64::from(w[0][2])];
+                let b = [f64::from(w[1][0]), f64::from(w[1][2])];
+                // Most segments lie far off: every field cell asks every
+                // segment of its tile.
+                let beside = |p: f64, k: usize| {
+                    let far = reach + 1e-6;
+                    p < a[k].min(b[k]) - far || p > a[k].max(b[k]) + far
+                };
+                !beside(x, 0)
+                    && !beside(z, 1)
+                    && crate::obstacles::segment_distance([x, z], a, b) < reach
             })
         })
     })
@@ -561,6 +567,36 @@ mod tests {
     use crate::package::RoadStrip;
     use crate::vegetation::{NO_ROWS, Vegetation, encode_direction};
     use std::collections::BTreeMap;
+
+    /// The quick look at the segments' boxes changes no field cell: along
+    /// a road at a slant every cell is blocked exactly within the road's
+    /// reach.
+    #[test]
+    fn cells_are_blocked_by_their_distance_alone() {
+        let mut pkg = package(true);
+        let road = &mut pkg.tiles.get_mut(&TileKey { x: 0, z: 0 }).unwrap().roads[0];
+        road.points = vec![
+            [250.0, 100.0, 0.0],
+            [310.0, 100.0, 420.0],
+            [640.0, 100.0, 610.0],
+            [600.0, 100.0, 1000.0],
+        ];
+        let line: Vec<[f64; 2]> = road
+            .points
+            .iter()
+            .map(|p| [f64::from(p[0]), f64::from(p[2])])
+            .collect();
+        let mut blocked = 0;
+        for i in 0..250 * 250 {
+            let p = [f64::from(i % 250) * 4.0, f64::from(i / 250) * 4.0];
+            let near = line
+                .windows(2)
+                .any(|w| crate::obstacles::segment_distance(p, w[0], w[1]) < 6.0);
+            assert_eq!(stand_blocked(&pkg, p[0], p[1]), near, "{p:?}");
+            blocked += usize::from(near);
+        }
+        assert!(blocked > 500, "{blocked}");
+    }
 
     /// A flat 1 km tile at Vaduz (47.14 N, 9.52 E) with land use, a
     /// vineyard in the west half (cells c < 50) with rows along +z, an
