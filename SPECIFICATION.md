@@ -3,10 +3,10 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 12.12 – December 2026
+Version 12.13 – December 2026
 | Version | Change |
 |---|---|
-| next | **The desktop app can start without a ride, in the workshop, behind a hidden option** (3.2.8 stage 1 built). `ocw-desktop --start-room` loads no world and no route and starts no local server, simulation, bots, recording or ride sound; the trainer connects, its power goes nowhere. One state for both apps says where the rider is (`ocw_ui::room::Whereabouts`: room or ride); every ride system and command of the desktop app works without a ride. Without the option every start is as before; an option that names a ride wins over it |
+| 12.13 | **The desktop app can start without a ride, in the workshop, behind a hidden option** (3.2.8 stage 1 built). `ocw-desktop --start-room` loads no world and no route and starts no local server, simulation, bots, recording or ride sound; the trainer connects, its power goes nowhere. One state for both apps says where the rider is (`ocw_ui::room::Whereabouts`: room or ride); every ride system and command of the desktop app works without a ride. Without the option every start is as before; an option that names a ride wins over it |
 | 12.12 | **A "VR" box on the ride page's start page, under "Open console": ticked, every ride opens in the VR version of the browser app** (asked 2026-12-26 for the test and the production page; 14 Phase 10, 10G *The VR box (v12.12)*, 14 Phase 14, 14I). The rides then open at `xr/` beside the page, where both sites already have the WebXR build, with *Enter VR*; Ride together, Open console and the sensor bridge's code go along, and *Rides* leads back. The tick is remembered. Without a VR version on the site, without WebXR in the browser or without a headset the box is greyed out and says why. The site's build says in `config.json` where the VR version is (`vr`). Also fixed on the way: the VR page looked for the voice chat's file in its own folder, where it is not; a `?xr=1` link on the normal ride page failed to load; after a sign-in a page of `make web-xr` lost the VR build. |
 | 12.11 | ***Enter VR* asks the headset for its first frame at once and waits for no answer before it – on the Quest 3 it had ended after 6 s with "no frame from the headset"** (the user's page log of 2026-12-26; 14 Phase 14, 14I *A start that hung (v12.11)*). The page asked the headset for 72 Hz and waited for the answer before it asked for a first frame; the answer never came, so no frame was ever asked for. After it the flat ride stood still and Enter VR did not work without a reload. Now the first frame is asked for at once, the frame rate only after it and without waiting; every other question has a limit; a session hidden behind a system dialog is not ended for it, but one that stays hidden for 60 s is; the log has one line per step; after a failed start the flat ride goes on and Enter VR works again. The start's tests now run in every merge check and in GitHub's CI. Proved with a made-up headset, not yet on a real one. |
 | 12.10 | **The app opens in a start room – the workshop with a calendar of planned rides, a board of open rooms and a globe – instead of in a ride** (decided 2026-12-26; 3.2.8). Planned, nothing built. Calendar, board and globe are on the wall opposite the bikes, and the camera flies through the room to that wall when the app starts. A world or route on the command line rides at once, as today; only a start without one opens the room, and no world is loaded there. The start room's desktop stages come first; the simpler workshop follows on a branch of its own that is not merged for now. When the room of a subscribed ride opens, a line with a Join button and one soft tone say so anywhere in the app; only the ride's open card joins by itself (replaces R4 of 2026-12-16, 6.2). Only staff plan rides for now. The board lists only the public server's rooms. Open: the room on phones (3.2.8 Q7) |
@@ -2825,7 +2825,7 @@ The user bought a commercial licence for the **Gobold** font family (Situjuh Naz
 
 #### 3.2.8 The start room: the app opens in the workshop, not in a ride
 
-**Planned (decided 2026-12-26); only stage 1 is built (v-next), behind a hidden option:** riders see nothing of it yet. The app opens in the workshop: no ride, no world and no ride sounds. A list and three objects in the room – a calendar, a board of open rooms and a globe – lead to a ride. Sizes, times and press counts below are planned values unless they are called measured.
+**Planned (decided 2026-12-26); only stage 1 is built (v12.13), behind a hidden option:** riders see nothing of it yet. The app opens in the workshop: no ride, no world and no ride sounds. A list and three objects in the room – a calendar, a board of open rooms and a globe – lead to a ride. Sizes, times and press counts below are planned values unless they are called measured.
 
 **Today:** the desktop app starts a ride on a built-in test route before its window opens, and without a trainer a test rider pedals at 200 W. The start page (3.2.4) is only a menu over that ride. A place can be picked on the globe, but not a route there. No page lists all open rooms or the planned rides. A ride ends only by quitting the app.
 
@@ -2904,7 +2904,7 @@ The user bought a commercial licence for the **Gobold** font family (Situjuh Naz
 | Stage | What the rider gets | Test where the rider sees it |
 |---|---|---|
 | **Desktop: the room** | | |
-| 1. Start without a ride – **built (v-next)** | nothing yet (the hidden option `--start-room`) | no server, no recording, no ride sound; 10 min in the room, then a ride: no old power |
+| 1. Start without a ride – **built (v12.13)** | nothing yet (the hidden option `--start-room`) | no server, no recording, no ride sound; 10 min in the room, then a ride: no old power |
 | 2. There and back | loading strip, *Cancel*, *End ride*, end card | two rides in a row; cancel; a failed load; a hosted ride; the kiosk never stops |
 | 3. The list | **the app opens in the room**, with the camera flight | every row on every device; 4:3 to ultrawide; the flight ends at the wall, every device skips it, none after a ride; a world on the command line rides at once; all scripts start as before |
 | 4. – | dropped (Q2) | – |
@@ -2929,7 +2929,7 @@ The user bought a commercial licence for the **Gobold** font family (Situjuh Naz
 
 After stage 3 the app no longer starts with a ride; after stage 10 everything asked for works on the desktop. Stages 7 to 9 are tested with a made-up ride list.
 
-**Stage 1, built (v-next): start without a ride (desktop)**
+**Stage 1, built (v12.13): start without a ride (desktop)**
 - **The option:** `ocw-desktop --start-room`, for developers. `--help` does not show it. An option that names a ride wins and rides at once: `--world`, `--route`, `--route-file`, `--route-gpx`, `--free-ride`, `--start`, `--start-at`, `--server`, `--join`, `--workout`, `--vr`, `--vr-sim`, `--portrait`, a start choice (`--start-choice`, `ask` too), and the kiosk's `--no-hearts`. `--cmd`, `--at`, `--screenshot` and `--capture` work in the room, for pictures and tests. Without the option nothing changes.
 - **What one sees:** the start cover, then the workshop as it is today, without *Go Ride!*, ‹ Back and the small ride window. No list, no wall objects, no camera flight.
 - **One state, in the shared crates:** `ocw_ui::room::Whereabouts` is `Room` or `Ride`; an app without it is in a ride. It changes in two places only: at the app's start (`start_in_room`) and where a ride session starts (`enter_ride`, called by `start_session_with`). Ride systems run only `in_ride`; commands that need a ride answer "not riding".
