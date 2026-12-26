@@ -278,7 +278,7 @@ pub fn open_lean_grid_at(
             let world = super::file::grid_world(&g.index, &opened)?;
             (world, opened, Some(part))
         }
-        None => super::file::grid_base_with_part(g, opts, true)?,
+        None => super::file::grid_base_with_part(g, opts, true, &mut |_| {})?,
     };
     let wire = part
         .as_ref()

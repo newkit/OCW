@@ -73,7 +73,11 @@
   dropped connection or a failed join fetching it again; no join info
   (OCW_KIOSK_REMOTE_TRIES, 3, after OCW_KIOSK_REMOTE_DELAY_S, 5 s, doubled)
   or a missing world falls back to the app's own local server and checks
-  again every OCW_KIOSK_REMOTE_RETRY_S (60). The default stays the local
+  again every OCW_KIOSK_REMOTE_RETRY_S (60). A streamed world (grid/...)
+  needs no package: the link names the address the app streams it from, as in
+  ocw-kiosk.sh. OCW_KIOSK_ROOM names the room to join (an id of the join
+  info's rooms; empty or main, the default: the server's main world); a room
+  the server does not have falls back at once. The default stays the local
   server (Phase 11 Q14 / Q15: the VR kiosk keeps it until it runs again).
 
   PowerShell 5.1 (Windows' own) and newer; ASCII only (5.1 reads files
@@ -261,36 +265,131 @@ function Read-KioskEnv([string[]]$Texts, [string[]]$Set) {
     return $out
 }
 
+# A property of a parsed JSON object, or $null.
+function Get-JsonField($Object, [string]$Name) {
+    if ($Object -isnot [PSCustomObject]) { return $null }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($p) { return $p.Value }
+    return $null
+}
+
+# The same as text when it matches $Pattern (case-sensitive, whole), else "".
+function Get-JsonText($Object, [string]$Name, [string]$Pattern) {
+    $v = "" + (Get-JsonField $Object $Name)
+    if ($v -cmatch ('^(?:' + $Pattern + ')\z')) { return $v }
+    return ""
+}
+
+# The address the app streams the world of $Source (the join info $Info or a
+# room of it) from, as it finds it for --join public: the pinned earth root
+# with its start place, else the grid version's root with its zone; "" when
+# the info names no version. $Url: where the join info came from.
+function Get-StreamUrl($Info, $Source, [string]$World, [string]$Url) {
+    $site = 'https://[0-9A-Za-z.:\[\]-]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]+)?'
+    $file = '(?:' + $site + ')(?:/[0-9A-Za-z_~-][0-9A-Za-z._~-]*)+'
+    $verPat = '[0-9A-Za-z_-][0-9A-Za-z._-]{0,63}'
+    $m = [regex]::Match($Url, '^(?:' + $site + ')')
+    $origin = if ($m.Success) { $m.Value } else { "" }
+    $earth = Get-JsonText $Source "earth_version" $verPat
+    $earthSha = Get-JsonText $Source "earth_root_sha256" '[0-9a-f]{64}'
+    if ($earth -or $earthSha) {
+        $root = ""
+        foreach ($o in @($Source, $Info)) {
+            $v = Get-JsonText $o "earth_root" $file
+            if (-not $root -and $v.Length -le 300 -and $v.EndsWith("/root.json")) { $root = $v }
+        }
+        if (-not $root -and $origin) { $root = $origin + "/worlds/earth/root.json" }
+        if (-not $root) { return "" }
+        if ($earth) { $root = $root.Substring(0, $root.Length - "root.json".Length) + "versions/" + $earth + ".json" }
+        $at = Get-JsonField $Source "start"
+        $num = '-?[0-9]{1,3}(?:\.[0-9]+)?'
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $lat = Get-JsonField $at "lat"; $lon = Get-JsonField $at "lon"
+        if ([Convert]::ToString($lat, $inv) -match "^$num`$" -and [Convert]::ToString($lon, $inv) -match "^$num`$") {
+            $la = [Convert]::ToDouble($lat, $inv); $lo = [Convert]::ToDouble($lon, $inv)
+            if ([math]::Abs($la) -le 90 -and [math]::Abs($lo) -le 180) { $root += [string]::Format($inv, "#{0:F6},{1:F6}", $la, $lo) }
+        }
+        return $root
+    }
+    $grid = Get-JsonText $Source "world_grid_version" $verPat
+    $zone = [regex]::Match($World, '^grid/([0-9]{1,2}[ns])(?:/.*)?$')
+    if (-not $grid -or -not $zone.Success) { return "" }
+    $root = Get-JsonText $Source "world_manifest" $file
+    if ($root.Length -gt 300 -or -not $root.EndsWith("/" + $grid + "/root.json")) {
+        if (-not $origin) { return "" }
+        $root = $origin + "/worlds/grid/" + $grid + "/root.json"
+    }
+    return $root + "#" + $zone.Groups[1].Value.ToUpperInvariant()
+}
+
 # The join info (untrusted; only checked values come out): @{ Link; World
-# (ID@VERSION or ""); Sha; Voice; Error }. The `join` link (QUIC) first,
-# else the WebTransport URL with the current (first) hash.
-function ConvertFrom-JoinInfo([string]$Json) {
-    $r = @{ Link = ""; World = ""; Sha = ""; Voice = ""; Error = "" }
+# (ID@VERSION or ""); Sha; Stream (a streamed world's address); Voice; Error;
+# Never (the error needs no other try) }. The `join` link (QUIC) first,
+# else the WebTransport URL with the current (first) hash. $Room: the room to
+# join (empty or main: the server's main world); $Url: where the info came
+# from.
+function ConvertFrom-JoinInfo([string]$Json, [string]$Room = "", [string]$Url = "") {
+    $r = @{ Link = ""; World = ""; Sha = ""; Stream = ""; Voice = ""; Error = ""; Never = $false }
     try { $d = $Json | ConvertFrom-Json } catch { $r.Error = "not JSON"; return $r }
     if ($null -eq $d -or $d -isnot [PSCustomObject]) { $r.Error = "not a join info object"; return $r }
-    function Field($Name) { $p = $d.PSObject.Properties[$Name]; if ($p) { return $p.Value } return $null }
     $urlChars = '[0-9A-Za-z._~:/?&=%@,+\[\]-]'
-    $world = "" + (Field "world"); if ($world -notmatch '^[a-z0-9][a-z0-9/_.-]{0,99}$') { $world = "" }
-    $ver = "" + (Field "world_version"); if ($ver -notmatch '^[0-9]{1,12}$') { $ver = "" }
-    $sha = "" + (Field "world_sha256"); if ($sha -cnotmatch '^[0-9a-f]{64}$') { $sha = "" }
-    $route = Field "route"
-    $link = "" + (Field "join")
+    $worldPat = '[a-z0-9][a-z0-9/_.-]{0,99}'
+    $idPat = '[a-z0-9-]{1,40}'
+    if ($Room -eq "main") { $Room = "" }
+    $src = $d
+    if ($Room) {
+        if ($Room -cnotmatch "^$idPat\z") { $r.Never = $true; $r.Error = "OCW_KIOSK_ROOM is not a room id (1 - 40 of a - z, 0 - 9 and -)"; return $r }
+        # join.json?room=ID is the room's own join info.
+        if ((Get-JsonText $d "room" $idPat) -cne $Room) {
+            $ids = @("main"); $src = $null
+            foreach ($e in @(Get-JsonField $d "rooms")) {
+                $id = Get-JsonText $e "id" $idPat
+                if (-not $id) { continue }
+                $ids += $id
+                if ($id -ceq $Room -and $null -eq $src) { $src = $e }
+            }
+            if ($null -eq $src) { $r.Never = $true; $r.Error = "the server has no room $Room (its rooms: " + (@($ids | Select-Object -First 21) -join ", ") + ")"; return $r }
+            if ((Get-JsonText $src "state" "open") -ne "open") { $r.Error = "the room $Room is not open yet"; return $r }
+            if (-not (Get-JsonText $src "world" $worldPat)) { $r.Never = $true; $r.Error = "the room $Room names no world"; return $r }
+        }
+        if ((Get-JsonField $src "full") -eq $true) { $r.Error = "the room $Room is full"; return $r }
+    }
+    $world = Get-JsonText $src "world" $worldPat
+    $ver = Get-JsonText $src "world_version" '[0-9]{1,12}'
+    $sha = Get-JsonText $src "world_sha256" '[0-9a-f]{64}'
+    $route = Get-JsonField $src "route"
+    if ($world.StartsWith("grid/")) {
+        $r.Stream = Get-StreamUrl $d $src $world $Url
+        if (-not $r.Stream) { $r.Never = $true; $r.Error = "the server rides the streamed world $world, but does not say which version of it"; return $r }
+    }
+    $spec = $world + $(if ($world -and $ver) { "@" + $ver } else { "" })
+    $link = "" + (Get-JsonField $d "join")
     if ($link -notmatch ('^ocw://[0-9A-Za-z.:\[\]-]+\?' + $urlChars + '{1,1000}$')) {
         $link = ""
-        $web = "" + (Field "webtransport")
-        $hashes = @(Field "cert_hashes")
+        $web = "" + (Get-JsonField $d "webtransport")
+        $hashes = @(Get-JsonField $d "cert_hashes")
         $h = if ($hashes.Count -gt 0) { "" + $hashes[0] } else { "" }
         if ($web -match '^https://[0-9A-Za-z.:\[\]-]+$' -and $h -cmatch '^[0-9a-f]{64}$') {
             $link = $web + "?cert-hash=" + $h
-            if ($world) { $link += "&world=" + $world + $(if ($ver) { "@" + $ver } else { "" }) }
+            if ($world) { $link += "&world=" + $spec }
             if ($route -is [string] -and $route) { $link += "&route=" + [Uri]::EscapeDataString($route) }
         }
     }
     if (-not $link) { $r.Error = "no join link in it (neither join nor webtransport with cert_hashes)"; return $r }
+    if ($Room -or $r.Stream) {
+        # The server's link with the room and its world. A room's route is
+        # left out: the server sends the course itself.
+        $drop = if ($Room) { @("world", "room", "at", "route", "route-from-server", "name") } else { @("world") }
+        $head, $query = $link -split '\?', 2
+        $q = @($query -split '&' | Where-Object { $drop -cnotcontains ($_ -split '=', 2)[0] })
+        if ($r.Stream) { $q += "world=" + [Uri]::EscapeDataString($r.Stream) } elseif ($world) { $q += "world=" + $spec }
+        if ($Room) { $q += "room=" + $Room }
+        $link = $head + "?" + ($q -join "&")
+    }
     $r.Link = $link
-    if ($world) { $r.World = $world + $(if ($ver) { "@" + $ver } else { "" }) }
+    $r.World = $spec
     $r.Sha = $sha
-    $v = "" + (Field "voice"); if ($v -match ('^wss?://' + $urlChars + '{1,200}$')) { $r.Voice = $v }
+    $r.Voice = Get-JsonText $d "voice" ('wss?://' + $urlChars + '{1,200}')
     return $r
 }
 
@@ -303,13 +402,16 @@ function Find-RemotePackage($Info, $Packages) {
 }
 
 # The app's arguments for joining: the build's ocw-desktop.args without its
-# course and server options, the server's package and no bots.
-function New-RemoteArgs([string]$ArgsText, [string]$Package, [string]$Url) {
+# course and server options, the server's package and no bots. A streamed
+# world ($Streamed) has no --world, so the options that need one go too.
+function New-RemoteArgs([string]$ArgsText, [string]$Package, [string]$Url, [bool]$Streamed = $false) {
+    $drop = 'world|route|route-file|route-gpx|free-ride|start|test-route|bots|server|server-cert|insecure-dev|join'
+    if ($Streamed) { $drop += '|start-at|no-neighbours|whole-world' }
     $lines = New-Object Collections.Generic.List[string]
     $lines.Add("# Written by ocw-kiosk.ps1: joining $Url (OCW_KIOSK_SERVER=remote)")
     foreach ($l in ($ArgsText -split "`r?`n")) {
         if (-not $l.Trim() -or $l.StartsWith("#")) { continue }
-        if ($l -match '^\s*--(world|route|route-file|route-gpx|free-ride|start|test-route|bots|server|server-cert|insecure-dev|join)(\s|=|$)') { continue }
+        if ($l -match ('^\s*--(' + $drop + ')(\s|=|$)')) { continue }
         $lines.Add($l)
     }
     if ($Package) { $lines.Add("--world " + (ConvertTo-ArgWord $Package)) }
@@ -396,7 +498,7 @@ function Get-PackageSha([IO.FileInfo]$F) {
 
 # Fetches the join info and finds the server's world in worlds\; writes
 # state\remote.args from the build's arguments. @{ Ok; Link; World; Voice;
-# Why; WorldMissing }.
+# Why; WorldMissing (or the room: no other try) }.
 function Get-RemoteJoin([string]$Dir, [string]$Build) {
     $url = Get-RemoteUrl
     $r = @{ Ok = $false; Link = ""; World = ""; Voice = ""; Why = ""; WorldMissing = $false }
@@ -406,11 +508,14 @@ function Get-RemoteJoin([string]$Dir, [string]$Build) {
         $text = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { "" + $resp.Content }
     } catch { $r.Why = "join info $url not fetched: " + $_.Exception.Message; return $r }
     if ($text.Length -gt 65536) { $r.Why = "join info ${url}: too large"; return $r }
-    $info = ConvertFrom-JoinInfo $text
-    if ($info.Error) { $r.Why = "join info ${url}: " + $info.Error; return $r }
-    $r.Link = $info.Link; $r.World = $info.World; $r.Voice = $info.Voice
+    $info = ConvertFrom-JoinInfo $text ("" + $env:OCW_KIOSK_ROOM) $url
+    if ($info.Error) { $r.Why = "join info ${url}: " + $info.Error; $r.WorldMissing = $info.Never; return $r }
+    $r.Link = $info.Link; $r.Voice = $info.Voice
+    $r.World = $info.World
+    if ($info.Stream) { $r.World += " (streamed from " + $info.Stream + ")" }
+    if ($env:OCW_KIOSK_ROOM -and $env:OCW_KIOSK_ROOM -ne "main") { $r.World += ", room " + $env:OCW_KIOSK_ROOM }
     $pkg = ""
-    if ($info.World) {
+    if ($info.World -and -not $info.Stream) {
         $files = @(Get-ChildItem -LiteralPath (Join-Path $Dir "worlds") -Filter "*.ocwpkg" -File -ErrorAction SilentlyContinue)
         $pkg = Find-RemotePackage $info @($files | ForEach-Object { @{ Path = $_.FullName; Sha = (Get-PackageSha $_) } })
         if (-not $pkg) {
@@ -422,7 +527,7 @@ function Get-RemoteJoin([string]$Dir, [string]$Build) {
     $state = Get-StateDir
     New-Item -ItemType Directory -Force $state | Out-Null
     $buildArgs = if ($Build) { Read-Text (Join-Path $Build "ocw-desktop.args") } else { "" }
-    Write-Atomic (Join-Path $state "remote.args") (New-RemoteArgs $buildArgs $pkg $url)
+    Write-Atomic (Join-Path $state "remote.args") (New-RemoteArgs $buildArgs $pkg $url ([bool]$info.Stream))
     $r.Ok = $true
     return $r
 }
@@ -972,6 +1077,28 @@ function Invoke-SelfTest {
     Check "join info: a bad join link is not used" $i2.Link $i.Link
     Check "join info: not JSON" (ConvertFrom-JoinInfo "<html>").Error "not JSON"
     Check "join info: no link" ((ConvertFrom-JoinInfo '{"world": "x"}').Error -like "no join link*") $true
+    # Streamed worlds and rooms (the cases of scripts/test-kiosk.sh).
+    $gi = '{"join": "ocw://203.0.113.7:47810?cert=' + $fp + '&world=grid/32n/made-up-hills", "voice": "wss://v.example.org", "world": "grid/32n/made-up-hills", "world_sha256": "' + $sha + '", "earth_version": "2026.12.22.2", "earth_root_sha256": "' + $sha + '", "start": {"lat": 48.5, "lon": 8.25}, "rooms": [' +
+        '{"id": "island", "world": "grid/28n/made-up-island", "world_grid_version": "island-1", "world_manifest": "https://files.example.org/worlds/grid/island-1/root.json", "state": "open"},' +
+        '{"id": "volcano", "world": "grid/28n/made-up-island", "earth_version": "2026.12.22.2", "start": {"lat": 28.30446, "lon": -16.56647}, "state": "open"},' +
+        '{"id": "soon", "world": "grid/28n/made-up-island", "world_grid_version": "island-1", "state": "loading"},' +
+        '{"id": "bad", "world": "grid/28n/made-up-island", "world_grid_version": "../x", "world_manifest": "https://a/\" --x", "state": "open"}]}'
+    $gu = "https://play.example.org/join.json"
+    $gl = "ocw://203.0.113.7:47810?cert=$fp&world="
+    Check "streamed: the main world" (ConvertFrom-JoinInfo $gi "" $gu).Link ($gl + "https%3A%2F%2Fplay.example.org%2Fworlds%2Fearth%2Fversions%2F2026.12.22.2.json%2348.500000%2C8.250000")
+    Check "streamed: main is the main world" (ConvertFrom-JoinInfo $gi "main" $gu).Link (ConvertFrom-JoinInfo $gi "" $gu).Link
+    Check "room: a grid version" (ConvertFrom-JoinInfo $gi "island" $gu).Link ($gl + "https%3A%2F%2Ffiles.example.org%2Fworlds%2Fgrid%2Fisland-1%2Froot.json%2328N&room=island")
+    Check "room: the earth root" (ConvertFrom-JoinInfo $gi "volcano" $gu).Link ($gl + "https%3A%2F%2Fplay.example.org%2Fworlds%2Fearth%2Fversions%2F2026.12.22.2.json%2328.304460%2C-16.566470&room=volcano")
+    $g = ConvertFrom-JoinInfo $gi "soon" $gu
+    Check "room: loading" "$($g.Link)|$($g.Error)|$($g.Never)" "|the room soon is not open yet|False"
+    $g = ConvertFrom-JoinInfo $gi "nowhere" $gu
+    Check "room: unknown" "$($g.Link)|$($g.Error)|$($g.Never)" "|the server has no room nowhere (its rooms: main, island, volcano, soon, bad)|True"
+    $g = ConvertFrom-JoinInfo $gi "bad" $gu
+    Check "room: a bad version and address" "$($g.Link)|$($g.Never)" "|True"
+    $g = ConvertFrom-JoinInfo $gi "x y" $gu
+    Check "room: not a room id" "$($g.Link)|$($g.Never)" "|True"
+    $sa = New-RemoteArgs "--world 'x'`n--no-neighbours`n--start-at 1,2`n--virtual`n" "" "http://a/j.json" $true
+    Check "streamed args" (($sa -split "`n" | Where-Object { $_ -and -not $_.StartsWith("#") }) -join "|") "--virtual|--bots 0"
     $pk = @(@{ Path = 'C:\k\worlds\other.ocwpkg'; Sha = "f" * 64 }, @{ Path = 'C:\k\worlds\liechtenstein.ocwpkg'; Sha = $sha })
     Check "remote package by SHA-256" (Find-RemotePackage $i $pk) 'C:\k\worlds\liechtenstein.ocwpkg'
     Check "remote package missing" (Find-RemotePackage $i @($pk[0])) ""
@@ -1021,6 +1148,16 @@ function Invoke-SelfTest {
         Check "remote join args world" ($rargs -match [regex]::Escape("--world '" + $pkgPath + "'")) $true
         Check "remote join args no own world" ($rargs -match "tenerife") $false
         Check "remote join args vr kept" ($rargs -match "(?m)^--vr") $true
+        # A streamed world: no package, no --world.
+        $gj = '{"join": "ocw://203.0.113.7:47810?cert=' + $fp + '&world=grid/28n/tenerife", "world": "grid/28n/tenerife", "world_grid_version": "v1", "world_manifest": "https://files.example.org/worlds/grid/v1/root.json", "rooms": []}'
+        Set-Content -Path $jf -Value $gj
+        $j = Get-RemoteJoin $k (Join-Path $k $cur2)
+        Check "remote join, streamed" "$($j.Ok) $($j.World) $($j.Why)" "True grid/28n/tenerife (streamed from https://files.example.org/worlds/grid/v1/root.json#28N) "
+        Check "remote join, streamed: no --world" ((Read-Text (Join-Path $env:OCW_KIOSK_STATE "remote.args")) -match "(?m)^--world") $false
+        $env:OCW_KIOSK_ROOM = "teide"
+        $j = Get-RemoteJoin $k (Join-Path $k $cur2)
+        Check "remote join, no such room" "$($j.Ok) $($j.WorldMissing) $($j.Why -like '*has no room teide*')" "False True True"
+        Remove-Item Env:\OCW_KIOSK_ROOM
         Set-Content -Path $jf -Value ($ji + '}')
         $j = Get-RemoteJoin $k (Join-Path $k $cur2)
         Check "remote join, other world" "$($j.Ok) $($j.WorldMissing)" "False True"
@@ -1028,7 +1165,7 @@ function Invoke-SelfTest {
         $j = Get-RemoteJoin $k (Join-Path $k $cur2)
         Check "remote join, no join info" "$($j.Ok) $($j.WorldMissing) $($j.Why -like 'join info * not fetched*')" "False False True"
     } finally {
-        Remove-Item Env:\OCW_KIOSK_DIR, Env:\OCW_KIOSK_STATE, Env:\OCW_KIOSK_REMOTE -ErrorAction SilentlyContinue
+        Remove-Item Env:\OCW_KIOSK_DIR, Env:\OCW_KIOSK_STATE, Env:\OCW_KIOSK_REMOTE, Env:\OCW_KIOSK_ROOM -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
     Write-Host "selftest: $($script:n - $script:fails) of $($script:n) passed"

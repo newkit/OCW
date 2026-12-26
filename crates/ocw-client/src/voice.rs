@@ -817,6 +817,9 @@ impl VoiceDriver {
                 Some(on) => out.send.push(ClientCore::echo_request_message(on, false)),
                 None => {}
             }
+        } else if self.seen.take().is_some() {
+            // The ride is over (the start room, spec 3.2.8): so is its call.
+            c.new_session(false);
         }
         for g in grants {
             c.on_grant(&g, now_s);
@@ -1784,6 +1787,16 @@ mod tests {
         let f = d.frame(&mut c, None, 1, Vec::new(), None, 0.3);
         assert_eq!(f.hud.status, "failed, retrying");
         assert!(f.console.iter().any(|l| l.contains("server left")));
+        // The ride ends (the start room, spec 3.2.8): its call too, no more
+        // tries.
+        d.seen = Some((1, true));
+        let f = d.frame(&mut c, None, 0, Vec::new(), None, 0.4);
+        assert_eq!(f.menu.status, "no voice on this server");
+        assert!(
+            d.frame(&mut c, None, 0, Vec::new(), None, 60.0)
+                .send
+                .is_empty()
+        );
     }
 
     /// The voice status panel's call row from each status (spec 7.1.13):

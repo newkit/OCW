@@ -44,7 +44,18 @@
 # hash, https://IPV4:47801?cert-hash=…), finds the server's world among the
 # packages in OCW_KIOSK_DIR by its SHA-256 (else by the manifest's id and
 # version) and starts the app with --join LINK on that package, with --bots 0
-# and no local ocw-server: the riders are the server's. A dropped connection
+# and no local ocw-server: the riders are the server's.
+# A streamed world (`grid/…`, spec 4.7.4 / 4.7.5) needs no package: the link
+# then names the address the app streams it from (world=https://…/root.json#28N
+# or …/earth/versions/V.json#LAT,LON, found as the app's own `--join public`
+# does), and the app starts on its test route until the world is there. The
+# app streams only from sites it trusts (ocw-files.newk.it; the test server's
+# with net.server = testing; worlds.extra_hosts).
+# OCW_KIOSK_ROOM names the room to join (an id of the join info's `rooms`,
+# e.g. tenerife); empty or main (the default): the server's main world. A
+# room the server does not have falls back at once, like a missing package; one
+# that is loading or full is tried again first.
+# A dropped connection
 # the app rejoins by itself (spec 6.2 *Rejoin*: "Connection lost: …
 # reconnecting" in its log, then "rejoined …"); only when it gives up
 # ("Disconnected: …", e.g. the server restarted with a renewed certificate
@@ -175,15 +186,18 @@ server_wanted() { case "$(mode)" in off | remote) return 1 ;; join) return 0 ;; 
 
 # --- Joining a remote server (OCW_KIOSK_SERVER=remote) ----------------------
 remote_url=${OCW_KIOSK_REMOTE:-https://ocw.newk.it/join.json}
+remote_room=${OCW_KIOSK_ROOM:-main}
 remote_timeout=${OCW_KIOSK_REMOTE_TIMEOUT_S:-10}
 remote_tries=${OCW_KIOSK_REMOTE_TRIES:-3}
 remote_delay=${OCW_KIOSK_REMOTE_DELAY_S:-5}
 remote_retry=${OCW_KIOSK_REMOTE_RETRY_S:-60}
 
 # Reads the join info (untrusted: only checked values come out) and the
-# world manifests. `info FILE` prints tab-separated lines: link, world,
-# version, sha256, voice (or `error TEXT`); `manifest FILE` prints the id and
-# version of a package manifest.
+# world manifests. `info FILE ROOM URL` (ROOM: empty or main = the server's
+# main world; URL: where the info came from) prints tab-separated lines: link,
+# world, version, sha256, stream (a streamed world's address), voice - or
+# `error TEXT` (worth another try) / `never TEXT` (not joinable as it is);
+# `manifest FILE` prints the id and version of a package manifest.
 # shellcheck disable=SC2016
 read -r -d '' KIOSK_PY <<'PY'
 import json, re, sys, urllib.parse
@@ -204,15 +218,65 @@ if cmd == "manifest":
 if not isinstance(d, dict):
     out("error", "not a join info object")
     sys.exit(0)
-def text(k, pat):
-    v = d.get(k)
+def text(k, pat, o=d):
+    v = o.get(k)
     if isinstance(v, int) and not isinstance(v, bool):
         v = str(v)
     return v if isinstance(v, str) and re.fullmatch(pat, v) else ""
-world = text("world", r"[a-z0-9][a-z0-9/_.-]{0,99}")
-version = text("world_version", r"[0-9]{1,12}")
-sha = text("world_sha256", r"[0-9a-f]{64}")
-route = d.get("route") if isinstance(d.get("route"), str) else ""
+def stop(k, v):
+    out(k, v)
+    sys.exit(0)
+SITE = r"https://[0-9A-Za-z.:\[\]-]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]+)?"
+def site_url(k, o, end):  # a file of a files site: no query, no fragment, no ..
+    v = text(k, r"(?:%s)(?:/[0-9A-Za-z_~-][0-9A-Za-z._~-]*)+" % SITE, o)
+    return v if len(v) <= 300 and v.endswith(end) else ""
+room = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "main" else ""
+origin = re.match(SITE, sys.argv[4]) if len(sys.argv) > 4 else None
+WORLD = r"[a-z0-9][a-z0-9/_.-]{0,99}"
+src = d  # what names the world: the join info, or the room's entry of it
+if room:
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", room):
+        stop("never", "OCW_KIOSK_ROOM is not a room id (1 - 40 of a - z, 0 - 9 and -)")
+    if d.get("room") != room:  # join.json?room=ID is the room's own join info
+        rooms = [r for r in d.get("rooms") or [] if isinstance(r, dict)] if isinstance(d.get("rooms"), list) else []
+        ids = [r["id"] for r in rooms if isinstance(r.get("id"), str) and re.fullmatch(r"[a-z0-9-]{1,40}", r["id"])]
+        if room not in ids:
+            stop("never", "the server has no room %s (its rooms: %s)" % (room, ", ".join(["main"] + ids[:20])))
+        src = next(r for r in rooms if r.get("id") == room)
+        if src.get("state") != "open":
+            stop("error", "the room %s is not open yet" % room)
+        if not text("world", WORLD, src):
+            stop("never", "the room %s names no world" % room)
+    if src.get("full") is True:
+        stop("error", "the room %s is full" % room)
+world = text("world", WORLD, src)
+version = text("world_version", r"[0-9]{1,12}", src)
+sha = text("world_sha256", r"[0-9a-f]{64}", src)
+route = src.get("route") if isinstance(src.get("route"), str) else ""
+# A streamed world's address, as the app finds it for `--join public`
+# (ocw_client::public: earth_root_url, grid_root_url).
+stream = ""
+if world.startswith("grid/"):
+    VERSION = r"[0-9A-Za-z_-][0-9A-Za-z._-]{0,63}"
+    zone = re.fullmatch(r"grid/([0-9]{1,2}[ns])(?:/.*)?", world)
+    earth = text("earth_version", VERSION, src)
+    earth_sha = text("earth_root_sha256", r"[0-9a-f]{64}", src)
+    grid = text("world_grid_version", VERSION, src)
+    site = origin.group(0) if origin else ""
+    if earth or earth_sha:
+        root = site_url("earth_root", src, "/root.json") or site_url("earth_root", d, "/root.json") or (site and site + "/worlds/earth/root.json")
+        if root:
+            stream = root[:-len("root.json")] + "versions/" + earth + ".json" if earth else root
+            at = src.get("start") if isinstance(src.get("start"), dict) else {}
+            lat, lon = (at.get(k) if type(at.get(k)) in (int, float) else 999 for k in ("lat", "lon"))
+            if abs(lat) <= 90 and abs(lon) <= 180:
+                stream += "#%.6f,%.6f" % (lat, lon)
+    elif grid and zone:
+        stream = site_url("world_manifest", src, "/" + grid + "/root.json") or (site and "%s/worlds/grid/%s/root.json" % (site, grid))
+        stream = stream and stream + "#" + zone.group(1).upper()
+    if not stream:
+        stop("never", "the server rides the streamed world %s, but does not say which version of it" % world)
+enc = lambda v, safe="@/": urllib.parse.quote(v, safe=safe)
 link = d.get("join") if isinstance(d.get("join"), str) else ""
 if not re.fullmatch(r"ocw://[0-9A-Za-z.:\[\]-]+\?" + URL + "{1,1000}", link or ""):
     link = ""
@@ -225,14 +289,25 @@ if not re.fullmatch(r"ocw://[0-9A-Za-z.:\[\]-]+\?" + URL + "{1,1000}", link or "
             q.append(("world", world + ("@" + version if version else "")))
         if route:
             q.append(("route", route))
-        link = web + "?" + "&".join(k + "=" + urllib.parse.quote(v, safe="@/") for k, v in q)
+        link = web + "?" + "&".join(k + "=" + enc(v) for k, v in q)
 if not link:
-    out("error", "no join link in it (neither join nor webtransport with cert_hashes)")
-    sys.exit(0)
+    stop("error", "no join link in it (neither join nor webtransport with cert_hashes)")
+if room or stream:
+    # The server's link with the room and its world. A room's route is left
+    # out: the server sends the course itself.
+    head, _, query = link.partition("?")
+    drop = ("world", "room", "at", "route", "route-from-server", "name") if room else ("world",)
+    q = [p for p in query.split("&") if p.partition("=")[0] not in drop]
+    if world:
+        q.append("world=" + (enc(stream, "") if stream else enc(world + ("@" + version if version else ""))))
+    if room:
+        q.append("room=" + room)
+    link = head + "?" + "&".join(q)
 out("link", link)
 out("world", world)
 out("version", version)
 out("sha256", sha)
+out("stream", stream)
 out("voice", text("voice", r"wss?://" + URL + "{1,200}"))
 PY
 
@@ -249,13 +324,16 @@ pkg_sha() {
   echo "$sha"
 }
 
-# Fetches the join info and finds the server's world here. Sets
-# REMOTE_LINK, REMOTE_WORLD (ID@VERSION), REMOTE_PKG (the local package, or
-# empty for a server without a world) and REMOTE_VOICE; on failure
-# REMOTE_WHY. Returns 0 (joinable), 1 (no join info) or 2 (world missing).
+# Fetches the join info and finds the world of the server (or of its room
+# OCW_KIOSK_ROOM) here. Sets REMOTE_LINK, REMOTE_WORLD (ID@VERSION),
+# REMOTE_PKG (the local package, or empty for a streamed world and for a
+# server without a world), REMOTE_STREAM (a streamed world's address) and
+# REMOTE_VOICE; on failure REMOTE_WHY. Returns 0 (joinable), 1 (no join info,
+# or the room is loading or full: worth another try) or 2 (world or room
+# missing).
 remote_info() {
-  REMOTE_LINK="" REMOTE_WORLD="" REMOTE_PKG="" REMOTE_VOICE="" REMOTE_WHY=""
-  local tmp k v world="" version="" sha="" p
+  REMOTE_LINK="" REMOTE_WORLD="" REMOTE_PKG="" REMOTE_STREAM="" REMOTE_VOICE="" REMOTE_WHY=""
+  local tmp k v world="" version="" sha="" p never=0
   mkdir -p "$state"
   tmp=$state/join.json.new
   if ! command -v curl >/dev/null 2>&1; then REMOTE_WHY="curl is not installed"; return 1; fi
@@ -268,17 +346,21 @@ remote_info() {
   while IFS=$'\t' read -r k v; do
     case "$k" in
       error) REMOTE_WHY="join info $remote_url: $v" ;;
+      never) REMOTE_WHY="join info $remote_url: $v" never=1 ;;
       link) REMOTE_LINK=$v ;;
       world) world=$v ;;
       version) version=$v ;;
       sha256) sha=$v ;;
+      stream) REMOTE_STREAM=$v ;;
       voice) REMOTE_VOICE=$v ;;
     esac
-  done < <(python3 -I -c "$KIOSK_PY" info "$tmp")
+  done < <(python3 -I -c "$KIOSK_PY" info "$tmp" "$remote_room" "$remote_url")
   mv -f "$tmp" "$state/join.json"
+  [ "$never" = 0 ] || return 2
   [ -n "$REMOTE_LINK" ] || { REMOTE_WHY=${REMOTE_WHY:-"join info $remote_url: unreadable"}; return 1; }
   [ -n "$world" ] || return 0   # a test route: no package needed
   REMOTE_WORLD=$world${version:+@$version}
+  [ -z "$REMOTE_STREAM" ] || return 0   # streamed: no package needed
   for p in "$dir"/*.ocwpkg; do
     [ -f "$p" ] || continue
     if [ -n "$sha" ]; then
@@ -293,13 +375,27 @@ remote_info() {
 }
 
 # The app's arguments file for joining: ocw-desktop.args without its course
-# and server options, the server's package as --world and no bots.
+# and server options, the server's package as --world and no bots. For a
+# streamed world there is no --world (its address is in the link), so the
+# options that need one go too (the app would refuse to start), and a start
+# place in the kiosk's own world.
 remote_args_text() {
+  local drop='world|route|route-file|route-gpx|free-ride|start|test-route|bots|server|server-cert|insecure-dev|join'
+  [ -n "$REMOTE_STREAM" ] && drop+='|start-at|no-neighbours|whole-world'
   echo "# Written by ocw-kiosk.sh: joining $remote_url (OCW_KIOSK_SERVER=remote)"
-  grep -vE '^[[:space:]]*--(world|route|route-file|route-gpx|free-ride|start|test-route|bots|server|server-cert|insecure-dev|join)([[:space:]=]|$)' \
-    "$dir/ocw-desktop.args" 2>/dev/null
+  grep -vE "^[[:space:]]*--($drop)([[:space:]=]|\$)" "$dir/ocw-desktop.args" 2>/dev/null
   [ -n "$REMOTE_PKG" ] && printf -- "--world '%s'\n" "$REMOTE_PKG"
   echo "--bots 0"
+}
+
+# The joined world for people: ID@VERSION and the package or the address it
+# streams from, and the room.
+remote_place() {
+  local w=${REMOTE_WORLD:-none}
+  [ -n "$REMOTE_PKG" ] && w+=" ($REMOTE_PKG)"
+  [ -n "$REMOTE_STREAM" ] && w+=" (streamed from $REMOTE_STREAM)"
+  [ "$remote_room" = main ] || w+=", room $remote_room"
+  echo "$w"
 }
 
 # Sets up the app's options to join the remote server (SERVER_ARGS,
@@ -312,11 +408,11 @@ start_remote() {
     rc=$?
     if [ "$rc" = 0 ]; then
       remote_args_text >"$state/remote.args"
-      printf '%s\n' "$REMOTE_LINK" "world: ${REMOTE_WORLD:-none} ${REMOTE_PKG:+($REMOTE_PKG)}" "voice: ${REMOTE_VOICE:-none}" >"$state/remote.txt"
+      printf '%s\n' "$REMOTE_LINK" "world: $(remote_place)" "voice: ${REMOTE_VOICE:-none}" >"$state/remote.txt"
       APP_ENV=("OCW_ARGS_FILE=$state/remote.args")
       SERVER_ARGS=(--join "$REMOTE_LINK")
       REMOTE_ON=1
-      say "joining the remote server: $REMOTE_LINK (world ${REMOTE_WORLD:-none}${REMOTE_PKG:+, $(basename "$REMOTE_PKG")}; voice ${REMOTE_VOICE:-none})"
+      say "joining the remote server: $REMOTE_LINK (world $(remote_place); voice ${REMOTE_VOICE:-none})"
       return 0
     fi
     [ "$rc" = 2 ] && break
@@ -611,7 +707,8 @@ dry_run() {
     case $? in
       0)
         echo "join link: $REMOTE_LINK"
-        echo "world: ${REMOTE_WORLD:-none (a test route)}${REMOTE_PKG:+ -> $REMOTE_PKG (SHA-256 matches)}"
+        echo "room: $remote_room"
+        echo "world: ${REMOTE_WORLD:-none (a test route)}${REMOTE_PKG:+ -> $REMOTE_PKG (SHA-256 matches)}${REMOTE_STREAM:+ -> streamed from $REMOTE_STREAM}"
         echo "voice: ${REMOTE_VOICE:-none}"
         echo "no local ocw-server, no bots"
         echo "app arguments file ($state/remote.args):"
