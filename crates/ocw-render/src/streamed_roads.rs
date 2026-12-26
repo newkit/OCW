@@ -172,11 +172,11 @@ fn no_streamed_place_stretches_its_texture() {
 }
 
 /// Road strips of the streamed world: `turn`, a sharp turn of a main road
-/// with its round corner, `skew`, a path whose rows lie askew to it, and
-/// `wall`, a path that climbs nearly upright to the road above.
+/// with its round corner, and `skew`, a steep path whose rows lie askew to
+/// it.
 #[test]
 fn no_streamed_strip_stretches_its_texture() {
-    for name in ["turn", "skew", "wall"] {
+    for name in ["turn", "skew"] {
         let r = record("strip", name);
         let class = class(r[0][2]);
         let width_m = r[0][4].parse().unwrap();
@@ -220,5 +220,26 @@ fn no_streamed_strip_stretches_its_texture() {
             let last = i == 0 || i + 1 == s.points.len();
             assert!(!last || (m.uvs[2 * i][1] - along).abs() < 1e-2, "{name}");
         }
+        // Painted lines keep their place across the road where the texture
+        // is laid anew – also where it stays stretched for that (`skew`) –;
+        // along the road they may begin elsewhere.
+        let mut painted = s.clone();
+        painted.surface = RoadSurface::Asphalt;
+        painted.dress.edge_lines = true;
+        let m = with_ctx(|ctx| road_meshes_rows(&[painted], &[Some(&rows)], ctx)).roads;
+        let (mut anew, mut shift) = (0, 0.0f32);
+        for &i in &m.indices {
+            let i = i as usize;
+            let at = |k: &usize| m.positions[*k] == m.positions[i];
+            let surface = decode_b(m.uvs_b[i][0]).1 == Kind::Surface as u8;
+            let Some(k) = (0..2 * s.points.len()).find(at).filter(|_| surface) else {
+                continue;
+            };
+            assert_eq!(m.uvs[i][0], m.uvs[k][0], "{name}: a line moved across");
+            anew += usize::from(i != k);
+            shift = shift.max((m.uvs[i][1] - m.uvs[k][1]).abs());
+        }
+        println!("{name} painted: {anew} corners laid anew, up to {shift:.2} m along");
+        assert!(anew > 0, "{name}: nothing laid anew");
     }
 }

@@ -890,7 +890,10 @@ pub(crate) fn lay_flat(m: &mut MeshArrays, span: std::ops::Range<usize>, dir: [f
 /// centre line beside it – `at` with `along`, going on along `dir`. The
 /// rows of a sharp bend lie askew to the road, and with one along
 /// coordinate for a whole row the texture was sheared. The across
-/// coordinate and the centre line's keep theirs: no line moves. What is
+/// coordinate stays: painted lines keep their place across the road. Along
+/// it the dashes of edge and lane lines may begin elsewhere there, by as far
+/// as the row lies askew (the centre line's only where a row's middle is not
+/// on it). What is
 /// stretched across as well – a path nearly as steep as a wall where it
 /// meets a higher road, a row far wider than its road – is laid down in its
 /// own plane ([`laid_flat`]), where the road has no painted lines.
@@ -2551,21 +2554,40 @@ mod tests {
 
     /// The round corner between two strips: also where the road gets wider
     /// at the corner (a trunk road in Andorra), where its rim lies further
-    /// out than the narrower road reaches, and right round a turn back.
+    /// out than the narrower road reaches, and right round a turn back. With
+    /// painted lines nothing is laid flat afterwards: there the centre
+    /// vertex of each piece alone keeps the far pieces from being sheared,
+    /// and every corner keeps its place across the road.
     #[test]
     fn no_round_corner_stretches_its_texture() {
-        for (ra, rb, half, turn) in [
-            (3.75, 3.75, 3.75, 0.8f32),
-            (3.75, 3.75, 3.75, 3.1),
-            (1.75, 3.75, 3.75, 0.05),
-            (2.5, 2.5, 0.9, 0.7),
+        let lines = MarkCode {
+            lanes: [1, 1],
+            centre: CentreLine::Dashed,
+            edge_lines: true,
+            ..Default::default()
+        };
+        assert!(lines.painted() && !MarkCode::default().painted());
+        for (ra, rb, half, turn, code) in [
+            (3.75, 3.75, 3.75, 0.8f32, MarkCode::default()),
+            (3.75, 3.75, 3.75, 3.1, MarkCode::default()),
+            (1.75, 3.75, 3.75, 0.05, MarkCode::default()),
+            (2.5, 2.5, 0.9, 0.7, MarkCode::default()),
+            (3.75, 3.75, 3.75, 0.8, lines),
+            (3.75, 3.75, 3.75, 2.0, lines),
+            (3.75, 3.75, 3.75, 3.1, lines),
+            // The rim further out than the lines' road is wide: left
+            // stretched rather than moving a line.
+            (2.5, 2.5, 0.9, 0.7, lines),
         ] {
             let mut m = MeshArrays::default();
             let at = |r: f32, a: f32| Vec3::new(r * a.cos(), 0.0, r * a.sin());
             let look = SurfaceLook {
                 far: [1.0; 3],
                 half,
-                b: [code_b(0, Kind::Surface, 0), 0.0],
+                b: [
+                    code_b(0, Kind::Surface, code.extra_code()),
+                    code.lines_code() as f32,
+                ],
             };
             let via = at(1.0, turn / 2.0);
             let rim = [at(ra, 0.0), at(rb, turn)];
@@ -2573,8 +2595,16 @@ mod tests {
             let worst = (m.indices.as_chunks::<3>().0.iter())
                 .filter_map(|t| stretch(&m, t))
                 .fold(0.0, f32::max);
-            println!("{ra} to {rb} m, {turn}: stretched {worst:.2} times");
-            assert!((0.9..2.01).contains(&worst), "{ra} {rb} {worst}");
+            let painted = code.painted();
+            println!("{ra} to {rb} m, {turn}, painted {painted}: stretched {worst:.2} times");
+            let kept = painted && ra > half;
+            assert!(
+                kept || (0.9..2.01).contains(&worst),
+                "{ra} {rb} {turn} {painted} {worst}"
+            );
+            if painted {
+                assert!(m.uvs.iter().all(|uv| uv[0] == 0.0 || uv[0] == half));
+            }
         }
     }
 
