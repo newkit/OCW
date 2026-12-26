@@ -116,6 +116,7 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
            ("web-xr-start", "python3 scripts/test_web_xr_start.py"),
+           ("web-junction", "python3 scripts/test_web_junction.py"),
            ("web-log-store", "python3 scripts/test_web_log_store.py"),
            ("web-first-vertex", "python3 scripts/test_web_first_vertex.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),

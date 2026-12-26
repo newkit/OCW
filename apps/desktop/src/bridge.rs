@@ -522,6 +522,7 @@ fn show_qr(
             },
             GlobalZIndex(1000),
             Name::new("Bridge QR code"),
+            ocw_render::junction_clear::OpenedOverRide,
         ))
         .with_children(|p| {
             p.spawn((

@@ -53,6 +53,7 @@ pub mod code_entry;
 // The preview page of an imported GPX (spec 2.7, stages 2 and 3).
 pub mod collisions;
 pub mod controls;
+pub mod dev_junction;
 pub mod echo_test;
 pub mod events;
 pub mod far_view;

@@ -48,6 +48,7 @@ pub mod hud_fit;
 pub mod hud_icons;
 pub mod inspect_hud;
 pub mod junction;
+pub mod junction_clear;
 pub mod junction_mesh;
 pub mod late;
 pub mod lens;

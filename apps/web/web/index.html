@@ -295,6 +295,9 @@
     #ocw-status .ocw-wait-links a { margin: 0 0.6em; }
     #ocw-status [hidden] { display: none; }
   </style>
+  <!-- The choice at a junction is never covered (spec 2.2.1): what of the
+       page would lie on its arrows makes way. -->
+  <script src="ocw-junction.js" crossorigin="anonymous"></script>
   <!-- The GPU choice and the WebGPU watchdog (B7, B8a). -->
   <script src="ocw-gpu.js" crossorigin="anonymous"></script>
   <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
@@ -2112,7 +2115,10 @@
         // §3.2): the panel and its button step above it.
         let map;
         try { map = JSON.parse(window.ocw.hudMap ? window.ocw.hudMap() || "{}" : "{}"); } catch (e) { map = {}; }
-        const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
+        // So do they above the arrows of a junction (spec 2.2.1).
+        const junction = window.ocwJunction ? window.ocwJunction.top : null;
+        const tops = [map.shown && map.rect ? map.rect[1] : null, junction].filter((t) => t !== null);
+        const above = tops.length ? `${Math.round(window.innerHeight - Math.min(...tops) + 8)}px` : "";
         if (panel.style.bottom !== above) panel.style.bottom = above;
         if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
         // The voice status panel (spec 7.1.13) has the right edge under
@@ -2176,6 +2182,7 @@
         list.innerHTML = rows.join("");
       };
       setInterval(render, 500);
+      window.addEventListener("ocw-junction", render);
     }
 
     // The sound's hint (spec §14 Phase 10 B5) until the first gesture; the

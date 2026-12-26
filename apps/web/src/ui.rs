@@ -932,7 +932,17 @@ pub fn hud_layout_view_json(
     boxes: &ocw_render::hud::HudBoxes,
     touch: &ocw_render::touch_hud::TouchLayout,
     voice: &ocw_render::voice_panel::VoicePanelInfo,
+    junction: Option<(&ocw_render::JunctionView, bevy::math::Rect)>,
 ) -> String {
+    // Where a finger meets each arrow, and the choice (the page tests).
+    let taps = junction.map(|(j, fan)| {
+        let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
+        let g = ocw_render::junction::FanGeometry::of_box(fan);
+        ocw_render::junction::fan_slots(&angles)
+            .into_iter()
+            .map(|a| g.on_arm(a).to_array())
+            .collect::<Vec<_>>()
+    });
     serde_json::json!({
         "compact": layout.compact,
         "narrow": layout.narrow,
@@ -953,6 +963,8 @@ pub fn hud_layout_view_json(
         "credit": boxes.credit,
         "voice_box": boxes.voice_box,
         "junction_fan": boxes.junction_fan,
+        "junction_taps": taps,
+        "junction_selected": junction.map(|(j, _)| j.selected),
         // The touch steering's first-ride tip, the slot of the page's
         // screen tip (portrait) and the chevrons (spec 3.2.3).
         "touch_tip": boxes.touch_tip,
@@ -973,12 +985,16 @@ pub fn hud_layout_view_json(
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)] // a Bevy system
 fn publish_hud_layout(
     layout: Option<Res<ocw_render::hud_fit::HudLayout>>,
     scale: Option<Res<UiScale>>,
     boxes: Option<Res<ocw_render::hud::HudBoxes>>,
     touch: Option<Res<ocw_render::touch_hud::TouchLayout>>,
     voice: Option<Res<ocw_render::voice_panel::VoicePanelInfo>>,
+    choice: Option<Res<ocw_render::junction_clear::JunctionBox>>,
+    view: Option<Res<ocw_render::RideView>>,
+    mut told: Local<Option<(usize, usize, bevy::math::Rect)>>,
 ) {
     let (Some(layout), Some(boxes)) = (layout, boxes) else {
         return;
@@ -987,6 +1003,13 @@ fn publish_hud_layout(
         || boxes.is_changed()
         || touch.as_ref().is_some_and(|t| t.is_changed())
         || voice.as_ref().is_some_and(|v| v.is_changed());
+    let junction = view
+        .as_ref()
+        .and_then(|v| v.junction.as_ref())
+        .zip(choice.and_then(|c| c.fan));
+    let now = junction.map(|(j, r)| (j.exits.len(), j.selected, r));
+    let changed = changed || now != *told;
+    *told = now;
     if changed || HUD_LAYOUT_JSON.lock().expect("not poisoned").is_empty() {
         let none = ocw_render::touch_hud::TouchLayout::default();
         *HUD_LAYOUT_JSON.lock().expect("not poisoned") = hud_layout_view_json(
@@ -995,6 +1018,7 @@ fn publish_hud_layout(
             &boxes,
             touch.as_deref().unwrap_or(&none),
             voice.as_deref().unwrap_or(&Default::default()),
+            junction,
         );
     }
 }

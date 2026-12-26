@@ -1076,13 +1076,16 @@
     box.style.top = text + 6 + "px";
     box.style.left = sl + 12 + "px";
     box.style.right = sr + 12 + "px";
-    box.style.height = Math.max(80, Math.min(0.58 * H, H - sb - 6 - (text + 6))) + "px";
+    // It ends above the arrows of a junction (spec 2.2.1, ocw-junction.js).
+    var end = Math.min(H - sb, window.ocwJunction && window.ocwJunction.top || H);
+    box.style.height = Math.max(80, Math.min(0.58 * H, end - 6 - (text + 6))) + "px";
   }
   setInterval(function () {
     if (document.hidden) return;
     ticks++;
     layout();
   }, TICK_MS);
+  addEventListener("ocw-junction", layout);
   // A turned phone: a row of an app that is gone is not there any more.
   addEventListener("resize", function () {
     if (appGone()) row = null;
@@ -1205,7 +1208,7 @@
   // lines, no tokens, no names.
   var crashBox = null, crashNow = null, crashBehind = false;
   var CRASH_CSS = "#ocw-crash{position:fixed;z-index:61;left:calc(10px + var(--safe-left,0px));right:calc(10px + var(--safe-right,0px));"
-    + "top:calc(10px + var(--safe-top,0px));max-height:calc(100% - 20px - var(--safe-top,0px) - var(--safe-bottom,0px));overflow:auto;"
+    + "top:calc(10px + var(--safe-top,0px));max-height:calc(100% - 20px - var(--safe-top,0px) - max(var(--safe-bottom,0px),var(--junction-bottom,0px)));overflow:auto;"
     + "box-sizing:border-box;padding:12px 14px;background:rgba(40,14,14,.95);color:#fbeaea;border:2px solid #ff8a7a;border-radius:10px;"
     + "font:14px/1.4 system-ui,sans-serif;-webkit-user-select:text;user-select:text;touch-action:auto;max-width:640px;margin:0 auto}"
     + "#ocw-crash b{display:block;font-size:16px;margin-bottom:6px}"

@@ -1220,6 +1220,7 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             // Above the HUD and the junction overlay.
             GlobalZIndex(100),
             MenuRoot,
+            crate::junction_clear::OpenedOverRide,
             // Also over the workshop's scene: the start room's pages, and a
             // menu opened there has the input (spec 3.2.8).
             crate::workshop::KeepInWorkshop,

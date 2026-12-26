@@ -618,6 +618,7 @@ fn measure_hud(
     safe: Option<Res<crate::safe_area::SafeArea>>,
     scale: Option<Res<UiScale>>,
     nodes: Query<(
+        Entity,
         &ComputedNode,
         &UiGlobalTransform,
         &InheritedVisibility,
@@ -639,9 +640,10 @@ fn measure_hud(
         &InheritedVisibility,
         Has<crate::voice_panel::VoicePanelRoot>,
     )>,
+    made_way: Option<Res<crate::junction_clear::MadeWay>>,
     mut boxes: ResMut<HudBoxes>,
 ) {
-    let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    let off_px = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
     let k = scale.map_or(1.0, |s| s.0);
     let mut out = HudBoxes::default();
     // The column's printed lines, down to the voice status panel.
@@ -652,7 +654,7 @@ fn measure_hud(
         if v.get() && c.size().x > 0.0 && c.size().y > 0.0 {
             let inv = c.inverse_scale_factor();
             let size = c.size() * inv * k;
-            let min = t.translation * inv * k - size * 0.5 + off;
+            let min = t.translation * inv * k - size * 0.5 + off_px;
             let r = [min.x, min.y, size.x, size.y];
             if voice {
                 out.voice_panel = Some(r);
@@ -665,16 +667,19 @@ fn measure_hud(
             break;
         }
     }
-    for (c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+    for (e, c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+        // (The profile keeps its place while it is off for the junction
+        // choice: the fan is placed beside it.)
+        let off = profile && made_way.as_ref().is_some_and(|m| m.contains(e));
         if !(top || right || profile || tip || credit || voice || fan)
-            || !v.get()
+            || !(v.get() || off)
             || c.size().x <= 0.0
         {
             continue;
         }
         let inv = c.inverse_scale_factor();
         let size = c.size() * inv * k;
-        let min = t.translation * inv * k - size * 0.5 + off;
+        let min = t.translation * inv * k - size * 0.5 + off_px;
         let r = Some([min.x, min.y, size.x, size.y]);
         if top {
             out.top_panel = r;
@@ -862,11 +867,22 @@ const PROFILE_W: f32 = 300.0;
 /// The profile chart's size (UI px) in a HUD `ui` UI px large: 300 × 56,
 /// and on a compact HUD (a phone) at most 40 % of the width and half the
 /// height wide and 44 high, so it stays off the road in the middle and
-/// the navigation map finds room beside it.
+/// the navigation map finds room beside it. Where that leaves a junction's
+/// arrows just too little room beside it (an upright phone from 360 px on),
+/// it is narrower still: what touches the arrows goes while they show (spec
+/// 2.2.1).
 pub fn profile_size(ui: Vec2, compact: bool) -> Vec2 {
     if compact {
         Vec2::new(
-            PROFILE_W.min((ui.x * 0.4).min(ui.y * 0.5).floor()),
+            PROFILE_W
+                .min((ui.x * 0.4).min(ui.y * 0.5))
+                .min(
+                    match crate::junction::room_beside_fan(ui.x) - PROFILE_AROUND {
+                        room if room >= PROFILE_MIN_W => room,
+                        _ => PROFILE_W,
+                    },
+                )
+                .floor(),
             PROFILE_H_COMPACT,
         )
     } else {
@@ -874,6 +890,10 @@ pub fn profile_size(ui: Vec2, compact: bool) -> Vec2 {
     }
 }
 
+/// The profile's place from the edge and its box's padding (UI px).
+const PROFILE_AROUND: f32 = 12.0 + 2.0 * 8.0;
+/// The narrowest compact profile (UI px).
+const PROFILE_MIN_W: f32 = 140.0;
 /// The compact profile's height (UI px).
 const PROFILE_H_COMPACT: f32 = 44.0;
 const PROFILE_H: f32 = 56.0;
@@ -1183,7 +1203,11 @@ fn update_profile(
         }
     }
     if let Ok(mut text) = caption.single_mut() {
-        let line = profile_caption(&profile, spec.ahead_m, *units);
+        let mut line = profile_caption(&profile, spec.ahead_m, *units);
+        if layout.as_deref().is_some_and(|l| l.compact) {
+            // (The box is as wide as its text at least.)
+            line = line.replace("  ", " ");
+        }
         if text.0 != line {
             text.0 = line;
         }
@@ -2606,7 +2630,7 @@ mod tests {
             let l = HudLayout::of(ui, 1.0);
             let s = profile_size(l.ui_px, l.compact);
             assert!(
-                s.x <= l.ui_px.x * 0.4 && s.x <= l.ui_px.y * 0.5 && s.x >= 150.0,
+                s.x <= l.ui_px.x * 0.4 && s.x <= l.ui_px.y * 0.5 && s.x >= PROFILE_MIN_W,
                 "{ui}: {s}"
             );
             assert_eq!(s.y, PROFILE_H_COMPACT);
