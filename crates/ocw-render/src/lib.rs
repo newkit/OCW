@@ -99,6 +99,7 @@ pub mod see_through;
 pub mod shader_ready;
 pub mod shadow_fit;
 pub mod sharing;
+pub mod sheen;
 pub mod sky;
 pub mod stamp;
 pub mod status_line;

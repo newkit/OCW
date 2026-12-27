@@ -96,6 +96,13 @@ pub struct RoadLook {
     /// x, y the climatological snow ramp over the altitude
     /// (`clamp(x + y · alt)`), z on.
     pub season: Vec4,
+    /// How much each layer shines, then lying snow, paint and bitumen
+    /// ([`crate::sheen::road`]): x, y dry reflectance and least roughness,
+    /// z, w the wet ones.
+    pub sheen: [Vec4; crate::sheen::ROAD_SHEENS],
+    /// The colour's factor of each layer when wet
+    /// ([`crate::sheen::road_wet_colour`], packed by four).
+    pub wet_colour: [Vec4; 3],
 }
 
 /// The damage tables of `road.wesl` for the quality preset's share of the
@@ -300,6 +307,8 @@ impl RoadLook {
             detail: damage_detail(&crate::quality::QualityPreset::default()),
             weather: Vec4::ZERO,
             season: Vec4::ZERO,
+            sheen: crate::sheen::road(),
+            wet_colour: crate::sheen::road_wet_colour(),
         }
     }
 }
@@ -391,11 +400,8 @@ impl RoadMaterials {
         style: &MarkingStyle,
     ) -> Self {
         let ext = RoadExtension::new(lib, style);
-        let base = StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 1.0,
-            ..default()
-        };
+        // The shader takes the layers' sheen from the look.
+        let base = crate::sheen::of("asphalt").material();
         Self {
             strips: assets.add(RoadMaterial {
                 base: base.clone(),
@@ -404,8 +410,7 @@ impl RoadMaterials {
             overlays: assets.add(RoadMaterial {
                 base: StandardMaterial {
                     alpha_mode: AlphaMode::Blend,
-                    perceptual_roughness: 0.55,
-                    ..base
+                    ..crate::sheen::PAINT.material()
                 },
                 extension: ext,
             }),
