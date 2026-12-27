@@ -9,9 +9,55 @@ import threading
 import time
 import unittest
 
+from ocw_gpu import Counters, descriptors
 from ocw_process import LogTail, Process, desktop_log
 from ocw_profile import Lease, discover, private, record, select
 from ocw_report import Report, combine
+
+
+class GraphicsCounters(unittest.TestCase):
+    def test_driver_clients_duplicates_and_memory_alias(self):
+        def info(busy, client=1):
+            return (f"drm-driver: amdgpu\ndrm-client-id: {client}\ndrm-pdev: 0000:01:00.0\n"
+                    f"drm-engine-gfx: {busy} ns\ndrm-memory-vram: 2 MiB\ndrm-resident-vram: 2048 KiB\n"
+                    "drm-resident-gtt: 1024\ndrm-resident-unknown: 42 wrong_unit\n")
+
+        c = Counters()
+        a = c.sample([info(1), info(1), info(11, 2)], 100)
+        self.assertEqual(a["busy_pct"], {})
+        self.assertEqual(a["resident_bytes"], {"amdgpu 1 vram": 4 << 20, "amdgpu 1 gtt": 2048})
+        b = c.sample([info(61), info(61), info(31, 2)], 200)
+        self.assertEqual(b["busy_pct"], {"amdgpu 1 gfx": 80})
+        self.assertNotIn("0000:01", str(b))
+        # A jump backwards is a gap. Resume from the last good observation.
+        self.assertFalse(c.sample([info(11)], 300)["busy_pct"])
+        self.assertEqual(c.sample([info(81)], 400)["busy_pct"]["amdgpu 1 gfx"], 10)
+        self.assertFalse(c.sample([], 500)["busy_pct"])
+        self.assertFalse(c.sample([info(1)], 600)["busy_pct"])
+
+    def test_engine_capacity_cycles_and_unavailable_data(self):
+        def info(n, total):
+            return ("drm-driver: xe\ndrm-client-id: 7\ndrm-engine-capacity-copy: 2\n"
+                    f"drm-cycles-copy: {n}\ndrm-total-cycles-copy: {total}\n"
+                    "drm-cycles-no-total: 50\ndrm-engine-invalid: 33 ms\n")
+
+        c = Counters()
+        c.sample([info(100, 1000)], 2)
+        a = c.sample([info(115, 1030), "drm-engine-gfx: 10 ns"], 500)
+        self.assertEqual(a, {"busy_pct": {"xe 1 copy": 25}, "resident_bytes": {}})
+        self.assertFalse(c.sample(["drm-driver: x\ndrm-engine-gfx: 23 ns"], 501)["busy_pct"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_only_graphics_descriptors_are_sampled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "fd").mkdir()
+            (p / "fdinfo").mkdir()
+            for fd, name in enumerate(["/dev/dri/renderD129", "/dev/dri/card0", "/tmp/file", "/dev/dri/card1"]):
+                (p / "fd" / str(fd)).symlink_to(name)
+                if fd != 3:
+                    (p / "fdinfo" / str(fd)).write_text(str(fd))
+            self.assertEqual(sorted(descriptors(p)), ["0", "1"])
 
 
 class Recording(unittest.TestCase):
@@ -54,6 +100,23 @@ class Recording(unittest.TestCase):
         self.assertTrue(new.renew())
         new.close()
         self.assertFalse(lease.path.exists())
+
+    def test_video_lease_requires_capable_desktop_and_never_asks_server(self):
+        self.args.video_fps, self.args.video_size = 12, 640
+        server = self.descriptor(role="server", pid=17)
+        with self.assertRaisesRegex(ValueError, "Video requires"):
+            select(self.args)
+        desktop = self.descriptor()
+        with self.assertRaisesRegex(ValueError, "Update ocw-desktop"):
+            select(self.args)
+        desktop.write_text(json.dumps({**json.loads(desktop.read_text()), "max_video_fps": 30}))
+        self.assertEqual(set(select(self.args)), {"desktop", "server"})
+        for path in (desktop, server):
+            lease = Lease(path, "a"*24, 13, self.args)
+            settings = json.loads(lease.path.read_text())
+            lease.close()
+            self.assertEqual(settings.get("video_fps"), 12 if path == desktop else None)
+            self.assertEqual(settings.get("video_size"), 640 if path == desktop else None)
 
     def test_bad_lease_is_not_renewed_or_removed(self):
         path = self.descriptor()
@@ -239,6 +302,11 @@ class Recording(unittest.TestCase):
 
     def test_merge_aligns_logs_metrics_and_frames_without_altering_inputs(self):
         desktop, server = self.session("desktop"), self.session("server", 1_000_000)
+        manifest = desktop / "manifest.json"
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "gpu_counters": True}))
+        gpu = dict(at_us=100, kind="gpu_process", data={"busy_pct": {"amdgpu 1 gfx": 75},
+                                                       "resident_bytes": {"amdgpu 1 vram": 2 << 20}})
+        (desktop / "desktop-gpu.jsonl").write_text(json.dumps(gpu) + "\n")
         frames = desktop / "desktop/frames"
         frames.mkdir()
         (frames / "100-9.jpg").write_bytes(b"test")
@@ -258,6 +326,9 @@ class Recording(unittest.TestCase):
         with self.assertRaises(ValueError):
             Report(output, inspect_at_ms=99_000).inspect()
         self.assertEqual(report.buckets[0]["server"]["overruns"], 1)
+        self.assertEqual(report.buckets[0]["desktop"]["gpu_busy_amdgpu 1 gfx"], 75)
+        self.assertEqual(report.buckets[0]["desktop"]["gpu_resident_amdgpu 1 vram"], 2)
+        self.assertEqual(report.inspect()["samples"]["desktop"]["gpu_process"]["data"], gpu["data"])
         self.assertEqual((output / "server/events.jsonl").read_bytes(), source)
         self.assertEqual((server / "server/events.jsonl").read_bytes(), source)
         with self.assertRaises(FileExistsError):

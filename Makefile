@@ -325,6 +325,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_web_log_store.py
 	python3 scripts/test_web_first_vertex.py
 	python3 scripts/test_ocw_profile.py
+	python3 scripts/test_ocw_monitor.py
 
 fmt: ## Format all code
 	$(CARGO) fmt --all
@@ -699,7 +700,12 @@ run: ## Start the desktop client (needs a display)
 server: ## Run the headless server for 10 s with 3 test riders
 	$(CARGO) run -p ocw-server -- --bots 3 --seconds 10 --fast
 
-.PHONY: test-profile-live
+.PHONY: test-profile-live test-monitor-live
+test-monitor-live: ## Check continuous video, live telemetry and replay on loopback under Xvfb
+	$(CARGO) build -p ocw-desktop -p ocw-server
+	env -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=llvmpipe \
+		xvfb-run -a -s '-screen 0 960x540x24' python3 scripts/test_ocw_profile_live.py --video --seconds 120
+
 test-profile-live: ## Attach to both native apps on loopback under Xvfb, then check the offline report
 	$(CARGO) build -p ocw-desktop -p ocw-server
 	env -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=llvmpipe \

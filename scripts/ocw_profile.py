@@ -56,6 +56,8 @@ class Lease:
         self.path = path.with_suffix(".attach")
         self.request = dict(session=session, started_us=started, frame_ms=args.frame_ms,
                             logs=args.logs, limit_mib=args.limit_mib)
+        if path.name.startswith("desktop-") and getattr(args, "video_fps", 0):
+            self.request.update(video_fps=args.video_fps, video_size=args.video_size)
         if self.path.exists() and not fresh(self.path):
             self.path.unlink()
         try:
@@ -100,8 +102,18 @@ def select(args):
             targets[role] = Process(role, pid)
     if not targets:
         raise ValueError("No armed apps found. Start with --diagnostics DIR or specify a Linux PID")
+    if getattr(args, "gpu_counters", False) and (
+            "desktop" not in targets or not sys.platform.startswith("linux")):
+        raise ValueError("--gpu-counters requires an ocw-desktop process on Linux")
     if args.frame_ms and not isinstance(targets.get("desktop"), tuple):
         raise ValueError("Frames require an ocw-desktop started with --diagnostics DIR")
+    if getattr(args, "video_fps", 0):
+        target = targets.get("desktop")
+        if not isinstance(target, tuple):
+            raise ValueError("Video requires an ocw-desktop started with --diagnostics DIR")
+        endpoint = json.loads(target[3].read_bytes())
+        if args.video_fps > endpoint.get("max_video_fps", 0):
+            raise ValueError("This desktop does not support the requested video rate. Update ocw-desktop")
     for role in ROLES:
         if getattr(args, f"{role}_log") and (role not in targets or not args.logs):
             raise ValueError(f"--{role}-log requires --logs and the {role} process")
@@ -140,7 +152,7 @@ def attach(args, folder, targets, stack):
     return leases, processes, logs
 
 
-def record(args):
+def record(args, monitor=None):
     private(args.root)
     targets = select(args)
     folder = args.root / secrets.token_hex(12)
@@ -149,6 +161,10 @@ def record(args):
         "schema": 1, "start_us": clock_us(), "roles": list(targets),
         "logs": args.logs, "frame_ms": args.frame_ms, "limit_mib": args.limit_mib,
     }
+    if getattr(args, "video_fps", 0):
+        manifest.update(video_fps=args.video_fps, video_size=args.video_size)
+    if getattr(args, "gpu_counters", False):
+        manifest["gpu_counters"] = True
     atomic(folder / "manifest.json", json.dumps(manifest))
     report = Report(folder)
     print(f"Recording in {folder.resolve()}", flush=True)
@@ -165,6 +181,15 @@ def record(args):
             for sig in (signal.SIGINT, signal.SIGTERM):
                 stack.callback(signal.signal, sig, signal.signal(sig, interrupt))
             leases, processes, logs = attach(args, folder, targets, stack)
+            if manifest.get("gpu_counters"):
+                from ocw_gpu import GpuSamples
+                app = targets["desktop"]
+                pid = app.pid if isinstance(app, Process) else app[1]
+                gpu = GpuSamples(pid, folder, args.limit_mib)
+                stack.callback(gpu.close)
+                processes.append(gpu)
+            if monitor:
+                monitor.start(folder)
             waiting = time.monotonic()
             next_refresh = waiting
             start = None
@@ -225,17 +250,15 @@ def record(args):
         raise ValueError("Incomplete recording. Inspect the remaining data with the report command")
     if "limit" in report.ends.values():
         print("Reached a recording size limit.", file=sys.stderr)
-    if args.frame_ms and not report.images:
+    if manifest.get("gpu_counters") and not report.counts["desktop"]["gpu_process"]:
+        print("No per-process GPU counters were available from the Linux driver.", file=sys.stderr)
+    if (args.frame_ms or manifest.get("video_fps")) and not report.images:
         print("No images arrived. Check the desktop window and allow time for GPU readback.",
               file=sys.stderr)
+    return stop
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    listing = commands.add_parser("list", help="list armed apps in the diagnostics directory")
-    listing.add_argument("root", type=Path)
-    capture = commands.add_parser("record", help="attach to all armed apps or just the named PIDs")
+def capture_options(capture):
     capture.add_argument("root", type=Path, help="private directory passed to --diagnostics")
     for role in ROLES:
         capture.add_argument("--" + role, type=int, metavar="PID", help=f"attach this ocw-{role}")
@@ -243,9 +266,37 @@ def main():
                              metavar="FILE", help="also tail this local log (requires --logs)")
     capture.add_argument("--duration", type=float, default=0, metavar="SECONDS",
                          help="default runs until an app exits or Ctrl-C")
-    capture.add_argument("--logs", action="store_true", help="include sensitive application log text")
-    capture.add_argument("--frame-ms", type=int, default=0, help="capture OCW every 250–60000 ms (off)")
+    capture.add_argument("--logs", action="store_true",
+                         help="include sensitive application log text (monitor also shares it with viewers)")
+    capture.add_argument("--gpu-counters", action="store_true",
+                         help="sample the desktop's GPU engine activity and resident memory on Linux (DRM)")
+    images = capture.add_mutually_exclusive_group()
+    images.add_argument("--frame-ms", type=int, default=0, help="capture OCW every 250–60000 ms (off)")
+    images.add_argument("--video-fps", type=int, default=0, help="record Motion JPEG at up to 1–30 fps (off)")
+    capture.add_argument("--video-size", type=int, metavar="PIXELS",
+                         help="limit video's longest edge to 256–1920 pixels (default 1280)")
     capture.add_argument("--limit-mib", type=int, default=256, help="per app, default 256 MiB")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", help="list armed apps in the diagnostics directory")
+    listing.add_argument("root", type=Path)
+    capture_options(commands.add_parser("record", help="attach to all armed apps or just the named PIDs"))
+    monitor = commands.add_parser("monitor", help="record and serve a live dashboard")
+    capture_options(monitor)
+    serve = commands.add_parser("serve", help="serve one running or saved session, read-only")
+    serve.add_argument("session", type=Path)
+    serve.add_argument("--logs", action="store_true", help="share recorded log text with viewers")
+    for sub in (monitor, serve):
+        sub.add_argument("--bind", default="127.0.0.1", metavar="IP", help="interface (default 127.0.0.1)")
+        sub.add_argument("--port", type=int, default=8080, help="HTTP port, 0 to choose a free port")
+        sub.add_argument("--token-file", type=Path, help="HTTP Basic password file for user ocw")
+        sub.add_argument("--cert", type=Path, help="TLS certificate chain in PEM format")
+        sub.add_argument("--key", type=Path, help="TLS private key in PEM format")
+        sub.add_argument("--open-lan", action="store_true",
+                         help="explicitly share without authentication on a private LAN address")
     view = commands.add_parser("report", help="summarize or rebuild the offline report")
     view.add_argument("session", type=Path)
     view.add_argument("--json", action="store_true", help="print the summary as JSON")
@@ -264,14 +315,31 @@ def main():
         private(args.root)
         for role, pid, _, path in discover(args.root):
             print(role, pid, "attached" if fresh(path.with_suffix(".attach")) else "ready")
-    elif args.command == "record":
+    elif args.command in ("record", "monitor"):
         if not (0 <= args.duration and math.isfinite(args.duration)):
             parser.error("--duration must be finite and nonnegative")
         if args.frame_ms and not 250 <= args.frame_ms <= 60000:
             parser.error("--frame-ms must be 0 (off) or 250–60000")
+        if not 0 <= args.video_fps <= 30:
+            parser.error("--video-fps must be 0 (off) or 1–30")
+        if args.video_size is not None and (not args.video_fps or not 256 <= args.video_size <= 1920):
+            parser.error("--video-size requires --video-fps and must be 256–1920")
+        args.video_size = args.video_size or 1280
         if not 1 <= args.limit_mib <= 16384:
             parser.error("--limit-mib must be 1–16384")
+    if args.command == "record":
         record(args)
+    elif args.command in ("monitor", "serve"):
+        from ocw_monitor import Monitor
+        try:
+            with Monitor(args) as service:
+                if args.command == "serve":
+                    service.start(args.session)
+                elif record(args, service):
+                    return
+                service.wait()
+        except KeyboardInterrupt:
+            pass
     elif args.command == "inspect":
         if args.at is not None and (args.at < 0 or not math.isfinite(args.at * 1000)):
             parser.error("--at must be finite and nonnegative")

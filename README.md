@@ -4619,6 +4619,134 @@ Pillow for the image check). For an interactive run without a monitor, prefix
 the desktop command above with `xvfb-run -a -s '-screen 0 1280x720x24'`
 and add `--window 1280x720`.
 
+**Live video and telemetry.** With the same apps running, use `monitor` in
+place of `record`. Open the printed address in a browser. The default is
+local to this machine.
+
+```bash
+python3 scripts/ocw_profile.py monitor "$HOME/ocw-traces" \
+  --video-fps 12 --video-size 960 --limit-mib 512 --duration 120
+```
+
+The browser shows a continuous Motion JPEG stream of the game and updates
+the charts once a second. Choose **Pause live** or scrub the timeline to
+inspect an image, then **Go live** to catch up. Pausing a browser leaves the
+recording and other viewers running. Use **Log scale** to see small changes
+alongside large stalls. After the duration, size limit or app exit, the
+same URL switches to the complete replay. Use **Download replay** to take
+the shared timeline and images offline. Extract the ZIP and open
+`report.html` in a browser. Ctrl-C stops the service and finishes an active
+recording. The local report stays available.
+
+Use `--video-fps` with `record` to save video without a listener. Choose
+1–30 fps or use `--frame-ms` for occasional full-size stills. The video
+encoder caps the long edge at `--video-size` pixels (256–1920, default
+1280) and keeps the aspect ratio. It never upscales. The requested rate is
+a ceiling. A busy renderer, readback or encoder can skip frames. Check
+**Rendering** for frame counts, JPEG size per second and encode time. For
+example, 50 KiB per frame at 10 fps consumes about 29 MiB per minute plus
+telemetry. Run `make test-monitor-live` for a loopback video test. With
+Playwright and Chromium installed, `python3 scripts/test_ocw_monitor.py`
+also exercises live viewing and offline playback in a mobile viewport.
+
+**Linux GPU counters.** Pass `--gpu-counters` to `record` or `monitor`
+for the desktop's per-engine activity and resident graphics buffers in
+**Rendering**. Check the adapter, backend and window size above the chart.
+For example, Mesa llvmpipe is software rendering. A hardware test should
+name the intended GPU. Use the same quality and resolution across runs.
+For a comparison, keep telemetry on in both runs and enable video in one
+to measure the cost of capture.
+
+The recorder samples the desktop's
+[DRM client statistics](https://docs.kernel.org/gpu/drm-usage-stats.html)
+once a second. Drivers expose different counters. Gaps mean no measurement.
+Busy percentages use an engine's capacity and time or cycle deltas. They
+describe work on behalf of this application. Buffers shared by different
+clients may be counted more than once. Keep `desktop-gpu.jsonl` with the
+recording. Its separate size limit is the smaller of 16 MiB and
+`--limit-mib`. GPU timestamp queries and the renderer's allocation estimates
+remain available independently of these counters.
+
+**Watching from another machine.** Use `serve` to share just one running or
+saved recording independently of its recorder. Supply the numeric address
+of an interface, your TLS certificate and key, and a private file containing
+a random password (one line, 16–1024 printable ASCII characters without
+spaces, mode 0600 on Unix). Use the same options on `monitor` to attach and
+serve in one step.
+
+```bash
+python3 scripts/ocw_profile.py serve SESSION_DIR --bind 192.168.1.20 --port 8080 \
+  --cert /path/to/cert.pem --key /path/to/key.pem --token-file /path/to/password
+```
+
+Use an HTTPS address covered by the certificate and sign in as `ocw` with
+the file's contents. Keep credentials outside the session. For a synthetic
+demo on a trusted private network only, `--bind 192.168.1.20 --open-lan`
+allows anyone who can reach that address to see the session without signing
+in. With no certificate, the traffic is clear text. Use the exact IP for an
+unauthenticated connection. No firewall rules are changed.
+
+With SSH access, leave the monitor on its default loopback address.
+On the viewing machine run `ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 GPU_HOST`
+and browse to `http://127.0.0.1:8080/`. The tunnel carries the dashboard
+and video together. The game window stays on the GPU machine.
+
+The read-only service shares charts, device events and every indexed image.
+Log text is excluded unless `--logs` is passed to the service. On `monitor`,
+`--logs` both records and shares logs. To keep saved log text local, use
+`record --logs` and a separate `serve` without `--logs`. Only use recordings
+you trust. For a custom viewer use `/events` (server-sent JSON snapshots),
+`/snapshot.json` or `/video.mjpg` (live or timed replay for video sessions).
+Once finished, `/replay.zip` contains the same view as `report.html` and
+`timeline.json` with the indexed images. Keep the original recording for
+raw events, logs and later analysis with the command-line tools.
+Append `#t=90.5` to a report or monitor URL to inspect a point 90.5 seconds
+into the recording. The live timeline covers the last two minutes.
+
+**Profiling streamed Earth.** To exercise the test environment, check its
+[join information](https://ocw-test.newk.it/join.json) for `earth_version`
+and `earth_root_sha256`. Use a separate config directory with this
+`ocw.toml`, for example in `$HOME/ocw-earth-test/config`.
+
+```toml
+[settings.net]
+server = "testing"
+public_server = "https://ocw-test.newk.it/join.json"
+
+[settings.worlds]
+streaming = "on"
+```
+
+Start the desktop and use the monitor command above in another terminal.
+
+```bash
+OCW_CONFIG_DIR="$HOME/ocw-earth-test/config" OCW_WORLD_CACHE="$HOME/ocw-earth-test/worlds" \
+  target/debug/ocw-desktop --diagnostics "$HOME/ocw-traces" --join public \
+  --account-server off --real-weather false --virtual
+```
+
+The desktop discovers the current root and verifies the signed Earth as
+usual. For a cold run choose an empty `OCW_WORLD_CACHE`. Reuse it for a
+warm run. Start recording early to include world requests. **Streaming**
+separates HTTP response headers and body reads from cache hits, resident
+tiles, road blocks and jobs on the main thread. The world update timings
+show time receiving and applying tiles, planning and publishing changes.
+The raw `world_http` events contain a resource class, status, timings and
+size. They omit URLs and payloads. Concurrent request times overlap.
+**Frame stages** shows the preceding frame. With pipelined rendering,
+extraction includes the wait for the renderer. Main thread, render thread
+and GPU times can overlap.
+
+Joining a remote game measures the desktop and its link. To see the game
+server's own tick times, record its process too. **Server** breaks out the
+time spent updating nearby tiles and advancing the main room's simulation.
+When the active tiles change, inspect the `tile_change` event for file
+reads, decoding and the cost of rebuilding the terrain, obstacles, lamps
+and woods used by the simulation. The event also counts tiles read on
+demand, loaded, dropped and failed. These costs are part of the tile update.
+For separate machines, combine the recordings using the clock offset as
+described below.
+
 **Older or unarmed Linux builds.** Give an explicit PID of your own
 `ocw-desktop` or `ocw-server` for process CPU, memory, threads and disk I/O.
 With `--logs` the recorder follows the desktop's open, dated Linux log,

@@ -2,13 +2,14 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>OCW • Diagnostic recording</title>
 <style>
 :root{color-scheme:dark;--paper:#10151d;--panel:#19212d;--rule:#303c4b;--muted:#a6b4c6;--ink:#f4f7fc;--client:#64ebcd;--server:#ffb56b}
 *{box-sizing:border-box}
 body{margin:0 auto;padding:24px clamp(14px,3vw,48px) 48px;max-width:1550px;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 header,.flex,.spread,.transport,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.flex,select{min-width:0;max-width:100%}
 header,.spread{justify-content:space-between}
 header{margin-bottom:20px}
 h1,h2,p{margin:0}
@@ -23,6 +24,11 @@ button:hover,select:hover{border-color:var(--client)}
 :disabled{opacity:.45;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--client);outline-offset:3px}
 #status{border:1px solid var(--rule);padding:5px 11px;border-radius:20px;font-size:12px}
+#status.live,#follow{color:var(--client);border-color:#3b716e}
+#follow{font-weight:600;min-width:94px}
+#expand{font-size:12px;padding:3px 8px}
+#view:fullscreen{margin:0;border-radius:0}
+#video{color:var(--client);font-size:12px}
 #notice{color:var(--server);margin:10px 0}
 #notice:empty{display:none}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
@@ -42,13 +48,13 @@ input[type=range]{flex:1;min-width:75px}
 .pair{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(355px,1fr);gap:14px;align-items:start}
 .pair .panel{margin:0}
 #preview{position:sticky;top:10px}
-#full{color:var(--client);font-size:12px;text-underline-offset:3px}
+#full,#download{color:var(--client);font-size:12px;text-underline-offset:3px}
 #view{display:grid;place-items:center;aspect-ratio:16/9;background:#080d12;border-radius:6px;overflow:hidden;margin:12px 0}
 img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
 [hidden]{display:none!important}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:9px}
 th,td{text-align:right;font-weight:normal;padding:5px 0;border-bottom:1px solid var(--rule)}
-th:first-child,td:first-child{text-align:left;color:var(--muted)}
+th:first-child,td:first-child{text-align:left;color:var(--muted);overflow-wrap:anywhere}
 td{font-family:ui-monospace,monospace}
 tr:last-child td{border:0}
 #lines{font:12px/1.7 ui-monospace,monospace;overflow:auto;max-height:300px;padding:6px 0 0;margin-top:8px;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -56,22 +62,29 @@ tr:last-child td{border:0}
 #lines div:nth-child(even){background:#141c26}
 #lines span{cursor:pointer}
 footer{padding-top:16px}
-@media(max-width:850px){.pair{grid-template-columns:1fr}#preview{position:static}.grid{grid-template-columns:1fr 1fr}.panel{padding:12px}}
-@media(max-width:520px){header{gap:6px}.card{padding:9px}.card small{font-size:11px}.transport{gap:5px}#time{width:100%;text-align:right}.legend{gap:7px}select{max-width:100%}}
+@media(max-width:850px){.pair{grid-template-columns:minmax(0,1fr)}#preview{position:static}.grid{grid-template-columns:1fr 1fr}.panel{padding:12px}}
+@media(max-width:520px){header{gap:6px}.card{padding:9px}.card small{font-size:11px}.transport{gap:5px}#time{width:100%;text-align:right}.legend{gap:7px}}
 </style>
 <header>
- <div class="flex"><span class="logo">OCW</span><h1>Diagnostic recording</h1></div>
- <div class="flex"><span class="sub" id="simulation"></span><span class="sub" id="stamp"></span><span id="status"></span></div>
+ <div class="flex"><span class="logo">OCW</span><h1 id="heading">Diagnostic recording</h1></div>
+ <div class="flex"><span class="sub" id="simulation"></span><span class="sub" id="stamp"></span>
+  <a id="download" href="replay.zip" download hidden>Download replay</a><span id="status"></span>
+ </div>
 </header>
 <div id="notice" role="status"></div>
 <div class="grid" id="highlights"></div>
 <section class="panel">
  <div class="spread">
   <div class="flex"><h2>Timeline</h2><select id="metric" aria-label="Chart metric"></select></div>
-  <div class="legend"><span class="desktop">● Desktop</span><span class="server">● Server</span><small>One-second peaks unless marked</small></div>
+  <div class="legend">
+   <span class="desktop">● Desktop</span><span class="server">● Server</span>
+   <small>One-second peaks unless marked</small>
+   <label title="Use log(1 + value) to see smaller values alongside stalls"><input type="checkbox" id="logScale"> Log scale</label>
+  </div>
  </div>
  <div class="chart"><canvas id="chart" aria-label="Timeline chart. Use the time slider to inspect a second."></canvas></div>
  <div class="transport">
+  <button id="follow" hidden>Pause live</button>
   <button id="play">Play</button>
   <button id="prev" title="Previous image" aria-label="Previous image">‹</button>
   <button id="next" title="Next image" aria-label="Next image">›</button>
@@ -82,16 +95,17 @@ footer{padding-top:16px}
 <div class="pair" id="pair">
  <section class="panel" id="preview">
   <div class="spread">
-   <div class="flex"><h2 id="target">OCW render</h2><a id="full" target="_blank" rel="noopener" hidden>Full size</a></div>
+   <div class="flex"><h2 id="target">OCW render</h2><a id="full" target="_blank" rel="noopener" hidden>Full size</a><button id="expand" hidden>Full screen</button></div>
    <span class="sub" id="frame"></span>
   </div>
   <div id="view"><img id="image" alt="Captured OCW render" hidden><span class="sub" id="empty">No frame captured</span></div>
+  <p id="video"></p>
   <p class="sub" id="gpu"></p>
  </section>
  <section class="panel">
   <div class="spread"><span id="second"></span>
    <select id="group" aria-label="Measurement group">
-    <option>Overview</option><option>Processes</option><option>Rendering</option><option>Server</option>
+    <option>Overview</option><option>Processes</option><option>Rendering</option><option>Frame stages</option><option>Streaming</option><option>Server</option>
     <option>Network</option><option>Controls</option><option>All measurements</option>
    </select>
   </div>
@@ -100,6 +114,9 @@ footer{padding-top:16px}
    <tbody id="metrics"></tbody>
   </table>
   <p class="sub" id="previous" hidden>* Latest process sample from the preceding second</p>
+  <p class="sub" id="timingNote" hidden>Previous frame. Rendering can run in parallel with the main thread. Extraction can include waiting for rendering.</p>
+  <p class="sub" id="streamNote" hidden>HTTP reads include startup and count at completion. Tile counters cover the current ride. World update includes receiving, planning and publishing tiles. Rendering jobs are measured separately.</p>
+  <p class="sub" id="serverNote" hidden>The main room simulation includes tile updates and the session step. The full tick also includes other rooms, broadcast and housekeeping.</p>
  </section>
 </div>
 <section class="panel" id="logpanel">
@@ -107,7 +124,7 @@ footer{padding-top:16px}
   <div class="flex"><select id="source" aria-label="Filter by process"><option value="">Both apps</option><option>desktop</option><option>server</option></select>
   <input type="search" id="filter" placeholder="Find text" aria-label="Find text"></div>
  </div>
- <p class="sub">Last matching lines through the cursor. Select a timestamp to jump. The complete streams are in the recording folder. <span id="omitted"></span></p>
+ <p class="sub">Last matching lines through the cursor. Select a timestamp to jump. <span id="logNote"></span> <span id="omitted"></span></p>
  <div id="lines"></div>
 </section>
 <footer>CPU uses 100% per logical core. GPU time sums reported leaf passes and may arrive late. Allocations are estimates. A dash means no sample. Capture itself adds work.</footer>
@@ -115,104 +132,168 @@ footer{padding-top:16px}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const {summary:s,rows,images,logs,live,omitted}=JSON.parse($("data").textContent);
-if(omitted)$("omitted").textContent="Earlier lines outside this view: "+omitted+".";
+let newest=JSON.parse($("data").textContent);
+const remote=!!newest.remote;
+let s,rows,images,logs,live,m,end,start,groups,present,groupsByName;
+let cursor=0,timer=0,follow=newest.live,latest=0,reconnecting=false,source;
 const num=(n,p=1)=>Number.isFinite(n)?Number(n.toFixed(p)).toLocaleString("en-US",{maximumFractionDigits:p}):"—";
 const axis=new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1});
 const time=ms=>(ms<0?"−":"")+(Math.floor(Math.abs(ms)/60000))+":"+((Math.abs(ms)%60000)/1000).toFixed(3).padStart(6,"0");
-const m=s.metrics, meta=s.info, end=s.elapsed_ms, start=Math.max(0,(rows[0]?.[0]||0)*1000);
-const groups=new Map(rows);
 const devices=["desktop","server"];
-if(!images.length){
- $("preview").hidden=true;
- $("pair").prepend($("logpanel"));
+function status(){
+ $("follow").hidden=!remote||!live;
+ $("download").hidden=!remote||live;
+ $("follow").textContent=follow?"Pause live":"Go live";
+ $("play").hidden=remote&&live&&follow;
+ $("status").classList.toggle("live",live&&follow&&!reconnecting);
+ $("status").textContent=live?(reconnecting?"Reconnecting…":follow?"● Recording":remote?"Paused • recording continues":"Paused • reload to follow"):s.incomplete?"Partial recording":"Offline";
 }
-const notes=[];
-$("status").textContent=live?"● Recording":s.incomplete?"Partial recording":"Offline";
-$("stamp").textContent=new Date(s.start_us/1000).toISOString().replace("T"," ").slice(0,19)+" UTC";
-if(meta.simulation){
- const sim=meta.simulation;
- $("simulation").textContent="Server "+sim.version+" "+sim.commit+" · "+(sim.fast?"fast":sim.tick_hz+" Hz");
+function apply(data,initial=false){
+ ({summary:s,rows,images,logs,live}=data);
+ m=s.metrics;end=s.elapsed_ms;start=Math.max(0,(rows[0]?.[0]||0)*1000);
+ groups=new Map(rows);
+ const meta=s.info;
+ $("logNote").textContent=data.logs_hidden?"Application logs are private.":"";
+ $("omitted").textContent=data.omitted?"Earlier lines outside this view: "+data.omitted+".":"";
+ const preview=images.length>0||live&&(s.video_fps||s.frame_ms);
+ $("preview").hidden=!preview;
+ if(!preview)$("pair").prepend($("logpanel"));
+ else if($("logpanel").parentElement===$("pair"))$("pair").after($("logpanel"));
+ if(remote)$("heading").textContent=live?"Live monitor":"Session replay";
+ const notes=[];
+ $("stamp").textContent=new Date(s.start_us/1000).toISOString().replace("T"," ").slice(0,19)+" UTC";
+ if(meta.simulation){
+  const sim=meta.simulation;
+  $("simulation").textContent="Server "+sim.version+" "+sim.commit+" · "+(sim.fast?"fast":sim.tick_hz+" Hz");
+ }
+ $("gpu").textContent=meta.renderer?[meta.renderer.adapter,meta.renderer.device,meta.renderer.backend,meta.renderer.size_px?.join(" × "),meta.renderer.build].filter(Boolean).join("  ·  "):"No renderer metadata";
+ if(s.invalid_lines)notes.push(s.invalid_lines+" incomplete or invalid lines");
+ for(const role of devices){
+  const drops=m[role+".dropped"]?.max;
+  if(drops)notes.push(role+" dropped "+drops+" events");
+  if(meta[role]?.process_only)notes.push(role+" has process samples only");
+  if(s.ends[role]==="limit")notes.push(role+" reached its recording limit");
+  if(s.ends[role]==="error")notes.push(role+" reported a recording error");
+  if(s.ends[role]==="expired")notes.push(role+" stopped after the recorder heartbeat expired");
+ }
+ if(s.counts.desktop?.image_error)notes.push("Frame readback or encoding failed");
+ if(!live&&s.gpu_counters&&!s.counts.desktop?.gpu_process)notes.push("No Linux GPU counters available");
+ if(s.counts.desktop?.missing_images)notes.push("Missing image files");
+ if((s.frame_ms||s.video_fps)&&!images.length)notes.push(live?"Waiting for a rendered image":"No window image received");
+ $("notice").textContent=notes.join("   •   ");
+ const fields=[
+  ["frame_ms","Frame time","ms"],["fps","Frame rate (mean)","fps"],["total_ms","Full tick","ms"],
+  ["work_ms","Through broadcast","ms"],["main_sim_ms","Main simulation","ms"],["after_broadcast_ms","After broadcast","ms"],
+  ["feed_tiles_ms","Update server tiles","ms"],["session_step_ms","Session step","ms"],
+  ["tile_change_ms","Change active tiles","ms"],["tile_change_active","Active after change","tiles"],
+  ["tile_change_resident","Resident after change","tiles"],["tile_change_loaded","Loaded at change","tiles"],
+  ["tile_change_dropped","Dropped at change","tiles"],["tile_change_late","Read on demand","tiles"],
+  ["tile_change_failed","Failed at change","tiles"],
+  ["late_ms","Tick delay","ms"],["local_tick_ms","Local simulation","ms"],["overruns","Ticks over budget","count"],["cpu_pct","CPU","%"],
+  ["rss_mib","Resident memory","MiB"],["gpu_ms","GPU passes","ms"],["gpu_alloc_mib","GPU allocated","MiB"],
+  ["virtual_mib","Virtual memory","MiB"],["read_mib","Disk read","MiB total"],["written_mib","Disk written","MiB total"],
+  ["dropped","Dropped events","total"],["before_sim_ms","Before simulation","ms"],
+  ["progress_age_ms","Since frame or tick","ms"],
+  ["stream_ms","Streaming jobs","ms"],["draw_calls","Draw calls","count"],["rtt_ms","QUIC RTT","ms"],
+  ["stream_jobs","Streaming jobs","count"],["stream_over_budget","Over streaming budget","frames"],
+  ["tiles_resident","Resident tiles","count"],["tile_mib","Decoded tiles","MiB"],
+  ["tiles_loaded","Tiles loaded","total"],["tiles_pending","Pending tiles","count"],
+  ["tiles_evicted","Evicted tiles","total"],["tiles_failed","Failed tiles","count"],
+  ["tiles_ahead","Tiles ahead","count"],["frames_missing_tile","Missing rider tile","frames"],
+  ["world_tile_mib","Tiles received","MiB total"],["world_prefetch_mib","Prefetched","MiB total"],
+  ["world_requests","Tile requests","total"],["world_refetched","Fetched again","total"],
+  ["world_cache_chunks","Cached chunks read","total"],["world_cache_mib","Cache read","MiB total"],
+  ["world_pinned_mib","Pinned regions","MiB total"],
+  ["world_blocks","Road blocks","count"],["world_blocks_loaded","Blocks added","total"],
+  ["world_blocks_evicted","Blocks evicted","total"],["world_block_errors","Block failures","total"],
+  ["world_road_mib","Road data","MiB"],["world_edges","Road edges","count"],
+  ["world_apply_ms_max","Apply graph changes","ms max"],
+  ["world_update_ms","World update","ms"],["world_receive_ms","Apply arrivals","ms"],
+  ["world_plan_ms","Plan tiles and roads","ms"],["world_publish_ms","Publish tiles","ms"],
+  ["world_published","World publications","count"],
+  ["http_ms","World HTTP latency","ms"],["http_headers_ms","Until response headers","ms"],
+  ["http_body_ms","Read response body","ms"],["http_reads","World HTTP reads","count"],
+  ["http_ranges","Range requests","count"],["http_errors","Failed HTTP reads","count"],
+  ["http_kib","World HTTP received","KiB"],
+  ["pipeline_compile_ms","Pipeline compilation","ms"],["pipelines_pending","Pending pipelines","count"],
+  ["rx_kib_s","Receive (mean)","KiB/s"],["tx_kib_s","Send (mean)","KiB/s"],["jitter_ms","Jitter","ms"],
+  ["peers","Connected peers","count"],["congestion_events","Congestion events","total"],
+  ["delay_ms","Playback delay","ms"],["loss_pct","Snapshot loss","%"],["snapshot_age_ms","Snapshot age","ms"],
+  ["corrections","Corrections","total"],
+  ["lost_packets","QUIC losses","total"],["inputs_missed","Missed inputs","total"],["lean_deg","Steering magnitude","°"],
+  ["key_power_w","Control power","W"],["braking","Braking","any"],["gamepads","Gamepads","count"],["map_us","Action mapping","µs"],
+  ["ble_connected","Bluetooth links","count"],["ble_age_ms","Last BLE sample","ms"],
+  ["ble_samples","BLE readings","total"],["ant_samples","ANT+ readings","total"],
+  ["virtual_connected","Virtual links","count"],["virtual_samples","Virtual readings","total"],
+  ["scanning","Scanning","any"],["ble_error","Bluetooth error","any"],["reconnecting","Reconnecting","count"],
+  ["disconnects","Disconnects","total"],["failures","Device failures","total"],
+  ["ant_connected","ANT+ links","count"],["poll_max_us","Sensor polling","µs"],["capture_ms","Image readback + save","ms"],
+  ["encode_ms","Encode and write","ms"],["video_frames","Video frames","count"],["video_kib","Video payload","KiB"],
+  ["riders","Riders","count"],["rooms","Rooms","count"],
+ ];
+ const keys=new Set(Object.keys(m).map(k=>k.slice(k.indexOf(".")+1)));
+ for(const key of keys){
+  if(key.startsWith("gpu_busy_"))fields.push([key,"GPU busy · "+key.slice(9),"%"]);
+  if(key.startsWith("gpu_resident_"))fields.push([key,"GPU resident · "+key.slice(13),"MiB"]);
+ }
+ for(const [prefix,title] of [["gpu","GPU"],["stage","Stage"],["job","Job"],["tile_phase","Tile change"]]){
+  for(const key of keys){
+   if(key.startsWith(prefix+"_")&&key.endsWith("_ms")&&key!==prefix+"_ms"){
+    fields.push([key,title+" · "+key.slice(prefix.length+1,-3),"ms"]);
+   }
+  }
+ }
+ present=fields.filter(([key])=>rows.some(([,r])=>devices.some(role=>r[role]?.[key]!=null)));
+ groupsByName={
+  Overview:["frame_ms","fps",m["server.total_ms"]?"total_ms":"work_ms","late_ms","local_tick_ms","cpu_pct","rss_mib","gpu_ms","gpu_alloc_mib","rtt_ms","ble_connected","capture_ms","progress_age_ms"],
+  Processes:["cpu_pct","rss_mib","virtual_mib","read_mib","written_mib","progress_age_ms","dropped"],
+  "Frame stages":["frame_ms",...fields.map(f=>f[0]).filter(k=>k.startsWith("stage_"))],
+  Streaming:fields.map(f=>f[0]).filter(k=>/^(http_|stream_|job_|tile_|tiles_|world_|frames_missing_tile)/.test(k)),
+  Rendering:["frame_ms","fps","stream_ms","draw_calls","capture_ms","encode_ms","video_frames","video_kib","pipeline_compile_ms","pipelines_pending",...fields.map(f=>f[0]).filter(k=>k.startsWith("gpu_"))],
+  Server:["total_ms","work_ms","main_sim_ms","feed_tiles_ms","session_step_ms","after_broadcast_ms",
+          "late_ms","local_tick_ms","overruns","cpu_pct","rss_mib","riders","rooms","before_sim_ms","peers","progress_age_ms",
+          ...fields.map(f=>f[0]).filter(k=>k.startsWith("tile_change_")||k.startsWith("tile_phase_"))],
+  Network:["rtt_ms","rx_kib_s","tx_kib_s","jitter_ms","lost_packets","inputs_missed","peers","congestion_events","delay_ms","loss_pct","snapshot_age_ms","corrections"],
+  Controls:["lean_deg","key_power_w","braking","gamepads","map_us","ble_connected","ble_age_ms","ant_connected","poll_max_us","inputs_missed",
+            "ble_samples","ant_samples","virtual_connected","virtual_samples","scanning","ble_error","reconnecting","disconnects","failures"],
+ };
+ for(const opt of $("group").options){
+  const names=groupsByName[opt.value];
+  opt.disabled=names&&!present.some(([key])=>names.includes(key));
+ }
+ const selected=$("metric").value;
+ if(present.length!==$("metric").length||present.some(([key],i)=>$("metric").options[i].value!==key)){
+  $("metric").replaceChildren();
+  for(const [key,name,unit] of present)$("metric").add(new Option(name+" ("+unit+")",key));
+  if(present.some(([key])=>key===selected))$("metric").value=selected;
+ }
+ $("seek").min=start;$("seek").max=end;
+ $("highlights").replaceChildren();
+ function card(label,key,unit){
+  const stat=m[key],btn=document.createElement("button");
+  btn.className="card";
+  const labelEl=document.createElement("small"),value=document.createElement("strong"),sub=document.createElement("small");
+  labelEl.textContent=label;
+  value.textContent=stat?num(stat.p95,2)+" "+unit:"—";
+  sub.textContent=stat?"Peak "+num(stat.max,2)+" at "+time(stat.max_at_ms):"No samples";
+  btn.append(labelEl,value,sub);
+  if(stat)btn.onclick=()=>{$("metric").value=key.split(".")[1];pause();seek(stat.max_at_ms)};
+  else btn.disabled=true;
+  $("highlights").append(btn);
+ }
+ const choices=[
+  ["Desktop frame","desktop.frame_ms","ms"],[meta.renderer?.device==="Cpu"?"Software render":"Desktop GPU","desktop.gpu_ms","ms"],
+  ["Server tick",m["server.total_ms"]?"server.total_ms":"server.work_ms","ms"],["Server delay","server.late_ms","ms"],
+  ["Local simulation","desktop.local_tick_ms","ms"],
+  ["Desktop CPU","desktop.cpu_pct","%"],["Server CPU","server.cpu_pct","%"],
+  ["Desktop RSS","desktop.rss_mib","MiB"],["Server RSS","server.rss_mib","MiB"],
+ ].filter(([,key])=>m[key]).slice(0,4);
+ for(const [label,key,unit] of choices)card(label+" · p95",key,unit);
+ $("highlights").style.gridTemplateColumns=choices.length<4?"repeat(auto-fit,minmax(min(260px,100%),1fr))":"";
+ const to=(initial||follow)&&!live?images.at(-1)?.[0]??end:follow?end:cursor;
+ if(!live)follow=false;
+ status();seek(to);
 }
-$("gpu").textContent=meta.renderer?[meta.renderer.adapter,meta.renderer.device,meta.renderer.backend,meta.renderer.size_px?.join(" × "),meta.renderer.build].filter(Boolean).join("  ·  "):"No renderer metadata";
-if(s.invalid_lines)notes.push(s.invalid_lines+" incomplete or invalid lines");
-for(const role of devices){
- const drops=m[role+".dropped"]?.max;
- if(drops)notes.push(role+" dropped "+drops+" events");
- if(meta[role]?.process_only)notes.push(role+" has process samples only");
- if(s.ends[role]==="limit")notes.push(role+" reached its recording limit");
- if(s.ends[role]==="error")notes.push(role+" reported a recording error");
- if(s.ends[role]==="expired")notes.push(role+" stopped after the recorder heartbeat expired");
-}
-if(s.counts.desktop?.image_error)notes.push("Frame readback or encoding failed");
-if(s.counts.desktop?.missing_images)notes.push("Missing image files");
-if(s.frame_ms&&!images.length)notes.push(live?"Waiting for a rendered image":"No window image received");
-$("notice").textContent=notes.join("   •   ");
-const fields=[
- ["frame_ms","Frame time","ms"],["fps","Frame rate (mean)","fps"],["total_ms","Full tick","ms"],
- ["work_ms","Through broadcast","ms"],["main_sim_ms","Main simulation","ms"],["after_broadcast_ms","After broadcast","ms"],
- ["late_ms","Tick delay","ms"],["local_tick_ms","Local simulation","ms"],["overruns","Ticks over budget","count"],["cpu_pct","CPU","%"],
- ["rss_mib","Resident memory","MiB"],["gpu_ms","GPU passes","ms"],["gpu_alloc_mib","GPU allocated","MiB"],
- ["virtual_mib","Virtual memory","MiB"],["read_mib","Disk read","MiB total"],["written_mib","Disk written","MiB total"],
- ["dropped","Dropped events","total"],["before_sim_ms","Before simulation","ms"],
- ["progress_age_ms","Since frame or tick","ms"],
- ["stream_ms","Streaming","ms"],["draw_calls","Draw calls","count"],["rtt_ms","QUIC RTT","ms"],
- ["pipeline_compile_ms","Pipeline compilation","ms"],["pipelines_pending","Pending pipelines","count"],
- ["rx_kib_s","Receive (mean)","KiB/s"],["tx_kib_s","Send (mean)","KiB/s"],["jitter_ms","Jitter","ms"],
- ["peers","Connected peers","count"],["congestion_events","Congestion events","total"],
- ["delay_ms","Playback delay","ms"],["loss_pct","Snapshot loss","%"],["snapshot_age_ms","Snapshot age","ms"],
- ["corrections","Corrections","total"],
- ["lost_packets","QUIC losses","total"],["inputs_missed","Missed inputs","total"],["lean_deg","Steering magnitude","°"],
- ["key_power_w","Control power","W"],["braking","Braking","any"],["gamepads","Gamepads","count"],["map_us","Action mapping","µs"],
- ["ble_connected","Bluetooth links","count"],["ble_age_ms","Last BLE sample","ms"],
- ["ble_samples","BLE readings","total"],["ant_samples","ANT+ readings","total"],
- ["virtual_connected","Virtual links","count"],["virtual_samples","Virtual readings","total"],
- ["scanning","Scanning","any"],["ble_error","Bluetooth error","any"],["reconnecting","Reconnecting","count"],
- ["disconnects","Disconnects","total"],["failures","Device failures","total"],
- ["ant_connected","ANT+ links","count"],["poll_max_us","Sensor polling","µs"],["capture_ms","Image readback + save","ms"],
- ["riders","Riders","count"],["rooms","Rooms","count"],
-];
-for(const key of Object.keys(m).filter(k=>k.startsWith("desktop.gpu_") && k.endsWith("_ms") && k!=="desktop.gpu_ms")){
- fields.push([key.slice(8),"GPU · "+key.slice(12,-3),"ms"]);
-}
-const present=fields.filter(([key])=>rows.some(([,r])=>devices.some(role=>r[role]?.[key]!=null)));
-const groupsByName={
- Overview:["frame_ms","fps",m["server.total_ms"]?"total_ms":"work_ms","late_ms","local_tick_ms","cpu_pct","rss_mib","gpu_ms","gpu_alloc_mib","rtt_ms","ble_connected","capture_ms","progress_age_ms"],
- Processes:["cpu_pct","rss_mib","virtual_mib","read_mib","written_mib","progress_age_ms","dropped"],
- Rendering:["frame_ms","fps","stream_ms","draw_calls","capture_ms","pipeline_compile_ms","pipelines_pending",...fields.map(f=>f[0]).filter(k=>k.startsWith("gpu_"))],
- Server:["total_ms","work_ms","main_sim_ms","after_broadcast_ms","late_ms","local_tick_ms","overruns","cpu_pct","rss_mib","riders","rooms","before_sim_ms","peers","progress_age_ms"],
- Network:["rtt_ms","rx_kib_s","tx_kib_s","jitter_ms","lost_packets","inputs_missed","peers","congestion_events","delay_ms","loss_pct","snapshot_age_ms","corrections"],
- Controls:["lean_deg","key_power_w","braking","gamepads","map_us","ble_connected","ble_age_ms","ant_connected","poll_max_us","inputs_missed",
-           "ble_samples","ant_samples","virtual_connected","virtual_samples","scanning","ble_error","reconnecting","disconnects","failures"],
-};
-for(const opt of $("group").options){
- const names=groupsByName[opt.value];
- opt.disabled=names&&!present.some(([key])=>names.includes(key));
-}
-for(const [key,name,unit] of present)$("metric").add(new Option(name+" ("+unit+")",key));
-let cursor=live?end:(images.at(-1)?.[0]??end), timer=0, follow=live, latest=0;
-$("seek").min=start;$("seek").max=end;
-function card(label,key,unit){
- const stat=m[key],btn=document.createElement("button");
- btn.className="card";
- const labelEl=document.createElement("small"),value=document.createElement("strong"),sub=document.createElement("small");
- labelEl.textContent=label;
- value.textContent=stat?num(stat.p95,2)+" "+unit:"—";
- sub.textContent=stat?"Peak "+num(stat.max,2)+" at "+time(stat.max_at_ms):"No samples";
- btn.append(labelEl,value,sub);
- if(stat)btn.onclick=()=>{$("metric").value=key.split(".")[1];pause();seek(stat.max_at_ms)};
- else btn.disabled=true;
- $("highlights").append(btn);
-}
-const choices=[
- ["Desktop frame","desktop.frame_ms","ms"],["Desktop GPU","desktop.gpu_ms","ms"],
- ["Server tick",m["server.total_ms"]?"server.total_ms":"server.work_ms","ms"],["Server delay","server.late_ms","ms"],
- ["Local simulation","desktop.local_tick_ms","ms"],
- ["Desktop CPU","desktop.cpu_pct","%"],["Server CPU","server.cpu_pct","%"],
- ["Desktop RSS","desktop.rss_mib","MiB"],["Server RSS","server.rss_mib","MiB"],
-].filter(([,key])=>m[key]).slice(0,4);
-for(const [label,key,unit] of choices)card(label+" · p95",key,unit);
-if(choices.length<4)$("highlights").style.gridTemplateColumns="repeat(auto-fit,minmax(min(260px,100%),1fr))";
 const canvas=$("chart"),ctx=canvas.getContext("2d");
 const left=60,right=12;
 function draw(){
@@ -221,11 +302,13 @@ function draw(){
  const key=$("metric").value;
  const x=t=>left+(w-left-right)*(t-start)/Math.max(1,end-start);
  const values=rows.flatMap(([,r])=>devices.map(role=>+r[role]?.[key])).filter(Number.isFinite);
- const max=values.reduce((a,b)=>Math.max(a,b),.01)*1.08;
- const y=v=>h-26-(h-36)*v/max;
+ const log=$("logScale").checked;
+ const scale=v=>log?Math.log1p(Math.max(0,v)):v;
+ const max=scale(values.reduce((a,b)=>Math.max(a,b),.01)*1.08);
+ const y=v=>h-26-(h-36)*scale(v)/max;
  ctx.font="11px system-ui";ctx.fillStyle="#a6b4c6";ctx.textAlign="right";
  for(let i=0;i<5;i++){
-  const n=i*max/4;
+  const n=log?Math.expm1(i*max/4):i*max/4;
   ctx.fillText(n>=10000?axis.format(n):num(n,max<1?3:1),left-10,y(n)+4,left-13);
   ctx.strokeStyle="#303c4b";ctx.beginPath();ctx.moveTo(left,y(n));ctx.lineTo(w-right,y(n));ctx.stroke();
  }
@@ -262,16 +345,25 @@ function showLogs(){
  if(!matching.length)area.textContent="No matching events up to this time.";
  area.scrollTop=area.scrollHeight;
 }
-function seek(to){
+function seek(to,playback=false){
+ const lastSecond=Math.floor(cursor/1000);
  cursor=Math.min(end,Math.max(start,Math.round(to)));$("seek").value=cursor;
  $("time").textContent=time(cursor)+" / "+time(end);
- const second=Math.floor(cursor/1000),row=groups.get(second)||{};
+ showImage();
+ if(playback&&Math.floor(cursor/1000)===lastSecond&&cursor<end)return;
+ // At the live edge show the last complete second. On a slow renderer the
+ // current second can still have no frame when the telemetry arrives.
+ const second=Math.max(Math.floor(start/1000),Math.floor(cursor/1000)-(remote&&live&&follow?1:0));
+ const row=groups.get(second)||{};
  $("second").textContent=time(second*1000).slice(0,-4)+" – "+time((second+1)*1000).slice(0,-4);
  const body=$("metrics");body.replaceChildren();
  const names=groupsByName[$("group").value];
+ $("timingNote").hidden=$("group").value!=="Frame stages";
+ $("streamNote").hidden=$("group").value!=="Streaming";
+ $("serverNote").hidden=$("group").value!=="Server";
  // The live edge can be only a few milliseconds into a new bucket. A
  // process reports once a second, independently of frames and ticks.
- const previous=live&&second===Math.floor(end/1000)?groups.get(second-1):null;
+ const previous=live&&follow?groups.get(second-1):null;
  $("previous").hidden=true;
  for(const [key,name,unit] of present){
   if(names&&!names.includes(key)&&key!==$("metric").value)continue;
@@ -285,43 +377,90 @@ function seek(to){
    }else cell.textContent=typeof v==="boolean"?(v?"yes":"no"):num(v,2);
   }
  }
+ draw();showLogs();
+}
+function showImage(){
  let lo=0,hi=images.length;
  while(lo<hi){const mid=(lo+hi)>>1;if(images[mid][0]<=cursor)lo=mid+1;else hi=mid;}
  latest=lo-1;
  const frame=images[latest],img=$("image");
  $("prev").disabled=!images.length||cursor<=images[0][0];$("next").disabled=lo>=images.length;
+ const motion=remote&&live&&follow&&s.video_fps;
  img.hidden=!frame;$("empty").hidden=!!frame;
- $("full").hidden=!frame;
+ $("full").hidden=!frame||motion;
+ $("expand").hidden=!frame||!document.fullscreenEnabled;
+ if(s.video_fps){
+  const stop=Math.floor(cursor/1000)+(motion?0:1),count=Math.max(1,Math.min(5,stop));
+  let frames=0,kib=0;
+  for(let i=0;i<count;i++){
+   const bucket=groups.get(stop-i-1)?.desktop;
+   frames+=bucket?.video_frames??0;kib+=bucket?.video_kib??0;
+  }
+  $("video").textContent=(motion?"Live MJPEG":"Video")+"  ·  "+num(frames/count)+" fps over "+count+" s  ·  "+num(kib*8/1024/count,2)+" Mib/s  ·  "+s.video_fps+" fps target";
+ }
  $("target").textContent=!frame?"OCW render":frame[3]==="left_eye"?"OCW left eye":"OCW window";
  if(frame){
-  const path="desktop/"+frame[1];
+  const path=motion?"video.mjpg":"desktop/"+frame[1];
   if(img.getAttribute("src")!==path){img.setAttribute("src",path);$("full").href=path}
   const age=cursor-frame[0];
-  $("frame").textContent="#"+frame[2]+"  ·  "+time(frame[0])+"  ·  "+(latest+1)+" / "+images.length+(age>2000?"  ·  "+num(age/1000)+" s earlier":"");
- }else $("frame").textContent="";
- draw();showLogs();
+  $("frame").textContent=(motion?"Latest sample  ·  ":"")+"#"+frame[2]+"  ·  "+time(frame[0])+(motion?"":"  ·  "+(latest+1)+" / "+images.length)+(age>2000?"  ·  "+num(age/1000)+" s earlier":"");
+ }else{
+  img.removeAttribute("src");$("frame").textContent="";
+ }
 }
 function pause(){
  follow=false;
- if(live)$("status").textContent="Paused • reload to follow";
+ status();
  clearInterval(timer);timer=0;$("play").textContent="Play";
 }
+$("follow").onclick=()=>{
+ if(follow){pause();seek(cursor)}
+ else{pause();follow=true;apply(newest)}
+};
+$("expand").onclick=()=>$("view").requestFullscreen().catch(()=>{});
+$("image").onerror=()=>{
+ const img=$("image");
+ if(img.getAttribute("src")==="video.mjpg"){
+  // Reopen a closed video connection on the next telemetry update.
+  img.removeAttribute("src");img.hidden=true;
+  $("empty").hidden=false;$("empty").textContent="Reconnecting video…";
+ }
+};
 $("play").onclick=()=>{
  if(timer){pause();return}
- pause();if(cursor>=end)seek(start);
+ pause();if(cursor>=end||images.length&&cursor>=images.at(-1)[0])seek(start);
  const base=performance.now()-cursor;$("play").textContent="Pause";
- timer=setInterval(()=>{seek(performance.now()-base);if(cursor>=end)pause()},100);
+ timer=setInterval(()=>{seek(performance.now()-base,true);if(cursor>=end)pause()},s.video_fps?25:100);
 };
 $("next").onclick=()=>{pause();seek(images[latest+1][0])};
 $("prev").onclick=()=>{pause();seek(images[latest][0]<cursor?images[latest][0]:images[latest-1][0])};
 $("seek").oninput=e=>{pause();seek(+e.target.value)};
-$("metric").onchange=$("group").onchange=()=>{pause();seek(cursor)};
-$("source").onchange=$("filter").oninput=()=>{pause();showLogs()};
+$("metric").onchange=$("group").onchange=()=>{if(!remote)pause();seek(cursor)};
+$("logScale").onchange=draw;
+$("source").onchange=$("filter").oninput=()=>{if(!remote)pause();showLogs()};
 function pick(e){pause();seek(start+(end-start)*(e.clientX-canvas.getBoundingClientRect().left-left)/(canvas.clientWidth-left-right))}
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pick(e)};
 canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId))pick(e)};
 window.addEventListener("resize",draw);
-seek(cursor);
-if(live)setTimeout(()=>{if(follow)location.reload()},1800);
+function jump(){
+ const match=/^#t=(\d+(?:\.\d+)?)$/.exec(location.hash);
+ if(match){pause();seek(Number(match[1])*1000)}
+}
+window.addEventListener("hashchange",jump);
+apply(newest,true);
+jump();
+if(live&&remote){
+ source=new EventSource("events");
+ source.onmessage=event=>{
+  // An interrupted multipart response can leave the last frame on screen
+  // without firing an image error. Reopen it when the feed returns.
+  if(reconnecting&&follow&&$("image").getAttribute("src")==="video.mjpg")$("image").removeAttribute("src");
+  newest=JSON.parse(event.data);reconnecting=false;
+  if(!newest.live)source.close();
+  if(follow||!newest.live)apply(newest);
+  else status();
+ };
+ source.onerror=()=>{reconnecting=true;status()};
+}else if(live)setTimeout(()=>{if(follow)location.reload()},1800);
 </script>
 </html>

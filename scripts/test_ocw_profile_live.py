@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,30 @@ def stop(proc):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def video_check(out, processes):
+    match = until(lambda: re.search(r"Monitor at http://127\.0\.0\.1:(\d+)/",
+                                    (out / "recorder.log").read_text()), processes)
+    http = HTTPConnection("127.0.0.1", int(match[1]), timeout=180)
+    try:
+        http.request("GET", "/video.mjpg")
+        with http.getresponse() as stream:
+            assert stream.status == 200 and stream.getheader("Content-Type").startswith("multipart/")
+            numbers = []
+            for _ in range(2):
+                assert stream.readline().startswith(b"--ocw-video-frame")
+                headers = {}
+                while (line := stream.readline().strip()):
+                    key, value = line.split(b": ", 1)
+                    headers[key] = value
+                numbers.append(int(headers[b"X-OCW-Frame"]))
+                jpg = stream.read(int(headers[b"Content-Length"]))
+                assert max(image_size(jpg)) == 320 and stream.readline() == b"\r\n"
+            assert numbers[0] < numbers[1]
+    finally:
+        http.close()
+    return int(match[1])
 
 
 def run(args, out, stack):
@@ -76,11 +101,28 @@ def run(args, out, stack):
     # Verify late attach. No recording should be created by merely arming.
     until(lambda: "client connected" in (out / "server.log").read_text(), processes, 180)
     assert not list(root.glob("*/manifest.json"))
-    recorder = start("recorder", [sys.executable, Path(__file__).with_name("ocw_profile.py"),
-                                  "record", root, "--desktop", str(desktop.pid), "--server",
-                                  str(server.pid), "--frame-ms", "1000", "--logs", "--limit-mib", "96"])
+    mode = "monitor" if args.video else "record"
+    capture = ["--video-fps", "12", "--video-size", "320", "--port", "0"] if args.video else ["--frame-ms", "1000"]
+    recorder = start("recorder", [sys.executable, "-u", Path(__file__).with_name("ocw_profile.py"),
+                                  mode, root, "--desktop", str(desktop.pid), "--server",
+                                  str(server.pid), *capture, "--logs", "--limit-mib", "96"])
+    if args.video:
+        port = video_check(out, processes)
     assert desktop.wait(timeout=420) == 0
-    assert recorder.wait(timeout=15) == 0
+    if args.video:
+        until(lambda: "Open file:" in (out / "recorder.log").read_text(), [recorder], 15)
+
+        def replay():
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", "/snapshot.json")
+                return not json.loads(conn.getresponse().read())["live"]
+            finally:
+                conn.close()
+        until(replay, [recorder], 10)
+        stop(recorder)
+    else:
+        assert recorder.wait(timeout=15) == 0
     final = (out / "end.jpg").read_bytes()
     assert final.startswith(b"\xff\xd8")
     assert "Failed to send screenshot" not in (out / "desktop.log").read_text()
@@ -106,6 +148,12 @@ def run(args, out, stack):
             assert log.read_text().count("log file: ") == 1, log
     assert summary["info"]["simulation"]["tick_hz"] > 0
     assert summary["metrics"]["server.total_ms"]["max"] >= summary["metrics"]["server.work_ms"]["max"]
+    if args.video:
+        for line in (folder / "server/events.jsonl").read_text().splitlines():
+            event = json.loads(line)
+            if event["kind"] == "tick":
+                tick = event["data"]
+                assert tick["feed_tiles_us"] + tick["session_step_us"] <= tick["main_sim_us"]
     for kind in ("input", "action", "renderer", "devices", "frame", "image"):
         assert summary["counts"]["desktop"][kind] > 0, kind
     assert summary["metrics"]["desktop.ble_samples"]["max"] > 0
@@ -115,6 +163,12 @@ def run(args, out, stack):
     assert len(pictures) == summary["counts"]["desktop"]["image"] >= 2
     expected_size = (384, 384) if args.vr_sim else tuple(summary["info"]["renderer"]["size_px"])
     assert expected_size == image_size(final)
+    if args.video:
+        assert summary["video_fps"] == 12 and summary["video_size"] == 320
+        assert summary["video_bytes"] == sum(p.stat().st_size for p in pictures)
+        assert summary["metrics"]["desktop.encode_ms"]["n"] == len(pictures)
+        assert summary["metrics"]["desktop.stage_update (game systems)_ms"]["max"] > 0
+        expected_size = (320, 320) if args.vr_sim else (320, 180)
     for path in pictures:
         jpeg = path.read_bytes()
         assert jpeg.startswith(b"\xff\xd8") and image_size(jpeg) == expected_size
@@ -145,6 +199,7 @@ if __name__ == "__main__":
     parser.add_argument("--server", type=Path, default=binaries / "ocw-server")
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--vr-sim", action="store_true", help="capture the simulated left eye")
+    parser.add_argument("--video", action="store_true", help="test the HTTP monitor and continuous video")
     options = parser.parse_args()
     output = Path(tempfile.mkdtemp(prefix="ocw-profile-", dir=options.out)).resolve()
     print(f"Test output in {output}", flush=True)

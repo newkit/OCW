@@ -14,6 +14,16 @@ IMAGE = re.compile(r"frames/[0-9]+-[0-9]+\.jpg")
 ROLES = ("desktop", "server")
 
 
+def pack(data):
+    """Single-line JSON, safe inside the report's inline data element."""
+    return json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def page(data):
+    template = Path(__file__).with_name("ocw_report.html").read_text(encoding="utf-8")
+    return template.replace("<!--OCW_DATA-->", data)
+
+
 def atomic(path, text):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
         try:
@@ -72,6 +82,7 @@ class Report:
         self.stats = defaultdict(Stats)
         self.buckets = defaultdict(dict)
         self.images = []
+        self.video_bytes = 0
         self.logs = []
         self.omitted = 0
         self.info = {}
@@ -82,10 +93,14 @@ class Report:
         self.inspect_at_ms = inspect_at_ms
         self.samples = defaultdict(dict)
 
-    def poll(self, *, live=False):
+    def poll(self, *, live=False, logs=True):
         for role in self.manifest["roles"]:
             base = self.folder / role
             self.read(role, base / "events.jsonl", False, live)
+            if role == "desktop" and self.manifest.get("gpu_counters"):
+                self.read(role, self.folder / "desktop-gpu.jsonl", False, live)
+            if not logs:
+                continue
             self.read(role, base / "app.log", True, live)
             for log in self.folder.glob(f"{role}-[0-9]*.log"):
                 self.read(role, log, True, live)
@@ -137,8 +152,9 @@ class Report:
         self.elapsed = max(t, self.elapsed)
         self.counts[role][kind] += 1
         if (t <= self.inspect_at_ms
-                and kind in ("frame", "input", "action", "devices", "device_link",
-                             "network", "tick", "local_tick", "process")):
+                and kind in ("frame", "world_stream", "world_http", "world_update",
+                             "tile_change", "input", "action", "devices", "device_link",
+                             "network", "tick", "local_tick", "process", "gpu_process")):
             name = kind if kind != "action" else d["control"]
             last = self.samples[role].get(name)
             if last is None or t >= last[0]:
@@ -166,6 +182,11 @@ class Report:
                 if d.get(name + "_bytes") is not None:
                     peak(name + "_mib", d[name + "_bytes"] / 2**20)
             peak("dropped", d.get("dropped"))
+        elif kind == "gpu_process":
+            for name, value in d["busy_pct"].items():
+                peak("gpu_busy_" + name, value)
+            for name, value in d["resident_bytes"].items():
+                peak("gpu_resident_" + name, value / 2**20)
         elif kind in ("renderer", "simulation"):
             self.info[kind] = d
         elif kind == "frame":
@@ -173,6 +194,13 @@ class Report:
             peak("gpu_ms", d.get("gpu_ms"))
             peak("gpu_alloc_mib", d.get("gpu_alloc_mib"))
             peak("stream_ms", d.get("stream_ms"))
+            peak("stream_jobs", d.get("stream_jobs"))
+            if d.get("stream_over_budget") is not None:
+                bucket["stream_over_budget"] = (bucket.get("stream_over_budget", 0)
+                                                + int(d["stream_over_budget"]))
+            for label, field in (("stage", "previous_stage_ms"), ("job", "stream_job_ms")):
+                for name, value in (d.get(field) or {}).items():
+                    peak(f"{label}_{name}_ms", value)
             peak("pipeline_compile_ms", d.get("pipeline_compile_ms"))
             peak("pipelines_pending", d.get("pipelines_pending"))
             peak("draw_calls", d.get("draw_calls"))
@@ -183,6 +211,44 @@ class Report:
                 bucket["fps"] = round(bucket["timed"] * 1000 / bucket["frame_total"], 1)
             for name, value in d.get("gpu_pass_ms", {}).items():
                 peak(f"gpu_{name}_ms", value)
+        elif kind == "world_http":
+            # Attribute a completed read to its completion time. Parallel reads
+            # can overlap, so the timeline shows latency peaks, never a sum.
+            peak("http_ms", d["elapsed_us"] / 1000)
+            if d.get("headers_us") is not None:
+                peak("http_headers_ms", d["headers_us"] / 1000)
+                peak("http_body_ms", (d["elapsed_us"] - d["headers_us"]) / 1000)
+            bucket["http_reads"] = bucket.get("http_reads", 0) + 1
+            bucket["http_ranges"] = bucket.get("http_ranges", 0) + int(d["range"])
+            bucket["http_errors"] = bucket.get("http_errors", 0) + int(not d["ok"])
+            bucket["http_kib"] = bucket.get("http_kib", 0) + (d.get("bytes") or 0) / 1024
+        elif kind == "tile_change":
+            peak("tile_change_ms", d["elapsed_us"] / 1000)
+            for key, us in d["phase_us"].items():
+                peak("tile_phase_" + key + "_ms", us / 1000)
+            for key in ("active", "resident", "loaded", "dropped", "late", "failed"):
+                peak("tile_change_" + key, d[key])
+        elif kind == "world_update":
+            peak("world_update_ms", d["elapsed_us"] / 1000)
+            for key in ("receive", "plan", "publish"):
+                peak("world_" + key + "_ms", d[key + "_us"] / 1000)
+            bucket["world_published"] = bucket.get("world_published", 0) + int(d["published"])
+        elif kind == "world_stream":
+            for key in ("tiles_resident", "tiles_loaded", "tiles_pending", "tiles_evicted",
+                        "tiles_failed", "tiles_ahead", "frames_missing_tile"):
+                peak(key, d.get(key))
+            peak("tile_mib", d["resident_bytes"] / 2**20)
+            roads = d.get("roads")
+            if roads:
+                for key in ("blocks", "blocks_loaded", "blocks_evicted", "block_errors", "edges", "apply_ms_max"):
+                    peak("world_" + key, roads.get(key))
+                peak("world_road_mib", roads["road_bytes"] / 2**20)
+            transfer = d.get("transfer", {})
+            for key in ("requests", "cache_chunks", "refetched"):
+                peak("world_" + key, transfer.get(key))
+            for key in ("tile", "prefetch", "cache", "pinned"):
+                if key + "_bytes" in transfer:
+                    peak("world_" + key + "_mib", transfer[key + "_bytes"] / 2**20)
         elif kind == "local_tick":
             peak("local_tick_ms", d["work_us"] / 1000)
             peak("riders", d["riders"])
@@ -193,6 +259,9 @@ class Report:
                 peak("before_sim_ms", d["before_sim_us"] / 1000)
             if "main_sim_us" in d:
                 peak("main_sim_ms", d["main_sim_us"] / 1000)
+            for part in ("feed_tiles", "session_step"):
+                if part + "_us" in d:
+                    peak(part + "_ms", d[part + "_us"] / 1000)
             total = d.get("total_us", d["work_us"])
             if "total_us" in d:
                 peak("total_ms", total / 1000)
@@ -244,18 +313,26 @@ class Report:
                              (traffic[key]-old[key]) * 1000 / (t - old_t) / 1024)
             self.last[role] = (t, traffic)
         elif kind == "image":
-            if role != "desktop" or not IMAGE.fullmatch(d["file"]):
+            if (role != "desktop" or not IMAGE.fullmatch(d["file"])
+                    or not isinstance(d["frame"], int) or d["frame"] < 0):
                 raise ValueError("Unexpected image path")
             if not (self.folder / role / d["file"]).is_file():
                 self.counts[role]["missing_images"] += 1
                 return
-            self.images.append([t, d["file"], d["frame"], d.get("source", "window")])
             peak("capture_ms", d["latency_us"] / 1000)
+            self.images.append([t, d["file"], d["frame"], d.get("source", "window")])
+            if self.manifest.get("video_fps"):
+                size = d.get("bytes", 0)
+                self.video_bytes += size
+                bucket["video_frames"] = bucket.get("video_frames", 0) + 1
+                bucket["video_kib"] = bucket.get("video_kib", 0) + size / 1024
+                if "encode_write_us" in d:
+                    peak("encode_ms", d["encode_write_us"] / 1000)
         elif kind == "image_error":
             self.log(t, role, f"Frame capture failed at {t} ms")
 
     def summary(self):
-        return {
+        summary = {
             "schema": 1, "start_us": self.manifest["start_us"], "elapsed_ms": self.elapsed,
             "frame_ms": self.manifest.get("frame_ms", 0),
             "info": self.info, "counts": dict(self.counts), "ends": self.ends,
@@ -267,6 +344,12 @@ class Report:
             "invalid_lines": self.invalid + len(self.partial),
             "metrics": {k: v.summary() for k, v in self.stats.items()},
         }
+        if self.manifest.get("video_fps"):
+            summary.update(video_fps=self.manifest["video_fps"], video_size=self.manifest["video_size"],
+                           video_bytes=self.video_bytes)
+        if self.manifest.get("gpu_counters"):
+            summary["gpu_counters"] = True
+        return summary
 
     def inspect(self, log_lines=0):
         """One cursor position for scripts, including other readers of a live recording."""
@@ -306,19 +389,27 @@ class Report:
             fields.append(f"{role} {result}")
         return "  |  ".join(fields)
 
-    def save(self, live=False):
-        summary = self.summary()
-        atomic(self.folder / "summary.json", json.dumps(summary, indent=2, allow_nan=False))
+    def payload(self, live=False):
         cutoff = self.elapsed // 1000 - 120 if live else None
         rows = [[s, data] for s, data in self.buckets.items() if cutoff is None or s >= cutoff]
         logs = sorted(self.logs)
         shown = logs[-200:] if live else logs
-        payload = dict(summary=summary, live=live, rows=sorted(rows),
-                       images=sorted(self.images[-500:] if live else self.images),
-                       logs=shown, omitted=self.omitted + len(logs) - len(shown))
-        data = json.dumps(payload, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
-        template = Path(__file__).with_name("ocw_report.html").read_text(encoding="utf-8")
-        atomic(self.folder / "report.html", template.replace("<!--OCW_DATA-->", data))
+        # A video may contain thousands of frames within the live window.
+        # The stream sends each new frame separately. Retain four seek points
+        # per second in the live chart and every image for offline replay.
+        images = self.images
+        if live:
+            images = list({i[0] // 250: i for i in self.images[-3700:]
+                           if i[0] // 1000 >= cutoff}.values())
+            if not images and self.images:
+                images = self.images[-1:]
+        return dict(summary=self.summary(), live=live, rows=sorted(rows),
+                    images=sorted(images), logs=shown, omitted=self.omitted + len(logs) - len(shown))
+
+    def save(self, live=False):
+        data = self.payload(live)
+        atomic(self.folder / "summary.json", json.dumps(data["summary"], indent=2, allow_nan=False))
+        atomic(self.folder / "report.html", page(pack(data)))
 
 
 def combine(desktop, server, output, offset_ms):
@@ -335,6 +426,8 @@ def combine(desktop, server, output, offset_ms):
         sub = folder / role
         files = [sub / "events.jsonl", sub / "app.log", *folder.glob(f"{role}-[0-9]*.log")]
         if role == "desktop":
+            if manifests[role].get("gpu_counters"):
+                files.append(folder / "desktop-gpu.jsonl")
             files.extend(p for p in (sub / "frames").glob("*.jpg") if IMAGE.fullmatch("frames/" + p.name))
         for path in files:
             if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve()):
@@ -346,6 +439,10 @@ def combine(desktop, server, output, offset_ms):
                     incomplete=any(m.get("incomplete", False) for m in manifests.values()),
                     start_us=min(m["start_us"] + (offset_ms * 1000 if r == "server" else 0)
                                  for r, m in manifests.items()))
+    if manifests["desktop"].get("video_fps"):
+        manifest.update({key: manifests["desktop"][key] for key in ("video_fps", "video_size")})
+    if manifests["desktop"].get("gpu_counters"):
+        manifest["gpu_counters"] = True
     atomic(output / "manifest.json", json.dumps(manifest))
     report = Report(output)
     report.poll()
