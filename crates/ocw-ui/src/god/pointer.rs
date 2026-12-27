@@ -290,7 +290,7 @@ mod tests {
             ..frame(&[at(20.0, 30.0)])
         };
         assert_eq!(l.step(&through), Vec2::ZERO);
-        assert_eq!(l.step(&frame(&[at(21.0, 30.0)])), at(1.0, 0.0));
+        assert_eq!(l.step(&frame(&[at(20.0, 31.0)])), at(0.0, 1.0));
         // Behind a menu it moves on unseen; closing it does not jump.
         let menu = Frame {
             enabled: false,

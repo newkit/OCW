@@ -606,6 +606,14 @@ type PointerParams<'w, 's> = (
     Option<Res<'w, bevy::input::touch::Touches>>,
 );
 
+/// … and the state it depends on.
+type PointerStates<'w> = (
+    Option<Res<'w, InputContext>>,
+    Res<'w, GodStatus>,
+    Option<Res<'w, crate::UiPlatform>>,
+    Res<'w, LookOff>,
+);
+
 /// A finger also moves an emulated pointer (Windows, browsers), and for a
 /// moment after it was lifted (s): that is not the mouse.
 const TOUCH_POINTER_S: f64 = 0.5;
@@ -618,12 +626,7 @@ fn follow_pointer(
     time: Res<Time>,
     (mut moves, mut left, motion, buttons, touches): PointerParams,
     windows: Query<&Window, With<PrimaryWindow>>,
-    (context, status, platform, off): (
-        Option<Res<InputContext>>,
-        Res<GodStatus>,
-        Option<Res<crate::UiPlatform>>,
-        Res<LookOff>,
-    ),
+    (context, status, platform, off): PointerStates,
     (mut look, mut touched_s): (Local<pointer::PointerLook>, Local<Option<f64>>),
     mut way: ResMut<PointerWay>,
 ) {
@@ -1988,6 +1991,7 @@ mod tests {
             let place = |y: f32| Vec2::new(640.0, if up { y } else { height - y });
             let sky = if up == invert { -1.0 } else { 1.0 };
             point(&mut app, window, place(240.0), Vec2::ZERO);
+            frames(&mut app, 200);
             let ahead = camera_looks(&mut app).1;
             for round in 1..=4 {
                 let case = format!("{platform:?}, invert {invert}, up {up}, round {round}");
