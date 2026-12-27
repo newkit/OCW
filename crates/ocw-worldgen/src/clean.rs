@@ -449,48 +449,22 @@ pub fn settle_terrain_under_surfaces(
     let step = (n - 1) as i64;
     let sp = pkg.spacing_m();
     let height = |pkg: &WorldPackage, gi: i64, gk: i64| -> Option<f64> {
-        let key = TileKey {
-            x: gi.div_euclid(step) as i32,
-            z: gk.div_euclid(step) as i32,
-        };
-        let t = pkg.tiles.get(&key)?;
-        let (i, k) = (gi.rem_euclid(step) as usize, gk.rem_euclid(step) as usize);
-        Some(f64::from(t.heights[k * n + i]))
+        holders(gi, gk, step).find_map(|(key, at)| {
+            let t = pkg.tiles.get(&key)?;
+            t.heights.get(at).map(|h| f64::from(*h))
+        })
     };
-    // Constraints: three vertices with weights, and the highest allowed
-    // surface there.
-    struct C {
-        v: [(i64, i64); 3],
-        w: [f64; 3],
-        max: f64,
-    }
     // The constraint of a surface point (x, z) at most `max` high, if the
     // terrain rises above it there (the grid split like the client mesh).
-    let constraint = |pkg: &WorldPackage, x: f64, z: f64, max: f64| -> Option<C> {
-        let (fx, fz) = (x / sp, z / sp);
-        let (gi, gk) = (fx.floor() as i64, fz.floor() as i64);
-        let (tx, tz) = (fx - gi as f64, fz - gk as f64);
-        let (v, wt) = if tx + tz <= 1.0 {
-            (
-                [(gi, gk), (gi + 1, gk), (gi, gk + 1)],
-                [1.0 - tx - tz, tx, tz],
-            )
-        } else {
-            (
-                [(gi + 1, gk + 1), (gi, gk + 1), (gi + 1, gk)],
-                [tx + tz - 1.0, 1.0 - tx, 1.0 - tz],
-            )
-        };
-        let hs: Option<Vec<f64>> = v.iter().map(|&(i, k)| height(pkg, i, k)).collect();
-        let surf: f64 = hs?.iter().zip(&wt).map(|(h, w)| h * w).sum();
-        (surf > max + 1e-4).then_some(C { v, w: wt, max })
+    let constraint = |pkg: &WorldPackage, x: f64, z: f64, max: f64| {
+        Under::at(x, z, sp, max, &|i, k| height(pkg, i, k))
     };
     // Collected per tile on all cores (crate::par), in tile order.
     let tiles: Vec<&ocw_world::package::Tile> = pkg.tiles.values().collect();
     let shared: &WorldPackage = pkg;
     let per_tile = crate::par::map(&tiles, crate::par::threads(), |tile| {
         let pkg = shared;
-        let mut cons: Vec<C> = Vec::new();
+        let mut cons: Vec<Under> = Vec::new();
         for r in &tile.roads {
             let half = f64::from(r.width_m) / 2.0;
             for w in r.points.windows(2) {
@@ -508,18 +482,21 @@ pub fn settle_terrain_under_surfaces(
                         a[1] + (b[1] - a[1]) * t,
                         a[2] + (b[2] - a[2]) * t,
                     ];
-                    let mut off = -half;
-                    while off <= half + 1e-9 {
+                    // From edge to edge: counted up from one edge in steps of
+                    // 0.5 m, the other edge of a 1.8 m path was left out by
+                    // 0.3 m, and a slope beside it lay on the path.
+                    let across = (2.0 * half / 0.5).ceil().max(1.0) as usize;
+                    for i in 0..=across {
+                        let off = half * (2.0 * i as f64 / across as f64 - 1.0);
                         let (x, z) = (c[0] - dz * off, c[2] + dx * off);
                         cons.extend(constraint(pkg, x, z, c[1] - clearance));
-                        off += 0.5;
                     }
                 }
             }
         }
         cons
     });
-    let mut cons: Vec<C> = per_tile.into_iter().flatten().collect();
+    let mut cons: Vec<Under> = per_tile.into_iter().flatten().collect();
     for q in extra {
         cons.extend(constraint(pkg, q[0], q[2], q[1] - clearance));
     }
@@ -527,53 +504,173 @@ pub fn settle_terrain_under_surfaces(
         violations: cons.len(),
         ..Default::default()
     };
-    if cons.is_empty() {
-        return stats;
+    for ((gi, gk), old, new) in lowered_under(&cons, &|i, k| height(pkg, i, k)) {
+        stats.vertices_lowered += 1;
+        stats.max_lowered_m = stats.max_lowered_m.max(old - new);
+        set_vertex(pkg, gi, gk, new as f32);
     }
+    stats
+}
+
+/// The tiles that hold a global grid vertex, with its index in each (tiles
+/// of `step` cells a side hold both borders, so up to four at a corner; at
+/// the package's far edge only the tiles before it exist).
+pub(crate) fn holders(gi: i64, gk: i64, step: i64) -> impl Iterator<Item = (TileKey, usize)> {
+    [(0i64, 0i64), (-1, 0), (0, -1), (-1, -1)]
+        .into_iter()
+        .filter_map(move |(dx, dz)| {
+            let (i, k) = (gi.rem_euclid(step), gk.rem_euclid(step));
+            if (dx != 0 && i != 0) || (dz != 0 && k != 0) {
+                return None;
+            }
+            let key = TileKey {
+                x: (gi.div_euclid(step) + dx) as i32,
+                z: (gk.div_euclid(step) + dz) as i32,
+            };
+            let (i, k) = (i - dx * step, k - dz * step);
+            Some((key, (k * (step + 1) + i) as usize))
+        })
+}
+
+/// A point a grid surface (terrain, water) may rise to `max` at most: the
+/// three vertices of its triangle (the grid split like the client mesh)
+/// with their weights.
+pub(crate) struct Under {
+    v: [(i64, i64); 3],
+    w: [f64; 3],
+    max: f64,
+}
+
+/// A point with a smaller weight at a vertex lies on the grid line opposite
+/// it, or nearer than the 0.25 m the roads are looked at (at 5 m).
+const ON_LINE: f64 = 0.06;
+
+impl Under {
+    /// The constraint at (x, z) if the surface of the vertex heights
+    /// `height` (spacing `sp`) lies above `max` there; `None` where it does
+    /// not, or where a vertex that counts there has no height.
+    pub(crate) fn at(
+        x: f64,
+        z: f64,
+        sp: f64,
+        max: f64,
+        height: &dyn Fn(i64, i64) -> Option<f64>,
+    ) -> Option<Self> {
+        let (fx, fz) = (x / sp, z / sp);
+        let (gi, gk) = (fx.floor() as i64, fz.floor() as i64);
+        let (tx, tz) = (fx - gi as f64, fz - gk as f64);
+        let (mut v, w) = if tx + tz <= 1.0 {
+            (
+                [(gi, gk), (gi + 1, gk), (gi, gk + 1)],
+                [1.0 - tx - tz, tx, tz],
+            )
+        } else {
+            (
+                [(gi + 1, gk + 1), (gi, gk + 1), (gi + 1, gk)],
+                [tx + tz - 1.0, 1.0 - tx, 1.0 - tz],
+            )
+        };
+        // On a vertex or an edge of the grid the surface may go on to the
+        // other side only (a lake's last cell): the missing vertex counts
+        // next to nothing there.
+        let most = (0..3).fold(0, |m, c| if w[c] > w[m] { c } else { m });
+        let mut surf = 0.0;
+        for c in 0..3 {
+            let mut h = height(v[c].0, v[c].1);
+            if h.is_none() && w[c] < ON_LINE {
+                v[c] = v[most];
+                h = height(v[c].0, v[c].1);
+            }
+            surf += h? * w[c];
+        }
+        (surf > max + 1e-4).then_some(Self { v, w, max })
+    }
+
+    /// The triangle's vertices.
+    pub(crate) fn vertices(&self) -> [(i64, i64); 3] {
+        self.v
+    }
+}
+
+/// How often [`lowered_under`] goes over the constraints at most.
+const LOWER_ROUNDS: usize = 200;
+
+/// The vertices to lower so that every constraint of `cons` holds, together
+/// by the least amount (the least squares): (vertex, old height, new
+/// height). The constraints are linear in the vertex heights: Hildreth's
+/// method, each constraint's share of the lowering taken back as far as the
+/// others make it needless. Before, the shares of the many points of a steep
+/// place added up (Liechtenstein, 2026-12-26: a pond 6 – 7 m below the path
+/// it had to stay under, the ground 3.6 m below the road at a portal).
+pub(crate) fn lowered_under(
+    cons: &[Under],
+    height: &dyn Fn(i64, i64) -> Option<f64>,
+) -> Vec<((i64, i64), f64, f64)> {
     // The vertices by index (the same arithmetic in the same order as with
     // a map lookup per use, which made this loop most of the pass).
-    let mut index: HashMap<(i64, i64), usize> = HashMap::new();
+    let mut index: HashMap<(i64, i64), u32> = HashMap::new();
     let mut h: Vec<f64> = Vec::new();
-    let vs: Vec<[usize; 3]> = cons
+    let vs: Vec<[u32; 3]> = cons
         .iter()
         .map(|c| {
             c.v.map(|v| {
                 *index.entry(v).or_insert_with(|| {
-                    h.push(height(pkg, v.0, v.1).expect("checked"));
-                    h.len() - 1
+                    h.push(height(v.0, v.1).expect("checked"));
+                    h.len() as u32 - 1
                 })
             })
         })
         .collect();
     let start = h.clone();
-    for _ in 0..200 {
-        let mut worst = 0.0f64;
-        for (c, v) in cons.iter().zip(&vs) {
-            let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v] * w).sum();
-            let excess = surf - c.max;
-            if excess <= 1e-4 {
+    let excess = |h: &[f64], c: &Under, v: &[u32; 3]| {
+        let surf: f64 = v.iter().zip(&c.w).map(|(&v, w)| h[v as usize] * w).sum();
+        surf - c.max
+    };
+    let lower = |h: &mut [f64], c: &Under, v: &[u32; 3], by: f64| {
+        for (&v, w) in v.iter().zip(&c.w) {
+            h[v as usize] -= by * w;
+        }
+    };
+    let w2 = |c: &Under| c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9);
+    let mut share = vec![0.0f64; cons.len()];
+    for _ in 0..LOWER_ROUNDS {
+        let (mut worst, mut moved) = (0.0f64, 0.0f64);
+        for (i, (c, v)) in cons.iter().zip(&vs).enumerate() {
+            let over = excess(&h, c, v);
+            let by = (over / w2(c)).max(-share[i]);
+            if by == 0.0 {
                 continue;
             }
-            worst = worst.max(excess);
-            let w2: f64 = c.w.iter().map(|w| w * w).sum::<f64>().max(1e-9);
-            for (&v, w) in v.iter().zip(&c.w) {
-                h[v] -= excess * w / w2;
+            share[i] += by;
+            lower(&mut h, c, v, by);
+            worst = worst.max(over);
+            moved = moved.max(by.abs());
+        }
+        if worst < 1e-3 && moved < 2e-3 {
+            break;
+        }
+    }
+    // What is left over (a cliff takes long): only down from here.
+    for _ in 0..LOWER_ROUNDS {
+        let mut worst = 0.0f64;
+        for (c, v) in cons.iter().zip(&vs) {
+            let over = excess(&h, c, v);
+            if over > 1e-4 {
+                worst = worst.max(over);
+                lower(&mut h, c, v, over / w2(c));
             }
         }
         if worst < 1e-3 {
             break;
         }
     }
-    for (&(gi, gk), &i) in &index {
-        let (old, new) = (start[i], h[i]);
-        if new >= old - 1e-6 {
-            continue;
-        }
-        stats.vertices_lowered += 1;
-        stats.max_lowered_m = stats.max_lowered_m.max(old - new);
-        set_vertex(pkg, gi, gk, new as f32);
-    }
-    stats
+    let mut out: Vec<((i64, i64), f64, f64)> = index
+        .into_iter()
+        .map(|(v, i)| (v, start[i as usize], h[i as usize]))
+        .filter(|(_, old, new)| *new < *old - 1e-6)
+        .collect();
+    out.sort_by_key(|o| o.0);
+    out
 }
 
 /// Where the terrain belongs to a road: within its half width plus a margin
@@ -984,6 +1081,75 @@ mod tests {
         // Under the road the terrain is just below it.
         let h = pkg.surface_height(500.0, 503.0).unwrap();
         assert!(h <= 99.0 - 0.05 + 1e-3 && h > 97.0, "{h}");
+    }
+
+    /// Both edges of a path whose width is no multiple of the sampling's
+    /// half metre (1.8 m): on a slope across it, the ground on its uphill
+    /// edge lay on the path, mostly near its ends (Liechtenstein,
+    /// 2026-12-25: 1,622 places).
+    #[test]
+    fn a_narrow_path_on_a_slope_is_free_up_to_both_edges() {
+        for up in [1.0, -1.0] {
+            let path = RoadStrip {
+                class: RoadClass::Path,
+                width_m: 1.8,
+                points: vec![[300.0, 100.0, 500.0], [700.0, 100.0, 500.0]],
+                surface: ocw_world::RoadSurface::Dirt,
+                dress: ocw_world::RoadDress::of_class(RoadClass::Path, 1.8),
+                lit: ocw_world::RoadLit::Unknown,
+                condition: Default::default(),
+            };
+            let mut pkg = tile_pkg(100.0, vec![path]);
+            let n = pkg.samples as usize;
+            let t = pkg.tiles.get_mut(&TileKey { x: 0, z: 0 }).unwrap();
+            for (i, h) in t.heights.iter_mut().enumerate() {
+                *h = 100.0 + up * 0.5 * ((i / n) as f32 * 10.0 - 500.0);
+            }
+            settle_terrain_under_roads(&mut pkg, 0.05);
+            for x in 0..800 {
+                for off in [-0.9, 0.0, 0.9] {
+                    let h = pkg
+                        .surface_height(300.0 + f64::from(x) * 0.5, 500.0 + off)
+                        .unwrap();
+                    assert!(h <= 99.95 + 2e-3, "{up} {x} {off}: {h}");
+                }
+            }
+        }
+    }
+
+    /// Beside a road on a steep slope and under a cliff no vertex goes lower
+    /// than it has to: the steps for the road's many points added up
+    /// (Liechtenstein, 2026-12-26: the ground 3.6 m under the road at a
+    /// portal, a pond 7 m under a path).
+    #[test]
+    fn the_ground_goes_no_lower_than_the_road_asks_for() {
+        // A road climbing 20 % along x with the ground 8 m over it; a level
+        // one at the foot of a cliff 16 m high.
+        let slope = |i: i64, _: i64| Some(108.0 + i as f64);
+        let cliff = |_: i64, k: i64| Some(if k <= 0 { 99.7 } else { 116.0 });
+        type Ground<'a> = &'a dyn Fn(i64, i64) -> Option<f64>;
+        for (climb, ground, deepest) in [(0.2, &slope as Ground, 8.2), (0.0, &cliff, 16.5)] {
+            let y = |x: f64| 100.0 + x * climb - 0.05;
+            let cons: Vec<Under> = (0..400)
+                .flat_map(|i| (0..=16).map(move |k| (f64::from(i) * 0.25, f64::from(k) * 0.25)))
+                .filter_map(|(x, z)| Under::at(x, z + 1.0, 5.0, y(x), ground))
+                .collect();
+            let moved = lowered_under(&cons, ground);
+            assert!(moved.len() >= 20);
+            for ((i, k), old, new) in &moved {
+                assert!(old - new < deepest, "{i} {k}: {old} -> {new}");
+                // A cell down the road.
+                let low = y((*i as f64 - 1.0) * 5.0);
+                assert!(*new > low - 0.5, "{i} {k}: {new} under {low}");
+            }
+            let at: HashMap<(i64, i64), f64> = moved.iter().map(|m| (m.0, m.2)).collect();
+            for c in &cons {
+                let h: f64 = (c.v.iter().zip(&c.w))
+                    .map(|(v, w)| w * at.get(v).copied().or(ground(v.0, v.1)).unwrap())
+                    .sum();
+                assert!(h <= c.max + 2e-3, "{h} over {}", c.max);
+            }
+        }
     }
 
     #[test]
