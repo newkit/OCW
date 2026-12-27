@@ -244,15 +244,34 @@ pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
     add_findings(pkg, &rep, r);
 }
 
+/// Which of the classes `gate` were found in `rep`, in the report's order.
+pub fn gated(rep: &RuleReport, gate: &[String]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for f in &rep.findings {
+        if gate.iter().any(|g| g == f.key) && !out.contains(&f.key) {
+            out.push(f.key);
+        }
+    }
+    out
+}
+
 /// `world-builder road-rules`: the counts and the largest places per
-/// class.
+/// class; exits 1 where one of the classes `gate` is found.
 pub fn run(
     world: &Path,
     tiles: Option<&str>,
     across: &[PathBuf],
     csv: Option<&PathBuf>,
     top: usize,
+    gate: &[String],
 ) {
+    if let Some(k) = gate
+        .iter()
+        .find(|k| ocw_worldgen::findings::classify(k).is_none())
+    {
+        eprintln!("road-rules: no class {k}");
+        std::process::exit(2);
+    }
     let read = |p: &Path| {
         crate::lod_cmd::read_world(p).unwrap_or_else(|e| {
             eprintln!("{e}");
@@ -349,6 +368,11 @@ pub fn run(
             );
         }
     }
+    let gated = gated(&rep, gate);
+    if !gated.is_empty() {
+        eprintln!("road-rules: {} must not be there", gated.join(", "));
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
@@ -356,8 +380,8 @@ mod tests {
     use super::*;
 
     /// A place of each detector is a safety finding with its class, size
-    /// and place: an open rule (a road on a road) is reported, a gate (an
-    /// open island, W2c (7)) fails a default build.
+    /// and place: a road on a road (v-next) and an open island (W2c (7)) fail
+    /// a default build.
     #[test]
     fn places_are_safety_findings() {
         let pkg = WorldPackage {
@@ -429,25 +453,25 @@ mod tests {
         );
         assert_eq!(
             c.failure.as_ref().map(|f| f.0.as_str()),
-            Some("island_open"),
+            Some("road_overlap"),
             "{c:?}"
         );
-        // Without the island: only the open rule, reported.
-        r.found.retain(|f| f.key == "road.overlap");
+        // The road on the road fails it (v-next), and so does the island.
+        r.found.retain(|f| f.key == "island.open");
         let c = ocw_worldgen::findings::check_report(
             "quality",
             &pkg,
             &r,
             ocw_worldgen::findings::Mode::Fail,
         );
-        assert!(c.failure.is_none(), "{c:?}");
-        let c = ocw_worldgen::findings::check_report(
-            "quality",
-            &pkg,
-            &r,
-            ocw_worldgen::findings::Mode::Strict,
+        assert_eq!(
+            c.failure.as_ref().map(|f| f.0.as_str()),
+            Some("island_open"),
+            "{c:?}"
         );
-        assert!(c.failure.is_some());
+        let gate = ["road.overlap", "road.sliver"].map(String::from);
+        assert_eq!(gated(&rep, &gate), vec!["road.overlap"]);
+        assert!(gated(&rep, &[]).is_empty());
         assert!(summary(&rep, 1.0).contains("road.overlap: 1 (3.5 m²)"));
     }
 }

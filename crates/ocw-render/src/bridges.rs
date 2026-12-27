@@ -100,8 +100,11 @@ pub const DECK_UNDER_SURFACE_M: f32 = 0.05;
 /// A road surface less than this above a deck's top lies on it as one
 /// plane (it flickers) or under it (m): the deck goes down. The bridge's
 /// own road is drawn 3 cm above the top (`DECK_TOP_BELOW_M` and the road
-/// lift) and stays.
-pub const DECK_COPLANAR_M: f32 = 0.02;
+/// lift), but where it meets a bigger way its end lies on that one's
+/// surface ([`crate::one_surface`]), a few centimetres lower, and the
+/// road slopes there from its last row on: so the deck keeps
+/// [`DECK_UNDER_SURFACE_M`] under it too.
+pub const DECK_COPLANAR_M: f32 = 0.04;
 /// Decks are settled at points at most this far apart (m).
 const SETTLE_STEP_M: f32 = 0.5;
 
@@ -672,6 +675,28 @@ mod tests {
         for p in &s.points {
             let top = p[1] - ocw_world::bridges::DECK_TOP_BELOW_M;
             let want = 9.2 + crate::ROAD_SURFACE_LIFT_M - DECK_UNDER_SURFACE_M;
+            assert!((top - want).abs() < 1e-3, "{p:?}: top {top}, want {want}");
+        }
+        // Under a road drawn at its own height it keeps the same room: the
+        // road's end slopes down to a bigger way's surface.
+        let deck_y = b.points[0][1];
+        let level = strip((0..=8).map(|k| [5.0 * k as f32, deck_y, 0.0]).collect());
+        let mut surfaces = crate::carriageways::Carriageways::default();
+        let edges: Vec<[bevy::math::Vec3; 2]> = level
+            .points
+            .iter()
+            .map(|p| {
+                let p =
+                    bevy::math::Vec3::from(*p) + bevy::math::Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+                let r = bevy::math::Vec3::new(0.0, 0.0, 3.0);
+                [p - r, p + r]
+            })
+            .collect();
+        surfaces.add_edges(&edges, STRIP_OWNER);
+        let s = settled_deck(&b, &surfaces, &own).expect("settled");
+        for p in &s.points {
+            let top = p[1] - ocw_world::bridges::DECK_TOP_BELOW_M;
+            let want = deck_y + crate::ROAD_SURFACE_LIFT_M - DECK_UNDER_SURFACE_M;
             assert!((top - want).abs() < 1e-3, "{p:?}: top {top}, want {want}");
         }
     }
