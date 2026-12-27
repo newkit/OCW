@@ -11,8 +11,17 @@
 // its rest coordinates (the rider: the model's rest pose, the pelvis at the
 // origin, metres; bike parts: their node, e.g. a wheel about its hub, the
 // axle along x); uv_b.y = the body region (0 torso, 1 arm, 2 leg, 3 head,
-// 4 hand, 5 foot). Detail fades out by the pixel's footprint: far riders
-// use the plain far model (StandardMaterial), so this runs only up close.
+// 4 hand, 5 foot); on a bike's parts the finish of the vertex and its
+// coordinate (`FINISH_*`; Rust: ocw_assets::finish::pack). Detail fades out
+// by the pixel's footprint: far riders use the plain far model
+// (StandardMaterial), so this runs only up close.
+//
+// **What a bike mirrors** (`bike_world`): the sky over a dark line of trees
+// and the ground below, in the light of the place (the hemisphere light's:
+// dark in a tunnel and under a bridge); in the workshop the room with the
+// lamps under its ceiling. It takes the place of the flat light Bevy's
+// ambient mirrors, as on the vehicles (`vehicle.wesl`); a clear coat
+// mirrors it once more, sharp, over the paint or the carbon.
 //
 // Bindless where the platform has it (the materials of all riders in one
 // slab: their draws batch; a bind group per rider and part cost several ms
@@ -24,10 +33,12 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
-    mesh_view_bindings::{view, fog, lights},
+    mesh_view_bindings::{view, fog, globals, lights},
     view_transformations::{frag_coord_to_ndc, position_ndc_to_view, direction_view_to_world},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
+    pbr_functions::{apply_pbr_lighting, calculate_F0, main_pass_post_lighting_processing, visibility_range_dither},
+    pbr_lighting::{EnvBRDFApprox, F_AB},
+    pbr_ambient,
     mesh_bindings::mesh,
 };
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d_array};
@@ -37,7 +48,8 @@ import ocw_render::maps;
 struct GearLook {
     // x: kind (KIND_*); y: garment (0 none, 1 jersey, 2 shorts, 3 helmet);
     // z: pattern (ocw_core::KitPattern wire number); w: flags (1 three
-    // colours, 2 textured, 4 mesh side panels).
+    // colours, 2 textured, 4 mesh side panels, 8 a bike's part, 16 its
+    // finishes have their own colours).
     mode: vec4<f32>,
     // x: race number (0 none); y: detail strength; z: detail size (m);
     // w: anisotropy (brushed metal).
@@ -108,6 +120,44 @@ const HAIR_FLOW_SPAN: f32 = 0.5;
 // gear::HAIR_RANK_BASE, ocw_assets::hair::kept); look.second.xy says how
 // far the look's hairline thins them (receding, crown).
 const HAIR_RANK_BASE: f32 = 8.0;
+
+// The finishes of a bike's vertices (Rust: ocw_assets::finish::Finish) and
+// how they are packed with their coordinate.
+const FINISH_POLISHED: u32 = 1u;
+const FINISH_SATIN: u32 = 2u;
+const FINISH_BLACK: u32 = 3u;
+const FINISH_COG: u32 = 4u;
+const FINISH_CHAIN: u32 = 5u;
+const FINISH_ROTOR: u32 = 6u;
+const FINISH_SPOKE: u32 = 7u;
+const FINISH_BOLT: u32 = 8u;
+const FINISH_RUBBER: u32 = 9u;
+const FINISH_COVER: u32 = 10u;
+const FINISH_HOUSING: u32 = 11u;
+const FINISH_PLASTIC: u32 = 12u;
+const FINISH_TYRE: u32 = 13u;
+const FINISH_TAPE: u32 = 14u;
+const FINISH_CHAIN_RUN: u32 = 15u;
+const FINISH_RING: u32 = 16u;
+const FINISH_RING_DRAWN: u32 = 17u;
+const FINISH_ROTOR_DRAWN: u32 = 18u;
+const FINISH_COGS_DRAWN: u32 = 19u;
+const FINISH_KNOBS_DRAWN: u32 = 20u;
+const FINISH_CLOTH: u32 = 21u;
+const FINISH_CENTRE_DRAWN: u32 = 22u;
+const FINISH_CASING: u32 = 23u;
+const FINISH_PACK: f32 = 4.0;
+// How far two drawn cogs are apart (in `along`), the chain's pitch, a brake rotor's band, the width of a tape's turn (m;
+// Rust twins: ocw_assets::bikes).
+const COG_STEP: f32 = 0.2;
+const CHAIN_PITCH: f32 = 0.0127;
+const ROTOR_BAND: f32 = 0.0145;
+const TAPE_WINDING: f32 = 0.018;
+// The blocks round a knobby tyre whose blocks are drawn: a trail tyre's, a
+// gravel tyre's.
+const TRAIL_BLOCKS: f32 = 35.0;
+const GRAVEL_BLOCKS: f32 = 67.0;
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 // Bare carbon's share of the ambient light (Rust: gear::CARBON_AMBIENT):
 // the warm ambient's specular on the dark base made it read grey-brown.
@@ -1042,6 +1092,320 @@ fn lens_world(r: vec3<f32>, sky: f32) -> vec3<f32> {
 }
 }
 
+// What a bike's surface of roughness `rough` mirrors towards `r`, in units
+// of the ambient light at the place (`open` how much of the open sky's is
+// there, 0 ... 1): the rougher, the softer its edges; and as soft as the
+// surface turns within a pixel (`spread`), or a lamp in a thin tube would be
+// a row of dots.
+fn bike_world(r: vec3<f32>, rough: f32, spread: f32, open: f32) -> vec3<f32> {
+    let soft = 0.02 + 0.9 * rough * rough + spread;
+    let ambient = view.exposure * lights.ambient_color.rgb;
+    let round = atan2(r.z, r.x);
+    if lights.ambient_color.a > 0.0 {
+        // (The lamps are warm; steel in all of their colour looks rusty.)
+        let lamp = mix(vec3<f32>(dot(ambient, LUMA)), ambient, 0.35);
+        // Indoors: under the bike a grey mat on a wooden floor, lit in the
+        // middle of the room; a light wall on one side and a dark one on the
+        // other, a bright window in the light one; a row of long lamps on
+        // either side under the ceiling.
+        let down = r.xz / max(-r.y, 0.05);
+        let away = length(down);
+        let wood = vec3<f32>(1.25, 1.0, 0.78) * mix(1.0, 0.25, smoothstep(0.9, 3.6 + soft, away));
+        let grey = vec3<f32>(0.76, 0.76, 0.77);
+        let land = mix(grey, wood, smoothstep(0.62 - 2.0 * soft, 0.72 + 2.0 * soft, away));
+        let side = smoothstep(-0.30 - soft, 0.30 + soft, sin(round + 2.2));
+        var c = mix(vec3<f32>(0.20, 0.20, 0.22), vec3<f32>(1.15, 1.18, 1.16), side);
+        c = mix(c, vec3<f32>(0.45), smoothstep(0.45 - soft, 0.60 + soft, r.y));
+        c = mix(land, c, smoothstep(-0.05 - soft, 0.03 + soft, r.y));
+        let at = r.xz / max(r.y, 0.05);
+        let w = 0.13 + soft;
+        let long = 1.0 - smoothstep(2.6, 3.4 + 2.0 * soft, abs(at.y));
+        let across = 1.0 - smoothstep(2.6, 3.4 + 2.0 * soft, abs(at.x));
+        let rows = (1.0 - smoothstep(0.5 * w, w, abs(abs(at.x) - 0.75))) * long;
+        let cross_row = (1.0 - smoothstep(0.5 * w, w, abs(abs(at.y) - 1.5))) * across;
+        c += vec3<f32>(17.0, 16.5, 15.8) * (0.13 / w) * max(rows, 0.6 * cross_row) * smoothstep(0.05, 0.25, r.y);
+        let pane = smoothstep(0.55 - soft, 0.62 + soft, sin(round + 0.8))
+            * smoothstep(0.06 - soft, 0.13 + soft, r.y) * (1.0 - smoothstep(0.40 - soft, 0.50 + soft, r.y));
+        c += vec3<f32>(3.2, 3.5, 4.0) * pane;
+        return lamp * c;
+    }
+    var sky = vec3<f32>(1.1);
+    var below = vec3<f32>(0.55);
+    if globals.scene[0].w >= 0.5 {
+        sky = globals.scene[0].rgb;
+        below = globals.scene[1].rgb + 0.7 * globals.scene[2].rgb;
+    }
+    // (What lies round a rider is less green than the meadows: the road.)
+    below = 0.8 * mix(vec3<f32>(dot(below, LUMA)), below, 0.35);
+    // Bright over the horizon, deeper above, the mean the hemisphere's.
+    let high = mix(sky * 1.35, sky * 0.72, smoothstep(0.02, 0.85, r.y));
+    // A ragged line of trees and hills; the ground dark in the bike's own
+    // shadow right below.
+    let ridge = 0.09 + 0.045 * sin(round * 3.0 + 0.6) + 0.025 * sin(round * 7.0) + 0.012 * sin(round * 19.0);
+    let trees = mix(below, sky, 0.35) * vec3<f32>(0.28, 0.30, 0.26);
+    let ground = below * mix(1.0, 0.55, smoothstep(0.35, 0.95, -r.y));
+    let land = mix(ground, trees, smoothstep(-0.10 - soft, 0.0, r.y) * (1.0 - 0.75 * smoothstep(0.1, 0.5, rough)));
+    let c = mix(land, high, smoothstep(ridge - 0.012 - soft, ridge + 0.012 + soft, r.y));
+    return ambient * c * open;
+}
+
+// What a finish makes of a bike's surface.
+struct Made {
+    albedo: vec3<f32>,
+    metallic: f32,
+    rough: f32,
+    kind: u32,
+    strength: f32,
+    size: f32,
+    // The light and the mirrored world that reach it (a hollow: little).
+    shade: f32,
+}
+
+// The finish `make` with its coordinate `along` at rest point `p` (`px`: a
+// pixel there, m) of a part of slot colour `base`; `own`: it takes the
+// finish's colour, not only its gloss and detail.
+fn finished(make: u32, along: f32, p: vec3<f32>, px: f32, base: vec3<f32>, m0: Made, own: bool) -> Made {
+    var m = m0;
+    var tone = base;
+    let r = length(p.yz);
+    switch make {
+        case FINISH_POLISHED: {
+            tone = vec3<f32>(0.58, 0.58, 0.59);
+            m.metallic = 1.0;
+            m.rough = 0.17;
+            m.kind = KIND_METAL;
+            m.strength = 0.25;
+        }
+        case FINISH_SATIN: {
+            tone = vec3<f32>(0.49, 0.49, 0.50);
+            m.metallic = 1.0;
+            m.rough = 0.36;
+            m.kind = KIND_METAL;
+            m.strength = 0.7;
+        }
+        case FINISH_BLACK: {
+            tone = vec3<f32>(0.013, 0.013, 0.014);
+            m.metallic = 0.3;
+            m.rough = 0.38;
+            m.kind = KIND_METAL;
+            m.strength = 0.4;
+        }
+        case FINISH_COG, FINISH_COGS_DRAWN: {
+            tone = vec3<f32>(0.50, 0.485, 0.455);
+            m.metallic = 1.0;
+            m.rough = 0.30;
+            m.kind = KIND_METAL;
+            m.strength = 0.8;
+            if make == FINISH_COG {
+                m.shade = mix(0.35, 1.0, smoothstep(0.0, 0.55, along));
+            } else {
+                // Every cog's edge, the gaps between them in its shade.
+                let t = abs(fract(along / COG_STEP + 0.5) - 0.5) * 2.0;
+                let cut = 1.0 - smoothstep(0.35, 0.60, t);
+                m.shade = mix(0.80, mix(0.58, 1.0, cut), 1.0 - smoothstep(0.0015, 0.0035, px));
+            }
+        }
+        case FINISH_CHAIN, FINISH_CHAIN_RUN: {
+            tone = vec3<f32>(0.34, 0.325, 0.30);
+            m.metallic = 1.0;
+            m.rough = 0.33;
+            m.kind = KIND_METAL;
+            m.strength = 0.3;
+            if make == FINISH_CHAIN {
+                // The inner plates lie in the outer ones' shade.
+                m.shade = select(1.0, 0.82, dot(base, LUMA) < 0.25);
+            } else {
+                // Its plates: waisted between the pins, every other one
+                // further in.
+                let t = along / CHAIN_PITCH;
+                let waist = 0.5 + 0.5 * cos(6.2831853 * t);
+                let link = select(0.86, 1.0, fract(0.5 * t) < 0.5);
+                m.shade = mix(0.86, mix(0.68, 1.0, smoothstep(0.0, 0.40, waist)) * link, 1.0 - smoothstep(0.0025, 0.006, px));
+            }
+        }
+        case FINISH_ROTOR, FINISH_ROTOR_DRAWN: {
+            m.kind = KIND_METAL;
+            if r > along - ROTOR_BAND - 0.0004 {
+                tone = vec3<f32>(0.50, 0.495, 0.48);
+                m.metallic = 1.0;
+                m.rough = 0.30;
+                m.strength = 1.4;
+            } else {
+                // The arms and the carrier: black anodised.
+                tone = vec3<f32>(0.022, 0.022, 0.024);
+                m.metallic = 0.4;
+                m.rough = 0.40;
+                m.strength = 0.4;
+            }
+            if make == FINISH_ROTOR_DRAWN && r > along - ROTOR_BAND {
+                // The groups of holes: a round one, a long one, a round one,
+                // slanted.
+                let g = atan2(p.z, p.y) / 0.78539816;
+                let u = (g - round(g)) * 0.78539816 * r;
+                let w = r - (along - 0.5 * ROTOR_BAND);
+                let lean = w - u * 0.4235;
+                let hole = min(min(length(vec2<f32>(u - 0.0085, w - 0.0036)), length(vec2<f32>(u + 0.0085, w + 0.0036))), length(vec2<f32>(max(abs(u) - 0.0022, 0.0), lean)));
+                let cover = 1.0 - smoothstep(0.0021 - 0.5 * px, 0.0021 + 0.5 * px, hole);
+                m.shade = 1.0 - 0.9 * cover * clamp(0.0042 / max(px, 0.0042), 0.0, 1.0);
+            }
+        }
+        case FINISH_RING, FINISH_RING_DRAWN: {
+            m.kind = KIND_METAL;
+            m.strength = 0.8;
+            let teeth = over(r, along - 0.0042, max(0.75 * px, 1e-5));
+            // Dark anodised with a bright groove turned into it, the teeth
+            // worn to the bare metal.
+            tone = mix(vec3<f32>(0.036, 0.037, 0.040), vec3<f32>(0.44, 0.43, 0.41), teeth);
+            m.metallic = mix(0.75, 1.0, teeth);
+            m.rough = 0.34;
+            if make == FINISH_RING_DRAWN {
+                let count = round(6.2831853 * along / CHAIN_PITCH);
+                let t = abs(fract(atan2(p.z, p.y) / 6.2831853 * count) - 0.5) * 2.0;
+                let gap = smoothstep(0.45, 0.75, t) * smoothstep(along - 0.0040, along - 0.0015, r);
+                m.shade = 1.0 - 0.5 * gap * (1.0 - smoothstep(0.0025, 0.006, px)) - 0.2 * teeth * smoothstep(0.0025, 0.006, px);
+            }
+        }
+        case FINISH_SPOKE: {
+            m.kind = KIND_METAL;
+            m.metallic = max(m.metallic, 0.9);
+            m.rough = 0.26;
+            m.strength = 0.0;
+            // The nipple at the rim, lighter.
+            let nipple = 1.0 - smoothstep(0.011 - px, 0.011 + px, along);
+            tone = base * (1.0 + 0.25 * nipple);
+            m.albedo = tone;
+            return m;
+        }
+        case FINISH_BOLT: {
+            tone = vec3<f32>(0.10, 0.10, 0.105);
+            m.metallic = 1.0;
+            m.rough = 0.32;
+            m.kind = KIND_METAL;
+            m.strength = 0.0;
+        }
+        case FINISH_RUBBER: {
+            tone = vec3<f32>(0.016, 0.016, 0.0165);
+            m.metallic = 0.0;
+            m.rough = 0.72;
+            m.kind = KIND_GRIP;
+        }
+        case FINISH_COVER: {
+            tone = vec3<f32>(0.0145, 0.0145, 0.015);
+            m.metallic = 0.0;
+            m.rough = 0.50;
+        }
+        case FINISH_HOUSING: {
+            tone = vec3<f32>(0.011, 0.011, 0.012);
+            m.metallic = 0.0;
+            m.rough = 0.30;
+            m.kind = KIND_PLASTIC;
+        }
+        case FINISH_PLASTIC: {
+            tone = vec3<f32>(0.019, 0.019, 0.020);
+            m.metallic = 0.0;
+            m.rough = 0.52;
+            m.kind = KIND_GRIP;
+            m.strength = 0.25;
+            m.size = 0.0009;
+        }
+        case FINISH_TAPE: {
+            m.rough = 0.62;
+            m.metallic = 0.0;
+            m.kind = KIND_GRIP;
+            m.albedo = base;
+            return m;
+        }
+        case FINISH_CLOTH: {
+            tone = vec3<f32>(0.017, 0.017, 0.019);
+            m.metallic = 0.0;
+            m.rough = 0.88;
+            m.kind = KIND_GRIP;
+        }
+        case FINISH_TYRE, FINISH_KNOBS_DRAWN, FINISH_CENTRE_DRAWN, FINISH_CASING: {
+            // The tread a little dusty and matt, the side wall darker and
+            // smoother.
+            let wall = smoothstep(1.02, 1.12, along);
+            let dust = (1.0 - wall) * (0.35 + 0.65 * noise3(p * 55.0)) * f32(own);
+            m.albedo = mix(base * mix(1.0, 0.8, wall * f32(own)), vec3<f32>(0.062, 0.055, 0.046), 0.18 * dust);
+            m.rough = mix(0.86, 0.60, wall);
+            if make == FINISH_CASING {
+                m.shade = mix(0.45, 1.0, wall);
+            } else if make != FINISH_TYRE {
+                let turn = atan2(p.z, p.y) / 6.2831853;
+                var block = 0.0;
+                if make == FINISH_KNOBS_DRAWN {
+                    let e = 0.03;
+                    let a = abs(fract(turn * TRAIL_BLOCKS + 0.5) - 0.5);
+                    let b = abs(fract(turn * TRAIL_BLOCKS) - 0.5);
+                    let c = abs(fract(turn * TRAIL_BLOCKS + 0.25) - 0.5);
+                    block = (1.0 - smoothstep(0.17 - e, 0.17 + e, a)) * (1.0 - smoothstep(0.19, 0.23, along));
+                    block = max(block, (1.0 - smoothstep(0.17 - e, 0.17 + e, b)) * smoothstep(0.22, 0.27, along) * (1.0 - smoothstep(0.55, 0.60, along)));
+                    block = max(block, (1.0 - smoothstep(0.21 - e, 0.21 + e, c)) * smoothstep(0.70, 0.76, along) * (1.0 - smoothstep(1.09, 1.14, along)));
+                } else {
+                    let a = abs(fract(turn * GRAVEL_BLOCKS + 0.5) - 0.5);
+                    block = (1.0 - smoothstep(0.25, 0.31, a)) * (1.0 - smoothstep(0.27, 0.32, along));
+                    block = max(block, smoothstep(0.30, 0.36, along));
+                }
+                block = max(block, wall);
+                m.shade = mix(0.72, mix(0.45, 1.0, block), 1.0 - smoothstep(0.006, 0.016, px));
+                m.shade = max(m.shade, wall);
+            }
+            return m;
+        }
+        default: {
+            return m;
+        }
+    }
+    if own {
+        m.albedo = tone;
+    }
+    return m;
+}
+
+// The relief drawn on a finish (m) at rest point `p`, coordinate `along`.
+fn h_finish(make: u32, along: f32, p: vec3<f32>) -> f32 {
+    if make == FINISH_TYRE || make == FINISH_CENTRE_DRAWN {
+        if along <= 0.0 {
+            return noise3(p * 700.0) * 0.00012;
+        }
+        // Round the wheel (m) and out from the crown.
+        let u = atan2(p.z, p.y) / 6.2831853 * 432.0;
+        let shoulder = smoothstep(0.34, 0.42, along) * (1.0 - smoothstep(0.98, 1.06, along));
+        // Fine slanted grooves over the shoulder, three to a group.
+        let s = u + 2.3 * along;
+        let cut = abs(fract(s) - 0.5) * 2.0;
+        let skip = step(0.24, fract(s * 0.25));
+        let groove = smoothstep(0.62, 0.86, cut) * shoulder * skip;
+        // The wall: a moulded line below the shoulder and one at the bead,
+        // the casing's threads between them.
+        let wall = smoothstep(1.06, 1.14, along);
+        let line = 1.0 - smoothstep(0.0, 0.05, min(abs(along - 1.22), abs(along - 2.05)));
+        let threads = sin((u * 1.6 + along * 16.0) * 6.2831853) * 0.000025;
+        return noise3(p * 700.0) * 0.00010 - 0.00045 * groove + wall * (0.00022 * line + threads);
+    }
+    if make == FINISH_RUBBER {
+        // Small raised dots, in rows, on the sides.
+        let q = p.zy / 0.0021;
+        let cell = floor(q.y);
+        let d = fract(vec2<f32>(q.x + 0.5 * (cell - 2.0 * floor(0.5 * cell)), q.y)) - 0.5;
+        return 0.00022 * (1.0 - smoothstep(0.22, 0.36, length(d))) + noise3(p * 1500.0) * 0.00004;
+    }
+    if make == FINISH_TAPE {
+        var h = noise3(p * 1300.0) * 0.00012;
+        if along > 0.0 {
+            // The turns: each rises to its far edge.
+            let t = fract(along / TAPE_WINDING);
+            h += 0.0008 * t * (1.0 - smoothstep(0.82, 1.0, t));
+        }
+        return h;
+    }
+    if make == FINISH_CLOTH {
+        let q = vec2<f32>(p.y + 0.3 * p.x, p.z + 0.3 * p.x) / 0.0011;
+        return 0.00009 * (sin(q.x * 6.2831853) + sin(q.y * 6.2831853));
+    }
+    return 0.0;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -1080,21 +1444,52 @@ fn fragment(
 @if(VERTEX_COLORS) {
     dflow = vec2<f32>(dpdx(in.color.b), dpdy(in.color.b));
 }
+    let packed_dx = dpdx(in.uv_b.y);
+    let packed_dy = dpdy(in.uv_b.y);
+    let spread = min(0.7 * (length(dpdx(in.world_normal)) + length(dpdy(in.world_normal))), 0.5);
     let px = max(max(length(f.l1), length(f.l2)), 1e-6);
     let aa = 0.75 * px;
 
-    let kind = u32(look.mode.x + 0.5);
+    var kind = u32(look.mode.x + 0.5);
     let garment = u32(look.mode.y + 0.5);
     let pattern = u32(look.mode.z + 0.5);
     let flags = u32(look.mode.w + 0.5);
     let three = (flags & 1u) != 0u;
     let textured = (flags & 2u) != 0u;
-    let strength = look.params.y;
-    let size = look.params.z;
+    var strength = look.params.y;
+    var size = look.params.z;
+
+    // A bike's part: its finish here.
+    let bike = (flags & 8u) != 0u;
+    var make = 0u;
+    var along = 0.0;
+    if bike {
+        make = u32(in.uv_b.y / FINISH_PACK);
+        along = max(in.uv_b.y - f32(make) * FINISH_PACK - 0.5, 0.0);
+    }
+    var shade = 1.0;
 
     var n = pbr_input.N;
     var rough = pbr_input.material.perceptual_roughness;
     var albedo = look.base.rgb;
+    if make != 0u {
+        var m: Made;
+        m.albedo = albedo;
+        m.metallic = pbr_input.material.metallic;
+        m.rough = rough;
+        m.kind = kind;
+        m.strength = strength;
+        m.size = size;
+        m.shade = 1.0;
+        m = finished(make, along, p, px, albedo, m, (flags & 16u) != 0u);
+        albedo = m.albedo * m.shade;
+        pbr_input.material.metallic = m.metallic;
+        rough = m.rough;
+        kind = m.kind;
+        strength = m.strength;
+        size = m.size;
+        shade = m.shade;
+    }
 
 @if(STANDARD_MATERIAL_ANISOTROPY) {
     // Every pixel of a brushed metal's pipeline is lit with a tangent
@@ -1329,6 +1724,14 @@ fn fragment(
                 n = normalize(mix(n, ns, k));
             }
         }
+    } else if make >= FINISH_RUBBER && make != FINISH_COVER {
+        // (Finer than the slot's own detail: it fades out sooner.)
+        let near = 1.0 - smoothstep(0.0005, 0.0022, px);
+        if near > 0.0 {
+            let h0 = h_finish(make, along, p);
+            dhx = (h_finish(make, along + packed_dx, p + f.l1) - h0) * near;
+            dhy = (h_finish(make, along + packed_dy, p + f.l2) - h0) * near;
+        }
     } else if hair_flow {
         dhx = hair_dh.x;
         dhy = hair_dh.y;
@@ -1403,7 +1806,44 @@ fn fragment(
     }
 
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
+    if bike {
+        // What it mirrors in the place of the flat light Bevy takes for it.
+        let v = pbr_input.V;
+        let light = pbr_ambient::sky_light(n, in.world_position.xyz);
+        pbr_ambient::sky_light_is_in();
+        var open = 1.0;
+        if globals.scene[0].w >= 0.5 && lights.ambient_color.a == 0.0 {
+            let open_light = mix(globals.scene[1].rgb + 0.5 * globals.scene[2].rgb, globals.scene[0].rgb, 0.5 * n.y + 0.5);
+            open = clamp(dot(light, LUMA) / max(dot(open_light, LUMA), 1e-4), 0.0, 1.0);
+        }
+        // The lamps' and the sun's highlight in a tube a few pixels wide is as
+        // broad as the tube turns within a pixel, not a row of dots.
+        let r1 = pbr_input.material.perceptual_roughness;
+        let turn = min(0.5 * spread * spread, 0.18);
+        pbr_input.material.perceptual_roughness = pow(r1 * r1 * r1 * r1 + turn, 0.25);
+        let c1 = pbr_input.material.clearcoat_perceptual_roughness;
+        pbr_input.material.clearcoat_perceptual_roughness = pow(c1 * c1 * c1 * c1 + turn, 0.25);
+        let base_share = pbr_input.diffuse_occlusion;
+        pbr_input.diffuse_occlusion = base_share * light;
+        out.color = apply_pbr_lighting(pbr_input);
+        let facing = clamp(dot(n, v), 0.0001, 1.0);
+        let r0 = pbr_input.material.perceptual_roughness;
+        let f0 = calculate_F0(albedo, pbr_input.material.metallic, pbr_input.material.reflectance);
+        let share = EnvBRDFApprox(f0, F_AB(r0, facing)) * clamp(dot(f0, vec3<f32>(16.5)), 0.0, 1.0);
+        let flat_light = share * view.exposure * lights.ambient_color.rgb * pbr_input.diffuse_occlusion;
+        var mirror = share * base_share * shade * bike_world(reflect(-v, n), r1, spread, open);
+        let coat = pbr_input.material.clearcoat;
+        if coat > 0.0 {
+            let smooth_n = normalize(in.world_normal) * select(-1.0, 1.0, is_front);
+            let nv = clamp(dot(smooth_n, v), 0.0, 1.0);
+            let fresnel = coat * (0.04 + 0.96 * pow(1.0 - nv, 5.0));
+            mirror = mirror * (1.0 - fresnel)
+                + fresnel * bike_world(reflect(-v, smooth_n), c1, spread, open);
+        }
+        out.color = vec4<f32>(max(out.color.rgb - flat_light, vec3<f32>(0.0)) + mirror, out.color.a);
+    } else {
+        out.color = apply_pbr_lighting(pbr_input);
+    }
     if kind == KIND_LENS {
         // Over the eyes seen through the tint: what the lens mirrors, more
         // of it at a grazing angle. A reflection covers what is behind it.

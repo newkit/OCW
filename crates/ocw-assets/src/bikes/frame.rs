@@ -17,6 +17,7 @@ use ocw_core::ProfileId;
 use super::surface::{Body, Clear, End, Grid, Net, Sec, Sweep, Tube, grid, oval, round, sec};
 use super::wheel::{corner, turn_solid};
 use super::{Design, Frame, Kit, Level};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 
 /// A top tube: its sections at the seat tube, in the middle and at the head
@@ -1534,6 +1535,7 @@ pub fn lathe(s: &mut Shape, at: Vec3, axis: Vec3, profile: &[(f32, f32)], sides:
 
 /// A round-headed bolt standing `h` out of a surface at `at`.
 pub fn bolt(s: &mut Shape, at: Vec3, out: Vec3, r: f32, h: f32) {
+    let first = s.positions.len();
     lathe(
         s,
         at - out * 0.001,
@@ -1546,6 +1548,7 @@ pub fn bolt(s: &mut Shape, at: Vec3, out: Vec3, r: f32, h: f32) {
         ],
         8,
     );
+    s.finish_from(first, Finish::Bolt, |_| 0.0);
 }
 
 /// The close level's small parts: axle ends, the seat clamp, the bottle
@@ -1893,6 +1896,12 @@ pub(super) fn seat_post(
     level: Level,
 ) {
     let up = f.seat_dir;
+    // (In the saddle's node black parts are its cover by themselves.)
+    p.pen(if slot == "component" {
+        Finish::Black
+    } else {
+        Finish::Own
+    });
     let front = Vec3::new(0.0, up.z, -up.y);
     let high = (top - f.bb).dot(up);
     let at = |h: f32| f.bb + up * h;
@@ -1907,6 +1916,7 @@ pub(super) fn seat_post(
     let ends = [End::Hidden, End::Flat(bevel)];
     Net::new(&post, 0, grid(sides, 2, 1.0), ends).emit(p, |_, _| slot, slot);
     if level != Level::Close {
+        p.pen(Finish::Own);
         return;
     }
     // The head: from the post's top back to the rails.
@@ -1922,6 +1932,7 @@ pub(super) fn seat_post(
         k: [0.0; 2],
     }));
     Net::new(&head, 0, grid(12, 5, 1.0), [End::Hidden; 2]).emit(p, |_, _| slot, slot);
+    p.pen(Finish::Own);
 }
 
 #[cfg(test)]

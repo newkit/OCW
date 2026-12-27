@@ -13,6 +13,7 @@ use super::drivetrain::cast;
 use super::frame::{self, FrameShape, lathe};
 use super::surface::{Sweep, Tube, oval, round};
 use super::{Bars, Design, Frame, Kit, Level};
+use crate::finish::Finish;
 use crate::mesh::Parts;
 
 /// A station along a saddle's middle: how far behind the anchor, half its
@@ -96,7 +97,10 @@ fn shell(d: &Design, kit: &Kit) -> Shell {
 pub(super) fn build(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShape) {
     let s = f.saddle;
     let sh = shell(d, kit);
-    skin(p, s, &sh); // Where the post's head carries the rails (`bike_parts`' post top).
+    p.pen(Finish::Cover);
+    skin(p, s, &sh);
+    // Where the post's head carries the rails (`bike_parts`' post top).
+    p.pen(Finish::Polished);
     let (rail_y, rail_z) = (-0.0365f32, -0.025f32);
     let nose = sh.at[sh.at.len() - 1].0;
     let tail = sh.at[0].0;
@@ -122,6 +126,7 @@ pub(super) fn build(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
         p.slot("metal").sweep(&pts, &vec![0.0035; n + 1], 5, false);
     }
     // Its sockets in the shell: one at the nose, two under the wings.
+    p.pen(Finish::Plastic);
     let socket = |p: &mut Parts, at: Vec3, axis: Vec3, r: f32, h: f32| {
         lathe(
             p.slot("component"),
@@ -156,10 +161,13 @@ pub(super) fn build(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
         1,
         0.0012,
     );
+    p.pen(Finish::Polished);
     if d.folding {
         springs(p, s, tail);
     }
+    p.pen(Finish::Satin);
     clamp(p, s + Vec3::new(0.0, rail_y, rail_z));
+    p.pen(Finish::Own);
     let slot = if kit.carbon_post {
         "carbon"
     } else if d.folding {
@@ -171,13 +179,51 @@ pub(super) fn build(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
     frame::seat_post(p, shape, f, top - f.seat_dir * 0.0085, slot, Level::Close);
 }
 
+/// A group's saddle across: points over its top and back under it.
+const GROUP_TOP: [f32; 4] = [-1.0, -0.58, 0.58, 1.0];
+const GROUP_UNDER: [f32; 2] = [0.80, -0.80];
+
+/// The saddle of a bike in a group: the same shell from fewer stations.
+/// Returns where its tail and its nose are behind the anchor (m).
+pub(super) fn group(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) -> (f32, f32) {
+    let mut sh = shell(d, kit);
+    let n = sh.at.len();
+    let ends = (sh.at[0].0, sh.at[n - 1].0);
+    let keep: &[usize] = if d.folding {
+        &[0, 2, 3, 5, 7, 9, 11]
+    } else {
+        &[0, 2, 3, 5, 7, 10, 12]
+    };
+    sh.at = keep.iter().map(|i| sh.at[*i]).collect();
+    // Its highest point is where the pads of the riders' shorts are fitted
+    // (`the_rig_is_where_it_was`): that height is kept.
+    let top = if d.folding { 0.008_904 } else { 0.005_021 };
+    let mut trial = Parts::new();
+    net(&mut trial, Vec3::ZERO, &sh, &GROUP_TOP, &GROUP_UNDER);
+    let high = trial
+        .shapes()
+        .flat_map(|(_, s)| s.positions.iter().map(|v| v.y))
+        .fold(f32::MIN, f32::max);
+    for s in &mut sh.at {
+        s.2 += top - high;
+    }
+    p.pen(Finish::Cover);
+    net(p, f.saddle, &sh, &GROUP_TOP, &GROUP_UNDER);
+    ends
+}
+
 /// The shell: a closed net round the saddle from its tail to its nose, the
 /// channel sunk down its middle, its edge turned under.
 fn skin(p: &mut Parts, s: Vec3, sh: &Shell) {
-    // Across (0: the middle, 1: the edge), over the top and back under.
     const TOP: [f32; 9] = [-1.0, -0.86, -0.58, -0.22, 0.0, 0.22, 0.58, 0.86, 1.0];
     const UNDER: [f32; 4] = [0.93, 0.50, -0.50, -0.93];
-    let n = TOP.len() + UNDER.len();
+    net(p, s, sh, &TOP, &UNDER);
+}
+
+/// Its points across (0: the middle, 1: the edge), over the `top` and back
+/// `under`.
+fn net(p: &mut Parts, s: Vec3, sh: &Shell, top: &[f32], under: &[f32]) {
+    let n = top.len() + under.len();
     let widest = sh.at.iter().fold(0.0f32, |m, s| m.max(s.1));
     let (first, last) = (sh.at[0].0, sh.at[sh.at.len() - 1].0);
     let mut verts: Vec<Vec3> = Vec::new();
@@ -196,7 +242,7 @@ fn skin(p: &mut Parts, s: Vec3, sh: &Shell) {
         // (By how far out a point is, so that the rows do not cross.)
         let back = |x: f32| bow * (x / widest) * (x / widest);
         let droop = 0.0075 * (1.0 - along) + 0.0045 * along;
-        for u in TOP {
+        for &u in top {
             let a = u.abs();
             let x = if a == 0.22 {
                 // The channel's shoulders.
@@ -214,8 +260,8 @@ fn skin(p: &mut Parts, s: Vec3, sh: &Shell) {
             }
             verts.push(s + Vec3::new(x, h, z - back(x)));
         }
-        for u in UNDER {
-            let edge = u.abs() > 0.9;
+        for &u in under {
+            let edge = u.abs() > 0.75;
             let h = y - droop - if edge { hang } else { 0.72 * hang };
             verts.push(s + Vec3::new(u * w, h, z - back(u * w)));
         }
@@ -236,16 +282,22 @@ fn skin(p: &mut Parts, s: Vec3, sh: &Shell) {
         }
     }
     // Both ends: the top's points and the lower edge's, like a zip.
-    const LOW: [usize; 9] = [12, 12, 11, 11, 11, 10, 10, 9, 9];
+    let low: Vec<usize> = (0..top.len())
+        .map(|i| {
+            let nearest = |k: &usize| (under[*k] - top[i]).abs();
+            let k = (0..under.len()).min_by(|a, b| nearest(a).total_cmp(&nearest(b)));
+            top.len() + k.expect("an underside")
+        })
+        .collect();
     for (row, back) in [(0usize, true), (rows - 1, false)] {
         let v = |k: usize| (row * n + k) as u32;
-        for i in 0..TOP.len() - 1 {
+        for i in 0..top.len() - 1 {
             let mut put = |[a, b, c]: [u32; 3]| {
                 tris.push(if back { [a, c, b] } else { [a, b, c] });
             };
-            put([v(i), v(i + 1), v(LOW[i])]);
-            if LOW[i + 1] != LOW[i] {
-                put([v(i + 1), v(LOW[i + 1]), v(LOW[i])]);
+            put([v(i), v(i + 1), v(low[i])]);
+            if low[i + 1] != low[i] {
+                put([v(i + 1), v(low[i + 1]), v(low[i])]);
             }
         }
     }

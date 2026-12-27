@@ -30,6 +30,7 @@ use std::f32::consts::{PI, TAU};
 use glam::{Vec2, Vec3};
 
 use super::{Design, Kit, Level, Wheel};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 use crate::stable::Stable;
 
@@ -46,7 +47,7 @@ const HUB_CAP: f32 = 0.0118;
 /// The brake rotor's plane on the axle (m; the non-drive side).
 pub const ROTOR_X: f32 = -0.048;
 /// The chain's pitch (m): the cogs' teeth are this far apart.
-pub const CHAIN_PITCH: f32 = 0.0127;
+pub use crate::finish::CHAIN_PITCH;
 /// Where the cassette's largest cog stands on the axle and how far apart
 /// the cogs are (m); a cog's thickness.
 const CASSETTE_X: f32 = 0.027;
@@ -107,6 +108,15 @@ pub struct Measures {
 }
 
 impl Measures {
+    /// The angle round the tyre's section from the crown (rad, 0 … π) of a
+    /// point about the hub: what [`Measures::section`] is given (with the
+    /// same `b`).
+    fn angle(&self, v: Vec3, b: f32) -> f32 {
+        let y = v.with_x(0.0).length() - self.centre;
+        let radial = if y >= 0.0 { b } else { self.half_width };
+        (v.x.abs() / self.half_width).atan2_st(y / radial)
+    }
+
     pub fn new(d: &Design) -> Self {
         let radius = d.wheel_radius;
         let a = d.tyre * 0.5;
@@ -508,7 +518,19 @@ fn tyre(p: &mut Parts, d: &Design, kit: &Kit, m: &Measures, hub: Vec3, r: &Res, 
         let here = slot_at(0.5 * (angles[i - 1] + angles[i]));
         let next = (i + 1 < rows.len()).then(|| slot_at(0.5 * (angles[i] + angles[i + 1])));
         if next != Some(here) {
-            turn_strip(p.slot(here), hub, &rows[from..=i], r.tyre_segs);
+            let s = p.slot(here);
+            let first = s.positions.len();
+            turn_strip(s, hub, &rows[from..=i], r.tyre_segs);
+            if here != "decal" {
+                let trail = d.suspension || m.half_width > 0.024;
+                let f = match (m.knobby(), blocks) {
+                    (false, _) => Finish::Tyre,
+                    (true, true) => Finish::Casing,
+                    (true, false) if trail => Finish::KnobsDrawn,
+                    (true, false) => Finish::CentreDrawn,
+                };
+                s.finish_from(first, f, |v| m.angle(v - hub, b));
+            }
             from = i;
         }
     }
@@ -524,7 +546,10 @@ fn tyre(p: &mut Parts, d: &Design, kit: &Kit, m: &Measures, hub: Vec3, r: &Res, 
         );
     }
     if blocks {
-        knobs(p.slot(main), d, m, hub);
+        let s = p.slot(main);
+        let first = s.positions.len();
+        knobs(s, d, m, hub);
+        s.finish_from(first, Finish::Tyre, |_| 0.0);
     }
 }
 
@@ -690,7 +715,9 @@ fn rim_profile(m: &Measures, r: &Res) -> Vec<Pt> {
         } else {
             v.push(corner(s * m.rim_half, m.rim_top));
         }
-        v.push(pt(s * m.wall_foot.x, m.wall_foot.y));
+        // (A one-point spoke bed keeps the wall flat, as the round one.)
+        let foot = if r.nose > 1 { pt } else { corner };
+        v.push(foot(s * m.wall_foot.x, m.wall_foot.y));
         for i in 1..r.nose {
             let a = m.nose_from * (1.0 - i as f32 / r.nose as f32);
             v.push(pt(
@@ -908,21 +935,21 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
             if fine { 16 } else { 10 },
         );
     } else if !fine {
-        // A stepped cone through four of the cogs.
-        let picks = [0, n / 3, 2 * n / 3, n - 1];
-        let mut pts = vec![corner(cog_x(0, n) - 0.001, 0.031)];
-        for (k, i) in picks.iter().enumerate() {
-            let r = pitch_radius(c[*i]);
-            let x0 = if k == 0 {
-                cog_x(0, n) - 0.001
-            } else {
-                cog_x(picks[k - 1], n) + 0.001
-            };
-            pts.push(corner(x0, r));
-            pts.push(corner(cog_x(*i, n) + 0.001, r));
+        // A cone through four of the cogs; the others are drawn on it, a
+        // step of `along` 0.2 apart.
+        let r = |i: usize| pitch_radius(c[i]) + 0.5 * TOOTH[0];
+        let back = cog_x(0, n) - 0.001;
+        let mut pts = vec![corner(back, 0.031), corner(back, r(0))];
+        for i in [n / 3, 2 * n / 3, n - 1] {
+            pts.push(pt(cog_x(i, n), r(i)));
         }
         pts.push(corner(end, 0.012));
-        turn_solid(s, hub, &pts, 12);
+        let first = s.positions.len();
+        turn_solid(s, hub, &pts, 16);
+        s.finish_from(first, Finish::CogsDrawn, |v| {
+            let t = (v.x - hub.x - back) / (cog_x(n - 1, n) - back);
+            t.max(0.0) * (n - 1) as f32 * crate::finish::COG_STEP
+        });
         return;
     } else {
         // The body under the cogs, and the lock ring at its end.
@@ -944,6 +971,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
     }
     for (i, t) in c.iter().enumerate() {
         let t = *t;
+        let first = s.positions.len();
         let x = cog_x(i, n);
         let (front, back) = (x + COG_THICKNESS * 0.5, x - COG_THICKNESS * 0.5);
         let step = TAU / t as f32;
@@ -1039,13 +1067,19 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
                 }
             }
         }
+        // (How far out on its ring: in between two cogs it is dark.)
+        let (low, high) = (root(t) - COG_RING, tip(t));
+        s.finish_from(first, Finish::Cog, |v| {
+            let r = (v - hub).with_x(0.0).length();
+            ((r - low) / (high - low)).clamp(0.0, 1.0)
+        });
     }
 }
 
 /// The brake rotor's outer radius and its braking band's inner one (m).
 pub fn rotor_band(d: &Design) -> [f32; 2] {
     let outer = if d.suspension { 0.090 } else { 0.080 };
-    [outer, outer - 0.0145]
+    [outer, outer - crate::finish::ROTOR_BAND]
 }
 
 /// Half the brake rotor's thickness (m).
@@ -1236,6 +1270,7 @@ fn spokes(
     r: &Res,
     covered: bool,
 ) {
+    let first = s.positions.len();
     for k in 0..n {
         let (a, b) = spoke_ends(k, n, flanges, holes, m);
         s.tube(hub + a, hub + b, r.spoke_r, r.spoke_r, r.spoke_sides, false);
@@ -1266,6 +1301,9 @@ fn spokes(
             );
         }
     }
+    s.finish_from(first, Finish::Spoke, |v| {
+        (m.rim_nose - (v - hub).with_x(0.0).length()).max(0.0)
+    });
 }
 
 /// Half the chord of a three-spoke wheel's spoke along its length, and
@@ -1549,11 +1587,22 @@ pub(super) fn build(
         cassette(p.slot("metal"), &mut carrier, d, hub, r.fine);
         if carrier.triangles() > 0 {
             // Dark between the cogs.
-            p.slot("component").append(&carrier);
+            let s = p.slot("component");
+            let first = s.positions.len();
+            s.append(&carrier);
+            s.finish_from(first, Finish::Black, |_| 0.0);
         }
     }
     if d.disc_brakes {
-        rotor(p.slot("metal"), d, hub, &r);
+        let s = p.slot("metal");
+        let first = s.positions.len();
+        rotor(s, d, hub, &r);
+        let f = if r.fine {
+            Finish::Rotor
+        } else {
+            Finish::RotorDrawn
+        };
+        s.finish_from(first, f, |_| rotor_band(d)[0]);
     }
     // The "newk it" rims' letters, on the straight side walls.
     if kit.rim_livery && matches!(kind, Wheel::Spoked(_)) && d.rim_depth >= 0.04 {
@@ -2095,6 +2144,60 @@ mod tests {
                     (wide - m.rim_half).abs() < 1e-5,
                     "{name} {level:?}: rim width"
                 );
+            }
+        }
+    }
+
+    /// The finishes on a wheel (15T): no triangle lies between two of them,
+    /// the tyre knows its place on the section (the tread at the crown, the
+    /// walls at its sides), and the blocks the shader draws on a group's
+    /// tyres are as many as the built ones.
+    #[test]
+    fn every_triangle_of_a_wheel_has_one_finish() {
+        use crate::finish::Finish;
+        for (name, d, kit) in bikes() {
+            let m = Measures::new(&d);
+            for level in [Level::Close, Level::Group] {
+                let p = wheel_parts(&d, &kit, true, level);
+                for (slot, s) in p.shapes() {
+                    if s.uvs.is_empty() {
+                        continue;
+                    }
+                    for t in s.indices.chunks(3) {
+                        let c = [0, 1, 2].map(|k| s.uvs.get(t[k] as usize).map_or(0.0, |u| u[0]));
+                        assert!(
+                            c[0] == c[1] && c[1] == c[2],
+                            "{name} {level:?} {slot}: {c:?}"
+                        );
+                    }
+                    if !is_tyre(slot) {
+                        continue;
+                    }
+                    for (v, uv) in s.positions.iter().zip(&s.uvs) {
+                        let f = Finish::from_code(uv[0]).expect("a finish");
+                        if f == Finish::Tyre && m.knobby() {
+                            continue;
+                        }
+                        let q = m.section(
+                            uv[1],
+                            if level == Level::Close {
+                                m.casing
+                            } else {
+                                m.tread
+                            },
+                        );
+                        assert!(
+                            (q.x - v.x.abs()).abs() < 1.5e-3,
+                            "{name} {level:?}: {v} is not at {} rad",
+                            uv[1]
+                        );
+                    }
+                }
+            }
+            if m.knobby() {
+                let count = knob_rows(&d, &m)[0].count;
+                let drawn = [crate::finish::TRAIL_BLOCKS, crate::finish::GRAVEL_BLOCKS];
+                assert!(drawn.contains(&count), "{name}: {count} blocks");
             }
         }
     }

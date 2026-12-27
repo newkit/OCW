@@ -12,6 +12,7 @@ use super::frame::{FrameShape, lathe};
 use super::plate::{Face, Place, plate, rounded};
 use super::surface::{Body, End, Net, Sweep, Tube, grid, oval, round, sec};
 use super::{Design, Frame, Kit, Lamps, Pedals};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 
 // --- Pedals ------------------------------------------------------------------
@@ -561,11 +562,13 @@ pub(super) fn bag(p: &mut Parts, shape: &FrameShape, share: f32, half: Vec3, str
     });
     let mut b = Body::default();
     b.add(body.clone());
+    p.pen(Finish::Cloth);
     Net::new(&b, 0, grid(14, 6, 1.0), [End::Flat(0.0060); 2]).emit(
         p,
         |_, _| "component",
         "component",
     );
+    p.pen(Finish::Own);
     // The zip under its top edge.
     for phi in [0.20 * PI, 0.80 * PI] {
         let pts: Vec<Vec3> = (0..=5)

@@ -26,6 +26,7 @@ use super::plate::{Face, Place, plate, rounded, unit};
 use super::surface::{Body, End, Net, Sec, Sweep, Tube, grid, oval, round, sec};
 use super::wheel::{chain_cog, pitch_radius};
 use super::{Design, Frame, Kit};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 use crate::stable::Stable;
 
@@ -1030,27 +1031,34 @@ pub(super) fn group(p: &mut Parts, kit: &Kit, f: &Frame, r: &Derailleur) {
     let on = |q: Vec2, x: f32| at(q, x + 0.0025);
     p.slot("metal").add_flat(
         &[
-            on(r.rear + mm(6.0, -7.0), z1),
-            on(r.knuckle + mm(-2.0, -8.0), f1),
-            on(r.knuckle + mm(1.0, 2.0), f1),
-            on(r.rear + mm(7.0, 4.0), z1),
+            on(r.rear + mm(5.0, -3.0), z1),
+            on(r.knuckle + mm(-2.0, -4.5), f1),
+            on(r.knuckle + mm(-0.5, -1.0), f1),
+            on(r.rear + mm(5.5, 1.0), z1),
         ],
         &[[0, 1, 2], [0, 2, 3]],
     );
-    // The cage with its heel; its open side is in the knuckle.
+    // The waisted cage with its heel; its open side is in the knuckle.
     let along = (r.lower - r.guide).normalize();
     let ahead = along.perp();
     let w = pitch_radius(r.teeth[1]);
     let low = |u: f32, v: f32| r.lower + (ahead * u + along * v) * w;
     let (c0, c1) = (r.x + INNER[0], r.x + OUTER[1]);
+    let waist = r.guide.lerp(r.lower, 0.45);
     let cage = [
-        r.guide - ahead * 0.0115,
-        low(-1.22, 0.95),
-        low(0.80, 0.80),
-        r.guide + ahead * 0.0130,
+        r.guide - ahead * 0.0105,
+        waist - ahead * 0.0072,
+        low(-1.20, 0.30),
+        low(-0.95, 0.98),
+        low(0.80, 0.60),
+        waist + ahead * 0.0082,
+        r.guide + ahead * 0.0120,
     ]
     .map(|q| (q, c0, c1));
-    sheared(p.slot("component"), &cage, true);
+    // (As grey as the close one's anodised plate.)
+    p.pen(Finish::Chain);
+    sheared(p.slot("metal"), &cage, true);
+    p.pen(Finish::Housing);
     let top = r.rear + mm(-10.0 - back, 15.0);
     let bow = |x: f32, y: f32, z: f32| at(hub + mm(x, y), z * 1e-3);
     p.slot("component").sweep(
@@ -1064,6 +1072,7 @@ pub(super) fn group(p: &mut Parts, kit: &Kit, f: &Frame, r: &Derailleur) {
         3,
         false,
     );
+    p.pen(Finish::Own);
 }
 
 #[cfg(test)]

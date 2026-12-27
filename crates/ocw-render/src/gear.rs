@@ -353,6 +353,33 @@ pub struct GearLook {
 pub const FLAG_THREE: u32 = 1;
 pub const FLAG_TEXTURED: u32 = 2;
 pub const FLAG_MESH_PANELS: u32 = 4;
+/// A bike's part: it mirrors the sky and the ground (`gear.wesl`,
+/// `bike_world`), and its vertices say their finish
+/// ([`ocw_assets::finish`]).
+pub const FLAG_BIKE: u32 = 8;
+/// The finishes in this paint slot have their own colours (bare metal and
+/// black parts); the others – paint, anodising, coloured tape and tyres –
+/// keep the slot's and take the finish's gloss and detail only.
+pub const FLAG_OWN_TONES: u32 = 16;
+
+/// The flags of a bike part's paint slot (0: not one).
+fn bike_flags(slot: &str, node: &str) -> u32 {
+    // (The wire glasses' metal is the rider's.)
+    if node.starts_with("glasses") {
+        return 0;
+    }
+    match slot {
+        "metal" | "alloy" | "component" | "chrome" | "bar_tape" | "tyre" => {
+            FLAG_BIKE | FLAG_OWN_TONES
+        }
+        "frame" | "decal" | "flake" | "carbon" | "rim" | "anodised_green" | "spoke_black"
+        | "tyre_wall" | "tyre_colour" | "bar_tape_pink" | "grip" | "bottle" | "bottle_black" => {
+            FLAG_BIKE
+        }
+        s if s.starts_with("livery_") => FLAG_BIKE,
+        _ => 0,
+    }
+}
 
 /// The layers' repeats without the library (the shader fades by them).
 const DEFAULT_LAYERS: [Vec4; 3] = [
@@ -627,6 +654,7 @@ pub fn surface(
     if kit.three && garment.is_some() {
         flags |= FLAG_THREE;
     }
+    flags |= bike_flags(slot, node);
     // Only garments carry the design's colours: everything else is shared
     // by every rider in the same colour (one material, batched draws; a
     // material per rider and part cost 10× the frame time with 30 riders).
@@ -828,14 +856,15 @@ impl GearSurface {
     }
 
     /// Whether the part needs the gear shader: its detail (carbon, metal,
-    /// rubber, fabrics, leather) or the design's pattern, or it is a
-    /// livery's decal on such a part (`livery`). Other painted, plain
-    /// and plastic parts are standard materials with a clear coat or
-    /// finish: they batch across riders (a material of its own per rider
-    /// and part costs a draw of its own in every pass).
+    /// rubber, fabrics, leather) or the design's pattern, or what it
+    /// mirrors (a bike's paint and bottles). Other plain and plastic parts
+    /// are standard materials with their finish: they batch across riders
+    /// (a material of its own per rider and part costs a draw of its own in
+    /// every pass).
     pub fn needs_shader(&self) -> bool {
         match self.kind {
             GearKind::Plain => false,
+            _ if self.look.flags() & FLAG_BIKE != 0 => true,
             GearKind::Paint => self.livery,
             GearKind::Plastic => self.garment == Some(Garment::Helmet) && self.look.mode.z != 0.0,
             _ => true,
@@ -879,6 +908,8 @@ impl GearSurface {
 /// The rest coordinates of model node `i` for the shader: the rider's
 /// rest pose (model space) and its body region; bike parts their node's
 /// own coordinates.
+///
+/// A bike's part has no region: [`BIKE_PART`].
 pub fn rest_frame(model: &Model, i: usize, rider: bool) -> (Affine3A, u32) {
     if rider {
         (
@@ -886,9 +917,13 @@ pub fn rest_frame(model: &Model, i: usize, rider: bool) -> (Affine3A, u32) {
             ocw_assets::rider::body_region(model, i).code(),
         )
     } else {
-        (Affine3A::IDENTITY, 0)
+        (Affine3A::IDENTITY, BIKE_PART)
     }
 }
+
+/// [`rest_frame`]'s region of a bike's part: its vertices carry their
+/// finish there instead ([`ocw_assets::finish::pack`]).
+pub const BIKE_PART: u32 = u32::MAX;
 
 /// Where a head part's `uv_b.y` carries the hair's thinning rank instead
 /// of the region (4N Q36): this + the rank (−1 … 1; `gear.wesl`
@@ -898,7 +933,7 @@ pub const HAIR_RANK_BASE: f32 = 8.0;
 /// A mesh of `p` with the gear shader's coordinates: uv = rest (x, y),
 /// uv_b = (rest z, body region); a head part with texture coordinates
 /// (the hair pieces) has its thinning rank there instead of the region:
-/// [`HAIR_RANK_BASE`] + `u`.
+/// [`HAIR_RANK_BASE`] + `u`; a bike's part its finish.
 pub fn gear_mesh(p: &Primitive, rest: Affine3A, region: u32) -> Mesh {
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -923,7 +958,12 @@ pub fn gear_mesh(p: &Primitive, rest: Affine3A, region: u32) -> Mesh {
         r.iter()
             .enumerate()
             .map(|(i, v)| {
-                if ranked {
+                if region == BIKE_PART {
+                    [
+                        v.z,
+                        p.uvs.get(i).map_or(0.0, |uv| ocw_assets::finish::pack(*uv)),
+                    ]
+                } else if ranked {
                     [v.z, HAIR_RANK_BASE + p.uvs[i][0]]
                 } else {
                     [v.z, region as f32]
@@ -1568,7 +1608,9 @@ mod tests {
         let frame = surface("frame", "bike", [0.0, 0.0, 0.0, 1.0], &c);
         assert_eq!(frame.clearcoat, 1.0);
         assert_eq!(frame.kind, GearKind::Paint);
-        assert!(!frame.needs_shader() && frame.plain_material().clearcoat == 1.0);
+        // The paint mirrors the sky in its clear coat (15T, *Finishes*).
+        assert!(frame.needs_shader() && frame.look.flags() & FLAG_BIKE != 0);
+        assert!(frame.plain_material().clearcoat == 1.0);
         assert!(j.needs_shader() && carbon.needs_shader());
         // Painted "bare carbon": the weave.
         let bare = RiderLook {
@@ -2054,7 +2096,103 @@ mod tests {
         let w = bike
             .node(ocw_assets::pose::bike_nodes::WHEEL_FRONT)
             .unwrap();
-        assert_eq!(rest_frame(bike, w, false), (Affine3A::IDENTITY, 0));
+        assert_eq!(rest_frame(bike, w, false), (Affine3A::IDENTITY, BIKE_PART));
+    }
+
+    /// The finishes (15T): the shader has the generator's codes and
+    /// measures, every bike's mesh carries what its file says, and no part
+    /// of a rider is taken for a bike's (its regions are not finishes).
+    #[test]
+    fn bikes_carry_their_finishes_and_riders_none() {
+        use ocw_assets::finish::{self, Finish};
+        let src = include_str!("gear.wesl");
+        for f in Finish::ALL.into_iter().skip(1) {
+            let line = format!("const {}: u32 = {}u;", f.shader_name(), f.code());
+            assert!(src.contains(&line), "{line}");
+        }
+        assert!(src.contains(&format!("const FINISH_PACK: f32 = {:.1};", finish::PACK)));
+        for (name, value) in [
+            ("COG_STEP", finish::COG_STEP),
+            ("CHAIN_PITCH", finish::CHAIN_PITCH),
+            ("ROTOR_BAND", finish::ROTOR_BAND),
+            ("TAPE_WINDING", finish::TAPE_WINDING),
+        ] {
+            assert!(
+                src.contains(&format!("const {name}: f32 = {value};")),
+                "{name}"
+            );
+        }
+        for (name, value) in [
+            ("TRAIL_BLOCKS", finish::TRAIL_BLOCKS),
+            ("GRAVEL_BLOCKS", finish::GRAVEL_BLOCKS),
+        ] {
+            assert!(
+                src.contains(&format!("const {name}: f32 = {value}.0;")),
+                "{name}"
+            );
+        }
+        let c = colours(&RiderLook::default());
+        for id in ocw_core::ProfileId::ALL {
+            let mut seen = std::collections::BTreeSet::new();
+            let levels = [
+                Some(ocw_assets::shipped::bike_model(id)),
+                ocw_assets::shipped::bike_close(id),
+            ];
+            let nodes = levels
+                .into_iter()
+                .flatten()
+                .flat_map(|m| m.nodes.iter().enumerate().map(move |n| (m, n)));
+            for (bike, (i, node)) in nodes {
+                let (rest, region) = rest_frame(bike, i, false);
+                for p in &node.primitives {
+                    let slot = bike.materials[p.material].name.as_str();
+                    let flags = surface(slot, &node.name, [1.0; 4], &c).look.flags();
+                    let m = gear_mesh(p, rest, region);
+                    let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvb)) =
+                        m.attribute(Mesh::ATTRIBUTE_UV_1)
+                    else {
+                        panic!("uv_b");
+                    };
+                    for (k, uv) in uvb.iter().enumerate() {
+                        let [code, _] = finish::unpack(uv[1]);
+                        let f = Finish::from_code(code).expect("a finish");
+                        assert_eq!(code, p.uvs.get(k).map_or(0.0, |u| u[0]));
+                        seen.insert(format!("{f:?}"));
+                        // Coloured parts keep their colours.
+                        if flags & FLAG_OWN_TONES != 0 {
+                            assert!(flags & FLAG_BIKE != 0);
+                        }
+                    }
+                    // (The far level is drawn with plain materials.)
+                    let far = bike.node(ocw_assets::pose::bike_nodes::LOD1) == Some(i);
+                    if !far && !slot.starts_with("light_") && !matches!(slot, "lens" | "paint_red")
+                    {
+                        assert!(flags & FLAG_BIKE != 0, "{slot} mirrors nothing");
+                    }
+                }
+            }
+            for f in ["Chain", "Tyre", "Cover", "Bolt", "Rubber"] {
+                assert!(seen.contains(f), "no {f}: {seen:?}");
+            }
+        }
+        let rider = ocw_assets::shipped::rider_model();
+        for node in &rider.nodes {
+            for p in &node.primitives {
+                let slot = rider.materials[p.material].name.as_str();
+                let flags = surface(slot, &node.name, [1.0; 4], &c).look.flags();
+                assert_eq!(flags & FLAG_BIKE, 0, "{slot} on {}", node.name);
+            }
+        }
+        // The "newk it" colours stay what they are.
+        for slot in [
+            "anodised_green",
+            "spoke_black",
+            "livery_light",
+            "bar_tape_pink",
+        ] {
+            let flags = surface(slot, "wheel_front", [1.0; 4], &c).look.flags();
+            assert_eq!(flags & (FLAG_BIKE | FLAG_OWN_TONES), FLAG_BIKE, "{slot}");
+        }
     }
 
     /// The hairline with age (4N Q36 (c)): a hair piece's mesh carries

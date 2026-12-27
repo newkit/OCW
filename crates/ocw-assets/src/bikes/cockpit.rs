@@ -17,12 +17,13 @@ use super::frame::{FrameShape, lathe};
 use super::plate::{Face, Place, plate, rounded};
 use super::surface::{Body, End, Net, Sec, Sweep, Tube, grid, oval, round, sec};
 use super::{Bars, Cockpit, Design, Frame, Kit, Lamps};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 
 /// The tape on a drop bar: its outside's radius (m).
 const TAPE_R: f32 = 0.0155;
 /// A winding of it along the bar.
-const WINDING: f32 = 0.0180;
+const WINDING: f32 = crate::finish::TAPE_WINDING;
 /// The bar's clamp (31.8 mm) and the bar beside it.
 const CLAMP_R: f32 = 0.0159;
 const BAR_R: f32 = 0.0119;
@@ -374,6 +375,77 @@ pub(super) fn blades(c: Vec3, d: &Design, side: f32) -> Option<[Tube; 2]> {
     Some([blade, paddle])
 }
 
+/// A drop bar in a group: the same line, the bare bar beside the stem's
+/// clamp, the hoods and the levers' blades with fewer sides; the tape's
+/// turns are drawn.
+pub(super) fn group_drop(p: &mut Parts, d: &Design, kit: &Kit, c: Vec3, tape: &'static str) {
+    p.pen(Finish::Own);
+    let r = tape_r(kit);
+    p.slot("component").sweep(
+        &[-TAPE_FROM, -0.034, 0.034, TAPE_FROM].map(|x| c + Vec3::X * x),
+        &[BAR_R, CLAMP_R, CLAMP_R, BAR_R],
+        7,
+        false,
+    );
+    for side in [-1.0f32, 1.0] {
+        let line = drop_line(c, d, side, r).expect("a drop bar");
+        let share = by_length(&line);
+        // Closer where it bends.
+        let l = line.length;
+        let bend = 0.5 * width_of(d) - TAPE_FROM;
+        let at = |m: f32| line.frame(share(TAPE_FROM + m)).0;
+        let rest = l - TAPE_FROM - bend;
+        let pts: Vec<Vec3> = [
+            0.0,
+            bend - 0.044,
+            bend - 0.012,
+            bend + 0.016,
+            bend + 0.055,
+            bend + 0.32 * rest,
+            bend + 0.45 * rest,
+            bend + 0.58 * rest,
+            bend + 0.72 * rest,
+            bend + 0.84 * rest,
+            l - TAPE_FROM,
+        ]
+        .map(at)
+        .to_vec();
+        let s = p.slot(tape);
+        let first = s.positions.len();
+        s.sweep(&pts, &[r; 11], 6, true);
+        let along: Vec<f32> = s.positions[first..]
+            .iter()
+            .map(|v| {
+                let q = |i: &usize| line.frame(*i as f32 / 60.0).0.distance(*v);
+                let i = (0..=60usize).min_by(|a, b| q(a).total_cmp(&q(b)));
+                i.unwrap_or(0) as f32 / 60.0 * l + 0.01
+            })
+            .collect();
+        s.uv_from(first, |k| [Finish::Tape.code(), along[k]]);
+        let mut b = Body::default();
+        b.add(hood(c, d, side).expect("a drop bar"));
+        Net::new(&b, 0, grid(6, 5, 1.0), [End::Hidden, End::Flat(0.0)]).emit(
+            p,
+            |_, _| "component",
+            "component",
+        );
+        p.ink("component", Finish::Rubber);
+        let [blade, _] = blades(c, d, side).expect("a drop bar");
+        let line = [0.10f32, 0.42, 0.75, 1.0].map(|s| blade.frame(s).0);
+        p.slot("component")
+            .sweep(&line, &[0.0075, 0.0055, 0.0050, 0.0040], 4, false);
+        p.ink("component", Finish::Own);
+    }
+}
+
+/// A drop bar's width (m).
+fn width_of(d: &Design) -> f32 {
+    match d.bars {
+        Bars::Drop { width, .. } => width,
+        _ => 0.0,
+    }
+}
+
 /// A tube's net into `slot`.
 fn draw(p: &mut Parts, slot: &'static str, t: &Tube, sides: u32, rows: u32, ends: [End; 2]) {
     let mut b = Body::default();
@@ -466,6 +538,7 @@ fn drop_bar(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
         let line = drop_line(c, d, side, r).expect("a drop bar");
         let hood = hood(c, d, side).expect("a drop bar");
         let n = ((line.length - from) / WINDING).round() as u32;
+        p.pen(Finish::Tape);
         wound(
             p.slot(tape),
             &line,
@@ -476,6 +549,7 @@ fn drop_bar(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             0.0035,
             Some(&hood),
         );
+        p.pen(Finish::Plastic);
         // The finishing band at its end, the plug in the bar's.
         ring(
             p.slot("component"),
@@ -488,6 +562,7 @@ fn drop_bar(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
         let (end, t, ..) = line.frame(1.0);
         plug(p.slot("component"), end, t, r + 0.0002, sides);
         // The rubber; the lever's hard body shows under it at the front.
+        p.pen(Finish::Rubber);
         let mut b = Body::default();
         b.add(hood.clone());
         let front = hood.frame(0.62).0.z;
@@ -507,6 +582,8 @@ fn drop_bar(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             },
             "component",
         );
+        p.ink("component", Finish::Plastic);
+        p.pen(Finish::Own);
         let [blade, paddle] = blades(c, d, side).expect("a drop bar");
         draw(p, "component", &blade, 8, 8, [End::Flat(0.0); 2]);
         draw(p, "component", &paddle, 6, 3, [End::Hidden, End::Flat(0.0)]);
@@ -638,6 +715,7 @@ fn extension(
     shifter: bool,
 ) {
     draw(p, slot, t, 13, 13, [End::Flat(0.0), End::Hidden]);
+    p.pen(Finish::Tape);
     wound(
         p.slot("bar_tape"),
         t,
@@ -648,6 +726,7 @@ fn extension(
         0.0030,
         None,
     );
+    p.pen(Finish::Own);
     // The clamp and its tower down to the bar.
     let s = (0..=60)
         .map(|i| i as f32 / 60.0)
@@ -751,6 +830,7 @@ fn cup(p: &mut Parts, at: Vec3, side: f32, [half, long]: [f32; 2]) {
         )
     };
     let index = |i: usize, j: usize| (i * (ACROSS + 1) + j) as u32;
+    p.pen(Finish::Cloth);
     let mut face = |slot: &'static str, depth: f32, up: bool| {
         let verts: Vec<Vec3> = (0..=ALONG)
             .flat_map(|i| (0..=ACROSS).map(move |j| (i, j)))
@@ -796,6 +876,8 @@ fn cup(p: &mut Parts, at: Vec3, side: f32, [half, long]: [f32; 2]) {
         .map(|t| if side > 0.0 { t } else { [t[0], t[2], t[1]] })
         .collect();
     p.slot("bar_tape").add_smooth(&verts, &tris);
+    p.ink("component", Finish::Own);
+    p.pen(Finish::Own);
 }
 
 fn aero_bar(p: &mut Parts, c: Vec3) {
@@ -803,6 +885,7 @@ fn aero_bar(p: &mut Parts, c: Vec3) {
     draw(p, "component", &base, 14, 25, [End::Hidden; 2]);
     let l = base.length;
     for (range, end) in [([0.001, 0.102], 0.0f32), ([l - 0.102, l - 0.001], 1.0)] {
+        p.pen(Finish::Tape);
         wound(
             p.slot("bar_tape"),
             &base,
@@ -813,6 +896,7 @@ fn aero_bar(p: &mut Parts, c: Vec3) {
             0.0030,
             None,
         );
+        p.pen(Finish::Own);
         let (at, t, ..) = base.frame(end);
         let out = if end == 0.0 { -t } else { t };
         // The brake lever's body in the horn, its blade ahead of the
@@ -886,6 +970,7 @@ fn grip(
     let out = (b - a).normalize();
     let long = a.distance(b);
     let tube = Tube::bar(a, b, Vec3::Y, round(GRIP_R * 1e3), 0.0);
+    p.pen(Finish::Rubber);
     wound(
         p.slot(slot),
         &tube,
@@ -896,6 +981,11 @@ fn grip(
         0.0,
         None,
     );
+    p.pen(if collar == slot {
+        Finish::Rubber
+    } else {
+        Finish::Own
+    });
     for (at, dir) in [(a + out * 0.0042, -out), (b - out * 0.0042, out)] {
         ring(
             p.slot(collar),
@@ -925,6 +1015,7 @@ fn grip(
         &[&[(-0.0002, 0.0168), (0.0018, 0.0136), (0.0026, 0.0)]],
         sides + 2,
     );
+    p.pen(Finish::Own);
 }
 
 /// The blade of a flat bar's brake lever, ahead of the fingers.
@@ -1294,10 +1385,12 @@ pub(super) fn build(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
         Bars::Flat { width, rise } => mountain_bar(p, f, shape, width, rise),
         Bars::Swept { .. } => city_bar(p, d, f.bar_clamp),
     }
+    p.pen(Finish::Plastic);
     lamp(p, d, kit, f.bar_clamp);
     if kit.computer {
         computer(p, f.bar_clamp);
     }
+    p.pen(Finish::Own);
 }
 
 /// The front lamp: a small one under the stem's plate, or the light set's

@@ -12,7 +12,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use super::derailleur::derailleur;
 use super::frame::{FrameShape, lathe};
@@ -20,6 +20,7 @@ use super::plate::{Face, Place, band, circle, plate, rounded, unit};
 use super::surface::{Body, End, Net, Sweep, Tube, grid, oval};
 use super::wheel::{CHAIN_PITCH, chain_cog, pitch_radius};
 use super::{Design, Frame, Kit};
+use crate::finish::Finish;
 use crate::mesh::{Parts, Shape};
 use crate::stable::Stable;
 
@@ -424,14 +425,21 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             }
             holes.push(hole);
         }
+        let s = p.slot("metal");
+        let first = s.positions.len();
         plate(
-            p.slot("metal"),
+            s,
             place,
             &outline,
             &holes,
             [-RING_HALF, RING_HALF],
             [Face::Sharp; 2],
         );
+        if d.folding {
+            s.finish_from(first, Finish::Polished, |_| 0.0);
+        } else {
+            s.finish_from(first, Finish::Ring, |_| pitch);
+        }
     }
     // The spider in front of the rings, or the crank's boss through the
     // one ring.
@@ -451,8 +459,14 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
         spider(p, d, kit, f, rb);
     }
     // The arms: the right one up, the left one down.
+    p.pen(if arm_slot == "metal" {
+        Finish::Polished
+    } else {
+        Finish::Own
+    });
     arm(p.slot(arm_slot), f.bb, 1.0, l, kit.carbon_cranks);
     arm(p.slot(arm_slot), f.bb, -1.0, l, kit.carbon_cranks);
+    p.pen(Finish::Own);
     // The axle's hollow end in the right arm, the cap that sets the play in
     // the left one with the two bolts that clamp it.
     lathe(
@@ -633,8 +647,133 @@ fn arm(shape: &mut Shape, bb: Vec3, s: f32, l: f32, full: bool) {
     shape.add_smooth(&pos, &tris);
 }
 
+/// The rings of a bike in a group: plates as large as the built ones, their
+/// teeth and bolts drawn ([`Finish::RingDrawn`]); the spider's arms at the
+/// same places.
+pub(super) fn group_rings(p: &mut Parts, d: &Design, f: &Frame) {
+    let bb = side(f.bb);
+    for (i, r) in [Some(d.rings.0), d.rings.1].iter().enumerate() {
+        let Some(r) = r else { continue };
+        let pitch = pitch_radius(ring_teeth(*r));
+        let n = if i == 0 { 32 } else { 18 };
+        let outer = pitch + 0.4 * TIP;
+        let inner = pitch - if d.rings.1.is_some() { 0.0165 } else { 0.0420 };
+        let s = p.slot("metal");
+        let first = s.positions.len();
+        // Two faces and the outer edge (nobody looks at the inner one).
+        let ring = |r: f32, x: f32, n_: Vec3| -> Vec<(Vec3, Vec3)> {
+            (0..n)
+                .map(|k| (at(bb + unit(k as f32 / n as f32 * TAU) * r, x), n_))
+                .collect()
+        };
+        let half = 0.0012;
+        for way in [1.0f32, -1.0] {
+            let x = RING_X[i] + way * half;
+            let mut verts = ring(outer, x, Vec3::X * way);
+            verts.extend(ring(inner, x, Vec3::X * way));
+            let tris: Vec<[u32; 3]> = (0..n as u32)
+                .flat_map(|k| {
+                    let j = (k + 1) % n as u32;
+                    let m = n as u32;
+                    [[k, j, k + m], [j, j + m, k + m]]
+                })
+                .map(|t| if way > 0.0 { t } else { [t[0], t[2], t[1]] })
+                .collect();
+            s.add_shaded(&verts, &tris);
+        }
+        if i == 0 {
+            let mut verts = Vec::new();
+            for x in [RING_X[0] - half, RING_X[0] + half] {
+                verts.extend((0..n).map(|k| {
+                    let e = unit(k as f32 / n as f32 * TAU);
+                    (at(bb + e * outer, x), at(e, 0.0))
+                }));
+            }
+            let m = n as u32;
+            let tris: Vec<[u32; 3]> = (0..m)
+                .flat_map(|k| {
+                    let j = (k + 1) % m;
+                    [[k, j, k + m], [j, j + m, k + m]]
+                })
+                .collect();
+            s.add_shaded(&verts, &tris);
+        }
+        if d.folding {
+            s.finish_from(first, Finish::Polished, |_| 0.0);
+        } else {
+            s.finish_from(first, Finish::RingDrawn, |_| pitch);
+        }
+    }
+    let rb = bolt_circle(d);
+    for a in bolts() {
+        let turn = Quat::from_rotation_arc(Vec3::Y, at(unit(a), 0.0));
+        p.slot("component").cuboid(
+            f.bb + Vec3::X * 0.0545 + turn * Vec3::Y * 0.5 * (rb + 0.006),
+            Vec3::new(0.0032, 0.5 * (rb + 0.006), 0.0078),
+            turn,
+        );
+    }
+}
+
+/// A crank arm in a group: its outline – round about the axle and the
+/// pedal's thread – as a plate.
+pub(super) fn group_arm(s: &mut Shape, bb: Vec3, way: f32, l: f32, full: bool) {
+    // (A straight taper between the two rounds is as wide as the built arm.)
+    let (r0, r1) = if full {
+        (0.0190f32, 0.0142f32)
+    } else {
+        (0.0180, 0.0132)
+    };
+    let o = side(bb);
+    let up = Vec2::Y * way;
+    let mut outline = Vec::new();
+    for (c, r, from) in [(o, r0, PI), (o + up * l, r1, 0.0)] {
+        // Half a circle, turning left.
+        for a in [0.0f32, 0.30, 0.70, 1.0] {
+            outline.push(c + Vec2::from_angle(from + a * PI).rotate(Vec2::X * way) * r);
+        }
+    }
+    let x = [way * ARM_X[0], way * (ARM_X[1] - 0.0008)];
+    plate(
+        s,
+        Place::side(Vec3::ZERO),
+        &outline,
+        &[],
+        [x[0].min(x[1]), x[0].max(x[1])],
+        [Face::Sharp; 2],
+    );
+}
+
+/// A run of the chain in a group: a band as high and as wide as the links.
+pub(super) fn rod(s: &mut Shape, a: Vec3, b: Vec3) {
+    let u = (b - a).normalize();
+    let w = Vec3::X.cross(u).normalize();
+    let v = u.cross(w) * u.cross(w).x.signum();
+    let (high, wide) = (0.0040, PLATES[0]);
+    for (n, t) in [(v, w), (-v, w), (w, v), (-w, v)] {
+        let (out, half) = if n.dot(v).abs() > 0.5 {
+            (wide, high)
+        } else {
+            (high, wide)
+        };
+        let q = [
+            a + n * out - t * half,
+            b + n * out - t * half,
+            b + n * out + t * half,
+            a + n * out + t * half,
+        ];
+        let two: [[u32; 3]; 2] = if (q[1] - q[0]).cross(q[2] - q[0]).dot(n) > 0.0 {
+            [[0, 1, 2], [0, 2, 3]]
+        } else {
+            [[0, 2, 1], [0, 3, 2]]
+        };
+        s.add_shaded(&q.map(|p| (p, n)), &two);
+    }
+}
+
 /// A screw's head on a surface at `at`, looking `out`.
 pub fn screw(s: &mut Shape, at: Vec3, out: Vec3, r: f32, h: f32) {
+    let first = s.positions.len();
     lathe(
         s,
         at - out * 0.0004,
@@ -642,6 +781,7 @@ pub fn screw(s: &mut Shape, at: Vec3, out: Vec3, r: f32, h: f32) {
         &[(0.0, r), (h + 0.0004, 0.88 * r), (h + 0.0004, 0.0)],
         7,
     );
+    s.finish_from(first, Finish::Bolt, |_| 0.0);
 }
 
 /// A small body swept along `path` in paint `slot`.
@@ -661,7 +801,9 @@ pub fn housing(s: &mut Shape, path: &[Vec3], r: f32, n: usize) {
         k: [0.0; 2],
     });
     let pts: Vec<Vec3> = (0..=n).map(|i| line.frame(i as f32 / n as f32).0).collect();
+    let first = s.positions.len();
     s.sweep(&pts, &vec![r; n + 1], 4, false);
+    s.finish_from(first, Finish::Housing, |_| 0.0);
 }
 
 /// What of the drivetrain stands still: the bottom bracket's cups, the
@@ -680,7 +822,9 @@ pub(super) fn fixed(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
         );
     }
     let way = chain(d, f);
+    p.pen(Finish::Chain);
     links(p, &way, if d.folding { "metal" } else { "alloy" });
+    p.pen(Finish::Own);
     if let Some(r) = derailleur(d, f) {
         super::derailleur::rear(p, kit, f, shape, &r, &way);
     } else {
