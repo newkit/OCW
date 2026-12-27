@@ -3,13 +3,33 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import time
 
+DESKTOP_LOG = re.compile(r"ocw-desktop-[0-9]{8}-[0-9]{6}(?:_[0-9]{4})?\.log")
+
 
 def clock_us():
     return time.time_ns() // 1000
+
+
+def desktop_log(fds):
+    """Only OCW's dated log open for writing, including a same-second rollover."""
+    for fd in fds:
+        try:
+            path = fd.readlink()
+            if not path.is_absolute() or not DESKTOP_LOG.fullmatch(path.name):
+                continue
+            info = path.lstat()
+            # Linux /proc/PID/fd links reflect the descriptor's access mode.
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and fd.lstat().st_mode & stat.S_IWUSR and os.path.samestat(info, fd.stat())):
+                return path
+        except OSError:
+            continue
+    return None
 
 
 class Process:
@@ -39,6 +59,15 @@ class Process:
         self.birth = fields[19]
         return (int(fields[11]) + int(fields[12]), int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
                 int(fields[20]), int(fields[17]))
+
+    def native_log(self):
+        if self.role == "desktop" and not self.done:
+            try:
+                self.counters()  # recheck the PID and birth before following a rotation
+                return desktop_log((self.proc / "fd").iterdir())
+            except (OSError, ValueError):
+                pass
+        return None
 
     def stdout_logs(self):
         """Only redirected ordinary files, never terminals, pipes or sockets."""
@@ -96,12 +125,14 @@ class Process:
 
 
 class LogTail:
-    """Tail an explicit local log with receipt timestamps and a bounded prelude."""
+    """Tail a local log with receipt timestamps and a bounded prelude."""
 
-    def __init__(self, path, output, budget):
+    def __init__(self, path, output, budget, *, next_log=None):
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError(f"Expected a regular log file at {path}")
         self.path = path
+        self.next_log = next_log
+        self.check_at = time.monotonic() + 1
         self.output = output
         self.budget = budget
         self.skipping = False
@@ -132,6 +163,17 @@ class LogTail:
                 position = self.file.tell()
                 raw = self.file.readline(65536)
                 if not raw:
+                    # The desktop creates a dated file on rollover. Read the
+                    # last lines of the old one before following the new name.
+                    if self.next_log is not None and (final or time.monotonic() >= self.check_at):
+                        self.check_at = time.monotonic() + 1
+                        path = self.next_log()
+                        if path and path != self.path:
+                            new = path.open("rb")
+                            self.file.close()
+                            self.path, self.file = path, new
+                            self.skipping = False
+                            continue
                     break
                 if self.skipping:
                     self.skipping = not raw.endswith(b"\n")

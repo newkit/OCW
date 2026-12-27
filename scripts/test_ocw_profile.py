@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 
-from ocw_process import LogTail, Process
+from ocw_process import LogTail, Process, desktop_log
 from ocw_profile import Lease, discover, private, record, select
 from ocw_report import Report, combine
 
@@ -75,6 +75,33 @@ class Recording(unittest.TestCase):
     def test_other_program_is_not_an_ocw_process(self):
         with self.assertRaises(ValueError):
             Process("server", os.getpid())
+
+    @unittest.skipUnless(Path("/proc/self/fd").is_dir(), "Linux file descriptors")
+    def test_follow_only_the_desktop_log_open_for_writing(self):
+        first = self.root / "ocw-desktop-20261227-000000.log"
+        second = self.root / "ocw-desktop-20261227-000000_0002.log"
+        out = self.root / "desktop-0.log"
+
+        def active():
+            return desktop_log(Path("/proc/self/fd").iterdir())
+
+        first.write_text("before\n")
+        with first.open(), (self.root / "other.log").open("w"):
+            self.assertIsNone(active())
+        with first.open("a") as log:
+            self.assertEqual(active(), first)
+            tail = LogTail(first, out, 2048, next_log=active)
+            self.addCleanup(tail.close)
+            tail.poll()
+            log.write("last\n")
+        with second.open("w") as log:
+            log.write("new\n")
+            log.flush()
+            self.assertEqual(active(), second)
+            tail.poll(final=True)
+        self.assertIsNone(active())
+        self.assertEqual([s.split(" ", 1)[1] for s in out.read_text().splitlines()],
+                         ["before", "last", "new"])
 
     def test_power_actions_follow_the_rider_in_flight(self):
         report = Report(self.session("desktop"))

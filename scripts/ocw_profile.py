@@ -112,6 +112,7 @@ def attach(args, folder, targets, stack):
     leases, processes, logs = [], [], []
     for role, target in targets.items():
         paths = getattr(args, f"{role}_log")
+        next_log = None
         if isinstance(target, Process):
             print(f"{role} {target.pid} was started without diagnostics. Sampling process only.",
                   file=sys.stderr)
@@ -119,16 +120,21 @@ def attach(args, folder, targets, stack):
             stack.callback(target.close)
             processes.append(target)
             if args.logs and not paths:
-                paths = target.stdout_logs()
+                if path := target.native_log():
+                    paths = [path]
+                    next_log = target.native_log
+                else:
+                    paths = target.stdout_logs()
                 if not paths:
-                    print(f"No redirected {role} logs found. Use --{role}-log FILE.", file=sys.stderr)
+                    print(f"No {role} log found. Use --{role}-log FILE.", file=sys.stderr)
         else:
             _, _, started, path = target
             lease = Lease(path, folder.name, started, args)
             stack.callback(lease.close)
             leases.append(lease)
         for i, path in enumerate(paths):
-            tail = LogTail(path, folder / f"{role}-{i}.log", (args.limit_mib << 20) // len(paths))
+            tail = LogTail(path, folder / f"{role}-{i}.log", (args.limit_mib << 20) // len(paths),
+                           next_log=next_log)
             stack.callback(tail.close)
             logs.append(tail)
     return leases, processes, logs

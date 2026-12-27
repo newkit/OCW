@@ -4603,8 +4603,9 @@ lines from before attachment. `--desktop-log FILE` and `--server-log FILE`
 also follow ordinary local files with `--logs`. The importer starts at the
 last MiB and timestamps lines on receipt. Filtering common secret patterns
 is best effort. Log text and images can show names, addresses, device
-details, sign-in or chat content. Keep recordings private and review them
-before sharing. No files are uploaded by the recorder.
+details, trainer power, control bindings, sign-in or chat content.
+Keep recordings private and review them before sharing. The recorder
+does not upload files.
 
 **Windowed or headless.** `--frame-ms` requests one JPEG every 250–60000 ms
 using the same source as OCW's screenshot command. This is the game's own
@@ -4620,9 +4621,12 @@ and add `--window 1280x720`.
 
 **Older or unarmed Linux builds.** Give an explicit PID of your own
 `ocw-desktop` or `ocw-server` for process CPU, memory, threads and disk I/O.
-With `--logs` the recorder can follow stdout and stderr redirected to ordinary
-files. It cannot recover text already printed to a terminal. In-app events
-and pictures require the launch flag.
+With `--logs` the recorder follows the desktop's open, dated Linux log,
+including file rotation. If there is no such log, it looks for stdout
+and stderr redirected to ordinary files. An explicit `--desktop-log FILE`
+or `--server-log FILE` overrides that discovery. Text already printed only
+to a terminal is unavailable. In-app events and pictures require the
+launch flag.
 
 **Inspect the result.** Open the printed `report.html` in a browser. During
 recording it follows the last two minutes. Select a metric, click a spike or
