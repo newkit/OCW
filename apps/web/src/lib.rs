@@ -46,8 +46,8 @@
 //!
 //! **Unicorn mode (Phase 13 G5):** the desktop's god mode, shared as
 //! `ocw_ui::god` – G (or World → Unicorn mode) flies, + / − by what the
-//! key types, the gamepad, touch on the left half, the inspection (I, P),
-//! the mouse look in the page's Pointer Lock ([`god`]); a shared ride
+//! key types, the gamepad, touch on the left half, the inspection (I, B),
+//! the look with the free mouse pointer, [`god`]; a shared ride
 //! keeps the server's rules (the host flies).
 //!
 //! **Worlds over HTTP (B2):** `?world=liechtenstein&route=vaduz-malbun`
@@ -250,6 +250,14 @@ fn query_value(query: &str, key: &str) -> Option<String> {
         .map(|(_, v)| unescape(v))
 }
 
+/// A ride's options: the address's, with the page's decision over them
+/// (`window.ocwRideLevel`; [`memory::page_choice`]).
+pub fn ride_options(query: &str, dev_page: bool, level: &str) -> (SessionConfig, Vec<String>) {
+    let (mut config, warnings) = parse_query(query, dev_page);
+    memory::page_choice(&mut config, level);
+    (config, warnings)
+}
+
 /// The ride options from the page's query string (`?a=1&b=2`, the `?`
 /// optional): `route` (hills, loop; with `world` a route of the package),
 /// `bots` (0–50), `power` (W), `start` (km), `name`, `ftp` (W, for
@@ -421,8 +429,10 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
             ("webgpu-failed", _) | ("webgpu-forced", _) => {}
-            // The world's memory (`memory::MemoryMode`; the page sets
-            // `saver` after a page died in a ride, ocw-gpu.js).
+            // The light version (ocw-gpu.js `ocwLight`): the page decides
+            // and hands over `memory` and `quality` (`memory::page_choice`).
+            ("light", _) => {}
+            // The world's memory (`memory::MemoryMode`).
             ("memory", _) => match memory::MemoryMode::parse(value) {
                 Some(m) => config.memory = m,
                 None => bad(),
@@ -930,7 +940,7 @@ pub fn app_with_settings(
     // Saver / minimal: only the neighbour tiles near the rider meshed (10G).
     .insert_resource(ocw_render::package::NearTileReach(near_reach))
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
-    .add_systems(Update, memory::guard_memory)
+    .add_systems(Update, (memory::guard_memory, memory::tell_the_page))
     // … and leaves room for new world content only up to it (B7 *A tile
     // crossing on a phone*): a crossing's tiles and plants are admitted
     // against the projected total, before they are built.
@@ -1682,7 +1692,7 @@ pub fn start() {
     let (page, page_error) = page_config::from_page();
     let (query, account_start) = account::start_page(&query, page.account_server());
     let dev_page = is_dev_host(&host);
-    let (mut config, mut warnings) = parse_query(&query, dev_page);
+    let (mut config, mut warnings) = ride_options(&query, dev_page, &browser::ride_level());
     config.access_token = account::tab_access_token();
     netconn::set_default_mode(config.net_reader);
     warnings.extend(page_error);

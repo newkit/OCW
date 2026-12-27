@@ -92,6 +92,7 @@ pub mod road_mesh;
 pub mod road_rules;
 pub mod road_seams;
 pub mod road_style;
+pub mod room_icons;
 pub mod safe_area;
 pub mod season;
 pub mod see_through;

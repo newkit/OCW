@@ -83,6 +83,9 @@
     before (remembered in localStorage). A WebGPU failure (device lost, a
     validation error, no frame, a canvas of one colour) reloads the ride
     with gpu=webgl2&quality=low&webgpu-failed=1 and a note.
+    The light version (10G; ocw-gpu.js `ocwLight`): phones and tablets ride
+    it by themselves, on every link; ?light=off the full version, ?light=on
+    (or phone, saver, minimal) the light one on any device.
     Sound and voice (B5): the game sound starts with the first click or key
     (the browser's autoplay rule). Voice uses LiveKit's JS SDK
     (livekit-client.umd.js, Apache-2.0, fetched and hash-checked by the
@@ -188,11 +191,27 @@
     #ocw-status .ocw-load-time { color: #8a93a3; font-size: 13px; font-variant-numeric: tabular-nums; }
     /* The map's own progress (blocks, tiles, megabytes): for whoever wants
        to know, below everything else. */
-    #ocw-status .ocw-load-details { white-space: pre-wrap; max-width: 100%; color: #6b7484; font-size: 11px;
+    #ocw-status .ocw-load-details { order: 1; white-space: pre-wrap; max-width: 100%; color: #6b7484; font-size: 11px;
       line-height: 1.45; overflow-wrap: anywhere; }
     /* A phone held sideways has no room for it (the credits' line lies there). */
     @media (max-height: 480px) { #ocw-status .ocw-load-details { display: none; } }
     #ocw-status .ocw-load-note { color: #ebcb8b; font: 14px/1.4 system-ui, sans-serif; max-width: 30em; text-align: center; }
+    /* "Light version …" (10G), or what the ride leaves out after the browser
+       closed the last one (data-closed): the last line of the loading
+       screen's own column, gone with it – never over the ride. */
+    #ocw-status.loading[data-light]::after { content: attr(data-light); color: #8a93a3; max-width: 30em;
+      font: 13px/1.4 system-ui, sans-serif; text-align: center; white-space: normal; }
+    #ocw-status.loading[data-closed]::after { color: #ebcb8b; font-size: 14px; }
+    /* The full-screen tip waits for the ride: it lay on the spinner. */
+    #ocw-status.loading:not([hidden]) ~ #ocw-screen-tip { visibility: hidden; }
+    /* A phone held sideways: everything still fits. */
+    @media (max-height: 360px) {
+      #ocw-status.loading { gap: 7px; }
+      #ocw-status.loading::before { width: 26px; height: 26px; }
+      #ocw-status .ocw-load-head { font-size: 21px; }
+      /* They come back with the ride. */
+      #ocw-status.loading:not([hidden]) ~ :is(#ocw-preview-bar, #ocw-devices-show) { visibility: hidden; }
+    }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
     /* No WebAssembly SIMD (Q10 (a)): the browser is too old. */
@@ -290,13 +309,23 @@
       max-width: calc(100% - 32px); box-sizing: border-box; color: #10141a; background: #88c0d0;
       border-radius: 4px; padding: 4px 10px; font: 13px system-ui, sans-serif; pointer-events: none; }
     #ocw-gpu-note[hidden] { display: none; }
+    /* The last level's card (10G): what still works on this device. */
+    #ocw-status .ocw-stop-links { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; width: min(20em, 100%); }
+    #ocw-status .ocw-stop-links a { display: block; min-height: 44px; box-sizing: border-box; padding: 11px 16px;
+      border: 1px solid #4c566a; border-radius: 8px; text-decoration: none; }
+    #ocw-status .ocw-stop-links a.main { background: #88c0d0; border-color: #88c0d0; color: #10141a; font-weight: 600; }
+    @media (max-height: 420px) and (min-width: 480px) {
+      #ocw-status .ocw-stop-links { display: grid; grid-template-columns: 1fr 1fr; width: min(36em, 100%); }
+    }
     #ocw-status a { color: #88c0d0; pointer-events: auto; }
     /* Waiting for a hosted ride's room (spec 6.2 *Waiting for a ride's
        room*, R2 – R5): the card before the room opens (the date and the
        calendar, or the live countdown) and the clear end states; the cover's
        colour, the app is not loaded yet. */
-    #ocw-status.room-wait { background: #10141a; color: #d8dee9; z-index: 20; pointer-events: auto; }
-    #ocw-status .ocw-wait { max-width: 36em; text-align: center; font: 16px/1.45 system-ui, sans-serif;
+    #ocw-status.room-wait { background: #10141a; color: #d8dee9; z-index: 20; pointer-events: auto;
+      align-items: flex-start; overflow-y: auto; }
+    /* In the middle, and scrolled from its top where it is too high. */
+    #ocw-status .ocw-wait { margin: auto; max-width: 36em; text-align: center; font: 16px/1.45 system-ui, sans-serif;
       display: flex; flex-direction: column; gap: 10px; align-items: center; }
     #ocw-status .ocw-wait-head { font: 700 28px/1.2 "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
       letter-spacing: 0.02em; color: #eceff4; }
@@ -491,12 +520,14 @@
         route or in Liechtenstein, with virtual power or your smart trainer over Bluetooth (Chrome or Edge).
         This is a development build – expect rough edges.</p>
       <h2>Choose a ride</h2>
-      <p class="soon" id="ocw-start-phone" hidden>On a phone, start with a test route: they need the least
-        memory. The worlds stream real terrain and need more than some phones give a page – if the
-        browser closes one, the page rides on with less detail.</p>
+      <p class="soon" id="ocw-start-phone" hidden>Phones and tablets ride the light version: less detail, so that
+        the browser does not close the page for its memory. More detail is in the ride's menu under
+        Settings → Display → Graphics. Start with a test route: it needs the least memory; a real map
+        needs more. <span id="ocw-start-closed" hidden>The browser closed a ride here before, so rides start with
+        even less detail until the next update. <a href="" id="ocw-start-forget">Try more detail again</a></span></p>
       <div class="rides" id="ocw-start-rides"></div>
       <div class="opts">
-        <label><input type="checkbox" id="ocw-start-webgl2"> <span>WebGL 2 with low graphics (phones, Safari, older GPUs)</span></label>
+        <label><input type="checkbox" id="ocw-start-webgl2"> <span id="ocw-start-webgl2-text">WebGL 2 with low graphics (Safari, older GPUs)</span></label>
         <label><input type="checkbox" id="ocw-start-console"> Open console (the log panel from the first moment of the ride, to read a crash's last lines)</label>
         <div class="vr" id="ocw-start-vr-row">
           <label><input type="checkbox" id="ocw-start-vr" aria-describedby="ocw-start-vr-note" disabled> <span>VR (the ride opens in the VR version, with an <i>Enter VR</i> button: for the Meta Quest's browser, or Chrome / Edge on a PC with a VR headset)</span></label>
@@ -1284,8 +1315,8 @@
     const gpuFacts = ocwGpuChoice.facts(navigator, window);
     const pageStorage = (() => { try { return window.localStorage; } catch (e) { return null; } })();
     // This tab's storage: it survives a reload, also the one iOS Safari
-    // makes after it killed the page (the page's own reloads and a ride
-    // that died are counted there; ocw-gpu.js).
+    // makes after it killed the page (the page's own reloads are counted
+    // there; ocw-gpu.js).
     const tabStorage = (() => { try { return window.sessionStorage; } catch (e) { return null; } })();
     // A lost WebGL context (spec 14 Phase 10 B7): iOS takes the GPU from
     // a page in the background, and Bevy cannot rebuild its renderer – so
@@ -1348,9 +1379,14 @@
           forced: true, xr: true}
         : {api: null, reason: "no WebGL 2 for the WebXR build"})
       : ocwGpuChoice.choose({
-      query: new URLSearchParams(location.search), facts: gpuFacts, gpu: navigator.gpu,
-      webgl2: hasWebgl2, storage: pageStorage,
+      query: pendingQuery || new URLSearchParams(location.search), facts: gpuFacts, gpu: navigator.gpu,
+      webgl2: hasWebgl2, storage: pageStorage, light: !!lightState && lightState.gpuLight,
     });
+    // The light version (ocw-gpu.js `ocwLight`): this ride's decision, and
+    // what this device remembers of its rides until the app is updated.
+    let lightState = null;
+    const rideMemory = () => ocwLight.rides({facts: gpuFacts, local: pageStorage, tab: tabStorage, locks: navigator.locks,
+      build: [config.version, config.build].filter(Boolean).join(" ")});
     // The page configuration (spec §14 Phase 10 B8a): config.json next to
     // this page; the app reads window.ocwConfig (its text). Without the
     // file: the empty configuration (every option, as before).
@@ -1716,8 +1752,17 @@
       const webgl2 = document.getElementById("ocw-start-webgl2");
       const choice = ocwGpuChoice.startPage(gpuFacts, ocwGpuChoice.recall(pageStorage, gpuFacts.ua), !!navigator.gpu);
       webgl2.checked = choice.ticked;
-      // Phones (v5.42, the iPhone's memory): the test routes first, and why.
+      document.getElementById("ocw-start-webgl2-text").textContent = choice.label;
+      // Phones and tablets: the light version, and what to ride first.
       document.getElementById("ocw-start-phone").hidden = !gpuFacts.phone;
+      const remembered = rideMemory();
+      document.getElementById("ocw-start-closed").hidden = !gpuFacts.phone
+        || !(Object.keys(remembered.record().died).length || remembered.record().quality.length);
+      document.getElementById("ocw-start-forget").onclick = (e) => {
+        e.preventDefault();
+        remembered.forget();
+        document.getElementById("ocw-start-closed").hidden = true;
+      };
       // The sensor bridge's ?bridge=CODE goes along to the ride (10D.2).
       const keep = query.has("bridge") ? "&bridge=" + encodeURIComponent(query.get("bridge")) : "";
       // "Open console" (10G *The console button*): the ride opens with the
@@ -1758,7 +1803,7 @@
         webgl2.disabled = vrBox.checked;
         webgl2.closest("label").classList.toggle("off", webgl2.disabled);
         vrNote.textContent = why || (vrBox.checked
-          ? "In a headset, start with a test route or a small map: a large map may need more memory than its browser has. The VR version always draws with WebGL 2 and picks the graphics for the headset: the WebGL 2 box above has no effect." : "");
+          ? "In a headset, start with a test route or a small map: a large map may need more memory than its browser has. The VR version always draws with WebGL 2 and picks the graphics for the headset: the " + choice.name + " box above has no effect." : "");
         vrNote.hidden = !vrNote.textContent;
         render();
       };
@@ -1827,31 +1872,72 @@
       bar.hidden = false;
     }
 
-    // The page before died in this ride (iOS Safari kills a tab that uses
-    // too much memory and loads it again: "keeps restarting", 2026-11-22):
-    // the first time the ride goes on with less memory (memory=saver,
-    // Low), the second time the page stops and says so instead of loading
-    // the world once more. pagehide (a reload, a link, closing the tab)
-    // ends a ride normally.
-    function afterDeath() {
-      const last = ocwGpuChoice.lastRideDied(tabStorage, location.href);
-      if (!last.died) return {go: true, died: 0};
-      console.warn(`ocw-web: the page before died in the ride (${last.died}×)`);
-      // One step further each time: saver, then minimal, then stop (v5.42).
-      const next = last.died >= 3 ? null : ocwGpuChoice.nextMemoryStep(location.href);
-      if (!next) {
-        ocwGpuChoice.rideClosed(tabStorage);
-        const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-        status.hidden = false;
-        pageOwns(); status.className = "error";
-        status.innerHTML = `<div>This ride stopped ${last.died} times, the last time with the least detail: the browser closed the page, most likely because the ride `
-          + "needed more memory than this device gives a page.<br>"
-          + `<a href="${esc(location.href)}">Try again</a> · <a href="${ridesHref()}">Rides</a> (the test routes need little memory)</div>`;
-        return {go: false, died: last.died};
+    // The version this ride runs in (10G *The light version*; the rules:
+    // ocw-gpu.js `ocwLight`), decided for every way into a ride, also after
+    // the browser closed the page before (iOS Safari ends a tab that uses
+    // too much memory and loads it again). The address stays as it is: a
+    // link copied from here is no light one. null: no level is left, the
+    // page offers what works instead of loading the world once more.
+    // window.ocwLightState is for the tests.
+    function chooseVersion(memory, alive) {
+      const kind = ["world", "together", "room", "server"].some((k) => options.has(k)) ? "world" : "route";
+      const saved = ocwLight.savedQuality(pageStorage);
+      const after = deepLink ? null : memory.died(alive);
+      let anyway = false;
+      try {
+        anyway = tabStorage.getItem("ocw.light.anyway") === "1";
+        tabStorage.removeItem("ocw.light.anyway");
+      } catch (e) { /* none */ }
+      const record = deepLink ? null : memory.record();
+      const d = ocwLight.decide({facts: gpuFacts, query: options, kind, record, saved, after, anyway});
+      window.ocwLightState = Object.assign({kind, device: gpuFacts.kind, after}, d);
+      if (after) console.warn(`ocw-web: the browser closed the page in the last ride (${after.kind}, level ${after.level}, ${after.rode} s, ${after.what})`);
+      console.log(`ocw-web: ${d.light ? "light" : d.level === "full" ? "full" : "reduced"} version, level ${d.level} (${d.why})`);
+      if (d.stop) { stopped(kind); return null; }
+      lightState = d;
+      window.ocwRideLevel = JSON.stringify({memory: d.memory, quality: d.quality});
+      if (d.level === "full" && gpuFacts.phone) {
+        // The full version was asked for: the app takes the device for a
+        // computer too.
+        window.ocwDeviceInfo = JSON.stringify(Object.assign(JSON.parse(window.ocwDeviceInfo), {kind: "computer"}));
       }
-      history.replaceState(null, "", next.href);
-      gpuNote(ocwGpuChoice.memoryStepNote(next.mode, gpuFacts, new URLSearchParams(location.search)));
-      return {go: true, died: last.died};
+      const died = ocwLight.deathNote(d, after, gpuFacts, options);
+      const line = died || ocwLight.line(d);
+      if (line) status.dataset.light = line;
+      if (died) status.dataset.closed = "";
+      return {kind, level: d.level, quality: d.quality || options.get("quality") || saved};
+    }
+
+    // No level is left: the card with what still works.
+    function stopped(kind) {
+      const c = ocwLight.stopCard(kind, gpuFacts, location.href);
+      pageOwns();
+      status.hidden = false;
+      status.className = "room-wait";
+      status.innerHTML = '<div class="ocw-wait end"><div class="ocw-wait-head"></div><div class="ocw-wait-note"></div>'
+        + '<div class="ocw-stop-links"></div></div>';
+      status.querySelector(".ocw-wait-head").textContent = c.heading;
+      status.querySelector(".ocw-wait-note").textContent = c.text;
+      const box = status.querySelector(".ocw-stop-links");
+      for (const l of [...c.links, {label: "All rides", href: ridesHref()}]) {
+        const a = document.createElement("a");
+        a.textContent = l.label;
+        a.href = l.href || location.href;
+        if (l.main) a.className = "main";
+        if (l.again) a.onclick = (e) => {
+          e.preventDefault();
+          try { tabStorage.setItem("ocw.light.anyway", "1"); } catch (err) { /* none */ }
+          location.reload();
+        };
+        if (l.copy) a.onclick = (e) => {
+          e.preventDefault();
+          const shown = () => { a.textContent = l.copy; };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(l.copy).then(() => { a.textContent = "Link copied"; }, shown);
+          } else shown();
+        };
+        box.appendChild(a);
+      }
     }
 
     // The app's module, downloaded by the page (spec 10G *Module download*;
@@ -1991,21 +2077,31 @@
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
       console.error("Start failed: " + e);
       status.hidden = false;
+      if (window.ocwRideMemory) window.ocwRideMemory.close();
       pageOwns(); status.className = "error";
       status.innerHTML = `<div>Start failed: ${esc(e)}<br><a href="${esc(location.href)}" id="ocw-try-again">Try again</a> · <a href="${ridesHref()}">Rides</a></div>`;
     }
 
     async function ride() {
-    const death = deepLink ? {go: true, died: 0} : afterDeath();
-    if (!death.go) return;
-    if (!deepLink) addEventListener("pagehide", () => ocwGpuChoice.rideClosed(tabStorage));
+    const memory = rideMemory();
+    const version = chooseVersion(memory, await ocwLight.living(navigator.locks));
+    if (!version) return;
+    if (!deepLink) {
+      const hidden = () => document.visibilityState !== "visible";
+      memory.start(version, hidden());
+      window.ocwRideMemory = memory;
+      addEventListener("pagehide", () => window.ocwRideMemory.close());
+      addEventListener("pageshow", (e) => { if (e.persisted) memory.start(version, hidden()); });
+      document.addEventListener("visibilitychange", () => memory.hidden(hidden()));
+      setInterval(() => memory.beat(status.hidden), 5000);
+    }
     // A phone in WebKit draws at a smaller pixel ratio (ocw-gpu.js
     // pixelRatioCap: the render targets at 3 × took ~9 × the memory).
     {
       const hasDeviceBox = typeof ResizeObserverEntry !== "undefined"
         && "devicePixelContentBoxSize" in ResizeObserverEntry.prototype;
       const real = window.devicePixelRatio || 1;
-      const cap = ocwGpuChoice.pixelRatioCap(gpuFacts, new URLSearchParams(location.search), real, hasDeviceBox);
+      const cap = ocwGpuChoice.pixelRatioCap(gpuFacts, options, real, hasDeviceBox, version.level);
       window.ocwPixelRatio = {device: real, used: cap || real};
       if (cap) {
         try {
@@ -2045,7 +2141,6 @@
         }
       }
       started = true;
-      if (!deepLink) ocwGpuChoice.rideStarted(tabStorage, location.href, death.died);
       performance.mark("ocw-started");
       console.log(`ocw-web: module started in ${(performance.now() - t0).toFixed(0)} ms`);
       // The app hides the status (or shows a world's loading screen in it).

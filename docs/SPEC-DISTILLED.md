@@ -23,7 +23,7 @@ State words: **built**, **partly built**, **planned** (decided, not built yet), 
 ## 2 Riding
 
 ### Start and modes
-- Start screen asks each time: *Ride on the public server* or *Ride locally* (last choice preselected). Built.
+- The desktop app opens in the start room, the workshop with a list: ride again, where to ride, open rooms, planned rides, workshop, trainer, more. No ride and no world run there. A world, route, server or link on the command line rides at once. Built; the objects on its wall come next. The browser keeps its start page for now.
 - Local riding needs no account; the local rider (name, weight, height, FTP, bike, looks) is kept on the device. Built.
 - Campaign mode (start with one rusty city bike): postponed.
 

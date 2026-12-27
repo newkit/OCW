@@ -134,6 +134,7 @@ fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
         return Err("a ride is being loaded; join when it is ready".into());
     }
     let client = crate::reconnect::open(&link)?;
+    world.remove_resource::<super::again::JoinedPublic>();
     // With this server's last rejoin token (spec 6.2 *Rejoin*): a stale
     // connection of this rider is taken over instead of holding its name.
     let hello = crate::connection::rider_hello(world);

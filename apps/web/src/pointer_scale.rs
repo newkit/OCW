@@ -136,9 +136,8 @@ impl Plugin for PointerScalePlugin {
 /// motion (the canvas without the keyboard focus; see the module's doc).
 /// The cursor's deltas are logical px here (after [`fix_pointer_positions`]);
 /// winit's motion is in device px, so they are scaled back to those (the
-/// orbit and the unicorn keep their speed). A captured
-/// pointer (the unicorn's flight) has no cursor moves: nothing changes
-/// there.
+/// orbit keeps its speed; the unicorn's look reads the cursor itself,
+/// `ocw_ui::god::pointer`).
 pub fn motion_from_cursor(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cursors: MessageReader<CursorMoved>,

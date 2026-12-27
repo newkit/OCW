@@ -34,6 +34,9 @@ case ${OCW_APP:-desktop} in
 esac
 
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+# CFBundleShortVersionString takes digits only: a test build X.Y.Z-realism.N says
+# X.Y.Z there; its full name is in CFBundleVersion and the file names.
+short_version=${version%%-*}
 # OCW_SHA: commit for copies without .git (scripts/remote.sh).
 sha=${OCW_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo nogit)}
 arch=$(uname -m)
@@ -88,7 +91,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>$exe</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>$short_version</string>
   <key>CFBundleVersion</key><string>$version+$sha</string>
   <key>CFBundleIconFile</key><string>$logo</string>
   <key>LSMinimumSystemVersion</key><string>$minos</string>
