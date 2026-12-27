@@ -333,8 +333,7 @@ fn rooms_source() -> ocw_ui::rooms::RoomsSource {
                 world,
                 super::public::Pick {
                     room: j.room.clone(),
-                    lat: j.lat,
-                    lon: j.lon,
+                    at: j.at,
                 },
             )
         },

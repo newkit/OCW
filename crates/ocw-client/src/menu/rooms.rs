@@ -177,6 +177,11 @@ pub fn join_line(room: &str, lat: f64, lon: f64) -> String {
     format!("{JOIN_COMMAND} {room} {lat:.6} {lon:.6}")
 }
 
+/// Likewise from the room's own start, without a place.
+pub fn join_there(room: &str) -> String {
+    format!("{JOIN_COMMAND} {room}")
+}
+
 /// The rows that ride from a picked place: with others (the fitting room,
 /// `with` its line) and alone (`alone`), or `None` without a room and
 /// without a join that just failed there.

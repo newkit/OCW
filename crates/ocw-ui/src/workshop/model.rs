@@ -475,7 +475,7 @@ impl Station {
             View::Stand | View::Part(_) => Station::Stand,
             View::Bench => Station::Bench,
             View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
-            View::PhotoWall | View::Photo(_) | View::Home => Station::Overview,
+            View::PhotoWall | View::Photo(_) | View::Home | View::Rooms => Station::Overview,
         }
     }
 }
@@ -808,7 +808,12 @@ impl Workshop {
     /// The start room's list opens: the camera turns to the wall, everything
     /// open in the workshop closes.
     pub fn go_home(&mut self, layout: &Layout) {
-        if self.view() == View::Home {
+        self.go_to_wall(View::Home, layout);
+    }
+
+    /// Likewise with `view` of the wall ([`View::at_wall`]).
+    pub fn go_to_wall(&mut self, view: View, layout: &Layout) {
+        if self.view() == view {
             return;
         }
         self.picker = None;
@@ -816,7 +821,7 @@ impl Workshop {
         self.plus = false;
         self.zone = Zone::Stand;
         self.focus = self.stand;
-        self.go_for(View::Home, layout, camera::TURN_S);
+        self.go_for(view, layout, camera::TURN_S);
         self.arrived = None;
     }
 
@@ -1634,7 +1639,7 @@ impl Workshop {
         }
         // At the start room's wall the list has the input: only a way into
         // the workshop (a script's station, the dressing room) moves.
-        if self.view() == View::Home
+        if self.view().at_wall()
             && !matches!(
                 a,
                 Act::Station(_) | Act::ToDressing | Act::PhotoWall | Act::Section(_)
@@ -2121,7 +2126,8 @@ impl Workshop {
                 | View::TryOn
                 | View::PhotoWall
                 | View::Photo(_)
-                | View::Home => {
+                | View::Home
+                | View::Rooms => {
                     self.caption = None;
                     self.focus = self.stand;
                     self.zone = Zone::Stand;

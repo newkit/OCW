@@ -255,9 +255,45 @@ pub fn missing(text: &str) -> Vec<char> {
         .collect()
 }
 
+/// `text` from outside (a server's room name) as the UI can show it: on one
+/// line, without control characters, letters stacked on others or signs that
+/// turn the reading direction, and without what the bundled font has no
+/// glyph for; empty when nothing is left.
+pub fn readable(text: &str) -> String {
+    let face = ttf_parser::Face::parse(UI_FONT, 0).expect("bundled font parses");
+    let stacked = |c: char| {
+        matches!(c, '\u{ad}' | '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}'
+            | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe00}'..='\u{fe2f}' | '\u{feff}')
+    };
+    let kept: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|&c| !c.is_control() && !stacked(c) && face.glyph_index(c).is_some())
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_from_outside_is_one_readable_line() {
+        for (from, to) in [
+            ("Tuesday  ride", "Tuesday ride"),
+            ("Höhenweg – Süd", "Höhenweg – Süd"),
+            ("a\nb\tc\u{0}\u{7f}", "a b c"),
+            ("\u{202e}evil\u{202c}", "evil"),
+            ("Z\u{335}\u{321}a\u{300}\u{301}lgo", "Zalgo"),
+            ("Tour 東京 🚴", "Tour"),
+            ("東京", ""),
+            ("\u{200b}\u{feff} ", ""),
+        ] {
+            assert_eq!(readable(from), to, "{from:?}");
+        }
+    }
 
     #[test]
     fn covers_street_names_and_ui_symbols() {

@@ -12,12 +12,20 @@
 //! the picked place; the room ridden now is not joined again: the server
 //! moves the rider there. Whatever does not work is said and the menu
 //! comes back at the pick with the ride alone ([`failed`]).
+//!
+//! The start room (spec 3.2.8 stage 5) shows the same rooms on its wall and
+//! its page *Open rooms* ([`crate::open_rooms::ServerRooms`]): asked for
+//! every 30 s with the page open and every 60 s with only the board in
+//! sight, less often while the server does not answer, and never in a ride
+//! for them ([`ask_in_room`]). `room.join ID` from there starts where the
+//! room does; `net.public_server` off asks nobody.
 
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::menu::model::{Action, Page as MenuPage};
+use ocw_client::menu::open_rooms::{ASK_COMMAND, PAGE_EVERY_S, WALL_EVERY_S, ask_after};
 use ocw_client::menu::pages::Page;
 use ocw_client::menu::rooms::{JOIN_COMMAND, MAIN_NAME, NotJoined, is_main, still_open};
 use ocw_client::menu::streamed::PickPlace;
@@ -27,6 +35,7 @@ use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_worldstore::world_list::StartAt;
 
 use crate::menu::MenuState;
+use crate::open_rooms::{ServerRooms, Wall, follow_wall, is_page};
 use crate::world_list::{StreamedWorldsMenu, say};
 
 /// While a page that picks places is open the rooms are asked for again
@@ -36,6 +45,9 @@ pub const REFRESH_S: f64 = 30.0;
 const REOPEN_S: f64 = 5.0;
 /// Rooms known longer than this are not shown when the page opens (s).
 const STALE_S: f64 = 60.0;
+/// An answer that takes longer does not come (s; the apps' own limit is
+/// shorter).
+const NO_ANSWER_S: f64 = 20.0;
 /// The roads round the new place come within this long (s).
 const ROADS_S: f64 = 30.0;
 /// [`menu_is_gone`]: frames without the menu, and the longest wait for it
@@ -53,16 +65,16 @@ pub type FetchTextFn = dyn Fn(String, TextInbox) + Send + Sync;
 /// Gives the URL of the join info of the server the app uses.
 pub type UrlFn = dyn Fn(&World) -> Option<String> + Send + Sync;
 
-/// A room to join from a picked place.
+/// A room to join: from a picked place, or as it starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomJoin {
     pub room: String,
-    pub lat: f64,
-    pub lon: f64,
+    /// The picked place; `None`: where the room starts.
+    pub at: Option<(f64, f64)>,
     /// Its join info, just fetched.
     pub info: JoinInfo,
     /// The ride alone there (`world.open`'s world and start).
-    pub alone: (String, Option<StartAt>),
+    pub alone: Option<(String, Option<StartAt>)>,
 }
 
 /// The app's side of the rooms.
@@ -96,9 +108,8 @@ enum Step {
 struct Joining {
     room: String,
     name: String,
-    lat: f64,
-    lon: f64,
-    alone: (String, Option<StartAt>),
+    at: Option<(f64, f64)>,
+    alone: Option<(String, Option<StartAt>)>,
     step: Step,
     /// Since when (s), and the frames the menu has been closed since
     /// ([`menu_is_gone`]).
@@ -112,28 +123,61 @@ struct Rooms {
     inbox: Option<TextInbox>,
     asked_s: Option<f64>,
     got_s: Option<f64>,
+    /// Tries without an answer since the last one.
+    failed: u32,
+    /// The server asked ([`follow_url`]; the outer `None`: not looked yet).
+    url: Option<Option<String>>,
     joining: Option<Joining>,
 }
 
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<Rooms>()
-        .add_systems(Update, (ask_on_page, pump, drive).chain())
+        .init_resource::<ServerRooms>()
+        .init_resource::<Wall>()
+        .add_systems(
+            Update,
+            (
+                follow_url,
+                ask_on_page,
+                ask_in_room,
+                pump,
+                drive,
+                follow_wall,
+            )
+                .chain(),
+        )
+        .console_command(ConsoleCommand::new(
+            Permission::User,
+            Command::new(ASK_COMMAND).about("Ask the public server for its open rooms now"),
+            |world, _| {
+                let on = world
+                    .get_resource::<RoomsSource>()
+                    .cloned()
+                    .is_some_and(|s| (s.url)(world).is_some());
+                if !on {
+                    return Err("this app uses no server".into());
+                }
+                world.resource_mut::<ServerRooms>().0.try_again();
+                refresh(world);
+                Ok("asking the server …".into())
+            },
+        ))
         .console_command(ConsoleCommand::new(
             Permission::User,
             Command::new(JOIN_COMMAND)
-                .about("World -> Where to ride: join the server's room ID, starting at LAT LON")
+                .about("Join the server's room ID, starting at LAT LON or where the room does")
                 .arg(Arg::new("room").required(true))
-                .arg(Arg::new("lat").required(true).allow_negative_numbers(true))
-                .arg(Arg::new("lon").required(true).allow_negative_numbers(true)),
+                .arg(Arg::new("lat").requires("lon").allow_negative_numbers(true))
+                .arg(Arg::new("lon").allow_negative_numbers(true)),
             |world, m| {
-                let num = |k: &str| -> Result<f64, String> {
+                let num = |k: &str| -> Result<Option<f64>, String> {
                     m.get_one::<String>(k)
-                        .ok_or_else(|| format!("{k} missing"))?
-                        .parse::<f64>()
-                        .map_err(|_| format!("{k}: not a number"))
+                        .map(|v| v.parse::<f64>().map_err(|_| format!("{k}: not a number")))
+                        .transpose()
                 };
                 let room = m.get_one::<String>("room").cloned().unwrap_or_default();
-                join(world, &room, num("lat")?, num("lon")?).inspect_err(|e| say(world, e.clone()))
+                let at = num("lat")?.zip(num("lon")?);
+                join(world, &room, at).inspect_err(|e| not_started(world, e.clone()))
             },
         ));
 }
@@ -144,6 +188,81 @@ fn on_pages(world: &World) -> bool {
         world.get_resource::<MenuState>().and_then(|m| m.menu.page()),
         Some(MenuPage::Sub(p)) if p == Page::Worlds || p.is_place_page()
     )
+}
+
+/// The server changed (`net.public_server`): nothing known of the other one
+/// is left, its answer on the way is not read.
+fn follow_url(world: &mut World) {
+    let Some(source) = world.get_resource::<RoomsSource>().cloned() else {
+        return;
+    };
+    let url = (source.url)(world);
+    if world.resource::<Rooms>().url.as_ref() == Some(&url) {
+        return;
+    }
+    let first = world.resource::<Rooms>().url.is_none();
+    world.resource_mut::<ServerRooms>().0.reset(url.is_some());
+    let mut r = world.resource_mut::<Rooms>();
+    r.url = Some(url);
+    if !first {
+        (r.inbox, r.asked_s, r.got_s, r.failed) = (None, None, None, 0);
+        forget(world);
+    }
+}
+
+/// The start room asks for its board and its pages, and gives up on an
+/// answer that does not come.
+fn ask_in_room(world: &mut World, mut was_page: Local<bool>) {
+    let now = crate::now(world);
+    let late = {
+        let r = world.resource::<Rooms>();
+        r.inbox.is_some() && r.asked_s.is_some_and(|t| now - t > NO_ANSWER_S)
+    };
+    if late {
+        no_answer(world, "no answer in time");
+    }
+    let page = is_page(
+        world
+            .get_resource::<MenuState>()
+            .and_then(|m| m.menu.page()),
+    );
+    let opened = page && !std::mem::replace(&mut *was_page, page);
+    let wall = || {
+        world
+            .get_resource::<crate::workshop::WorkshopState>()
+            .and_then(|s| s.scene.as_ref())
+            .is_some_and(|w| w.view().at_wall())
+    };
+    if !crate::room::in_room(world) || !(page || wall()) {
+        return;
+    }
+    let r = world.resource::<Rooms>();
+    let every = match (opened, page) {
+        (true, _) => REOPEN_S,
+        (_, true) => ask_after(PAGE_EVERY_S, r.failed),
+        _ => ask_after(WALL_EVERY_S, r.failed),
+    };
+    let on = matches!(r.url, Some(Some(_)));
+    if on && r.inbox.is_none() && r.asked_s.is_none_or(|t| now - t >= every) {
+        refresh(world);
+    }
+}
+
+/// The server did not answer the last question.
+fn no_answer(world: &mut World, why: &str) {
+    info!("the server's rooms are not known: {why}");
+    let mut r = world.resource_mut::<Rooms>();
+    r.inbox = None;
+    r.failed = r.failed.saturating_add(1);
+    world.resource_mut::<ServerRooms>().0.no_answer();
+    forget(world);
+}
+
+/// "14:32", the computer's time.
+fn clock() -> String {
+    let now = ocw_render::stamp::wall_unix_s() as i64;
+    let s = (now + i64::from(ocw_render::media::local_offset_s(now))).rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3600, s / 60 % 60)
 }
 
 /// Starts a fetch of the join info (a running one is left alone).
@@ -226,21 +345,23 @@ fn pump(world: &mut World) {
     match info {
         Ok(i) => {
             debug!(rooms = i.rooms.len(), "the server's rooms");
-            world.resource_mut::<Rooms>().got_s = Some(now);
+            let mut r = world.resource_mut::<Rooms>();
+            (r.got_s, r.failed) = (Some(now), 0);
+            world.resource_mut::<ServerRooms>().0.update(&i, clock());
             if world.resource::<StreamedWorldsMenu>().0.rooms.info.as_ref() != Some(&i) {
                 world.resource_mut::<StreamedWorldsMenu>().0.rooms.info = Some(i);
             }
         }
-        Err(e) => {
-            info!("the server's rooms are not known: {e}");
-            forget(world);
-        }
+        Err(e) => no_answer(world, &e),
     }
 }
 
-/// `room.join`: rides in `room` from the road nearest the place.
-pub fn join(world: &mut World, room: &str, lat: f64, lon: f64) -> Result<String, String> {
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+/// `room.join`: rides in `room` from the road nearest the place `at`, or
+/// from the room's own start.
+pub fn join(world: &mut World, room: &str, at: Option<(f64, f64)>) -> Result<String, String> {
+    if at.is_some_and(|(lat, lon)| {
+        !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon)
+    }) {
         return Err(format!("{JOIN_COMMAND}: LAT LON in degrees"));
     }
     let room = if is_main(room) { MAIN_ROOM } else { room };
@@ -255,12 +376,24 @@ pub fn join(world: &mut World, room: &str, lat: f64, lon: f64) -> Result<String,
     if world.resource::<Rooms>().joining.is_some() {
         return Err("already joining a ride".into());
     }
-    let pick = crate::start_pick::pick_at(world, lat, lon);
-    let PickPlace::Built { spec, start, .. } = &pick.place else {
-        return Err(pick.bar_text(crate::settings::units(world)));
+    let alone = match at {
+        Some((lat, lon)) => {
+            let pick = crate::start_pick::pick_at(world, lat, lon);
+            let PickPlace::Built { spec, start, .. } = &pick.place else {
+                return Err(pick.bar_text(crate::settings::units(world)));
+            };
+            Some((spec.clone(), *start))
+        }
+        None => None,
     };
-    let alone = (spec.clone(), *start);
-    let name = {
+    let known = world
+        .resource::<ServerRooms>()
+        .0
+        .name(room)
+        .map(str::to_owned);
+    let name = if let Some(n) = known {
+        n
+    } else {
         let mut menu = world.resource_mut::<StreamedWorldsMenu>();
         menu.0.rooms.failed = None;
         menu.0
@@ -279,7 +412,11 @@ pub fn join(world: &mut World, room: &str, lat: f64, lon: f64) -> Result<String,
                 |r| r.name(),
             )
     };
-    let (step, said) = if (source.riding)(world, &url).as_deref() == Some(room) {
+    let riding = (source.riding)(world, &url).as_deref() == Some(room);
+    if riding && at.is_none() {
+        return Err(format!("you ride in {name} already"));
+    }
+    let (step, said) = if let Some((lat, lon)) = at.filter(|_| riding) {
         // The ride goes on in the room it is in: only the place changes.
         crate::client(world)
             .ok_or("no ride")?
@@ -293,19 +430,43 @@ pub fn join(world: &mut World, room: &str, lat: f64, lon: f64) -> Result<String,
         (source.fetch)(poll_url(&url, room, None), inbox.clone());
         (Step::Asked(inbox), format!("joining {name} …"))
     };
-    info!(room, lat, lon, "ride with others from a place");
-    say(world, said.clone());
+    info!(room, ?at, "ride with others");
+    if !crate::room::in_room(world) {
+        say(world, said.clone());
+    }
     world.resource_mut::<Rooms>().joining = Some(Joining {
         room: room.to_owned(),
         name,
-        lat,
-        lon,
+        at,
         alone,
         step,
         since_s: crate::now(world),
         closed_frames: 0,
     });
     Ok(said)
+}
+
+/// Why a room was not joined: the start room's page, or a line in the ride.
+fn not_started(world: &mut World, why: String) {
+    if crate::room::in_room(world) {
+        crate::room::failed(world, why);
+    } else {
+        say(world, why);
+    }
+}
+
+/// The room whose join is on its way to the app's own ([`RoomsSource::join`]):
+/// its name for the loading strip.
+pub fn asking(world: &World) -> Option<String> {
+    let j = world.get_resource::<Rooms>()?.joining.as_ref()?;
+    matches!(j.step, Step::Asked(_)).then(|| j.name.clone())
+}
+
+/// The rider cancels: no join goes on.
+pub fn cancel(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Rooms>() {
+        r.joining = None;
+    }
 }
 
 /// Whether the menu the row was chosen in has closed and what follows from
@@ -350,8 +511,7 @@ fn drive(world: &mut World) {
                         world,
                         &RoomJoin {
                             room: j.room.clone(),
-                            lat: j.lat,
-                            lon: j.lon,
+                            at: j.at,
                             info,
                             alone: j.alone.clone(),
                         },
@@ -372,10 +532,11 @@ fn drive(world: &mut World) {
             Some(Err(e)) => return failed(world, &j, e),
         },
         Step::Roads(since) => {
-            if (source.roads_ready)(world, j.lat, j.lon) {
+            let Some((lat, lon)) = j.at else { return };
+            if (source.roads_ready)(world, lat, lon) {
                 let msg = crate::client(world)
                     .ok_or_else(|| "no ride".to_owned())
-                    .and_then(|c| c.restart_at_message(j.lat, j.lon));
+                    .and_then(|c| c.restart_at_message(lat, lon));
                 match msg {
                     Ok(m) => {
                         crate::send(world, m);
@@ -400,14 +561,15 @@ fn drive(world: &mut World) {
 /// the picked place with the reason and the ride alone.
 fn failed(world: &mut World, j: &Joining, why: String) {
     warn!(room = %j.room, "not joined: {why}");
+    // The list is asked for again at once.
+    let Some((lat, lon)) = j.at else {
+        world.resource_mut::<Rooms>().asked_s = None;
+        return not_started(world, why);
+    };
     say(world, why.clone());
     {
         let rooms = &mut world.resource_mut::<StreamedWorldsMenu>().0.rooms;
-        rooms.failed = Some(NotJoined {
-            lat: j.lat,
-            lon: j.lon,
-            why,
-        });
+        rooms.failed = Some(NotJoined { lat, lon, why });
         // Not offered again before the server says so.
         if let Some(i) = rooms.info.as_mut() {
             if is_main(&j.room) {
@@ -417,7 +579,7 @@ fn failed(world: &mut World, j: &Joining, why: String) {
         }
     }
     world.resource_mut::<Rooms>().asked_s = Some(crate::now(world));
-    crate::start_pick::pick_at(world, j.lat, j.lon);
+    crate::start_pick::pick_at(world, lat, lon);
     if let Some(mut m) = world.get_resource_mut::<MenuState>()
         && m.menu.page() != Some(MenuPage::Sub(Page::Worlds))
     {
@@ -668,8 +830,10 @@ mod tests {
         let j = &did.joined[0];
         let (lat, lon) = here();
         assert_eq!(j.room, "tuesday");
-        assert!((j.lat - lat).abs() < 1e-5 && (j.lon - lon).abs() < 1e-5);
-        assert!(j.alone.0.ends_with("#32N"), "{:?}", j.alone);
+        let at = j.at.expect("the picked place");
+        assert!((at.0 - lat).abs() < 1e-5 && (at.1 - lon).abs() < 1e-5);
+        let alone = j.alone.as_ref().expect("the ride alone there");
+        assert!(alone.0.ends_with("#32N"), "{alone:?}");
         assert!(did.opened.is_empty(), "no ride alone");
     }
 

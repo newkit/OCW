@@ -391,7 +391,7 @@ fn workshop_app(world: &World) -> bool {
     world.contains_resource::<WorkshopAppMenu>()
 }
 
-fn platform(world: &World) -> Platform {
+pub(crate) fn platform(world: &World) -> Platform {
     world
         .get_resource::<UiPlatform>()
         .map_or(Platform::Desktop, |p| p.0)
@@ -443,7 +443,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         .get_resource::<MenuHooks>()
         .copied()
         .unwrap_or_default();
-    let rows = if page.is_history_page() {
+    let rows = if matches!(page, sub::Page::OpenRooms | sub::Page::OpenRoom(_)) {
+        crate::open_rooms::rows(world, page)
+    } else if page.is_history_page() {
         ocw_client::menu::history::rows(page, &crate::history::info(world))
     } else if page.is_binding_page() {
         sub::binding_rows(page, s, platform(world) == Platform::Desktop)
@@ -806,6 +808,7 @@ pub(crate) fn menu_input(world: &mut World) {
         Some(Page::Sub(sub::Page::Calendar(_)))
     );
     let mut actions = std::mem::take(&mut world.resource_mut::<MenuState>().queued);
+    let mut beside = None;
     let results =
         !open && !console_open && crate::client(world).is_some_and(|c| c.results_showing(now));
     if results && (pressed.escape || pressed.confirm || pressed.back) {
@@ -841,6 +844,10 @@ pub(crate) fn menu_input(world: &mut World) {
             // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
             MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
             MenuPointerEvent::Click(i) => (!quiet).then_some(Action::Click(i)),
+            MenuPointerEvent::Beside(i) => {
+                beside = (!quiet).then_some(i);
+                None
+            }
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),
             // A swipe over the calendar: the next / previous month.
@@ -850,6 +857,10 @@ pub(crate) fn menu_input(world: &mut World) {
                 Action::TabPrev
             }),
         }));
+    }
+    // A row of the list beside a card: back to the list, and that row.
+    if let Some(i) = beside {
+        actions.extend([Action::Back, Action::Click(i)]);
     }
     let mut lines = Vec::new();
     world.resource_scope(|world, mut state: Mut<MenuState>| {
@@ -1149,7 +1160,14 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         // The room's list, at the left of its wall.
         list: (page == Page::Room).then(|| crate::room::list_rows(menu)),
         over_cover: page == Page::WaitTrainer,
+        companion: None,
+        things: if page == Page::Room {
+            crate::open_rooms::things(world, menu)
+        } else {
+            Vec::new()
+        },
     };
+    crate::open_rooms::dress(world, menu, &mut view);
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
