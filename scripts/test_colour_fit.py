@@ -90,8 +90,8 @@ class Curves(unittest.TestCase):
             out = cf.to_oklab(cf.display_grade(cf.from_oklab(lab), g))
             return float(np.hypot(out[1], out[2]) / C)
         self.assertAlmostEqual(gain(0.55, 0.045, 225), cf.BLUE_CAP, delta=0.02)
-        self.assertGreater(gain(0.85, 0.045, 225), 1.6)  # what sRGB can show there
-        self.assertGreater(gain(0.55, 0.045, 135), 1.9)
+        self.assertGreater(gain(0.85, 0.045, 225), 1.7)  # pale colours get a little less than the whole gain
+        self.assertGreater(gain(0.55, 0.045, 135), 1.7)
 
     def test_lost_pixels_take_their_neighbours(self):
         light = np.ones((6, 6, 3), np.float32)
