@@ -339,7 +339,12 @@ fn walk_in_the_room(via: Via) {
             fails.push(f);
         }
     }
-    for p in [Page::Room, Page::RoomMore, Page::OpenRooms, Page::Planned] {
+    for p in [
+        Page::Room,
+        Page::RoomMore,
+        Page::Sub(ocw_client::menu::pages::Page::OpenRooms),
+        Page::Planned,
+    ] {
         if !w.reached.contains(&p) {
             fails.push(format!("{p:?} not reached by {via:?}"));
         }
@@ -543,6 +548,7 @@ const ROOM_SKIP: &[(&str, &str)] = &[
     ("files.home", "a folder dialog"),
     ("host", "opens a port on the network (LEAVING has it)"),
     ("place.go", "loads a streamed world"),
+    ("room.ask", "fetches the public server's rooms"),
     ("room.join", "fetches the public server's rooms"),
     (
         "world.list-refresh",

@@ -313,6 +313,12 @@ pub enum Page {
     /// Ride → Join (spec §3.2.1; rows from `menu::join`): the link and
     /// fingerprint fields, Paste, Join, the recent servers.
     Join,
+    /// The start room's *Open rooms* (spec 3.2.8; rows from
+    /// `menu::open_rooms`): the public server's rooms, *Join with a link*,
+    /// *Host a ride*.
+    OpenRooms,
+    /// One of them ([`super::open_rooms::key_of`] its id): its card.
+    OpenRoom(u32),
     /// Ride → Host a ride (rows from `crate::host`): the world …
     HostWorld,
     /// … the route or free ride …
@@ -483,6 +489,9 @@ impl Page {
             Self::AntDriver => "ANT stick driver",
             Self::AntAccess => "ANT stick access",
             Self::Join => "Join a ride",
+            Self::OpenRooms => "Open rooms",
+            // The room's name: from the app.
+            Self::OpenRoom(_) => "Room",
             Self::HostWorld => "Host a ride: world",
             Self::HostRoute => "Host a ride: route",
             Self::HostTime => "Host a ride: date and time",
@@ -701,6 +710,7 @@ impl Page {
             Self::AntDriver | Self::AntAccess => Some(Self::Ant),
             Self::HeartRateScan => Some(Self::HeartRate),
             Self::HeartRateSensor(_) => Some(Self::HeartRateScan),
+            Self::OpenRoom(_) => Some(Self::OpenRooms),
             Self::HostRoute => Some(Self::HostWorld),
             Self::HostTime => Some(Self::HostRoute),
             Self::HostWeather => Some(Self::HostTime),
@@ -925,6 +935,8 @@ impl Page {
             Self::HeartRateSensor(_) => &[super::heart_rate::SENSOR_NOTE],
             Self::AntDriver => &[super::devices::ANT_DRIVER_NOTE],
             Self::AntAccess => &[super::devices::ANT_ACCESS_NOTE],
+            // Their text is the server's (`menu::open_rooms`).
+            Self::OpenRooms | Self::OpenRoom(_) => &[],
             Self::Join => &[
                 "Paste or type the link the host shares (ocw://HOST:PORT?cert=...). Your ride goes on until the shared one is ready.",
             ],
@@ -1885,7 +1897,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HeartRateScan
         | Page::HeartRateSensor(_) => Vec::new(),
         // From the join state (`menu::join`) and the host wizard (`host`).
+        // The open rooms (`menu::open_rooms`).
         Page::Join
+        | Page::OpenRooms
+        | Page::OpenRoom(_)
         | Page::HostWorld
         | Page::HostRoute
         | Page::HostTime

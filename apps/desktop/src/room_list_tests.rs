@@ -43,11 +43,11 @@ pub(crate) fn to_the_list(app: &mut App) {
     panic!("no list in the room: {:?}", page(app));
 }
 
-fn page(app: &App) -> Option<Page> {
+pub(crate) fn page(app: &App) -> Option<Page> {
     app.world().resource::<MenuState>().menu.page()
 }
 
-fn view(app: &App) -> MenuView {
+pub(crate) fn view(app: &App) -> MenuView {
     app.world().resource::<MenuView>().clone()
 }
 
@@ -60,13 +60,13 @@ fn camera(app: &App) -> (Option<View>, bool) {
     )
 }
 
-fn frames(app: &mut App, n: usize) {
+pub(crate) fn frames(app: &mut App, n: usize) {
     for _ in 0..n {
         app.update();
     }
 }
 
-fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
+pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(60) {
         app.update();
@@ -88,7 +88,7 @@ fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     );
 }
 
-fn riding(w: &World) -> bool {
+pub(crate) fn riding(w: &World) -> bool {
     !ocw_ui::room::in_room(w)
         && w.get_resource::<ClientState>()
             .is_some_and(|c| c.0.rider_id().is_some())
@@ -372,7 +372,7 @@ fn every_row_works_on_every_device() {
         let mut hand = Driver::new(&mut app, via);
         for (row, leads) in [
             ("Where to ride", Page::Sub(Sub::Worlds)),
-            ("Open rooms", Page::OpenRooms),
+            ("Open rooms", Page::Sub(Sub::OpenRooms)),
             ("Planned rides", Page::Planned),
             ("Trainer & sensors", Page::Sub(Sub::Devices)),
             ("More", Page::RoomMore),

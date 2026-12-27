@@ -42,6 +42,7 @@ use crate::model::{Material, Model, Node, Primitive, srgb};
 pub mod decor;
 #[cfg(test)]
 mod decor_tests;
+pub mod room_board;
 
 /// Inner face of the back wall (the hook wall).
 pub const BACK_WALL_Z: f32 = -3.2;

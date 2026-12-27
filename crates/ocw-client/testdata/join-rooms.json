@@ -1,0 +1,38 @@
+{
+  "webtransport": "https://203.0.113.7:47801",
+  "cert_hashes": ["abababababababababababababababababababababababababababababababab"],
+  "join": "ocw://203.0.113.7:47800?cert=abababababababababababababababababababababababababababababababab&route=Vaduz%20-%20Malbun",
+  "world": "grid/32n",
+  "world_grid_version": "v1",
+  "route": "Vaduz - Malbun",
+  "start": { "lat": 47.141, "lon": 9.521, "name": "Vaduz" },
+  "rooms": [
+    {
+      "id": "morning",
+      "title": "Morning spin",
+      "world": "grid/32n",
+      "start": { "lat": 47.9947, "lon": 7.8496, "name": "Freiburg" },
+      "state": "open",
+      "riders": 0,
+      "any_start": true
+    },
+    {
+      "id": "tuesday",
+      "title": "Tuesday ride",
+      "world": "grid/32n",
+      "start": { "lat": 47.141, "lon": 9.521, "name": "Vaduz" },
+      "state": "open",
+      "riders": 3,
+      "any_start": true
+    },
+    {
+      "id": "later",
+      "title": "Evening climb",
+      "world": "grid/32n",
+      "starts_at_unix_s": 1798394400,
+      "state": "loading",
+      "riders": 0,
+      "any_start": true
+    }
+  ]
+}
