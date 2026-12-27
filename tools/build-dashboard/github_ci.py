@@ -8,7 +8,9 @@ GitHub once and writes the main checkout's test-output/ci-status/
 counts too, and a restart of the dashboard asks no sooner. While GitHub
 cannot be asked (exit 2) the wait doubles, up to BACKOFF_MAX_S.
 
-The panel shows latest.json; a failing workflow is a red alert, and a watch
+The panel shows latest.json; a run whose jobs never got a runner is amber
+and no alert, green with a pass of scripts/ci-mac-local.sh (read from its
+record at once). A failing workflow is a red alert, and a watch
 that got no answer for SILENT_S an amber one. Every change in events.jsonl
 becomes one line in build-log/DAY/incidents.jsonl (kind `github-ci-failed` /
 `github-ci-passed`). That file is written anew every hour by the art
@@ -20,9 +22,13 @@ from __future__ import annotations
 import datetime
 import json
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
+import ci_status  # noqa: E402 – how "no runner" and our own Mac's result count
 
 POLL_S = 900
 BACKOFF_MAX_S = 4 * 3600
@@ -70,16 +76,22 @@ def scan(d: Path) -> dict:
     flows = []
     for w in st.get("workflows") or []:
         latest, newer, since = w.get("latest") or {}, w.get("newer") or {}, w.get("since") or {}
+        state, no_runner, mac = w.get("state"), w.get("no_runner") or [], None
+        if state == "no-runner":  # our own Mac may have run it since GitHub was asked
+            mac = ci_status.mac_local(d, latest.get("sha") or "", no_runner)
+            state = ci_status.effective({"state": state, "mac_local": mac})
+            if state == "fail":
+                since = latest
         flows.append({
-            "name": w.get("name"), "state": w.get("state"), "sha": (latest.get("sha") or "")[:10],
+            "name": w.get("name"), "state": state, "no_runner": no_runner, "mac_local": mac, "sha": (latest.get("sha") or "")[:10],
             "time": latest.get("time"), "url": latest.get("url"), "number": latest.get("number"),
             "newer": {"sha": (newer.get("sha") or "")[:10], "status": newer.get("status")} if newer else None,
             "since": since.get("time"), "since_sha": (since.get("sha") or "")[:10], "since_known": w.get("since_known", True),
-            "failed_runs": w.get("failed_runs", 0),
+            "failed_runs": w.get("failed_runs", 1 if mac == "fail" else 0),
             "jobs": [{"job": j.get("job"), "step": j.get("step"), "error": (j.get("lines") or [""])[0].strip()}
                      for j in w.get("jobs") or []]})
-    failing = any(w["state"] == "fail" for w in flows)
-    return {"level": "bad" if failing else "warn" if st.get("error") or not flows else "ok", "workflows": flows,
+    states = [w["state"] for w in flows]
+    return {"level": "bad" if "fail" in states else "warn" if st.get("error") or not flows or "no-runner" in states else "ok", "workflows": flows,
             "error": st.get("error"), "checked_at": st.get("checked_at"), "answered_at": st.get("answered_at")}
 
 
@@ -90,7 +102,8 @@ def alerts(st: dict | None, now: float) -> list:
             j = (w["jobs"] or [{}])[0]
             out.append({"level": "bad", "kind": "github-ci", "text": "GitHub %s of main fails since %s (%d run%s)%s%s" % (
                 w["name"], (w["since"] or "?")[:16].replace("T", " "), w["failed_runs"], "" if w["failed_runs"] == 1 else "s",
-                ": job " + str(j["job"]) if j.get("job") else "", " – " + j["error"] if j.get("error") else "")})
+                ": job " + str(j["job"]) if j.get("job") else "", " – " + j["error"] if j.get("error") else "")
+                + (" – failed on our own Mac" if w.get("mac_local") == "fail" else "")})
     t = _seconds((st or {}).get("answered_at"))
     if st and (now - t > SILENT_S if t else st.get("error")):
         out.append({"level": "warn", "kind": "github-ci", "text": "GitHub's CI result is unknown%s: %s" % (
@@ -149,7 +162,7 @@ class GithubCi:
         if due:
             self.tried = now
             code = self.run(self.repo)
-            self.wait = POLL_S if code in (0, 1) else min(self.wait * 2, BACKOFF_MAX_S)
+            self.wait = POLL_S if code in (0, 1, 4) else min(self.wait * 2, BACKOFF_MAX_S)
         self.refresh()
         if self.log_root is not None:
             write_incidents(self.dir, Path(self.log_root), now)
@@ -191,9 +204,13 @@ def add_status(status: dict, ci: GithubCi | None) -> dict:
 def text(st: dict | None) -> list:
     if not st:
         return []
-    out = ["GitHub CI of main: %s" % {"ok": "passed", "bad": "FAILED"}.get(st["level"], "unknown")]
+    lost = any(w["state"] == "no-runner" for w in st["workflows"])
+    out = ["GitHub CI of main: %s" % {"ok": "passed", "bad": "FAILED"}.get(st["level"], "no runner" if lost else "unknown")]
     for w in st["workflows"]:
         out.append("  %s: %s %s %s" % (w["name"], w["state"], w["sha"], w["time"] or ""))
+        if w.get("no_runner"):
+            out.append("    no runner: %s%s" % (", ".join(w["no_runner"]), "; %s on our own Mac" % {
+                "pass": "passed", "fail": "failed"}[w["mac_local"]] if w.get("mac_local") else ""))
         if w["state"] == "fail":
             out.append("    since %s (%s), %d runs" % (w["since"], w["since_sha"], w["failed_runs"]))
             out += ["    job %s: %s" % (j["job"], j["error"] or j["step"]) for j in w["jobs"]]

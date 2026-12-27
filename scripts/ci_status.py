@@ -9,7 +9,15 @@ step with the first error lines of its log.
 
 Exit: 0 the latest finished run of every workflow passed, 1 one failed,
 2 GitHub could not be asked (offline, rate limit, no gh), 3 only with
---since-landing: the commit's runs have not finished (or not started).
+--since-landing: the commit's runs have not finished (or not started),
+4 "no runner": nothing failed, but jobs never got a machine at GitHub.
+
+"No runner": every job of a run that did not succeed was cancelled with no
+step, and GitHub's annotation says no runner took it (a job cancelled by a
+person or with steps run is not that). scripts/ci-mac-local.sh runs the macOS
+jobs on our own Mac and records it in test-output/checks/mac-local/SHA.json:
+with a pass there such a run counts as passed (exit 0), with a fail as failed
+(exit 1).
 
 State in the main checkout's test-output/ci-status/ ($OCW_CI_STATUS_DIR):
   latest.json    the last answer; after a failed question the answer before
@@ -18,7 +26,8 @@ State in the main checkout's test-output/ci-status/ ($OCW_CI_STATUS_DIR):
                  since, text}; event `failed` (pass -> fail), `new-cause`
                  (still failing, for another reason), `passed` (fail -> pass)
 
-A cancelled or skipped run is no result: the run before it counts.
+A cancelled or skipped run is no result: the run before it counts (unless it
+is "no runner").
 """
 
 from __future__ import annotations
@@ -42,6 +51,8 @@ LIMITS = (100, 1000)  # runs asked for; the second only when none of the first p
 LOG_LINES = 15
 LINE_CHARS = 240
 GH_TIMEOUT_S = 60
+NOT_ACQUIRED = "was not acquired by Runner"  # GitHub's annotation
+MAC_JOBS = ("macos-app", "build-check (macos-latest)")  # what ci-mac-local.sh runs
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ?")
@@ -124,11 +135,36 @@ def error_lines(log: str, n: int = LOG_LINES) -> list:
     return step[-n:] or ([last] if last else [])
 
 
-def failures(run_id: int) -> tuple:
+def run_jobs(run_id: int) -> list:
+    return gh_json(["api", "repos/{owner}/{repo}/actions/runs/%d/jobs?per_page=100" % run_id]).get("jobs") or []
+
+
+def never_got_runner(job: dict) -> bool:
+    """Cancelled before any step, and GitHub says no runner took it (a person
+    who cancels a waiting job leaves no step either, but not these words)."""
+    if job.get("conclusion") != "cancelled" or job.get("steps"):
+        return False
+    notes = gh_json(["api", "repos/{owner}/{repo}/check-runs/%d/annotations" % job["id"]])
+    return any(NOT_ACQUIRED in (a.get("message") or "") for a in notes)
+
+
+def no_runner_jobs(jobs: list) -> tuple:
+    """(the jobs that never got a runner, whether nothing else went wrong)."""
+    names, clean = [], True
+    for j in jobs:
+        if j.get("conclusion") in ("success", "skipped"):
+            continue
+        if never_got_runner(j):
+            names.append(j.get("name"))
+        else:
+            clean = False
+    return names, clean
+
+
+def failures(jobs: list) -> tuple:
     """(the failing jobs of a run, whether every log could be read)."""
-    data = gh_json(["api", "repos/{owner}/{repo}/actions/runs/%d/jobs?per_page=100" % run_id])
     out, whole = [], True
-    for j in data.get("jobs") or []:
+    for j in jobs:
         if j.get("conclusion") not in FAILED:
             continue
         steps = [s.get("name") for s in j.get("steps") or [] if s.get("conclusion") in FAILED]
@@ -139,6 +175,36 @@ def failures(run_id: int) -> tuple:
             job["log_error"], whole = str(e), False
         out.append(job)
     return out, whole
+
+
+# ----------------------------------------------------------- our own Mac
+
+
+def mac_local_dir(d: Path) -> Path:
+    return d.parent / "checks" / "mac-local"
+
+
+def mac_local(d: Path, sha: str, jobs: list):
+    """"pass" / "fail" of scripts/ci-mac-local.sh for this commit, or None:
+    not run, or a job without a runner is one it does not run."""
+    if not jobs or not set(jobs) <= set(MAC_JOBS):
+        return None
+    try:
+        r = json.loads((mac_local_dir(d) / (sha + ".json")).read_text()).get("result")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return r if r in ("pass", "fail") else None
+
+
+def effective(w: dict):
+    """The state with our own Mac's result counted."""
+    if w.get("state") == "no-runner":
+        return {"pass": "pass", "fail": "fail"}.get(w.get("mac_local"), "no-runner")
+    return w.get("state")
+
+
+def exit_of(states: list) -> int:
+    return 1 if "fail" in states else 4 if "no-runner" in states else 0
 
 
 # ---------------------------------------------------------------- the runs
@@ -160,6 +226,32 @@ def result(run: dict):
     return True if run.get("conclusion") == "success" else False if run.get("conclusion") in FAILED else None
 
 
+def examine(run: dict, cache: dict, old: dict) -> tuple:
+    """(True passed | False failed | "no-runner" | None: no result, the jobs
+    without a runner, the run's jobs if they were asked for)."""
+    res = result(run)
+    if res or run.get("status") != "completed" or run.get("conclusion") not in (*FAILED, "cancelled"):
+        return res, [], None
+    key = "%s:%s" % (run["databaseId"], run["updatedAt"])
+    if key in old:
+        cache[key] = old[key]
+    else:
+        try:
+            jobs = run_jobs(run["databaseId"])
+        except AskError:
+            if res is None:  # a cancelled run stays no result
+                return res, [], None
+            raise
+        try:
+            names, clean = no_runner_jobs(jobs)
+        except AskError:  # asked again next time
+            return res, [], jobs
+        cache[key] = ["no-runner" if names and clean else "", names]
+        return ("no-runner" if cache[key][0] else res), names, jobs
+    kind, names = cache[key]
+    return ("no-runner" if kind else res), names, None
+
+
 def brief(run: dict) -> dict:
     return {"run": run["databaseId"], "number": run["number"], "sha": run["headSha"],
             "time": local(run["createdAt"]), "finished": local(run["updatedAt"]) if run["status"] == "completed" else None,
@@ -168,55 +260,93 @@ def brief(run: dict) -> dict:
 
 
 def ask_workflow(file: str, name: str, old: dict | None) -> dict:
-    """One workflow's state; `old` (the last answer) spares the logs of a run
-    that was read already."""
+    """One workflow's state; `old` (the last answer) spares the jobs and logs
+    of runs that were read already."""
     runs, limit = [], 0
     for limit in LIMITS:
         runs = gh_json(["run", "list", "--workflow", file, "--branch", "main", "--limit", str(limit), "--json", FIELDS])
         if len(runs) < limit or any(result(r) for r in runs):
             break
     runs.sort(key=lambda r: r["number"], reverse=True)
-    done = [r for r in runs if result(r) is not None]
-    w = {"file": file, "name": name, "state": "none", "latest": None, "newer": None}
-    newest = done[0]["number"] if done else -1
+    prev = old or {}
+    cache, known = {}, prev.get("kinds") or {}
+    w = {"file": file, "name": name, "state": "none", "latest": None, "newer": None, "kinds": cache}
+    at, res, names, jobs = None, None, [], None
+    for i, r in enumerate(runs):
+        res, names, jobs = examine(r, cache, known)
+        if res is not None:
+            at = i
+            break
+    newest = runs[at]["number"] if at is not None else -1
     newer = [r for r in runs if r["number"] > newest and r["status"] != "completed"]
     if newer:
         w["newer"] = brief(newer[0])
-    if not done:
+    if at is None:
         return w
-    w["latest"] = brief(done[0])
-    if result(done[0]):
+    latest = runs[at]
+    w["latest"] = brief(latest)
+    w["no_runner"] = names
+    if res is True:
         w["state"] = "pass"
         return w
+    if res == "no-runner":
+        w["state"] = "no-runner"
+        return w
     w["state"] = "fail"
-    streak = []
-    for r in done:
-        if result(r):
+    streak, ended = [latest], False
+    for r in runs[at + 1:]:
+        try:
+            older = examine(r, cache, known)[0]
+        except AskError:
+            older = result(r)
+        if older is None:
+            continue
+        if older is not False:
+            ended = True
             break
         streak.append(r)
     w["since"] = brief(streak[-1])
     w["failed_runs"] = len(streak)
     # No passing run seen: it may fail for longer than the list reaches.
-    w["since_known"] = len(streak) < len(done) or len(runs) < limit
-    prev = old or {}
+    w["since_known"] = ended or len(runs) < limit
     if prev.get("logs_read") and (prev.get("latest") or {}).get("run") == w["latest"]["run"] \
             and prev["latest"].get("finished") == w["latest"]["finished"]:
         w["jobs"], w["logs_read"] = prev["jobs"], True
     else:
-        w["jobs"], w["logs_read"] = failures(done[0]["databaseId"])
+        w["jobs"], w["logs_read"] = failures(jobs if jobs is not None else run_jobs(latest["databaseId"]))
+    return w
+
+
+def with_mac(d: Path, w: dict, old: dict) -> dict:
+    """What our own Mac says about a "no runner" run, read anew every time."""
+    if w["state"] == "no-runner":
+        w["mac_local"] = mac_local(d, w["latest"]["sha"], w["no_runner"])
+        if effective(w) == "fail":
+            w.update(since=w["latest"], failed_runs=1, since_known=True, jobs=[])
+        elif effective(w) == "no-runner" and (effective(old) == "fail" or old.get("was_failing")):
+            # A failure not yet seen to pass: the pass still is an event later.
+            w["was_failing"] = old.get("was_failing") or old.get("since")
     return w
 
 
 def headline(w: dict) -> str:
     """The failing jobs with their first error line, in one line."""
+    if w.get("state") == "no-runner":
+        return "%s; %s on our own Mac" % (runner_words(w), "failed" if w.get("mac_local") == "fail" else "passed")
     return "; ".join("job %s%s%s" % (j["job"], ', step "%s"' % j["step"] if j["step"] else "",
                                      ": " + j["lines"][0].strip() if j["lines"] else "")
                      for j in w.get("jobs") or []) or "GitHub names no failing job"
 
 
+def runner_words(w: dict) -> str:
+    return "%s never got a machine at GitHub" % ", ".join(w.get("no_runner") or [])
+
+
 def same_cause(a: dict, b: dict) -> bool:
     """The same jobs, steps and first error lines (numbers aside); a log that
     could not be read never makes a new cause."""
+    if (a.get("state") == "no-runner") != (b.get("state") == "no-runner"):
+        return False
     ja, jb = [{(j["job"], j["step"]): re.sub(r"\d+", "#", j["lines"][0].strip()) if j["lines"] else None
                for j in w.get("jobs") or []} for w in (a, b)]
     return ja.keys() == jb.keys() and all(None in (ja[k], jb[k]) or ja[k] == jb[k] for k in ja)
@@ -227,17 +357,17 @@ def changes(old: dict, new: dict, now: float) -> list:
     out = []
     for f, w in new.items():
         p = old.get(f) or {}
-        was, state = p.get("state"), w["state"]
+        was, state = effective(p), effective(w)
         if state == "fail":
             kind = "failed" if was != "fail" else None if same_cause(p, w) else "new-cause"
         else:
-            kind = "passed" if state == "pass" and was == "fail" else None
+            kind = "passed" if state == "pass" and (was == "fail" or p.get("was_failing")) else None
         if not kind:
             continue
         sha = w["latest"]["sha"][:10]
         if kind == "passed":
             text = "GitHub %s of main passes again at %s (failed since %s)" % (
-                w["name"], sha, short_time((p.get("since") or {}).get("time")))
+                w["name"], sha, short_time((p.get("was_failing") or p.get("since") or {}).get("time")))
         else:
             text = "GitHub %s of main %s at %s: %s" % (
                 w["name"], "fails" if kind == "failed" else "fails for another reason", sha, headline(w))
@@ -291,7 +421,7 @@ def check(d: Path, root: Path = ROOT) -> dict:
             new = []
             for file, name in workflow_files(root):
                 try:
-                    new.append(ask_workflow(file, name, old.get(file)))
+                    new.append(with_mac(d, ask_workflow(file, name, old.get(file)), old.get(file) or {}))
                 except NotFound:  # a workflow GitHub does not have yet
                     new.append({"file": file, "name": name, "state": "unknown", "latest": None, "newer": None})
             if all(w["state"] == "unknown" for w in new):
@@ -304,7 +434,7 @@ def check(d: Path, root: Path = ROOT) -> dict:
         with open(d / "events.jsonl", "a") as f:
             f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in ev)
         st.update(checked_at=iso(now), answered_at=iso(now), error=None, workflows=new,
-                  exit=1 if any(w["state"] == "fail" for w in new) else 0)
+                  exit=exit_of([effective(w) for w in new]))
         save(d, st)
         return dict(st, changes=ev)
 
@@ -318,13 +448,21 @@ def check_landing(d: Path, sha: str, root: Path = ROOT) -> dict:
     with locked(d):
         try:
             runs = gh_json(["run", "list", "--commit", full, "--branch", "main", "--limit", "50", "--json", FIELDS])
+            res = []
             for run in sorted(runs, key=lambda x: (x["workflowName"], x["number"])):
                 b = dict(brief(run), name=run["workflowName"])
-                if result(run) is False:
-                    b["jobs"], _ = failures(run["databaseId"])
+                verdict, names, jobs = examine(run, {}, {})
+                if verdict is False:
+                    b["jobs"], _ = failures(jobs if jobs is not None else run_jobs(run["databaseId"]))
+                    b["no_runner"] = names
+                    res.append("fail")
+                elif verdict == "no-runner":
+                    b.update(state="no-runner", no_runner=names, mac_local=mac_local(d, full, names))
+                    res.append(effective(b))
+                else:
+                    res.append("pass" if verdict else None)
                 out["runs"].append(b)
-            res = [result(x) for x in runs]
-            out["exit"] = 1 if False in res else 3 if not res or None in res else 0
+            out["exit"] = 1 if "fail" in res else 3 if not res or None in res else exit_of(res)
         except AskError as e:
             out.update(exit=2, error=str(e))
         save(d, dict(load(d), landing=out))
@@ -342,6 +480,16 @@ def job_lines(jobs: list) -> list:
     return out
 
 
+def no_runner_text(name: str, number, sha: str, w: dict) -> list:
+    mac = w.get("mac_local")
+    out = ["%s: NO RUNNER - run %s of %s: %s; everything else passed%s" % (
+        name, number, sha[:10], runner_words(w), "; %s on our own Mac" % {"pass": "passed", "fail": "failed"}[mac]
+        if mac else "")]
+    if not mac and set(w.get("no_runner") or []) <= set(MAC_JOBS):
+        out.append("  check it on our own Mac: scripts/ci-mac-local.sh %s" % sha[:10])
+    return out
+
+
 def text(st: dict) -> list:
     out = []
     if st.get("error"):
@@ -354,6 +502,8 @@ def text(st: dict) -> list:
             out.append("%s (%s): GitHub does not know this workflow yet" % (w["name"], w["file"]))
         elif not r:
             out.append("%s: no finished run on main yet" % w["name"])
+        elif w["state"] == "no-runner":
+            out += no_runner_text(w["name"], r["number"], r["sha"], w)
         else:
             out.append("%s: %s – run %s of %s, %s" % (w["name"], "passed" if w["state"] == "pass" else "FAILED",
                                                       r["number"], r["sha"][:10], short_time(r["time"])))
@@ -366,6 +516,8 @@ def text(st: dict) -> list:
             out.append("  a newer run is %s: run %s of %s, %s" % (
                 "running" if n["status"] == "in_progress" else "waiting", n["number"], n["sha"][:10], short_time(n["time"])))
         if w["state"] == "fail":
+            if w.get("no_runner"):
+                out.append("  also: " + runner_words(w))
             out += job_lines(w["jobs"]) + ["  " + str(r["url"])]
     return out
 
@@ -377,8 +529,11 @@ def landing_text(la: dict) -> list:
     if not la["runs"]:
         return ["%s: not finished yet – no run of this commit "
                 "(GitHub runs only the last commit of a push; give that one)" % sha]
-    out = [{0: "%s: passed", 1: "%s: FAILED", 3: "%s: not finished yet"}[la["exit"]] % sha]
+    out = [{0: "%s: passed", 1: "%s: FAILED", 3: "%s: not finished yet", 4: "%s: NO RUNNER"}[la["exit"]] % sha]
     for r in la["runs"]:
+        if r.get("state") == "no-runner":
+            out += no_runner_text(r["name"], r["number"], la["sha"], r) + ["  " + str(r["url"])]
+            continue
         out.append("%s: %s (run %s)" % (r["name"], r["conclusion"] or r["status"].replace("_", " "), r["number"]))
         if r.get("jobs") is not None:
             out += job_lines(r["jobs"]) + ["  " + str(r["url"])]
@@ -390,7 +545,7 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="print the answer as JSON")
     ap.add_argument("--quiet", action="store_true", help="print nothing, only the exit code")
-    ap.add_argument("--since-landing", metavar="SHA", help="only the runs of this commit; exit 3 while they are not finished")
+    ap.add_argument("--since-landing", metavar="SHA", help="only the runs of this commit; exit 3 while they are not finished, 4 jobs never got a runner")
     a = ap.parse_args(argv)
     d = state_dir()
     st = check_landing(d, a.since_landing) if a.since_landing else check(d)
