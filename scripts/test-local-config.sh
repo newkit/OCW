@@ -36,6 +36,9 @@ master = 60
 
 [display]
 units = "metric"
+
+[net]
+public_server = "off"
 EOF
 cat > "$c/riders.toml" <<'EOF'
 active = "Ada Rider"
