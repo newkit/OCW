@@ -132,7 +132,7 @@ fn atlas_image(size: u32, rgba: Vec<u8>) -> Image {
     atlas_image_wh(size, size, rgba)
 }
 
-fn atlas_image_wh(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+pub(crate) fn atlas_image_wh(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     let mut img = Image::new(
         Extent3d {
             width,

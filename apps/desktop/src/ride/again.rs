@@ -6,8 +6,8 @@
 //! weather.
 //!
 //! What is kept are console lines, but only those of a ride are run
-//! ([`LastRide::is_valid`]): `ride.switch …`, `room.join ID LAT LON` (a room
-//! of the public server at a place), `join public`, `join LINK`.
+//! ([`LastRide::is_valid`]): `ride.switch …`, `room.join ID [LAT LON]` (a
+//! room of the public server, at a place), `join public`, `join LINK`.
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
@@ -110,6 +110,13 @@ pub struct LastRides {
     starts: Option<(String, String)>,
 }
 
+#[cfg(test)]
+impl LastRides {
+    pub(crate) fn last(&self) -> Option<&LastRide> {
+        self.last.as_ref()
+    }
+}
+
 /// How the shared ride now was joined, when it was the public server's
 /// (`room.join`, `join public`).
 #[derive(Resource, Debug, Clone, PartialEq)]
@@ -201,8 +208,10 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
         Some(rooms::JOIN_COMMAND) => {
             let pick = public::Pick {
                 room: words.get(1).cloned().unwrap_or_default(),
-                lat: num(2)?,
-                lon: num(3)?,
+                at: match words.len() {
+                    0..=2 => None,
+                    _ => Some((num(2)?, num(3)?)),
+                },
             };
             public::start_room(world, pick)
         }
@@ -237,7 +246,10 @@ fn shared(world: &World) -> Option<(String, String)> {
     let link = crate::reconnect::link(world)?;
     Some(match world.get_resource::<JoinedPublic>() {
         Some(JoinedPublic(Some(p))) => (
-            rooms::join_line(&p.room, p.lat, p.lon),
+            match p.at {
+                Some((lat, lon)) => rooms::join_line(&p.room, lat, lon),
+                None => rooms::join_there(&p.room),
+            },
             room_name(world, &p.room),
         ),
         Some(JoinedPublic(None)) => ("join public".into(), room_name(world, "")),
@@ -248,9 +260,13 @@ fn shared(world: &World) -> Option<(String, String)> {
     })
 }
 
-fn room_name(world: &World, id: &str) -> String {
+pub(super) fn room_name(world: &World, id: &str) -> String {
     if rooms::is_main(id) {
         return rooms::MAIN_NAME.into();
+    }
+    let known = world.get_resource::<ocw_ui::open_rooms::ServerRooms>();
+    if let Some(n) = known.and_then(|r| r.0.name(id)) {
+        return n.to_owned();
     }
     world
         .get_resource::<ocw_ui::world_list::StreamedWorldsMenu>()

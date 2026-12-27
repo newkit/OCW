@@ -39,6 +39,8 @@ mod reconnect;
 mod recording;
 mod ride_file;
 // World → Regions' downloader (spec 4.7.4 R-2).
+#[cfg(test)]
+mod open_rooms_tests;
 mod regions;
 mod restart;
 mod ride;

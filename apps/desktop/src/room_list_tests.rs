@@ -43,11 +43,11 @@ pub(crate) fn to_the_list(app: &mut App) {
     panic!("no list in the room: {:?}", page(app));
 }
 
-fn page(app: &App) -> Option<Page> {
+pub(crate) fn page(app: &App) -> Option<Page> {
     app.world().resource::<MenuState>().menu.page()
 }
 
-fn view(app: &App) -> MenuView {
+pub(crate) fn view(app: &App) -> MenuView {
     app.world().resource::<MenuView>().clone()
 }
 
@@ -60,13 +60,13 @@ fn camera(app: &App) -> (Option<View>, bool) {
     )
 }
 
-fn frames(app: &mut App, n: usize) {
+pub(crate) fn frames(app: &mut App, n: usize) {
     for _ in 0..n {
         app.update();
     }
 }
 
-fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
+pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(60) {
         app.update();
@@ -88,7 +88,7 @@ fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     );
 }
 
-fn riding(w: &World) -> bool {
+pub(crate) fn riding(w: &World) -> bool {
     !ocw_ui::room::in_room(w)
         && w.get_resource::<ClientState>()
             .is_some_and(|c| c.0.rider_id().is_some())
@@ -372,7 +372,7 @@ fn every_row_works_on_every_device() {
         let mut hand = Driver::new(&mut app, via);
         for (row, leads) in [
             ("Where to ride", Page::Sub(Sub::Worlds)),
-            ("Open rooms", Page::OpenRooms),
+            ("Open rooms", Page::Sub(Sub::OpenRooms)),
             ("Planned rides", Page::Planned),
             ("Trainer & sensors", Page::Sub(Sub::Devices)),
             ("More", Page::RoomMore),
@@ -658,7 +658,10 @@ fn a_cancelled_ride_again_leaves_no_workout() {
         let (loads, go) = crate::there_and_back_tests::slow(&mut app);
         to_the_list(&mut app);
         run(&mut app, &["ride.again"]);
-        assert_eq!(loads.started.load(Ordering::SeqCst), 1);
+        // (The load starts on its own thread.)
+        until(&mut app, "the load", |_| {
+            loads.started.load(Ordering::SeqCst) == 1
+        });
         if cancelled {
             run(&mut app, &["ride.cancel"]);
         }
@@ -668,6 +671,10 @@ fn a_cancelled_ride_again_leaves_no_workout() {
                 w.resource::<MenuState>().menu.page() == Some(Page::NotStarted)
             });
         }
+        // The first load has taken the error: the next one is not sent it.
+        until(&mut app, "the load's end", |w| {
+            w.resource::<crate::ride::progress::Gate>().running() == 0
+        });
         frames(&mut app, 5);
         no_ride(&app);
         go.send(Ok(())).unwrap();

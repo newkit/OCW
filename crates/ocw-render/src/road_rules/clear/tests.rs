@@ -203,15 +203,19 @@ fn a_gate_on_its_way_opens_the_fence_and_is_not_in_the_way() {
 #[test]
 fn terrain_standing_on_the_road_is_found() {
     let s = Shape::default();
-    let mut pkg = world(&s);
+    let pkg = world(&s);
     let at = street(&s, 40.0, 0.0);
     let n = pkg.samples as usize;
     let (i, k) = (
         (at[0] / 5.0).round() as usize,
         (at[1] / 5.0).round() as usize,
     );
-    pkg.tiles.get_mut(&KEY).expect("the tile").heights[k * n + i] += 1.5;
-    assert_eq!(found(&pkg), BTreeMap::from([(TERRAIN, 1)]));
+    // Ground a few centimetres up covers the road as well as a heap does.
+    for up in [0.16, 1.5] {
+        let mut pkg = pkg.clone();
+        pkg.tiles.get_mut(&KEY).expect("the tile").heights[k * n + i] += up;
+        assert_eq!(found(&pkg), BTreeMap::from([(TERRAIN, 1)]), "{up}");
+    }
 }
 
 #[test]
@@ -449,4 +453,197 @@ fn a_tree_and_a_post_inside_a_tunnel_are_found() {
     let wall = g.edges[edges[0] as usize].width_m / 2.0 + 1.0;
     assert!(at(0.0, 0.0) && at(wall - 0.1, 0.0) && at(0.0, -3.0));
     assert!(!at(0.0, 5.5) && !at(wall + 0.5, 0.0) && !at(0.0, -13.0));
+}
+
+/// What lies on the road under a roof is settled; what is higher is cut out
+/// of the ground when drawn, in a box as in a tube, or is the hill over the
+/// roof. An open road is settled at any height.
+#[test]
+fn the_ground_is_settled_on_a_tunnels_floor_but_not_over_it() {
+    use ocw_world::tunnels::SectionKind;
+    let settled = |kind: SectionKind, up: f64| {
+        let shape = Shape {
+            tunnel: Some(kind),
+            ..Shape::default()
+        };
+        let mut pkg = world(&shape);
+        let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
+        tile.heights.fill((LOWER_Y + up) as f32);
+        let [x, z] = street(&shape, 0.0, 0.0).map(f64::from);
+        let buried = crate::road_rules::drawn::buried(&pkg, 0.05, true)
+            .iter()
+            .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5);
+        // What is left where it is does not lie on the road as drawn.
+        let on_road = |f: &RuleFinding| f.key == TERRAIN && (f.at[0] - x).hypot(f.at[2] - z) < 2.0;
+        let lies = measure_clear(&pkg, None).findings.iter().any(on_road);
+        assert!(buried || !lies, "{kind:?} {up}");
+        buried
+    };
+    for up in [0.1, 0.6, 6.0] {
+        assert!(settled(SectionKind::Open, up));
+        for kind in [SectionKind::Box, SectionKind::Bored] {
+            assert_eq!(settled(kind, up), up < 0.5, "{kind:?} {up}");
+        }
+    }
+}
+
+/// In front of a portal the ground over the road is cut away between the
+/// walls there: it is not dug down to the road, or the tube behind the
+/// portal comes out of the hill.
+#[test]
+fn the_ground_cut_away_before_a_portal_is_not_settled() {
+    use ocw_world::tunnels::SectionKind;
+    let buried = |tunnel: Option<SectionKind>| {
+        let shape = Shape {
+            tunnel,
+            ..Shape::default()
+        };
+        let mut pkg = world(&shape);
+        let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
+        tile.heights.fill((LOWER_Y + 2.0) as f32);
+        // The tunnel begins 8 m before the crossing.
+        let [x, z] = street(&shape, -11.0, 0.0).map(f64::from);
+        crate::road_rules::drawn::buried(&pkg, 0.05, true)
+            .iter()
+            .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5)
+    };
+    assert!(buried(None));
+    assert!(!buried(Some(SectionKind::Bored)) && !buried(Some(SectionKind::Box)));
+}
+
+/// Nothing of a tunnel's road counts as open where the tunnel bends: the
+/// hill over its outer side was dug down to the road (Andorra, 2026-12-26:
+/// 450 m deep, way 124673943 at -5750, 1890).
+#[test]
+fn a_bend_inside_a_tunnel_is_under_its_roof() {
+    use ocw_world::passages::fixture::UNDER;
+    use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
+    for kind in [
+        SectionKind::Bored,
+        SectionKind::Box,
+        SectionKind::Gallery { hill_right: true },
+    ] {
+        let mut pkg = world(&Shape::default());
+        let mut g = pkg.graph.as_deref().expect("roads").clone();
+        let e = &mut g.edges[UNDER];
+        let (a, b) = (e.points[0], *e.points.last().expect("points"));
+        let d = [b[0] - a[0], b[1] - a[1]];
+        // A bend of about 50 degrees in the middle.
+        let mid = [
+            (a[0] + b[0]) / 2.0 - d[1] * 0.25,
+            (a[1] + b[1]) / 2.0 + d[0] * 0.25,
+        ];
+        e.points = vec![a, mid, b];
+        let section = Section {
+            from: 0.0,
+            to: 100.0,
+            kind,
+        };
+        pkg.look.tunnels = Some(TunnelSections {
+            edges: [(e.id.0, vec![section])].into(),
+        });
+        pkg.graph = Some(std::sync::Arc::new(g));
+        let near = |p: [f64; 3]| (p[0] - mid[0]).hypot(p[2] - mid[1]) < 3.0;
+        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+            near(p) && (p[1] - LOWER_Y).abs() < 0.5
+        });
+        assert!(l.len() > 50);
+        assert!(l.iter().all(|(_, roof)| *roof == Some(kind)), "{kind:?}");
+    }
+}
+
+/// The road before a tube's portal is open road, also where the tunnel goes
+/// on in the open there as an edge of its own (Andorra, 2026-12-26: way
+/// 124674263, 12 m² of ground on it).
+#[test]
+fn the_road_before_a_portal_is_open_up_to_it() {
+    use ocw_world::passages::fixture::BEFORE;
+    use ocw_world::tunnels::SectionKind;
+    let shape = Shape {
+        tunnel: Some(SectionKind::Bored),
+        ..Shape::default()
+    };
+    // The tunnel begins 8 m before the crossing.
+    let roofs = |also_before: bool, along: f64| {
+        let mut pkg = world(&shape);
+        if also_before {
+            let mut g = pkg.graph.as_deref().expect("roads").clone();
+            g.edges[BEFORE].tunnel = true;
+            pkg.graph = Some(std::sync::Arc::new(g));
+        }
+        let [x, z] = street(&shape, along, 0.0).map(f64::from);
+        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+            (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5
+        });
+        l.iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    let bored = Some(SectionKind::Bored);
+    let before = roofs(false, -9.0);
+    assert!(!before.is_empty() && before.iter().all(|r| r.is_none()));
+    assert!(roofs(false, -6.0).iter().all(|r| *r == bored));
+    // A tube through both: no gap at their joint.
+    let joint = roofs(true, -8.0);
+    assert!(!joint.is_empty() && joint.iter().all(|r| *r == bored));
+}
+
+/// Tenerife's build ran out of its memory on two things here (2026-12-26):
+/// one set of junctions for all tiles keeps 8 GB, and every point near a
+/// tunnel was taken to know the ground under the roads, 53 million.
+#[test]
+fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
+    use crate::road_rules::drawn;
+    use std::collections::BTreeSet;
+    let mut pkg = world(&Shape::default());
+    let tile = pkg.tiles[&KEY].clone();
+    for (dx, dz) in [(1, 0), (0, 1)] {
+        let key = TileKey {
+            x: KEY.x + dx,
+            z: KEY.z + dz,
+        };
+        let mut t = tile.clone();
+        t.roads.clear();
+        pkg.tiles.insert(key, t);
+    }
+    let sets = std::sync::Mutex::new(BTreeSet::new());
+    let swept = |batch: usize| {
+        sets.lock().expect("sets").clear();
+        let l = drawn::swept_by(&pkg, batch, &|key, pj| {
+            assert!(pj.is_some());
+            sets.lock().expect("sets").insert((key.x, key.z));
+            Box::new(|_, _| true)
+        });
+        assert_eq!(sets.lock().expect("sets").len(), 3);
+        l
+    };
+    let whole = swept(usize::MAX);
+    assert!(whole.len() > 1000 && swept(1) == whole && swept(2) == whole);
+
+    // The checks' sweep, with ground on the lower road to find.
+    for t in pkg.tiles.values_mut() {
+        t.heights.fill((LOWER_Y + 1.0) as f32);
+    }
+    let found = |batch: usize| {
+        let detect: &super::super::Detect<'_> = &|c, pj, out| clear(&pkg, c, pj, None, out);
+        let r = super::super::measure_by(&pkg, None, batch, detect);
+        assert_eq!(r.tiles, 3);
+        assert!(r.findings.iter().any(|f| f.key == TERRAIN));
+        format!("{:?}", r.findings)
+    };
+    assert_eq!(found(1), found(usize::MAX));
+
+    let sp = pkg.spacing_m();
+    let triangles = |l: &[[f64; 3]]| -> BTreeSet<(i64, i64, bool)> {
+        let at = |p: &[f64; 3]| {
+            let (x, z) = (p[0] / sp, p[2] / sp);
+            let half = x - x.floor() + z - z.floor() > 1.0;
+            (x.floor() as i64, z.floor() as i64, half)
+        };
+        l.iter().map(at).collect()
+    };
+    let (all, few) = (
+        drawn::points(&pkg, &|_| true),
+        drawn::touched(&pkg, &|_| true),
+    );
+    assert_eq!(triangles(&all), triangles(&few));
+    assert!(few.len() * 20 < all.len(), "{} of {}", few.len(), all.len());
 }
