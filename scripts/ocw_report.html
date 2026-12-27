@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>OCW • Diagnostic recording</title>
+<style>
+:root{color-scheme:dark;--paper:#10151d;--panel:#19212d;--rule:#303c4b;--muted:#a6b4c6;--ink:#f4f7fc;--client:#64ebcd;--server:#ffb56b}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px clamp(14px,3vw,48px) 48px;max-width:1550px;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,.flex,.spread,.transport,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.spread{justify-content:space-between}
+header{margin-bottom:20px}
+h1,h2,p{margin:0}
+h1{font-size:21px;letter-spacing:-.03em}
+h2{font-size:15px;letter-spacing:-.01em}
+.logo{color:#10201e;background:var(--client);padding:4px 9px;border-radius:6px;letter-spacing:-.065em;font-weight:900;font-size:17px;font-style:italic}
+small,.sub,footer{font-size:12px;color:var(--muted)}
+button,input,select{font:inherit;color:inherit;accent-color:var(--client)}
+button,select,input[type=search]{border:1px solid #435168;border-radius:7px;background:#222e3d;padding:6px 10px;cursor:pointer}
+input[type=search]{cursor:text;max-width:100%}
+button:hover,select:hover{border-color:var(--client)}
+:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--client);outline-offset:3px}
+#status{border:1px solid var(--rule);padding:5px 11px;border-radius:20px;font-size:12px}
+#notice{color:var(--server);margin:10px 0}
+#notice:empty{display:none}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.panel,.card{border:1px solid var(--rule);background:var(--panel);border-radius:12px;padding:16px;min-width:0}
+.card{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:4px;padding:14px 16px}
+.card strong{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.035em;font-weight:600}
+.panel,.pair{margin-top:14px}
+.legend{font-size:12px}
+.desktop{color:var(--client)}
+.server{color:var(--server)}
+.chart{margin-top:16px;position:relative}
+canvas{width:100%;height:166px;display:block;cursor:crosshair;touch-action:none}
+.transport{border-top:1px solid var(--rule);padding-top:12px;margin-top:8px;gap:8px}
+input[type=range]{flex:1;min-width:75px}
+#play{min-width:68px}
+#time{font:13px ui-monospace,monospace}
+.pair{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(355px,1fr);gap:14px;align-items:start}
+.pair .panel{margin:0}
+#preview{position:sticky;top:10px}
+#full{color:var(--client);font-size:12px;text-underline-offset:3px}
+#view{display:grid;place-items:center;aspect-ratio:16/9;background:#080d12;border-radius:6px;overflow:hidden;margin:12px 0}
+img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+[hidden]{display:none!important}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:9px}
+th,td{text-align:right;font-weight:normal;padding:5px 0;border-bottom:1px solid var(--rule)}
+th:first-child,td:first-child{text-align:left;color:var(--muted)}
+td{font-family:ui-monospace,monospace}
+tr:last-child td{border:0}
+#lines{font:12px/1.7 ui-monospace,monospace;overflow:auto;max-height:300px;padding:6px 0 0;margin-top:8px;overflow-wrap:anywhere;white-space:pre-wrap}
+#lines div{padding:2px 6px}
+#lines div:nth-child(even){background:#141c26}
+#lines span{cursor:pointer}
+footer{padding-top:16px}
+@media(max-width:850px){.pair{grid-template-columns:1fr}#preview{position:static}.grid{grid-template-columns:1fr 1fr}.panel{padding:12px}}
+@media(max-width:520px){header{gap:6px}.card{padding:9px}.card small{font-size:11px}.transport{gap:5px}#time{width:100%;text-align:right}.legend{gap:7px}select{max-width:100%}}
+</style>
+<header>
+ <div class="flex"><span class="logo">OCW</span><h1>Diagnostic recording</h1></div>
+ <div class="flex"><span class="sub" id="simulation"></span><span class="sub" id="stamp"></span><span id="status"></span></div>
+</header>
+<div id="notice" role="status"></div>
+<div class="grid" id="highlights"></div>
+<section class="panel">
+ <div class="spread">
+  <div class="flex"><h2>Timeline</h2><select id="metric" aria-label="Chart metric"></select></div>
+  <div class="legend"><span class="desktop">● Desktop</span><span class="server">● Server</span><small>One-second peaks unless marked</small></div>
+ </div>
+ <div class="chart"><canvas id="chart" aria-label="Timeline chart. Use the time slider to inspect a second."></canvas></div>
+ <div class="transport">
+  <button id="play">Play</button>
+  <button id="prev" title="Previous image" aria-label="Previous image">‹</button>
+  <button id="next" title="Next image" aria-label="Next image">›</button>
+  <input id="seek" type="range" min="0" step="1" value="0" aria-label="Time in milliseconds">
+  <output id="time"></output>
+ </div>
+</section>
+<div class="pair" id="pair">
+ <section class="panel" id="preview">
+  <div class="spread">
+   <div class="flex"><h2 id="target">OCW render</h2><a id="full" target="_blank" rel="noopener" hidden>Full size</a></div>
+   <span class="sub" id="frame"></span>
+  </div>
+  <div id="view"><img id="image" alt="Captured OCW render" hidden><span class="sub" id="empty">No frame captured</span></div>
+  <p class="sub" id="gpu"></p>
+ </section>
+ <section class="panel">
+  <div class="spread"><span id="second"></span>
+   <select id="group" aria-label="Measurement group">
+    <option>Overview</option><option>Processes</option><option>Rendering</option><option>Server</option>
+    <option>Network</option><option>Controls</option><option>All measurements</option>
+   </select>
+  </div>
+  <table>
+   <thead><tr><th>Measurement</th><th class="desktop">Desktop</th><th class="server">Server</th></tr></thead>
+   <tbody id="metrics"></tbody>
+  </table>
+ </section>
+</div>
+<section class="panel" id="logpanel">
+ <div class="spread"><h2>Log and device events</h2>
+  <div class="flex"><select id="source" aria-label="Filter by process"><option value="">Both apps</option><option>desktop</option><option>server</option></select>
+  <input type="search" id="filter" placeholder="Find text" aria-label="Find text"></div>
+ </div>
+ <p class="sub">Last matching lines through the cursor. Select a timestamp to jump. The complete streams are in the recording folder. <span id="omitted"></span></p>
+ <div id="lines"></div>
+</section>
+<footer>CPU uses 100% per logical core. GPU time sums reported leaf passes and may arrive late. Allocations are estimates. A dash means no sample. Capture itself adds work.</footer>
+<script type="application/json" id="data"><!--OCW_DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const {summary:s,rows,images,logs,live,omitted}=JSON.parse($("data").textContent);
+if(omitted)$("omitted").textContent="Earlier lines outside this view: "+omitted+".";
+const num=(n,p=1)=>Number.isFinite(n)?Number(n.toFixed(p)).toLocaleString("en-US",{maximumFractionDigits:p}):"—";
+const axis=new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1});
+const time=ms=>(ms<0?"−":"")+(Math.floor(Math.abs(ms)/60000))+":"+((Math.abs(ms)%60000)/1000).toFixed(3).padStart(6,"0");
+const m=s.metrics, meta=s.info, end=s.elapsed_ms, start=Math.max(0,(rows[0]?.[0]||0)*1000);
+const groups=new Map(rows);
+const devices=["desktop","server"];
+if(!images.length){
+ $("preview").hidden=true;
+ $("pair").prepend($("logpanel"));
+}
+const notes=[];
+$("status").textContent=live?"● Recording":s.incomplete?"Partial recording":"Offline";
+$("stamp").textContent=new Date(s.start_us/1000).toISOString().replace("T"," ").slice(0,19)+" UTC";
+if(meta.simulation){
+ const sim=meta.simulation;
+ $("simulation").textContent="Server "+sim.version+" "+sim.commit+" · "+(sim.fast?"fast":sim.tick_hz+" Hz");
+}
+$("gpu").textContent=meta.renderer?[meta.renderer.adapter,meta.renderer.device,meta.renderer.backend,meta.renderer.size_px?.join(" × "),meta.renderer.build].filter(Boolean).join("  ·  "):"No renderer metadata";
+if(s.invalid_lines)notes.push(s.invalid_lines+" incomplete or invalid lines");
+for(const role of devices){
+ const drops=m[role+".dropped"]?.max;
+ if(drops)notes.push(role+" dropped "+drops+" events");
+ if(meta[role]?.process_only)notes.push(role+" has process samples only");
+ if(s.ends[role]==="limit")notes.push(role+" reached its recording limit");
+ if(s.ends[role]==="error")notes.push(role+" reported a recording error");
+ if(s.ends[role]==="expired")notes.push(role+" stopped after the recorder heartbeat expired");
+}
+if(s.counts.desktop?.image_error)notes.push("Frame readback or encoding failed");
+if(s.counts.desktop?.missing_images)notes.push("Missing image files");
+if(s.frame_ms&&!images.length)notes.push(live?"Waiting for a rendered image":"No window image received");
+$("notice").textContent=notes.join("   •   ");
+const fields=[
+ ["frame_ms","Frame time","ms"],["fps","Frame rate (mean)","fps"],["total_ms","Full tick","ms"],
+ ["work_ms","Through broadcast","ms"],["main_sim_ms","Main simulation","ms"],["after_broadcast_ms","After broadcast","ms"],
+ ["late_ms","Tick delay","ms"],["local_tick_ms","Local simulation","ms"],["overruns","Ticks over budget","count"],["cpu_pct","CPU","%"],
+ ["rss_mib","Resident memory","MiB"],["gpu_ms","GPU passes","ms"],["gpu_alloc_mib","GPU allocated","MiB"],
+ ["virtual_mib","Virtual memory","MiB"],["read_mib","Disk read","MiB total"],["written_mib","Disk written","MiB total"],
+ ["dropped","Dropped events","total"],["before_sim_ms","Before simulation","ms"],
+ ["progress_age_ms","Since frame or tick","ms"],
+ ["stream_ms","Streaming","ms"],["draw_calls","Draw calls","count"],["rtt_ms","QUIC RTT","ms"],
+ ["pipeline_compile_ms","Pipeline compilation","ms"],["pipelines_pending","Pending pipelines","count"],
+ ["rx_kib_s","Receive (mean)","KiB/s"],["tx_kib_s","Send (mean)","KiB/s"],["jitter_ms","Jitter","ms"],
+ ["peers","Connected peers","count"],["congestion_events","Congestion events","total"],
+ ["delay_ms","Playback delay","ms"],["loss_pct","Snapshot loss","%"],["snapshot_age_ms","Snapshot age","ms"],
+ ["corrections","Corrections","total"],
+ ["lost_packets","QUIC losses","total"],["inputs_missed","Missed inputs","total"],["lean_deg","Steering magnitude","°"],
+ ["key_power_w","Control power","W"],["braking","Braking","any"],["gamepads","Gamepads","count"],["map_us","Action mapping","µs"],
+ ["ble_connected","Bluetooth links","count"],["ble_age_ms","Last BLE sample","ms"],
+ ["ble_samples","BLE readings","total"],["ant_samples","ANT+ readings","total"],
+ ["virtual_connected","Virtual links","count"],["virtual_samples","Virtual readings","total"],
+ ["scanning","Scanning","any"],["ble_error","Bluetooth error","any"],["reconnecting","Reconnecting","count"],
+ ["disconnects","Disconnects","total"],["failures","Device failures","total"],
+ ["ant_connected","ANT+ links","count"],["poll_max_us","Sensor polling","µs"],["capture_ms","Image readback + save","ms"],
+ ["riders","Riders","count"],["rooms","Rooms","count"],
+];
+for(const key of Object.keys(m).filter(k=>k.startsWith("desktop.gpu_") && k.endsWith("_ms") && k!=="desktop.gpu_ms")){
+ fields.push([key.slice(8),"GPU · "+key.slice(12,-3),"ms"]);
+}
+const present=fields.filter(([key])=>rows.some(([,r])=>devices.some(role=>r[role]?.[key]!=null)));
+const groupsByName={
+ Overview:["frame_ms","fps",m["server.total_ms"]?"total_ms":"work_ms","late_ms","local_tick_ms","cpu_pct","rss_mib","gpu_ms","gpu_alloc_mib","rtt_ms","ble_connected","capture_ms","progress_age_ms"],
+ Processes:["cpu_pct","rss_mib","virtual_mib","read_mib","written_mib","progress_age_ms","dropped"],
+ Rendering:["frame_ms","fps","stream_ms","draw_calls","capture_ms","pipeline_compile_ms","pipelines_pending",...fields.map(f=>f[0]).filter(k=>k.startsWith("gpu_"))],
+ Server:["total_ms","work_ms","main_sim_ms","after_broadcast_ms","late_ms","local_tick_ms","overruns","cpu_pct","rss_mib","riders","rooms","before_sim_ms","peers","progress_age_ms"],
+ Network:["rtt_ms","rx_kib_s","tx_kib_s","jitter_ms","lost_packets","inputs_missed","peers","congestion_events","delay_ms","loss_pct","snapshot_age_ms","corrections"],
+ Controls:["lean_deg","key_power_w","braking","gamepads","map_us","ble_connected","ble_age_ms","ant_connected","poll_max_us","inputs_missed",
+           "ble_samples","ant_samples","virtual_connected","virtual_samples","scanning","ble_error","reconnecting","disconnects","failures"],
+};
+for(const opt of $("group").options){
+ const names=groupsByName[opt.value];
+ opt.disabled=names&&!present.some(([key])=>names.includes(key));
+}
+for(const [key,name,unit] of present)$("metric").add(new Option(name+" ("+unit+")",key));
+let cursor=live?end:(images.at(-1)?.[0]??end), timer=0, follow=live, latest=0;
+$("seek").min=start;$("seek").max=end;
+function card(label,key,unit){
+ const stat=m[key],btn=document.createElement("button");
+ btn.className="card";
+ const labelEl=document.createElement("small"),value=document.createElement("strong"),sub=document.createElement("small");
+ labelEl.textContent=label;
+ value.textContent=stat?num(stat.p95,2)+" "+unit:"—";
+ sub.textContent=stat?"Peak "+num(stat.max,2)+" at "+time(stat.max_at_ms):"No samples";
+ btn.append(labelEl,value,sub);
+ if(stat)btn.onclick=()=>{$("metric").value=key.split(".")[1];pause();seek(stat.max_at_ms)};
+ else btn.disabled=true;
+ $("highlights").append(btn);
+}
+const choices=[
+ ["Desktop frame","desktop.frame_ms","ms"],["Desktop GPU","desktop.gpu_ms","ms"],
+ ["Server tick",m["server.total_ms"]?"server.total_ms":"server.work_ms","ms"],["Server delay","server.late_ms","ms"],
+ ["Local simulation","desktop.local_tick_ms","ms"],
+ ["Desktop CPU","desktop.cpu_pct","%"],["Server CPU","server.cpu_pct","%"],
+ ["Desktop RSS","desktop.rss_mib","MiB"],["Server RSS","server.rss_mib","MiB"],
+].filter(([,key])=>m[key]).slice(0,4);
+for(const [label,key,unit] of choices)card(label+" · p95",key,unit);
+if(choices.length<4)$("highlights").style.gridTemplateColumns="repeat(auto-fit,minmax(min(260px,100%),1fr))";
+const canvas=$("chart"),ctx=canvas.getContext("2d");
+const left=60,right=12;
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,ratio=window.devicePixelRatio||1;
+ canvas.width=w*ratio;canvas.height=h*ratio;ctx.scale(ratio,ratio);
+ const key=$("metric").value;
+ const x=t=>left+(w-left-right)*(t-start)/Math.max(1,end-start);
+ const values=rows.flatMap(([,r])=>devices.map(role=>+r[role]?.[key])).filter(Number.isFinite);
+ const max=values.reduce((a,b)=>Math.max(a,b),.01)*1.08;
+ const y=v=>h-26-(h-36)*v/max;
+ ctx.font="11px system-ui";ctx.fillStyle="#a6b4c6";ctx.textAlign="right";
+ for(let i=0;i<5;i++){
+  const n=i*max/4;
+  ctx.fillText(n>=10000?axis.format(n):num(n,max<1?3:1),left-10,y(n)+4,left-13);
+  ctx.strokeStyle="#303c4b";ctx.beginPath();ctx.moveTo(left,y(n));ctx.lineTo(w-right,y(n));ctx.stroke();
+ }
+ const steps=w<540?3:6;
+ for(let i=0;i<=steps;i++){
+  const n=start+(end-start)*i/steps;
+  ctx.textAlign=i===steps?"right":i?"center":"left";
+  ctx.fillText(end-start<10000?time(n).slice(0,-2):time(n).split(".")[0],x(n),h-4);
+ }
+ devices.forEach((role,i)=>{
+  ctx.strokeStyle=ctx.fillStyle=i?"#ffb56b":"#64ebcd";ctx.lineWidth=1.8;
+  ctx.beginPath();let last=-2;
+  for(const [second,bucket] of rows){
+   const value=bucket[role]?.[key];
+   if(value==null)continue;
+   const px=x(second*1000),py=y(+value);
+   if(last===second-1)ctx.lineTo(px,py);else ctx.moveTo(px,py);
+   ctx.fillRect(px-1.6,py-1.6,3.2,3.2);last=second;
+  }
+  ctx.stroke();
+ });
+ ctx.strokeStyle="#fff";ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(x(cursor),5);ctx.lineTo(x(cursor),h-21);ctx.stroke();
+}
+function showLogs(){
+ const role=$("source").value,term=$("filter").value.toLowerCase(),area=$("lines");
+ area.replaceChildren();
+ const matching=logs.filter(([t,r,line])=>t<=cursor&&(!role||role===r)&&line.toLowerCase().includes(term)).slice(-75);
+ for(const [t,r,line] of matching){
+  const row=document.createElement("div"),stamp=document.createElement("span");
+  stamp.textContent=time(t)+" "+r+"  ";stamp.className=r;
+  stamp.onclick=()=>{pause();seek(t)};
+  row.append(stamp,document.createTextNode(line));area.append(row);
+ }
+ if(!matching.length)area.textContent="No matching events up to this time.";
+ area.scrollTop=area.scrollHeight;
+}
+function seek(to){
+ cursor=Math.min(end,Math.max(start,Math.round(to)));$("seek").value=cursor;
+ $("time").textContent=time(cursor)+" / "+time(end);
+ const second=Math.floor(cursor/1000),row=groups.get(second)||{};
+ $("second").textContent=time(second*1000).slice(0,-4)+" – "+time((second+1)*1000).slice(0,-4);
+ const body=$("metrics");body.replaceChildren();
+ const names=groupsByName[$("group").value];
+ for(const [key,name,unit] of present){
+  if(names&&!names.includes(key)&&key!==$("metric").value)continue;
+  const tr=body.insertRow();tr.insertCell().textContent=name+" · "+unit;
+  for(const role of devices){
+   const v=row[role]?.[key];
+   tr.insertCell().textContent=typeof v==="boolean"?(v?"yes":"no"):num(v,2);
+  }
+ }
+ let lo=0,hi=images.length;
+ while(lo<hi){const mid=(lo+hi)>>1;if(images[mid][0]<=cursor)lo=mid+1;else hi=mid;}
+ latest=lo-1;
+ const frame=images[latest],img=$("image");
+ $("prev").disabled=!images.length||cursor<=images[0][0];$("next").disabled=lo>=images.length;
+ img.hidden=!frame;$("empty").hidden=!!frame;
+ $("full").hidden=!frame;
+ $("target").textContent=!frame?"OCW render":frame[3]==="left_eye"?"OCW left eye":"OCW window";
+ if(frame){
+  const path="desktop/"+frame[1];
+  if(img.getAttribute("src")!==path){img.setAttribute("src",path);$("full").href=path}
+  const age=cursor-frame[0];
+  $("frame").textContent="#"+frame[2]+"  ·  "+time(frame[0])+"  ·  "+(latest+1)+" / "+images.length+(age>2000?"  ·  "+num(age/1000)+" s earlier":"");
+ }else $("frame").textContent="";
+ draw();showLogs();
+}
+function pause(){
+ follow=false;
+ if(live)$("status").textContent="Paused • reload to follow";
+ clearInterval(timer);timer=0;$("play").textContent="Play";
+}
+$("play").onclick=()=>{
+ if(timer){pause();return}
+ pause();if(cursor>=end)seek(start);
+ const base=performance.now()-cursor;$("play").textContent="Pause";
+ timer=setInterval(()=>{seek(performance.now()-base);if(cursor>=end)pause()},100);
+};
+$("next").onclick=()=>{pause();seek(images[latest+1][0])};
+$("prev").onclick=()=>{pause();seek(images[latest][0]<cursor?images[latest][0]:images[latest-1][0])};
+$("seek").oninput=e=>{pause();seek(+e.target.value)};
+$("metric").onchange=$("group").onchange=()=>{pause();seek(cursor)};
+$("source").onchange=$("filter").oninput=()=>{pause();showLogs()};
+function pick(e){pause();seek(start+(end-start)*(e.clientX-canvas.getBoundingClientRect().left-left)/(canvas.clientWidth-left-right))}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pick(e)};
+canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId))pick(e)};
+window.addEventListener("resize",draw);
+seek(cursor);
+if(live)setTimeout(()=>{if(follow)location.reload()},1800);
+</script>
+</html>

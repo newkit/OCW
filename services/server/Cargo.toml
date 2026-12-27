@@ -42,6 +42,7 @@ quick-xml.workspace = true
 # The QUIC transport (`net`), world packages from disk (`worlds`), the
 # threaded local server and the binary's tools are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ocw-diagnostics.workspace = true
 # World packages for the binary's --world (load + verify).
 ocw-worldstore.workspace = true
 clap.workspace = true

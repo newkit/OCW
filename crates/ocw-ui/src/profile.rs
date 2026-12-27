@@ -377,6 +377,28 @@ fn sample_gpu(world: &mut World) {
     };
     let seen = world.get_resource::<GpuSamples>().and_then(|g| g.seen);
     let mut newest = seen;
+    let (sums, cpu_only) = gpu_times(store, &mut newest);
+    let Some(mut g) = world.get_resource_mut::<GpuSamples>() else {
+        return;
+    };
+    g.cpu_only = cpu_only;
+    if !sums.is_empty() {
+        g.frames += 1;
+        for (group, ms) in sums {
+            *g.passes.entry(group.to_string()).or_default() += ms;
+        }
+    }
+    g.seen = newest;
+}
+
+/// GPU leaf passes in ms since this reader's cursor, and whether only CPU
+/// timings were reported. Independent readers can profile the same run.
+pub fn gpu_times(
+    store: &bevy::diagnostic::DiagnosticsStore,
+    cursor: &mut Option<Instant>,
+) -> (Vec<(&'static str, f64)>, bool) {
+    let seen = *cursor;
+    let mut newest = seen;
     let mut times: Vec<(&str, f64)> = Vec::new();
     let mut cpu = false;
     let mut names: Vec<&str> = Vec::new();
@@ -403,18 +425,8 @@ fn sample_gpu(world: &mut World) {
         .filter(|t| leaf.contains(&t.0))
         .map(|t| (gpu_group(t.0), t.1))
         .collect();
-    let cpu_only = cpu && names.is_empty();
-    let Some(mut g) = world.get_resource_mut::<GpuSamples>() else {
-        return;
-    };
-    g.cpu_only = cpu_only;
-    if !sums.is_empty() {
-        g.frames += 1;
-        for (group, ms) in sums {
-            *g.passes.entry(group.to_string()).or_default() += ms;
-        }
-    }
-    g.seen = newest;
+    *cursor = newest;
+    (sums, cpu && names.is_empty())
 }
 
 pub struct ProfilePlugin {

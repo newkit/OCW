@@ -76,7 +76,9 @@ fn steer(
     mut client: ResMut<ClientState>,
     mut upright_pause: Local<f64>,
     mut stick_was_used: Local<bool>,
+    mut last_action: Local<(u64, i8, bool)>,
 ) {
+    let measuring = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let default = ActiveBindings::default();
     let b = bindings.as_deref().unwrap_or(&default);
     let key = |a| b.key_just_pressed(a, &keys);
@@ -119,6 +121,19 @@ fn steer(
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))
         .unwrap_or(0.0);
     let stick_active = stick.abs() >= STICK_DEAD_ZONE;
+    if let Some((r, started)) = measuring {
+        let action = (r.generation(), dir as i8, stick_active);
+        if *last_action != action {
+            *last_action = action;
+            r.event(
+                "action",
+                serde_json::json!({
+                    "control": "steer", "direction": dir, "stick_active": stick_active,
+                    "map_us": started.elapsed().as_micros(),
+                }),
+            );
+        }
+    }
     // Which input steers, for the steering debug log (spec 5.2.1).
     if stick_active {
         client
@@ -162,7 +177,9 @@ fn throttle_and_brake(
     mut ride_pads: Local<ocw_ui::controls::RidePads>,
     bindings: Option<Res<ActiveBindings>>,
     touch_power: Option<ResMut<ocw_ui::touch::TouchPower>>,
+    mut last_action: Local<(u64, bool, bool)>,
 ) {
+    let measuring = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let now = time.elapsed_secs_f64();
     let default = ActiveBindings::default();
     let b = bindings.as_deref().unwrap_or(&default);
@@ -176,6 +193,24 @@ fn throttle_and_brake(
     let mut throttle = ocw_ui::controls::throttle_keys(b, &keys, &pad);
     if let Some(mut t) = touch_power {
         throttle = throttle.or(t.take());
+    }
+    if let Some((r, started)) = measuring {
+        let up = throttle.up_pressed || throttle.up_held;
+        let down = throttle.down_pressed
+            || throttle.down_held
+            || throttle.slower_pressed
+            || throttle.slower_held;
+        let action = (r.generation(), up, down);
+        if *last_action != action {
+            *last_action = action;
+            r.event(
+                "action",
+                serde_json::json!({
+                    "control": "throttle", "up": up, "down": down,
+                    "map_us": started.elapsed().as_micros(),
+                }),
+            );
+        }
     }
     let (msgs, virtual_w) = key
         .0

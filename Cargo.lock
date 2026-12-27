@@ -6646,6 +6646,7 @@ dependencies = [
  "ocw-client",
  "ocw-core",
  "ocw-devices",
+ "ocw-diagnostics",
  "ocw-fit",
  "ocw-protocol",
  "ocw-render",
@@ -6694,6 +6695,18 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
+]
+
+[[package]]
+name = "ocw-diagnostics"
+version = "0.2.17"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -6798,6 +6811,7 @@ dependencies = [
  "igd-next",
  "ocw-auth",
  "ocw-core",
+ "ocw-diagnostics",
  "ocw-protocol",
  "ocw-sim",
  "ocw-sky",

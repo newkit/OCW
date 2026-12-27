@@ -12,6 +12,7 @@ members = [
     "apps/world-builder",
     "services/server",
     "crates/ocw-core",
+    "crates/ocw-diagnostics",
     "crates/ocw-sim",
     "crates/ocw-protocol",
     "crates/ocw-devices",
@@ -49,6 +50,7 @@ publish = false
 
 [workspace.dependencies]
 ocw-core = { path = "crates/ocw-core" }
+ocw-diagnostics = { path = "crates/ocw-diagnostics" }
 ocw-sim = { path = "crates/ocw-sim" }
 ocw-protocol = { path = "crates/ocw-protocol" }
 ocw-devices = { path = "crates/ocw-devices" }
@@ -225,6 +227,7 @@ thiserror = "2"
 # tree via bevy_platform): `Instant` / `SystemTime` from the browser.
 web-time = "1.1"
 tracing = "0.1"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 # Sign-in (spec §9.1). base64 (MIT OR Apache-2.0; already in the tree) for
 # JWTs and PKCE in ocw-auth (pure, wasm-safe); form_urlencoded (MIT OR
 # Apache-2.0; url's) for the OAuth forms.

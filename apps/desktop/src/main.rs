@@ -20,6 +20,7 @@ mod collisions;
 mod config;
 mod connection;
 mod devices;
+mod diagnostics;
 mod ghost;
 mod god;
 mod home;
@@ -496,6 +497,9 @@ pub struct Args {
     /// p95_ms=…` (mean, longest frame, median and 95th percentile frame).
     #[arg(long, value_name = "SECONDS")]
     pub log_fps: Option<f64>,
+    /// Allow a local recorder to attach in this private directory (off by default).
+    #[arg(long, value_name = "DIR")]
+    pub diagnostics: Option<PathBuf>,
     /// Record every frame's time with what happened in it (tiles built,
     /// pipelines compiled, uploads, snapshots, jumps) and write perf.json
     /// (the summary, the frame-rate rules, the verdict) and frames.json
@@ -758,6 +762,8 @@ fn main() -> AppExit {
     // settings and the local riders (spec 3.2.1): before anything reads
     // the options they fill in.
     let loaded = settings::load(&mut args, &matches);
+    let diagnostics =
+        ocw_diagnostics::arm(args.diagnostics.as_deref(), ocw_diagnostics::Role::Desktop);
     // `server = testing` (spec 11.6.1): the test server is what the ride
     // server's and the accounts server's `default` name.
     if let ocw_client::settings::Value::Text(s) =
@@ -854,7 +860,7 @@ fn main() -> AppExit {
         .set(bevy::log::LogPlugin {
             fmt_layer: logfile::fmt_layer,
             // The lines kept for the log panel in VR (spec 14I).
-            custom_layer: ocw_ui::log_ring::layer,
+            custom_layer: diagnostics::log_layer,
             // LiveKit's own chatter (its engine, signalling and WebRTC)
             // only from warnings on: our "voice: …" lines say what the
             // voice connection does, the "game server: …" lines the game's
@@ -1028,6 +1034,9 @@ fn main() -> AppExit {
         host: ocw_ui::profile::ProfileHost::desktop(),
     })
     .add_systems(Update, ocw_ui::profile::scale_window);
+    if diagnostics.is_some() {
+        diagnostics::install(&mut app);
+    }
     if let Some(request) = consent {
         let line = ride::choice::RideChoice::from_args(&args).to_line();
         let msg = ocw_ui::trust::ask(app.world_mut(), request, Some(line), None, false);
@@ -1040,6 +1049,7 @@ fn main() -> AppExit {
         app.insert_resource(ocw_ui::perf::PerfLog::new(path.clone()));
     }
     let exit = app.run();
+    drop(diagnostics);
     let surface_adapter = surface::restart_adapter();
     if surface_adapter.is_some() || restart::requested() {
         // Everything is shut down (ride saved, devices stopped): start afresh.

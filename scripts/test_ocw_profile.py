@@ -1,0 +1,268 @@
+"""Recording and offline playback contracts. Run with python3 scripts/test_ocw_profile.py."""
+
+from argparse import Namespace
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from ocw_process import LogTail, Process
+from ocw_profile import Lease, discover, private, record, select
+from ocw_report import Report, combine
+
+
+class Recording(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.args = Namespace(root=self.root, desktop=None, server=None, frame_ms=0, logs=False,
+                              limit_mib=1, desktop_log=[], server_log=[], duration=.15)
+
+    def descriptor(self, role="desktop", pid=42, started=13):
+        path = self.root / f"{role}-{pid}-{started}.json"
+        path.write_text(json.dumps(dict(schema=1, pid=pid, role=role, started_us=started)))
+        return path
+
+    def test_expired_endpoint_and_multiple_apps(self):
+        old = self.descriptor(pid=1)
+        os.utime(old, (10, 10))
+        self.assertFalse(list(discover(self.root)))
+        self.descriptor()
+        self.descriptor(pid=43)
+        self.descriptor(role="server", pid=2)
+        with self.assertRaisesRegex(ValueError, "Multiple desktop"):
+            select(self.args)
+        self.args.desktop = 43
+        self.assertEqual(list(select(self.args)), ["desktop"])
+        self.args.server_log = [self.root / "game.log"]
+        with self.assertRaisesRegex(ValueError, "requires"):
+            select(self.args)
+
+    def test_exclusive_lease_and_recovery(self):
+        path = self.descriptor()
+        lease = Lease(path, "a"*24, 13, self.args)
+        self.assertTrue(lease.renew())
+        with self.assertRaisesRegex(ValueError, "already has"):
+            Lease(path, "b"*24, 13, self.args)
+        os.utime(lease.path, (10, 10))
+        new = Lease(path, "c"*24, 13, self.args)
+        lease.close()
+        self.assertTrue(new.renew())
+        new.close()
+        self.assertFalse(lease.path.exists())
+
+    def test_bad_lease_is_not_renewed_or_removed(self):
+        path = self.descriptor()
+        lease = Lease(path, "a"*24, 13, self.args)
+        lease.path.write_text("{")
+        self.assertFalse(lease.renew())
+        lease.close()
+        self.assertTrue(lease.path.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Unix directory modes")
+    def test_refuse_shared_directory(self):
+        path = self.root / "shared"
+        path.mkdir()
+        path.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "private"):
+            private(path)
+
+    @unittest.skipUnless(Path("/proc/self/stat").is_file(), "Linux process counters")
+    def test_other_program_is_not_an_ocw_process(self):
+        with self.assertRaises(ValueError):
+            Process("server", os.getpid())
+
+    def test_tail_rotation_and_redaction(self):
+        source, out = self.root / "source", self.root / "out"
+        source.write_text("first\nauthorization: sample-value\n")
+        tail = LogTail(source, out, 2048)
+        self.addCleanup(tail.close)
+        tail.poll()
+        source.rename(self.root / "old")
+        source.write_text("second\n")
+        tail.poll()
+        text = out.read_text()
+        self.assertNotIn("sample-value", text)
+        self.assertIn("first", text)
+        self.assertIn("second", text)
+
+    def test_partial_log_lines_are_filtered_as_a_unit(self):
+        source, out = self.root / "source", self.root / "out"
+        source.write_text("autho")
+        tail = LogTail(source, out, 2048)
+        self.addCleanup(tail.close)
+        tail.poll()
+        self.assertEqual(out.read_text(), "")
+        with source.open("a") as f:
+            f.write("rization: sample-value\nfinal line")
+        tail.poll(final=True)
+        self.assertNotIn("sample-value", out.read_text())
+        self.assertIn("final line", out.read_text())
+
+    def test_joint_attach_to_live_producers(self):
+        def simulate(role, path):
+            until = time.monotonic() + 8
+            while not path.exists() and time.monotonic() < until:
+                time.sleep(.02)
+            request = json.loads(path.read_bytes())
+            folder = self.root / request["session"] / role
+            folder.mkdir()
+            self.emit(folder, 0, "start", {})
+            while path.exists() and time.monotonic() < until:
+                time.sleep(.02)
+            self.emit(folder, 1, "end", {"reason": "detached"})
+
+        tasks = [threading.Thread(target=simulate, args=(role, self.descriptor(role).with_suffix(".attach")))
+                 for role in ("desktop", "server")]
+        for task in tasks:
+            task.start()
+        record(self.args)
+        for task in tasks:
+            task.join()
+        self.assertEqual(list(self.root.glob("*.attach")), [])
+        summary, = self.root.glob("*/summary.json")
+        data = json.loads(summary.read_bytes())
+        self.assertEqual(data["ends"], dict(desktop="detached", server="detached"))
+        self.assertFalse(data["incomplete"])
+
+    def session(self, role, start=0):
+        folder = self.root / role
+        (folder / role).mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps(dict(schema=1, roles=[role], start_us=start)))
+        self.emit(folder / role, start, "start", {})
+        return folder
+
+    @staticmethod
+    def emit(directory, at_us, kind, data):
+        with (directory / "events.jsonl").open("a") as out:
+            print(json.dumps(dict(at_us=at_us, kind=kind, data=data)), file=out)
+
+    def test_partial_event_then_repair(self):
+        folder = self.session("desktop")
+        path = folder / "desktop/events.jsonl"
+        report = Report(folder)
+        line = json.dumps(dict(at_us=123000, kind="frame", data=dict(dt_ms=45, gpu_ms=None)))
+        with path.open("a") as out:
+            out.write(line[:-3])
+        report.poll()
+        self.assertEqual(report.summary()["invalid_lines"], 1)
+        with path.open("a") as out:
+            out.write(line[-3:] + "\n")
+        report.poll()
+        report.poll()
+        self.assertEqual(report.summary()["invalid_lines"], 0)
+        self.assertEqual(report.counts["desktop"]["frame"], 1)
+        self.assertNotIn("desktop.gpu_ms", report.stats)
+        self.assertEqual(report.summary()["metrics"]["desktop.frame_ms"]["max_at_ms"], 123)
+
+    def test_report_recovers_bad_lines_and_escapes_text(self):
+        folder = self.session("desktop")
+        attack = "</script><script>window.untrusted=true</script>"
+        (folder / "desktop/app.log").write_text("1000 " + attack + "\n")
+        self.emit(folder / "desktop", 100, "image", {"file": "../escape"})
+        self.emit(folder / "desktop", 10, "frame", {"dt_ms": 10})
+        self.emit(folder / "desktop", 11000, "frame", {"dt_ms": 42})
+        report = Report(folder)
+        report.poll()
+        report.save()
+        self.assertEqual(report.invalid, 1)
+        self.assertTrue(report.summary()["incomplete"])
+        self.assertEqual(report.summary()["metrics"]["desktop.frame_ms"]["p95"], 42)
+        html = (folder / "report.html").read_text()
+        self.assertNotIn(attack, html)
+        self.assertNotIn("../escape", html)
+        self.assertIn("window.untrusted", html)
+
+    def test_missing_picture_is_flagged_even_with_a_clean_exit(self):
+        folder = self.session("desktop")
+        self.emit(folder / "desktop", 100, "image",
+                  {"file": "frames/100-9.jpg", "frame": 9, "latency_us": 4})
+        self.emit(folder / "desktop", 300, "end", {"reason": "exit"})
+        report = Report(folder)
+        report.poll()
+        self.assertTrue(report.summary()["incomplete"])
+        self.assertEqual(report.counts["desktop"]["missing_images"], 1)
+        self.assertIsNone(report.inspect()["image"])
+
+    def test_merge_aligns_logs_metrics_and_frames_without_altering_inputs(self):
+        desktop, server = self.session("desktop"), self.session("server", 1_000_000)
+        frames = desktop / "desktop/frames"
+        frames.mkdir()
+        (frames / "100-9.jpg").write_bytes(b"test")
+        self.emit(desktop / "desktop", 100, "image",
+                  {"file": "frames/100-9.jpg", "frame": 9, "latency_us": 4})
+        self.emit(server / "server", 1_000_100, "tick", dict(
+            work_us=15000, late_us=7000, budget_us=20000, rooms=1, riders=3))
+        (server / "server/app.log").write_text("1000100 server message\n")
+        source = (server / "server/events.jsonl").read_bytes()
+        output = self.root / "combined"
+        combine(desktop, server, output, -1000)
+        report = Report(output)
+        report.poll()
+        self.assertEqual(report.logs[0][0], 0)
+        self.assertEqual(report.images, [[0, "frames/100-9.jpg", 9, "window"]])
+        self.assertEqual(report.inspect()["image"]["frame"], 9)
+        with self.assertRaises(ValueError):
+            Report(output, inspect_at_ms=99_000).inspect()
+        self.assertEqual(report.buckets[0]["server"]["overruns"], 1)
+        self.assertEqual((output / "server/events.jsonl").read_bytes(), source)
+        self.assertEqual((server / "server/events.jsonl").read_bytes(), source)
+        with self.assertRaises(FileExistsError):
+            combine(desktop, server, output, 0)
+
+    def test_inspect_keeps_latest_past_sample_during_a_stall(self):
+        folder = self.session("desktop")
+        self.emit(folder / "desktop", 100_000, "frame", {"frame": 42, "dt_ms": 8})
+        self.emit(folder / "desktop", 500_000, "process", {"rss_bytes": 1 << 20})
+        self.emit(folder / "desktop", 90_000, "frame", {"frame": 41, "dt_ms": 7})
+        self.emit(folder / "desktop", 2_500_000, "frame", {"frame": 43, "dt_ms": 2400})
+        report = Report(folder, inspect_at_ms=2_000)
+        report.poll()
+        cursor = report.inspect()
+        self.assertEqual(cursor["samples"]["desktop"]["frame"]["data"]["frame"], 42)
+        self.assertEqual(cursor["samples"]["desktop"]["frame"]["age_ms"], 1_900)
+        self.assertEqual(cursor["samples"]["desktop"]["process"]["age_ms"], 1_500)
+
+    def test_log_cursor_in_a_long_recording_uses_time_order(self):
+        folder = self.session("desktop")
+        (folder / "desktop/app.log").write_text("3500000 desktop line\n9000000 later\n")
+        (folder / "desktop-0.log").write_text("".join(f"{n*1000} earlier\n" for n in range(5000)))
+        report = Report(folder, inspect_at_ms=3501)
+        report.poll()
+        self.assertNotIn("logs", report.inspect())
+        self.assertEqual(report.inspect(1)["logs"][0]["at_ms"], 3501)
+        self.assertIn("desktop line", [line["line"] for line in report.inspect(3)["logs"]])
+        latest = Report(folder)
+        latest.poll()
+        self.assertEqual(len(latest.logs), 4000)
+        self.assertEqual(latest.inspect(1)["logs"][0]["line"], "later")
+
+    def test_network_rates_skip_resets_and_peer_changes(self):
+        folder = self.session("server")
+        for i, (peers, rx) in enumerate([(1, 0), (1, 1024), (2, 4096), (2, 10)]):
+            self.emit(folder / "server", i * 1_000_000, "network",
+                      {"traffic": {"peers": peers, "rx_bytes": rx}})
+        report = Report(folder)
+        report.poll()
+        self.assertEqual(report.stats["server.rx_kib_s"].n, 1)
+        self.assertEqual(report.buckets[1]["server"]["rx_kib_s"], 1)
+
+    def test_deadlines_include_after_broadcast_cost_but_skip_fast_mode(self):
+        folder = self.session("server")
+        for i in range(2):
+            self.emit(folder / "server", i * 1_000_000, "tick", dict(
+                work_us=15000, main_sim_us=10000, total_us=19000, late_us=2000,
+                budget_us=20000, rooms=1, riders=3, fast=bool(i)))
+        report = Report(folder)
+        report.poll()
+        self.assertEqual(report.counts["server"]["overruns"], 1)
+        self.assertEqual(report.buckets[0]["server"]["after_broadcast_ms"], 4)
+        self.assertNotIn("overruns", report.buckets[1]["server"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 ocw-core.workspace = true
+ocw-diagnostics.workspace = true
 ocw-sim.workspace = true
 ocw-protocol.workspace = true
 # With the ANT USB sticks (spec 14 Phase 17).
