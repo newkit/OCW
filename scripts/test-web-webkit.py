@@ -57,7 +57,7 @@ gives the page a `navigator.gpu` with an adapter, as Safari 26 has:
            SIMD (window.ocwSimd);
   mac      Safari on macOS (1280 × 720): the Hills ride on WebGL 2, draws;
            the desktop HUD unchanged (not compact, scale 1, keys), the
-           Devices panel open, no touch buttons or hints.
+           Devices panel folded, no touch buttons or hints.
   world    (spec 14 Phase 10, 10G: the iPhone that closed the page while a
            world's base loaded, 2026-11-27) a mid-size world (--world,
            default liechtenstein, from target/web/worlds: `make web-worlds`;
@@ -674,7 +674,8 @@ def main():
                 pg.on("pageerror", lambda e, label=label, errors=errors: (
                     lines.append(f"[{label}] PAGEERROR {e}"), errors.append(str(e)[:300])))
                 if label == "iphone":
-                    # The preview's start page with its checkbox.
+                    # The preview's start page: the light version by itself
+                    # (scripts/test-web-light.py), nothing to tick.
                     pg.route("**/config.json", lambda route: route.fulfill(
                         status=200, content_type="application/json", body=PREVIEW_CONFIG))
                     pg.goto(root)
@@ -684,8 +685,8 @@ def main():
                     box = pg.evaluate("(() => { const r = document.querySelector('#ocw-start .opts label').getBoundingClientRect();"
                                       " return [r.width, r.height]; })()")
                     pg.screenshot(path=f"{base}-iphone-start.png")
-                    check("iPhone: the start page's WebGL 2 box is ticked, the ride link takes WebGL 2 low",
-                          ticked and "gpu=webgl2" in href and "quality=low" in href, href)
+                    check("iPhone: the start page's Full version box is not ticked, the ride link is the plain one",
+                          not ticked and href == "?route=hills", href)
                     check("iPhone: the box's label is a finger-sized target (≥ 44 px high)", box[1] >= 44, box)
                     pg.unroute("**/config.json")
                 if label in LAYOUTS:
@@ -728,12 +729,15 @@ def main():
                     phone(pg, label, errors)
                 else:
                     # A desktop browser keeps its HUD (spec 3.2 *Phone layout*).
+                    pg.locator("#ocw-canvas").focus()
+                    pg.keyboard.press("F1", delay=120)
+                    pg.wait_for_timeout(600)
                     hud = hud_layout(pg)
                     dev = json.loads(pg.evaluate("window.ocwDevicesPanel()") or "{}")
-                    check(f"{label}: the desktop HUD is unchanged (not compact, scale 1, the keys shown)",
+                    check(f"{label}: the desktop HUD is unchanged (not compact, scale 1, F1 shows the keys)",
                           hud.get("compact") is False and hud.get("ui_scale") == 1.0
                           and "up: faster" in hud.get("text", ""), hud)
-                    check(f"{label}: the Devices panel starts open on a desktop", dev.get("expanded"), dev)
+                    check(f"{label}: the Devices panel starts folded on a desktop too", dev.get("collapsed"), dev)
                     st_mac = steer(pg)
                     check(f"{label}: no touch buttons or hints without touch", not st_mac.get("buttons")
                           and not st_mac.get("shown") and not st_mac.get("power_buttons"), st_mac)

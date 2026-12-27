@@ -362,7 +362,7 @@ def visit(cdp, url, a, base, lines, label, world, stats):
             last_status_poll = now
             status = cdp.eval("document.getElementById('ocw-status')?.hidden ? '' : "
                               "(document.getElementById('ocw-status')?.textContent || '')") or ""
-            if "Loading world" in status:
+            if "manifest" in status:
                 r["loading_screen"] = status
                 if "road graph" in status and ("✓ manifest" in status):
                     loading_shot = cdp.screenshot(f"{base}-{label}-loading.jpg")

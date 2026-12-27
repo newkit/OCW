@@ -20,15 +20,24 @@
 //! start ([`failed`]), the end card ([`show_end_card`]) and a line in the
 //! room ([`say`]). [`back_to_room`] is the way back; the app ends its own
 //! ride (server, client, recording, world) before it.
+//!
+//! **The list (stage 3):** in the room the menu stands open at its list
+//! ([`ocw_client::menu::room::RoomList`], filled here and by the app:
+//! [`RoomPages::list`]) and the camera looks at the wall opposite the bikes
+//! ([`follow_list`]); the row *Workshop* gives the scene the room, Back from
+//! there brings the list. A ride that starts while the trainer is still
+//! connecting waits under its cover ([`RoomPages::waiting`]).
 
 use bevy::prelude::*;
 use ocw_client::menu::model::{Action, Page, RideMode};
-use ocw_client::menu::room::{Keeping, LoadStrip};
+use ocw_client::menu::room::{Keeping, LoadStrip, RoomList, TrainerNow, trainer_now};
 use ocw_render::RideView;
+use ocw_render::menu::ListRow;
 use ocw_world::Route;
 
 use crate::menu::MenuState;
 use crate::workshop::WorkshopState;
+use crate::workshop::camera::View;
 
 /// Where the rider is. Without the resource (the browser apps until stage
 /// 12, headless tests): in a ride, as ever.
@@ -83,8 +92,13 @@ pub struct RoomPages {
     pub keeping: Keeping,
     /// The end card's numbers.
     pub ended: Vec<String>,
-    /// A line at the room's upper edge, and how long it stays (s).
+    /// A line in the room, and how long it stays (s).
     pub note: Option<(String, f64)>,
+    /// What the list shows (the app sets it; the trainer is the devices',
+    /// here only what the app rides with else).
+    pub list: RoomList,
+    /// The trainer the ride waits for under its cover.
+    pub waiting: Option<String>,
 }
 
 /// How long [`say`]'s line stays (s).
@@ -94,6 +108,21 @@ pub const NOTE_S: f64 = 10.0;
 /// ride (spec 3.2.8: no camera flight).
 #[derive(Resource)]
 struct NoFlyIn;
+
+/// How long the list takes no Enter, A or tap after the flight to it (s): one
+/// meant to skip the flight must not start its first row.
+const LIST_QUIET_S: f64 = 0.3;
+
+/// Until when ([`crate::now`]) that is.
+#[derive(Resource)]
+struct ListQuiet(f64);
+
+/// Whether the list just opened after the flight ([`LIST_QUIET_S`]).
+pub(crate) fn list_just_opened(world: &World) -> bool {
+    world
+        .get_resource::<ListQuiet>()
+        .is_some_and(|q| crate::now(world) < q.0)
+}
 
 /// What a command that needs a ride answers in the room.
 pub const NOT_RIDING: &str = "not riding";
@@ -140,13 +169,13 @@ pub fn back_to_room(world: &mut World) {
     // So does a page of the ride's menu (*End ride* while a console line
     // or a lost server ends it).
     if let Some(mut m) = world.get_resource_mut::<MenuState>() {
-        m.queue(Action::Close);
+        m.menu.hide();
     }
-    // A flight's captured pointer and state end with the ride.
-    crate::god::free_pointer(world);
-    if let Some(mut g) = world.get_resource_mut::<crate::god::GodStatus>() {
-        *g = Default::default();
+    if let Some(mut p) = world.get_resource_mut::<RoomPages>() {
+        p.waiting = None;
     }
+    // A flight's state ends with the ride.
+    crate::god::set_status(world, Default::default());
 }
 
 /// Says `text` in the room for a while.
@@ -189,6 +218,10 @@ pub(crate) fn page_text(world: &World, page: Page) -> Option<Vec<String>> {
         Page::ConfirmQuit => Some(room::disconnected(mode).into_iter().collect()),
         Page::RideEnded => Some(pages.map(|p| p.ended.clone()).unwrap_or_default()),
         Page::NotStarted => Some(room::failed_text(pages.map_or("", |p| &p.failed))),
+        Page::NoTrainer => Some(room::no_trainer_text(&list_now(world))),
+        Page::WaitTrainer => pages
+            .and_then(|p| p.waiting.clone())
+            .map(|n| vec![format!("Connecting to {n}. The ride waits for it.")]),
         _ => None,
     }
 }
@@ -202,8 +235,24 @@ pub(crate) fn follow_load(world: &mut World) {
             .get_resource::<RoomPages>()
             .is_some_and(|p| p.loading.is_some());
     let ends = ends_in_room(world);
+    let list = in_room(world).then(|| list_now(world));
+    // The ride that waits for its trainer goes on once it is there.
+    let trainer = trainer(world);
+    let waiting = world.get_resource_mut::<RoomPages>().and_then(|mut p| {
+        if p.waiting.is_some() && !matches!(trainer, TrainerNow::Connecting(_)) {
+            p.waiting = None;
+        }
+        p.waiting.clone()
+    });
     let mut m = world.resource_mut::<MenuState>();
     m.menu.set_ends_in_room(ends);
+    m.menu.set_room_list(list);
+    match (waiting, m.menu.page()) {
+        (Some(_), Some(Page::WaitTrainer)) | (None, None) => {}
+        (Some(_), None) => m.queue(Action::Show(Page::WaitTrainer)),
+        (None, Some(Page::WaitTrainer)) => m.queue(Action::Hide(Page::WaitTrainer)),
+        _ => {}
+    }
     match (loading, m.menu.page()) {
         (true, Some(Page::LoadingRide | Page::ConfirmTrust)) => {}
         (true, _) => m.queue(Action::Show(Page::LoadingRide)),
@@ -212,16 +261,125 @@ pub(crate) fn follow_load(world: &mut World) {
     }
 }
 
-/// The line of [`say`] in the room.
+/// The rider's trainer now.
+pub fn trainer(world: &World) -> TrainerNow {
+    let base = world
+        .get_resource::<RoomPages>()
+        .map(|p| p.list.trainer.clone())
+        .unwrap_or_default();
+    match world.get_resource::<crate::menu::DevicesMenu>() {
+        Some(d) => trainer_now(&d.0, base),
+        None => base,
+    }
+}
+
+/// What the list shows now.
+fn list_now(world: &World) -> RoomList {
+    let mut list = world
+        .get_resource::<RoomPages>()
+        .map(|p| p.list.clone())
+        .unwrap_or_default();
+    list.trainer = trainer(world);
+    list
+}
+
+/// The rows of the list as drawn: picture, second line, mark.
+pub(crate) fn list_rows(menu: &ocw_client::menu::model::Menu) -> Vec<ListRow> {
+    use ocw_client::menu::room::RoomRow;
+    let list = menu.room_list().cloned().unwrap_or_default();
+    menu.room_rows()
+        .into_iter()
+        .map(|r| {
+            r.map_or_else(ListRow::default, |r| ListRow {
+                icon: Some(r.icon()),
+                second: ocw_client::menu::room::second_lines(
+                    &r.second(&list),
+                    ocw_render::menu::LIST_SECOND_CHARS,
+                ),
+                mark: r == RoomRow::Connect,
+            })
+        })
+        .collect()
+}
+
+/// The list and the camera belong together (each frame in the room): the
+/// list opens once the flight at the app's start is over, or when Back in
+/// the workshop asks for it, and then the camera turns to its wall; a way
+/// into the workshop hides the list. `was_home`: the camera's place in the
+/// last frame.
+fn follow_list(world: &mut World, was_home: &mut bool) {
+    let cover = world
+        .get_resource::<crate::start_cover::StartCover>()
+        .is_some_and(|c| c.covered());
+    let menu = world.get_resource::<MenuState>().map(|m| m.menu.page());
+    let now = crate::now(world);
+    let mut show = false;
+    let mut hide = false;
+    let flew;
+    {
+        let mut s = world.resource_mut::<WorkshopState>();
+        s.hold_flight = cover;
+        let s = &mut *s;
+        let Some(w) = s.scene.as_mut() else { return };
+        let layout = ocw_assets::workshop::layout(w.bikes.len());
+        let home = w.view() == View::Home;
+        let flying = w.cam.on_start_flight();
+        flew = flying;
+        match menu {
+            // Without a menu (a headless test of the scene) nothing leads.
+            None => {}
+            Some(None) if s.to_list => show = !flying,
+            Some(None) => {
+                if home && !flying {
+                    w.go_station(crate::workshop::model::Station::Overview, &layout);
+                }
+            }
+            Some(Some(page)) => {
+                s.to_list = false;
+                if flying {
+                    // A page opened by a script: the flight is over.
+                    w.cam.finish();
+                } else if !home && *was_home && page == Page::Room {
+                    hide = true;
+                } else if !home {
+                    w.go_home(&layout);
+                }
+            }
+        }
+        *was_home = w.view() == View::Home;
+    }
+    if flew {
+        world.insert_resource(ListQuiet(now + LIST_QUIET_S));
+    }
+    if (show || hide)
+        && let Some(mut m) = world.get_resource_mut::<MenuState>()
+    {
+        if show {
+            m.queue(Action::Show(Page::Room));
+        } else {
+            m.menu.hide();
+        }
+    }
+}
+
+/// The line of [`say`] in the room, and its text.
+#[derive(Component)]
+struct NoteLine;
 #[derive(Component)]
 struct NoteText;
+
+/// Where the room beside the list begins, and the line's place over the
+/// loading strip (vh).
+const NOTE_LEFT_VH: f32 = crate::workshop::camera::ROOM_LIST_VH;
+const NOTE_BOTTOM_VH: f32 = 19.0;
 
 fn draw_note(
     mut commands: Commands,
     time: Option<Res<Time>>,
     at: Option<Res<Whereabouts>>,
     mut pages: ResMut<RoomPages>,
-    mut line: Query<(Entity, &mut Text), With<NoteText>>,
+    lines: Query<Entity, With<NoteLine>>,
+    mut line: Query<&mut Text, With<NoteText>>,
 ) {
     let dt = time.map_or(0.0, |t| t.delta_secs_f64());
     let room = at.is_some_and(|w| *w == Whereabouts::Room);
@@ -234,38 +392,50 @@ fn draw_note(
         }
     }
     let Some((text, _)) = &pages.note else {
-        for (e, _) in &line {
+        for e in &lines {
             commands.entity(e).despawn();
         }
         return;
     };
-    if let Ok((_, mut t)) = line.single_mut() {
+    if let Ok(mut t) = line.single_mut() {
         if t.0 != *text {
             t.0.clone_from(text);
         }
         return;
     }
-    commands.spawn((
-        Text::new(text.clone()),
-        TextFont {
-            font_size: bevy::text::FontSize::Vh(3.0),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.85)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: vh(12),
-            align_self: AlignSelf::Center,
-            justify_self: JustifySelf::Center,
-            padding: UiRect::axes(vh(2), vh(1)),
-            border_radius: BorderRadius::all(vh(1)),
-            ..default()
-        },
-        GlobalZIndex(90),
-        ocw_render::workshop::KeepInWorkshop,
-        NoteText,
-    ));
+    commands
+        .spawn((
+            // Under the wall's sheets, beside the list: the logo, the sheets
+            // and the loading strip stay free.
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: vh(NOTE_BOTTOM_VH),
+                left: vh(NOTE_LEFT_VH),
+                right: vh(2),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            GlobalZIndex(90),
+            Pickable::IGNORE,
+            ocw_render::workshop::KeepInWorkshop,
+            NoteLine,
+        ))
+        .with_child((
+            Text::new(text.clone()),
+            TextFont {
+                font_size: bevy::text::FontSize::Vh(3.0),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.85)),
+            Node {
+                padding: UiRect::axes(vh(2), vh(1)),
+                border_radius: BorderRadius::all(vh(1)),
+                ..default()
+            },
+            Pickable::IGNORE,
+            NoteText,
+        ));
 }
 
 /// Draws a pixel of interface into a small picture in the ride camera's
@@ -357,6 +527,15 @@ pub fn enter_ride(world: &mut World) -> bool {
         p.loading = None;
         p.note = None;
     }
+    if let Some(mut m) = world.get_resource_mut::<MenuState>() {
+        m.menu.hide();
+    }
+    // Its trainer is on the way: the ride waits for it under its cover.
+    if let TrainerNow::Connecting(name) = trainer(world)
+        && let Some(mut p) = world.get_resource_mut::<RoomPages>()
+    {
+        p.waiting = Some(name);
+    }
     if let Some(mut v) = world.get_resource_mut::<RideView>() {
         v.no_ride = false;
     }
@@ -366,19 +545,26 @@ pub fn enter_ride(world: &mut World) -> bool {
 
 /// Opens the room's scene, keeps it open and up to date with the rider
 /// while the rider is in the room (the head of the workshop's systems).
-pub(crate) fn keep_open(world: &mut World, mut seen: Local<Option<crate::workshop::RoomSeen>>) {
+pub(crate) fn keep_open(
+    world: &mut World,
+    mut seen: Local<Option<crate::workshop::RoomSeen>>,
+    mut was_home: Local<bool>,
+) {
     if !in_room(world) {
         *seen = None;
+        *was_home = false;
         return;
     }
     let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
         return;
     };
-    if !s.page_back {
+    if !s.room {
         s.page_back = true;
+        s.room = true;
     }
     let fly = world.remove_resource::<NoFlyIn>().is_none();
     crate::workshop::follow_room(world, &mut seen, fly);
+    follow_list(world, &mut was_home);
 }
 
 #[cfg(test)]
@@ -432,22 +618,23 @@ mod tests {
         assert_eq!(left, 0);
     }
 
-    /// Back in the room nothing of a flight is left: no unicorn mode, the
-    /// mouse pointer free.
+    /// Back in the room nothing of a flight is left: no unicorn mode, no
+    /// orbit around the unicorn.
     #[test]
     fn a_flight_ends_with_its_ride() {
-        use crate::god::{FlightPointer, GodStatus};
+        use crate::god::GodStatus;
+        use ocw_render::camera::FlightOrbit;
         let mut app = App::new();
         app.insert_resource(GodStatus {
             active: true,
             flying: true,
             asking: false,
         })
-        .insert_resource(FlightPointer { captured: true });
+        .insert_resource(FlightOrbit(Some(Default::default())));
         back_to_room(app.world_mut());
         let w = app.world();
         assert_eq!(*w.resource::<GodStatus>(), GodStatus::default());
-        assert!(!w.resource::<FlightPointer>().captured);
+        assert_eq!(*w.resource::<FlightOrbit>(), FlightOrbit(None));
     }
 
     /// A ride that fails within a frame of its strip (a join refused on the

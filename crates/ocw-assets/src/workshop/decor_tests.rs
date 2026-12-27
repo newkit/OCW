@@ -365,9 +365,37 @@ fn the_decoration_keeps_its_budget() {
     }
 }
 
+/// The string at the start room's wall is as long as its pennants need: with
+/// one world ridden a bare line crossed the whole wall.
+#[test]
+fn the_front_string_ends_with_its_pennants() {
+    let l = layout(6);
+    let mut input = full_input(7);
+    for n in 1..=input.earned.worlds.len() {
+        let mut i = input.clone();
+        i.earned.worlds.truncate(n);
+        let plan = decor_plan(&l, &i);
+        let front = || wall_items(&plan).filter(|i| i.wall == Some(Wall::Front));
+        let s = front().find(|i| i.kind == ItemKind::String).expect("one");
+        let xs: Vec<f32> = front()
+            .filter(|i| matches!(i.kind, ItemKind::Pennant { .. }))
+            .map(|i| i.centre.x)
+            .collect();
+        assert_eq!(xs.len(), n.min(5));
+        let lo = xs.iter().copied().fold(f32::MAX, f32::min);
+        let hi = xs.iter().copied().fold(f32::MIN, f32::max);
+        let (a, b) = (s.centre.x - s.size.x * 0.5, s.centre.x + s.size.x * 0.5);
+        assert!(a < lo - 0.1 && a > lo - 0.5, "{n}: {a} {lo}");
+        assert!(b > hi + 0.1 && b < hi + 0.5, "{n}: {b} {hi}");
+    }
+    input.earned.worlds.clear();
+    let bare = decor_plan(&l, &input);
+    assert!(wall_items(&bare).all(|i| i.kind != ItemKind::String));
+}
+
 /// The plan on the smallest and the widest room: everything placed,
-/// posters straight on the walls, the photo wall on the front wall
-/// between the roller door and the map.
+/// posters straight on the walls, the photo wall on the front wall beside
+/// the places of the start room's objects, which stay free.
 #[test]
 fn the_plan_on_the_smallest_and_the_widest_room() {
     for bikes in [0, 24] {
@@ -388,9 +416,19 @@ fn the_plan_on_the_smallest_and_the_widest_room() {
         }
         assert_eq!(p.photos().len(), PHOTOS_DESKTOP);
         let (c, size) = photo_wall_area(&l);
-        assert!(size.x >= 3.0, "{bikes}: {size}");
+        assert!(size.x >= 1.8, "{bikes}: {size}");
         let (shutter, ss) = l.shutter;
-        assert!(c.x - size.x * 0.5 > shutter.x + ss.x * 0.5);
+        let (x0, x1) = l.wall_places_span();
+        assert!(x0 > shutter.x + ss.x * 0.5 && c.x - size.x * 0.5 > x1);
+        // Nothing hangs where the three objects come (spec 3.2.8).
+        let half = crate::workshop::WALL_OBJECT * 0.5;
+        for it in wall_items(&p).filter(|i| i.wall == Some(Wall::Front)) {
+            for at in l.wall_places() {
+                let clear = (it.centre.x - at.x).abs() >= half.x + it.size.x * 0.5
+                    || (it.centre.y - at.y).abs() >= half.y + it.size.y * 0.5;
+                assert!(clear, "{bikes}: {:?} at {}", it.kind, it.centre);
+            }
+        }
         // The phone: the best 9.
         let mut phone = input.clone();
         phone.phone = true;

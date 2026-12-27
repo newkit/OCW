@@ -50,6 +50,28 @@ fn not_found(e: &JsValue) -> bool {
         .is_some_and(|d| d.name() == "NotFoundError")
 }
 
+/// The page's decision for this ride (`window.ocwRideLevel`, JSON;
+/// `crate::memory::page_choice`); empty without one.
+pub fn ride_level() -> String {
+    web_sys::window()
+        .and_then(|w| Reflect::get(&w, &"ocwRideLevel".into()).ok())
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+}
+
+/// The rider chose another graphics quality in the ride: the page's memory
+/// of its rides goes by it (`window.ocwRideMemory.quality`, ocw-gpu.js
+/// `ocwLight`; spec 14 Phase 10, 10G *The light version*).
+pub fn quality_chosen(name: &str) {
+    let get = |of: &JsValue, key: &str| Reflect::get(of, &key.into()).ok();
+    let Some(memory) = web_sys::window().and_then(|w| get(&w, "ocwRideMemory")) else {
+        return;
+    };
+    if let Some(f) = get(&memory, "quality").and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+        let _ = f.call1(&memory, &name.into());
+    }
+}
+
 /// The wasm module's memory in bytes.
 pub fn memory_bytes() -> u64 {
     wasm_bindgen::memory()
@@ -634,7 +656,15 @@ fn take_brand_font(mut extra: ResMut<ocw_render::font::ExtraFonts>, mut done: Lo
 }
 
 /// Starts the world's driver task (with `?world=`) and the loading screen.
-pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
+pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
+    // The place's name for the loading screen's title until the map says
+    // its own (the page has it from the address or the join info).
+    if let Some(w) = world.as_mut() {
+        w.place = web_sys::window()
+            .and_then(|w| Reflect::get(&w, &"ocwPlace".into()).ok())
+            .and_then(|v| v.as_string())
+            .filter(|p| !p.is_empty());
+    }
     app.insert_resource(crate::loading::PageClock(|| now_ms() / 1000.0))
         .add_systems(
             Update,
@@ -1013,13 +1043,4 @@ fn loading_screen(loading: Option<Res<crate::loading::Loading>>, mut shown: Loca
         let _ = el.set_attribute("class", class);
     }
     *shown = Some(key);
-}
-
-/// Whether the page holds the Pointer Lock (`document.pointerLockElement`;
-/// unicorn mode's mouse look, spec §14 Phase 13 G5).
-pub fn pointer_locked() -> bool {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| Reflect::get(&d, &"pointerLockElement".into()).ok())
-        .is_some_and(|e| !e.is_null() && !e.is_undefined())
 }

@@ -129,6 +129,15 @@ pub struct WorkshopState {
     /// The page has the way back (the browser's `?open=` from the account
     /// page): no ‹ Back of the scene's own ([`model::Workshop::page_back`]).
     pub page_back: bool,
+    /// The scene is the start room (spec 3.2.8): it opens at the wall with
+    /// the list, and Back from the workshop's overview leads to the list.
+    pub room: bool,
+    /// The start room's list is wanted ([`crate::room`] opens it once the
+    /// camera is there).
+    pub to_list: bool,
+    /// The flight at the app's start waits (the room is not drawn steadily
+    /// yet: its cover lies over it).
+    pub hold_flight: bool,
     /// Account actions sent and not answered: id → apply the bike after.
     pending: std::collections::BTreeMap<u64, bool>,
     next_action: u64,
@@ -169,6 +178,9 @@ impl WorkshopState {
             account_gen: 0,
             connecting: false,
             page_back: false,
+            room: false,
+            to_list: false,
+            hold_flight: false,
             pending: std::collections::BTreeMap::new(),
             next_action: 0,
             damage_report: None,
@@ -213,6 +225,23 @@ pub fn riding_parts(world: &World, rider: &str, profile: ProfileId) -> Vec<Strin
         g.riding_ids(g.active_bike())
     } else {
         g.kit_ids()
+    }
+}
+
+/// `look` as `rider` rides with it: the frame in the paint of the garage's
+/// active bike, where that is the bike ridden (as [`riding_parts`]). Without
+/// it a ride out of the start room began on a dark bike while the room
+/// showed its livery (spec 3.2.8).
+pub fn riding_look(world: &World, rider: &str, profile: ProfileId, look: RiderLook) -> RiderLook {
+    let paint = world
+        .get_resource::<WorkshopState>()
+        .and_then(|s| s.wallet.get(rider))
+        .map(|g| g.active_bike())
+        .filter(|b| b.profile() == profile)
+        .and_then(|b| b.paint());
+    RiderLook {
+        frame: paint.unwrap_or(look.frame),
+        ..look
     }
 }
 
@@ -1635,8 +1664,21 @@ fn bike_value(g: &Garage, b: &wallet::Bike) -> u32 {
         .sum()
 }
 
-/// Opens the workshop over the ride.
+/// Opens the workshop over the ride; in the start room, whose scene is open,
+/// the camera turns from the list's wall to the bikes.
 fn open(world: &mut World) -> Result<String, String> {
+    let mut s = world.resource_mut::<WorkshopState>();
+    let s = &mut *s;
+    if s.room
+        && let Some(w) = s.scene.as_mut()
+    {
+        if w.view() == camera::View::Home {
+            let l = ocw_assets::workshop::layout(w.bikes.len());
+            w.go_station(model::Station::Overview, &l);
+        }
+        s.to_list = false;
+        return Ok(String::new());
+    }
     open_scene(world, true)
 }
 
@@ -1645,7 +1687,9 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     let (name, bike) = rider(world);
     // The fly-in through the open side (the user, 2026-12-01), not with
     // reduced motion and not in a scripted capture (its frames are timed).
-    let fly = fly && !crate::access::reduced_motion(world) && !host(world).capture;
+    // The start room's flight is part of a capture (the video of a start).
+    let room = world.resource::<WorkshopState>().room;
+    let fly = fly && !crate::access::wants_reduced_motion(world) && (room || !host(world).capture);
     // A touch-first device (a phone, a tablet) starts with the touch
     // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
     // hints and the torso's focus showed until the first tap).
@@ -1669,7 +1713,10 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
         let g = s.wallet.garage(&name, bike).clone();
         let layout = ocw_assets::workshop::layout(g.bikes.len());
         let mut w = Workshop::open(&g, &layout);
-        if fly {
+        if s.room {
+            w.at_home(&layout, fly);
+            s.to_list = true;
+        } else if fly {
             w.fly_in(&layout);
         }
         s.scene = Some(w);
@@ -1764,6 +1811,8 @@ pub(crate) fn close_for_ride(world: &mut World) {
         return;
     };
     s.page_back = false;
+    s.room = false;
+    s.to_list = false;
     s.queued.clear();
     s.scene = None;
     if locked(world).is_err() {
@@ -2247,6 +2296,49 @@ fn workshop_input(
     }
     let st = &mut *state;
     let mut acts = std::mem::take(&mut st.queued);
+    let mut dt = dt;
+    if let Some(scene) = st.scene.as_mut().filter(|s| s.cam.on_start_flight()) {
+        // The flight at the app's start (spec 3.2.8): any key, button, click
+        // or tap ends it, and does nothing else: at the wall nothing of the
+        // room has the input ([`Workshop::act`]). A long frame slows it down
+        // instead of making it jump.
+        let skipped = keys
+            .as_ref()
+            .is_some_and(|k| k.get_just_pressed().next().is_some())
+            || buttons
+                .as_ref()
+                .is_some_and(|b| b.get_just_pressed().next().is_some())
+            || pads.iter().any(|p| p.get_just_pressed().next().is_some())
+            || touch_events.iter().any(|t| t.phase == TouchPhase::Started);
+        if skipped {
+            scene.cam.finish();
+        }
+        dt = if st.hold_flight { 0.0 } else { dt.min(0.05) };
+    }
+    // The device that worked the start room's list has the workshop's first
+    // hints too.
+    if st.room && *context == InputContext::Menu {
+        if !touch_events.is_empty() {
+            st.last_touch_s = now;
+            st.active = ActiveInput::Touch;
+        } else if pads.iter().any(|p| Pad::of(p).active()) {
+            st.active = ActiveInput::Gamepad;
+        } else if keys
+            .as_ref()
+            .is_some_and(|k| k.get_just_pressed().next().is_some())
+        {
+            st.active = ActiveInput::Keyboard;
+        } else if now - st.last_touch_s > 0.5
+            && (buttons
+                .as_ref()
+                .is_some_and(|b| b.get_just_pressed().next().is_some())
+                || motion
+                    .as_ref()
+                    .is_some_and(|m| m.delta.length() > input::MOUSE_NUDGE_PX))
+        {
+            st.active = ActiveInput::Mouse;
+        }
+    }
     // Devices only in the workshop's context (not under the console).
     if *context == InputContext::Workshop {
         if let Some(k) = &keys {
@@ -2430,9 +2522,11 @@ fn workshop_input(
     let rider_look = riders.as_ref().map(|r| r.riding.look()).unwrap_or_default();
     let mirror = st.mirror;
     let page_back = st.page_back;
+    let room = st.room;
     let scene = st.scene.as_mut().expect("open");
     scene.front_view = !mirror;
     scene.page_back = page_back;
+    scene.room = room;
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
     let rest = layout.rider_hotspots(character.scale()).to_vec();
     let looks0 = looks(scene, &g, None);
@@ -2466,6 +2560,7 @@ fn workshop_input(
     for o in out {
         match o {
             Out::Line(l) => console.queue(l),
+            Out::ToList => st.to_list = true,
             // The workshop app has no ride of its own (4Q): "Go Ride!" on
             // the door asks the page to open the ride app, the scene
             // stays until the page is gone.
@@ -2750,7 +2845,11 @@ fn write_view(
             scene.view(),
             camera::View::Mirror | camera::View::Dress { .. } | camera::View::TryOn
         );
-    let condition = if at_mirror {
+    let home = scene.view() == camera::View::Home;
+    let condition = if home {
+        // The start room's list and wall: nothing else to read.
+        Vec::new()
+    } else if at_mirror {
         injury_card(g.rider_condition(state.wallet.clock()))
     } else {
         g.bike(&scene.bikes[scene.stand])
@@ -2778,6 +2877,8 @@ fn write_view(
         open: scene.picker.is_some(),
     });
     let keys_or_pad = state.active != ActiveInput::Touch;
+    // (In the start room Back leads to its list.)
+    let own_back = !state.page_back || state.room;
     // "Dressing room ›" with the focus: no room item has it.
     let room_sel = scene
         .room_sel
@@ -2833,15 +2934,29 @@ fn write_view(
         // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
         // the hearts at the top.
         status: String::new(),
-        hearts: balance_label(&state, balance),
-        hint: input::hint(state.active, hint_ctx, !state.page_back),
+        hearts: if state.room && state.wallet.training {
+            // Everything is free there (spec 3.2.4 Q4): nothing to count.
+            String::new()
+        } else {
+            balance_label(&state, balance)
+        },
+        hint: if home {
+            String::new()
+        } else if state.room {
+            input::start_room_hint(state.active, hint_ctx)
+        } else {
+            input::hint(state.active, hint_ctx, own_back)
+        },
         caption: scene.caption.clone(),
         // Opened from the account page there is no ride behind the scene:
         // no ride window (its camera drew the test route for nothing; a
         // phone's memory, spec 4C *The phone's memory budget*).
         ride_window: state.ride_window && !state.page_back,
         touch: state.active == ActiveInput::Touch,
-        own_back: !state.page_back,
+        own_back: own_back && !home,
+        // The start room: the mouse has the ‹ Back button too.
+        back_by_mouse: state.room && state.active == ActiveInput::Mouse,
+        wall_lights: state.room,
         // "‹ Workshop" at the left edge of the dressing room (the user's
         // iPhone, 2026-12-02): not during the fly-in, and not over an
         // upright phone's picker (its own Back first).

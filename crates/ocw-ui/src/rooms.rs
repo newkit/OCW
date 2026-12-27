@@ -318,7 +318,7 @@ fn menu_is_gone(world: &World, j: &mut Joining) -> bool {
     }
     let open = world
         .get_resource::<MenuState>()
-        .is_some_and(|m| m.menu.is_open());
+        .is_some_and(|m| m.menu.on_a_page());
     if open {
         return crate::now(world) - j.since_s > CLOSES_S;
     }

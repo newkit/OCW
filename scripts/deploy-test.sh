@@ -171,7 +171,8 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
     sed \"s|@DIR@|\$D|g\" scripts/kiosk.args > \"\$D/.args.tmp\"
     [ -z \"\$route\" ] || printf '%s\\n' \"--route \\\"\$route\\\"\" >> \"\$D/.args.tmp\"
   else
-    rm -f \"\$D/ocw-desktop.args\"
+    # No world here: the built-in route, never the start room (spec 3.2.8).
+    printf '%s\\n' '# the built-in test route' '--start-choice local' > \"\$D/.args.tmp\"
   fi
   # Show mode (scripts/kiosk-show.args: virtual trainer at 500 W) for every world.
   # Machine-local additions (kept across deploys): \$D/kiosk-local.args, e.g. the

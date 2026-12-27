@@ -188,6 +188,14 @@ def sim_grades(writes):
     return out
 
 
+def open_devices(r):
+    """The page's Devices box starts folded into its button (spec 3.2 *Calm
+    first screen*): opens it for its buttons."""
+    if json.loads(r.cdp.eval("window.ocwDevicesPanel()") or "{}").get("collapsed"):
+        r.click("#ocw-devices-show")
+        r.pump(0.6)
+
+
 def fake_mode(r, url):
     a = r.a
     with open(os.path.join(HERE, "web-ble-fake.js")) as f:
@@ -200,6 +208,7 @@ def fake_mode(r, url):
     r.console("time noon")
 
     # The trainer: the chooser (fake) answers; power from the device.
+    open_devices(r)
     r.click('button[data-kind="trainer"]')
     j = r.wait("the trainer's power", lambda j: j["devices"] and j["devices"][0]["state"] == "connected"
                and j["rider_power_w"] == 321 and not j["virtual_sample"], 15)
@@ -213,8 +222,8 @@ def fake_mode(r, url):
     r.check("the chooser opened in a user gesture", "user activation: true" in (act or ""), act)
 
     # Spec 3.2 Q2 (2026-11-19): once a device is connected the panel
-    # collapses to its button (after 2 s), which names the device; a click
-    # opens it again.
+    # (opened by the rider: it starts folded) collapses to its button
+    # (after 2 s), which names the device; a click opens it again.
     panel = lambda: json.loads(r.cdp.eval("window.ocwDevicesPanel ? window.ocwDevicesPanel() : '{}'") or "{}")
     end = time.time() + 6
     while time.time() < end and not panel().get("collapsed"):
@@ -354,6 +363,7 @@ def hr_mode(r, url):
         return r.check("the ride starts", False)
     r.console("time noon")
     # The trainer first: its heart rate must not win over the strap's.
+    open_devices(r)
     r.click('button[data-kind="trainer"]')
     r.wait("the trainer", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 15)
 
@@ -535,6 +545,7 @@ def emulation_mode(r, url):
                 **({"data": ""} if p["type"] == "read" else {})})
 
     r.handlers.append(handler)
+    open_devices(r)
     r.click('button[data-kind="trainer"]')
     j = r.wait("emulated device connected", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 20)
     r.check("chooser, connection, discovery (Chromium's stack)", j is not None, json.dumps(j and j["devices"]))
@@ -572,6 +583,7 @@ def real_mode(r, url):
                 return
 
     r.handlers.append(handler)
+    open_devices(r)
     r.click('button[data-kind="trainer"]')
     j = r.wait(f"{r.a.device} connected", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 60)
     r.check(f"{r.a.device} found in the chooser", bool(chosen), json.dumps(chosen))

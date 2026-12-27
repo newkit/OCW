@@ -810,12 +810,11 @@ person, **I** the inspection panel, **B** a pin
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
 
-The mouse looks around in the browser's **Pointer Lock**: the page asks for
-it when the flight starts (the key or click that started it is the user
-gesture the browser wants). **Esc** ends the lock (the browser does that
-itself), the next Esc opens the menu, a click locks the pointer again. If
-the browser refuses the lock, two fingers on a touchpad, the keys A / D and
-F / X or the left button held still look around (a line says so once). A
+The mouse looks around while its pointer is over the page, without a button;
+the pointer stays free and visible (the page asks for no Pointer Lock) and
+**Esc** opens the menu at once. Resting the pointer at the very edge of the
+page turns the view on gently, holding the left button and dragging works
+too, and so do two fingers on a touchpad and the keys A / D and F / X. A
 pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
 Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
@@ -921,13 +920,27 @@ a phone-sized screen – the bike computer shows power, speed, cadence and
 gradient in two lines at the top, with the weather,
 wind, clock, place and time in a few short lines below; the key help is
 left out while you steer by touch, and the Devices panel starts as a
-small button where nothing can connect (iOS has no Web Bluetooth).
+small button, on a phone the icon with the radio waves (iOS has no Web
+Bluetooth, nothing can connect there). In Android's Chrome a few words at
+the icon say so in the first seconds: *Connect a trainer*.
 Without a trainer, **touch the top of the screen for faster and the bottom
 for slower** (*The on-screen controls* above: a tap at the top adds 25 W,
 hold it to keep adding, as ↑ does; a tap at the bottom takes 10 W away and
 stops once none is left, as ↓ does; the top rides on again). The menu is
 the **☰** button at the top left. A
 larger HUD: *Settings → Display → Accessibility → HUD size*.
+
+#### The light version on phones and tablets
+
+Phones and tablets ride a light version by themselves, whatever link
+opened the ride: WebGL 2, Low graphics and less of the map in memory
+(spec 14 Phase 10, 10G *The light version*). The loading screen says so.
+More detail: *Settings → Display → Graphics* in the ride, or the box *Full
+version* on the start page. If the browser closes the page in a ride, the
+next ride starts with less detail until the app is updated; *Try more
+detail again* on the start page forgets that. In the address, on any
+device: `light=off` (the full version), `light=on`, or a level:
+`light=phone`, `light=saver`, `light=minimal`.
 
 #### A slow or broken download on the phone
 
@@ -1209,7 +1222,8 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-xr` | The WebXR build (`make web-xr`) in an emulated Quest 1 (the Immersive Web Emulation Runtime, iwer, injected: `scripts/fetch-iwer.sh`): the sensor bridge's pairing panel, *Enter VR*, `local-floor` with the eye height of the real head (seated and standing) at the rider's eye point, the beacon's report queued, both eyes from the session's frames, head tracking, the copy into a framebuffer, visible-blurred, exit to the flat view, the note without a headset; pictures, a sweep video and the emulator's frame times into `test-output/web-xr/` |
 | `make test-web-webgl2` | Chromium without WebGPU: the page falls back to the WebGL 2 build and rides. Then WebGPU High against WebGL 2 Low in the same view, and the Graphics page. Then `test-web-gpu` |
 | `make test-web-gpu` | The page's GPU choice (`ocw-gpu.js`'s rules, pure), then WebGPU failures injected into the real app (a validation error, a refused device, no frame): each ride comes back on WebGL 2 with the note and draws; the remembered failure; `?gpu=webgpu`; a healthy WebGPU ride raises no alarm; Safari on an iPhone 15 takes WebGL 2 |
-| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's WebGL 2 box ticked, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's plain ride link, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-light` | The light version of phones and tablets (Playwright, WebKit and Chromium): iPhone, iPad, Android phone and tablet, Quest, touch laptops and desktop browsers by every way into a ride; a page the browser closed rides on one level lighter and remembers it until an update; the last card; then real rides of an iPhone and an Android phone with pictures, load time and memory. Into `test-output/web-light/` |
 | `make test-web-vr-box` | The start page's *VR* box (Playwright, 1280 × 800 and 390 × 844): under *Open console*, its ride links, remembered, greyed out with its reason (no VR version, no WebXR, no headset); a ride opened through it loads the WebXR build and enters VR in an emulated Quest 3; pictures in `test-output/web-vr-box/` |
 | `make test-web-log` | The page log on phones (Playwright, `make deps-webkit`): WebKit as an iPhone 15 and Chromium as an Android phone – `?log=1` shows the panel before the wasm with the environment header and the page's, the app's (Rust) and the uncaught lines; Copy (the clipboard read back in Chromium), Download, the 2,000-line ring buffer, the load before after a reload and after a load killed without pagehide, five taps on the version stamp, and *Show log* on the too-old, blocked-wasm and no-GPU screens; into `test-output/web-log/` |
 | `make test-web-touch` | The on-screen touch controls (spec 3.2.3; Playwright, `make deps-webkit`): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 × 932, 932 × 430, 820 × 1180, 1180 × 820, touch emulation) on the virtual trainer – the menu and hide buttons, no stop / − / + buttons, the top of the screen is faster and the bottom slower (tap, hold, no step for drags, pinches or the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings and back, the ‹ › arrows, a text field through the page's text bar), the page log switches the zones off; screenshots and a screen video of the phone's touch session into `test-output/web-touch/` |
@@ -1361,8 +1375,7 @@ keys new-signing`.
   solo only; for anything else you serve the page yourself. Multiplayer
   takes the server's self-signed certificate by hash, renewed every 11
   days.
-- Unicorn mode's touch controls are untried on real phones and tablets,
-  and so is the Pointer Lock in Safari and Firefox.
+- Unicorn mode's touch controls are untried on real phones and tablets.
 - The workshop and the character editor are locked: browser riders are
   anonymous ("log in to customize") and ride the plain grey bike and kit
   until accounts come (Phase 5). Their damage is not kept.
@@ -1477,7 +1490,7 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer stays free, at the screen's edge push on) | mouse, no button needed; two fingers on a touchpad; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
 | Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
@@ -2257,28 +2270,37 @@ a headset session (`--screenshot`) is the left eye; `--vr-look-down 45` (or
 
 ## Riding modes
 
-**At the start: a server or local** (spec 3.2.4). When the desktop app starts
-without an option that already decides (`--server`, `--world`, a screenshot,
-the kiosk, …), the menu asks **Ride on the public server
-(ocw.newk.it)**, **Connect to a server** or **Ride locally**, every
-start, with your last choice marked and focused – Enter takes it. Before you
-have chosen anything, *Ride locally* is marked: a solo ride stays on your
-computer.
+**At the start: the room** (spec 3.2.8). The desktop app opens in the
+workshop, not in a ride: no world, no server, no recording. The camera flies
+past the bikes and stops at the wall opposite them, with the list on the left
+(any key, button, click or tap skips the flight). An option that names a ride
+(`--server`, `--join`, `--world`, `--route`, `--workout`, the kiosk, …) or a
+scripted run (`--screenshot`, `--cmd`, …) rides at once, as before.
 
-- *Ride on the public server* joins the public server, the deploy server (the
-  default server of every app, spec 11.5, 11.6 Q1): see [The public server](#the-public-server-the-default).
-- *Connect to a server* opens Ride → Join: type or paste the server's address
-  (`ocw://HOST:PORT?cert=…`, or `HOST` on this machine) or pick one of the
-  recent servers (kept in `ocw.toml [servers]`).
-- *Ride locally* rides on this computer with your local rider (Settings →
-  Riders; name, weight, height, FTP in `ocw.toml [riders]`) in **Training
-  mode**: every bike and all gear in the Workshop are free to ride, no hearts
-  are earned or spent (Training mode keeps its own garage). A **Campaign
-  mode** – one old rusty city bike at the start, the rest earned – is planned
-  for later.
-- The browser app has its own start page instead. `--start-choice
-  ask|local|server|public` decides on the command line; the console has
-  `start.choose public|server|local` and `start.ask`.
+- **Ride again** repeats the last ride: place or route, workout, alone or in
+  that room of the public server (kept in `ocw.toml [start]`; on the console
+  `ride.again [--alone]`). Before the first ride it is *First ride*, the
+  built-in test route.
+- **Where to ride**: the globe with the places, *Search places*, the worlds.
+- **Open rooms**: *Ride on the public server* (the default server of every
+  app, spec 11.5, 11.6 Q1; see
+  [The public server](#the-public-server-the-default)), *Join with a link*
+  (type or paste `ocw://HOST:PORT?cert=…`, or `HOST` on this machine, or pick
+  one of the recent servers, kept in `ocw.toml [servers]`), *Host a ride*.
+- **Planned rides**: not in the app yet.
+- **Workshop**: the camera turns to the bikes; Back leads to the list.
+- **Trainer & sensors**: while no trainer is chosen *Connect your trainer* is
+  the first row instead. A ride without a trainer asks once: *Connect
+  trainer* or *Ride with the test rider*. A ride waits for a trainer that is
+  still connecting, or *Ride without it*.
+- **More** (also Esc, B, right click): my rides, settings, account, quit.
+
+A ride alone is with your local rider (Settings → Riders; name, weight,
+height, FTP in `ocw.toml [riders]`) in **Training mode**: every bike and all
+gear in the Workshop are free to ride, no hearts are earned or spent (Training
+mode keeps its own garage). A **Campaign mode** – one old rusty city bike at
+the start, the rest earned – is planned for later. *End ride* in the ride's
+menu leads back to the room. The browser app has its own start page instead.
 
 **Steering** (spec §5.2.1; HUD shows the mode and the surface)
 
@@ -3185,7 +3207,7 @@ event status | event cancel | event dismiss
 | `--name NAME` | Display name of your rider for this session (default: the rider profile's name) |
 | `--rider NAME` | Ride as this rider profile for this session (default: the one chosen in the Workshop) |
 | `--settings-file PATH` | The local config file (default `ocw.toml` in the config folder, e.g. `~/.config/ocw/ocw.toml`; `secrets.toml` next to it; an old `settings.toml` given here is converted in place, kept as `.bak`) |
-| `--start-choice ask\|local\|server\|public` | The start choice (spec 3.2.4): `ask` shows *Ride on the public server* / *Connect to a server* / *Ride locally* with the last choice preselected (Enter takes it), `local` rides locally, `server` opens *Connect to a server*, `public` joins the public server (spec 11.5). Default: ask, unless an option already decides (`--server`, `--join`, `--world`, `--route*`, `--free-ride`, `--workout`, `--screenshot`, `--capture`, `--cmd`, `--exec`, `--at`, the kiosk's `--no-hearts`) |
+| `--start-choice ask\|local\|server\|public` | Where the app starts (spec 3.2.8): `ask` in the room, `local` in a ride on the built-in route at once, `server` in the room with *Join with a link* open, `public` in the room, joining the public server (spec 11.5). Default: the room, unless an option decides (`--server`, `--join`, `--world`, `--route*`, `--free-ride`, `--workout`, `--vr`, `--portrait`, `--screenshot`, `--capture`, `--cmd`, `--exec`, `--at`, the kiosk's `--no-hearts`) |
 | `--power W` | Initial power of the virtual trainer (default 200) |
 | `--no-hearts` | Earn no hearts in this session (the kiosk's show mode) |
 | `--bots N` | Number of test riders (default 10; they start in rows of up to three behind you) |
@@ -3270,9 +3292,9 @@ Windows `C:\Users\<you>\OCW`, the same names on every system):
 - **In `config/`** (spec 3.2.4): **`ocw.toml`**, one file with every
   local setting of this computer in sections – `[settings]` (all settings,
   below, as `[settings.audio]`, `[settings.display]`, …), `[riders]` (the local
-  riders: name, weight, height, FTP; *Ride locally* rides the chosen one),
+  riders: name, weight, height, FTP; you ride as the chosen one),
   `[devices]` (remembered trainers and sensors), `[servers]` (the recent
-  servers of *Connect to a server*), `[start]` (the last start choice) and
+  servers of *Join with a link*), `[start]` (the last ride, for *Ride again*) and
   `[strava]` (`auto_upload`). Edit it by hand while the app is closed; the app
   changes only the section it saves, your comments elsewhere stay.
   **`secrets.toml`** next to it (Windows: `%USERPROFILE%\OCW\config\secrets.toml`),
@@ -3852,6 +3874,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | `god.touchpad [auto\|on\|off]`, `god.touchpad_reverse on\|off` | Two fingers on a touchpad turn the unicorn's view (settings `controls.touchpad_look`, `controls.touchpad_reverse`) |
 | `god.scroll X Y [SECONDS]` | Dev: scroll with two fingers as a touchpad does (pixels per second) – scenes and videos |
+| `god.pointer X Y [SECONDS]` | Dev: move the mouse pointer over the window (pixels per second) – scenes and videos |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
 | `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |
@@ -4124,7 +4147,7 @@ server moves or a list of public servers comes.
 
 | App | Where the public server is the default |
 |---|---|
-| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
+| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start room's *Open rooms*, `ocw-desktop --join public`, `join public` / `join.public` in the console. The app itself opens in the start room, on no server. |
 | Browser | `?together=1` (the preview's *Ride together*) fetches `config.json`'s `server`; a page whose `config.json` names no `server` (or has none) takes the public server. `"server": ""` turns it off. |
 | Kiosks | `OCW_KIOSK_REMOTE` (Linux and Windows) defaults to it. |
 | `ocw-bot` | No default: `--server` is required. Bots are test riders for your own servers, and the public server rides a world's road graph, which bots cannot ride. |
@@ -4734,7 +4757,7 @@ checkout's `test-output/`):
 | `config/ssh/` | The private keys and `known_hosts` (connections are verified strictly) |
 | `config/build-machines.toml` | The dashboard's machine settings: enabled / disabled, build slots, reason, note – the source of truth for which machines may build |
 | `config/dashboard-token` | The dashboard's write token (random, mode 0600, created on its first start) |
-| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute), `machines.jsonl`, `janitor.jsonl` |
+| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute: what changed since the line before; whole again with `tools/build-dashboard/server_log.py cat FILE`), `machines.jsonl`, `janitor.jsonl` |
 | `test-output/answers/` | `answers.jsonl` and `inbox.log`: answers given on the dashboard |
 | `test-output/YYYY-MM-DD/`, `index.md` | Every screenshot and video of the test runs, the build history (never deleted: the art project uses all of it) |
 

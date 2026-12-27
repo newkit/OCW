@@ -385,9 +385,8 @@ def main():
 
         pg.goto(url)
         wait_ride()
-        # Chromium has Web Bluetooth: the Devices panel starts open over the
-        # bottom of a phone's screen (its buttons take taps). Collapsed to
-        # its button, as on the iPhone and once a device is connected.
+        # The Devices panel starts folded into its button (spec 3.2 *Calm
+        # first screen*); should it be open, its buttons would take taps.
         pg.evaluate("(() => { const p = document.getElementById('ocw-devices');"
                     " if (p && !p.hidden) document.getElementById('ocw-devices-hide').click(); })()")
         pg.evaluate(f"window.ocw.console({json.dumps(scene)})")
