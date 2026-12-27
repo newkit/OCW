@@ -539,6 +539,7 @@ pub const TOLERANCE_M2: f32 = 0.25;
 /// A gap narrower than this between two pieces that meet is a seam, not a
 /// hole the cut opened (m; the samples lie on lines that roads meet on, and
 /// `f32` package metres are 4 mm apart 40 km out).
+#[cfg(not(target_arch = "wasm32"))]
 const SEAM_M: f32 = 0.01;
 /// Tiles side by side that are measured together (memory).
 #[cfg(not(target_arch = "wasm32"))]
