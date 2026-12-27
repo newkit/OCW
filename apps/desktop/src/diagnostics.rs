@@ -185,11 +185,20 @@ fn picture(
     let ms = recording.frame_ms();
     if ms == 0
         || !run.exit.is_empty()
-        || state.pending.upgrade().is_some()
         || state.last.is_some_and(|(g, t)| {
             g == recording.generation() && t.elapsed() < Duration::from_millis(u64::from(ms))
         })
     {
+        return;
+    }
+    // At startup the previous request can still be waiting for a GPU pipeline
+    // when the app asks for its final screenshot. Subscribe to that existing
+    // readback, then check the queue again when the pixels actually arrive.
+    let draining = run
+        .shot
+        .as_ref()
+        .is_some_and(|s| run.time.elapsed_secs_f64() >= s.delay_s);
+    if !draining && state.pending.upgrade().is_some() {
         return;
     }
     let shot = source.screenshot();
@@ -209,26 +218,28 @@ fn picture(
         .find(|(_, s)| s.0.normalize(window).as_ref() == Some(&target));
     // The automatic screenshot exits a few frames after its readback.
     // During that drain (and video capture), only use an existing request.
-    let draining = run
-        .shot
-        .as_ref()
-        .is_some_and(|s| run.time.elapsed_secs_f64() >= s.delay_s);
     let entity = match existing {
         Some((e, _)) => e,
         None if draining || run.video.is_some() => return,
         None => commands.spawn(shot).id(),
     };
-    let pending = Arc::new(());
-    state.pending = Arc::downgrade(&pending);
+    let marker = Arc::new(());
+    let prior = std::mem::replace(&mut state.pending, Arc::downgrade(&marker));
+    let mut pending = Some(marker);
     state.last = Some((recording.generation(), Instant::now()));
     let meta = source.meta();
     let request = recording.picture(frame.0, origin);
     commands
         .entity(entity)
         .observe(move |event: On<ScreenshotCaptured>| {
+            let Some(pending) = pending.take() else {
+                return;
+            };
+            if prior.upgrade().is_some() {
+                return;
+            }
             let image = event.image.clone();
             let meta = meta.clone();
-            let pending = pending.clone();
             request.submit(move || {
                 let _pending = pending;
                 let rgb = image

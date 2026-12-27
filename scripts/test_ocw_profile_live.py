@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from ocw_profile import discover
-from shot_check import image_size
+from shot_check import decode_gray, image_size
 
 
 def until(read, processes, timeout=30):
@@ -123,6 +123,12 @@ def run(args, out, stack):
     assert cursor["samples"]["desktop"]["frame"]["data"]["frame"] >= cursor["image"]["frame"]
     assert cursor["samples"]["server"]["tick"]["data"]["budget_us"] > 0
     assert cursor["at_ms"] == summary["elapsed_ms"]
+    # Early frames can legitimately be black while shaders compile. Verify
+    # the last recorded scene has content, including for the offscreen eye.
+    decoded = decode_gray(Path(cursor["image"]["path"]).read_bytes())
+    assert decoded is not None, "Install ffmpeg or Pillow for the image check"
+    pixels = decoded[2]
+    assert max(pixels) - min(pixels) > 24, "No visible scene in the last recorded image"
 
 
 if __name__ == "__main__":

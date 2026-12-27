@@ -4580,7 +4580,8 @@ with `--vr-sim-eye`. Other desktop windows are excluded. The same option
 works under Xvfb or headless Weston. OCW must be rendering frames.
 A server has no rendered output. For a reproducible Linux test with
 a virtual trainer, simulated Bluetooth sensor and a software GPU, run
-`make test-profile-live`. For an interactive run without a monitor, prefix
+`make test-profile-live` (Xvfb, Vulkan with llvmpipe and either ffmpeg or
+Pillow for the image check). For an interactive run without a monitor, prefix
 the desktop command above with `xvfb-run -a -s '-screen 0 1280x720x24'`
 and add `--window 1280x720`.
 
