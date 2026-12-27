@@ -327,7 +327,7 @@ for scene in "${SCENES[@]}"; do
       at "menu down"; at "menu select" 1.5; pic day
       at "menu down" 0.8; pic day-second
       at "menu back"; at "menu back"; for _ in 1 2 3 4; do at "menu down"; done; at "menu select" 1.5; pic page-next
-      at "menu back"; at "menu back" 1.5
+      at "menu up" 1.5; pic page-next-month; at "menu back" 1.5
       list empty; pic wall-none; at "menu select" 2.5; pic page-none
       list normal; pic page-old-server
       list planned-once; at "planned.ask" 2; pic page-offline

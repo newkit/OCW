@@ -182,7 +182,10 @@ impl Ride {
             route,
             km: number("km", 5_000.0),
             climb_m: number("climb_m", 50_000.0),
-            kind: words("kind").map(|k| kind_label(&k)).unwrap_or_default(),
+            // (One line of the card.)
+            kind: words("kind")
+                .map(|k| cut(&kind_label(&k), CARD_CHARS - 8))
+                .unwrap_or_default(),
             was: None,
             id,
         })
@@ -616,7 +619,12 @@ impl Planned {
         }
         match self.filed.as_ref().filter(|(k, _)| *k == key) {
             Some((_, Ok(path))) => {
-                let path: Vec<char> = path.chars().collect();
+                // (Of a very long one the end: the file and its folder.)
+                let mut path: Vec<char> = path.chars().collect();
+                if path.len() > 2 * CARD_CHARS {
+                    path.drain(..=path.len() - 2 * CARD_CHARS);
+                    path.insert(0, '…');
+                }
                 let lines = path.chunks(CARD_CHARS);
                 out.extend(lines.map(|c| c.iter().collect::<String>()));
             }

@@ -428,6 +428,11 @@ fn the_calendar_file() {
         "{card:?}"
     );
     assert!(p.card_status(key(7)).starts_with("Saved."));
+    let deep = format!("/{}/OCW/Calendar/ocw-ride-7.ics", "x".repeat(300));
+    p.filed(key(7), Ok(deep));
+    let long = p.card(key(7));
+    assert_eq!(long.len(), 7);
+    assert!(long[5].starts_with('…') && long[6].ends_with("ocw-ride-7.ics"));
     p.filed(key(7), Err("no space left".into()));
     assert!(p.card(key(7)).last().unwrap().contains("no space left"));
     assert!(p.card_status(key(7)).starts_with("You can join"));
