@@ -48,6 +48,10 @@ const STALE_S: f64 = 60.0;
 /// An answer that takes longer does not come (s; the apps' own limit is
 /// shorter).
 const NO_ANSWER_S: f64 = 20.0;
+/// How long an open card takes no Enter, A or tap on *Join* that has just
+/// come to it (s): a second press on *Try again*, which stood there, must
+/// not start a ride.
+const JOIN_QUIET_S: f64 = 0.6;
 /// The roads round the new place come within this long (s).
 const ROADS_S: f64 = 30.0;
 /// [`menu_is_gone`]: frames without the menu, and the longest wait for it
@@ -128,6 +132,26 @@ struct Rooms {
     /// The server asked ([`follow_url`]; the outer `None`: not looked yet).
     url: Option<Option<String>>,
     joining: Option<Joining>,
+    /// Until when *Join* is quiet ([`JOIN_QUIET_S`]).
+    join_quiet_s: Option<f64>,
+}
+
+/// Whether *Join* has only just come to the open card.
+pub(crate) fn join_just_came(world: &World) -> bool {
+    world
+        .get_resource::<Rooms>()
+        .and_then(|r| r.join_quiet_s)
+        .is_some_and(|t| crate::now(world) < t)
+}
+
+/// Whether the open page is a room's card with *Join*.
+fn card_has_join(world: &World) -> Option<bool> {
+    match world.get_resource::<MenuState>()?.menu.page() {
+        Some(MenuPage::Sub(Page::OpenRoom(key))) => {
+            Some(world.resource::<ServerRooms>().0.can_join(key))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -212,7 +236,7 @@ fn follow_url(world: &mut World) {
 
 /// The start room asks for its board and its pages, and gives up on an
 /// answer that does not come.
-fn ask_in_room(world: &mut World, mut was_page: Local<bool>) {
+fn ask_in_room(world: &mut World, mut was_page: Local<bool>, mut was_seen: Local<bool>) {
     let now = crate::now(world);
     let late = {
         let r = world.resource::<Rooms>();
@@ -226,15 +250,21 @@ fn ask_in_room(world: &mut World, mut was_page: Local<bool>) {
             .get_resource::<MenuState>()
             .and_then(|m| m.menu.page()),
     );
-    let opened = page && !std::mem::replace(&mut *was_page, page);
+    let opened = !std::mem::replace(&mut *was_page, page) && page;
     let wall = || {
         world
             .get_resource::<crate::workshop::WorkshopState>()
             .and_then(|s| s.scene.as_ref())
             .is_some_and(|w| w.view().at_wall())
     };
-    if !crate::room::in_room(world) || !(page || wall()) {
+    let seen = crate::room::in_room(world) && (page || wall());
+    let back = !std::mem::replace(&mut *was_seen, seen) && seen;
+    if !seen {
         return;
+    }
+    // Back from a ride or the bikes: an old list is not today's.
+    if back && (world.resource::<Rooms>().got_s).is_some_and(|t| now - t > STALE_S) {
+        world.resource_mut::<ServerRooms>().0.outdated();
     }
     let r = world.resource::<Rooms>();
     let every = match (opened, page) {
@@ -298,7 +328,7 @@ fn forget(world: &mut World) {
 /// know the room ridden now.
 fn ask_on_page(world: &mut World, mut was_shown: Local<bool>) {
     let shown = on_pages(world);
-    let opened = shown && !std::mem::replace(&mut *was_shown, shown);
+    let opened = !std::mem::replace(&mut *was_shown, shown) && shown;
     if !shown {
         return;
     }
@@ -347,7 +377,11 @@ fn pump(world: &mut World) {
             debug!(rooms = i.rooms.len(), "the server's rooms");
             let mut r = world.resource_mut::<Rooms>();
             (r.got_s, r.failed) = (Some(now), 0);
+            let had = card_has_join(world);
             world.resource_mut::<ServerRooms>().0.update(&i, clock());
+            if had == Some(false) && card_has_join(world) == Some(true) {
+                world.resource_mut::<Rooms>().join_quiet_s = Some(now + JOIN_QUIET_S);
+            }
             if world.resource::<StreamedWorldsMenu>().0.rooms.info.as_ref() != Some(&i) {
                 world.resource_mut::<StreamedWorldsMenu>().0.rooms.info = Some(i);
             }

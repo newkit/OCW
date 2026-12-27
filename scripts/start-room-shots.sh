@@ -205,6 +205,7 @@ for scene in "${SCENES[@]}"; do
       list normal; at "menu back" 2; at "menu select" 2.5; at "menu select" 1; pic card
       at "menu back"; list full; at "menu down"; at "menu down"; pic page-full-row; at "menu select" 1; pic card-full
       at "menu back"; list once; at "room.ask" 2; pic page-last-seen; at "menu back" 2; pic wall-last-seen
+      list odd; at "room.join room3" 2; pic join-ended
       room board "$(awk -v t="$t" 'BEGIN{print int(t+2)}')" cy "${a[@]}"
       for size in 1440x1080 2520x1080 1280x720; do
         OCW_SIZE=$size room "board-$size" 18 dee --at "$(shot 9 "wall-$size")" --at "9.4=menu down" --at "9.8=menu down" \

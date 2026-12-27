@@ -3,7 +3,7 @@
 //! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
 //! `join public` (the page's first row, the start room's *Open rooms*, `--join public`)
-//! fetches the server's join info in the background (10 s, at most 64 kB),
+//! fetches the server's join info in the background (10 s, at most 256 kB),
 //! checks its world as the kiosk does – an installed package of the
 //! server's id whose SHA-256 is the server's, else its id and version –
 //! and then joins its desktop link like any `join LINK`. A missing world

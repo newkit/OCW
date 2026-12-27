@@ -2,7 +2,8 @@
 """A made-up public server's list of open rooms for picture runs (spec 3.2.8
 stage 5), on this computer only: http://127.0.0.1:PORT/STATE/join.json with
 STATE one of the keys below; `slow` never answers in time, `once` answers
-one time (`normal`) and then with an error.
+one time (`normal`) and then with an error, `odd` says of each of its rooms
+that it has ended, by a title nobody can read.
 
   fake-rooms.py PORT
 """
@@ -63,8 +64,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if state == "once" and state in asked:
             return self.send_error(503)
         asked.add(state)
-        body = json.dumps(answer(state)).encode()
-        self.send_response(200)
+        gone = state == "odd" and "room=" in self.path
+        ended = {"state": "ended", "title": ODD[3] + " " + ODD[1]}
+        body = json.dumps(ended if gone else answer(state)).encode()
+        self.send_response(404 if gone else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

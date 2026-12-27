@@ -16,7 +16,7 @@ use ocw_render::room_board::BoardView;
 use ocw_render::workshop::WorkshopView;
 use ocw_ui::menu::MenuState;
 use ocw_ui::menu_walk::{Driver, Via};
-use ocw_ui::rooms::RoomsSource;
+use ocw_ui::rooms::{RoomsSource, TextInbox};
 use ocw_ui::workshop::WorkshopState;
 use ocw_ui::workshop::camera::View;
 
@@ -31,13 +31,18 @@ const URL: &str = "https://rooms.invalid/join.json";
 enum Answer {
     Info(String),
     Status(u16),
+    Said(u16, String),
     Refused,
     /// It takes the question and says nothing.
     Silent,
 }
 
+/// What it does now, the questions so far, and where the last one's answer
+/// goes.
+type State = (Answer, Vec<String>, Option<TextInbox>);
+
 #[derive(Clone)]
-struct Server(Arc<Mutex<(Answer, Vec<String>)>>);
+struct Server(Arc<Mutex<State>>);
 
 impl Server {
     fn now(&self, a: Answer) {
@@ -46,11 +51,17 @@ impl Server {
     fn asked(&self) -> usize {
         self.0.lock().unwrap().1.len()
     }
+    /// The last question is answered after all.
+    fn answers_late(&self, a: Answer) {
+        let Answer::Info(t) = a else { panic!() };
+        let inbox = self.0.lock().unwrap().2.clone().expect("asked");
+        *inbox.lock().unwrap() = Some(Ok((200, t)));
+    }
 }
 
 /// The app's rooms come from a server from memory (the app's own join).
 fn serve(app: &mut App, answer: Answer) -> Server {
-    let server = Server(Arc::new(Mutex::new((answer, Vec::new()))));
+    let server = Server(Arc::new(Mutex::new((answer, Vec::new(), None))));
     let s = server.clone();
     let mut source = app.world().resource::<RoomsSource>().clone();
     let off = |w: &World| {
@@ -63,9 +74,11 @@ fn serve(app: &mut App, answer: Answer) -> Server {
     source.fetch = Arc::new(move |url, inbox| {
         let mut g = s.0.lock().unwrap();
         g.1.push(url);
+        g.2 = Some(inbox.clone());
         *inbox.lock().unwrap() = match &g.0 {
             Answer::Info(t) => Some(Ok((200, t.clone()))),
             Answer::Status(n) => Some(Ok((*n, String::new()))),
+            Answer::Said(n, t) => Some(Ok((*n, t.clone()))),
             Answer::Refused => Some(Err("connection refused".into())),
             Answer::Silent => None,
         };
@@ -311,6 +324,19 @@ fn the_board_is_the_row() {
         .queue(Action::Back);
     frames(&mut app, 3);
     assert_eq!(page(&app), Some(Page::Sub(Sub::OpenRooms)));
+    // While the camera goes back the board is no target at a moving place.
+    app.world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::Back);
+    frames(&mut app, 3);
+    assert_eq!(
+        (page(&app), camera(&app)),
+        (Some(Page::Room), Some(View::Home))
+    );
+    assert!(app.world().resource::<WorkshopView>().moving);
+    assert!(view(&app).things.is_empty(), "{:?}", view(&app).things);
+    wait(&mut app, 2.0);
+    assert_eq!(view(&app).things, [t]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -331,6 +357,14 @@ fn the_server_is_asked_in_time_and_never_in_a_ride() {
     let before = server.asked();
     wait(&mut app, 95.0);
     assert_eq!(server.asked() - before, 3, "every 30 s");
+    // Opened once more, not only the first time: at once.
+    app.world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::Show(Page::Room));
+    wait(&mut app, 10.0);
+    let before = server.asked();
+    open_page(&mut app);
+    assert_eq!(server.asked() - before, 1, "on opening");
     // Among the bikes nobody sees the board.
     run(&mut app, &["workshop open"]);
     app.world_mut()
@@ -435,6 +469,92 @@ fn offline_says_so_and_try_again_asks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// *Try again* on a card pressed twice: the answer puts *Join* in its place,
+/// and the second press must not ride. A moment later it does.
+#[test]
+fn a_second_try_again_is_not_a_join() {
+    for via in [Via::Keys, Via::Pad, Via::Touch] {
+        let dir = temp(&format!("rooms-twice-{via:?}"));
+        let mut app = app_with(&dir, &["--start-room"]);
+        let server = serve(&mut app, three());
+        to_the_list(&mut app);
+        open_page(&mut app);
+        let mut hand = Driver::new(&mut app, via);
+        assert!(hand.pick(&mut app, "Tuesday ride"));
+        server.now(Answer::Refused);
+        wait(&mut app, 31.0);
+        let v = view(&app);
+        assert_eq!(v.items, ["Try again", "Back"], "{via:?}");
+        server.now(three());
+        assert!(hand.select(&mut app, 0));
+        frames(&mut app, 3);
+        assert_eq!(view(&app).items, ["Join", "Back"], "{via:?}");
+        let asked = server.asked();
+        hand.select(&mut app, 0);
+        frames(&mut app, 3);
+        assert!(matches!(page(&app), Some(Page::Sub(Sub::OpenRoom(_)))));
+        assert_eq!(server.asked(), asked, "{via:?}: joins");
+        wait(&mut app, 1.0);
+        hand.select(&mut app, 0);
+        frames(&mut app, 3);
+        assert_eq!(page(&app), Some(Page::LoadingRide), "{via:?}");
+        assert_eq!(server.asked(), asked + 1);
+        run(&mut app, &["ride.cancel"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Back from a long ride the list of before is not shown as today's: the
+/// board asks, nobody joins, until the server answers.
+#[test]
+fn an_old_list_is_not_shown_as_todays() {
+    let dir = temp("rooms-old");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let server = serve(&mut app, three());
+    to_the_list(&mut app);
+    assert_eq!(board(&app).board.lines()[1], "Tuesday ride 3");
+    run(&mut app, &["ride.switch --route hills"]);
+    until(&mut app, "the ride", riding);
+    wait(&mut app, 200.0);
+    server.now(Answer::Silent);
+    run(&mut app, &["ride.end"]);
+    until(&mut app, "the room", |w| {
+        w.resource::<MenuState>().menu.page() == Some(Page::Room)
+    });
+    frames(&mut app, 3);
+    assert_eq!(board(&app).board.lines()[1], "Asking");
+    open_page(&mut app);
+    let v = view(&app);
+    assert_eq!(v.status, "Asking the server …");
+    assert!(v.list.as_ref().unwrap()[0].grey);
+    server.answers_late(info(&[room("solo", "Solo spin", 2, false)]));
+    frames(&mut app, 3);
+    assert_eq!(board(&app).board.lines()[1], "Solo spin 2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The server is switched off while its answer is on the way: that answer
+/// fills nothing any more.
+#[test]
+fn a_late_answer_of_a_switched_off_server_is_not_read() {
+    let dir = temp("rooms-late");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let server = serve(&mut app, Answer::Silent);
+    to_the_list(&mut app);
+    open_page(&mut app);
+    assert_eq!(server.asked(), 1);
+    run(&mut app, &["set net.public_server off"]);
+    frames(&mut app, 3);
+    server.answers_late(three());
+    frames(&mut app, 5);
+    assert_eq!(board(&app).board.lines()[1], "Server is off");
+    assert_eq!(
+        view(&app).items,
+        ["Join with a link", "Host a ride", "Back"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `net.public_server` off: not one question, and board, row and page say
 /// it; switched on again, the rooms come at once.
 #[test]
@@ -496,6 +616,13 @@ fn join_asks_for_the_trainer_and_says_why_it_failed() {
     assert!(why.contains("Tuesday ride is not open any more"), "{why}");
     assert_eq!(v.items, ["Open rooms", "Close"]);
     no_ride(&app);
+    // It has ended, and says so with a title nobody can read here.
+    let odd = serde_json::json!({"state": "ended", "title": "\u{202e}東京 Z\u{335}a\u{301}"});
+    server.now(Answer::Said(404, odd.to_string()));
+    run(&mut app, &["room.join tuesday"]);
+    until(&mut app, "why", |w| {
+        w.resource::<MenuView>().text.join(" ") == "Za has ended"
+    });
     // A join can be cancelled while the server is asked: no page follows.
     server.now(Answer::Silent);
     app.world_mut()

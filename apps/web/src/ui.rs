@@ -1060,6 +1060,7 @@ pub fn scaled_boxes(boxes: &ocw_render::menu::MenuBoxes, s: f32) -> ocw_render::
         arrows: boxes.arrows.iter().map(|&(i, d, b)| (i, d, r(b))).collect(),
         scope: boxes.scope.map(r),
         beside: boxes.beside.iter().map(|&(e, b)| (e, r(b))).collect(),
+        panels: boxes.panels.iter().map(|&b| r(b)).collect(),
     }
 }
 

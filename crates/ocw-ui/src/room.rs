@@ -186,8 +186,12 @@ pub fn say(world: &mut World, text: impl Into<String>) {
 
 /// A ride did not start: its page in the room says `why`.
 pub fn failed(world: &mut World, why: impl Into<String>) {
+    // (Some reasons are a server's words.)
+    let why: Vec<String> = (why.into().lines())
+        .map(ocw_render::font::readable)
+        .collect();
     let mut pages = world.get_resource_or_init::<RoomPages>();
-    pages.failed = why.into();
+    pages.failed = why.join("\n");
     // The strip goes with its load at once: one that failed within a frame
     // would open over this page and take it along.
     pages.loading = None;

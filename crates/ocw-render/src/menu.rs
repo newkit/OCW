@@ -434,6 +434,9 @@ pub struct MenuBoxes {
     /// Beside the panel: the things of the room, then the companion's rows
     /// or the companion as a whole, with what a tap there means.
     pub beside: Vec<(MenuPointerEvent, [f32; 4])>,
+    /// The panels themselves: what lies under one takes no tap through its
+    /// gaps.
+    pub panels: Vec<[f32; 4]>,
     /// The echo test page's meters (spec 7.1.14), while shown.
     pub scope: Option<[f32; 4]>,
 }
@@ -507,8 +510,11 @@ pub fn tap_at(boxes: &MenuBoxes, p: Vec2) -> Option<MenuPointerEvent> {
         .position(|r| r.as_ref().is_some_and(inside))
         .map(MenuPointerEvent::Click)
         .or_else(|| {
-            let (e, _) = boxes.beside.iter().rev().find(|(_, r)| inside(r))?;
-            Some(*e)
+            let (e, at) = boxes.beside.iter().rev().find(|(_, r)| inside(r))?;
+            // (A card that is a target as a whole is its own panel.)
+            let under = boxes.panels.iter().any(|r| inside(r) && r != at);
+            let thing = matches!(e, MenuPointerEvent::Click(_));
+            (!(thing && under)).then_some(*e)
         })
 }
 
@@ -523,6 +529,10 @@ fn measure_menu(
     arrows: Query<(&ComputedNode, &UiGlobalTransform, &MenuArrow)>,
     scope: Query<(&ComputedNode, &UiGlobalTransform), With<crate::echo_scope::EchoScopeNode>>,
     beside: Query<(&ComputedNode, &UiGlobalTransform, &Beside)>,
+    panels: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        Or<(With<MenuPanel>, With<crate::menu_beside::CompanionPanel>)>,
+    >,
     mut boxes: ResMut<MenuBoxes>,
     mut panel: ResMut<MenuPanelBoxes>,
 ) {
@@ -553,6 +563,11 @@ fn measure_menu(
         rows: vec![None; view.items.len()],
         arrows: Vec::new(),
         beside: Vec::new(),
+        panels: panels
+            .iter()
+            .filter(|(c, _)| c.size().x > 0.0)
+            .map(|(c, t)| rect(c, t))
+            .collect(),
         scope: scope
             .iter()
             .find(|(c, _)| view.scope && c.size().x > 0.0)
@@ -3027,11 +3042,17 @@ mod tests {
                 (MenuPointerEvent::Click(5), [0.0, 0.0, 400.0, 400.0]),
                 (MenuPointerEvent::Beside(1), [50.0, 50.0, 100.0, 50.0]),
             ],
+            panels: vec![[40.0, 40.0, 200.0, 200.0]],
             scope: None,
         };
         assert_eq!(
             tap_at(&boxes, Vec2::new(10.0, 10.0)),
             Some(MenuPointerEvent::Click(5))
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(60.0, 150.0)),
+            None,
+            "the board under a panel"
         );
         assert_eq!(
             tap_at(&boxes, Vec2::new(60.0, 60.0)),

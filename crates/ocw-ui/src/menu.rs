@@ -778,7 +778,13 @@ pub(crate) fn menu_input(world: &mut World) {
     // list's first row (spec 3.2.8).
     let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
         && crate::room::list_just_opened(world);
-    if quiet {
+    // Nor does one on *Try again* start the *Join* that came in its place.
+    let no_join = {
+        let page = world.resource::<MenuState>().menu.page();
+        matches!(page, Some(Page::Sub(sub::Page::OpenRoom(_))))
+            && crate::rooms::join_just_came(world)
+    };
+    if quiet || (no_join && world.resource::<MenuState>().menu.focus() == 0) {
         pressed.confirm = false;
     }
     let console_open = world.resource::<ConsoleState>().is_open();
@@ -843,7 +849,9 @@ pub(crate) fn menu_input(world: &mut World) {
             MenuPointerEvent::Hover(i) => moved.then_some(Action::Hover(i)),
             // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
             MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
-            MenuPointerEvent::Click(i) => (!quiet).then_some(Action::Click(i)),
+            MenuPointerEvent::Click(i) => {
+                (!(quiet || no_join && i == 0)).then_some(Action::Click(i))
+            }
             MenuPointerEvent::Beside(i) => {
                 beside = (!quiet).then_some(i);
                 None

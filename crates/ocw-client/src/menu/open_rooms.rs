@@ -123,10 +123,7 @@ impl Room {
             name,
             place: place.map(readable).unwrap_or_default(),
             route: route.unwrap_or_default(),
-            // The server's own room leaves the number out while nobody is
-            // in it. A server that says where a rider may start says the
-            // riders too: none there is nobody, else it is not known.
-            riders: r.riders.or(r.any_start.then_some(0)),
+            riders: r.riders,
             full: r.full,
             id: r.id.clone(),
         }
@@ -239,6 +236,19 @@ impl OpenRooms {
         if self.known != Known::Off {
             self.known = Known::Offline;
         }
+    }
+
+    /// The rooms were not looked at for long (a ride, the bikes): until the
+    /// server answers they are not shown as if they were today's.
+    pub fn outdated(&mut self) {
+        if self.known == Known::Here {
+            self.known = Known::Asking;
+        }
+    }
+
+    /// Whether the card `key` has *Join*.
+    pub fn can_join(&self, key: u32) -> bool {
+        self.joinable(key).is_some()
     }
 
     /// The rider asks again ([`ASK_COMMAND`]).
@@ -614,6 +624,27 @@ mod tests {
         // The browser hosts nothing.
         let web = o.rows(Page::OpenRooms, Platform::Browser);
         assert!(web.iter().all(|r| r.label != HOST));
+    }
+
+    /// A number that cannot be read is not known, never 0; so is one that a
+    /// room of the list leaves out. Only the server's own room is empty
+    /// without one.
+    #[test]
+    fn a_number_that_cannot_be_read_is_not_nobody() {
+        for bad in [json!("3"), json!(-1), json!(2.5), json!(null), json!([3])] {
+            let mut r = room("tuesday", "Tuesday ride", 0);
+            r["riders"] = bad.clone();
+            let o = here(json!({"any_start": true, "riders": bad}), json!([r]));
+            assert_eq!(wall(&o)[1..], ["Public ride –", "Tuesday ride –"], "{bad}");
+            assert_eq!(o.summary().unwrap(), "2 rooms open");
+        }
+        let mut r = room("tuesday", "Tuesday ride", 0);
+        r.as_object_mut().unwrap().remove("riders");
+        let o = here(json!({"any_start": true}), json!([r]));
+        assert_eq!(
+            wall(&o)[1..],
+            ["Tuesday ride –", "Public ride be the first"]
+        );
     }
 
     /// The line *Join* runs, which asks for the trainer like every other
