@@ -216,7 +216,7 @@ pub mod file {
             fs::write(dir.join("ocw-desktop-20260101-000000.log"), "oldest").unwrap();
             // A cap of 10 bytes: every line of 8 starts a new file.
             let (log, first) = LogFile::open(&dir, 10).unwrap();
-            for k in 0..KEEP - 1 {
+            for k in 0..KEEP {
                 (&log)
                     .write_all(format!("line {k:02}\n").as_bytes())
                     .unwrap();
