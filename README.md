@@ -95,7 +95,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download the app from the
-[latest release (0.2.16)](https://github.com/newkit/OCW/releases/tag/v0.2.16) (Linux, Windows,
+[latest release (0.2.17)](https://github.com/newkit/OCW/releases/tag/v0.2.17) (Linux, Windows,
 macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
 no package bundles a world: the worlds stream from the public server
 (https://ocw.newk.it) when you join it, and **World → Change world** picks a
@@ -431,6 +431,8 @@ console:
 | `free=1` | With `world=`: a free ride on its road network instead of a route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
 | `tiles=1–8`, `keep=2–12` | With `world=`: fetch radius and keep radius in tiles around the rider |
 | `memory-mb=N`, `cache-mb=N`, `cache=0` | With `world=`: memory for loaded tiles, the browser cache's budget, no cache |
+| `reports=1` | The page log gets the app's reports (streaming, meshes, draws, entities) every 2 s, for measuring; without it one when something changed, at most every 10 s. In a ride: `reports on` in the console |
+| `guard-mb=N` | The memory guard's budget in MB instead of the memory mode's (for tests) |
 | `trust-root=HEX`, `trust=dev`, `allow-unsigned=1` | With `world=`, on localhost pages only: trust a development root key, the dev keys, or unsigned packages (chunks are still checked) |
 | `server=https://HOST:PORT`, `cert-hash=HEX[,HEX]` | Join a game server over WebTransport (below) |
 
@@ -809,12 +811,11 @@ person, **I** the inspection panel, **B** a pin
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
 
-The mouse looks around in the browser's **Pointer Lock**: the page asks for
-it when the flight starts (the key or click that started it is the user
-gesture the browser wants). **Esc** ends the lock (the browser does that
-itself), the next Esc opens the menu, a click locks the pointer again. If
-the browser refuses the lock, two fingers on a touchpad, the keys A / D and
-F / X or the left button held still look around (a line says so once). A
+The mouse looks around while its pointer is over the page, without a button;
+the pointer stays free and visible (the page asks for no Pointer Lock) and
+**Esc** opens the menu at once. Resting the pointer at the very edge of the
+page turns the view on gently, holding the left button and dragging works
+too, and so do two fingers on a touchpad and the keys A / D and F / X. A
 pinch on a touchpad changes the speed like the wheel (Safari sends no pinch:
 Ctrl + two fingers there). While flying,
 the trainer rides a flat road, and in a shared ride (WebTransport) the
@@ -920,13 +921,27 @@ a phone-sized screen – the bike computer shows power, speed, cadence and
 gradient in two lines at the top, with the weather,
 wind, clock, place and time in a few short lines below; the key help is
 left out while you steer by touch, and the Devices panel starts as a
-small button where nothing can connect (iOS has no Web Bluetooth).
+small button, on a phone the icon with the radio waves (iOS has no Web
+Bluetooth, nothing can connect there). In Android's Chrome a few words at
+the icon say so in the first seconds: *Connect a trainer*.
 Without a trainer, **touch the top of the screen for faster and the bottom
 for slower** (*The on-screen controls* above: a tap at the top adds 25 W,
 hold it to keep adding, as ↑ does; a tap at the bottom takes 10 W away and
 stops once none is left, as ↓ does; the top rides on again). The menu is
 the **☰** button at the top left. A
 larger HUD: *Settings → Display → Accessibility → HUD size*.
+
+#### The light version on phones and tablets
+
+Phones and tablets ride a light version by themselves, whatever link
+opened the ride: WebGL 2, Low graphics and less of the map in memory
+(spec 14 Phase 10, 10G *The light version*). The loading screen says so.
+More detail: *Settings → Display → Graphics* in the ride, or the box *Full
+version* on the start page. If the browser closes the page in a ride, the
+next ride starts with less detail until the app is updated; *Try more
+detail again* on the start page forgets that. In the address, on any
+device: `light=off` (the full version), `light=on`, or a level:
+`light=phone`, `light=saver`, `light=minimal`.
 
 #### A slow or broken download on the phone
 
@@ -1208,7 +1223,8 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-xr` | The WebXR build (`make web-xr`) in an emulated Quest 1 (the Immersive Web Emulation Runtime, iwer, injected: `scripts/fetch-iwer.sh`): the sensor bridge's pairing panel, *Enter VR*, `local-floor` with the eye height of the real head (seated and standing) at the rider's eye point, the beacon's report queued, both eyes from the session's frames, head tracking, the copy into a framebuffer, visible-blurred, exit to the flat view, the note without a headset; pictures, a sweep video and the emulator's frame times into `test-output/web-xr/` |
 | `make test-web-webgl2` | Chromium without WebGPU: the page falls back to the WebGL 2 build and rides. Then WebGPU High against WebGL 2 Low in the same view, and the Graphics page. Then `test-web-gpu` |
 | `make test-web-gpu` | The page's GPU choice (`ocw-gpu.js`'s rules, pure), then WebGPU failures injected into the real app (a validation error, a refused device, no frame): each ride comes back on WebGL 2 with the note and draws; the remembered failure; `?gpu=webgpu`; a healthy WebGPU ride raises no alarm; Safari on an iPhone 15 takes WebGL 2 |
-| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's WebGL 2 box ticked, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's plain ride link, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
+| `make test-web-light` | The light version of phones and tablets (Playwright, WebKit and Chromium): iPhone, iPad, Android phone and tablet, Quest, touch laptops and desktop browsers by every way into a ride; a page the browser closed rides on one level lighter and remembers it until an update; the last card; then real rides of an iPhone and an Android phone with pictures, load time and memory. Into `test-output/web-light/` |
 | `make test-web-vr-box` | The start page's *VR* box (Playwright, 1280 × 800 and 390 × 844): under *Open console*, its ride links, remembered, greyed out with its reason (no VR version, no WebXR, no headset); a ride opened through it loads the WebXR build and enters VR in an emulated Quest 3; pictures in `test-output/web-vr-box/` |
 | `make test-web-log` | The page log on phones (Playwright, `make deps-webkit`): WebKit as an iPhone 15 and Chromium as an Android phone – `?log=1` shows the panel before the wasm with the environment header and the page's, the app's (Rust) and the uncaught lines; Copy (the clipboard read back in Chromium), Download, the 2,000-line ring buffer, the load before after a reload and after a load killed without pagehide, five taps on the version stamp, and *Show log* on the too-old, blocked-wasm and no-GPU screens; into `test-output/web-log/` |
 | `make test-web-touch` | The on-screen touch controls (spec 3.2.3; Playwright, `make deps-webkit`): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 × 932, 932 × 430, 820 × 1180, 1180 × 820, touch emulation) on the virtual trainer – the menu and hide buttons, no stop / − / + buttons, the top of the screen is faster and the bottom slower (tap, hold, no step for drags, pinches or the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings and back, the ‹ › arrows, a text field through the page's text bar), the page log switches the zones off; screenshots and a screen video of the phone's touch session into `test-output/web-touch/` |
@@ -1360,8 +1376,7 @@ keys new-signing`.
   solo only; for anything else you serve the page yourself. Multiplayer
   takes the server's self-signed certificate by hash, renewed every 11
   days.
-- Unicorn mode's touch controls are untried on real phones and tablets,
-  and so is the Pointer Lock in Safari and Firefox.
+- Unicorn mode's touch controls are untried on real phones and tablets.
 - The workshop and the character editor are locked: browser riders are
   anonymous ("log in to customize") and ride the plain grey bike and kit
   until accounts come (Phase 5). Their damage is not kept.
@@ -1376,8 +1391,8 @@ keys new-signing`.
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | Menu (Resume, Ride, World, Workshop, Navi, Settings, Quit) | Esc | Start / Menu (☰, Options) |
-| Faster: +25 W per press, more while held (with a trainer: ride on after the brake, no extra power) | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
-| Stop: no power, brake (with a trainer: the brake – held, it holds; pedalling rides on) | ↓ | left stick down or left trigger (LT / L2) |
+| Faster: +25 W per press, more while held, up to 1000 W; with a trainer these watts are added to your own | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
+| Slower: takes those watts off again, down to 0 W (with a trainer: your own power); pressed again it brakes, pressed again at a standstill it reverses | ↓ | left stick down or left trigger (LT / L2) |
 | Steer (autodrive: move the line; manual: lean into a curve) | ← / → | left stick (left/right) |
 | Autodrive on/off (on at the start) | A | South button (A / ✕) |
 | Wild mode on/off (leave the road; on also switches autodrive off) | W | West button (X / □) |
@@ -1401,19 +1416,25 @@ keys new-signing`.
 | Console (`help` lists the commands) | `` ` `` or F12 | |
 | Unicorn mode: fly as a unicorn / land on the road below | G | Select + North (Y / △) |
 | Unicorn mode: fly back to where you took off | Shift+G | Select + West (X / □) |
+| Unicorn mode: the rider's extra watts up / down (there ↑ / ↓ are the unicorn's speed) | O / K | – |
 
 ← / → only steer; Page Up and Page Down no longer change the power (spec
 3.2.5): the keyboard's power is ↑ / ↓.
 
-**A trainer's power always counts** (spec 3.2 *Power source and the power
-keys*): while a trainer or power meter sends power, the rider rides with
-its power alone – ↑ adds nothing to it, and keyboard power from before
-ends. ↓ is then the brake: it holds the rider while held and stays on
-(*BRAKE (pedal or up: ride on)* in the HUD) until you **pedal – more than
-20 W for a second** – or press ↑. Without a trainer (the virtual trainer,
-or no power device) ↑ / ↓ set the power as before and ↓ brakes until ↑.
-The HUD's status line says which source rides: *power: trainer*, *power:
-virtual + keys* or *power: keys*.
+**The keys add to a trainer's power** (spec 3.2 *Power source and the power
+keys*): 100 W pedalled and +100 W of keys ride at 200 W, shown as "200 W
++100 keys" beside the speed; they also move a rider who does not pedal.
+↓ takes them off again and stops at your own power (*release and press
+again to brake*). Without a trainer (the virtual trainer, or no power
+device) ↑ / ↓ set the whole power. The navi's Status screen says which
+source rides: *power: trainer*, *power: virtual + keys* or *power: keys*.
+On a very steep slope a few watts only crawl (24 % on a meadow takes over
+200 W for walking pace); the screen says so. Every press of a power key
+leaves a line "power keys: …" in the app's log with the trainer's part, the
+keys' part and, if nothing changed, the reason. The log is a file: on Linux
+`~/.local/share/ocw/logs/ocw-desktop-DATE-TIME.log` (UTC, one per start, the
+newest 8 are kept; on a kiosk in `/var/tmp/ocw/logs/`), on Windows and macOS
+as said under their installation above, in the browser the page log.
 
 **Input mapping** (spec 3.2.5): every key and gamepad button of the table
 above except the menu (Esc, Enter, the arrows in the menu; Start, A / B in
@@ -1476,8 +1497,9 @@ flies forward along its heading. While flying:
 | Faster / slower (the throttle; it holds when let go, ↓ slows to a slow glide, never to a stop) | ↑ / ↓ | left stick up / down |
 | Bank and turn left / right (the unicorn and the view roll into the turn; let go to level out) | ← / → | left stick left / right |
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
-| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer is captured, Esc frees it, a click or a tap captures it again) | mouse; two fingers on a touchpad, also with the pointer free; A / D left / right, F / X up / down | right stick |
+| Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer stays free, at the screen's edge push on) | mouse, no button needed; two fingers on a touchpad; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
+| The rider's extra watts (he stands below and rides on with them after the landing; shown as "rider 220 W (+100 keys)") | O up, K down (*Input mapping*) | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
 | Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
 | First-person view from the unicorn's head | C | |
@@ -2256,28 +2278,37 @@ a headset session (`--screenshot`) is the left eye; `--vr-look-down 45` (or
 
 ## Riding modes
 
-**At the start: a server or local** (spec 3.2.4). When the desktop app starts
-without an option that already decides (`--server`, `--world`, a screenshot,
-the kiosk, …), the menu asks **Ride on the public server
-(ocw.newk.it)**, **Connect to a server** or **Ride locally**, every
-start, with your last choice marked and focused – Enter takes it. Before you
-have chosen anything, *Ride locally* is marked: a solo ride stays on your
-computer.
+**At the start: the room** (spec 3.2.8). The desktop app opens in the
+workshop, not in a ride: no world, no server, no recording. The camera flies
+past the bikes and stops at the wall opposite them, with the list on the left
+(any key, button, click or tap skips the flight). An option that names a ride
+(`--server`, `--join`, `--world`, `--route`, `--workout`, the kiosk, …) or a
+scripted run (`--screenshot`, `--cmd`, …) rides at once, as before.
 
-- *Ride on the public server* joins the public server, the deploy server (the
-  default server of every app, spec 11.5, 11.6 Q1): see [The public server](#the-public-server-the-default).
-- *Connect to a server* opens Ride → Join: type or paste the server's address
-  (`ocw://HOST:PORT?cert=…`, or `HOST` on this machine) or pick one of the
-  recent servers (kept in `ocw.toml [servers]`).
-- *Ride locally* rides on this computer with your local rider (Settings →
-  Riders; name, weight, height, FTP in `ocw.toml [riders]`) in **Training
-  mode**: every bike and all gear in the Workshop are free to ride, no hearts
-  are earned or spent (Training mode keeps its own garage). A **Campaign
-  mode** – one old rusty city bike at the start, the rest earned – is planned
-  for later.
-- The browser app has its own start page instead. `--start-choice
-  ask|local|server|public` decides on the command line; the console has
-  `start.choose public|server|local` and `start.ask`.
+- **Ride again** repeats the last ride: place or route, workout, alone or in
+  that room of the public server (kept in `ocw.toml [start]`; on the console
+  `ride.again [--alone]`). Before the first ride it is *First ride*, the
+  built-in test route.
+- **Where to ride**: the globe with the places, *Search places*, the worlds.
+- **Open rooms**: *Ride on the public server* (the default server of every
+  app, spec 11.5, 11.6 Q1; see
+  [The public server](#the-public-server-the-default)), *Join with a link*
+  (type or paste `ocw://HOST:PORT?cert=…`, or `HOST` on this machine, or pick
+  one of the recent servers, kept in `ocw.toml [servers]`), *Host a ride*.
+- **Planned rides**: not in the app yet.
+- **Workshop**: the camera turns to the bikes; Back leads to the list.
+- **Trainer & sensors**: while no trainer is chosen *Connect your trainer* is
+  the first row instead. A ride without a trainer asks once: *Connect
+  trainer* or *Ride with the test rider*. A ride waits for a trainer that is
+  still connecting, or *Ride without it*.
+- **More** (also Esc, B, right click): my rides, settings, account, quit.
+
+A ride alone is with your local rider (Settings → Riders; name, weight,
+height, FTP in `ocw.toml [riders]`) in **Training mode**: every bike and all
+gear in the Workshop are free to ride, no hearts are earned or spent (Training
+mode keeps its own garage). A **Campaign mode** – one old rusty city bike at
+the start, the rest earned – is planned for later. *End ride* in the ride's
+menu leads back to the room. The browser app has its own start page instead.
 
 **Steering** (spec §5.2.1; HUD shows the mode and the surface)
 
@@ -3184,7 +3215,7 @@ event status | event cancel | event dismiss
 | `--name NAME` | Display name of your rider for this session (default: the rider profile's name) |
 | `--rider NAME` | Ride as this rider profile for this session (default: the one chosen in the Workshop) |
 | `--settings-file PATH` | The local config file (default `ocw.toml` in the config folder, e.g. `~/.config/ocw/ocw.toml`; `secrets.toml` next to it; an old `settings.toml` given here is converted in place, kept as `.bak`) |
-| `--start-choice ask\|local\|server\|public` | The start choice (spec 3.2.4): `ask` shows *Ride on the public server* / *Connect to a server* / *Ride locally* with the last choice preselected (Enter takes it), `local` rides locally, `server` opens *Connect to a server*, `public` joins the public server (spec 11.5). Default: ask, unless an option already decides (`--server`, `--join`, `--world`, `--route*`, `--free-ride`, `--workout`, `--screenshot`, `--capture`, `--cmd`, `--exec`, `--at`, the kiosk's `--no-hearts`) |
+| `--start-choice ask\|local\|server\|public` | Where the app starts (spec 3.2.8): `ask` in the room, `local` in a ride on the built-in route at once, `server` in the room with *Join with a link* open, `public` in the room, joining the public server (spec 11.5). Default: the room, unless an option decides (`--server`, `--join`, `--world`, `--route*`, `--free-ride`, `--workout`, `--vr`, `--portrait`, `--screenshot`, `--capture`, `--cmd`, `--exec`, `--at`, the kiosk's `--no-hearts`) |
 | `--power W` | Initial power of the virtual trainer (default 200) |
 | `--no-hearts` | Earn no hearts in this session (the kiosk's show mode) |
 | `--bots N` | Number of test riders (default 10; they start in rows of up to three behind you) |
@@ -3269,9 +3300,9 @@ Windows `C:\Users\<you>\OCW`, the same names on every system):
 - **In `config/`** (spec 3.2.4): **`ocw.toml`**, one file with every
   local setting of this computer in sections – `[settings]` (all settings,
   below, as `[settings.audio]`, `[settings.display]`, …), `[riders]` (the local
-  riders: name, weight, height, FTP; *Ride locally* rides the chosen one),
+  riders: name, weight, height, FTP; you ride as the chosen one),
   `[devices]` (remembered trainers and sensors), `[servers]` (the recent
-  servers of *Connect to a server*), `[start]` (the last start choice) and
+  servers of *Join with a link*), `[start]` (the last ride, for *Ride again*) and
   `[strava]` (`auto_upload`). Edit it by hand while the app is closed; the app
   changes only the section it saves, your comments elsewhere stay.
   **`secrets.toml`** next to it (Windows: `%USERPROFILE%\OCW\config\secrets.toml`),
@@ -3851,6 +3882,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | `god.touchpad [auto\|on\|off]`, `god.touchpad_reverse on\|off` | Two fingers on a touchpad turn the unicorn's view (settings `controls.touchpad_look`, `controls.touchpad_reverse`) |
 | `god.scroll X Y [SECONDS]` | Dev: scroll with two fingers as a touchpad does (pixels per second) – scenes and videos |
+| `god.pointer X Y [SECONDS]` | Dev: move the mouse pointer over the window (pixels per second) – scenes and videos |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
 | `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |
@@ -4123,7 +4155,7 @@ server moves or a list of public servers comes.
 
 | App | Where the public server is the default |
 |---|---|
-| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
+| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start room's *Open rooms*, `ocw-desktop --join public`, `join public` / `join.public` in the console. The app itself opens in the start room, on no server. |
 | Browser | `?together=1` (the preview's *Ride together*) fetches `config.json`'s `server`; a page whose `config.json` names no `server` (or has none) takes the public server. `"server": ""` turns it off. |
 | Kiosks | `OCW_KIOSK_REMOTE` (Linux and Windows) defaults to it. |
 | `ocw-bot` | No default: `--server` is required. Bots are test riders for your own servers, and the public server rides a world's road graph, which bots cannot ride. |
@@ -4733,7 +4765,7 @@ checkout's `test-output/`):
 | `config/ssh/` | The private keys and `known_hosts` (connections are verified strictly) |
 | `config/build-machines.toml` | The dashboard's machine settings: enabled / disabled, build slots, reason, note – the source of truth for which machines may build |
 | `config/dashboard-token` | The dashboard's write token (random, mode 0600, created on its first start) |
-| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute), `machines.jsonl`, `janitor.jsonl` |
+| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute: what changed since the line before; whole again with `tools/build-dashboard/server_log.py cat FILE`), `machines.jsonl`, `janitor.jsonl` |
 | `test-output/answers/` | `answers.jsonl` and `inbox.log`: answers given on the dashboard |
 | `test-output/YYYY-MM-DD/`, `index.md` | Every screenshot and video of the test runs, the build history (never deleted: the art project uses all of it) |
 
@@ -5281,13 +5313,13 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it/join.json`. It rides the server's main world, or the room `OCW_KIOSK_ROOM` names. The server's streamed worlds (`grid/…`) need no package on the machine. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
-3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
+3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version. A streamed world (`grid/…`) has no package: the link then names the address the app streams it from (`world=https://…/root.json#28N`, or the pinned earth root), and `room=ID` for a room;
 4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only echo bots for riders who turn the voice echo test on: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
 Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk app is built with `voice` (where clang 21 is installed).
@@ -5297,7 +5329,8 @@ Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk 
 - If the join info cannot be fetched (or names no link), the kiosk tries again 3 times, after 5, 10 and 20 s.
 - If a join fails (`join failed: …` in the app log, e.g. a lost UDP flow), the app is restarted with fresh join info, with the same pauses.
 - If the server's world package is not installed here, or differs from the server's, the kiosk does not retry.
-- In all three cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
+- If the server has no room `OCW_KIOSK_ROOM`, the kiosk logs the rooms there are and does not retry either; a room that is still loading or full is tried again like a failed fetch.
+- In all these cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
 - A dropped connection the app rejoins by itself (`Connection lost: … reconnecting`, then `rejoined …`); only when it gives up (`Disconnected: …`, e.g. the restarted server has a certificate the link cannot know, or rides another world) does the kiosk restart it after 5 s with freshly fetched join info.
 
 I chose to fall back rather than wait without riding: the screen keeps showing a ride, and the switch back happens by itself.
@@ -5306,6 +5339,7 @@ I chose to fall back rather than wait without riding: the screen keeps showing a
 |---|---|
 | `OCW_KIOSK_SERVER` | `remote`: join the remote server; `1`: the local server (default without `kiosk.env`); `0`, `join` as above |
 | `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it/join.json`, the deploy server) |
+| `OCW_KIOSK_ROOM` | The room to join: an id of the join info's `rooms`, e.g. `tenerife` (default `main`: the server's main world) |
 | `OCW_KIOSK_REMOTE_TIMEOUT_S` | Fetch timeout (10) |
 | `OCW_KIOSK_REMOTE_TRIES` | Attempts in a row before the fallback (3) |
 | `OCW_KIOSK_REMOTE_DELAY_S` | First pause between attempts, doubled each time (5) |
@@ -5318,8 +5352,9 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 ```bash
 /var/tmp/ocw/ocw-kiosk.sh dry-run
 # server mode: remote (settings from kiosk*.env: OCW_KIOSK_SERVER OCW_KIOSK_REMOTE)
-# join link: ocw://213.188.222.85?cert=…&world=liechtenstein@10
-# world: liechtenstein@10 -> /var/tmp/ocw/liechtenstein.ocwpkg (SHA-256 matches)
+# join link: ocw://…?cert=…&world=https%3A%2F%2Focw-files.newk.it%2Fworlds%2Fgrid%2F…%2Froot.json%2328N
+# room: main
+# world: grid/28n/tenerife -> streamed from https://ocw-files.newk.it/worlds/grid/…/root.json#28N
 # app command:
 #   OCW_ARGS_FILE=~/.local/state/ocw/remote.args /var/tmp/ocw/ocw-desktop --join 'ocw://…'
 /var/tmp/ocw/ocw-kiosk.sh status                 # server mode: remote, the last join link
@@ -5327,7 +5362,7 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 
 **Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins the public server (the deploy server) right away.
 
-**The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). The server's package must be in `worlds\`, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
+**The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). A package world must be in `worlds\`, a streamed one needs nothing there, `OCW_KIOSK_ROOM` works as above, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
 
 **Setting up a kiosk**, once, as the user of the machine's desktop session (in
 a terminal on that desktop, not over SSH), after the first deploy:

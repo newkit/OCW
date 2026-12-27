@@ -313,6 +313,12 @@ pub enum Page {
     /// Ride → Join (spec §3.2.1; rows from `menu::join`): the link and
     /// fingerprint fields, Paste, Join, the recent servers.
     Join,
+    /// The start room's *Open rooms* (spec 3.2.8; rows from
+    /// `menu::open_rooms`): the public server's rooms, *Join with a link*,
+    /// *Host a ride*.
+    OpenRooms,
+    /// One of them ([`super::open_rooms::key_of`] its id): its card.
+    OpenRoom(u32),
     /// Ride → Host a ride (rows from `crate::host`): the world …
     HostWorld,
     /// … the route or free ride …
@@ -333,9 +339,6 @@ pub enum Page {
     /// their own colour), the report, the name, trimming, *Host this
     /// route*.
     HostGpx,
-    /// The desktop's start choice (spec 3.2.4; rows from `menu::start`):
-    /// Connect to a server, or Ride locally.
-    Start,
     /// World → Traffic (spec 14 Phase 18, 18A; spec 3.4.2 Q1; rows from
     /// `menu::traffic`): the master switch, road traffic and driver
     /// manners (desktop), aircraft, UFOs.
@@ -486,6 +489,9 @@ impl Page {
             Self::AntDriver => "ANT stick driver",
             Self::AntAccess => "ANT stick access",
             Self::Join => "Join a ride",
+            Self::OpenRooms => "Open rooms",
+            // The room's name: from the app.
+            Self::OpenRoom(_) => "Room",
             Self::HostWorld => "Host a ride: world",
             Self::HostRoute => "Host a ride: route",
             Self::HostTime => "Host a ride: date and time",
@@ -494,7 +500,6 @@ impl Page {
             Self::HostSummary => "Host a ride",
             Self::HostLink => "Hosting: join link",
             Self::HostGpx => "Host a ride: GPX route",
-            Self::Start => "Open Cycling World",
             Self::Traffic => "Traffic",
             Self::TrafficMore => "Traffic: sound, live data",
             Self::Regions => "Regions",
@@ -603,20 +608,14 @@ impl Page {
         if platform == super::model::Platform::Desktop {
             return true;
         }
-        // The browser keeps its own start page (spec 3.2.4 Q6); its
-        // anonymous rider has no rider profiles (the desktop's
+        // The browser's anonymous rider has no rider profiles (the desktop's
         // `riders.toml`, `riders.*`; 14 Phase 10 Q5) and Strava's account
         // and API upload need the desktop app (2.8.1: the browser uploads
         // in the browser, from a ride's page) – 11.4.3 T6 found their
         // rows running commands the browser does not have.
         !matches!(
             self,
-            Self::Start
-                | Self::Riders
-                | Self::Rider(_)
-                | Self::Strava
-                | Self::FilesMove
-                | Self::FilesMigrate
+            Self::Riders | Self::Rider(_) | Self::Strava | Self::FilesMove | Self::FilesMigrate
         )
     }
 
@@ -711,6 +710,7 @@ impl Page {
             Self::AntDriver | Self::AntAccess => Some(Self::Ant),
             Self::HeartRateScan => Some(Self::HeartRate),
             Self::HeartRateSensor(_) => Some(Self::HeartRateScan),
+            Self::OpenRoom(_) => Some(Self::OpenRooms),
             Self::HostRoute => Some(Self::HostWorld),
             Self::HostTime => Some(Self::HostRoute),
             Self::HostWeather => Some(Self::HostTime),
@@ -748,7 +748,7 @@ impl Page {
                 "Bike type and setup choose the physics profile (differences capped); colours are only for the looks. From the next start.",
             ],
             Self::Riders => &[
-                "Your local riders (kept in ocw.toml): weight, height, FTP. Ride locally rides the one chosen in the Workshop.",
+                "Your local riders (kept in ocw.toml): weight, height, FTP. You ride as the one chosen in the Workshop.",
             ],
             Self::Character => &["Who you are on the road: a look only, never physics."],
             Self::CharacterBody => {
@@ -935,6 +935,8 @@ impl Page {
             Self::HeartRateSensor(_) => &[super::heart_rate::SENSOR_NOTE],
             Self::AntDriver => &[super::devices::ANT_DRIVER_NOTE],
             Self::AntAccess => &[super::devices::ANT_ACCESS_NOTE],
+            // Their text is the server's (`menu::open_rooms`).
+            Self::OpenRooms | Self::OpenRoom(_) => &[],
             Self::Join => &[
                 "Paste or type the link the host shares (ocw://HOST:PORT?cert=...). Your ride goes on until the shared one is ready.",
             ],
@@ -956,7 +958,6 @@ impl Page {
             ],
             Self::HostLink => &[],
             Self::HostGpx => &[],
-            Self::Start => &[super::start::NOTE],
             Self::Traffic => &[super::traffic::NOTE],
             Self::TrafficMore => &[super::traffic::MORE_NOTE],
             // The selection's lines come from `menu::regions::text`.
@@ -1896,7 +1897,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HeartRateScan
         | Page::HeartRateSensor(_) => Vec::new(),
         // From the join state (`menu::join`) and the host wizard (`host`).
+        // The open rooms (`menu::open_rooms`).
         Page::Join
+        | Page::OpenRooms
+        | Page::OpenRoom(_)
         | Page::HostWorld
         | Page::HostRoute
         | Page::HostTime
@@ -1906,8 +1910,6 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HostLink
         // The GPX import of Host a ride (`gpx_host`).
         | Page::HostGpx
-        // The start choice (`menu::start`).
-        | Page::Start
         // The OCW folder's questions (`menu::files`, the app's folders).
         | Page::FilesMove
         | Page::FilesMigrate => Vec::new(),

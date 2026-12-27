@@ -42,6 +42,7 @@ use crate::model::{Material, Model, Node, Primitive, srgb};
 pub mod decor;
 #[cfg(test)]
 mod decor_tests;
+pub mod room_board;
 
 /// Inner face of the back wall (the hook wall).
 pub const BACK_WALL_Z: f32 = -3.2;
@@ -67,7 +68,19 @@ pub const STAND_LIFT: f32 = 0.25;
 /// Depth (z) of the bike on the stand.
 pub const STAND_Z: f32 = 0.6;
 /// Smallest half width of the room (x).
-const MIN_HALF_WIDTH: f32 = 4.5;
+///
+/// The room of 7 bikes, for smaller garages too: the start room's three
+/// objects on the front wall ([`Layout::wall_places`]) and the photo wall
+/// beside them need it.
+const MIN_HALF_WIDTH: f32 = 5.675;
+/// The size of the start room's objects on the front wall (spec 3.2.8: the
+/// globe and place list, the open rooms, the planned rides; m).
+pub const WALL_OBJECT: Vec2 = Vec2::new(1.5, 1.05);
+/// The height of their middle, and the gap between two of them (m).
+pub const WALL_OBJECT_Y: f32 = 1.9;
+pub const WALL_OBJECT_GAP: f32 = 0.25;
+/// From the roller door's edge to the first of them (m).
+pub const WALL_OBJECT_EDGE: f32 = 0.35;
 /// Nominal wheel radius / wheelbase for [`Hook::bike`].
 const NOMINAL_RADIUS: f32 = 0.35;
 const NOMINAL_WHEELBASE: f32 = 1.0;
@@ -281,6 +294,34 @@ pub fn exit_distance(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 impl Layout {
     fn half_width(&self) -> f32 {
         self.bounds.1.x
+    }
+
+    /// Where the start room's three objects hang on the front wall (spec
+    /// 3.2.8): their centres on the wall's face, from the roller door on –
+    /// on the picture of the wall from right to left. Each is
+    /// [`WALL_OBJECT`] large.
+    pub fn wall_places(&self) -> [Vec3; 3] {
+        let x0 = self.shutter.0.x + self.shutter.1.x * 0.5 + WALL_OBJECT_EDGE;
+        std::array::from_fn(|i| {
+            Vec3::new(
+                x0 + WALL_OBJECT.x * 0.5 + i as f32 * (WALL_OBJECT.x + WALL_OBJECT_GAP),
+                WALL_OBJECT_Y,
+                FRONT_Z,
+            )
+        })
+    }
+
+    /// The front wall's x range the three objects take.
+    pub fn wall_places_span(&self) -> (f32, f32) {
+        let p = self.wall_places();
+        (p[0].x - WALL_OBJECT.x * 0.5, p[2].x + WALL_OBJECT.x * 0.5)
+    }
+
+    /// The lights over the wall places: under the ceiling, in front of each,
+    /// with the point of the wall each looks at.
+    pub fn wall_lights(&self) -> [(Vec3, Vec3); 3] {
+        self.wall_places()
+            .map(|p| (Vec3::new(p.x, CEILING_Y - 0.15, FRONT_Z - 1.5), p))
     }
 
     /// The box every camera eye stays in: the room less [`CAMERA_MARGIN`].
@@ -2089,10 +2130,13 @@ mod tests {
         // group is still the old room's.
         let changed = |g: &str| matches!(g, "floor" | "walls" | "front");
         want.retain(|k, _| !changed(&k.1));
+        // The rooms of fewer than seven bikes are as wide as that of seven
+        // since the start room's wall (spec 3.2.8); the pieces are the same.
+        want.retain(|k, _| k.0 >= 7);
         let counts: Vec<usize> = want.keys().map(|k| k.0).collect();
         let mut sizes = counts.clone();
         sizes.dedup();
-        assert!(sizes.len() >= 5, "{sizes:?}");
+        assert!(sizes.len() >= 2, "{sizes:?}");
         for bikes in sizes {
             let mut got: BTreeMap<Key, Vec<Vec3>> = BTreeMap::new();
             for (group, mat, pos, _) in world_triangles(&room(&layout(bikes))) {

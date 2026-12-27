@@ -27,8 +27,8 @@ struct GroundPlantFade {
     // real ones are drawn, z the band before it in which they change; w how
     // far a triangle may reach (nothing beyond it can be seen).
     level: vec4<f32>,
-    // x, y: a wet road darkens it by the share x and gives it the
-    // roughness y.
+    // x, y, z: a wet road darkens it by the share x and gives it the
+    // roughness y and the reflectance z.
     wet: vec4<f32>,
 }
 
@@ -162,6 +162,7 @@ fn fragment(
     let dry = pbr_input.material.base_color;
     pbr_input.material.base_color = vec4<f32>(dry.rgb * (1.0 - plants.wet.x * wet), dry.a);
     pbr_input.material.perceptual_roughness = 1.0 + (plants.wet.y - 1.0) * wet;
+    pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(plants.wet.z), wet);
     // Snow on the upper sides: the weather's or the season's, whichever
     // covers more.
     let snow = max(world.wind.w, season_snow(in.world_position.y));

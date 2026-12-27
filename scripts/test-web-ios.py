@@ -15,8 +15,8 @@ counted too) or a crash – and our page itself reloads on a WebGPU failure
   - Playwright's WebKit with the iPhone 15 device (393 × 659, pixel ratio
     3, touch, Safari's user agent; `--landscape` turned), Safari 26's
     `navigator.gpu` given (the page must take WebGL 2), no element full
-    screen, as on the iPhone; the ride link the preview's start page makes
-    on a phone (`gpu=webgl2&quality=low`) unless `--query` says otherwise;
+    screen, as on the iPhone; the plain ride link (the light version by
+    itself, 10G), with `--query`'s options;
   - every `--background-every` seconds the page is hidden for 5 s and shown
     again (visibilitychange with document.hidden, as when the app goes to
     the background);
@@ -149,6 +149,29 @@ GL_TRACK = """
 })();
 """
 
+# PROVOKING_VERTEX_WEBGL is FIRST_VERTEX_CONVENTION_WEBGL in the app's
+# context; null without the extension.
+FIRST_VERTEX_JS = """() => { const gl = document.getElementById("ocw-canvas").getContext("webgl2");
+    return gl && gl.getSupportedExtensions().includes("WEBGL_provoking_vertex") ? gl.getParameter(0x8E4F) === 0x8E4D : null; }"""
+
+
+def measure_ride():
+    """scripts/measure-web-ride.py (WebKit's processes, their footprint)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("measure_web_ride", os.path.join(HERE, "measure-web-ride.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def gpu_footprint(before):
+    """The MB of the GPU processes started since `before` (None off macOS)."""
+    m = measure_ride()
+    if sys.platform != "darwin":
+        return None
+    return sum(m.footprint(p)[0] or 0 for p, kind in m.webkit_pids().items() if kind == "gpu" and p not in before)
+
+
 STATE_JS = """() => JSON.stringify({gpu: window.ocwGpu || null, frames: window.ocwFrames || 0,
     gl: window.__glMemory ? window.__glMemory() : null,
     failure: window.ocwGpuFailure || null, loads: window.__loads,
@@ -202,7 +225,10 @@ def web_serve():
 
 
 def children(pid):
-    """All descendants of `pid` (Linux /proc)."""
+    """All descendants of `pid` (Linux /proc; none elsewhere, where the
+    processes' memory is the footprint at the end, `gpu_footprint`)."""
+    if not os.path.isdir("/proc"):
+        return []
     kids = {}
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -299,7 +325,7 @@ def main():
     p.add_argument("--budget-mb", type=float, default=None,
                    help="wasm + GPU memory the phone may use (MB; 0: no check; default 200 for a test route, "
                         "450 for a world: the iPhone 15 targets of v5.42)")
-    p.add_argument("--query", default="gpu=webgl2&quality=low", help="the start page's phone options")
+    p.add_argument("--query", default="", help="more page options (a phone's link has none: it rides the light version)")
     p.add_argument("--label", default=None)
     p.add_argument("--site", default=None,
                    help="ride a deployed site instead of --dir (e.g. https://newkit.github.io/OCW/)")
@@ -334,6 +360,8 @@ def main():
     p.add_argument("--bots", type=int, default=None,
                    help="with --grid: this many in-page bots ride along (the page option bots=N; the iPhone of "
                         "2026-12-20 rode with 41 others)")
+    p.add_argument("--gpu-process-mb", type=float, default=450.0,
+                   help="the most WebKit's GPU process may hold at the ride's end (macOS `footprint`)")
     p.add_argument("--sample-every", type=float, default=5.0,
                    help="seconds between two memory samples (1 to see a tile crossing's burst)")
     p.add_argument("--tile-m", type=float, default=1000.0, help="the grid's tile size (m), for the crossings")
@@ -449,6 +477,7 @@ def main():
 
     summary = {"ok": False, "url": url, "label": label}
     with sync_playwright() as pw:
+        webkit_before = set(measure_ride().webkit_pids())
         browser = mute_browser(pw.webkit.launch())
         summary["webkit"] = browser.version
         dev = dict(pw.devices["iPhone 15 landscape" if a.landscape else "iPhone 15"])
@@ -508,6 +537,8 @@ def main():
                 s["distance_m"] = round(float(json.loads(pg.evaluate("window.ocw && window.ocw.netStats ? window.ocw.netStats() : '{}'") or "{}").get("distance_m") or 0))
             except Exception:  # noqa: BLE001
                 s["distance_m"] = None
+            # (The ride as on a phone, without `reports=1`: the line comes
+            # within 10 s of a change.)
             tiles = [x for x in lines if "world streaming:" in x]
             m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
             s["tiles_resident"] = int(m.group(1)) if m else None
@@ -601,12 +632,14 @@ def main():
         def deaths():
             """iOS kills a tab that uses too much memory and Safari loads it
             again – without a pagehide. Emulated: the page's pagehide mark
-            switched off, then a reload. The first time the ride goes on
-            with memory=saver, the second time the page stops with the
-            reason instead of loading the ride again (no restart loop)."""
+            switched off, then a reload. From the iPhone's first level (saver)
+            the ride goes on at the lightest one, then the page stops with a
+            card instead of loading the ride again (no restart loop). (The
+            rules in full: scripts/test-web-light.py.)"""
             out = {}
             n0 = state().get("loads")
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
+            said = len(lines)
+            pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()
             try:
                 pg.wait_for_function("() => window.ocwGpu && window.ocwFrames > 20"
@@ -614,36 +647,23 @@ def main():
             except Exception as e:  # noqa: BLE001
                 out["wait"] = str(e)[:300]
             st = state()
-            note = pg.evaluate("document.getElementById('ocw-gpu-note').textContent")
+            note = pg.evaluate("document.getElementById('ocw-status').dataset.light || ''")
             out["first"] = {"href": st.get("href"), "loads": st.get("loads"), "note": note}
             pg.screenshot(path=f"{base}-died-once.png")
-            check("died in the ride once: it rides on with memory=saver and says so",
-                  "memory=saver" in (st.get("href") or "") and "less detail" in note
+            check("died in the ride once: it rides on at the lightest level and says so, the address unchanged",
+                  pg.evaluate("window.ocwLightState.level") == "minimal" and "shows less" in note
+                  and any("world memory: minimal" in x for x in lines[said:]) and "memory=" not in (st.get("href") or "")
                   and st.get("loads") == n0 + 1 and not st.get("status"), out["first"])
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
-            pg.reload()
-            try:
-                pg.wait_for_function("() => window.ocwGpu && window.ocwFrames > 20"
-                                     " && document.getElementById('ocw-status').hidden", timeout=240000)
-            except Exception as e:  # noqa: BLE001
-                out["wait2"] = str(e)[:300]
-            st = state()
-            note = pg.evaluate("document.getElementById('ocw-gpu-note').textContent")
-            out["second"] = {"href": st.get("href"), "loads": st.get("loads"), "note": note}
-            pg.screenshot(path=f"{base}-died-twice.png")
-            check("died again in the saver mode: it rides on with memory=minimal and says so",
-                  "memory=minimal" in (st.get("href") or "") and "least detail" in note
-                  and st.get("loads") == n0 + 2 and not st.get("status"), out["second"])
-            pg.evaluate("window.ocwGpuChoice.rideClosed = () => {}")
+            pg.evaluate("window.ocwRideMemory.close = window.ocwRideMemory.hidden = () => {}")
             pg.reload()
             pg.wait_for_timeout(8000)
             st = state()
             started = pg.evaluate("!!window.ocw")
-            out["third"] = {"loads": st.get("loads"), "status": st.get("status"), "module": started}
-            pg.screenshot(path=f"{base}-died-three-times.png")
-            check("died in the minimal mode too: the page stops with the reason and loads no ride (no restart loop)",
-                  "stopped 3 times" in (st.get("status") or "") and not started and st.get("loads") == n0 + 3,
-                  out["third"])
+            out["second"] = {"loads": st.get("loads"), "status": st.get("status"), "module": started}
+            pg.screenshot(path=f"{base}-died-twice.png")
+            check("died at the lightest level too: a card with what works, no ride loaded (no restart loop)",
+                  "needs more memory" in (st.get("status") or "") and not started and st.get("loads") == n0 + 2,
+                  out["second"])
             return out
 
         try:
@@ -765,6 +785,8 @@ def main():
                 if now >= next_shot:
                     pg.screenshot(path=f"{base}-{int((now - ready_t) / 60)}min.png")
                     next_shot += 60
+            first_vertex = None if crashes else pg.evaluate(FIRST_VERTEX_JS)
+            gpu_process = gpu_footprint(webkit_before)
             st = sample("end")
             summary["heap_end"] = st.get("heap")
             # Where the heap that stayed was taken: per frame stage (1:
@@ -806,6 +828,21 @@ def main():
                   {"navigations": navigations[:6], "loads": st.get("loads")})
             check("no crash of the web process", not crashes, crashes)
             check("no page errors", not errors, errors[:5])
+            # The iPhone's death of 2026-12-26 (10G *The index copies*):
+            # WebKit's GPU process held 1.2 GB of rewritten indices that no
+            # counter of ours saw – so ask the system, and the context.
+            summary["gpu_process_mb"] = gpu_process
+            if first_vertex is None and sys.platform != "darwin":
+                # WebKit on Linux has no such extension (and no Metal).
+                print("NOT CHECKED: the first vertex provokes – no WEBGL_provoking_vertex in this WebKit", flush=True)
+                summary["first_vertex"] = "not checked: no WEBGL_provoking_vertex"
+            else:
+                check("the first vertex provokes in the ride's WebGL context (no index copies)", first_vertex is True, first_vertex)
+            if gpu_process is None:
+                print("  (the GPU process's footprint: macOS only)", flush=True)
+            else:
+                check(f"WebKit's GPU process holds at most {a.gpu_process_mb:g} MB (macOS footprint)",
+                      gpu_process <= a.gpu_process_mb, f"{gpu_process:.0f} MB")
             if not a.no_context_loss and not crashes:
                 summary["context_loss"] = context_loss()
             if a.deaths and not crashes:

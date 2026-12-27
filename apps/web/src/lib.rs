@@ -46,8 +46,8 @@
 //!
 //! **Unicorn mode (Phase 13 G5):** the desktop's god mode, shared as
 //! `ocw_ui::god` – G (or World → Unicorn mode) flies, + / − by what the
-//! key types, the gamepad, touch on the left half, the inspection (I, P),
-//! the mouse look in the page's Pointer Lock ([`god`]); a shared ride
+//! key types, the gamepad, touch on the left half, the inspection (I, B),
+//! the look with the free mouse pointer, [`god`]; a shared ride
 //! keeps the server's rules (the host flies).
 //!
 //! **Worlds over HTTP (B2):** `?world=liechtenstein&route=vaduz-malbun`
@@ -82,6 +82,7 @@ pub mod gpx;
 pub mod heap;
 #[cfg(test)]
 mod input_effect;
+pub mod junction_box;
 pub mod loading;
 pub mod materials;
 pub mod memory;
@@ -93,6 +94,7 @@ pub mod page_config;
 pub mod photo_wall;
 pub mod plugin;
 pub mod profile;
+pub mod reports;
 pub mod routes;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
@@ -248,6 +250,14 @@ fn query_value(query: &str, key: &str) -> Option<String> {
         .filter_map(|p| p.split_once('=').or(Some((p, ""))))
         .find(|(k, _)| *k == key)
         .map(|(_, v)| unescape(v))
+}
+
+/// A ride's options: the address's, with the page's decision over them
+/// (`window.ocwRideLevel`; [`memory::page_choice`]).
+pub fn ride_options(query: &str, dev_page: bool, level: &str) -> (SessionConfig, Vec<String>) {
+    let (mut config, warnings) = parse_query(query, dev_page);
+    memory::page_choice(&mut config, level);
+    (config, warnings)
 }
 
 /// The ride options from the page's query string (`?a=1&b=2`, the `?`
@@ -421,8 +431,10 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
             ("webgpu-failed", _) | ("webgpu-forced", _) => {}
-            // The world's memory (`memory::MemoryMode`; the page sets
-            // `saver` after a page died in a ride, ocw-gpu.js).
+            // The light version (ocw-gpu.js `ocwLight`): the page decides
+            // and hands over `memory` and `quality` (`memory::page_choice`).
+            ("light", _) => {}
+            // The world's memory (`memory::MemoryMode`).
             ("memory", _) => match memory::MemoryMode::parse(value) {
                 Some(m) => config.memory = m,
                 None => bad(),
@@ -460,6 +472,17 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // below.
             (k, _) if ocw_client::profile::KEYS.contains(&k) => {}
             ("log", _) => {}
+            // The memory guard's budget (`memory`; a test's).
+            ("guard-mb", _) => match value.parse::<u64>() {
+                Ok(m @ 1..=4096) => config.guard_mb = Some(m),
+                _ => bad(),
+            },
+            // The app's reports in that log every 2 s (`reports`).
+            ("reports", _) => match value.as_str() {
+                "1" | "on" => config.reports = true,
+                "0" | "off" => config.reports = false,
+                _ => bad(),
+            },
             // Riding together on the public server (spec 11.5 *Join info*):
             // index.html fetched its join info into server=, cert-hash=.
             ("together", _) => {}
@@ -831,6 +854,7 @@ pub fn app_with_settings(
             xr_level: config.xr_quality,
             xr_offered: None,
         });
+    app.insert_resource(reports::Reports::new(config.reports));
     let record = config.record;
     let route = config.route.clone();
     // The bisect switches (10G), before the render plugins read them.
@@ -893,6 +917,10 @@ pub fn app_with_settings(
             .set(AssetPlugin {
                 meta_check: bevy::asset::AssetMetaCheck::Never,
                 ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                filter: ocw_render::webgl::log_filter(),
+                ..default()
             }),
     )
     // A renderer error goes to the page (B7): WebGPU falls back to WebGL 2,
@@ -937,7 +965,7 @@ pub fn app_with_settings(
     // Saver / minimal: only the neighbour tiles near the rider meshed (10G).
     .insert_resource(ocw_render::package::NearTileReach(near_reach))
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
-    .add_systems(Update, memory::guard_memory)
+    .add_systems(Update, (memory::guard_memory, memory::tell_the_page))
     // … and leaves room for new world content only up to it (B7 *A tile
     // crossing on a phone*): a crossing's tiles and plants are admitted
     // against the projected total, before they are built.
@@ -946,7 +974,8 @@ pub fn app_with_settings(
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
     .add_plugins(crash_step::CrashStepPlugin)
-    .add_plugins(console_button::ConsoleButtonPlugin);
+    .add_plugins(console_button::ConsoleButtonPlugin)
+    .add_plugins(junction_box::JunctionBoxPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {
@@ -975,6 +1004,9 @@ pub fn app_with_settings(
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
     memory::install_limits(&mut app, memory);
+    if let Some(mb) = config.guard_mb {
+        app.insert_resource(memory::MemoryGuard::with_budget(mb << 20));
+    }
     memory::drop_unused_tonemapping(&mut app);
     app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
@@ -1700,7 +1732,7 @@ pub fn start() {
     let (page, page_error) = page_config::from_page();
     let (query, account_start) = account::start_page(&query, page.account_server());
     let dev_page = is_dev_host(&host);
-    let (mut config, mut warnings) = parse_query(&query, dev_page);
+    let (mut config, mut warnings) = ride_options(&query, dev_page, &browser::ride_level());
     config.access_token = account::tab_access_token();
     netconn::set_default_mode(config.net_reader);
     warnings.extend(page_error);

@@ -11,15 +11,15 @@
 //! the tile budget, the sun's shadow map is 1024² and the unused point
 //! light shadow cube tiny, and a guard ([`MemoryGuard`]) steps down near
 //! the budget. The page draws at pixel ratio 1.5 there (`ocw-gpu.js`
-//! `pixelRatioCap`: WebKit cannot take the preset's cap). After a page
-//! died in a ride it rides on in `memory=saver`, after a second death in
-//! `memory=minimal`, then it stops (`ocw-gpu.js` `nextMemoryStep`);
-//! `memory=normal` is the desktop's. iPhones and iPads (iOS WebKit) start
-//! in the saver mode (spec 14 Phase 10, 10G, v6.77). Desktops are
-//! unchanged.
+//! `pixelRatioCap`: WebKit cannot take the preset's cap). Which mode a
+//! ride takes is the page's decision (`ocw-gpu.js` `ocwLight`: the light
+//! version; iPhones and iPads start in the saver mode, after a page died
+//! in a ride the next one takes a lighter mode, down to `minimal`), handed
+//! over in `window.ocwRideLevel` ([`page_choice`]); [`MemoryMode::resolve`]
+//! is the rule without it. `memory=normal` is the desktop's.
 
 use bevy::prelude::*;
-use ocw_client::quality::DeviceInfo;
+use ocw_client::quality::{DeviceInfo, QualitySetting};
 use ocw_worldstore::stream::resident::Residency;
 
 /// The memory guard (v5.42, the iPhone's memory): what a phone's tab may
@@ -29,7 +29,8 @@ use ocw_worldstore::stream::resident::Residency;
 /// of letting the tab die: first the world keeps fewer tiles, a shorter
 /// road ahead and the smallest shadow map, then only the tiles around the
 /// rider, then (at the budget) no tiles ahead at all, no far plants and no
-/// ground detail. Each step once, logged and printed to the console; never
+/// ground detail, and when that was not enough only the rider's own
+/// surroundings ([`GuardStep::Core`]). Each step once, logged and printed to the console; never
 /// back up within a ride. Past the budget after its last step it says so
 /// (every [`OVER_STEP_SHARE`] of the budget more), never silently (the
 /// iPhone of 2026-12-18 passed it by 30 MB with nothing in the log).
@@ -37,10 +38,12 @@ use ocw_worldstore::stream::resident::Residency;
 pub struct MemoryGuard {
     /// The budget (bytes).
     pub budget: u64,
-    /// Steps taken (0 – 3).
+    /// Steps taken (0 – 4).
     pub stage: u8,
     /// The most bytes it reported over the budget (0: none yet).
     pub over_mark: u64,
+    /// Looks in a row at or over the budget since [`GuardStep::Bare`].
+    pub over_looks: u8,
 }
 
 /// What the guard does at a step.
@@ -54,6 +57,12 @@ pub enum GuardStep {
     /// 100 %: no tiles ahead, the least residency, no far plants and no
     /// ground detail.
     Bare,
+    /// Still over the budget [`CORE_LOOKS`] looks after [`GuardStep::Bare`]
+    /// (or 5 % over it): the neighbour tiles only within [`CORE_REACH_M`],
+    /// one other rider in full, the least plants. In the minimal mode the
+    /// steps before it cut hardly anything the mode had not cut already, so
+    /// on the iPhone of 2026-12-26 (360 of 350 MB) none was left.
+    Core,
     /// Still over the budget after every step: said again each
     /// [`OVER_STEP_SHARE`] of the budget more.
     Over,
@@ -62,6 +71,13 @@ pub enum GuardStep {
 /// New content is admitted up to this share of the budget
 /// ([`MemoryGuard::headroom`]; the guard's first step is at 85 %).
 pub const ADMIT_SHARE: f64 = 0.85;
+
+/// How many looks in a row over the budget [`GuardStep::Bare`] gets to give
+/// its memory back before [`GuardStep::Core`] (5 s).
+pub const CORE_LOOKS: u8 = 20;
+
+/// The neighbour tiles' reach after [`GuardStep::Core`] (m).
+pub const CORE_REACH_M: f64 = 40.0;
 
 /// The guard reports again when the memory passed its last report by this
 /// share of the budget (5 %: 20 MB of the saver mode's 400).
@@ -76,11 +92,17 @@ impl MemoryGuard {
             MemoryMode::Saver => 400,
             MemoryMode::Minimal => 350,
         };
-        Some(Self {
-            budget: mb << 20,
+        Some(Self::with_budget(mb << 20))
+    }
+
+    /// A guard for `budget` bytes (the page option `guard-mb`: a test's).
+    pub fn with_budget(budget: u64) -> Self {
+        Self {
+            budget,
             stage: 0,
             over_mark: 0,
-        })
+            over_looks: 0,
+        }
     }
 
     /// The bytes new content may still take (`projected`: what is used
@@ -97,23 +119,27 @@ impl MemoryGuard {
     /// The step for `used` bytes (live heap + GPU), if one is due now.
     pub fn check(&mut self, used: u64) -> Option<GuardStep> {
         let share = used as f64 / self.budget.max(1) as f64;
+        self.over_looks = if self.stage == 3 && share >= 1.0 {
+            self.over_looks.saturating_add(1)
+        } else {
+            0
+        };
+        let farther = share >= 1.0
+            && used
+                >= self.over_mark.max(self.budget) + (self.budget as f64 * OVER_STEP_SHARE) as u64;
         let step = match self.stage {
             0..=2 if share >= 1.0 => GuardStep::Bare,
             0 | 1 if share >= 0.95 => GuardStep::Least,
             0 if share >= 0.85 => GuardStep::Shrink,
-            3 if share >= 1.0
-                && used
-                    >= self.over_mark.max(self.budget)
-                        + (self.budget as f64 * OVER_STEP_SHARE) as u64 =>
-            {
-                GuardStep::Over
-            }
+            3 if farther || self.over_looks >= CORE_LOOKS => GuardStep::Core,
+            4 if farther => GuardStep::Over,
             _ => return None,
         };
         self.stage = match step {
             GuardStep::Shrink => 1,
             GuardStep::Least => 2,
-            GuardStep::Bare | GuardStep::Over => 3,
+            GuardStep::Bare => 3,
+            GuardStep::Core | GuardStep::Over => 4,
         };
         if share >= 1.0 {
             self.over_mark = self.over_mark.max(used);
@@ -133,7 +159,7 @@ impl MemoryGuard {
         let (fetch, keep, budget) = match step {
             GuardStep::Shrink => (1, 2, 24 << 20),
             GuardStep::Least => (1, 2, GUARD_FLOOR_BYTES),
-            GuardStep::Bare | GuardStep::Over => (1, 1, GUARD_FLOOR_BYTES),
+            GuardStep::Bare | GuardStep::Core | GuardStep::Over => (1, 1, GUARD_FLOOR_BYTES),
         };
         let fetch = now.fetch_radius.min(fetch);
         Residency {
@@ -160,18 +186,38 @@ impl MemoryGuard {
         let cap = match step {
             GuardStep::Shrink => 12,
             GuardStep::Least => 4,
-            GuardStep::Bare | GuardStep::Over => 0,
+            GuardStep::Bare | GuardStep::Core | GuardStep::Over => 0,
         };
         Some(now.map_or(cap, |n| n.min(cap)))
     }
 
     /// The plant caps after `step` (never more than before): the minimal
-    /// mode's ([`ocw_render::vegetation::PlantCap::MINIMAL`]).
+    /// mode's ([`ocw_render::vegetation::PlantCap::MINIMAL`]), after
+    /// [`GuardStep::Core`] the three nearest.
     pub fn plant_cap(
-        _step: GuardStep,
+        step: GuardStep,
         now: ocw_render::vegetation::PlantCap,
     ) -> ocw_render::vegetation::PlantCap {
-        now.min(ocw_render::vegetation::PlantCap::MINIMAL)
+        use ocw_render::vegetation::PlantCap;
+        let least = match step {
+            GuardStep::Core | GuardStep::Over => PlantCap {
+                far: Some(0),
+                near: Some(3),
+            },
+            _ => PlantCap::MINIMAL,
+        };
+        now.min(least)
+    }
+
+    /// How far the neighbour tiles are meshed after `step` (m; never
+    /// farther than before).
+    pub fn reach(step: GuardStep, now: Option<f64>) -> Option<f64> {
+        let least = match step {
+            GuardStep::Shrink => return now,
+            GuardStep::Least | GuardStep::Bare => MINIMAL_REACH_M,
+            GuardStep::Core | GuardStep::Over => CORE_REACH_M,
+        };
+        Some(now.map_or(least, |r| r.min(least)))
     }
 
     /// The renderer's cuts after `step`: from [`GuardStep::Least`] on no
@@ -179,7 +225,7 @@ impl MemoryGuard {
     /// they grew from 5.6 to 15.1 MB after that step), from
     /// [`GuardStep::Bare`] on no ground detail either.
     pub fn cut(step: GuardStep) -> ocw_render::quality::MemoryCut {
-        let bare = matches!(step, GuardStep::Bare | GuardStep::Over);
+        let bare = !matches!(step, GuardStep::Shrink | GuardStep::Least);
         ocw_render::quality::MemoryCut {
             no_far_plants: step != GuardStep::Shrink,
             no_ground_detail: bare,
@@ -332,23 +378,29 @@ pub fn texture_room(world: &mut World) {
 /// has landed, not after.
 pub fn guard_memory(world: &mut World) {
     let now = world.resource::<Time>().elapsed_secs_f64();
-    let Some(mut guard) = world.get_resource::<MemoryGuard>().copied() else {
+    if !world.contains_resource::<MemoryGuard>() {
         return;
-    };
+    }
     let last = world.get_resource::<GuardClock>().map_or(f64::MIN, |c| c.0);
     if now - last < GUARD_INTERVAL_S {
         return;
     }
     world.insert_resource(GuardClock(now));
-    let Some(used) = projected_now() else {
+    if let Some(used) = projected_now() {
+        look(world, used);
+    }
+}
+
+/// One look of the guard at `used` bytes: the step that is due, done.
+fn look(world: &mut World, used: u64) {
+    let mut guard = world.resource_mut::<MemoryGuard>();
+    // Also without a step: the guard counts its looks over the budget.
+    let step = guard.check(used);
+    let guard = *guard;
+    report(&guard, used);
+    let Some(step) = step else {
         return;
     };
-    report(&guard, used);
-    let Some(step) = guard.check(used) else {
-        return;
-    };
-    report(&guard, used);
-    world.insert_resource(guard);
     if let Some(mut stream) = world.get_resource_mut::<crate::world::WorldStream>() {
         stream.options.residency = MemoryGuard::residency(step, stream.options.residency);
     }
@@ -371,15 +423,17 @@ pub fn guard_memory(world: &mut World) {
         world.insert_resource(ocw_render::package::PlantThinning(3));
         let reach = world
             .get_resource::<ocw_render::package::NearTileReach>()
-            .and_then(|r| r.0)
-            .map_or(MINIMAL_REACH_M, |r| r.min(MINIMAL_REACH_M));
-        world.insert_resource(ocw_render::package::NearTileReach(Some(reach)));
-        // The other riders: the nearest three in full, one with signs.
+            .and_then(|r| r.0);
+        world.insert_resource(ocw_render::package::NearTileReach(MemoryGuard::reach(
+            step, reach,
+        )));
+        // The other riders: the nearest two in full, one with signs; at
+        // last one.
         let riders = world
             .get_resource::<ocw_render::riders::RiderBudget>()
             .copied()
             .unwrap_or(ocw_render::riders::RiderBudget::LOW);
-        world.insert_resource(guard_riders(riders));
+        world.insert_resource(guard_riders(step, riders));
     }
     let line = format!(
         "memory guard: {:.0} of {:.0} MB used – {}",
@@ -389,6 +443,8 @@ pub fn guard_memory(world: &mut World) {
             GuardStep::Shrink => "fewer world tiles kept, a shorter road ahead, smaller shadows",
             GuardStep::Least => "only the tiles around the rider and a few ahead",
             GuardStep::Bare => "no tiles ahead, no far plants, no ground detail",
+            GuardStep::Core =>
+                "only the rider's surroundings: neighbour tiles at the edge, one other rider in full",
             GuardStep::Over => "over its budget after every step",
         }
     );
@@ -429,9 +485,16 @@ pub fn guard_json() -> serde_json::Value {
 /// The other riders' budget after the guard's second step on: at most
 /// the minimal mode's ([`ocw_render::riders::RiderBudget::MINIMAL`]: the
 /// two nearest in full, one with signs, one built a frame, none beyond
-/// 800 m).
-pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders::RiderBudget {
-    let min = ocw_render::riders::RiderBudget::MINIMAL;
+/// 800 m), after [`GuardStep::Core`] one in full, none with signs or
+/// beyond 300 m.
+pub fn guard_riders(
+    step: GuardStep,
+    now: ocw_render::riders::RiderBudget,
+) -> ocw_render::riders::RiderBudget {
+    let mut min = ocw_render::riders::RiderBudget::MINIMAL;
+    if matches!(step, GuardStep::Core | GuardStep::Over) {
+        (min.full, min.signs, min.drop_m) = (Some(1), Some(0), Some(300.0));
+    }
     ocw_render::riders::RiderBudget {
         full: Some(now.full.unwrap_or(usize::MAX).min(min.full.unwrap_or(2))),
         signs: Some(now.signs.unwrap_or(usize::MAX).min(min.signs.unwrap_or(1))),
@@ -448,6 +511,44 @@ pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders:
 /// When the guard looked last (s of app time).
 #[derive(Resource, Debug, Clone, Copy)]
 struct GuardClock(f64);
+
+/// The page's decision for this ride (`window.ocwRideLevel`, JSON:
+/// `{"memory": "saver", "quality": null}`; spec 14 Phase 10, 10G *The light
+/// version*) over the address's options: the memory mode it names, and
+/// `low` in place of a quality that closed the page before. `null` or
+/// missing: the options stay.
+pub fn page_choice(config: &mut crate::session::SessionConfig, text: &str) {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    if let Some(Some(m)) = v["memory"].as_str().and_then(MemoryMode::parse) {
+        config.memory = Some(m);
+    }
+    if let Some(q) = v["quality"].as_str().and_then(QualitySetting::parse) {
+        config.quality = Some(q.name().into());
+    }
+}
+
+/// The graphics quality the rider chose in the ride: `now` when it is not
+/// what the ride went by (`last`; the first one is the ride's start, no
+/// choice).
+fn new_quality(last: &mut Option<QualitySetting>, now: QualitySetting) -> Option<QualitySetting> {
+    let before = last.replace(now);
+    before.is_some_and(|b| b != now).then_some(now)
+}
+
+/// Tells the page of a graphics quality chosen in the ride, for its memory
+/// of the rides the browser closed (`ocw-gpu.js` `ocwLight`).
+pub fn tell_the_page(
+    choice: Option<Res<ocw_ui::quality::QualityChoice>>,
+    mut last: Local<Option<QualitySetting>>,
+) {
+    let Some(chosen) = choice.and_then(|c| new_quality(&mut last, c.setting)) else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    crate::browser::quality_chosen(chosen.name());
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = chosen;
+}
 
 /// How much memory the world may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,7 +693,8 @@ impl MemoryMode {
         }
     }
 
-    /// The page's choice, else Saver on iOS / iPadOS (WebKit: the iPhone
+    /// The page's choice ([`page_choice`]; the address's `memory=`), else
+    /// – a page that decides nothing – Saver on iOS / iPadOS (WebKit: the iPhone
     /// of 2026-11-27 rode with shadows only in the saver mode, spec 14
     /// Phase 10, 10G), Phone on another phone or tablet, else Normal.
     pub fn resolve(page: Option<Self>, device: &DeviceInfo) -> Self {
@@ -691,6 +793,49 @@ mod tests {
         assert_eq!(Tonemapping::default(), Tonemapping::TonyMcMapface);
     }
 
+    /// The page's decision reaches the ride: its memory mode and the lower
+    /// quality win over the address, nothing named changes nothing.
+    #[test]
+    fn the_pages_decision_is_the_rides() {
+        let ride = |q: &str, level: &str| crate::ride_options(q, false, level).0;
+        let c = ride("route=hills", r#"{"memory": "saver", "quality": null}"#);
+        assert_eq!(
+            (c.memory, c.quality.as_deref()),
+            (Some(MemoryMode::Saver), None)
+        );
+        let c = ride(
+            "route=hills&memory=phone&quality=high",
+            r#"{"memory": "minimal", "quality": "low"}"#,
+        );
+        assert_eq!(
+            (c.memory, c.quality.as_deref()),
+            (Some(MemoryMode::Minimal), Some("low"))
+        );
+        for text in [
+            "",
+            "null",
+            r#"{"memory": null}"#,
+            r#"{"memory": "auto", "quality": "ultra"}"#,
+        ] {
+            let c = ride("route=hills&memory=phone&quality=high", text);
+            assert_eq!(
+                (c.memory, c.quality.as_deref()),
+                (Some(MemoryMode::Phone), Some("high")),
+                "{text}"
+            );
+        }
+    }
+
+    /// The quality a ride starts with is no new choice, a later one is –
+    /// also the one that closed a page before.
+    #[test]
+    fn a_quality_chosen_in_the_ride_is_told_once() {
+        let [low, high] = ["low", "high"].map(|q| QualitySetting::parse(q).unwrap());
+        let mut last = None;
+        let told = [low, low, high, high, low].map(|q| new_quality(&mut last, q));
+        assert_eq!(told, [None, None, Some(high), None, Some(low)]);
+    }
+
     #[test]
     fn phones_take_less_and_desktops_stay() {
         let android = device(r#"{"mobile": true, "coarse_pointer": true, "max_touch_points": 5}"#);
@@ -774,7 +919,7 @@ mod tests {
         assert_eq!(MemoryMode::Saver.rider_budget().full, Some(4));
         assert_eq!(MemoryMode::Saver.rider_budget().per_frame, 1);
         assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(2));
-        let last = guard_riders(MemoryMode::Saver.rider_budget());
+        let last = guard_riders(GuardStep::Least, MemoryMode::Saver.rider_budget());
         assert_eq!(
             (last.full, last.signs, last.per_frame, last.drop_m),
             (Some(2), Some(1), 1, Some(800.0))
@@ -928,7 +1073,7 @@ mod tests {
         // At the budget: the last step.
         assert_eq!(g.check(mb(401)), Some(GuardStep::Bare));
         assert_eq!(g.check(mb(405)), None, "within 5 % of the last report");
-        assert_eq!(g.check(mb(421)), Some(GuardStep::Over));
+        assert_eq!(g.check(mb(421)), Some(GuardStep::Core));
         assert_eq!(g.check(mb(430)), None);
         assert_eq!(g.check(mb(441)), Some(GuardStep::Over));
         // Back under the budget and over it again: said again once it
@@ -974,6 +1119,62 @@ mod tests {
         assert!(draws_no_far_plants(&after));
         assert_eq!(after.ground_detail, 0.0);
         assert_eq!(MemoryCut::default().apply(low), low);
+    }
+
+    /// The iPhone of 2026-12-26 (`memory=minimal`): 299 of 350 MB at the
+    /// ride's start, 360 at a tile crossing, and no step left. The step at
+    /// the budget gets 5 s to give memory back; when that was not enough
+    /// another one cuts what the minimal mode still has.
+    #[test]
+    fn at_the_budget_the_guard_has_a_step_left() {
+        let mb = |m: u64| m << 20;
+        let mut g = MemoryGuard::for_mode(MemoryMode::Minimal).expect("minimal");
+        assert_eq!(g.check(mb(299)), Some(GuardStep::Shrink));
+        assert_eq!(g.check(mb(360)), Some(GuardStep::Bare));
+        let mut calm = g;
+        let looks = (1..=100).find(|_| g.check(mb(356)) == Some(GuardStep::Core));
+        assert_eq!(looks, Some(u32::from(CORE_LOOKS)));
+        // Back under the budget in time: no further step.
+        for _ in 0..200 {
+            assert_eq!(calm.check(mb(352)), None);
+            assert_eq!(calm.check(mb(340)), None);
+        }
+        assert_eq!(calm.stage, 3);
+        // What it cuts is less than the minimal mode has.
+        let riders = MemoryMode::Minimal.rider_budget();
+        let core = guard_riders(GuardStep::Core, riders);
+        assert!(core.full < riders.full && core.signs < riders.signs);
+        assert_eq!(guard_riders(GuardStep::Bare, riders), riders);
+        let reach = MemoryMode::Minimal.near_reach_m();
+        assert_eq!(MemoryGuard::reach(GuardStep::Bare, reach), reach);
+        assert_eq!(
+            MemoryGuard::reach(GuardStep::Core, reach),
+            Some(CORE_REACH_M)
+        );
+        assert_eq!(MemoryGuard::reach(GuardStep::Shrink, None), None);
+        let plants = MemoryMode::Minimal.plant_cap();
+        assert!(MemoryGuard::plant_cap(GuardStep::Core, plants).near < plants.near);
+    }
+
+    /// The same in the app's world, look by look (the first build kept the
+    /// guard only when a step was due, so the count of looks never grew).
+    #[test]
+    fn the_guards_last_step_comes_in_the_app_too() {
+        use ocw_render::package::NearTileReach;
+        let mut world = World::new();
+        world.insert_resource(MemoryGuard::with_budget(100 << 20));
+        world.insert_resource(NearTileReach(MemoryMode::Minimal.near_reach_m()));
+        world.insert_resource(MemoryMode::Minimal.rider_budget());
+        look(&mut world, 101 << 20);
+        assert_eq!(world.resource::<NearTileReach>().0, Some(MINIMAL_REACH_M));
+        for _ in 0..CORE_LOOKS {
+            assert_eq!(world.resource::<MemoryGuard>().stage, 3);
+            look(&mut world, 101 << 20);
+        }
+        assert_eq!(world.resource::<MemoryGuard>().stage, 4);
+        assert_eq!(world.resource::<NearTileReach>().0, Some(CORE_REACH_M));
+        let riders = world.resource::<ocw_render::riders::RiderBudget>();
+        assert_eq!((riders.full, riders.signs), (Some(1), Some(0)));
     }
 
     /// The road ahead a phone streams is cut to its nearest tiles (the

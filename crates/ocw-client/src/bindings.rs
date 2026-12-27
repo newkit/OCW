@@ -65,6 +65,10 @@ pub enum Action {
     /// The HUD's navigation map on / off and its zoom (spec §3.2).
     Map,
     MapZoom,
+    /// The rider's keyboard watts while flying as a unicorn (spec 3.2
+    /// *The rider's watts in flight*): the arrows are the flight's.
+    RiderPowerUp,
+    RiderPowerDown,
 }
 
 /// The groups of the Input mapping page (one sub page each, at most
@@ -150,7 +154,7 @@ const fn desktop(mut d: ActionDef) -> ActionDef {
 
 /// All actions with today's keys and buttons as defaults (spec §3.2.1,
 /// §3.2.2, the README's key table).
-pub const ACTIONS: [ActionDef; 22] = [
+pub const ACTIONS: [ActionDef; 24] = [
     def(
         Action::Faster,
         "faster",
@@ -335,6 +339,26 @@ pub const ACTIONS: [ActionDef; 22] = [
         Group::Voice,
         "Z",
         "DPadDown",
+    )),
+    // In unicorn flight up / down are the unicorn's speed: these two set
+    // the rider's watts there (spec 3.2 *The rider's watts in flight*).
+    // O above K: free letters in both modes, on every keyboard, and no
+    // key whose Ctrl shortcut a browser keeps ([`BROWSER_KEYS`]).
+    flying(def(
+        Action::RiderPowerUp,
+        "rider_power_up",
+        "Unicorn: rider's power +",
+        Group::Riding,
+        "O",
+        "none",
+    )),
+    flying(def(
+        Action::RiderPowerDown,
+        "rider_power_down",
+        "Unicorn: rider's power −",
+        Group::Riding,
+        "K",
+        "none",
     )),
 ];
 
@@ -960,7 +984,7 @@ impl Bindings {
             }
         };
         let base = format!(
-            "{}: faster, {}: stop, {}/{}: steer",
+            "{}: faster, {}: slower, {}/{}: steer",
             k(Action::Faster),
             k(Action::Stop),
             k(Action::SteerLeft),
@@ -968,6 +992,7 @@ impl Bindings {
         );
         let exits = format!("{} {}: exit", k(Action::ExitLeft), k(Action::ExitRight));
         HudKeys {
+            short: format!("{base} | F1 or ?: all keys"),
             route: format!(
                 "{base}, {exits} (another than the route's leaves it), {}: rejoin the route, {}: U-turn, {}: autodrive",
                 k(Action::Rejoin),
@@ -1017,6 +1042,8 @@ impl Bindings {
 /// The HUD's key lines ([`Bindings::hud_lines`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HudKeys {
+    /// The one line of a ride's first seconds: faster, stop, steer, F1.
+    pub short: String,
     pub route: String,
     pub free: String,
     pub plain: String,

@@ -276,7 +276,7 @@ impl Plugin for RecordingPlugin {
     }
 }
 
-fn record(
+pub(crate) fn record(
     time: Res<Time>,
     client: Res<ClientState>,
     workouts: Option<Res<crate::workout::Workouts>>,
@@ -471,6 +471,10 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     let gpx = gpx_on(world);
     let ctx = ride_context(world, rec.hearts_start, rec.workout.clone());
     let mut rec = world.resource_mut::<Recording>();
+    // Kept until the file is written: a ride that cannot be saved is not
+    // lost (the recording goes on with it).
+    let before = (rec.recorder.clone(), rec.hearts_start, rec.workout.clone());
+    let id = rec.recorder.id();
     let ride = rec.recorder.finish();
     rec.hearts_start = None;
     rec.workout = None;
@@ -486,7 +490,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     }
     let (Some(ride), true) = (ride, keep) else {
         if let Some(mut f) = world.get_resource_mut::<RideFile>() {
-            f.discard();
+            f.discard(id);
         }
         return Ok(if keep {
             Ended::Nothing
@@ -497,10 +501,22 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     let written = world
         .get_resource_mut::<RideFile>()
         .and_then(|mut f| f.finish(&ride));
+    let written = written.unwrap_or_else(|| {
+        dir.ok_or_else(|| "no data directory for rides".to_owned())
+            .and_then(|d| save_ride(&d, &ride))
+    });
     let path = match written {
-        Some(r) => r?,
-        None => save_ride(&dir.ok_or("no data directory for rides")?, &ride)?,
+        Ok(p) => p,
+        Err(e) => {
+            let mut rec = world.resource_mut::<Recording>();
+            (rec.recorder, rec.hearts_start, rec.workout) = before;
+            rec.virtual_s = virtual_s;
+            return Err(e);
+        }
     };
+    if let Some(mut f) = world.get_resource_mut::<RideFile>() {
+        f.written(id);
+    }
     if gpx {
         write_gpx(&path, &ride.meta.name, &ride.activity);
     }

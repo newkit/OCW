@@ -2,8 +2,8 @@
 //! server as the default*, 3.2.1 *Join*): the server every app offers
 //! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
-//! `join public` (the page's first row, the start choice, `--join public`)
-//! fetches the server's join info in the background (10 s, at most 64 kB),
+//! `join public` (the page's first row, the start room's *Open rooms*, `--join public`)
+//! fetches the server's join info in the background (10 s, at most 256 kB),
 //! checks its world as the kiosk does – an installed package of the
 //! server's id whose SHA-256 is the server's, else its id and version –
 //! and then joins its desktop link like any `join LINK`. A missing world
@@ -129,24 +129,30 @@ struct Task {
 }
 
 /// A room of the public server and where to start in it (degrees; spec
-/// 3.2.1 *Riding with others at a place*).
+/// 3.2.1 *Riding with others at a place*; `None`: where the room does).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub room: String,
-    pub lat: f64,
-    pub lon: f64,
+    pub at: Option<(f64, f64)>,
 }
 
 impl Pick {
-    /// The room's link with the place in it.
+    /// The room's link, with the place in it.
     fn link(&self, link: &str) -> Result<String, String> {
         let mut l = ocw_protocol::join::JoinLink::parse(link)?;
         if !ocw_client::menu::rooms::is_main(&self.room) {
             l.room = Some(self.room.clone());
         }
-        l.start = ocw_protocol::join::LinkPlace::new(self.lat, self.lon);
+        l.start = (self.at).and_then(|(lat, lon)| ocw_protocol::join::LinkPlace::new(lat, lon));
         Ok(l.to_link())
     }
+}
+
+/// Whether a room of the public server refused by itself: closed, gone, or
+/// not open yet.
+fn closed_room(pick: Option<&Pick>, why: &str) -> bool {
+    pick.is_some_and(|p| !ocw_client::menu::rooms::is_main(&p.room))
+        && why.contains("http status: 4")
 }
 
 /// How the join of a room went ([`start_room`]; `None`: under way).
@@ -166,6 +172,48 @@ pub fn joined(world: &World) -> Option<Result<(), String>> {
         JoinState::Joined { .. } => Some(Ok(())),
         JoinState::Failed { why, .. } => Some(Err(why.message())),
         JoinState::Idle => Some(Err("not joined".into())),
+    }
+}
+
+/// What the start room's strip says while the public server is asked or its
+/// world downloaded (spec 3.2.8).
+pub(super) fn loading(world: &World) -> Option<ocw_client::menu::room::LoadStrip> {
+    let task = world.get_resource::<Task>()?;
+    let state = world
+        .get_resource::<JoinUi>()
+        .and_then(|j| j.info.public.as_ref())
+        .map(|p| &p.state);
+    let (place, step) = match state {
+        Some(PublicState::Downloading {
+            world, progress, ..
+        }) => (
+            world.clone(),
+            match progress.as_str() {
+                "" => "downloading".to_owned(),
+                p => format!("downloading, {p}"),
+            },
+        ),
+        _ => match &task.pick {
+            Some(p) => (
+                super::again::room_name(world, &p.room),
+                "asking the server what it rides".into(),
+            ),
+            None => ("Public server".into(), "asking it what it rides".into()),
+        },
+    };
+    Some(ocw_client::menu::room::LoadStrip {
+        place,
+        step,
+        fraction: None,
+    })
+}
+
+/// Stops waiting for the public server (its thread's answer is not read).
+pub(super) fn cancel(world: &mut World) {
+    if world.remove_resource::<Task>().is_some()
+        && let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut()
+    {
+        p.state = PublicState::Idle;
     }
 }
 
@@ -723,10 +771,15 @@ fn pump(world: &mut World) {
                     // A rejoin fetches this join info again (spec 6.2
                     // *Rejoin*: a new certificate after a restart).
                     crate::reconnect::joined_by_info(world, &url, &info);
+                    // *Ride again* goes there the same way.
+                    world.insert_resource(super::again::JoinedPublic(pick.clone()));
                     m
                 }
                 Err(e) => {
                     world.remove_resource::<super::join::StreamJoin>();
+                    if ocw_ui::room::in_room(world) {
+                        ocw_ui::room::failed(world, e.clone());
+                    }
                     format!("not joined: {e}")
                 }
             };
@@ -745,6 +798,11 @@ fn pump(world: &mut World) {
                 hint,
             }
         }
+        // The room's own answer is only a status here.
+        Outcome::Failed(e) if closed_room(pick.as_ref(), &e) => {
+            warn!("public server: {e}");
+            PublicState::Failed("This room is not open any more.".into())
+        }
         Outcome::Failed(e) => {
             warn!("public server: {e}");
             PublicState::Failed(e)
@@ -759,6 +817,9 @@ fn pump(world: &mut World) {
     .unwrap_or_default();
     if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
         p.state = state;
+    }
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, line.clone());
     }
     world.resource_mut::<ConsoleState>().print(line);
 }

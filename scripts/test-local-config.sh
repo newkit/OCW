@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Headless run of the local config file and the start choice (spec 3.2.4):
+# Headless run of the local config file (spec 3.2.4) and the start room (3.2.8):
 # a throwaway config folder with the old files of an earlier version
 # (settings.toml, riders.toml, devices.toml, joins.txt, strava.toml,
 # strava-token.toml; made-up data only) is migrated into ocw.toml and
 # secrets.toml at the first start; then the pictures:
 #
-#   start-<ws>.jpg    the start choice, the last choice (Ride locally) preselected
-#   server-<ws>.jpg   Connect to a server: the address field and the recent servers
+#   start-<ws>.jpg    the start room with its list
+#   server-<ws>.jpg   Join with a link: the address field and the recent servers
 #   riders-<ws>.jpg   Settings -> Riders with the local riders from ocw.toml
 #   listing-<ws>.txt  the migrated folder: files, modes, ocw.toml (secrets.toml
 #                     only by its keys)
@@ -36,6 +36,9 @@ master = 60
 
 [display]
 units = "metric"
+
+[net]
+public_server = "off"
 EOF
 cat > "$c/riders.toml" <<'EOF'
 active = "Ada Rider"
@@ -62,10 +65,10 @@ printf 'ocw://127.0.0.1:47800\troute hills\nocw://rides.example.org:47800?cert=0
 printf 'client_id = "12345"\nclient_secret = "made-up-secret"\nauto_upload = false\n' > "$c/strava.toml"
 printf 'access_token = "made-up-a"\nrefresh_token = "made-up-r"\nexpires_at = 1800000000\nathlete = "Ada Rider"\n' > "$c/strava-token.toml"
 common=(--bots 3 --virtual --power 220 --strava-dry-run)
-# 1. The start choice (screenshots decide by themselves: --start-choice ask).
+# 1. The start room (a screenshot run rides at once: --start-choice ask).
 .claude/skills/run-ocw/drive.sh "$mode" "$out/start-$ws.jpg" 6 -- "${common[@]}" --start-choice ask
 cp "$out/start-$ws.log" "$out/migration-$ws.log" 2>/dev/null || true
-# 2. Connect to a server: the field and the recent servers (from joins.txt).
+# 2. Join with a link: the field and the recent servers (from joins.txt).
 .claude/skills/run-ocw/drive.sh "$mode" "$out/server-$ws.jpg" 6 -- "${common[@]}" --start-choice server
 # 3. Settings -> Riders: the local riders of ocw.toml.
 .claude/skills/run-ocw/drive.sh "$mode" "$out/riders-$ws.jpg" 6 -- "${common[@]}" \
@@ -84,5 +87,5 @@ cp "$out/start-$ws.log" "$out/migration-$ws.log" 2>/dev/null || true
   echo "## the migration in the log"
   grep -h 'config: moved' "$out/migration-$ws.log" | sed "s|$work/||g; s|^.*config: moved|config: moved|" | sort -u || true
 } > "$out/listing-$ws.txt"
-grep -h -E 'start choice|config: moved|riding locally' "$out/start-$ws.log" | sed "s|$work/||g" | tail -12 || true
+grep -h -E 'start room:|config: moved|riding locally' "$out/start-$ws.log" | sed "s|$work/||g" | tail -12 || true
 cat "$out/listing-$ws.txt"

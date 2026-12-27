@@ -291,6 +291,19 @@ fn tls_dir() -> Option<std::path::PathBuf> {
 
 /// `host start`: binds, then loads the plan's course (see the module docs).
 pub fn start(world: &mut World) -> Result<String, String> {
+    let done = try_start(world);
+    // From the start room (spec 3.2.8): why not, there.
+    if let Err(e) = &done
+        && ocw_ui::room::in_room(world)
+        && !world.contains_resource::<Starting>()
+        && world.resource::<super::Pending>().0.is_none()
+    {
+        ocw_ui::room::failed(world, e.clone());
+    }
+    done
+}
+
+fn try_start(world: &mut World) -> Result<String, String> {
     if world.contains_resource::<Hosting>() || world.contains_resource::<Starting>() {
         return Err("already hosting (host status, host stop)".into());
     }
@@ -446,13 +459,32 @@ pub(super) fn load_failed(world: &mut World, e: &str) {
         None => format!("not hosting: cannot load the ride: {e}"),
     };
     warn!("{msg}");
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, msg.clone());
+    }
     world.resource_mut::<ConsoleState>().print(msg);
+}
+
+/// Gives a host start up: its port closes, its voice server and router
+/// ports stop. False: none was starting.
+pub(super) fn cancel_start(world: &mut World) -> bool {
+    let Some(mut s) = world.remove_resource::<Starting>() else {
+        return false;
+    };
+    release(s.services.take());
+    true
+}
+
+/// Stops what runs beside the hosted server, if anything does.
+pub(super) fn stop_services(world: &mut World) {
+    if let Some(mut run) = world.remove_resource::<HostRun>() {
+        release(run.0.take());
+    }
 }
 
 /// `host stop`.
 pub fn stop(world: &mut World) -> Result<String, String> {
-    if let Some(mut s) = world.remove_resource::<Starting>() {
-        release(s.services.take());
+    if cancel_start(world) {
         return Ok("hosting cancelled".into());
     }
     let h = world.remove_resource::<Hosting>().ok_or("not hosting")?;
@@ -460,9 +492,7 @@ pub fn stop(world: &mut World) -> Result<String, String> {
     // dropped): the others hear "server shutting down".
     super::restart_alone(world);
     // Then the voice server stops and the router's ports close.
-    if let Some(mut run) = world.remove_resource::<HostRun>() {
-        release(run.0.take());
-    }
+    stop_services(world);
     let mut console = world.resource_mut::<ConsoleState>();
     for line in h.plan.condition_lines() {
         console.queue(line);

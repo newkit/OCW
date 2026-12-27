@@ -722,6 +722,27 @@ pub fn hint(device: ActiveInput, ctx: HintCtx, own_back: bool) -> String {
     parts.join(" · ")
 }
 
+/// The hint bar's text in the start room (spec 3.2.8): [`hint`], and every
+/// view says how it is left – in the room itself the way back to the list.
+/// Touch has the ‹ Back button for it.
+pub fn start_room_hint(device: ActiveInput, ctx: HintCtx) -> String {
+    use ActiveInput::*;
+    use HintCtx::*;
+    let parts = match (device, ctx) {
+        (Keyboard, Room) => ["WASD: turn", "Arrows, Enter: go", "Esc: list"],
+        (Keyboard, Corner) => ["WASD: turn", "Arrows, Enter: go", "Esc: back"],
+        (Keyboard, Stand) => ["WASD: turn", "Arrows, Enter: open", "Esc: back"],
+        (Mouse, Room) => ["Drag: turn", "Click: go there", "Right click: list"],
+        (Mouse, Corner) => ["Drag: turn", "Click: go there", "Right click: back"],
+        (Mouse, Stand) => ["Drag: turn", "Click a marker", "Right click: back"],
+        (Gamepad, Room) => ["R-stick: turn", "L-stick, Ⓐ: go", "Ⓑ list"],
+        (Gamepad, Corner) => ["R-stick: turn", "L-stick, Ⓐ: go", "Ⓑ back"],
+        (Gamepad, Stand) => ["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ back"],
+        _ => return hint(device, ctx, true),
+    };
+    parts.join(" · ")
+}
+
 /// Which hints apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintCtx {
@@ -1166,6 +1187,29 @@ mod tests {
         for id in [1, 2, 3] {
             assert_eq!(g.event(up(id, 100.0, 2.1)), vec![]);
         }
+    }
+
+    /// In the start room no view leaves the rider without a word for the
+    /// way back; touch has its button.
+    #[test]
+    fn the_start_room_says_the_way_back() {
+        use HintCtx::*;
+        for (device, back) in [
+            (ActiveInput::Keyboard, "Esc: "),
+            (ActiveInput::Mouse, "Right click: "),
+            (ActiveInput::Gamepad, "Ⓑ "),
+        ] {
+            for ctx in [Room, Stand, Picker, Corner, Dress, DressPicker, TryOn] {
+                let h = start_room_hint(device, ctx);
+                assert!(h.contains(back), "{device:?} {ctx:?}: {h}");
+                assert!(h.split(" · ").count() <= 3, "{h}");
+            }
+            assert!(start_room_hint(device, Room).ends_with("list"));
+        }
+        assert_eq!(
+            start_room_hint(ActiveInput::Touch, Room),
+            hint(ActiveInput::Touch, Room, true)
+        );
     }
 
     #[test]

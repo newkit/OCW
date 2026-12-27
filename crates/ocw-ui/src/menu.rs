@@ -86,8 +86,7 @@ pub struct MenuHooks {
     pub text: fn(&World, Page) -> Vec<String>,
     /// The rider profiles (the Riders, Rider, Bike and Workshop pages).
     pub riders: for<'w> fn(&'w World) -> Option<&'w Riders>,
-    /// Esc while the menu is closed: `true` if the app used it (after
-    /// god mode's captured pointer, `crate::god::free_pointer`).
+    /// Esc while the menu is closed: `true` if the app used it.
     pub escape: fn(&mut World) -> bool,
 }
 
@@ -156,6 +155,7 @@ impl Plugin for MenuPlugin {
             app.add_plugins(crate::gpx_preview::GpxPreviewPlugin);
         }
         crate::text_entry::build(app);
+        crate::room::build(app);
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -365,6 +365,12 @@ impl MenuState {
     pub fn queue(&mut self, action: Action) {
         self.queued.push(action);
     }
+
+    /// The queued actions, taken out (for tests without the menu's input).
+    #[cfg(test)]
+    pub(crate) fn take_queued(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.queued)
+    }
 }
 
 /// The settings to show (the defaults without the settings plugin).
@@ -385,7 +391,7 @@ fn workshop_app(world: &World) -> bool {
     world.contains_resource::<WorkshopAppMenu>()
 }
 
-fn platform(world: &World) -> Platform {
+pub(crate) fn platform(world: &World) -> Platform {
     world
         .get_resource::<UiPlatform>()
         .map_or(Platform::Desktop, |p| p.0)
@@ -437,7 +443,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         .get_resource::<MenuHooks>()
         .copied()
         .unwrap_or_default();
-    let rows = if page.is_history_page() {
+    let rows = if matches!(page, sub::Page::OpenRooms | sub::Page::OpenRoom(_)) {
+        crate::open_rooms::rows(world, page)
+    } else if page.is_history_page() {
         ocw_client::menu::history::rows(page, &crate::history::info(world))
     } else if page.is_binding_page() {
         sub::binding_rows(page, s, platform(world) == Platform::Desktop)
@@ -638,6 +646,10 @@ fn calendar_info(world: &World) -> &ocw_client::menu::calendar::CalendarInfo {
 
 /// Text of a page beyond its fixed description.
 fn page_text(world: &World, page: Page) -> Vec<String> {
+    // To the start room and back (spec 3.2.8).
+    if let Some(t) = crate::room::page_text(world, page) {
+        return t;
+    }
     // The import's progress, error or report (spec 2.7).
     if page == Page::Sub(sub::Page::GpxPreview) {
         return world
@@ -691,7 +703,7 @@ fn page_text(world: &World, page: Page) -> Vec<String> {
         .map_or_else(Vec::new, |h| (h.text)(world, page))
 }
 
-fn menu_input(world: &mut World) {
+pub(crate) fn menu_input(world: &mut World) {
     let platform = platform(world);
     {
         let mut state = world.resource_mut::<MenuState>();
@@ -711,6 +723,7 @@ fn menu_input(world: &mut World) {
         .map(|m| m.0)
         .unwrap_or_default();
     world.resource_mut::<MenuState>().menu.set_ride_mode(mode);
+    crate::room::follow_load(world);
     // Touch mode in a short window (spec 3.2.2): lists paged by the room
     // the renderer measured for finger-sized rows.
     let room = world
@@ -761,17 +774,29 @@ fn menu_input(world: &mut World) {
     if crate::text_entry::take_swallow(world) {
         pressed = Default::default();
     }
+    // An Enter, A or tap meant to skip the camera flight does not start the
+    // list's first row (spec 3.2.8).
+    let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
+        && crate::room::list_just_opened(world);
+    // Nor does one on *Try again* start the *Join* that came in its place.
+    let no_join = {
+        let page = world.resource::<MenuState>().menu.page();
+        matches!(page, Some(Page::Sub(sub::Page::OpenRoom(_))))
+            && crate::rooms::join_just_came(world)
+    };
+    if quiet || (no_join && world.resource::<MenuState>().menu.focus() == 0) {
+        pressed.confirm = false;
+    }
     let console_open = world.resource::<ConsoleState>().is_open();
     let open = world.resource::<MenuState>().menu.is_open();
-    // God mode (spec §14 Phase 13A, both apps): Esc first frees the
-    // captured pointer; the next Esc opens the menu. Then the app's own
-    // use of Esc, if any.
+    // The app's own use of Esc, if any; else it opens the menu, in unicorn
+    // mode too (nothing to free there: the pointer is never caught).
     if pressed.escape && !open && !console_open {
         let escape = world
             .get_resource::<MenuHooks>()
             .map(|h| h.escape)
             .unwrap_or(|_| false);
-        if crate::god::free_pointer(world) || escape(world) {
+        if escape(world) {
             pressed.escape = false;
         }
     }
@@ -789,6 +814,7 @@ fn menu_input(world: &mut World) {
         Some(Page::Sub(sub::Page::Calendar(_)))
     );
     let mut actions = std::mem::take(&mut world.resource_mut::<MenuState>().queued);
+    let mut beside = None;
     let results =
         !open && !console_open && crate::client(world).is_some_and(|c| c.results_showing(now));
     if results && (pressed.escape || pressed.confirm || pressed.back) {
@@ -823,7 +849,13 @@ fn menu_input(world: &mut World) {
             MenuPointerEvent::Hover(i) => moved.then_some(Action::Hover(i)),
             // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
             MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
-            MenuPointerEvent::Click(i) => Some(Action::Click(i)),
+            MenuPointerEvent::Click(i) => {
+                (!(quiet || no_join && i == 0)).then_some(Action::Click(i))
+            }
+            MenuPointerEvent::Beside(i) => {
+                beside = (!quiet).then_some(i);
+                None
+            }
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),
             // A swipe over the calendar: the next / previous month.
@@ -833,6 +865,10 @@ fn menu_input(world: &mut World) {
                 Action::TabPrev
             }),
         }));
+    }
+    // A row of the list beside a card: back to the list, and that row.
+    if let Some(i) = beside {
+        actions.extend([Action::Back, Action::Click(i)]);
     }
     let mut lines = Vec::new();
     world.resource_scope(|world, mut state: Mut<MenuState>| {
@@ -879,7 +915,6 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let Some(page) = menu.page() else {
         return MenuView::default();
     };
-    let def = page.def();
     let weather = world.get_resource::<WeatherMenu>();
     let rider_list = world.get_resource::<RiderList>();
     let history = match page {
@@ -913,12 +948,17 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 | Page::ConfirmPatch
                 | Page::Sub(sub::Page::HostGpx | sub::Page::GpxPreview)
         ),
-        title: def.title.into(),
+        title: menu.title().into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
         // shows power, speed, trainer and autodrive.
         status: match (page, world.get_resource::<RideView>(), weather) {
             _ if !trust_status.is_empty() => trust_status,
+            // The start room's list says who rides (spec 3.2.8).
+            (Page::Room, _, _) => menu
+                .room_list()
+                .map(|l| l.rider.clone())
+                .unwrap_or_default(),
             // The weather now and who sets it (spec §14 Phase 9, S5).
             (Page::Sub(p), _, Some(w)) if p.is_weather_page() => {
                 ocw_client::menu::weather::status(p, w, menu.focus())
@@ -1124,13 +1164,36 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         // portrait) the panel stays where every page is.
         dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
             && crate::regions::globe_shown(world),
+        strip: None,
+        // The room's list, at the left of its wall.
+        list: (page == Page::Room).then(|| crate::room::list_rows(menu)),
+        over_cover: page == Page::WaitTrainer,
+        companion: None,
+        things: if page == Page::Room {
+            crate::open_rooms::things(world, menu)
+        } else {
+            Vec::new()
+        },
     };
+    crate::open_rooms::dress(world, menu, &mut view);
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
     }
     // A text field's cursor letter and hint (spec 3.2.1 *Text fields*).
     crate::text_entry::apply_view(world, &mut view);
+    // The loading strip in the start room (spec 3.2.8).
+    if page == Page::LoadingRide
+        && let Some(l) = world
+            .get_resource::<crate::room::RoomPages>()
+            .and_then(|p| p.loading.as_ref())
+    {
+        view.status = l.line();
+        view.strip = Some(ocw_render::menu::MenuStrip {
+            fraction: l.fraction,
+        });
+        view.wide = true;
+    }
     // The echo test page (spec 7.1.14): its live status, the server
     // test's lines and the meters; wide, so the strips' labels fit.
     if page == Page::Sub(sub::Page::EchoTest) {
@@ -1182,7 +1245,7 @@ fn trust_view(world: &World, menu: &Menu, page: Page) -> (String, Vec<String>, V
     }
 }
 
-fn write_view(world: &mut World) {
+pub(crate) fn write_view(world: &mut World) {
     // Values changed by the menu's commands (or the console) show at once.
     let new = world.resource_scope(|world, mut state: Mut<MenuState>| {
         state.menu.refresh(&|p| sub_rows(world, p));

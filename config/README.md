@@ -144,6 +144,25 @@ packages) or `rebuild` (build the Liechtenstein package again),
 `OCW_WORLD_DATA` (another `data/` folder on the machine), `OCW_DEPLOY_DIR`
 (install directory, for testing the script).
 
+The deployed kiosk joins the public server (`OCW_KIOSK_SERVER=remote` in
+`/var/tmp/ocw/kiosk.env`, from `scripts/kiosk.env`). A streamed world
+(`grid/…`) needs no package on the machine: the app streams it.
+`OCW_KIOSK_ROOM` names the room to join, an id of the `rooms` in the server's
+`join.json` (default `main`, the server's main world). Put it into
+`/var/tmp/ocw/kiosk-local.env`, which deploys keep:
+
+```bash
+OCW_KIOSK_ROOM=andorra
+```
+
+`/var/tmp/ocw/ocw-kiosk.sh dry-run` shows the room, the world's address and the
+app's command, or why it cannot join. With a room the server does not have
+the kiosk logs the rooms there are and rides its local mode until the room
+exists. A room of the test server (`OCW_KIOSK_REMOTE=https://ocw-test.newk.it/join.json`)
+also needs that server's site trusted by the app: `server = "testing"` under
+`[settings.net]` in the kiosk user's `~/.config/ocw/ocw.toml`. The world
+packages above are for the local mode.
+
 ### Windows VR kiosk (Weela)
 
 `scripts/deploy-test.sh Weela` (any machine with `os = "windows"`) installs a

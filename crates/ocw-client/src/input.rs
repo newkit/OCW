@@ -198,6 +198,15 @@ pub const HINT_BRAKE: &str = "release and press again to brake";
 /// The HUD's hint when the brake has stopped the rider and ↓ is still
 /// held.
 pub const HINT_REVERSE: &str = "release and press again to reverse";
+/// The HUD's hint while ↑ is held or pressed at [`MAX_KEY_POWER_W`]: it
+/// does nothing more.
+pub const HINT_MAX: &str = "1000 W is the most the keys add";
+/// The HUD's hint when ↑ adds watts on a climb so steep that they hardly
+/// move the rider ([`ClientCore::steep_note`]).
+pub const HINT_STEEP: &str = "very steep: these watts are only walking pace here";
+/// How long a line that says why a press did nothing stays (s): a tap is
+/// one frame.
+pub const NOTE_S: f64 = 2.5;
 
 /// Where the power keys stand on the way down (spec 3.2 *Soft lock at
 /// 0 W*, decided 2026-12-21): ↓ ends at 0 W however long it is held, a new
@@ -265,6 +274,8 @@ pub struct KeyThrottle {
     pub epoch: u32,
     /// Where the soft lock stands.
     pub phase: KeyPhase,
+    /// Why the last ↑ did nothing more, shown until this time (s).
+    pub note: Option<(&'static str, f64)>,
 }
 
 impl KeyThrottle {
@@ -405,8 +416,18 @@ impl KeyThrottle {
         if !braking && client.braking() {
             out.extend(client.set_brake(false));
         }
-        client.set_key_hint(self.phase.hint());
         self.watts = wanted.clamp(client.key_power_floor_w(), MAX_KEY_POWER_W);
+        if up {
+            let capped = self.watts >= MAX_KEY_POWER_W;
+            let why = client
+                .power_held_note()
+                .or(capped.then_some(HINT_MAX))
+                .or_else(|| client.steep_note(self.watts));
+            self.note = why.map(|w| (w, now + NOTE_S));
+        } else if press || self.note.is_some_and(|(_, until)| now >= until) {
+            self.note = None;
+        }
+        client.set_key_hint(self.phase.hint().or(self.note.map(|(w, _)| w)));
         // Send the rider's new power at most every KEY_SEND_INTERVAL_S
         // while it ramps, and at once for a step (a press) or when it
         // reached 0 or the floor.
@@ -418,6 +439,38 @@ impl KeyThrottle {
             out.extend(client.set_key_power(self.watts));
         }
         (out, virtual_w)
+    }
+
+    /// [`Self::update`] in unicorn flight (spec 3.2 *The rider's watts in
+    /// flight*): the same steps, ramp and cap, on the rider who stands
+    /// below. Down ends at 0 W: a standing rider needs no brake, and a
+    /// reverse set in the air would back him off the road after landing.
+    pub fn update_in_flight(
+        &mut self,
+        client: &mut ClientCore,
+        mut keys: ThrottleKeys,
+        dt: f64,
+        now: f64,
+    ) -> (Vec<Vec<u8>>, Option<f64>) {
+        if self.watts <= 0.0 && !self.virtual_left(client) {
+            keys = ThrottleKeys {
+                down_pressed: false,
+                down_held: false,
+                slower_pressed: false,
+                slower_held: false,
+                slower_hold_start: false,
+                minus_10: false,
+                ..keys
+            };
+        }
+        let out = self.update_at(client, keys, dt, now, 0.0);
+        if matches!(self.phase, KeyPhase::Locked | KeyPhase::Zero) {
+            // The way down starts over after the landing: the first ↓
+            // there is the lock, not the brake or the reverse.
+            self.phase = KeyPhase::Ride;
+            client.set_key_hint(self.note.map(|(w, _)| w));
+        }
+        out
     }
 
     /// Whether the virtual trainer still gives power ↓ can take off.

@@ -49,14 +49,10 @@ impl Reflection {
     }
 }
 
-/// A road's colour factor when it is fully wet: asphalt, paving, kerbs …
-pub const ROAD_DARKEN: f32 = 0.55;
-/// … and the verge, unpaved roads' shoulders and crossing paint.
-pub const VERGE_DARKEN: f32 = 0.72;
-/// The roughness of a wet road …
-pub const ROAD_ROUGHNESS: f32 = 0.2;
-/// … and of a wet verge.
-pub const VERGE_ROUGHNESS: f32 = 0.42;
+/// Crossing paint's colour factor when it is fully wet: it soaks less than
+/// the road under it. (How dark and how glossy the wet ground and the wet
+/// roads are: the table in [`crate::sheen`].)
+pub const PAINT_DARKEN: f32 = 0.72;
 
 /// Bevy's `F_AB` without its lookup table (the polynomial fit for mobile).
 pub fn f_ab(roughness: f32, n_dot_v: f32) -> [f32; 2] {
@@ -155,6 +151,7 @@ pub(crate) fn register(app: &mut App) {
 mod tests {
     use super::*;
     use crate::RideView;
+    use crate::sheen::Sheen;
     use crate::sky::{SkyPlugin, SkyView, Sun};
     use bevy::camera::Exposure;
     use bevy::light::GlobalAmbientLight;
@@ -224,15 +221,45 @@ mod tests {
         dark * 0.6
     }
 
-    /// Dry colour, dry roughness, wet colour factor, wet roughness.
-    const SURFACES: [(&str, f32, f32, f32, f32); 6] = [
-        ("asphalt", 0.2, 0.85, ROAD_DARKEN, ROAD_ROUGHNESS),
-        ("cobbles", 0.3, 0.8, ROAD_DARKEN, ROAD_ROUGHNESS),
-        ("kerb", 0.4, 0.85, ROAD_DARKEN, ROAD_ROUGHNESS),
-        ("verge", 0.45, 0.95, VERGE_DARKEN, VERGE_ROUGHNESS),
-        ("ground", 0.3, 0.9, 0.78, 0.9 * 0.75),
-        ("roof", 0.3, 0.85, 0.82, 0.85 * 0.7),
-    ];
+    /// Every ground and road of the table and a roof (`building.wesl`),
+    /// with the brightness of its colour.
+    fn surfaces() -> Vec<(&'static str, f32, Sheen)> {
+        let bright = |id: &str| match id {
+            "farmland" | "volcanic_ash" | "lava_rock" => 0.07,
+            "black_sand" => 0.03,
+            "snow" => 0.4,
+            "paving" | "sidewalk" | "kerb" => 0.35,
+            _ => 0.2,
+        };
+        let roof = Sheen {
+            reflectance: 0.5,
+            roughness: 0.85,
+            wet_reflectance: 0.5,
+            wet_roughness: 0.85 * 0.7,
+            wet_colour: 0.82,
+        };
+        let table = crate::sheen::TABLE.iter();
+        table
+            .map(|(id, s)| (*id, bright(id), *s))
+            .chain([("roof", 0.3, roof)])
+            .collect()
+    }
+
+    /// The mirror head on of a reflectance (`calculate_F0`).
+    fn f0(reflectance: f32) -> f32 {
+        0.16 * reflectance * reflectance
+    }
+
+    /// The ambient light on `s`, dry (Bevy's) …
+    fn dry_light(albedo: f32, s: &Sheen, v: f32, ambient: f32) -> Lit {
+        bevy_ambient(albedo, f0(s.reflectance), s.roughness, v, ambient)
+    }
+
+    /// … and soaked, under a horizon sky of brightness `sky`.
+    fn wet_light(albedo: f32, s: &Sheen, v: f32, ambient: f32, sky: f32) -> Lit {
+        let (f, p) = (f0(s.wet_reflectance), s.wet_roughness);
+        film_ambient(albedo * s.wet_colour, f, p, v, ambient, sky, 1.0)
+    }
 
     /// The finding (2026-12-22, Vaduz in the rain): seen at a flat angle a
     /// wet road was brighter than the sky it reflects. The light a wet
@@ -250,8 +277,8 @@ mod tests {
                     sky.min(cloud_horizon(weather, ambient))
                 };
                 for v in ANGLES {
-                    for (name, albedo, _, dark, rough) in SURFACES {
-                        let wet = film_ambient(albedo * dark, F0, rough, v, ambient, sky, 1.0);
+                    for (name, albedo, s) in surfaces() {
+                        let wet = wet_light(albedo, &s, v, ambient, sky);
                         assert!(
                             wet.mirrored <= horizon * 1.001,
                             "{weather} {hour:?} {name} at {v}: mirrors {} of a sky of {horizon}",
@@ -271,33 +298,38 @@ mod tests {
         }
         // The look before broke it, at the finding's place and hour.
         let (ambient, sky) = drawn("rain", (15, 0));
-        let before = bevy_ambient(0.2 * ROAD_DARKEN, F0, ROAD_ROUGHNESS, 0.05, ambient);
+        let road = crate::sheen::of("asphalt");
+        let (dark, rough) = (0.2 * road.wet_colour, road.wet_roughness);
+        let before = bevy_ambient(dark, f0(road.wet_reflectance), rough, 0.05, ambient);
         assert!(
             before.mirrored > 2.0 * sky,
             "{before:?} under a sky of {sky}"
         );
     }
 
-    /// Wet ground is darker than dry ground in the same light, and a wet
-    /// road still shines: the flatter the view, the more it mirrors.
+    /// Wet ground is darker than dry ground in the same light, from every
+    /// angle; so is a paved road where the rider looks down on it. Flat
+    /// ahead it mirrors the sky and may be brighter than the matt dry road
+    /// (never than the sky, the test above) – it still shines: the flatter
+    /// the view, the more it mirrors.
     #[test]
     fn a_wet_surface_is_darker_than_dry_and_still_shines() {
         for weather in ["light-rain", "rain", "heavy-rain", "thunderstorm"] {
             for hour in [(6, 0), (12, 0), (15, 0), (20, 50), (23, 50)] {
                 let (ambient, sky) = drawn(weather, hour);
-                for (name, albedo, dry_rough, dark, rough) in SURFACES {
-                    for v in ANGLES {
-                        let dry = bevy_ambient(albedo, F0, dry_rough, v, ambient).total();
-                        let wet =
-                            film_ambient(albedo * dark, F0, rough, v, ambient, sky, 1.0).total();
+                for (name, albedo, s) in surfaces() {
+                    let paved = s.wet_roughness < 0.5;
+                    for v in ANGLES.into_iter().filter(|v| !paved || *v >= 0.5) {
+                        let dry = dry_light(albedo, &s, v, ambient).total();
+                        let wet = wet_light(albedo, &s, v, ambient, sky).total();
                         assert!(
                             wet < dry,
                             "{weather} {hour:?} {name} at {v}: wet {wet}, dry {dry}"
                         );
                     }
                 }
-                let flat = film_ambient(0.1, F0, ROAD_ROUGHNESS, 0.05, ambient, sky, 1.0);
-                let down = film_ambient(0.1, F0, ROAD_ROUGHNESS, 1.0, ambient, sky, 1.0);
+                let road = crate::sheen::of("asphalt");
+                let [flat, down] = [0.05, 1.0].map(|v| wet_light(0.2, &road, v, ambient, sky));
                 assert!(flat.mirrored > 5.0 * down.mirrored, "{weather} {hour:?}");
             }
         }
@@ -308,11 +340,13 @@ mod tests {
     /// they are wet.
     #[test]
     fn wet_stones_do_not_turn_light() {
-        let (k, rough) = crate::ground_detail::wet_look(1.0);
+        let (k, _) = crate::ground_detail::wet_look(1.0);
+        let bits = crate::sheen::GROUND_DETAIL;
+        let [dry, soaked] = [0.0, 1.0].map(|w| bits.at(1.0, w));
         for albedo in [0.1, 0.2, 0.35, 0.5] {
             for v in ANGLES {
-                let dry = bevy_ambient(albedo, F0, 1.0, v, 1.0).total();
-                let wet = bevy_ambient(albedo * k, F0, rough, v, 1.0).total();
+                let dry = bevy_ambient(albedo, f0(dry.0), dry.1, v, 1.0).total();
+                let wet = bevy_ambient(albedo * k, f0(soaked.0), soaked.1, v, 1.0).total();
                 assert!(wet < dry, "{albedo} at {v}: wet {wet}, dry {dry}");
             }
         }
@@ -341,16 +375,10 @@ mod tests {
         assert!(wet.contains("dot(F0, vec3<f32>(50.0 * 0.33))"));
         assert!(wet.contains(&format!("const HORIZON: f32 = {HORIZON};")));
         let road = include_str!("road.wesl");
-        assert!(road.contains(&format!(
-            "select({ROAD_DARKEN}, {VERGE_DARKEN}, kind == 2u), wetness)"
-        )));
-        // The road's edge and the crossing paint too.
-        assert!(road.contains(&format!(
-            "select({ROAD_DARKEN}, {VERGE_DARKEN}, kind == 5u), wetness)"
-        )));
-        assert!(road.contains(&format!(
-            "select({ROAD_ROUGHNESS}, {VERGE_ROUGHNESS}, kind == 2u), wetness)"
-        )));
+        // The road's edge darkens as its road does, the crossing paint less.
+        assert!(road.contains("select(soaked, mix(1.0, WET_PAINT, wet), kind == 5u);"));
+        assert!(road.contains(&format!("const WET_PAINT: f32 = {PAINT_DARKEN};")));
+        assert!(road.contains("rough = mix(rough, sheen.w, wet);"));
         let lit = "out.color = wet::lit(pbr_input, film);";
         for (name, src, lit) in [
             ("road", road, lit),

@@ -346,7 +346,15 @@ impl Plugin for BindingsPlugin {
             .init_resource::<ocw_render::camera::CameraInput>()
             .init_resource::<ocw_render::camera::CameraFeel>()
             .init_resource::<crate::controls::PadHint>()
+            .add_message::<bevy::input::gamepad::RawGamepadEvent>()
             .add_systems(PreUpdate, refresh)
+            // A stick or trigger that rests pushed holds nothing, for
+            // everything that reads the pads.
+            .add_systems(
+                PreUpdate,
+                crate::pad_rest::rest_pads.after(bevy::input::InputSystems),
+            )
+            .add_systems(PostUpdate, crate::power_keys::log_power_keys)
             .add_systems(
                 Update,
                 (
@@ -564,6 +572,7 @@ fn refresh(
         // in effect (spec 3.2.5).
         let h = b.hud_lines();
         *hud = ocw_render::hud::RideKeys {
+            short: h.short,
             route: h.route,
             free: h.free,
             plain: h.plain,
@@ -1022,8 +1031,8 @@ mod tests {
         let h = Bindings::default().hud_lines();
         let d = ocw_render::hud::RideKeys::default();
         assert_eq!(
-            (h.route, h.free, h.plain, h.junction, h.pad),
-            (d.route, d.free, d.plain, d.junction, d.pad)
+            (h.short, h.route, h.free, h.plain, h.junction, h.pad),
+            (d.short, d.route, d.free, d.plain, d.junction, d.pad)
         );
         let mut app = app();
         run(&mut app, "bind exit_left F5");

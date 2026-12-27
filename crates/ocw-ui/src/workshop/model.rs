@@ -69,6 +69,8 @@ pub enum Out {
     /// Leave the workshop; `apply`: the bike changed (send `BikeChange`);
     /// `then`: a line to run afterwards (the menu page of the mirror).
     Leave { apply: bool, then: Option<String> },
+    /// Back to the start room's list (spec 3.2.8).
+    ToList,
 }
 
 /// The zones of the room (spec §14 Phase 4, 4A).
@@ -267,6 +269,9 @@ pub struct Workshop {
     /// back one step (the user, 2026-12-01: "there is a double back
     /// button, remove the black one").
     pub page_back: bool,
+    /// The scene is the start room (spec 3.2.8): Back from the overview (and
+    /// from the wall) leads to its list ([`Out::ToList`]).
+    pub room: bool,
     /// The zoom of the views without the stand's orbit – the room, the
     /// bench, the mirror, the dressing room, a part's close-up: the eye's
     /// distance to what it looks at × this ([`ROOM_ZOOM`]; a pinch, the
@@ -470,7 +475,7 @@ impl Station {
             View::Stand | View::Part(_) => Station::Stand,
             View::Bench => Station::Bench,
             View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
-            View::PhotoWall | View::Photo(_) => Station::Overview,
+            View::PhotoWall | View::Photo(_) | View::Home | View::Rooms => Station::Overview,
         }
     }
 }
@@ -509,6 +514,7 @@ impl Workshop {
             front_view: false,
             rider_scale: 1.0,
             page_back: false,
+            room: false,
             room_zoom: 1.0,
             room_turn: Vec2::ZERO,
             photos: Vec::new(),
@@ -740,14 +746,20 @@ impl Workshop {
 
     /// The camera pose shown now.
     pub fn pose(&self, layout: &Layout) -> Pose {
-        let goal = Poses {
+        let poses = Poses {
             layout,
             scale: self.rider_scale,
             yaw: self.dress.yaw,
             aspect: self.aspect,
+        };
+        if self.cam.on_start_flight() {
+            let p = poses.start_flight(self.cam.progress());
+            return Pose {
+                eye: inside_room(p.eye, p.target, layout),
+                ..p
+            };
         }
-        .pose(self.cam.view, &self.orbit);
-        let mut goal = goal;
+        let mut goal = poses.pose(self.cam.view, &self.orbit);
         if self.room_turn != Vec2::ZERO && turns_freely(self.cam.view) {
             goal.eye = turned(goal.eye, goal.target, self.room_turn);
         }
@@ -781,6 +793,36 @@ impl Workshop {
             self.arrived = Some((Station::of(view).name(), -1.0));
         }
         self.cam.go_for(view, now, dur);
+    }
+
+    /// Opens in the start room (spec 3.2.8): at the wall opposite the bikes,
+    /// where its list is; `fly`: with the flight at the app's start.
+    pub fn at_home(&mut self, layout: &Layout, fly: bool) {
+        self.cam = CameraMachine::new(View::Home, self.pose(layout));
+        self.arrived = None;
+        if fly {
+            self.cam.start_flight();
+        }
+    }
+
+    /// The start room's list opens: the camera turns to the wall, everything
+    /// open in the workshop closes.
+    pub fn go_home(&mut self, layout: &Layout) {
+        self.go_to_wall(View::Home, layout);
+    }
+
+    /// Likewise with `view` of the wall ([`View::at_wall`]).
+    pub fn go_to_wall(&mut self, view: View, layout: &Layout) {
+        if self.view() == view {
+            return;
+        }
+        self.picker = None;
+        self.caption = None;
+        self.plus = false;
+        self.zone = Zone::Stand;
+        self.focus = self.stand;
+        self.go_for(view, layout, camera::TURN_S);
+        self.arrived = None;
     }
 
     /// The fly-in (the user, 2026-12-01): the camera starts high at the
@@ -1595,6 +1637,16 @@ impl Workshop {
         if a == Act::GoRide {
             return if self.page_back { None } else { self.go_ride() };
         }
+        // At the start room's wall the list has the input: only a way into
+        // the workshop (a script's station, the dressing room) moves.
+        if self.view().at_wall()
+            && !matches!(
+                a,
+                Act::Station(_) | Act::ToDressing | Act::PhotoWall | Act::Section(_)
+            )
+        {
+            return None;
+        }
         // The page has the way back: Back never leaves the scene (no ride
         // behind it), a tap beside everything goes back a step.
         if self.page_back {
@@ -1608,7 +1660,7 @@ impl Workshop {
                 && self.picker.is_none()
                 && matches!(self.view(), View::Overview | View::Wall(_))
             {
-                return None;
+                return self.room.then_some(Out::ToList);
             }
         }
         if a == Act::ResetView {
@@ -2073,7 +2125,9 @@ impl Workshop {
                 | View::Dress { .. }
                 | View::TryOn
                 | View::PhotoWall
-                | View::Photo(_) => {
+                | View::Photo(_)
+                | View::Home
+                | View::Rooms => {
                     self.caption = None;
                     self.focus = self.stand;
                     self.zone = Zone::Stand;

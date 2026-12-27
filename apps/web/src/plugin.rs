@@ -121,10 +121,6 @@ fn page_save(name: &str, bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-/// Seconds between the server's progress lines in the log (the headless
-/// browser test reads them from the console).
-pub const TICK_LOG_INTERVAL_S: f64 = 2.0;
-
 pub struct WebSessionPlugin {
     pub config: SessionConfig,
 }
@@ -237,10 +233,10 @@ impl Plugin for WebSessionPlugin {
         )
         .add_systems(
             Update,
-            // Unicorn mode (spec §14 Phase 13B): the riding keys do
-            // nothing in flight, as on the desktop.
+            // Unicorn mode (spec §14 Phase 13B): in flight only the
+            // rider's own pair of power keys counts, as on the desktop.
             (
-                keys.run_if(ride_input).run_if(ocw_ui::god::not_flying),
+                keys.run_if(ride_input),
                 send_steer,
                 crate::heap::open,
                 update_view,
@@ -348,7 +344,7 @@ fn frame(
     mut session: ResMut<Session>,
     mut console: ResMut<ConsoleState>,
     grants: Option<ResMut<crate::voice::PendingVoiceGrants>>,
-    mut next_log: Local<f64>,
+    mut reports: ResMut<crate::reports::Reports>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs_f64();
@@ -401,8 +397,11 @@ fn frame(
             Notice::Voice(_) | Notice::WorldChange(_) | Notice::Restarted => {}
         }
     }
-    if now >= *next_log {
-        *next_log = now + TICK_LOG_INTERVAL_S;
+    let count = match session.0.remote_link() {
+        Some(r) => r.timing.snapshots(),
+        None => session.0.ticks,
+    };
+    if reports.ticks(now, count) {
         let s = &session.0;
         let state = s.client.state();
         if let Some(r) = s.remote_link() {
@@ -499,6 +498,14 @@ fn keys(
     // bottom slower): a phone has no ↑ / ↓.
     if let Some(mut t) = touch_power {
         power_keys = power_keys.or(t.take());
+    }
+    if s.client.god().active() {
+        // The arrows, the pads and the screen are the flight's; the
+        // rider's watts have their own pair of keys (spec 3.2 *The rider's
+        // watts in flight*).
+        let rider = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads.iter().map(|(_, p)| p));
+        s.throttle_in_flight(&mut throttle, rider, dt, now);
+        return;
     }
     s.throttle(&mut throttle, power_keys, dt, now);
     // An event's results panel takes A / South first (spec §2.3), as on
@@ -864,6 +871,7 @@ fn net_check(world: &mut World, arg: &str) -> Result<String, String> {
 }
 
 fn register_commands(app: &mut App) {
+    app.add_plugins(crate::reports::ReportsPlugin);
     app.add_systems(Update, net_check_lines);
     app.console_command(ConsoleCommand::new(
         Permission::User,

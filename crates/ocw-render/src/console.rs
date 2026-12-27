@@ -152,6 +152,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<Units>()
             .init_resource::<CameraMode>()
             .init_resource::<CameraOrbit>()
+            .init_resource::<crate::camera::FlightOrbit>()
             .init_resource::<crate::camera::SkyLook>()
             .init_resource::<crate::camera::CameraLens>()
             .init_resource::<CameraTilt>()
@@ -484,7 +485,22 @@ const INPUT_ID: &str = "ocw-console-input";
 /// How many completion candidates the list under the input line shows.
 const MAX_LISTED: usize = 80;
 
-fn console_ui(mut contexts: EguiContexts, mut state: ResMut<ConsoleState>) -> Result {
+/// The height of the console's printed lines (egui points): 260, less where
+/// a junction's arrows start higher (`choice_top`) – they stay in sight and
+/// under the finger (spec 2.2.1). `below`: what stands under the lines.
+fn log_height(choice_top: Option<f32>, below: f32) -> f32 {
+    // The window's place from the top, its margins and a gap.
+    const AROUND: f32 = 8.0 + 2.0 * 8.0 + 8.0;
+    choice_top
+        .map_or(260.0, |top| (top - AROUND - below).min(260.0))
+        .max(20.0)
+}
+
+fn console_ui(
+    mut contexts: EguiContexts,
+    mut state: ResMut<ConsoleState>,
+    junction: Option<Res<crate::junction_clear::JunctionBox>>,
+) -> Result {
     if !state.open {
         return Ok(());
     }
@@ -492,6 +508,9 @@ fn console_ui(mut contexts: EguiContexts, mut state: ResMut<ConsoleState>) -> Re
     let width = ctx.content_rect().width() - 24.0;
     let state = &mut *state;
     let listing = !state.candidates.is_empty();
+    // The input line, and the candidates under it.
+    let below = if listing { 120.0 } else { 40.0 };
+    let lines = log_height(junction.and_then(|j| j.rect).map(|r| r.min.y), below);
     let input_id = egui::Id::new(INPUT_ID);
     // After a completion (or `console input`): the cursor where it ends.
     if let Some(at) = state.cursor_to.take() {
@@ -512,7 +531,7 @@ fn console_ui(mut contexts: EguiContexts, mut state: ResMut<ConsoleState>) -> Re
         .title_bar(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, [0.0, 8.0])
-        .fixed_size([width, if listing { 380.0 } else { 300.0 }])
+        .fixed_size([width, lines + below])
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_black_alpha(220))
@@ -521,7 +540,7 @@ fn console_ui(mut contexts: EguiContexts, mut state: ResMut<ConsoleState>) -> Re
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(lines)
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1272,7 +1291,7 @@ fn register_builtin_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         User,
         Command::new("camera.orbit")
-            .about("Orbit the chase camera: yaw (0 = behind, 180 = in front) and pitch in degrees, distance in m")
+            .about("Orbit the chase camera (in unicorn mode: around the unicorn, until you look around): yaw (0 = behind, 180 = in front) and pitch in degrees, distance in m")
             .arg(Arg::new("yaw").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
             .arg(Arg::new("pitch").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
             .arg(Arg::new("distance").value_parser(value_parser!(f32))),
@@ -1286,6 +1305,14 @@ fn register_builtin_commands(app: &mut App) {
                 .clamp(MIN_PITCH, MAX_PITCH);
             if let Some(d) = m.get_one::<f32>("distance") {
                 orbit.distance = d.clamp(MIN_DISTANCE, MAX_DISTANCE);
+            }
+            let orbit = *orbit;
+            // In flight around the unicorn, until the rider looks around.
+            if world
+                .get_resource::<crate::RideView>()
+                .is_some_and(|v| v.flight.is_some())
+            {
+                world.resource_mut::<crate::camera::FlightOrbit>().0 = Some(orbit);
             }
             Ok(format!(
                 "camera orbit yaw {:.0}, pitch {:.0}, distance {:.1} m",

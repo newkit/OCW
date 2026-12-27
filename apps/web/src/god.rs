@@ -5,12 +5,6 @@
 //! commands with their permissions; the server's rules in a shared ride
 //! over WebTransport), plus what only the page has:
 //!
-//! - **Pointer Lock:** Bevy asks for it on the canvas when the flight
-//!   captures the pointer (G, the menu row or a click are the user gesture
-//!   the browser wants); the browser ends it itself on Esc and may refuse
-//!   it, so [`ocw_ui::god::PointerLockWatch`] frees the captured pointer
-//!   when `document.pointerLockElement` is gone – the next Esc opens the
-//!   menu, a click locks again;
 //! - **what a wheel event comes from:** browsers send a mouse wheel, a
 //!   touchpad's two fingers and its pinch as the same event in pixels; the
 //!   page's `WheelEvent` tells them apart ([`browser_note`]);
@@ -21,7 +15,7 @@ use std::sync::Mutex;
 
 use bevy::prelude::*;
 use ocw_ui::god::touchpad::{WheelNote, browser_note};
-use ocw_ui::god::{FlightPointer, GodStatus, PointerLockWatch, WheelSource};
+use ocw_ui::god::{GodStatus, WheelSource};
 
 pub struct WebGodPlugin;
 
@@ -32,35 +26,8 @@ impl Plugin for WebGodPlugin {
         }
         #[cfg(target_arch = "wasm32")]
         app.add_systems(Startup, listen_to_wheel);
-        app.add_systems(PreUpdate, (watch_pointer_lock, note_wheel))
+        app.add_systems(PreUpdate, note_wheel)
             .add_systems(Last, publish);
-    }
-}
-
-/// Whether the page holds the Pointer Lock (natively: whatever the app
-/// asked for, so the tests see the desktop's behaviour).
-fn page_locked(captured: bool) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = captured;
-        crate::browser::pointer_locked()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    captured
-}
-
-/// Frees the captured pointer when the browser ended or refused the lock.
-fn watch_pointer_lock(
-    time: Res<Time>,
-    pointer: Option<ResMut<FlightPointer>>,
-    mut watch: Local<PointerLockWatch>,
-) {
-    let Some(mut pointer) = pointer else { return };
-    let locked = page_locked(pointer.captured);
-    let keep = watch.keep(pointer.captured, locked, time.elapsed_secs_f64());
-    if pointer.captured && !keep {
-        info!("unicorn mode: the browser released the pointer lock");
-        pointer.captured = false;
     }
 }
 
@@ -117,20 +84,15 @@ pub fn god_json() -> String {
     GOD_JSON.lock().expect("not poisoned").clone()
 }
 
-/// The flight's JSON: the phase, the pointer, the unicorn's position and
+/// The flight's JSON: the phase, the unicorn's position and
 /// height, the view's direction (rad) and speed scale, the inspection's
 /// panel, the pins.
-pub fn flight_json(
-    status: &GodStatus,
-    pointer: &FlightPointer,
-    view: &ocw_render::RideView,
-) -> String {
+pub fn flight_json(status: &GodStatus, view: &ocw_render::RideView) -> String {
     let f = view.flight.as_ref();
     serde_json::json!({
         "active": status.active,
         "flying": status.flying,
         "asking": status.asking,
-        "captured": pointer.captured,
         "pos": f.map(|f| f.pos),
         "height_m": f.map(|f| f.height_m),
         "yaw": f.map(|f| f.yaw),
@@ -145,15 +107,11 @@ pub fn flight_json(
     .to_string()
 }
 
-fn publish(
-    status: Option<Res<GodStatus>>,
-    pointer: Option<Res<FlightPointer>>,
-    view: Option<Res<ocw_render::RideView>>,
-) {
-    let (Some(status), Some(pointer), Some(view)) = (status, pointer, view) else {
+fn publish(status: Option<Res<GodStatus>>, view: Option<Res<ocw_render::RideView>>) {
+    let (Some(status), Some(view)) = (status, view) else {
         return;
     };
-    *GOD_JSON.lock().expect("not poisoned") = flight_json(&status, &pointer, &view);
+    *GOD_JSON.lock().expect("not poisoned") = flight_json(&status, &view);
 }
 
 #[cfg(test)]
@@ -163,7 +121,7 @@ mod tests {
     #[test]
     fn the_flight_json_names_the_phase_height_and_inspection() {
         let mut view = ocw_render::RideView::new(ocw_world::Route::test_loop());
-        let riding = flight_json(&GodStatus::default(), &FlightPointer::default(), &view);
+        let riding = flight_json(&GodStatus::default(), &view);
         let v: serde_json::Value = serde_json::from_str(&riding).unwrap();
         assert_eq!(v["flying"], false);
         assert!(v["pos"].is_null() && v["yaw"].is_null());
@@ -181,12 +139,10 @@ mod tests {
                 flying: true,
                 asking: false,
             },
-            &FlightPointer { captured: true },
             &view,
         );
         let v: serde_json::Value = serde_json::from_str(&flying).unwrap();
         assert_eq!(v["flying"], true);
-        assert_eq!(v["captured"], true);
         assert_eq!(v["pos"][1], 520.0);
         assert_eq!(v["height_m"], 80.0);
         assert_eq!(v["panel"][0], "Position x 10 z -30 m");

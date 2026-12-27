@@ -137,8 +137,9 @@ pub fn default_account_server() -> &'static str {
 pub const PUBLIC_WORLD_MIRROR: &str = "https://newkit.github.io/OCW/worlds/";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
-/// The largest join info read (the server's is about 600 bytes).
-pub const MAX_JOIN_INFO_BYTES: u64 = 65_536;
+/// The largest join info read: about 600 bytes and as much for each room; a
+/// list cut off would read as no answer.
+pub const MAX_JOIN_INFO_BYTES: u64 = 262_144;
 /// Seconds to wait for the join info.
 pub const FETCH_TIMEOUT_S: u64 = 10;
 
@@ -303,7 +304,7 @@ pub fn host_of(url: &str) -> &str {
     }
 }
 
-/// The row of the Join page and the start choice: "Public server
+/// The row of the Join page and of *Open rooms*: "Public server
 /// (ocw.newk.it)".
 pub fn label(url: &str) -> String {
     if host_of(url) == host_of(TESTING_JOIN_INFO) {
@@ -499,7 +500,14 @@ impl JoinInfo {
                 .map(ocw_worldstore::catalogue::drop_legacy_port),
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
-            riders: riders_of(obj),
+            // The server's own room leaves the number out while nobody is in
+            // it. A server that says where a rider may start says the riders
+            // too: none there is nobody, else it is not known. A number that
+            // cannot be read, or one missing in `rooms[]`, is not known.
+            riders: match obj.get("riders") {
+                None => flag(obj, "any_start").then_some(0),
+                Some(_) => riders_of(obj),
+            },
             full: flag(obj, "full"),
             any_start: flag(obj, "any_start"),
         })

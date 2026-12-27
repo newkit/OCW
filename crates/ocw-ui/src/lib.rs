@@ -53,6 +53,7 @@ pub mod code_entry;
 // The preview page of an imported GPX (spec 2.7, stages 2 and 3).
 pub mod collisions;
 pub mod controls;
+pub mod dev_junction;
 pub mod echo_test;
 pub mod events;
 pub mod far_view;
@@ -77,12 +78,15 @@ pub mod menu_walk;
 mod navi_bar_tests;
 pub mod net;
 // The frame-time recorder, `perf`, the performance graph (spec 11.4.2 S5).
+pub mod open_rooms;
 pub mod perf;
 // World → Where to ride: search, featured, recent and near places, About
 // this place (spec 4.7.5 E6).
 pub mod offline_area;
+pub mod pad_rest;
 pub mod photographer;
 pub mod places;
+pub mod power_keys;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
 // Where a frame's time goes, as `prof` lines in the log (spec 14I).
