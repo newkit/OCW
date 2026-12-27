@@ -256,6 +256,7 @@ class Recording(unittest.TestCase):
         report = Report(self.session("desktop"))
         report.accept("desktop", 20, "frame", dict(main_ms=6, light_step_ms=9, light_show_ms=3,
                       light_blended=40, light_directions=100, light_changed=82,
+                      shadow_map_px=2048, shadow_cascades=3, shadow_distance_m=180,
                       light_bytes=2048, shadow_filter="Gaussian", image_bytes=4096))
         report.accept("desktop", 50, "frame", dict(main_ms=3, light_step_ms=None,
                       light_bytes=1024, shadow_filter="Balanced"))
@@ -268,6 +269,9 @@ class Recording(unittest.TestCase):
         self.assertEqual(metrics["desktop.light_blended"]["mean"], 40)
         self.assertEqual(metrics["desktop.light_directions"]["mean"], 100)
         self.assertEqual(metrics["desktop.light_changed"]["mean"], 82)
+        self.assertEqual(metrics["desktop.shadow_map_px"]["max"], 2048)
+        self.assertEqual(metrics["desktop.shadow_cascades"]["max"], 3)
+        self.assertEqual(metrics["desktop.shadow_distance_m"]["max"], 180)
         self.assertEqual(metrics["desktop.image_kib"]["max"], 4)
         self.assertEqual(metrics["desktop.light_kib"]["max"], 2)
         rows = report.payload()["rows"]
@@ -320,11 +324,13 @@ class Recording(unittest.TestCase):
         path.write_text(json.dumps(dict(
             frame_columns=["dt_ms", "t_s", "index", "image_mb"],
             frames=[[100, 19, 40, 4], [10, 20, 41, 0.1], [30, 21, 42, 0.3], [300, 22, 43, 4]],
-            gpu=dict(columns=["total", "frame", "shadow"], frames=[[6, 42, 1], [20, 40, 5]]))))
+            gpu=dict(columns=["total", "frame", "shadow", "opaque"],
+                     frames=[[6, 42, 1, 4], [20, 40, 5, 12]]))))
         result = pacing(path, 20, 22)
         self.assertEqual(result["mean_fps"], 50)
         self.assertEqual(result["metrics"]["gpu_span_ms"]["mean"], 6)
         self.assertEqual(result["metrics"]["gpu_shadow_ms"]["max_at_ms"], 21000)
+        self.assertEqual(result["metrics"]["gpu_opaque_ms"]["mean"], 4)
         self.assertEqual(result["image_mib_per_s"], 10)
         self.assertIsNone(result["publications"])
         self.assertIsNone(result["light_mib_per_s"])

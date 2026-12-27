@@ -103,6 +103,7 @@ def pacing(path, start=0, end=None):
                 if q := queries.get(d.get("index")):
                     d["gpu_span_ms"] = q.get("total")
                     d["gpu_shadow_ms"] = q.get("shadow")
+                    d["gpu_opaque_ms"] = q.get("opaque")
                 yield d["t_s"], "frame", d
         else:
             origin = load_manifest(path)["start_us"]
@@ -141,7 +142,7 @@ def pacing(path, start=0, end=None):
             over25 += dt > 25
             over33 += dt > 1000 / 30
             for key in ("dt_ms", "main_ms", "prepare_ms", "passes_ms", "gpu_ms", "gpu_span_ms", "gpu_shadow_ms",
-                        "light_step_ms", "light_show_ms", "light_probes", "light_blended",
+                        "gpu_opaque_ms", "light_step_ms", "light_show_ms", "light_probes", "light_blended",
                         "light_directions", "light_changed", "image_mb", "gpu_mb", "gpu_alloc_mib"):
                 if d.get(key) is not None and math.isfinite(d[key]):
                     stats[key].add(at, d[key])
@@ -300,7 +301,8 @@ class Report:
             peak("frame_ms", d.get("dt_ms"))
             for key in ("main_ms", "prepare_ms", "passes_ms", "alloc_ms",
                         "light_step_ms", "light_show_ms", "light_probes", "light_patches",
-                        "light_blended", "light_directions", "light_changed"):
+                        "light_blended", "light_directions", "light_changed",
+                        "shadow_map_px", "shadow_distance_m", "shadow_cascades"):
                 peak(key, d.get(key))
             for name in ("mesh", "image", "light"):
                 size = d.get(name + "_bytes")

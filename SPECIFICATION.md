@@ -4436,6 +4436,8 @@ The coming light grid (global illumination: indirect light from the sky and from
 
 **Sun shadow filtering.** In desktop rides on High and Medium, `shadow.filter auto` keeps the nearest cascade's Gaussian filter and uses a separable [1 2 1] tent in farther cascades. Four bilinear depth comparisons implement that tent. The overlap, map sizes, distances, caster geometry and soft shadow path stay the same. `gaussian` restores the uniform Gaussian filter. `balanced` selects the two filters by cascade. `hardware` requests a single hardware sample for comparisons. The browser, VR and other scenes keep their own filters.
 
+**Desktop shadow experiments.** `shadow.limit` accepts optional caps on `--cascades` (1 to 4), `--distance` (40 to 250 m) and `--size` (1024, 2048 or 4096 texels). Each command replaces the previous caps for this session. With no arguments it removes them. The chosen quality and render distance still bound each value. The lighting report records the configured values, which may exceed the hardware limits or be inactive when shadows are off.
+
 #### 4.6.7 The hemisphere sky light (realism plan stage L2, v-next)
 
 The ambient light (everything but the direct sun, moon and lamps) was one white from all sides. A house wall, the underside of a crown and a meadow got the same, so shaded sides looked flat and snow lit nothing. Now it comes from above in the sky's colour and from below in the colour and brightness of the ground round the rider (`ocw_render::hemisphere`; shader twin `sky_light` in `terrain_shadow.wesl`).

@@ -4801,6 +4801,10 @@ the rider and use a four-sample tent farther away, or
 `shadow.filter hardware` to measure a single hardware-filtered sample throughout.
 `shadow.filter auto` selects balanced on High and Medium. Other quality
 levels, the browser, VR and non-ride views keep their usual defaults.
+On desktop, `shadow.limit --cascades 3`, `shadow.limit --distance 180`
+or `shadow.limit --size 2048` tests one cap at a time. Combine options
+for multiple caps. Each invocation replaces the last. Run `shadow.limit`
+without options to reset. Neither command changes saved settings.
 See the [frame pacing tests](docs/testing/frame-pacing.md) for the ride
 setup, results and limits.
 

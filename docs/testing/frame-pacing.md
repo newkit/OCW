@@ -36,6 +36,20 @@ exclude the initial load and final screenshot. For each run, inspect
 `perf/perf.json` for the whole-run budget checks as well as the selected
 window in `frames.json`.
 
+To isolate the shadow pass, take a fresh High ride with just one of these
+options. Each command replaces any previous caps for this session. Run
+`shadow.limit` without arguments to restore the preset. The caps cannot
+raise any setting above the preset and do not apply in VR or the browser.
+
+| Option | What to inspect |
+|---|---|
+| `--at '12=shadow.limit --cascades 3'` | Splits and transitions between cascades |
+| `--at '12=shadow.limit --distance 180'` | Where distant shadows disappear |
+| `--at '12=shadow.limit --size 2048'` | Detail on nearby foliage, fences and spokes |
+
+The Lighting plots show the configured shadow map size, distance and
+cascade count. Device limits or disabled shadows can reduce what is drawn.
+
 ```bash
 python3 scripts/ocw_profile.py pacing --start 20 --end 80 \
   before/perf/frames.json after/perf/frames.json
@@ -63,7 +77,9 @@ timings. Keep video off for the frame-time comparison.
   before extraction, including border copies and initialization. Texture
   upload counters cover all images and can arrive one render frame later.
 - The GPU span in the performance log runs from the first to the last GPU
-  pass. The diagnostic recorder sums the passes it receives. Neither is
+  pass. Check `gpu_shadow_ms` for drawing the maps and `gpu_opaque_ms`
+  for shading opaque objects, including the cost of sampling those maps.
+  The diagnostic recorder sums the passes it receives. Neither is
   the CPU time spent preparing commands or waiting for presentation.
 - The window uses each recording's own clock. A later attachment changes
   its origin. Check event drops, the timing of the first frame and the

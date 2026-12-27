@@ -81,6 +81,7 @@ type RenderWork<'w> = (
     Option<Res<'w, GridLight>>,
     Option<Res<'w, Uploads>>,
     Option<Res<'w, ShadowFilter>>,
+    Option<Res<'w, ocw_render::quality::RenderQuality>>,
 );
 
 #[allow(clippy::too_many_arguments)] // Bevy system
@@ -92,7 +93,7 @@ fn sample(
     diagnostics: Res<DiagnosticsStore>,
     perf: Res<ocw_ui::perf::Perf>,
     stages: Res<FrameStages>,
-    (load, light, uploads, filter): RenderWork,
+    (load, light, uploads, filter, quality): RenderWork,
     stream: Option<Res<FrameBudget>>,
     world: Option<Res<crate::world_stream::DesktopStream>>,
     client: Option<Res<ClientState>>,
@@ -186,6 +187,9 @@ fn sample(
             "light_patches": uploads.as_ref().map(|u| u.0.len()),
             "light_bytes": uploads.as_deref().map(Uploads::bytes),
             "shadow_filter": filter.as_deref(),
+            "shadow_map_px": quality.as_ref().map(|q| q.0.shadow_map_px),
+            "shadow_distance_m": quality.as_ref().map(|q| q.0.shadow_distance_m),
+            "shadow_cascades": quality.as_ref().map(|q| q.0.shadow_cascades),
             "previous_stage_ms": previous_stages, "pipelined": stages.pipelined,
             "stream_ms": budget.map(|b| b.spent_ms).or_else(|| recent.map(|f| f.s.stream_ms)),
             "stream_jobs": budget.map(|b| b.jobs),
