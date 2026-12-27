@@ -346,6 +346,11 @@ impl ResidentTiles {
         self.chunks.keys().copied()
     }
 
+    /// Whether the index lists this tile, even when it is not resident.
+    pub fn lists_tile(&self, key: TileKey) -> bool {
+        self.chunks.contains_key(&key)
+    }
+
     /// The package with the resident tiles within `ring` of the tile under
     /// `p` (and their orthophotos), if those tiles came or went (or the
     /// streamed package changed): what the renderer and the ride get
@@ -705,6 +710,9 @@ mod tests {
         let want = r.update([100.0, 100.0]);
         assert_eq!(want.len(), 4);
         assert_eq!(r.pending(), 4);
+        assert!(r.lists_tile(key(0, 0)));
+        assert!(!r.is_resident(key(0, 0)));
+        assert!(!r.lists_tile(key(4, 0)));
         assert!(r.update([100.0, 100.0]).is_empty(), "asked once");
         for (k, i) in &want {
             let c = &file.chunks[*i];

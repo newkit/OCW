@@ -233,6 +233,11 @@ class Report:
             for key in ("receive", "plan", "publish"):
                 peak("world_" + key + "_ms", d[key + "_us"] / 1000)
             bucket["world_published"] = bucket.get("world_published", 0) + int(d["published"])
+            if "camera_focus" in d:
+                bucket["world_camera_frames"] = bucket.get("world_camera_frames", 0) + int(d["camera_focus"])
+            if (drawn := d.get("focus_tile_drawn")) is not None:
+                bucket["world_focus_checks"] = bucket.get("world_focus_checks", 0) + 1
+                bucket["world_focus_misses"] = bucket.get("world_focus_misses", 0) + int(not drawn)
         elif kind == "world_stream":
             for key in ("tiles_resident", "tiles_loaded", "tiles_pending", "tiles_evicted",
                         "tiles_failed", "tiles_ahead", "frames_missing_tile"):

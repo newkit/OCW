@@ -4737,6 +4737,14 @@ size. They omit URLs and payloads. Concurrent request times overlap.
 extraction includes the wait for the renderer. Main thread, render thread
 and GPU times can overlap.
 
+During flight or a guided camera path, tiles follow the camera. **Missing
+rider tile (total)** can rise while the parked rider is far behind.
+**Streaming** counts the frames checked at the stream focus and those
+missing its tile in each second. Only tiles listed in the home world
+index are checked. A tile in the drawn world can still be waiting for
+its meshes or hidden behind another object. Older recordings lack these
+focus counters.
+
 Joining a remote game measures the desktop and its link. To see the game
 server's own tick times, record its process too. **Server** breaks out the
 time spent updating nearby tiles and advancing the main room's simulation.

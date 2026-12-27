@@ -221,8 +221,11 @@ class Monitoring(unittest.TestCase):
             self.event(10, "frame", dt_ms=18, previous_stage_ms={"draw submission (with pipeline compiles)": 12})
             self.image(1, jpg)
             tab.wait_for_function("() => $('image').getAttribute('src') === 'video.mjpg'")
+            # A single frame should be visible before the next arrives.
+            tab.wait_for_function("() => live && $('image').getAttribute('src')?.startsWith('desktop/')"
+                                  " && $('image').naturalWidth === 32")
             self.image(2, jpg)
-            tab.wait_for_function("() => $('image').naturalWidth === 32")
+            tab.wait_for_function("() => $('image').getAttribute('src') === 'video.mjpg'")
             tab.locator("#filter").fill("keep me")
             tab.locator("#group").select_option("Frame stages")
             tab.locator("#follow").click()
@@ -298,6 +301,20 @@ class Monitoring(unittest.TestCase):
                            ("world_publish_ms", 16), ("world_published", 1)):
             self.assertEqual(desktop[key], value)
         self.assertNotIn("world_prefetch_mib", desktop)
+
+    def test_focus_tiles_are_independent_of_the_parked_rider(self):
+        update = dict(elapsed_us=10, receive_us=2, plan_us=3, publish_us=4, published=False)
+        self.event(10, "world_update", **update)  # Previous recording format.
+        self.event(20, "world_update", camera_focus=True, focus_tile_drawn=True, **update)
+        self.event(30, "world_update", camera_focus=True, focus_tile_drawn=None, **update)
+        self.event(40, "world_update", camera_focus=False, focus_tile_drawn=False, **update)
+        self.event(50, "world_stream", resident_bytes=0, frames_missing_tile=35)
+        self.finish()
+        row = json.loads(Feed(self.root, False).data)["rows"][0][1]["desktop"]
+        self.assertEqual(row["frames_missing_tile"], 35)
+        self.assertEqual(row["world_camera_frames"], 2)
+        self.assertEqual(row["world_focus_checks"], 2)
+        self.assertEqual(row["world_focus_misses"], 1)
 
     def test_server_parts_are_nested_in_the_main_room(self):
         self.meta["roles"].append("server")

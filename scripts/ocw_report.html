@@ -199,7 +199,9 @@ function apply(data,initial=false){
   ["tiles_resident","Resident tiles","count"],["tile_mib","Decoded tiles","MiB"],
   ["tiles_loaded","Tiles loaded","total"],["tiles_pending","Pending tiles","count"],
   ["tiles_evicted","Evicted tiles","total"],["tiles_failed","Failed tiles","count"],
-  ["tiles_ahead","Tiles ahead","count"],["frames_missing_tile","Missing rider tile","frames"],
+  ["tiles_ahead","Tiles ahead","count"],["frames_missing_tile","Missing rider tile (total)","frames"],
+  ["world_camera_frames","Flying or guided camera","frames"],
+  ["world_focus_checks","Stream focus checked","frames"],["world_focus_misses","Missing focus tile","frames"],
   ["world_tile_mib","Tiles received","MiB total"],["world_prefetch_mib","Prefetched","MiB total"],
   ["world_requests","Tile requests","total"],["world_refetched","Fetched again","total"],
   ["world_cache_chunks","Cached chunks read","total"],["world_cache_mib","Cache read","MiB total"],
@@ -379,13 +381,19 @@ function seek(to,playback=false){
  }
  draw();showLogs();
 }
+let lastVideoFrame=null,lastVideoChange=0;
 function showImage(){
  let lo=0,hi=images.length;
  while(lo<hi){const mid=(lo+hi)>>1;if(images[mid][0]<=cursor)lo=mid+1;else hi=mid;}
  latest=lo-1;
  const frame=images[latest],img=$("image");
  $("prev").disabled=!images.length||cursor<=images[0][0];$("next").disabled=lo>=images.length;
- const motion=remote&&live&&follow&&s.video_fps;
+ // Some browsers buffer a JPEG until the next multipart boundary. If
+ // capture stalls, display the last indexed JPEG until frames resume.
+ if(frame?.[1]!==lastVideoFrame){
+  lastVideoFrame=frame?.[1];lastVideoChange=performance.now();
+ }
+ const motion=remote&&live&&follow&&s.video_fps&&performance.now()-lastVideoChange<1800;
  img.hidden=!frame;$("empty").hidden=!!frame;
  $("full").hidden=!frame||motion;
  $("expand").hidden=!frame||!document.fullscreenEnabled;
