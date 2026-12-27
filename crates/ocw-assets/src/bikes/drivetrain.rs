@@ -14,6 +14,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3};
 
+use super::derailleur::derailleur;
 use super::frame::{FrameShape, lathe};
 use super::plate::{Face, Place, band, circle, plate, rounded, unit};
 use super::surface::{Body, End, Net, Sweep, Tube, grid, oval};
@@ -44,12 +45,12 @@ pub fn ring_teeth(r: f32) -> u32 {
 }
 
 /// A point of the side view (right: the front).
-fn side(v: Vec3) -> Vec2 {
+pub(super) fn side(v: Vec3) -> Vec2 {
     Vec2::new(-v.z, v.y)
 }
 
 /// Back into the bike, `x` out.
-fn at(p: Vec2, x: f32) -> Vec3 {
+pub(super) fn at(p: Vec2, x: f32) -> Vec3 {
     Vec3::new(x, p.y, -p.x)
 }
 
@@ -156,6 +157,18 @@ impl Chain {
         self.point(0.0)
     }
 
+    /// How far the chain runs round the sprocket about `c` (rad).
+    #[cfg(test)]
+    pub(super) fn wrap(&self, c: Vec2) -> f32 {
+        self.pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Round(i, _, turn) if self.sprockets[*i].c == c => Some(turn.abs()),
+                _ => None,
+            })
+            .expect("a sprocket there")
+    }
+
     /// The pins, one a link: a whole and even number of links (every other
     /// one is an outer one).
     pub fn pins(&self) -> Vec<Vec3> {
@@ -164,47 +177,6 @@ impl Chain {
             .map(|i| self.point(i as f32 / n as f32 * self.length))
             .collect()
     }
-}
-
-/// Where the rear derailleur's parts are, in the side view.
-#[derive(Debug, Clone, Copy)]
-pub struct Derailleur {
-    /// Its bolt in the hanger; the upper and the lower pulley's axles.
-    pub bolt: Vec2,
-    pub guide: Vec2,
-    pub lower: Vec2,
-    /// The pulleys' teeth.
-    pub teeth: [u32; 2],
-    /// The pulleys' plane.
-    pub x: f32,
-}
-
-/// The rear derailleur of a bike that has one: the upper pulley under the
-/// cog the chain runs on, the cage forward and down from it – long where
-/// one chainring leaves all the slack to it.
-pub fn derailleur(d: &Design, f: &Frame) -> Option<Derailleur> {
-    if d.folding {
-        return None;
-    }
-    let (x, cog) = chain_cog(d);
-    let hub = side(f.rear_hub);
-    let one = d.rings.1.is_none();
-    let teeth = if one { [12, 13] } else { [11, 11] };
-    let guide = hub + Vec2::new(-0.001, -(cog + pitch_radius(teeth[0]) + 0.0115));
-    let cage = if d.suspension {
-        0.086
-    } else if one {
-        0.076
-    } else {
-        0.056
-    };
-    Some(Derailleur {
-        bolt: hub + Vec2::new(-0.011, -0.030),
-        guide,
-        lower: guide + Vec2::new(0.42, -0.9075) * cage,
-        teeth,
-        x,
-    })
 }
 
 /// The chain of a bike at rest: on the large ring and the cassette's
@@ -248,9 +220,10 @@ fn links(p: &mut Parts, chain: &Chain) {
         let outer = i % 2 == 0;
         let x = if outer { PLATES[0] } else { PLATES[1] };
         let q3 = |along: f32, across: f32, out: f32| mid + u * along + w * across + v * out;
-        // Round about each pin, narrower between them.
+        // Round about each pin, narrower between them. An inner link's ends
+        // lie under the outer links' round ones and are cut off there.
         let (end, high, waist) = (half + 0.0036, 0.0041, 0.0029);
-        let rim = [
+        let round = [
             (half, high),
             (0.0, waist),
             (-half, high),
@@ -262,44 +235,68 @@ fn links(p: &mut Parts, chain: &Chain) {
             (end, -0.0017),
             (end, 0.0017),
         ];
+        let cut = [round[0], round[1], round[2], round[5], round[6], round[7]];
+        let (rim, faces): (&[(f32, f32)], &[[u32; 3]]) = if outer {
+            (
+                &round,
+                &[
+                    [0, 1, 9],
+                    [1, 8, 9],
+                    [1, 7, 8],
+                    [1, 6, 7],
+                    [1, 2, 3],
+                    [1, 3, 4],
+                    [1, 4, 5],
+                    [1, 5, 6],
+                ],
+            )
+        } else {
+            (&cut, &[[0, 1, 5], [1, 4, 5], [1, 2, 3], [1, 3, 4]])
+        };
         // The drive side's plate.
         let turn = if u.cross(w).dot(v) > 0.0 { 1 } else { -1 };
         let mut verts: Vec<(Vec3, Vec3)> = rim.iter().map(|q| (q3(q.0, q.1, x), v)).collect();
         let mut tris: Vec<[u32; 3]> = Vec::new();
         let mut put = |t: [u32; 3]| tris.push(if turn > 0 { t } else { [t[0], t[2], t[1]] });
-        for t in [
-            [0, 1, 9],
-            [1, 8, 9],
-            [1, 7, 8],
-            [1, 6, 7],
-            [1, 2, 3],
-            [1, 3, 4],
-            [1, 4, 5],
-            [1, 5, 6],
-        ] {
-            put(t);
+        for t in faces {
+            put(*t);
         }
         // The other side's plate: its face.
         let base = verts.len() as u32;
-        for q in [0usize, 2, 5, 7] {
-            let q = rim[q];
+        for q in [round[0], round[2], round[5], round[7]] {
             verts.push((q3(q.0, q.1, -x), -v));
         }
         for k in 1..3 {
             put([base, base + k + 1, base + k]);
         }
         // Between the plates: a bar over the rollers, its upper and its lower
-        // side, so nobody looks through a link or at a plate's inside.
-        let base = verts.len() as u32;
-        for up in [1.0f32, -1.0] {
-            for (e, o) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                verts.push((q3(e * half, up * 0.0030, o * (x - 0.0002)), w * up));
+        // side, so nobody looks through a link or at a plate's inside. Where
+        // the chain runs straight one bar does for an outer link and the
+        // inner one after it.
+        let straight = |i: usize| {
+            let (a, b, c) = (pins[i], pins[(i + 1) % n], pins[(i + 2) % n]);
+            (b - a).normalize().dot((c - b).normalize()) > 0.9996
+        };
+        let (from, to) = match (outer, straight(i - i % 2)) {
+            (true, true) => (-half, 3.0 * half),
+            (false, true) => (0.0, 0.0),
+            _ => (-half, half),
+        };
+        if to > from {
+            let mut verts: Vec<(Vec3, Vec3)> = Vec::new();
+            let mut tris: Vec<[u32; 3]> = Vec::new();
+            let mut put = |t: [u32; 3]| tris.push(if turn > 0 { t } else { [t[0], t[2], t[1]] });
+            for up in [1.0f32, -1.0] {
+                for (e, o) in [(from, -1.0f32), (to, -1.0), (to, 1.0), (from, 1.0)] {
+                    verts.push((q3(e, up * 0.0030, o * (x - 0.0002)), w * up));
+                }
             }
+            put([0, 2, 1]);
+            put([0, 3, 2]);
+            put([4, 5, 6]);
+            put([4, 6, 7]);
+            p.slot("component").add_shaded(&verts, &tris);
         }
-        put([base, base + 2, base + 1]);
-        put([base, base + 3, base + 2]);
-        put([base + 4, base + 5, base + 6]);
-        put([base + 4, base + 6, base + 7]);
         // The inner links are the darker ones.
         p.slot(if outer { "metal" } else { "component" })
             .add_shaded(&verts, &tris);
@@ -309,7 +306,7 @@ fn links(p: &mut Parts, chain: &Chain) {
 /// The outline of a toothed wheel of `n` teeth about `c`: per tooth its
 /// valley and the corners of its tip (`flat`: two); a valley stands at angle
 /// `from`.
-fn teeth(c: Vec2, n: u32, from: f32, [tip, root]: [f32; 2], flat: bool) -> Vec<Vec2> {
+pub(super) fn teeth(c: Vec2, n: u32, from: f32, [tip, root]: [f32; 2], flat: bool) -> Vec<Vec2> {
     let r = pitch_radius(n);
     let step = TAU / n as f32;
     (0..n)
@@ -419,7 +416,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
                 }
                 let next = bolts()[(k + 1) % 4] + if k == 3 { TAU } else { 0.0 };
                 let (a0, a1) = (a + wide, next - wide);
-                let steps = ((a1 - a0) / 0.24).round().max(1.0) as usize;
+                let steps = ((a1 - a0) / 0.29).round().max(1.0) as usize;
                 for j in 1..steps {
                     hole.push(bb + unit(a0 + (a1 - a0) * j as f32 / steps as f32) * inner);
                 }
@@ -447,7 +444,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             (0.0, boss),
             (ARM_X[0] - 0.0440 + 0.0010, boss),
         ],
-        16,
+        12,
     );
     if !direct {
         spider(p, d, kit, f, rb);
@@ -468,7 +465,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             (0.0002, 0.0080),
             (0.0002, 0.0),
         ],
-        12,
+        10,
     );
     lathe(
         // (The folding bike's bright cranks have a black cap.)
@@ -476,7 +473,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
         f.bb - Vec3::X * (ARM_X[1] - 0.0012),
         -Vec3::X,
         &[(0.0, 0.0108), (0.0019, 0.0102), (0.0019, 0.0)],
-        12,
+        10,
     );
     if !d.folding {
         for x in [-0.0655f32, -0.0712] {
@@ -552,7 +549,7 @@ fn spider(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, rb: f32) {
         plate(
             p.slot("carbon"),
             place,
-            &circle(bb, r, 30),
+            &circle(bb, r, 22),
             &[],
             [0.0530, 0.0602],
             [Face::Sharp, Face::Bevel(0.0022)],
@@ -563,7 +560,7 @@ fn spider(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, rb: f32) {
             at(bb + unit(-0.5 * PI - 0.5) * (r - 0.0145), 0.0598),
             Vec3::X,
             &[(0.0, 0.0098), (0.0012, 0.0092), (0.0012, 0.0)],
-            16,
+            12,
         );
     }
 }
@@ -647,7 +644,7 @@ pub fn screw(s: &mut Shape, at: Vec3, out: Vec3, r: f32, h: f32) {
 }
 
 /// A small body swept along `path` in paint `slot`.
-fn cast(p: &mut Parts, slot: &'static str, s: Sweep, sides: u32, rows: u32, bevel: f32) {
+pub(super) fn cast(p: &mut Parts, slot: &'static str, s: Sweep, sides: u32, rows: u32, bevel: f32) {
     let mut b = Body::default();
     b.add(Tube::new(s));
     Net::new(&b, 0, grid(sides, rows, 1.0), [End::Flat(bevel); 2]).emit(p, |_, _| slot, slot);
@@ -664,18 +661,6 @@ pub fn housing(s: &mut Shape, path: &[Vec3], r: f32, n: usize) {
     });
     let pts: Vec<Vec3> = (0..=n).map(|i| line.frame(i as f32 / n as f32).0).collect();
     s.sweep(&pts, &vec![r; n + 1], 4, false);
-}
-
-/// A pulley of the rear derailleur.
-fn pulley(p: &mut Parts, c: Vec2, x: f32, n: u32, from: f32) {
-    plate(
-        p.slot("component"),
-        Place::side(Vec3::X * x),
-        &teeth(c, n, from, [0.0014, 0.0026], false),
-        &[],
-        [-0.0011, 0.0011],
-        [Face::Sharp; 2],
-    );
 }
 
 /// What of the drivetrain stands still: the bottom bracket's cups, the
@@ -696,226 +681,12 @@ pub(super) fn fixed(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
     let way = chain(d, f);
     links(p, &way);
     if let Some(r) = derailleur(d, f) {
-        rear(p, kit, f, shape, &r, &way);
+        super::derailleur::rear(p, kit, f, shape, &r, &way);
     } else {
         guard(p, d, f);
     }
     if d.rings.1.is_some() {
         front(p, d, kit, f, shape);
-    }
-}
-
-/// The rear derailleur: the knuckle on the hanger, the parallelogram to
-/// the pulleys' cage, the two pulleys in it.
-fn rear(p: &mut Parts, kit: &Kit, f: &Frame, shape: &FrameShape, r: &Derailleur, way: &Chain) {
-    let x = r.x;
-    // The knuckle under the hanger's bolt.
-    lathe(
-        p.slot("component"),
-        at(r.bolt, 0.0736),
-        Vec3::X,
-        &[
-            (0.0, 0.0098),
-            (0.0125, 0.0098),
-            (0.0138, 0.0084),
-            (0.0138, 0.0),
-        ],
-        14,
-    );
-    screw(p.slot("metal"), at(r.bolt, 0.0874), Vec3::X, 0.0052, 0.0018);
-    // The knuckle on the cage.
-    let low = r.guide + Vec2::new(-0.0045, 0.0060);
-    lathe(
-        p.slot("component"),
-        at(low, x + 0.0058),
-        Vec3::X,
-        &[
-            (0.0, 0.0125),
-            (0.0130, 0.0125),
-            (0.0146, 0.0108),
-            (0.0146, 0.0),
-        ],
-        16,
-    );
-    screw(
-        p.slot("metal"),
-        at(low, x + 0.0204),
-        Vec3::X,
-        0.0046,
-        0.0014,
-    );
-    // The parallelogram: its broad outer link, the narrower one inside.
-    let (from, to) = (at(r.bolt, 0.0815), at(low, x + 0.0135));
-    let back = Vec3::Z * 0.004;
-    let big = if kit.electronic { 1.22 } else { 1.0 };
-    let wide = |a: f32, b: f32| {
-        let mut s = oval(a * big, b * big, 3.0);
-        s.nr = 4.0;
-        s
-    };
-    cast(
-        p,
-        "component",
-        Sweep {
-            path: &[
-                from + back,
-                from.lerp(to, 0.5) + back + Vec3::X * 0.0045,
-                to,
-            ],
-            front: Vec3::X,
-            secs: &[
-                (0.0, wide(8.4, 4.4)),
-                (0.55, wide(9.4, 5.0)),
-                (1.0, wide(8.0, 4.2)),
-            ],
-            k: [0.0; 2],
-        },
-        10,
-        5,
-        0.0016,
-    );
-    let inside = Vec3::new(-0.0105, 0.001, 0.007);
-    cast(
-        p,
-        "metal",
-        Sweep {
-            path: &[from + inside, to + inside * 0.9],
-            front: Vec3::X,
-            secs: &[(0.0, oval(6.0, 1.8, 3.0))],
-            k: [0.0; 2],
-        },
-        8,
-        2,
-        0.0,
-    );
-    if kit.electronic {
-        // The motor's housing behind the knuckle, its battery on it.
-        let c = r.bolt + Vec2::new(-0.0195, -0.0030);
-        let box_ = |c: Vec2, hw: f32, hh: f32, tilt: f32, r: f32| {
-            let e = unit(tilt);
-            let q = |a: f32, b: f32| c + e * a + e.perp() * b;
-            rounded(&[
-                (q(-hw, -hh), r, 3),
-                (q(hw, -hh), r, 3),
-                (q(hw, hh), r, 3),
-                (q(-hw, hh), r, 3),
-            ])
-        };
-        plate(
-            p.slot("component"),
-            Place::side(Vec3::ZERO),
-            &box_(c, 0.0125, 0.0150, 0.30, 0.004),
-            &[],
-            [0.0700, 0.0890],
-            [Face::Bevel(0.0012), Face::Bevel(0.0022)],
-        );
-        plate(
-            p.slot("metal"),
-            Place::side(Vec3::ZERO),
-            &box_(c + Vec2::new(-0.0008, 0.0), 0.0072, 0.0100, 0.30, 0.002),
-            &[],
-            [0.0884, 0.0898],
-            [Face::None, Face::Bevel(0.0006)],
-        );
-    }
-    // The cage: two plates, waisted between the pulleys and cut out.
-    let along = (r.lower - r.guide).normalize();
-    let across = along.perp();
-    let len = r.guide.distance(r.lower);
-    let plates = |wide: [f32; 2], cut: bool| {
-        let (a, b) = (r.guide, r.lower);
-        let mut o = Vec::new();
-        for i in 0..6 {
-            let t = PI * i as f32 / 5.0;
-            o.push(b + (across * -t.cos() + along * t.sin()) * wide[1]);
-        }
-        for i in 0..6 {
-            let t = PI * i as f32 / 5.0;
-            o.push(a + (across * t.cos() - along * t.sin()) * wide[0]);
-        }
-        let waist = 0.62 * wide[0].min(wide[1]);
-        let m = r.guide + along * (0.5 * len);
-        o.insert(6, m + across * waist);
-        o.push(m - across * waist);
-        let holes = if cut {
-            let q = |s: f32, w: f32| r.guide + along * s + across * w;
-            let (s0, s1) = (0.0165, len - 0.0165);
-            vec![rounded(&[
-                (q(s0, -0.0036), 0.0025, 3),
-                (q(s1, -0.0036), 0.0025, 3),
-                (q(s1, 0.0036), 0.0025, 3),
-                (q(s0, 0.0036), 0.0025, 3),
-            ])]
-        } else {
-            Vec::new()
-        };
-        (o, holes)
-    };
-    let (o, holes) = plates([0.0125, 0.0115], true);
-    plate(
-        p.slot("component"),
-        Place::side(Vec3::X * x),
-        &o,
-        &holes,
-        [0.0046, 0.0062],
-        [Face::Sharp; 2],
-    );
-    let (o, _) = plates([0.0110, 0.0110], false);
-    plate(
-        p.slot("component"),
-        Place::side(Vec3::X * x),
-        &o,
-        &[],
-        [-0.0062, -0.0048],
-        [Face::Sharp; 2],
-    );
-    for (i, c) in [r.guide, r.lower].into_iter().enumerate() {
-        // A tooth between the chain's rollers where it runs round.
-        let k = way
-            .sprockets
-            .iter()
-            .position(|s| s.c == c)
-            .expect("a pulley");
-        let pr = way.sprockets[k].r;
-        let from = way
-            .pins()
-            .iter()
-            .map(|q| side(*q) - c)
-            .find(|q| (q.length() - pr).abs() < 2e-4)
-            .map_or(0.0, |q| q.y.atan2_st(q.x));
-        pulley(p, c, x, r.teeth[i], from);
-        screw(p.slot("metal"), at(c, x + 0.0062), Vec3::X, 0.0042, 0.0013);
-    }
-    // The cable: out of the chain stay in a bow to the derailleur's back.
-    if !kit.electronic {
-        let stay = shape.chain_stays()[1];
-        let (c, t, y, s) = stay.frame(0.74);
-        let out = c - y * (s.f + 0.0006);
-        let end = at(r.bolt + Vec2::new(-0.0155, -0.0075), 0.0790);
-        let bow = f.rear_hub + Vec3::new(0.0770, -0.0060, 0.0480);
-        housing(
-            p.slot("component"),
-            &[
-                out - t * 0.012 + y * 0.004,
-                out + t * 0.030,
-                out + t * 0.070 - Vec3::Y * 0.004 + Vec3::X * 0.010,
-                bow + Vec3::new(0.0, 0.0040, -0.0260),
-                bow + Vec3::new(0.0010, 0.0010, 0.0020),
-                bow + Vec3::new(0.0012, -0.0180, 0.0060),
-                end + Vec3::new(0.0004, 0.0004, 0.0150),
-                end + Vec3::new(0.0, 0.0, 0.0090),
-            ],
-            0.0021,
-            14,
-        );
-        // The barrel adjuster.
-        lathe(
-            p.slot("metal"),
-            end + Vec3::Z * 0.0100,
-            Vec3::NEG_Z,
-            &[(0.0, 0.0), (0.0, 0.0030), (0.0100, 0.0028), (0.0100, 0.0)],
-            7,
-        );
     }
 }
 
@@ -925,7 +696,7 @@ fn front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShape) {
     let bb = side(f.bb);
     let r = pitch_radius(ring_teeth(d.rings.0)) + TIP;
     let (a0, a1) = (1.28f32, 2.12f32);
-    let steps = 6;
+    let steps = 5;
     let arc = |lo: f32, hi: [f32; 3]| {
         let mut o = Vec::new();
         for i in 0..=steps {
@@ -982,8 +753,8 @@ fn front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShape) {
             ],
             k: [0.0; 2],
         },
-        10,
-        4,
+        8,
+        3,
         0.0015,
     );
 }
@@ -1036,7 +807,7 @@ fn guard(p: &mut Parts, d: &Design, f: &Frame) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ocw_core::ProfileId;
 
     use super::super::{CRANK, Level, VARIANTS, build_close, configure, design, frame};
@@ -1166,6 +937,7 @@ mod tests {
     #[test]
     fn the_drivetrain_and_the_brakes_keep_their_share() {
         let (_, rig) = rig();
+        let mut worst: Vec<(usize, String)> = Vec::new();
         for (name, profile, own) in eight() {
             let mut fits: Vec<Option<&str>> = vec![None];
             fits.extend(
@@ -1196,10 +968,12 @@ mod tests {
                 println!(
                     "{name} {fit:?}: cranks {cranks}, chain and derailleurs {still}, brakes {brakes} = {all}"
                 );
-                assert!(all <= 6_500, "{name} {fit:?}: {all}");
+                worst.push((all, format!("{name} {fit:?}: {all}")));
             }
         }
         let _ = Level::Close;
+        let (all, what) = worst.into_iter().max().expect("some bikes");
+        assert!(all <= 6_500, "{what}");
     }
 
     /// Each groupset and crankset differs from the stock one close by: in

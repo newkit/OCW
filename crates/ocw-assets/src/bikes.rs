@@ -16,7 +16,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use ocw_core::{BikeType, ProfileId};
 
 use crate::mesh::{Cap, Parts, Ring, Shape};
@@ -25,6 +25,7 @@ use crate::pose::{self, BikeRig, Fit, PoseParams, RiderRig, bike_nodes::*};
 use crate::rider;
 
 pub mod brakes;
+pub mod derailleur;
 pub mod drivetrain;
 pub mod frame;
 pub mod plate;
@@ -1347,7 +1348,7 @@ fn bike_parts(
     // Drivetrain: chain runs, rear derailleur (the folding bike: one
     // sprocket, no derailleur, a chainguard over the ring).
     let close = level == Level::Close;
-    let derailleur = drivetrain::derailleur(d, f);
+    let derailleur = derailleur::derailleur(d, f);
     if close {
         drivetrain::fixed(p, d, kit, f, shape);
         brakes::build(p, d, kit, f, shape, frame_slot);
@@ -1393,29 +1394,29 @@ fn bike_parts(
     }
     if level == Level::Group {
         if let Some(r) = &derailleur {
-            // The derailleur: its cage from the hanger to the lower pulley.
-            let (a, b) = (r.guide + glam::Vec2::Y * 0.014, r.lower);
-            let c = 0.5 * (a + b);
-            let v = a - b;
-            p.slot("component").cuboid(
-                Vec3::new(r.x + 0.007, c.y, -c.x),
-                Vec3::new(0.009, 0.5 * v.length() + 0.010, 0.0115),
-                Quat::from_rotation_arc(Vec3::Y, Vec3::new(0.0, v.y, -v.x).normalize()),
-            );
-        }
-        if kit.electronic {
-            // The derailleur's motor.
-            p.slot("component").cuboid(
-                f.rear_hub + Vec3::new(0.0795, -0.033, 0.0300),
-                Vec3::new(0.0095, 0.0150, 0.0125),
-                Quat::from_rotation_x(-0.3),
-            );
+            derailleur::group(p, kit, f, r);
         }
         if d.rings.1.is_some() {
-            p.slot("component").cuboid(
-                f.bb + Vec3::new(0.0505, d.rings.0 + 0.012, 0.018),
-                Vec3::new(0.0065, 0.0095, 0.024),
-                Quat::from_rotation_x(0.17),
+            // The front derailleur's cage; its inner face is at the seat
+            // tube.
+            let turn = Quat::from_rotation_x(0.17);
+            let (h, l) = (0.0095, 0.024);
+            plate::plate(
+                p.slot("component"),
+                plate::Place {
+                    at: f.bb + Vec3::new(0.0505, d.rings.0 + 0.012, 0.018),
+                    right: turn * Vec3::NEG_Z,
+                    up: turn * Vec3::Y,
+                },
+                &[
+                    Vec2::new(-l, -h),
+                    Vec2::new(l, -h),
+                    Vec2::new(l, h),
+                    Vec2::new(-l, h),
+                ],
+                &[],
+                [-0.0065, 0.0065],
+                [plate::Face::None, plate::Face::Sharp],
             );
         }
         // Brakes: callipers at the crown and the stay bridge, or discs.

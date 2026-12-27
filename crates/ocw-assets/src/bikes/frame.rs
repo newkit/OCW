@@ -575,7 +575,7 @@ pub enum Part {
     Shell,
     ChainStay,
     SeatStay,
-    /// A dropout, a brake mount, the derailleur's hanger.
+    /// A dropout, a brake mount (the derailleur's hanger is its own part).
     Dropout,
     Mount,
     /// The bridge between the seat stays.
@@ -889,23 +889,6 @@ impl FrameShape {
                 Part::Dropout,
                 [End::Flat(0.001); 2],
             );
-            if side > 0.0 && !d.folding {
-                // The derailleur's hanger.
-                put(
-                    &mut frame,
-                    Tube::new(Sweep {
-                        path: &[
-                            f.rear_hub + x(mid - 0.0005),
-                            f.rear_hub + x(mid - 0.0005) + Vec3::new(0.0, -0.030, 0.011),
-                        ],
-                        front: Vec3::NEG_Z,
-                        secs: &[(0.0, oval(3.0, 11.0, 2.0)), (1.0, oval(2.8, 7.5, 2.0))],
-                        k: [0.006; 2],
-                    }),
-                    Part::Mount,
-                    [End::Hidden, End::Flat(0.0008)],
-                );
-            }
         }
         // The bridge between the seat stays over the tyre: the rear brake
         // is bolted to it, the folding bike's mudguard hangs on it. Where
