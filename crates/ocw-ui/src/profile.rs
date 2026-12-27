@@ -434,6 +434,15 @@ pub struct ProfilePlugin {
     pub host: ProfileHost,
 }
 
+/// Optional access to the existing schedule marks for a native recorder.
+/// The main thread just finished the preceding frame. With pipelining,
+/// the render thread supplies its own most recently completed frame.
+#[derive(Resource, Default)]
+pub struct FrameStages {
+    pub ms: Option<[f32; prof::PART_COUNT]>,
+    pub pipelined: bool,
+}
+
 impl Plugin for ProfilePlugin {
     fn build(&self, app: &mut App) {
         let mode = self.options.mode_in(self.host.vr_build);
@@ -523,7 +532,25 @@ fn frame_start(world: &mut World) {
     let marks = world.resource::<Marks>().clone();
     let pipelined = marks.0.pipelined.load(Relaxed);
     let stamps = marks.next_frame();
-    if !world.resource::<Profile>().active {
+    let active = world.resource::<Profile>().active;
+    let mut stages = world.get_resource_mut::<FrameStages>();
+    let mut parts = if !active && stages.is_none() {
+        [0.0; prof::PART_COUNT]
+    } else if pipelined {
+        let rendered = marks
+            .0
+            .rendered
+            .lock()
+            .map_or([0.0; prof::PART_COUNT], |r| *r);
+        pipelined_parts(&stamps, now, &rendered)
+    } else {
+        parts_between(&stamps)
+    };
+    if let Some(output) = stages.as_mut() {
+        output.ms = stamps[0].map(|_| parts);
+        output.pipelined = pipelined;
+    }
+    if !active {
         world.resource_mut::<Profile>().frame_start = None;
         return;
     }
@@ -574,16 +601,6 @@ fn frame_start(world: &mut World) {
     p.compile_ms = compile_ms;
     let Some(start) = start else {
         return;
-    };
-    let mut parts = if pipelined {
-        let rendered = marks
-            .0
-            .rendered
-            .lock()
-            .map_or([0.0; prof::PART_COUNT], |r| *r);
-        pipelined_parts(&stamps, now, &rendered)
-    } else {
-        parts_between(&stamps)
     };
     parts[prof::XR_COPY] = page.copy_ms;
     // `xrWaitFrame` blocks in the first part: that is the headset's pacing.

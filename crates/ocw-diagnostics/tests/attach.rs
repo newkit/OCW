@@ -39,8 +39,9 @@ fn late_attach_expiry_reconnect_and_exit() {
     assert!(attached().is_none());
     let info = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
     let app: Value = serde_json::from_slice(&fs::read(&info).unwrap()).unwrap();
+    assert_eq!(app["max_video_fps"], 30);
     let lease = info.with_extension("attach");
-    let request = |session: &str, logs: bool, frame_ms: u32| {
+    let request = |session: &str, logs: bool, frame_ms: u32, fps: u32| {
         let path = root.join(session);
         #[cfg(unix)]
         {
@@ -54,6 +55,7 @@ fn late_attach_expiry_reconnect_and_exit() {
             json!({
                 "started_us": app["started_us"], "session": session, "logs": logs,
                 "frame_ms": frame_ms, "limit_mib": 1,
+                "video_fps": fps, "video_size": 640,
             })
             .to_string(),
         )
@@ -62,9 +64,10 @@ fn late_attach_expiry_reconnect_and_exit() {
         path.join("desktop")
     };
     tracing::info!("before attach");
-    let first = request("aabbcc112233aabbcc112233", true, 250);
+    let first = request("aabbcc112233aabbcc112233", true, 250, 0);
     let r = attached().unwrap();
     assert_eq!(r.frame_ms(), 250);
+    assert_eq!(r.video(), None);
     r.event("control", json!({"brake":true}));
     tracing::warn!("example log");
     tracing::warn!(password = "sample-value", "credentials");
@@ -79,7 +82,7 @@ fn late_attach_expiry_reconnect_and_exit() {
         .set_modified(SystemTime::now() - Duration::from_secs(10))
         .unwrap();
     until(|| attached().is_none());
-    let second = request("000011112222333344445555", false, 0);
+    let second = request("000011112222333344445555", false, 0, 0);
     let new = attached().unwrap();
     assert_ne!(new.generation(), r.generation());
     assert_eq!(new.frame_ms(), 0);
@@ -87,6 +90,15 @@ fn late_attach_expiry_reconnect_and_exit() {
     r.event("stale", json!({}));
     new.event("second", json!({}));
     tracing::info!("opted out");
+    fs::remove_file(&lease).unwrap();
+    until(|| attached().is_none());
+    let video = request("eeee11112222333344445555", false, 0, 20);
+    let live = attached().unwrap();
+    assert_eq!(live.video(), Some((20, 640)));
+    for frame in 1..=4 {
+        live.picture(frame, "left_eye")
+            .submit(|| Ok(vec![0xff, 0xd8, 0xff, 0xd9]));
+    }
     drop(guard);
 
     assert!(!info.exists());
@@ -111,5 +123,8 @@ fn late_attach_expiry_reconnect_and_exit() {
     let two = events(&second);
     assert!(!two.iter().any(|e| e["kind"] == "stale"));
     assert!(two.iter().any(|e| e["kind"] == "second"));
-    assert_eq!(two.last().unwrap()["data"]["reason"], "exit");
+    assert_eq!(two.last().unwrap()["data"]["reason"], "detached");
+    let stream = events(&video);
+    assert_eq!(stream.iter().filter(|e| e["kind"] == "image").count(), 4);
+    assert_eq!(stream.last().unwrap()["data"]["reason"], "exit");
 }

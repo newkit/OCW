@@ -20,12 +20,17 @@ const POLL: Duration = Duration::from_millis(200);
 const LEASE: Duration = Duration::from_secs(5);
 const SAMPLE: Duration = Duration::from_secs(1);
 const PRELUDE: usize = 200;
+const MAX_VIDEO_FPS: u32 = 30;
 
 #[derive(Deserialize)]
 struct Request {
     started_us: u64,
     session: String,
     frame_ms: u32,
+    #[serde(default)]
+    video_fps: u32,
+    #[serde(default)]
+    video_size: u32,
     logs: bool,
     limit_mib: u32,
 }
@@ -36,6 +41,10 @@ impl Request {
             && self.session.len() == 24
             && self.session.bytes().all(|c| c.is_ascii_hexdigit())
             && (self.frame_ms == 0 || (250..=60_000).contains(&self.frame_ms))
+            && (self.video_fps == 0
+                || (self.frame_ms == 0
+                    && self.video_fps <= MAX_VIDEO_FPS
+                    && (256..=1920).contains(&self.video_size)))
             && (1..=16_384).contains(&self.limit_mib)
     }
 }
@@ -96,6 +105,7 @@ impl Endpoint {
         let info = json!({
             "schema": 1, "role": role.name(), "pid": pid,
             "started_us": state.started_us, "version": env!("CARGO_PKG_VERSION"),
+            "max_video_fps": if role == Role::Desktop { MAX_VIDEO_FPS } else { 0 },
         });
         writeln!(heartbeat, "{info}")?;
         Ok(Self {
@@ -146,6 +156,7 @@ impl Endpoint {
                 if stop || name != previous {
                     state.generation.store(0, Ordering::Release);
                     state.frame_ms.store(0, Ordering::Relaxed);
+                    state.video_fps.store(0, Ordering::Relaxed);
                     if let Some(mut session) = active.take() {
                         // Bounded even if other threads continue logging.
                         for event in rx.try_iter().take(512) {
@@ -241,7 +252,8 @@ impl<'a> Session<'a> {
         private_dir(&session)?;
         let dir = session.join(endpoint.role.name());
         create_dir(&dir, false)?;
-        let frames = endpoint.role == Role::Desktop && request.frame_ms != 0;
+        let desktop = endpoint.role == Role::Desktop;
+        let frames = desktop && (request.frame_ms != 0 || request.video_fps != 0);
         if frames {
             create_dir(&dir.join("frames"), false)?;
         }
@@ -282,6 +294,13 @@ impl<'a> Session<'a> {
         state
             .frame_ms
             .store(if frames { request.frame_ms } else { 0 }, Ordering::Relaxed);
+        state
+            .video_size
+            .store(request.video_size, Ordering::Relaxed);
+        state.video_fps.store(
+            if desktop { request.video_fps } else { 0 },
+            Ordering::Relaxed,
+        );
         state.generation.store(generation, Ordering::Release);
         Ok(s)
     }
@@ -421,11 +440,26 @@ mod tests {
             started_us: 2,
             session: "a".repeat(24),
             frame_ms: 500,
+            video_fps: 0,
+            video_size: 0,
             logs: false,
             limit_mib: 8,
         };
         assert!(r.valid(2));
         assert!(!r.valid(1));
+        r.video_fps = 15;
+        r.video_size = 1280;
+        assert!(!r.valid(2)); // simultaneous stills and video
+        r.frame_ms = 0;
+        assert!(r.valid(2));
+        r.video_size = 1921;
+        assert!(!r.valid(2));
+        r.video_size = 255;
+        assert!(!r.valid(2));
+        r.video_size = 640;
+        r.video_fps = 31;
+        assert!(!r.valid(2));
+        r.video_fps = 0;
         r.frame_ms = 1;
         assert!(!r.valid(2));
         r.frame_ms = 0;

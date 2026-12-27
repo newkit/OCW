@@ -40,6 +40,8 @@ struct State {
     tx: SyncSender<Entry>,
     generation: AtomicU64,
     frame_ms: AtomicU32,
+    video_fps: AtomicU32,
+    video_size: AtomicU32,
     dropped: AtomicU64,
     stop: AtomicBool,
 }
@@ -120,6 +122,8 @@ fn start(dir: &Path, role: Role) -> io::Result<Guard> {
         tx,
         generation: AtomicU64::new(0),
         frame_ms: AtomicU32::new(0),
+        video_fps: AtomicU32::new(0),
+        video_size: AtomicU32::new(0),
         dropped: AtomicU64::new(0),
         stop: AtomicBool::new(false),
     };
@@ -160,9 +164,15 @@ impl Recording {
         );
     }
 
-    /// Zero when the recorder has not requested pictures.
+    /// Full-size stills only. Video has its own cadence and size bound.
     pub fn frame_ms(self) -> u32 {
         self.state.frame_ms.load(Ordering::Relaxed)
+    }
+
+    /// Target frames per second and maximum long edge in pixels.
+    pub fn video(self) -> Option<(u32, u32)> {
+        let fps = self.state.video_fps.load(Ordering::Relaxed);
+        (fps > 0).then(|| (fps, self.state.video_size.load(Ordering::Relaxed)))
     }
 
     /// Timestamp at render request, not after GPU readback or JPEG encoding.

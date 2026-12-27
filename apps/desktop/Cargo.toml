@@ -22,7 +22,7 @@ ocw-world.workspace = true
 # World clock, time zones, sun and light (spec §14 Phase 9).
 ocw-sky.workspace = true
 ocw-weather.workspace = true
-ocw-worldstore.workspace = true
+ocw-worldstore = { workspace = true, features = ["ocw-diagnostics"] }
 ocw-render.workspace = true
 # The parts catalogue, the bike generator and the workshop room (spec §14
 # Phase 4, 4A–4I).

@@ -16,7 +16,10 @@ use bevy::render::view::screenshot::{
     Captured, CapturedScreenshots, Capturing, Screenshot, ScreenshotCaptured,
 };
 use bevy::window::PrimaryWindow;
+use ocw_client::profile::{PARTS, XR_COPY};
 use ocw_render::autoshot::ShotSource;
+use ocw_render::stream_budget::FrameBudget;
+use ocw_ui::profile::FrameStages;
 use serde_json::json;
 
 use crate::connection::{ClientState, Link, ServerLink};
@@ -41,6 +44,7 @@ pub fn install(app: &mut App) -> impl FnOnce() + use<> {
         .get_resource::<CapturedScreenshots>()
         .map(|r| CapturedScreenshots(r.0.clone()));
     let last = LastReadback::default();
+    app.init_resource::<FrameStages>();
     app.insert_resource(last.clone()).add_systems(
         Last,
         (sample, picture)
@@ -62,6 +66,7 @@ pub fn install(app: &mut App) -> impl FnOnce() + use<> {
 #[derive(Default)]
 struct Sample {
     generation: u64,
+    size_px: Option<[u32; 2]>,
     gpu_cursor: Option<Instant>,
     previous: Option<Instant>,
     network: Option<Instant>,
@@ -76,6 +81,9 @@ fn sample(
     adapter: Option<Res<RenderAdapterInfo>>,
     diagnostics: Res<DiagnosticsStore>,
     perf: Res<ocw_ui::perf::Perf>,
+    stages: Res<FrameStages>,
+    stream: Option<Res<FrameBudget>>,
+    world: Option<Res<crate::world_stream::DesktopStream>>,
     client: Option<Res<ClientState>>,
     link: Option<Res<Link>>,
     pads: Query<&Gamepad>,
@@ -91,6 +99,14 @@ fn sample(
             gpu_cursor: Some(now),
             ..default()
         };
+    }
+    let size_px = window
+        .single()
+        .ok()
+        .map(Window::physical_size)
+        .map(|s| [s.x, s.y]);
+    if state.previous.is_none() || state.size_px != size_px {
+        state.size_px = size_px;
         recording.event(
             "renderer",
             json!({
@@ -98,7 +114,7 @@ fn sample(
                 "adapter": adapter.as_ref().map(|a| a.name.as_str()),
                 "backend": adapter.as_ref().map(|a| format!("{:?}", a.backend)),
                 "device": adapter.as_ref().map(|a| format!("{:?}", a.device_type)),
-                "size_px": window.single().ok().map(Window::physical_size).map(|s| [s.x, s.y]),
+                "size_px": size_px,
             }),
         );
     }
@@ -116,6 +132,23 @@ fn sample(
         .then(|| perf.rec.frames().next_back())
         .flatten();
     let render = recent.map(|f| f.s.render);
+    // Sample the budget directly even when --perf-log is off. These jobs
+    // run on the main thread. They exclude HTTP and background mesh builds.
+    let budget = stream.as_ref().map(|b| b.current());
+    let mut jobs = BTreeMap::<_, f32>::new();
+    if let Some(b) = stream {
+        let current = b.current().frame;
+        for marker in b.markers().rev().take_while(|m| m.frame == current) {
+            *jobs.entry(marker.kind.name()).or_default() += marker.ms;
+        }
+    }
+    let previous_stages = stages.ms.map(|ms| {
+        PARTS
+            .into_iter()
+            .zip(ms)
+            .take(XR_COPY)
+            .collect::<BTreeMap<_, _>>()
+    });
     recording.event(
         "frame",
         json!({
@@ -123,7 +156,11 @@ fn sample(
             "dt_ms": previous.map(|t| now.duration_since(t).as_secs_f64()*1000.),
             "game_ms": time.delta_secs_f64()*1000.,
             "riders": recent.map(|f| f.s.riders),
-            "stream_ms": recent.map(|f| f.s.stream_ms),
+            "previous_stage_ms": previous_stages, "pipelined": stages.pipelined,
+            "stream_ms": budget.map(|b| b.spent_ms).or_else(|| recent.map(|f| f.s.stream_ms)),
+            "stream_jobs": budget.map(|b| b.jobs),
+            "stream_over_budget": budget.map(|b| b.over_budget),
+            "stream_job_ms": jobs,
             "pipeline_compile_ms": compile_ms,
             "pipelines_pending": ocw_render::switches::pipelines_pending(),
             "pipelines_compiled": ocw_render::switches::compiled_total(),
@@ -152,6 +189,9 @@ fn sample(
             .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
         {
             state.network = Some(now);
+            if let Some(world) = world {
+                recording.event("world_stream", world.diagnostic_sample());
+            }
             let mut net = c.net_json(time.elapsed_secs_f64());
             net["snapshot_tick"] = json!(c.stats().last_snapshot_tick);
             net["malformed"] = json!(c.stats().malformed);
@@ -175,10 +215,26 @@ fn sample(
 
 #[derive(Default)]
 struct Capture {
-    last: Option<(u64, Instant)>,
-    // The observer and the worker own this marker until the request is
-    // finished, skipped or dropped. Never queue a second full-size image.
-    pending: Weak<()>,
+    next: Option<(u64, Instant)>,
+    // Both the observer and the worker keep their slot until completion.
+    pending: Vec<Weak<()>>,
+}
+
+// On the pipelined renderer a readback can take three frames to reach
+// the observer. Allow one more frame for the worker to encode it, then
+// skip captures until a slot is free. Stills have a single slot.
+const VIDEO_SLOTS: usize = 4;
+
+impl Capture {
+    fn schedule(&mut self, generation: u64, now: Instant, period: Duration, video: bool) {
+        // Keep the cadence across small display jitter. After a stall skip
+        // missed frames rather than submitting a burst of old requests.
+        let next = match self.next {
+            Some((g, due)) if video && g == generation && due + period > now => due + period,
+            _ => now + period,
+        };
+        self.next = Some((generation, next));
+    }
 }
 
 type Pending = (Without<Capturing>, Without<Captured>);
@@ -187,17 +243,36 @@ struct Readback {
     entity: Entity,
     picture: ocw_diagnostics::Picture,
     meta: ocw_render::stamp::ShotMeta,
+    video_size: Option<u32>,
+}
+
+// Downscale and encode on the existing diagnostics worker. Stills keep the
+// normal screenshot format. The video stream needs neither EXIF nor a codec
+// installed on the user's machine.
+fn video_jpeg(image: image::DynamicImage, size: u32) -> Result<Vec<u8>, String> {
+    let rgb = if image.width().max(image.height()) > size {
+        image.thumbnail(size, size).into_rgb8()
+    } else {
+        image.into_rgb8()
+    };
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 75)
+        .encode_image(&rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 impl Readback {
     fn submit(&self, image: Image, pending: Arc<()>) {
         let meta = self.meta.clone();
+        let video_size = self.video_size;
         self.picture.submit(move || {
             let _pending = pending;
-            let rgb = image
-                .try_into_dynamic()
-                .map_err(|e| e.to_string())?
-                .into_rgb8();
+            let image = image.try_into_dynamic().map_err(|e| e.to_string())?;
+            if let Some(size) = video_size {
+                return video_jpeg(image, size);
+            }
+            let rgb = image.into_rgb8();
             ocw_render::stamp::encode_shot(
                 rgb.as_raw(),
                 rgb.width(),
@@ -246,12 +321,17 @@ fn picture(
     let Some(recording) = ocw_diagnostics::attached() else {
         return;
     };
-    let ms = recording.frame_ms();
-    if ms == 0
+    let video = recording.video();
+    let period = match video {
+        Some((fps, _)) => Duration::from_secs_f64(1.0 / f64::from(fps)),
+        None => Duration::from_millis(u64::from(recording.frame_ms())),
+    };
+    let now = Instant::now();
+    if period.is_zero()
         || !run.exit.is_empty()
-        || state.last.is_some_and(|(g, t)| {
-            g == recording.generation() && t.elapsed() < Duration::from_millis(u64::from(ms))
-        })
+        || state
+            .next
+            .is_some_and(|(g, due)| g == recording.generation() && now < due)
     {
         return;
     }
@@ -262,7 +342,9 @@ fn picture(
         .shot
         .as_ref()
         .is_some_and(|s| run.time.elapsed_secs_f64() >= s.delay_s);
-    if !draining && state.pending.upgrade().is_some() {
+    state.pending.retain(|p| p.strong_count() > 0);
+    let slots = if video.is_some() { VIDEO_SLOTS } else { 1 };
+    if !draining && state.pending.len() >= slots {
         return;
     }
     let shot = source.screenshot();
@@ -288,13 +370,15 @@ fn picture(
         None => commands.spawn(shot).id(),
     };
     let marker = Arc::new(());
-    let prior = std::mem::replace(&mut state.pending, Arc::downgrade(&marker));
+    let prior = (state.pending.len() >= slots).then(|| state.pending[0].clone());
+    state.pending.push(Arc::downgrade(&marker));
     let mut pending = Some(marker);
-    state.last = Some((recording.generation(), Instant::now()));
+    state.schedule(recording.generation(), now, period, video.is_some());
     let request = Arc::new(Readback {
         entity,
         picture: recording.picture(frame.0, origin),
         meta: source.meta(),
+        video_size: video.map(|(_, size)| size),
     });
     *run.last.0.lock().unwrap() = Some(request.clone());
     commands.entity(entity).observe(
@@ -303,7 +387,7 @@ fn picture(
                 return;
             };
             let _ = last.0.lock().unwrap().take_if(|r| r.entity == entity);
-            if prior.upgrade().is_some() {
+            if prior.as_ref().is_some_and(|p| p.strong_count() > 0) {
                 return;
             }
             request.submit(event.image.clone(), pending);
@@ -315,6 +399,33 @@ fn picture(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn video_preserves_the_aspect_ratio_without_upscaling() {
+        for (w, h, expected) in [
+            (640, 360, (320, 180)),
+            (352, 704, (160, 320)),
+            (256, 256, (256, 256)),
+        ] {
+            let bytes = video_jpeg(image::DynamicImage::new_rgba8(w, h), 320).unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), expected);
+        }
+    }
+
+    #[test]
+    fn capture_rate_survives_jitter_stalls_and_new_leases() {
+        let mut state = Capture::default();
+        let t = Instant::now();
+        let dt = Duration::from_millis(50);
+        state.schedule(1, t, dt, true);
+        state.schedule(1, t + dt + Duration::from_millis(7), dt, true);
+        assert_eq!(state.next, Some((1, t + dt * 2)));
+        state.schedule(1, t + dt * 30, dt, true);
+        assert_eq!(state.next, Some((1, t + dt * 31)));
+        state.schedule(2, t + dt * 31, dt, false);
+        assert_eq!(state.next, Some((2, t + dt * 32)));
+    }
 
     #[test]
     fn the_recorder_keeps_the_log_panel() {

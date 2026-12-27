@@ -1417,7 +1417,8 @@ pub fn run(args: &Args, extras: Extras) {
         }
         let recording = ocw_diagnostics::attached();
         let before_sim = recording.map(|_| started.elapsed());
-        let broadcast = server.tick();
+        let mut parts = recording.map(|_| crate::TickTimes::default());
+        let broadcast = server.tick_with_times(parts.as_mut());
         let main_sim = before_sim.map(|before| started.elapsed().saturating_sub(before));
         let directed = server.take_directed();
         if let Some(net) = &mut net {
@@ -1544,7 +1545,7 @@ pub fn run(args: &Args, extras: Extras) {
                 );
             }
         }
-        if let Some(recording) = recording {
+        if let (Some(recording), Some(parts)) = (recording, parts) {
             // The server's existing tick stats stop after broadcast. Also
             // measure everything up to the sleep, including observer callbacks,
             // log writes and the once-a-second room housekeeping.
@@ -1557,6 +1558,8 @@ pub fn run(args: &Args, extras: Extras) {
                     "budget_us": tick.as_micros(), "fast": args.fast,
                     "before_sim_us": before_sim.unwrap_or_default().as_micros(),
                     "main_sim_us": main_sim.unwrap_or_default().as_micros(),
+                    "feed_tiles_us": parts.feed_tiles.as_micros(),
+                    "session_step_us": parts.session_step.as_micros(),
                     "total_us": total.as_micros(),
                     "rooms": 1 + rooms.len(),
                     "riders": server.session().rider_count()

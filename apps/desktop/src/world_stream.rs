@@ -1152,6 +1152,41 @@ impl DesktopStream {
         out
     }
 
+    /// The home world's working set and cumulative transfers since tile
+    /// service start. Keep URLs, rider locations and trust data out of traces.
+    pub(super) fn diagnostic_sample(&self) -> serde_json::Value {
+        let r = &self.resident;
+        let mut sample = serde_json::json!({
+            "tiles_resident": r.len(), "tiles_pending": r.pending(),
+            "tiles_loaded": r.loaded_total, "tiles_evicted": r.dropped_total,
+            "tiles_failed": self.failed.len(), "tiles_ahead": self.ahead.len(),
+            "resident_bytes": r.resident_bytes(),
+            "frames_missing_tile": self.stats.frames_missing,
+        });
+        if let Some(ride) = &self.lean {
+            let st = ride.stats();
+            sample["roads"] = serde_json::json!({
+                "blocks": st.part.blocks, "blocks_loaded": st.part.added,
+                "blocks_evicted": st.part.dropped, "block_errors": st.failed,
+                "edges": st.part.live_edges, "road_bytes": st.part.live_bytes,
+                "apply_ms_max": st.apply_ms_max,
+            });
+        }
+        if self.remote.is_some()
+            && let Some((tiles, prefetch, pinned)) = self.service.try_transfer()
+        {
+            sample["transfer"] = serde_json::json!({
+                "tile_bytes": tiles.network_bytes, "prefetch_bytes": prefetch.network_bytes,
+                "requests": tiles.requests + prefetch.requests,
+                "cache_bytes": tiles.cache_bytes + prefetch.cache_bytes,
+                "cache_chunks": tiles.cache_chunks + prefetch.cache_chunks,
+                "pinned_bytes": pinned,
+                "refetched": tiles.refetched + prefetch.refetched,
+            });
+        }
+        sample
+    }
+
     /// The tiles of the road ahead of the rider (home metres; the shared
     /// rules, [`ocw_ui::world_stream::road_ahead`]).
     /// The tiles of the road ahead now, or `None` when a free ride's walk
@@ -1221,6 +1256,8 @@ pub fn stream_world(world: &mut World) {
     };
     // 1. What came. A tile the files site could not send (offline) is
     // asked for again later; only a broken one is given up.
+    let trace = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
+    let elapsed = || trace.map_or(std::time::Duration::ZERO, |(_, start)| start.elapsed());
     let (tiles, orthos) = s.service.take();
     for (key, r) in tiles {
         if let Err(e) = r.and_then(|b| s.resident.arrive(key, &b)) {
@@ -1239,6 +1276,7 @@ pub fn stream_world(world: &mut World) {
             Err(e) => warn!("orthophoto of tile {},{}: {e}", key.x, key.z),
         }
     }
+    let received = elapsed();
     // Where the rider (or the flying camera) is, and the road ahead when
     // it is due.
     let [plan_s, publish_s, ahead_s] = s.intervals_s;
@@ -1310,6 +1348,8 @@ pub fn stream_world(world: &mut World) {
         s.service.request(&wanted);
     }
     // 3. The resident tiles near the rider for the renderer and the ride.
+    let planned = elapsed();
+    let before = s.stats.published;
     if let Some(c) = centre
         && now - s.last_publish_s >= publish_s
     {
@@ -1331,6 +1371,7 @@ pub fn stream_world(world: &mut World) {
         }
     }
     // The neighbours, near the rider (or the camera): in the set's metres.
+    let published = elapsed();
     if let Some(c) = drawn_centre
         && plan_due
         && s.neighbour_specs.is_some()
@@ -1368,6 +1409,18 @@ pub fn stream_world(world: &mut World) {
     if now - s.last_log_s >= LOG_INTERVAL_S {
         s.last_log_s = now;
         info!("{}", s.status_line());
+    }
+    if let Some((rec, start)) = trace {
+        rec.event(
+            "world_update",
+            serde_json::json!({
+                "elapsed_us": start.elapsed().as_micros(),
+                "receive_us": received.as_micros(),
+                "plan_us": planned.saturating_sub(received).as_micros(),
+                "publish_us": published.saturating_sub(planned).as_micros(),
+                "published": s.stats.published != before,
+            }),
+        );
     }
     world.insert_resource(s);
 }

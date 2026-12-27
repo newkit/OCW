@@ -429,6 +429,24 @@ fn exit_label(edge_id: u64, forward: bool) -> String {
     format!("{edge_id}{}", if forward { "+" } else { "-" })
 }
 
+/// Parts of a main-room tick. Only the native CLI times them, and only
+/// during an attachment. The browser and embedded servers use plain tick().
+#[derive(Default)]
+struct TickTimes {
+    feed_tiles: std::time::Duration,
+    session_step: std::time::Duration,
+}
+
+fn timed(part: Option<&mut std::time::Duration>, work: impl FnOnce()) {
+    if let Some(part) = part {
+        let start = std::time::Instant::now();
+        work();
+        *part = start.elapsed();
+    } else {
+        work();
+    }
+}
+
 pub struct GameServer {
     config: ServerConfig,
     session: Session,
@@ -3346,6 +3364,10 @@ impl GameServer {
     /// to every connection: free-ride path changes (reliable, at once) and
     /// a snapshot when one is due (every 5th tick at 50/10 Hz).
     pub fn tick(&mut self) -> Vec<Vec<u8>> {
+        self.tick_with_times(None)
+    }
+
+    fn tick_with_times(&mut self, mut times: Option<&mut TickTimes>) -> Vec<Vec<u8>> {
         self.owned_arrived();
         // The weather's physics for this tick (spec §14 Phase 9, S6): the
         // session rides it while the switch (or the event's rule) is on.
@@ -3357,7 +3379,9 @@ impl GameServer {
         self.session.set_rider_weather(own);
         // A lean world (spec 4.7.4 *The server's lean world load*): the
         // tiles near every rider are there before anyone moves.
-        self.feed_tiles();
+        timed(times.as_mut().map(|t| &mut t.feed_tiles), || {
+            self.feed_tiles()
+        });
         // The season of the wet leaves on the road (spec 4.6.2 Q6): only
         // where the world has a leaf map.
         if self.session.has_leaf_map() {
@@ -3365,7 +3389,7 @@ impl GameServer {
             let day = self.leaf_season.day_at(self.clock.now(t0), place);
             self.session.set_leaf_season(Some(day));
         }
-        self.session.step();
+        timed(times.map(|t| &mut t.session_step), || self.session.step());
         // The road vehicles (spec 14 Phase 18, 18E T5): only while the
         // road traffic is on; their updates go to each rider directed.
         self.vehicles_tick();
@@ -3956,6 +3980,24 @@ pub fn physics_profile(hello: &v1::Hello) -> ocw_core::RiderProfile {
 mod tests {
     use super::*;
     use ocw_protocol::{client_message, decode_server};
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_timed_tick_still_advances_once_and_its_parts_fit_inside_it() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        join_with_weight(&mut server, None);
+        let mut times = TickTimes {
+            feed_tiles: std::time::Duration::MAX,
+            session_step: std::time::Duration::MAX,
+        };
+        let tick = server.session().tick();
+        let start = std::time::Instant::now();
+        server.tick_with_times(Some(&mut times));
+        assert!(times.feed_tiles + times.session_step <= start.elapsed());
+        assert_eq!(server.session().tick(), tick + 1);
+        server.tick();
+        assert_eq!(server.session().tick(), tick + 2);
+    }
 
     fn hello(version: u32) -> Vec<u8> {
         hello_with(version, None)
