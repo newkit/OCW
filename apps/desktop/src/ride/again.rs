@@ -206,19 +206,22 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
                 place: Some(last.place.as_str()).filter(|p| !p.is_empty()),
                 at: joined_at(&last.again),
             };
-            let here = super::on_the_earth(world, choice.clone(), hint)?;
-            if here != choice
-                && let Some(s) = &mut world.resource_mut::<LastRides>().starts
-            {
-                s.0 = here.to_line();
-            }
-            // Once an unknown world key is trusted: this again, with its
-            // workout.
+            // Once an unknown world key is trusted, or the world list came:
+            // this again, with its workout.
             let this = if alone {
                 room::AGAIN_ALONE
             } else {
                 room::RIDE_AGAIN
             };
+            let here = match super::retired::place(world, choice.clone(), hint, this)? {
+                super::retired::Placed::Ride(c) => c,
+                super::retired::Placed::Asked(said) => return Ok(said),
+            };
+            if here != choice
+                && let Some(s) = &mut world.resource_mut::<LastRides>().starts
+            {
+                s.0 = here.to_line();
+            }
             super::begin_switch_as(world, here, this.into())
         }
         Some(rooms::JOIN_COMMAND) => {

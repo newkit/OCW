@@ -670,7 +670,10 @@ pub fn begin_switch(world: &mut World, choice: RideChoice) -> Result<String, Str
 /// [`begin_switch`]; `again`: the line that starts it once the world's key
 /// is trusted.
 fn begin_switch_as(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
-    let choice = on_the_earth(world, choice, retired::Hint::default())?;
+    let choice = match retired::place(world, choice, retired::Hint::default(), &again)? {
+        retired::Placed::Ride(c) => c,
+        retired::Placed::Asked(said) => return Ok(said),
+    };
     if let Some(asked) = may_begin(world, &choice, again)? {
         return Ok(asked);
     }
@@ -686,7 +689,10 @@ fn begin_switch_as(world: &mut World, choice: RideChoice, again: String) -> Resu
 /// ride has loaded, and stays when it does not load. `again`: the line that
 /// starts it once the world's key is trusted.
 pub fn begin_alone(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
-    let choice = on_the_earth(world, choice, retired::Hint::default())?;
+    let choice = match retired::place(world, choice, retired::Hint::default(), &again)? {
+        retired::Placed::Ride(c) => c,
+        retired::Placed::Asked(said) => return Ok(said),
+    };
     if let Some(asked) = may_begin(world, &choice, again)? {
         return Ok(asked);
     }
@@ -701,25 +707,6 @@ pub fn begin_alone(world: &mut World, choice: RideChoice, again: String) -> Resu
         hint: None,
     };
     start_load(world, choice, Some(follow))
-}
-
-/// `choice`, on the earth when it names a published grid of before
-/// ([`retired`]).
-fn on_the_earth(
-    world: &World,
-    choice: RideChoice,
-    hint: retired::Hint,
-) -> Result<RideChoice, String> {
-    match &choice {
-        RideChoice::World { world: spec, .. }
-            if ocw_worldstore::retired::is_published_grid(spec) =>
-        {
-            let c = retired::Known::of(world).on_the_earth(choice, hint)?;
-            info!("a map of before: {}", c.to_line());
-            Ok(c)
-        }
-        _ => Ok(choice),
-    }
 }
 
 /// What every switch checks first: the trust dialog of an unknown key (its
@@ -6415,6 +6402,100 @@ pub(crate) mod tests {
         );
         assert!(loads.try_recv().is_err(), "nothing was loaded");
         assert!(client(app.world()).rider_id().is_some(), "still riding");
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// *Ride again* pressed before the world list is there (spec 4.7.5
+    /// *The earth is the only published map*): an old route ride waits for
+    /// the list instead of being called gone, starts when it comes, and a
+    /// server that does not answer is said as that.
+    #[test]
+    fn an_old_route_ride_waits_for_the_world_list() {
+        use ocw_ui::world_list::Inbox;
+        let (mut app, rides) = app("older-app-early");
+        let asked: std::sync::Arc<Mutex<Option<Inbox>>> = Default::default();
+        let inbox = asked.clone();
+        let mut source = ocw_ui::world_list::offline_source(CATALOGUE, streamed::open);
+        source.fetch =
+            std::sync::Arc::new(move |_, i| *inbox.lock().expect("not poisoned") = Some(i));
+        app.insert_resource(source);
+        let (tx, loads) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        app.insert_resource(LoaderFor(std::sync::Arc::new(move |args: &Args| {
+            let _ = tx
+                .lock()
+                .unwrap()
+                .send((args.world.clone(), args.route.clone()));
+            Err("made-up offline".into())
+        })));
+        let last = |app: &mut App, route: &str| {
+            let again = format!(
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --route \"{route}\""
+            );
+            app.world_mut()
+                .resource_mut::<again::LastRides>()
+                .set_last(again::LastRide {
+                    again,
+                    place: route.into(),
+                    ..default()
+                });
+        };
+        let said = |w: &World, what: &str| {
+            let m = w.resource::<RideView>().app_message.clone();
+            m.is_some_and(|m| m.contains(what))
+        };
+        let answer = |a: Result<ocw_worldstore::world_list::WorldList, String>| {
+            let i = asked
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the list was asked for");
+            *i.lock().unwrap() = Some(a);
+        };
+        last(&mut app, "Listed climb");
+        run(&mut app, "ride.again");
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            retired::asking(app.world()).as_deref(),
+            Some("Listed climb")
+        );
+        assert!(!said(app.world(), ocw_worldstore::retired::GONE));
+        assert!(loads.try_recv().is_err());
+        answer(Err("no route to host".into()));
+        assert!(update_until(&mut app, |w| said(w, retired::NO_ANSWER)));
+        assert_eq!(retired::asking(app.world()), None);
+        // Once more: now it answers.
+        run(&mut app, "ride.again");
+        let site = Site::earth(&[
+            Region::new("Made-up Forest", &["32N/448/5408/16"]).with_route(
+                "Listed climb",
+                (48.8, 8.3),
+                (48.9, 8.4),
+            ),
+        ]);
+        answer(Ok(ocw_worldstore::world_list::WorldList {
+            worlds: site.listed(),
+            ..default()
+        }));
+        assert!(update_until(&mut app, |w| w
+            .resource::<Loading>()
+            .0
+            .is_some()));
+        let (world, route) = loads.recv_timeout(Duration::from_secs(60)).unwrap();
+        let world = world.unwrap();
+        assert!(world.contains("/worlds/earth/root.json#48.8"), "{world}");
+        assert_eq!(route.as_deref(), Some("Listed climb"));
+        assert!(update_until(&mut app, |w| w
+            .resource::<Loading>()
+            .0
+            .is_none()));
+        // The list is there and has it not.
+        last(&mut app, "Nobody's climb");
+        let log = run(&mut app, "ride.again");
+        assert!(log.contains(ocw_worldstore::retired::GONE), "{log}");
+        assert!(loads.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&rides);
     }
 

@@ -114,7 +114,7 @@ pub fn run(a: Args) {
     }
     if worlds.is_empty() {
         fail(format!(
-            "{}: no published worlds (…/<id>/<version>/manifest.json)",
+            "{}: no published worlds (…/<id>/<version>/manifest.json); a streamed region is not listed here, it is merged into the site's earth (`earth merge`)",
             a.dir.display()
         ));
     }

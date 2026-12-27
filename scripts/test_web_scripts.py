@@ -1228,9 +1228,15 @@ OLD_MAPS_NODE = r"""
 const M = require(process.argv[1]);
 const [q, earth] = [new URLSearchParams(process.argv[2]), JSON.parse(process.argv[3])];
 const asked = [];
-const get = async (u) => { asked.push(u); if (!earth) throw new Error("offline"); return earth; };
+const get = async (u) => {
+  asked.push(u);
+  if (typeof earth === "number") throw Object.assign(new Error("HTTP " + earth), {status: earth});
+  if (!earth) throw new Error("offline");
+  return earth;
+};
 M.open(q, "https://ride.invalid/ride/", get).then((r) =>
-  console.log(JSON.stringify({gone: !!r.gone, query: r.query ? r.query.toString() : "", asked})));
+  console.log(JSON.stringify({gone: !!r.gone, unreachable: !!r.unreachable, globe: r.globe || "",
+    query: r.query ? r.query.toString() : "", asked})));
 """
 
 
@@ -1240,8 +1246,12 @@ class OldMaps(unittest.TestCase):
 
     JS = HERE.parent / "apps/web/web/ocw-old-maps.js"
     GRID = "world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N"
-    EARTH = {"signed": {"regions": [{"name": "forest"}, {"name": "hills", "routes": [
-        {"name": "Fictional climb", "start": [48.8, 8.3], "end": [48.9, 8.4]}]}]}}
+    EARTH = {"signed": {"regions": [
+        {"name": "black-forest-north", "version": "bf-north-20261220"},
+        {"name": "hills", "version": "hills-main-20261221", "routes": [
+            {"name": "Fictional Cañada (F-1)", "slug": "fictional-canada-f-1", "start": [48.8, 8.3], "end": [48.9, 8.4]},
+            {"name": "Fictional - Arcalís", "slug": "fictional-arcalis", "start": [42.5, 1.5], "end": [42.6, 1.4]}]}]}}
+    AT = "https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Froot.json%23"
 
     def setUp(self):
         self.node = shutil.which("node") or shutil.which("nodejs")
@@ -1256,22 +1266,51 @@ class OldMaps(unittest.TestCase):
     def open(self, query, earth=EARTH):
         return self.run_node(OLD_MAPS_NODE, query, json.dumps(earth))
 
+    def grid(self, version, q):
+        return f"world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2F{version}%2Froot.json%2332N{q}"
+
     def test_an_old_link_opens_its_place_on_the_earth(self):
-        earth = "https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Froot.json%23"
         got = self.open(self.GRID + "&free=1&at=47.141,9.521&name=Ada")
-        self.assertEqual(got["query"], f"world={earth}47.141000%2C9.521000&free=1&name=Ada")
+        self.assertEqual(got["query"], f"world={self.AT}47.141000%2C9.521000&free=1&name=Ada")
         self.assertEqual(got["asked"], [], "the link says where")
-        got = self.open(self.GRID + "&route=Fictional%20climb")
-        self.assertEqual(got["query"], f"world={earth}48.800000%2C8.300000&route=Fictional+climb")
-        self.assertEqual(got["asked"], ["https://files.invalid/worlds/earth/root.json"])
+        # A route by its name, in any case, and by its slug, as the site's
+        # start list and the app write it: the app gets the name.
+        for route in ("Fictional%20Ca%C3%B1ada%20(F-1)", "fictional%20ca%C3%B1ada%20(f-1)", "fictional-canada-f-1"):
+            got = self.open(self.GRID + "&route=" + route)
+            self.assertEqual(got["query"], f"world={self.AT}48.800000%2C8.300000&route=Fictional+Ca%C3%B1ada+%28F-1%29")
+            self.assertEqual(got["asked"], ["https://files.invalid/worlds/earth/root.json"])
+
+    def test_every_link_of_a_start_list_opens(self):
+        # The queries of the public ride page's start list (2026-12-27):
+        # a region's free ride without a start, its routes by slug.
+        for version, q, at in (
+                ("hills-main-20261221", "&free=1", "48.800000%2C8.300000"),
+                ("hills-older", "&free=1", "48.800000%2C8.300000"),
+                ("hills-main-20261221", "&route=fictional-arcalis", "42.500000%2C1.500000"),
+                # A region without a listed route: its featured place.
+                ("bf-north-20261220", "&free=1", "48.760600%2C8.239800")):
+            got = self.open(self.grid(version, q))
+            self.assertTrue(got["query"].startswith(f"world={self.AT}{at}&"), (version, q, got))
+        rust = (HERE.parent / "crates/ocw-client/src/menu/places.rs").read_text()
+        self.assertIn('Place::new("Baden-Baden", "Black Forest north", 48.7606, 8.2398)', rust)
 
     def test_a_place_nobody_knows_is_said(self):
-        # The old zone's own metres, no start, a route the earth has not,
-        # offline: never a wait, never another place.
-        for q, earth in (("&free=1&near=1380,300", self.EARTH), ("", self.EARTH),
-                         ("&route=Nobody", self.EARTH), ("&route=Fictional%20climb", None),
-                         ("&at=95,9", self.EARTH)):
-            self.assertTrue(self.open(self.GRID + q, earth)["gone"], q)
+        # The old zone's own metres, no start in a region the earth has not,
+        # a route it has not: never another place, and a way to the globe.
+        for q in ("&free=1&near=1380,300", "", "&route=Nobody", "&at=95,9"):
+            got = self.open(self.GRID + q)
+            self.assertTrue(got["gone"], q)
+            self.assertTrue(got["globe"].startswith(f"?world={self.AT}48.760600%2C8.239800"), got)
+            self.assertIn("free=1", got["globe"])
+            self.assertNotIn("route=", got["globe"])
+        # A site without an earth: gone, no globe here.
+        got = self.open(self.GRID + "&free=1", 404)
+        self.assertEqual((got["gone"], got["globe"]), (True, ""))
+
+    def test_no_answer_is_not_a_map_that_is_gone(self):
+        for earth in (None, 503):
+            got = self.open(self.GRID + "&route=fictional-arcalis", earth)
+            self.assertEqual((got["gone"], got["unreachable"], got["query"]), (False, True, ""))
 
     def test_only_published_grids(self):
         code = "const M = require(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(M.isPublishedGrid)))"

@@ -790,7 +790,7 @@ fn main() -> AppExit {
     // A published per-region grid is gone (spec 4.7.5): its place on the
     // earth, else the app starts without it and says so.
     let gone = ride::retired::at_the_start(&mut args);
-    if let Some(why) = &gone {
+    if let Some(ride::retired::AtStart::Gone(why)) = &gone {
         eprintln!("--world: {why}");
     }
     worlds::handle_cli(&args);

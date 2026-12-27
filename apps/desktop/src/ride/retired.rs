@@ -4,14 +4,24 @@
 //! on the earth. Where the place is not known the rider is told so
 //! ([`ocw_worldstore::retired::GONE`]) and chooses it on the globe.
 //!
+//! Where a route starts is in the server's world list. While that is not
+//! there – the app has just started – the ride waits for it ([`Asked`]):
+//! the list is fetched and the ride starts, or is said to be gone, once it
+//! came; a server that does not answer is said as that ([`NO_ANSWER`]).
+//!
 //! A join is not translated: the server says what it rides, and by which
 //! address ([`super::public`]).
 
 use std::path::Path;
 
+use bevy::prelude::{Resource, World, info};
 use ocw_client::menu::places::{self, Place};
+use ocw_client::menu::streamed::ListState;
+use ocw_render::console::ConsoleState;
+use ocw_ui::world_list::StreamedWorldsMenu;
 use ocw_world::geo::{Projection, UtmFrame, UtmZone};
 use ocw_world::grid::root::RootZone;
+use ocw_world::grid::routes::slug;
 use ocw_worldstore::grids::GridWorld;
 use ocw_worldstore::retired::{GONE, is_published_grid, on_the_earth};
 use ocw_worldstore::stream::grid::{IndexKind, source_of, split_suffix};
@@ -20,6 +30,19 @@ use ocw_worldstore::world_list::{ListedWorld, StartAt};
 use super::choice::{RideChoice, WorldMode};
 use crate::Args;
 
+/// What is said when the world list that knows the place does not come.
+pub const NO_ANSWER: &str =
+    "The map server does not answer, so where this ride starts is not known now; try again later";
+
+/// Why a ride in a grid of before is not ridden on the earth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unplaced {
+    /// Nobody knows its place ([`GONE`]).
+    Gone,
+    /// The world list may, and is not there yet.
+    NotListed,
+}
+
 /// What this device knows of the places in the grids of before.
 #[derive(Default)]
 pub(super) struct Known {
@@ -27,6 +50,8 @@ pub(super) struct Known {
     pub catalogue_url: String,
     /// The listed worlds: a route by its name.
     pub worlds: Vec<ListedWorld>,
+    /// `worlds` is the server's list, not an older one or none.
+    pub listed: bool,
     /// The recent and the featured places.
     pub places: Vec<Place>,
     /// The grids kept here, with the zone of their kept root.
@@ -63,16 +88,18 @@ impl Known {
         Self {
             catalogue_url,
             worlds: Vec::new(),
+            listed: false,
             places: places::featured(),
             grids,
         }
     }
 
-    pub(super) fn of(world: &bevy::prelude::World) -> Self {
+    pub(super) fn of(world: &World) -> Self {
         let args = world.resource::<Args>();
         let mut k = Self::on_device(args, super::streamed::list_url(world));
-        if let Some(m) = world.get_resource::<ocw_ui::world_list::StreamedWorldsMenu>() {
+        if let Some(m) = world.get_resource::<StreamedWorldsMenu>() {
             k.worlds = m.0.globe_worlds().to_vec();
+            k.listed = matches!(m.0.state, ListState::Loaded(_));
         }
         k.places.splice(0..0, ocw_ui::places::recent(world));
         k
@@ -102,26 +129,29 @@ impl Known {
         Some((p.lat, p.lon))
     }
 
-    /// The start of the route `name`: as the earth lists it, else as the
-    /// kept root does.
+    /// The start of the route `name` (or its slug, in any case, as a
+    /// package's route is found): as the earth lists it, else as the kept
+    /// root does.
     fn route(&self, spec: &str, name: &str) -> Option<(f64, f64)> {
+        let wanted = slug(name);
+        // ("route": the slug of a name without a Latin letter.)
+        let is = |n: &str| n == name || (wanted != "route" && slug(n) == wanted);
         let listed = self.worlds.iter().flat_map(|w| &w.routes);
         listed
-            .filter(|r| r.name == name)
+            .filter(|r| is(&r.name))
             .find_map(|r| r.start)
             .or_else(|| {
                 let z = self.zone(spec)?;
-                Some(z.routes.iter().find(|r| r.name == name)?.start)
+                Some(z.routes.iter().find(|r| is(&r.name))?.start)
             })
     }
 
-    /// `choice`, on the earth when it names a published grid; [`GONE`]
-    /// when its place is not known.
+    /// `choice`, on the earth when it names a published grid.
     pub(super) fn on_the_earth(
         &self,
         choice: RideChoice,
         hint: Hint,
-    ) -> Result<RideChoice, String> {
+    ) -> Result<RideChoice, Unplaced> {
         let RideChoice::World { world: spec, mode } = choice else {
             return Ok(choice);
         };
@@ -154,14 +184,20 @@ impl Known {
                 let gpx = Path::new(&r).with_extension("source.gpx");
                 (gpx_start(&gpx), WorldMode::Gpx(gpx))
             }
-            WorldMode::Route(r) => (self.route(&spec, &r).or(hint.at), WorldMode::Route(r)),
+            WorldMode::Route(r) => {
+                let at = self.route(&spec, &r).or(hint.at);
+                if at.is_none() && !self.listed {
+                    return Err(Unplaced::NotListed);
+                }
+                (at, WorldMode::Route(r))
+            }
             WorldMode::Gpx(g) => (gpx_start(&g), WorldMode::Gpx(g)),
             // The world alone, with a test route: its place at most.
             WorldMode::RouteFile(_) | WorldMode::TestRoute(_) => {
                 (hinted(), WorldMode::FreeRide { start: None })
             }
         };
-        let at = at.ok_or(GONE)?;
+        let at = at.ok_or(Unplaced::Gone)?;
         Ok(RideChoice::World {
             world: on_the_earth(&self.catalogue_url, at),
             mode,
@@ -177,11 +213,124 @@ fn gpx_start(file: &Path) -> Option<(f64, f64)> {
     Some((p.lat, p.lon))
 }
 
+/// A ride in a grid of before that waits for the world list.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub(super) struct Asked {
+    choice: RideChoice,
+    place: Option<String>,
+    at: Option<(f64, f64)>,
+    /// The line that starts it once the list is there.
+    again: String,
+}
+
+/// What is known of a ride's place now.
+pub(super) enum Placed {
+    /// Ride this.
+    Ride(RideChoice),
+    /// The world list is asked; what to tell the rider.
+    Asked(String),
+}
+
+/// `choice` on the earth when it names a published grid, or the wait for
+/// the list that says where it is; `again` starts it then.
+pub(super) fn place(
+    world: &mut World,
+    choice: RideChoice,
+    hint: Hint,
+    again: &str,
+) -> Result<Placed, String> {
+    // Another ride asked for: the one that waited is not wanted any more.
+    world.remove_resource::<Asked>();
+    match &choice {
+        RideChoice::World { world: spec, .. } if is_published_grid(spec) => {}
+        _ => return Ok(Placed::Ride(choice)),
+    }
+    match Known::of(world).on_the_earth(choice.clone(), hint) {
+        Ok(c) => {
+            info!("a map of before: {}", c.to_line());
+            Ok(Placed::Ride(c))
+        }
+        Err(Unplaced::Gone) => Err(GONE.into()),
+        Err(Unplaced::NotListed) => {
+            // (An app without a list knows no more later.)
+            let said = ocw_ui::world_list::refresh(world).map_err(|_| GONE)?;
+            world.insert_resource(Asked {
+                choice,
+                place: hint.place.map(str::to_owned),
+                at: hint.at,
+                again: again.to_owned(),
+            });
+            Ok(Placed::Asked(said))
+        }
+    }
+}
+
+/// What waits for the list, for the room's strip.
+pub(super) fn asking(world: &World) -> Option<String> {
+    let a = world.get_resource::<Asked>()?;
+    let RideChoice::World { mode, .. } = &a.choice else {
+        return None;
+    };
+    Some(match (&a.place, mode) {
+        (Some(p), _) => p.clone(),
+        (None, WorldMode::Route(r)) => r.clone(),
+        _ => "The last ride".into(),
+    })
+}
+
+/// `ride.cancel`.
+pub(super) fn cancel(world: &mut World) {
+    world.remove_resource::<Asked>();
+}
+
+/// The list came, or its server does not answer: the ride that waited
+/// starts, or why not is said.
+pub(super) fn answered(world: &mut World) {
+    if !world.contains_resource::<Asked>() {
+        return;
+    }
+    let came = match world
+        .get_resource::<StreamedWorldsMenu>()
+        .map(|m| &m.0.state)
+    {
+        Some(ListState::Loaded(_)) => true,
+        Some(ListState::Idle | ListState::Loading) => return,
+        Some(ListState::Failed(_)) | None => false,
+    };
+    let Some(a) = world.remove_resource::<Asked>() else {
+        return;
+    };
+    let hint = Hint {
+        place: a.place.as_deref(),
+        at: a.at,
+    };
+    let why = if !came {
+        NO_ANSWER
+    } else if Known::of(world).on_the_earth(a.choice, hint).is_ok() {
+        world.resource_mut::<ConsoleState>().queue(a.again);
+        return;
+    } else {
+        GONE
+    };
+    crate::start::say_not_started(world, why);
+}
+
+/// What becomes of a start's ride in a published grid whose place is not
+/// known at the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AtStart {
+    /// Why it did not start.
+    Gone(String),
+    /// The console line that rides it once the app runs: the world list
+    /// may know its route.
+    Ask(String),
+}
+
 /// The start's options (`--world …`): a published grid becomes its place on
 /// the earth. Not known: the options of that ride go, the app starts without
-/// it and the sentence is given back for the rider. With `--join` or
+/// it, and what is given back is said or asked then. With `--join` or
 /// `--server` they stay: the server says what is ridden.
-pub fn at_the_start(args: &mut Args) -> Option<String> {
+pub fn at_the_start(args: &mut Args) -> Option<AtStart> {
     let old = args.world.as_deref().is_some_and(is_published_grid);
     if !old || args.server.is_some() || args.join.is_some() {
         return None;
@@ -191,7 +340,9 @@ pub fn at_the_start(args: &mut Args) -> Option<String> {
         place: None,
         at: args.start_at,
     };
-    match known.on_the_earth(RideChoice::from_args(args), hint) {
+    let choice = RideChoice::from_args(args);
+    let line = choice.to_line();
+    match known.on_the_earth(choice, hint) {
         Ok(choice) => {
             choice.apply_to(args);
             None
@@ -204,7 +355,10 @@ pub fn at_the_start(args: &mut Args) -> Option<String> {
             args.free_ride = false;
             args.start = None;
             args.start_at = None;
-            Some(e)
+            Some(match e {
+                Unplaced::Gone => AtStart::Gone(GONE.into()),
+                Unplaced::NotListed => AtStart::Ask(line),
+            })
         }
     }
 }
@@ -248,6 +402,7 @@ mod tests {
         Known {
             catalogue_url: CATALOGUE.into(),
             worlds: earth.listed(),
+            listed: true,
             places: vec![Place::new("Ada Town", "town", 48.7, 8.2)],
             grids: vec![(grid, Some(zone))],
         }
@@ -262,7 +417,7 @@ mod tests {
     }
 
     /// The start and the mode of the ride `l` becomes.
-    fn becomes(l: &str, hint: Hint) -> Result<((f64, f64), WorldMode), String> {
+    fn becomes(l: &str, hint: Hint) -> Result<((f64, f64), WorldMode), Unplaced> {
         let c = known().on_the_earth(line(l), hint)?;
         let RideChoice::World { world, mode } = c else {
             panic!("{c:?}")
@@ -295,7 +450,12 @@ mod tests {
             near(at, frame().unproject([1380.0, 300.0]));
             assert_eq!(mode, free);
         }
-        for (name, start) in [("Listed climb", (48.8, 8.3)), ("Kept climb", (48.81, 8.31))] {
+        for (name, start) in [
+            ("Listed climb", (48.8, 8.3)),
+            ("listed CLIMB", (48.8, 8.3)),
+            ("listed-climb", (48.8, 8.3)),
+            ("Kept climb", (48.81, 8.31)),
+        ] {
             let (at, mode) = becomes(&format!("{w} --route \"{name}\""), none).unwrap();
             near(at, start);
             assert_eq!(mode, WorldMode::Route(name.into()));
@@ -327,7 +487,7 @@ mod tests {
         );
         assert_eq!(
             becomes(&l, Hint::default()).unwrap_err(),
-            GONE,
+            Unplaced::Gone,
             "no GPX beside it"
         );
         std::fs::write(&source, gpx).unwrap();
@@ -336,15 +496,29 @@ mod tests {
         assert_eq!(mode, WorldMode::Gpx(source));
     }
 
+    /// Without the server's list a route is not called gone.
+    #[test]
+    fn a_route_nobody_knows_yet_is_asked_for() {
+        let l = line(&format!(
+            "ride.switch --world \"{OLD}\" --route \"New climb\""
+        ));
+        let mut k = known();
+        let gone = k.on_the_earth(l.clone(), Hint::default());
+        assert_eq!(gone, Err(Unplaced::Gone));
+        k.listed = false;
+        let not_yet = k.on_the_earth(l, Hint::default());
+        assert_eq!(not_yet, Err(Unplaced::NotListed));
+    }
+
     #[test]
     fn an_unknown_place_is_said_and_everything_else_is_left_alone() {
         let w = format!("ride.switch --world \"{OLD}\"");
         for l in [w.clone(), format!("{w} --route \"Nobody's climb\"")] {
-            assert_eq!(becomes(&l, Hint::default()).unwrap_err(), GONE);
+            assert_eq!(becomes(&l, Hint::default()).unwrap_err(), Unplaced::Gone);
         }
         let other = "https://files.invalid/worlds/grid/v9/root.json#32N";
         let l = format!("ride.switch --world \"{other}\" --free-ride --start 1,2");
-        assert_eq!(becomes(&l, Hint::default()).unwrap_err(), GONE);
+        assert_eq!(becomes(&l, Hint::default()).unwrap_err(), Unplaced::Gone);
         for l in [
             "ride.switch --route hills".to_owned(),
             format!("ride.switch --world \"{EARTH}#48.8,8.3\" --free-ride"),
@@ -372,8 +546,17 @@ mod tests {
         assert_eq!(src.start, Some((47.141, 9.521)));
         assert!(a.free_ride && !is_published_grid(a.world.as_deref().unwrap()));
         let mut a = args(&["--free-ride"]);
-        assert_eq!(at_the_start(&mut a).as_deref(), Some(GONE));
+        assert_eq!(at_the_start(&mut a), Some(AtStart::Gone(GONE.into())));
         assert_eq!(crate::start::start_mode(&a), crate::start::StartMode::Room);
+        // A route: the list may know it, once there is an app to ask it.
+        let mut a = args(&["--route", "Listed climb"]);
+        assert_eq!(
+            at_the_start(&mut a),
+            Some(AtStart::Ask(format!(
+                "ride.switch --world \"{OLD}\" --route \"Listed climb\""
+            )))
+        );
+        assert_eq!((a.world, a.route), (None, None));
         for join in [
             &["--join", "ocw://127.0.0.1:47800"][..],
             &["--server", "127.0.0.1:47800"],

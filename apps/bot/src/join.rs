@@ -3,8 +3,8 @@
 //! certificate, its room, and the streamed world it rides – the earth on
 //! the same site (spec 4.7.5), or a per-region grid at the address the
 //! server gives (4.7.4 *The join of a grid world*; until the last such
-//! room is gone) – and where its riders start. Only values of the expected form are
-//! taken (the answer is untrusted). Anonymous: no sign-in, no room is
+//! room is gone) – and where its riders start. Only values of the expected
+//! form are taken (the answer is untrusted). Anonymous: no sign-in, no room is
 //! created.
 
 use ocw_protocol::join::{JoinLink, LinkTransport};
@@ -70,11 +70,11 @@ pub fn parse(json: &str, url: &str) -> Result<BotJoin, String> {
             .flatten()
     });
     let grid = version.as_deref().and_then(|ver| {
-        let m = text("world_manifest")
-            .filter(|m| m.starts_with("https://") && m.ends_with(&format!("/{ver}/root.json")))?;
+        let m =
+            address(obj, "world_manifest").filter(|m| m.ends_with(&format!("/{ver}/root.json")))?;
         Some(match &zone {
             Some(z) => format!("{m}#{z}"),
-            None => m.to_owned(),
+            None => m,
         })
     });
     let world = earth(obj, url).or(grid);
@@ -104,8 +104,8 @@ fn earth(obj: &serde_json::Map<String, serde_json::Value>, url: &str) -> Option<
     if version.is_none() && text("earth_root_sha256").is_none() {
         return None;
     }
-    let root = match text("earth_root").filter(|r| r.starts_with("https://")) {
-        Some(r) => r.to_owned(),
+    let root = match address(obj, "earth_root") {
+        Some(r) => r,
         None => format!("{}/worlds/earth/root.json", origin(url)?),
     };
     let file = match version {
@@ -118,6 +118,22 @@ fn earth(obj: &serde_json::Map<String, serde_json::Value>, url: &str) -> Option<
             .then(|| ocw_worldstore::stream::grid::start_suffix(lat, lon))
     });
     Some(file + &start.unwrap_or_default())
+}
+
+/// The address of a world a join info gives under `key`: `https://`, or
+/// `http://` on this computer (a test site) –
+/// `ocw_client::public::valid_manifest_url`, the same rule. Another one is
+/// not followed, and said.
+fn address(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    let a = obj.get(key)?.as_str()?.trim();
+    let url = ocw_worldstore::http::UrlParts::parse(a).ok();
+    let ok = url.is_some_and(|u| u.scheme == "https" || (u.scheme == "http" && u.is_local()));
+    if !ok {
+        eprintln!(
+            "join info: {key} {a:?} is not followed (https:// only, http:// only on this computer)"
+        );
+    }
+    ok.then(|| a.to_owned())
 }
 
 /// `https://host[:port]` of a URL.
@@ -211,6 +227,20 @@ mod tests {
             named.world.as_deref(),
             Some("https://files.example.invalid/worlds/grid/v2026-12-17/root.json#32N")
         );
+        // A test site on this computer, no other http://.
+        for (site, taken) in [
+            ("http://127.0.0.1:8123", true),
+            ("http://localhost:8123", true),
+            ("http://203.0.113.9:8123", false),
+            ("http://127.0.0.1.example.invalid", false),
+        ] {
+            let m = format!("{site}/worlds/grid/v2026-12-17/root.json");
+            let json = json.replacen('{', &format!(r#"{{"world_manifest":"{m}","#), 1);
+            let got = parse(&json, "http://127.0.0.1:8122/join.json")
+                .unwrap()
+                .world;
+            assert_eq!(got, taken.then(|| format!("{m}#32N")));
+        }
         assert_eq!(j.start, Some([-1250.0, 3400.0]));
         assert_eq!(j.host.as_deref(), Some("ocw-test.example.invalid"));
     }
@@ -235,6 +265,12 @@ mod tests {
         assert!(
             world(&elsewhere).starts_with("https://files.example.invalid/worlds/earth/versions/")
         );
+        let here = json.replacen(
+            '{',
+            r#"{"earth_root":"http://127.0.0.1:8123/worlds/earth/root.json","#,
+            1,
+        );
+        assert!(world(&here).starts_with("http://127.0.0.1:8123/worlds/earth/versions/"));
         let by_hash = json.replace(r#""earth_version":"2026.12.21.3","#, "");
         assert!(world(&by_hash).contains("/worlds/earth/root.json#47"));
     }

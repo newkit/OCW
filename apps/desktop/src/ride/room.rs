@@ -57,6 +57,8 @@ pub(super) fn build(app: &mut App) {
     app.insert_resource(access)
         .add_systems(First, go_to_room)
         .add_systems(PreUpdate, show_load.after(super::finish_switch))
+        // (After the strip: the ride it starts takes the strip over.)
+        .add_systems(PreUpdate, super::retired::answered.after(show_load))
         .add_systems(
             Update,
             (ride_ready, end_card, keeping.run_if(ocw_ui::room::in_ride)),
@@ -169,6 +171,13 @@ fn strip(world: &World) -> Option<LoadStrip> {
             fraction: now.fraction,
         });
     }
+    if let Some(place) = super::retired::asking(world) {
+        return Some(LoadStrip {
+            place,
+            step: "asking the map server where it starts".into(),
+            fraction: None,
+        });
+    }
     if let Some(place) = ocw_ui::rooms::asking(world) {
         return Some(LoadStrip {
             place,
@@ -245,6 +254,7 @@ fn end_load(world: &mut World) {
 /// Ends whatever leads to another ride: the load, a join, a host start.
 fn give_up(world: &mut World) {
     end_load(world);
+    super::retired::cancel(world);
     ocw_ui::rooms::cancel(world);
     public::cancel(world);
     host::cancel_start(world);
