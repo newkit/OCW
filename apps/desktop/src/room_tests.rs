@@ -16,6 +16,7 @@ use ocw_ui::workshop::model::RoomItem;
 
 use crate::connection::{ClientState, Link};
 use crate::ride::CurrentRide;
+use crate::room_list_tests::until;
 use crate::settings::RiderProfiles;
 use crate::walk_tests::{app_with, temp};
 
@@ -127,13 +128,10 @@ fn ten_minutes_in_the_start_room_start_nothing_of_a_ride() {
     app.world_mut()
         .resource_mut::<ConsoleState>()
         .queue("ride.switch --route loop");
-    for _ in 0..600 {
-        app.update();
-        if app.world().contains_resource::<ClientState>() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // (The load runs on its own thread.)
+    until(&mut app, "the ride's client", |w| {
+        w.contains_resource::<ClientState>()
+    });
     let log = app.world().resource::<ConsoleState>().log().join("\n");
     let w = app.world();
     assert!(w.contains_resource::<ClientState>(), "{log}");
@@ -145,6 +143,10 @@ fn ten_minutes_in_the_start_room_start_nothing_of_a_ride() {
         app.update();
         std::thread::sleep(Duration::from_millis(5));
     }
+    // (The server sends from its own thread.)
+    until(&mut app, "the rider", |w| {
+        !w.resource::<RideView>().riders.is_empty()
+    });
     let v = app.world().resource::<RideView>();
     assert!(!v.riders.is_empty(), "the rider rides");
     // (The measurement of the silence above hears a ride.)
