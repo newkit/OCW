@@ -4111,7 +4111,7 @@ pub(crate) mod tests {
     fn the_nearest_bikes_show_their_close_level() {
         use crate::bike_level::{CLOSE_FADE_M, CLOSE_M, CloseBikeCap};
         let mut view = RideView::new(Route::test_loop());
-        // Twelve riders 1 m apart, the own one first; the fifth on a bike
+        // Twelve riders 1 m apart, the own one first; the third on a bike
         // with fitted parts.
         for i in 0..12u32 {
             let mut r = rider(
@@ -4120,7 +4120,7 @@ pub(crate) mod tests {
                 i == 0,
             );
             r.state.distance = 10.0 + f64::from(i);
-            if i == 4 {
+            if i == 2 {
                 r.bike = ProfileId::Road;
                 r.parts = vec!["wheels.road-carbon.top".into()];
             }
@@ -4150,8 +4150,8 @@ pub(crate) mod tests {
         for _ in 0..40 {
             app.update();
         }
-        // High: five bikes, the nearest (the riders are 1 m apart: the
-        // first five), the own one among them.
+        // High: three bikes, the nearest (the riders are 1 m apart: the
+        // first three), the own one among them.
         let shown = |app: &mut App| -> Vec<u32> {
             let mut q = app.world_mut().query::<(&Avatar, &BikeLevels)>();
             let mut ids: Vec<u32> = q
@@ -4162,8 +4162,8 @@ pub(crate) mod tests {
             ids.sort_unstable();
             ids
         };
-        assert_eq!(shown(&mut app), (1..=5).collect::<Vec<_>>());
-        for id in 1..=5u32 {
+        assert_eq!(shown(&mut app), (1..=3).collect::<Vec<_>>());
+        for id in 1..=3u32 {
             let e = entities[&RiderId(id)];
             let d = at(&app, e).distance(own_at);
             let (close, close_casts, group, group_casts) = levels_at(&mut app, e, d);
@@ -4192,16 +4192,16 @@ pub(crate) mod tests {
             for node in ["wheel_front", "wheel_rear", "crank", "bike", "saddle"] {
                 let want = format!("close_{node} under {node}");
                 let n = under.iter().filter(|u| **u == want).count();
-                assert_eq!(n, 5, "{want}: {under:?}");
+                assert_eq!(n, 3, "{want}: {under:?}");
             }
-            assert_eq!(under.len(), 25, "{under:?}");
+            assert_eq!(under.len(), 15, "{under:?}");
         }
-        // The others (6 – 12 m away, inside the range) have no place.
-        for id in 6..=12u32 {
+        // The others (3 – 11 m away, inside the range) have no place.
+        for id in 4..=12u32 {
             let e = entities[&RiderId(id)];
             assert_eq!(levels_at(&mut app, e, 5.0).0, 0, "rider {id}");
         }
-        // Medium: four; the one that loses its place fades out and its
+        // Medium: two; the one that loses its place fades out and its
         // group wheels cast again.
         app.insert_resource(crate::quality::RenderQuality(
             crate::quality::QualityPreset::of(crate::quality::QualityLevel::Medium),
@@ -4209,8 +4209,8 @@ pub(crate) mod tests {
         for _ in 0..40 {
             app.update();
         }
-        assert_eq!(shown(&mut app), vec![1, 2, 3, 4]);
-        let e = entities[&RiderId(5)];
+        assert_eq!(shown(&mut app), vec![1, 2]);
+        let e = entities[&RiderId(3)];
         let mut q = app.world_mut().query_filtered::<(
             &ChildOf,
             &VisibilityRange,
@@ -4246,11 +4246,11 @@ pub(crate) mod tests {
         assert_eq!(shown(&mut app), vec![1], "WebGL 2");
         app.insert_resource(crate::webgl::OnWebGl(false));
         // A measured cap below the level's.
-        app.insert_resource(CloseBikeCap(Some(3)));
+        app.insert_resource(CloseBikeCap(Some(2)));
         for _ in 0..40 {
             app.update();
         }
-        assert_eq!(shown(&mut app), vec![1, 2, 3]);
+        assert_eq!(shown(&mut app), vec![1, 2]);
         app.insert_resource(CloseBikeCap(None));
         // The console's modes: all, none, the far model.
         app.insert_resource(BikeLevelMode::Close);
@@ -4283,7 +4283,7 @@ pub(crate) mod tests {
                 .all(|(part, range)| part.far == (range.start_margin.end > 30.0)),
             "the ranges are back"
         );
-        assert_eq!(shown(&mut app), (1..=5).collect::<Vec<_>>());
+        assert_eq!(shown(&mut app), (1..=3).collect::<Vec<_>>());
         // The camera leaves: beyond the fade no bike keeps its close level.
         app.world_mut()
             .get_mut::<Transform>(cam)
