@@ -255,6 +255,7 @@ class Recording(unittest.TestCase):
     def test_light_steps_are_counted_once_and_uploads_sum_within_each_second(self):
         report = Report(self.session("desktop"))
         report.accept("desktop", 20, "frame", dict(main_ms=6, light_step_ms=9, light_show_ms=3,
+                      light_blended=40, light_directions=100, light_changed=82,
                       light_bytes=2048, shadow_filter="Gaussian", image_bytes=4096))
         report.accept("desktop", 50, "frame", dict(main_ms=3, light_step_ms=None,
                       light_bytes=1024, shadow_filter="Balanced"))
@@ -264,6 +265,9 @@ class Recording(unittest.TestCase):
         self.assertEqual(metrics["desktop.main_ms"]["max"], 6)
         self.assertEqual(metrics["desktop.light_step_ms"]["n"], 1)
         self.assertEqual(metrics["desktop.light_show_ms"]["mean"], 3)
+        self.assertEqual(metrics["desktop.light_blended"]["mean"], 40)
+        self.assertEqual(metrics["desktop.light_directions"]["mean"], 100)
+        self.assertEqual(metrics["desktop.light_changed"]["mean"], 82)
         self.assertEqual(metrics["desktop.image_kib"]["max"], 4)
         self.assertEqual(metrics["desktop.light_kib"]["max"], 2)
         rows = report.payload()["rows"]

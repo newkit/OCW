@@ -57,7 +57,10 @@ timings. Keep video off for the frame-time comparison.
   is reported separately and excluded from `publish_us`. An idle poll
   has no phase data.
 - `light_show_ms` is part of `light_step_ms`. On desktop both are worker
-  times. `light_bytes` counts queued patch data before extraction. Texture
+  times. Each of the `light_blended` probes has six directions. Compare
+  `light_directions` evaluated and `light_changed` texels with this total.
+  The counters cover blending. `light_bytes` counts queued patch data
+  before extraction, including border copies and initialization. Texture
   upload counters cover all images and can arrive one render frame later.
 - The GPU span in the performance log runs from the first to the last GPU
   pass. The diagnostic recorder sums the passes it receives. Neither is

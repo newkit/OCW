@@ -340,6 +340,17 @@ pub struct Work {
     pub rays: usize,
 }
 
+/// Work on the displayed texture in one blend step, before coalescing
+/// patches, duplicating wrapped rows or applying an upload budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlendWork {
+    pub probes: usize,
+    /// Directions blended, out of six per visited probe.
+    pub directions: usize,
+    /// Directions whose packed value actually changed.
+    pub changed: usize,
+}
+
 /// A square of the map as the grid last saw it.
 type Known = (bool, i32, i32, Arc<Columns>);
 
@@ -1149,9 +1160,16 @@ impl LightGrid {
 
     /// Moves the shown light of a probe by `share` of the way, at most
     /// `most` of the brighter of the two; how far it is then still to go (a
-    /// share of its light).
+    /// share of its light) and which packed directions changed.
     #[inline]
-    fn show(&mut self, i: usize, s: usize, share: f32, most: f32, strength: &Strength) -> f32 {
+    fn show(
+        &mut self,
+        i: usize,
+        s: usize,
+        share: f32,
+        most: f32,
+        strength: &Strength,
+    ) -> (f32, u8) {
         let l = &self.levels[i];
         let n = self.layout.probes;
         let s32 = s as u32;
@@ -1204,7 +1222,7 @@ impl LightGrid {
             self.dirty.add(&self.layout, i, cell, changed);
         }
         self.levels[i].flags[s] = (l.flags[s] & !MOVING) | pending;
-        left
+        (left, changed)
     }
 
     /// The pane a probe is in.
@@ -1221,8 +1239,14 @@ impl LightGrid {
     /// most some `probes` probes in this call: pane by pane, each when its
     /// next step is large enough to be sent.
     pub fn blend(&mut self, light: &Lighting, dt: f32, probes: usize) {
+        self.blend_counted(light, dt, probes);
+    }
+
+    /// [`Self::blend`] with the probe and texture work for the profiler.
+    pub fn blend_counted(&mut self, light: &Lighting, dt: f32, probes: usize) -> BlendWork {
+        let mut work = BlendWork::default();
         if !self.started {
-            return;
+            return work;
         }
         let now = strength(light);
         // Before the grid counts, the light may jump.
@@ -1275,11 +1299,16 @@ impl LightGrid {
                     for x in x0..(x0 + PANE[0]).min(nx) {
                         let s = ((z * ny + y) * nx + x) as usize;
                         let i = i as usize;
-                        if self.levels[i].flags[s] & MOVING == 0 {
+                        let moving = self.levels[i].flags[s] & MOVING;
+                        if moving == 0 {
                             continue;
                         }
                         left = left.saturating_sub(1);
-                        far = far.max(self.show(i, s, share, most, &strength));
+                        let (distance, changed) = self.show(i, s, share, most, &strength);
+                        far = far.max(distance);
+                        work.probes += 1;
+                        work.directions += moving.count_ones() as usize;
+                        work.changed += changed.count_ones() as usize;
                     }
                 }
             }
@@ -1292,6 +1321,7 @@ impl LightGrid {
         if self.filled && (!cut || self.sent && !self.panes.iter().any(|p| p.moving)) {
             self.mix = (self.mix + dt / TAKE_OVER_S).min(1.0);
         }
+        work
     }
 
     /// Shows the grid at once if it is filled, without taking over softly
@@ -1555,9 +1585,11 @@ mod tests {
         let light = [[1.0; 3], [1.0; 3], [0.0; 3]];
         g.levels[0].flags[0] = MOVING | AGAIN;
         g.levels[0].light[0][4][1] = pack([100.0; 3]);
-        assert!(g.show(0, 0, 0.1, 1.0, &light) > 0.0);
+        let (distance, changed) = g.show(0, 0, 0.1, 1.0, &light);
+        assert!(distance > 0.0);
+        assert_eq!(changed, 1 << 4);
         assert_eq!(g.levels[0].flags[0], AGAIN | (1 << 4));
-        assert_eq!(g.show(0, 0, 1.0, 1.0, &light), 0.0);
+        assert_eq!(g.show(0, 0, 1.0, 1.0, &light), (0.0, 1 << 4));
         assert_eq!(g.levels[0].flags[0], AGAIN);
         let at = g.layout.texel(0, 4, [0; 3]);
         assert_eq!(unpack(g.texels[at]), [100.0; 3]);
@@ -1576,7 +1608,7 @@ mod tests {
             g.show(0, 0, 1.0, 1.0, &light);
             g.take_patches();
             g.levels[0].flags[0] = MOVING;
-            assert_eq!(g.show(0, 0, 0.1, 1.0, &light), 0.0);
+            assert_eq!(g.show(0, 0, 0.1, 1.0, &light), (0.0, 0));
             assert_eq!(g.levels[0].flags[0], 0);
             assert!(g.take_patches().is_empty());
         }

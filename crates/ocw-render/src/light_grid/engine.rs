@@ -121,6 +121,7 @@ pub struct Stats {
     pub ms: f32,
     /// Of that step, blending and assembling the texture patches (ms).
     pub show_ms: f32,
+    pub blend: ocw_world::light::grid::BlendWork,
     pub probes: usize,
     /// Probes waiting, and those of whose light nobody misses anything.
     pub waiting: [usize; 2],
@@ -259,7 +260,7 @@ impl Engine {
             let probes: i32 = self.size.grid.probes.iter().product();
             let all = probes as f32 * self.size.grid.cells.len() as f32;
             let some = all * SWEEPS * o.dt.clamp(0.004, 0.1);
-            self.grid.blend(&o.light, o.dt, some as usize);
+            stats.blend = self.grid.blend_counted(&o.light, o.dt, some as usize);
             if !self.shown && matches!(o.budget, Budget::Probes(_)) {
                 self.grid.show_at_once();
             }
