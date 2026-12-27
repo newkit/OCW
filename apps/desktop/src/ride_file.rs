@@ -25,7 +25,8 @@ use std::time::{Duration, SystemTime};
 
 use bevy::prelude::*;
 use ocw_client::recording::{
-    FLUSH_INTERVAL_S, FinishedRide, KeepRule, RideMeta, RideRecorder, StreamedFit, file_stem,
+    FLUSH_INTERVAL_S, FinishedRide, KeepRule, RecordingId, RideMeta, RideRecorder, StreamedFit,
+    file_stem,
 };
 
 /// Where a ride's FIT file goes.
@@ -97,6 +98,8 @@ pub fn ride_target(rides: &Path, start_unix_s: i64) -> RideTarget {
 /// A ride's file being written.
 pub struct OpenFit {
     pub target: RideTarget,
+    /// The recording it holds.
+    of: RecordingId,
     file: File,
     stream: StreamedFit,
 }
@@ -108,12 +111,12 @@ pub struct RideFile {
     pub open: Option<OpenFit>,
     /// Making the file failed for this ride (said once).
     pub failed: bool,
-    /// The unfinished file of a ride whose end could not be written (its
-    /// start, where): the ride went on into another file. It goes once the
+    /// The unfinished file of a ride whose end could not be written (which
+    /// ride, where): the ride went on into another file. It goes once the
     /// whole ride is written elsewhere, else the next start would close it
     /// as a second ride. Kept when the ride ended unsaved: then it is all
     /// there is.
-    left: Option<(i64, RideTarget)>,
+    left: Option<(RecordingId, RideTarget)>,
 }
 
 /// Appends `bytes`, syncs and touches the file (so a running ride's file
@@ -144,16 +147,16 @@ impl RideFile {
         self.follow_open(rec, target, game_s);
         // The new file has the ride's records so far.
         if !was_open && self.open.is_some() {
-            self.drop_left(rec.start_unix_s());
+            self.drop_left(rec.id());
         }
     }
 
-    /// [`Self::left`] goes if it is of the ride started at `start_unix_s`.
-    fn drop_left(&mut self, start_unix_s: Option<i64>) {
-        let Some((start, target)) = self.left.take() else {
+    /// [`Self::left`] goes if it is of the recording `ride`.
+    fn drop_left(&mut self, ride: Option<RecordingId>) {
+        let Some((of, target)) = self.left.take() else {
             return;
         };
-        if Some(start) == start_unix_s {
+        if Some(of) == ride {
             info!(path = %target.part().display(), "ride file: written anew elsewhere");
             remove_ride(&target);
         }
@@ -192,26 +195,25 @@ impl RideFile {
     /// `.fit`; the path. `None`: there was no file (the caller writes it).
     pub fn finish(&mut self, ride: &FinishedRide) -> Option<Result<PathBuf, String>> {
         self.failed = false;
-        let start = ride.activity.start_unix_s;
         let o = self.open.take()?;
-        let target = o.target.clone();
+        let (of, target) = (o.of, o.target.clone());
         let done = finish(o, ride);
         if done.is_err() {
-            self.left = Some((start, target));
+            self.left = Some((of, target));
         }
         Some(done)
     }
 
-    /// The ride started at `start_unix_s` is written whole.
-    pub fn written(&mut self, start_unix_s: i64) {
-        self.drop_left(Some(start_unix_s));
+    /// The recording `ride` is written whole.
+    pub fn written(&mut self, ride: Option<RecordingId>) {
+        self.drop_left(ride);
     }
 
     /// The ride is over and not kept: its file, sidecar and – unless it
     /// holds media – its own folder go.
-    pub fn discard(&mut self, start_unix_s: Option<i64>) {
+    pub fn discard(&mut self, ride: Option<RecordingId>) {
         self.failed = false;
-        self.drop_left(start_unix_s);
+        self.drop_left(ride);
         if let Some(o) = self.open.take() {
             let target = o.target.clone();
             drop(o);
@@ -226,7 +228,7 @@ impl RideFile {
 }
 
 fn open(rec: &RideRecorder, target: RideTarget, game_s: f64) -> Result<OpenFit, String> {
-    rec.start_unix_s().ok_or("no start")?;
+    let of = rec.id().ok_or("no start")?;
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     std::fs::create_dir_all(&target.folder).map_err(|e| err(&target.folder, e))?;
     // The sidecar first: a recovered ride keeps its route's name.
@@ -251,6 +253,7 @@ fn open(rec: &RideRecorder, target: RideTarget, game_s: f64) -> Result<OpenFit, 
     append(&mut file, &head).map_err(|e| err(&part, e))?;
     Ok(OpenFit {
         target,
+        of,
         file,
         stream,
     })
@@ -571,18 +574,19 @@ mod tests {
 
     /// A ride whose end cannot be written leaves its unfinished file until
     /// the ride is written whole somewhere else – also without another
-    /// streamed file –, and only for that ride.
+    /// streamed file –, and only for that ride, not for another one that
+    /// began in the same second.
     #[test]
     fn the_unfinished_file_goes_once_the_ride_is_written() {
         let dir = temp_dir("left");
         let (mut rec, mut file) = ride(&dir, 150, 8.0);
         let target = file.target().unwrap().clone();
-        let start = rec.start_unix_s().unwrap();
+        let id = rec.id();
         std::fs::create_dir_all(target.fit().join("in-the-way")).unwrap();
         let ride_done = rec.finish().unwrap();
         assert!(file.finish(&ride_done).unwrap().is_err());
         assert!(target.part().exists());
-        file.written(start);
+        file.written(id);
         assert!(!target.part().exists());
         // Another ride's end does not touch it.
         let _ = std::fs::remove_dir_all(&dir);
@@ -590,7 +594,14 @@ mod tests {
         std::fs::create_dir_all(target.fit().join("in-the-way")).unwrap();
         let ride_done = rec.finish().unwrap();
         assert!(file.finish(&ride_done).unwrap().is_err());
-        file.written(start + 900);
+        let (mut other, _) = ride(&dir.join("other"), 150, 8.0);
+        let id = other.id();
+        assert!(id.is_some());
+        assert_eq!(
+            other.finish().unwrap().activity.start_unix_s,
+            ride_done.activity.start_unix_s
+        );
+        file.written(id);
         assert!(target.part().exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -617,7 +628,7 @@ mod tests {
         let dir = temp_dir("short");
         let (rec, mut file) = ride(&dir, 20, 8.0);
         let target = file.target().unwrap().clone();
-        file.discard(rec.start_unix_s());
+        file.discard(rec.id());
         assert!(!target.part().exists() && !target.sidecar().exists());
         assert!(!dir.join(NAME).exists(), "its own folder goes");
         assert!(dir.is_dir(), "the activities folder stays");
