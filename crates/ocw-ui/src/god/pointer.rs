@@ -15,7 +15,14 @@
 //!   gently while the pointer rests at the very edge, at most
 //!   [`EDGE_TURN_MAX_PX`] per visit – a pointer parked in a corner does not
 //!   turn the view for ever;
-//! - **with the left button held** the drag goes on outside the window.
+//! - **with the left button held** the drag goes on outside the window;
+//! - **coming back in after it left the window** only takes the look back
+//!   to straight ahead and never turns past it ([`PointerLook::back`]): the
+//!   view eases ahead by itself while the pointer stays where it went out,
+//!   so a way in that counted would turn the view down by exactly what the
+//!   next push up gives, and up would never be reached again. Like lifting
+//!   a mouse; it ends in the middle of the window, after a short rest or
+//!   with the button held.
 
 use bevy::math::Vec2;
 
@@ -29,6 +36,9 @@ pub const EDGE_REST_S: f32 = 0.25;
 pub const EDGE_TURN_PX_S: f32 = 160.0;
 /// … and at most this much per visit to the edge (half a turn).
 pub const EDGE_TURN_MAX_PX: f32 = (std::f64::consts::PI / super::input::LOOK_RAD_PER_PX) as f32;
+/// A pointer that came back into the window and rested this long looks in
+/// every direction again (s).
+pub const BACK_REST_S: f32 = 0.5;
 /// The most the mouse's raw motion turns in a frame at an edge (px).
 pub const RAW_MAX_PX: f32 = 200.0;
 
@@ -54,6 +64,10 @@ pub struct Frame {
     pub enabled: bool,
     /// A browser: no motion arrives at an edge.
     pub browser: bool,
+    /// How far the view looks off straight ahead, as pointer movement
+    /// (logical px, right and down); 0 where it has no ahead to go back to
+    /// (the hover model's yaw).
+    pub off: Vec2,
     pub dt: f32,
 }
 
@@ -69,6 +83,26 @@ pub struct PointerLook {
     /// How long it has rested at the edge (s), and turned there (px).
     rest_s: f32,
     turned: f32,
+    /// The flight had the pointer in the last frame.
+    enabled: bool,
+    /// It left the window while the flight had it.
+    gone: bool,
+    /// On its way back in: the edge it came through (−1 / 1 on one axis:
+    /// left, top / right, bottom), and how long it has rested since (s).
+    back: Option<Vec2>,
+    back_rest_s: f32,
+}
+
+/// The edge of the window nearest to `p` (−1 / 1 on one axis).
+fn nearest_edge(p: Vec2, size: Vec2) -> Vec2 {
+    let far = size - p;
+    let near = p.min(far);
+    let side = |p: f32, far: f32| if p <= far { -1.0 } else { 1.0 };
+    if near.x < near.y {
+        Vec2::new(side(p.x, far.x), 0.0)
+    } else {
+        Vec2::new(0.0, side(p.y, far.y))
+    }
 }
 
 impl PointerLook {
@@ -78,24 +112,46 @@ impl PointerLook {
         self.raw_seen |= f.raw != Vec2::ZERO;
         let came_to_focus = f.focused && !self.focused;
         self.focused = f.focused;
+        if !(f.enabled && self.enabled) || f.held {
+            // The flight's or a closed menu's first frame, or a drag.
+            self.gone = false;
+            self.back = None;
+        }
+        self.enabled = f.enabled;
         if f.left && !f.held {
             // Out, perhaps in again elsewhere: a new start.
-            self.last = f.moves.last().copied().filter(|_| f.over);
+            self.gone = f.enabled;
+            self.last = None;
+            if let Some(&p) = f.moves.last().filter(|_| f.over) {
+                self.come_in(p, f.size);
+            }
             self.leave_edge();
             return Vec2::ZERO;
         }
         let mut way = Vec2::ZERO;
         for &p in &f.moves {
             if let Some(l) = self.last {
-                way += p - l;
+                way += self.counted(p - l, f.off + way);
+                self.reach(p, f.size);
+            } else {
+                self.come_in(p, f.size);
             }
             self.last = Some(p);
+        }
+        self.back_rest_s = if f.moves.is_empty() {
+            self.back_rest_s + f.dt
+        } else {
+            0.0
+        };
+        if self.back_rest_s > BACK_REST_S {
+            self.back = None;
         }
         let outside =
             |p: Vec2| p.x < 0.0 || p.y < 0.0 || p.x > f.size.x.max(1.0) || p.y > f.size.y.max(1.0);
         if !f.held && self.last.is_some_and(outside) {
             // A drag ended outside the window.
             self.last = None;
+            self.gone = f.enabled;
         }
         let Some(at) = self.last.filter(|_| f.enabled && !came_to_focus) else {
             self.leave_edge();
@@ -140,6 +196,36 @@ impl PointerLook {
             }
         }
         way
+    }
+
+    /// The pointer's first place in the window.
+    fn come_in(&mut self, p: Vec2, size: Vec2) {
+        self.last = Some(p);
+        self.back = std::mem::take(&mut self.gone).then(|| nearest_edge(p, size));
+        self.back_rest_s = 0.0;
+    }
+
+    /// The part of the move `d` that turns the view, which looks `off`
+    /// ahead: on the way back in from an edge, the way off that edge only
+    /// takes a look towards it back.
+    fn counted(&self, d: Vec2, off: Vec2) -> Vec2 {
+        let Some(edge) = self.back else { return d };
+        let inward = -d.dot(edge);
+        if inward <= 0.0 {
+            return d;
+        }
+        let looks = off.dot(edge).max(0.0);
+        d + edge * (inward - inward.min(looks))
+    }
+
+    /// Past the middle of the window the way back in is over.
+    fn reach(&mut self, p: Vec2, size: Vec2) {
+        if self
+            .back
+            .is_some_and(|edge| (p - size / 2.0).dot(edge) <= 0.0)
+        {
+            self.back = None;
+        }
     }
 
     fn leave_edge(&mut self) {
@@ -295,6 +381,77 @@ mod tests {
         l.step(&frame(&[at(1200.0, 300.0)]));
         l.step(&frame(&[at(1279.5, 300.0)]));
         assert!(run(&mut l, &rest, 2.0).x > 100.0);
+    }
+
+    /// Out through an edge and in again: the way in only takes the look
+    /// back to straight ahead, the way out looks on, in every direction.
+    #[test]
+    fn coming_back_in_only_takes_the_look_back() {
+        let out = Frame {
+            left: true,
+            over: false,
+            ..frame(&[])
+        };
+        let off = |off: Vec2, p: Vec2| Frame { off, ..frame(&[p]) };
+        for (edge, inside, further) in [
+            (at(0.0, -1.0), at(640.0, 20.0), at(640.0, 120.0)),
+            (at(0.0, 1.0), at(640.0, 700.0), at(640.0, 600.0)),
+            (at(-1.0, 0.0), at(20.0, 360.0), at(120.0, 360.0)),
+            (at(1.0, 0.0), at(1260.0, 360.0), at(1160.0, 360.0)),
+        ] {
+            let come_in = || {
+                let mut l = placed(at(640.0, 360.0));
+                l.step(&out);
+                assert_eq!(l.step(&frame(&[inside])), Vec2::ZERO, "{edge}");
+                l
+            };
+            // The view has eased ahead: nothing, then the push looks.
+            let mut l = come_in();
+            assert_eq!(l.step(&frame(&[further])), Vec2::ZERO, "{edge}");
+            assert_eq!(l.step(&frame(&[inside])), edge * 100.0, "{edge}");
+            // Back at once: the look is taken back, not more, also over
+            // several places in a frame.
+            let mut l = come_in();
+            assert_eq!(l.step(&off(edge * 30.0, further)), edge * -30.0, "{edge}");
+            let mut l = come_in();
+            let half = Frame {
+                off: edge * 60.0,
+                ..frame(&[(inside + further) / 2.0, further])
+            };
+            assert_eq!(l.step(&half), edge * -60.0, "{edge}");
+            // Along the edge it looks as always.
+            let mut l = come_in();
+            let along = edge.perp() * 40.0;
+            assert_eq!(l.step(&frame(&[inside + along])), along, "{edge}");
+            // Past the middle it looks the other way.
+            let mut l = come_in();
+            let middle = at(640.0, 360.0);
+            assert_eq!(l.step(&frame(&[middle])), Vec2::ZERO, "{edge}");
+            let past = l.step(&frame(&[middle - edge * 50.0]));
+            assert_eq!(past, edge * -50.0, "{edge}");
+            // After a rest every way counts, and so does a drag.
+            let mut l = come_in();
+            for _ in 0..30 {
+                l.step(&frame(&[]));
+            }
+            assert_eq!(l.step(&frame(&[further])), edge * -100.0, "{edge}");
+            let mut l = come_in();
+            let drag = Frame {
+                held: true,
+                ..frame(&[further])
+            };
+            assert_eq!(l.step(&drag), edge * -100.0, "{edge}");
+        }
+        // Outside before the flight began, or while a menu had it: in from
+        // the edge it looks at once.
+        let mut l = placed(at(640.0, 360.0));
+        let menu = Frame {
+            enabled: false,
+            ..out.clone()
+        };
+        l.step(&menu);
+        l.step(&frame(&[at(640.0, 10.0)]));
+        assert_eq!(l.step(&frame(&[at(640.0, 30.0)])), at(0.0, 20.0));
     }
 
     #[test]

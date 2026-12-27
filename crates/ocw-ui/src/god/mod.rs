@@ -80,6 +80,7 @@ impl Plugin for GodPlugin {
             .init_resource::<ScrollFeed>()
             .init_resource::<PointerFeed>()
             .init_resource::<PointerWay>()
+            .init_resource::<LookOff>()
             .init_resource::<FlightSettings>()
             .init_resource::<Cruise>()
             .init_resource::<FlightTouch>()
@@ -192,6 +193,24 @@ fn drop_orbit(world: &mut World) {
 /// flight has it (logical px; [`pointer::PointerLook`]).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 struct PointerWay(Vec2);
+
+/// How far the view looks off straight ahead, as pointer movement (logical
+/// px, right and down; [`pointer::Frame::off`]), after the last frame.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+struct LookOff(Vec2);
+
+impl LookOff {
+    fn of(f: &ocw_sim::god::Flight, invert_y: bool) -> Self {
+        let (yaw, pitch) = match f.model {
+            FlightModel::Plane => (f.look[0], f.look[1]),
+            // It turns on for ever; its pitch goes back to the horizon.
+            FlightModel::Hover => (0.0, f.pitch),
+        };
+        let down = if invert_y { pitch } else { -pitch };
+        let px = |rad: f64| (rad / input::LOOK_RAD_PER_PX) as f32;
+        Self(Vec2::new(px(-yaw), px(down)))
+    }
+}
 
 /// When the landing spot below the unicorn was looked up last (s).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
@@ -599,10 +618,11 @@ fn follow_pointer(
     time: Res<Time>,
     (mut moves, mut left, motion, buttons, touches): PointerParams,
     windows: Query<&Window, With<PrimaryWindow>>,
-    (context, status, platform): (
+    (context, status, platform, off): (
         Option<Res<InputContext>>,
         Res<GodStatus>,
         Option<Res<crate::UiPlatform>>,
+        Res<LookOff>,
     ),
     (mut look, mut touched_s): (Local<pointer::PointerLook>, Local<Option<f64>>),
     mut way: ResMut<PointerWay>,
@@ -627,6 +647,7 @@ fn follow_pointer(
         }),
         enabled: status.active && !touching && ocw_render::menu::ride_input(context),
         browser: platform.is_some_and(|p| p.0 == crate::Platform::Browser),
+        off: off.0,
         dt: time.delta_secs(),
     });
     way.set_if_neq(PointerWay(step));
@@ -809,7 +830,7 @@ fn fly(world: &mut World) {
     };
     let mut lines = Vec::new();
     let mut spot_at = last_spot;
-    let (msg, status) = {
+    let (msg, status, off) = {
         let Some(mut c) = crate::client_mut(world) else {
             return;
         };
@@ -850,8 +871,10 @@ fn fly(world: &mut World) {
             }
             msg = c.god_mut().pose_message(now);
         }
-        (msg, GodStatus::of(&c))
+        let off = LookOff::of(c.god().flight(), settings.invert_y);
+        (msg, GodStatus::of(&c), off)
     };
+    *world.resource_mut::<LookOff>() = off;
     world.resource_mut::<LandingTimer>().0 = spot_at;
     if frame.look != (0.0, 0.0) {
         // The rider looks around: the camera shows it in every direction.
@@ -1930,6 +1953,99 @@ mod tests {
             frames(&mut app, 200);
             assert!(camera_looks(&mut app).1 < a.1 - 40.0, "{platform:?}");
         }
+    }
+
+    /// Out of the window: as bevy_winit tells it.
+    fn leave(app: &mut App, window: Entity) {
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(None);
+        app.world_mut().write_message(CursorLeft { window });
+        app.update();
+    }
+
+    /// In a window the pointer leaves at the top while the plane's view
+    /// eases back ahead: every later push up must look up again, not only
+    /// the first (found in the review of the free pointer) – with the rest
+    /// outside or without, on the desktop and in the browser, also with
+    /// invert Y; down likewise.
+    #[test]
+    fn in_a_window_every_look_up_reaches_up_again() {
+        use crate::Platform::{Browser, Desktop};
+        for (platform, invert, up) in [
+            (Desktop, false, true),
+            (Desktop, true, true),
+            (Browser, false, true),
+            (Desktop, false, false),
+        ] {
+            let (mut app, window) = flying_with_camera(platform, "");
+            if invert {
+                run(&mut app, "god.invert on");
+            }
+            let height = app.world().get::<Window>(window).unwrap().height();
+            // From the top edge down, or mirrored.
+            let place = |y: f32| Vec2::new(640.0, if up { y } else { height - y });
+            let sky = if up == invert { -1.0 } else { 1.0 };
+            point(&mut app, window, place(240.0), Vec2::ZERO);
+            let ahead = camera_looks(&mut app).1;
+            for round in 1..=4 {
+                let case = format!("{platform:?}, invert {invert}, up {up}, round {round}");
+                for y in [200.0, 150.0, 100.0, 50.0, 2.0] {
+                    point(&mut app, window, place(y), Vec2::ZERO);
+                }
+                let looked = (camera_looks(&mut app).1 - ahead) * sky;
+                assert!(looked > 25.0, "{case}: {looked}");
+                leave(&mut app, window);
+                if round % 2 == 1 {
+                    // It eases back ahead meanwhile.
+                    frames(&mut app, 200);
+                }
+                for y in [2.0, 50.0, 100.0, 150.0, 200.0, 240.0] {
+                    point(&mut app, window, place(y), Vec2::ZERO);
+                }
+                let back = (camera_looks(&mut app).1 - ahead) * sky;
+                assert!(back.abs() < 8.0, "{case}: in again: {back}");
+            }
+        }
+    }
+
+    /// The hover model turns on for ever: right through the right edge,
+    /// in again, right again.
+    #[test]
+    fn in_a_window_hover_turns_on_and_on() {
+        let (mut app, window) = flying_with_camera(crate::Platform::Desktop, "");
+        run(&mut app, "god.flight hover");
+        point(&mut app, window, Vec2::new(1080.0, 300.0), Vec2::ZERO);
+        let mut turned = 0.0;
+        let mut was = camera_looks(&mut app).0;
+        for _ in 0..4 {
+            for x in [1130.0, 1180.0, 1230.0, 1278.0] {
+                point(&mut app, window, Vec2::new(x, 300.0), Vec2::ZERO);
+            }
+            leave(&mut app, window);
+            for x in [1278.0, 1230.0, 1180.0, 1130.0, 1080.0] {
+                point(&mut app, window, Vec2::new(x, 300.0), Vec2::ZERO);
+            }
+            let is = camera_looks(&mut app).0;
+            turned += (is - was + 540.0).rem_euclid(360.0) - 180.0;
+            was = is;
+        }
+        assert!(turned > 180.0, "{turned}");
+    }
+
+    /// `camera.orbit` on the road is the ride's camera only: a later
+    /// flight begins with its own.
+    #[test]
+    fn an_orbit_on_the_road_does_not_begin_the_flight() {
+        let (mut plain, _) = flying_with_camera(crate::Platform::Desktop, "");
+        let (mut app, _) = flying_with_camera(crate::Platform::Desktop, "camera.orbit 90 30 9");
+        assert_eq!(*app.world().resource::<FlightOrbit>(), FlightOrbit(None));
+        let (a, b) = (camera_looks(&mut plain), camera_looks(&mut app));
+        assert!(
+            (a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0,
+            "{a:?} {b:?}"
+        );
     }
 
     /// The console's `camera.orbit` still looks at the unicorn from its

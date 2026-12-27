@@ -1290,7 +1290,12 @@ fn register_builtin_commands(app: &mut App) {
             }
             let orbit = *orbit;
             // In flight around the unicorn, until the rider looks around.
-            world.resource_mut::<crate::camera::FlightOrbit>().0 = Some(orbit);
+            if world
+                .get_resource::<crate::RideView>()
+                .is_some_and(|v| v.flight.is_some())
+            {
+                world.resource_mut::<crate::camera::FlightOrbit>().0 = Some(orbit);
+            }
             Ok(format!(
                 "camera orbit yaw {:.0}, pitch {:.0}, distance {:.1} m",
                 orbit.yaw.to_degrees(),
