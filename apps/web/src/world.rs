@@ -111,6 +111,10 @@ pub const SLICE_BYTES: u64 = 4 << 20;
 pub struct WorldOptions {
     /// `?world=`: a manifest URL, `ID@VERSION` or `ID`.
     pub spec: String,
+    /// The place's name as the page knows it before the map is read
+    /// (`window.ocwPlace`, from the join info's region): the loading
+    /// screen's title.
+    pub place: Option<String>,
     /// `?route=`: a route of the package (default: its first; none: free ride).
     pub route: Option<String>,
     /// `?route-from-server=1` (the join info's `route_from_server`): the
@@ -188,6 +192,7 @@ impl WorldOptions {
     pub fn new(spec: &str) -> Self {
         Self {
             spec: spec.into(),
+            place: None,
             route: None,
             route_from_server: false,
             shared: false,
@@ -987,8 +992,12 @@ const LEAN_CHECK_S: f64 = 3.0;
 
 impl WorldStream {
     pub fn new(options: WorldOptions, session: SessionConfig) -> Self {
+        let mut progress = ocw_worldstore::stream::progress::LoadProgress::new(&options.spec);
+        progress.place = options.place.clone();
+        // The title is there from the first frame.
+        let screen = progress.lines();
         let shared = StreamShared {
-            progress: ocw_worldstore::stream::progress::LoadProgress::new(&options.spec),
+            progress,
             ..StreamShared::default()
         };
         Self {
@@ -1002,7 +1011,7 @@ impl WorldStream {
             failed: BTreeSet::new(),
             last_plan_s: f64::NEG_INFINITY,
             last_publish_s: f64::NEG_INFINITY,
-            screen: Vec::new(),
+            screen,
             asked: false,
             road_feel: None,
             ground: None,
