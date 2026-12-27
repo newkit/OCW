@@ -218,7 +218,8 @@ class Monitoring(unittest.TestCase):
                 c.width = 32; c.height = 18;
                 return c.toDataURL('image/jpeg').split(',')[1];
             }"""))
-            self.event(10, "frame", dt_ms=18, previous_stage_ms={"draw submission (with pipeline compiles)": 12})
+            self.event(10, "frame", dt_ms=18, previous_stage_ms={"draw submission (with pipeline compiles)": 12},
+                       shadow_filter="Balanced", shadow_map_px=2048, light_directions=148)
             self.image(1, jpg)
             tab.wait_for_function("() => $('image').getAttribute('src') === 'video.mjpg'")
             # A single frame should be visible before the next arrives.
@@ -238,6 +239,12 @@ class Monitoring(unittest.TestCase):
             tab.wait_for_function("() => !live && !$('download').hidden")
             self.assertEqual(tab.locator("#filter").input_value(), "keep me")
             self.assertEqual(tab.locator("#group").input_value(), "Frame stages")
+            tab.locator("#group").select_option("Lighting")
+            self.assertIn("Shadow setting Balanced", tab.locator("#second").inner_text())
+            lighting = tab.locator("#metrics").inner_text()
+            self.assertIn("Directions evaluated", lighting)
+            self.assertIn("2,048", lighting)
+            self.assertIn("148", lighting)
             self.assertTrue(tab.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
             self.assertEqual(visits.count(url), 1)
             with tab.expect_download() as download:
@@ -248,6 +255,9 @@ class Monitoring(unittest.TestCase):
             base = (self.root / "offline").as_uri() + "/"
             tab.goto(base + "report.html#t=0.1")
             tab.wait_for_function("() => !remote && cursor === 100 && $('image').naturalWidth === 32")
+            tab.locator("#group").select_option("Lighting")
+            self.assertIn("Shadow setting Balanced", tab.locator("#second").inner_text())
+            self.assertEqual(tab.locator("#metrics").inner_text(), lighting)
             self.assertTrue(all(u.startswith(base) for u in visits))
             self.assertEqual(errors, [])
             browser.close()
