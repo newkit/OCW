@@ -27,6 +27,11 @@ const PHONES: [(f32, f32, f32); 4] = [
 /// The ride screen in a window of `w` × `h` CSS px at `dpr`: the HUD, the
 /// junction picker, the touch controls and the navi, with the real layout.
 fn app(w: f32, h: f32, dpr: f32, view: RideView) -> App {
+    app_with(w, h, dpr, view, |_| {})
+}
+
+/// [`app`] with the plugins `more` adds.
+fn app_with(w: f32, h: f32, dpr: f32, view: RideView, more: impl FnOnce(&mut App)) -> App {
     let physical = UVec2::new((w * dpr).round() as u32, (h * dpr).round() as u32);
     let mut app = App::new();
     app.add_plugins((
@@ -94,6 +99,7 @@ fn app(w: f32, h: f32, dpr: f32, view: RideView) -> App {
             .chain(),
     );
     add_logic(&mut app);
+    more(&mut app);
     app.finish();
     app
 }
@@ -666,3 +672,7 @@ fn the_devices_button_stands_clear_in_the_row() {
         "the status box never had to make room ({moved})"
     );
 }
+
+/// Nothing covers the choice at a junction (spec 2.2.1).
+#[path = "junction_clear_tests.rs"]
+mod junction_clear_tests;

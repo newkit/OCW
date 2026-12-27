@@ -1303,6 +1303,7 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
             GlobalZIndex(MENU_Z),
             MenuRoot,
+            crate::junction_clear::OpenedOverRide,
             // Also over the workshop's scene: the start room's pages, and a
             // menu opened there has the input (spec 3.2.8).
             crate::workshop::KeepInWorkshop,

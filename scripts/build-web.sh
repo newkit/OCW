@@ -13,6 +13,7 @@
 #   ocw-xr.js (the WebXR session, 14I), ocw-profile.js (the VR profile),
 #   ocw-net-worker.js (WebTransport read off the render thread, 10G),
 #   ocw-room-wait.js (waiting for a ride's room, spec 6.2)
+#   ocw-junction.js (the junction choice is never covered, spec 2.2.1)
 #
 #   scripts/build-web.sh            the `web-release` profile (release, size-optimised)
 #   scripts/build-web.sh --preview  the public preview (B8a, `make web-preview`)
@@ -185,7 +186,7 @@ if [ "$app" = workshop ]; then
     printf '{\n  "channel": "dev"\n}\n' > "$out/config.json"
   fi
 else
-cp apps/web/web/index.html apps/web/web/ocw-voice.js apps/web/web/ocw-gpu.js apps/web/web/ocw-log.js apps/web/web/ocw-xr.js apps/web/web/ocw-profile.js apps/web/web/ocw-net-worker.js apps/web/web/ocw-room-wait.js artwork/logos/ocw.svg "$out/"
+cp apps/web/web/index.html apps/web/web/ocw-voice.js apps/web/web/ocw-gpu.js apps/web/web/ocw-log.js apps/web/web/ocw-xr.js apps/web/web/ocw-profile.js apps/web/web/ocw-net-worker.js apps/web/web/ocw-room-wait.js apps/web/web/ocw-junction.js artwork/logos/ocw.svg "$out/"
 # Add to Home Screen (spec 3.2.3): the web app manifest and its icons (the
 # Apple touch icon is ocw-256.png).
 cp apps/web/web/manifest.webmanifest artwork/logos/ocw-256.png artwork/logos/ocw-512.png "$out/"

@@ -851,6 +851,8 @@ fn open_close(
             ImageNode::new(image),
             GlobalZIndex(GLOBE_Z),
             Name::new("globe"),
+            // (A page of the menu.)
+            ocw_render::junction_clear::OpenedOverRide,
             // The VR laser pointer finds the globe's picture by it.
             ocw_render::vr::pointer::VrPointerGlobe,
         ))

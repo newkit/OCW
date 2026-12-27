@@ -115,13 +115,13 @@ pub struct RideKeys {
 }
 
 /// A ride's first line by default (spec 3.2 *The key help*).
-pub const SHORT_KEYS: &str = "up: faster, down: stop, left/right: steer | F1 or ?: all keys";
+pub const SHORT_KEYS: &str = "up: faster, down: slower, left/right: steer | F1 or ?: all keys";
 /// The route ride's keys by default.
-pub const ROUTE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
+pub const ROUTE_KEYS: &str = "up: faster, down: slower, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
 /// The free ride's keys by default.
-pub const FREE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit, U: U-turn, A: autodrive, W: wild";
+pub const FREE_KEYS: &str = "up: faster, down: slower, left/right: steer, Del/Q PgDn/E: exit, U: U-turn, A: autodrive, W: wild";
 /// A plain ride's keys by default.
-pub const PLAIN_KEYS: &str = "up: faster, down: stop, left/right: steer, A: autodrive, W: wild";
+pub const PLAIN_KEYS: &str = "up: faster, down: slower, left/right: steer, A: autodrive, W: wild";
 /// The junction fan's key hint by default.
 pub const JUNCTION_KEYS: &str = "Del/Q  < exit >  PgDn/E";
 /// The pad's camera hint by default (spec 3.2.6 C4; as
@@ -624,6 +624,7 @@ fn measure_hud(
     safe: Option<Res<crate::safe_area::SafeArea>>,
     scale: Option<Res<UiScale>>,
     nodes: Query<(
+        Entity,
         &ComputedNode,
         &UiGlobalTransform,
         &InheritedVisibility,
@@ -645,9 +646,10 @@ fn measure_hud(
         &InheritedVisibility,
         Has<crate::voice_panel::VoicePanelRoot>,
     )>,
+    made_way: Option<Res<crate::junction_clear::MadeWay>>,
     mut boxes: ResMut<HudBoxes>,
 ) {
-    let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    let off_px = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
     let k = scale.map_or(1.0, |s| s.0);
     let mut out = HudBoxes::default();
     // The column's printed lines, down to the voice status panel.
@@ -658,7 +660,7 @@ fn measure_hud(
         if v.get() && c.size().x > 0.0 && c.size().y > 0.0 {
             let inv = c.inverse_scale_factor();
             let size = c.size() * inv * k;
-            let min = t.translation * inv * k - size * 0.5 + off;
+            let min = t.translation * inv * k - size * 0.5 + off_px;
             let r = [min.x, min.y, size.x, size.y];
             if voice {
                 out.voice_panel = Some(r);
@@ -671,16 +673,19 @@ fn measure_hud(
             break;
         }
     }
-    for (c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+    for (e, c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+        // (The profile keeps its place while it is off for the junction
+        // choice: the fan is placed beside it.)
+        let off = profile && made_way.as_ref().is_some_and(|m| m.contains(e));
         if !(top || right || profile || tip || credit || voice || fan)
-            || !v.get()
+            || !(v.get() || off)
             || c.size().x <= 0.0
         {
             continue;
         }
         let inv = c.inverse_scale_factor();
         let size = c.size() * inv * k;
-        let min = t.translation * inv * k - size * 0.5 + off;
+        let min = t.translation * inv * k - size * 0.5 + off_px;
         let r = Some([min.x, min.y, size.x, size.y]);
         if top {
             out.top_panel = r;
@@ -868,11 +873,22 @@ const PROFILE_W: f32 = 300.0;
 /// The profile chart's size (UI px) in a HUD `ui` UI px large: 300 × 56,
 /// and on a compact HUD (a phone) at most 40 % of the width and half the
 /// height wide and 44 high, so it stays off the road in the middle and
-/// the navigation map finds room beside it.
+/// the navigation map finds room beside it. Where that leaves a junction's
+/// arrows just too little room beside it (an upright phone from 360 px on),
+/// it is narrower still: what touches the arrows goes while they show (spec
+/// 2.2.1).
 pub fn profile_size(ui: Vec2, compact: bool) -> Vec2 {
     if compact {
         Vec2::new(
-            PROFILE_W.min((ui.x * 0.4).min(ui.y * 0.5).floor()),
+            PROFILE_W
+                .min((ui.x * 0.4).min(ui.y * 0.5))
+                .min(
+                    match crate::junction::room_beside_fan(ui.x) - PROFILE_AROUND {
+                        room if room >= PROFILE_MIN_W => room,
+                        _ => PROFILE_W,
+                    },
+                )
+                .floor(),
             PROFILE_H_COMPACT,
         )
     } else {
@@ -880,6 +896,10 @@ pub fn profile_size(ui: Vec2, compact: bool) -> Vec2 {
     }
 }
 
+/// The profile's place from the edge and its box's padding (UI px).
+const PROFILE_AROUND: f32 = 12.0 + 2.0 * 8.0;
+/// The narrowest compact profile (UI px).
+const PROFILE_MIN_W: f32 = 140.0;
 /// The compact profile's height (UI px).
 const PROFILE_H_COMPACT: f32 = 44.0;
 const PROFILE_H: f32 = 56.0;
@@ -1189,7 +1209,11 @@ fn update_profile(
         }
     }
     if let Ok(mut text) = caption.single_mut() {
-        let line = profile_caption(&profile, spec.ahead_m, *units);
+        let mut line = profile_caption(&profile, spec.ahead_m, *units);
+        if layout.as_deref().is_some_and(|l| l.compact) {
+            // (The box is as wide as its text at least.)
+            line = line.replace("  ", " ");
+        }
         if text.0 != line {
             text.0 = line;
         }
@@ -1885,8 +1909,14 @@ fn update_hud(
                 )
             })
             .unwrap_or_default();
+        // The rider's watts, with the keys' part (spec 3.2 *The rider's
+        // watts in flight*).
+        let rider = match f.rider.as_str() {
+            "" => String::new(),
+            r => format!(" | {r}"),
+        };
         let mut lines = format!(
-            "{}{ridden}{} | {}",
+            "{}{ridden}{rider}{} | {}",
             format_time(view.elapsed_s),
             attribution_suffix(&view),
             f.keys
@@ -2574,15 +2604,15 @@ mod tests {
         assert_eq!(w("aaaa | bbbb | cccc", 11), "aaaa | bbbb\ncccc");
         // Too long between separators: break at commas.
         assert_eq!(
-            w("up: faster, down: stop, A: autodrive | F11: screen", 24),
-            "up: faster, down: stop\nA: autodrive\nF11: screen"
+            w("up: faster, down: slower, A: autodrive | F11: screen", 24),
+            "up: faster, down: slower\nA: autodrive\nF11: screen"
         );
         // Line breaks of the input are kept; then words, a too long word
         // is cut (bug 2026-11-17: Bevy wrapped what was left by itself).
         assert_eq!(w("x\nabcdefghij", 4), "x\nabcd\nefgh\nij");
         assert_eq!(w("one two three", 9), "one two\nthree");
         // Nothing longer than the limit where a break is possible.
-        let keys = "Vaduz-Malbun: Landstrasse | 12.34 km | 0:42:00 | riders: 4\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | mouse: camera, C: camera reset, R: restart, V: video | F11: screen | ` or F12: console";
+        let keys = "Vaduz-Malbun: Landstrasse | 12.34 km | 0:42:00 | riders: 4\nup: faster, down: slower, left/right: steer, A: autodrive, W: wild | mouse: camera, C: camera reset, R: restart, V: video | F11: screen | ` or F12: console";
         for max in [40, 80, 120] {
             assert!(
                 w(keys, max).lines().all(|l| l.chars().count() <= max),
@@ -2631,7 +2661,7 @@ mod tests {
             let l = HudLayout::of(ui, 1.0);
             let s = profile_size(l.ui_px, l.compact);
             assert!(
-                s.x <= l.ui_px.x * 0.4 && s.x <= l.ui_px.y * 0.5 && s.x >= 150.0,
+                s.x <= l.ui_px.x * 0.4 && s.x <= l.ui_px.y * 0.5 && s.x >= PROFILE_MIN_W,
                 "{ui}: {s}"
             );
             assert_eq!(s.y, PROFILE_H_COMPACT);
