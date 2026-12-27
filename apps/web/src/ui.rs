@@ -1637,6 +1637,7 @@ mod tests {
     use crate::session::SessionConfig;
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_render::menu::MenuView;
+    use ocw_worldstore::made_up_site::{Region, Site};
 
     /// The user's Firefox of 2026-12-16 (devicePixelRatio 1.25, Low; menu
     /// rows that did not light up under the mouse or could not be reached,
@@ -2337,6 +2338,12 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 0);
     }
 
+    /// The page of a free ride from (lat, lon) on `site`'s earth.
+    fn page_of(site: &Site, lat: f64, lon: f64) -> String {
+        let spec = site.spec().replace(':', "%3A").replace('/', "%2F");
+        format!("?world={spec}%23{lat:.6}%2C{lon:.6}&free=1")
+    }
+
     /// World → Where to ride in the browser (spec 4.7.5 E6 part 2, 11.4.3
     /// T4), as on the desktop: one world – no world rows, no Download
     /// worlds; offline the retry row; once the built map's list is there
@@ -2344,12 +2351,13 @@ mod tests {
     /// asks first, then opens the page riding from the road nearest it.
     #[test]
     fn where_to_ride_lists_places_not_worlds_in_the_browser() {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101,
-              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
-            "manifests": []}}"#;
+        let blocks = [
+            "32N/432/5392/16",
+            "32N/448/5392/16",
+            "32N/432/5408/16",
+            "32N/448/5408/16",
+        ];
+        let site = Site::earth(&[Region::new("Black Forest", &blocks)]);
         let mut app = app(DownloadLog::default());
         app.insert_resource(ocw_ui::world_list::offline_source(
             "https://files.invalid/worlds/catalogue.json",
@@ -2368,23 +2376,14 @@ mod tests {
         let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            vec![
-                (
-                    "https://files.invalid/worlds/grid/latest".into(),
-                    b"v1".to_vec(),
-                ),
-                (
-                    "https://files.invalid/worlds/grid/v1/root.json".into(),
-                    root.as_bytes().to_vec(),
-                ),
-            ],
+            site.files.clone(),
             open_world,
         ));
         // The retry row.
         focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
-        assert!(!listed(&app, "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(&app, "Earth"));
         assert!(!listed(&app, ocw_client::menu::streamed::UNREACHABLE));
         let at = reveal(&mut app, ocw_client::menu::places::FEATURED);
         focus_at(&mut app, at);
@@ -2400,41 +2399,22 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
         let opened = &app.world().resource::<OpenedPages>().0;
-        assert_eq!(opened.len(), 1, "{opened:?}");
-        assert!(
-            opened[0].starts_with(
-                "?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near="
-            ),
-            "{opened:?}"
-        );
+        assert_eq!(opened, &[page_of(&site, 48.7606, 8.2398)]);
     }
 
     /// Spec 3.2.1 *Start point on the globe* in the browser (11.4.3 T4),
     /// as on the desktop: a point picked inside the server's zone gives
     /// *Ride from here*, which asks and then opens the page of that world
-    /// starting near the point (`near=X,Z`, the road nearest it); a point
+    /// starting at the point (`…#LAT,LON`, the road nearest it); a point
     /// outside is *Not built yet*.
     #[test]
     fn change_world_rides_from_a_point_picked_on_the_globe_in_the_browser() {
         use ocw_client::menu::streamed::{NOT_BUILT, RIDE_FROM_HERE};
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
+        let site = Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"])]);
         let mut app = app(DownloadLog::default());
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            vec![
-                (
-                    "https://files.invalid/worlds/grid/latest".into(),
-                    b"v1".to_vec(),
-                ),
-                (
-                    "https://files.invalid/worlds/grid/v1/root.json".into(),
-                    root.as_bytes().to_vec(),
-                ),
-            ],
+            site.files.clone(),
             open_world,
         ));
         console(&mut app, "menu worlds");
@@ -2447,7 +2427,7 @@ mod tests {
                 .state,
             ocw_client::menu::streamed::ListState::Loaded(_)
         ));
-        assert!(!listed(&app, "Black Forest"));
+        assert!(!listed(&app, "Earth"));
         assert_eq!(
             app.world().resource::<ocw_ui::globe::GlobeView>().purpose,
             ocw_ui::globe::GlobePurpose::StartPoint
@@ -2456,12 +2436,7 @@ mod tests {
         let v = view(&app);
         // A pick's rows come first (spec 4.7.5 E6).
         assert!(v.items[0].starts_with(NOT_BUILT), "{:?}", v.items);
-        let frame = ocw_world::geo::UtmFrame {
-            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
-            easting0: 454_000.0,
-            northing0: 5_414_000.0,
-        };
-        let (lat, lon) = frame.unproject([-1250.0, 3400.0]);
+        let (lat, lon) = (48.8464, 8.3557);
         console(&mut app, &format!("world.pick {lat} {lon}"));
         let v = view(&app);
         let at = v
@@ -2477,9 +2452,7 @@ mod tests {
         run_for(&mut app, 50);
         assert_eq!(
             app.world().resource::<OpenedPages>().0,
-            [
-                "?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near=-1250,3400"
-            ]
+            [page_of(&site, lat, lon)]
         );
     }
 
@@ -2491,11 +2464,7 @@ mod tests {
     #[test]
     fn a_pick_near_a_room_opens_the_page_that_joins_it() {
         use ocw_client::menu::rooms::{ALONE, WITH_OTHERS};
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Made-up Forest", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
+        let site = Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"])]);
         let frame = ocw_world::geo::UtmFrame {
             zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
             easting0: 454_000.0,
@@ -2506,22 +2475,13 @@ mod tests {
         let mut app = app(DownloadLog::default());
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            vec![
-                (
-                    "https://files.invalid/worlds/grid/latest".into(),
-                    b"v1".to_vec(),
-                ),
-                (
-                    "https://files.invalid/worlds/grid/v1/root.json".into(),
-                    root.as_bytes().to_vec(),
-                ),
-            ],
+            site.files.clone(),
             open_world,
         ));
         let mut rooms = rooms_source(Some("https://ride.invalid/join.json".into()));
         rooms.fetch = std::sync::Arc::new(move |url, inbox| {
             let ride = format!(
-                r#""world": "grid/32n", "world_grid_version": "v1", "riders": 3, "any_start": true,
+                r#""earth_version": "2026.12.21.3", "riders": 3, "any_start": true,
                    "start": {{"lat": {rlat}, "lon": {rlon}}}"#
             );
             let server = format!(
@@ -2565,7 +2525,7 @@ mod tests {
         );
         // The page (index.html adds the server and the world it names).
         let page = format!(
-            "{}&server=https%3A%2F%2F203.0.113.7%3A47801&cert-hash={}&world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&near=-1250,1400",
+            "{}&server=https%3A%2F%2F203.0.113.7%3A47801&cert-hash={}&world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Fversions%2F2026.12.21.3.json%23{rlat:.6},{rlon:.6}",
             opened[0],
             "ab".repeat(32)
         );
@@ -2579,7 +2539,7 @@ mod tests {
         // The ride alone, should the room be gone.
         let link = alone_link(&page);
         assert!(
-            link.contains("free=1&amp;near=-1250,3400") && link.contains(ALONE),
+            link.contains(&format!("{lat:.6}%2C{lon:.6}&amp;free=1")) && link.contains(ALONE),
             "{link}"
         );
         assert!(

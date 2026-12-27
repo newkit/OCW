@@ -159,6 +159,16 @@ def local_server(a, tw, out):
           f"start {info.get('world_start') or info.get('start')}", flush=True)
     serve = tw.web_serve()
 
+    def with_address(body, site):
+        """The join info with where the grid is (as a server says it: the
+        page looks for none itself)."""
+        d = json.loads(body)
+        for x in [d, *d.get("rooms", [])]:
+            v = x.get("world_grid_version")
+            if v and not x.get("earth_version"):
+                x.setdefault("world_manifest", f"{site}/worlds/grid/{v}/root.json")
+        return json.dumps(d).encode()
+
     class Site(serve.Handler):
         def do_GET(self):
             if self.path.split("?")[0] == "/join.json":
@@ -169,6 +179,7 @@ def local_server(a, tw, out):
                 except urllib.error.HTTPError as e:
                     # A room that is not open: the server's 404 with its state.
                     status, body = e.code, e.read()
+                body = with_address(body, f"https://127.0.0.1:{port}")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))

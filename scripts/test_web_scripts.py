@@ -1224,6 +1224,73 @@ class RoomWaitPage(unittest.TestCase):
             self.assertIn("ocw-room-wait.js", (HERE / f).read_text(), f)
 
 
+OLD_MAPS_NODE = r"""
+const M = require(process.argv[1]);
+const [q, earth] = [new URLSearchParams(process.argv[2]), JSON.parse(process.argv[3])];
+const asked = [];
+const get = async (u) => { asked.push(u); if (!earth) throw new Error("offline"); return earth; };
+M.open(q, "https://ride.invalid/ride/", get).then((r) =>
+  console.log(JSON.stringify({gone: !!r.gone, query: r.query ? r.query.toString() : "", asked})));
+"""
+
+
+class OldMaps(unittest.TestCase):
+    """Links to the published per-region grids of before (spec 4.7.5 *The
+    earth is the only published map*, apps/web/web/ocw-old-maps.js)."""
+
+    JS = HERE.parent / "apps/web/web/ocw-old-maps.js"
+    GRID = "world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N"
+    EARTH = {"signed": {"regions": [{"name": "forest"}, {"name": "hills", "routes": [
+        {"name": "Fictional climb", "start": [48.8, 8.3], "end": [48.9, 8.4]}]}]}}
+
+    def setUp(self):
+        self.node = shutil.which("node") or shutil.which("nodejs")
+        if not self.node:
+            self.skipTest("no Node.js here")
+
+    def run_node(self, code, *args):
+        r = subprocess.run([self.node, "-e", code, str(self.JS), *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def open(self, query, earth=EARTH):
+        return self.run_node(OLD_MAPS_NODE, query, json.dumps(earth))
+
+    def test_an_old_link_opens_its_place_on_the_earth(self):
+        earth = "https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Froot.json%23"
+        got = self.open(self.GRID + "&free=1&at=47.141,9.521&name=Ada")
+        self.assertEqual(got["query"], f"world={earth}47.141000%2C9.521000&free=1&name=Ada")
+        self.assertEqual(got["asked"], [], "the link says where")
+        got = self.open(self.GRID + "&route=Fictional%20climb")
+        self.assertEqual(got["query"], f"world={earth}48.800000%2C8.300000&route=Fictional+climb")
+        self.assertEqual(got["asked"], ["https://files.invalid/worlds/earth/root.json"])
+
+    def test_a_place_nobody_knows_is_said(self):
+        # The old zone's own metres, no start, a route the earth has not,
+        # offline: never a wait, never another place.
+        for q, earth in (("&free=1&near=1380,300", self.EARTH), ("", self.EARTH),
+                         ("&route=Nobody", self.EARTH), ("&route=Fictional%20climb", None),
+                         ("&at=95,9", self.EARTH)):
+            self.assertTrue(self.open(self.GRID + q, earth)["gone"], q)
+
+    def test_only_published_grids(self):
+        code = "const M = require(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(M.isPublishedGrid)))"
+        urls = {"https://files.invalid/worlds/grid/v1/root.json#32N": True,
+                "https://files.invalid/worlds/grid/latest": True,
+                "https://files.invalid/worlds/earth/root.json#48.8,8.3": False,
+                "https://files.invalid/worlds/pkg/a/1/manifest.json": False,
+                "http://127.0.0.1:8080/worlds/grid/v1/root.json": False,
+                "https://localhost:8443/worlds/grid/v1/root.json": False}
+        self.assertEqual(self.run_node(code, json.dumps(list(urls))), list(urls.values()))
+
+    def test_the_page_uses_it_and_guesses_no_grid(self):
+        page = (HERE.parent / "apps/web/web/index.html").read_text()
+        self.assertIn('<script src="ocw-old-maps.js"', page)
+        self.assertNotIn('"/worlds/grid/"', page)
+        for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
+            self.assertIn("ocw-old-maps.js", (HERE / f).read_text(), f)
+
+
 class RoomImage(unittest.TestCase):
     """scripts/test-web-room-image.py's pure parts (spec 11.4)."""
 
@@ -1236,8 +1303,8 @@ class RoomImage(unittest.TestCase):
         self.assertEqual(rim.room_query("main", "chromium-webgpu", ""), "together=1&name=Ada%20Rider&gpu=webgpu")
         self.assertEqual(rim.room_query("tenerife", "chromium-webgl2", ""),
                          "together=1&room=tenerife&name=Ada%20Rider&gpu=webgl2")
-        q = rim.room_query("solo:andorra-cb-20261220:31N:10767/12", "webkit", "")
-        self.assertTrue(q.startswith("world=/worlds/grid/andorra-cb-20261220/root.json%2331N&free=1&near=10767,12"), q)
+        q = rim.room_query("earth:42.5063/1.5218", "webkit", "")
+        self.assertTrue(q.startswith("world=/worlds/earth/root.json%2342.5063,1.5218&free=1"), q)
         self.assertIn("gpu=webgl2&quality=low&memory=saver", q)
 
     def test_rooms_come_from_the_start_list(self):

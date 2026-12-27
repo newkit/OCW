@@ -430,7 +430,7 @@ test-web-preview: ## Headless Chromium on the preview: the assembled site (PREVI
 
 ROOM_IMAGE_URL ?=
 ROOM_IMAGE_ROOMS ?= auto
-test-web-room-image: ## Does every room's ride show a picture? (spec 11.4; opt-in: it joins a real server) ROOM_IMAGE_URL=https://ocw-test.newk.it/ride/: each room of the site's start list (ROOM_IMAGE_ROOMS=auto, or a list; solo:VERSION:ZONE:X/Z rides a grid world alone) in Chromium WebGL 2 / WebGPU and WebKit as the iPhone – the page's screenshot and the canvas read back judged blank or not 2, 10 and 20 s after the start cover went (at most 90 s), WebKit room joins skipped (no WebTransport), the main loop's gaps, console and failed requests; into test-output/web-room-image/
+test-web-room-image: ## Does every room's ride show a picture? (spec 11.4; opt-in: it joins a real server) ROOM_IMAGE_URL=https://ocw-test.newk.it/ride/: each room of the site's start list (ROOM_IMAGE_ROOMS=auto, or a list; earth:LAT/LON[:ROUTE] rides the site's earth alone) in Chromium WebGL 2 / WebGPU and WebKit as the iPhone – the page's screenshot and the canvas read back judged blank or not 2, 10 and 20 s after the start cover went (at most 90 s), WebKit room joins skipped (no WebTransport), the main loop's gaps, console and failed requests; into test-output/web-room-image/
 	@test -n "$(ROOM_IMAGE_URL)" || { echo "ROOM_IMAGE_URL=https://…/ride/ is needed (it joins that site's server)"; exit 2; }
 	python3 scripts/test-web-room-image.py --url $(ROOM_IMAGE_URL) --rooms $(ROOM_IMAGE_ROOMS)
 
@@ -443,7 +443,7 @@ test-web-echo: web ## The echo test page (spec 7.1.14) in headless Chromium with
 
 # A published map for XR_STREAMED=1 (signed with the web preview's key).
 XR_STREAMED ?=
-XR_STREAMED_WORLD ?= https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json%2332N
+XR_STREAMED_WORLD ?= https://ocw-files.newk.it/worlds/earth/root.json%2347.141,9.521
 test-web-xr: $(if $(XR_STREAMED),web-preview-xr,web-xr) ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/; XR_STREAMED=1: the same on a published streamed map with the preview build (needs the internet; never part of check)
 	scripts/test-web-xr.py --out test-output/web-xr$(if $(XR_STREAMED),-streamed --dir target/web-preview-xr --query 'world=$(XR_STREAMED_WORLD)&free=1&bots=0')
 

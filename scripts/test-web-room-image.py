@@ -38,7 +38,7 @@ phone link (`gpu=webgl2&quality=low&memory=saver`); `chromium-webgl2` and
 Playwright. A room in a browser without WebTransport (Playwright's WebKit
 on Linux) is skipped, not failed – `earth:LAT/LON[:ROUTE]` rides the
 site's earth alone there (a free ride at the place, or the route by its
-slug), `solo:VERSION:ZONE:X/Z` a grid world. All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
+slug). All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
 device). Writes OUT/<time>/<engine>-<room>-<t>s.png (page) and
 -canvas.png (read back), run.log and summary.json; exits 0 when every
 picture shows the world and no loop stalled.
@@ -205,7 +205,7 @@ async def bounded(coro, seconds):
         return f"error: {e!r}"[:300]
 
 
-FALLBACK_ROOMS = ["main", "liechtenstein", "andorra", "bf-north-new", "tenerife"]
+FALLBACK_ROOMS = ["main", "tenerife"]
 
 
 def rooms_of_start_list(config):
@@ -244,7 +244,7 @@ def rider_name(seed):
 
 def is_solo(room):
     """A ride without a game server."""
-    return room.startswith(("solo:", "earth:"))
+    return room.startswith("earth:")
 
 
 def room_query(room, engine, extra, name="Ada%20Rider"):
@@ -253,13 +253,6 @@ def room_query(room, engine, extra, name="Ada%20Rider"):
         _, place, *route = room.split(":")
         q = [f"world=/worlds/earth/root.json%23{place.replace('/', ',')}",
              f"route={route[0]}" if route else "free=1"]
-    elif room.startswith("solo:"):
-        # A solo ride on a grid world of the site: solo:VERSION:ZONE[:X/Z]
-        # (no game server: WebKit on Linux has no WebTransport).
-        _, version, zone, *near = room.split(":")
-        q = [f"world=/worlds/grid/{version}/root.json%23{zone}", "free=1"]
-        if near:
-            q.append(f"near={near[0].replace('/', ',')}")
     else:
         q = ["together=1"]
         if room != "main":

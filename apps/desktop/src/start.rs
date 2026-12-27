@@ -134,12 +134,32 @@ pub fn insert_start(world: &mut World, setup: Option<RideSetup>) -> Route {
     route
 }
 
+/// Why the ride the command line named did not start (a map that is gone,
+/// [`crate::ride::retired::at_the_start`]): said in the room, or over the
+/// ride a script starts instead.
+#[derive(Resource, Default)]
+pub struct NotStarted(pub Option<String>);
+
+fn say_not_started(world: &mut World) {
+    let Some(why) = world
+        .get_resource_mut::<NotStarted>()
+        .and_then(|mut n| n.0.take())
+    else {
+        return;
+    };
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, why);
+    } else {
+        ocw_ui::world_list::say(world, why);
+    }
+}
+
 /// Opens what `--start-choice` asks for.
 pub struct StartPlugin;
 
 impl Plugin for StartPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, open_at_start);
+        app.add_systems(Startup, (open_at_start, say_not_started).chain());
     }
 }
 

@@ -105,8 +105,8 @@ def summary(lines, gaps):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web-preview-xr")
-    p.add_argument("--query", default="world=https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-                                      "%2332N&free=1&quality=low")
+    p.add_argument("--query", default="world=https://ocw-files.newk.it/worlds/earth/root.json"
+                                      "%2348.7606,8.2398&free=1&quality=low")
     p.add_argument("--label", default="run")
     p.add_argument("--out", default="test-output/web-start")
     p.add_argument("--size", default="1280x720")

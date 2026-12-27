@@ -202,7 +202,8 @@ impl CatalogueWorld {
     }
 }
 
-/// The global grid's folder under `worlds/` (spec 4.7.4 S-3e).
+/// The folder of the published per-region grids of before under `worlds/`
+/// (gone since the earth is the only published map, [`crate::retired`]).
 pub const GRID_DIR: &str = "grid";
 
 /// A version of the global grid on the files site (spec 4.7.4 S-3e): its
@@ -221,28 +222,15 @@ pub struct GridVersionRef {
     pub bytes: u64,
 }
 
-/// The global grid on the files site (spec 4.7.4 S-3e): where the apps
-/// find it – `latest` (the newest version's name, moved last when a
-/// version is published) and the versions there, newest first.
+/// The published per-region grids a catalogue of before lists (spec 4.7.4
+/// S-3e). Part of the signed format, so it is still parsed and checked;
+/// no app reads it and `world-builder catalogue` no longer writes it (the
+/// earth is the only published map, spec 4.7.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogueGrid {
     /// `grid/latest`, relative to the catalogue.
     pub latest: String,
     pub versions: Vec<GridVersionRef>,
-}
-
-impl CatalogueGrid {
-    /// The newest version listed.
-    pub fn newest(&self) -> Option<&GridVersionRef> {
-        self.versions
-            .iter()
-            .max_by(|a, b| (a.created_unix_s, &a.version).cmp(&(b.created_unix_s, &b.version)))
-    }
-
-    /// The version named `version`.
-    pub fn version(&self, version: &str) -> Option<&GridVersionRef> {
-        self.versions.iter().find(|v| v.version == version)
-    }
 }
 
 /// The catalogue.
@@ -253,7 +241,7 @@ pub struct Catalogue {
     #[serde(default = "one")]
     pub min_reader: u32,
     pub worlds: Vec<CatalogueWorld>,
-    /// The global grid (spec 4.7.4 S-3e); older apps ignore it.
+    /// The grids of before ([`CatalogueGrid`]); nothing reads them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid: Option<CatalogueGrid>,
 }
@@ -342,18 +330,6 @@ impl Catalogue {
             worlds,
             grid: None,
         }
-    }
-
-    /// The URL a ride on the grid opens (spec 4.7.4 S-3e): `version`'s
-    /// signed root, or the grid's `latest` (pinned when the ride starts);
-    /// `None` when the catalogue lists no grid or not that version.
-    pub fn grid_url(&self, catalogue_url: &str, version: Option<&str>) -> Option<String> {
-        let g = self.grid.as_ref()?;
-        let path = match version {
-            Some(v) => g.version(v)?.root.path.clone(),
-            None => g.latest.clone(),
-        };
-        Some(resolve(catalogue_url, &path))
     }
 
     /// Checks ids, paths and names (spec 4.7.1 *Names*).
@@ -596,46 +572,6 @@ pub fn read(bytes: &[u8]) -> Result<LoadedCatalogue, String> {
     Ok(LoadedCatalogue { catalogue, signed })
 }
 
-/// The catalogue entry of a grid version (`world-builder catalogue`, spec
-/// 4.7.4 S-3e): its `root.json` at `path` (relative to the catalogue,
-/// `grid/<version>/root.json`). The root must be signed (the apps refuse
-/// an unsigned grid from the network) and its version must be its
-/// folder's name (what `latest` names). The signature itself is checked
-/// by the apps when they open the root.
-pub fn grid_version_of_root(path: &str, bytes: &[u8]) -> Result<GridVersionRef, String> {
-    check_path(path)?;
-    let text = std::str::from_utf8(bytes).map_err(|_| format!("{path}: not UTF-8"))?;
-    let probe: Probe<'_> = serde_json::from_str(text).map_err(|e| format!("{path}: {e}"))?;
-    if probe.key.is_none() {
-        return Err(format!(
-            "{path}: not signed (world-builder grid-root DIR --key KEY)"
-        ));
-    }
-    let root: ocw_world::grid::root::RootManifest =
-        serde_json::from_str(probe.signed.get()).map_err(|e| format!("{path}: {e}"))?;
-    let folder = path
-        .strip_suffix(&format!("/{}", ocw_world::grid::root::ROOT_FILE))
-        .and_then(|d| d.rsplit('/').next())
-        .unwrap_or_default();
-    if folder != root.version {
-        return Err(format!(
-            "{path}: its version {:?} is not its folder's name",
-            root.version
-        ));
-    }
-    Ok(GridVersionRef {
-        version: root.version.clone(),
-        root: FileRef {
-            path: path.into(),
-            size: bytes.len() as u64,
-            sha256: ocw_world::manifest::sha256(bytes).to_string(),
-        },
-        created_unix_s: root.created_unix_s,
-        zones: root.zones.iter().map(|z| z.zone.clone()).collect(),
-        bytes: root.manifests.iter().map(|m| m.bytes).sum(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     /// Saved settings and old join infos name the old external port.
@@ -670,56 +606,32 @@ mod tests {
         }
     }
 
-    /// Spec 4.7.4 S-3e: the catalogue lists the grid's versions (signed
-    /// roots by size and SHA-256, newest found), the apps find a version's
-    /// root or `latest` from it; an unsigned root, a root in another
-    /// version's folder and bad names are refused; a catalogue with a grid
-    /// round-trips signed, and one without stays as before.
+    /// The signed format is unchanged: a catalogue of before that lists
+    /// published grids is still read whole (its signature covers them),
+    /// bad names in it are refused; one without them writes no field.
     #[test]
-    fn the_catalogue_lists_the_grid_versions() {
+    fn a_catalogue_of_before_with_grids_is_still_read() {
         let (_, key) = crate::load::tests::keys();
-        let mut versions = Vec::new();
-        for (v, t) in [("2026.12.05", 100), ("2026.12.06", 200)] {
-            let built = ocw_world::grid::root::build(None, None, v, t).unwrap();
-            let signed = ocw_world::grid::root::to_signed_json(&built.root, &key);
-            let path = format!("{GRID_DIR}/{v}/root.json");
-            let r = grid_version_of_root(&path, signed.as_bytes()).unwrap();
-            assert_eq!(r.version, v);
-            assert_eq!(
-                r.root.sha256,
-                ocw_world::manifest::sha256(signed.as_bytes()).to_string()
-            );
-            assert_eq!(r.created_unix_s, t);
-            versions.push(r);
-            let unsigned = ocw_world::grid::root::to_unsigned_json(&built.root);
-            assert!(grid_version_of_root(&path, unsigned.as_bytes()).is_err());
-            assert!(grid_version_of_root("grid/other/root.json", signed.as_bytes()).is_err());
-        }
         let mut c = Catalogue::new(300, vec![world("test/valley", 4)]);
         c.grid = Some(CatalogueGrid {
             latest: format!("{GRID_DIR}/latest"),
-            versions,
+            versions: vec![GridVersionRef {
+                version: "2026.12.05".into(),
+                root: FileRef {
+                    path: format!("{GRID_DIR}/2026.12.05/root.json"),
+                    size: 1,
+                    sha256: "0".repeat(64),
+                },
+                created_unix_s: 100,
+                zones: vec!["32N".into()],
+                bytes: 5,
+            }],
         });
         c.check().unwrap();
-        let g = c.grid.as_ref().unwrap();
-        assert_eq!(g.newest().unwrap().version, "2026.12.06");
-        let url = "https://h.invalid/worlds/catalogue.json";
-        assert_eq!(
-            c.grid_url(url, None).as_deref(),
-            Some("https://h.invalid/worlds/grid/latest")
-        );
-        assert_eq!(
-            c.grid_url(url, Some("2026.12.05")).as_deref(),
-            Some("https://h.invalid/worlds/grid/2026.12.05/root.json")
-        );
-        assert!(c.grid_url(url, Some("2026.12.01")).is_none());
         let loaded = read(c.to_signed_json(&key).as_bytes()).unwrap();
         assert_eq!(loaded.catalogue, c);
-        // Without a grid: no field written, none read.
         let plain = Catalogue::new(1, vec![world("test/a", 2)]);
         assert!(!plain.to_unsigned_json().contains("\"grid\""));
-        assert!(plain.grid_url(url, None).is_none());
-        // Bad names refused.
         let mut bad = c.clone();
         bad.grid.as_mut().unwrap().versions[0].root.path = "../grid/x/root.json".into();
         assert!(bad.check().is_err());

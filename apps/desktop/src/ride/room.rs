@@ -474,7 +474,6 @@ fn leave_ride(world: &mut World) -> Result<String, String> {
     world.insert_resource(connection::LinkNotice::default());
     world.insert_resource(super::PendingFollow::default());
     world.insert_resource(super::SharedRestart::default());
-    world.insert_resource(super::SessionVersionTried::default());
     crate::reconnect::on_new_session(world, false);
     // The world and its stream (its tile thread).
     world.remove_resource::<super::CurrentRide>();

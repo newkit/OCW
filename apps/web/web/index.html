@@ -352,6 +352,8 @@
   <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
        ocw_client::room_wait. -->
   <script src="ocw-room-wait.js" crossorigin="anonymous"></script>
+  <!-- Links to maps that are gone (spec 4.7.5): their place on the earth. -->
+  <script src="ocw-old-maps.js" crossorigin="anonymous"></script>
   <!-- Voice (B5): the shim the app talks to; LiveKit's JS SDK is loaded
        before the module unless the page configuration has no voice (B8a). -->
   <script src="ocw-voice.js" crossorigin="anonymous"></script>
@@ -1484,6 +1486,8 @@
     } else if (preview && !riding && Array.isArray(config.start) && config.start.length) {
       // The preview's start page: nothing big is fetched until a ride is chosen.
       startPage();
+    } else if (!together && !query.has("server") && !deepLink && await mapIsGone()) {
+      // The card says it.
     } else if (!together || await joinTogether()) {
       if (preview && !deepLink) previewBar();
       // Voice (B5): LiveKit's SDK, unless this page has no voice (B8a) or
@@ -1527,6 +1531,28 @@
       return "?" + p.toString();
     }
 
+    const mapGone = () => roomCard({phase: "ended", heading: ocwOldMaps.HEADING, note: ocwOldMaps.NOTE,
+      links: [{label: "Choose a place", url: "./"}]});
+
+    // A link to a published per-region grid of before (ocw-old-maps.js):
+    // its place on the earth, or a card – true – when it is not known.
+    async function mapIsGone() {
+      const world = query.get("world");
+      if (!world || !ocwOldMaps.isPublishedGrid(new URL(world, location.href).href)) return false;
+      const to = await ocwOldMaps.open(query, location.href, async (url) => {
+        const r = await fetch(url, {signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined});
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      });
+      if (to.gone) {
+        mapGone();
+        return true;
+      }
+      query = to.query;
+      history.replaceState(null, "", "?" + query.toString());
+      return false;
+    }
+
     async function joinTogether() {
       showLoading(["Finding the public server …"]);
       // A hosted ride's room (spec 6.2 *Rooms*): that room's join info. A
@@ -1559,9 +1585,11 @@
         for (const k of ["server", "cert-hash", "join"]) p.delete(k);
         p.set("server", info.webtransport);
         p.set("cert-hash", hashes.join(","));
-        // A grid world (spec 4.7.4 *The join of a grid world*): no package
-        // by its id – the version's root on the join info's own site, with
-        // the zone (ocw_client::public::grid_root_url, the same rule).
+        // A server that still rides a per-region grid (spec 4.7.4 *The join
+        // of a grid world*): the address it gives (`world_manifest`) with
+        // the zone, none is guessed (ocw_client::public::JoinInfo::
+        // grid_root, the same rule). Goes with the release after the last
+        // such room.
         const gridVersion = /^[A-Za-z0-9._-]{1,64}$/.test(info.world_grid_version || "")
           && ![".", ".."].includes(info.world_grid_version) ? info.world_grid_version : "";
         const gridZone = /^grid\/(\d{1,2}[ns])$/.exec(info.world || "");
@@ -1583,10 +1611,10 @@
         } else if (info.world && gridVersion) {
           for (const k of ["world", "route", "route-from-server", "free"]) p.delete(k);
           const named = typeof info.world_manifest === "string"
-            && /^https:\/\/[^ "#?]+$/.test(info.world_manifest)
+            && /^(https:\/\/|http:\/\/(127\.[\d.]+|localhost)(:\d+)?\/)[^ "#?]+$/.test(info.world_manifest)
             && info.world_manifest.endsWith("/" + gridVersion + "/root.json") ? info.world_manifest : "";
-          p.set("world", (named || new URL(url).origin + "/worlds/grid/" + gridVersion + "/root.json")
-            + (gridZone ? "#" + gridZone[1].toUpperCase() : ""));
+          if (!named) { mapGone(); return false; }
+          p.set("world", named + (gridZone ? "#" + gridZone[1].toUpperCase() : ""));
           setRoute(p, info);
           // Where the session starts (spec 4.7.4 *The browser's lean grid
           // ride*): the app loads the graph blocks around it, not the zone.
