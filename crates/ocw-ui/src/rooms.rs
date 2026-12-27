@@ -251,6 +251,11 @@ fn ask_in_room(world: &mut World, mut was_page: Local<bool>, mut was_seen: Local
             .get_resource::<MenuState>()
             .and_then(|m| m.menu.page()),
     );
+    // A planned ride's card has *Join* while its room is open.
+    let page = page || {
+        let open = world.get_resource::<MenuState>();
+        crate::planned::is_page(open.and_then(|m| m.menu.page()))
+    };
     let opened = !std::mem::replace(&mut *was_page, page) && page;
     let wall = || {
         world
@@ -315,6 +320,11 @@ fn refresh(world: &mut World) {
     let inbox = TextInbox::default();
     rooms.inbox = Some(inbox.clone());
     (source.fetch)(url, inbox);
+}
+
+/// Asks for the rooms at the next chance (a planned ride's has opened).
+pub(crate) fn ask_now(world: &mut World) {
+    world.resource_mut::<Rooms>().asked_s = None;
 }
 
 /// No rooms are known.

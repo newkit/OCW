@@ -39,6 +39,9 @@ pub mod pages;
 pub mod offline_area;
 pub mod open_rooms;
 pub mod places;
+pub mod planned;
+pub mod planned_file;
+pub mod planned_time;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;
 // The way between the start room and a ride (spec 3.2.8).
@@ -85,16 +88,28 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
         Page::Room => return "Enter/A open   Esc/B more, quit".into(),
         Page::RoomMore => return "Enter/A select   Esc/B back".into(),
         // One line under the same narrow panel.
-        Page::Sub(pages::Page::OpenRooms | pages::Page::PlacesMore | pages::Page::PlaceRoutes)
-            if list_pages > 1 =>
-        {
+        Page::Sub(
+            pages::Page::OpenRooms
+            | pages::Page::PlacesMore
+            | pages::Page::PlaceRoutes
+            | pages::Page::PlannedRides
+            | pages::Page::PlannedDays
+            | pages::Page::PlannedDay(_),
+        ) if list_pages > 1 => {
             return "←/→ page   Esc/B back".into();
         }
-        Page::Sub(pages::Page::OpenRooms) => return "Enter/A open   Esc/B back".into(),
+        Page::Sub(
+            pages::Page::OpenRooms
+            | pages::Page::PlannedRides
+            | pages::Page::PlannedDays
+            | pages::Page::PlannedDay(_),
+        ) => return "Enter/A open   Esc/B back".into(),
         Page::Sub(pages::Page::PlacesMore | pages::Page::PlaceCard | pages::Page::PlaceRoutes) => {
             return "Enter/A select   Esc/B back".into();
         }
-        Page::Sub(pages::Page::OpenRoom(_)) => return "Enter/A select   Esc/B back".into(),
+        Page::Sub(pages::Page::OpenRoom(_) | pages::Page::PlannedRide(_)) => {
+            return "Enter/A select   Esc/B back".into();
+        }
         Page::WaitTrainer => return "Enter/A select   Esc/B back to the room".into(),
         // The calendar (spec §14 Phase 9, S9a): day, week, month.
         Page::Sub(pages::Page::Calendar(_)) => {

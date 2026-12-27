@@ -23,7 +23,7 @@ pub fn fits(aspect: f32) -> bool {
     aspect >= COMPANION_MIN_ASPECT
 }
 
-type Shown = (Option<MenuCompanion>, Vec<MenuThing>);
+type Shown = (Option<MenuCompanion>, Vec<MenuThing>, Vec<MenuSpot>);
 
 #[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn draw(
@@ -43,14 +43,15 @@ pub(crate) fn draw(
     });
     let companion = view.companion.as_ref().filter(|_| view.open && wide);
     let things: &[MenuThing] = if view.open { &view.things } else { &[] };
-    if shown.0.as_ref() == companion && shown.1 == things {
+    let spots: &[MenuSpot] = if view.open { &view.spots } else { &[] };
+    if shown.0.as_ref() == companion && shown.1 == things && shown.2 == spots {
         return;
     }
     let Ok(root) = root.single() else { return };
     for e in there.drain(..) {
         commands.entity(e).despawn();
     }
-    *shown = (companion.cloned(), things.to_vec());
+    *shown = (companion.cloned(), things.to_vec(), spots.to_vec());
     if let Some(c) = companion {
         let e = spawn_companion(&mut commands, c, &mut cache, &mut images);
         if c.left {
@@ -60,26 +61,33 @@ pub(crate) fn draw(
         }
         there.push(e);
     }
-    for t in things {
-        let [l, top, r, b] = t.rect.map(|v| v.clamp(0.0, 1.0) * 100.0);
-        let e = commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: percent(l),
-                    top: percent(top),
-                    width: percent(r - l),
-                    height: percent(b - top),
-                    ..default()
-                },
-                Beside {
-                    what: MenuPointerEvent::Click(t.item),
-                    layer: 0,
-                },
-                ThingTarget,
-            ))
-            .id();
-        target(&mut commands, e, MenuPointerEvent::Click(t.item));
+    let places = things
+        .iter()
+        .map(|t| (t.rect, false, MenuPointerEvent::Click(t.item)))
+        .chain(
+            (spots.iter().enumerate()).map(|(i, s)| (s.rect, s.ring, MenuPointerEvent::Spot(i))),
+        );
+    for (rect, ring, what) in places {
+        let [l, top, r, b] = rect.map(|v| v.clamp(0.0, 1.0) * 100.0);
+        let mut e = commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(l),
+                top: percent(top),
+                width: percent(r - l),
+                height: percent(b - top),
+                border: UiRect::all(vh(if ring { 0.5 } else { 0.0 })),
+                border_radius: BorderRadius::all(vh(0.6)),
+                ..default()
+            },
+            Beside { what, layer: 0 },
+            ThingTarget,
+        ));
+        if ring {
+            e.insert(BorderColor::all(FOCUS));
+        }
+        let e = e.id();
+        target(&mut commands, e, what);
         // Under the panels.
         commands.entity(root).insert_children(0, &[e]);
         there.push(e);

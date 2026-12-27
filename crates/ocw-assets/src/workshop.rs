@@ -43,6 +43,7 @@ pub mod decor;
 #[cfg(test)]
 mod decor_tests;
 pub mod room_board;
+pub mod wall_calendar;
 
 /// Inner face of the back wall (the hook wall).
 pub const BACK_WALL_Z: f32 = -3.2;

@@ -1290,20 +1290,41 @@ pub fn alone_link(query: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Asks the page's server (natively – tests – nobody answers).
+fn fetch_text(url: String, inbox: ocw_ui::rooms::TextInbox) {
+    #[cfg(target_arch = "wasm32")]
+    crate::browser::fetch_room_text(url, inbox);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        *inbox.lock().expect("not poisoned") = Some(Err(format!("{url}: connection refused")));
+    }
+}
+
+/// The planned rides of the page's server (spec 3.2.8 stage 7): a calendar
+/// file is a download.
+pub fn planned_source() -> ocw_ui::planned::PlannedSource {
+    ocw_ui::planned::PlannedSource {
+        fetch: std::sync::Arc::new(fetch_text),
+        save: Some(|_, name, text| {
+            #[cfg(target_arch = "wasm32")]
+            crate::browser::download(name, "text/calendar", text.as_bytes());
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = text;
+            Ok(format!("{name} (downloaded)"))
+        }),
+        kept: |_| None,
+        keep: |_, _| (),
+        now: None,
+        zone: None,
+    }
+}
+
 /// The rooms of the page's server for Where to ride (natively – tests –
 /// a server that does not answer).
 pub fn rooms_source(join_info: Option<String>) -> ocw_ui::rooms::RoomsSource {
     ocw_ui::rooms::RoomsSource {
         url: std::sync::Arc::new(move |_| join_info.clone()),
-        fetch: std::sync::Arc::new(|url, inbox| {
-            #[cfg(target_arch = "wasm32")]
-            crate::browser::fetch_room_text(url, inbox);
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                *inbox.lock().expect("not poisoned") =
-                    Some(Err(format!("{url}: connection refused")));
-            }
-        }),
+        fetch: std::sync::Arc::new(fetch_text),
         join: open_room,
         // The page goes; it tells how it went itself (index.html).
         joined: |_| None,

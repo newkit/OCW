@@ -137,6 +137,7 @@ impl Plugin for WorldListPlugin {
         crate::where_to_ride::build(app);
         crate::wall_globe::build(app);
         crate::rooms::build(app);
+        crate::planned::build(app);
         app.init_resource::<StreamedWorldsMenu>()
             .init_resource::<Pending>()
             .init_resource::<Said>()

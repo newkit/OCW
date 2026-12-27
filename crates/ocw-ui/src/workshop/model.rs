@@ -475,7 +475,8 @@ impl Station {
             View::Stand | View::Part(_) => Station::Stand,
             View::Bench => Station::Bench,
             View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
-            View::PhotoWall | View::Photo(_) | View::Home | View::Rooms => Station::Overview,
+            View::PhotoWall | View::Photo(_) => Station::Overview,
+            View::Home | View::Rooms | View::Planned => Station::Overview,
         }
     }
 }
@@ -2127,7 +2128,8 @@ impl Workshop {
                 | View::PhotoWall
                 | View::Photo(_)
                 | View::Home
-                | View::Rooms => {
+                | View::Rooms
+                | View::Planned => {
                     self.caption = None;
                     self.focus = self.stand;
                     self.zone = Zone::Stand;

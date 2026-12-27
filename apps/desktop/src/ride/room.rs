@@ -142,6 +142,7 @@ fn fill_list(world: &mut World) {
         public: public::url(world).is_some(),
         // Filled where the list is shown.
         rooms: String::new(),
+        planned: String::new(),
     };
     let mut pages = world.get_resource_or_init::<RoomPages>();
     if pages.list != list {

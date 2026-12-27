@@ -86,6 +86,7 @@ pub mod offline_area;
 pub mod pad_rest;
 pub mod photographer;
 pub mod places;
+pub mod planned;
 pub mod power_keys;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
