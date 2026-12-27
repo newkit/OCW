@@ -135,11 +135,8 @@ pub(crate) fn spawn_world(
         ROAD_EDGE_DEPTH_M
     };
     let (near, middle) = terrain_grids(&terrain, route_min, route_max);
-    let ground = materials.add(StandardMaterial {
-        base_color: Color::WHITE, // vertex colours
-        perceptual_roughness: 1.0,
-        ..default()
-    });
+    // White: vertex colours.
+    let ground = materials.add(crate::sheen::of("meadow").material());
     for mesh in [
         near.mesh(None),
         middle.mesh(Some((near.origin, near.max()))),
@@ -166,11 +163,8 @@ pub(crate) fn spawn_world(
             ribbon_mesh(&view, width),
             "roads",
         )),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE, // vertex colours: the surface
-            perceptual_roughness: 0.9,
-            ..default()
-        })),
+        // White: vertex colours, the surface.
+        MeshMaterial3d(materials.add(crate::sheen::of("asphalt").material())),
     ));
     // Road edges: side faces down into the terrain, so the gap between road
     // and terrain (road clearance) is never visible from the side.
@@ -183,10 +177,9 @@ pub(crate) fn spawn_world(
         )),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.45, 0.43, 0.38),
-            perceptual_roughness: 1.0,
             cull_mode: None,
             double_sided: true,
-            ..default()
+            ..crate::sheen::of("gravel").material()
         })),
         NotShadowCaster,
     ));
@@ -200,8 +193,7 @@ pub(crate) fn spawn_world(
         )),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.95, 0.95, 0.9),
-            perceptual_roughness: 0.6,
-            ..default()
+            ..crate::sheen::PAINT.material()
         })),
     ));
 
@@ -403,16 +395,14 @@ fn spawn_trees(
     let crown_mat = materials.add(crate::see_through::swaying(
         see_through(StandardMaterial {
             base_color: Color::srgb(0.13, 0.33, 0.15),
-            perceptual_roughness: 1.0,
-            ..default()
+            ..crate::sheen::LEAVES.material()
         }),
         Some(5.0),
     ));
     let trunk_mat = materials.add(crate::see_through::swaying(
         see_through(StandardMaterial {
             base_color: Color::srgb(0.35, 0.24, 0.15),
-            perceptual_roughness: 1.0,
-            ..default()
+            ..crate::sheen::LEAVES.material()
         }),
         Some(1.0),
     ));

@@ -106,9 +106,9 @@ pub const LANE_MIDDLE_CLEAR_M: f32 = 0.45;
 pub const TRACK_CLEAR: f32 = 0.35;
 /// A wet ground detail is this much darker at full wetness (the road's
 /// asphalt 0.55, unpaved 0.72: stone, soil and plants in between) …
-pub const WET_DARKEN: f32 = 0.38;
+pub const WET_DARKEN: f32 = 1.0 - crate::sheen::GROUND_DETAIL.wet_colour;
 /// … and this rough (dry: 1): it shines like the wet road.
-pub const WET_ROUGHNESS: f32 = 0.6;
+pub const WET_ROUGHNESS: f32 = crate::sheen::GROUND_DETAIL.wet_roughness;
 /// The broadleaf share the autumn leaves count with at least in a wood
 /// (mixed woods measured as mostly conifers still have beeches and maples
 /// by the roads; spec 4.6.2 Q5) and the region's share where the package
@@ -1967,27 +1967,26 @@ pub fn wet_ground_detail(
     }
     last.0 = wet;
     let (k, rough) = wet_look(wet);
+    let reflectance = crate::sheen::GROUND_DETAIL.at(1.0, wet).0;
     let c = Color::linear_rgb(k, k, k);
     if let Some(mut m) = solid.get_mut(&materials.solid) {
         m.base.base_color = c;
         m.base.perceptual_roughness = rough;
+        m.base.reflectance = reflectance;
     }
     if let Some(mut m) = blended.get_mut(&materials.patches) {
         m.base_color = c;
         m.perceptual_roughness = rough;
+        m.reflectance = reflectance;
     }
 }
 
-fn setup_materials(
+pub(crate) fn setup_materials(
     mut commands: Commands,
     mut solid: ResMut<Assets<crate::see_through::SeeThroughMaterial>>,
     mut blended: ResMut<Assets<StandardMaterial>>,
 ) {
-    let base = StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        ..default()
-    };
+    let base = crate::sheen::GROUND_DETAIL.material();
     commands.insert_resource(GroundDetailMaterials {
         solid: solid.add(crate::see_through::swaying(
             crate::see_through::see_through(base.clone()),
@@ -1995,7 +1994,6 @@ fn setup_materials(
         )),
         patches: blended.add(StandardMaterial {
             alpha_mode: AlphaMode::Blend,
-            reflectance: 0.2,
             ..base
         }),
     });
