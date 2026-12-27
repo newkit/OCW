@@ -138,6 +138,14 @@ pub fn in_room(world: &World) -> bool {
     world.get_resource::<Whereabouts>() == Some(&Whereabouts::Room)
 }
 
+/// Whether the room's list is what the rider sees.
+pub(crate) fn list_open(world: &World) -> bool {
+    in_room(world)
+        && world
+            .get_resource::<MenuState>()
+            .is_some_and(|m| m.menu.page() == Some(ocw_client::menu::model::Page::Room))
+}
+
 /// The view of the room: a placeholder route, nobody on it, nothing of it
 /// drawn.
 pub fn room_view() -> RideView {

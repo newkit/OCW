@@ -301,6 +301,8 @@ const RIDE_ONLY: &[&str] = &[
     "EndRide ",
     "Sub(WorldHome)",
     "Sub(PlacesNear)",
+    "Sub(PlacesFeatured)",
+    "Sub(PlacesRecent)",
     "Sub(PlaceInfo)",
     "Sub(Weather",
     "Sub(Routes)",
@@ -343,6 +345,8 @@ fn walk_in_the_room(via: Via) {
         Page::Room,
         Page::RoomMore,
         Page::Sub(ocw_client::menu::pages::Page::OpenRooms),
+        Page::Sub(ocw_client::menu::pages::Page::Worlds),
+        Page::Sub(ocw_client::menu::pages::Page::PlacesMore),
         Page::Planned,
     ] {
         if !w.reached.contains(&p) {
@@ -507,6 +511,9 @@ const ROOM_LINES: &[&str] = &[
     "world list",
     "world info",
     "world.pick 47.14 9.52",
+    "place.card \"Vaduz\" 47.14 9.52",
+    "place.with host",
+    "place.route none",
     // The riders and the workshop.
     "hearts.grant 500",
     "bikes.buy none",

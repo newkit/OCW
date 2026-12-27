@@ -120,14 +120,14 @@ pub struct RideCatalog(pub Catalog);
 /// `follow`: the server switched the world (join again on its link,
 /// check the package's hash).
 #[derive(Resource, Default)]
-struct Pending(Option<Load>);
+pub(crate) struct Pending(pub(crate) Option<Load>);
 
 /// A ride being loaded ([`Pending`]).
-struct Load {
+pub(crate) struct Load {
     done: Mutex<Receiver<Loaded>>,
     follow: Option<Follow>,
     /// What is loaded, for the start room's strip.
-    place: String,
+    pub(crate) place: String,
     progress: progress::Progress,
     /// What it gave, while the ride's cover comes up over the room.
     got: Mutex<Option<Loaded>>,
@@ -1143,10 +1143,14 @@ fn start_load(
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
     let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    let joins = follow
+        .as_ref()
+        .is_some_and(|f| matches!(f.then, Then::Join | Then::Follow));
+    let place = streamed::strip_label(world, &choice, joins).unwrap_or_else(|| shown.clone());
     world.resource_mut::<Pending>().0 = Some(Load {
         done: Mutex::new(rx),
         follow,
-        place: streamed::route_label(&choice).unwrap_or_else(|| shown.clone()),
+        place,
         progress,
         got: Mutex::default(),
         covered: 0,
@@ -4072,8 +4076,8 @@ pub(crate) mod tests {
 
     /// The world list of a test site on this computer (`…/worlds/`), read
     /// from it with the app's trusted keys.
-    fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
-        use ocw_worldstore::world_list::{Answer, ListCache, ListFetch, ListTrust};
+    pub(crate) fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
+        use ocw_worldstore::world_list::{ListCache, ListFetch, ListTrust};
         let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
         let url = format!("{site}/worlds/catalogue.json");
         ocw_ui::world_list::WorldListSource {
@@ -4086,28 +4090,37 @@ pub(crate) mod tests {
                     now_unix_s: opts.now_unix_s,
                     policy: ocw_world::manifest::UnsignedPolicy::Refuse,
                 };
-                let got = ListFetch::with(&url, trust, ListCache::default())
-                    .run(|u| get_local(u).map_or(Answer::Missing, Answer::Body));
+                let got = ListFetch::with(&url, trust, ListCache::default()).run(get_local);
                 *inbox.lock().unwrap() = Some(got);
             }),
         }
     }
 
     /// GET of a file of a test site (`http://127.0.0.1:…`).
-    fn get_local(url: &str) -> Option<Vec<u8>> {
+    fn get_local(url: &str) -> ocw_worldstore::world_list::Answer {
+        use ocw_worldstore::world_list::Answer;
         use std::io::{Read, Write};
-        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
-        let mut s = std::net::TcpStream::connect(host).ok()?;
-        write!(
-            s,
-            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        )
-        .ok()?;
-        let mut all = Vec::new();
-        s.read_to_end(&mut all).ok()?;
-        let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
-        all.starts_with(b"HTTP/1.1 200")
-            .then(|| all[end + 4..].to_vec())
+        let got = || -> std::io::Result<Vec<u8>> {
+            let at = url.strip_prefix("http://").and_then(|u| u.split_once('/'));
+            let (host, path) = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+            let mut s = std::net::TcpStream::connect(host)?;
+            write!(
+                s,
+                "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)?;
+            Ok(all)
+        };
+        let all = match got() {
+            Ok(all) => all,
+            Err(e) => return Answer::Failed(e.to_string()),
+        };
+        match all.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(end) if all.starts_with(b"HTTP/1.1 200") => Answer::Body(all[end + 4..].to_vec()),
+            Some(_) => Answer::Missing,
+            None => Answer::Failed("no answer".into()),
+        }
     }
 
     /// The menu's *Change the ride?* is open for a start alone in a shared
@@ -4353,8 +4366,9 @@ pub(crate) mod tests {
         assert_eq!(label(&spec, None).as_deref(), Some("12.5000 S, 8.2500 E"));
         let grid = "https://files.invalid/worlds/grid/v1/root.json#32N";
         let at = StartAt::Local([7000.0, 520.0]);
-        assert_eq!(label(grid, Some(at)).as_deref(), Some("the picked start"));
-        assert_eq!(label(grid, None).as_deref(), Some("the streamed world"));
+        // A map nobody listed.
+        assert_eq!(label(grid, Some(at)).as_deref(), Some("The map"));
+        assert_eq!(label(grid, None).as_deref(), Some("The map"));
         assert_eq!(label("/kiosk/bf.ocwpkg", None), None);
         let _ = std::fs::remove_dir_all(&rides);
     }

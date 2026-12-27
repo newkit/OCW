@@ -121,6 +121,9 @@ const ROAD: Color = Color::srgb(0.98, 0.98, 0.92);
 const PIN_BUILT: Color = Color::srgb(0.20, 0.85, 0.35);
 const PIN_NOT_BUILT: Color = Color::srgb(0.90, 0.25, 0.20);
 const PIN_EDGE: Color = Color::WHITE;
+/// The chosen route, in the navigation's magenta, and half its width (px).
+const ROUTE: Color = Color::srgb(1.0, 0.25, 0.85);
+const ROUTE_HALF_PX: f64 = 2.5;
 /// Where on the road the ride starts.
 const ROAD_DOT: Color = Color::srgb(1.0, 0.85, 0.2);
 /// The lift of the server's worlds' areas and of flat roads (km).
@@ -161,14 +164,17 @@ pub struct GlobeMarks {
     /// height m) polylines, the height NaN where not known (laid on the
     /// near view's relief). Drawn like `roads`, under the labels.
     pub far_roads: Vec<Vec<[f64; 3]>>,
+    /// The route chosen for the ride (spec 3.2.8 stage 6), a band wide
+    /// enough to see: (lat, lon, height m) points.
+    pub route: Vec<[f64; 3]>,
     /// The picked point (lat, lon).
     pub pick: Option<(f64, f64)>,
     /// Where on the road the ride starts (lat, lon), when known.
     pub snapped: Option<(f64, f64)>,
     /// Whether the picked point is in a built world (the pin's colour).
     pub built: bool,
-    /// Bumped whenever `areas`, `roads` or `far_roads` change (the meshes
-    /// are remade).
+    /// Bumped whenever `areas`, `roads`, `far_roads` or `route` change (the
+    /// meshes are remade).
     pub revision: u64,
     /// The name files of what the camera sees (spec 4.7.5 E4, 3.2.1 Q1):
     /// their places and roads are labelled by zoom, decluttered
@@ -295,7 +301,7 @@ struct Scene {
     pins: [Option<Entity>; 2],
     /// The start-point marks' meshes and what they were made for.
     marks: Vec<Entity>,
-    marks_for: Option<(u64, bool, u64)>,
+    marks_for: Option<(u64, bool, u64, i32)>,
     marks_bytes: usize,
     /// (selection revision, cached states, outlined parent) the dynamic
     /// layers were made for, and the zoom bucket.
@@ -551,7 +557,7 @@ fn viewport(r: [f32; 4]) -> Viewport {
     Viewport::new(f64::from(r[2]), f64::from(r[3]))
 }
 
-fn to_mesh(m: &MeshData, topology: PrimitiveTopology) -> Mesh {
+pub(crate) fn to_mesh(m: &MeshData, topology: PrimitiveTopology) -> Mesh {
     let mut out = Mesh::new(topology, RenderAssetUsages::RENDER_WORLD);
     out.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
     let normals = if m.normals.len() == m.positions.len() {
@@ -1931,6 +1937,7 @@ fn marks(
     view: Res<GlobeView>,
     marks: Res<GlobeMarks>,
     near: Option<Res<crate::globe_near::GlobeNear>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut scene: ResMut<Scene>,
     mut stats: ResMut<GlobeStats>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1950,9 +1957,15 @@ fn marks(
         .map_or(0, |n| n.revision);
     // The area page's marks are told apart by an odd relief key.
     let want = if start {
-        Some((marks.revision, on_relief, relief_rev))
+        // The route's band is as wide on the screen at every height.
+        let zoom = if marks.route.is_empty() {
+            0
+        } else {
+            zoom_bucket(&view.globe.camera)
+        };
+        Some((marks.revision, on_relief, relief_rev, zoom))
     } else if area {
-        Some((marks.revision, on_relief, u64::MAX))
+        Some((marks.revision, on_relief, u64::MAX, 0))
     } else {
         None
     };
@@ -2078,8 +2091,48 @@ fn marks(
         bytes += b;
         spawn(m, materials.add(flat(ROAD, AlphaMode::Opaque)), &mut scene);
     }
+    if marks.route.len() > 1 {
+        let colour = materials.add(flat(ROUTE, AlphaMode::Opaque));
+        if on_relief {
+            let sample = |lat: f64, lon: f64| near.as_ref().and_then(|n| n.height_at(lat, lon));
+            let (m, b) = line_mesh(road_positions(
+                std::iter::once(&marks.route),
+                on_relief,
+                &sample,
+            ));
+            bytes += b;
+            spawn(m, colour, &mut scene);
+        } else {
+            let vp = viewport(rect_of(&view, windows.iter().next()).0);
+            let km_px = view.globe.camera.km_per_px(vp);
+            let line: Vec<[f64; 2]> = marks.route.iter().map(|p| [p[0], p[1]]).collect();
+            // A point per pixel is enough.
+            let m = mesh::band(&thinned(&line, km_px), km_px * ROUTE_HALF_PX, LIFT_RIBBON);
+            bytes += m.bytes();
+            spawn(
+                to_mesh(&m, PrimitiveTopology::TriangleList),
+                colour,
+                &mut scene,
+            );
+        }
+    }
     stats.mesh_bytes = stats.mesh_bytes.saturating_sub(scene.marks_bytes) + bytes;
     scene.marks_bytes = bytes;
+}
+
+/// `line` with at least `km` between its points, its ends kept.
+fn thinned(line: &[[f64; 2]], km: f64) -> Vec<[f64; 2]> {
+    use ocw_client::globe::geo::distance_km;
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for (i, p) in line.iter().enumerate() {
+        let far = out
+            .last()
+            .is_none_or(|q| distance_km((q[0], q[1]), (p[0], p[1])) >= km);
+        if far || i + 1 == line.len() {
+            out.push(*p);
+        }
+    }
+    out
 }
 
 /// The start pin and the road point over the picture, where the camera

@@ -265,6 +265,22 @@ impl GlobeBlocksNative {
     }
 }
 
+/// The world files kept on this device, as a ride reads them (spec 3.2.8
+/// stage 6, *Offline*).
+pub fn on_device(
+    args: &crate::Args,
+) -> Result<ocw_worldstore::stream::on_device::OnDevice, String> {
+    use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR};
+    let opts = crate::worlds::load_options(args)?;
+    let root = opts.cache.root().to_path_buf();
+    Ok(ocw_worldstore::stream::on_device::OnDevice::new(
+        opts.trust.clone(),
+        opts.now_unix_s,
+        root.join(STREAM_DIR),
+        Some(Arc::new(RegionChunks::in_cache(&root))),
+    ))
+}
+
 impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksNative {
     fn request(
         &self,
@@ -287,6 +303,24 @@ impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksNative {
             });
         if let Err(e) = spawned {
             jobs.put(ask.key, Err(format!("cannot start: {e}")));
+        }
+    }
+
+    fn route(&self, ask: ocw_ui::globe_roads::RouteAsk, to: ocw_ui::globe_roads::RouteInbox) {
+        let put = |to: &ocw_ui::globe_roads::RouteInbox, got| {
+            if let Ok(mut g) = to.lock() {
+                *g = Some(got);
+            }
+        };
+        let src = self.0.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ocw-globe-route".into())
+            .spawn({
+                let to = to.clone();
+                move || put(&to, src.route(&ask.spec, &ask.name, &ask.block))
+            });
+        if let Err(e) = spawned {
+            put(&to, Err(format!("cannot start: {e}")));
         }
     }
 }

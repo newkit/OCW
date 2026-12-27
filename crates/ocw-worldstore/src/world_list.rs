@@ -36,6 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use ocw_world::aero::distance_km;
 use ocw_world::geo::{UtmFrame, UtmZone};
 use ocw_world::grid::earth::{
     EARTH_DIR, EARTH_ROOT_FILE, OpenedEarth, SuperRef, VERSIONS_DIR, object_path, open_earth,
@@ -88,8 +89,8 @@ pub struct ListedWorld {
     /// The area it covers (km²): a grid zone's graph blocks, a package's
     /// bounds.
     pub area_km2: Option<f64>,
-    /// Its routes (names; empty when none are listed).
-    pub routes: Vec<String>,
+    /// Its routes (empty when none are listed).
+    pub routes: Vec<ListedRoute>,
     /// Where it is built (the globe of World → Change world draws it and
     /// picks start points in it); `None` when the list does not say.
     pub area: Option<ListedArea>,
@@ -97,6 +98,69 @@ pub struct ListedWorld {
     /// per 64 km square and level its root lists; empty for a package or
     /// a root without them.
     pub names: Vec<ListedNames>,
+}
+
+/// A route of a listed world (spec 3.2.8 stage 6): what the signed map says
+/// of it; a package's catalogue only names its routes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ListedRoute {
+    pub name: String,
+    pub length_km: Option<f64>,
+    pub climb_m: Option<f64>,
+    /// Where it starts and ends: (latitude, longitude).
+    pub start: Option<(f64, f64)>,
+    pub end: Option<(f64, f64)>,
+    /// The graph block that holds it ("32N/544/5216/16").
+    pub start_block: String,
+}
+
+impl From<&ocw_world::grid::routes::ZoneRoute> for ListedRoute {
+    fn from(r: &ocw_world::grid::routes::ZoneRoute) -> Self {
+        Self {
+            name: r.name.clone(),
+            length_km: Some(r.length_km),
+            climb_m: Some(r.climb_m),
+            start: Some(r.start),
+            end: Some(r.end),
+            start_block: r.start_block.clone(),
+        }
+    }
+}
+
+/// A route found by its start ([`routes_near`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteNear {
+    pub route: ListedRoute,
+    /// The world to open for it, as `ride.switch --world` takes it.
+    pub spec: String,
+    pub km: f64,
+}
+
+/// The routes of `worlds` that start within `reach_km` of (lat, lon),
+/// nearest first; one that two worlds list, once.
+pub fn routes_near(worlds: &[ListedWorld], lat: f64, lon: f64, reach_km: f64) -> Vec<RouteNear> {
+    let mut out: Vec<RouteNear> = Vec::new();
+    for w in worlds {
+        for r in &w.routes {
+            let Some(start) = r.start else { continue };
+            let km = distance_km((lat, lon), start);
+            let twice = out.iter().any(|o| {
+                o.route.name == r.name && o.route.start.is_some_and(|s| distance_km(s, start) < 0.2)
+            });
+            if km <= reach_km && !twice {
+                out.push(RouteNear {
+                    spec: w.spec_at(start.0, start.1, None).0,
+                    route: r.clone(),
+                    km,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a.km.total_cmp(&b.km)
+            .then_with(|| a.route.name.cmp(&b.route.name))
+    });
+    out
 }
 
 /// A name file of a grid zone (spec 4.7.5 E4): where to fetch it and
@@ -909,6 +973,13 @@ impl ListFetch {
                     })
                 }));
         }
+        // Each region's routes, in the zone of the block they start in.
+        for r in earth.root.regions.iter().flat_map(|r| &r.routes) {
+            let zone = r.start_block.split('/').next().unwrap_or_default();
+            if let Some(w) = zones.get_mut(zone) {
+                w.routes.push(r.into());
+            }
+        }
         zones.into_values().collect()
     }
 
@@ -1056,7 +1127,14 @@ pub fn worlds_of_catalogue(catalogue_url: &str, c: &Catalogue) -> Vec<ListedWorl
             spec: resolve(catalogue_url, &w.manifest.path),
             bytes: w.download_bytes(),
             area_km2: w.region.bounds.map(bounds_km2),
-            routes: w.routes.iter().map(|r| r.name.clone()).collect(),
+            routes: w
+                .routes
+                .iter()
+                .map(|r| ListedRoute {
+                    name: r.name.clone(),
+                    ..ListedRoute::default()
+                })
+                .collect(),
             area: w.region.bounds.map(ListedArea::Bounds),
             names: Vec::new(),
         })
@@ -1141,7 +1219,7 @@ fn worlds_of(root_url: &str, root: &RootManifest) -> Vec<ListedWorld> {
                 spec: format!("{base}{ZONE_SEP}{}", z.zone),
                 bytes,
                 area_km2: (area > 0.0).then_some(area),
-                routes: z.routes.iter().map(|r| r.name.clone()).collect(),
+                routes: z.routes.iter().map(ListedRoute::from).collect(),
                 area: UtmZone::parse(&z.zone).map(|zone| ListedArea::Blocks {
                     frame: UtmFrame {
                         zone,
@@ -1262,7 +1340,21 @@ mod tests {
         );
         assert_eq!(bf.area_km2, Some(512.0));
         assert_eq!(bf.summary(), "512 km2, 2.0 GB");
-        assert_eq!(bf.routes, ["Kandel climb"]);
+        let kandel = &bf.routes[0];
+        assert_eq!((kandel.name.as_str(), bf.routes.len()), ("Kandel climb", 1));
+        assert_eq!(
+            (kandel.length_km, kandel.climb_m),
+            (Some(12.0), Some(800.0))
+        );
+        assert_eq!(kandel.start, Some((48.8, 8.3)));
+        // The list finds it by its start; the package's has none.
+        assert_eq!(andorra.routes[0].name, "Port d'Envalira");
+        let near = routes_near(&list.worlds, 48.7, 8.3, 25.0);
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].spec, bf.spec);
+        assert!((near[0].km - 11.1).abs() < 0.1, "{}", near[0].km);
+        assert!(routes_near(&list.worlds, 48.5, 8.3, 25.0).is_empty());
+        assert!(routes_near(&list.worlds, 42.5, 1.6, 25.0).is_empty());
         assert_eq!(bf.key(), "grid/v2#32N");
         assert_eq!(list.worlds[1].summary(), "256 km2, 30 MB");
     }
@@ -1697,7 +1789,16 @@ mod tests {
         let region = RegionSquares {
             name: "fictional".into(),
             title: "Fictional".into(),
-            routes: Vec::new(),
+            routes: vec![ocw_world::grid::routes::ZoneRoute {
+                name: "Fictional climb".into(),
+                slug: "fictional-climb".into(),
+                length_km: 13.2,
+                climb_m: 1000.0,
+                start_block: name.into(),
+                start: (42.5078, 1.5218),
+                end: (42.52, 1.6),
+                edges_sha256: None,
+            }],
             version: "v1".into(),
             root_sha256: sha256(b"r"),
             source: "Fictional".into(),
@@ -1748,6 +1849,12 @@ mod tests {
         let (lat, lon) = frame.unproject([370_000.0, -4_700_000.0]);
         let (i, _) = locate(&list.worlds, lat, lon).unwrap();
         assert_eq!(list.worlds[i].key(), "grid/ad#31N");
+        // The region's route opens the earth at its start.
+        let near = routes_near(&list.worlds, 42.5, 1.52, 25.0);
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].route.climb_m, Some(1000.0));
+        let named = crate::stream::grid::source_of(&near[0].spec).unwrap();
+        assert_eq!(named.start, Some((42.5078, 1.5218)));
         // Again with what was kept: no square manifest is asked for.
         let mut asked = 0;
         let mut again = ListFetch::with(SITE, strict(&trust), f.cache(NOW).unwrap());

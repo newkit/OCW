@@ -138,8 +138,14 @@ fn same_world(room: &RoomInfo, spec: &str) -> bool {
 
 /// The room to ride in at (lat, lon), where a ride alone opens `spec`.
 pub fn fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Option<FittingRoom> {
-    let info = rooms.info.as_ref()?;
-    info.open_rooms()
+    all_fitting(rooms, spec, lat, lon).into_iter().next()
+}
+
+/// Every room that fits there, the one of [`fitting`] first.
+pub fn all_fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Vec<FittingRoom> {
+    let open = rooms.info.as_ref().map(JoinInfo::open_rooms);
+    let mut out: Vec<FittingRoom> = open
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|r| {
             let own = rooms.riding.as_deref() == Some(r.id.as_str());
@@ -163,13 +169,15 @@ pub fn fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Option<Fitti
                 id: r.id,
             })
         })
-        .min_by(|a, b| {
-            b.riders
-                .unwrap_or(0)
-                .cmp(&a.riders.unwrap_or(0))
-                .then(a.distance_km.total_cmp(&b.distance_km))
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.riders
+            .unwrap_or(0)
+            .cmp(&a.riders.unwrap_or(0))
+            .then(a.distance_km.total_cmp(&b.distance_km))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
 }
 
 /// `room.join ID LAT LON`.

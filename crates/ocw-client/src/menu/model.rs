@@ -817,10 +817,6 @@ const LEAVE_SHARED_TEXT: &[&str] = &[
 ];
 /// *Ride there?* in the start room: no ride ends for it.
 const FROM_ROOM_TEXT: &[&str] = &["The ride starts as soon as its roads are loaded."];
-/// *Where to ride* in the start room: there is no ride to save.
-const WHERE_ROOM_TEXT: &[&str] = &[
-    "A ride starts at a place: search one, take a featured or recent place, or pick a point on the globe.",
-];
 /// The trust dialog (spec §4.7 *User keys*). Cancel is focused: trusting
 /// a key needs a deliberate choice; Back, Esc and B cancel too. The
 /// commands close the menu themselves (leaving the dialog otherwise
@@ -1419,7 +1415,8 @@ impl Menu {
         let shared = matches!(self.ride, RideMode::Joined | RideMode::Reconnecting);
         match self.page() {
             Some(Page::ConfirmSwitch) if self.room_list.is_some() => FROM_ROOM_TEXT,
-            Some(Page::Sub(sub::Page::Worlds)) if self.room_list.is_some() => WHERE_ROOM_TEXT,
+            // Its list says it (`menu::where_to_ride`).
+            Some(Page::Sub(sub::Page::Worlds)) if self.room_list.is_some() => &[],
             Some(Page::ConfirmSwitch) if shared && self.pending().is_some_and(starts_alone) => {
                 LEAVE_SHARED_TEXT
             }
@@ -2339,6 +2336,15 @@ impl Menu {
             let opened = !self.is_open();
             self.clear();
             self.push(self.base());
+            // The place's card stands under its list, also from a point
+            // pressed on the globe: *Back* leads there.
+            if super::where_to_ride::is_page(p) {
+                let above = std::iter::successors(p.parent(), |q| q.parent());
+                let above: Vec<_> = above.collect();
+                for q in above.into_iter().rev() {
+                    self.push(Page::Sub(q));
+                }
+            }
             self.push(Page::Sub(p));
             return if opened { Effect::Opened } else { Effect::None };
         }

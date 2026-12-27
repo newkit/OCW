@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use crate::menu::*;
 
 /// The space between two panels (vh).
-const GAP_VH: f32 = 2.0;
+pub(crate) const GAP_VH: f32 = 2.0;
 
 /// The companion's panel (tests).
 #[derive(Component)]

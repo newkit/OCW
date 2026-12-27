@@ -25,13 +25,23 @@ pub enum RowIcon {
     Link,
     /// *Host a ride*: a house with a flag.
     Host,
+    /// *Search*: a magnifying glass.
+    Search,
+    /// A place: a pin.
+    Pin,
+    /// A route: a winding line between two points.
+    Route,
+    /// *With*: two people.
+    People,
+    /// *Download for offline*: an arrow into a tray.
+    Download,
     /// *More*: three dots.
     #[default]
     More,
 }
 
 impl RowIcon {
-    pub const ALL: [RowIcon; 9] = [
+    pub const ALL: [RowIcon; 14] = [
         RowIcon::Again,
         RowIcon::Globe,
         RowIcon::Door,
@@ -40,6 +50,11 @@ impl RowIcon {
         RowIcon::Trainer,
         RowIcon::Link,
         RowIcon::Host,
+        RowIcon::Search,
+        RowIcon::Pin,
+        RowIcon::Route,
+        RowIcon::People,
+        RowIcon::Download,
         RowIcon::More,
     ];
 }
@@ -151,6 +166,50 @@ pub fn drawing(icon: RowIcon) -> Drawing {
             ink.push(cap([5.4, 11.0], [12.6, 11.0], 1.2));
             ink.push(cap([9.0, 4.6], [9.0, 1.4], 0.55));
             ink.push(tri([9.0, 0.9], [13.6, 2.2], [9.0, 3.5]));
+        }
+        RowIcon::Search => {
+            ink.push(ring([7.4, 7.4], 4.0, 5.8));
+            ink.push(cap([11.8, 11.8], [15.8, 15.8], 1.3));
+        }
+        RowIcon::Pin => {
+            ink.push(disc([9.0, 6.8], 5.4));
+            ink.push(tri([4.1, 9.0], [13.9, 9.0], [9.0, 17.0]));
+            holes.push(disc([9.0, 6.8], 2.1));
+        }
+        RowIcon::Route => {
+            ink.push(disc([3.8, 14.6], 2.2));
+            ink.push(disc([14.2, 3.4], 2.2));
+            ink.extend(line(
+                &[
+                    [3.8, 14.6],
+                    [9.6, 14.6],
+                    [12.0, 12.6],
+                    [10.4, 10.2],
+                    [7.4, 8.4],
+                    [6.4, 5.8],
+                    [8.6, 3.4],
+                    [14.2, 3.4],
+                ],
+                0.8,
+            ));
+        }
+        RowIcon::People => {
+            for (x, y, k) in [(6.2, 5.6, 1.0), (13.0, 6.8, 0.8)] {
+                ink.push(disc([x, y], 2.7 * k));
+                ink.push(cap(
+                    [x - 2.2 * k, y + 6.6 * k],
+                    [x + 2.2 * k, y + 6.6 * k],
+                    2.5 * k,
+                ));
+            }
+        }
+        RowIcon::Download => {
+            ink.push(cap([9.0, 2.2], [9.0, 8.6], 1.1));
+            ink.push(tri([4.6, 7.4], [13.4, 7.4], [9.0, 12.4]));
+            ink.extend(line(
+                &[[2.4, 11.4], [2.4, 15.6], [15.6, 15.6], [15.6, 11.4]],
+                0.9,
+            ));
         }
         RowIcon::More => {
             for x in [3.4, 9.0, 14.6] {
