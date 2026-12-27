@@ -970,7 +970,7 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
                 c.along_m -= gone;
             }
         }
-        end_row(s, first, back);
+        end_row(s, first, back, |q| tile(q) == key);
     };
     if a != key {
         cut(true);
@@ -998,8 +998,10 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
 /// Strip `s` ends at a tile's edge a few centimetres after its last bend
 /// or station: that point moves a little back along the line the road goes
 /// on (`back`: into the tile), so that the end row points where the road
-/// goes there. `first`: its first point ends there, else its last.
-fn end_row(s: &mut RoadStrip, first: bool, back: Vec3) {
+/// goes there. `first`: its first point ends there, else its last. Not
+/// where the point before the bend is no longer in the tile (`inside`): a
+/// road that only touches the tile has no room for it.
+fn end_row(s: &mut RoadStrip, first: bool, back: Vec3, inside: impl Fn([f32; 3]) -> bool) {
     let n = s.points.len();
     if n < 3 {
         return;
@@ -1012,8 +1014,9 @@ fn end_row(s: &mut RoadStrip, first: bool, back: Vec3) {
     }
     let to = q + back * END_M;
     let into = i - h;
+    let room = inside(h.into()) && into.length() > 2.0 * END_M;
     // (Never at a sharp bend: there it would leave the road.)
-    if into.length() > 2.0 * END_M && into.normalize().dot(-back) > 0.8 {
+    if room && into.normalize().dot(-back) > 0.8 {
         s.points[at(1)] = to.into();
     } else if short < 0.01 {
         s.points.remove(at(1));
@@ -1023,7 +1026,8 @@ fn end_row(s: &mut RoadStrip, first: bool, back: Vec3) {
 /// The same for strip `s` of edge `e` where the edge itself ends on a
 /// tile's edge: a grid block's line cut the road there, not its strip,
 /// which goes on past it and is cut by [`in_tile`].
-pub(crate) fn whole_ends(s: &mut RoadStrip, e: &ocw_world::graph::Edge, size: f64) {
+pub(crate) fn whole_ends(s: &mut RoadStrip, e: &ocw_world::graph::Edge, key: TileKey, size: f64) {
+    let inside = |q: [f32; 3]| TileKey::containing([f64::from(q[0]), f64::from(q[2])], size) == key;
     let on_edge = |q: [f64; 2]| {
         q.iter()
             .any(|&v| (v - (v / size).round() * size).abs() < EDGE_M)
@@ -1047,7 +1051,7 @@ pub(crate) fn whole_ends(s: &mut RoadStrip, e: &ocw_world::graph::Edge, size: f6
             let off = DVec2::new(f64::from(q[0]), f64::from(q[2])) - DVec2::from(v);
             if off.length() < EDGE_M {
                 let d = d.normalize_or_zero().as_vec2();
-                end_row(s, first, Vec3::new(d.x, 0.0, d.y));
+                end_row(s, first, Vec3::new(d.x, 0.0, d.y), inside);
             }
         }
     }

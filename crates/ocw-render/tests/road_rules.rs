@@ -1218,6 +1218,36 @@ fn a_bend_just_before_a_tiles_edge_is_drawn() {
     }
 }
 
+/// A road bends a few millimetres past a tile's edge and comes back: the
+/// next tile has 16 cm of it, no room for a straight end (0.4 m² of the
+/// road on itself, Black Forest north at (13001, 12954)).
+#[test]
+fn a_road_that_touches_the_next_tile_lies_on_nothing() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    for past in [0.003, 0.0079, 0.02, 0.05] {
+        let v = [
+            [12997.304, 12924.872],
+            [13000.0 + past, 12953.7156],
+            [12997.861, 12972.556],
+        ];
+        let make = || {
+            let road = Road {
+                from: 0,
+                to: 2,
+                points: v.to_vec(),
+                class: RoadClass::Residential,
+                width_m: 5.0,
+                height: Box::new(|_| 10.0),
+            };
+            graph(&v, vec![road])
+        };
+        one_surface(
+            &four_tiles_at([12, 12], &make(), make()),
+            &format!("{past}"),
+        );
+    }
+}
+
 /// A road that ends where it began, beside a tile's edge: which of its two
 /// ends a strip there is was read off its first point, which is both (Black
 /// Forest north, way 758706743 at (998, 608): 1 m² of it on itself).
