@@ -51,31 +51,38 @@ fn side(face: f32, t: vec3<f32>, band: f32, weight: f32) -> vec3<f32> {
 // beyond it, `sky_light` of the caller).
 fn at(p: vec3<f32>, surface: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let most = globals.scene[SHARE].w;
-    if most <= 0.0 {
+    if most <= 0.0 || globals.scene[SIZE].w < 1.0 {
         return vec4<f32>(0.0);
     }
     let f = globals.scene[FRAME];
     let q = vec3<f32>(f.x * p.x + f.y * p.z + f.z, p.y, -f.y * p.x + f.x * p.z + f.w);
     let off = turned(surface) * globals.scene[FLOOR].w;
+    let size = globals.scene[SIZE].xyz;
+    let levels = u32(globals.scene[SIZE].w);
+    // How far a level reaches around the rider (cells; `GridSpec::reach`).
+    let middle = globals.scene[MIDDLE];
+    let low = vec3<f32>(size.x * 0.5, middle.w + 0.5, size.z * 0.5) - 1.0;
+    let high = size - 3.0 - low;
+    // All levels share their centre and lift in cells. Outside the last,
+    // the finer levels also have zero weight. Distant scenery can stop here.
+    let delta = q - middle.xyz;
+    let outer = delta * globals.scene[FIRST + levels - 1u].w + off;
+    if any(outer <= -low) || any(outer >= high) {
+        return vec4<f32>(0.0);
+    }
     let d = turned(n);
     var k = d * d;
     k = max(k - LEAST, vec3<f32>(0.0));
     k = k / max(k.x + k.y + k.z, 1e-6);
     // The band of each axis' direction: + first, then −.
     let face = vec3<f32>(0.0, 2.0, 4.0) + select(vec3<f32>(0.0), vec3<f32>(1.0), d < vec3<f32>(0.0));
-    let size = globals.scene[SIZE].xyz;
-    let levels = u32(globals.scene[SIZE].w);
     let rows = size.y + 2.0;
     let height = rows * 6.0 * globals.scene[SIZE].w;
-    // How far a level reaches around the rider (cells; `GridSpec::reach`).
-    let middle = globals.scene[MIDDLE];
-    let low = vec3<f32>(size.x * 0.5, middle.w + 0.5, size.z * 0.5) - 1.0;
-    let high = size - 3.0 - low;
     var rgb = vec3<f32>(0.0);
     var left = 1.0;
     for (var i = 0u; i < levels; i = i + 1u) {
         let first = globals.scene[FIRST + i];
-        let c = (q - middle.xyz) * first.w + off;
+        let c = delta * first.w + off;
         let edge = min(c + low, high - c) / FADE;
         let w = left * clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
         if w <= 0.0 {

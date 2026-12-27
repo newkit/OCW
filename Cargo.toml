@@ -117,6 +117,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 # orders the console's pass after the UI's (above the HUD), `picking` keeps
 # the pointer over the console from reaching the UI under it.
 bevy_egui = "=0.43.1"
+bytemuck = "1"
 # Ragdoll falls (spec §14 Phase 12C, Q5; chosen by the K2 spike): Avian, the
 # ECS-native physics engine for this Bevy version (MIT OR Apache-2.0; its
 # collision shapes come from parry3d, Apache-2.0). Only in ocw-render, for

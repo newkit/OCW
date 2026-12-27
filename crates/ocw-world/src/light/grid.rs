@@ -180,15 +180,17 @@ pub enum Care {
     All,
 }
 
-const MOVING: u8 = 1;
+/// One bit per direction still approaching its target. A new measurement
+/// or strength wakes all six. A slow face need not keep the other five busy.
+const MOVING: u16 = 0b11_1111;
 /// Deep inside something solid.
-const CLOSED: u8 = 2;
+const CLOSED: u16 = 1 << 6;
 /// The last round changed its light: once more.
-const AGAIN: u8 = 4;
+const AGAIN: u16 = 1 << 7;
 /// The land there changed since.
-const GROUND: u8 = 8;
+const GROUND: u16 = 1 << 8;
 /// It has the coarser level's light.
-const COPIED: u8 = 16;
+const COPIED: u16 = 1 << 9;
 /// Changes that ask for another round, as a share of the probe's light:
 /// after the first round with all rays (the few of the round before were
 /// noisier), and from then on.
@@ -211,7 +213,7 @@ pub(crate) struct Level {
     rounds: Vec<u8>,
     /// Under which light.
     epoch: Vec<u16>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
     /// Per probe column: the lowest thing at its place (a tunnel's floor),
     /// the ground, the highest thing.
     columns: Vec<[f32; 3]>,
@@ -532,7 +534,7 @@ impl LightGrid {
         let probes: usize = self
             .levels
             .iter()
-            .map(|l| l.light.len() * (48 + 4) + l.columns.len() * 12)
+            .map(|l| l.light.len() * (48 + 5) + l.columns.len() * 12)
             .sum();
         probes
             + self.texels.len() * 4
@@ -624,7 +626,7 @@ impl LightGrid {
         l.light[s] = six.map(|d| d.map(pack));
         l.rounds[s] = 0;
         l.epoch[s] = self.epoch;
-        l.flags[s] = 0;
+        l.flags[s] = MOVING;
         if let Some(strength) = self.strength {
             self.show(i, s, 1.0, 1.0, &strength);
         }
@@ -843,7 +845,7 @@ impl LightGrid {
                         let v = (i as u32) << SLOT_BITS | s as u32;
                         let h = l.phase.y + probe.y as f32 * l.cell;
                         let near = h > lo - NEAR_CELLS * l.cell && h < hi + NEAR_CELLS * l.cell;
-                        let has = |f: u8| l.flags[s] & f != 0;
+                        let has = |f: u16| l.flags[s] & f != 0;
                         let far = away.max((y - mid.y).abs());
                         let ring = (far as usize).min(RINGS - 1);
                         let age = self.epoch.wrapping_sub(l.epoch[s]);
@@ -1155,37 +1157,53 @@ impl LightGrid {
         let s32 = s as u32;
         let cell = [s32 % n[0], s32 / n[0] % n[1], s32 / (n[0] * n[1])];
         let mut left = 0.0f32;
+        let mut pending = 0;
+        let mut changed = 0u8;
+        let moving = l.flags[s] & MOVING;
         for (f, parts) in l.light[s].iter().enumerate() {
+            if moving & (1 << f) == 0 {
+                continue;
+            }
             let [sky, key] = parts.map(unpack);
             let want: [f32; 3] = std::array::from_fn(|j| {
                 sky[j] * strength[0][j] + key[j] * strength[1][j] + strength[2][j]
             });
-            let goal = pack(want);
             let at = self.layout.texel(i as u32, f as u32, cell);
             let old = self.texels[at];
-            if old == goal {
-                continue;
-            }
-            let mut new = goal;
+            let mut next = want;
             if share < 1.0 {
-                let old = unpack(old);
+                let shown = unpack(old);
                 let top = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
-                let way: [f32; 3] = std::array::from_fn(|j| want[j] - old[j]);
-                let far = top(way.map(f32::abs)) / top(old).max(top(want)).max(1e-9);
+                let way: [f32; 3] = std::array::from_fn(|j| want[j] - shown[j]);
+                let far = top(way.map(f32::abs)) / top(shown).max(top(want)).max(1e-9);
                 if far < UNSEEN {
                     continue;
                 }
                 // The last bit nobody sees at once.
                 let k = share.min(most / far);
                 if far > STEP && far * (1.0 - k) > UNSEEN {
-                    new = pack(std::array::from_fn(|j| old[j] + way[j] * k));
+                    // Above STEP the target can't round to the old RGB9E5
+                    // value, except at the ends of the exponent range.
+                    // Normally we only need to pack the displayed step.
+                    if (old >> 27 == 0 || old >> 27 == 31) && old == pack(want) {
+                        continue;
+                    }
+                    next = std::array::from_fn(|j| shown[j] + way[j] * k);
                     left = left.max(far * (1.0 - k));
+                    pending |= 1 << f;
                 }
             }
-            self.layout
-                .put(&mut self.texels, i as u32, f as u32, cell, new);
-            self.dirty.add(i, cell);
+            let new = pack(next);
+            if new != old {
+                self.layout
+                    .put(&mut self.texels, i as u32, f as u32, cell, new);
+                changed |= 1 << f;
+            }
         }
+        if changed != 0 {
+            self.dirty.add(&self.layout, i, cell, changed);
+        }
+        self.levels[i].flags[s] = (l.flags[s] & !MOVING) | pending;
         left
     }
 
@@ -1261,11 +1279,7 @@ impl LightGrid {
                             continue;
                         }
                         left = left.saturating_sub(1);
-                        let go = self.show(i, s, share, most, &strength);
-                        far = far.max(go);
-                        if go == 0.0 {
-                            self.levels[i].flags[s] &= !MOVING;
-                        }
+                        far = far.max(self.show(i, s, share, most, &strength));
                     }
                 }
             }
@@ -1519,4 +1533,52 @@ fn reach(map: &LightMap, x: f32, z: f32) -> [f32; 3] {
         hi = hi.max(c.middle(i, k) + w.hi);
     }
     [lo, ground, hi]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> LightGrid {
+        let mut g = LightGrid::new(GridSpec {
+            cells: &[2.0],
+            probes: [8; 3],
+            ..GridSpec::BROWSER
+        });
+        g.take_patches();
+        g
+    }
+
+    #[test]
+    fn settled_directions_sleep_until_the_light_changes() {
+        let mut g = small();
+        let light = [[1.0; 3], [1.0; 3], [0.0; 3]];
+        g.levels[0].flags[0] = MOVING | AGAIN;
+        g.levels[0].light[0][4][1] = pack([100.0; 3]);
+        assert!(g.show(0, 0, 0.1, 1.0, &light) > 0.0);
+        assert_eq!(g.levels[0].flags[0], AGAIN | (1 << 4));
+        assert_eq!(g.show(0, 0, 1.0, 1.0, &light), 0.0);
+        assert_eq!(g.levels[0].flags[0], AGAIN);
+        let at = g.layout.texel(0, 4, [0; 3]);
+        assert_eq!(unpack(g.texels[at]), [100.0; 3]);
+        g.forget_key();
+        assert_eq!(g.levels[0].flags[0], MOVING | AGAIN);
+        g.show(0, 0, 1.0, 1.0, &light);
+        assert_eq!(g.texels[at], 0);
+    }
+
+    #[test]
+    fn rounded_black_and_saturated_white_do_not_keep_a_pane_awake() {
+        let mut g = small();
+        for value in [1e-8, 1e6] {
+            let light = [[0.0; 3], [0.0; 3], [value; 3]];
+            g.levels[0].flags[0] = MOVING;
+            g.show(0, 0, 1.0, 1.0, &light);
+            g.take_patches();
+            g.levels[0].flags[0] = MOVING;
+            assert_eq!(g.show(0, 0, 0.1, 1.0, &light), 0.0);
+            assert_eq!(g.levels[0].flags[0], 0);
+            assert!(g.take_patches().is_empty());
+        }
+    }
 }

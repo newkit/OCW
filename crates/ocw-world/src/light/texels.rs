@@ -123,10 +123,14 @@ pub(crate) struct Dirty {
     boxes: Vec<Span>,
 }
 
-/// From the first to behind the last along x, and along z.
-type Span = [[u32; 2]; 2];
+/// Half-open ranges along x and z, then the affected rows in this level.
+type Span = [[u32; 2]; 3];
 
-const CLEAN: Span = [[u32::MAX, 0]; 2];
+const CLEAN: Span = [[u32::MAX, 0]; 3];
+
+fn include(a: &mut [u32; 2], b: [u32; 2]) {
+    *a = [a[0].min(b[0]), a[1].max(b[1])];
+}
 
 impl Dirty {
     /// Everything: the texture on the card may hold anything.
@@ -137,19 +141,26 @@ impl Dirty {
         let span = |a: usize, i: u32| [i * side[a], ((i + 1) * side[a]).min(n[a])];
         let boxes = (0..l.levels)
             .flat_map(|_| (0..panes[1]).flat_map(move |z| (0..panes[0]).map(move |x| (x, z))))
-            .map(|(x, z)| [span(0, x), span(1, z)])
+            .map(|(x, z)| [span(0, x), span(1, z), [0, 6 * l.band()]])
             .collect();
         Self { side, panes, boxes }
     }
 
     #[inline(always)]
-    pub fn add(&mut self, level: usize, cell: [u32; 3]) {
+    pub fn add(&mut self, l: &Layout, level: usize, cell: [u32; 3], faces: u8) {
+        debug_assert!((1..64).contains(&faces));
         let (x, z) = (cell[0] / self.side[0], cell[2] / self.side[1]);
         let at = (level as u32 * self.panes[1] + z) * self.panes[0] + x;
         let b = &mut self.boxes[at as usize];
-        for (s, v) in b.iter_mut().zip([cell[0], cell[2]]) {
-            *s = [s[0].min(v), s[1].max(v + 1)];
-        }
+        include(&mut b[0], [cell[0], cell[0] + 1]);
+        include(&mut b[1], [cell[2], cell[2] + 1]);
+        // Layout::put repeats the top row below and the bottom row above.
+        let y = cell[1] + 1;
+        let first = if y == l.probes[1] { 0 } else { y };
+        let end = if y == 1 { l.band() } else { y + 1 };
+        let lo = faces.trailing_zeros() * l.band() + first;
+        let hi = (7 - faces.leading_zeros()) * l.band() + end;
+        include(&mut b[2], [lo, hi]);
     }
 
     pub fn is_clean(&self) -> bool {
@@ -157,8 +168,8 @@ impl Dirty {
     }
 
     /// The boxes, some `most` texels at most, and nothing of them is dirty
-    /// any more. A box is a level's whole height; panes beside each other
-    /// that changed over their full side are one.
+    /// any more. Join adjacent panes as before, covering their combined
+    /// row range so trimming a patch never adds another texture write.
     pub fn take(&mut self, l: &Layout, texels: &[u32], most: usize) -> Vec<Patch> {
         let [w, h, _] = l.size();
         let rows = 6 * l.band();
@@ -176,7 +187,10 @@ impl Dirty {
                         continue;
                     }
                     match found[first..].last_mut() {
-                        Some(p) if p[0] == b[0] && p[1][1] == b[1][0] => p[1][1] = b[1][1],
+                        Some(p) if p[0] == b[0] && p[1][1] == b[1][0] => {
+                            p[1][1] = b[1][1];
+                            include(&mut p[2], b[2]);
+                        }
                         _ => found.push(b),
                     }
                 }
@@ -186,26 +200,31 @@ impl Dirty {
                 let beside = |p: &&mut Span| p[1] == b[1] && p[0][1] == b[0][0];
                 match wide.iter_mut().find(beside) {
                     // (A little at a time: small ones.)
-                    Some(p) if most == usize::MAX => p[0][1] = b[0][1],
+                    Some(p) if most == usize::MAX => {
+                        p[0][1] = b[0][1];
+                        include(&mut p[2], b[2]);
+                    }
                     _ => wide.push(b),
                 }
             }
-            for [[x0, x1], [z0, z1]] in wide {
-                let row = level as u32 * rows;
-                let size = [x1 - x0, rows, z1 - z0];
+            for [[x0, x1], [z0, z1], [y0, y1]] in wide {
+                let row = level as u32 * rows + y0;
+                let size = [x1 - x0, y1 - y0, z1 - z0];
                 let n = size.iter().product::<u32>() as usize;
                 if sent > 0 && sent + n > most {
                     // Next time.
-                    for z in (z0..z1).step_by(self.side[1] as usize) {
-                        let at = z / self.side[1] * nx + x0 / self.side[0];
-                        boxes[at as usize] = [[x0, x1], [z, (z + self.side[1]).min(z1)]];
+                    for pane in z0 / self.side[1]..z1.div_ceil(self.side[1]) {
+                        let at = pane * nx + x0 / self.side[0];
+                        let z = pane * self.side[1];
+                        boxes[at as usize] =
+                            [[x0, x1], [z.max(z0), (z + self.side[1]).min(z1)], [y0, y1]];
                     }
                     continue;
                 }
                 sent += n;
                 let mut cut = Vec::with_capacity(n);
                 for z in z0..z1 {
-                    for y in row..row + rows {
+                    for y in row..row + size[1] {
                         let line = ((z * h + y) * w) as usize;
                         cut.extend_from_slice(&texels[line + x0 as usize..line + x1 as usize]);
                     }
@@ -241,6 +260,53 @@ mod tests {
         }
         assert_eq!(pack([f32::NAN, -1.0, 0.0]) & 0x7ff_ffff, 0);
         assert_eq!(unpack(pack([1.0, 0.5, 0.0])), [1.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_single_direction_only_uploads_its_rows_including_the_seam() {
+        let l = Layout {
+            probes: [8, 8, 8],
+            levels: 2,
+        };
+        let mut texels = vec![0; l.texels()];
+        let mut dirty = Dirty::all(&l, [4, 4]);
+        dirty.take(&l, &texels, usize::MAX);
+        for (y, start, rows) in [(3, 4, 1), (0, 1, 9), (7, 0, 9)] {
+            let cell = [4, y, 5];
+            l.put(&mut texels, 1, 2, cell, y + 1);
+            dirty.add(&l, 1, cell, 1 << 2);
+            let patches = dirty.take(&l, &texels, usize::MAX);
+            assert_eq!(patches.len(), 1);
+            assert_eq!(patches[0].at, [4, 8 * l.band() + start, 5]);
+            assert_eq!(patches[0].size, [1, rows, 1]);
+            assert_eq!(patches[0].texels[0], y + 1);
+            assert_eq!(patches[0].texels.last(), Some(&(y + 1)));
+        }
+    }
+
+    #[test]
+    fn a_deferred_patch_remembers_the_rows_across_a_partial_pane() {
+        let l = Layout {
+            probes: [8, 8, 8],
+            levels: 1,
+        };
+        let mut texels = vec![0; l.texels()];
+        let mut dirty = Dirty::all(&l, [4, 4]);
+        dirty.take(&l, &texels, usize::MAX);
+        // A first write exhausts the budget. The other two cells are
+        // adjacent in z, on opposite sides of a pane boundary.
+        for (n, cell) in [[0, 2, 0], [5, 2, 3], [5, 4, 4]].into_iter().enumerate() {
+            l.put(&mut texels, 0, n as u32, cell, 7);
+            dirty.add(&l, 0, cell, 1 << n);
+        }
+        assert_eq!(dirty.take(&l, &texels, 1)[0].texels, [7]);
+        assert!(!dirty.is_clean());
+        let patches = dirty.take(&l, &texels, usize::MAX);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].at, [5, 13, 3]);
+        assert_eq!(patches[0].size, [1, 13, 2]);
+        assert_eq!(patches[0].texels.iter().filter(|v| **v == 7).count(), 2);
+        assert!(dirty.is_clean());
     }
 
     #[test]

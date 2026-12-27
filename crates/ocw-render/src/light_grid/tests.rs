@@ -68,27 +68,32 @@ impl Card {
 /// `light_grid.wesl`'s `at`, line by line.
 fn read(g: &LightGridUniform, card: &Card, p: Vec3, surface: Vec3, n: Vec3) -> Vec4 {
     let most = g.share.w;
-    if most <= 0.0 {
+    if most <= 0.0 || g.size.w < 1.0 {
         return Vec4::ZERO;
     }
     let f = g.frame;
     let turned = |d: Vec3| Vec3::new(f.x * d.x + f.y * d.z, d.y, -f.y * d.x + f.x * d.z);
     let q = turned(p) + Vec3::new(f.z, 0.0, f.w);
     let off = turned(surface) * g.floor.w;
+    let size = g.size.xyz();
+    let low = Vec3::new(size.x * 0.5, g.middle.w + 0.5, size.z * 0.5) - 1.0;
+    let high = size - 3.0 - low;
+    let delta = q - g.middle.xyz();
+    let outer = delta * g.first[g.size.w as usize - 1].w + off;
+    if outer.cmple(-low).any() || outer.cmpge(high).any() {
+        return Vec4::ZERO;
+    }
     let d = turned(n);
     let k = d * d;
     let k = (k - LEAST).max(Vec3::ZERO);
     let k = k / k.element_sum().max(1e-6);
     let face = Vec3::new(0.0, 2.0, 4.0) + Vec3::select(d.cmplt(Vec3::ZERO), Vec3::ONE, Vec3::ZERO);
-    let size = g.size.xyz();
     let rows = size.y + 2.0;
     let height = rows * 6.0 * g.size.w;
-    let low = Vec3::new(size.x * 0.5, g.middle.w + 0.5, size.z * 0.5) - 1.0;
-    let high = size - 3.0 - low;
     let (mut rgb, mut left) = (Vec3::ZERO, 1.0f32);
     for i in 0..g.size.w as usize {
         let first = g.first[i];
-        let c = (q - g.middle.xyz()) * first.w + off;
+        let c = delta * first.w + off;
         let edge = (c + low).min(high - c) / Vec3::from(FADE);
         let w = left * edge.min_element().clamp(0.0, 1.0);
         if w <= 0.0 {
@@ -962,6 +967,8 @@ fn the_shader_follows_the_twin() {
         "let u = (q - first.xyz) * first.w + off;",
         "let edge = min(c + low, high - c) / FADE;",
         "let high = size - 3.0 - low;",
+        "let outer = delta * globals.scene[FIRST + levels - 1u].w + off;",
+        "if any(outer <= -low) || any(outer >= high) {",
         "(wrap.w + 1.0 + row + 0.5) / height",
         "max(rgb / max(there, 1e-6), globals.scene[FLOOR].rgb) * globals.scene[SHARE].rgb",
     ] {

@@ -136,20 +136,26 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     if has_sky_light || globals.scene[0].w < 0.5 || lights.ambient_color.a > 0.0 {
         return vec3<f32>(1.0);
     }
+    // At full grid weight the road and mountain terms would be mixed
+    // out entirely. Lamps can still reduce that weight inside a tunnel.
+    var local = vec4<f32>(0.0);
+@if(APP_VIEW_TEXTURE) {
+    if globals.scene[0].w > 1.5 {
+        let grid = light_grid::at(p, vec3<f32>(0.0), n);
+        if grid.a > 0.0 {
+            local = vec4<f32>(grid.rgb, grid.a * (1.0 - in_lamp_light(p)));
+            if local.a >= 1.0 {
+                return local.rgb;
+            }
+        }
+    }
+}
     // What is under a rider or a car is the road, not the land's mean.
     let road = road_share(p, n);
     let below = mix(globals.scene[1].rgb, globals.scene[ROAD].rgb, road)
         + mix(globals.scene[2].rgb, globals.scene[ROAD + 1u].rgb, road) * sun_past_mountains(p);
-    var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
-@if(APP_VIEW_TEXTURE) {
-    // At the point itself: small things stand in the light, no wall of
-    // theirs is in the way of it.
-    if globals.scene[0].w > 1.5 {
-        let grid = light_grid::at(p, vec3<f32>(0.0), n);
-        light = mix(light, grid.rgb, grid.a * (1.0 - in_lamp_light(p)));
-    }
-}
-    return light;
+    let light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
+    return mix(light, local.rgb, local.a);
 }
 
 // What a surface of the colour `diffuse_color` sends back of the ambient

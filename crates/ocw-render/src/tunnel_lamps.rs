@@ -245,7 +245,7 @@ mod tests {
             format!("1.0 - {}abs(s - t * len))", two(END_M)),
             "let s = dot(p.xz - a.xz, along) / len;".into(),
             "let t = clamp(s / len, 0.0, 1.0);".into(),
-            "light = mix(light, grid.rgb, grid.a * (1.0 - in_lamp_light(p)));".into(),
+            "local = vec4<f32>(grid.rgb, grid.a * (1.0 - in_lamp_light(p)));".into(),
         ] {
             assert!(s.contains(&line), "{line}");
         }

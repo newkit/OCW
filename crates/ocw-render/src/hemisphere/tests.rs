@@ -517,7 +517,9 @@ fn the_ambient_shader_follows_the_twins() {
         format!("const ROAD_NEAR_M: f32 = {:.1};", road::ALONG_M[0]),
         format!("const ROAD_FAR_M: f32 = {:.1};", road::ALONG_M[1]),
         format!("const ROAD_LEAST_M: f32 = {:.2};", road::LEAST_M),
-        "var light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
+        "let light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
+        "if local.a >= 1.0 {".into(),
+        "return mix(light, local.rgb, local.a);".into(),
         format!(
             "if globals.scene[0].w > {}.5 {{",
             FreeLight::Hemisphere as u8

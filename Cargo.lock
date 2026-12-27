@@ -6879,6 +6879,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_egui",
+ "bytemuck",
  "chrono",
  "clap",
  "half",
