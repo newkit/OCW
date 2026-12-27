@@ -24,7 +24,8 @@
 //! **The list (stage 3):** in the room the menu stands open at its list
 //! ([`ocw_client::menu::room::RoomList`], filled here and by the app:
 //! [`RoomPages::list`]) and the camera looks at the wall opposite the bikes
-//! ([`follow_list`]); the row *Workshop* gives the scene the room, Back from
+//! ([`follow_list`]) – at its board of open rooms while that page is open
+//! ([`crate::open_rooms`]); the row *Workshop* gives the scene the room, Back from
 //! there brings the list. A ride that starts while the trainer is still
 //! connecting waits under its cover ([`RoomPages::waiting`]).
 
@@ -185,8 +186,12 @@ pub fn say(world: &mut World, text: impl Into<String>) {
 
 /// A ride did not start: its page in the room says `why`.
 pub fn failed(world: &mut World, why: impl Into<String>) {
+    // (Some reasons are a server's words.)
+    let why: Vec<String> = (why.into().lines())
+        .map(ocw_render::font::readable)
+        .collect();
     let mut pages = world.get_resource_or_init::<RoomPages>();
-    pages.failed = why.into();
+    pages.failed = why.join("\n");
     // The strip goes with its load at once: one that failed within a frame
     // would open over this page and take it along.
     pages.loading = None;
@@ -280,6 +285,7 @@ fn list_now(world: &World) -> RoomList {
         .map(|p| p.list.clone())
         .unwrap_or_default();
     list.trainer = trainer(world);
+    list.rooms = crate::open_rooms::summary(world);
     list
 }
 
@@ -297,6 +303,7 @@ pub(crate) fn list_rows(menu: &ocw_client::menu::model::Menu) -> Vec<ListRow> {
                     ocw_render::menu::LIST_SECOND_CHARS,
                 ),
                 mark: r == RoomRow::Connect,
+                grey: false,
             })
         })
         .collect()
@@ -322,7 +329,7 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
         let s = &mut *s;
         let Some(w) = s.scene.as_mut() else { return };
         let layout = ocw_assets::workshop::layout(w.bikes.len());
-        let home = w.view() == View::Home;
+        let home = w.view().at_wall();
         let flying = w.cam.on_start_flight();
         flew = flying;
         match menu {
@@ -341,12 +348,20 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
                     w.cam.finish();
                 } else if !home && *was_home && page == Page::Room {
                     hide = true;
-                } else if !home {
-                    w.go_home(&layout);
+                } else {
+                    // The board of open rooms large beside its pages; the
+                    // question about the trainer over a room's card leaves
+                    // the camera there.
+                    let view = match page {
+                        p if crate::open_rooms::is_page(Some(p)) => View::Rooms,
+                        Page::NoTrainer if home => w.view(),
+                        _ => View::Home,
+                    };
+                    w.go_to_wall(view, &layout);
                 }
             }
         }
-        *was_home = w.view() == View::Home;
+        *was_home = w.view().at_wall();
     }
     if flew {
         world.insert_resource(ListQuiet(now + LIST_QUIET_S));

@@ -140,6 +140,8 @@ fn fill_list(world: &mut World) {
             TrainerNow::Missing
         },
         public: public::url(world).is_some(),
+        // Filled where the list is shown.
+        rooms: String::new(),
     };
     let mut pages = world.get_resource_or_init::<RoomPages>();
     if pages.list != list {
@@ -165,6 +167,13 @@ fn strip(world: &World) -> Option<LoadStrip> {
                 now.text
             },
             fraction: now.fraction,
+        });
+    }
+    if let Some(place) = ocw_ui::rooms::asking(world) {
+        return Some(LoadStrip {
+            place,
+            step: "asking whether it is open".into(),
+            fraction: None,
         });
     }
     if let Some(s) = public::loading(world) {
@@ -236,6 +245,7 @@ fn end_load(world: &mut World) {
 /// Ends whatever leads to another ride: the load, a join, a host start.
 fn give_up(world: &mut World) {
     end_load(world);
+    ocw_ui::rooms::cancel(world);
     public::cancel(world);
     host::cancel_start(world);
     if world.contains_resource::<JoinUi>() {

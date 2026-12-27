@@ -177,6 +177,11 @@ pub fn join_line(room: &str, lat: f64, lon: f64) -> String {
     format!("{JOIN_COMMAND} {room} {lat:.6} {lon:.6}")
 }
 
+/// Likewise from the room's own start, without a place.
+pub fn join_there(room: &str) -> String {
+    format!("{JOIN_COMMAND} {room}")
+}
+
 /// The rows that ride from a picked place: with others (the fitting room,
 /// `with` its line) and alone (`alone`), or `None` without a room and
 /// without a join that just failed there.
@@ -227,7 +232,9 @@ pub fn focus_row(rows: &[Row]) -> Option<usize> {
 
 /// The join info of `room` read again right before joining: whether it
 /// still takes a rider, else why not, in the words of the waiting card
-/// (`status` and `body` the HTTP answer).
+/// (`status` and `body` the HTTP answer). What the server says there is
+/// text from outside: the reason is one the app can show, with the room's
+/// known `name` where the server's has nothing left.
 pub fn still_open(
     room: &str,
     name: &str,
@@ -236,7 +243,21 @@ pub fn still_open(
     body: &str,
 ) -> Result<JoinInfo, String> {
     use crate::room_wait::{Reply, card};
-    match Reply::from_http(status, body, room) {
+    use ocw_render::font::readable;
+    let clean = |t: Option<String>| t.map(|t| readable(&t)).filter(|t| !t.is_empty());
+    let mut reply = Reply::from_http(status, body, room);
+    if let Reply::Room(a) = &mut reply {
+        a.title = clean(a.title.take()).map(|t| short_label(&t, 40));
+        a.reason = clean(a.reason.take());
+        // (Without a title the card names the room's id.)
+        if a.title.is_none()
+            && a.state
+                .is_some_and(|s| s != crate::room_wait::RoomState::Unknown)
+        {
+            a.title = Some(name.to_owned());
+        }
+    }
+    match reply {
         Reply::Open => {
             let info = JoinInfo::parse(body).map_err(|e| format!("the server's answer: {e}"))?;
             if info.full && !own {
@@ -550,6 +571,31 @@ mod tests {
                 matches!(&rows[2].confirm, Some(Activate::Ask(l)) if l.starts_with("world.open"))
             );
         }
+    }
+
+    /// The words of a room that went away are the server's: what the app
+    /// cannot show is left out, and the known name stands in for nothing.
+    #[test]
+    fn a_closed_rooms_title_is_one_the_app_can_show() {
+        let said = |v: serde_json::Value| {
+            let e = still_open("tuesday", "Tuesday", false, 404, &v.to_string()).unwrap_err();
+            assert!(ocw_render::font::covers(&e), "{e:?}");
+            assert!(e.chars().count() <= 300, "{e:?}");
+            e
+        };
+        let odd = "\u{202e}東京 Z\u{335}\u{321}a\u{300}lgo";
+        for (state, end) in [("ended", "has ended"), ("cancelled", "was cancelled")] {
+            for (title, name) in [(odd, "Zalgo"), ("\u{202e}東京", "Tuesday")] {
+                let e = said(serde_json::json!({"state": state, "title": title}));
+                assert_eq!(e, format!("{name} {end}"));
+            }
+        }
+        let e = said(
+            serde_json::json!({"state": "failed", "title": "W".repeat(5000),
+            "reason": format!("no map {odd}")}),
+        );
+        assert!(e.ends_with("did not open: no map Zalgo"), "{e}");
+        said(serde_json::json!({"state": "unknown", "title": odd}));
     }
 
     /// The room ridden now stays the choice when it is the fitting one –

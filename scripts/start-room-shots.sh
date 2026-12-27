@@ -15,7 +15,12 @@
 #        open (the room at 16:9, 4:3 and 21:9) | pages (each row's page) |
 #        question (without a trainer: the list, the question, a ride with
 #        the test rider and *Ride again* after it) | bike (a plain start's
-#        bike in the room and ridden) | start (the video of the start)
+#        bike in the room and ridden) | start (the video of the start) |
+#        board (the board of open rooms and its page in every state, from a
+#        made-up list: scripts/fake-rooms.py) | join (a video: from the list
+#        through *Join* into a ride on a server on this computer)
+#
+# Never asks the public server: the lists come from this computer.
 #
 # Writes $OUT/NAME.jpg and the logs (OUT: OCW_SHOTS_OUT, default
 # test-output/start-room), and for each scene $OUT/NAME.mem.csv: the app's memory
@@ -41,6 +46,10 @@ cargo build -q --release -p ocw-desktop -p world-builder -p ocw-bot
 bin=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release
 W=$(mktemp -d "${OCW_SCRATCH_DIR:-$HOME/.cache}/ocw-room-shots.XXXXXX")
 PIDS=()
+# The open rooms of the room's board: made up.
+ROOMS_PORT=${OCW_SHOTS_ROOMS_PORT:-47933}
+python3 scripts/fake-rooms.py "$ROOMS_PORT" >/dev/null 2>&1 & PIDS+=($!)
+ROOMS=http://127.0.0.1:$ROOMS_PORT
 trap 'kill "${PIDS[@]}" 2>/dev/null || true; rm -rf "$W"' EXIT
 "$bin/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" >"$OUT/serve.log" 2>&1 &
 PIDS+=($!)
@@ -71,6 +80,7 @@ room() {
   run_env MEM_CSV="$OUT/$name.mem.csv" OCW_APP="$W/app.sh" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name-last.jpg" "$s" -- \
     --no-args-file --start-room "${TRAINER[@]}" --bots 0 --record true "$@"
+  local_only "$OUT/$name-last.log"
 }
 run_env() {
   env OCW_CONFIG_DIR="$W/run/config" OCW_DATA_DIR="$W/run/data" OCW_WORLD_CACHE="$W/run/worlds" \
@@ -81,7 +91,15 @@ run_env() {
 folders() {
   local rider=$1 look who
   rm -rf "$W/run"; mkdir -p "$W/run/config"
-  printf '[activities]\nmin_duration = 0\nmin_distance = 0\n' >"$W/run/config/ocw.toml"
+  # (A settings group outside [settings] makes it an old file: the rest of it
+  # is not read, and the app would ask the public server.)
+  printf '[settings.activities]\nmin_duration = 0\nmin_distance = 0\n[settings.net]\npublic_server = "%s"\n[settings.worlds]\nextra_hosts = "127.0.0.1:%s"\n' "${LIST:-$ROOMS/normal/join.json}" "$PORT" >"$W/run/config/ocw.toml"
+  python3 -I - "$W/run/config/ocw.toml" <<'P' || { echo "the rooms' list is not on this computer" >&2; exit 3; }
+import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+assert set(c) == {"settings"}, sorted(c)
+assert c["settings"]["net"]["public_server"].startswith("http://127.0.0.1:")
+P
   [ "$rider" != new ] || return 0
   case $rider in
     ada) look='bike = "road"\nframe_color = "#C62828"\njersey_color = "#FFC107"\nhelmet_color = "#212121"\nkit = "band"\nbody_build = "slim"\nskin = 2\nhair = 3\nglasses = 1'; who="Ada Rider" ;;
@@ -90,6 +108,13 @@ folders() {
     dee) look='bike = "mtb"\nframe_color = "#00897B"\njersey_color = "#D81B60"\nhelmet_color = "#ECEFF1"\nkit = "band"\nskin = 5\nhair = 2'; who="Dee Tempo" ;;
   esac
   printf 'active = "%s"\n\n[[rider]]\nname = "%s"\nweight_kg = 68.0\nheight_cm = 175.0\n%b\n' "$who" "$who" "$look" >"$W/run/config/riders.toml"
+}
+# local_only LOG: the app read the list's address (else it asked the public
+# server: stop before the next scene).
+local_only() {
+  if grep -q "unknown setting" "$1"; then
+    echo "$1: the settings were not read, stopping" >&2; exit 3
+  fi
 }
 shot() { echo "$1=screenshot $OUT/$2.jpg"; }
 
@@ -165,7 +190,42 @@ for scene in "${SCENES[@]}"; do
     start)
       folders dee
       run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/start.mp4" 10 -- \
-        --no-args-file --start-room --capture-warmup 0 "${TRAINER[@]}" --bots 0 ;;
+        --no-args-file --start-room --capture-warmup 0 "${TRAINER[@]}" --bots 0
+      local_only "$OUT/start.log" ;;
+    board)
+      # The wall and the page in every state, then two cards, at 16:9.
+      a=(); t=8
+      at() { a+=(--at "$t=$1"); t=$(awk -v t="$t" -v w="${2:-0.4}" 'BEGIN{print t+w}'); }
+      pic() { a+=(--at "$(shot "$t" "$1")"); t=$(awk -v t="$t" 'BEGIN{print t+0.5}'); }
+      list() { case $1 in offline) at "set net.public_server http://127.0.0.1:9/join.json" 2 ;; off) at "set net.public_server off" 2 ;; *) at "set net.public_server $ROOMS/$1/join.json" 2 ;; esac; }
+      for s in normal many full empty unknown odd slow offline off; do list $s; pic "wall-$s"; done
+      list normal; at "menu down"; at "menu down"; pic wall-focus; at "menu select" 2.5
+      for s in normal many full empty unknown odd slow offline off; do list $s; pic "page-$s"; done
+      list many; for _ in 1 2 3 4; do at "menu down"; done; at "menu select" 0.6; pic page-many-2
+      list normal; at "menu back" 2; at "menu select" 2.5; at "menu select" 1; pic card
+      at "menu back"; list full; at "menu down"; at "menu down"; pic page-full-row; at "menu select" 1; pic card-full
+      at "menu back"; list once; at "room.ask" 2; pic page-last-seen; at "menu back" 2; pic wall-last-seen
+      list odd; at "room.join room3" 2; pic join-ended
+      room board "$(awk -v t="$t" 'BEGIN{print int(t+2)}')" cy "${a[@]}"
+      for size in 1440x1080 2520x1080 1280x720; do
+        OCW_SIZE=$size room "board-$size" 18 dee --at "$(shot 9 "wall-$size")" --at "9.4=menu down" --at "9.8=menu down" \
+          --at "10.2=menu select" --at "$(shot 13 "page-$size")" --at "13.4=menu select" --at "$(shot 16 "card-$size")"
+      done ;;
+    join)
+      cargo build -q --release -p ocw-server
+      J=$((HOST_PORT + 2)) B="47.1410,9.5209"
+      "$bin/ocw-server" --listen "127.0.0.1:$HOST_PORT" --webtransport "127.0.0.1:$((HOST_PORT + 3))" --join-http "127.0.0.1:$J" \
+        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 \
+        --world "$SITE/grid/latest#$B" --world-manifest-url "http://127.0.0.1:$PORT/grid/<grid-version>/root.json" \
+        --room "tuesday=#$B,Vaduz" >"$OUT/join-server.log" 2>&1 & PIDS+=($!)
+      for _ in $(seq 240); do
+        curl -fsS "http://127.0.0.1:$J/join.json" 2>/dev/null | tee "$OUT/join-info.json" | grep -q '"state": *"open"' && break; sleep 0.5
+      done
+      LIST=http://127.0.0.1:$J/join.json folders ada
+      run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/join.mp4" 32 -- \
+        --no-args-file --start-room --capture-warmup 0 "${TRAINER[@]}" --bots 0 \
+        --at "7=menu down" --at "7.6=menu down" --at "8.4=menu select" --at "11.5=menu select" --at "13.5=menu select"
+      local_only "$OUT/join.log" ;;
     *) echo "unknown scene $scene" >&2; exit 2 ;;
   esac
 done

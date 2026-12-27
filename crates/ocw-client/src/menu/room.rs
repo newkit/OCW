@@ -54,6 +54,8 @@ pub struct RoomList {
     pub trainer: TrainerNow,
     /// The app uses the public server (`net.public_server`).
     pub public: bool,
+    /// What its rooms are now (`super::open_rooms`): "4 rooms, 6 riders".
+    pub rooms: String,
 }
 
 /// What *Ride again* repeats.
@@ -91,6 +93,7 @@ impl RoomRow {
                 None => "a short test route, alone",
             },
             Self::Where => "a place on the globe",
+            Self::Rooms if l.public && !l.rooms.is_empty() => return l.rooms.clone(),
             Self::Rooms if l.public => "public server, or a link",
             Self::Rooms => "with a link",
             Self::Planned => "not in the app yet",
