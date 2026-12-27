@@ -847,8 +847,9 @@ function renderGithubCi(g) {
   el.style.display = "";
   const at = (t) => t ? esc(new Date(t).toLocaleString()) : "–";
   const run = (w, txt) => /^https:\/\/github\.com\//.test(w.url || "") ? `<a href="${esc(w.url)}" target="_blank" rel="noopener">${txt}</a>` : txt;
-  const word = { pass: ["ok", "passed"], fail: ["bad", "failed"] };
-  let html = `<h2>GitHub CI <span class="badge ${g.level === "none" ? "" : esc(g.level)}">${g.level === "ok" ? "passed" : g.level === "bad" ? "failed" : "unknown"}</span>` +
+  const word = { pass: ["ok", "passed"], fail: ["bad", "failed"], "no-runner": ["warn", "no runner"] };
+  const lost = g.workflows.some((w) => w.state === "no-runner");
+  let html = `<h2>GitHub CI <span class="badge ${g.level === "none" ? "" : esc(g.level)}">${g.level === "ok" ? "passed" : g.level === "bad" ? "failed" : lost ? "no runner" : "unknown"}</span>` +
     `<span class="muted" style="font-size:12px;font-weight:400">main, asked every ${Math.round(g.every_s / 60)} min (scripts/ci-status.sh) · last answer ${at(g.answered_at)}</span></h2>`;
   for (const w of g.workflows) {
     const [cls, label] = word[w.state] || ["", "no result"];
@@ -856,6 +857,8 @@ function renderGithubCi(g) {
       (w.number ? ` ${run(w, "run " + esc(w.number))} · ${esc(w.sha)} · ${at(w.time)}` : "") +
       (w.state === "fail" ? ` · failing since ${w.since_known ? "" : "at least "}${at(w.since)} (${esc(w.since_sha)}), ${esc(w.failed_runs)} run${w.failed_runs === 1 ? "" : "s"}` : "") +
       (w.newer ? ` <span class="muted">· ${esc(w.newer.sha)} ${w.newer.status === "in_progress" ? "running" : "waiting"}</span>` : "") + `</div>`;
+    if (w.no_runner && w.no_runner.length) html += `<div class="muted">${esc(w.no_runner.join(", "))} never got a machine at GitHub` +
+      (w.mac_local ? ` · ${w.mac_local === "pass" ? "passed" : "failed"} on our own Mac` : "") + `</div>`;
     if (w.state === "fail") for (const j of w.jobs) html += `<div class="cmd">${esc(j.job)}${j.step ? " · " + esc(j.step) : ""}${j.error ? ": " + esc(j.error) : ""}</div>`;
   }
   if (!g.workflows.length && !g.error) html += `<div class="empty">not asked yet</div>`;
