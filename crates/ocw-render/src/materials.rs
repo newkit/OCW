@@ -343,6 +343,16 @@ pub fn array_image(
     })
 }
 
+/// The look of a ground set of the materials `ids`: each shines, and darkens
+/// in the rain, as itself.
+pub(crate) fn ground_look(ids: &[String]) -> TerrainLook {
+    TerrainLook {
+        sheen: crate::sheen::ground(ids),
+        wet_colour: crate::sheen::ground_wet_colour(ids),
+        ..default()
+    }
+}
+
 /// The resource for a loaded library.
 pub fn library_resource(
     lib: &Library,
@@ -363,7 +373,7 @@ pub fn library_resource(
      -> Result<GroundSet, String> {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let ground = layers(lib, &refs)?;
-        let mut look = TerrainLook::default();
+        let mut look = ground_look(&ids);
         look.mode.x = 1.0;
         for (i, m) in ground.iter().enumerate() {
             look.set_size(i, m.material.size_m);
