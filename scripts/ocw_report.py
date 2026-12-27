@@ -191,6 +191,18 @@ class Report:
             self.info[kind] = d
         elif kind == "frame":
             peak("frame_ms", d.get("dt_ms"))
+            for key in ("main_ms", "prepare_ms", "passes_ms", "alloc_ms",
+                        "light_step_ms", "light_show_ms", "light_probes", "light_patches"):
+                peak(key, d.get(key))
+            for name in ("mesh", "image", "light"):
+                size = d.get(name + "_bytes")
+                if isinstance(size, (int, float)) and math.isfinite(size) and size >= 0:
+                    peak(name + "_kib", size / 1024)
+                    if name == "light":
+                        bucket["light_upload_kib"] = bucket.get("light_upload_kib", 0) + size / 1024
+            mode = d.get("shadow_filter")
+            if mode in ("Auto", "Balanced", "Gaussian", "Hardware"):
+                bucket["shadow_filter"] = mode
             peak("gpu_ms", d.get("gpu_ms"))
             peak("gpu_alloc_mib", d.get("gpu_alloc_mib"))
             peak("stream_ms", d.get("stream_ms"))
@@ -245,7 +257,8 @@ class Report:
             peak("tile_mib", d["resident_bytes"] / 2**20)
             roads = d.get("roads")
             if roads:
-                for key in ("blocks", "blocks_loaded", "blocks_evicted", "block_errors", "edges", "apply_ms_max"):
+                for key in ("blocks", "blocks_loaded", "blocks_evicted", "block_errors",
+                            "edges", "graph_changes", "apply_ms_max"):
                     peak("world_" + key, roads.get(key))
                 peak("world_road_mib", roads["road_bytes"] / 2**20)
             transfer = d.get("transfer", {})

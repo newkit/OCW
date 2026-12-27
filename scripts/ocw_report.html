@@ -105,7 +105,7 @@ footer{padding-top:16px}
  <section class="panel">
   <div class="spread"><span id="second"></span>
    <select id="group" aria-label="Measurement group">
-    <option>Overview</option><option>Processes</option><option>Rendering</option><option>Frame stages</option><option>Streaming</option><option>Server</option>
+    <option>Overview</option><option>Processes</option><option>Rendering</option><option>Frame stages</option><option>Lighting</option><option>Streaming</option><option>Server</option>
     <option>Network</option><option>Controls</option><option>All measurements</option>
    </select>
   </div>
@@ -116,6 +116,7 @@ footer{padding-top:16px}
   <p class="sub" id="previous" hidden>* Latest process sample from the preceding second</p>
   <p class="sub" id="timingNote" hidden>Previous frame. Rendering can run in parallel with the main thread. Extraction can include waiting for rendering.</p>
   <p class="sub" id="streamNote" hidden>HTTP reads include startup and count at completion. Tile counters cover the current ride. World update includes receiving, planning and publishing tiles. Rendering jobs are measured separately.</p>
+  <p class="sub" id="lightNote" hidden>Light steps include blending and patch assembly. They may run on a worker while the main thread continues. Uploads count queued texture data. The render thread can finish one frame behind.</p>
   <p class="sub" id="serverNote" hidden>The main room simulation includes tile updates and the session step. The full tick also includes other rooms, broadcast and housekeeping.</p>
  </section>
 </div>
@@ -183,6 +184,12 @@ function apply(data,initial=false){
  $("notice").textContent=notes.join("   •   ");
  const fields=[
   ["frame_ms","Frame time","ms"],["fps","Frame rate (mean)","fps"],["total_ms","Full tick","ms"],
+  ["main_ms","Main thread schedules","ms"],["prepare_ms","Render preparation","ms"],
+  ["passes_ms","Render passes and present","ms"],["alloc_ms","Mesh allocation","ms"],
+  ["mesh_kib","Mesh uploads","KiB/frame"],["image_kib","Texture uploads","KiB/frame"],
+  ["light_step_ms","Light grid step","ms"],["light_show_ms","Blend and assemble patches","ms"],
+  ["light_probes","Measured probes","count"],["light_patches","Light patches","count"],
+  ["light_kib","Light grid uploads","KiB/frame"],["light_upload_kib","Light grid uploads in second","KiB"],
   ["work_ms","Through broadcast","ms"],["main_sim_ms","Main simulation","ms"],["after_broadcast_ms","After broadcast","ms"],
   ["feed_tiles_ms","Update server tiles","ms"],["session_step_ms","Session step","ms"],
   ["tile_change_ms","Change active tiles","ms"],["tile_change_active","Active after change","tiles"],
@@ -209,6 +216,7 @@ function apply(data,initial=false){
   ["world_blocks","Road blocks","count"],["world_blocks_loaded","Blocks added","total"],
   ["world_blocks_evicted","Blocks evicted","total"],["world_block_errors","Block failures","total"],
   ["world_road_mib","Road data","MiB"],["world_edges","Road edges","count"],
+  ["world_graph_changes","Road graph changes","total"],
   ["world_apply_ms_max","Apply graph changes","ms max"],
   ["world_update_ms","World update","ms"],["world_receive_ms","Apply arrivals","ms"],
   ["world_plan_ms","Plan tiles and roads","ms"],["world_publish_ms","Publish tiles","ms"],
@@ -249,7 +257,8 @@ function apply(data,initial=false){
  groupsByName={
   Overview:["frame_ms","fps",m["server.total_ms"]?"total_ms":"work_ms","late_ms","local_tick_ms","cpu_pct","rss_mib","gpu_ms","gpu_alloc_mib","rtt_ms","ble_connected","capture_ms","progress_age_ms"],
   Processes:["cpu_pct","rss_mib","virtual_mib","read_mib","written_mib","progress_age_ms","dropped"],
-  "Frame stages":["frame_ms",...fields.map(f=>f[0]).filter(k=>k.startsWith("stage_"))],
+  "Frame stages":["frame_ms","main_ms","prepare_ms","passes_ms","alloc_ms","mesh_kib","image_kib","world_publish_ms",...fields.map(f=>f[0]).filter(k=>k.startsWith("stage_"))],
+  Lighting:["frame_ms","main_ms","gpu_ms","image_kib",...fields.map(f=>f[0]).filter(k=>k.startsWith("light_"))],
   Streaming:fields.map(f=>f[0]).filter(k=>/^(http_|stream_|job_|tile_|tiles_|world_|frames_missing_tile)/.test(k)),
   Rendering:["frame_ms","fps","stream_ms","draw_calls","capture_ms","encode_ms","video_frames","video_kib","pipeline_compile_ms","pipelines_pending",...fields.map(f=>f[0]).filter(k=>k.startsWith("gpu_"))],
   Server:["total_ms","work_ms","main_sim_ms","feed_tiles_ms","session_step_ms","after_broadcast_ms",
@@ -362,6 +371,8 @@ function seek(to,playback=false){
  const names=groupsByName[$("group").value];
  $("timingNote").hidden=$("group").value!=="Frame stages";
  $("streamNote").hidden=$("group").value!=="Streaming";
+ $("lightNote").hidden=$("group").value!=="Lighting";
+ if(!$("lightNote").hidden&&row.desktop?.shadow_filter)$("second").textContent+=" · Shadow setting "+row.desktop.shadow_filter;
  $("serverNote").hidden=$("group").value!=="Server";
  // The live edge can be only a few milliseconds into a new bucket. A
  // process reports once a second, independently of frames and ticks.

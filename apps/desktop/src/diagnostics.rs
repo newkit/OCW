@@ -18,6 +18,9 @@ use bevy::render::view::screenshot::{
 use bevy::window::PrimaryWindow;
 use ocw_client::profile::{PARTS, XR_COPY};
 use ocw_render::autoshot::ShotSource;
+use ocw_render::frame_load::FrameLoad;
+use ocw_render::light_grid::{GridLight, gpu::Uploads};
+use ocw_render::quality::ShadowFilter;
 use ocw_render::stream_budget::FrameBudget;
 use ocw_ui::profile::FrameStages;
 use serde_json::json;
@@ -73,6 +76,13 @@ struct Sample {
     compile_ms: Option<f64>,
 }
 
+type RenderWork<'w> = (
+    Option<Res<'w, FrameLoad>>,
+    Option<Res<'w, GridLight>>,
+    Option<Res<'w, Uploads>>,
+    Option<Res<'w, ShadowFilter>>,
+);
+
 #[allow(clippy::too_many_arguments)] // Bevy system
 fn sample(
     mut state: Local<Sample>,
@@ -82,6 +92,7 @@ fn sample(
     diagnostics: Res<DiagnosticsStore>,
     perf: Res<ocw_ui::perf::Perf>,
     stages: Res<FrameStages>,
+    (load, light, uploads, filter): RenderWork,
     stream: Option<Res<FrameBudget>>,
     world: Option<Res<crate::world_stream::DesktopStream>>,
     client: Option<Res<ClientState>>,
@@ -132,6 +143,10 @@ fn sample(
         .then(|| perf.rec.frames().next_back())
         .flatten();
     let render = recent.map(|f| f.s.render);
+    // PerfSet is after FrameLoadSet even without --perf-log. Render thread
+    // times describe its last completed frame, which can be one behind.
+    let load = load.as_deref();
+    let step = light.as_deref().and_then(GridLight::completed_step);
     // Sample the budget directly even when --perf-log is off. These jobs
     // run on the main thread. They exclude HTTP and background mesh builds.
     let budget = stream.as_ref().map(|b| b.current());
@@ -156,6 +171,18 @@ fn sample(
             "dt_ms": previous.map(|t| now.duration_since(t).as_secs_f64()*1000.),
             "game_ms": time.delta_secs_f64()*1000.,
             "riders": recent.map(|f| f.s.riders),
+            "main_ms": load.map(|l| l.main_ms),
+            "prepare_ms": load.map(|l| l.prepare_ms),
+            "passes_ms": load.map(|l| l.passes_ms),
+            "alloc_ms": load.map(|l| l.alloc_ms),
+            "mesh_bytes": load.map(|l| l.mesh_bytes),
+            "image_bytes": load.map(|l| l.image_bytes),
+            "light_step_ms": step.map(|s| s.ms),
+            "light_show_ms": step.map(|s| s.show_ms),
+            "light_probes": step.map(|s| s.probes),
+            "light_patches": uploads.as_ref().map(|u| u.0.len()),
+            "light_bytes": uploads.as_deref().map(Uploads::bytes),
+            "shadow_filter": filter.as_deref(),
             "previous_stage_ms": previous_stages, "pipelined": stages.pipelined,
             "stream_ms": budget.map(|b| b.spent_ms).or_else(|| recent.map(|f| f.s.stream_ms)),
             "stream_jobs": budget.map(|b| b.jobs),

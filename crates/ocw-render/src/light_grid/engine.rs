@@ -119,6 +119,8 @@ pub struct Shown {
 pub struct Stats {
     /// Milliseconds of the step.
     pub ms: f32,
+    /// Of that step, blending and assembling the texture patches (ms).
+    pub show_ms: f32,
     pub probes: usize,
     /// Probes waiting, and those of whose light nobody misses anything.
     pub waiting: [usize; 2],
@@ -280,6 +282,7 @@ impl Engine {
             patches,
             stats: Stats {
                 ms: t0.elapsed().as_secs_f32() * 1000.0,
+                show_ms: self.showing.as_secs_f32() * 1000.0,
                 ..stats
             },
         }

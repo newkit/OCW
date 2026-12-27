@@ -157,6 +157,8 @@ def run(args, out, stack):
     for kind in ("input", "action", "renderer", "devices", "frame", "image"):
         assert summary["counts"]["desktop"][kind] > 0, kind
     assert summary["metrics"]["desktop.ble_samples"]["max"] > 0
+    assert summary["metrics"]["desktop.main_ms"]["max"] > 0
+    assert "desktop.light_kib" in summary["metrics"]
     events = (folder / "desktop/events.jsonl").read_text()
     assert "Simulated strap" not in events and "sim/dev_" not in events
     pictures = list((folder / "desktop/frames").glob("*.jpg"))

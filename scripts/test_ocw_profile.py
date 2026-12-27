@@ -252,6 +252,26 @@ class Recording(unittest.TestCase):
         with (directory / "events.jsonl").open("a") as out:
             print(json.dumps(dict(at_us=at_us, kind=kind, data=data)), file=out)
 
+    def test_light_steps_are_counted_once_and_uploads_sum_within_each_second(self):
+        report = Report(self.session("desktop"))
+        report.accept("desktop", 20, "frame", dict(main_ms=6, light_step_ms=9, light_show_ms=3,
+                      light_bytes=2048, shadow_filter="Gaussian", image_bytes=4096))
+        report.accept("desktop", 50, "frame", dict(main_ms=3, light_step_ms=None,
+                      light_bytes=1024, shadow_filter="Balanced"))
+        report.accept("desktop", 1020, "frame", dict(light_bytes=0, shadow_filter="invalid"))
+        report.accept("desktop", 1500, "frame", dict(dt_ms=10))  # Earlier recorder.
+        metrics = report.summary()["metrics"]
+        self.assertEqual(metrics["desktop.main_ms"]["max"], 6)
+        self.assertEqual(metrics["desktop.light_step_ms"]["n"], 1)
+        self.assertEqual(metrics["desktop.light_show_ms"]["mean"], 3)
+        self.assertEqual(metrics["desktop.image_kib"]["max"], 4)
+        self.assertEqual(metrics["desktop.light_kib"]["max"], 2)
+        rows = report.payload()["rows"]
+        self.assertEqual(rows[0][1]["desktop"]["light_upload_kib"], 3)
+        self.assertEqual(rows[0][1]["desktop"]["shadow_filter"], "Balanced")
+        self.assertEqual(rows[1][1]["desktop"]["light_upload_kib"], 0)
+        self.assertNotIn("shadow_filter", rows[1][1]["desktop"])
+
     def test_partial_event_then_repair(self):
         folder = self.session("desktop")
         path = folder / "desktop/events.jsonl"

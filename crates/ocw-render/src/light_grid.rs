@@ -421,6 +421,8 @@ pub struct GridLight {
     shape: Option<SkyShape>,
     /// What the shaders have.
     shown: Option<Shown>,
+    /// A step arrived this frame. Several frames may show the same step.
+    advanced: bool,
     /// The start's cover hides the picture ([`GridLight::cover`]).
     covered: bool,
     /// A picture waits for the light ([`GridLight::hurry`]).
@@ -448,6 +450,7 @@ impl Default for GridLight {
             looked: 0,
             shape: None,
             shown: None,
+            advanced: false,
             covered: false,
             hurried: false,
             wanted: false,
@@ -458,6 +461,15 @@ impl Default for GridLight {
 }
 
 impl GridLight {
+    /// Work completed since the last frame. With the threaded runner
+    /// this is worker time and must not be added to the main thread.
+    pub fn completed_step(&self) -> Option<engine::Stats> {
+        self.shown
+            .as_ref()
+            .filter(|_| self.advanced)
+            .map(|s| s.stats)
+    }
+
     /// Forgets everything but the switch: the thread ends, the memory is
     /// free.
     fn stop(&mut self) {
@@ -615,6 +627,7 @@ pub(crate) fn drive(
     mut uniform: ResMut<LightGridUniform>,
 ) {
     let grid = &mut *grid;
+    grid.advanced = false;
     if grid.supported.is_none() {
         grid.supported = device.as_deref().map(supported);
     }
@@ -756,6 +769,7 @@ pub(crate) fn drive(
     if let Some(mut s) = new {
         s.patches = Vec::new();
         grid.shown = Some(s);
+        grid.advanced = true;
     }
     grid.sent += uploads.bytes() as u64;
     let weight = grid.weight();
