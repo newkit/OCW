@@ -8940,6 +8940,8 @@ The [recorder](README.md#recording-desktop-and-server-diagnostics) is for develo
 
     Count blended probes, evaluated directions and changed texels before grouping uploads. When the desktop builds the first tiles together, share junction surfaces only for that member's batch and time the wait for near tiles. For periodic `--perf-log` saves, copy the bounded ring and prepare the summary and frame JSON on one worker. Finish pending writes before manual and final saves.
 
+12. **CPU samples.** The optional `stacks` command reads completed Linux gperftools profiles offline. Use the original executable supplied by the operator to resolve application code. Count leaf samples and inclusive samples separately. A recursive call counts once per stack for the inclusive result. See the [Black Forest measurements](docs/testing/frame-pacing.md) for the sampling windows and the commands to analyse them.
+
 **Verification.** Run `python3 scripts/test_ocw_monitor.py` and `make test-monitor-live` for live HTTP, video and replay. Run the diagnostic crate tests, `python3 scripts/test_ocw_profile.py` and `make test-profile-live`. The latter runs a loopback ride with synthetic inputs, attaches after connection, checks timing and traffic for both processes, tests the simulated Bluetooth strap and confirms that recording images coexists with the desktop's own final screenshot.
 
 ### 11.5 Hosting the server on Fly.io (v6.19; deployed v6.53; status page v6.65; rider names v6.73; the default server v6.81; retired v7.47; deleted v7.53)

@@ -4795,6 +4795,22 @@ both runs. Check dropped events and the frame counts before comparing.
 A missing measurement is unknown. A publication is attributed to a slow
 frame only when their frame numbers match.
 
+For a separate CPU sampling run, `stacks` reads completed 64-bit
+little-endian Linux gperftools CPU profiles. Pass the original unstripped
+executable for those runs. Use a separate command for each build.
+This optional analysis needs GNU `nm` and `readelf`. It never opens paths
+from the profile. Keep the profile private since it includes a memory map.
+
+```bash
+python3 scripts/ocw_profile.py stacks --binary target/release/ocw-desktop \
+  --match 'LightGrid>::show' --match 'March>::square' --top 10 desktop.prof
+```
+
+`leaf` counts where the CPU was sampled. `inclusive` counts a function
+anywhere in the stack once per sample. Each `--match` counts samples with
+that substring in any frame. Shared libraries appear by file name. Caller
+percentages can overlap. The recorder itself does no CPU stack sampling.
+
 For a desktop comparison, use `shadow.filter gaussian` to restore the
 original sun filter, `shadow.filter balanced` to keep that filter near
 the rider and use a four-sample tent farther away, or

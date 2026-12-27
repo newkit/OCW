@@ -304,6 +304,11 @@ def main():
     pace.add_argument("sources", nargs="+", type=Path, help="session directory or frames.json")
     pace.add_argument("--start", type=float, default=0, metavar="SECONDS", help="inclusive, relative to each recording")
     pace.add_argument("--end", type=float, metavar="SECONDS", help="exclusive, default through the final frame")
+    stacks = commands.add_parser("stacks", help="summarize gperftools CPU profiles offline (Linux, GNU binutils)")
+    stacks.add_argument("sources", nargs="+", type=Path, help="CPU profiles from the same executable")
+    stacks.add_argument("--binary", required=True, type=Path, help="original unstripped OCW executable")
+    stacks.add_argument("--match", action="append", default=[], help="count stacks containing this text (repeatable)")
+    stacks.add_argument("--top", type=int, default=15, help="functions to list per table")
     inspect = commands.add_parser("inspect", help="print metrics and the latest image path as JSON")
     inspect.add_argument("session", type=Path)
     inspect.add_argument("--at", type=float, metavar="SECONDS", help="time in recording (default latest)")
@@ -346,6 +351,9 @@ def main():
             pass
     elif args.command == "pacing":
         print(json.dumps([pacing(p, args.start, args.end) for p in args.sources], indent=2, allow_nan=False))
+    elif args.command == "stacks":
+        from ocw_stacks import reports
+        print(json.dumps(reports(args.binary, args.sources, args.match, args.top), indent=2))
     elif args.command == "inspect":
         if args.at is not None and (args.at < 0 or not math.isfinite(args.at * 1000)):
             parser.error("--at must be finite and nonnegative")

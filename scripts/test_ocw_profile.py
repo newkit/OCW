@@ -4,15 +4,65 @@ from argparse import Namespace
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from ocw_gpu import Counters, descriptors
 from ocw_process import LogTail, Process, desktop_log
 from ocw_profile import Lease, discover, private, record, select
 from ocw_report import Report, combine, pacing
+from ocw_stacks import read_profile, reports, summarize, symbols
+
+
+class CpuSamples(unittest.TestCase):
+    # Three samples in a recursive helper and one in a driver it called.
+    # The binary's first executable segment begins at file offset 0x3000.
+    sample = (struct.pack("<5Q", 0, 3, 0, 2500, 0)
+              + struct.pack("<5Q", 3, 3, 0x402a, 0x402b, 0x4010)
+              + struct.pack("<4Q", 1, 2, 0x8010, 0x4020)
+              + struct.pack("<3Q", 0, 1, 0)
+              + b"4000-5000 r-xp 00003000 00:01 1 /private/test/ocw-desktop\n"
+              + b"8000-9000 r-xp 00000000 00:02 2 /sys/lib/driver.so\n")
+
+    @patch("ocw_stacks.subprocess.check_output")
+    def test_pie_file_offsets_recursive_calls_and_maps(self, tool):
+        tool.side_effect = [
+            "  LOAD 0x3000 0x103000 0x103000 0xfff 0xfff R E 0x1000\n",
+            "00103010 0010 t run\n00103020 0010 T <Grid>::show\n"]
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "run.prof"
+            profile.write_bytes(self.sample)
+            binary = Path(root) / "ocw-desktop"
+            result, = reports(binary, [profile], ["::show", "::show", "run"], 5)
+        for call in tool.call_args_list:
+            self.assertEqual(call.args[0][-1], str(binary.absolute()))
+        self.assertEqual(result["samples"], 4)
+        self.assertEqual(result["leaf"][0], {"name": "<Grid>::show", "samples": 3, "percent": 75})
+        self.assertEqual(result["leaf"][1]["name"], "[driver.so]")
+        self.assertEqual(result["matches"]["::show"], {"samples": 4, "percent": 100})
+        self.assertEqual(result["matches"]["run"]["samples"], 3)
+        self.assertEqual(result["inclusive"][0]["samples"], 4)
+        self.assertNotIn("/private", json.dumps(result))
+
+    def test_short_profile_empty_data_and_wrong_target(self):
+        for data in (b"", b"bad" * 20, self.sample[:40], self.sample[:59],
+                     self.sample[:40] + struct.pack("<3Q", 0, 1, 0),
+                     self.sample[:40] + struct.pack("<QQ", 1, 2**62)):
+            with self.assertRaises(ValueError):
+                read_profile(data)
+        with self.assertRaisesRegex(ValueError, "No executable mapping"):
+            summarize(self.sample, "ocw-server", None, [], 5)
+        with self.assertRaisesRegex(ValueError, "top"):
+            reports(Path("ocw-desktop"), [], [], 0)
+
+    @patch("ocw_stacks.subprocess.check_output", return_value="")
+    def test_stripped_binary(self, _tool):
+        with self.assertRaisesRegex(ValueError, "unstripped"):
+            symbols(Path("ocw-server"))
 
 
 class GraphicsCounters(unittest.TestCase):
