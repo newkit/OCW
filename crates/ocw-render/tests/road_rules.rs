@@ -1174,6 +1174,39 @@ fn a_strips_point_just_before_a_tiles_edge_opens_no_wedge() {
     }
 }
 
+/// A road bends a centimetre before a tile's edge: the strip ended in a
+/// segment of a centimetre there, which points anywhere (0.6 m², Black
+/// Forest north at (-23999, 33551)). No wedge on either side.
+#[test]
+fn a_bend_just_before_a_tiles_edge_is_drawn() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    for d in [0.007, 0.0102, 0.02, 0.04, 0.06] {
+        for z in [33553.493, 33402.117, 33610.77] {
+            for bend in [-0.3f64, -0.15, 0.0, 0.15, 0.3] {
+                for turned in [false, true] {
+                    let side = if turned { 1.0 } else { -1.0 };
+                    let p = [-24000.0 + side * d, z];
+                    let leg = |a: f64, l: f64| [p[0] + l * a.cos(), p[1] + l * a.sin()];
+                    let v = [leg(0.5, side * 31.3), p, leg(0.5 + bend, -side * 40.0)];
+                    let make = || {
+                        let r = Road {
+                            from: 0,
+                            to: 2,
+                            points: v.to_vec(),
+                            class: RoadClass::Secondary,
+                            width_m: 6.5,
+                            height: Box::new(|_| 10.0),
+                        };
+                        graph(&v, vec![r])
+                    };
+                    let pkg = four_tiles_at([-25, 33], &make(), make());
+                    one_surface(&pkg, &format!("{d} {z} {bend} {turned}"));
+                }
+            }
+        }
+    }
+}
+
 /// A road that ends where it began, beside a tile's edge: which of its two
 /// ends a strip there is was read off its first point, which is both (Black
 /// Forest north, way 758706743 at (998, 608): 1 m² of it on itself).

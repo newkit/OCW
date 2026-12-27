@@ -65,11 +65,12 @@ const VERGE_LIP_M: f64 = 0.03;
 const EDGE_M: f64 = 0.01;
 /// Two points this close are one (m; `f32` package metres).
 const SAME_M: f32 = 0.005;
-/// A strip's point this close to the tile's edge stays its end (m): a
-/// segment of a centimetre in `f32` metres points up to 15° off, and the
-/// row at its end with it (a wedge of 0.6 m² nobody drew, Black Forest
-/// north at (23534, 30000)).
-const NEAR_EDGE_M: f32 = 0.03;
+/// A strip's last segment shorter than this at a tile's edge (m) points up
+/// to 15° off in `f32` metres, and the row at its end with it (a wedge of
+/// 0.6 m² nobody drew, Black Forest north at (23534, 30000)).
+const NEAR_EDGE_M: f32 = 0.05;
+/// The last segment such a strip gets instead (m).
+const END_M: f32 = 0.2;
 /// Passes of [`settle`] at most.
 const PASSES: usize = 3;
 /// A lip under a road's surface by this much shows nowhere (m).
@@ -951,22 +952,36 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
         let n = s.points.len();
         let q = edge_point(s.points[o], s.points[i], size);
         let gone = Vec3::from(s.points[o]).distance(Vec3::from(q));
-        // A point of the road on the edge but for a few centimetres stays
-        // where it is:
+        // A point of the road on the edge but for `f32` stays where it is:
         // two strips that meet there still end in the same bits, and the
         // bend between them is drawn.
-        if gone < NEAR_EDGE_M {
+        if gone < SAME_M {
             return;
         }
-        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < NEAR_EDGE_M {
+        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < SAME_M {
             s.points.remove(o);
             return;
         }
+        let back = (Vec3::from(s.points[i]) - Vec3::from(s.points[o])).normalize_or_zero();
         s.points[o] = q;
         if first {
             s.dress.start_m += gone;
             for c in &mut s.dress.crossings {
                 c.along_m -= gone;
+            }
+        }
+        // The road's point just before the edge moves a little back along
+        // the line it goes on: the end row points where the road goes there.
+        let short = Vec3::from(q).distance(Vec3::from(s.points[i]));
+        if n > 2 && short < NEAR_EDGE_M {
+            let h = Vec3::from(s.points[if first { 2 } else { n - 3 }]);
+            let to = Vec3::from(q) + back * END_M;
+            let into = Vec3::from(s.points[i]) - h;
+            // (Never at a sharp bend: there it would leave the road.)
+            if into.length() > 2.0 * END_M && into.normalize().dot(-back) > 0.8 {
+                s.points[i] = to.into();
+            } else if short < 0.01 {
+                s.points.remove(i);
             }
         }
     };
