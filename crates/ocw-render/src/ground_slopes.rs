@@ -20,12 +20,19 @@
 //! and one more per side), and `ground.wesl` (`ground_normal`) reads each
 //! with one bilinear sample. [`TileSlopes::normal`] is its CPU twin.
 
+use std::collections::HashMap;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use ocw_world::package::TileKey;
 use ocw_world::{Tile, WorldPackage};
+
+use crate::ground::TerrainMaterial;
+use crate::package::{PackageWorld, TileBuildPace, TileId, TileStreamer};
+use crate::turns::Turn;
 
 /// How many samples outside its grid a tile's slopes depend on.
 pub const RING: usize = 4;
@@ -108,6 +115,110 @@ fn evened(h: &[f32], m: usize, spacing: f32) -> Vec<f32> {
 pub struct TileSlopes {
     pub size: usize,
     pub data: Vec<[f32; 2]>,
+    /// Neighbour tiles were not there ([`Self::of_tile`]).
+    pub open: Option<Box<OpenBorder>>,
+}
+
+/// What a tile lit without some of its neighbours keeps, to be lit again
+/// when they come ([`mend_slopes`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenBorder {
+    /// The tile's heights as drawn.
+    heights: Vec<f32>,
+    /// The neighbours that were not there.
+    missing: Vec<TileKey>,
+}
+
+/// The tiles in the world whose slopes wait for a neighbour, and the one
+/// being calculated again.
+#[derive(Default)]
+pub(crate) struct OpenBorders {
+    waiting: HashMap<TileId, OpenBorder>,
+    mending: Option<(TileId, Task<Option<TileSlopes>>)>,
+}
+
+impl OpenBorders {
+    /// Tile `id` was drawn with slopes that lack `open`; `comes` says
+    /// whether the world has a tile at all (at the world's edge there is
+    /// nothing to wait for).
+    pub(crate) fn drawn(
+        &mut self,
+        id: TileId,
+        open: Option<Box<OpenBorder>>,
+        comes: impl Fn(&TileKey) -> bool,
+    ) {
+        self.gone(id);
+        if let Some(mut open) = open {
+            open.missing.retain(comes);
+            if !open.missing.is_empty() {
+                self.waiting.insert(id, *open);
+            }
+        }
+    }
+
+    /// Tile `id` was dropped.
+    pub(crate) fn gone(&mut self, id: TileId) {
+        self.waiting.remove(&id);
+        if self.mending.as_ref().is_some_and(|(m, _)| *m == id) {
+            self.mending = None;
+        }
+    }
+}
+
+/// Lights a tile again whose neighbour came after it was built (after a
+/// jump, on a fast flight), so the light has no line along their border.
+/// Only its slope texture is made anew, one tile at a time in the
+/// background, and after the tiles still to be built.
+pub(crate) fn mend_slopes(
+    world: Option<Res<PackageWorld>>,
+    mut streamer: ResMut<TileStreamer>,
+    mut images: ResMut<Assets<Image>>,
+    mut terrain: ResMut<Assets<TerrainMaterial>>,
+    pace: Option<Res<TileBuildPace>>,
+) {
+    let Some(world) = world else {
+        return;
+    };
+    let member = |id: TileId| world.set.members().get(id.0);
+    if let Some((id, task)) = &mut streamer.open_borders.mending {
+        let id = *id;
+        let Some(slopes) = check_ready(task) else {
+            return;
+        };
+        streamer.open_borders.mending = None;
+        if let Some(mut slopes) = slopes
+            && let Some(mut m) = streamer.terrain.get(&id).and_then(|h| terrain.get_mut(h))
+        {
+            m.extension.slopes = Some(images.add(slopes.image()));
+            let open = slopes.open.take();
+            let comes = |k: &TileKey| member(id).is_some_and(|m| m.has_tile(k));
+            streamer.open_borders.drawn(id, open, comes);
+        }
+    }
+    if streamer.open_borders.waiting.is_empty() || streamer.builds() {
+        return;
+    }
+    let came = |(id, open): (&TileId, &OpenBorder)| {
+        let pkg = member(*id)?.package()?;
+        let any = open.missing.iter().any(|k| pkg.tiles.contains_key(k));
+        any.then(|| (*id, pkg.clone()))
+    };
+    let Some((id, pkg)) = streamer.open_borders.waiting.iter().find_map(came) else {
+        return;
+    };
+    let Some(open) = streamer.open_borders.waiting.remove(&id) else {
+        return;
+    };
+    let turn = if pace.is_some_and(|p| p.between_frames) {
+        streamer.turns.work()
+    } else {
+        Turn::none()
+    };
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        turn.pause().await;
+        TileSlopes::of_heights(&pkg, id.1, open.heights)
+    });
+    streamer.open_borders.mending = Some((id, task));
 }
 
 impl TileSlopes {
@@ -152,7 +263,11 @@ impl TileSlopes {
                 ]);
             }
         }
-        Self { size, data }
+        Self {
+            size,
+            data,
+            open: None,
+        }
     }
 
     /// The slopes of a tile as drawn (`positions`: its terrain mesh's
@@ -165,15 +280,24 @@ impl TileSlopes {
         positions: &[[f32; 3]],
     ) -> Option<Self> {
         let n = pkg.samples as usize;
-        if n <= RING || tile.heights.len() != n * n || positions.len() != n * n {
+        if tile.heights.len() != n * n {
+            return None;
+        }
+        Self::of_heights(pkg, key, positions.iter().map(|p| p[1]).collect())
+    }
+
+    /// [`Self::of_tile`] for the tile's drawn heights.
+    fn of_heights(pkg: &WorldPackage, key: TileKey, heights: Vec<f32>) -> Option<Self> {
+        let n = pkg.samples as usize;
+        if n <= RING || heights.len() != n * n {
             return None;
         }
         let last = n as i64 - 1;
-        Some(Self::new(n, pkg.spacing_m() as f32, &|i, k| {
+        let mut slopes = Self::new(n, pkg.spacing_m() as f32, &|i, k| {
             let side = |v: i64| i32::from(v > last) - i32::from(v < 0);
             let (dx, dz) = (side(i), side(k));
             if (dx, dz) == (0, 0) {
-                return Some(positions[k as usize * n + i as usize][1]);
+                return Some(heights[k as usize * n + i as usize]);
             }
             // Neighbours share the samples on their border.
             let (i, k) = (i - i64::from(dx) * last, k - i64::from(dz) * last);
@@ -182,7 +306,19 @@ impl TileSlopes {
                 z: key.z + dz,
             })?;
             other.heights.get(k as usize * n + i as usize).copied()
-        }))
+        });
+        let missing: Vec<TileKey> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .map(|(dx, dz)| TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            })
+            .filter(|k| *k != key && !pkg.tiles.contains_key(k))
+            .collect();
+        if !missing.is_empty() {
+            slopes.open = Some(Box::new(OpenBorder { heights, missing }));
+        }
+        Some(slopes)
     }
 
     /// One component between the texels, as the GPU samples it.
@@ -210,6 +346,11 @@ impl TileSlopes {
     /// Bytes of the texture.
     pub fn bytes(&self) -> usize {
         self.data.len() * 4
+    }
+
+    /// Bytes kept until the missing neighbours come.
+    pub fn open_bytes(&self) -> usize {
+        self.open.as_ref().map_or(0, |o| o.heights.len() * 4)
     }
 
     /// The texture (RG16F, sampled bilinearly on every device).
@@ -408,10 +549,17 @@ mod tests {
     fn the_shader_takes_the_slopes() {
         let wesl = include_str!("ground.wesl");
         let (_, fragment) = wesl.split_once("fn fragment(").expect("fragment");
-        let used = fragment.find("in.world_normal").expect("the normal");
+        let (_, body) = fragment.split_once(") -> FragmentOutput {").expect("body");
+        let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        // The first thing it does, for every tile with a slope texture
+        // (`tile.z`, its samples per side).
         assert!(
-            fragment[used..].starts_with("in.world_normal = ground_normal("),
-            "the slope first, before anything reads the normal"
+            body.starts_with(
+                "var in = vertex_out; if look.tile.z > 1.5 { \
+                 in.world_normal = ground_normal("
+            ),
+            "{}",
+            &body[..200]
         );
         assert!(wesl.contains("(p + vec2<f32>(1.0, 0.5)) / size, 0.0).x"));
         assert!(wesl.contains("(p + vec2<f32>(0.5, 1.0)) / size, 0.0).y"));

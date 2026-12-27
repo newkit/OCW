@@ -334,6 +334,7 @@ impl Plugin for PackagePlugin {
                     load_neighbours,
                     stream_tiles,
                     upload_tiles,
+                    crate::ground_slopes::mend_slopes,
                     crate::far_terrain::update_far_terrain,
                     crate::far_terrain::hide_far_under_near,
                     crate::far_view::update_far_view,
@@ -1948,6 +1949,7 @@ async fn build_tile_parts(
     let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
     turn.pause().await;
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    turn.pause().await;
     let slopes = crate::ground_slopes::TileSlopes::of_tile(pkg, key, tile, &terrain.positions);
     turn.pause().await;
     // The plants, the fields' stands, the lamps and the obstacles stand
@@ -2098,7 +2100,10 @@ pub(crate) struct TileStreamer {
     building: HashMap<TileId, Task<Option<TileMeshes>>>,
     /// The builds' slices between the frames
     /// ([`TileBuildPace::between_frames`]).
-    turns: Turns,
+    pub(crate) turns: Turns,
+    /// The tiles lit without some of their neighbours
+    /// ([`crate::ground_slopes::mend_slopes`]).
+    pub(crate) open_borders: crate::ground_slopes::OpenBorders,
     /// Since the last jump (the start is one) the tiles around the rider
     /// were not all there yet ([`GroundMissing`]).
     arriving: bool,
@@ -2127,6 +2132,13 @@ pub(crate) struct TileStreamer {
     /// average of [`tile_bytes`]; admitted at least as
     /// [`DEFAULT_TILE_COST`]).
     tile_cost: u64,
+}
+
+impl TileStreamer {
+    /// Whether tiles are being built or wait for their upload.
+    pub(crate) fn builds(&self) -> bool {
+        !self.building.is_empty() || !self.ready.is_empty()
+    }
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2173,7 +2185,7 @@ pub fn tile_bytes(t: &TileMeshes) -> u64 {
             .sum::<usize>();
     let obstacles: usize = t.obstacles.chunks.iter().map(|c| c.mesh.bytes()).sum();
     (t.terrain.bytes()
-        + t.slopes.as_ref().map_or(0, |s| s.bytes())
+        + t.slopes.as_ref().map_or(0, |s| s.bytes() + s.open_bytes())
         + t.roads.bytes()
         + t.overlays.bytes()
         + t.roads_far.bytes()
@@ -2675,6 +2687,7 @@ fn stream_tiles(
         streamer.seasons_on = seasons_on;
         streamer.building.clear();
         streamer.ready.clear();
+        streamer.open_borders = default();
         // Rebuilt like new ones, a few at a time ([`tiles_to_build`]).
         let stale: HashSet<TileId> = streamer
             .loaded
@@ -2842,6 +2855,7 @@ fn stream_tiles(
     }
     for id in far {
         streamer.terrain.remove(&id);
+        streamer.open_borders.gone(id);
         if let Some(e) = streamer.loaded.remove(&id) {
             commands.entity(e).try_despawn();
             obstacles.remove_tile(id.0 as u32, (id.1.x, id.1.z));
@@ -3178,7 +3192,9 @@ fn upload_tile(
         e.normal = Some(ground.normal.clone());
     }
     // The slopes the ground is lit with (`ground_slopes`).
-    if let Some(slopes) = t.slopes.take() {
+    if let Some(mut slopes) = t.slopes.take() {
+        let open = slopes.open.take();
+        (streamer.open_borders).drawn(id, open, |k| member.has_tile(k));
         let e = &mut terrain_mat.extension;
         e.look.tile.z = (slopes.size - 1) as f32;
         e.slopes = Some(images.add(slopes.image()));
@@ -4312,6 +4328,99 @@ mod tests {
         let e = streamer.loaded[&(0, TileKey { x: 8, z: 0 })];
         let children = app.world().get::<Children>(e).expect("tile meshes");
         assert!(!children.is_empty());
+    }
+
+    /// The slope texture on tile (`x`, 0)'s terrain material and the
+    /// material's samples per side.
+    fn drawn_slopes(app: &App, x: i32) -> (Option<Vec<u8>>, f32) {
+        let id = (0, TileKey { x, z: 0 });
+        let handle = &app.world().resource::<TileStreamer>().terrain[&id];
+        let materials = app.world().resource::<Assets<TerrainMaterial>>();
+        let e = &materials.get(handle).expect("the material").extension;
+        let images = app.world().resource::<Assets<Image>>();
+        let image = e.slopes.as_ref().and_then(|h| images.get(h));
+        (image.and_then(|i| i.data.clone()), e.look.tile.z)
+    }
+
+    /// A row of tiles at `xs` with uneven ground.
+    fn bumpy_row(xs: std::ops::Range<i32>) -> WorldPackage {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        let row = xs.map(|x| {
+            let key = TileKey { x, z: 0 };
+            let height = |j: i32| {
+                let (i, k) = (j % 11 + x * 10, j / 11);
+                ((i * 7 + k * 13) % 11) as f32 * 0.3
+            };
+            let heights = (0..121).map(height).collect();
+            let tile = tile.clone();
+            (
+                key,
+                Tile {
+                    key,
+                    heights,
+                    ..tile
+                },
+            )
+        });
+        pkg.tiles = row.collect();
+        pkg
+    }
+
+    fn slopes_of(pkg: &WorldPackage, x: i32) -> Vec<u8> {
+        let m = build_tile_meshes(pkg, TileKey { x, z: 0 }).expect("a tile");
+        let image = m.slopes.expect("slopes").image();
+        image.data.expect("texels")
+    }
+
+    /// The saw-teeth along terraces (2026-12-27) stay away only while the
+    /// ground drawn has its slopes: every tile in the world has the
+    /// texture on its material, and the size the shader asks for.
+    #[test]
+    fn the_ground_in_the_world_is_lit_with_its_slopes() {
+        let pkg = bumpy_row(0..2);
+        let mut app = stream_app(pkg.clone());
+        until(&mut app, "both tiles", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 2
+        });
+        for x in 0..2 {
+            let (texels, samples) = drawn_slopes(&app, x);
+            assert_eq!(samples, 11.0);
+            assert_eq!(texels, Some(slopes_of(&pkg, x)), "tile {x}");
+        }
+    }
+
+    /// A tile built before its neighbour arrived is lit again when it
+    /// does: else a line stays in the light along their border (24 tiles
+    /// of a few jumps, the review of 2026-12-27).
+    #[test]
+    fn a_neighbour_that_comes_later_mends_the_light_at_the_border() {
+        let (alone, both) = (bumpy_row(0..1), bumpy_row(0..2));
+        let mut app = stream_app(alone.clone());
+        {
+            // As a streamed package: the world knows the tile to come.
+            let mut world = app.world_mut().resource_mut::<PackageWorld>();
+            let set = Arc::make_mut(&mut world.set);
+            set.set_tile_keys(0, both.tiles.keys().copied());
+        }
+        until(&mut app, "the first tile", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 1
+        });
+        assert_eq!(drawn_slopes(&app, 0).0, Some(slopes_of(&alone, 0)));
+        assert_ne!(slopes_of(&alone, 0), slopes_of(&both, 0));
+        let tile =
+            |app: &App| app.world().resource::<TileStreamer>().loaded[&(0, TileKey { x: 0, z: 0 })];
+        let before = tile(&app);
+        {
+            let mut world = app.world_mut().resource_mut::<PackageWorld>();
+            Arc::make_mut(&mut world.set).update_tiles(0, Arc::new(both.clone()));
+        }
+        until(&mut app, "the light of both tiles", |app| {
+            (app.world().resource::<TileStreamer>().loaded.len() == 2)
+                && drawn_slopes(app, 0).0 == Some(slopes_of(&both, 0))
+        });
+        assert_eq!(drawn_slopes(&app, 1).0, Some(slopes_of(&both, 1)));
+        assert_eq!(tile(&app), before, "only its texture is new");
     }
 
     /// Regression (a Quest 3's page log, 2026-12-26: one frame of 11.8 s
