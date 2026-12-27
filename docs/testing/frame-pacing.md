@@ -93,9 +93,36 @@ raise any setting above the preset and do not apply in VR or the browser.
 The Lighting plots show the configured shadow map size, distance and
 cascade count. Device limits or disabled shadows can reduce what is drawn.
 
+Run the analyzer from the updated checkout for **both** builds. For
+one pair of rides, point it at each run's frame log.
+
 ```bash
 python3 scripts/ocw_profile.py pacing --start 20 --end 80 \
   before/perf/frames.json after/perf/frames.json
+```
+
+For three runs per build, put each run in a separate directory under
+`before/` or `after/`. This reproduces the summary below. Sum the
+counts across runs and take the median of the per-run p99 values so
+that a faster run with more frames gets the same weight as the others.
+
+```bash
+python3 scripts/ocw_profile.py pacing --start 20 --end 80 \
+  before/*/perf/frames.json after/*/perf/frames.json > comparison.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+from statistics import median
+
+records = json.loads(Path("comparison.json").read_text())
+for build in ("before", "after"):
+    runs = [r for r in records if Path(r["source"]).parents[2].name == build]
+    assert len(runs) == 3 and all(r["dropped_in_recording"] == 0 for r in runs)
+    print(build, sum(r["over_25_ms"] for r in runs), "over 25 ms out of",
+          sum(r["frames"] for r in runs), "frames, median p99",
+          median(r["metrics"]["dt_ms"]["p99"] for r in runs), "ms, median FPS",
+          median(r["mean_fps"] for r in runs))
+PY
 ```
 
 ## Attributing slow frames
@@ -248,8 +275,11 @@ scene work is queued.
 ### CPU samples
 
 A separate run per build used gperftools per-thread CPU timers at a
-requested 379 Hz. Windows begin at the times below relative to desktop
-launch. Each cell shows `c151b01e` followed by the intermediate build
+requested 379 Hz. The test harness called `ProfilerRegisterThread` on
+each new worker and toggled collection with `CPUPROFILESIGNAL` at
+1, 7, 26, 52, 66 and 76 seconds after desktop launch. The desktop
+itself does not register workers with gperftools. Each cell shows
+`c151b01e` followed by the intermediate build
 `9757868f`. Each percentage counts stacks containing the function or
 module, including worker threads. A single stack can match several rows.
 
