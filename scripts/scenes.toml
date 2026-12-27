@@ -847,6 +847,17 @@ at = ["1=time 14:00", "3=god on", "4=god.pose -2700 2600 90 60 -10", "4.2=god.cr
 warmup = 4
 video = 9
 
+# god.pointer sends the window's cursor events; the rider's look differs
+# from the other flight scenes'.
+[[scene]]
+name = "god-mouse-look-video"
+description = "Video: the mouse looks around freely in unicorn mode, no button held (spec 14 Phase 13B *The pointer is never caught*) – the unicorn flies straight on over Vaduz while the pointer goes up to the sky, down to the town, left and right; the course stays"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "200"]
+at = ["0.6=character --body b --hair bun --hair-colour #B3482A --skin 4", "1=time 10:30", "3=god on", "4=god.pose -2700 2600 110 60 -10", "4.2=god.cruise 0.3 0 0", "5=god.pointer 0 -110 1.4", "6.8=god.pointer 0 160 1.8", "9=god.pointer 0 -96 1", "10.2=god.pointer -200 0 1.4", "12=god.pointer 260 0 2.2"]
+warmup = 4
+video = 11
+
 [[scene]]
 name = "god-inspect-tenerife"
 description = "God mode inspection over Las Cañadas on Tenerife (G3): the middle of the view on the TF-21 below the Teide, named in the panel with position, latitude / longitude, tile and the local time (WET) – no crosshair"

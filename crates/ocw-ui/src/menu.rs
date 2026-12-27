@@ -86,8 +86,7 @@ pub struct MenuHooks {
     pub text: fn(&World, Page) -> Vec<String>,
     /// The rider profiles (the Riders, Rider, Bike and Workshop pages).
     pub riders: for<'w> fn(&'w World) -> Option<&'w Riders>,
-    /// Esc while the menu is closed: `true` if the app used it (after
-    /// god mode's captured pointer, `crate::god::free_pointer`).
+    /// Esc while the menu is closed: `true` if the app used it.
     pub escape: fn(&mut World) -> bool,
 }
 
@@ -773,17 +772,23 @@ pub(crate) fn menu_input(world: &mut World) {
     if crate::text_entry::take_swallow(world) {
         pressed = Default::default();
     }
+    // An Enter, A or tap meant to skip the camera flight does not start the
+    // list's first row (spec 3.2.8).
+    let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
+        && crate::room::list_just_opened(world);
+    if quiet {
+        pressed.confirm = false;
+    }
     let console_open = world.resource::<ConsoleState>().is_open();
     let open = world.resource::<MenuState>().menu.is_open();
-    // God mode (spec §14 Phase 13A, both apps): Esc first frees the
-    // captured pointer; the next Esc opens the menu. Then the app's own
-    // use of Esc, if any.
+    // The app's own use of Esc, if any; else it opens the menu, in unicorn
+    // mode too (nothing to free there: the pointer is never caught).
     if pressed.escape && !open && !console_open {
         let escape = world
             .get_resource::<MenuHooks>()
             .map(|h| h.escape)
             .unwrap_or(|_| false);
-        if crate::god::free_pointer(world) || escape(world) {
+        if escape(world) {
             pressed.escape = false;
         }
     }
@@ -835,7 +840,7 @@ pub(crate) fn menu_input(world: &mut World) {
             MenuPointerEvent::Hover(i) => moved.then_some(Action::Hover(i)),
             // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
             MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
-            MenuPointerEvent::Click(i) => Some(Action::Click(i)),
+            MenuPointerEvent::Click(i) => (!quiet).then_some(Action::Click(i)),
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),
             // A swipe over the calendar: the next / previous month.
@@ -891,7 +896,6 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let Some(page) = menu.page() else {
         return MenuView::default();
     };
-    let def = page.def();
     let weather = world.get_resource::<WeatherMenu>();
     let rider_list = world.get_resource::<RiderList>();
     let history = match page {
@@ -925,12 +929,17 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 | Page::ConfirmPatch
                 | Page::Sub(sub::Page::HostGpx | sub::Page::GpxPreview)
         ),
-        title: def.title.into(),
+        title: menu.title().into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
         // shows power, speed, trainer and autodrive.
         status: match (page, world.get_resource::<RideView>(), weather) {
             _ if !trust_status.is_empty() => trust_status,
+            // The start room's list says who rides (spec 3.2.8).
+            (Page::Room, _, _) => menu
+                .room_list()
+                .map(|l| l.rider.clone())
+                .unwrap_or_default(),
             // The weather now and who sets it (spec §14 Phase 9, S5).
             (Page::Sub(p), _, Some(w)) if p.is_weather_page() => {
                 ocw_client::menu::weather::status(p, w, menu.focus())
@@ -1137,6 +1146,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
             && crate::regions::globe_shown(world),
         strip: None,
+        // The room's list, at the left of its wall.
+        list: (page == Page::Room).then(|| crate::room::list_rows(menu)),
+        over_cover: page == Page::WaitTrainer,
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {

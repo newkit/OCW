@@ -194,8 +194,9 @@ pub fn rider_hello(world: &mut World) -> Vec<u8> {
     let profile = rider.physics();
     let parts = crate::workshop::riding_parts(world, &rider.name, profile.bike);
     let damage = crate::workshop::riding_damage(world, &rider.name);
+    let look = crate::workshop::riding_look(world, &rider.name, profile.bike, rider.look());
     let mut client = ClientCore::new(Route::test_loop(), args.name.clone(), profile)
-        .with_look(rider.look())
+        .with_look(look)
         .with_parts(&parts)
         .with_damage(damage);
     client.set_access_token(crate::account::access_token(world));
@@ -274,9 +275,10 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     // The condition from earlier rides (spec §14 Phase 12 Q6): the
     // garage's, healed over the real time since.
     let damage = crate::workshop::riding_damage(world, &rider.name);
+    let look = crate::workshop::riding_look(world, &rider.name, profile.bike, rider.look());
     let mut client = client
         .with_autodrive_at_start(autodrive)
-        .with_look(rider.look())
+        .with_look(look)
         .with_parts(&parts)
         .with_damage(damage);
     client.set_proximity_cue(rules.proximity_cue);

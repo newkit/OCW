@@ -449,7 +449,10 @@ impl AudioFeed {
                 focused: m.focused,
                 label: m.items.get(m.focused).cloned().unwrap_or_default(),
             };
-            cues.extend(menu_cue(&watch.menu, &now));
+            // The start room's list comes by itself: no sound of a key.
+            if watch.menu.open || m.list.is_none() {
+                cues.extend(menu_cue(&watch.menu, &now));
+            }
             watch.menu = now;
         }
         if let Some(r) = f.view {

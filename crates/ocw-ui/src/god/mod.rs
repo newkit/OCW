@@ -6,23 +6,25 @@
 //!
 //! [`state`] is the Bevy-free client side (state machine, flight, poses,
 //! glides, the others' unicorns; inside `ClientCore`), [`input`] the key
-//! and gamepad mapping, [`touch`] the touch controls, [`touchpad`] the
-//! two-finger look of a touchpad; this module is the Bevy glue: the keys (G, Shift + G, C, the gamepad chord), the flight
+//! and gamepad mapping, [`pointer`] the look with the free pointer,
+//! [`touch`] the touch controls, [`touchpad`] the two-finger look of a
+//! touchpad; this module is the Bevy glue: the keys (G, Shift + G, C, the gamepad chord), the flight
 //! each frame (terrain, buildings and the world set's limits from the
-//! renderer's resources), the poses to the server, the pointer capture
-//! (Esc releases it first, then opens the menu; the browser's Pointer Lock
-//! through [`PointerLockWatch`]), the [`RideView`]'s flight and unicorns,
+//! renderer's resources), the poses to the server, the [`RideView`]'s
+//! flight and unicorns,
 //! and the console commands `god`, `god.pose`, `god.cruise`, `god.view`,
 //! `god.trail`, `god.invert`, `god.flight`, `god.touchpad`,
-//! `god.touchpad_reverse`, `god.scroll`, `ride.riders`.
+//! `god.touchpad_reverse`, `god.scroll`, `god.pointer`, `ride.riders`.
 //! [`inspect`] is the inspection (G3: the panel on I, the pins on B,
 //! `god.pins`; P is the photo key).
 //!
-//! **Looking around works without the pointer capture and without the
-//! touchpad's pointer** (spec §14 Phase 13B *Touchpad*): two-finger
-//! scrolling turns the view whether or not the pointer is captured, and
-//! the look keys ([`ocw_client::bindings::LOOK_KEYS`]: A / D, F / X) turn
-//! it while the system blocks the touchpad because a key is held.
+//! **The pointer is never caught** (spec §14 Phase 13B *The pointer is
+//! never caught*): nothing here locks, confines or hides it, on no
+//! platform; moving it over the window looks around, without a button.
+//!
+//! **Looking around works without the touchpad's pointer** (13B
+//! *Touchpad*): two-finger scrolling turns the view, and the look keys
+//! ([`ocw_client::bindings::LOOK_KEYS`]: A / D, F / X) turn it while the system blocks the touchpad because a key is held.
 //!
 //! The server decides who may fly (spec §14 Phase 13A / G4: anyone on the
 //! local servers, the host in a shared ride, nobody in an organizer's
@@ -31,6 +33,7 @@
 pub mod input;
 pub mod inspect;
 pub use ocw_client::god_state as state;
+pub mod pointer;
 pub mod touch;
 pub mod touchpad;
 
@@ -40,10 +43,11 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::input::touch::TouchPhase;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{CursorLeft, CursorMoved, PrimaryWindow};
 use clap::{Arg, Command, value_parser};
 use ocw_client::client::ClientCore;
 use ocw_render::RideView;
+use ocw_render::camera::FlightOrbit;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_sim::god::{Bounds, FlightInput, FlightModel};
@@ -57,10 +61,10 @@ use touchpad::{Scroll, ScrollContext, TouchpadLook, TouchpadSense, WheelNote};
 pub const MENU_NAME: &str = "Unicorn mode";
 
 /// The keys line of the flight HUD.
-pub const KEYS: &str = "Up/Down: faster/slower, {rider}: the rider's watts, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/F/X: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS: &str = "Up/Down: faster/slower, {rider}: the rider's watts, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/F/X: look around (L: ahead), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// The keys line of the hover model (`controls.god_flight hover`).
-pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, {rider}: the rider's watts, mouse, two fingers or A/D/F/X: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, {rider}: the rider's watts, mouse, two fingers or A/D/F/X: look, Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// A keys line with the keys bound to the rider's watts ("O/K").
 fn keys_line(line: &str, b: Option<&crate::bindings::ActiveBindings>) -> String {
@@ -84,10 +88,13 @@ impl Plugin for GodPlugin {
         app.add_message::<KeyboardInput>()
             .add_message::<MouseWheel>()
             .add_message::<PinchGesture>()
+            .add_message::<CursorMoved>()
+            .add_message::<CursorLeft>()
             .init_resource::<WheelSource>()
             .init_resource::<ScrollFeed>()
-            .init_resource::<LookHint>()
-            .init_resource::<FlightPointer>()
+            .init_resource::<PointerFeed>()
+            .init_resource::<PointerWay>()
+            .init_resource::<LookOff>()
             .init_resource::<FlightSettings>()
             .init_resource::<Cruise>()
             .init_resource::<FlightTouch>()
@@ -103,11 +110,11 @@ impl Plugin for GodPlugin {
                 (
                     layout_keys,
                     god_keys,
-                    feed_scroll,
+                    (feed_scroll, feed_pointer),
+                    follow_pointer,
                     gather_flight,
                     fly,
                     inspect::inspect,
-                    grab_pointer,
                     update_view,
                     inspect::update_view,
                 )
@@ -117,15 +124,6 @@ impl Plugin for GodPlugin {
         register_commands(app);
         inspect::register_commands(app);
     }
-}
-
-/// Whether the pointer is captured for looking around (spec §14 Phase
-/// 13A): on when the flight begins, released by Esc (the menu's first
-/// Esc in god mode; in the browser also when the page loses its Pointer
-/// Lock), captured again by a click.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct FlightPointer {
-    pub captured: bool,
 }
 
 /// Flight options (Settings → Controls): invert Y, plane or hover, the
@@ -150,27 +148,12 @@ pub struct WheelSource(pub Option<WheelNote>);
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 pub struct ScrollFeed(pub Option<(f32, f32, f64)>);
 
-/// The line that says how to look around when the pointer's capture was
-/// refused or ended: once per run, for [`LOOK_HINT_S`].
+/// The mouse from the console (`god.pointer`, for scenes and videos): the
+/// place, and pixels per second (right, down) with the seconds left.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub struct LookHint {
-    /// Shown until then (s); `None`: not yet.
-    pub until_s: Option<f64>,
-}
-
-/// How long the look hint stays (s).
-pub const LOOK_HINT_S: f64 = 7.0;
-
-/// The look hint's line.
-pub fn look_hint(touchpad: TouchpadLook) -> &'static str {
-    match touchpad {
-        TouchpadLook::Off => {
-            "Look around: A / D and F / X, or drag with the left button (a click captures the pointer)"
-        }
-        _ => {
-            "Look around: two fingers on the touchpad, A / D and F / X, or drag with the left button (a click captures the pointer)"
-        }
-    }
+pub struct PointerFeed {
+    at: Option<Vec2>,
+    way: Option<(Vec2, f64)>,
 }
 
 /// The + / − keys of the keyboard's layout ([`LayoutKeys`]).
@@ -197,6 +180,49 @@ impl GodStatus {
             flying: g.flying(),
             asking: matches!(g.phase(), Phase::Asking(_)),
         }
+    }
+}
+
+/// Notes where god mode is. With the flight's end the console's orbit
+/// around the unicorn ends too ([`FlightOrbit`]).
+pub fn set_status(world: &mut World, s: GodStatus) {
+    let Some(mut status) = world.get_resource_mut::<GodStatus>() else {
+        return;
+    };
+    let ended = status.active && !s.active;
+    status.set_if_neq(s);
+    if ended {
+        drop_orbit(world);
+    }
+}
+
+/// Back to the normal flight camera, which looks along the view.
+fn drop_orbit(world: &mut World) {
+    if let Some(mut o) = world.get_resource_mut::<FlightOrbit>() {
+        o.set_if_neq(FlightOrbit(None));
+    }
+}
+
+/// The way the free pointer went over the window this frame while the
+/// flight has it (logical px; [`pointer::PointerLook`]).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+struct PointerWay(Vec2);
+
+/// How far the view looks off straight ahead, as pointer movement (logical
+/// px, right and down; [`pointer::Frame::off`]), after the last frame.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+struct LookOff(Vec2);
+
+impl LookOff {
+    fn of(f: &ocw_sim::god::Flight, invert_y: bool) -> Self {
+        let (yaw, pitch) = match f.model {
+            FlightModel::Plane => (f.look[0], f.look[1]),
+            // It turns on for ever; its pitch goes back to the horizon.
+            FlightModel::Hover => (0.0, f.pitch),
+        };
+        let down = if invert_y { pitch } else { -pitch };
+        let px = |rad: f64| (rad / input::LOOK_RAD_PER_PX) as f32;
+        Self(Vec2::new(px(-yaw), px(down)))
     }
 }
 
@@ -360,7 +386,7 @@ fn god_keys(world: &mut World) {
     }
     if let Some(c) = crate::client(world) {
         let s = GodStatus::of(c);
-        world.resource_mut::<GodStatus>().set_if_neq(s);
+        set_status(world, s);
     }
 }
 
@@ -468,7 +494,7 @@ fn session_bounds(b: Bounds, to_session: &ocw_world::world_set::Frame) -> Bounds
 type InputParams<'w> = (
     Option<Res<'w, ButtonInput<KeyCode>>>,
     Option<Res<'w, ButtonInput<MouseButton>>>,
-    Option<Res<'w, AccumulatedMouseMotion>>,
+    Res<'w, PointerWay>,
 );
 
 /// The wheel, the touchpad's gestures and what they are read with.
@@ -549,6 +575,101 @@ fn feed_scroll(
     feed.0 = (left > 0.0).then_some((x, y, left));
 }
 
+/// Writes the console's mouse ([`PointerFeed`]) as the window's cursor
+/// messages, from the middle of the window on, inside it.
+fn feed_pointer(
+    time: Res<Time>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut feed: ResMut<PointerFeed>,
+    mut moves: MessageWriter<CursorMoved>,
+) {
+    let Some((way, left)) = feed.way else { return };
+    let (window, size) = windows
+        .single()
+        .map_or((Entity::PLACEHOLDER, Vec2::new(1280.0, 720.0)), |(e, w)| {
+            (e, Vec2::new(w.width(), w.height()))
+        });
+    let start = feed.at.unwrap_or(size / 2.0);
+    if feed.at.is_none() {
+        moves.write(CursorMoved {
+            window,
+            position: start,
+            delta: None,
+        });
+    }
+    let dt = time.delta_secs_f64().min(left);
+    let position = (start + way * dt as f32).clamp(Vec2::ZERO, size);
+    moves.write(CursorMoved {
+        window,
+        position,
+        delta: Some(position - start),
+    });
+    let left = left - dt;
+    *feed = PointerFeed {
+        at: Some(position),
+        way: (left > 0.0).then_some((way, left)),
+    };
+}
+
+/// What [`follow_pointer`] reads.
+type PointerParams<'w, 's> = (
+    MessageReader<'w, 's, CursorMoved>,
+    MessageReader<'w, 's, CursorLeft>,
+    Option<Res<'w, AccumulatedMouseMotion>>,
+    Option<Res<'w, ButtonInput<MouseButton>>>,
+    Option<Res<'w, bevy::input::touch::Touches>>,
+);
+
+/// … and the state it depends on.
+type PointerStates<'w> = (
+    Option<Res<'w, InputContext>>,
+    Res<'w, GodStatus>,
+    Option<Res<'w, crate::UiPlatform>>,
+    Res<'w, LookOff>,
+);
+
+/// A finger also moves an emulated pointer (Windows, browsers), and for a
+/// moment after it was lifted (s): that is not the mouse.
+const TOUCH_POINTER_S: f64 = 0.5;
+
+/// Follows the free pointer over the window ([`pointer::PointerLook`]):
+/// every frame, so neither the flight's first frame nor the one after a
+/// closed menu jumps; its way counts only in the flight and in the ride's
+/// input context.
+fn follow_pointer(
+    time: Res<Time>,
+    (mut moves, mut left, motion, buttons, touches): PointerParams,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    (context, status, platform, off): PointerStates,
+    (mut look, mut touched_s): (Local<pointer::PointerLook>, Local<Option<f64>>),
+    mut way: ResMut<PointerWay>,
+) {
+    let now = time.elapsed_secs_f64();
+    if touches.is_some_and(|t| t.iter().next().is_some() || t.iter_just_released().next().is_some())
+    {
+        *touched_s = Some(now);
+    }
+    let touching = touched_s.is_some_and(|t| now - t < TOUCH_POINTER_S);
+    let places: Vec<Vec2> = moves.read().map(|m| m.position).collect();
+    let window = windows.single().ok();
+    let step = look.step(&pointer::Frame {
+        moves: places,
+        left: left.read().count() > 0,
+        over: window.is_some_and(|w| w.cursor_position().is_some()),
+        held: buttons.is_some_and(|b| b.pressed(MouseButton::Left)),
+        focused: window.is_none_or(|w| w.focused),
+        raw: motion.map_or(Vec2::ZERO, |m| m.delta),
+        size: window.map_or(Vec2::new(1280.0, 720.0), |w| {
+            Vec2::new(w.width(), w.height())
+        }),
+        enabled: status.active && !touching && ocw_render::menu::ride_input(context),
+        browser: platform.is_some_and(|p| p.0 == crate::Platform::Browser),
+        off: off.0,
+        dt: time.delta_secs(),
+    });
+    way.set_if_neq(PointerWay(step));
+}
+
 /// The fingers on the screen and the window's size (touch flight).
 type TouchParams<'w, 's> = (
     Option<Res<'w, bevy::input::touch::Touches>>,
@@ -560,25 +681,20 @@ type TouchParams<'w, 's> = (
 type TriggerRest = std::collections::HashMap<Entity, [Option<f32>; 2]>;
 
 /// The flight's input this frame, only in the ride's input context: keys
-/// (+ / − by what they type; the look keys), gamepads, the mouse (while
-/// the pointer is captured or the left button held), the wheel, a
-/// touchpad's two fingers and pinch (captured or not), touch (spec §3.2.2: the
-/// left half steers, the right half looks, the buttons climb).
+/// (+ / − by what they type; the look keys), gamepads, the pointer
+/// ([`follow_pointer`]), the wheel, a touchpad's two fingers and pinch,
+/// touch (spec §3.2.2: the left half steers, the right half looks, the
+/// buttons climb).
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn gather_flight(
-    (keys, buttons, motion): InputParams<'_>,
+    (keys, buttons, way): InputParams<'_>,
     mut scroll: ScrollParams,
     (pads, bindings): (
         Query<(Entity, &Gamepad)>,
         Option<Res<crate::bindings::ActiveBindings>>,
     ),
     context: Option<Res<InputContext>>,
-    (pointer, settings, layout, status): (
-        Res<FlightPointer>,
-        Res<FlightSettings>,
-        Res<FlightLayout>,
-        Res<GodStatus>,
-    ),
+    (settings, layout, status): (Res<FlightSettings>, Res<FlightLayout>, Res<GodStatus>),
     (touches, windows, mut flight_touch): TouchParams,
     (time, world_feel): (Res<Time>, Option<Res<ocw_render::camera::CameraFeel>>),
     mut frame: ResMut<FlightFrame>,
@@ -636,17 +752,6 @@ fn gather_flight(
     i.forward = (i.forward + by_touch.input.forward).clamp(-1.0, 1.0);
     i.side = (i.side + by_touch.input.side).clamp(-1.0, 1.0);
     i.climb = (i.climb + by_touch.input.climb).clamp(-1.0, 1.0);
-    // A touch also arrives as an emulated mouse (Windows, browsers): not
-    // twice.
-    let left_held = buttons
-        .as_deref()
-        .is_some_and(|b| b.pressed(MouseButton::Left));
-    let mouse = match motion.as_deref() {
-        Some(m) if riding_keys && fingers.is_empty() && (pointer.captured || left_held) => {
-            (m.delta.x, m.delta.y)
-        }
-        _ => (0.0, 0.0),
-    };
     // The shared stick feel (spec 3.2.6 C5); invert Y from the flight
     // settings (`god.invert`, the same `controls.invert_y`).
     let feel = ocw_client::camera_stick::Feel {
@@ -674,7 +779,7 @@ fn gather_flight(
             ..Default::default()
         });
     }
-    let moved = (mouse.0 + swipe.0, mouse.1 + swipe.1);
+    let moved = (way.0.x + swipe.0, way.0.y + swipe.1);
     let mut look = input::look_delta_feel(moved, &sticks, &feel, dt);
     look.0 += by_touch.look.0;
     look.1 += by_touch.look.1;
@@ -742,7 +847,7 @@ fn fly(world: &mut World) {
     };
     let mut lines = Vec::new();
     let mut spot_at = last_spot;
-    let (msg, status) = {
+    let (msg, status, off) = {
         let Some(mut c) = crate::client_mut(world) else {
             return;
         };
@@ -783,10 +888,16 @@ fn fly(world: &mut World) {
             }
             msg = c.god_mut().pose_message(now);
         }
-        (msg, GodStatus::of(&c))
+        let off = LookOff::of(c.god().flight(), settings.invert_y);
+        (msg, GodStatus::of(&c), off)
     };
+    *world.resource_mut::<LookOff>() = off;
     world.resource_mut::<LandingTimer>().0 = spot_at;
-    world.resource_mut::<GodStatus>().set_if_neq(status);
+    if frame.look != (0.0, 0.0) {
+        // The rider looks around: the camera shows it in every direction.
+        drop_orbit(world);
+    }
+    set_status(world, status);
     for l in lines {
         print(world, l);
     }
@@ -816,138 +927,10 @@ pub fn cruise_input(f: &ocw_sim::god::Flight, fw: f64, climb: f64, turn: f64) ->
     }
 }
 
-/// God mode's part of Esc (spec §14 Phase 13A; the shared menu calls it
-/// first): a captured pointer is freed, and that Esc opens no menu.
-pub fn free_pointer(world: &mut World) -> bool {
-    match world.get_resource_mut::<FlightPointer>() {
-        Some(mut f) if f.captured => {
-            f.captured = false;
-            true
-        }
-        _ => false,
-    }
-}
-
-/// What captures the pointer again, and tells a phone from a computer.
-type GrabParams<'w> = (
-    Option<Res<'w, ButtonInput<MouseButton>>>,
-    Option<Res<'w, ButtonInput<KeyCode>>>,
-    Option<Res<'w, bevy::input::touch::Touches>>,
-);
-
-/// Captures the pointer when the flight begins and frees it when it ends
-/// (or Esc freed it, [`free_pointer`]); a click captures it again. In the
-/// browser a captured pointer is the page's Pointer Lock (Bevy asks for
-/// it on the canvas; the key or click that started it is the user
-/// gesture it needs). A tap on a touchpad arrives as a click where the
-/// system has tap-to-click on. Where the window refuses the capture
-/// (Bevy sets the grab mode back) it is given up after
-/// [`POINTER_LOCK_GRACE_S`]; the first time the pointer comes free in
-/// flight, a line says how to look around ([`LookHint`]).
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-fn grab_pointer(
-    status: Res<GodStatus>,
-    time: Res<Time>,
-    (buttons, keys, touches): GrabParams<'_>,
-    context: Option<Res<InputContext>>,
-    (mut pointer, mut hint): (ResMut<FlightPointer>, ResMut<LookHint>),
-    (mut was_active, mut was_captured): (Local<bool>, Local<bool>),
-    // By touch only (a phone), since when the window refuses the capture.
-    (mut by_touch, mut refused_s): (Local<bool>, Local<Option<f64>>),
-    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
-) {
-    let now = time.elapsed_secs_f64();
-    if touches.is_some_and(|t| t.iter_just_pressed().next().is_some()) {
-        *by_touch = true;
-    } else if keys.is_some_and(|k| k.get_just_pressed().next().is_some()) {
-        *by_touch = false;
-    }
-    let active = status.flying;
-    if active && !*was_active {
-        pointer.captured = true;
-    } else if !active && *was_active {
-        pointer.captured = false;
-    } else if active
-        && !pointer.captured
-        && buttons.is_some_and(|b| b.just_pressed(MouseButton::Left))
-        && ocw_render::menu::ride_input(context)
-    {
-        pointer.captured = true;
-    }
-    // Asked for last frame, but the window has it no more: refused.
-    let refused = pointer.captured
-        && *was_captured
-        && windows.iter().any(|c| c.grab_mode == CursorGrabMode::None);
-    if !refused {
-        *refused_s = None;
-    } else if now - *refused_s.get_or_insert(now) > POINTER_LOCK_GRACE_S {
-        *refused_s = None;
-        pointer.captured = false;
-    }
-    if active && *was_captured && !pointer.captured && !*by_touch && hint.until_s.is_none() {
-        hint.until_s = Some(now + LOOK_HINT_S);
-    }
-    *was_captured = pointer.captured;
-    *was_active = active;
-    let (visible, grab) = if pointer.captured {
-        (false, CursorGrabMode::Locked)
-    } else {
-        (true, CursorGrabMode::None)
-    };
-    for mut c in &mut windows {
-        if c.visible != visible || c.grab_mode != grab {
-            c.visible = visible;
-            c.grab_mode = grab;
-        }
-    }
-}
-
-/// How long the browser may take to grant the Pointer Lock (s).
-pub const POINTER_LOCK_GRACE_S: f64 = 1.0;
-
-/// The browser's side of [`FlightPointer`] (pure; fed by the web app with
-/// `document.pointerLockElement`): the browser itself ends a Pointer Lock
-/// on Esc (the page may never see that key) or refuses one without a user
-/// gesture, so a captured pointer whose lock is gone – or never came
-/// within [`POINTER_LOCK_GRACE_S`] – is freed. The next Esc then opens the
-/// menu, and a click asks for the lock again.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PointerLockWatch {
-    /// When the capture began (s).
-    since: Option<f64>,
-    /// The page had the lock during this capture.
-    had_lock: bool,
-}
-
-impl PointerLockWatch {
-    /// Whether the pointer stays captured, given the page's lock now.
-    pub fn keep(&mut self, captured: bool, locked: bool, now_s: f64) -> bool {
-        if !captured {
-            *self = Self::default();
-            return false;
-        }
-        let since = *self.since.get_or_insert(now_s);
-        if locked {
-            self.had_lock = true;
-            return true;
-        }
-        if self.had_lock || now_s - since > POINTER_LOCK_GRACE_S {
-            *self = Self::default();
-            return false;
-        }
-        true
-    }
-}
-
 /// The flight and the unicorns for the renderer.
 fn update_view(world: &mut World) {
     let now = crate::now(world);
     let touch = *world.resource::<FlightTouch>();
-    let hint = world
-        .resource::<LookHint>()
-        .until_s
-        .is_some_and(|t| now < t)
-        .then(|| look_hint(world.resource::<FlightSettings>().touchpad));
     let Some(c) = crate::client(world) else {
         return;
     };
@@ -1002,10 +985,6 @@ fn update_view(world: &mut World) {
     if active {
         // No junction overlay over the flight (the road below is frozen).
         view.junction = None;
-        // Every notice of the ride matters more.
-        if view.notice.is_none() {
-            view.notice = hint.map(str::to_owned);
-        }
     }
     view.flight = flight;
 }
@@ -1262,6 +1241,21 @@ fn register_commands(app: &mut App) {
             world.resource_mut::<ScrollFeed>().0 = (s > 0.0).then_some((x, y, s));
             Ok(format!("scrolling {x:.0}, {y:.0} px/s for {s:.1} s"))
         },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::Dev,
+        Command::new("god.pointer")
+            .about("Unicorn mode: move the mouse pointer over the window (scenes, videos) – X (right) and Y (down) in pixels per second for SECONDS (default 1)")
+            .arg(Arg::new("x").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
+            .arg(Arg::new("y").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
+            .arg(Arg::new("seconds").value_parser(value_parser!(f64))),
+        |world, m| {
+            let x = *m.get_one::<f32>("x").expect("required");
+            let y = *m.get_one::<f32>("y").expect("required");
+            let s = m.get_one::<f64>("seconds").copied().unwrap_or(1.0);
+            world.resource_mut::<PointerFeed>().way = (s > 0.0).then_some((Vec2::new(x, y), s));
+            Ok(format!("moving the pointer {x:.0}, {y:.0} px/s for {s:.1} s"))
+        },
     ));
 }
 
@@ -1270,6 +1264,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
+    use bevy::window::{CursorGrabMode, CursorOptions};
     use ocw_render::console::ConsoleCorePlugin;
     use ocw_server::local::FrameServer;
     use ocw_world::Route;
@@ -1338,27 +1333,6 @@ mod tests {
         assert_eq!(l[0], "2 riders, 1 in unicorn mode");
         assert!(l[1].ends_with("Host (you)"), "{}", l[1]);
         assert!(l[2].ends_with("Ada  - flying (unicorn mode)"), "{}", l[2]);
-    }
-
-    /// The browser's Pointer Lock: kept while the page has it, freed when
-    /// the browser ends it (Esc) or never grants it (no user gesture).
-    #[test]
-    fn the_pointer_lock_watch_frees_a_lost_or_refused_lock() {
-        let mut w = PointerLockWatch::default();
-        assert!(!w.keep(false, false, 0.0), "not captured");
-        // Granted after a few frames, then ended by the browser's Esc.
-        assert!(w.keep(true, false, 1.0));
-        assert!(w.keep(true, true, 1.1));
-        assert!(w.keep(true, true, 5.0));
-        assert!(!w.keep(true, false, 5.1), "the browser ended the lock");
-        // A click asks again: refused (no gesture) – freed after the grace.
-        assert!(w.keep(true, false, 6.0));
-        assert!(w.keep(true, false, 6.0 + POINTER_LOCK_GRACE_S - 0.01));
-        assert!(!w.keep(true, false, 6.0 + POINTER_LOCK_GRACE_S + 0.01));
-        // Freed by the app (Esc in the app, landing): starts over.
-        assert!(w.keep(true, true, 10.0));
-        assert!(!w.keep(false, true, 10.1));
-        assert!(w.keep(true, false, 10.2), "a new capture waits again");
     }
 
     /// A ride on the in-memory local server (the browser's `FrameServer`),
@@ -1483,8 +1457,7 @@ mod tests {
     /// Unicorn mode through the shared plugin over a ride reached by
     /// `RideAccess` (the browser's setup, spec §14 Phase 13 G5): G enters, the
     /// plus key climbs (by what it types), the inspection's panel, a pin,
-    /// Esc frees the pointer first and then opens the menu, G
-    /// lands.
+    /// Esc opens the menu at once, G lands.
     #[test]
     fn unicorn_mode_flies_inspects_and_lands_through_ride_access() {
         let mut app = app();
@@ -1498,7 +1471,6 @@ mod tests {
             client(&app).god().phase()
         );
         app.update();
-        assert!(app.world().resource::<FlightPointer>().captured);
         assert!(app.world().resource::<GodStatus>().flying);
         assert!(!not_flying_now(&app));
         let view = app.world().resource::<RideView>();
@@ -1541,11 +1513,7 @@ mod tests {
         let f = app.world().resource::<RideView>().flight.clone().unwrap();
         assert!(f.panel.is_empty(), "I hides it");
         tap(&mut app, KeyCode::KeyI);
-        // Esc: first the pointer, then the menu (World → Unicorn mode).
-        tap(&mut app, KeyCode::Escape);
-        assert!(!app.world().resource::<FlightPointer>().captured);
-        let menu = app.world().resource::<ocw_render::menu::MenuView>();
-        assert!(!menu.open, "the first Esc frees the pointer only");
+        // The first Esc opens the menu (World → Unicorn mode).
         tap(&mut app, KeyCode::Escape);
         assert!(app.world().resource::<ocw_render::menu::MenuView>().open);
         run(&mut app, "menu close");
@@ -1558,7 +1526,6 @@ mod tests {
             client(&app).god().phase()
         );
         frames(&mut app, 2);
-        assert!(!app.world().resource::<FlightPointer>().captured);
         assert!(app.world().resource::<RideView>().flight.is_none());
         let out = run(&mut app, "god status");
         assert!(out.iter().any(|l| l.starts_with("riding")), "{out:?}");
@@ -1634,19 +1601,16 @@ mod tests {
 
     /// The user's report of 2026-12-24 ("whats not working for me is to
     /// move the camera freely around with a touchpad"): two fingers on a
-    /// touchpad turn the drawn view – with the pointer captured, freed, and
-    /// while flight keys are held –, by the mouse's numbers; the speed
-    /// stays.
+    /// touchpad turn the drawn view – also while flight keys are held –, by
+    /// the mouse's numbers; the speed stays.
     #[test]
     fn two_fingers_on_a_touchpad_turn_the_view() {
         let mut app = flying_app();
-        for (case, captured, held) in [
-            ("captured", true, None),
-            ("freed", false, None),
-            ("captured, climbing", true, Some(KeyCode::NumpadAdd)),
-            ("freed, boosting", false, Some(KeyCode::ShiftLeft)),
+        for (case, held) in [
+            ("cruising", None),
+            ("climbing", Some(KeyCode::NumpadAdd)),
+            ("boosting", Some(KeyCode::ShiftLeft)),
         ] {
-            app.world_mut().resource_mut::<FlightPointer>().captured = captured;
             if let Some(k) = held {
                 app.world_mut()
                     .resource_mut::<ButtonInput<KeyCode>>()
@@ -1776,7 +1740,6 @@ mod tests {
     #[test]
     fn the_look_keys_turn_the_view_while_flying() {
         let mut app = flying_app();
-        app.world_mut().resource_mut::<FlightPointer>().captured = false;
         let press = |app: &mut App, k: KeyCode, down: bool| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             if down { keys.press(k) } else { keys.release(k) }
@@ -1812,51 +1775,334 @@ mod tests {
         assert_eq!(look_keys(&keys, Some(&b)), (0.0, 0.0));
     }
 
-    /// A pointer that comes free in flight (Esc, the browser's refusal)
-    /// says once how to look; a window that refuses the capture frees it
-    /// after a moment, and the two fingers look all the same.
-    #[test]
-    fn a_refused_capture_still_looks_and_says_how_once() {
+    /// The ride with the app's camera and a window, `before` on the road
+    /// ("" or a console line; "wheel": a notch of the mouse wheel zooms
+    /// the chase camera), then in flight.
+    fn flying_with_camera(platform: crate::Platform, before: &str) -> (App, Entity) {
+        use bevy::input::mouse::AccumulatedMouseScroll;
         let mut app = app();
+        app.insert_resource(crate::UiPlatform(platform))
+            .init_resource::<AccumulatedMouseScroll>()
+            .add_plugins(ocw_render::camera::CameraPlugin);
         let window = app
             .world_mut()
             .spawn((PrimaryWindow, Window::default(), CursorOptions::default()))
             .id();
         assert!(update_until(&mut app, |c| c.rider_id().is_some()));
         frames(&mut app, 10);
+        match before {
+            "" => {}
+            "wheel" => {
+                app.insert_resource(AccumulatedMouseScroll {
+                    unit: MouseScrollUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                });
+                app.update();
+                app.insert_resource(AccumulatedMouseScroll::default());
+            }
+            line => {
+                run(&mut app, line);
+            }
+        }
+        point(&mut app, window, Vec2::new(300.0, 300.0), Vec2::ZERO);
         tap(&mut app, KeyCode::KeyG);
         assert!(update_until(&mut app, |c| c.god().flying()));
-        let captured = |app: &App| app.world().resource::<FlightPointer>().captured;
-        frames(&mut app, 3);
-        assert!(captured(&app));
-        // As bevy_winit after a failed grab: the mode set back each frame.
-        for _ in 0..70 {
-            app.world_mut()
-                .get_mut::<CursorOptions>(window)
-                .unwrap()
-                .grab_mode = CursorGrabMode::None;
-            app.update();
-        }
-        assert!(!captured(&app), "given up");
-        let notice = |app: &App| app.world().resource::<RideView>().notice.clone();
-        assert!(notice(&app).unwrap().contains("two fingers"));
-        let a = drawn(&app);
-        scroll(&mut app, MouseScrollUnit::Pixel, 30.0, 0.0);
-        assert!(turned(a, drawn(&app)).0 < -0.1);
-        // Gone after a while (the apps fill the notice each frame).
-        frames(&mut app, 400);
-        app.world_mut().resource_mut::<RideView>().notice = None;
-        app.update();
-        assert_eq!(notice(&app), None);
-        // Captured by a click, freed by Esc: not again.
+        frames(&mut app, 60);
+        (app, window)
+    }
+
+    /// The pointer moves to `at` as bevy_winit tells it, the mouse by `raw`.
+    fn point(app: &mut App, window: Entity, at: Vec2, raw: Vec2) {
         app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(Some(at));
+        app.world_mut().write_message(CursorMoved {
+            window,
+            position: at,
+            delta: None,
+        });
+        app.insert_resource(AccumulatedMouseMotion { delta: raw });
         app.update();
-        assert!(captured(&app));
-        assert!(free_pointer(app.world_mut()));
-        frames(&mut app, 3);
-        assert_eq!(notice(&app), None);
+        app.insert_resource(AccumulatedMouseMotion::default());
+    }
+
+    /// Where the camera looks as drawn: (degrees to the right of north,
+    /// degrees up).
+    fn camera_looks(app: &mut App) -> (f32, f32) {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&Transform, With<ocw_render::camera::FollowCamera>>();
+        let f = q.single(app.world()).expect("the camera").forward();
+        (f.x.atan2(-f.z).to_degrees(), f.y.asin().to_degrees())
+    }
+
+    /// Never locked, confined or hidden.
+    fn assert_free(app: &App, window: Entity) {
+        let c = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(c.grab_mode, CursorGrabMode::None);
+        assert!(c.visible);
+    }
+
+    /// The user's report of 2026-12-26 ("in unicorn mode, the mouse does
+    /// not allow to view freely. moving the mouse up/down does not change
+    /// anything … the cursor seems to be caught"): moving the pointer over
+    /// the window, no button held, turns the camera as drawn up, down,
+    /// left and right – also with a chase camera zoomed or turned on the
+    /// road before, whose orbit used to hold the flight camera's height –
+    /// in every view and flight model, on the desktop and in the browser;
+    /// the pointer stays free and visible, after a click too, and the
+    /// first Esc opens the menu.
+    #[test]
+    fn the_free_pointer_turns_the_drawn_view_every_way() {
+        use crate::Platform::{Browser, Desktop};
+        for (platform, before, view, model) in [
+            (Desktop, "", "flight", "plane"),
+            (Desktop, "wheel", "flight", "plane"),
+            (Desktop, "wheel", "first", "plane"),
+            (Desktop, "wheel", "flight", "hover"),
+            (Desktop, "camera.orbit 40 30 9", "flight", "plane"),
+            (Browser, "wheel", "flight", "plane"),
+        ] {
+            let case = format!("{platform:?}, before: {before:?}, {view}, {model}");
+            let (mut app, window) = flying_with_camera(platform, before);
+            run(&mut app, &format!("god.view {view}"));
+            run(&mut app, &format!("god.flight {model}"));
+            frames(&mut app, 5);
+            // The first look ends the console's orbit.
+            point(&mut app, window, Vec2::new(300.0, 301.0), Vec2::ZERO);
+            point(&mut app, window, Vec2::new(300.0, 300.0), Vec2::ZERO);
+            assert_free(&app, window);
+            for (name, way) in [
+                ("up", Vec2::new(0.0, -8.0)),
+                ("down", Vec2::new(0.0, 8.0)),
+                ("left", Vec2::new(-8.0, 0.0)),
+                ("right", Vec2::new(8.0, 0.0)),
+            ] {
+                let a = camera_looks(&mut app);
+                for k in 1..=10 {
+                    let at = Vec2::new(300.0, 300.0) + way * k as f32;
+                    point(&mut app, window, at, way);
+                }
+                let b = camera_looks(&mut app);
+                // 80 px × 0.005 rad.
+                let full = (80.0 * input::LOOK_RAD_PER_PX).to_degrees() as f32;
+                let want = Vec2::new(way.x, -way.y) / 8.0 * full;
+                let got = Vec2::new((b.0 - a.0 + 540.0).rem_euclid(360.0) - 180.0, b.1 - a.1);
+                assert!(
+                    got.distance(want) < 1.5,
+                    "{case}, {name}: {got}, not {want}"
+                );
+                assert_free(&app, window);
+                // Back to where it began.
+                for k in (0..10).rev() {
+                    let at = Vec2::new(300.0, 300.0) + way * k as f32;
+                    point(&mut app, window, at, -way);
+                }
+            }
+            // A click catches nothing.
+            let press = |app: &mut App, down| {
+                let mut b = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+                if down {
+                    b.press(MouseButton::Left);
+                } else {
+                    b.release(MouseButton::Left);
+                }
+                app.update();
+            };
+            press(&mut app, true);
+            assert_free(&app, window);
+            press(&mut app, false);
+            frames(&mut app, 70);
+            assert_free(&app, window);
+            // The first Esc opens the menu; the pointer is the menu's.
+            tap(&mut app, KeyCode::Escape);
+            assert!(
+                app.world().resource::<ocw_render::menu::MenuView>().open,
+                "{case}: Esc"
+            );
+            let a = drawn(&app);
+            for k in 1..=10 {
+                point(
+                    &mut app,
+                    window,
+                    Vec2::new(300.0, 300.0 - 9.0 * k as f32),
+                    Vec2::ZERO,
+                );
+            }
+            assert!(turned(a, drawn(&app)).1.abs() < 0.02, "{case}: the menu's");
+            run(&mut app, "menu close");
+            frames(&mut app, 2);
+            assert!(turned(a, drawn(&app)).1.abs() < 0.02, "{case}: no jump");
+        }
+    }
+
+    /// The pointer stopped by the screen's edge: on the desktop the mouse
+    /// pushed on looks on, in a browser (no motion there) the view turns
+    /// gently; out of the window it stops.
+    #[test]
+    fn at_the_edge_the_view_turns_on() {
+        for platform in [crate::Platform::Desktop, crate::Platform::Browser] {
+            let (mut app, window) = flying_with_camera(platform, "wheel");
+            for y in [200.0, 100.0, 0.0] {
+                point(
+                    &mut app,
+                    window,
+                    Vec2::new(640.0, y),
+                    Vec2::new(0.0, -100.0),
+                );
+            }
+            let a = camera_looks(&mut app);
+            for _ in 0..25 {
+                if platform == crate::Platform::Desktop {
+                    app.insert_resource(AccumulatedMouseMotion {
+                        delta: Vec2::new(0.0, -4.0),
+                    });
+                }
+                app.update();
+            }
+            let b = camera_looks(&mut app);
+            assert!(b.1 > a.1 + 8.0, "{platform:?}: {a:?} → {b:?}");
+            // Out of the window: ahead again after a moment.
+            app.insert_resource(AccumulatedMouseMotion::default());
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .set_cursor_position(None);
+            app.world_mut().write_message(CursorLeft { window });
+            frames(&mut app, 200);
+            assert!(camera_looks(&mut app).1 < a.1 - 40.0, "{platform:?}");
+        }
+    }
+
+    /// Out of the window: as bevy_winit tells it.
+    fn leave(app: &mut App, window: Entity) {
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(None);
+        app.world_mut().write_message(CursorLeft { window });
+        app.update();
+    }
+
+    /// In a window the pointer leaves at the top while the plane's view
+    /// eases back ahead: every later push up must look up again, not only
+    /// the first (found in the review of the free pointer) – with the rest
+    /// outside or without, on the desktop and in the browser, also with
+    /// invert Y; down likewise.
+    #[test]
+    fn in_a_window_every_look_up_reaches_up_again() {
+        use crate::Platform::{Browser, Desktop};
+        for (platform, invert, up) in [
+            (Desktop, false, true),
+            (Desktop, true, true),
+            (Browser, false, true),
+            (Desktop, false, false),
+        ] {
+            let (mut app, window) = flying_with_camera(platform, "");
+            if invert {
+                run(&mut app, "god.invert on");
+            }
+            let height = app.world().get::<Window>(window).unwrap().height();
+            // From the top edge down, or mirrored.
+            let place = |y: f32| Vec2::new(640.0, if up { y } else { height - y });
+            let sky = if up == invert { -1.0 } else { 1.0 };
+            point(&mut app, window, place(240.0), Vec2::ZERO);
+            frames(&mut app, 200);
+            let ahead = camera_looks(&mut app).1;
+            for round in 1..=4 {
+                let case = format!("{platform:?}, invert {invert}, up {up}, round {round}");
+                for y in [200.0, 150.0, 100.0, 50.0, 2.0] {
+                    point(&mut app, window, place(y), Vec2::ZERO);
+                }
+                let looked = (camera_looks(&mut app).1 - ahead) * sky;
+                assert!(looked > 25.0, "{case}: {looked}");
+                leave(&mut app, window);
+                if round % 2 == 1 {
+                    // It eases back ahead meanwhile.
+                    frames(&mut app, 200);
+                }
+                for y in [2.0, 50.0, 100.0, 150.0, 200.0, 240.0] {
+                    point(&mut app, window, place(y), Vec2::ZERO);
+                }
+                let back = (camera_looks(&mut app).1 - ahead) * sky;
+                assert!(back.abs() < 8.0, "{case}: in again: {back}");
+            }
+        }
+    }
+
+    /// The hover model turns on for ever: right through the right edge,
+    /// in again, right again.
+    #[test]
+    fn in_a_window_hover_turns_on_and_on() {
+        let (mut app, window) = flying_with_camera(crate::Platform::Desktop, "");
+        run(&mut app, "god.flight hover");
+        point(&mut app, window, Vec2::new(1080.0, 300.0), Vec2::ZERO);
+        let mut turned = 0.0;
+        let mut was = camera_looks(&mut app).0;
+        for _ in 0..4 {
+            for x in [1130.0, 1180.0, 1230.0, 1278.0] {
+                point(&mut app, window, Vec2::new(x, 300.0), Vec2::ZERO);
+            }
+            leave(&mut app, window);
+            for x in [1278.0, 1230.0, 1180.0, 1130.0, 1080.0] {
+                point(&mut app, window, Vec2::new(x, 300.0), Vec2::ZERO);
+            }
+            let is = camera_looks(&mut app).0;
+            turned += (is - was + 540.0).rem_euclid(360.0) - 180.0;
+            was = is;
+        }
+        assert!(turned > 180.0, "{turned}");
+    }
+
+    /// `camera.orbit` on the road is the ride's camera only: a later
+    /// flight begins with its own.
+    #[test]
+    fn an_orbit_on_the_road_does_not_begin_the_flight() {
+        let (mut plain, _) = flying_with_camera(crate::Platform::Desktop, "");
+        let (mut app, _) = flying_with_camera(crate::Platform::Desktop, "camera.orbit 90 30 9");
+        assert_eq!(*app.world().resource::<FlightOrbit>(), FlightOrbit(None));
+        let (a, b) = (camera_looks(&mut plain), camera_looks(&mut app));
+        assert!(
+            (a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0,
+            "{a:?} {b:?}"
+        );
+    }
+
+    /// The console's `camera.orbit` still looks at the unicorn from its
+    /// side (scenes, videos) and ends with the flight; the ride's own
+    /// chase camera is as it was.
+    #[test]
+    fn the_consoles_orbit_shows_the_unicorn_from_its_side() {
+        let (mut app, _) = flying_with_camera(crate::Platform::Desktop, "");
+        let ahead = camera_looks(&mut app);
+        run(&mut app, "camera.orbit 90 8 7");
+        app.update();
+        let side = camera_looks(&mut app);
+        assert!((side.0 - ahead.0).abs() > 60.0, "{ahead:?} {side:?}");
+        frames(&mut app, 100);
+        assert!(app.world().resource::<FlightOrbit>().0.is_some());
+        tap(&mut app, KeyCode::KeyG);
+        assert!(update_until(&mut app, |c| c.god().phase() == Phase::Riding));
+        frames(&mut app, 2);
+        assert_eq!(*app.world().resource::<FlightOrbit>(), FlightOrbit(None));
+        let o = *app.world().resource::<ocw_render::camera::CameraOrbit>();
+        assert!((o.yaw - 90f32.to_radians()).abs() < 1e-3);
+    }
+
+    /// The console's mouse goes the way of the real one.
+    #[test]
+    fn god_pointer_turns_the_view_like_the_mouse() {
+        let mut app = flying_app();
+        let a = drawn(&app);
+        run(&mut app, "god.pointer 100 -80 0.5");
+        frames(&mut app, 40);
+        let (yaw, pitch, _) = turned(a, drawn(&app));
+        assert!((yaw + 50.0 * input::LOOK_RAD_PER_PX).abs() < 0.02, "{yaw}");
+        assert!(
+            (pitch - 40.0 * input::LOOK_RAD_PER_PX).abs() < 0.02,
+            "{pitch}"
+        );
     }
 
     /// The console's two fingers go the way of the real ones.

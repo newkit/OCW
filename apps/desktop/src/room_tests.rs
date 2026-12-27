@@ -220,6 +220,11 @@ fn the_bike_on_the_stand_is_the_one_ridden() {
     for _ in 0..300 {
         app.update();
     }
+    // From the list to the bikes.
+    run(&mut app, &["workshop open"]);
+    for _ in 0..100 {
+        app.update();
+    }
     assert_eq!(focus(&app), Some(bike_on_stand(&app)));
     run(&mut app, &["bikes.select mtb"]);
     assert_eq!(on_stand(&app), "mtb");

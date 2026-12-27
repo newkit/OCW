@@ -107,6 +107,33 @@ pub struct DeviceInfo {
     /// the page's user agent, platform and touch points; spec 14 Phase 10,
     /// 10G – the shadows are off there on WebGL 2).
     pub ios: bool,
+    /// The page's word for the device (`ocw-gpu.js` `facts`, the one place
+    /// that decides it; `None`: a page without it, the desktop).
+    pub kind: Option<DeviceKind>,
+}
+
+/// What a browser runs on (`ocw-gpu.js` `facts().kind`; spec 14 Phase 10,
+/// 10G *The light version*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Phone,
+    Tablet,
+    /// The Meta Quest's browser.
+    Headset,
+    /// Also a touch laptop, and a phone that asked for the full version.
+    Computer,
+}
+
+impl DeviceKind {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "phone" => Some(Self::Phone),
+            "tablet" => Some(Self::Tablet),
+            "headset" => Some(Self::Headset),
+            "computer" => Some(Self::Computer),
+            _ => None,
+        }
+    }
 }
 
 /// iOS or iPadOS, whatever the browser (Safari, Firefox, Chrome, Edge –
@@ -143,6 +170,7 @@ impl DeviceInfo {
                 .as_u64()
                 .map_or(0, |n| n.min(1024) as u32),
             ipad_as_mac: v["ipad_as_mac"].as_bool().unwrap_or(false),
+            kind: v["kind"].as_str().and_then(DeviceKind::parse),
         }
     }
 
@@ -155,9 +183,14 @@ impl DeviceInfo {
         }
     }
 
-    /// A phone or tablet.
+    /// A phone or tablet: the page's word; a headset, or a page that does
+    /// not say, by its pointer and user agent.
     pub fn handheld(&self) -> bool {
-        self.mobile || self.coarse_pointer
+        match self.kind {
+            Some(DeviceKind::Phone | DeviceKind::Tablet) => true,
+            Some(DeviceKind::Computer) => false,
+            Some(DeviceKind::Headset) | None => self.mobile || self.coarse_pointer,
+        }
     }
 
     /// A small device: few cores or little memory (as far as known).
@@ -628,6 +661,18 @@ mod tests {
     fn device_info_from_the_page() {
         assert_eq!(desktop_browser().cores, 12);
         assert!(!desktop_browser().handheld() && !desktop_browser().small());
+        // The page's word wins over the pointer: a touch laptop folded into
+        // a tablet is a computer, an Android tablet asking for desktop
+        // pages a tablet; the headset and a page without it as before.
+        let kind = |k: &str, coarse: bool| {
+            DeviceInfo::from_json(&format!(
+                r#"{{"mobile": false, "coarse_pointer": {coarse}, "kind": "{k}"}}"#
+            ))
+            .handheld()
+        };
+        assert!(!kind("computer", true) && kind("tablet", false) && kind("phone", false));
+        assert!(kind("headset", true) && !kind("headset", false));
+        assert!(kind("toaster", true) && !kind("toaster", false));
         // Broken or missing: nothing known.
         assert_eq!(DeviceInfo::from_json("not json"), DeviceInfo::default());
         assert_eq!(DeviceInfo::from_json(r#"{"cores": "many"}"#).cores, 0);
