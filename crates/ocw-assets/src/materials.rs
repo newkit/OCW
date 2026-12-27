@@ -1077,7 +1077,16 @@ mod tests {
         let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
         let tinted = m.materials.iter().filter(|x| x.colour.is_some());
         let ids: Vec<_> = tinted.map(|x| x.id.as_str()).collect();
-        assert_eq!(ids, ["forest_floor", "wetland", "asphalt", "concrete"]);
+        assert_eq!(
+            ids,
+            [
+                "forest_floor",
+                "wetland",
+                "lava_rock",
+                "asphalt",
+                "concrete"
+            ]
+        );
         let worn = m.get("asphalt_worn").unwrap();
         assert_eq!(worn.mean, Some([0.0929, 0.0915, 0.0815]));
         assert_eq!(worn.size_m, 3.0);

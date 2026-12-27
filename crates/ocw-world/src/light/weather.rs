@@ -25,8 +25,8 @@ pub struct SurfaceWeather {
 /// How much of its brightness soaked ground keeps: a meadow's, between
 /// bare soil and stones (`ocw_render::sheen`, whose tests compare it) …
 pub const WET_GROUND: f32 = 0.68;
-/// … and a wet paved road.
-pub const WET_ROAD: f32 = 0.55;
+/// … and a wet asphalt road.
+pub const WET_ROAD: f32 = 0.28;
 
 const GROUND_SNOW: [f32; 3] = [0.86, 0.89, 0.93];
 const ROOF_SNOW: [f32; 3] = [0.88, 0.9, 0.94];

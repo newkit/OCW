@@ -3,7 +3,7 @@
 //! [`ocw_world::lamps`]), drawn from their model files
 //! (`artwork/3dmodels/props/lamp-street-*`, spec §14 Phase 15, 15H MX) and
 //! merged with the package tiles; the heads glow
-//! from dusk to dawn, and a small pool of point lights follows the camera
+//! from dusk to dawn, and a small pool of spot lights follows the camera
 //! to the nearest lamps – the warm light pools on the road, cheap enough
 //! for any GPU (no shadows, a dozen lights). Also the light pollution at
 //! the rider for the night sky ([`crate::night_sky::LightPollution`]).
@@ -22,13 +22,37 @@ use crate::junction_mesh::PackageJunctions;
 use crate::obstacles::{LodCell, LodCells, append};
 use crate::package::{Keep, MeshArrays, TileGround};
 
-/// Point lights in the pool around the camera.
+/// Lights in the pool around the camera.
 pub const LAMP_LIGHTS: usize = 12;
 /// How far from the camera a lamp gets one of them (m).
 pub const LAMP_LIGHT_RANGE_M: f32 = 220.0;
-/// Light of one street lamp (lumens, scene units) and its reach (m).
+/// Light of one street lamp (lumens): a road lamp's flux.
 pub const LAMP_LUMENS: f32 = 3_500.0;
-const LAMP_REACH_M: f32 = 26.0;
+/// Its reach (m): farther out it gives the road under 0.4 lux, and every
+/// pixel in reach costs.
+const LAMP_REACH_M: f32 = 22.0;
+/// A street lamp shines down, not up: its light goes to the half below it,
+/// evenly to the inner angle and down to nothing at the outer one (from
+/// straight down, rad). As a bare bulb it sent half of it into the sky and
+/// up the house fronts, and the road under it had 4 lux where a real one has
+/// 8 to 15.
+const LAMP_INNER: f32 = 1.05;
+const LAMP_OUTER: f32 = 1.45;
+
+/// A lamp's light at full night, facing down (its transform). Bevy spreads a
+/// spot light's lumens over the whole sphere whatever its cone.
+fn lamp_light() -> SpotLight {
+    SpotLight {
+        color: Color::linear_rgb(LAMP_RGB[0], LAMP_RGB[1], LAMP_RGB[2]),
+        intensity: 2.0 * LAMP_LUMENS,
+        range: LAMP_REACH_M,
+        radius: 0.15,
+        inner_angle: LAMP_INNER,
+        outer_angle: LAMP_OUTER,
+        shadow_maps_enabled: false,
+        ..default()
+    }
+}
 /// Warm white of LED and sodium street lights.
 pub const LAMP_RGB: [f32; 3] = [1.0, 0.80, 0.55];
 /// Emissive of a glowing lamp head (physical units, scaled by exposure).
@@ -68,7 +92,7 @@ pub struct TileLamps {
 #[derive(Component, Debug, Clone, Default)]
 pub struct LampSpots(pub Vec<Vec3>);
 
-/// One of the point lights near the camera.
+/// One of the lights near the camera.
 #[derive(Component)]
 pub struct LampLight;
 
@@ -213,15 +237,11 @@ fn setup_lamps(mut commands: Commands, materials: Option<ResMut<Assets<StandardM
     for _ in 0..LAMP_LIGHTS {
         commands.spawn((
             LampLight,
-            PointLight {
-                color: Color::linear_rgb(LAMP_RGB[0], LAMP_RGB[1], LAMP_RGB[2]),
+            SpotLight {
                 intensity: 0.0,
-                range: LAMP_REACH_M,
-                radius: 0.15,
-                shadow_maps_enabled: false,
-                ..default()
+                ..lamp_light()
             },
-            Transform::default(),
+            Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
             Visibility::Hidden,
             NotShadowCaster,
         ));
@@ -258,7 +278,7 @@ fn light_lamps(
     // (A rebuilt tile still hidden would light every lamp twice.)
     tiles: Query<(&LampSpots, &GlobalTransform), Without<crate::tile_swap::IncomingTile>>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
-    mut lights: Query<(&mut Transform, &mut PointLight, &mut Visibility), With<LampLight>>,
+    mut lights: Query<(&mut Transform, &mut SpotLight, &mut Visibility), With<LampLight>>,
 ) {
     let night = view
         .as_ref()
@@ -290,7 +310,7 @@ fn light_lamps(
                 if tf.translation != p {
                     tf.translation = p;
                 }
-                let want = LAMP_LUMENS * night;
+                let want = lamp_light().intensity * night;
                 if light.intensity != want {
                     light.intensity = want;
                 }

@@ -22,6 +22,10 @@ fn lin(r: f32, g: f32, b: f32) -> [f32; 4] {
     [c[0], c[1], c[2], 1.0]
 }
 
+/// A road in use (`assets/materials.toml`, `asphalt`): fresh asphalt sends
+/// back 4 - 5 % of the light, an old one 10 - 15 %.
+pub const ASPHALT: [f32; 4] = [0.0790, 0.0800, 0.0790, 1.0];
+
 /// Flat colour of a road (linear): by category where the surface is the
 /// category's default (as before the material library), else by surface.
 pub fn road_colour(class: RoadClass, surface: RoadSurface) -> [f32; 4] {
@@ -29,13 +33,13 @@ pub fn road_colour(class: RoadClass, surface: RoadSurface) -> [f32; 4] {
         return match class {
             RoadClass::Track => lin(0.55, 0.47, 0.36),
             RoadClass::Path => lin(0.62, 0.56, 0.45),
-            RoadClass::Cycleway => lin(0.3, 0.3, 0.33),
-            _ => lin(0.22, 0.22, 0.24),
+            _ => ASPHALT,
         };
     }
     match surface {
-        RoadSurface::Asphalt => lin(0.22, 0.22, 0.24),
-        RoadSurface::WornAsphalt => lin(0.3, 0.29, 0.28),
+        RoadSurface::Asphalt => ASPHALT,
+        // As its picture.
+        RoadSurface::WornAsphalt => [0.0929, 0.0915, 0.0815, 1.0],
         RoadSurface::Gravel => lin(0.58, 0.53, 0.45),
         RoadSurface::Paving => lin(0.45, 0.42, 0.38),
         RoadSurface::Dirt => lin(0.5, 0.41, 0.31),
