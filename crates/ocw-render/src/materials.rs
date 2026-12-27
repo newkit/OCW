@@ -368,6 +368,7 @@ pub fn library_resource(
         for (i, m) in ground.iter().enumerate() {
             look.set_size(i, m.material.size_m);
         }
+        look.sheen = crate::sheen::ground(&ids);
         Ok(GroundSet {
             id: id.to_owned(),
             time_zones,
