@@ -963,15 +963,10 @@ impl RoadNetwork {
     /// another road of the place is drawn there: its height.
     fn carrier_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
         let (g, js) = (&self.graph, &self.junctions);
-        let in_run = |e: usize, s: f64| {
-            js.place_runs(e)
-                .into_iter()
-                .find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
-        };
         if !js.has_places() {
             return None;
         }
-        let run = in_run(edge, s)?;
+        let run = js.place_run_at(edge, s)?;
         let own = self.geometry(edge).point_at(s)[1];
         js.stored_place(run.place)?
             .members
@@ -982,7 +977,7 @@ impl RoadNetwork {
                 let geo = self.geometry(m);
                 let (sm, d) = geo.nearest_s(p);
                 let half = 0.5 * g.edges[m].width_m;
-                if d > half || in_run(m, sm).is_some() {
+                if d > half || js.place_run_at(m, sm).is_some() {
                     return None;
                 }
                 geo.strip_at(half, sm, p)

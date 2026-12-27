@@ -1242,10 +1242,7 @@ impl RidePath {
                 let own_strip = off <= half + 0.02
                     && s >= m0
                     && s <= geo.length() - m1
-                    && !js
-                        .place_runs(edge)
-                        .iter()
-                        .any(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6);
+                    && js.place_run_at(edge, s).is_none();
                 own_strip
                     .then(|| {
                         js.drawn_height(g, edge, s, p)

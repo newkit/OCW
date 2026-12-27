@@ -320,6 +320,23 @@ fn placed_road() -> (crate::graph::RoadGraph, StoredPlace, JunctionSet) {
     (g, p, js)
 }
 
+#[test]
+fn checking_an_edge_away_from_a_run_leaves_its_surface_unbuilt() {
+    let (g, _, js) = placed_road();
+    for k in 0..2 {
+        assert!(!js.end_in_place(&g, 0, k));
+    }
+    assert!(js.place_run_at(0, 40.0 - 2e-6).is_none());
+    assert!(js.place_run_at(0, 60.0 + 2e-6).is_none());
+    assert_eq!(js.places().unwrap().made(), 0);
+
+    let run = js.place_run_at(0, 40.0 - 0.5e-6).unwrap();
+    assert_eq!((run.s0, run.s1), (40.0, 60.0));
+    assert_eq!(js.place_run_at(0, 60.0 + 0.5e-6), Some(run));
+    assert_eq!(js.place_runs(0), vec![run]);
+    assert_eq!(js.places().unwrap().made(), 1);
+}
+
 /// The surface the renderer draws is the one the rider rides, at every
 /// point of the place (W2c (2b-4)): the junction set's lookup is the drawn
 /// triangles; over the hand-over they draw the smoothstep (pieces of at

@@ -4670,8 +4670,9 @@ impl JunctionSet {
             // An end inside a drawn place (W2c (2b-4)): the place's surface
             // within its runs ([`Self::place_height`]), the strip as drawn
             // outside them.
-            if self.end_in_place(g, ei, k) {
-                if let Some(h) = self.placed_end_height(g, ei, k, s, p) {
+            let (station, m) = if k == 0 { (0.0, s) } else { (len, len - s) };
+            if self.has_places() && self.end_in_place_at(g, ei, k, station) {
+                if let Some(h) = self.placed_end_height(g, ei, k, s, p, m) {
                     return Some(h);
                 }
                 continue;
@@ -4689,7 +4690,6 @@ impl JunctionSet {
                 continue;
             };
             let a = &patch.arms[*ai];
-            let m = if k == 0 { s } else { len - s };
             if m <= a.mouth_m + 1e-9 {
                 return patch.height_at(p).or_else(|| Some(patch.field(p)));
             }
@@ -5374,7 +5374,10 @@ impl JunctionSet {
     fn drawn_whole(&self, g: &RoadGraph, ei: usize) -> Vec<(f64, f64)> {
         let l = g.edges[ei].length_m();
         let m = self.mouths(g, ei);
-        let mut whole: Vec<(f64, f64)> = self.place_runs(ei).iter().map(|r| (r.s0, r.s1)).collect();
+        let mut whole: Vec<(f64, f64)> = self
+            .drawn_runs(ei, |_| true)
+            .map(|r| (r.s0, r.s1))
+            .collect();
         if m[0] > 0.0 {
             whole.push((0.0, m[0]));
         }
@@ -5646,7 +5649,7 @@ impl JunctionSet {
         // higher road's edge line – a fallback where no drawn place holds
         // them (W2c (2b-4)).
         let cum_e = cumulative(&e.points);
-        let in_place = self.has_places() && !self.place_runs(ei).is_empty();
+        let in_place = self.drawn_runs(ei, |_| true).next().is_some();
         let partners = self.partners(g, ei).filter(|_| !in_place).filter(|p| {
             let (a, b) = (
                 project(e, &cum_e, pts[0]),

@@ -266,24 +266,35 @@ impl JunctionSet {
 
     /// The runs of the drawn places on edge `ei`.
     pub fn place_runs(&self, ei: usize) -> Vec<PlaceRun> {
-        let Some(places) = self.places() else {
-            return Vec::new();
-        };
-        places
-            .on_edge(ei)
-            .iter()
-            .filter(|&&(i, _)| places.surface(i as usize).is_some())
-            .filter_map(|&(i, m)| {
+        self.drawn_runs(ei, |_| true).collect()
+    }
+
+    /// Check the station before asking for a surface. A preview can visit
+    /// the same edge many times and the first surface lookup meshes it.
+    pub(super) fn drawn_runs(
+        &self,
+        ei: usize,
+        accept: impl Fn(&PlaceRun) -> bool + Copy,
+    ) -> impl Iterator<Item = PlaceRun> {
+        self.places().into_iter().flat_map(move |places| {
+            places.on_edge(ei).iter().filter_map(move |&(i, m)| {
                 let mb = places.place(i as usize)?.members.get(m as usize)?;
-                Some(PlaceRun {
+                let run = PlaceRun {
                     place: i as usize,
                     member: m as usize,
                     s0: f64::from(mb.s0),
                     s1: f64::from(mb.s1),
                     open: mb.open,
-                })
+                };
+                (accept(&run) && places.surface(run.place).is_some()).then_some(run)
             })
-            .collect()
+        })
+    }
+
+    /// First drawn run containing the requested station (in edge order).
+    pub(crate) fn place_run_at(&self, ei: usize, s: f64) -> Option<PlaceRun> {
+        self.drawn_runs(ei, |r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
+            .next()
     }
 
     /// The drawn place that takes in the junction surface (JNCT patch) of
@@ -303,16 +314,21 @@ impl JunctionSet {
         if !self.has_places() || ei >= g.edges.len() {
             return false;
         }
+        let station = if k == 0 { 0.0 } else { g.edges[ei].length_m() };
+        self.end_in_place_at(g, ei, k, station)
+    }
+
+    /// The caller already has the end's station along this edge.
+    pub(super) fn end_in_place_at(&self, g: &RoadGraph, ei: usize, k: usize, station: f64) -> bool {
         let e = &g.edges[ei];
-        let l = e.length_m();
-        let runs = self.place_runs(ei);
-        if runs.iter().any(|r| {
+        let reaches = |r: &PlaceRun| {
             if k == 0 {
                 r.s0 <= END_M
             } else {
-                r.s1 >= l - END_M
+                r.s1 >= station - END_M
             }
-        }) {
+        };
+        if self.drawn_runs(ei, reaches).next().is_some() {
             return true;
         }
         let v = if k == 0 { e.from } else { e.to };
@@ -347,9 +363,9 @@ impl JunctionSet {
     }
 
     /// The ridden height at `p` on edge `ei` (`s` from its `from` vertex)
-    /// near an end `k` inside a drawn place, outside the place's runs: the
-    /// strip as drawn – its profile, leaning where J5 turns its cross slope
-    /// (`None`: the profile).
+    /// a distance `m` from end `k` inside a drawn place, outside its runs:
+    /// the strip as drawn – its profile, leaning where J5 turns its cross
+    /// slope (`None`: the profile).
     pub(super) fn placed_end_height(
         &self,
         g: &RoadGraph,
@@ -357,9 +373,8 @@ impl JunctionSet {
         k: usize,
         s: f64,
         p: P2,
+        m: f64,
     ) -> Option<f64> {
-        let l = g.edges[ei].length_m();
-        let m = if k == 0 { s } else { l - s };
         (m <= self.lean_reach(g, ei, k)).then(|| self.strip_height(g, ei, s, p))
     }
 
