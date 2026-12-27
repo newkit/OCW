@@ -2823,7 +2823,7 @@ mod tests {
                                 if r > radius + 1e-3 {
                                     continue; // the other wheel
                                 }
-                                let a = v.z.atan2(v.y).rem_euclid(TAU) / TAU * 90.0;
+                                let a = v.z.atan2_st(v.y).rem_euclid(TAU) / TAU * 90.0;
                                 let slot = &mut reach[(a as usize).min(89)];
                                 *slot = slot.max(r);
                                 wide = wide.max(v.x.abs().min(half + 0.1));

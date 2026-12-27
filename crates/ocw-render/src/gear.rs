@@ -364,8 +364,8 @@ pub const FLAG_OWN_TONES: u32 = 16;
 
 /// The flags of a bike part's paint slot (0: not one).
 fn bike_flags(slot: &str, node: &str) -> u32 {
-    // (The wire glasses' metal is the rider's.)
-    if node.starts_with("glasses") {
+    // (The wire glasses' metal and the letters on a hat are the rider's.)
+    if node.starts_with("glasses") || node.starts_with("helmet") {
         return 0;
     }
     match slot {
@@ -2171,8 +2171,12 @@ mod tests {
                     }
                 }
             }
-            for f in ["Chain", "Tyre", "Cover", "Bolt", "Rubber"] {
-                assert!(seen.contains(f), "no {f}: {seen:?}");
+            for f in ["Chain", "Tyre", "Cover", "Bolt"] {
+                assert!(seen.contains(f), "{id:?}: no {f}: {seen:?}");
+            }
+            // (Not every bike has hoods.)
+            if id == ocw_core::ProfileId::Road {
+                assert!(seen.contains("Rubber"), "{id:?}: {seen:?}");
             }
         }
         let rider = ocw_assets::shipped::rider_model();
