@@ -86,6 +86,7 @@ impl Default for PerfHost {
 #[derive(Resource, Debug, Clone)]
 pub struct PerfLog {
     pub path: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     next_s: f64,
 }
 
@@ -93,6 +94,7 @@ impl PerfLog {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            #[cfg(not(target_arch = "wasm32"))]
             next_s: LOG_EVERY_S,
         }
     }
@@ -763,76 +765,106 @@ fn graph(world: &mut World) {
     }
 }
 
-/// `--perf-log`: the files every [`LOG_EVERY_S`] (on their own thread).
+/// Only one writer may own the two .part files. A periodic save never
+/// waits on a slow disk. An explicit save and shutdown finish in order.
+#[derive(Resource)]
+struct PendingLog(std::thread::JoinHandle<()>);
+
+fn finish_log(world: &mut World) {
+    if let Some(writer) = world.remove_resource::<PendingLog>()
+        && writer.0.join().is_err()
+    {
+        warn!("perf log: writer stopped unexpectedly");
+    }
+}
+
+fn exiting(world: &World) -> bool {
+    world
+        .get_resource::<Messages<AppExit>>()
+        .is_some_and(|m| !m.is_empty())
+}
+
+/// `--perf-log`: the files every [`LOG_EVERY_S`]. Only copy the bounded
+/// ring on the frame. Summarising and building JSON for several thousand
+/// frames caused periodic hitches even with file I/O on another thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn write_log(world: &mut World) {
     let Some(log) = world.get_resource::<PerfLog>() else {
         return;
     };
     let now = world.resource::<Perf>().rec.seconds();
-    if now < log.next_s {
+    if now < log.next_s
+        || exiting(world)
+        || world
+            .get_resource::<PendingLog>()
+            .is_some_and(|w| !w.0.is_finished())
+    {
         return;
     }
     let files = log.files();
+    finish_log(world);
     world.resource_mut::<PerfLog>().next_s = now + LOG_EVERY_S;
-    let perf = perf_json(world);
-    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
+    let (meta, opts) = meta_and_options(world);
+    let rec = world.resource::<Perf>().rec.clone();
+    let writer = std::thread::Builder::new()
+        .name("ocw-perf-log".into())
+        .spawn(move || {
+            let perf = ocw_client::perf::perf_json(&meta, &opts, &rec.summary(&opts));
+            let frames = ocw_client::perf::frames_json(&rec);
+            save_files(files, perf, frames);
+        });
+    match writer {
+        Ok(handle) => world.insert_resource(PendingLog(handle)),
+        Err(e) => {
+            warn!("perf log: cannot start writer: {e}");
+            return;
+        }
+    }
     world
         .resource_mut::<Perf>()
         .rec
         .mark(MarkerKind::Save, 0.0, 0.0, None);
-    save_files(files, perf, frames, false);
 }
+
+#[cfg(target_arch = "wasm32")]
+fn write_log(_: &mut World) {}
 
 /// `--perf-log`: the last files at the app's exit (at once).
 fn exit_log(world: &mut World) {
-    let exiting = world
-        .get_resource::<Messages<AppExit>>()
-        .is_some_and(|m| !m.is_empty());
-    if !exiting {
+    if !exiting(world) {
         return;
     }
+    finish_log(world);
     let Some(log) = world.get_resource::<PerfLog>() else {
         return;
     };
     let files = log.files();
     let perf = perf_json(world);
     let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
-    save_files(files, perf, frames, true);
+    save_files(files, perf, frames);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_files(
-    files: (PathBuf, PathBuf),
-    perf: serde_json::Value,
-    frames: serde_json::Value,
-    now: bool,
-) {
-    let write = move || {
-        let res = (|| -> std::io::Result<()> {
-            if let Some(d) = files.0.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(d)?;
-            }
-            // Written beside and renamed: a reader never sees half a file.
-            for (path, v) in [(&files.1, &frames), (&files.0, &perf)] {
-                let tmp = path.with_extension("json.part");
-                std::fs::write(&tmp, serde_json::to_vec(v).unwrap_or_default())?;
-                std::fs::rename(&tmp, path)?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = res {
-            warn!("perf log {}: {e}", files.0.display());
+fn save_files(files: (PathBuf, PathBuf), perf: serde_json::Value, frames: serde_json::Value) {
+    let res = (|| -> std::io::Result<()> {
+        if let Some(d) = files.0.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d)?;
         }
-    };
-    if now {
-        write();
-    } else {
-        std::thread::spawn(write);
+        // Written beside and renamed: a reader never sees half a file.
+        for (path, v) in [(&files.1, &frames), (&files.0, &perf)] {
+            let tmp = path.with_extension("json.part");
+            std::fs::write(&tmp, serde_json::to_vec(v).unwrap_or_default())?;
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        warn!("perf log {}: {e}", files.0.display());
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_files(_: (PathBuf, PathBuf), _: serde_json::Value, _: serde_json::Value, _: bool) {}
+fn save_files(_: (PathBuf, PathBuf), _: serde_json::Value, _: serde_json::Value) {}
 
 /// RSS and VRAM as last read by the memory thread (native): a read of
 /// amdgpu's sysfs can wake a sleeping GPU and take long, so it is never
@@ -1046,13 +1078,14 @@ fn register_commands(app: &mut App) {
                 }
                 "save" => {
                     let path = arg.ok_or("perf save PATH")?;
-                    let files = perf_files(std::path::Path::new(path));
-                    let perf = perf_json(world);
-                    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
                     if cfg!(target_arch = "wasm32") {
                         return Err("perf save: no files in the browser (perf report downloads one)".into());
                     }
-                    save_files(files.clone(), perf, frames, true);
+                    finish_log(world);
+                    let files = perf_files(std::path::Path::new(path));
+                    let perf = perf_json(world);
+                    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
+                    save_files(files.clone(), perf, frames);
                     Ok(format!("perf: {} and {}", files.0.display(), files.1.display()))
                 }
                 "report" => {
@@ -1287,6 +1320,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_perf_log_writes_both_files() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1297,22 +1331,43 @@ mod tests {
         for _ in 0..3 {
             app.update();
         }
+        // A console save to the same folder must finish after the
+        // periodic writer, even when both use frames.json.part.
+        app.world_mut().resource_mut::<PerfLog>().next_s = 0.0;
+        app.update();
+        assert!(app.world().contains_resource::<PendingLog>());
         run_line(
             &mut app,
             &format!("perf save {}", dir.join("x.json").display()),
         );
+        assert!(!app.world().contains_resource::<PendingLog>());
         let perf: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("x.json")).unwrap()).unwrap();
         assert_eq!(perf["schema"], 1);
         let frames: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("frames.json")).unwrap()).unwrap();
         assert!(frames["frames"].as_array().is_some_and(|f| !f.is_empty()));
-        // At the exit.
+        // Start another background save and exit on the next frame.
+        // The last file must include the final frame.
+        app.world_mut().resource_mut::<PerfLog>().next_s = 0.0;
+        app.update();
+        assert!(app.world().contains_resource::<PendingLog>());
         app.world_mut()
             .resource_mut::<Messages<AppExit>>()
             .write(AppExit::Success);
         app.update();
         assert!(dir.join("perf.json").exists());
+        assert!(!app.world().contains_resource::<PendingLog>());
+        let final_frames = std::fs::read(dir.join("frames.json")).unwrap();
+        assert_eq!(
+            final_frames,
+            serde_json::to_vec(&ocw_client::perf::frames_json(
+                &app.world().resource::<Perf>().rec
+            ))
+            .unwrap()
+        );
+        assert!(!dir.join("frames.json.part").exists());
+        assert!(!dir.join("perf.json.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
