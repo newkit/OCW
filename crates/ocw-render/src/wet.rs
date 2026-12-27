@@ -98,12 +98,12 @@ impl Lit {
     }
 }
 
-/// Bevy's ambient light on a surface (`pbr_ambient::ambient_light`).
-pub fn bevy_ambient(albedo: f32, f0: f32, roughness: f32, n_dot_v: f32, ambient: f32) -> Lit {
-    let [a, b] = f_ab(1.0, n_dot_v);
+/// The ambient light on a dry surface (`pbr_ambient::ambient_light`): its
+/// colour times the light, and Bevy's mirrored part.
+pub fn dry_ambient(albedo: f32, f0: f32, roughness: f32, n_dot_v: f32, ambient: f32) -> Lit {
     Lit {
         mirrored: mirrored(f0, roughness, n_dot_v) * ambient,
-        own: (albedo * a + b) * ambient,
+        own: albedo * ambient,
     }
 }
 
@@ -118,7 +118,7 @@ pub fn film_ambient(
     sky: f32,
     film: f32,
 ) -> Lit {
-    let dry = bevy_ambient(albedo, f0, roughness, n_dot_v, ambient);
+    let dry = dry_ambient(albedo, f0, roughness, n_dot_v, ambient);
     let m = mirrored(f0, roughness, n_dot_v);
     Lit {
         mirrored: dry.mirrored * (1.0 + film * (sky_share(sky, ambient) - 1.0)),
@@ -250,9 +250,9 @@ mod tests {
         0.16 * reflectance * reflectance
     }
 
-    /// The ambient light on `s`, dry (Bevy's) …
+    /// The ambient light on `s`, dry …
     fn dry_light(albedo: f32, s: &Sheen, v: f32, ambient: f32) -> Lit {
-        bevy_ambient(albedo, f0(s.reflectance), s.roughness, v, ambient)
+        dry_ambient(albedo, f0(s.reflectance), s.roughness, v, ambient)
     }
 
     /// … and soaked, under a horizon sky of brightness `sky`.
@@ -300,7 +300,7 @@ mod tests {
         let (ambient, sky) = drawn("rain", (15, 0));
         let road = crate::sheen::of("asphalt");
         let (dark, rough) = (0.2 * road.wet_colour, road.wet_roughness);
-        let before = bevy_ambient(dark, f0(road.wet_reflectance), rough, 0.05, ambient);
+        let before = dry_ambient(dark, f0(road.wet_reflectance), rough, 0.05, ambient);
         assert!(
             before.mirrored > 2.0 * sky,
             "{before:?} under a sky of {sky}"
@@ -345,8 +345,8 @@ mod tests {
         let [dry, soaked] = [0.0, 1.0].map(|w| bits.at(1.0, w));
         for albedo in [0.1, 0.2, 0.35, 0.5] {
             for v in ANGLES {
-                let dry = bevy_ambient(albedo, f0(dry.0), dry.1, v, 1.0).total();
-                let wet = bevy_ambient(albedo * k, f0(soaked.0), soaked.1, v, 1.0).total();
+                let dry = dry_ambient(albedo, f0(dry.0), dry.1, v, 1.0).total();
+                let wet = dry_ambient(albedo * k, f0(soaked.0), soaked.1, v, 1.0).total();
                 assert!(wet < dry, "{albedo} at {v}: wet {wet}, dry {dry}");
             }
         }
@@ -354,9 +354,9 @@ mod tests {
 
     /// No film, no change; between dry and wet it goes over evenly.
     #[test]
-    fn a_dry_surface_keeps_bevys_ambient_light() {
+    fn a_dry_surface_keeps_its_ambient_light() {
         for v in ANGLES {
-            let bevy = bevy_ambient(0.2, F0, 0.85, v, 1.9);
+            let bevy = dry_ambient(0.2, F0, 0.85, v, 1.9);
             assert_eq!(film_ambient(0.2, F0, 0.85, v, 1.9, 0.3, 0.0), bevy);
             let half = film_ambient(0.2, F0, 0.85, v, 1.9, 0.3, 0.5).total();
             let full = film_ambient(0.2, F0, 0.85, v, 1.9, 0.3, 1.0).total();
@@ -373,6 +373,8 @@ mod tests {
         let wet = include_str!("wet.wesl");
         assert!(wet.contains("if film <= 0.0 || mode == 1u {\n        return c;"));
         assert!(wet.contains("dot(F0, vec3<f32>(50.0 * 0.33))"));
+        // What it takes away is the ambient light that was added.
+        assert!(wet.contains("let diffuse = pbr_ambient::matt(diffuse_color, NdotV);"));
         assert!(wet.contains(&format!("const HORIZON: f32 = {HORIZON};")));
         let road = include_str!("road.wesl");
         // The road's edge darkens as its road does, the crossing paint less.

@@ -101,6 +101,8 @@ pub mod profile;
 pub mod quality;
 pub mod ragdoll;
 #[cfg(test)]
+mod real_light_tests;
+#[cfg(test)]
 mod relief;
 pub mod render_counts;
 pub mod riders;

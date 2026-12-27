@@ -539,7 +539,7 @@ fn snow_whitens_the_land_and_leaves_the_road() {
         ..Default::default()
     };
     let dry = linear([70, 90, 50])[1];
-    assert!((wet.reflectance(&hit(HitKind::Road, 1.0), 0.0)[1] / dry - 0.55).abs() < 1e-3);
+    assert!((wet.reflectance(&hit(HitKind::Road, 1.0), 0.0)[1] / dry - WET_ROAD).abs() < 1e-3);
     // The season's snow by altitude.
     let high = SurfaceWeather {
         ramp: ocw_sky::season::Ramp { a: -2.0, b: 0.002 },
@@ -913,7 +913,7 @@ mod tiles {
         }
         assert_eq!(
             format!("{:016x}", crate::graph::fnv1a(&b)),
-            "52ca8117f9c656a5"
+            "f1a892fc6a691b71"
         );
     }
 }

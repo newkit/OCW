@@ -250,9 +250,15 @@ fn wet_ground_looks_darker_than_dry_ground() {
     use ocw_world::light::weather::{WET_GROUND, WET_ROAD};
     assert_eq!(WET_GROUND, of("meadow").wet_colour);
     assert_eq!(WET_ROAD, of("asphalt").wet_colour);
-    // The wet asphalt is as dark as it was.
+    // The wet asphalt is as dark as it was, dry it is a road in use; the
+    // worn one, the paint and concrete roads keep the film's 0.55.
     let i = ROAD_IDS.iter().position(|r| *r == "asphalt").unwrap();
-    assert_eq!(road.wet_colour[i / 4][i % 4], 0.55);
+    let asphalt = m.get("asphalt").unwrap().colour.unwrap()[1];
+    let soaked = asphalt * road.wet_colour[i / 4][i % 4];
+    assert!((soaked / 0.0222 - 1.0).abs() < 0.03, "{soaked}");
+    assert_eq!(ROAD_IDS[1], "asphalt_worn");
+    assert_eq!(road.wet_colour[0][1], 0.55);
+    assert!(include_str!("../road.wesl").contains("look.wet_colour[0].y, hard"));
     // The colour map (all there is without textures) darkens as well.
     let look = crate::ground::TerrainLook::default();
     assert_eq!(
@@ -289,7 +295,8 @@ fn the_shaders_take_their_sheen_from_the_table() {
     let road = include_str!("../road.wesl");
     assert!(road.contains(&format!("sheen: array<vec4<f32>, {ROAD_SHEENS}>")));
     assert!(road.contains("rough = mix(max(a.a, sheen.y), rough, t);"));
-    assert!(road.contains("mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet)"));
+    assert!(road.contains("let soaks = mix(look.wet_colour[lay / 4u][lay % 4u],"));
+    assert!(road.contains("let soaked = mix(1.0, soaks, wet);"));
     assert!(road.contains("pbr_input.material.reflectance = vec3<f32>(refl);"));
     let first = ROAD_IDS.len();
     for (i, name) in ["SNOW", "PAINT", "BITUMEN"].iter().enumerate() {
