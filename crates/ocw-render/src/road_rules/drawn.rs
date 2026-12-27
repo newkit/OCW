@@ -96,9 +96,9 @@ pub fn in_and_out(
 }
 
 /// So many tiles are swept with one set of junctions. The set keeps all it
-/// has worked out, 3 MB a tile: 8 GB for the whole of Tenerife, which its
-/// build did not have (2026-12-26).
-const BATCH_TILES: usize = 384;
+/// has worked out, 3 MB a tile: 8 GB for the whole of Tenerife, whose build
+/// ran out of memory in the checks on the finished package (2026-12-26).
+pub(super) const BATCH_TILES: usize = 384;
 
 /// The points each tile's `wanted` takes.
 fn swept<'a>(

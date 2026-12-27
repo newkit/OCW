@@ -618,6 +618,19 @@ fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
     let whole = swept(usize::MAX);
     assert!(whole.len() > 1000 && swept(1) == whole && swept(2) == whole);
 
+    // The checks' sweep, with ground on the lower road to find.
+    for t in pkg.tiles.values_mut() {
+        t.heights.fill((LOWER_Y + 1.0) as f32);
+    }
+    let found = |batch: usize| {
+        let detect: &super::super::Detect<'_> = &|c, pj, out| clear(&pkg, c, pj, None, out);
+        let r = super::super::measure_by(&pkg, None, batch, detect);
+        assert_eq!(r.tiles, 3);
+        assert!(r.findings.iter().any(|f| f.key == TERRAIN));
+        format!("{:?}", r.findings)
+    };
+    assert_eq!(found(1), found(usize::MAX));
+
     let sp = pkg.spacing_m();
     let triangles = |l: &[[f64; 3]]| -> BTreeSet<(i64, i64, bool)> {
         let at = |p: &[f64; 3]| {

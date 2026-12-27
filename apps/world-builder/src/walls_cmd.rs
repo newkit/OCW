@@ -394,9 +394,10 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
     let (passages, passage_count) = measure_passages(pkg, None);
     let (portals, portal_count) = measure_portals(pkg, None);
     let dress = measure_walls(pkg, None);
+    let concrete = measure_concrete(pkg, None);
+    // (After the sweeps: each has its own.)
     let pj = PackageJunctions::new(pkg);
     let roads = pj.as_ref().zip(pkg.graph.as_deref());
-    let concrete = measure_concrete(pkg, None);
     let reasons = |r: &RuleReport| {
         roads.map_or_else(Vec::new, |(pj, g)| {
             r.findings.iter().map(|f| why(g, &pj.set, f)).collect()
