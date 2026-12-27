@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Pictures of the globe's place and road names (spec 4.7.5 *E4's name
-# index*, 3.2.1 Q1) on a Linux build machine: a served grid version is
-# linked (hard links, nothing of it changes) into a scratch site, its name
-# index added there (`world-builder grid-names`, an unsigned root: a local
-# test site), the site served on loopback (`world-builder serve`), and the
+# index*, 3.2.1 Q1) on a Linux build machine: a region's local build is
+# copied into a scratch site as one earth (scripts/start-room-site.sh: signed
+# by a throwaway key, with its name index; the build itself is only read),
+# the site served on loopback (`world-builder serve`), and the
 # desktop app – riding another world (a package), fresh config / data /
 # cache dirs, a made-up rider, the virtual trainer, no sound – opens
 # World -> Change world with the server's list from that site and shows the
@@ -11,14 +11,13 @@
 #
 #   scripts/globe-names-shots.sh GRID PORT RIDE_WORLD [-- SHOT...]
 #
-# GRID        a grid folder with `latest` (relative to $HOME unless
+# GRID        a local build's grid folder with `latest` (relative to $HOME unless
 #             absolute), e.g. ocw-two-pass/site/grid
 # RIDE_WORLD  the package the app rides meanwhile (not in GRID's zone)
 # SHOT = NAME:SECONDS:RIDER:LAT,LON,ALT_KM[:PICK_LAT,PICK_LON]; RIDER
 #        ada|bea|cy|dee. Writes $OUT/NAME.jpg and .log (OUT: OCW_SHOTS_OUT,
 #        default test-output/globe-names). OCW_SHOT_ARGS: more app
-#        arguments (e.g. --allow-unsigned: the globe's graph blocks of
-#        spec 3.2.1 from the unsigned test root). Run it through remote.sh, e.g.
+#        arguments. Run it through remote.sh, e.g.
 #   scripts/remote.sh marge run 'scripts/globe-names-shots.sh \
 #     ocw-two-pass/site/grid 47895 ~/src/OCW/data/pilot/liechtenstein-freeride.ocwpkg'
 set -euo pipefail
@@ -46,22 +45,18 @@ S=${OCW_NAMES_SITE:-$HOME/ocw-e4-names}
 OUT=${OCW_SHOTS_OUT:-test-output/globe-names}
 T=$S/shots-run
 rm -rf "$S/site"
-mkdir -p "$S/site/grid" "$OUT" "$T"
-cp -al "$GRID/$V" "$S/site/grid/$V"
-echo "$V" >"$S/site/grid/latest"
-rm -rf "$S/site/grid/$V/names"
+mkdir -p "$S" "$OUT" "$T"
+scripts/start-room-site.sh "$S/site" "region=$GRID/$V" >"$OUT/site.log" 2>&1 || { tail -20 "$OUT/site.log" >&2; exit 1; }
+tail -5 "$OUT/site.log"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 tdir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 cargo build -q --release -p world-builder -p ocw-desktop
 export OCW_APP=$tdir/release/ocw-desktop
-scripts/capped.sh --max 12G --name globe-names -- \
-  "$tdir/release/world-builder" grid-names "$S/site/grid/$V" 2>&1 | tee "$OUT/grid-names.log"
-du -sh "$S/site/grid/$V/names" "$S/site/grid/$V/blocks" | tee -a "$OUT/grid-names.log"
 "$tdir/release/world-builder" serve "$S/site" --bind "127.0.0.1:$PORT" >"$T/serve.log" 2>&1 &
 SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
 for _ in $(seq 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$PORT/grid/latest" && break
+  curl -sf -o /dev/null "http://127.0.0.1:$PORT/worlds/earth/root.json" && break
   sleep 0.2
 done
 rider() { # NAME DIR
@@ -81,7 +76,7 @@ for s in "${SHOTS[@]}"; do
   mkdir -p "$c" "$d" "$k"
   rider "$who" "$c"
   args=(--no-args-file --world "$RIDE" --free-ride --virtual --bots 0 --no-audio
-        --cmd "menu worlds" --at "3=globe goto $lat $lon $alt")
+        --trust-root "$S/site/root.pub.json" --cmd "menu worlds" --at "3=globe goto $lat $lon $alt")
   if [ -n "${pick:-}" ]; then
     IFS=, read -r plat plon <<<"$pick"
     args+=(--at "6=world.pick $plat $plon")
@@ -91,7 +86,7 @@ for s in "${SHOTS[@]}"; do
   [ -n "${OCW_SHOT_ARGS:-}" ] && args+=(${OCW_SHOT_ARGS})
   echo "== $name ($secs s, rider $who): globe at $lat $lon $alt km ${pick:+, pick $pick}"
   if OCW_CONFIG_DIR=$c OCW_DATA_DIR=$d OCW_WORLD_CACHE=$k OCW_AUDIO=off OCW_TEST_OUTPUT=off \
-    OCW_WORLD_CATALOGUE="http://127.0.0.1:$PORT/catalogue.json" \
+    OCW_WORLD_CATALOGUE="http://127.0.0.1:$PORT/worlds/catalogue.json" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "$secs" -- "${args[@]}"; then
     ls -l "$OUT/$name.jpg"
   else

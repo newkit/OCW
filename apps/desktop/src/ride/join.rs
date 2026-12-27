@@ -473,24 +473,12 @@ pub(super) fn grid_label(grid: &ocw_protocol::v1::WorldGridId) -> String {
     }
 }
 
-/// Where the server's grid version is on the selected server's files
-/// site (`<origin>/worlds/grid/<version>/root.json#<zone>`, spec 4.7.4
-/// *The join of a grid world*): what a failure names.
-pub(super) fn grid_url_hint(grid: &ocw_protocol::v1::WorldGridId) -> Option<String> {
-    let zone = (!grid.zone.is_empty()).then(|| grid.zone.to_ascii_uppercase());
-    ocw_client::public::grid_root_url(
-        ocw_client::public::selected().join_info(),
-        &grid.version,
-        zone,
-    )
-}
-
 /// The ride for a server on a grid world (spec 4.7.4 *The join of a grid
 /// world*): the grid loaded here when it is the server's version and root
 /// (no catalogue entry needed), else the grid the public join found
-/// (`found_stream`, from the join info's `world_grid_version`), the
-/// link's `world=` URL, or the server's version on the files site the
-/// grid ridden here comes from; else what to ride.
+/// (`found_stream`, the address in the join info) or the link's `world=`
+/// URL; else why not – no address is guessed (spec 4.7.5 *The earth is the
+/// only published map*).
 fn grid_choice(
     world: &mut World,
     link: &JoinLink,
@@ -510,20 +498,17 @@ fn grid_choice(
     {
         // A grid on a files site by its version's root (a `latest` may
         // have moved on since), else as it was opened.
-        let spec = crate::world_stream::session_version_spec(spec, &grid.version)
+        let spec = Some(spec.as_str())
+            .filter(|s| crate::world_stream::is_url(s))
+            .and_then(|s| ocw_worldstore::stream::grid::version_spec(s, &grid.version))
             .unwrap_or_else(|| spec.clone());
         info!(world = %spec, "the server rides the grid loaded here ({label}): joining with it");
         return Ok(RideChoice::World { world: spec, mode });
     }
     let streaming = streaming_on(world);
-    let url = found_stream
-        .or_else(|| link.world_url().map(str::to_owned))
-        .or_else(|| {
-            spec_here
-                .as_deref()
-                .and_then(|s| crate::world_stream::session_version_spec(s, &grid.version))
-        });
-    if streaming && let Some(url) = url {
+    let url = found_stream.or_else(|| link.world_url().map(str::to_owned));
+    if streaming && let Some(url) = &url {
+        let url = url.clone();
         info!(grid = %url, "the server's grid world ({label}) streams on join");
         return Ok(RideChoice::World { world: url, mode });
     }
@@ -531,17 +516,12 @@ fn grid_choice(
         Some(o) => format!(" (you ride {})", grid_label(o)),
         None => String::new(),
     };
-    let how = match grid_url_hint(grid) {
-        Some(url) if streaming => format!(
-            "ride it from its files site: ocw-desktop --world {url} --join LINK (or --join public)"
-        ),
-        Some(url) => format!(
-            "turn worlds.streaming on (a grid world is streamed) and ride it: ocw-desktop --world {url} --join LINK"
-        ),
-        None => "ride the server's grid version from its files site (ocw-desktop --world https://…/worlds/grid/VERSION/root.json)".into(),
+    let how = match url {
+        Some(_) => "turn worlds.streaming on (a streamed map) and join again",
+        None => "the link does not say where that map is; ask its host for a new link",
     };
     Err(JoinFailure::WorldMissing(format!(
-        "the server rides the grid world {name} ({label}), which is not loaded here{here}: {how}"
+        "the server rides {name} ({label}), which is not loaded here{here}: {how}"
     )))
 }
 
@@ -625,12 +605,7 @@ fn load(world: &mut World, choice: RideChoice) -> Result<String, String> {
         Some(g) if !g.root_sha256.is_empty() => (
             format!("{name} ({})", grid_label(g)),
             g.root_sha256.clone(),
-            Some(match grid_url_hint(g) {
-                Some(url) => {
-                    format!("ride the server's version: ocw-desktop --world {url} --join LINK")
-                }
-                None => "ride the server's grid version".to_owned(),
-            }),
+            Some(format!("the server rides {}", grid_label(g))),
         ),
         _ => (name, Vec::new(), None),
     };

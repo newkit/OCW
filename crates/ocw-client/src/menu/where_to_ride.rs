@@ -967,24 +967,22 @@ pub fn is_page(page: Page) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocw_worldstore::made_up_site::{Region, Site};
     use ocw_worldstore::world_list::{ListedRoute, ListedWorld};
 
     /// In the middle of the map below.
     const HERE: (f64, f64) = (48.80, 8.30);
 
     fn map(routes: &[(&str, f64, f64)]) -> ListedWorld {
-        let root = r#"{"signed": {"format": 1, "version": "2026.12.18", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Musterland", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101,
-              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        let mut w = ocw_worldstore::world_list::worlds_of_root(
-            "https://h.invalid/worlds/grid/v1/root.json",
-            root.as_bytes(),
-        )
-        .unwrap()
-        .remove(0);
+        let blocks = [
+            "32N/432/5392/16",
+            "32N/448/5392/16",
+            "32N/432/5408/16",
+            "32N/448/5408/16",
+        ];
+        let mut w = Site::earth(&[Region::new("Musterland", &blocks)])
+            .listed()
+            .remove(0);
         w.routes = routes
             .iter()
             .map(|&(name, north_km, length_km)| ListedRoute {

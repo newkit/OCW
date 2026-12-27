@@ -1170,14 +1170,15 @@ mod tests {
         assert_eq!(net.port_list()[1], "UDP 47801 (game, browsers)");
     }
 
-    /// The world page offers the streamed grid worlds with their routes
+    /// The world page offers the streamed worlds (a local build's grid here)
+    /// with their routes
     /// (spec 4.7.4) and the test routes – never a package; the default
     /// plan hosts the first grid on its pinned version.
     #[test]
     fn the_wizard_offers_grid_worlds_and_their_routes_not_packages() {
         use ocw_worldstore::grids::{GridWorld, listing};
         let kept = GridWorld::opened(
-            "https://files.invalid/worlds/grid/latest",
+            "http://127.0.0.1:9/grid/latest",
             "Fictional Valley",
             "2026.12.14",
             "32N",
@@ -1202,7 +1203,7 @@ mod tests {
         p.apply(&["world", "0"], &w).unwrap();
         assert_eq!(
             p.world_of(&w).unwrap().spec.as_deref(),
-            Some("https://files.invalid/worlds/grid/2026.12.14/root.json#32N"),
+            Some("http://127.0.0.1:9/grid/2026.12.14/root.json#32N"),
             "hosted on the version its routes belong to"
         );
         assert_eq!(

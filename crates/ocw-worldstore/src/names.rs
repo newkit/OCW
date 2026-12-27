@@ -376,10 +376,9 @@ impl NameStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_list::worlds_of_root;
+    use crate::made_up_site::{Region, Site};
     use ocw_world::geo::{UtmFrame, UtmZone};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
-    use ocw_world::grid::root::{BuiltRoot, RootManifest};
     use ocw_world::places::{OsmElement, Place, PlaceKind, Places, place_rank};
 
     pub(crate) fn frame() -> UtmFrame {
@@ -454,40 +453,20 @@ mod tests {
             place("Bea Dorf", PlaceKind::Village, [3000.0, 1000.0], None),
         ]);
         let files = names::build(&frame(), Some(&graph), Some(&places));
-        let mut built = BuiltRoot {
-            root: RootManifest {
-                format: 1,
-                min_app: None,
-                version: "v1".into(),
-                created_unix_s: 1,
-                source: "t".into(),
-                zones: vec![ocw_world::grid::root::RootZone {
-                    zone: "32N".into(),
-                    easting0: 454_000.0,
-                    northing0: 5_414_000.0,
-                    name: "Black Forest (north, Karlsruhe)".into(),
-                    origin: (48.877, 8.373),
-                    tile_size_m: 1000.0,
-                    samples: 101,
-                    blocks: vec!["32N/448/5408/16".into()],
-                    routes: Vec::new(),
-                }],
-                manifests: Vec::new(),
-                lod: None,
-                names: Vec::new(),
-            },
-            files: Vec::new(),
-        };
-        built.add_names(&files);
-        let base = "https://files.invalid/worlds/grid/v1/";
-        let json = ocw_world::grid::root::to_unsigned_json(&built.root);
-        let worlds = worlds_of_root(&format!("{base}root.json"), json.as_bytes()).unwrap();
-        let bytes = built
-            .files
-            .into_iter()
-            .map(|(p, b)| (format!("{base}{p}"), b))
-            .collect();
-        (worlds, bytes)
+        let site = Site::earth(&[Region::new(
+            "Black Forest (north, Karlsruhe)",
+            &["32N/448/5408/16", "32N/512/5408/16"],
+        )
+        .with_names(files)]);
+        (site.listed(), site.files.into_iter().collect())
+    }
+
+    /// The addresses of the name files of `level`.
+    fn urls_of(worlds: &[ListedWorld], level: NameLevel) -> Vec<String> {
+        let all = worlds.iter().flat_map(|w| &w.names);
+        all.filter(|n| n.level == level)
+            .map(|n| n.url.clone())
+            .collect()
     }
 
     /// Spec 4.7.5 E6: *Where to ride* asks for every square's places
@@ -500,7 +479,8 @@ mod tests {
         let (lat, lon) = frame().unproject([0.0, 0.0]);
         let urls = s.ask_places(&worlds, Some((lat, lon)));
         assert!(!urls.is_empty());
-        assert!(urls.iter().all(|u| u.ends_with(".0.ocwnames")), "{urls:?}");
+        let places = urls_of(&worlds, NameLevel::Places);
+        assert!(urls.iter().all(|u| places.contains(u)), "{urls:?}");
         assert!(s.places_coming(&worlds));
         assert!(s.place_files(&worlds).is_empty());
         serve(&mut s, urls, &files);
@@ -550,7 +530,8 @@ mod tests {
         };
         let urls = s.plan(&worlds, &region);
         assert_eq!(urls.len(), 2, "the places of both squares: {urls:?}");
-        assert!(urls.iter().all(|u| u.ends_with(".0.ocwnames")));
+        let level = urls_of(&worlds, NameLevel::Places);
+        assert!(urls.iter().all(|u| level.contains(u)));
         assert!(s.plan(&worlds, &region).is_empty(), "asked once");
         serve(&mut s, urls, &files);
         let shown = s.shown(&worlds, &region);
@@ -567,7 +548,7 @@ mod tests {
         );
         let urls = s.ask_point(&worlds, plat, plon);
         assert_eq!(urls.len(), 1);
-        assert!(urls[0].ends_with(".1.ocwnames"));
+        assert!(urls_of(&worlds, NameLevel::Streets).contains(&urls[0]));
         serve(&mut s, urls, &files);
         match s.nearest_road(&worlds, plat, plon, 3000.0) {
             NearRoad::Found {

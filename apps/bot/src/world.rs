@@ -35,8 +35,8 @@ pub enum WorldSource {
     /// A grid version on this computer (`DIR[#ZONE]`, `…/root.json`,
     /// `…/grid.json`), unsigned allowed with `allow_unsigned`.
     Local { spec: String, allow_unsigned: bool },
-    /// A grid version's root on a files site
-    /// (`https://…/worlds/grid/<version>/root.json#ZONE`).
+    /// The earth on a files site (`https://…/worlds/earth/root.json#LAT,LON`),
+    /// or the grid a server names (`https://…/<version>/root.json#ZONE`).
     Http {
         root_url: String,
         /// Extra hosts the blocks may come from (the join info's).

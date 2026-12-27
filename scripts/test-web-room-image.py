@@ -36,8 +36,9 @@ size (430 x 932 at 3), Safari's `navigator.gpu` present, the start page's
 phone link (`gpu=webgl2&quality=low&memory=saver`); `chromium-webgl2` and
 `chromium-webgpu` the pinned Chromium (scripts/web_browser.py) by
 Playwright. A room in a browser without WebTransport (Playwright's WebKit
-on Linux) is skipped, not failed – `solo:VERSION:ZONE:X/Z` rides a grid
-world alone there. All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
+on Linux) is skipped, not failed – `earth:LAT/LON[:ROUTE]` rides the
+site's earth alone there (a free ride at the place, or the route by its
+slug). All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
 device). Writes OUT/<time>/<engine>-<room>-<t>s.png (page) and
 -canvas.png (read back), run.log and summary.json; exits 0 when every
 picture shows the world and no loop stalled.
@@ -204,7 +205,7 @@ async def bounded(coro, seconds):
         return f"error: {e!r}"[:300]
 
 
-FALLBACK_ROOMS = ["main", "liechtenstein", "andorra", "bf-north-new", "tenerife"]
+FALLBACK_ROOMS = ["main", "tenerife"]
 
 
 def rooms_of_start_list(config):
@@ -241,14 +242,17 @@ def rider_name(seed):
     return f"Ada%20Rider%20{seed}"
 
 
+def is_solo(room):
+    """A ride without a game server."""
+    return room.startswith("earth:")
+
+
 def room_query(room, engine, extra, name="Ada%20Rider"):
-    if room.startswith("solo:"):
-        # A solo ride on a grid world of the site: solo:VERSION:ZONE[:X/Z]
-        # (no game server: WebKit on Linux has no WebTransport).
-        _, version, zone, *near = room.split(":")
-        q = [f"world=/worlds/grid/{version}/root.json%23{zone}", "free=1"]
-        if near:
-            q.append(f"near={near[0].replace('/', ',')}")
+    if room.startswith("earth:"):
+        # A solo ride on the site's earth: earth:LAT/LON[:ROUTE].
+        _, place, *route = room.split(":")
+        q = [f"world=/worlds/earth/root.json%23{place.replace('/', ',')}",
+             f"route={route[0]}" if route else "free=1"]
     else:
         q = ["together=1"]
         if room != "main":
@@ -317,7 +321,7 @@ async def one(pw, a, engine, room, outdir, log):
             # --cover-wait is a failure of its own.
             off = None
             while time.time() - t0 < a.cover_wait:
-                if not room.startswith("solo:") and any(w in line for line in rec["console"] for w in NO_WEBTRANSPORT):
+                if not is_solo(room) and any(w in line for line in rec["console"] for w in NO_WEBTRANSPORT):
                     rec["skipped"] = "no WebTransport in this browser: a room cannot be joined here"
                     break
                 c = await bounded(pg.evaluate(COVER_JS), 5)
