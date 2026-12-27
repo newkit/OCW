@@ -129,20 +129,20 @@ impl Known {
         Some((p.lat, p.lon))
     }
 
-    /// The start of the route `name` (or its slug, in any case, as a
-    /// package's route is found): as the earth lists it, else as the kept
-    /// root does.
-    fn route(&self, spec: &str, name: &str) -> Option<(f64, f64)> {
+    /// The route `name` (or its slug, in any case): its own name, by which
+    /// the ride finds it, and its start – as the earth lists it, else as
+    /// the kept root does.
+    fn route(&self, spec: &str, name: &str) -> Option<(String, (f64, f64))> {
         let wanted = slug(name);
         // ("route": the slug of a name without a Latin letter.)
         let is = |n: &str| n == name || (wanted != "route" && slug(n) == wanted);
         let listed = self.worlds.iter().flat_map(|w| &w.routes);
         listed
             .filter(|r| is(&r.name))
-            .find_map(|r| r.start)
+            .find_map(|r| Some((r.name.clone(), r.start?)))
             .or_else(|| {
-                let z = self.zone(spec)?;
-                Some(z.routes.iter().find(|r| is(&r.name))?.start)
+                let r = self.zone(spec)?.routes.iter().find(|r| is(&r.name))?;
+                Some((r.name.clone(), r.start))
             })
     }
 
@@ -184,13 +184,11 @@ impl Known {
                 let gpx = Path::new(&r).with_extension("source.gpx");
                 (gpx_start(&gpx), WorldMode::Gpx(gpx))
             }
-            WorldMode::Route(r) => {
-                let at = self.route(&spec, &r).or(hint.at);
-                if at.is_none() && !self.listed {
-                    return Err(Unplaced::NotListed);
-                }
-                (at, WorldMode::Route(r))
-            }
+            WorldMode::Route(r) => match self.route(&spec, &r) {
+                Some((name, at)) => (Some(at), WorldMode::Route(name)),
+                None if hint.at.is_none() && !self.listed => return Err(Unplaced::NotListed),
+                None => (hint.at, WorldMode::Route(r)),
+            },
             WorldMode::Gpx(g) => (gpx_start(&g), WorldMode::Gpx(g)),
             // The world alone, with a test route: its place at most.
             WorldMode::RouteFile(_) | WorldMode::TestRoute(_) => {
@@ -450,13 +448,13 @@ mod tests {
             near(at, frame().unproject([1380.0, 300.0]));
             assert_eq!(mode, free);
         }
-        for (name, start) in [
-            ("Listed climb", (48.8, 8.3)),
-            ("listed CLIMB", (48.8, 8.3)),
-            ("listed-climb", (48.8, 8.3)),
-            ("Kept climb", (48.81, 8.31)),
+        for (said, name, start) in [
+            ("Listed climb", "Listed climb", (48.8, 8.3)),
+            ("listed CLIMB", "Listed climb", (48.8, 8.3)),
+            ("listed-climb", "Listed climb", (48.8, 8.3)),
+            ("Kept climb", "Kept climb", (48.81, 8.31)),
         ] {
-            let (at, mode) = becomes(&format!("{w} --route \"{name}\""), none).unwrap();
+            let (at, mode) = becomes(&format!("{w} --route \"{said}\""), none).unwrap();
             near(at, start);
             assert_eq!(mode, WorldMode::Route(name.into()));
         }
