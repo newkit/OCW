@@ -207,6 +207,37 @@ fn corner() -> WorldPackage {
     package(graph, vec![place])
 }
 
+/// A road climbing 4 % along x, and at (0, 0) a gravel track leaving it at
+/// only 35°, 6 cm lower a little further on: for some 7 m the track runs on
+/// the tarmac (the fields south of Karlsruhe, 2026-12-26: "the smaller
+/// gravel paths, that are built on top of a tarmac road").
+fn track_off_a_road() -> WorldPackage {
+    const ROAD: f64 = 0.04;
+    let (sin, cos) = 35f64.to_radians().sin_cos();
+    let v = [
+        [-120.0, 0.0],
+        [0.0, 0.0],
+        [150.0, 0.0],
+        [150.0 * cos, 150.0 * sin],
+    ];
+    let road = (RoadClass::Residential, 5.5);
+    let edges = vec![
+        edge(0, [0, 1], vec![v[0], v[1]], road, |s| ROAD * (s - 120.0)),
+        edge(1, [1, 2], vec![v[1], v[2]], road, |s| ROAD * s),
+        edge(2, [1, 3], vec![v[1], v[3]], (RoadClass::Track, 3.0), |s| {
+            ROAD * s - 0.06 * (s / 15.0).min(1.0)
+        }),
+    ];
+    package(
+        RoadGraph {
+            vertices: v.to_vec(),
+            edges,
+            boundary_vertices: Default::default(),
+        },
+        vec![],
+    )
+}
+
 /// A package of one tile with the roads of `graph` and its stored places.
 fn package(graph: RoadGraph, places: Vec<StoredPlace>) -> WorldPackage {
     let junctions = (!places.is_empty()).then(|| {
@@ -584,4 +615,23 @@ fn a_rider_turning_into_a_climbing_road_does_not_jump() {
     // (Bea's line cuts the corner between the roads for a moment.)
     r.own.check("the own rider", 90, NEAR_CREASE_M);
     r.other.check("the other rider", 90, NEAR_CREASE_M);
+}
+
+/// One road surface (spec 4.8.10 R3, v-next) under the riders' wheels: Ada
+/// rides on along the road, Bea takes the track that leaves it at a slant.
+/// Where the track runs on the road there is only the road, and Bea stands
+/// on it – and on the track after it –, on her own screen and on Ada's.
+#[test]
+fn a_rider_leaving_a_road_on_a_track_rides_the_road_as_long_as_it_is_there() {
+    let pkg = track_off_a_road();
+    let r = ocw_render::road_rules::measure_package(&pkg, None, &[]);
+    let twice: Vec<_> = (r.findings.iter())
+        .filter(|f| f.key == "road.overlap")
+        .collect();
+    assert!(twice.is_empty(), "{twice:?}");
+    let ground = Ground(Arc::new(|_, _| Some(-30.0)));
+    let r = ride(&pkg, &ground, (0, 60.0), 30, |_| "right");
+    assert!(r.turned.contains(&2), "Bea rode {:?}", r.turned);
+    r.own.check("the own rider", 95, NEAR_M);
+    r.other.check("the other rider", 95, NEAR_M);
 }

@@ -36,10 +36,12 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use bevy::math::{Vec3, Vec3Swizzles};
+use ocw_world::junction::rank::Rank;
 use ocw_world::surface_lod::{keep_along, off_line, simplify_surface};
 
+use crate::one_surface::Round;
 use crate::package::MeshArrays;
-use crate::road_mesh::{Kind, SKIRT_M, WEAR_FADE_CODE, decode_b};
+use crate::road_mesh::{Kind, NO_STRIP, SKIRT_M, WEAR_FADE_CODE, decode_b};
 
 /// A carriageway edge of the far road lies within this of the near one (m,
 /// horizontally: 0.7 pixels of a 1440p picture at 750 m).
@@ -96,10 +98,50 @@ pub(crate) struct StripRows {
     pub spans: [Range<usize>; 3],
 }
 
+impl StripRows {
+    /// The same where the mesh it lies in comes after `v` vertices and `i`
+    /// indices of another.
+    pub fn moved(mut self, v: u32, i: usize) -> Self {
+        self.surface += v;
+        for s in &mut self.sides {
+            for at in [&mut s.top]
+                .into_iter()
+                .chain(&mut s.verge)
+                .chain(&mut s.wall)
+            {
+                *at += v;
+            }
+            if let Some((at, _)) = &mut s.coping {
+                *at += v;
+            }
+            if let Some(at) = &mut s.walk {
+                *at += v;
+            }
+        }
+        self.spans = self.spans.map(|s| s.start + i..s.end + i);
+        self
+    }
+}
+
+/// What the next tiles draw ([`Round`]), as high as the far roads lie.
+pub(crate) fn lifted(round: &[Round]) -> Vec<Round> {
+    let up = |t: &([Vec3; 3], f32)| (t.0.map(|p| p + Vec3::Y * FAR_LIFT_M), t.1);
+    (round.iter())
+        .map(|r| Round {
+            rank: r.rank,
+            tris: r.tris.iter().map(up).collect(),
+        })
+        .collect()
+}
+
 /// Copies vertices of the near mesh into the far one, each once.
 struct Copier<'a> {
     near: &'a MeshArrays,
+    /// The near triangles' owners and those of what is made now.
+    near_own: &'a [u32],
+    who: u32,
     out: MeshArrays,
+    own: Vec<u32>,
     /// The far vertex of each near one (`u32::MAX`: none yet).
     made: Vec<u32>,
     /// The far copies without wear.
@@ -107,6 +149,10 @@ struct Copier<'a> {
 }
 
 impl Copier<'_> {
+    fn owner(&self, near_tri: usize) -> u32 {
+        self.near_own.get(near_tri).copied().unwrap_or(NO_STRIP)
+    }
+
     fn pos(&self, i: u32) -> Vec3 {
         Vec3::from(self.near.positions[i as usize])
     }
@@ -156,6 +202,7 @@ impl Copier<'_> {
         let p = t.map(|i| self.out.positions[i as usize]);
         if p[0] != p[1] && p[1] != p[2] && p[2] != p[0] {
             self.out.indices.extend(t);
+            self.own.push(self.who);
         }
     }
 
@@ -232,33 +279,45 @@ fn kept(m: &MeshArrays, s: &StripRows) -> Vec<usize> {
     keep_along(s.n as usize, off, must_split)
 }
 
-/// The far mesh of the road mesh `near` with its `strips` (before the
-/// seams are stitched: their rows are where they were laid).
-pub(crate) fn far_mesh(near: &MeshArrays, strips: &[StripRows]) -> MeshArrays {
+/// The far mesh of the road mesh `near` with its `strips` (before its
+/// surfaces are cut at each other and the seams are stitched: their rows are
+/// where they were laid), and each triangle's owner by those of the near ones
+/// (`own`, indices into `ranks`; empty: nobody's).
+pub(crate) fn far_mesh(
+    near: &MeshArrays,
+    strips: &[StripRows],
+    own: &[u32],
+    ranks: &[Rank],
+) -> (MeshArrays, Vec<u32>) {
     let mut c = Copier {
         near,
+        near_own: own,
+        who: NO_STRIP,
         out: MeshArrays::default(),
+        own: Vec::new(),
         made: vec![u32::MAX; near.positions.len()],
         plain: HashMap::new(),
     };
-    let mut between = Vec::new();
+    let mut between: Vec<usize> = Vec::new();
     let mut next = 0;
     for s in strips {
         for span in &s.spans {
             seen_from_afar(near, next..span.start, &mut between);
             next = span.end;
         }
+        c.who = c.owner(s.spans[0].start / 3);
         strip(&mut c, s);
     }
     seen_from_afar(near, next..near.indices.len(), &mut between);
-    surfaces(&mut c, strips, &between);
-    c.out
+    surfaces(&mut c, strips, &between, ranks);
+    (c.out, c.own)
 }
 
-/// The near triangles of `span` that are seen from afar: every surface, and
-/// walls that stand out of the ground.
-fn seen_from_afar(near: &MeshArrays, span: Range<usize>, out: &mut Vec<[u32; 3]>) {
-    for t in near.indices[span].as_chunks::<3>().0 {
+/// The near triangles (by number) of `span` that are seen from afar: every
+/// surface, and walls that stand out of the ground.
+fn seen_from_afar(near: &MeshArrays, span: Range<usize>, out: &mut Vec<usize>) {
+    let first = span.start / 3;
+    for (k, t) in near.indices[span].as_chunks::<3>().0.iter().enumerate() {
         let kind = decode_b(near.uvs_b[t[0] as usize][0]).1;
         if kind == Kind::Kerb as u8 {
             continue;
@@ -270,7 +329,7 @@ fn seen_from_afar(near: &MeshArrays, span: Range<usize>, out: &mut Vec<[u32; 3]>
                 continue;
             }
         }
-        out.push(*t);
+        out.push(first + k);
     }
 }
 
@@ -280,9 +339,12 @@ fn cell(p: [f32; 3]) -> [i32; 3] {
 }
 
 /// Adds the near triangles `tris` between the strips, simplified piece by
-/// piece: what hangs together and has one material code.
-fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
+/// piece: what hangs together and has one material code. A piece is its
+/// biggest road's.
+fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], between: &[usize], ranks: &[Rank]) {
     let near = c.near;
+    let of_near = |&k: &usize| -> [u32; 3] { std::array::from_fn(|i| near.indices[3 * k + i]) };
+    let tris: Vec<[u32; 3]> = between.iter().map(of_near).collect();
     // Welded: one point per place, one group per material.
     let mut points: Vec<[f32; 3]> = Vec::new();
     let mut point_of: HashMap<[i32; 3], u32> = HashMap::new();
@@ -293,7 +355,7 @@ fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
         (b[0].round() as u32, if wall { 0 } else { b[1].to_bits() })
     };
     let mut welded: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
-    for t in tris {
+    for t in &tris {
         welded.push(t.map(|i| {
             let p = near.positions[i as usize];
             *point_of.entry(cell(p)).or_insert_with(|| {
@@ -377,7 +439,10 @@ fn surfaces(c: &mut Copier<'_>, strips: &[StripRows], tris: &[[u32; 3]]) {
         }
     }
     drop((beside, parent, sides));
+    let rank = |o: u32| ranks.get(o as usize).copied().unwrap_or(Rank::LAST);
     for of in pieces.values() {
+        let owners = of.iter().map(|&k| c.owner(between[k as usize]));
+        c.who = owners.min_by_key(|&o| (rank(o), o)).unwrap_or(NO_STRIP);
         let kind = decode_b(near.uvs_b[tris[of[0] as usize][0] as usize][0]).1;
         let few = [1.0, 0.25]
             .into_iter()

@@ -1475,6 +1475,7 @@ fn lean_opened(
 
 pub mod earth;
 pub mod gpx;
+pub mod route_line;
 pub mod route_open;
 
 #[cfg(test)]

@@ -255,6 +255,11 @@ fn unpinch(pts: &[P2], ring: Vec<usize>) -> Vec<Vec<usize>> {
     out
 }
 
+/// Whether `p` lies inside the closed loop `ring` (package metres).
+pub fn ring_holds(ring: &[P2], p: P2) -> bool {
+    ring.len() >= 3 && inside(ring, p)
+}
+
 /// The triangles of a place's points (by index into
 /// [`StoredPlace::points`]): each outer ring with the holes and inner
 /// points inside it, by constrained triangulation; a ring that touches
@@ -383,6 +388,11 @@ impl PlaceSurface {
             }
         }
         None
+    }
+
+    /// The triangles within `r` of `p` and a few round them.
+    pub(crate) fn triangles_near(&self, p: P2, r: f64) -> Vec<u32> {
+        self.index.near(p, r)
     }
 
     /// The height a rider on member `m` of `place` at `s` (m along its
@@ -911,8 +921,15 @@ impl Places {
     /// The place surface's height on edge `ei` at `s` (m from its `from`
     /// vertex) and `p` (x, z): the place of [`Places::place_on`], blended
     /// from `strip` at its mouths.
-    pub fn height_on(&self, ei: usize, s: f64, p: P2, strip: impl Fn() -> f64) -> Option<f64> {
-        self.place_on(ei, s, p).and_then(|(i, m)| {
+    pub fn height_on(
+        &self,
+        g: &crate::graph::RoadGraph,
+        ei: usize,
+        s: f64,
+        p: P2,
+        strip: impl Fn() -> f64,
+    ) -> Option<f64> {
+        self.place_on(g, ei, s, p).and_then(|(i, m)| {
             let surf = self.surface(i)?;
             surf.height_on(self.place(i)?, m, s, p, &strip)
         })
@@ -920,10 +937,16 @@ impl Places {
 
     /// The place (and member) whose surface holds `p` at `s` on edge `ei`:
     /// where the runs of two places overlap (a short road between two
-    /// junctions in both), the one `s` lies deeper in – furthest from its
-    /// run's ends – then the first. The drawing takes the same.
-    pub fn place_on(&self, ei: usize, s: f64, p: P2) -> Option<(usize, usize)> {
-        let mut best: Option<(f64, usize, usize)> = None;
+    /// junctions in both), the one of the bigger road ([`super::rank`]: the
+    /// drawing takes the same).
+    pub fn place_on(
+        &self,
+        g: &crate::graph::RoadGraph,
+        ei: usize,
+        s: f64,
+        p: P2,
+    ) -> Option<(usize, usize)> {
+        let mut best: Option<(&StoredPlace, usize, usize)> = None;
         for &(i, m) in self.on_edge(ei) {
             let Some(pl) = self.place(i as usize) else {
                 continue;
@@ -933,15 +956,16 @@ impl Places {
             if s < s0 - 1e-6 || s > s1 + 1e-6 {
                 continue;
             }
-            let depth = (s - s0).min(s1 - s);
-            if best.is_some_and(|b| depth <= b.0) {
+            // (Its rank only where there are two: most points are in one.)
+            let rank = |p: &StoredPlace| super::rank::Rank::place(g, p);
+            if best.is_some_and(|b| rank(pl) >= rank(b.0)) {
                 continue;
             }
             let Some(surf) = self.surface(i as usize) else {
                 continue;
             };
             if surf.height_at(p).is_some() {
-                best = Some((depth, i as usize, m as usize));
+                best = Some((pl, i as usize, m as usize));
             }
         }
         best.map(|b| (b.1, b.2))

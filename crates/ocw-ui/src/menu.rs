@@ -443,7 +443,10 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         .get_resource::<MenuHooks>()
         .copied()
         .unwrap_or_default();
-    let rows = if matches!(page, sub::Page::OpenRooms | sub::Page::OpenRoom(_)) {
+    let rows = if let Some(rows) = crate::where_to_ride::rows(world, page) {
+        // The start room's Where to ride (spec 3.2.8 stage 6).
+        rows
+    } else if matches!(page, sub::Page::OpenRooms | sub::Page::OpenRoom(_)) {
         crate::open_rooms::rows(world, page)
     } else if page.is_history_page() {
         ocw_client::menu::history::rows(page, &crate::history::info(world))
@@ -724,6 +727,7 @@ pub(crate) fn menu_input(world: &mut World) {
         .unwrap_or_default();
     world.resource_mut::<MenuState>().menu.set_ride_mode(mode);
     crate::room::follow_load(world);
+    crate::where_to_ride::prepare(world);
     // Touch mode in a short window (spec 3.2.2): lists paged by the room
     // the renderer measured for finger-sized rows.
     let room = world
@@ -783,6 +787,7 @@ pub(crate) fn menu_input(world: &mut World) {
         let page = world.resource::<MenuState>().menu.page();
         matches!(page, Some(Page::Sub(sub::Page::OpenRoom(_))))
             && crate::rooms::join_just_came(world)
+            || crate::where_to_ride::ride_just_came(world)
     };
     if quiet || (no_join && world.resource::<MenuState>().menu.focus() == 0) {
         pressed.confirm = false;
@@ -1176,6 +1181,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         },
     };
     crate::open_rooms::dress(world, menu, &mut view);
+    crate::where_to_ride::dress(world, menu, &mut view);
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
@@ -1246,6 +1252,7 @@ fn trust_view(world: &World, menu: &Menu, page: Page) -> (String, Vec<String>, V
 }
 
 pub(crate) fn write_view(world: &mut World) {
+    crate::where_to_ride::prepare(world);
     // Values changed by the menu's commands (or the console) show at once.
     let new = world.resource_scope(|world, mut state: Mut<MenuState>| {
         state.menu.refresh(&|p| sub_rows(world, p));

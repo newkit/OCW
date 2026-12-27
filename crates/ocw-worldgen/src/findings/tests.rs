@@ -392,7 +392,7 @@ fn records_carry_place_tile_ways_and_stage() {
 #[test]
 fn the_road_rules_are_safety_classes_gated_at_zero() {
     for (key, inv, name, gate) in [
-        ("road.overlap", "I18", "road_overlap", false),
+        ("road.overlap", "I18", "road_overlap", true),
         ("junction.mouth_step", "I19", "mouth_step", false),
         ("road.end_step", "I19", "end_step", false),
         ("kerb.on_road", "I20", "kerb_on_road", false),
@@ -475,7 +475,9 @@ fn a_planted_road_rule_finding_fails_the_build_at_its_gate() {
             Place::Point,
         );
         let class = classify(key).unwrap();
-        let gate = !ROAD_RULES_OPEN.contains(&key);
+        // (Ways over each other too near for a way through wait for 4.8.6 Q2.)
+        let apart = key == "road.overlap.apart";
+        let gate = !apart && !ROAD_RULES_OPEN.contains(&key);
         let c = check_report("package", &pkg, &r, Mode::Fail);
         assert_eq!(c.failure.is_some(), gate, "{key}: {:?}", c.failure);
         if let Some((name, text)) = &c.failure {
@@ -493,7 +495,12 @@ fn a_planted_road_rule_finding_fails_the_build_at_its_gate() {
         assert_eq!(acc.accepted, !gate, "{key}: {acc:?}");
         assert_eq!(acc.safety_pending.len(), usize::from(!gate), "{key}");
         if !gate {
-            assert_eq!(acc.safety_pending[0].2, ROAD_RULES_PENDING);
+            let waits = if apart {
+                "4.8.6 Q2"
+            } else {
+                ROAD_RULES_PENDING
+            };
+            assert_eq!(acc.safety_pending[0].2, waits);
         }
     }
 }
@@ -501,8 +508,9 @@ fn a_planted_road_rule_finding_fails_the_build_at_its_gate() {
 /// The road rules' lint keys (`ocw_render::road_rules::KEYS` without
 /// I24's slivers; the renderer is no dependency of this crate).
 /// (With the barriers in barriers, `ocw_world::obstacles`.)
-const ROAD_RULE_KEYS: [&str; 16] = [
+const ROAD_RULE_KEYS: [&str; 17] = [
     "road.overlap",
+    "road.overlap.apart",
     "junction.mouth_step",
     "road.end_step",
     "kerb.on_road",

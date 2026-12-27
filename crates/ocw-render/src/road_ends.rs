@@ -133,7 +133,19 @@ pub fn tile_dead_ends(g: &Arc<RoadGraph>, key: TileKey, size: f64) -> Vec<[f32; 
                 x: key.x + dx,
                 z: key.z + dz,
             };
-            out.extend(ix.get(&k).into_iter().flatten().copied());
+            // One just beyond the edge is the next tile's, which draws the
+            // road's last bit and its cap: the strip here ends at the edge
+            // and no cap may lie over that bit.
+            out.extend(ix.get(&k).into_iter().flatten().copied().filter(|p| {
+                let o = key.origin(size);
+                let beyond = (0..2)
+                    .map(|c| {
+                        let d = f64::from(p[c]) - o[c];
+                        (-d).max(d - size)
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                !(0.01..2.0 * f64::from(CAP_MATCH_M)).contains(&beyond)
+            }));
         }
     }
     out
@@ -157,8 +169,21 @@ pub fn strip_dead_ends(dead: &[[f32; 2]], points: &[[f32; 3]]) -> [Option<[f32; 
             })
     };
     let ends = [at(a), at(b)];
-    if points.len() < 2 || ends[0].is_some() && ends[0] == ends[1] {
+    if points.len() < 2 {
         return [None, None];
+    }
+    if let [Some(d), Some(e)] = ends
+        && d == e
+    {
+        // The last bit of a road in the next tile: its far end is the end.
+        let off = [a, b].map(|p| Vec2::from(d).distance(Vec2::new(p[0], p[2])));
+        return if (off[0] - off[1]).abs() < 0.01 {
+            [None, None]
+        } else if off[0] < off[1] {
+            [ends[0], None]
+        } else {
+            [None, ends[1]]
+        };
     }
     ends
 }

@@ -129,6 +129,17 @@ pub fn build(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
+        Command::new(ocw_client::menu::where_to_ride::HOST_COMMAND)
+            .about("Plan a hosted ride of what the start room's place card says"),
+        |world, _| {
+            let here = ocw_ui::where_to_ride::host_here(world)?;
+            let said = format!("host at {}", here.label);
+            world.resource_mut::<HostPlanState>().0.here = Some(here);
+            Ok(said)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
         Command::new("host")
             .about("Host a shared ride on this computer (UDP 0.0.0.0:47800): start, status, stop, copy")
             .subcommand(
@@ -245,6 +256,16 @@ fn plan_choice(
     plan: &HostPlan,
     worlds: &[HostWorld],
 ) -> Result<(RideChoice, Option<String>), String> {
+    if let Some(h) = &plan.here {
+        let mode = match &h.route {
+            Some(r) => WorldMode::Route(r.clone()),
+            None => WorldMode::FreeRide {
+                start: Some(ocw_worldstore::world_list::StartAt::LatLon(h.at.0, h.at.1)),
+            },
+        };
+        let world = h.spec.clone();
+        return Ok((RideChoice::World { world, mode }, Some(h.spec.clone())));
+    }
     let w = plan.world_of(worlds).ok_or("no world to host")?;
     Ok(match &w.spec {
         None => (

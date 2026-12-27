@@ -39,6 +39,8 @@ pub const HAND_OVER_SIDE_M: f64 = 0.25;
 const END_M: f64 = 0.05;
 /// Pieces of a strip shorter than this are not drawn (m).
 const PIECE_MIN_M: f64 = 0.05;
+/// A strip's points this close behind a cut end are left out (m).
+const CUT_NEAR_M: f64 = 0.25;
 /// Where a strip end inside a place leans (J5's turn of the cross slope),
 /// its rows lie this far apart at most (m).
 const LEAN_ROW_M: f64 = 0.5;
@@ -216,13 +218,19 @@ impl JunctionSet {
                 {
                     continue;
                 }
-                if places.place_on(*ei, s, c).is_some_and(|(j, _)| j != i) {
+                if places.place_on(g, *ei, s, c).is_some_and(|(j, _)| j != i) {
                     return false;
                 }
             }
             true
         };
         Some(Arc::new(surface.keeping(held)))
+    }
+
+    /// The place (and its member) whose surface holds `p` at `s` on edge
+    /// `ei` ([`Places::place_on`]).
+    pub fn place_at(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> Option<(usize, usize)> {
+        self.places()?.place_on(g, ei, s, p)
     }
 
     /// Whether place `i` is drawn (solved and meshed).
@@ -295,6 +303,17 @@ impl JunctionSet {
     pub(crate) fn place_run_at(&self, ei: usize, s: f64) -> Option<PlaceRun> {
         self.drawn_runs(ei, |r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
             .next()
+    }
+
+    /// The stored places on edge `ei` with their runs (from, to: m), drawn
+    /// or not (no surface is made for it: [`Self::place_runs`] does).
+    pub fn places_along(&self, ei: usize) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        self.places().into_iter().flat_map(move |places| {
+            places.on_edge(ei).iter().filter_map(move |&(i, m)| {
+                let mb = places.place(i as usize)?.members.get(m as usize)?;
+                Some((i as usize, f64::from(mb.s0), f64::from(mb.s1)))
+            })
+        })
     }
 
     /// The drawn place that takes in the junction surface (JNCT patch) of
@@ -503,6 +522,7 @@ impl JunctionSet {
         for (a, b) in keep {
             let cut_a = a > first + 1e-6;
             let cut_b = b < last - 1e-6;
+            let near = CUT_NEAR_M.min(0.4 * (b - a));
             let mut pts: Vec<[f32; 3]> = Vec::new();
             let mut rows: Vec<[[f32; 3]; 2]> = Vec::new();
             let mut ss: Vec<f64> = Vec::new();
@@ -513,8 +533,11 @@ impl JunctionSet {
                 ss.push(a);
             }
             for (i, &si) in s.iter().enumerate().take(n) {
-                let inside = if cut_a { si > a + 1e-6 } else { si >= a - 1e-9 };
-                let before = if cut_b { si < b - 1e-6 } else { si <= b + 1e-9 };
+                // A point just behind a cut end would turn the road back on
+                // itself there (the end moves onto its mouth row): a round
+                // end drawn into the place.
+                let inside = if cut_a { si > a + near } else { si >= a - 1e-9 };
+                let before = if cut_b { si < b - near } else { si <= b + 1e-9 };
                 if inside && before {
                     pts.push(sh.points[i]);
                     rows.push(sh.rows[i]);

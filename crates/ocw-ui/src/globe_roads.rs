@@ -40,7 +40,28 @@ use crate::world_list::StreamedWorldsMenu;
 /// with the answer.
 pub trait BlockFetch: Send + Sync + 'static {
     fn request(&self, ask: BlockAsk, jobs: BlockJobs);
+
+    /// Where a route of a listed world runs (spec 3.2.8 stage 6), into
+    /// `to`. An app that shows no routes has no answer.
+    fn route(&self, _ask: RouteAsk, to: RouteInbox) {
+        if let Ok(mut g) = to.lock() {
+            *g = Some(Err("this app draws no routes".into()));
+        }
+    }
 }
+
+/// A route of a listed world: its world, name, and the graph block it
+/// starts in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteAsk {
+    pub spec: String,
+    pub name: String,
+    pub block: String,
+}
+
+/// Where the line of a route comes to.
+pub type RouteInbox = std::sync::Arc<std::sync::Mutex<Option<Result<RouteLine, String>>>>;
+pub use ocw_worldstore::stream::grid::route_line::RouteLine;
 
 /// The app's block fetcher.
 #[derive(Resource)]

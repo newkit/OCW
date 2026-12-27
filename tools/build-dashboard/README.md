@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.34.1 | 2026-12-27 | *GitHub CI*: a run whose jobs never got a runner at GitHub is amber ("no runner") without an alert, not red; green with a pass of `scripts/ci-mac-local.sh` on our own Mac, red with a failure there | no |
 | 1.34.0 | 2026-12-26 | **The build log's `servers.jsonl` is small: 11 MB a day instead of 1.1 GB** (*The build log's status lines* below): a line holds the fields its readers use and what changed since the line before; the first line of a day and of a start is whole. Nothing is lost: `server_log.py cat FILE` prints every line with its whole status, old logs too. `server_log.py shrink FILE…` says how much smaller old files would get; it replaces them only with `--replace`. The unit is unchanged. |
 | 1.33.0 | 2026-12-25 | **GitHub's CI result of main is on the dashboard** (spec 11.2 *GitHub's CI is watched*): the *GitHub CI* panel, fed by `scripts/ci-status.sh` every 15 minutes (longer waits while GitHub cannot be asked): per workflow passed / failed, failing since when, the failing job with its first error line and a link to the run; a red alert while one fails, an amber one without an answer for 3 hours; one line in the day's `incidents.jsonl` (`github-ci-failed` / `github-ci-passed`) per change; `github_ci` in `/api/status`. The unit is unchanged. |
 | 1.32.0 | 2026-12-24 | **A job that waits for memory says so, and a machine whose memory is taken up shows it** (spec 11.2 *Memory guard*): `hold` `memory` with the reason (`why`) in the queue; `memory_notes` on a Linux machine's card when a `/tmp` in memory holds more than 5 GB or less than 10 % of the swap is free (sizes only, never file names); `tmp_used` and `mem_pressure` in `/api/status`, which `scripts/pick-machine.sh` uses to leave out a machine short of memory. The unit is unchanged. |
@@ -141,6 +142,8 @@ directory, never in the repository).
   `scripts/ci-status.sh` (run by the dashboard every 15 minutes and by the
   coordinator after a landing; needs `gh` signed in for the dashboard's
   user). `--once` only shows the last answer.
+  A run whose jobs GitHub never found a machine for is amber ("no runner"),
+  green or red with the result of `scripts/ci-mac-local.sh` (our own Mac).
 - **Coordinator (deb)** and **Claude tasks:** the machine the dashboard
   runs on and the agents working there, at the top of the page (below).
 - **Open questions:** every question for the user in `SPECIFICATION.md`

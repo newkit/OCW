@@ -92,9 +92,9 @@ fn renamed_records_share_the_bytes() {
             |v| names.vertex(v),
             |e, _| names.edge(e),
         );
-        let mut rules = read.rules.renamed(&names).unwrap();
+        let mut rules = read.rules.renamed_or(&names, |_| None);
         rules.sort(true);
-        let places = read.places.renamed(&names).unwrap();
+        let places = read.places.renamed_or(&names, |_| None);
         assert_eq!(rules, Rules::from(want.0));
         assert_eq!(places, StoredPlaces::from(want.1));
         for i in 0..places.len() {
@@ -127,7 +127,7 @@ fn lists_join_and_find_by_vertex() {
         vertices: (0..g.vertices.len() as u32).map(|v| v + 1000).collect(),
         edges: (0..g.edges.len() as u32).collect(),
     });
-    let mut two = read.rules.renamed(&up).unwrap();
+    let mut two = read.rules.renamed_or(&up, |_| None);
     two.append(read.rules.clone());
     two.append(read.rules.clone());
     two.sort(true);
@@ -140,4 +140,52 @@ fn lists_join_and_find_by_vertex() {
     two.append(vec![(5000, StoredRule::Mitre)].into());
     assert!(!two.is_packed());
     assert_eq!(two.find(5000).map(|r| r.1.clone()), Some(StoredRule::Mitre));
+}
+
+/// A record that is more than renamed (a road cut at a block line, 4.8.10
+/// R3) is held decoded in its place in the list; the others stay bytes, and
+/// lists with such records join and sort like any.
+#[test]
+fn a_changed_record_keeps_its_place_among_the_bytes() {
+    let g = small_roundabout();
+    let (own, read) = both(&g);
+    let names = Arc::new(Names {
+        vertices: (0..g.vertices.len() as u32).collect(),
+        edges: (0..g.edges.len() as u32)
+            .map(|e| if e == 0 { NO_NAME } else { e })
+            .collect(),
+    });
+    let moved = |p: &StoredPlace| {
+        let mut p = p.clone();
+        p.members[0].edge = 2;
+        p.centre[0] += 1.0;
+        Some(p)
+    };
+    let mut places = read.places.renamed_or(&names, moved);
+    assert!(places.is_packed());
+    let want = [
+        moved(&own.places.at(0)).unwrap(),
+        own.places.at(1).into_owned(),
+    ];
+    places.append(places.clone());
+    assert_eq!(places.len(), 4);
+    for i in 0..4 {
+        let w = &want[i % 2];
+        assert_eq!(*places.at(i), *w);
+        assert_eq!(places.scan(i), Some(PlaceScan::of(w)));
+        assert_eq!(places.centre(i), Some(w.centre));
+    }
+    // The rules: found by vertex, whichever way they are held.
+    let same = |r: &(u32, StoredRule)| Some(r.clone());
+    let mut rules = read.rules.renamed_or(&names, same);
+    rules.append(rules.clone());
+    rules.sort(true);
+    assert_eq!(rules, own.rules);
+    assert!(rules.is_packed());
+    for r in own.rules.iter() {
+        assert_eq!(rules.find(r.0).as_deref(), Some(&*r));
+    }
+    // Decoded lists go through the change whole.
+    let all = own.places.renamed_or(&names, moved);
+    assert!(all.iter().all(|p| p.members[0].edge == 2));
 }

@@ -836,6 +836,22 @@ pub fn docked_panel_px(width: f32, height: f32) -> f32 {
     ((PANEL_WIDTH_VH.min(PANEL_MAX_VW * aspect) + DOCK_MARGIN_VH) * vh).min(width)
 }
 
+/// The room the start room's panels take at the left edge (logical px): the
+/// list, and in a wide window the card beside it.
+pub fn room_panels_px(width: f32, height: f32) -> f32 {
+    let vh = height / 100.0;
+    let list = LIST_LEFT_VH + ROOM_LIST_WIDTH_VH;
+    let beside = if crate::menu_beside::fits(width / height.max(1.0)) {
+        crate::menu_beside::GAP_VH + ROOM_LIST_WIDTH_VH
+    } else {
+        0.0
+    };
+    (list + beside) * vh
+}
+
+/// The start room's list from the window's left edge (vh).
+const LIST_LEFT_VH: f32 = 2.0;
+
 fn panel_content_vh(panel_vh: f32, aspect: f32) -> f32 {
     panel_vh.min(PANEL_MAX_VW * aspect) - 2.0 * (PANEL_PAD_X_VH + PANEL_BORDER_VH)
 }
@@ -1323,7 +1339,7 @@ fn fit_rows(
 pub(crate) const PANEL: Color = Color::srgba(0.02, 0.03, 0.05, 0.88);
 pub(crate) const ROW: Color = Color::srgba(1.0, 1.0, 1.0, 0.07);
 pub(crate) const ROW_FOCUSED: Color = Color::srgba(1.0, 0.78, 0.24, 0.22);
-pub(crate) const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
+pub const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 pub(crate) const TEXT: Color = Color::WHITE;
 pub(crate) const DIM: Color = Color::srgb(0.78, 0.8, 0.84);
 /// The text of a dimmed row (it does nothing).
@@ -2324,7 +2340,7 @@ fn draw_menu(
     if node.justify_content != justify {
         node.justify_content = justify;
         node.padding = if view.side || view.list.is_some() {
-            UiRect::left(vh(2.0))
+            UiRect::left(vh(LIST_LEFT_VH))
         } else if view.dock_right {
             UiRect::right(vh(DOCK_MARGIN_VH))
         } else {

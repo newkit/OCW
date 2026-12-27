@@ -1200,9 +1200,32 @@ impl RidePath {
         let (edge, s, corner) = self.road_at(d)?;
         // A stored place's surface first (spec 4.8.10 W2c (2b-3)): the
         // one field the place is drawn with.
-        corner
-            .and_then(|v| self.paved_height(edge, s, v, p))
-            .or_else(|| self.net.drawn_height(edge, s, p))
+        if let Some(v) = corner {
+            // The corner's points lie beside the road they are taken for:
+            // its own surfaces only.
+            return self
+                .paved_height(edge, s, v, p)
+                .or_else(|| self.net.own_height(edge, s, p));
+        }
+        let own = self.net.own_height(edge, s, p);
+        let from = own.unwrap_or_else(|| self.net.strip_height(edge, s, p));
+        let Some(h) = self.net.over_height(edge, s, p, from) else {
+            return own;
+        };
+        // A bigger way's ground ([`crate::network::over`]) begins evenly
+        // behind a corner, too.
+        let k = self.step_index_at(d);
+        let st = &self.steps[k];
+        let behind = if st.fillet_len > 0.0 {
+            d - st.start_m - st.fillet_len
+        } else {
+            f64::INFINITY
+        };
+        let before = (self.steps.get(k + 1))
+            .filter(|n| n.fillet_len > 0.0)
+            .map_or(f64::INFINITY, |n| n.start_m - d);
+        let t = (behind.min(before) / crate::network::over::TURN_M).clamp(0.0, 1.0);
+        Some(from + (h - from) * t * t * (3.0 - 2.0 * t))
     }
 
     /// The paved surface of the junction at vertex `v` at `p`: a stored

@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::menu::model::Page as MenuPage;
-use ocw_client::menu::pages::Page;
 use ocw_client::menu::streamed::{ListState, OPEN_COMMAND, REFRESH_COMMAND, StreamedWorlds};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_worldstore::world_list::{ListedWorld, StartAt, WorldList};
@@ -135,6 +134,8 @@ impl Plugin for WorldListPlugin {
         crate::globe_names::build(app);
         crate::globe_roads::build(app);
         crate::places::build(app);
+        crate::where_to_ride::build(app);
+        crate::wall_globe::build(app);
         crate::rooms::build(app);
         app.init_resource::<StreamedWorldsMenu>()
             .init_resource::<Pending>()
@@ -334,18 +335,30 @@ fn list_text(world: &World) -> String {
 
 /// The pages that show what the server has – Where to ride and its place
 /// pages (spec 4.7.5 E6), and every page with the globe – ask for the
-/// list when they open and every [`REFRESH_S`] while they are open.
+/// list when they open and every [`REFRESH_S`] while they are open. The start
+/// room asks once: its globe has a pin at each map, and *Where to ride*
+/// opens with them - not with `net.public_server` off, which stops what the
+/// app asks for by itself (spec 3.2.8); the page itself still asks.
 fn start_on_page(world: &mut World, mut was_shown: Local<bool>) {
     let shown = matches!(
         world.get_resource::<MenuState>().and_then(|m| m.menu.page()),
-        Some(MenuPage::Sub(p)) if p == Page::Worlds || p.is_place_page() || crate::regions::with_globe(p)
+        Some(MenuPage::Sub(p)) if p.is_place_page() || crate::regions::with_globe(p)
     );
-    let opened = shown && !std::mem::replace(&mut *was_shown, shown);
-    if !shown || !world.contains_resource::<WorldListSource>() {
+    let opened = !std::mem::replace(&mut *was_shown, shown) && shown;
+    if !world.contains_resource::<WorldListSource>() {
         return;
     }
     let now = crate::now(world);
     let age = world.resource::<Pending>().asked_s.map(|t| now - t);
+    if !shown {
+        let server = world
+            .get_resource::<crate::rooms::RoomsSource>()
+            .is_none_or(|s| (s.url)(world).is_some());
+        if age.is_none() && server && crate::room::list_open(world) {
+            let _ = refresh(world);
+        }
+        return;
+    }
     let due = match age {
         None => true,
         Some(a) => a >= if opened { REOPEN_S } else { REFRESH_S },
@@ -450,6 +463,7 @@ mod tests {
     use super::*;
     use crate::globe::GlobeMarks;
     use ocw_client::menu::model::Action;
+    use ocw_client::menu::pages::Page;
     use ocw_client::menu::streamed::{STALE, status_rows};
     use std::time::Duration;
 
@@ -553,6 +567,36 @@ mod tests {
             app.update();
         }
         assert_eq!(titles(&app), ["Beta", "Alpha"]);
+    }
+
+    /// Every time the page opens the list is asked for at once, not only the
+    /// first time: what was published meanwhile is there.
+    #[test]
+    fn the_page_opened_again_asks_at_once() {
+        let mut app = app(1);
+        app.insert_resource(memory_source(URL, site(&["Alpha"]), opened));
+        let to = |app: &mut App, open: bool| {
+            if open {
+                page(app, Page::Worlds);
+            } else {
+                let mut m = app.world_mut().resource_mut::<MenuState>();
+                m.menu.apply(Action::Close);
+            }
+            for _ in 0..if open { 2 } else { REOPEN_S as usize + 2 } {
+                app.update();
+            }
+        };
+        to(&mut app, true);
+        assert_eq!(titles(&app), ["Alpha"]);
+        for (sites, want) in [
+            (vec!["Alpha", "Beta"], vec!["Beta", "Alpha"]),
+            (vec!["Beta"], vec!["Beta"]),
+        ] {
+            to(&mut app, false);
+            app.insert_resource(memory_source(URL, site(&sites), opened));
+            to(&mut app, true);
+            assert_eq!(titles(&app), want);
+        }
     }
 
     /// Offline the list kept on this device is shown, marked with its

@@ -45,6 +45,8 @@ pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod made_up;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod on_device;
 pub mod plan;
 pub mod progress;
 pub mod resident;

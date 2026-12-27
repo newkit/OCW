@@ -36,7 +36,7 @@ fn meshes(
             passages: None,
         },
     );
-    m.make_far();
+    m.make_far(&[], &[]);
     m
 }
 

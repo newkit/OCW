@@ -49,6 +49,7 @@ pub const OVERLAY_LIFT_M: f32 = 0.012;
 /// edges of the paint).
 pub const OVERLAY_MARGIN_M: f32 = 0.25;
 use crate::road_far::{SideRows, StripRows};
+use ocw_world::junction::rank::Rank;
 use ocw_world::road_dress::SIDEWALK_FALL;
 
 /// What a vertex belongs to (`uv_b.x / 8 % 8` in the shader).
@@ -236,10 +237,24 @@ pub struct RoadMeshes {
 
 impl RoadMeshes {
     /// Makes `far` from `roads`: before anything moves or cuts triangles of
-    /// `roads` (`road_seams::stitch`).
-    pub(crate) fn make_far(&mut self) {
-        self.far = crate::road_far::far_mesh(&self.roads, &self.rows);
+    /// `roads` (`one_surface::settle`, `road_seams::stitch`). `own`: per
+    /// triangle of `roads` its owner, an index into `ranks`; returns those of
+    /// `far`'s.
+    pub(crate) fn make_far(&mut self, own: &[u32], ranks: &[Rank]) -> Vec<u32> {
+        let (far, own) = crate::road_far::far_mesh(&self.roads, &self.rows, own, ranks);
+        self.far = far;
         self.rows = Vec::new();
+        own
+    }
+
+    /// `m`'s roads and overlays after these.
+    pub(crate) fn append(&mut self, m: Self) {
+        let (v, i) = (self.roads.positions.len(), self.roads.indices.len());
+        self.rows
+            .extend(m.rows.into_iter().map(|r| r.moved(v as u32, i)));
+        self.roads.append(m.roads);
+        self.overlays.append(m.overlays);
+        self.far.append(m.far);
     }
 }
 
@@ -484,30 +499,34 @@ fn joint_fans(m: &mut MeshArrays, ends: &[StripEnd]) {
     }
 }
 
+/// Whether two strip ends are one joint.
+fn ends_meet(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0] - b[0]).hypot(a[2] - b[2]) < JOINT_M && (a[1] - b[1]).abs() < JOINT_DY_M
+}
+
+/// The strips of `roads` ending where one of `open` (a tunnel's open
+/// stretch, with its edge) ends: what [`open_joints`] joins them to.
+pub(crate) fn meeting(open: &[(usize, RoadStrip)], roads: &[RoadStrip]) -> Vec<RoadStrip> {
+    let ends = |s: &RoadStrip| [s.points.first().copied(), s.points.last().copied()];
+    let joints: Vec<[f32; 3]> = open.iter().flat_map(|o| ends(&o.1)).flatten().collect();
+    let at = |p: [f32; 3]| joints.iter().any(|&j| ends_meet(j, p));
+    roads
+        .iter()
+        .filter(|s| ends(s).into_iter().flatten().any(at))
+        .cloned()
+        .collect()
+}
+
 /// The fans ([`joint_fans`]) between the strips `open` of the tunnels'
-/// open stretches, meshed on their own, and the strips `roads` of the tile
-/// they go on in, where just these two meet: the wedge at a bend there
+/// open stretches, meshed on their own, and the strips `near` of the tile
+/// they go on in ([`meeting`]), where just these two meet: the wedge at a bend there
 /// showed the ground as a thin line across the road (Ordino, 2026-12-23).
 pub(crate) fn open_joints(
     m: &mut MeshArrays,
     open: &[RoadStrip],
-    roads: &[RoadStrip],
+    near: &[RoadStrip],
     ctx: &RoadContext<'_>,
 ) {
-    let ends = |s: &RoadStrip| [s.points.first().copied(), s.points.last().copied()];
-    let meets = |a: [f32; 3], b: [f32; 3]| {
-        (a[0] - b[0]).hypot(a[2] - b[2]) < JOINT_M && (a[1] - b[1]).abs() < JOINT_DY_M
-    };
-    let joints: Vec<[f32; 3]> = open.iter().flat_map(ends).flatten().collect();
-    let near: Vec<&RoadStrip> = roads
-        .iter()
-        .filter(|s| {
-            ends(s)
-                .into_iter()
-                .flatten()
-                .any(|p| joints.iter().any(|&j| meets(j, p)))
-        })
-        .collect();
     let mut scratch = MeshArrays::default();
     let mut of = |s: &RoadStrip| -> Vec<StripEnd> {
         strip_mesh(
@@ -525,9 +544,9 @@ pub(crate) fn open_joints(
         .collect()
     };
     let a: Vec<StripEnd> = open.iter().flat_map(&mut of).collect();
-    let b: Vec<StripEnd> = near.into_iter().flat_map(&mut of).collect();
+    let b: Vec<StripEnd> = near.iter().flat_map(&mut of).collect();
     for e in &a {
-        let at = |x: &&StripEnd| meets(e.at.to_array(), x.at.to_array());
+        let at = |x: &&StripEnd| ends_meet(e.at.to_array(), x.at.to_array());
         let other: Vec<&StripEnd> = b.iter().filter(at).collect();
         if let [o] = other[..]
             && a.iter().filter(at).count() == 1

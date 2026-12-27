@@ -47,11 +47,15 @@ pub struct Part {
     pub(super) names: Option<Arc<Names>>,
 }
 
+/// The [`Item::part`] of a record held decoded among packed ones.
+const CHANGED: u32 = u32::MAX;
+
 /// A record in the bytes of a [`Part`].
 #[derive(Debug, Clone, Copy)]
 struct Item {
     /// The rule's vertex, renamed (a place: 0).
     key: u32,
+    /// Its part; [`CHANGED`]: record `at` of the changed ones.
     part: u32,
     /// Where its bytes start and how many they are.
     at: u32,
@@ -73,7 +77,12 @@ pub trait Record: Clone + PartialEq + std::fmt::Debug {
 #[derive(Debug, Clone)]
 enum Store<T> {
     Own(Vec<T>),
-    Packed { parts: Vec<Part>, items: Vec<Item> },
+    Packed {
+        parts: Vec<Part>,
+        items: Vec<Item>,
+        /// The few that are more than renamed ([`Records::renamed_or`]).
+        changed: Vec<T>,
+    },
 }
 
 /// A list of records, decoded or as bytes (see the module).
@@ -122,6 +131,7 @@ impl<T: Record> Records<T> {
         Self(Store::Packed {
             parts: vec![Part { bytes, names: None }],
             items,
+            changed: Vec::new(),
         })
     }
 
@@ -149,13 +159,24 @@ impl<T: Record> Records<T> {
         }
     }
 
-    /// The bytes and names of record `i` of a packed list.
-    pub(super) fn raw(&self, i: usize) -> Option<(&[u8], Option<&Names>)> {
+    /// Record `i` where it is held decoded.
+    fn decoded(&self, i: usize) -> Option<&T> {
+        match &self.0 {
+            Store::Own(v) => v.get(i),
+            Store::Packed { items, changed, .. } => {
+                let it = items.get(i).filter(|it| it.part == CHANGED)?;
+                changed.get(it.at as usize)
+            }
+        }
+    }
+
+    /// The bytes and names of record `i` where it is held as bytes.
+    fn raw(&self, i: usize) -> Option<(&[u8], Option<&Names>)> {
         match &self.0 {
             Store::Own(_) => None,
-            Store::Packed { parts, items } => {
+            Store::Packed { parts, items, .. } => {
                 let it = items.get(i)?;
-                let p = &parts[it.part as usize];
+                let p = parts.get(it.part as usize)?;
                 let rec = p.bytes.get(it.at as usize..(it.at + it.len) as usize)?;
                 Some((rec, p.names.as_deref()))
             }
@@ -163,13 +184,11 @@ impl<T: Record> Records<T> {
     }
 
     pub fn get(&self, i: usize) -> Option<Cow<'_, T>> {
-        match &self.0 {
-            Store::Own(v) => v.get(i).map(Cow::Borrowed),
-            Store::Packed { .. } => {
-                let (rec, names) = self.raw(i)?;
-                T::decode(rec, names).map(Cow::Owned)
-            }
+        if let Some(r) = self.decoded(i) {
+            return Some(Cow::Borrowed(r));
         }
+        let (rec, names) = self.raw(i)?;
+        T::decode(rec, names).map(Cow::Owned)
     }
 
     /// Record `i`; panics out of range.
@@ -205,17 +224,26 @@ impl<T: Record> Records<T> {
     pub fn append(&mut self, o: Self) {
         match (&mut self.0, o.0) {
             (
-                Store::Packed { parts, items },
+                Store::Packed {
+                    parts,
+                    items,
+                    changed,
+                },
                 Store::Packed {
                     parts: p,
                     items: more,
+                    changed: c,
                 },
             ) => {
-                let n = parts.len() as u32;
+                let (n, m) = (parts.len() as u32, changed.len() as u32);
                 parts.extend(p);
-                items.extend(more.into_iter().map(|i| Item {
-                    part: i.part + n,
-                    ..i
+                changed.extend(c);
+                items.extend(more.into_iter().map(|i| match i.part {
+                    CHANGED => Item { at: i.at + m, ..i },
+                    part => Item {
+                        part: part + n,
+                        ..i
+                    },
                 }));
             }
             (_, o) => {
@@ -245,23 +273,35 @@ impl<T: Record> Records<T> {
     }
 
     /// The same records with their vertices and edges called `names`,
-    /// sharing the bytes; a record that names one the part does not have
-    /// is left out. `None`: these are decoded, or renamed already.
-    pub fn renamed(&self, names: &Arc<Names>) -> Option<Self> {
-        let Store::Packed { parts, items } = &self.0 else {
-            return None;
+    /// sharing the bytes. A record that names one `names` does not have is
+    /// `other`'s: decoded as written, what it is here (held decoded), or
+    /// `None` to leave it out. Records decoded or renamed already all go
+    /// through `other`.
+    pub fn renamed_or(&self, names: &Arc<Names>, other: impl Fn(&T) -> Option<T>) -> Self {
+        let (parts, items) = match &self.0 {
+            Store::Packed {
+                parts,
+                items,
+                changed,
+            } if changed.is_empty() && parts.iter().all(|p| p.names.is_none()) => (parts, items),
+            _ => return Self(Store::Own(self.iter().filter_map(|r| other(&r)).collect())),
         };
-        if parts.iter().any(|p| p.names.is_some()) {
-            return None;
-        }
+        let mut changed: Vec<T> = Vec::new();
         let items = items
             .iter()
             .filter_map(|i| {
                 let p = &parts[i.part as usize];
                 let rec = &p.bytes[i.at as usize..(i.at + i.len) as usize];
+                if let Some(key) = T::named(rec, Some(names)) {
+                    return Some(Item { key, ..*i });
+                }
+                let r = other(&T::decode(rec, None)?)?;
+                changed.push(r);
                 Some(Item {
-                    key: T::named(rec, Some(names))?,
-                    ..*i
+                    key: changed[changed.len() - 1].key(),
+                    part: CHANGED,
+                    at: changed.len() as u32 - 1,
+                    len: 0,
                 })
             })
             .collect();
@@ -272,7 +312,11 @@ impl<T: Record> Records<T> {
                 names: Some(names.clone()),
             })
             .collect();
-        Some(Self(Store::Packed { parts, items }))
+        Self(Store::Packed {
+            parts,
+            items,
+            changed,
+        })
     }
 }
 
@@ -343,8 +387,8 @@ impl StoredPlaces {
     /// Where place `i` lies and which roads and junction surfaces it takes
     /// in, without decoding its points.
     pub fn scan(&self, i: usize) -> Option<super::place::PlaceScan> {
-        match self.as_slice() {
-            Some(v) => v.get(i).map(super::place::PlaceScan::of),
+        match self.decoded(i) {
+            Some(p) => Some(super::place::PlaceScan::of(p)),
             None => {
                 let (rec, names) = self.raw(i)?;
                 super::place::scan_place(rec, names)
@@ -354,8 +398,8 @@ impl StoredPlaces {
 
     /// Place `i`'s centre (package metres).
     pub fn centre(&self, i: usize) -> Option<[f64; 2]> {
-        match self.as_slice() {
-            Some(v) => v.get(i).map(|p| p.centre),
+        match self.decoded(i) {
+            Some(p) => Some(p.centre),
             None => super::place::centre_of(self.raw(i)?.0),
         }
     }

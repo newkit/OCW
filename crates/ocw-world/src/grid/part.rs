@@ -48,8 +48,9 @@ use std::sync::Arc;
 use super::GridBlock;
 use super::cut::{BlockGraph, CUT_POINT};
 use crate::graph::{RoadGraph, VertexId};
+use crate::junction::place::StoredPlace;
 use crate::junction::records::{NO_NAME, Names};
-use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts};
+use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts, StoredRule};
 
 /// How the protocol names a part's vertices and edges (spec 4.7.4 *The
 /// browser's lean grid ride*, 4.7.5 E1): by vertex key for `OCWBLK03`
@@ -138,6 +139,9 @@ struct Held {
     vertices: Vec<u32>,
     edges: Vec<u32>,
     owned: Vec<u64>,
+    /// Its pieces of roads cut at a block line: (the whole road's id, the
+    /// piece, the number of pieces).
+    cut: Vec<(u64, u16, u16)>,
 }
 
 /// What a part holds (spec 4.7.5 E2: the resident-block counter).
@@ -458,7 +462,10 @@ impl GraphPart {
             self.vertex_refs.reserve_exact(new_v);
             self.edge_refs.reserve_exact(new_e);
         }
-        let mut held = Held::default();
+        let mut held = Held {
+            cut: k.pieces.iter().copied().filter(|p| p.2 > 1).collect(),
+            ..Held::default()
+        };
         let mut local = Vec::with_capacity(n);
         for lv in 0..n {
             let key = k.keys[lv];
@@ -735,6 +742,13 @@ impl GraphPart {
         let mut index: Option<JunctionIndex> = None;
         let mut minis: Vec<u32> = Vec::new();
         let mut any_minis = false;
+        // The records name roads as they were before the cut at the block
+        // lines: put right here ([`super::refit`]).
+        let cut = super::refit::CutEdges::new(
+            g,
+            &self.edge_by_id,
+            self.held.values().flat_map(|h| h.cut.iter().copied()),
+        );
         for rec in &self.junctions {
             let j = &rec.data;
             // Index → the part's vertex and edge: through the block's key
@@ -745,31 +759,46 @@ impl GraphPart {
                     None => n.vertex_of.get(&w).copied(),
                 }
             };
-            let fe = |w: u32, _near: Option<u32>| -> Option<u32> {
-                match &rec.tables {
-                    Some((_, ids)) => self.edge_by_id.get(ids.get(w as usize)?).copied(),
-                    None => n.edge_of.get(&w).copied(),
-                }
-            };
+            let fe = |w: u32, _near: Option<u32>| n.edge_of.get(&w).copied();
             if let Some(ix) = &j.index {
                 // The block's records as they are, with the part's names
-                // beside them (spec 10G *Where a phone's memory goes*).
-                let names = rec.tables.as_ref().map(|(keys, ids)| {
-                    Arc::new(Names {
-                        vertices: (0..keys.len() as u32)
-                            .map(|w| fv(w).unwrap_or(NO_NAME))
-                            .collect(),
-                        edges: (0..ids.len() as u32)
-                            .map(|w| fe(w, None).unwrap_or(NO_NAME))
-                            .collect(),
-                    })
-                });
-                let renamed =
-                    names.and_then(|n| Some((ix.rules.renamed(&n)?, ix.places.renamed(&n)?)));
-                let (rules, places) = renamed.unwrap_or_else(|| {
-                    let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
-                    (r.into(), p.into())
-                });
+                // beside them (spec 10G *Where a phone's memory goes*); those
+                // on a cut road put right and held decoded.
+                let (rules, places) = match &rec.tables {
+                    Some((keys, ids)) => {
+                        let id = |w: u32| ids.get(w as usize).copied();
+                        let rule =
+                            |r: &(u32, StoredRule)| Some((fv(r.0)?, cut.rule(&r.1, id, fv)?));
+                        let place = |p: &StoredPlace| {
+                            let mut q = cut.place(p, id)?;
+                            q.surfaces =
+                                p.surfaces.iter().map(|&v| fv(v)).collect::<Option<_>>()?;
+                            Some(q)
+                        };
+                        // A cut road has no name: what names one is `rule`'s
+                        // and `place`'s.
+                        let names = Arc::new(Names {
+                            vertices: (0..keys.len() as u32)
+                                .map(|w| fv(w).unwrap_or(NO_NAME))
+                                .collect(),
+                            edges: ids
+                                .iter()
+                                .map(|i| match self.edge_by_id.get(i) {
+                                    Some(&e) if !cut.is_cut(*i) => e,
+                                    _ => NO_NAME,
+                                })
+                                .collect(),
+                        });
+                        (
+                            ix.rules.renamed_or(&names, rule),
+                            ix.places.renamed_or(&names, place),
+                        )
+                    }
+                    None => {
+                        let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
+                        (r.into(), p.into())
+                    }
+                };
                 match index.as_mut() {
                     Some(i) => {
                         i.rules.append(rules);

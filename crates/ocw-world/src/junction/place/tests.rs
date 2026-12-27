@@ -534,10 +534,13 @@ fn a_ring_touching_itself_meshes_as_its_loops() {
 }
 
 /// Two places whose runs overlap on the road between them (s 56 … 60): each
-/// point of the overlap is drawn by the place it lies deeper in – the one
-/// the rider rides there ([`Places::place_on`]) – and by that one only.
+/// point of the overlap is ridden on one of them, the whole overlap on the
+/// same one – the bigger road's, here of one road the first
+/// ([`super::super::rank`]) –, and that one is drawn there
+/// ([`Places::place_on`], `ocw_render::one_surface`). (Until v-next it was the one `s` lies deeper in:
+/// a seam across the road where the two differed.)
 #[test]
-fn where_two_places_overlap_the_deeper_one_is_drawn() {
+fn where_two_places_overlap_one_of_them_is_ridden() {
     let v = [[-50.0, 0.0], [50.0, 0.0]];
     let g = graph(
         &v,
@@ -557,17 +560,17 @@ fn where_two_places_overlap_the_deeper_one_is_drawn() {
     write_junctions(&index, &mut bytes);
     let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&bytes).unwrap())));
     let (sa, sb) = (
-        js.place_shown(&g, 0).unwrap(),
-        js.place_shown(&g, 1).unwrap(),
+        js.place_surface(&g, 0).unwrap(),
+        js.place_surface(&g, 1).unwrap(),
     );
-    for (s, deeper) in [(56.5, 0), (57.2, 0), (58.8, 1), (59.5, 1)] {
+    assert!(js.place_rank(&g, 0) < js.place_rank(&g, 1));
+    for s in [56.5, 57.2, 58.8, 59.5] {
         for z in [-2.5, 0.0, 2.5] {
             let q = [s - 50.0, z];
             let (ha, hb) = (sa.height_at(q), sb.height_at(q));
-            assert_eq!(ha.is_some(), deeper == 0, "{q:?}");
-            assert_eq!(hb.is_some(), deeper == 1, "{q:?}");
+            assert!(ha.is_some() && hb.is_some(), "{q:?}");
             let ridden = js.place_height(&g, 0, s, q).unwrap();
-            assert!((ridden - ha.or(hb).unwrap()).abs() < 1e-12, "{q:?}");
+            assert!((ridden - ha.unwrap()).abs() < 1e-12, "{q:?}");
         }
     }
     // Away from the overlap each place is drawn whole.

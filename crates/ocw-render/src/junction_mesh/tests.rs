@@ -1287,7 +1287,7 @@ fn the_far_roads_cover_the_junctions_without_a_gap() {
         let (mut near, mut far) = (Vec::new(), Vec::new());
         for (key, strips) in tiles(&g) {
             let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
-            let m = shaped_meshes_far(&t, &ctx, true);
+            let m = shaped_meshes_as(&t, &ctx, true, true);
             near_n += m.roads.indices.len() / 3;
             far_n += m.far.indices.len() / 3;
             let o = Vec3::new(key.x as f32, 0.0, key.z as f32) * SIZE as f32;

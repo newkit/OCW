@@ -604,7 +604,7 @@ fn store(
                 else {
                     continue;
                 };
-                if lookup.place_on(e, s, p).is_some_and(|(o, _)| o != pi) {
+                if lookup.place_on(g, e, s, p).is_some_and(|(o, _)| o != pi) {
                     other += 1;
                     continue;
                 }

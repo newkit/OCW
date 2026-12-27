@@ -53,6 +53,7 @@ pub mod traffic;
 pub mod trust;
 pub mod voice;
 pub mod weather;
+pub mod where_to_ride;
 
 use ocw_core::mps_to_kmh;
 use ocw_render::RideView;
@@ -84,10 +85,15 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
         Page::Room => return "Enter/A open   Esc/B more, quit".into(),
         Page::RoomMore => return "Enter/A select   Esc/B back".into(),
         // One line under the same narrow panel.
-        Page::Sub(pages::Page::OpenRooms) if list_pages > 1 => {
+        Page::Sub(pages::Page::OpenRooms | pages::Page::PlacesMore | pages::Page::PlaceRoutes)
+            if list_pages > 1 =>
+        {
             return "←/→ page   Esc/B back".into();
         }
         Page::Sub(pages::Page::OpenRooms) => return "Enter/A open   Esc/B back".into(),
+        Page::Sub(pages::Page::PlacesMore | pages::Page::PlaceCard | pages::Page::PlaceRoutes) => {
+            return "Enter/A select   Esc/B back".into();
+        }
         Page::Sub(pages::Page::OpenRoom(_)) => return "Enter/A select   Esc/B back".into(),
         Page::WaitTrainer => return "Enter/A select   Esc/B back to the room".into(),
         // The calendar (spec §14 Phase 9, S9a): day, week, month.

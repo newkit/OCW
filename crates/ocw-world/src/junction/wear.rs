@@ -330,6 +330,18 @@ impl WearFrame {
             .unwrap_or(0)
     }
 
+    /// [`Self::nearest`] among the arms `of` names (`None`: none of them).
+    pub fn nearest_of(&self, p: P2, of: impl Fn(usize) -> bool) -> Option<usize> {
+        (0..self.lines.len())
+            .filter(|&i| of(i))
+            .min_by(|&i, &j| self.lines[i].near(p).d.total_cmp(&self.lines[j].near(p).d))
+    }
+
+    /// How far `p` lies from arm `arm`'s centre line (m).
+    pub fn off(&self, arm: usize, p: P2) -> f64 {
+        self.lines[arm].near(p).d
+    }
+
     /// (across, along) of `p` in the frame of arm `arm`'s centre line:
     /// across the signed distance from it (+ right of the orientation),
     /// along its arc length – the strip's at the arm's mouth.
