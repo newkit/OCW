@@ -1533,9 +1533,12 @@
 
     // (`globe`: the query of a ride on the earth, whose menu has the globe;
     // "": none is known here.)
-    const mapGone = (globe) => roomCard({phase: "ended", heading: ocwOldMaps.HEADING,
-      note: globe ? ocwOldMaps.HOW : ocwOldMaps.NOTE,
-      links: globe ? [{label: "Open the map", url: globe}, {label: "Rides", url: "./"}] : [{label: "Rides", url: "./"}]});
+    // (A function: the code above runs before a const down here is there.)
+    function mapGone(globe) {
+      const links = [{label: "Rides", url: "./"}];
+      if (globe) links.unshift({label: "Open the map", url: globe});
+      roomCard({phase: "ended", heading: ocwOldMaps.HEADING, note: globe ? ocwOldMaps.HOW : ocwOldMaps.NOTE, links});
+    }
 
     // A link to a published per-region grid of before (ocw-old-maps.js):
     // its place on the earth, or a card – true – when it is not known.
