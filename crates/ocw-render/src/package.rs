@@ -23,7 +23,7 @@
 //! background task.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bevy::asset::RenderAssetUsages;
@@ -2479,6 +2479,12 @@ pub fn far_tiles_for<'a>(
         .collect()
 }
 
+/// Junctions at a tile border can be needed by several of the first nine
+/// road meshes. Each member of a single native jump gets its own scratch
+/// set. Drop it with those builds, never keep its surfaces in the graph
+/// cache or across a publication.
+pub(crate) type JumpJunctions = Arc<OnceLock<Option<crate::junction_mesh::PackageJunctions>>>;
+
 /// A tile's meshes on the task pool; with `turns` (the browser) in slices
 /// between the frames.
 fn build_task(
@@ -2486,29 +2492,38 @@ fn build_task(
     id: TileId,
     look: &TileLook,
     turns: Option<&Turns>,
+    junctions: Option<JumpJunctions>,
 ) -> Task<Option<TileMeshes>> {
     let set = set.clone();
     let look = look.clone();
     let turn = turns.map_or_else(Turn::none, Turns::work);
-    AsyncComputeTaskPool::get().spawn(async move { build_tile(&set, id, &look, &turn).await })
+    AsyncComputeTaskPool::get()
+        .spawn(async move { build_tile(&set, id, &look, &turn, junctions).await })
 }
 
 /// The meshes of a tile of the world set.
-async fn build_tile(
+pub(crate) async fn build_tile(
     set: &WorldSet,
     (i, key): TileId,
     look: &TileLook,
     turn: &Turn,
+    batch: Option<JumpJunctions>,
 ) -> Option<TileMeshes> {
     let pkg = set.members()[i].package()?.clone();
     turn.pause().await;
-    let junctions = crate::junction_mesh::work_junctions(&pkg);
-    turn.pause().await;
     let kept = |q: [f64; 2]| set.draws(i, q);
     let keep: Keep = set.has_seams().then_some(&kept);
-    let roads = tile_road_part(&pkg, key, keep, look, junctions.as_ref(), turn).await;
-    // The surfaces made for this tile go before its houses and plants come.
-    drop(junctions);
+    let roads = {
+        let own = OnceLock::new();
+        let junctions = batch
+            .as_deref()
+            .unwrap_or(&own)
+            .get_or_init(|| crate::junction_mesh::work_junctions(&pkg));
+        turn.pause().await;
+        tile_road_part(&pkg, key, keep, look, junctions.as_ref(), turn).await
+    };
+    // Drop each worker's reference before building its houses and plants.
+    drop(batch);
     turn.pause().await;
     build_tile_on_roads(&pkg, key, keep, look, roads?, turn).await
 }
@@ -2517,7 +2532,7 @@ async fn build_tile(
 /// `tests/tile_build_memory.rs`).
 #[doc(hidden)]
 pub fn build_now(set: &WorldSet, id: TileId, look: &TileLook) -> Option<TileMeshes> {
-    crate::turns::at_once(build_tile(set, id, look, &Turn::none()))
+    crate::turns::at_once(build_tile(set, id, look, &Turn::none(), None))
 }
 
 /// Loads and drops neighbour tiles by the rider's distance (spec §2.2.2).
@@ -2789,14 +2804,18 @@ fn stream_tiles(
     );
     let turns = streamer.turns.clone();
     let turns = pace.between_frames.then_some(&turns);
+    let mut batch = HashMap::<usize, JumpJunctions>::new();
     for id in start {
         streamer.stale.remove(&id);
         streamer.asked.retain(|a| *a != id);
         streamer.asked.push(id);
+        let junctions =
+            (jumped && !pace.between_frames).then(|| batch.entry(id.0).or_default().clone());
         streamer
             .building
-            .insert(id, build_task(set, id, &look(id.0), turns));
+            .insert(id, build_task(set, id, &look(id.0), turns, junctions));
     }
+    drop(batch);
     if pace.between_frames {
         // While the ground around the rider is missing after a jump (the
         // start, a teleport), or under the rider, the tiles come first,
@@ -2822,6 +2841,7 @@ fn stream_tiles(
             streamer.turns.grant(RIDE_SLICE);
         }
     } else if jumped {
+        let _wait = crate::frame_load::Work::start("wait for near tiles");
         // A teleport (or the start): the 3 × 3 tiles around the rider are
         // built now – their tasks run in parallel on the task pool, this
         // frame waits for them – and uploaded in this frame, so the ground

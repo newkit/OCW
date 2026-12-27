@@ -937,13 +937,57 @@ fn a_finished_tile_leaves_no_junction_surfaces_behind() {
     let set = ocw_world::WorldSet::new("fixture", pkg.clone());
     let look = crate::package::TileLook::default();
     let kept = PackageJunctions::new(&pkg).unwrap();
+    // The start builds adjacent tiles in parallel, sharing only this
+    // batch's lazy junctions. No surface should outlive the road work.
+    let batch = crate::package::JumpJunctions::default();
+    let weak = Arc::downgrade(&batch);
+    let together = std::thread::scope(|scope| {
+        let workers: Vec<_> = pkg
+            .tiles
+            .keys()
+            .copied()
+            .map(|key| {
+                let (batch, set, look) = (batch.clone(), &set, &look);
+                scope.spawn(move || {
+                    let built = crate::turns::at_once(crate::package::build_tile(
+                        set,
+                        (0, key),
+                        look,
+                        &crate::turns::Turn::none(),
+                        Some(batch),
+                    ));
+                    (key, built.unwrap())
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<HashMap<_, _>>()
+    });
+    let together_count = batch.get().unwrap().as_ref().unwrap().set.made();
+    drop(batch);
+    assert!(weak.upgrade().is_none());
+    let mut separate_count = 0;
     for key in pkg.tiles.keys() {
         let built = crate::package::build_now(&set, (0, *key), &look).expect("built");
+        let single = kept.fresh();
         let same = crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&kept))
             .expect("built");
         assert_eq!(built.roads.positions, same.roads.positions);
+        assert_eq!(built.roads.positions, together[key].roads.positions);
+        assert_eq!(built.roads.indices, together[key].roads.indices);
+        assert_eq!(built.roads_far.positions, together[key].roads_far.positions);
+        assert_eq!(built.terrain.positions, together[key].terrain.positions);
+        crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&single)).unwrap();
+        separate_count += single.set.made();
     }
     assert!(kept.set.made() > 0, "the tiles have junction surfaces");
+    assert_eq!(together_count, kept.set.made());
+    assert!(
+        together_count < separate_count,
+        "{together_count} vs {separate_count}"
+    );
     let shared = package_junctions(&pkg).expect("junctions");
     assert_eq!(shared.set.made(), 0, "gone with their tiles");
 }
