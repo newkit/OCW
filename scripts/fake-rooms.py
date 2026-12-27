@@ -7,8 +7,10 @@ that it has ended, by a title nobody can read.
 
 Its planned rides (stage 7) are at STATE/id/rides.json: `planned` has some,
 the first one's room open, the times counted from now; `empty` has none, `planned-once` answers the
-first question only, the other states are servers without a calendar. Their calendar files are at
-STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens.
+first question only, `planned-moved` moves a ride by three hours once its
+calendar file was taken, `planned-full` has a full room, the other states are servers without a calendar. Their calendar files are at
+STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens
+(as the real server, for rides within seven days).
 
   fake-rooms.py PORT
 """
@@ -44,16 +46,22 @@ PLANNED = [(0, None, "Lunch loop", "Liechtenstein", "Vaduz - Malbun", 13.3, 1148
            (15, 9, "Two passes", "Andorra", "Pas de la Casa - Envalira", 18.4, 705, "race")]
 
 
+WITH_RIDES = ("planned", "planned-once", "planned-moved", "planned-full")
+filed = set()  # rides of `planned-moved` whose file was taken
+
+
 def planned(state):
     if state == "empty":
         return []
-    if state not in ("planned", "planned-once"):
+    if state not in WITH_RIDES:
         return None
     out = []
     for i, (days, hour, title, world, route, km, climb, kind) in enumerate(PLANNED):
         t = time.localtime(time.time() + 600)
         at = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + days, hour if hour else t.tm_hour,
                           0 if hour else t.tm_min // 5 * 5 + 5, 0, 0, 0, -1))
+        if state == "planned-moved" and 41 + i in filed:
+            at += 3 * 3600
         out.append({"id": 41 + i, "title": title, "starts_at": int(at), "world": world, "route": route,
                     "km": km, "climb_m": climb, "kind": kind,
                     "join": f"/ride/?together=1&room=ride-{41 + i}"})
@@ -68,8 +76,9 @@ def calendar_file(ride):
 
 
 def rooms(state):
-    if state in ("planned", "planned-once"):
-        first = room(0, PLANNED[0][2], 3)
+    if state in WITH_RIDES:
+        full = state == "planned-full"
+        first = room(0, PLANNED[0][2], 40 if full else 3, full)
         first["id"] = "ride-41"
         return [first, room(1, NAMES[1], 1)]
     if state in ("normal", "once"):
@@ -115,8 +124,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if rides is None or (where.endswith(".ics") and not ride):
                 return self.send_error(404)
             ics = where.endswith(".ics")
+            if ics and state == "planned-moved":
+                filed.add(ride["id"])
             return self.say(200, calendar_file(ride) if ics else json.dumps(rides),
                             "text/calendar" if ics else "application/json")
+        # (As the real server: only of the rides of the next seven days.)
+        soon = ride and ride["starts_at"] - time.time() <= 7 * 86400
+        if ride and ride["id"] != 41 and not soon and "room=" in self.path:
+            return self.send_error(404)
         if ride and ride["id"] != 41 and "room=" in self.path:
             at = ride["starts_at"] * 1000
             return self.say(404, json.dumps({"room": f"ride-{ride['id']}", "state": "planned",

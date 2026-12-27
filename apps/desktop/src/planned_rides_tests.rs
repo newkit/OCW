@@ -20,8 +20,8 @@ use ocw_render::workshop::WorkshopView;
 use ocw_sky::Zone;
 use ocw_ui::menu::MenuState;
 use ocw_ui::menu_walk::{Driver, Via};
-use ocw_ui::planned::PlannedSource;
-use ocw_ui::rooms::TextInbox;
+use ocw_ui::planned::{PlannedSource, ServerRides};
+use ocw_ui::rooms::{RoomsSource, TextInbox};
 use ocw_ui::workshop::WorkshopState;
 use ocw_ui::workshop::camera::View;
 use serde_json::{Value, json};
@@ -52,6 +52,14 @@ impl Calendar {
     fn rides(&self, rides: Vec<Value>) {
         self.says(RIDES, 200, Value::from(rides));
     }
+    /// It takes the question for `url` and says nothing.
+    fn silent(&self, url: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .0
+            .insert(url.into(), Err(SILENT.into()));
+    }
     fn refuses(&self) {
         let no = Err("connection refused".into());
         self.0.lock().unwrap().0.insert(RIDES.into(), no);
@@ -64,6 +72,8 @@ impl Calendar {
         self.0.lock().unwrap().1.len()
     }
 }
+
+const SILENT: &str = "silent";
 
 #[derive(Resource)]
 struct Clock(i64);
@@ -95,7 +105,9 @@ fn app(dir: &Path, rides: Vec<Value>) -> (App, Calendar) {
         let mut g = c.0.lock().unwrap();
         let a = g.0.get(&url).cloned();
         g.1.push(url);
-        *inbox.lock().unwrap() = Some(a.unwrap_or(Ok((404, "no such ride".into()))));
+        let a = a.unwrap_or(Ok((404, "no such ride".into())));
+        let silent = matches!(&a, Err(e) if e == SILENT);
+        *inbox.lock().unwrap() = (!silent).then_some(a);
     });
     source.now = Some(|w| w.resource::<Clock>().0);
     source.zone = Some(LocalZone::Named(Zone::get("Europe/Berlin").unwrap()));
@@ -483,6 +495,125 @@ fn the_calendar_is_asked_in_time_and_never_in_a_ride() {
     wait(&mut app, 200.0);
     assert_eq!(cal.all(), before, "in a ride");
     let _ = std::fs::remove_dir_all(&dir);
+    // Less often while the server does not answer: after 60, 120, 240 s.
+    let dir = temp("planned-backoff");
+    let (mut app, cal) = self::app(&dir, three());
+    open_page(&mut app);
+    cal.refuses();
+    run(&mut app, &["planned.ask"]);
+    let before = asked(&cal);
+    wait(&mut app, 430.0);
+    assert_eq!(asked(&cal) - before, 3, "less often");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression (review of stage 7): the card of a ride whose calendar file
+/// was saved said "Saved" though the server had moved the ride since, and
+/// also when it was gone.
+#[test]
+fn a_saved_ride_is_moved_and_goes() {
+    let dir = temp("planned-saved-moved");
+    let (mut app, cal) = app(&dir, vec![ride(7, "Tuesday ride", NOW + 25 * HOUR)]);
+    open_page(&mut app);
+    queue(&mut app, Action::OpenSub(Sub::PlannedRide(key_of("7"))));
+    let file = dir.join("home/OCW/Calendar/ocw-ride-7.ics");
+    let add = |app: &mut App| {
+        run(app, &[&format!("planned.file {}", key_of("7"))]);
+        frames(app, 4);
+        assert!(view(app).status.starts_with("Saved."));
+        std::fs::read_to_string(&file).unwrap()
+    };
+    assert!(add(&mut app).contains("DTSTART:20261229T100000Z"));
+    cal.rides(vec![ride(7, "Tuesday ride", NOW + 28 * HOUR)]);
+    run(&mut app, &["planned.ask"]);
+    frames(&mut app, 4);
+    let v = view(&app);
+    assert_eq!(v.status, "New time: it was Tue 11:00.");
+    assert!(v.text[0].contains("Tue 14:00"), "{:?}", v.text);
+    assert_eq!(v.text.last().unwrap(), "Add it again for the new time.");
+    assert!(add(&mut app).contains("DTSTART:20261229T130000Z"));
+    cal.rides(Vec::new());
+    run(&mut app, &["planned.ask"]);
+    frames(&mut app, 4);
+    let v = view(&app);
+    assert_eq!(v.status, "This ride is no longer planned.");
+    assert_eq!(v.items, ["Back"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The server takes the question for its calendar file and says nothing:
+/// after 6 s the app saves its own.
+#[test]
+fn a_silent_server_does_not_hold_up_the_calendar_file() {
+    let dir = temp("planned-file-silent");
+    let (mut app, cal) = app(&dir, three());
+    open_page(&mut app);
+    cal.silent("https://rooms.invalid/id/rides/7.ics");
+    run(&mut app, &[&format!("planned.file {}", key_of("7"))]);
+    let file = dir.join("home/OCW/Calendar/ocw-ride-7.ics");
+    wait(&mut app, 5.0);
+    assert!(!file.exists(), "the server's file is waited for");
+    wait(&mut app, 2.0);
+    let own = std::fs::read_to_string(&file).expect("the app's own file");
+    assert!(own.contains("UID:ride-7@rooms.invalid"), "{own}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list kept from an earlier run is another server's after
+/// `net.public_server` changed: it is not shown.
+#[test]
+fn a_kept_list_is_shown_for_its_own_server_only() {
+    for (server, rides) in [("rooms.invalid", 3), ("other.invalid", 0)] {
+        let dir = temp(&format!("planned-kept-{server}"));
+        let mut app = app_with(&dir, &["--start-room"]);
+        let mut source = app.world().resource::<PlannedSource>().clone();
+        app.insert_resource(Clock(NOW));
+        source.now = Some(|w| w.resource::<Clock>().0);
+        source.fetch = Arc::new(|_, inbox: TextInbox| {
+            *inbox.lock().unwrap() = Some(Err("connection refused".into()));
+        });
+        source.kept = |_| {
+            let list = Value::from(three()).to_string();
+            let at = "https://rooms.invalid/join.json";
+            Some(json!({"server": at, "at": NOW, "list": list}).to_string())
+        };
+        serve(&mut app, Answer::Refused);
+        let mut rooms = app.world().resource::<RoomsSource>().clone();
+        rooms.url = Arc::new(move |_| Some(format!("https://{server}/join.json")));
+        app.insert_resource(rooms);
+        app.insert_resource(source);
+        to_the_list(&mut app);
+        open_page(&mut app);
+        let shown = app.world().resource::<ServerRides>().0.rides().len();
+        assert_eq!(shown, rides, "{server}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Narrower than 1.25:1 the list lies over the calendar: it is not drawn
+/// behind the page and none of its days takes a press.
+#[test]
+fn a_narrow_window_has_the_list_alone() {
+    use ocw_render::wall_calendar::Calendar as OnWall;
+    for (size, wide) in [((1440, 1080), true), ((900, 1080), false)] {
+        let dir = temp(&format!("planned-narrow-{wide}"));
+        let (mut app, _cal) = app(&dir, three());
+        app.world_mut().spawn((OnWall, Visibility::default()));
+        let window = Window {
+            resolution: size.into(),
+            ..default()
+        };
+        app.world_mut().spawn((window, bevy::window::PrimaryWindow));
+        open_page(&mut app);
+        wait(&mut app, 2.0);
+        assert_eq!(!view(&app).spots.is_empty(), wide);
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&Visibility, With<OnWall>>();
+        let hidden = q.iter(app.world()).all(|v| *v == Visibility::Hidden);
+        assert_eq!(hidden, !wide);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// 200 rides with the longest names, and the longest card: every page is

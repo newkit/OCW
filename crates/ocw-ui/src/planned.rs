@@ -69,9 +69,11 @@ pub struct PlannedSource {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ServerRides(pub Planned);
 
-/// A calendar file on its way: the ride, its name, the app's own text.
+/// A calendar file on its way: the ride and its start, the file's name, the
+/// app's own text.
 struct Filing {
     key: u32,
+    starts: i64,
     name: String,
     own: String,
     inbox: TextInbox,
@@ -440,7 +442,10 @@ fn file(world: &mut World, key: u32) -> Result<String, String> {
     let host = ocw_client::public::host_of(&info).to_owned();
     let p = &world.resource::<ServerRides>().0;
     let (name, own) = p.own_file(key, &host).ok_or("no such ride")?;
-    let id = p.find(key).map(|(r, _)| r.id.clone()).unwrap_or_default();
+    let (id, starts) = p
+        .find(key)
+        .map(|(r, _)| (r.id.clone(), r.starts))
+        .unwrap_or_default();
     // The server's own file knows more, but is not waited for offline.
     let url = (p.known == Known::Here)
         .then(|| model::file_url(&info, &id))
@@ -450,13 +455,14 @@ fn file(world: &mut World, key: u32) -> Result<String, String> {
             let since_s = crate::now(world);
             world.resource_mut::<Rides>().file = Some(Filing {
                 key,
+                starts,
                 name,
                 own,
                 inbox,
                 since_s,
             });
         }
-        None => save(world, key, &name, &own),
+        None => save(world, (key, starts), &name, &own),
     }
     Ok("saving the calendar file …".into())
 }
@@ -477,10 +483,10 @@ fn pump_file(world: &mut World) {
         Some(Ok((200..=299, t))) if readable_file(&t) => t,
         _ => f.own,
     };
-    save(world, f.key, &f.name, &text);
+    save(world, (f.key, f.starts), &f.name, &text);
 }
 
-fn save(world: &mut World, key: u32, name: &str, text: &str) {
+fn save(world: &mut World, (key, starts): (u32, i64), name: &str, text: &str) {
     let Some(save) = world.get_resource::<PlannedSource>().and_then(|s| s.save) else {
         return;
     };
@@ -489,7 +495,8 @@ fn save(world: &mut World, key: u32, name: &str, text: &str) {
         Ok(p) => info!("calendar file saved: {p}"),
         Err(e) => warn!("calendar file not saved: {e}"),
     }
-    world.resource_mut::<ServerRides>().0.filed(key, went);
+    let mut p = world.resource_mut::<ServerRides>();
+    p.0.file_went(key, starts, went);
 }
 
 /// Before the menu's input: *Join* that has just come to the open card is
@@ -651,14 +658,14 @@ pub(crate) fn dress(world: &World, menu: &Menu, view: &mut MenuView) {
         let list = menu.under(&|p| crate::menu::sub_rows(world, p));
         if let Some(list) = list.filter(|l| is_page(l.page())) {
             let looks = drawn(p, &list);
-            let of = match list.page() {
-                Some(Page::Sub(q)) => title(p, q),
-                _ => String::new(),
+            let (of, status) = match list.page() {
+                Some(Page::Sub(q)) => (title(p, q), p.page_status(q)),
+                _ => default(),
             };
             view.companion = Some(MenuCompanion {
                 left: true,
                 title: of,
-                status: p.status(),
+                status,
                 text: Vec::new(),
                 rows: list
                     .labels()
@@ -675,7 +682,7 @@ pub(crate) fn dress(world: &World, menu: &Menu, view: &mut MenuView) {
             });
         }
     } else {
-        view.status = p.status();
+        view.status = p.page_status(page);
         if let Some(key) = ride_seen(menu) {
             let card = sub::Page::PlannedRide(key);
             view.companion = Some(MenuCompanion {

@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::open_rooms::{self, OpenRooms, RowLook, cut, fact, key_of};
 use super::pages::{Activate, Page, Row, open_row};
 use super::planned_file::{self, Entry};
-use super::planned_time::{LocalZone, day_text, distance};
+use super::planned_time::{LocalZone, day_text};
 use super::rooms::join_there;
 use crate::room_wait::{Reply, RoomState, kind_label};
 
@@ -98,6 +98,15 @@ struct RoomSaid {
     state: Option<RoomState>,
 }
 
+/// A calendar file: of which ride, the start it was made for, and where it is
+/// or why it is not.
+#[derive(Debug, Clone, PartialEq)]
+struct Filed {
+    key: u32,
+    starts: UnixMs,
+    went: Result<String, String>,
+}
+
 /// The planned rides as last answered, and what is needed to say them.
 #[derive(Debug, Clone, Default)]
 pub struct Planned {
@@ -111,8 +120,8 @@ pub struct Planned {
     rides: Vec<Ride>,
     gone: Vec<Ride>,
     said: HashMap<u32, RoomSaid>,
-    /// What *Add to my calendar* did last: for which ride, and its words.
-    filed: Option<(u32, Result<String, String>)>,
+    /// What *Add to my calendar* did last.
+    filed: Option<Filed>,
     /// The time now, to the minute.
     pub now: UnixMs,
     pub zone: LocalZone,
@@ -224,6 +233,8 @@ impl Planned {
                 r.was = if o.starts == r.starts {
                     o.was
                 } else {
+                    // (What its room said was of the old start.)
+                    self.said.remove(&r.key);
                     Some(o.starts)
                 };
             }
@@ -281,14 +292,14 @@ impl Planned {
     }
 
     /// The minute, the rooms or the rides changed: soonest first, those that
-    /// have begun and whose room is closed at the end, long past ones not at
-    /// all.
+    /// have begun and whose room is known to be closed at the end, long past
+    /// ones not at all.
     pub fn sort(&mut self) {
         let (now, rooms) = (self.now, &self.rooms);
-        let shut = |r: &Ride| r.starts < now && !is_open(rooms, &r.room);
-        self.rides.retain(|r| !shut(r) || now - r.starts < OVER_MS);
         self.rides
-            .sort_by_cached_key(|r| (shut(r), r.starts, r.title.clone()));
+            .retain(|r| now - r.starts < OVER_MS || is_open(rooms, &r.room));
+        self.rides
+            .sort_by_cached_key(|r| (is_shut(rooms, r, now), r.starts, r.title.clone()));
     }
 
     /// What the join info of the ride's room said ([`Self::room_wanted`]).
@@ -304,11 +315,14 @@ impl Planned {
         }
     }
 
-    /// The room of this card, while the server can say when it opens.
+    /// The room of this card, while the server can say when it opens, or why
+    /// its ride has left the list.
     pub fn room_wanted(&self, key: u32) -> Option<&str> {
         let (r, there) = self.find(key)?;
-        (there && self.known == Known::Here && !is_open(&self.rooms, &r.room))
-            .then_some(r.room.as_str())
+        ((there || self.ended(key).is_none())
+            && self.known == Known::Here
+            && !is_open(&self.rooms, &r.room))
+        .then_some(r.room.as_str())
     }
 
     pub fn rides(&self) -> &[Ride] {
@@ -329,9 +343,14 @@ impl Planned {
             .is_some_and(|(r, _)| self.rooms.can_join(key_of(&r.room)))
     }
 
-    fn cancelled(&self, key: u32) -> bool {
-        let state = self.said.get(&key).and_then(|s| s.state);
-        matches!(state, Some(RoomState::Cancelled | RoomState::Failed))
+    /// Why nobody will ride it, as its room said.
+    fn ended(&self, key: u32) -> Option<&'static str> {
+        match self.said.get(&key)?.state? {
+            RoomState::Cancelled => Some("This ride is cancelled."),
+            RoomState::Failed => Some("Its room could not be opened."),
+            RoomState::Ended => Some("This ride is over."),
+            RoomState::Planned | RoomState::Unknown => None,
+        }
     }
 
     /// The day (since 1970-01-01) a ride is on here.
@@ -405,13 +424,18 @@ impl Planned {
                 } else if offline {
                     out.push(again());
                 }
-                if there && self.can_file && !self.cancelled(key) {
+                if there && self.can_file && self.ended(key).is_none() {
                     out.push(Row::action(TO_CALENDAR, format!("{FILE_COMMAND} {key}")));
                 }
             }
             _ => {}
         }
         out
+    }
+
+    /// How far `at` is from now: "in 19 h".
+    fn away(&self, at: UnixMs) -> String {
+        self.zone.distance(at, self.now)
     }
 
     /// The second line of a ride's row.
@@ -425,9 +449,9 @@ impl Planned {
             self.zone.when(r.starts, self.now)
         };
         if r.starts < self.now {
-            return format!("started {}", distance(r.starts, self.now));
+            return format!("started {}", self.away(r.starts));
         }
-        let both = format!("{at}, {}", distance(r.starts, self.now));
+        let both = format!("{at}, {}", self.away(r.starts));
         if both.chars().count() > LIST_SECOND_CHARS {
             return at;
         }
@@ -454,7 +478,7 @@ impl Planned {
                         RowIcon::Calendar
                     }),
                     second: self.second(r, matches!(page, Page::PlannedDay(_))),
-                    grey: self.known != Known::Here || (r.starts < self.now && !open),
+                    grey: self.known != Known::Here || is_shut(&self.rooms, r, self.now),
                     mark: false,
                 }
             }
@@ -507,7 +531,21 @@ impl Planned {
         }
     }
 
-    /// The line under the title of the list and of a day.
+    /// The line under the title of `page`, the list or a day.
+    pub fn page_status(&self, page: Page) -> String {
+        match page {
+            Page::PlannedDay(d)
+                if self.known == Known::Here
+                    && !self.rides.is_empty()
+                    && !self.days().contains_key(&i64::from(d)) =>
+            {
+                "No rides on this day any more.".into()
+            }
+            _ => self.status(),
+        }
+    }
+
+    /// The line under the title of the list.
     pub fn status(&self) -> String {
         match self.known {
             Known::Off => "The public server is switched off in the settings.".into(),
@@ -546,29 +584,47 @@ impl Planned {
                 _ => self.status(),
             };
         };
-        // (In the place of the words below, the card's height stays.)
-        if matches!(&self.filed, Some((k, Ok(_))) if *k == key) {
-            return "Saved. Open it with your calendar.".into();
+        let join = self.can_join(key);
+        if let Some(why) = self.ended(key).filter(|_| !join) {
+            return why.into();
         }
-        if self.can_join(key) {
+        if self.known == Known::Here && !there && !join {
+            return if r.starts < self.now {
+                "This ride is over.".into()
+            } else {
+                "This ride is no longer planned.".into()
+            };
+        }
+        let filed = self.filed(key).filter(|f| f.went.is_ok());
+        let new_time = r
+            .was
+            .filter(|_| r.starts >= self.now)
+            .map(|was| format!("New time: it was {}.", self.zone.when(was, self.now)));
+        match filed {
+            // (In the place of the words below, the card's height stays.)
+            Some(f) if f.starts == r.starts => {
+                return "Saved. Open it with your calendar.".into();
+            }
+            Some(_) if new_time.is_some() => return new_time.unwrap_or_default(),
+            _ => {}
+        }
+        if join {
             return String::new();
         }
-        if self.cancelled(key) {
-            return "This ride is cancelled.".into();
+        if self.known != Known::Here {
+            return self.status();
         }
-        match self.known {
-            Known::Here if !there && r.starts < self.now => return "This ride is over.".into(),
-            Known::Here if !there => return "This ride is no longer planned.".into(),
-            Known::Here => {}
-            _ => return self.status(),
-        }
-        if let Some(was) = r.was.filter(|_| r.starts >= self.now) {
-            return format!("New time: it was {}.", self.zone.when(was, self.now));
+        if let Some(t) = new_time {
+            return t;
         }
         match room_of_rooms(&self.rooms, &r.room) {
             Some(o) if o.full => "Its room is full.".into(),
-            _ if r.starts < self.now => "Its room is not open.".into(),
-            _ => "You can join when its room is open.".into(),
+            _ if r.starts >= self.now => "You can join when its room is open.".into(),
+            _ => match self.rooms.known {
+                open_rooms::Known::Here => "Its room is not open.".into(),
+                open_rooms::Known::Asking => "Asking if its room is open …".into(),
+                _ => "It is not known if its room is open.".into(),
+            },
         }
     }
 
@@ -580,7 +636,7 @@ impl Planned {
         let at = self.said.get(&r.key)?.opens?;
         (at <= r.starts && at > self.now).then(|| {
             let clock = self.zone.clock_beside(at, r.starts, self.now);
-            format!("opens {clock}, {}", distance(at, self.now))
+            format!("opens {clock}, {}", self.away(at))
         })
     }
 
@@ -589,7 +645,7 @@ impl Planned {
         let Some((r, there)) = self.find(key) else {
             return Vec::new();
         };
-        let away = distance(r.starts, self.now);
+        let away = self.away(r.starts);
         let away = if r.starts < self.now {
             format!("started {away}")
         } else {
@@ -600,7 +656,7 @@ impl Planned {
             "Start",
             &format!("{when}, {}, {away}", self.your_time(r.starts)),
         )];
-        if let Some(o) = self.opens(r).filter(|_| there && !self.cancelled(key)) {
+        if let Some(o) = self.opens(r).filter(|_| there && self.ended(key).is_none()) {
             out.push(fact("Room", &o));
         }
         if !r.world.is_empty() {
@@ -617,7 +673,10 @@ impl Planned {
         if !r.kind.is_empty() {
             out.push(fact("Kind", &r.kind));
         }
-        match self.filed.as_ref().filter(|(k, _)| *k == key) {
+        match self.filed(key).map(|f| (f.starts, &f.went)) {
+            Some((t, Ok(_))) if there && t != r.starts => {
+                out.push("Add it again for the new time.".into());
+            }
             Some((_, Ok(path))) => {
                 // (Of a very long one the end: the file and its folder.)
                 let mut path: Vec<char> = path.chars().collect();
@@ -675,9 +734,14 @@ impl Planned {
         Some((planned_file::file_name(&r.id), text))
     }
 
-    /// The calendar file was saved (as the rider sees the path) or not.
-    pub fn filed(&mut self, key: u32, went: Result<String, String>) {
-        self.filed = Some((key, went));
+    /// The calendar file of a ride, for its start `starts`, was saved (as the
+    /// rider sees the path) or not.
+    pub fn file_went(&mut self, key: u32, starts: UnixMs, went: Result<String, String>) {
+        self.filed = Some(Filed { key, starts, went });
+    }
+
+    fn filed(&self, key: u32) -> Option<&Filed> {
+        self.filed.as_ref().filter(|f| f.key == key)
     }
 
     /// Its card was closed: the next one does not say where a file went.
@@ -697,9 +761,19 @@ impl Planned {
             Known::NoCalendar => "none on this server".into(),
             Known::Asking if self.rides.is_empty() => "asking the server …".into(),
             Known::Asking | Known::Here => match self.next().next() {
-                Some(r) if is_open(&self.rooms, &r.room) => "open now: join it".into(),
+                Some(r) if self.can_join(r.key) => "open now: join it".into(),
+                Some(r) if is_open(&self.rooms, &r.room) => "open now, but full".into(),
                 Some(r) => format!("next: {}", self.zone.when(r.starts, self.now)),
-                None => "none planned".into(),
+                // One that has begun, while it is not known if its room is
+                // open.
+                None => match self
+                    .rides
+                    .iter()
+                    .rfind(|r| !is_shut(&self.rooms, r, self.now))
+                {
+                    Some(r) => format!("started {}", self.away(r.starts)),
+                    None => "none planned".into(),
+                },
             },
         }
     }
@@ -792,6 +866,11 @@ fn room_of_rooms<'a>(rooms: &'a OpenRooms, id: &str) -> Option<&'a open_rooms::R
     (rooms.known == open_rooms::Known::Here)
         .then(|| rooms.rooms().iter().find(|r| r.id == id))
         .flatten()
+}
+
+/// Whether the ride has begun and its room is known not to be open.
+fn is_shut(rooms: &OpenRooms, r: &Ride, now: UnixMs) -> bool {
+    r.starts < now && rooms.known == open_rooms::Known::Here && !is_open(rooms, &r.room)
 }
 
 fn is_open(rooms: &OpenRooms, id: &str) -> bool {

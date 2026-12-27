@@ -322,12 +322,20 @@ fn moved_cancelled_begun_and_over() {
     p.room_said(key(7), &Reply::from_http(404, &gone.to_string(), "ride-7"));
     assert_eq!(p.card_status(key(7)), "This ride is cancelled.");
     assert!(p.rows(Page::PlannedRide(key(7))).is_empty());
+    // One that vanished is asked for: its room may say why.
+    assert_eq!(p.room_wanted(key(8)), Some("ride-8"));
+    let gone = json!({"room": "ride-8", "state": "cancelled", "now": NOW});
+    p.room_said(key(8), &Reply::from_http(404, &gone.to_string(), "ride-8"));
+    assert_eq!(p.card_status(key(8)), "This ride is cancelled.");
+    assert!(p.room_wanted(key(8)).is_none(), "nothing left to ask");
     // Begun without an open room: after the others, never "next".
     let mut p = of(vec![
         ride(1, "Begun", -1),
         ride(2, "Later", 5),
         ride(3, "Old", -30),
     ]);
+    p.rooms = rooms(&[]);
+    p.sort();
     assert_eq!(labels(&p, Page::PlannedRides)[..2], ["Later", "Begun"]);
     assert_eq!(seconds(&p, Page::PlannedRides)[1], "started 1 h ago");
     assert_eq!(p.card_status(key(1)), "Its room is not open.");
@@ -342,8 +350,103 @@ fn moved_cancelled_begun_and_over() {
     // The time goes on: the next minute has no ride left.
     let mut p = of(vec![ride(2, "Later", 5)]);
     p.now += 6 * HOUR;
+    p.rooms = rooms(&[]);
     p.sort();
     assert_eq!(p.summary(), "none planned");
+}
+
+/// Regression (review of stage 7): "Saved" stood on the card whatever
+/// happened to the ride after it. Moved, gone and cancelled win.
+#[test]
+fn a_saved_ride_that_changes_says_so() {
+    let mut p = of(vec![ride(7, "Tuesday ride", 25), ride(8, "Other", 30)]);
+    let to = |p: &mut Planned, list: Vec<Value>| {
+        p.update(parse(&Value::from(list).to_string()).unwrap());
+    };
+    let path = || Ok("~/OCW/Calendar/ocw-ride-7.ics".into());
+    p.file_went(key(7), NOW + 25 * HOUR, path());
+    to(&mut p, vec![ride(7, "Tuesday ride", 25)]);
+    assert!(p.card_status(key(7)).starts_with("Saved."));
+    to(&mut p, vec![ride(7, "Tuesday ride", 28)]);
+    assert_eq!(p.card_status(key(7)), "New time: it was Tue 11:00.");
+    let card = p.card(key(7));
+    assert_eq!(card.last().unwrap(), "Add it again for the new time.");
+    assert!(!card.concat().contains(".ics"), "{card:?}");
+    // Added again.
+    p.file_went(key(7), NOW + 28 * HOUR, path());
+    assert!(p.card_status(key(7)).starts_with("Saved."));
+    let said = |p: &mut Planned, state: &str| {
+        let a = json!({"room": "ride-7", "state": state, "now": NOW});
+        p.room_said(key(7), &Reply::from_http(404, &a.to_string(), "ride-7"));
+    };
+    said(&mut p, "cancelled");
+    assert_eq!(p.card_status(key(7)), "This ride is cancelled.");
+    said(&mut p, "planned");
+    to(&mut p, vec![ride(8, "Other", 30)]);
+    assert_eq!(p.card_status(key(7)), "This ride is no longer planned.");
+}
+
+/// Regression (review of stage 7): what the server's words for a ride's room
+/// mean. One that could not be opened is not cancelled, one that has ended
+/// is not only "not open"; a new start makes the old answer worthless.
+#[test]
+fn the_words_of_a_rides_room() {
+    let mut p = of(vec![ride(7, "Tuesday ride", 25)]);
+    for (state, says) in [
+        ("cancelled", "This ride is cancelled."),
+        ("failed", "Its room could not be opened."),
+        ("ended", "This ride is over."),
+    ] {
+        let a = json!({"room": "ride-7", "state": state, "now": NOW});
+        p.room_said(key(7), &Reply::from_http(404, &a.to_string(), "ride-7"));
+        assert_eq!(p.card_status(key(7)), says);
+        assert!(p.rows(Page::PlannedRide(key(7))).is_empty(), "{state}");
+    }
+    p.update(parse(&json!([ride(7, "Tuesday ride", 26)]).to_string()).unwrap());
+    assert_eq!(p.card_status(key(7)), "New time: it was Tue 11:00.");
+    assert_eq!(labels(&p, Page::PlannedRide(key(7))), [TO_CALENDAR]);
+}
+
+/// Regression (review of stage 7): a full room was "open now: join it" in
+/// the list's row; a begun ride's room "not open" while the list of open
+/// rooms was not known.
+#[test]
+fn full_rooms_and_unknown_ones() {
+    let mut p = of(vec![ride(7, "Tuesday ride", 0), ride(8, "Later", 5)]);
+    p.rooms = rooms(&[("ride-7", 40, true)]);
+    assert_eq!(p.summary(), "open now, but full");
+    // Five minutes later, the rooms not known.
+    p.now += 5 * 60_000;
+    p.rooms = OpenRooms::default();
+    p.sort();
+    let list = Page::PlannedRides;
+    assert_eq!(labels(&p, list)[..2], ["Tuesday ride", "Later"]);
+    assert!(!p.look(list, &p.rows(list)[0]).grey);
+    assert_eq!(p.card_status(key(7)), "Asking if its room is open …");
+    assert_eq!(p.summary(), "next: today 15:00");
+    p.rooms.no_answer();
+    assert_eq!(
+        p.card_status(key(7)),
+        "It is not known if its room is open."
+    );
+    p.update(parse(&json!([ride(7, "Tuesday ride", 0)]).to_string()).unwrap());
+    assert_eq!(p.summary(), "started 5 min ago");
+    p.rooms = rooms(&[]);
+    p.sort();
+    assert_eq!(p.card_status(key(7)), "Its room is not open.");
+    assert_eq!(p.summary(), "none planned");
+}
+
+/// The last ride of an open day goes while others stay: the day says so.
+#[test]
+fn a_day_that_became_empty() {
+    let mut p = of(vec![ride(7, "Tuesday ride", 25), ride(8, "Later", 80)]);
+    let day = Page::PlannedDay(i32::try_from(p.day_of(key(7)).unwrap()).unwrap());
+    assert!(p.page_status(day).starts_with("Your time"));
+    p.update(parse(&json!([ride(8, "Later", 80)]).to_string()).unwrap());
+    assert!(p.rows(day).is_empty());
+    assert_eq!(p.page_status(day), "No rides on this day any more.");
+    assert!(p.page_status(Page::PlannedRides).starts_with("Your time"));
 }
 
 /// Names of any length and script, 200 rides, a day full of them: every line
@@ -418,8 +521,10 @@ fn the_calendar_file() {
         p.rows(Page::PlannedRide(key(7)))[0].confirm
             == Some(Activate::Command(format!("{FILE_COMMAND} {}", key(7))))
     );
-    p.filed(
+    let starts = NOW + 25 * HOUR;
+    p.file_went(
         key(7),
+        starts,
         Ok("~/a-very-long-folder-name/OCW/Calendar/ocw-ride-7.ics".into()),
     );
     let card = p.card(key(7));
@@ -429,11 +534,11 @@ fn the_calendar_file() {
     );
     assert!(p.card_status(key(7)).starts_with("Saved."));
     let deep = format!("/{}/OCW/Calendar/ocw-ride-7.ics", "x".repeat(300));
-    p.filed(key(7), Ok(deep));
+    p.file_went(key(7), starts, Ok(deep));
     let long = p.card(key(7));
     assert_eq!(long.len(), 7);
     assert!(long[5].starts_with('…') && long[6].ends_with("ocw-ride-7.ics"));
-    p.filed(key(7), Err("no space left".into()));
+    p.file_went(key(7), starts, Err("no space left".into()));
     assert!(p.card(key(7)).last().unwrap().contains("no space left"));
     assert!(p.card_status(key(7)).starts_with("You can join"));
     p.forget_filed();
