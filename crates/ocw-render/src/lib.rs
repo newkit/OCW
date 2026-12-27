@@ -38,6 +38,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod ground_slopes;
 pub mod heart;
 pub mod heart_hud;
 pub mod house_site;

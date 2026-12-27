@@ -347,6 +347,11 @@ impl Member {
             .or_else(|| self.far.as_ref()?.height(q[0], q[1]))
     }
 
+    /// The package has this tile (perhaps still to come, when streamed).
+    pub fn has_tile(&self, key: &TileKey) -> bool {
+        self.tile_keys.contains(key)
+    }
+
     /// The package has a tile at `p` (home metres).
     pub fn has_tile_at(&self, p: [f64; 2]) -> bool {
         let q = self.frame.invert(p);

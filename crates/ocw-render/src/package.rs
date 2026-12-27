@@ -334,6 +334,7 @@ impl Plugin for PackagePlugin {
                     load_neighbours,
                     stream_tiles,
                     upload_tiles,
+                    crate::ground_slopes::mend_slopes,
                     crate::far_terrain::update_far_terrain,
                     crate::far_terrain::hide_far_under_near,
                     crate::far_view::update_far_view,
@@ -582,6 +583,8 @@ pub struct TileMeshes {
     pub colour_map: Option<ColourMap>,
     /// Splat weights at the cell corners (with a material library).
     pub splat: Option<Splat>,
+    /// The slopes the terrain is lit with ([`crate::ground_slopes`]).
+    pub slopes: Option<crate::ground_slopes::TileSlopes>,
     pub roads: MeshArrays,
     /// Crossings, stop and give-way lines over the roads (blended).
     pub overlays: MeshArrays,
@@ -758,7 +761,8 @@ impl TileLook {
     }
 }
 
-/// Splat weights of a tile: two RGBA8 planes of `(cells + 1)²` corners.
+/// Splat weights of a tile: two RGBA8 planes of `(cells + 1)²` corners
+/// (side by side in one texture, [`Splat::image`]).
 pub struct Splat {
     pub cells: u32,
     pub a: Vec<[u8; 4]>,
@@ -766,13 +770,23 @@ pub struct Splat {
 }
 
 impl Splat {
-    fn image(data: Vec<[u8; 4]>, size: u32, label: &'static str) -> Image {
+    /// The weights as one texture: layers 0 – 3 in its left half, 4 – 7
+    /// in its right one (two textures before v-next; the ground's slopes
+    /// took the other's place, so the terrain binds no more textures than
+    /// WebGL 2 has units for). The shader samples each half between its
+    /// outermost texels' centres only, so neither bleeds into the other.
+    pub fn image(self) -> Image {
+        let size = self.cells + 1;
+        let row = size as usize;
+        let data: Vec<u8> = (self.a.chunks(row).zip(self.b.chunks(row)))
+            .flat_map(|(a, b)| a.iter().chain(b).flatten().copied())
+            .collect();
         Image {
-            data: Some(data.into_iter().flatten().collect()),
+            data: Some(data),
             texture_descriptor: TextureDescriptor {
-                label: Some(label),
+                label: Some("splat weights"),
                 size: Extent3d {
-                    width: size,
+                    width: 2 * size,
                     height: size,
                     depth_or_array_layers: 1,
                 },
@@ -793,15 +807,6 @@ impl Splat {
             asset_usage: RenderAssetUsages::RENDER_WORLD,
             ..default()
         }
-    }
-
-    /// The two weight images.
-    pub fn images(self) -> (Image, Image) {
-        let n = self.cells + 1;
-        (
-            Self::image(self.a, n, "splat weights 0-3"),
-            Self::image(self.b, n, "splat weights 4-7"),
-        )
     }
 }
 
@@ -1948,6 +1953,8 @@ async fn build_tile_parts(
     turn.pause().await;
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
     turn.pause().await;
+    let slopes = crate::ground_slopes::TileSlopes::of_tile(pkg, key, tile, &terrain.positions);
+    turn.pause().await;
     // The plants, the fields' stands, the lamps and the obstacles stand
     // on the ground as drawn (spec §4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
@@ -2021,6 +2028,7 @@ async fn build_tile_parts(
                 .unwrap_or_else(crate::ground::default_mix);
             tile_splat(pkg, key, cells, &mix)
         }),
+        slopes,
         roads: roads.roads,
         overlays: roads.overlays,
         roads_far: roads.far,
@@ -2095,7 +2103,10 @@ pub(crate) struct TileStreamer {
     building: HashMap<TileId, Task<Option<TileMeshes>>>,
     /// The builds' slices between the frames
     /// ([`TileBuildPace::between_frames`]).
-    turns: Turns,
+    pub(crate) turns: Turns,
+    /// The tiles lit without some of their neighbours
+    /// ([`crate::ground_slopes::mend_slopes`]).
+    pub(crate) open_borders: crate::ground_slopes::OpenBorders,
     /// Since the last jump (the start is one) the tiles around the rider
     /// were not all there yet ([`GroundMissing`]).
     arriving: bool,
@@ -2124,6 +2135,13 @@ pub(crate) struct TileStreamer {
     /// average of [`tile_bytes`]; admitted at least as
     /// [`DEFAULT_TILE_COST`]).
     tile_cost: u64,
+}
+
+impl TileStreamer {
+    /// Whether tiles are being built or wait for their upload.
+    pub(crate) fn builds(&self) -> bool {
+        !self.building.is_empty() || !self.ready.is_empty()
+    }
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2170,6 +2188,7 @@ pub fn tile_bytes(t: &TileMeshes) -> u64 {
             .sum::<usize>();
     let obstacles: usize = t.obstacles.chunks.iter().map(|c| c.mesh.bytes()).sum();
     (t.terrain.bytes()
+        + t.slopes.as_ref().map_or(0, |s| s.bytes() + s.open_bytes())
         + t.roads.bytes()
         + t.overlays.bytes()
         + t.roads_far.bytes()
@@ -2671,6 +2690,7 @@ fn stream_tiles(
         streamer.seasons_on = seasons_on;
         streamer.building.clear();
         streamer.ready.clear();
+        streamer.open_borders = default();
         // Rebuilt like new ones, a few at a time ([`tiles_to_build`]).
         let stale: HashSet<TileId> = streamer
             .loaded
@@ -2838,6 +2858,7 @@ fn stream_tiles(
     }
     for id in far {
         streamer.terrain.remove(&id);
+        streamer.open_borders.gone(id);
         if let Some(e) = streamer.loaded.remove(&id) {
             commands.entity(e).try_despawn();
             obstacles.remove_tile(id.0 as u32, (id.1.x, id.1.z));
@@ -3169,11 +3190,17 @@ fn upload_tile(
         }
         e.look.mode.y = splat.cells as f32;
         e.look.tile.x = member.package().map_or(1000.0, |p| p.tile_size_m);
-        let (a, b) = splat.images();
-        e.splat_a = Some(images.add(a));
-        e.splat_b = Some(images.add(b));
+        e.splat = Some(images.add(splat.image()));
         e.albedo = Some(ground.albedo.clone());
         e.normal = Some(ground.normal.clone());
+    }
+    // The slopes the ground is lit with (`ground_slopes`).
+    if let Some(mut slopes) = t.slopes.take() {
+        let open = slopes.open.take();
+        (streamer.open_borders).drawn(id, open, |k| member.has_tile(k));
+        let e = &mut terrain_mat.extension;
+        e.look.tile.z = (slopes.size - 1) as f32;
+        e.slopes = Some(images.add(slopes.image()));
     }
     let terrain_mat = terrain.add(terrain_mat);
     let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
@@ -4306,6 +4333,99 @@ mod tests {
         assert!(!children.is_empty());
     }
 
+    /// The slope texture on tile (`x`, 0)'s terrain material and the
+    /// material's samples per side.
+    fn drawn_slopes(app: &App, x: i32) -> (Option<Vec<u8>>, f32) {
+        let id = (0, TileKey { x, z: 0 });
+        let handle = &app.world().resource::<TileStreamer>().terrain[&id];
+        let materials = app.world().resource::<Assets<TerrainMaterial>>();
+        let e = &materials.get(handle).expect("the material").extension;
+        let images = app.world().resource::<Assets<Image>>();
+        let image = e.slopes.as_ref().and_then(|h| images.get(h));
+        (image.and_then(|i| i.data.clone()), e.look.tile.z)
+    }
+
+    /// A row of tiles at `xs` with uneven ground.
+    fn bumpy_row(xs: std::ops::Range<i32>) -> WorldPackage {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        let row = xs.map(|x| {
+            let key = TileKey { x, z: 0 };
+            let height = |j: i32| {
+                let (i, k) = (j % 11 + x * 10, j / 11);
+                ((i * 7 + k * 13) % 11) as f32 * 0.3
+            };
+            let heights = (0..121).map(height).collect();
+            let tile = tile.clone();
+            (
+                key,
+                Tile {
+                    key,
+                    heights,
+                    ..tile
+                },
+            )
+        });
+        pkg.tiles = row.collect();
+        pkg
+    }
+
+    fn slopes_of(pkg: &WorldPackage, x: i32) -> Vec<u8> {
+        let m = build_tile_meshes(pkg, TileKey { x, z: 0 }).expect("a tile");
+        let image = m.slopes.expect("slopes").image();
+        image.data.expect("texels")
+    }
+
+    /// The saw-teeth along terraces (2026-12-27) stay away only while the
+    /// ground drawn has its slopes: every tile in the world has the
+    /// texture on its material, and the size the shader asks for.
+    #[test]
+    fn the_ground_in_the_world_is_lit_with_its_slopes() {
+        let pkg = bumpy_row(0..2);
+        let mut app = stream_app(pkg.clone());
+        until(&mut app, "both tiles", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 2
+        });
+        for x in 0..2 {
+            let (texels, samples) = drawn_slopes(&app, x);
+            assert_eq!(samples, 11.0);
+            assert_eq!(texels, Some(slopes_of(&pkg, x)), "tile {x}");
+        }
+    }
+
+    /// A tile built before its neighbour arrived is lit again when it
+    /// does: else a line stays in the light along their border (24 tiles
+    /// of a few jumps, the review of 2026-12-27).
+    #[test]
+    fn a_neighbour_that_comes_later_mends_the_light_at_the_border() {
+        let (alone, both) = (bumpy_row(0..1), bumpy_row(0..2));
+        let mut app = stream_app(alone.clone());
+        {
+            // As a streamed package: the world knows the tile to come.
+            let mut world = app.world_mut().resource_mut::<PackageWorld>();
+            let set = Arc::make_mut(&mut world.set);
+            set.set_tile_keys(0, both.tiles.keys().copied());
+        }
+        until(&mut app, "the first tile", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 1
+        });
+        assert_eq!(drawn_slopes(&app, 0).0, Some(slopes_of(&alone, 0)));
+        assert_ne!(slopes_of(&alone, 0), slopes_of(&both, 0));
+        let tile =
+            |app: &App| app.world().resource::<TileStreamer>().loaded[&(0, TileKey { x: 0, z: 0 })];
+        let before = tile(&app);
+        {
+            let mut world = app.world_mut().resource_mut::<PackageWorld>();
+            Arc::make_mut(&mut world.set).update_tiles(0, Arc::new(both.clone()));
+        }
+        until(&mut app, "the light of both tiles", |app| {
+            (app.world().resource::<TileStreamer>().loaded.len() == 2)
+                && drawn_slopes(app, 0).0 == Some(slopes_of(&both, 0))
+        });
+        assert_eq!(drawn_slopes(&app, 1).0, Some(slopes_of(&both, 1)));
+        assert_eq!(tile(&app), before, "only its texture is new");
+    }
+
     /// Regression (a Quest 3's page log, 2026-12-26: one frame of 11.8 s
     /// as the ride's first 49 tiles arrived): the browser built the 3 × 3
     /// tiles around the rider in one frame on its one thread. Between the
@@ -4553,6 +4673,16 @@ mod tests {
         assert!(m.terrain.colors.iter().all(|c| *c == [1.0; 4]));
         assert_eq!(m.terrain.uvs.len(), m.terrain.positions.len());
         assert_eq!(m.terrain.uvs[120], [1.0, 1.0]);
+        // The slopes the terrain is lit with, of the terrain as drawn.
+        let slopes = m.slopes.expect("slopes");
+        assert_eq!(slopes.size, 12);
+        let q = &m.terrain.positions;
+        let rise = |a: usize, b: usize| (q[b][1] - q[a][1]) / 10.0;
+        let mean = (rise(4 * 11 + 5, 4 * 11 + 6)
+            + 4.0 * rise(5 * 11 + 5, 5 * 11 + 6)
+            + rise(6 * 11 + 5, 6 * 11 + 6))
+            / 6.0;
+        assert!((slopes.data[5 * 12 + 6][0] - mean).abs() < 1e-5);
         // Colour map: 20 × 20 with mips 10, 5, 2, 1.
         let map = m.colour_map.unwrap();
         assert_eq!((map.size, map.levels), (20, 5));
@@ -4599,6 +4729,13 @@ mod tests {
         assert_eq!(splat.a.len(), 21 * 21);
         // Corner (2, 15) lies in the forest: its mix (forest floor 60 %).
         assert_eq!(splat.a[15 * 21 + 2][crate::ground::FOREST_FLOOR], 153);
+        // One texture: layers 0 – 3 in the left half, 4 – 7 in the right.
+        let (a, b) = (splat.a[15 * 21 + 2], splat.b[15 * 21 + 2]);
+        let image = splat.image();
+        assert_eq!((image.width(), image.height()), (42, 21));
+        let data = image.data.expect("weights");
+        let texel = |x: usize| &data[(15 * 42 + x) * 4..][..4];
+        assert_eq!((texel(2), texel(21 + 2)), (&a[..], &b[..]));
         // The colour map takes the material means: the forest is blue now
         // (darkened by the canopy shade), under the green of the canopy
         // (v6.58: `COLOUR_MAP_CANOPY` of it).
