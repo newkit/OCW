@@ -71,6 +71,111 @@ def load_manifest(folder):
     return m
 
 
+def pacing(path, start=0, end=None):
+    """Use frame intervals, never the dashboard's one-second maxima."""
+    if not math.isfinite(start) or start < 0 or (
+            end is not None and (not math.isfinite(end) or end <= start)):
+        raise ValueError("Choose finite seconds with 0 <= start < end")
+    stats = defaultdict(Stats)
+    over25 = over33 = published = updates = matched = slow_matches = 0
+    last_publication = None
+    upload_mib = Counter()
+    upload_frames = Counter()
+    previous = None
+    dropped = None
+
+    def samples():
+        nonlocal dropped
+        if path.is_file():
+            # --perf-log has varied in column order and in available counters.
+            log = json.loads(path.read_bytes())
+            keys = log["frame_columns"]
+            dropped = log.get("dropped")
+            # GPU queries arrive later. The index refers to the original
+            # frame. Some adapters have no timestamp queries at all.
+            gpu = log.get("gpu") or {}
+            queries = {}
+            for row in gpu.get("frames", []):
+                q = dict(zip(gpu["columns"], row, strict=True))
+                queries[q["frame"]] = q
+            for row in log["frames"]:
+                d = dict(zip(keys, row, strict=True))
+                if q := queries.get(d.get("index")):
+                    d["gpu_span_ms"] = q.get("total")
+                    d["gpu_shadow_ms"] = q.get("shadow")
+                yield d["t_s"], "frame", d
+        else:
+            origin = load_manifest(path)["start_us"]
+            with (path / "desktop/events.jsonl").open(encoding="utf-8") as events:
+                for line in events:
+                    event = json.loads(line)
+                    if event["kind"] == "end":
+                        dropped = event["data"].get("dropped")
+                    if event["kind"] in ("world_update", "frame"):
+                        yield (event["at_us"] - origin) / 1e6, event["kind"], event["data"]
+
+    try:
+        for t, kind, d in samples():
+            if t < start or (end is not None and t >= end):
+                continue
+            at = round(t * 1000)
+            if kind == "world_update":
+                updates += 1
+                if d["published"]:
+                    published += 1
+                    stats["publish_ms"].add(at, d["publish_us"] / 1000)
+                    if phases := d.get("publication"):
+                        for key in ("build", "ground", "details", "swap"):
+                            stats["publish_" + key + "_ms"].add(at, phases[key + "_us"] / 1000)
+                    if previous is not None:
+                        stats["publish_interval_ms"].add(at, (t - previous) * 1000)
+                    previous = t
+                    last_publication = d.get("frame")
+                continue
+            dt = d["dt_ms"]
+            if dt is None or dt <= 0:
+                continue
+            if not math.isfinite(dt):
+                raise ValueError("Non-finite frame interval")
+            over25 += dt > 25
+            over33 += dt > 1000 / 30
+            for key in ("dt_ms", "main_ms", "prepare_ms", "passes_ms", "gpu_ms", "gpu_span_ms", "gpu_shadow_ms",
+                        "light_step_ms", "light_show_ms", "image_mb", "gpu_mb", "gpu_alloc_mib"):
+                if d.get(key) is not None and math.isfinite(d[key]):
+                    stats[key].add(at, d[key])
+            for name in ("light", "image"):
+                mib = d.get(name + "_mb")
+                if (size := d.get(name + "_bytes")) is not None:
+                    mib = size / 2**20
+                if mib is not None:
+                    upload_mib[name] += mib
+                    upload_frames[name] += 1
+            # A world update runs before Last. Never attribute work to
+            # the nearest frame by timestamp if an event was dropped.
+            if last_publication is not None and d.get("frame") == last_publication:
+                matched += 1
+                slow_matches += dt > 25
+                if d.get("main_ms") is not None:
+                    stats["published_main_ms"].add(at, d["main_ms"])
+            last_publication = None
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"Malformed frame data in {path}") from error
+    intervals = stats["dt_ms"]
+    if not intervals.n:
+        raise ValueError(f"No timed desktop frames in the selected window of {path}")
+    return {
+        "source": str(path), "start_s": start, "end_s": end, "dropped_in_recording": dropped,
+        "frames": intervals.n, "mean_fps": round(1000 * intervals.n / intervals.total, 2),
+        "over_25_ms": over25, "over_30fps_budget": over33,
+        "world_updates": updates or None, "publications": published if updates else None,
+        "matched_publications": matched, "over_25_ms_with_publication": slow_matches if matched else None,
+        **{name + "_mib_per_s": (round(upload_mib[name] * 1000 / intervals.total, 3)
+                                 if upload_frames[name] == intervals.n else None)
+           for name in ("light", "image")},
+        "metrics": {name: s.summary() for name, s in stats.items()},
+    }
+
+
 class Report:
     def __init__(self, folder, *, inspect_at_ms=math.inf):
         self.folder = folder
@@ -244,6 +349,10 @@ class Report:
             peak("world_update_ms", d["elapsed_us"] / 1000)
             for key in ("receive", "plan", "publish"):
                 peak("world_" + key + "_ms", d[key + "_us"] / 1000)
+            if phases := d.get("publication"):
+                for key in ("build", "ground", "details", "swap"):
+                    peak("world_" + key + "_ms", phases[key + "_us"] / 1000)
+                peak("world_view_tiles", phases["tiles"])
             bucket["world_published"] = bucket.get("world_published", 0) + int(d["published"])
             if "camera_focus" in d:
                 bucket["world_camera_frames"] = bucket.get("world_camera_frames", 0) + int(d["camera_focus"])

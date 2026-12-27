@@ -12,7 +12,7 @@ import unittest
 from ocw_gpu import Counters, descriptors
 from ocw_process import LogTail, Process, desktop_log
 from ocw_profile import Lease, discover, private, record, select
-from ocw_report import Report, combine
+from ocw_report import Report, combine, pacing
 
 
 class GraphicsCounters(unittest.TestCase):
@@ -271,6 +271,58 @@ class Recording(unittest.TestCase):
         self.assertEqual(rows[0][1]["desktop"]["shadow_filter"], "Balanced")
         self.assertEqual(rows[1][1]["desktop"]["light_upload_kib"], 0)
         self.assertNotIn("shadow_filter", rows[1][1]["desktop"])
+
+    def test_pacing_pairs_by_frame_without_guessing_across_dropped_events(self):
+        folder = self.session("desktop", start=1000000)
+
+        def emit(t, kind, **data):
+            self.emit(folder / "desktop", 1000000 + t, kind, data)
+
+        emit(0, "frame", dt_ms=1000)
+        emit(1000000, "world_update", frame=2, published=True, publish_us=11000,
+             receive_us=0, plan_us=0, elapsed_us=11000,
+             publication=dict(build_us=5000, ground_us=1000, details_us=2000, swap_us=3000, tiles=22))
+        emit(1000001, "frame", frame=2, dt_ms=30, main_ms=19, light_bytes=1024)
+        emit(1010000, "frame", frame=3, dt_ms=10, main_ms=4, light_bytes=0)
+        emit(2000000, "world_update", frame=4, published=True, publish_us=12000,
+             receive_us=0, plan_us=0, elapsed_us=12000)
+        emit(2000001, "frame", frame=5, dt_ms=40, main_ms=6, light_bytes=1024)
+        emit(3000000, "frame", frame=6, dt_ms=500)
+        emit(3100000, "end", reason="exit", dropped=1)
+        result = pacing(folder, 1, 3)
+        self.assertEqual(result["mean_fps"], 37.5)
+        self.assertEqual(result["over_25_ms"], 2)
+        self.assertEqual(result["over_30fps_budget"], 1)
+        self.assertEqual(result["publications"], 2)
+        self.assertEqual(result["matched_publications"], 1)
+        self.assertEqual(result["over_25_ms_with_publication"], 1)
+        self.assertEqual(result["dropped_in_recording"], 1)
+        self.assertEqual(result["metrics"]["publish_interval_ms"]["p50"], 1000)
+        self.assertEqual(result["metrics"]["published_main_ms"]["max"], 19)
+        self.assertEqual(result["metrics"]["publish_details_ms"]["max"], 2)
+        self.assertEqual(result["metrics"]["dt_ms"]["p99"], 40)
+        report = Report(folder)
+        report.poll()
+        self.assertEqual(report.invalid, 0)
+        self.assertEqual(report.summary()["metrics"]["desktop.world_view_tiles"]["max"], 22)
+        self.assertEqual(report.summary()["metrics"]["desktop.world_swap_ms"]["mean"], 3)
+
+    def test_pacing_accepts_perf_log_by_column_name_and_rejects_empty_windows(self):
+        path = self.root / "frames.json"
+        path.write_text(json.dumps(dict(
+            frame_columns=["dt_ms", "t_s", "index", "image_mb"],
+            frames=[[100, 19, 40, 4], [10, 20, 41, 0.1], [30, 21, 42, 0.3], [300, 22, 43, 4]],
+            gpu=dict(columns=["total", "frame", "shadow"], frames=[[6, 42, 1], [20, 40, 5]]))))
+        result = pacing(path, 20, 22)
+        self.assertEqual(result["mean_fps"], 50)
+        self.assertEqual(result["metrics"]["gpu_span_ms"]["mean"], 6)
+        self.assertEqual(result["metrics"]["gpu_shadow_ms"]["max_at_ms"], 21000)
+        self.assertEqual(result["image_mib_per_s"], 10)
+        self.assertIsNone(result["publications"])
+        self.assertIsNone(result["light_mib_per_s"])
+        for start, end in [(22, 22), (23, None), (0, float("nan")), (-1, 0)]:
+            with self.assertRaises(ValueError):
+                pacing(path, start, end)
 
     def test_partial_event_then_repair(self):
         folder = self.session("desktop")

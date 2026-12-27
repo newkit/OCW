@@ -1352,14 +1352,19 @@ pub fn stream_world(world: &mut World) {
     // 3. The resident tiles near the rider for the renderer and the ride.
     let planned = elapsed();
     let before = s.stats.published;
+    let mut publication = None;
     if let Some(c) = centre
         && now - s.last_publish_s >= publish_s
     {
         let keep = s.resident.policy.keep_radius;
         if let Some(pkg) = s.resident.take_package_within(c, keep) {
             s.last_publish_s = now;
+            let built = elapsed();
             ocw_ui::world_stream::ground_tiles(s.ground.as_deref(), &pkg);
+            let ground = elapsed();
             ocw_ui::world_stream::detail_tiles(s.net.as_deref(), &pkg);
+            let details = elapsed();
+            publication = Some((built, ground, details, pkg.tiles.len()));
             let pkg = Arc::new(pkg);
             s.lamp_pkg = Some(pkg.clone());
             ocw_ui::world_stream::publish(
@@ -1424,6 +1429,17 @@ pub fn stream_world(world: &mut World) {
         } else {
             centre.and_then(|p| drawn_tile(world, &s.resident, p))
         };
+        // Measure the stages only on a real publication. Keep the final
+        // swap separate: it can also release the previous resident view.
+        let phases = publication.map(|(built, ground, details, count)| {
+            serde_json::json!({
+                "build_us": built.saturating_sub(planned).as_micros(),
+                "ground_us": ground.saturating_sub(built).as_micros(),
+                "details_us": details.saturating_sub(ground).as_micros(),
+                "swap_us": published.saturating_sub(details).as_micros(),
+                "tiles": count,
+            })
+        });
         rec.event(
             "world_update",
             serde_json::json!({
@@ -1433,6 +1449,7 @@ pub fn stream_world(world: &mut World) {
                 "plan_us": planned.saturating_sub(received).as_micros(),
                 "publish_us": published.saturating_sub(planned).as_micros(),
                 "published": s.stats.published != before,
+                "publication": phases,
                 "camera_focus": camera,
                 "focus_tile_drawn": focus_drawn,
             }),

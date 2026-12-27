@@ -4734,9 +4734,13 @@ tiles, road blocks and jobs on the main thread. The world update timings
 show time receiving and applying tiles, planning and publishing changes.
 The raw `world_http` events contain a resource class, status, timings and
 size. They omit URLs and payloads. Concurrent request times overlap.
-**Frame stages** shows the preceding frame. With pipelined rendering,
-extraction includes the wait for the renderer. Main thread, render thread
-and GPU times can overlap.
+**Frame stages** shows the current main thread time and the preceding
+schedule marks. With pipelined rendering, extraction includes the wait for
+the renderer. Preparation, passes and upload counters describe the last
+completed render frame. These times can overlap with main thread and GPU
+work. **Lighting** shows the grid's worker time, its time blending and
+assembling patches, the probes measured and the bytes queued for upload.
+Each completed step appears once even when several frames use its result.
 
 During flight or a guided camera path, tiles follow the camera. **Missing
 rider tile (total)** can rise while the parked rider is far behind.
@@ -4777,8 +4781,28 @@ events. Use `--limit-mib` to change the default 256 MiB budget per app.
 ```bash
 python3 scripts/ocw_profile.py inspect SESSION_DIR --at 15.5 --log-lines 20
 python3 scripts/ocw_profile.py report SESSION_DIR --json
+python3 scripts/ocw_profile.py pacing --start 20 --end 80 BEFORE_SESSION AFTER_SESSION
+python3 scripts/ocw_profile.py pacing --start 20 --end 80 before/frames.json after/frames.json
 python3 scripts/ocw_profile.py combine DESKTOP_SESSION SERVER_SESSION NEW_DIR --server-offset-ms 0
 ```
+
+`pacing` reads completed desktop recordings or `--perf-log` files. It
+reports the mean frame rate, frame-time percentiles, frames over 25 ms
+and over 1/30 s, and available publication and lighting measurements.
+The times are seconds since each recording began. The end is exclusive.
+Use the same recording mode, route, camera, time of day and quality for
+both runs. Check dropped events and the frame counts before comparing.
+A missing measurement is unknown. A publication is attributed to a slow
+frame only when their frame numbers match.
+
+For a desktop comparison, use `shadow.filter gaussian` to restore the
+original sun filter, `shadow.filter balanced` to keep that filter near
+the rider and use a four-sample tent farther away, or
+`shadow.filter hardware` to measure a single hardware-filtered sample throughout.
+`shadow.filter auto` selects balanced on High and Medium. Other quality
+levels, the browser, VR and non-ride views keep their usual defaults.
+See the [frame pacing tests](docs/testing/frame-pacing.md) for the ride
+setup, results and limits.
 
 `inspect` prints the one-second summary, the latest samples from both apps,
 their ages and the most recent image path at the requested time. Omit

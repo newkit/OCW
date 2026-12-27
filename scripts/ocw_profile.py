@@ -13,7 +13,7 @@ import sys
 import time
 
 from ocw_process import LogTail, Process, clock_us
-from ocw_report import Report, atomic, combine
+from ocw_report import Report, atomic, combine, pacing
 
 ROLES = ("desktop", "server")
 LEASE_SECONDS = 5
@@ -300,6 +300,10 @@ def main():
     view = commands.add_parser("report", help="summarize or rebuild the offline report")
     view.add_argument("session", type=Path)
     view.add_argument("--json", action="store_true", help="print the summary as JSON")
+    pace = commands.add_parser("pacing", help="compare frame intervals in recordings or --perf-log frames.json")
+    pace.add_argument("sources", nargs="+", type=Path, help="session directory or frames.json")
+    pace.add_argument("--start", type=float, default=0, metavar="SECONDS", help="inclusive, relative to each recording")
+    pace.add_argument("--end", type=float, metavar="SECONDS", help="exclusive, default through the final frame")
     inspect = commands.add_parser("inspect", help="print metrics and the latest image path as JSON")
     inspect.add_argument("session", type=Path)
     inspect.add_argument("--at", type=float, metavar="SECONDS", help="time in recording (default latest)")
@@ -340,6 +344,8 @@ def main():
                 service.wait()
         except KeyboardInterrupt:
             pass
+    elif args.command == "pacing":
+        print(json.dumps([pacing(p, args.start, args.end) for p in args.sources], indent=2, allow_nan=False))
     elif args.command == "inspect":
         if args.at is not None and (args.at < 0 or not math.isfinite(args.at * 1000)):
             parser.error("--at must be finite and nonnegative")
