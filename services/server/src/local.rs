@@ -463,6 +463,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
             }))))
@@ -509,6 +510,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
         }))));
@@ -560,6 +562,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
         })))

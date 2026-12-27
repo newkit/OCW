@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::close_plants::ClosePlants;
 use crate::ground::TerrainMaterial;
-use crate::ground_detail::{GroundDetailMaterials, GroundDetailSettings, LazyGround};
+use crate::ground_detail::{GroundChunks, GroundDetailMaterials, GroundDetailSettings, LazyGround};
 use crate::package::{MemoryHeadroom, TileStreamer};
 use crate::vegetation::{FAR_HEADROOM_BYTES, LazyPlants, LazyStep};
 
@@ -98,6 +98,7 @@ pub(crate) fn finish_swaps(
         Has<crate::ground_plants::RealPlants>,
         Has<MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>>,
     )>,
+    far_ground: Query<(&GlobalTransform, &GroundChunks)>,
     close: Option<Res<ClosePlants>>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     (settings, ground_materials, real_plants): (
@@ -132,6 +133,9 @@ pub(crate) fn finish_swaps(
                 // Its real plants near the camera (spec 4.6.2).
                 Some(_) => plants && !real && crate::ground_plants::within(d, plants_m),
             };
+        }
+        if let Ok((g, list)) = far_ground.get(e) {
+            return list.any_within(g, &eyes, ground_m);
         }
         false
     };

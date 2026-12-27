@@ -21,11 +21,14 @@ use clap::{Arg, Command};
 use ocw_client::menu::model::Action;
 use ocw_client::menu::pages::Page as SubPage;
 use ocw_client::menu::start::{Choice, LocalMode};
+use ocw_render::RideView;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_ui::menu::MenuState;
+use ocw_world::Route;
 
 use crate::Args;
 use crate::config::{self, ConfigFiles};
+use crate::ride::setup::RideSetup;
 
 /// The option that decides the start, if one does (`None`: ask).
 pub fn decided_by(args: &Args) -> Option<&'static str> {
@@ -64,11 +67,60 @@ pub fn decided_by(args: &Args) -> Option<&'static str> {
 pub enum StartMode {
     Ask,
     Go(Choice),
+    /// `--start-room`: in the start room, without a ride (spec 3.2.8).
+    Room,
+}
+
+/// Whether the options name a ride (or have the app do something else
+/// than ride): then `--start-room` does nothing (spec 3.2.8 Q2 (b): a given
+/// world or route rides at once). Scripted options (`--cmd`,
+/// `--screenshot`, …) name none: they work in the room too. A start choice
+/// given on the command line counts as one, `ask` too.
+fn names_a_ride(args: &Args) -> bool {
+    args.start_choice.is_some()
+        || args.server.is_some()
+        || args.join.is_some()
+        || args.world.is_some()
+        || args.route.is_some()
+        || args.route_file.is_some()
+        || args.route_gpx.is_some()
+        || args.free_ride
+        || args.start.is_some()
+        || args.start_at.is_some()
+        || args.workout.is_some()
+        || args.vr
+        || args.vr_sim
+        || args.portrait.is_some()
+        || args.no_hearts
+}
+
+/// Sets the app's start up in `world`, before its plugins: the ride
+/// loaded (`Some`), or the start room (`None`). Returns the route of the
+/// first session (in the room a placeholder nobody rides).
+pub fn insert_start(world: &mut World, setup: Option<RideSetup>) -> Route {
+    let Some(setup) = setup else {
+        ocw_ui::room::start_in_room(world);
+        let rider = crate::settings::local_rider(world).name;
+        world.insert_resource(crate::ride::RoomRider(rider));
+        return world.resource::<RideView>().route.clone();
+    };
+    let (route, terrain_base) = (setup.route.clone(), setup.terrain_base.clone());
+    crate::ride::insert_setup(world, setup);
+    let free_ride = world.contains_resource::<crate::connection::FreeRideSetup>();
+    world.insert_resource(RideView {
+        terrain_base,
+        free_ride,
+        ..RideView::new(route.clone())
+    });
+    route
 }
 
 /// `--start-choice`, else ask unless an option decides (then local, as
 /// before).
 pub fn start_mode(args: &Args) -> StartMode {
+    if args.start_room && !names_a_ride(args) {
+        return StartMode::Room;
+    }
     match args.start_choice.as_deref() {
         Some("ask") => StartMode::Ask,
         Some(c) => StartMode::Go(Choice::parse(c).unwrap_or_default()),
@@ -205,7 +257,8 @@ fn open_at_start(world: &mut World) {
                 .resource_mut::<ocw_render::console::ConsoleState>()
                 .queue("join public");
         }
-        StartMode::Go(Choice::Local) => {}
+        // The start room opens by itself (`ocw_ui::room`).
+        StartMode::Go(Choice::Local) | StartMode::Room => {}
     }
 }
 
@@ -298,5 +351,75 @@ mod tests {
             .collect();
         let a = Args::parse_from(argv);
         assert_ne!(start_mode(&a), StartMode::Ask);
+        assert_eq!(start_mode(&a), StartMode::Go(Choice::Local));
+    }
+
+    /// Spec 3.2.8 stage 1: the start room is only there on request, and an
+    /// option that names a ride still rides at once.
+    #[test]
+    fn the_start_room_needs_its_option_and_a_named_ride_wins() {
+        assert_eq!(start_mode(&args(&["--start-room"])), StartMode::Room);
+        // Scripts and pictures of the room.
+        for scripted in [
+            &["--screenshot", "s.jpg"][..],
+            &["--capture", "frames"],
+            &["--cmd", "fps on"],
+            &["--at", "2=fps on"],
+            &["--virtual", "--power", "200"],
+        ] {
+            let a: Vec<&str> = ["--start-room"].iter().chain(scripted).copied().collect();
+            assert_eq!(start_mode(&args(&a)), StartMode::Room, "{scripted:?}");
+        }
+        for ride in [
+            &["--world", "w.ocwpkg"][..],
+            &["--route", "loop"],
+            &["--server", "127.0.0.1:47800"],
+            &["--join", "ocw://127.0.0.1:47800"],
+            &["--vr"],
+            &["--no-hearts"],
+            &["--start-choice", "ask"],
+            &["--start-choice", "public"],
+            &["--start-choice", "server"],
+            &["--start-choice", "local"],
+        ] {
+            let a: Vec<&str> = ["--start-room"].iter().chain(ride).copied().collect();
+            assert_eq!(start_mode(&args(&a)), start_mode(&args(ride)), "{ride:?}");
+            assert_ne!(start_mode(&args(&a)), StartMode::Room, "{ride:?}");
+        }
+        let help = <Args as clap::CommandFactory>::command()
+            .render_long_help()
+            .to_string();
+        assert!(!help.contains("--start-room"), "hidden from riders");
+    }
+
+    /// No script, kiosk file or Makefile target starts in the room: what
+    /// they start is as before.
+    #[test]
+    fn no_script_starts_in_the_room() {
+        fn walk(dir: &std::path::Path, seen: &mut usize) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, seen);
+                } else if let Ok(text) = std::fs::read_to_string(&p) {
+                    *seen += 1;
+                    assert!(!text.contains("--start-room"), "{}", p.display());
+                }
+            }
+        }
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut seen = 0;
+        walk(&repo.join("scripts"), &mut seen);
+        walk(&repo.join(".claude/skills"), &mut seen);
+        assert!(seen > 50, "{seen} files");
+        let make = std::fs::read_to_string(repo.join("Makefile")).unwrap();
+        assert!(!make.contains("--start-room"));
+        for file in ["kiosk.args", "kiosk-show.args"] {
+            let text = std::fs::read_to_string(repo.join("scripts").join(file)).unwrap();
+            let words = crate::argsfile::split(&text).unwrap();
+            let argv = std::iter::once("ocw-desktop".to_string()).chain(words);
+            let a = Args::parse_from(argv);
+            assert_ne!(start_mode(&a), StartMode::Room, "{file}");
+        }
     }
 }

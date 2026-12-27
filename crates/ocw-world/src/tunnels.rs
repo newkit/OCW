@@ -28,6 +28,11 @@ use std::collections::BTreeMap;
 use crate::graph::Edge;
 use crate::package::Bytes;
 
+#[doc(hidden)]
+pub mod fixture;
+pub mod mouth;
+pub mod space;
+
 /// Tube cross-section (shared with the renderer's tube): walls this high
 /// above the road, the arch's crown at [`CROWN_M`], the walls [`SIDE_M`]
 /// beside the road edge.
@@ -39,6 +44,12 @@ pub const LINING_M: f64 = 0.4;
 /// Rock the builder keeps over a bored roof (m): a mound raises the
 /// terrain to at least this over the lining.
 pub const COVER_M: f64 = 2.0;
+/// The tube reaches this far out of a roofed section's end (the portal's
+/// collar, m); the road in front of it is drawn from there.
+pub const COLLAR_M: f64 = 1.5;
+/// The portal's concrete frame stands this deep in front of the tube's end
+/// (m).
+pub const FRAME_M: f64 = 0.6;
 /// Sampling step along a tunnel (m).
 pub const STEP_M: f64 = 2.0;
 /// A bored stretch whose shell sticks out by more than this (m) is
@@ -77,7 +88,7 @@ pub const SHORT_BORE_M: f64 = 80.0;
 pub const SHALLOW_HILL_M: f64 = CROWN_M + 6.0;
 /// Lateral distance beyond the tube's side where the hill side and the
 /// open side are judged (m).
-const SIDE_PROBE_M: f64 = 2.0;
+pub const SIDE_PROBE_M: f64 = 2.0;
 
 /// Half the tube's width for a road `width` wide (m).
 pub fn half_width(width: f64) -> f64 {
@@ -174,6 +185,12 @@ impl AxisSample {
         }
     }
 
+    /// The terrain above the road (m) at the `k`-th of the offsets
+    /// [`ROOF_PROBES`] (0: the left wall, 2: the centre, 4: the right wall).
+    pub fn over(&self, k: usize) -> f64 {
+        self.cover[k] + roof_height(ROOF_PROBES[k] * self.half, self.half) + LINING_M
+    }
+
     /// Point at lateral offset `l` (m, positive right).
     pub fn at(&self, l: f64) -> [f64; 2] {
         [self.p[0] - self.dir[1] * l, self.p[1] + self.dir[0] * l]
@@ -218,41 +235,42 @@ pub fn probe(edge: &Edge, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<AxisS
         let Some(road_y) = edge.height_at(s) else {
             continue;
         };
-        let mut x = AxisSample {
-            s,
-            p,
-            road_y,
-            dir,
-            half,
-            cover: [0.0; 5],
-            centre: 0.0,
-            side: [0.0; 2],
-        };
-        let h = |l: f64| ground(p[0] - dir[1] * l, p[1] + dir[0] * l);
-        let Some(c) = h(0.0) else {
-            continue;
-        };
-        let mut ok = true;
-        for (k, f) in ROOF_PROBES.iter().enumerate() {
-            let l = f * half;
-            match h(l) {
-                Some(t) => x.cover[k] = t - (road_y + roof_height(l, half) + LINING_M),
-                None => ok = false,
-            }
-        }
-        for (k, sgn) in [-1.0, 1.0].into_iter().enumerate() {
-            match h(sgn * (half + SIDE_PROBE_M)) {
-                Some(t) => x.side[k] = t - road_y,
-                None => ok = false,
-            }
-        }
-        if !ok {
-            continue;
-        }
-        x.centre = c - road_y;
-        out.push(x);
+        out.extend(sample_at(s, p, dir, road_y, half, ground));
     }
     out
+}
+
+/// One sample at `p` with the road at `road_y` going along `dir`, the tube
+/// `half` wide each side, against `ground` (`None`: no ground there).
+pub fn sample_at(
+    s: f64,
+    p: [f64; 2],
+    dir: [f64; 2],
+    road_y: f64,
+    half: f64,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> Option<AxisSample> {
+    let h = |l: f64| ground(p[0] - dir[1] * l, p[1] + dir[0] * l);
+    let centre = h(0.0)? - road_y;
+    let mut cover = [0.0; 5];
+    for (c, f) in cover.iter_mut().zip(ROOF_PROBES) {
+        let l = f * half;
+        *c = h(l)? - (road_y + roof_height(l, half) + LINING_M);
+    }
+    let mut side = [0.0; 2];
+    for (d, sgn) in side.iter_mut().zip([-1.0, 1.0]) {
+        *d = h(sgn * (half + SIDE_PROBE_M))? - road_y;
+    }
+    Some(AxisSample {
+        s,
+        p,
+        road_y,
+        dir,
+        half,
+        cover,
+        centre,
+        side,
+    })
 }
 
 /// What a stretch of a tunnel is in the terrain.
@@ -484,6 +502,27 @@ impl TunnelSections {
     }
 }
 
+impl TunnelSections {
+    /// [`Self::surface_spans`] as drawn: beside a tube or a box they begin
+    /// at its portal, [`COLLAR_M`] out of its stretch – the tube has its own
+    /// floor up to there, and two surfaces at one height flicker.
+    pub fn drawn_spans(&self, id: u64) -> Vec<(f64, f64)> {
+        let mut out = self.surface_spans(id);
+        let secs = self.edges.get(&id).map_or(&[][..], |s| s);
+        for (a, b) in &mut out {
+            let roof = |s: &&Section| mouth::roofed(s.kind);
+            if secs.iter().filter(roof).any(|s| (s.to - *a).abs() < 1e-3) {
+                *a += COLLAR_M;
+            }
+            if secs.iter().filter(roof).any(|s| (s.from - *b).abs() < 1e-3) {
+                *b -= COLLAR_M;
+            }
+        }
+        out.retain(|(a, b)| b > a);
+        out
+    }
+}
+
 /// The road strips of the open and gallery stretches of every tunnel edge
 /// of `graph` that lie in tile `key` (world metres, like the package's
 /// strips): the client draws them with the package's road meshes and
@@ -510,7 +549,7 @@ pub fn surface_strips(
         .iter()
         .filter(|e| e.tunnel && e.points.len() >= 2)
     {
-        let spans = t.surface_spans(e.id.0);
+        let spans = t.drawn_spans(e.id.0);
         if spans.is_empty() {
             continue;
         }

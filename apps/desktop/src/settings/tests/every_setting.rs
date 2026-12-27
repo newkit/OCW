@@ -69,6 +69,7 @@ fn consumers(dir: &Path) -> App {
     add(&mut app, crate::strava::StravaPlugin::default());
     ocw_ui::collisions::register_commands(&mut app);
     ocw_ui::collisions::register_camera_shake(&mut app);
+    ocw_ui::roundabout::register_commands(&mut app);
     ocw_ui::traffic::register_commands(&mut app);
     app
 }

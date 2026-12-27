@@ -277,11 +277,14 @@ fn cover_ride(
     session: Option<ResMut<Session>>,
     place: Option<Res<Place>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
+    ground: Option<Res<ocw_render::package::GroundMissing>>,
     mut ready: ResMut<ocw_ui::start_cover::RideReady>,
 ) {
-    // Ready once the rider is in (joined): its meshes and the others'
-    // come in under the cover, their pipelines compile there.
+    // Ready once the rider is in (joined) and the ground around it is
+    // drawn (its tiles are built between the frames): the meshes come in
+    // under the cover, their pipelines compile there.
     let riding = place.is_some()
+        && !ground.is_some_and(|g| g.0)
         && session
             .as_ref()
             .is_some_and(|s| s.0.client.rider_id().is_some());
@@ -1524,6 +1527,40 @@ mod tests {
         assert!(screen.contains("Device Virtual trainer"), "{screen}");
     }
 
+    /// The start cover waits for the ground around the rider (14I *The
+    /// start on a standalone headset*): joined alone is not ready while
+    /// its tiles are still built between the frames.
+    #[test]
+    fn the_start_cover_waits_for_the_ground() {
+        use ocw_render::package::GroundMissing;
+        use ocw_ui::start_cover::RideReady;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .insert_resource(GroundMissing(true))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig::default(),
+            });
+        let start = std::time::Instant::now();
+        let joined = |app: &App| {
+            let s = app.world().get_resource::<Session>();
+            s.is_some_and(|s| s.0.client.rider_id().is_some())
+        };
+        while !joined(&app) && start.elapsed() < std::time::Duration::from_secs(60) {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(joined(&app));
+        for _ in 0..3 {
+            app.update();
+            assert!(!app.world().resource::<RideReady>().0, "no ground yet");
+        }
+        app.insert_resource(GroundMissing(false));
+        app.update();
+        assert!(app.world().resource::<RideReady>().0);
+    }
+
     /// A remote session (B3) through the plugin: the transport comes from
     /// [`MakeTransport`] (here the fake over an in-memory server), the HUD
     /// says "Connecting" until the link is up, the view gets the server's
@@ -2461,6 +2498,28 @@ mod tests {
         let p = &s.shared.lock().unwrap().progress;
         assert_eq!(p.stats.network_bytes, 0, "{p:?}");
         assert!(p.stats.cache_chunks > 0);
+    }
+
+    /// A ride in a world starts with the saved `ride.roundabout_exit` (spec
+    /// 2.2.1 *Off the roundabout*) as it is when the world is there, not
+    /// as it was when the page began to load it.
+    #[test]
+    fn a_world_ride_starts_with_the_saved_roundabout_exit() {
+        use ocw_world::network::ring::RingExit;
+        let mut app = world_app(Default::default());
+        let mut saved = crate::settings::WebSettings::load(None).0;
+        saved.settings.set("ride.roundabout_exit", "first").unwrap();
+        app.insert_resource(saved);
+        run_for(&mut app, 500);
+        let session = &app.world().resource::<Session>().0;
+        let crate::session::ServerLink::Local(server) = &session.server else {
+            panic!("the page's own server");
+        };
+        let id = session.client.rider_id().expect("joined");
+        assert_eq!(
+            server.server().session().roundabout_exit(id),
+            Some(RingExit::First)
+        );
     }
 
     /// Touch steering in the browser app (spec §3.2.3): synthetic touches

@@ -96,9 +96,9 @@ HDR_SHOT_OUT ?= target/hdr-shot
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-ride-phone-regions test-ride-phone-regions-long test-web-riders-memory test-web-workshop-forward
+.PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-latest release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-ride-phone-regions test-ride-phone-regions-long test-web-riders-memory test-web-workshop-forward
 	clippy check run server materials materials-web deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-vr-box test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
 	test-hdr-shot fit-colour compare-looks test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
@@ -325,6 +325,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_colour_fit.py
 	python3 scripts/test_compare_looks.py
 	python3 scripts/test_look_diff.py
+	python3 scripts/test_web_xr_start.py
 
 fmt: ## Format all code
 	$(CARGO) fmt --all
@@ -336,6 +337,12 @@ clippy: ## Lint; warnings are errors (as in CI)
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
 lint: fmt-check clippy ## fmt-check + clippy
+
+# Warnings are errors in the wasm builds of the check, as on GitHub (ci.yml's
+# RUSTFLAGS "-D warnings"; spec 11.2): code only native code uses is unused
+# there and no native check sees it. cargo's build.warnings, not RUSTFLAGS:
+# that would replace .cargo/config.toml's +simd128 and rebuild everything.
+test-wasm test-web-build: export CARGO_BUILD_WARNINGS := deny
 
 test-wasm: ## Check that the core crates (and the server lib) build for wasm32-unknown-unknown (spec §3.5)
 	$(CARGO) check $(WASM_CRATES) --target wasm32-unknown-unknown
@@ -478,6 +485,9 @@ test-web-pointer: web ## The mouse at fractional pixel ratios (10G *Pixel ratio*
 
 test-web-console: web ## The console button in the ride's button row and the start page's "Open console" box (spec 14 Phase 10, 10G; Playwright, Chromium at 390 x 844 and 1280 x 800): the third button opens and closes the page's log panel, the box persists and opens a ride with the panel; the log's icon buttons in the row at 320 to 430 px, upright and sideways, both hands, HUD 75 to 150 %, each by touch; into test-output/web-console/
 	scripts/test-web-console.py --out test-output/web-console
+
+test-web-vr-box: web-xr ## The start page's "VR" box (spec 14 Phase 10, 10G; Phase 14, 14I; Playwright, Chromium at 1280 x 800 and 390 x 844): under "Open console", its links, remembered, disabled with its reason (no VR version on the site, no WebXR, no headset); a ride opened through it loads the WebXR build from xr/ or beside the page and enters VR in an emulated Quest 3; pictures into test-output/web-vr-box/
+	scripts/test-web-vr-box.py --out test-output/web-vr-box
 
 test-web-log: web ## The page log (spec 14 Phase 10, 10G *The page log*; Playwright, make deps-webkit): WebKit as an iPhone 15 and Chromium as an Android phone – ?log=1 shows the panel before the wasm with the environment header and every line (the page's, the app's Rust lines, uncaught errors, rejections), Copy, Download, the ring buffer, the load before after a reload (and after a load killed without pagehide), five taps on the version stamp, "Show log" on the too-old, blocked-wasm and no-GPU screens, the module's download broken once (aborted, half the bytes: progress, "trying again (2/3)", it rides) and always (Start failed with Try again); into test-output/web-log/
 	scripts/test-web-log.py --out test-output/web-log
@@ -879,24 +889,31 @@ dashboard-uninstall: ## Stop and remove the build dashboard user service
 # and the workspace crates in Cargo.lock, commits "Release X.Y.Z" and pushes;
 # build the release binaries from that commit; `make release-publish` tags
 # vX.Y.Z and creates the GitHub release. VERSION_ROOT points the version
-# targets at another checkout (tests). Release tags: vX.Y.Z.
+# targets at another checkout (tests). Release tags: vX.Y.Z. A test build of the
+# realism branch is X.Y.Z-realism.N (PART=realism counts N up), above main's
+# numbers; it is never the latest release and main's next number ignores it.
 VERSION_ROOT ?= $(CURDIR)
 PART ?= patch
 GH_REPO ?= newkit/OCW
-version_of = sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([0-9.]*\)".*/\1/p' $(1)/Cargo.toml | head -1
-# Highest X.Y.Z of the GitHub release tags (v0.1.0-abc counts as 0.1.0).
-latest_release = gh release list -R $(GH_REPO) --limit 200 --json tagName -q '.[].tagName' 2>/dev/null | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1
+version_of = sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([0-9.]*\(-[a-z]*\.[0-9]*\)\{0,1\}\)".*/\1/p' $(1)/Cargo.toml | head -1
+# Highest X.Y.Z of the GitHub release tags; tags with a suffix (vX.Y.Z-realism.N) do not count.
+latest_release = gh release list -R $(GH_REPO) --limit 200 --json tagName -q '.[].tagName' 2>/dev/null | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1
 # Shell function n A B: is A a higher X.Y.Z than B?
 newer = n() { [ "$$1" != "$$2" ] && [ "$$(printf '%s\n%s\n' "$$1" "$$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$$1" ]; }
 
 version: ## Print the workspace version
 	@$(call version_of,$(VERSION_ROOT))
 
-version-next: ## Print the version after a bump (PART=patch|minor|major, default patch)
-	@cur=$$($(call version_of,$(VERSION_ROOT))); a=$${cur%%.*}; r=$${cur#*.}; b=$${r%%.*}; c=$${r#*.}; \
-	case "$(PART)" in major) echo "$$((a+1)).0.0";; minor) echo "$$a.$$((b+1)).0";; patch) echo "$$a.$$b.$$((c+1))";; *) echo "PART: major|minor|patch" >&2; exit 2;; esac
+release-latest: ## Print the latest GitHub release's X.Y.Z (test builds X.Y.Z-realism.N do not count)
+	@$(latest_release)
 
-version-bump: ## Bump the workspace version in Cargo.toml and Cargo.lock (PART=patch|minor|major, default patch)
+version-next: ## Print the version after a bump (PART=patch|minor|major, default patch; realism: X.Y.Z-realism.N)
+	@full=$$($(call version_of,$(VERSION_ROOT))); cur=$${full%%-*}; a=$${cur%%.*}; r=$${cur#*.}; b=$${r%%.*}; c=$${r#*.}; \
+	case "$(PART)" in major) echo "$$((a+1)).0.0";; minor) echo "$$a.$$((b+1)).0";; patch) echo "$$a.$$b.$$((c+1))";; \
+	realism) case "$$full" in *-realism.*) echo "$$cur-realism.$$(($${full##*.}+1))";; *) echo "$$a.$$((b+1)).0-realism.1";; esac;; \
+	*) echo "PART: major|minor|patch|realism" >&2; exit 2;; esac
+
+version-bump: ## Bump the workspace version in Cargo.toml and Cargo.lock (PART=patch|minor|major|realism, default patch)
 	@set -e; root='$(VERSION_ROOT)'; cur=$$($(call version_of,$$root)); \
 	nv=$$($(MAKE) -s --no-print-directory version-next VERSION_ROOT="$$root" PART=$(PART)); \
 	members=$$(for m in $$(find "$$root/apps" "$$root/crates" "$$root/services" "$$root/tools" -name Cargo.toml -not -path '*/target/*' 2>/dev/null); do \
@@ -939,7 +956,7 @@ release-prepare: ## Bump the patch version for the next GitHub release, commit "
 
 release-publish: ## Tag vX.Y.Z, create the GitHub release (pre-release), move the tag `latest` to it and point the README's latest-release link at it: make release-publish DIR=assets NOTES=notes.md
 	@set -e; [ -d "$(DIR)" ] && [ -f "$(NOTES)" ] || { echo "usage: make release-publish DIR=... NOTES=..." >&2; exit 2; }; \
-	cur=$$($(call version_of,.)); last=$$($(latest_release)); $(newer); \
+	cur=$$($(call version_of,.)); case "$$cur" in *-*) echo "$$cur is a test build: tag it and create its pre-release by hand, latest and the README stay (spec 11.3)" >&2; exit 1;; esac; last=$$($(latest_release)); $(newer); \
 	if [ -n "$$last" ] && ! n "$$cur" "$$last"; then echo "version $$cur is not above the latest release $$last: make release-prepare first" >&2; exit 1; fi; \
 	tag="v$$cur"; commit=$$(git rev-parse HEAD); \
 	if git rev-parse -q --verify "refs/tags/$$tag" >/dev/null; then commit=$$(git rev-list -n1 "$$tag"); \

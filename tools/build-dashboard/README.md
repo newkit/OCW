@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.33.0 | 2026-12-25 | **GitHub's CI result of main is on the dashboard** (spec 11.2 *GitHub's CI is watched*): the *GitHub CI* panel, fed by `scripts/ci-status.sh` every 15 minutes (longer waits while GitHub cannot be asked): per workflow passed / failed, failing since when, the failing job with its first error line and a link to the run; a red alert while one fails, an amber one without an answer for 3 hours; one line in the day's `incidents.jsonl` (`github-ci-failed` / `github-ci-passed`) per change; `github_ci` in `/api/status`. The unit is unchanged. |
 | 1.32.0 | 2026-12-24 | **A job that waits for memory says so, and a machine whose memory is taken up shows it** (spec 11.2 *Memory guard*): `hold` `memory` with the reason (`why`) in the queue; `memory_notes` on a Linux machine's card when a `/tmp` in memory holds more than 5 GB or less than 10 % of the swap is free (sizes only, never file names); `tmp_used` and `mem_pressure` in `/api/status`, which `scripts/pick-machine.sh` uses to leave out a machine short of memory. The unit is unchanged. |
 | 1.31.0 | 2026-12-24 | **Jobs and agents show the Claude model they run with** (spec 11.2.1): a small label ("Opus 5.6") on every agent of the Claude tasks and on every running or waiting job of an agent's checkout or of the main checkout; `model` / `model_id` in `/api/status`, the model in `--once`; nothing where it is not known. The unit is unchanged. |
 | 1.30.0 | 2026-12-23 | **Work landed on `realism` counts as finished in the cleanup, and a fast-filling disk gets its emergency pass sooner** (spec 11.2 *Disk – one rule set*): a branch contained in `main` or `realism` on origin (`OCW_GC_INTEGRATION_BRANCHES`) is merged, the reason names the branch, the integration branches are never finished and a branch without commits of its own stays protected; above 90 % the janitor's next pass of a machine comes after 10 minutes instead of an hour when the last pass saw 90 % or less or freed something. The unit is unchanged. |
@@ -134,6 +135,11 @@ directory, never in the repository).
   (ok / failed / locked), new files, media of today, the mask check and
   any errors; "late" when no run ended for 2.5 h (or a run never ended).
   Also in `--once` and `/api/status` (`art`).
+- **GitHub CI:** the latest finished run of main per workflow, from
+  `test-output/ci-status/` of the main checkout, written by
+  `scripts/ci-status.sh` (run by the dashboard every 15 minutes and by the
+  coordinator after a landing; needs `gh` signed in for the dashboard's
+  user). `--once` only shows the last answer.
 - **Coordinator (deb)** and **Claude tasks:** the machine the dashboard
   runs on and the agents working there, at the top of the page (below).
 - **Open questions:** every question for the user in `SPECIFICATION.md`

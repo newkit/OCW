@@ -234,12 +234,13 @@ impl Plugin for RecordingPlugin {
         let enabled = args
             .record
             .unwrap_or(args.screenshot.is_none() && args.capture.is_none());
+        // No route yet in the start room (spec 3.2.8): the recorder is
+        // made anew with the ride.
         let route = app
             .world()
-            .resource::<ClientState>()
-            .0
-            .course_name()
-            .to_string();
+            .get_resource::<ClientState>()
+            .map(|c| c.0.course_name().to_string())
+            .unwrap_or_default();
         app.insert_resource(Recording {
             recorder: RideRecorder::new(route),
             dir: self.dir.clone().or_else(default_rides_dir),
@@ -263,9 +264,14 @@ impl Plugin for RecordingPlugin {
         })
         .add_systems(
             Update,
-            ((mark_laps, record, follow_file).chain(), recover_once),
+            (
+                (mark_laps, record, follow_file)
+                    .chain()
+                    .run_if(ocw_ui::room::in_ride),
+                recover_once,
+            ),
         )
-        .add_systems(Last, save_on_exit);
+        .add_systems(Last, save_on_exit.run_if(ocw_ui::room::in_ride));
         register_commands(app);
     }
 }
@@ -1132,6 +1138,9 @@ fn register_commands(app: &mut App) {
         Command::new("ride.save")
             .about("End the ride, save it as a FIT file for the training history (a running Strava recording stops and is saved; whole rides never go to Strava); a new recording starts"),
         |world, _| {
+            if ocw_ui::room::in_room(world) {
+                return Err(ocw_ui::room::NOT_RIDING.into());
+            }
             // Asked for: kept whatever its length.
             let saved = save_now(world, KeepRule::ALL)?;
             match saved {

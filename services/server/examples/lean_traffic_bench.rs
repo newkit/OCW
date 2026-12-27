@@ -85,6 +85,7 @@ fn run(spec: &str, at: [f64; 2], riders: usize, spread: f64, seconds: u32, level
                     profile: Some(ocw_core::RiderProfile::default().into()),
                     compact_snapshots: true,
                     traffic_edge_ids: true,
+                    roundabout_exit: 0,
                     start_at: None,
                     ..Default::default()
                 }))),

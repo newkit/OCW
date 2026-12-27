@@ -35,33 +35,43 @@ pub struct RestartPlugin;
 
 impl Plugin for RestartPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (reset_key.run_if(ride_input), relaunch_test))
-            .console_command(ConsoleCommand::new(
-                Permission::User,
-                Command::new("reset").about(
-                    "Start everything again as at program start (key R); the ride is saved first",
-                ),
-                |world, _| {
-                    // A shared ride (joined, `--server`, hosted): the
-                    // server owns the ride, so it restarts it at its start
-                    // place (spec 6.1 *Restart on a server*) – never a
-                    // world switch, never a local reset the server undoes.
-                    if crate::ride::on_shared_ride(world) {
-                        return crate::ride::restart_shared(world);
-                    }
-                    // After an in-app ride switch the command line would
-                    // start the first ride again: restart this one in the app.
-                    if switched(world) {
-                        return crate::ride::begin_switch(
-                            world,
-                            world.resource::<crate::ride::CurrentRide>().choice.clone(),
-                        );
-                    }
-                    REQUESTED.store(true, Ordering::SeqCst);
-                    world.write_message(AppExit::Success);
-                    Ok("restarting".into())
-                },
-            ));
+        app.add_systems(
+            Update,
+            (
+                reset_key.run_if(ride_input).run_if(ocw_ui::room::in_ride),
+                relaunch_test,
+            ),
+        )
+        .console_command(ConsoleCommand::new(
+            Permission::User,
+            Command::new("reset").about(
+                "Start everything again as at program start (key R); the ride is saved first",
+            ),
+            |world, _| {
+                // In the start room there is no ride to restart (3.2.8).
+                if ocw_ui::room::in_room(world) {
+                    return Err(ocw_ui::room::NOT_RIDING.into());
+                }
+                // A shared ride (joined, `--server`, hosted): the
+                // server owns the ride, so it restarts it at its start
+                // place (spec 6.1 *Restart on a server*) – never a
+                // world switch, never a local reset the server undoes.
+                if crate::ride::on_shared_ride(world) {
+                    return crate::ride::restart_shared(world);
+                }
+                // After an in-app ride switch the command line would
+                // start the first ride again: restart this one in the app.
+                if switched(world) {
+                    return crate::ride::begin_switch(
+                        world,
+                        world.resource::<crate::ride::CurrentRide>().choice.clone(),
+                    );
+                }
+                REQUESTED.store(true, Ordering::SeqCst);
+                world.write_message(AppExit::Success);
+                Ok("restarting".into())
+            },
+        ));
     }
 }
 

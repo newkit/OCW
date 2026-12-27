@@ -175,10 +175,9 @@ fn finish_refresh(world: &mut World) {
 
 /// The loaded world's id and its package's route names.
 fn loaded_world(world: &World) -> Result<(String, String), String> {
-    let cur = world.resource::<CurrentRide>();
-    let w = cur
-        .world
-        .as_ref()
+    let w = world
+        .get_resource::<CurrentRide>()
+        .and_then(|c| c.world.as_ref())
         .ok_or("no world package loaded: library routes are ridden on its roads")?;
     if w.net.is_none() {
         return Err("this world package has no road graph (format OCWPKG02 needed)".into());
@@ -248,8 +247,10 @@ pub fn keep_sent_route(
 fn share_file(world: &mut World, spec: String, file: PathBuf) -> Result<String, String> {
     let args = world.resource::<Args>().clone();
     let (net, projection) = {
-        let cur = world.resource::<CurrentRide>();
-        let w = cur.world.as_ref().ok_or("no world package loaded")?;
+        let w = world
+            .get_resource::<CurrentRide>()
+            .and_then(|c| c.world.as_ref())
+            .ok_or("no world package loaded")?;
         (
             w.net
                 .clone()

@@ -243,7 +243,15 @@ pub fn adjusted(world: &World, base: QualityPreset) -> QualityPreset {
         .get_resource::<ocw_render::quality::MemoryCut>()
         .copied()
         .unwrap_or_default();
-    cut.apply(at_distance(world, base))
+    let mut preset = cut.apply(at_distance(world, base));
+    // The flat page of a standalone headset (14I).
+    if let Some(ctx) = world.get_resource::<crate::quality::QualityContext>() {
+        let setting = world
+            .get_resource::<crate::quality::QualityChoice>()
+            .map_or_else(Default::default, |c| c.setting);
+        preset.sun_shadows &= ctx.shadows(setting);
+    }
+    preset
 }
 
 fn at_distance(world: &World, base: QualityPreset) -> QualityPreset {
@@ -507,6 +515,7 @@ mod tests {
             device: DeviceInfo::default(),
             xr: None,
             xr_level: None,
+            xr_offered: None,
         });
         app.update();
         app

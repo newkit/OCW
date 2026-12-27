@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""The start of a VR session in the browser (apps/web/web/ocw-xr.js) against
+a made-up headset that leaves questions open (spec 14 Phase 14, 14I *A start
+that hung*). Needs Node.js, no browser and no graphics card; about a second.
+
+    python3 scripts/test_web_xr_start.py
+
+Part of `make test-unit`, of every merge check (merge_check.py EXTRA_A) and
+of GitHub's CI. Without Node.js the cases are skipped and said so; with
+OCW_NEED_NODE=1 (GitHub's CI) a missing Node.js is a failure, so that they
+run at least there for everything that lands.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PAGE = HERE.parent / "apps/web/web/ocw-xr.js"
+
+
+class XrStart(unittest.TestCase):
+    def test_no_open_question_stops_the_start(self):
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.assertNotEqual(os.environ.get("OCW_NEED_NODE"), "1", "no Node.js here")
+            self.skipTest("no Node.js here: the starts of a VR session were not tested")
+        r = subprocess.run([node, str(HERE / "web_xr_start_cases.js"), str(PAGE)],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertGreaterEqual(len(got), 20)
+        for name, why in got.items():
+            with self.subTest(name):
+                self.assertEqual(why, "")
+
+    def test_every_question_of_the_start_has_a_limit(self):
+        # A bare await of a browser's promise in enter() is how the Quest 3
+        # hung (2026-12-26): each goes through settle().
+        page = PAGE.read_text(encoding="utf-8")
+        start = page[page.index("async function grantedSession()"):page.index("async function exit()")]
+        for ask in ("requestSession(", "makeXRCompatible()", "requestReferenceSpace(", "updateTargetFrameRate("):
+            self.assertIn(ask, start)
+            self.assertIsNone(re.search(r"await [\w.]+\." + re.escape(ask), start), ask)
+
+
+class RunByTheChecks(unittest.TestCase):
+    """The cases stand in the way of a landing: in no other check was the
+    start of a session looked at without a graphics card."""
+
+    def test_in_the_unit_tests_the_merge_check_and_githubs_ci(self):
+        line = "python3 scripts/test_web_xr_start.py"
+        root = HERE.parent
+        unit = (root / "Makefile").read_text().split("\ntest-unit:", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("\t" + line, unit)
+        extra = (HERE / "merge_check.py").read_text().split("EXTRA_A = [", 1)[1].split("EXTRA_B", 1)[0]
+        self.assertIn(line, extra)
+        self.assertIn("OCW_NEED_NODE=1 " + line, (root / ".github/workflows/ci.yml").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -183,10 +183,14 @@ pub fn oneway(way: &Way) -> Oneway {
 /// Carriageway width: the `width` tag if it is a plain number of metres,
 /// otherwise the class default.
 pub fn width_m(way: &Way, class: RoadClass) -> f64 {
+    mapped_width_m(way).unwrap_or_else(|| class.default_width_m())
+}
+
+/// The width OSM gives a way (a plain number of 1 to 30 metres).
+pub fn mapped_width_m(way: &Way) -> Option<f64> {
     way.tag("width")
         .and_then(|w| w.trim_end_matches(" m").trim().parse::<f64>().ok())
         .filter(|w| (1.0..=30.0).contains(w))
-        .unwrap_or_else(|| class.default_width_m())
 }
 
 /// The look of a rideable way (spec §4.4, Phase 8 T2): OSM `surface`,

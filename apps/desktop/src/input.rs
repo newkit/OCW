@@ -60,6 +60,7 @@ impl Plugin for InputPlugin {
                 Update,
                 (steer, throttle_and_brake)
                     .run_if(ride_input)
+                    .run_if(ocw_ui::room::in_ride)
                     .run_if(crate::god::not_flying),
             );
     }

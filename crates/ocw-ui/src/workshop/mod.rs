@@ -305,6 +305,8 @@ impl Plugin for WorkshopPlugin {
             .add_systems(
                 Update,
                 (
+                    // The start room is this scene (spec 3.2.8).
+                    crate::room::keep_open,
                     read_ride,
                     follow_account,
                     earn_hearts,
@@ -1635,10 +1637,15 @@ fn bike_value(g: &Garage, b: &wallet::Bike) -> u32 {
 
 /// Opens the workshop over the ride.
 fn open(world: &mut World) -> Result<String, String> {
+    open_scene(world, true)
+}
+
+/// [`open`]; `fly`: with the fly-in.
+fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     let (name, bike) = rider(world);
     // The fly-in through the open side (the user, 2026-12-01), not with
     // reduced motion and not in a scripted capture (its frames are timed).
-    let fly = !crate::access::reduced_motion(world) && !host(world).capture;
+    let fly = fly && !crate::access::reduced_motion(world) && !host(world).capture;
     // A touch-first device (a phone, a tablet) starts with the touch
     // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
     // hints and the torso's focus showed until the first tap).
@@ -1681,6 +1688,90 @@ fn open(world: &mut World) -> Result<String, String> {
     }
     info!("workshop opened");
     Ok(String::new())
+}
+
+/// The start room (spec 3.2.8): the scene opens by itself, and follows who
+/// rides: another rider's garage and photos when another rider is chosen
+/// (without a second fly-in); the garage's active bike on the stand when it
+/// changed by other means than the scene's own swap (`bikes.select`, the
+/// account's garage); the bike chosen on the Riders page. So the bike on
+/// the stand is the one a ride takes ([`close_for_ride`]).
+pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>) {
+    let (name, profile) = rider(world);
+    let open = world.resource::<WorkshopState>().scene.is_some();
+    let same = seen.as_ref().filter(|o| o.name == name);
+    let other = seen.is_some() && same.is_none();
+    if !open || other {
+        if other {
+            info!(rider = %name, "start room: another rider");
+            world.resource_mut::<WorkshopState>().scene = None;
+        }
+        if let Err(e) = open_scene(world, !other) {
+            warn!("start room: {e}");
+        }
+    } else if let Some(o) = same {
+        let mut s = world.resource_mut::<WorkshopState>();
+        let s = &mut *s;
+        let mut line = None;
+        if let (Some(w), Some(g)) = (s.scene.as_mut(), s.wallet.get(&name)) {
+            if g.active != o.active {
+                w.put_active_on_stand(g);
+            } else if profile != o.profile && g.active_bike().profile() != profile {
+                line = g
+                    .bikes
+                    .iter()
+                    .find(|b| b.profile() == profile)
+                    .map(|b| format!("bikes.select {}", b.id));
+            }
+        }
+        if let Some(l) = line
+            && let Some(mut c) = world.get_resource_mut::<ConsoleState>()
+        {
+            c.queue(l);
+        }
+    }
+    *seen = world
+        .resource::<WorkshopState>()
+        .wallet
+        .get(&name)
+        .map(|g| RoomSeen {
+            active: g.active.clone(),
+            name,
+            profile,
+        });
+}
+
+/// Who rides and on what, as the start room last showed it
+/// ([`follow_room`]).
+#[derive(Debug, Clone)]
+pub(crate) struct RoomSeen {
+    name: String,
+    /// The garage's active bike (its id).
+    active: String,
+    /// The rider's bike.
+    profile: ProfileId,
+}
+
+/// A ride starts out of the start room (spec 3.2.8): the scene closes. The
+/// bike on the stand is the one ridden, whether it was changed there or
+/// hung there since an earlier session: the riding rider's now, for the
+/// ride's hello; `workshop.apply` then sends the server its paint too, as
+/// when the workshop closes over a ride. (An anonymous browser rider has no
+/// workshop: their bike stays.)
+pub(crate) fn close_for_ride(world: &mut World) {
+    let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
+        return;
+    };
+    s.page_back = false;
+    s.queued.clear();
+    s.scene = None;
+    if locked(world).is_err() {
+        return;
+    }
+    apply_bike(world);
+    if let Some(mut c) = world.get_resource_mut::<ConsoleState>() {
+        c.queue("workshop.apply");
+    }
 }
 
 /// The room's decoration for the open scene, and the photo wall's photos

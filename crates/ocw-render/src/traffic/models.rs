@@ -35,7 +35,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
+use bevy::mesh::{Indices, MeshTag, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
     MaterialPlugin,
@@ -114,6 +114,33 @@ impl Default for VehicleGlow {
             dressed: Dressed::Fine,
         }
     }
+}
+
+/// The vehicles' material without its sheets, as a quality level draws it
+/// (the pipeline warm-up's specimen, [`crate::warmup`]).
+pub(crate) fn plain_material(level: QualityLevel) -> VehicleMaterial {
+    VehicleMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.5,
+            ..default()
+        },
+        extension: VehicleGlow {
+            dressed: Dressed::at(level),
+            ..default()
+        },
+    }
+}
+
+/// `m` in the vertex formats of the vehicles' meshes ([`Builder::mesh`]).
+pub(crate) fn plain_mesh(m: crate::package::MeshArrays) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, m.uvs_b)
+        .with_inserted_indices(Indices::U32(m.indices))
 }
 
 /// How much of the vehicles' materials is drawn.
@@ -630,15 +657,11 @@ fn ensure_assets(
     }
     a.sheets = Arc::new(sheets);
     a.material = Some(materials.add(ExtendedMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.5,
-            ..default()
-        },
         extension: VehicleGlow {
             scales,
             ..default()
         },
+        ..plain_material(default())
     }));
     a.cone_material = Some(standard.add(StandardMaterial {
         base_color: Color::srgb(0.25, 0.24, 0.22),
@@ -1461,6 +1484,24 @@ mod tests {
             .add_systems(PostUpdate, (sync_vehicles, dress).chain());
         app.insert_resource(TrafficDebug { boxes: false });
         app
+    }
+
+    /// The start compiles the vehicles' pipeline (`warmup::SPECIMENS`): the
+    /// specimen has the vertex layout of every vehicle mesh.
+    #[test]
+    fn the_warm_up_specimen_has_the_vehicles_layout() {
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let specimen = crate::warmup::SPECIMENS
+            .iter()
+            .find(|s| s.name == "vehicles")
+            .map(crate::warmup::specimen_mesh)
+            .unwrap();
+        let body = box_mesh(Vec3::NEG_ONE, Vec3::ONE, VehicleModel::ALL[0]);
+        assert_eq!(layout(&specimen), layout(&body));
     }
 
     fn vehicle(id: u32, class: VehicleClass, look: u32, z: f64) -> VehicleView {

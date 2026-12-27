@@ -47,6 +47,7 @@ import job_models
 import coordinator
 import deploy_servers
 import fix_tests
+import github_ci
 import smoothness
 import build_times
 import checks
@@ -62,7 +63,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.32.0"
+VERSION = "1.33.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1599,6 +1600,8 @@ class Dashboard:
             mq = self.merge_queue.status()
             if mq is not None:
                 status["merge_queue"] = mq
+        # GitHub's CI result of main and its alerts (11.2 *GitHub's CI is watched*).
+        github_ci.add_status(status, getattr(self, "github_ci", None))
         # The worlds' findings and quality levels (spec 4.8.10 W1).
         wqs = world_quality_status(self)
         if wqs is not None:
@@ -1928,6 +1931,7 @@ def format_text(status: dict) -> str:
     lines += build_times.text(status.get("build_times"))
     lines += checks.text(status.get("checks"))
     lines += merge_queue_runner.text(status.get("merge_queue"))
+    lines += github_ci.text(status.get("github_ci"))
     lines += world_quality.text(status.get("world_quality"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
@@ -3527,6 +3531,8 @@ def main(argv=None) -> int:
     dash.world_quality = world_quality.WorldQuality(main_repo)
     # The merge queue (11.2 *Batched merges*): the dashboard starts the batches.
     dash.merge_queue = merge_queue_runner.MergeQueueRunner(main_repo, a.merge_queue, lambda: queue_machines(dash))
+    # GitHub's CI result of main, asked every 15 min (11.2 *GitHub's CI is watched*).
+    dash.github_ci = github_ci.GithubCi(main_repo, log_root)
     # Which Claude model each agent and job runs with (11.2.1).
     dash.models = None if a.no_context else job_models.ModelIndex()
     if a.janitor_plan:
@@ -3557,6 +3563,8 @@ def main(argv=None) -> int:
         dash.merge_queue.machines_fn = lambda: {st["name"]: st for st in states}
         dash.merge_queue.safe_tick()
         status["merge_queue"] = dash.merge_queue.status()
+        dash.github_ci.refresh()  # --once only reads the last answer
+        github_ci.add_status(status, dash.github_ci)
         status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
@@ -3595,6 +3603,7 @@ def main(argv=None) -> int:
     threading.Thread(target=dash.checks.loop, args=(dash.stop,), daemon=True, name="checks").start()
     threading.Thread(target=dash.build_times.loop, args=(dash.stop,), daemon=True, name="build-times").start()
     threading.Thread(target=dash.merge_queue.loop, args=(dash.stop,), daemon=True, name="merge-queue").start()
+    threading.Thread(target=dash.github_ci.loop, args=(dash.stop,), daemon=True, name="github-ci").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()
