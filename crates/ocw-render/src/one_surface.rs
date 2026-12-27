@@ -68,7 +68,7 @@ const SAME_M: f32 = 0.005;
 /// A strip's last segment shorter than this at a tile's edge (m) points up
 /// to 15° off in `f32` metres, and the row at its end with it (a wedge of
 /// 0.6 m² nobody drew, Black Forest north at (23534, 30000)).
-const NEAR_EDGE_M: f32 = 0.05;
+const NEAR_EDGE_M: f32 = 0.1;
 /// The last segment such a strip gets instead (m).
 const END_M: f32 = 0.2;
 /// Passes of [`settle`] at most.
@@ -970,20 +970,7 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
                 c.along_m -= gone;
             }
         }
-        // The road's point just before the edge moves a little back along
-        // the line it goes on: the end row points where the road goes there.
-        let short = Vec3::from(q).distance(Vec3::from(s.points[i]));
-        if n > 2 && short < NEAR_EDGE_M {
-            let h = Vec3::from(s.points[if first { 2 } else { n - 3 }]);
-            let to = Vec3::from(q) + back * END_M;
-            let into = Vec3::from(s.points[i]) - h;
-            // (Never at a sharp bend: there it would leave the road.)
-            if into.length() > 2.0 * END_M && into.normalize().dot(-back) > 0.8 {
-                s.points[i] = to.into();
-            } else if short < 0.01 {
-                s.points.remove(i);
-            }
-        }
+        end_row(s, first, back);
     };
     if a != key {
         cut(true);
@@ -1008,32 +995,60 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
     out
 }
 
-/// Strip `s` without a last or first segment of a few centimetres that ends
-/// on a tile's edge: there a grid block's line cut the road's edge, not its
-/// strip, which ends at the point before (or goes on past it).
-pub(crate) fn whole_ends(s: &mut RoadStrip, size: f64) {
-    let on_edge = |q: [f32; 3]| {
-        [q[0], q[2]].iter().any(|&v| {
-            let v = f64::from(v);
-            (v - (v / size).round() * size).abs() < EDGE_M
-        })
-    };
-    let near = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).distance(Vec3::from(b));
-    if let [.., _, i, o] = s.points[..]
-        && on_edge(o)
-        && near(o, i) < NEAR_EDGE_M
-    {
-        s.points.pop();
+/// Strip `s` ends at a tile's edge a few centimetres after its last bend
+/// or station: that point moves a little back along the line the road goes
+/// on (`back`: into the tile), so that the end row points where the road
+/// goes there. `first`: its first point ends there, else its last.
+fn end_row(s: &mut RoadStrip, first: bool, back: Vec3) {
+    let n = s.points.len();
+    if n < 3 {
+        return;
     }
-    if let [o, i, _, ..] = s.points[..]
-        && on_edge(o)
-        && near(o, i) < NEAR_EDGE_M
-    {
-        s.points.remove(0);
-        let gone = near(o, i);
-        s.dress.start_m += gone;
-        for c in &mut s.dress.crossings {
-            c.along_m -= gone;
+    let at = |k: usize| if first { k } else { n - 1 - k };
+    let [q, i, h] = [0, 1, 2].map(|k| Vec3::from(s.points[at(k)]));
+    let short = q.distance(i);
+    if short >= NEAR_EDGE_M {
+        return;
+    }
+    let to = q + back * END_M;
+    let into = i - h;
+    // (Never at a sharp bend: there it would leave the road.)
+    if into.length() > 2.0 * END_M && into.normalize().dot(-back) > 0.8 {
+        s.points[at(1)] = to.into();
+    } else if short < 0.01 {
+        s.points.remove(at(1));
+    }
+}
+
+/// The same for strip `s` of edge `e` where the edge itself ends on a
+/// tile's edge: a grid block's line cut the road there, not its strip,
+/// which goes on past it and is cut by [`in_tile`].
+pub(crate) fn whole_ends(s: &mut RoadStrip, e: &ocw_world::graph::Edge, size: f64) {
+    let on_edge = |q: [f64; 2]| {
+        q.iter()
+            .any(|&v| (v - (v / size).round() * size).abs() < EDGE_M)
+    };
+    let p = &e.points;
+    let m = p.len();
+    for (v, u) in [(p[0], p[1]), (p[m - 1], p[m - 2])] {
+        if !on_edge(v) {
+            continue;
+        }
+        // (`f64`: in the strip's `f32` a centimetre points anywhere.)
+        let d = DVec2::from(u) - DVec2::from(v);
+        for first in [true, false] {
+            let Some(q) = (if first {
+                s.points.first()
+            } else {
+                s.points.last()
+            }) else {
+                return;
+            };
+            let off = DVec2::new(f64::from(q[0]), f64::from(q[2])) - DVec2::from(v);
+            if off.length() < EDGE_M {
+                let d = d.normalize_or_zero().as_vec2();
+                end_row(s, first, Vec3::new(d.x, 0.0, d.y));
+            }
         }
     }
 }

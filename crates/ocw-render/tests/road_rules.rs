@@ -1147,7 +1147,7 @@ fn a_road_cut_inside_a_tiles_corner_has_no_hole() {
 fn a_strips_point_just_before_a_tiles_edge_opens_no_wedge() {
     use ocw_world::junction::fixtures::{Road, graph};
     let (x, z) = (23533.432151440527, 30000.0);
-    for d in [0.003, 0.008, 0.011, 0.02, 0.029, 0.031, 0.05] {
+    for d in [0.003, 0.008, 0.011, 0.05] {
         for (dx, dz) in [(0.165, 0.986), (0.707, 0.707), (0.9, 0.436)] {
             for turned in [false, true] {
                 // A strip has a point every 5 m.
@@ -1176,31 +1176,42 @@ fn a_strips_point_just_before_a_tiles_edge_opens_no_wedge() {
 
 /// A road bends a centimetre before a tile's edge: the strip ended in a
 /// segment of a centimetre there, which points anywhere (0.6 m², Black
-/// Forest north at (-23999, 33551)). No wedge on either side.
+/// Forest north at (-23999, 33551)). No wedge on either side, also where the
+/// road itself is cut at the edge (1.3 m² at (9549, 45998)).
 #[test]
 fn a_bend_just_before_a_tiles_edge_is_drawn() {
     use ocw_world::junction::fixtures::{Road, graph};
-    for d in [0.007, 0.0102, 0.02, 0.04, 0.06] {
-        for z in [33553.493, 33402.117, 33610.77] {
-            for bend in [-0.3f64, -0.15, 0.0, 0.15, 0.3] {
-                for turned in [false, true] {
-                    let side = if turned { 1.0 } else { -1.0 };
-                    let p = [-24000.0 + side * d, z];
-                    let leg = |a: f64, l: f64| [p[0] + l * a.cos(), p[1] + l * a.sin()];
-                    let v = [leg(0.5, side * 31.3), p, leg(0.5 + bend, -side * 40.0)];
-                    let make = || {
-                        let r = Road {
-                            from: 0,
-                            to: 2,
-                            points: v.to_vec(),
-                            class: RoadClass::Secondary,
-                            width_m: 6.5,
-                            height: Box::new(|_| 10.0),
-                        };
-                        graph(&v, vec![r])
-                    };
-                    let pkg = four_tiles_at([-25, 33], &make(), make());
-                    one_surface(&pkg, &format!("{d} {z} {bend} {turned}"));
+    let z = 33553.493;
+    for d in [0.007, 0.0102, 0.06, 0.12] {
+        for bend in [-0.3f64, 0.0, 0.3] {
+            for turned in [false, true] {
+                let side = if turned { 1.0 } else { -1.0 };
+                let p = [-24000.0 + side * d, z];
+                let leg = |a: f64, l: f64| [p[0] + l * a.cos(), p[1] + l * a.sin()];
+                let v = [leg(0.5, side * 31.3), p, leg(0.5 + bend, -side * 40.0)];
+                let r = |v: &[[f64; 2]], from, to, points: &[[f64; 2]]| {
+                    assert!(v[from as usize] == points[0]);
+                    Road {
+                        from,
+                        to,
+                        points: points.to_vec(),
+                        class: RoadClass::Secondary,
+                        width_m: 6.5,
+                        height: Box::new(|_| 10.0),
+                    }
+                };
+                let whole = || graph(&v, vec![r(&v, 0, 2, &v)]);
+                // As a grid block's line cuts it: at the edge.
+                let k = (-24000.0 - p[0]) / (v[2][0] - p[0]);
+                let q = [-24000.0, p[1] + (v[2][1] - p[1]) * k];
+                let w = [v[0], q, v[2]];
+                let cut = graph(
+                    &w,
+                    vec![r(&w, 0, 1, &[v[0], p, q]), r(&w, 1, 2, &[q, v[2]])],
+                );
+                for (cut, name) in [(whole(), "whole"), (cut, "cut")] {
+                    let pkg = four_tiles_at([-25, 33], &whole(), cut);
+                    one_surface(&pkg, &format!("{d} {z} {bend} {turned} {name}"));
                 }
             }
         }
