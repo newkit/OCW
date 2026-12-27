@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::menu::join::TextField;
 use ocw_client::menu::model::Page as MenuPage;
-use ocw_client::menu::pages::{Page, Row};
+use ocw_client::menu::pages::{Activate, Page, Row};
 use ocw_client::menu::places::{
     self, AboutPlace, GO_COMMAND, Place, PlacesInfo, RECENT_KEY, SEARCH_COMMAND, TYPE_COMMAND,
 };
@@ -388,7 +388,17 @@ pub fn where_rows(world: &World) -> Vec<Row> {
                 .map(|p| ocw_client::menu::streamed::pick_rows(p, &rooms_now(world, &m.0.rooms)))
         })
         .unwrap_or_default();
-    out.extend(places::where_rows(&info(world)));
+    let mut of_places = places::where_rows(&info(world));
+    if crate::room::in_room(world) {
+        // *Near me* and *About this place* speak of the ride (spec 3.2.8).
+        of_places.retain(|r| {
+            !matches!(
+                r.confirm,
+                Some(Activate::Open(Page::PlacesNear | Page::PlaceInfo))
+            )
+        });
+    }
+    out.extend(of_places);
     if let Some(m) = menu {
         out.extend(ocw_client::menu::streamed::status_rows(&m.0));
     }

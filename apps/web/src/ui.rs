@@ -1688,6 +1688,9 @@ mod tests {
             window.resolution.set_scale_factor(1.25);
             window.resolution.set_scale_factor_override(cap);
             let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+            // The app's first frame, which spawns the camera, is over.
+            app.world_mut()
+                .spawn((Transform::default(), ocw_render::camera::FollowCamera));
             let logical_per_css = app.world().get::<Window>(win).unwrap().width() / css.x;
             run_for(&mut app, 600);
             console(&mut app, "set controls.camera_return stay");
@@ -1797,6 +1800,39 @@ mod tests {
                 (d1 - d0).abs() > 0.3,
                 "{case}: the wheel zoomed {d0} → {d1}"
             );
+            // Unicorn mode (the user's report of 2026-12-26): the same
+            // mouse, no button, looks up in the camera as drawn – with that
+            // zoomed chase camera behind it –, by the way the pointer is
+            // seen to go; no Pointer Lock (the page's comes from the
+            // window's grab mode), the pointer stays visible.
+            tap(&mut app, KeyCode::KeyG);
+            let flying = |app: &App| app.world().resource::<ocw_ui::god::GodStatus>().flying;
+            for _ in 0..100 {
+                if !flying(&app) {
+                    run_for(&mut app, 50);
+                }
+            }
+            run_for(&mut app, 1000);
+            assert!(flying(&app));
+            step(&mut app, Vec2::new(1000.0, 600.0), 0.0);
+            let pitch = |app: &mut App| {
+                let mut q = app
+                    .world_mut()
+                    .query_filtered::<&Transform, With<ocw_render::camera::FollowCamera>>();
+                q.single(app.world()).unwrap().forward().y.asin()
+            };
+            let a = pitch(&mut app);
+            for k in 1..=20 {
+                step(&mut app, Vec2::new(1000.0, 600.0 - 5.0 * k as f32), 0.0);
+            }
+            let up = pitch(&mut app) - a;
+            let want = 100.0 * logical_per_css * ocw_ui::god::input::LOOK_RAD_PER_PX as f32;
+            assert!(
+                (up - want).abs() < 0.03,
+                "{case}: the pointer up looked up {up}, not {want}"
+            );
+            let c = app.world().get::<bevy::window::CursorOptions>(win).unwrap();
+            assert!(c.visible && c.grab_mode == bevy::window::CursorGrabMode::None);
         }
     }
 
@@ -2573,11 +2609,7 @@ mod tests {
             "{:?}",
             f.panel
         );
-        let json = crate::god::flight_json(
-            app.world().resource::<ocw_ui::god::GodStatus>(),
-            app.world().resource::<ocw_ui::god::FlightPointer>(),
-            rv,
-        );
+        let json = crate::god::flight_json(app.world().resource::<ocw_ui::god::GodStatus>(), rv);
         let j: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(j["flying"], true);
         assert!(j["pos"][1].as_f64().is_some());

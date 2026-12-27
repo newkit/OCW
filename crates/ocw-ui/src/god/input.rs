@@ -111,7 +111,7 @@ impl LayoutKeys {
 /// proposal: cursor keys only; A and W keep autodrive and wild mode).
 pub const WASD_FLIES: bool = false;
 
-/// Radians of view turn per pixel of mouse movement (the chase camera's
+/// Radians of view turn per logical pixel the pointer moves (the chase camera's
 /// orbit speed, `camera::DRAG_SENSITIVITY`).
 pub const LOOK_RAD_PER_PX: f64 = 0.005;
 /// The gamepad's right stick turns the view this fast at full deflection
@@ -179,9 +179,8 @@ pub fn flight_input(k: &FlightKeys, pads: &[PadFlight]) -> FlightInput {
     }
 }
 
-/// The view's turn this frame (yaw, pitch; rad) from the mouse (pixels;
-/// only while the pointer is captured or the left button held) and the
-/// right sticks: moving right turns right (the yaw turns left for
+/// The view's turn this frame (yaw, pitch; rad) from the mouse (logical
+/// pixels, [`super::pointer`]) and the right sticks: moving right turns right (the yaw turns left for
 /// positive values), moving up looks up (unless `invert_y`).
 pub fn look_delta(mouse: (f32, f32), pads: &[PadFlight], invert_y: bool, dt: f64) -> (f64, f64) {
     let feel = ocw_client::camera_stick::Feel {

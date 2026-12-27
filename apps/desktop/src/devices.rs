@@ -603,6 +603,16 @@ impl Devices {
         }
     }
 
+    /// The test rider pedals, if no trainer does: a ride from the start room
+    /// without one (spec 3.2.8). A trainer that connects takes over.
+    pub(crate) fn ensure_virtual(&mut self) {
+        if !self.running().iter().any(|r| r.id.is_none()) {
+            // (Not inside the log line: that runs only where it is logged.)
+            let name = self.start_virtual();
+            info!("the test rider pedals: {name}");
+        }
+    }
+
     fn start_virtual(&mut self) -> String {
         let backend = VirtualTrainer::new(self.virtual_w);
         let name = backend.name().to_string();

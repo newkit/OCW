@@ -2,7 +2,7 @@
 //! server as the default*, 3.2.1 *Join*): the server every app offers
 //! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
-//! `join public` (the page's first row, the start choice, `--join public`)
+//! `join public` (the page's first row, the start room's *Open rooms*, `--join public`)
 //! fetches the server's join info in the background (10 s, at most 64 kB),
 //! checks its world as the kiosk does – an installed package of the
 //! server's id whose SHA-256 is the server's, else its id and version –
@@ -147,6 +147,13 @@ impl Pick {
         l.start = ocw_protocol::join::LinkPlace::new(self.lat, self.lon);
         Ok(l.to_link())
     }
+}
+
+/// Whether a room of the public server refused by itself: closed, gone, or
+/// not open yet.
+fn closed_room(pick: Option<&Pick>, why: &str) -> bool {
+    pick.is_some_and(|p| !ocw_client::menu::rooms::is_main(&p.room))
+        && why.contains("http status: 4")
 }
 
 /// How the join of a room went ([`start_room`]; `None`: under way).
@@ -759,6 +766,8 @@ fn pump(world: &mut World) {
                     // A rejoin fetches this join info again (spec 6.2
                     // *Rejoin*: a new certificate after a restart).
                     crate::reconnect::joined_by_info(world, &url, &info);
+                    // *Ride again* goes there the same way.
+                    world.insert_resource(super::again::JoinedPublic(pick.clone()));
                     m
                 }
                 Err(e) => {
@@ -783,6 +792,11 @@ fn pump(world: &mut World) {
                 download,
                 hint,
             }
+        }
+        // The room's own answer is only a status here.
+        Outcome::Failed(e) if closed_room(pick.as_ref(), &e) => {
+            warn!("public server: {e}");
+            PublicState::Failed("This room is not open any more.".into())
         }
         Outcome::Failed(e) => {
             warn!("public server: {e}");

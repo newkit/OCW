@@ -62,6 +62,10 @@ pub struct SettleGate {
     /// Render pipelines wait to be compiled (set by the app each frame):
     /// the max wait grows to [`MAX_COMPILE_WAIT_S`].
     pub compiling: bool,
+    /// Parts of the scene are not drawn yet (their pipelines are compiled
+    /// off the frame's thread, so the frames are steady meanwhile): such a
+    /// frame does not count as steady.
+    pub undrawn: bool,
 }
 
 /// Why the cover went.
@@ -114,7 +118,9 @@ impl SettleGate {
         self.ready_s = Some(waited);
         // The frame the scene became ready does not count (it may hold
         // the scene's whole spawn).
-        if waited > 0.0 {
+        if self.undrawn {
+            self.window.clear();
+        } else if waited > 0.0 {
             self.window.push(dt_s);
             if self.window.len() > SETTLE_FRAMES {
                 self.window.remove(0);
@@ -345,6 +351,12 @@ fn step_cover(
     // pipelines are done (WebGPU compiles off it).
     cover.gate.compiling = gpu.is_some_and(|g| g.api == ocw_client::quality::GpuApi::WebGl2)
         && ocw_render::switches::pipelines_pending() > 0;
+    // The desktop's workshop: whole at the first sight of it, so that the
+    // start room's camera flight (3.2.8) does not go through a room whose
+    // walls and lights still come in.
+    cover.gate.undrawn = cfg!(not(target_arch = "wasm32"))
+        && cover.cover == CoverFor::Workshop
+        && ocw_render::switches::pipelines_pending() > 0;
     // The pipeline warm-up (10G *Pipelines under the cover*): from the
     // first frame of a ride's cover; the cover waits for it.
     if let Some(mut w) = warmup {
@@ -557,6 +569,30 @@ mod tests {
             (MAX_COMPILE_WAIT_S - 1.0..MAX_COMPILE_WAIT_S + 1.0).contains(&t),
             "{t}"
         );
+    }
+
+    /// The start room (spec 3.2.8): with no shaders kept from an earlier
+    /// start its frames were steady while its pipelines were still being
+    /// compiled beside them, and the camera flew through an empty picture.
+    #[test]
+    fn steady_frames_of_a_room_not_drawn_yet_do_not_count() {
+        let mut g = SettleGate {
+            undrawn: true,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            assert_eq!(g.frame(1.0 / 60.0, true), None);
+        }
+        g.undrawn = false;
+        let n = (1..100).find(|_| g.frame(1.0 / 60.0, true).is_some());
+        assert_eq!(n, Some(SETTLE_FRAMES), "all of them with the room drawn");
+        // Pipelines that never come: the wait ends all the same.
+        let mut g = SettleGate {
+            undrawn: true,
+            ..Default::default()
+        };
+        let n = (1..10_000).find(|_| g.frame(0.1, true).is_some()).unwrap();
+        assert!((80..83).contains(&n), "{n}");
     }
 
     /// The user's Firefox log of 2026-12-14 (WebGL 2): about 30

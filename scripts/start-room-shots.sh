@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pictures and numbers of the way between the start room and a ride (spec
-# 3.2.8 stage 2) on a Linux build machine with a graphics card, headless
+# Pictures and numbers of the start room (spec 3.2.8): the room as the app
+# opens it, its list's pages, the flight as a video (stage 3), and the way
+# between the room and a ride (stage 2) on a Linux build machine with a graphics card, headless
 # (Wayland), with fresh empty folders, made-up riders, the virtual trainer
 # and no sound (OCW_AUDIO=off). Each scene starts with no tiles and no
 # compiled shaders kept, as on a new computer.
@@ -10,7 +11,11 @@
 # SITE   a region's site folder with grid/latest (scripts/two-pass-build.sh;
 #        relative to $HOME unless absolute), served on loopback
 # SCENE  ride | failed | hosted | card | mem (default: all of these) |
-#        many (ten rides, 7 min: the memory of the room after each)
+#        many (ten rides, 7 min: the memory of the room after each) |
+#        open (the room at 16:9, 4:3 and 21:9) | pages (each row's page) |
+#        question (without a trainer: the list, the question, a ride with
+#        the test rider and *Ride again* after it) | bike (a plain start's
+#        bike in the room and ridden) | start (the video of the start)
 #
 # Writes $OUT/NAME.jpg and the logs (OUT: OCW_SHOTS_OUT, default
 # test-output/start-room), and for each scene $OUT/NAME.mem.csv: the app's memory
@@ -29,6 +34,7 @@ ROUTE=${OCW_SHOTS_ROUTE:-Vaduz - Malbun}
 ROUTE_END=${OCW_SHOTS_ROUTE_END:-13.25} # km, just before its end
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+TRAINER=(--virtual --power 230)
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 export OCW_AUDIO=off OCW_PROFILE=release OCW_FPS=0 OCW_TEST_OUTPUT=off OCW_SIZE=1920x1080
 cargo build -q --release -p ocw-desktop -p world-builder -p ocw-bot
@@ -61,7 +67,22 @@ export REAL_APP=$bin/ocw-desktop
 # room NAME SECONDS RIDER [app arguments...]: starts in the room.
 room() {
   local name=$1 s=$2 rider=$3; shift 3
+  folders "$rider"
+  run_env MEM_CSV="$OUT/$name.mem.csv" OCW_APP="$W/app.sh" \
+    .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name-last.jpg" "$s" -- \
+    --no-args-file --start-room "${TRAINER[@]}" --bots 0 --record true "$@"
+}
+run_env() {
+  env OCW_CONFIG_DIR="$W/run/config" OCW_DATA_DIR="$W/run/data" OCW_WORLD_CACHE="$W/run/worlds" \
+    MESA_SHADER_CACHE_DIR="$W/run/shaders" OCW_ACTIVITIES_DIR="$W/run/Activities/OCW" "$@"
+}
+# folders RIDER: new folders, with a made-up rider in them ("new": none, as
+# on a new computer).
+folders() {
+  local rider=$1 look who
   rm -rf "$W/run"; mkdir -p "$W/run/config"
+  printf '[activities]\nmin_duration = 0\nmin_distance = 0\n' >"$W/run/config/ocw.toml"
+  [ "$rider" != new ] || return 0
   case $rider in
     ada) look='bike = "road"\nframe_color = "#C62828"\njersey_color = "#FFC107"\nhelmet_color = "#212121"\nkit = "band"\nbody_build = "slim"\nskin = 2\nhair = 3\nglasses = 1'; who="Ada Rider" ;;
     bea) look='bike = "road-aero"\nframe_color = "#1565C0"\njersey_color = "#43A047"\nhelmet_color = "#F5F5F5"\nkit = "band"\nbody_build = "athletic"\nskin = 7\nface = 2\nhair = 1\nglasses = 2'; who="Bea Climber" ;;
@@ -69,11 +90,6 @@ room() {
     dee) look='bike = "mtb"\nframe_color = "#00897B"\njersey_color = "#D81B60"\nhelmet_color = "#ECEFF1"\nkit = "band"\nskin = 5\nhair = 2'; who="Dee Tempo" ;;
   esac
   printf 'active = "%s"\n\n[[rider]]\nname = "%s"\nweight_kg = 68.0\nheight_cm = 175.0\n%b\n' "$who" "$who" "$look" >"$W/run/config/riders.toml"
-  printf '[activities]\nmin_duration = 0\nmin_distance = 0\n' >"$W/run/config/ocw.toml"
-  OCW_CONFIG_DIR=$W/run/config OCW_DATA_DIR=$W/run/data OCW_WORLD_CACHE=$W/run/worlds MESA_SHADER_CACHE_DIR=$W/run/shaders OCW_ACTIVITIES_DIR=$W/run/Activities/OCW \
-    MEM_CSV=$OUT/$name.mem.csv OCW_APP=$W/app.sh \
-    .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name-last.jpg" "$s" -- \
-    --no-args-file --start-room --virtual --power 230 --bots 0 --record true "$@"
 }
 shot() { echo "$1=screenshot $OUT/$2.jpg"; }
 
@@ -122,6 +138,34 @@ for scene in "${SCENES[@]}"; do
         a+=(--at "$((10 + i * 40))=ride.switch --world $WORLD --route \"$ROUTE\"" --at "$((35 + i * 40))=ride.end")
       done
       room many 415 bea "${a[@]}" ;;
+    open)
+      for size in 1920x1080 1440x1080 2520x1080; do
+        OCW_SIZE=$size room "open-$size" 9 ada
+      done ;;
+    pages)
+      a=(); t=8
+      step() { a+=(--at "$t=$1"); t=$(awk -v t="$t" 'BEGIN{print t+0.4}'); }
+      snap() { t=$(awk -v t="$t" -v w="${2:-1.6}" 'BEGIN{print t+w}'); a+=(--at "$(shot "$t" "$1")"); t=$(awk -v t="$t" 'BEGIN{print t+0.4}'); }
+      snap list
+      for page in where:4 rooms:1.6 planned:1.6 workshop:2 trainer:1.6 more:1.6; do
+        step "menu down"; step "menu select"; snap "page-${page%:*}" "${page#*:}"
+        if [ "${page%:*}" = workshop ]; then step "workshop back"; t=$(awk -v t="$t" 'BEGIN{print t+1.5}'); else step "menu back"; fi
+      done
+      room pages "$(awk -v t="$t" 'BEGIN{print int(t+2)}')" bea "${a[@]}" ;;
+    question)
+      # No trainer; never the computer's own Bluetooth or ANT.
+      TRAINER=(--no-ant --ble-sim "Made-up HR 0002:-58:77")
+      room question 40 cy --at "$(shot 8 no-trainer-list)" --at "8.4=menu down" --at "8.8=menu select" \
+        --at "$(shot 10 trainer-question)" --at "10.4=menu down" --at "10.8=menu select" \
+        --at "$(shot 24 test-rider-ride)" --at "25=ride.end" --at "$(shot 28 again-list)"
+      TRAINER=(--virtual --power 230) ;;
+    bike)
+      room bike 34 new --at "$(shot 8 bike-room-list)" --at "8.4=workshop open" --at "$(shot 11 bike-room)" \
+        --at "12=ride.switch --route hills" --at "24=time 2026-06-20 11:00" --at "24.2=weather clear" --at "26=camera.orbit 100 8 5" --at "$(shot 29 bike-ridden)" ;;
+    start)
+      folders dee
+      run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/start.mp4" 10 -- \
+        --no-args-file --start-room --capture-warmup 0 "${TRAINER[@]}" --bots 0 ;;
     *) echo "unknown scene $scene" >&2; exit 2 ;;
   esac
 done

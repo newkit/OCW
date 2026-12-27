@@ -44,6 +44,8 @@ mod restart;
 mod ride;
 mod riders_page;
 #[cfg(test)]
+mod room_list_tests;
+#[cfg(test)]
 mod room_tests;
 mod settings;
 mod start;
@@ -365,17 +367,16 @@ pub struct Args {
     /// Command-line options override its values for the session.
     #[arg(long, value_name = "PATH")]
     pub settings_file: Option<PathBuf>,
-    /// The start choice (spec 3.2.4): ask (Ride on the public server /
-    /// Connect to a server / Ride locally, the last choice preselected),
-    /// local, server (Ride -> Join) or public (join the public server, spec
-    /// 11.5). Default: ask, unless an option decides (--server, --world,
-    /// --route, --screenshot, --capture, --cmd, the kiosk's --no-hearts …).
+    /// Where the app starts (spec 3.2.8): ask (the start room), local (a
+    /// ride on the built-in route at once), server (the room with Join with
+    /// a link open) or public (the room, joining the public server). Default:
+    /// the room, unless an option decides (--server, --world, --route,
+    /// --screenshot, --capture, --cmd, the kiosk's --no-hearts …).
     #[arg(long, value_name = "CHOICE", value_parser = ["ask", "local", "server", "public"])]
     pub start_choice: Option<String>,
-    /// For developers (spec 3.2.8, stage 1 of the start room; not shown to
-    /// riders yet): the app starts in the workshop without a ride – no
-    /// world, no local server, no recording, no ride sound; the trainer
-    /// connects, its power goes nowhere. An option that names a ride wins
+    /// For scripts (spec 3.2.8): start in the start room, as a plain start
+    /// does, although --screenshot, --capture, --cmd, --exec or --at drive
+    /// the app (they ride at once else). An option that names a ride wins
     /// and rides at once: a world, route, server, join link, workout,
     /// --vr, --portrait or the kiosk's --no-hearts.
     #[arg(long, hide = true)]
@@ -841,7 +842,7 @@ fn main() -> AppExit {
     if let Some(files) = loaded.files {
         app.insert_resource(files);
     }
-    // Ride locally is Training mode (spec 3.2.4 Q4): every bike and all
+    // A ride alone is Training mode (spec 3.2.4 Q4): every bike and all
     // gear, no hearts. Campaign mode is postponed.
     app.insert_resource(workshop::PlayMode::Training);
     // Started into the workshop (`--cmd "workshop open"`): the start
@@ -1022,8 +1023,8 @@ fn main() -> AppExit {
             // Touch steering on Windows / Linux touch screens (spec §3.2.3
             // Q6), shared with the browser app.
             ocw_ui::touch::TouchSteerPlugin,
-            // Connect to a server or ride locally (spec 3.2.4).
-            start::StartPlugin::default(),
+            // What `--start-choice` opens (spec 3.2.8).
+            start::StartPlugin,
         ))
         .add_systems(Startup, startup_commands)
         .add_systems(Update, timed_commands);

@@ -95,7 +95,7 @@ impl Default for GodCore {
 /// an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GodEvent {
-    /// The rider turned into the unicorn (the chime, the pointer capture).
+    /// The rider turned into the unicorn (the chime).
     Entered,
     /// Back on the road (the rider shows again).
     Landed,
