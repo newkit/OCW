@@ -29,6 +29,8 @@ tonemapping pass (scripts/hdr_shot.py), so no picture is rendered again.
         strengths: crushed blacks, clipped whites, hue breaks, banding.
     colour_fit.py bake RESULT.json OUT.ktx2 [--strength S]
         The graded table for Bevy's `BlenderFilmic` slot.
+    colour_fit.py vivid RESULT.json --source RUN
+        Writes the look into the game: "Vivid color mode" at 100 %.
     colour_fit.py test-table OUT.ktx2
         A table with a strong grade, for `make test-hdr-shot`.
 
@@ -78,6 +80,7 @@ import copy
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -206,12 +209,41 @@ SECTORS = 12
 HUE_FROM = 0.02
 # The share of the largest chroma from which colours are eased in.
 KNEE = 0.8
+# The largest chroma gain of blue-green to blue in the middle lightnesses
+# (`free_of_cap`). The samples say more only because of one low-sun picture;
+# hazy forest got a blue nobody asked for from it.
+BLUE_CAP = 1.35
+# The largest chroma gain of skin (`free_of_skin`), whose hue does not turn
+# either: in the edits it gets about 1.2, and stays as red or gets redder.
+# The hues around it (dry grass, wood, foliage) pull the curves further.
+SKIN_CAP = 1.25
 
 
 def neutral_display():
     return {"lightness": [0.0] * len(L_KNOTS), "gain_by_lightness": [0.0] * len(GAIN_L_KNOTS),
             "gain_by_chroma": [0.0] * len(GAIN_C_KNOTS), "gain_by_hue": [0.0] * SECTORS,
-            "turn_by_hue": [0.0] * SECTORS, "tint": [0.0, 0.0]}
+            "turn_by_hue": [0.0] * SECTORS, "tint": [0.0, 0.0], "blue_cap": BLUE_CAP,
+            "skin_cap": SKIN_CAP}
+
+
+def _fade(x, a, b):
+    t = np.clip((x - np.float32(a)) / np.float32(b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def free_of_cap(L, h):
+    """0 where `blue_cap` holds (blue-green to blue, Oklab hue 195 - 255, in
+    the middle lightnesses: distant forest in haze), 1 where it does not (the
+    bright sky, dark blues); soft in between."""
+    deg = np.degrees(h) % 360
+    return 1 - _fade(deg, 170, 195) * (1 - _fade(deg, 255, 280)) * _fade(L, 0.30, 0.42) * (1 - _fade(L, 0.66, 0.78))
+
+
+def free_of_skin(C, h):
+    """0 for skin of every tone in every light (Oklab hue 42 - 74, chroma up
+    to 0.1), 1 for other hues, greys and strong orange; soft in between."""
+    deg = np.degrees(h) % 360
+    return 1 - (_fade(deg, 15, 42) * (1 - _fade(deg, 74, 98)) * _fade(C, 0.006, 0.03) * (1 - _fade(C, 0.1, 0.16)))
 
 
 def display_grade(rgb, g):
@@ -219,7 +251,10 @@ def display_grade(rgb, g):
 
     - lightness: L + a smooth curve (`lightness` at `L_KNOTS`),
     - chroma: × exp(`gain_by_lightness` + `gain_by_chroma` + `gain_by_hue`),
-    - hue: + `turn_by_hue` (radians, `SECTORS` steps from Oklab hue 0),
+    - that gain is at most `blue_cap` where `free_of_cap` says so, and
+      `skin_cap` where `free_of_skin` does,
+    - hue: + `turn_by_hue` (radians, `SECTORS` steps from Oklab hue 0), not
+      for skin,
     - tint: a and b shifted, nothing at black and white,
     - what sRGB cannot show loses chroma, not hue or lightness, eased in from
       `KNEE` of the largest chroma (never where the picture was there before)."""
@@ -231,7 +266,15 @@ def display_grade(rgb, g):
     L2 = np.clip(L + curve(L_KNOTS, g["lightness"], L), 0, 1)
     gain = (curve(GAIN_L_KNOTS, g["gain_by_lightness"], L) + curve(GAIN_C_KNOTS, g["gain_by_chroma"], C)
             + ring(g["gain_by_hue"], h) * coloured)
-    h2 = h + ring(g["turn_by_hue"], h) * coloured
+    if g.get("blue_cap"):
+        cap = np.float32(np.log(g["blue_cap"]))
+        gain = np.where(gain > cap, cap + free_of_cap(L, h) * (gain - cap), gain)
+    turn = ring(g["turn_by_hue"], h) * coloured
+    if g.get("skin_cap"):
+        cap, free = np.float32(np.log(g["skin_cap"])), free_of_skin(C, h)
+        gain = np.where(gain > cap, cap + free * (gain - cap), gain)
+        turn = turn * free
+    h2 = h + turn
     C2 = C * np.exp(gain)
     tint = np.clip(4 * L2 * (1 - L2), 0, 1)
     a2 = C2 * np.cos(h2) + np.float32(g["tint"][0]) * tint
@@ -289,6 +332,13 @@ def blend_grading(grade, s):
         for k, v in grade[sec].items():
             out[sec][k] = s * v if k == "lift" else v ** s
     return out
+
+
+def shown_weighted(lk, light, brightness, colour):
+    """A table look with its brightness and its colour each at a strength of
+    its own (`ocw_render::colour::table::Weights`: the night)."""
+    a, b = to_oklab(tonemapped(TODAY, light)), to_oklab(shown(lk, light))
+    return np.clip(from_oklab(a + np.array([brightness, colour, colour], np.float32) * (b - a)), 0, 1)
 
 
 def shown_at(lk, light, strength=1.0, scene_ev=0.0):
@@ -595,6 +645,7 @@ class Params:
         if self.carrier == "table":
             grade = {k: [float(x) for x in a] for k, a in v.items()}
             grade["lightness"] = [0.0, *grade["lightness"]]
+            grade["blue_cap"], grade["skin_cap"] = BLUE_CAP, SKIN_CAP
             return look(self.tonemapper, self.key, "table", grade, exposure)
         g = neutral_grading()
 
@@ -1098,6 +1149,10 @@ def cmd_apply(a):
             pics.append(fitted_picture(r["look"], light, 0.0, s))
             numbers[f"{s:g}"] = cg.picture_stats(pics[-1])
             cg.save_picture(out / f"{name}-{r['name']}-{round(100 * s)}.jpg", pics[-1])
+        if a.night is not None:
+            pics.append(picture(in_bands(lambda x: shown_weighted(r["look"], x, 0.0, a.night), light)))
+            numbers[f"night {a.night:g}"] = cg.picture_stats(pics[-1])
+            cg.save_picture(out / f"{name}-{r['name']}-night.jpg", pics[-1])
         cg.save_picture(out / f"{name}-{r['name']}-joined.jpg", cg.joined(pics, a.height))
         print(name, json.dumps({k: {m: v[m] for m in ("mean_L", "L_std", "black_point", "white_point", "mean_chroma")}
                                 for k, v in numbers.items()}), flush=True)
@@ -1135,6 +1190,33 @@ def cmd_bake(a):
     hdr_shot.write_lut(a.out, bake(load_result(a.result)["look"], a.strength))
     print(a.out)
     return 0
+
+
+GAME_LOOK = Path(cg.ROOT, "crates/ocw-render/src/colour/vivid.json")
+
+
+def cmd_vivid(a):
+    """Writes the game's look ("Vivid color mode" at 100 %) with texels the
+    game has to make from it (`ocw_render::colour::vivid`)."""
+    r = load_result(a.result)
+    lk = r["look"]
+    if (lk["tonemapper"], lk["carrier"]) != (TODAY, "table"):
+        raise SystemExit(f"{a.result}: the game takes a table of {TODAY}")
+    r5 = lambda v: [round(float(x), 5) for x in v]  # noqa: E731
+    lk = {**lk, "exposure": round(lk["exposure"], 5),
+          "grade": {k: r5(v) if isinstance(v, list) else v for k, v in lk["grade"].items()}}
+    out = {"name": "vivid", "look": lk, "from": a.source, "check": vivid_check(lk)}
+    text = json.dumps(out, indent=1)
+    Path(a.out).write_text(re.sub(r"\[\s+([-\d.,\s]+?)\s+\]", lambda m: "[" + " ".join(m[1].split()) + "]", text) + "\n")
+    print(a.out)
+    return 0
+
+
+def vivid_check(lk):
+    """Texels over the whole table: [red, green, blue index] and colour."""
+    t, rng = bake(lk), np.random.default_rng(7)
+    places = [[0, 0, 0], [20, 20, 20], [34, 34, 34], [63, 63, 63], *rng.integers(18, 50, (44, 3)).tolist()]
+    return [{"at": p, "rgb": [round(float(v), 5) for v in t[p[2], p[1], p[0]]]} for p in places]
 
 
 def test_look():
@@ -1194,6 +1276,7 @@ def main(argv=None):
     c.add_argument("captures", nargs="+")
     c.add_argument("--out", required=True)
     c.add_argument("--strength", default="1")
+    c.add_argument("--night", type=float, metavar="S", help="also as at night: today's brightness, the colour at strength S")
     c.add_argument("--height", type=int, default=900)
     c = cmd("finalists", cmd_finalists, "the names of the best table per tonemapper and the best grading")
     c.add_argument("dir")
@@ -1206,6 +1289,10 @@ def main(argv=None):
     c.add_argument("result")
     c.add_argument("out")
     c.add_argument("--strength", type=float, default=1.0)
+    c = cmd("vivid", cmd_vivid, "write a look into the game (Vivid color mode)")
+    c.add_argument("result")
+    c.add_argument("--source", default="", help="the run it comes from, kept in the file")
+    c.add_argument("--out", default=str(GAME_LOOK))
     c = cmd("test-table", cmd_test_table, "a strongly graded table for make test-hdr-shot")
     c.add_argument("out")
     a = p.parse_args(argv)

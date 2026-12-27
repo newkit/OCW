@@ -396,8 +396,12 @@ mod tests {
             ocw_render::obstacles::ObstaclesPlugin,
             // `ground_detail` (display.ground_detail).
             ocw_render::ground_detail::GroundDetailCommandPlugin,
-            // `quality` (display.quality).
-            ocw_ui::quality::QualityPlugin,
+            // `quality` (display.quality), `look.vivid`
+            // (display.vivid_color_mode).
+            (
+                ocw_ui::quality::QualityPlugin,
+                ocw_render::colour::ColourPlugin,
+            ),
             // `files.home` (the OCW folder, spec 3.2.4a).
             crate::home::HomePlugin {
                 home: Some(crate::home::Home::under(&dir.join("home"))),

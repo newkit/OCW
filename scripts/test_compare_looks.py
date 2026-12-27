@@ -47,9 +47,14 @@ class Looks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cl.parse_look(wrong)
 
+    def test_the_games_own_look_needs_no_file(self):
+        self.assertEqual(cl.parse_look("today"), ("today", None, 0.0))
+        self.assertEqual(cl.parse_look("vivid"), ("vivid", None, 100.0))
+        self.assertEqual(cl.parse_look("vivid@50"), ("vivid50", None, 50.0))
+
     def test_every_set_has_its_shots(self):
         for name, (scenes, shots, _) in cl.SETS.items():
-            self.assertEqual(len(cg.load_scenes(scenes, [shots])), {"dark": 1}.get(name, 7), name)
+            self.assertEqual(len(cg.load_scenes(scenes, [shots])), {"dark": 2}.get(name, 7), name)
 
     def test_the_distance_leaves_the_capture_s_own_texts_out(self):
         a = np.full((1080, 1920, 3), 90, np.uint8)

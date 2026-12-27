@@ -30,7 +30,7 @@ pub type Rgb = [f32; 3];
 
 /// A table: 64³ colours, red fastest, then green, then blue.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Table(Vec<Rgb>);
+pub struct Table(pub(super) Vec<Rgb>);
 
 impl Table {
     /// Reads a table file (KTX2, 64 × 64 × 64, 16-bit floats or RGB9E5,
@@ -93,6 +93,11 @@ impl Table {
     /// Today's picture as a table: TonyMcMapface (its own table, as Bevy
     /// ships it) at this slot's places.
     pub fn of_tony(tony: &Image) -> Result<Self, String> {
+        Self::of_tony_at(tony, 0.0)
+    }
+
+    /// The same with the light `exposure` stops brighter.
+    pub(super) fn of_tony_at(tony: &Image, exposure: f32) -> Result<Self, String> {
         let size = tony.texture_descriptor.size;
         let n = size.width as usize;
         let lut = texels(tony)?;
@@ -102,7 +107,7 @@ impl Table {
         // Where each place of an axis lies in TonyMcMapface's table.
         let places: Vec<(usize, f32)> = (0..SIZE)
             .map(|i| {
-                let v = light(i);
+                let v = light(i) * exposure.exp2();
                 let p = v / (v + 1.0) * (n - 1) as f32;
                 let lo = (p as usize).min(n - 2);
                 (lo, p - lo as f32)
@@ -132,35 +137,50 @@ impl Table {
     /// descriptor, so the next one is written into the same texture.
     pub fn image(&self) -> Image {
         let mut data = Vec::with_capacity(TEXELS * 8);
-        for c in &self.0 {
-            for v in [c[0], c[1], c[2], 1.0] {
-                data.extend_from_slice(&f16::from_f32(v).to_le_bytes());
-            }
-        }
-        let mut image = Image::new(
-            Extent3d {
-                width: SIZE as u32,
-                height: SIZE as u32,
-                depth_or_array_layers: SIZE as u32,
-            },
-            TextureDimension::D3,
-            data,
-            TextureFormat::Rgba16Float,
-            // Kept in the main world: a lost GPU device gets it again.
-            RenderAssetUsages::default(),
-        );
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            label: Some("OCW colour table".into()),
-            address_mode_u: ImageAddressMode::ClampToEdge,
-            address_mode_v: ImageAddressMode::ClampToEdge,
-            address_mode_w: ImageAddressMode::ClampToEdge,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            ..Default::default()
-        });
-        image
+        self.0.iter().for_each(|c| put(&mut data, *c));
+        texture(data)
     }
+}
+
+/// A texel as the texture has it: four 16-bit floats.
+fn put(data: &mut Vec<u8>, c: Rgb) {
+    for v in [c[0], c[1], c[2], 1.0] {
+        data.extend_from_slice(&f16::from_f32(v).to_le_bytes());
+    }
+}
+
+const LABEL: &str = "OCW colour table";
+
+/// Whether a texture is one of [`texture`]'s.
+pub(super) fn is_ours(image: &Image) -> bool {
+    matches!(&image.sampler, ImageSampler::Descriptor(d) if d.label.as_deref() == Some(LABEL))
+}
+
+/// The slot's texture of these bytes ([`Table::image`]).
+pub(super) fn texture(data: Vec<u8>) -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: SIZE as u32,
+        },
+        TextureDimension::D3,
+        data,
+        TextureFormat::Rgba16Float,
+        // Kept in the main world: a lost GPU device gets it again.
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some(LABEL.into()),
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..Default::default()
+    });
+    image
 }
 
 /// The light at place `i` of an axis; the first one takes everything
@@ -209,41 +229,84 @@ fn texels(image: &Image) -> Result<Vec<Rgb>, String> {
     }
 }
 
-/// Today's table and the graded one, ready to be blended: about 3 MB each,
-/// kept so that another strength costs only the blend.
+/// How much of the grade shows (0 – 1): the brightness (blacks, mid-tones)
+/// and the colour (chroma, hue) go their own ways at night.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Weights {
+    pub light: f32,
+    pub colour: f32,
+}
+
+impl Weights {
+    /// The whole grade at this strength.
+    pub fn even(strength: f32) -> Self {
+        let s = strength.clamp(0.0, 1.0);
+        Self {
+            light: s,
+            colour: s,
+        }
+    }
+}
+
+/// Steps of a stored Oklab value.
+const FINE: f32 = 32_000.0;
+
+/// Today's table and the way from it to the graded one, in Oklab and packed
+/// (3 MB together), kept so that another strength costs only the mix.
 #[derive(Debug, Clone)]
 pub struct Blend {
-    today: Vec<Rgb>,
-    graded: Vec<Rgb>,
+    today: Vec<[i16; 3]>,
+    change: Vec<[i16; 3]>,
 }
 
 impl Blend {
-    pub fn new(today: &Table, graded: &Table) -> Self {
-        let lab = |t: &Table| t.0.iter().map(|c| to_oklab(*c)).collect();
+    pub(super) fn empty() -> Self {
         Self {
-            today: lab(today),
-            graded: lab(graded),
+            today: Vec::new(),
+            change: Vec::new(),
         }
     }
 
-    /// The table at a strength between 0 (today's) and 1 (the graded one):
-    /// each texel on the straight line between its two colours in Oklab.
-    pub fn at(&self, strength: f32) -> Table {
-        let s = strength.clamp(0.0, 1.0);
-        Table(
-            self.today
-                .iter()
-                .zip(&self.graded)
-                .map(|(a, b)| {
-                    from_oklab([0, 1, 2].map(|i| a[i] + s * (b[i] - a[i])))
-                        .map(|v| v.clamp(0.0, 1.0))
-                })
-                .collect(),
-        )
+    pub fn new(today: &Table, graded: &Table) -> Self {
+        let pack = |c: Rgb| c.map(|v| (v * FINE).round() as i16);
+        let (today, change) = today
+            .0
+            .iter()
+            .zip(&graded.0)
+            .map(|(a, b)| {
+                let (a, b) = (to_oklab(*a), to_oklab(*b));
+                (pack(a), pack([0, 1, 2].map(|i| b[i] - a[i])))
+            })
+            .unzip();
+        Self { today, change }
+    }
+
+    fn mixed(&self, texels: std::ops::Range<usize>, w: Weights) -> impl Iterator<Item = Rgb> + '_ {
+        let k = [w.light, w.colour, w.colour].map(|k| k.clamp(0.0, 1.0) / FINE);
+        self.today[texels.clone()]
+            .iter()
+            .zip(&self.change[texels])
+            .map(move |(a, d)| {
+                from_oklab([0, 1, 2].map(|i| f32::from(a[i]) / FINE + k[i] * f32::from(d[i])))
+                    .map(|v| v.clamp(0.0, 1.0))
+            })
+    }
+
+    /// The table with this much of the grade: each texel on the straight
+    /// line between its two colours in Oklab.
+    pub fn at(&self, w: Weights) -> Table {
+        Table(self.mixed(0..TEXELS, w).collect())
+    }
+
+    /// One layer (a step of blue) of [`Self::at`], as the texture has it.
+    pub(super) fn put_layer(&self, layer: usize, w: Weights, data: &mut Vec<u8>) {
+        let n = SIZE * SIZE;
+        self.mixed(layer * n..(layer + 1) * n, w)
+            .for_each(|c| put(data, c));
     }
 }
 
-fn to_oklab([r, g, b]: Rgb) -> Rgb {
+pub(super) fn to_oklab([r, g, b]: Rgb) -> Rgb {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -254,7 +317,7 @@ fn to_oklab([r, g, b]: Rgb) -> Rgb {
     ]
 }
 
-fn from_oklab([l, a, b]: Rgb) -> Rgb {
+pub(super) fn from_oklab([l, a, b]: Rgb) -> Rgb {
     let x = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
     let y = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
     let z = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
@@ -384,14 +447,15 @@ pub(crate) mod tests {
         let today = Table::of_tony(&tony()).unwrap();
         let graded = warm();
         let blend = Blend::new(&today, &graded);
+        let at = |s: f32| blend.at(Weights::even(s));
         assert!(
-            apart(&blend.at(0.0), &today) < 2e-4,
+            apart(&at(0.0), &today) < 4e-4,
             "{}",
-            apart(&blend.at(0.0), &today)
+            apart(&at(0.0), &today)
         );
-        assert!(apart(&blend.at(1.0), &graded) < 2e-4);
-        assert_eq!(blend.at(7.0), blend.at(1.0));
-        let l = |s: f32| to_oklab(blend.at(s).at(30, 34, 28));
+        assert!(apart(&at(1.0), &graded) < 4e-4);
+        assert_eq!(at(7.0), at(1.0));
+        let l = |s: f32| to_oklab(at(s).at(30, 34, 28));
         let (a, b, half) = (l(0.0), l(1.0), l(0.5));
         for i in 0..3 {
             assert!((half[i] - (a[i] + b[i]) / 2.0).abs() < 1e-3);

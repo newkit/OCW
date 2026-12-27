@@ -1,16 +1,18 @@
-//! The colour look of the ride and flight views (spec 11.4.5 *Looks in the
-//! app*): the tonemapper, Bevy's colour grading and a graded tonemapper
-//! table with a strength.
+//! The colour look of the ride and flight views (spec 11.4.5 *Vivid color
+//! mode*, *Looks in the app*): a graded tonemapper table with a strength,
+//! and for comparisons other tonemappers and Bevy's colour grading.
 //!
 //! [`ColourLook`] holds the look; [`apply_look`] puts it on the
 //! [`FollowCamera`], and the ride photographer's and the headset's cameras
 //! copy it from there. The workshop, dressing room, portrait and thumbnail
 //! cameras have no part in it: they keep Bevy's TonyMcMapface with its own
-//! table. The default look is what the cameras have anyway, so without a
-//! change nothing is written.
+//! table.
 //!
 //! **The table** ([`Table`]) is the finished picture for every light: the
-//! tonemapper with the grade in one. It goes into the slot of Bevy's
+//! tonemapper with the grade in one. The one of the setting "Vivid color
+//! mode" ([`vivid`], the default at 100 %) is made from its few numbers
+//! when the first ride camera shows, under the start cover, also at 0 %: the
+//! slider's first move then has it ready. It goes into the slot of Bevy's
 //! `Tonemapping::BlenderFilmic`, which nothing else here uses, and the
 //! cameras switch to that tonemapper. So it costs one texture read as
 //! before, and it also reaches the views without HDR (WebGL 2), whose
@@ -18,15 +20,26 @@
 //! each texel is blended with today's; **at 0 the camera has its plain
 //! tonemapper**, not a table that looks like it.
 //!
-//! The picture is graded before the HUD is drawn, so the HUD never is.
-//! In a view without HDR the clear colour (the sky), the cloud dome, rain,
-//! snow and spray do not pass the tonemapper: they keep their colours
-//! (realism plan C4b).
+//! **No hitch** ([`Slot`]): another strength is mixed in parts of a
+//! millisecond over [`FRAMES`] frames and written into the same texture.
+//! From and to 0 the tonemapping pass changes its pipeline: both are
+//! compiled under the start cover ([`apply_look`]). Without HDR every mesh
+//! pipeline has the tonemapper in it: there the change waits until the
+//! value has rested for [`REST_S`].
 //!
-//! Developer commands: `look.tonemapper`, `look.table`, `look.strength`,
-//! `look.grade`.
+//! **At night** the grade's darker blacks would swallow the road: with the
+//! daylight the brightness of the grade fades to today's, its colour to
+//! [`NIGHT_COLOUR`] ([`weights`]).
+//!
+//! The picture is graded before the HUD is drawn, so the HUD never is.
+//! In a view without HDR the clouds, rain, snow and spray do not pass the
+//! tonemapper: they keep their colours (realism plan C4b).
+//!
+//! Commands: `look.vivid` (the setting), and for developers
+//! `look.tonemapper`, `look.table`, `look.strength`, `look.grade`.
 
 pub mod table;
+mod vivid;
 
 use std::sync::{Arc, Mutex};
 
@@ -36,9 +49,11 @@ use bevy::prelude::*;
 use bevy::render::view::{ColorGrading, ColorGradingSection};
 use clap::{Arg, Command};
 
+use crate::RideView;
 use crate::camera::FollowCamera;
 use crate::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
-pub use table::{Blend, Table};
+use crate::warmup::PipelineWarmup;
+pub use table::{Blend, Table, Weights};
 
 /// The tonemappers `look.tonemapper` takes, today's first.
 pub const TONEMAPPERS: [(&str, Tonemapping); 3] = [
@@ -47,23 +62,69 @@ pub const TONEMAPPERS: [(&str, Tonemapping); 3] = [
     ("neutral", Tonemapping::KhronosPbrNeutral),
 ];
 
+/// How much of the grade's colour stays at night.
+pub const NIGHT_COLOUR: f32 = 0.5;
+/// The daylight's steps between day and night: each is far below what an
+/// eye sees, and the table is written only this often.
+const NIGHT_STEPS: f32 = 16.0;
+/// Another strength is mixed over this many frames (under a millisecond
+/// each).
+const FRAMES: usize = 8;
+/// Without HDR: how long the strength rests before the tonemapper changes
+/// between plain and table (s).
+const REST_S: f32 = 0.5;
+
+/// How much of the grade shows at a strength, by the night (0 by day, 1
+/// with the sun 8° down: `ocw_sky::light::Light::darkness`).
+pub fn weights(strength: f32, night: f32) -> Weights {
+    let night = (night.clamp(0.0, 1.0) * NIGHT_STEPS).round() / NIGHT_STEPS;
+    Weights {
+        light: strength * (1.0 - night),
+        colour: strength * (1.0 - night * (1.0 - NIGHT_COLOUR)),
+    }
+}
+
 /// The look of the ride and flight cameras.
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone)]
 pub struct ColourLook {
     /// Without a table, or at strength 0.
     tonemapper: Tonemapping,
     grading: ColorGrading,
-    table: Option<GradedTable>,
+    source: Source,
+    /// Of the table, 0 – 1.
+    strength: f32,
 }
 
-/// A table with its strength.
+/// Where the table comes from.
 #[derive(Debug, Clone)]
-struct GradedTable {
-    name: String,
-    table: Arc<Table>,
-    /// With today's table; made when a strength in between is first used.
-    blend: Option<Arc<Blend>>,
-    strength: f32,
+enum Source {
+    /// The game's own, "Vivid color mode".
+    Vivid,
+    /// A file's (`look.table`), drawn as it is, also at night.
+    File(String, Arc<Table>),
+    None,
+}
+
+impl Source {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Vivid, Self::Vivid) | (Self::None, Self::None) => true,
+            (Self::File(_, a), Self::File(_, b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Default for ColourLook {
+    /// "Vivid color mode" at 100 %.
+    fn default() -> Self {
+        Self {
+            tonemapper: Tonemapping::default(),
+            grading: ColorGrading::default(),
+            source: Source::Vivid,
+            strength: 1.0,
+        }
+    }
 }
 
 impl ColourLook {
@@ -82,37 +143,44 @@ impl ColourLook {
 
     /// The table's strength (0 without one).
     pub fn strength(&self) -> f32 {
-        self.table.as_ref().map_or(0.0, |t| t.strength)
+        match self.source {
+            Source::None => 0.0,
+            _ => self.strength,
+        }
+    }
+
+    /// "Vivid color mode" at a strength (0 – 1); a comparison's tonemapper
+    /// or table goes.
+    pub fn set_vivid(&mut self, strength: f32) {
+        self.tonemapper = Tonemapping::default();
+        self.source = Source::Vivid;
+        self.strength = strength.clamp(0.0, 1.0);
     }
 
     /// A plain tonemapper; a table goes.
     pub fn set_tonemapper(&mut self, t: Tonemapping) {
         self.tonemapper = t;
-        self.table = None;
+        self.source = Source::None;
     }
 
     /// A table at a strength (0 – 1). Its strength 0 is today's
     /// tonemapper, so that one comes back too.
     pub fn set_table(&mut self, name: impl Into<String>, table: Table, strength: f32) {
         self.tonemapper = Tonemapping::default();
-        self.table = Some(GradedTable {
-            name: name.into(),
-            table: Arc::new(table),
-            blend: None,
-            strength: strength.clamp(0.0, 1.0),
-        });
+        self.source = Source::File(name.into(), Arc::new(table));
+        self.strength = strength.clamp(0.0, 1.0);
     }
 
     pub fn clear_table(&mut self) {
-        self.table = None;
+        self.source = Source::None;
     }
 
     /// Another strength for the table; false without one.
     pub fn set_strength(&mut self, strength: f32) -> bool {
-        let Some(t) = &mut self.table else {
+        if matches!(self.source, Source::None) {
             return false;
-        };
-        t.strength = strength.clamp(0.0, 1.0);
+        }
+        self.strength = strength.clamp(0.0, 1.0);
         true
     }
 
@@ -120,25 +188,12 @@ impl ColourLook {
         self.grading = g;
     }
 
-    /// The texture for the slot; `None` when no table shows. `tony`:
-    /// Bevy's TonyMcMapface table.
-    fn slot_image(&mut self, tony: Option<&Image>) -> Result<Option<Image>, String> {
-        let Some(t) = self.table.as_mut().filter(|t| t.strength > 0.0) else {
-            return Ok(None);
-        };
-        if t.strength >= 1.0 {
-            return Ok(Some(t.table.image()));
+    /// How much of the grade shows now.
+    fn weights(&self, night: f32) -> Weights {
+        match self.source {
+            Source::Vivid => weights(self.strength, night),
+            _ => Weights::even(self.strength()),
         }
-        let blend = match &t.blend {
-            Some(b) => b.clone(),
-            None => {
-                let today = Table::of_tony(tony.ok_or("today's tonemapper table is missing")?)?;
-                let b = Arc::new(Blend::new(&today, &t.table));
-                t.blend = Some(b.clone());
-                b
-            }
-        };
-        Ok(Some(blend.at(t.strength).image()))
     }
 
     /// What runs, in words.
@@ -149,9 +204,11 @@ impl ColourLook {
                 .find(|(_, k)| *k == t)
                 .map_or_else(|| format!("{t:?}"), |(n, _)| (*n).to_owned())
         };
-        let mut s = match &self.table {
-            Some(t) => format!("table {} at {:.0} %", t.name, 100.0 * t.strength),
-            None => format!("tonemapper {}, no table", name(self.tonemapper)),
+        let percent = 100.0 * self.strength;
+        let mut s = match &self.source {
+            Source::Vivid => format!("Vivid color mode {percent:.0} %"),
+            Source::File(name, _) => format!("table {name} at {percent:.0} %"),
+            Source::None => format!("tonemapper {}, no table", name(self.tonemapper)),
         };
         if self.grading != ColorGrading::default() {
             s += "; graded: ";
@@ -159,6 +216,28 @@ impl ColourLook {
         }
         s
     }
+}
+
+/// The texture of the graded table and what is in it.
+#[derive(Resource, Default)]
+struct Slot {
+    /// The table that is mixed, with today's.
+    blend: Option<(Source, Arc<Blend>)>,
+    /// What the texture holds.
+    shown: Option<Weights>,
+    /// The next one, layer by layer.
+    work: Option<(Weights, Vec<u8>)>,
+    /// It cannot be made: the plain tonemapper stays.
+    broken: bool,
+    /// It was filled since the strength was last 0: what an earlier strength
+    /// left in it is never seen.
+    fresh: bool,
+    /// A camera reads it.
+    in_use: bool,
+    /// The strength last seen and for how long (s).
+    rested: (f32, f32),
+    /// Both pipelines of the tonemapping pass were asked for.
+    warmed: bool,
 }
 
 /// Fetches a table's file where there are no files (the browser): the app
@@ -190,6 +269,7 @@ impl Plugin for ColourPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ColourLook>()
             .init_resource::<TableInbox>()
+            .init_resource::<Slot>()
             .add_systems(
                 Update,
                 take_fetched
@@ -201,55 +281,173 @@ impl Plugin for ColourPlugin {
 }
 
 /// Puts the look on the ride and flight camera; writes only what differs.
+/// Under the start cover an HDR camera has the other tonemapper for one
+/// frame, so the pass's pipeline for it is compiled there too.
 fn apply_look(
     look: Res<ColourLook>,
-    mut cameras: Query<(Ref<FollowCamera>, &mut Tonemapping, &mut ColorGrading)>,
+    mut slot: ResMut<Slot>,
+    warmup: Option<Res<PipelineWarmup>>,
+    time: Option<Res<Time>>,
+    mut cameras: Query<(
+        Ref<FollowCamera>,
+        Has<Hdr>,
+        &mut Tonemapping,
+        &mut ColorGrading,
+    )>,
 ) {
-    for (camera, mut tonemapping, mut grading) in &mut cameras {
-        if look.is_changed() || camera.is_added() {
-            tonemapping.set_if_neq(look.tonemapping());
-            if *grading != look.grading {
-                *grading = look.grading.clone();
-            }
+    if slot.rested.0 == look.strength() {
+        slot.rested.1 += time.map_or(0.0, |t| t.delta_secs());
+    } else {
+        slot.rested = (look.strength(), 0.0);
+    }
+    let want = match look.tonemapping() {
+        Tonemapping::BlenderFilmic if !slot.fresh => look.tonemapper,
+        t => t,
+    };
+    let plain_or_table = [Tonemapping::default(), Tonemapping::BlenderFilmic];
+    let warm = !slot.warmed
+        && plain_or_table.contains(&want)
+        && warmup.is_some_and(|w| w.holds() && w.scene_ready);
+    let mut in_use = false;
+    for (camera, hdr, mut tonemapping, mut grading) in &mut cameras {
+        let to = if hdr && warm {
+            slot.warmed = true;
+            plain_or_table[usize::from(want == plain_or_table[0])]
+        } else if !hdr
+            && !camera.is_added()
+            && plain_or_table.contains(&want)
+            && plain_or_table.contains(&tonemapping)
+            && slot.rested.1 < REST_S
+        {
+            // Every mesh pipeline is built again: not while a slider moves.
+            *tonemapping
+        } else {
+            want
+        };
+        tonemapping.set_if_neq(to);
+        in_use |= to == Tonemapping::BlenderFilmic;
+        if *grading != look.grading {
+            *grading = look.grading.clone();
         }
+    }
+    slot.in_use = in_use;
+    if !in_use && look.strength() <= 0.0 {
+        slot.fresh = false;
+        slot.work = None;
     }
 }
 
-/// The table into its slot whenever the look changed. The slot keeps the
-/// last one when the table goes: no camera reads it then.
+/// Keeps the slot's texture at the look's strength: a new table whole
+/// (nothing is seen before it), another strength a part each frame. At
+/// strength 0 the table is made too (tens of milliseconds: under the start
+/// cover, not at the slider's first move), but nothing is mixed. The slot
+/// keeps the last one when the table goes: no camera reads it then.
 fn fill_slot(
-    mut look: ResMut<ColourLook>,
-    luts: Option<Res<TonemappingLuts>>,
+    look: Res<ColourLook>,
+    mut slot: ResMut<Slot>,
+    view: Option<Res<RideView>>,
+    cameras: Query<(), With<FollowCamera>>,
+    luts: Option<ResMut<TonemappingLuts>>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
-    if !look.is_changed() || look.strength() <= 0.0 {
+    let slot = &mut *slot;
+    if cameras.is_empty() {
         return;
     }
-    let (Some(luts), Some(mut images)) = (luts, images) else {
+    let (Some(mut luts), Some(mut images)) = (luts, images) else {
         return;
     };
-    let started = bevy::platform::time::Instant::now();
-    // The blend kept inside is no change of the look.
-    let made = look
-        .bypass_change_detection()
-        .slot_image(images.get(&luts.tony_mc_mapface));
-    match made {
-        Ok(Some(image)) => {
-            if let Err(e) = images.insert(luts.blender_filmic.id(), image) {
-                error!("the colour table's slot: {e}");
-            }
-            info!(
-                "colour look: {} ({:.1} ms)",
-                look.describe(),
-                started.elapsed().as_secs_f64() * 1e3
-            );
-        }
-        Ok(None) => {}
-        Err(e) => {
-            error!("colour table: {e}");
-            look.clear_table();
-        }
+    let new = !matches!(look.source, Source::None)
+        && !slot
+            .blend
+            .as_ref()
+            .is_some_and(|(s, _)| s.same(&look.source));
+    if slot.broken && !new {
+        return;
     }
+    if new {
+        let started = bevy::platform::time::Instant::now();
+        let blend = blend_of(&look.source, images.get(&luts.tony_mc_mapface));
+        slot.work = None;
+        slot.shown = None;
+        slot.fresh = false;
+        slot.broken = blend.is_err();
+        match blend {
+            Ok(b) => slot.blend = Some((look.source.clone(), Arc::new(b))),
+            Err(e) => {
+                error!("colour table: {e}. The picture stays plain");
+                // Asked for once, not every frame.
+                slot.blend = Some((look.source.clone(), Arc::new(Blend::empty())));
+                return;
+            }
+        }
+        info!(
+            "colour look: {}, table made in {:.1} ms",
+            look.describe(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
+    }
+    // At 0 a view without HDR reads the table until it has rested.
+    if look.strength() <= 0.0 && !slot.in_use {
+        return;
+    }
+    let Some((source, blend)) = &slot.blend else {
+        return;
+    };
+    let night = view
+        .as_ref()
+        .and_then(|v| v.sky.as_ref())
+        .map_or(0.0, |s| s.sky.light.darkness);
+    let want = look.weights(night);
+    if slot.work.is_none() {
+        if slot.shown == Some(want) {
+            slot.fresh = true;
+            return;
+        }
+        slot.work = Some((want, Vec::with_capacity(table::TEXELS * 8)));
+    }
+    let Some((weights, mut data)) = slot.work.take() else {
+        return;
+    };
+    let layer = table::SIZE * table::SIZE * 8;
+    let first = data.len() / layer;
+    let last = if new {
+        table::SIZE
+    } else {
+        table::SIZE.min(first + table::SIZE.div_ceil(FRAMES))
+    };
+    for l in first..last {
+        blend.put_layer(l, weights, &mut data);
+    }
+    if last < table::SIZE {
+        slot.work = Some((weights, data));
+        return;
+    }
+    // A file's own values at full strength, to the bit.
+    let image = match source {
+        Source::File(_, t) if weights == Weights::even(1.0) => t.image(),
+        _ => table::texture(data),
+    };
+    slot.shown = Some(weights);
+    slot.fresh = true;
+    // A texture of its own: Bevy's table goes, and where the page shares it
+    // with another one (`ocw-web`'s memory) that one stays as it is.
+    if images.get(&luts.blender_filmic).is_some_and(table::is_ours) {
+        if let Err(e) = images.insert(luts.blender_filmic.id(), image) {
+            error!("the colour table's slot: {e}");
+        }
+    } else {
+        luts.blender_filmic = images.add(image);
+    }
+}
+
+fn blend_of(source: &Source, tony: Option<&Image>) -> Result<Blend, String> {
+    let tony = tony.ok_or("today's tonemapper table is missing")?;
+    let today = Table::of_tony(tony)?;
+    Ok(match source {
+        Source::File(_, t) => Blend::new(&today, t),
+        _ => Blend::new(&today, &vivid::table(tony)?),
+    })
 }
 
 /// Reads a table's bytes and shows it; a wrong file changes nothing.
@@ -306,7 +504,7 @@ fn take_fetched(world: &mut World) {
 fn view_note(world: &mut World) -> String {
     let mut q = world.query_filtered::<Has<Hdr>, With<FollowCamera>>();
     if q.iter(world).any(|hdr| !hdr) {
-        " (this view is not HDR: the tonemapper runs in the mesh shaders, all their pipelines are built again; the sky, clouds, rain and spray stay as they are, and of look.grade only exposure and post_saturation act)".into()
+        " (this view is not HDR: the tonemapper runs in the mesh shaders, all their pipelines are built again; the clouds, rain and spray stay as they are, and of look.grade only exposure and post_saturation act)".into()
     } else {
         String::new()
     }
@@ -425,6 +623,20 @@ fn grade_words(g: &ColorGrading) -> String {
 
 fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("look.vivid")
+            .about("Vivid color mode: how strong the game's colours are in % (0: the colours before, 100: the whole look; setting display.vivid_color_mode); without an argument: what runs")
+            .arg(Arg::new("percent")),
+        |world, m| {
+            if let Some(p) = m.get_one::<String>("percent") {
+                let s = percent(p)?;
+                world.resource_mut::<TableInbox>().asked = None;
+                world.resource_mut::<ColourLook>().set_vivid(s);
+            }
+            Ok(world.resource::<ColourLook>().describe())
+        },
+    ))
+    .console_command(ConsoleCommand::new(
         Permission::Dev,
         Command::new("look.tonemapper")
             .about("The plain tonemapper of the ride and flight views (comparisons): tony (TonyMcMapface, the default), agx or neutral (Khronos PBR Neutral); a table goes; without an argument: what runs")
@@ -444,7 +656,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::Dev,
         Command::new("look.table")
-            .about("A graded tonemapper table for the ride and flight views: a KTX2 file of `scripts/colour_fit.py bake` (in the browser its address), with the strength in % (default 100); off: the plain tonemapper again; without an argument: what runs")
+            .about("A graded tonemapper table for the ride and flight views: a KTX2 file of `scripts/colour_fit.py bake` (in the browser its address), with the strength in % (default 100); off: the plain tonemapper (look.vivid brings the game's colours back); without an argument: what runs")
             .arg(Arg::new("file"))
             .arg(Arg::new("strength").help("0 – 100 %; 0 is the plain tonemapper")),
         |world, m| {
@@ -479,13 +691,13 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::Dev,
         Command::new("look.strength")
-            .about("The strength of the look.table table in % (0: the plain tonemapper, 100: the whole table); without an argument: what runs")
+            .about("The strength of the running table in % (0: the plain tonemapper, 100: the whole table); without an argument: what runs")
             .arg(Arg::new("percent")),
         |world, m| {
             if let Some(p) = m.get_one::<String>("percent") {
                 let s = percent(p)?;
                 if !world.resource_mut::<ColourLook>().set_strength(s) {
-                    return Err("no table (look.table FILE)".into());
+                    return Err("no table (look.table FILE, look.vivid)".into());
                 }
             }
             Ok(world.resource::<ColourLook>().describe())
