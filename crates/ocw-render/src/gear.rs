@@ -18,7 +18,7 @@
 
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::math::Affine3A;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
@@ -936,7 +936,12 @@ pub fn gear_mesh(p: &Primitive, rest: Affine3A, region: u32) -> Mesh {
     if p.colors.len() == p.positions.len() {
         m.insert_attribute(Mesh::ATTRIBUTE_COLOR, p.colors.clone());
     }
-    m.insert_indices(Indices::U32(p.indices.clone()));
+    // 16-bit where they fit: in the browser all meshes share one index
+    // buffer that only grows (WebGL 2), and phones count it.
+    m.insert_indices(crate::package::indices(
+        p.indices.clone(),
+        p.positions.len(),
+    ));
     m
 }
 

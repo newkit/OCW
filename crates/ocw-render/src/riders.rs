@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::VisibilityRange;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use ocw_assets::anim::{self, AnimInput, Animator, Riding};
 use ocw_assets::model::Model;
@@ -1345,7 +1345,10 @@ fn plain_mesh(p: &ocw_assets::model::Primitive) -> Mesh {
     );
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, p.positions.clone());
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, p.normals.clone());
-    m.insert_indices(Indices::U32(p.indices.clone()));
+    m.insert_indices(crate::package::indices(
+        p.indices.clone(),
+        p.positions.len(),
+    ));
     m
 }
 
@@ -3623,7 +3626,10 @@ pub(crate) mod tests {
             .iter()
             .map(|(_, m)| {
                 m.count_vertices() * m.get_vertex_size() as usize
-                    + m.indices().map_or(0, |i| i.len() * 4)
+                    + m.indices().map_or(0, |i| match i {
+                        bevy::mesh::Indices::U16(i) => i.len() * 2,
+                        bevy::mesh::Indices::U32(i) => i.len() * 4,
+                    })
             })
             .sum();
         Held {
@@ -4098,6 +4104,36 @@ pub(crate) mod tests {
             replaced.iter().filter(|(r, ..)| in_range(r)).count(),
             replaced.iter().filter(|(_, off, _)| !off).count(),
         )
+    }
+
+    /// Riders' and bikes' meshes hold 16-bit indices: in a WebGL 2 browser
+    /// all meshes' 32-bit indices share one buffer that grows by half and
+    /// never shrinks, and the bikes' close level pushed it a step further
+    /// (`make test-web-riders-memory`: 4 MB of GPU memory kept after 40
+    /// riders had left).
+    #[test]
+    fn riders_and_bikes_hold_small_indices() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut seen = 0;
+        let mut check = |m: &Model, rider: bool| {
+            for i in 0..m.nodes.len() {
+                for part in node_parts(m, i, rider, &mut meshes) {
+                    let mesh = meshes.get(&part.mesh).unwrap();
+                    assert!(
+                        matches!(mesh.indices(), Some(bevy::mesh::Indices::U16(_))),
+                        "{}",
+                        m.nodes[i].name
+                    );
+                    seen += 1;
+                }
+            }
+        };
+        check(ocw_assets::shipped::rider_model(), true);
+        for p in ProfileId::ALL {
+            check(ocw_assets::shipped::bike_model(p), false);
+            check(ocw_assets::shipped::bike_close(p).unwrap(), false);
+        }
+        assert!(seen > 200, "{seen}");
     }
 
     /// The bikes' close level (the realism plan's bikes, BK1): the
