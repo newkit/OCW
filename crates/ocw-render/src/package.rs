@@ -4351,25 +4351,56 @@ mod tests {
             let s = app.world().resource::<TileStreamer>();
             s.loaded.keys().map(|(_, k)| k.x).collect()
         };
+        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        // Here the tiles are built on the pool's threads beside the frames,
+        // not between them as on the browser's one: a thread held up at the
+        // end of the rider's tile let the next one be done before it (this
+        // test failed in 14 of 200 runs). So the builds go on only between
+        // the frames here too: this first place in the row holds them back
+        // in the first frame.
+        let turns = app.world().resource::<TileStreamer>().turns.clone();
+        let hold = turns.work();
         app.update();
         assert!(loaded(&app).is_empty(), "built within the first frame");
-        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
         assert!(ground_missing(&app));
-        let mut before = 0;
-        for _ in 0..2000 {
+        assert_eq!(turns.waiting(), 4, "the three builds wait for a slice");
+        let built = |app: &App| -> Vec<i32> {
+            let s = app.world().resource::<TileStreamer>();
+            let done = s.building.iter().filter(|(_, t)| t.is_finished());
+            done.map(|((_, k), _)| k.x).collect()
+        };
+        let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let start = std::time::Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(120), "{what}");
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        };
+        // Short slices until the first tile in the row is done: the
+        // rider's own.
+        turns.grant(Duration::ZERO);
+        drop(hold);
+        wait("a tile built", &mut || {
+            if turns.waiting() == 3 {
+                turns.grant(Duration::from_micros(20));
+            }
+            turns.waiting() < 3
+        });
+        wait("the rider's own tile is built first", &mut || {
+            built(&app).contains(&1)
+        });
+        // All three are there before the next frame: one comes a frame, the
+        // rider's own first.
+        turns.grant(Duration::from_secs(600));
+        wait("all tiles built", &mut || built(&app).len() == 3);
+        for n in 1..=3 {
             app.update();
             let now = loaded(&app);
-            assert!(now.len() <= before + 1, "{before} tiles, then {now:?}");
-            if now.len() == 1 {
-                assert_eq!(now, [1], "the rider's own tile first");
-            }
-            before = now.len();
-            if before == 3 && !ground_missing(&app) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(now.len(), n, "one tile a frame: {now:?}");
+            assert!(now.contains(&1), "the rider's own tile first: {now:?}");
+            assert!(ground_missing(&app), "until all are there");
         }
-        assert_eq!(before, 3);
+        app.update();
         assert!(!ground_missing(&app));
     }
 

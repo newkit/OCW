@@ -9,6 +9,8 @@
 //! ([`StreamedFit`], flushed every minute) and a ride under both limits of
 //! [`KeepRule`] is not kept (spec 3.2.4a).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use ocw_devices::{SensorInfo, SensorSource};
 use ocw_fit::{Activity, DeviceInfo, Marker, MarkerKind, Record, SourceType};
 use serde::{Deserialize, Serialize};
@@ -61,9 +63,24 @@ pub struct RideMeta {
     pub folder: Option<String>,
 }
 
+/// Which recording of this run of the app it is: its start time cannot say
+/// it, two rides may begin in the same second of the clock (it can be set
+/// back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordingId(u64);
+
+impl RecordingId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone)]
 pub struct RideRecorder {
     route_name: String,
+    /// From the first record on (a clone is the same recording).
+    id: Option<RecordingId>,
     start_unix_s: Option<i64>,
     start_game_s: f64,
     /// Game time and raw distance of the last record.
@@ -91,6 +108,7 @@ impl RideRecorder {
     pub fn new(route_name: impl Into<String>) -> Self {
         Self {
             route_name: route_name.into(),
+            id: None,
             start_unix_s: None,
             start_game_s: 0.0,
             last: None,
@@ -179,6 +197,11 @@ impl RideRecorder {
         &self.route_name
     }
 
+    /// Which recording this is, from its first record to its end.
+    pub fn id(&self) -> Option<RecordingId> {
+        self.id
+    }
+
     /// The ride's start (UTC Unix s), from its first record on.
     pub fn start_unix_s(&self) -> Option<i64> {
         self.start_unix_s
@@ -217,6 +240,7 @@ impl RideRecorder {
                 self.distance_m += delta;
             }
         } else {
+            self.id = Some(RecordingId::next());
             self.start_unix_s = Some(wall_unix_s);
             self.start_game_s = s.game_s;
         }
@@ -267,6 +291,7 @@ impl RideRecorder {
         let laps = std::mem::take(&mut self.laps);
         let markers = std::mem::take(&mut self.markers);
         let sensors = std::mem::take(&mut self.sensors);
+        self.id = None;
         let start_unix_s = self.start_unix_s.take()?;
         self.last = None;
         self.after_pause = false;

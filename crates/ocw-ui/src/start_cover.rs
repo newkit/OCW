@@ -295,6 +295,22 @@ impl Plugin for StartCoverPlugin {
                 .in_set(StartCoverSet)
                 .after(ocw_render::workshop::WorkshopDrawSet),
         );
+        app.add_systems(Update, hold_key_help.after(StartCoverSet));
+    }
+}
+
+/// The short key line's seconds begin when the ride comes in sight, not
+/// under the cover or behind the workshop (spec 3.2 *The key help*): on a
+/// slow start it was gone before anybody could read it.
+fn hold_key_help(
+    cover: Option<Res<StartCover>>,
+    view: Option<Res<ocw_render::workshop::WorkshopView>>,
+    help: Option<ResMut<ocw_render::hud::KeyHelp>>,
+) {
+    let Some(mut help) = help else { return };
+    let held = cover.is_some_and(|c| c.covered()) || view.is_some_and(|v| v.open);
+    if help.held != held {
+        help.held = held;
     }
 }
 
@@ -401,6 +417,53 @@ fn step_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slow start through the app's systems: the short key line waits
+    /// under the cover (its 8 s were over before anybody saw the ride) and
+    /// behind the workshop, and its seconds run once the ride is in sight.
+    #[test]
+    fn the_short_key_line_waits_for_the_ride_in_sight() {
+        use ocw_render::hud::{HelpLine, KeyHelp};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StartCoverPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .init_resource::<KeyHelp>()
+            .init_resource::<ocw_render::workshop::WorkshopView>()
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            .add_systems(Last, |time: Res<Time>, mut help: ResMut<KeyHelp>| {
+                let t = time.elapsed_secs_f64();
+                help.update(t, true, t);
+            });
+        let run = |app: &mut App, frames: u32| {
+            for _ in 0..frames {
+                app.update();
+            }
+            app.world().resource::<KeyHelp>().shown
+        };
+        assert_eq!(run(&mut app, 300), HelpLine::Short, "30 s under the cover");
+        assert!(app.world().resource::<StartCover>().covered());
+        // The world is there, the frames settle: the ride shows.
+        app.world_mut().resource_mut::<RideReady>().0 = true;
+        while app.world().resource::<StartCover>().covered() {
+            app.update();
+        }
+        // The workshop opens over the ride: the seconds wait again.
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = true;
+        assert_eq!(run(&mut app, 300), HelpLine::Short, "30 s in the workshop");
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = false;
+        run(&mut app, 1);
+        while app.world().resource::<StartCover>().covered() {
+            app.update();
+        }
+        assert_eq!(run(&mut app, 70), HelpLine::Short, "7 s in sight");
+        assert_eq!(run(&mut app, 20), HelpLine::None, "gone after 8 s");
+    }
 
     /// Steady frames open the gate after [`SETTLE_FRAMES`], stutter holds
     /// it, and [`MAX_WAIT_S`] opens it anyway.

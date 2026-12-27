@@ -23,6 +23,7 @@ use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::menu::model::{Action, EndTo};
 use ocw_client::menu::room::{FinishWatch, Keeping, LoadStrip, ride_numbers, saved_note};
+use ocw_client::recording::RecordingId;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_ui::join::JoinUi;
 use ocw_ui::menu::MenuState;
@@ -211,16 +212,16 @@ fn keeping(world: &mut World) {
     }
 }
 
-/// The last try to end the ride whose recording began then could not save
-/// it: the next one ends that ride – no other – all the same.
+/// The last try to end the ride of this recording could not save it: the
+/// next one ends that ride – no other – all the same.
 #[derive(Resource, PartialEq)]
-struct NotSaved(Option<i64>);
+struct NotSaved(Option<RecordingId>);
 
-/// The recording's start: which ride [`NotSaved`] is about.
-fn recording_start(world: &World) -> Option<i64> {
+/// Which ride [`NotSaved`] is about.
+fn recording_id(world: &World) -> Option<RecordingId> {
     world
         .get_resource::<Recording>()
-        .and_then(|r| r.recorder.start_unix_s())
+        .and_then(|r| r.recorder.id())
 }
 
 /// `ride.end` (see the module docs).
@@ -275,7 +276,7 @@ fn save(world: &mut World) -> Result<String, String> {
         (r.recorder.distance_m(), r.recorder.duration_s())
     });
     let units = ocw_ui::settings::units(world);
-    let this = NotSaved(recording_start(world));
+    let this = NotSaved(recording_id(world));
     // (Also where nothing is recorded: a Strava recording has its own file.)
     crate::strava::recording::stop(world);
     match super::try_save_ride(world) {
@@ -328,7 +329,7 @@ pub(crate) fn go_to_room(world: &mut World) {
         return;
     }
     if how.why.is_some() {
-        let this = NotSaved(recording_start(world));
+        let this = NotSaved(recording_id(world));
         world.insert_resource(this);
     }
     let said = match leave_ride(world) {

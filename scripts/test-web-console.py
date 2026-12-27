@@ -214,7 +214,7 @@ def row_case(browser, root, base, check, lines, shots):
                 # The page's Devices button in the row's next slot.
                 dev, con, k = pg.evaluate(DEVICES_BUTTON), before[2], boxes["ui_scale"]
                 check(f"{case}: the Devices button shows in the row, an icon with a name",
-                      dev and dev["icon"] and not dev["text"] and dev["label"] == "Devices" and dev["hit"]
+                      dev and dev["icon"] and not dev["text"] and dev["label"] == "Devices: connect a trainer" and dev["hit"]
                       and dev["expanded"] == "false", dev)
                 if dev:
                     d = dev["at"]

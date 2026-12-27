@@ -201,10 +201,11 @@ def main():
             def pages(size):
                 pg = open_page(size, HEADSET)
                 b = start(pg, root + "xr/")
-                # The WebGL 2 box is ticked by itself on phones.
-                low = "&gpu=webgl2&quality=low"
-                gl = SIZES[size][1]
-                plain = ["?" + q + (low if gl else "") for q in rides]
+                # The graphics box: "WebGL 2 with low graphics", on phones
+                # "Full version" (the light one runs by itself).
+                phone = SIZES[size][1]
+                low = "&light=off" if phone else "&gpu=webgl2&quality=low"
+                plain = ["?" + q for q in rides]
                 check(f"{size}: the VR box is under Open console, off at first, finger-sized, inside the window",
                       b["shown"] and b["under"] and b["wide"] and not b["ticked"] and not b["disabled"]
                       and b["h"] >= 44 and b["text"].startswith("VR (") and not b["note"] and not any(b["hints"]), b)
@@ -214,8 +215,8 @@ def main():
                 b = pg.evaluate(BOX)
                 check(f"{size}: ticked, every ride link opens the VR page with xr=1",
                       b["links"] == ["xr/?" + q + "&xr=1" for q in rides], b["links"])
-                check(f"{size}: … the WebGL 2 box rests and the note says why",
-                      b["webgl2"] == [gl, True] and "always draws with WebGL 2" in b["note"] and b["wide"], b)
+                check(f"{size}: … the graphics box rests and the note says why",
+                      b["webgl2"] == [False, True] and ("the Full version box above" if phone else "the WebGL 2 box above") in b["note"] and "always draws with WebGL 2" in b["note"] and b["wide"], b)
                 on_map = ["world=" in q or "together=" in q for q in rides]
                 check(f"{size}: … the note and the rides on a real map say: start small in a headset",
                       b["note"].startswith("In a headset, start with a test route or a small map") and b["hints"] == on_map
@@ -225,10 +226,9 @@ def main():
                 pg.screenshot(path=f"{base}-{size}-ticked-rides.png")
                 shots.append(f"{base}-{size}-ticked-rides.png")
                 pg.click("#ocw-start-vr")
-                if not gl:
-                    pg.click("#ocw-start-webgl2")
+                pg.click("#ocw-start-webgl2")
                 b = pg.evaluate(BOX)
-                check(f"{size}: unticked again, the WebGL 2 box counts again",
+                check(f"{size}: unticked again, the graphics box counts again",
                       b["webgl2"] == [True, False] and b["links"] == ["?" + q + low for q in rides] and not b["note"]
                       and not any(b["hints"]), b)
                 pg.click("#ocw-start-vr")
@@ -245,7 +245,7 @@ def main():
                 b = start(pg, root + "none/")
                 check(f"{size}: a site without a VR version: disabled, says why, today's links",
                       b["disabled"] and not b["ticked"] and b["note"] == "Not available: this site has no VR version."
-                      and b["links"] == [x + "&log=1" for x in plain] and b["webgl2"] == [gl, False] and b["wide"], b)
+                      and b["links"] == [x + "&log=1" for x in plain] and b["webgl2"] == [False, False] and b["wide"], b)
                 # The VR page itself.
                 b = start(pg, root + "xr/xr/")
                 back = pg.evaluate("(() => { const p = document.getElementById('ocw-start-vr-site');"
