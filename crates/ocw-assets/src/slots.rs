@@ -72,13 +72,16 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 132] = [
+pub const ALL: [Slot; 133] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
     slot("rim", Tint::Fixed, 0x202124, 0.3, 0.35),
     slot("metal", Tint::Fixed, 0xA8ABB0, 0.9, 0.3),
     slot("component", Tint::Fixed, 0x16161A, 0.2, 0.5),
+    // Grey anodised aluminium between the bright `metal` and the black
+    // `component`: a derailleur's link and cage.
+    slot("alloy", Tint::Fixed, 0x6E7278, 0.85, 0.34),
     slot("bar_tape", Tint::Fixed, 0x111113, 0.0, 0.8),
     slot("decal", Tint::Fixed, 0xF2F2EE, 0.0, 0.4),
     slot("bottle", Tint::Fixed, 0xE8E8E2, 0.0, 0.45),

@@ -146,6 +146,30 @@ pub fn is_far_level(name: &str) -> bool {
     matches!(name, "lod1" | "lod2" | "billboard")
 }
 
+/// The prefix of a close level's nodes (the bikes, spec 14 Phase 15, 15B
+/// *Three levels*): `close_<node>` is a child of the rig node `<node>`
+/// and holds the meshes shown instead of that node's own (the group
+/// level's) when the bike is close to the camera. A rig node without such
+/// a child shows its own meshes at the close level too.
+pub const CLOSE_PREFIX: &str = "close_";
+
+/// Whether a node of this name holds a close level of detail
+/// ([`CLOSE_PREFIX`]).
+pub fn is_close_level(name: &str) -> bool {
+    name.starts_with(CLOSE_PREFIX)
+}
+
+/// The close level's node of the rig node `node`.
+pub fn close_name(node: &str) -> String {
+    format!("{CLOSE_PREFIX}{node}")
+}
+
+/// The rig node a node's meshes belong to: `node` itself, or the rig node
+/// of a close level's node (materials and the shader's kinds go by it).
+pub fn rig_name(node: &str) -> &str {
+    node.strip_prefix(CLOSE_PREFIX).unwrap_or(node)
+}
+
 /// The `extras.ocw` key that marks a model held in the hand (`true`): it
 /// has no ground, its origin is where the hand holds it, so the validator
 /// does not check its height against its origin (spec 15B, Phase 15 Q10
@@ -295,6 +319,158 @@ impl Model {
                 None => return false,
             }
         }
+    }
+
+    /// Whether the model has a close level ([`CLOSE_PREFIX`]).
+    pub fn has_close_level(&self) -> bool {
+        self.nodes.iter().any(|n| is_close_level(&n.name))
+    }
+
+    /// The triangles of the close level: its own nodes' and those of the
+    /// rig nodes without one (they show their group meshes close by too);
+    /// 0 for a model without a close level.
+    pub fn close_triangles(&self) -> usize {
+        if !self.has_close_level() {
+            return 0;
+        }
+        let replaced = |i: usize| {
+            let close = close_name(&self.nodes[i].name);
+            self.nodes
+                .iter()
+                .any(|n| n.parent == Some(i) && n.name == close)
+        };
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.under_named(*i, is_far_level) && !replaced(*i))
+            .map(|(_, n)| n.primitives.iter().map(Primitive::triangles).sum::<usize>())
+            .sum()
+    }
+
+    /// The triangles of the close level's own nodes (what a file with a
+    /// close level holds beyond its group and far levels).
+    pub fn close_only_triangles(&self) -> usize {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.under_named(*i, is_close_level))
+            .map(|(_, n)| n.primitives.iter().map(Primitive::triangles).sum::<usize>())
+            .sum()
+    }
+
+    /// The model without its close level (what every reader that knows no
+    /// levels draws: the group level and the far one) and the close level
+    /// alone – its nodes under empty copies of the nodes above them, the
+    /// same names and places –, `None` without one.
+    pub fn split_close(&self) -> (Model, Option<Model>) {
+        if !self.has_close_level() {
+            return (self.clone(), None);
+        }
+        let keep = |close: bool| {
+            let mut out = Model {
+                // The group and far levels keep the file's materials and
+                // their indices; the close level only its own.
+                materials: if close {
+                    Vec::new()
+                } else {
+                    self.materials.clone()
+                },
+                nodes: Vec::new(),
+                copyright: self.copyright.clone(),
+                generator: self.generator.clone(),
+                extras: self.extras.clone(),
+            };
+            let mut map = vec![usize::MAX; self.nodes.len()];
+            for (i, n) in self.nodes.iter().enumerate() {
+                let is_close = is_close_level(&n.name);
+                // The close model: the close nodes and what is above them.
+                let wanted = if close {
+                    is_close
+                        || self
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .any(|(k, c)| is_close_level(&c.name) && self.is_below(k, i))
+                } else {
+                    !is_close
+                };
+                if !wanted {
+                    continue;
+                }
+                let mut node = n.clone();
+                node.parent = n.parent.map(|p| map[p]);
+                if close {
+                    if !is_close {
+                        node.primitives.clear();
+                    }
+                    for p in &mut node.primitives {
+                        p.material = out.material_or_add(self.materials[p.material].clone());
+                    }
+                }
+                map[i] = out.add(node);
+            }
+            out
+        };
+        (keep(false), Some(keep(true)))
+    }
+
+    /// Hangs the close level `close` (a model of rig nodes with
+    /// `close_<node>` children, [`Model::split_close`]'s second) under
+    /// this model's rig nodes of the same names.
+    pub fn merge_close(&mut self, close: &Model) {
+        for n in &close.nodes {
+            if !is_close_level(&n.name) {
+                continue;
+            }
+            let parent = n
+                .parent
+                .and_then(|p| self.node(&close.nodes[p].name))
+                .unwrap_or_else(|| panic!("{}: no rig node to hang it on", n.name));
+            let mut node = n.clone();
+            node.parent = Some(parent);
+            for p in &mut node.primitives {
+                p.material = self.material_or_add(close.materials[p.material].clone());
+            }
+            self.add(node);
+        }
+        self.depth_first();
+    }
+
+    /// Puts the nodes in the order a file holds them: depth first, a
+    /// node's children in the order they had (a model read back from its
+    /// file has this order).
+    pub fn depth_first(&mut self) {
+        let n = self.nodes.len();
+        let mut children = vec![Vec::new(); n];
+        let mut stack = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            match node.parent {
+                Some(p) => children[p].push(i),
+                None => stack.push(i),
+            }
+        }
+        stack.reverse();
+        let mut order = Vec::with_capacity(n);
+        while let Some(i) = stack.pop() {
+            order.push(i);
+            stack.extend(children[i].iter().rev());
+        }
+        let mut place = vec![0; n];
+        for (new, old) in order.iter().enumerate() {
+            place[*old] = new;
+        }
+        let mut old: Vec<Option<Node>> = std::mem::take(&mut self.nodes)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.nodes = order
+            .iter()
+            .map(|i| {
+                let mut node = old[*i].take().expect("each node once");
+                node.parent = node.parent.map(|p| place[p]);
+                node
+            })
+            .collect();
     }
 
     /// Triangles of the nodes below `root` (all nodes for `None`).

@@ -863,8 +863,46 @@ pub fn check_model(e: &Entry, m: &Model, bytes: usize) -> Vec<Finding> {
             }
         }
     }
-    // Levels of detail and budgets.
-    let tris = m.triangles();
+    // Levels of detail and budgets: a file's group and far levels have
+    // the kind's budget, a bike's close level (`close_<node>` meshes under
+    // the rig nodes) its own.
+    let tris = m.triangles() - m.close_only_triangles();
+    match kinds::close_budget_of(kind, &e.file) {
+        Some(budget) => {
+            let close = m.close_triangles();
+            if close > budget {
+                out.error(
+                    "budget.close",
+                    Target::File,
+                    format!("the close level has {close} triangles (budget {budget})"),
+                );
+            }
+        }
+        None if m.has_close_level() => out.error(
+            "lod.close",
+            Target::File,
+            format!("a {} has no close level (`close_…` nodes)", kind.name()),
+        ),
+        None => {}
+    }
+    // A close node hangs under the rig node it is named after.
+    for n in &m.nodes {
+        if !crate::model::is_close_level(&n.name) {
+            continue;
+        }
+        let under = n.parent.map(|p| m.nodes[p].name.as_str());
+        if under != Some(crate::model::rig_name(&n.name)) {
+            out.error(
+                "lod.close",
+                Target::Node(n.name.clone()),
+                format!(
+                    "`{}` belongs under the node `{}`",
+                    n.name,
+                    crate::model::rig_name(&n.name)
+                ),
+            );
+        }
+    }
     let (near, far) = kind.budget();
     // A face shape's file (4N Q35 (b): the face with its lips, blink lids,
     // lines and jaw) has its own budget; a rider wears one.

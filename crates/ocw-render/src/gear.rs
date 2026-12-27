@@ -99,7 +99,7 @@ pub fn kind_of(slot: &str, node: &str) -> GearKind {
         "flake" => GearKind::Flake,
         s if s.starts_with("livery_") => GearKind::Paint,
         "carbon" | "rim" => GearKind::Carbon,
-        "metal" | "anodised_green" | "spoke_black" | "chrome" => GearKind::Metal,
+        "metal" | "alloy" | "anodised_green" | "spoke_black" | "chrome" => GearKind::Metal,
         "component" if node == ocw_assets::pose::bike_nodes::SADDLE => GearKind::Leather,
         "component" => GearKind::Metal,
         "tyre" | "tyre_wall" | "tyre_colour" => GearKind::Tyre,
@@ -525,7 +525,7 @@ pub fn surface(
             }
         }
         GearKind::Metal => {
-            let anodised = slot == "component";
+            let anodised = matches!(slot, "component" | "alloy");
             (strength, size, aniso) = if anodised {
                 (0.6, 0.0008, 0.35)
             } else {

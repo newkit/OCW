@@ -350,6 +350,24 @@ pub fn budget_of(kind: Kind, file: &str) -> (usize, Option<usize>) {
     }
 }
 
+/// The close level's triangle budget of a bike (the realism plan's bikes,
+/// BK1; spec 14 Phase 15, *Realistic bikes*): what the nearest bikes
+/// show – its `close_<node>` meshes and the group meshes of the nodes
+/// without one.
+pub const MAX_TRIANGLES_BIKE_CLOSE: usize = 32_000;
+/// … and the "newk it" bike's, with its livery's letters and logos.
+pub const MAX_TRIANGLES_BIKE_CLOSE_LIVERY: usize = 38_000;
+
+/// The close level's triangle budget of the file `file` of `kind`
+/// (`None`: the kind has no close level).
+pub fn close_budget_of(kind: Kind, file: &str) -> Option<usize> {
+    match kind {
+        Kind::Bike if file == crate::livery::FILE => Some(MAX_TRIANGLES_BIKE_CLOSE_LIVERY),
+        Kind::Bike => Some(MAX_TRIANGLES_BIKE_CLOSE),
+        _ => None,
+    }
+}
+
 /// Checks a file path against the naming rule of 15H:
 /// `<kind dir>/[<slot>/]<function>-<shape>[-<detail>][-<variant>].glb`,
 /// lower-case ASCII letters and digits with hyphens, no colours or

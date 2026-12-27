@@ -1,0 +1,29 @@
+# What the bikes' close level costs the GPU (spec 14 Phase 15, *Realistic
+# bikes*; realism plan, bikes BK1), to a hundredth of a millisecond: one run
+# switches in turn between every bike at its close level (`riders.bike_level
+# close`), the game's rule (`auto`: the nearest few, the quality level's cap)
+# and no close level (`group`), 4 s each; `scripts/perf_ab.py --set bikes
+# RUN-FOLDER` compares neighbouring stretches ("auto - group" is what the
+# game pays, "all-close - auto" what the cap saves; the field stands in a
+# start pen, so every round draws the same):
+#
+#   mapfile -t at < <(scripts/perf_ab.py --set bikes --at)
+#   scripts/test-perf.py --scenes scripts/bikes-ab.toml --app BUILD --runs 1 --seconds 122 \
+#     --size 2560x1440 --uncapped --beside-work --no-pictures "${at[@]}"
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "time pause", "weather clear", "traffic air off",
+        "traffic road off"]
+
+[[scene]]
+name = "ab-bikes-bunch"
+description = "A field of 40 riders held in the start pen of a race on the Loop test route, seen from behind as the rider sees it"
+args = ["--route", "loop", "--bots", "0", "--power", "0", "--at", "3=event race --km 2 --bots 39 --pen 600"]
+
+[[scene]]
+name = "ab-bikes-bunch-close"
+description = "The same field from 6 m in front of it: the nearest bikes large in the picture"
+args = ["--route", "loop", "--bots", "0", "--power", "0", "--at", "3=event race --km 2 --bots 39 --pen 600",
+        "--at", "5=camera.orbit 150 14 6"]
