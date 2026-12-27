@@ -137,7 +137,7 @@ fn cut_out(text: &str) -> WorldPackage {
     }
     let g = pkg.graph.clone().expect("roads");
     let mut index = ocw_worldgen::junctions::junction_index(&g, true);
-    index.places = road_places::places_of(&pkg, Arc::new(index.clone())).0;
+    index.places = road_places::places_of(&pkg, Arc::new(index.clone())).0.into();
     pkg.junctions =
         ocw_worldgen::junctions::junction_data_with(&pkg, Arc::new(index)).map(Arc::new);
     pkg
