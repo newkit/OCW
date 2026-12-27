@@ -36,6 +36,10 @@ use crate::package::{PackageWorld, StreamRadius, TileId, TileStreamer};
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct LodBlend {
     pub reach: Reach,
+    /// How far the level-0 tiles cover the ground around the eye (m), while
+    /// a far square there lacks its finer level (else 0;
+    /// `far_view::level0_cover`).
+    pub ground_m: f64,
     /// `far.blend off`: the hard switches of before (comparisons): no
     /// geomorph, no cross-fade, square boundaries.
     pub off: bool,
@@ -51,6 +55,7 @@ impl Default for LodBlend {
     fn default() -> Self {
         Self {
             reach: Reach::new(None, LEVEL0_M),
+            ground_m: 0.0,
             off: false,
             l1_override_m: None,
             clear_air: false,
@@ -98,7 +103,11 @@ impl LodBlend {
             FarKind::L2 => r.l1_m,
             FarKind::L3 => r.l2_m,
         };
-        let inner = band(on && v.inner, finer);
+        let inner = if v.ground {
+            band(on, self.ground_m)
+        } else {
+            band(on && v.inner, finer)
+        };
         let own = match v.kind {
             FarKind::L1 => r.l1_m,
             FarKind::L2 => r.l2_m,
@@ -147,9 +156,13 @@ pub struct FarVariant {
     pub kind: FarKind,
     pub inner: bool,
     pub outer: bool,
+    /// The finer far level is missing, the level-0 tiles are there: the
+    /// square leaves the ground they cover around the eye to them
+    /// ([`LodBlend::ground_m`]).
+    pub ground: bool,
 }
 
-/// The far material's variants (at most 16), their uniforms kept with
+/// The far material's variants (at most 20), their uniforms kept with
 /// [`LodBlend`].
 #[derive(Resource, Default)]
 pub struct FarVariants {
@@ -445,7 +458,12 @@ mod tests {
             b.terrain_lod(true),
             Vec4::new(1_700.0, 2_000.0, 1_700.0, 2_000.0)
         );
-        let v = |kind, inner, outer| FarVariant { kind, inner, outer };
+        let v = |kind, inner, outer| FarVariant {
+            kind,
+            inner,
+            outer,
+            ground: false,
+        };
         let (lod, out) = b.far_lod(v(FarKind::L1, true, true));
         assert_eq!(lod, Vec4::new(25_500.0, 30_000.0, 1_700.0, 2_000.0));
         assert_eq!(out, Vec2::new(25_500.0, 30_000.0));
@@ -456,6 +474,17 @@ mod tests {
         assert_eq!(lod, Vec4::new(-1.0, -1.0, 102_000.0, 120_000.0));
         let (lod, _) = b.far_lod(v(FarKind::Package, true, false));
         assert_eq!(lod, Vec4::new(-1.0, -1.0, 1_700.0, 2_000.0));
+        // The finer level is missing over ground the level-0 tiles cover.
+        let covered = LodBlend {
+            ground_m: 1_000.0,
+            ..b
+        };
+        let bare = FarVariant {
+            ground: true,
+            ..v(FarKind::L2, false, false)
+        };
+        let (lod, _) = covered.far_lod(bare);
+        assert_eq!(lod, Vec4::new(102_000.0, 120_000.0, 850.0, 1_000.0));
         // Within 120 km: no L3, L2 does not morph.
         let near = LodBlend {
             reach: Reach::new(Some(60_000.0), 2_000.0),

@@ -1232,6 +1232,7 @@ pub(crate) fn hide_far_under_near(
                     kind: crate::lod_blend::FarKind::Package,
                     inner: loaded,
                     outer: false,
+                    ground: false,
                 },
                 &blend,
             );
