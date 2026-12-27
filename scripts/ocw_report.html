@@ -99,6 +99,7 @@ footer{padding-top:16px}
    <thead><tr><th>Measurement</th><th class="desktop">Desktop</th><th class="server">Server</th></tr></thead>
    <tbody id="metrics"></tbody>
   </table>
+  <p class="sub" id="previous" hidden>* Latest process sample from the preceding second</p>
  </section>
 </div>
 <section class="panel" id="logpanel">
@@ -268,12 +269,20 @@ function seek(to){
  $("second").textContent=time(second*1000).slice(0,-4)+" – "+time((second+1)*1000).slice(0,-4);
  const body=$("metrics");body.replaceChildren();
  const names=groupsByName[$("group").value];
+ // The live edge can be only a few milliseconds into a new bucket. A
+ // process reports once a second, independently of frames and ticks.
+ const previous=live&&second===Math.floor(end/1000)?groups.get(second-1):null;
+ $("previous").hidden=true;
  for(const [key,name,unit] of present){
   if(names&&!names.includes(key)&&key!==$("metric").value)continue;
   const tr=body.insertRow();tr.insertCell().textContent=name+" · "+unit;
   for(const role of devices){
-   const v=row[role]?.[key];
-   tr.insertCell().textContent=typeof v==="boolean"?(v?"yes":"no"):num(v,2);
+   const v=row[role]?.[key],cell=tr.insertCell();
+   const prior=previous?.[role]?.[key];
+   if(v==null&&prior!=null&&groupsByName.Processes.includes(key)){
+    cell.textContent=num(prior,2)+" *";
+    $("previous").hidden=false;
+   }else cell.textContent=typeof v==="boolean"?(v?"yes":"no"):num(v,2);
   }
  }
  let lo=0,hi=images.length;
