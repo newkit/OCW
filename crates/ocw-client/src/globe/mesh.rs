@@ -332,23 +332,50 @@ pub fn ribbon(
         }
         pts.push(pts[0]);
         for q in pts.windows(2) {
-            let (pa, pb) = (unit(q[0].0, q[0].1), unit(q[1].0, q[1].1));
-            let side = normalize(cross(pa, pb));
-            if side == [0.0; 3] {
-                continue;
-            }
-            let base = m.positions.len() as u32;
-            for (p, s) in [(pa, w), (pa, -w), (pb, -w), (pb, w)] {
-                let v = normalize(super::geo::add(p, scale(side, s)));
-                m.positions.push(scale(v, r).map(|x| x as f32));
-                m.normals.push(v.map(|x| x as f32));
-                m.uvs.push([0.0, 0.0]);
-            }
-            m.indices
-                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            piece(
+                &mut m,
+                (unit(q[0].0, q[0].1), unit(q[1].0, q[1].1)),
+                w,
+                0.0,
+                r,
+            );
         }
     }
     m
+}
+
+/// A band `2 × half_width_km` wide along an open line of (lat, lon) points
+/// (a chosen route); each piece reaches a little over its ends, so no bend
+/// is open.
+pub fn band(line: &[[f64; 2]], half_width_km: f64, lift_km: f64) -> MeshData {
+    let w = half_width_km / EARTH_RADIUS_KM;
+    let mut m = MeshData::default();
+    for q in line.windows(2) {
+        let ends = (unit(q[0][0], q[0][1]), unit(q[1][0], q[1][1]));
+        piece(&mut m, ends, w, w * 0.6, EARTH_RADIUS_KM + lift_km);
+    }
+    m
+}
+
+/// A quad `2 × w` wide (in Earth radii) between two points of the unit
+/// sphere, `over` longer at each end, at radius `r`.
+fn piece(m: &mut MeshData, (pa, pb): ([f64; 3], [f64; 3]), w: f64, over: f64, r: f64) {
+    use super::geo::add;
+    let side = normalize(cross(pa, pb));
+    if side == [0.0; 3] {
+        return;
+    }
+    let ahead = normalize(cross(side, pa));
+    let (pa, pb) = (add(pa, scale(ahead, -over)), add(pb, scale(ahead, over)));
+    let base = m.positions.len() as u32;
+    for (p, s) in [(pa, w), (pa, -w), (pb, -w), (pb, w)] {
+        let v = normalize(add(p, scale(side, s)));
+        m.positions.push(scale(v, r).map(|x| x as f32));
+        m.normals.push(v.map(|x| x as f32));
+        m.uvs.push([0.0, 0.0]);
+    }
+    m.indices
+        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
 /// A round dot of `radius_km` at (lat, lon) (an update available).
@@ -385,6 +412,30 @@ pub fn dot_at(lat: f64, lon: f64, radius_km: f64, lift_km: f64) -> MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route's band: a quad per piece, on the ground of both its ends, as
+    /// wide as asked; a point given twice makes none.
+    #[test]
+    fn a_route_is_a_band_on_the_ground() {
+        let line = [[28.1, -16.7], [28.2, -16.7], [28.2, -16.7], [28.2, -16.6]];
+        let m = band(&line, 0.05, 0.02);
+        assert_eq!((m.positions.len(), m.indices.len()), (8, 12));
+        let r = |p: &[f32; 3]| {
+            f64::from(p[0])
+                .hypot(f64::from(p[1]))
+                .hypot(f64::from(p[2]))
+        };
+        for p in &m.positions {
+            assert!((r(p) - EARTH_RADIUS_KM - 0.02).abs() < 0.01, "{p:?}");
+        }
+        let d = |a: [f32; 3], b: [f32; 3]| {
+            (0..3)
+                .map(|i| f64::from(a[i] - b[i]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        };
+        assert!((d(m.positions[0], m.positions[1]) - 0.1).abs() < 0.01);
+    }
 
     fn radius(p: [f32; 3]) -> f64 {
         p.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt()

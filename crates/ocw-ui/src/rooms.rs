@@ -210,7 +210,8 @@ pub(crate) fn build(app: &mut App) {
 fn on_pages(world: &World) -> bool {
     matches!(
         world.get_resource::<MenuState>().and_then(|m| m.menu.page()),
-        Some(MenuPage::Sub(p)) if p == Page::Worlds || p.is_place_page()
+        Some(MenuPage::Sub(p))
+            if p.is_place_page() || ocw_client::menu::where_to_ride::is_page(p)
     )
 }
 

@@ -285,6 +285,9 @@ mod tests {
             PlaceInfo,
             OpenRooms,
             OpenRoom(0),
+            PlacesMore,
+            PlaceCard,
+            PlaceRoutes,
         ]
         .into_iter()
         .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
@@ -313,7 +316,7 @@ mod tests {
                 | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
                 | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
                 | RegionDownload(_) | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo
-                | OfflineArea | OpenRooms | OpenRoom(_) => {}
+                | OfflineArea | OpenRooms | OpenRoom(_) | PlacesMore | PlaceCard | PlaceRoutes => {}
             }
         }
         all
@@ -686,6 +689,7 @@ mod tests {
             total: 451_000_000,
             update: None,
             worlds: vec!["black-forest--middle".into()],
+            tiles: Default::default(),
         };
         let downloads = Status {
             regions: vec![

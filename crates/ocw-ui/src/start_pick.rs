@@ -153,10 +153,31 @@ pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
         marks.snapped = snapped;
         marks.built = p.rideable();
     }
-    let text = p.bar_text(crate::settings::units(world));
+    let text = bar_of(world, &p);
     world.resource_mut::<GlobeView>().bar = Some(text);
     world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(p.clone());
     p
+}
+
+/// The globe's line about a picked point.
+pub(crate) fn bar_of(world: &World, p: &StartPick) -> String {
+    let text = p.bar_text(crate::settings::units(world));
+    if crate::room::in_room(world) {
+        in_the_room(&text)
+    } else {
+        text
+    }
+}
+
+/// The bar's line in the start room: the place's card has the button and
+/// names the map, so "Earth: start on X (…) - Ride from here" is
+/// "Start on X (…)".
+fn in_the_room(text: &str) -> String {
+    let text = text.trim_end_matches(" - Ride from here");
+    match text.split_once(": start on ") {
+        Some((_, at)) => format!("Start on {at}"),
+        None => text.to_owned(),
+    }
 }
 
 /// The globe's clicks (start points) become picks (on Where to ride;
@@ -167,7 +188,12 @@ fn take_picks(world: &mut World) {
     }
     let picks = std::mem::take(&mut world.resource_mut::<GlobeView>().picks);
     for (lat, lon) in picks {
-        pick_at(world, lat, lon);
+        if crate::room::in_room(world) {
+            // A point pressed in the start room opens its card.
+            crate::where_to_ride::pressed(world, lat, lon);
+        } else {
+            pick_at(world, lat, lon);
+        }
     }
 }
 
@@ -217,6 +243,10 @@ fn frame_on_open(world: &mut World, mut state: Local<Option<(GlobeCamera, bool)>
     let showing = world
         .get_resource::<GlobeView>()
         .is_some_and(|v| v.shown && v.purpose == GlobePurpose::StartPoint);
+    // On the room's other pages the globe follows the place.
+    if showing && crate::room::in_room(world) && !on_page(world) {
+        return;
+    }
     if !showing || !on_page(world) {
         *state = None;
         return;
@@ -535,6 +565,19 @@ mod tests {
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
         assert!(said.contains("road nearest"), "{said}");
         assert!(app.world().resource::<GlobeMarks>().snapped.is_none());
+    }
+
+    /// The start room's card has the button and names the map.
+    #[test]
+    fn the_globes_line_in_the_room() {
+        assert_eq!(
+            in_the_room("Earth: start on Hauptstrasse (48.8 N, 8.2 E) - Ride from here"),
+            "Start on Hauptstrasse (48.8 N, 8.2 E)"
+        );
+        assert_eq!(
+            in_the_room("Not built yet (1 N, 2 E)"),
+            "Not built yet (1 N, 2 E)"
+        );
     }
 
     /// Offline after the list was loaded: picks still find the zone (the

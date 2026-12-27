@@ -19,7 +19,7 @@ PLACES = [("Vaduz", 47.141, 9.521), ("Freiburg", 47.995, 7.850),
 def room(i, title, riders, full=False):
     name, lat, lon = PLACES[i % len(PLACES)]
     return {"id": f"room{i}", "title": title, "state": "open", "riders": riders,
-            "full": full, "any_start": True, "start": {"lat": lat, "lon": lon, "name": name}}
+            "full": full, "any_start": True, "earth_version": "2026.12.21.1", "start": {"lat": lat, "lon": lon, "name": name}}
 
 
 NAMES = ["Tuesday ride", "Morning spin", "Climbers' hour", "Sunday social", "Lunch loop",
@@ -45,7 +45,8 @@ def rooms(state):
 
 def answer(state):
     info = {"webtransport": "https://127.0.0.1:9", "cert_hashes": ["ab" * 32],
-            "any_start": True, "start": {"lat": 47.141, "lon": 9.521, "name": "Vaduz"},
+            "any_start": True, "earth_version": "2026.12.21.1",
+            "start": {"lat": 47.141, "lon": 9.521, "name": "Vaduz"},
             "rooms": rooms(state)}
     if state == "unknown":  # a server that does not say its riders
         info["any_start"] = False

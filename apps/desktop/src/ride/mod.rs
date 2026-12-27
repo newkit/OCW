@@ -120,14 +120,14 @@ pub struct RideCatalog(pub Catalog);
 /// `follow`: the server switched the world (join again on its link,
 /// check the package's hash).
 #[derive(Resource, Default)]
-struct Pending(Option<Load>);
+pub(crate) struct Pending(pub(crate) Option<Load>);
 
 /// A ride being loaded ([`Pending`]).
-struct Load {
+pub(crate) struct Load {
     done: Mutex<Receiver<Loaded>>,
     follow: Option<Follow>,
     /// What is loaded, for the start room's strip.
-    place: String,
+    pub(crate) place: String,
     progress: progress::Progress,
     /// What it gave, while the ride's cover comes up over the room.
     got: Mutex<Option<Loaded>>,
@@ -1143,10 +1143,14 @@ fn start_load(
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
     let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    let joins = follow
+        .as_ref()
+        .is_some_and(|f| matches!(f.then, Then::Join | Then::Follow));
+    let place = streamed::strip_label(world, &choice, joins).unwrap_or_else(|| shown.clone());
     world.resource_mut::<Pending>().0 = Some(Load {
         done: Mutex::new(rx),
         follow,
-        place: streamed::route_label(&choice).unwrap_or_else(|| shown.clone()),
+        place,
         progress,
         got: Mutex::default(),
         covered: 0,
@@ -4072,7 +4076,7 @@ pub(crate) mod tests {
 
     /// The world list of a test site on this computer (`…/worlds/`), read
     /// from it with the app's trusted keys.
-    fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
+    pub(crate) fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
         use ocw_worldstore::world_list::{Answer, ListCache, ListFetch, ListTrust};
         let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
         let url = format!("{site}/worlds/catalogue.json");
@@ -4353,8 +4357,9 @@ pub(crate) mod tests {
         assert_eq!(label(&spec, None).as_deref(), Some("12.5000 S, 8.2500 E"));
         let grid = "https://files.invalid/worlds/grid/v1/root.json#32N";
         let at = StartAt::Local([7000.0, 520.0]);
-        assert_eq!(label(grid, Some(at)).as_deref(), Some("the picked start"));
-        assert_eq!(label(grid, None).as_deref(), Some("the streamed world"));
+        // A map nobody listed.
+        assert_eq!(label(grid, Some(at)).as_deref(), Some("The map"));
+        assert_eq!(label(grid, None).as_deref(), Some("The map"));
         assert_eq!(label("/kiosk/bf.ocwpkg", None), None);
         let _ = std::fs::remove_dir_all(&rides);
     }

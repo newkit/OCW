@@ -289,6 +289,24 @@ impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksNative {
             jobs.put(ask.key, Err(format!("cannot start: {e}")));
         }
     }
+
+    fn route(&self, ask: ocw_ui::globe_roads::RouteAsk, to: ocw_ui::globe_roads::RouteInbox) {
+        let put = |to: &ocw_ui::globe_roads::RouteInbox, got| {
+            if let Ok(mut g) = to.lock() {
+                *g = Some(got);
+            }
+        };
+        let src = self.0.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ocw-globe-route".into())
+            .spawn({
+                let to = to.clone();
+                move || put(&to, src.route(&ask.spec, &ask.name, &ask.block))
+            });
+        if let Err(e) = spawned {
+            put(&to, Err(format!("cannot start: {e}")));
+        }
+    }
 }
 
 /// Imports the GPX text `gpx_text` onto the grid worlds `specs` (spec 2.7

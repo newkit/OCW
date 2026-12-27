@@ -53,6 +53,7 @@ fn status(id: &str, state: State, done: u64, total: u64) -> RegionStatus {
         total,
         update: None,
         worlds: vec!["europe/germany/black-forest".into()],
+        tiles: Default::default(),
     }
 }
 

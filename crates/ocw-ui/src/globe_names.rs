@@ -243,8 +243,11 @@ fn name_the_pick(world: &mut World, mut last: Local<LastNamed>) {
             }
             info!(lat = p.lat, lon = p.lon, bar = %named.bar_text(ocw_render::hud::Units::Metric), "start point named from the name index");
             world.resource_mut::<GlobeMarks>().snapped = Some((lat, lon));
-            world.resource_mut::<GlobeView>().bar =
-                Some(named.bar_text(ocw_render::hud::Units::Metric));
+            let bar = crate::start_pick::bar_of(world, &named);
+            world.resource_mut::<GlobeView>().bar = Some(bar);
+            // The same point picked again (a place's card after its row) is
+            // named again.
+            *last = None;
             world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(named);
         }
         NearRoad::None => {}
@@ -510,6 +513,15 @@ mod tests {
         );
         // The ride still starts from the picked point's metres.
         assert!(p.ride_line().unwrap().contains("--start 1380,300"));
+        // The same point picked again (a place's card after its row in the
+        // list) has the road's name too.
+        run(&mut app, &format!("world.pick {lat} {lon}"));
+        for _ in 0..4 {
+            app.update();
+        }
+        let p = app.world().resource::<StreamedWorldsMenu>().0.pick.clone();
+        let rows = pick_rows(&p.unwrap(), &Default::default());
+        assert_eq!(rows[0].value.as_deref(), Some("Hauptstrasse, 120 m off"));
     }
 
     /// The globe asks for the names of what it shows: the places level

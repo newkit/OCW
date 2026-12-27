@@ -566,6 +566,8 @@ pub fn apply_view(world: &World, view: &mut MenuView) {
         view.calendar = None;
         view.side = false;
         view.dock_right = false;
+        view.list = None;
+        view.companion = None;
         return;
     }
     // The field's row: the focused one if it shows the text, else the

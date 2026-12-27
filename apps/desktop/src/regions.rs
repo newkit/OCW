@@ -190,6 +190,7 @@ mod tests {
                 total: 100,
                 update: None,
                 worlds: Vec::new(),
+                tiles: Default::default(),
             }],
             ..Status::default()
         };

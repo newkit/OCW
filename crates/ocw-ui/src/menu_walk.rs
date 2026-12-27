@@ -256,6 +256,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::Join => Walk,
         P::OpenRooms => App("the start room"),
         P::OpenRoom(_) => Data("an open room of the public server"),
+        P::PlacesMore | P::PlaceCard | P::PlaceRoutes => App("the start room"),
         P::HostWorld | P::HostRoute | P::HostTime | P::HostWeather | P::HostOptions => {
             only_desktop("the desktop hosts rides")
         }
@@ -387,6 +388,9 @@ pub fn all_pages() -> Vec<Page> {
         P::Join,
         P::OpenRooms,
         P::OpenRoom(0),
+        P::PlacesMore,
+        P::PlaceCard,
+        P::PlaceRoutes,
         P::HostWorld,
         P::HostRoute,
         P::HostTime,

@@ -154,6 +154,7 @@ pub fn starts_ride(line: &str) -> bool {
             RIDE_AGAIN,
             super::streamed::OPEN_COMMAND,
             super::places::GO_COMMAND,
+            super::where_to_ride::RIDE_COMMAND,
             super::rooms::JOIN_COMMAND,
             super::gpx_preview::RIDE_COMMAND,
             super::routes::LIBRARY_COMMAND,

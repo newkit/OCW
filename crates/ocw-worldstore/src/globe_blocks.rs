@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex};
 
 use ocw_world::geo::UtmFrame;
 use ocw_world::grid::GridBlock;
+use ocw_world::grid::files::ZoneEntry;
 
 use crate::names::NameView;
+use crate::stream::grid::route_line::{RouteLine, route_line};
 use crate::stream::grid::{
     GridVersion, IndexParams, fetch_block, open_index, pick_zone, source_of,
 };
@@ -496,6 +498,15 @@ impl BlockJobs {
     }
 }
 
+/// The zone of `v` that holds `block`, else the one `spec` rides.
+fn zone_of<'a>(v: &'a GridVersion, spec: &str, block: &str) -> Result<&'a ZoneEntry, String> {
+    let holds = |z: &&ZoneEntry| z.blocks.iter().any(|b| b.name == block);
+    match v.index.zones.iter().find(holds) {
+        Some(z) => Ok(z),
+        None => pick_zone(&v.index, source_of(spec).and_then(|s| s.zone).as_deref()),
+    }
+}
+
 /// Fetches blocks of the listed worlds: each world's version opened once
 /// ([`open_index`]: its signed root and block manifests checked, kept in
 /// the store), then the block as a ride fetches it ([`fetch_block`]: from
@@ -506,6 +517,40 @@ pub struct BlockSource {
 }
 
 impl BlockSource {
+    async fn version<F: RangeFetch, S: ChunkStore>(
+        &self,
+        fetch: &F,
+        spec: &str,
+        params: &IndexParams,
+        keep: Option<&S>,
+    ) -> Result<Arc<GridVersion>, String> {
+        let known = self.versions.lock().ok().and_then(|v| v.get(spec).cloned());
+        if let Some(v) = known {
+            return Ok(v);
+        }
+        let v = Arc::new(open_index(fetch, spec, params, keep).await?);
+        if let Ok(mut m) = self.versions.lock() {
+            m.insert(spec.to_owned(), v.clone());
+        }
+        Ok(v)
+    }
+
+    /// Where the route `name` of the world `spec` runs; it starts in graph
+    /// block `start_block` ([`route_line`]).
+    pub async fn route<F: RangeFetch, S: ChunkStore>(
+        &self,
+        fetch: &F,
+        spec: &str,
+        name: &str,
+        start_block: &str,
+        params: &IndexParams,
+        keep: Option<&S>,
+    ) -> Result<RouteLine, String> {
+        let v = self.version(fetch, spec, params, keep).await?;
+        let zone = zone_of(&v, spec, start_block)?;
+        route_line(fetch, &v, zone, name, start_block, keep).await
+    }
+
     /// The roads of `ask`'s block.
     pub async fn lines<F: RangeFetch, S: ChunkStore>(
         &self,
@@ -515,17 +560,7 @@ impl BlockSource {
         keep: Option<&S>,
     ) -> Result<BlockLines, String> {
         let spec = &ask.key.spec;
-        let known = self.versions.lock().ok().and_then(|v| v.get(spec).cloned());
-        let v = match known {
-            Some(v) => v,
-            None => {
-                let v = Arc::new(open_index(fetch, spec, params, keep).await?);
-                if let Ok(mut m) = self.versions.lock() {
-                    m.insert(spec.clone(), v.clone());
-                }
-                v
-            }
-        };
+        let v = self.version(fetch, spec, params, keep).await?;
         let zone = pick_zone(&v.index, source_of(spec).and_then(|s| s.zone).as_deref())?;
         let name = ask.key.block.name();
         let b = zone
@@ -544,7 +579,8 @@ mod tests {
     use super::*;
     use crate::stream::cache::ready;
     use crate::stream::{MemoryFetch, MemoryStore, made_up};
-    use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
+    use ocw_world::grid::cut::BlockFormat;
+    use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files, grid_files_as};
     use ocw_world::grid::root;
     use ocw_world::manifest::{TrustStore, UnsignedPolicy};
 
@@ -553,8 +589,15 @@ mod tests {
     /// The made-up strip's grid as a files site: blocks, tiles, root and
     /// block manifests (unsigned).
     fn site() -> (MemoryFetch, String) {
-        let pkg = made_up::package(400.0, 1);
-        let (zone, files) = grid_files(&pkg).unwrap();
+        site_of(made_up::package(400.0, 1))
+    }
+
+    fn site_of(pkg: ocw_world::WorldPackage) -> (MemoryFetch, String) {
+        site_as(pkg, BlockFormat::V3Keyed)
+    }
+
+    fn site_as(pkg: ocw_world::WorldPackage, blocks: BlockFormat) -> (MemoryFetch, String) {
+        let (zone, files) = grid_files_as(&pkg, blocks).unwrap();
         let index = GridIndex {
             format: INDEX_FORMAT,
             version: "v1".into(),
@@ -699,6 +742,60 @@ mod tests {
         g.plan(&worlds, &view(20_000.0, 30.0), &no_skip);
         let again = g.plan(&worlds, &v, &no_skip);
         assert!(again.fetch.iter().all(|a| !step.fetch.contains(a)));
+    }
+
+    /// A route's line is read from the blocks it crosses and no others, in
+    /// the direction it is ridden, from the root's list of routes too; of
+    /// blocks of the older format as well, whose cut roads stand whole
+    /// beside their pieces.
+    #[test]
+    fn a_route_reads_only_the_blocks_it_crosses() {
+        use ocw_world::graph_route::{GraphRoute, RouteStep};
+        let mut pkg = made_up::package(400.0, 1);
+        // From x = 30 km west to x = 900 m, a U-turn, 500 m back.
+        let edge = |i: u64, from_m: f64, to_m: f64| RouteStep::Edge {
+            id: ocw_world::graph::EdgeId(1 + i),
+            from_m,
+            to_m,
+        };
+        let len = pkg.graph.as_ref().unwrap().edges[0].length_m();
+        let mut steps = vec![edge(74, len * 0.75, 0.0)];
+        steps.extend((3..74).rev().map(|i| edge(i, len, 0.0)));
+        steps.extend([
+            edge(2, len, 0.0),
+            RouteStep::Turnaround,
+            edge(2, 0.0, len),
+            edge(3, 0.0, 100.0),
+        ]);
+        pkg.routes = vec![GraphRoute {
+            name: "Made-up valley".into(),
+            steps,
+            is_loop: false,
+            off_road: Default::default(),
+        }];
+        for (format, blocks) in [(BlockFormat::V3Keyed, 5), (BlockFormat::V2Whole, 0)] {
+            reads_the_route(site_as(pkg.clone(), format), blocks);
+        }
+    }
+
+    fn reads_the_route((fetch, spec): (MemoryFetch, String), blocks: usize) {
+        let src = BlockSource::default();
+        let store = MemoryStore::default();
+        let route = |name: &str| ready(src.route(&fetch, &spec, name, "", &params(), Some(&store)));
+        let line = route("Made-up valley").unwrap();
+        let n = line.blocks.len();
+        assert!(n == blocks || blocks == 0 && n <= 3, "{:?}", line.blocks);
+        let x = |p: &[f64; 3]| made_up::frame().project(p[0], p[1])[0];
+        let ends = (x(&line.points[0]), x(line.points.last().unwrap()));
+        assert!((ends.0 - 30_000.0).abs() < 2.0, "{ends:?}");
+        assert!((ends.1 - 1400.0).abs() < 2.0, "{ends:?}");
+        let west = line.points.iter().map(x).fold(f64::MAX, f64::min);
+        assert!((west - 900.0).abs() < 1.0, "{west}");
+        assert!(line.points.iter().all(|p| (399.0..=701.0).contains(&p[2])));
+        // The places to open its roads around: every 2 km and both ends.
+        let every = line.every(2000.0);
+        assert!((15..=17).contains(&every.len()), "{}", every.len());
+        assert!(route("Another").unwrap_err().contains("Another"));
     }
 
     /// The road nearest a picked point, once every block that could hold

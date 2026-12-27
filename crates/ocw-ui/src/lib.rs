@@ -125,7 +125,9 @@ pub mod trust;
 pub mod ufo;
 pub mod view_distance;
 pub mod vr_log;
+pub mod wall_globe;
 pub mod weather;
+pub mod where_to_ride;
 // World → Change world's streamed worlds from the server (both apps,
 // spec 3.2.1).
 pub mod world_list;

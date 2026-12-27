@@ -61,6 +61,8 @@ mod vr;
 #[cfg(test)]
 mod walk_tests;
 mod weather;
+#[cfg(test)]
+mod where_to_ride_tests;
 mod winconsole;
 mod workout;
 mod workshop;

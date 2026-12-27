@@ -302,8 +302,11 @@ fn the_board_is_the_row() {
     // The still camera: where the board is in the window, right of the list.
     wait(&mut app, 2.0);
     let v = view(&app);
-    let t = v.things[0];
-    assert_eq!(v.items[t.item], "Open rooms");
+    let on_wall = |v: &MenuView| {
+        let t = v.things.iter().find(|t| v.items[t.item] == "Open rooms");
+        *t.expect("the board is pressed as its row")
+    };
+    let t = on_wall(&v);
     assert!(t.rect[0] > 0.3 && t.rect[2] < 1.0, "{t:?}");
     app.world_mut()
         .resource_mut::<MenuState>()
@@ -336,7 +339,7 @@ fn the_board_is_the_row() {
     assert!(app.world().resource::<WorkshopView>().moving);
     assert!(view(&app).things.is_empty(), "{:?}", view(&app).things);
     wait(&mut app, 2.0);
-    assert_eq!(view(&app).things, [t]);
+    assert_eq!(on_wall(&view(&app)), t);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

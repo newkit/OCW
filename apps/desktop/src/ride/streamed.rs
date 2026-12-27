@@ -14,7 +14,9 @@ use ocw_client::menu::streamed::StreamedWorlds;
 use ocw_client::public;
 use ocw_ui::world_list::{KeptList, StreamedWorldsMenu, WorldListPlugin, WorldListSource};
 use ocw_world::manifest::UnsignedPolicy;
-use ocw_worldstore::world_list::{ListCache, ListTrust, ListedKind, StartAt, list_url_for};
+use ocw_worldstore::world_list::{
+    ListCache, ListTrust, ListedArea, ListedKind, ListedWorld, StartAt, list_url_for,
+};
 
 use super::RideCatalog;
 use super::choice::{RideChoice, WorldMode};
@@ -24,7 +26,11 @@ pub fn build(app: &mut App) {
     if !app.is_plugin_added::<WorldListPlugin>() {
         app.add_plugins(WorldListPlugin);
     }
-    app.add_systems(Startup, insert_source);
+    app.add_systems(Startup, insert_source)
+        .insert_resource(ocw_ui::where_to_ride::WhereSource {
+            own: read_own_routes,
+            can_host: true,
+        });
 }
 
 /// The list's URL for the server the app uses.
@@ -232,26 +238,162 @@ pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> 
     if !super::is_streamed_spec(spec) {
         return None;
     }
+    let listed = listed_world(world, spec);
     let at = match start {
         Some(StartAt::LatLon(lat, lon)) => Some((*lat, *lon)),
-        Some(StartAt::Local(_)) => None,
+        Some(StartAt::Local(p)) => listed.as_ref().and_then(|w| match w.area.as_ref()? {
+            ListedArea::Blocks { frame, .. } => Some(frame.unproject(*p)),
+            ListedArea::Bounds(_) => None,
+        }),
         None => ocw_worldstore::stream::grid::split_suffix(spec).2,
     };
     let Some(at) = at else {
-        return Some(match start {
-            Some(_) => "the picked start".into(),
-            None => "the streamed world".into(),
-        });
+        return Some(listed.map_or_else(
+            || "The map".into(),
+            |w| ocw_render::font::readable(&w.title),
+        ));
     };
     // The place itself (the start is at its coordinates), not one near by.
     let place = ocw_ui::places::recent(world)
         .into_iter()
         .chain(places::featured())
         .find(|p| !p.name.is_empty() && places::distance_km(at, (p.lat, p.lon)) < 0.05);
-    Some(place.map_or_else(
-        || ocw_client::menu::streamed::lat_lon_label(at.0, at.1),
-        |p| p.name,
-    ))
+    if let Some(p) = place {
+        return Some(p.name);
+    }
+    let names = world.get_resource::<ocw_ui::globe_names::GlobeNames>();
+    let worlds = world.get_resource::<StreamedWorldsMenu>();
+    let files = names
+        .zip(worlds)
+        .map(|(n, w)| n.store.place_files(w.0.globe_worlds()))
+        .unwrap_or_default();
+    Some(match places::place_at(&files, at.0, at.1) {
+        Some((p, _)) => format!("Near {}", p.name),
+        None => ocw_client::menu::streamed::lat_lon_label(at.0, at.1),
+    })
+}
+
+/// The listed world a ride's spec opens: also when it was given by its list
+/// (`…/grid/latest`) or with a place of its own.
+fn listed_world(world: &World, spec: &str) -> Option<ListedWorld> {
+    let all = world.get_resource::<StreamedWorldsMenu>()?.0.globe_worlds();
+    let found = all.iter().find(|w| w.spec == spec);
+    // The site's only map.
+    let site = |s: &str| s.split_once("/grid/").map(|p| p.0.to_owned());
+    let only = || {
+        let w = all.first().filter(|_| all.len() == 1)?;
+        (site(spec).is_some() && site(spec) == site(&w.spec)).then_some(w)
+    };
+    found.or_else(only).cloned()
+}
+
+/// What a ride's load is called on the strip while it loads (spec 3.2.8
+/// *Loading*): a room by its name, a route by its name, else the place.
+pub(crate) fn strip_label(world: &World, choice: &RideChoice, joins: bool) -> Option<String> {
+    let room = || {
+        let p = world.get_resource::<super::again::JoinedPublic>()?;
+        let id = p.0.as_ref().map_or("", |p| p.room.as_str());
+        Some(super::again::room_name(world, id))
+    };
+    joins
+        .then(room)
+        .flatten()
+        .or_else(|| route_label(choice))
+        .or_else(|| place_label(world, choice))
+}
+
+/// The rider's GPX files for *Where to ride*, read on a thread: those of the
+/// routes folder and Downloads, and the ones kept beside imported routes.
+fn read_own_routes(world: &World, to: ocw_ui::where_to_ride::OwnInbox) {
+    let mut dirs = match super::user_routes_dir(world) {
+        Some(d) => vec![d],
+        None => Vec::new(),
+    };
+    // (A test's own folder is all there is.)
+    if !world.contains_resource::<super::RoutesDirFor>() {
+        dirs.extend(dirs::download_dir());
+    }
+    let put = to.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ocw-own-routes".into())
+        .spawn(move || {
+            let got = own_routes(&dirs);
+            if let Ok(mut g) = to.lock() {
+                *g = Some(got);
+            }
+        });
+    if let Err(e) = spawned {
+        warn!("the GPX files are not read: {e}");
+        if let Ok(mut g) = put.lock() {
+            *g = Some(Vec::new());
+        }
+    }
+}
+
+/// At most so many files, none bigger than this (bytes).
+const OWN_FILES: usize = 200;
+const OWN_BYTES: u64 = 20_000_000;
+
+fn own_routes(dirs: &[PathBuf]) -> Vec<ocw_client::menu::where_to_ride::OwnRoute> {
+    let mut files: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gpx"))
+                // A console line cannot name it.
+                && !p.to_string_lossy().contains('"')
+                && p.metadata().is_ok_and(|m| m.len() <= OWN_BYTES)
+        })
+        .collect();
+    files.sort();
+    files.dedup();
+    files.truncate(OWN_FILES);
+    files.iter().filter_map(|p| own_route(p)).collect()
+}
+
+fn own_route(path: &std::path::Path) -> Option<ocw_client::menu::where_to_ride::OwnRoute> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let gpx = ocw_world::gpx::Gpx::parse(&text).ok()?;
+    if gpx.points.len() < 2 {
+        return None;
+    }
+    let stem = path.file_stem()?.to_string_lossy();
+    let name = gpx
+        .name
+        .as_deref()
+        .map(ocw_render::font::readable)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| ocw_render::font::readable(stem.trim_end_matches(".source")));
+    let ele: Vec<f64> = gpx.points.iter().filter_map(|p| p.ele).collect();
+    Some(ocw_client::menu::where_to_ride::OwnRoute {
+        name,
+        path: path.display().to_string(),
+        km: gpx.length_m() / 1000.0,
+        climb_m: (ele.len() == gpx.points.len()).then(|| climb_m(&ele)),
+        points: Arc::new(
+            gpx.points
+                .iter()
+                .map(|p| [p.lat, p.lon, p.ele.unwrap_or(f64::NAN)])
+                .collect(),
+        ),
+    })
+}
+
+/// The climb of measured heights: rises under 5 m are the sensor's.
+fn climb_m(ele: &[f64]) -> f64 {
+    let (mut low, mut sum) = (ele[0], 0.0);
+    for &h in ele {
+        if h > low + 5.0 {
+            sum += h - low;
+            low = h;
+        } else if h < low {
+            low = h;
+        }
+    }
+    sum
 }
 
 /// The route ridden on a streamed world, for the start room's strip (spec

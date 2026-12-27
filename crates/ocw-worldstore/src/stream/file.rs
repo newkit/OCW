@@ -1575,6 +1575,23 @@ impl GlobeBlocksHttp {
             .source
             .lines(&self.inner, ask, &self.params, Some(&self.keep)))
     }
+
+    /// Where a route of the world `spec` runs.
+    pub fn route(
+        &self,
+        spec: &str,
+        name: &str,
+        start_block: &str,
+    ) -> Result<super::grid::route_line::RouteLine, String> {
+        now(self.source.route(
+            &self.inner,
+            spec,
+            name,
+            start_block,
+            &self.params,
+            Some(&self.keep),
+        ))
+    }
 }
 
 /// GPX import onto the grid worlds `specs` (spec 2.7 *GPX routes for

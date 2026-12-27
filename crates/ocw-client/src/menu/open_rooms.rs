@@ -89,7 +89,7 @@ pub fn key_of(id: &str) -> u32 {
 }
 
 /// "Sunday ride…": cut to `chars`.
-fn cut(s: &str, chars: usize) -> String {
+pub(super) fn cut(s: &str, chars: usize) -> String {
     if s.chars().count() <= chars {
         return s.to_owned();
     }
@@ -172,7 +172,7 @@ impl Room {
 
 /// "Where   Vaduz", a longer text going on under itself (three lines at
 /// most).
-fn fact(name: &str, says: &str) -> String {
+pub(super) fn fact(name: &str, says: &str) -> String {
     let mut lines = vec![String::new()];
     for word in says.split_whitespace() {
         let word = cut(word, SAYS_CHARS);

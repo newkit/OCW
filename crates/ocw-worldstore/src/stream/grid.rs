@@ -1427,6 +1427,7 @@ pub async fn open_lean_around<F: RangeFetch, S: super::ChunkStore>(
 
 pub mod earth;
 pub mod gpx;
+pub mod route_line;
 
 #[cfg(test)]
 mod signed_tests;
