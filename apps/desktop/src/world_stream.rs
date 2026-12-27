@@ -87,8 +87,8 @@ pub fn desktop_residency() -> Residency {
 pub struct StreamStats {
     /// Frames ridden.
     pub frames: u64,
-    /// Frames whose rider was on a tile of the package that the drawn
-    /// world did not have (must stay 0).
+    /// Frames when the drawn world lacked the rider's indexed tile.
+    /// During flight the stream can leave the parked rider behind.
     pub frames_missing: u64,
     /// Packages handed to the renderer.
     pub published: u64,
@@ -1152,6 +1152,41 @@ impl DesktopStream {
         out
     }
 
+    /// The home world's working set and cumulative transfers since tile
+    /// service start. Keep URLs, rider locations and trust data out of traces.
+    pub(super) fn diagnostic_sample(&self) -> serde_json::Value {
+        let r = &self.resident;
+        let mut sample = serde_json::json!({
+            "tiles_resident": r.len(), "tiles_pending": r.pending(),
+            "tiles_loaded": r.loaded_total, "tiles_evicted": r.dropped_total,
+            "tiles_failed": self.failed.len(), "tiles_ahead": self.ahead.len(),
+            "resident_bytes": r.resident_bytes(),
+            "frames_missing_tile": self.stats.frames_missing,
+        });
+        if let Some(ride) = &self.lean {
+            let st = ride.stats();
+            sample["roads"] = serde_json::json!({
+                "blocks": st.part.blocks, "blocks_loaded": st.part.added,
+                "blocks_evicted": st.part.dropped, "block_errors": st.failed,
+                "edges": st.part.live_edges, "road_bytes": st.part.live_bytes,
+                "apply_ms_max": st.apply_ms_max,
+            });
+        }
+        if self.remote.is_some()
+            && let Some((tiles, prefetch, pinned)) = self.service.try_transfer()
+        {
+            sample["transfer"] = serde_json::json!({
+                "tile_bytes": tiles.network_bytes, "prefetch_bytes": prefetch.network_bytes,
+                "requests": tiles.requests + prefetch.requests,
+                "cache_bytes": tiles.cache_bytes + prefetch.cache_bytes,
+                "cache_chunks": tiles.cache_chunks + prefetch.cache_chunks,
+                "pinned_bytes": pinned,
+                "refetched": tiles.refetched + prefetch.refetched,
+            });
+        }
+        sample
+    }
+
     /// The tiles of the road ahead of the rider (home metres; the shared
     /// rules, [`ocw_ui::world_stream::road_ahead`]).
     /// The tiles of the road ahead now, or `None` when a free ride's walk
@@ -1221,6 +1256,8 @@ pub fn stream_world(world: &mut World) {
     };
     // 1. What came. A tile the files site could not send (offline) is
     // asked for again later; only a broken one is given up.
+    let trace = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
+    let elapsed = || trace.map_or(std::time::Duration::ZERO, |(_, start)| start.elapsed());
     let (tiles, orthos) = s.service.take();
     for (key, r) in tiles {
         if let Err(e) = r.and_then(|b| s.resident.arrive(key, &b)) {
@@ -1239,6 +1276,7 @@ pub fn stream_world(world: &mut World) {
             Err(e) => warn!("orthophoto of tile {},{}: {e}", key.x, key.z),
         }
     }
+    let received = elapsed();
     // Where the rider (or the flying camera) is, and the road ahead when
     // it is due.
     let [plan_s, publish_s, ahead_s] = s.intervals_s;
@@ -1310,6 +1348,8 @@ pub fn stream_world(world: &mut World) {
         s.service.request(&wanted);
     }
     // 3. The resident tiles near the rider for the renderer and the ride.
+    let planned = elapsed();
+    let before = s.stats.published;
     if let Some(c) = centre
         && now - s.last_publish_s >= publish_s
     {
@@ -1331,6 +1371,7 @@ pub fn stream_world(world: &mut World) {
         }
     }
     // The neighbours, near the rider (or the camera): in the set's metres.
+    let published = elapsed();
     if let Some(c) = drawn_centre
         && plan_due
         && s.neighbour_specs.is_some()
@@ -1359,9 +1400,10 @@ pub fn stream_world(world: &mut World) {
         s.offline_step(world, now);
     }
     // 4. The check: the drawn world has the tile under the rider.
-    if let Some(local) = rider {
+    let rider_drawn = rider.and_then(|p| drawn_tile(world, &s.resident, p));
+    if rider.is_some() {
         s.stats.frames += 1;
-        if !drawn_has(world, &s.resident, local) {
+        if rider_drawn == Some(false) {
             s.stats.frames_missing += 1;
         }
     }
@@ -1369,20 +1411,43 @@ pub fn stream_world(world: &mut World) {
         s.last_log_s = now;
         info!("{}", s.status_line());
     }
+    if let Some((rec, start)) = trace {
+        // The stream follows the flying or guided camera. Only count a
+        // missing tile where the home index actually lists one.
+        let camera = world
+            .get_resource::<RideView>()
+            .is_some_and(|v| v.flight.is_some() || v.guided_camera.is_some());
+        let focus_drawn = if centre == rider {
+            rider_drawn
+        } else {
+            centre.and_then(|p| drawn_tile(world, &s.resident, p))
+        };
+        rec.event(
+            "world_update",
+            serde_json::json!({
+                "elapsed_us": start.elapsed().as_micros(),
+                "receive_us": received.as_micros(),
+                "plan_us": planned.saturating_sub(received).as_micros(),
+                "publish_us": published.saturating_sub(planned).as_micros(),
+                "published": s.stats.published != before,
+                "camera_focus": camera,
+                "focus_tile_drawn": focus_drawn,
+            }),
+        );
+    }
     world.insert_resource(s);
 }
 
-/// Whether the drawn home package has the tile under `p` (when the
-/// package has one there at all).
-fn drawn_has(world: &World, r: &ResidentTiles, p: [f64; 2]) -> bool {
+/// Whether the drawn home world has the indexed tile at this session
+/// position. Outside the index there is no tile to check.
+fn drawn_tile(world: &World, r: &ResidentTiles, p: [f64; 2]) -> Option<bool> {
     let key = r.tile_at(p);
-    if !r.all_keys().any(|k| k == key) {
-        return true;
-    }
-    world
-        .get_resource::<PackageWorld>()
-        .and_then(|w| w.set.home().package().cloned())
-        .is_some_and(|pkg| pkg.tiles.contains_key(&key))
+    r.lists_tile(key).then(|| {
+        world
+            .get_resource::<PackageWorld>()
+            .and_then(|w| w.set.home().package().cloned())
+            .is_some_and(|pkg| pkg.tiles.contains_key(&key))
+    })
 }
 
 /// `world.stream`: the streaming state in the console.
@@ -1934,6 +1999,10 @@ pub(crate) mod tests {
         // The road behind is gone, the end of the road is there.
         assert!(!s.resident.is_resident(TileKey { x: 0, z: 0 }));
         assert!(s.resident.is_resident(TileKey { x: 15, z: 0 }));
+        let check = |x| drawn_tile(app.world(), &s.resident, [x, 500.0]);
+        assert_eq!(check(100.0), Some(false));
+        assert_eq!(check(15_500.0), Some(true));
+        assert_eq!(check(-50_000.0), None);
         assert!(s.resident.dropped_total > 0);
         let drawn = app
             .world()

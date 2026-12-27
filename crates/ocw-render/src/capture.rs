@@ -42,6 +42,10 @@ pub struct FrameCapture {
 /// one).
 pub struct FrameCapturePlugin(pub FrameCapture);
 
+/// Other readers of the same frame can join a pending capture in Last.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureSet;
+
 impl Plugin for FrameCapturePlugin {
     fn build(&self, app: &mut App) {
         let c = &self.0;
@@ -55,7 +59,7 @@ impl Plugin for FrameCapturePlugin {
             // Last: a screenshot asked for anywhere in the frame (the
             // console's `screenshot` and `--at` in Update, the test runs'
             // chase views in PostUpdate) is seen and shares its frame.
-            .add_systems(Last, capture_frames);
+            .add_systems(Last, capture_frames.in_set(CaptureSet));
     }
 }
 

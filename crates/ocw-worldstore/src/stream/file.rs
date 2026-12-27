@@ -2186,6 +2186,12 @@ impl TileService {
         let s = self.shared.lock().expect("not poisoned");
         (s.tile_stats, s.prefetch_stats, s.pinned_bytes)
     }
+
+    /// Like `transfer`, but skip a diagnostic sample if the tile thread is busy.
+    pub fn try_transfer(&self) -> Option<(super::load::LoadStats, super::load::LoadStats, u64)> {
+        let s = self.shared.try_lock().ok()?;
+        Some((s.tile_stats, s.prefetch_stats, s.pinned_bytes))
+    }
 }
 
 impl Drop for TileService {

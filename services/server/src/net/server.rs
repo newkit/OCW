@@ -664,6 +664,11 @@ impl NetServer {
         self.peers.len()
     }
 
+    /// Sample at low frequency, outside the measured simulation tick.
+    pub fn traffic(&self) -> super::Traffic {
+        super::Traffic::sample(self.peers.values().map(|p| &p.conn))
+    }
+
     /// Open connections through one endpoint.
     pub fn peers_on(&self, transport: Transport) -> usize {
         self.peers

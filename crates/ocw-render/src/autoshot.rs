@@ -83,12 +83,12 @@ type ShownWindow = (
 /// window has no surface; the window otherwise (`--vr-sim` shows both
 /// eyes there; with `--vr-sim-eye` the left eye too).
 #[derive(bevy::ecs::system::SystemParam)]
-struct ShotSource<'w, 's> {
+pub struct ShotSource<'w, 's> {
     now: Res<'w, MediaNow>,
     label: Option<Res<'w, VersionLabel>>,
     eyes: Option<Res<'w, crate::vr::EyeImages>>,
     vr: Option<Res<'w, crate::vr::VrConfig>>,
-    shown: Query<'w, 's, (), ShownWindow>,
+    shown: Query<'w, 's, Entity, ShownWindow>,
     gate: Option<ResMut<'w, crate::picture_gate::PictureGate>>,
 }
 
@@ -109,26 +109,46 @@ pub fn shot_from(eyes: bool, headset: bool, window_shown: bool) -> ShotFrom {
     }
 }
 
+impl ShotSource<'_, '_> {
+    pub fn window(&self) -> Option<Entity> {
+        self.shown.single().ok()
+    }
+
+    /// Share the same render target selection between automatic screenshots
+    /// and a diagnostic recorder, even without a presentable surface.
+    pub fn screenshot(&self) -> Screenshot {
+        let headset = self
+            .vr
+            .as_ref()
+            .is_some_and(|c| c.mode == crate::vr::VrMode::Headset || c.sim_pictures);
+        match (
+            &self.eyes,
+            shot_from(self.eyes.is_some(), headset, self.window().is_some()),
+        ) {
+            (Some(eyes), ShotFrom::LeftEye) => Screenshot::image(eyes.eyes[0].clone()),
+            _ => Screenshot::primary_window(),
+        }
+    }
+
+    pub fn meta(&self) -> ShotMeta {
+        ShotMeta::new(&self.now, self.label.as_deref())
+    }
+}
+
 fn take_screenshot_and_exit(
     mut commands: Commands,
     shot: Option<Res<AutoScreenshot>>,
     time: Res<Time<Real>>,
-    src: ShotSource,
+    mut src: ShotSource,
     mut run: ResMut<ScreenshotRun>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(shot) = shot else {
         return;
     };
-    let ShotSource {
-        now,
-        label,
-        eyes,
-        vr,
-        shown,
-        gate,
-    } = src;
-    if !run.requested && time.elapsed_secs_f64() >= shot.delay_s && gate.is_none_or(|mut g| g.ask())
+    if !run.requested
+        && time.elapsed_secs_f64() >= shot.delay_s
+        && src.gate.as_deref_mut().is_none_or(|g| g.ask())
     {
         run.requested = true;
         info!(path = %shot.path.display(), hdr = shot.hdr, "taking screenshot");
@@ -137,24 +157,13 @@ fn take_screenshot_and_exit(
             commands.queue(move |world: &mut World| take_hdr(world, &picture));
             return;
         }
-        // VR on a GPU that cannot present to the window (the desktop's
-        // surface guard, `Verdict::Headless`): the window has no surface, so
-        // the left eye is the picture (else the capture never comes and the
-        // app waits).
-        let headset = vr.is_some_and(|c| c.mode == crate::vr::VrMode::Headset || c.sim_pictures);
-        let source = match (&eyes, shot_from(eyes.is_some(), headset, !shown.is_empty())) {
-            (Some(eyes), ShotFrom::LeftEye) => {
-                info!("screenshot of the left eye");
-                Screenshot::image(eyes.eyes[0].clone())
-            }
-            _ => Screenshot::primary_window(),
-        };
+        let source = src.screenshot();
+        if source.0.as_image().is_some() {
+            info!("screenshot of the left eye");
+        }
         commands
             .spawn(source)
-            .observe(save_shot(
-                shot.path.clone(),
-                ShotMeta::new(&now, label.as_deref()),
-            ))
+            .observe(save_shot(shot.path.clone(), src.meta()))
             .observe(
                 |_: On<ScreenshotCaptured>, mut run: ResMut<ScreenshotRun>| {
                     run.frames_since_capture = Some(0);

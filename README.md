@@ -66,6 +66,7 @@ in [SPECIFICATION.md](SPECIFICATION.md).
   - [Browser riders (WebTransport)](#browser-riders-webtransport)
   - [Voice chat](#voice-chat)
   - [Headless runs](#headless-runs)
+  - [Recording desktop and server diagnostics](#recording-desktop-and-server-diagnostics)
   - [Bot clients (ocw-bot)](#bot-clients-ocw-bot)
   - [Multiplayer test across machines](#multiplayer-test-across-machines)
   - [Hosting your own world server](#hosting-your-own-world-server)
@@ -4558,6 +4559,254 @@ riders, who joined and left, route id and SHA-256 of the route file),
 Clients and the server must use the same build of a world package (junctions
 are identified by vertex index): the Hello and Welcome carry the package name
 and a fingerprint of its road graph, and a mismatch is refused.
+
+### Recording desktop and server diagnostics
+
+Use the native apps from this checkout and Python 3.10 or later. No account,
+agent service or network listener is needed for the recorder. Arming an app
+with `--diagnostics DIR` allows processes with access to that private folder
+to request telemetry, logs and images until the app exits. Choose a **new,
+local, private directory** outside source control and shared storage. On Unix
+the app creates it with mode 0700 and refuses a shared folder.
+
+For a local test, build once and run each app in its own terminal. The
+development certificate option below only works on loopback.
+
+```bash
+cargo build --locked -p ocw-desktop -p ocw-server
+
+target/debug/ocw-server --diagnostics "$HOME/ocw-traces" \
+  --listen 127.0.0.1:47800 --test-route loop --voice off --bots 2
+
+target/debug/ocw-desktop --diagnostics "$HOME/ocw-traces" \
+  --server 127.0.0.1:47800 --insecure-dev --route loop --virtual \
+  --account-server off --real-weather false --no-audio
+```
+
+Attach after startup. With no PIDs the recorder selects one armed process of
+each available kind. To choose the processes, add `--desktop PID` and/or
+`--server PID`. Stop with Ctrl-C, a time limit or by closing an app. Both apps
+can keep running between recordings.
+
+To follow a ride from the start room, launch the desktop with just
+`--diagnostics "$HOME/ocw-traces"`. Attach in the room and leave the
+recorder running as you start and end a ride. A local ride also records
+the simulation ticks inside the desktop process.
+
+```bash
+python3 scripts/ocw_profile.py list "$HOME/ocw-traces"
+python3 scripts/ocw_profile.py record "$HOME/ocw-traces" --duration 60 --logs --frame-ms 1000
+```
+
+**Privacy.** By default only structured performance data is recorded.
+`--logs` adds each app's filtered tracing output and its most recent 200
+lines from before attachment. `--desktop-log FILE` and `--server-log FILE`
+also follow ordinary local files with `--logs`. The importer starts at the
+last MiB and timestamps lines on receipt. Filtering common secret patterns
+is best effort. Log text and images can show names, addresses, device
+details, trainer power, control bindings, sign-in or chat content.
+Keep recordings private and review them before sharing. The recorder
+does not upload files.
+
+**Windowed or headless.** `--frame-ms` requests one JPEG every 250–60000 ms
+using the same source as OCW's screenshot command. This is the game's own
+window including the HUD and menus, or the left eye in headset mode and
+with `--vr-sim-eye`. Other desktop windows are excluded. The same option
+works under Xvfb or headless Weston. OCW must be rendering frames.
+A server has no rendered output. For a reproducible Linux test with
+a virtual trainer, simulated Bluetooth sensor and a software GPU, run
+`make test-profile-live` (Xvfb, Vulkan with llvmpipe and either ffmpeg or
+Pillow for the image check). For an interactive run without a monitor, prefix
+the desktop command above with `xvfb-run -a -s '-screen 0 1280x720x24'`
+and add `--window 1280x720`.
+
+**Live video and telemetry.** With the same apps running, use `monitor` in
+place of `record`. Open the printed address in a browser. The default is
+local to this machine.
+
+```bash
+python3 scripts/ocw_profile.py monitor "$HOME/ocw-traces" \
+  --video-fps 12 --video-size 960 --limit-mib 512 --duration 120
+```
+
+The browser shows a continuous Motion JPEG stream of the game and updates
+the charts once a second. Choose **Pause live** or scrub the timeline to
+inspect an image, then **Go live** to catch up. Pausing a browser leaves the
+recording and other viewers running. Use **Log scale** to see small changes
+alongside large stalls. After the duration, size limit or app exit, the
+same URL switches to the complete replay. Use **Download replay** to take
+the shared timeline and images offline. Extract the ZIP and open
+`report.html` in a browser. Ctrl-C stops the service and finishes an active
+recording. The local report stays available.
+
+Use `--video-fps` with `record` to save video without a listener. Choose
+1–30 fps or use `--frame-ms` for occasional full-size stills. The video
+encoder caps the long edge at `--video-size` pixels (256–1920, default
+1280) and keeps the aspect ratio. It never upscales. The requested rate is
+a ceiling. A busy renderer, readback or encoder can skip frames. Check
+**Rendering** for frame counts, JPEG size per second and encode time. For
+example, 50 KiB per frame at 10 fps consumes about 29 MiB per minute plus
+telemetry. Run `make test-monitor-live` for a loopback video test. With
+Playwright and Chromium installed, `python3 scripts/test_ocw_monitor.py`
+also exercises live viewing and offline playback in a mobile viewport.
+
+**Linux GPU counters.** Pass `--gpu-counters` to `record` or `monitor`
+for the desktop's per-engine activity and resident graphics buffers in
+**Rendering**. Check the adapter, backend and window size above the chart.
+For example, Mesa llvmpipe is software rendering. A hardware test should
+name the intended GPU. Use the same quality and resolution across runs.
+For a comparison, keep telemetry on in both runs and enable video in one
+to measure the cost of capture.
+
+The recorder samples the desktop's
+[DRM client statistics](https://docs.kernel.org/gpu/drm-usage-stats.html)
+once a second. Drivers expose different counters. Gaps mean no measurement.
+Busy percentages use an engine's capacity and time or cycle deltas. They
+describe work on behalf of this application. Buffers shared by different
+clients may be counted more than once. Keep `desktop-gpu.jsonl` with the
+recording. Its separate size limit is the smaller of 16 MiB and
+`--limit-mib`. GPU timestamp queries and the renderer's allocation estimates
+remain available independently of these counters.
+
+**Watching from another machine.** Use `serve` to share just one running or
+saved recording independently of its recorder. Supply the numeric address
+of an interface, your TLS certificate and key, and a private file containing
+a random password (one line, 16–1024 printable ASCII characters without
+spaces, mode 0600 on Unix). Use the same options on `monitor` to attach and
+serve in one step.
+
+```bash
+python3 scripts/ocw_profile.py serve SESSION_DIR --bind 192.168.1.20 --port 8080 \
+  --cert /path/to/cert.pem --key /path/to/key.pem --token-file /path/to/password
+```
+
+Use an HTTPS address covered by the certificate and sign in as `ocw` with
+the file's contents. Keep credentials outside the session. For a synthetic
+demo on a trusted private network only, `--bind 192.168.1.20 --open-lan`
+allows anyone who can reach that address to see the session without signing
+in. With no certificate, the traffic is clear text. Use the exact IP for an
+unauthenticated connection. No firewall rules are changed.
+
+With SSH access, leave the monitor on its default loopback address.
+On the viewing machine run `ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 GPU_HOST`
+and browse to `http://127.0.0.1:8080/`. The tunnel carries the dashboard
+and video together. The game window stays on the GPU machine.
+
+The read-only service shares charts, device events and every indexed image.
+Log text is excluded unless `--logs` is passed to the service. On `monitor`,
+`--logs` both records and shares logs. To keep saved log text local, use
+`record --logs` and a separate `serve` without `--logs`. Only use recordings
+you trust. For a custom viewer use `/events` (server-sent JSON snapshots),
+`/snapshot.json` or `/video.mjpg` (live or timed replay for video sessions).
+Once finished, `/replay.zip` contains the same view as `report.html` and
+`timeline.json` with the indexed images. Keep the original recording for
+raw events, logs and later analysis with the command-line tools.
+Append `#t=90.5` to a report or monitor URL to inspect a point 90.5 seconds
+into the recording. The live timeline covers the last two minutes.
+
+**Profiling streamed Earth.** To exercise the test environment, check its
+[join information](https://ocw-test.newk.it/join.json) for `earth_version`
+and `earth_root_sha256`. Use a separate config directory with this
+`ocw.toml`, for example in `$HOME/ocw-earth-test/config`.
+
+```toml
+[settings.net]
+server = "testing"
+public_server = "https://ocw-test.newk.it/join.json"
+
+[settings.worlds]
+streaming = "on"
+```
+
+Start the desktop and use the monitor command above in another terminal.
+
+```bash
+OCW_CONFIG_DIR="$HOME/ocw-earth-test/config" OCW_WORLD_CACHE="$HOME/ocw-earth-test/worlds" \
+  target/debug/ocw-desktop --diagnostics "$HOME/ocw-traces" --join public \
+  --account-server off --real-weather false --virtual
+```
+
+The desktop discovers the current root and verifies the signed Earth as
+usual. For a cold run choose an empty `OCW_WORLD_CACHE`. Reuse it for a
+warm run. Start recording early to include world requests. **Streaming**
+separates HTTP response headers and body reads from cache hits, resident
+tiles, road blocks and jobs on the main thread. The world update timings
+show time receiving and applying tiles, planning and publishing changes.
+The raw `world_http` events contain a resource class, status, timings and
+size. They omit URLs and payloads. Concurrent request times overlap.
+**Frame stages** shows the preceding frame. With pipelined rendering,
+extraction includes the wait for the renderer. Main thread, render thread
+and GPU times can overlap.
+
+During flight or a guided camera path, tiles follow the camera. **Missing
+rider tile (total)** can rise while the parked rider is far behind.
+**Streaming** counts the frames checked at the stream focus and those
+missing its tile in each second. Only tiles listed in the home world
+index are checked. A tile in the drawn world can still be waiting for
+its meshes or hidden behind another object. Older recordings lack these
+focus counters.
+
+Joining a remote game measures the desktop and its link. To see the game
+server's own tick times, record its process too. **Server** breaks out the
+time spent updating nearby tiles and advancing the main room's simulation.
+When the active tiles change, inspect the `tile_change` event for file
+reads, decoding and the cost of rebuilding the terrain, obstacles, lamps
+and woods used by the simulation. The event also counts tiles read on
+demand, loaded, dropped and failed. These costs are part of the tile update.
+For separate machines, combine the recordings using the clock offset as
+described below.
+
+**Older or unarmed Linux builds.** Give an explicit PID of your own
+`ocw-desktop` or `ocw-server` for process CPU, memory, threads and disk I/O.
+With `--logs` the recorder follows the desktop's open, dated Linux log,
+including file rotation. If there is no such log, it looks for stdout
+and stderr redirected to ordinary files. An explicit `--desktop-log FILE`
+or `--server-log FILE` overrides that discovery. Text already printed only
+to a terminal is unavailable. In-app events and pictures require the
+launch flag.
+
+**Inspect the result.** Open the printed `report.html` in a browser. During
+recording it follows the last two minutes. Select a metric, click a spike or
+scrub the timeline to see the last image at that instant and matching logs.
+Reload to resume following. After stopping, open the same file for the full
+run, offline. Keep the whole recording directory together. It contains
+`manifest.json`, `summary.json`, per-app `events.jsonl`, optional `app.log`,
+imported logs and `desktop/frames/`. Inspect the raw streams for subsecond
+events. Use `--limit-mib` to change the default 256 MiB budget per app.
+
+```bash
+python3 scripts/ocw_profile.py inspect SESSION_DIR --at 15.5 --log-lines 20
+python3 scripts/ocw_profile.py report SESSION_DIR --json
+python3 scripts/ocw_profile.py combine DESKTOP_SESSION SERVER_SESSION NEW_DIR --server-offset-ms 0
+```
+
+`inspect` prints the one-second summary, the latest samples from both apps,
+their ages and the most recent image path at the requested time. Omit
+`--at` for the latest position. Add `--log-lines N` to see the last N
+log and control lines through that instant. This works during recording
+and for earlier events outside the viewer's 4000-line preview.
+`report` rebuilds the summary and viewer from an interrupted
+recording. To profile apps on different machines, record locally on each,
+copy both folders to one machine and use `combine`. Synchronize clocks first.
+The offset is added to server timestamps in the combined report. For
+example use `-150` if the server clock is 150 ms ahead. The original files
+stay unchanged.
+
+CPU is per logical core. GPU timings are delayed per-pass measurements where
+the driver supports them. GPU allocations are the game's estimate. Missing
+data appears as a dash. Arming the desktop enables GPU queries, and reading
+images back adds work. Compare a run without images before attributing a
+slow frame to the app.
+
+To investigate a freeze, click a peak in **Desktop frame** and check
+**Since frame or tick** just before it. If the server keeps ticking, compare
+the GPU passes and pipeline compilation with the desktop's CPU and disk
+activity. If the server falls behind too, select **Server** and compare
+simulation and broadcast work with the time spent after broadcast. Use
+**Controls** to compare a steering change, a Bluetooth interruption or a
+missed input with what was visible then.
+See [spec 11.4.6](SPECIFICATION.md#1146-joint-native-diagnostics)
+for timing, counters and limits.
 
 ### Bot clients (`ocw-bot`)
 
