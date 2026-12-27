@@ -656,7 +656,15 @@ fn take_brand_font(mut extra: ResMut<ocw_render::font::ExtraFonts>, mut done: Lo
 }
 
 /// Starts the world's driver task (with `?world=`) and the loading screen.
-pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
+pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
+    // The place's name for the loading screen's title until the map says
+    // its own (the page has it from the address or the join info).
+    if let Some(w) = world.as_mut() {
+        w.place = web_sys::window()
+            .and_then(|w| Reflect::get(&w, &"ocwPlace".into()).ok())
+            .and_then(|v| v.as_string())
+            .filter(|p| !p.is_empty());
+    }
     app.insert_resource(crate::loading::PageClock(|| now_ms() / 1000.0))
         .add_systems(
             Update,

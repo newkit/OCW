@@ -142,7 +142,8 @@ export default async function init(o) {
   const status = document.getElementById("ocw-status");
   if (status && window.__stay) {
     status.dataset.owner = "app";
-    status.innerHTML = window.ocwLoadingHtml("Loading Liechtenstein …", window.__stay, 31);
+    status.innerHTML = window.ocwLoadingHtml("Loading Liechtenstein", window.__stay, 31)
+      + '<div class="ocw-load-details">\u2713 manifest 0.1 MB\\n3 of 9 tiles, 4.2 MB</div>';
   } else if (status) status.hidden = true;
 }
 export const menu = () => "{}", hudMap = () => "{}", hudLayout = () => "{}", steer = () => "{}", audio = () => "null",
@@ -624,7 +625,9 @@ class Tester:
                       && r.bottom > c.height / 2 - half && r.top < c.height / 2 + half
                       && r.right > c.width / 2 - wide && r.left < c.width / 2 + wide; });
                   return {top: top - spin, on, half, wide, over: s.scrollHeight - s.clientHeight, rows: s.children.length,
-                    said: getComputedStyle(s, "::after").content, position: getComputedStyle(s, "::after").position}; }"""
+                    said: getComputedStyle(s, "::after").content, position: getComputedStyle(s, "::after").position,
+                    // (The map's small print comes after the line, spec 3.2.)
+                    last: +getComputedStyle(s.lastElementChild).order > +getComputedStyle(s, "::after").order}; }"""
                 got = []
                 for closed in (False, True):
                     if closed:
@@ -636,7 +639,7 @@ class Tester:
                     got.append(pg.evaluate(fits))
                     self.shot(pg, f"loading-{name}-{w}x{h}{'-closed' if closed else ''}")
                 self.check(f"{name} {w} x {h}: the loading screen's lines fit, one below the other, nothing on them",
-                           all(g["top"] >= 0 and not g["on"] and g["over"] <= 0 and g["rows"] == 4 and g["position"] == "static" for g in got)
+                           all(g["top"] >= 0 and not g["on"] and g["over"] <= 0 and g["rows"] == 5 and g["last"] and g["position"] == "static" for g in got)
                            and "Light version" in got[0]["said"] and "shows less" in got[1]["said"], got)
                 # The last card, all of it within reach.
                 for _ in range(3):

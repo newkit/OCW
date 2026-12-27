@@ -5,7 +5,7 @@
 
 [[scene]]
 name = "hud-h1-route"
-description = "The status line on a route ride (the Loop test route: the distance to go shown), windy weather, 1920 x 1080, after the key help's first 15 s"
+description = "The status line on a route ride (the Loop test route: the distance to go shown), windy weather, 1920 x 1080, after the short key line of the first 8 s"
 args = ["--route", "loop", "--bots", "4", "--power", "240", "--window", "1920x1080"]
 riders = """
 active = "Mara Hill"
@@ -25,7 +25,7 @@ shot = 21
 
 [[scene]]
 name = "hud-h1-route-keys"
-description = "The status line with the key help of a ride's first 15 s (F1 / ? bring it back later), 1920 x 1080"
+description = "The status line with the short key line of a ride's first 8 s (F1 or ? shows every key), 1920 x 1080"
 args = ["--route", "loop", "--bots", "4", "--power", "240", "--window", "1920x1080"]
 riders = """
 active = "Mara Hill"

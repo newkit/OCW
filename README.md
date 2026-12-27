@@ -921,7 +921,9 @@ a phone-sized screen – the bike computer shows power, speed, cadence and
 gradient in two lines at the top, with the weather,
 wind, clock, place and time in a few short lines below; the key help is
 left out while you steer by touch, and the Devices panel starts as a
-small button where nothing can connect (iOS has no Web Bluetooth).
+small button, on a phone the icon with the radio waves (iOS has no Web
+Bluetooth, nothing can connect there). In Android's Chrome a few words at
+the icon say so in the first seconds: *Connect a trainer*.
 Without a trainer, **touch the top of the screen for faster and the bottom
 for slower** (*The on-screen controls* above: a tap at the top adds 25 W,
 hold it to keep adding, as ↑ does; a tap at the bottom takes 10 W away and
@@ -4747,7 +4749,7 @@ checkout's `test-output/`):
 | `config/ssh/` | The private keys and `known_hosts` (connections are verified strictly) |
 | `config/build-machines.toml` | The dashboard's machine settings: enabled / disabled, build slots, reason, note – the source of truth for which machines may build |
 | `config/dashboard-token` | The dashboard's write token (random, mode 0600, created on its first start) |
-| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute), `machines.jsonl`, `janitor.jsonl` |
+| `test-output/build-log/DAY/` | `runs.jsonl` and one `HHMMSS-MACHINE-PID.log` per `remote.sh run`, `servers.jsonl` (the dashboard's status every minute: what changed since the line before; whole again with `tools/build-dashboard/server_log.py cat FILE`), `machines.jsonl`, `janitor.jsonl` |
 | `test-output/answers/` | `answers.jsonl` and `inbox.log`: answers given on the dashboard |
 | `test-output/YYYY-MM-DD/`, `index.md` | Every screenshot and video of the test runs, the build history (never deleted: the art project uses all of it) |
 
