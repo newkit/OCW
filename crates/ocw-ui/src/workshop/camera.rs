@@ -15,6 +15,13 @@ pub const MOVE_S: f32 = 0.6;
 pub const FLY_S: f32 = 0.75;
 /// The fly-in through the room's open side when the workshop opens (s).
 pub const FLY_IN_S: f32 = 1.2;
+/// A move between the start room's wall and the workshop turns round (s).
+pub const TURN_S: f32 = 1.1;
+/// The camera flight when the app opens in the start room (spec 3.2.8; s).
+pub const START_FLIGHT_S: f32 = 4.0;
+/// The start room's list at the left edge, its margins included: this much
+/// of the window's height wide (vh; `ocw_render::menu`'s room list).
+pub const ROOM_LIST_VH: f32 = ocw_render::menu::ROOM_LIST_WIDTH_VH + 2.0 * 2.0;
 /// Vertical field of view (rad); the renderer uses the same.
 pub const FOV_Y: f32 = 0.75;
 /// Orbit distance limits around the stand bike (m).
@@ -57,6 +64,34 @@ impl Pose {
         Pose {
             eye: self.eye.lerp(o.eye, t),
             target: self.target.lerp(o.target, t),
+            fov: self.fov + (o.fov - self.fov) * t,
+        }
+    }
+
+    /// Heading, pitch and distance of what the pose looks at (heading 0 is
+    /// −Z, a quarter turn +X).
+    fn heading(&self) -> (f32, f32, f32) {
+        let d = self.target - self.eye;
+        let flat = Vec2::new(d.x, d.z).length();
+        (d.x.atan2(-d.z), d.y.atan2(flat), d.length())
+    }
+
+    /// Between two poses that look different ways: the eye straight, the
+    /// view turned the shorter way about the vertical.
+    pub fn turn_to(self, o: Pose, t: f32) -> Pose {
+        use std::f32::consts::{PI, TAU};
+        let ((y0, p0, d0), (y1, p1, d1)) = (self.heading(), o.heading());
+        let turn = (y1 - y0 + PI).rem_euclid(TAU) - PI;
+        let (yaw, pitch) = (y0 + turn * t, p0 + (p1 - p0) * t);
+        let dir = Vec3::new(
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            -yaw.cos() * pitch.cos(),
+        );
+        let eye = self.eye.lerp(o.eye, t);
+        Pose {
+            eye,
+            target: eye + dir * (d0 + (d1 - d0) * t),
             fov: self.fov + (o.fov - self.fov) * t,
         }
     }
@@ -196,6 +231,9 @@ pub enum View {
     PhotoWall,
     /// One photo of the wall large: close in front of its centre.
     Photo(Vec3),
+    /// The start room with its list (spec 3.2.8): the wall opposite the
+    /// bikes, its three places beside the list on the left.
+    Home,
 }
 
 /// The whole rider's view over the shoulder: the eye this much further
@@ -302,6 +340,71 @@ impl Poses<'_> {
                 Pose::new(Vec3::new(c.x, 1.7, c.z - d), Vec3::new(c.x, 1.72, c.z))
             }
             View::Photo(p) => Pose::new(p - Vec3::Z * 0.75, p),
+            View::Home => self.home(),
+        }
+    }
+
+    /// [`View::Home`]: the three places of the front wall fill what the list
+    /// leaves of the window's width, at any shape from 4:3 to ultrawide.
+    fn home(&self) -> Pose {
+        let (x0, x1) = self.layout.wall_places_span();
+        // An upright or square window: as 6:5 (its list is scaled down).
+        let a = self.aspect.max(1.2);
+        // The list's share of the width, and the wall's width in the picture
+        // (0.2 m beside the places on both sides).
+        let list = (ROOM_LIST_VH / (100.0 * a)).min(0.5);
+        let wide = (x1 - x0 + 0.4) / (1.0 - list);
+        // Narrow windows see more floor and ceiling: a step back for them.
+        let d = 5.4 + ((16.0 / 9.0 - a) * 2.25).clamp(0.0, 1.0);
+        // Looking at the front wall, −X is on the right.
+        let x = (x0 + x1) * 0.5 + list * wide * 0.5;
+        let z = ocw_assets::workshop::FRONT_Z;
+        Pose {
+            eye: Vec3::new(x, 1.75, z - d),
+            target: Vec3::new(x, 1.85, z),
+            fov: 2.0 * (wide / (2.0 * d * a)).atan(),
+        }
+    }
+
+    /// The flight at the app's start (spec 3.2.8) at `t` (0 … 1): from the
+    /// front corner along the bikes, turning to the front wall; at rest at
+    /// both ends, and at the end exactly at [`View::Home`].
+    pub fn start_flight(&self, t: f32) -> Pose {
+        let home = self.home();
+        let t = t.clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return home;
+        }
+        // Speed and acceleration start and end at zero.
+        let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        let lo = self.layout.bounds.0.x;
+        let p = [
+            Vec3::new(lo + 1.6, 1.95, 2.5),
+            Vec3::new(lo + 1.4, 1.8, -1.3),
+            Vec3::new(home.eye.x - 1.6, 1.7, -1.5),
+            home.eye,
+        ];
+        let u = 1.0 - s;
+        let eye = p[0] * (u * u * u)
+            + p[1] * (3.0 * u * u * s)
+            + p[2] * (3.0 * u * s * s)
+            + p[3] * (s * s * s);
+        // The heading (0: at the bikes' wall, a quarter turn: along it, half
+        // a turn: at the front wall) and the pitch.
+        let (yaw0, pitch0) = (0.9_f32, -0.12_f32);
+        let look = home.target - home.eye;
+        let pitch1 = look.y.atan2(look.z);
+        let yaw = yaw0 + (std::f32::consts::PI - yaw0) * s.powf(1.5);
+        let pitch = pitch0 + (pitch1 - pitch0) * s;
+        let dir = Vec3::new(
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            -yaw.cos() * pitch.cos(),
+        );
+        Pose {
+            eye,
+            target: eye + dir * look.length(),
+            fov: 0.95 + (home.fov - 0.95) * s,
         }
     }
 }
@@ -370,6 +473,12 @@ pub struct CameraMachine {
     dur: f32,
     /// The move is the fly-in (any input ends it).
     flying_in: bool,
+    /// The fly-in is the flight at the app's start ([`Poses::start_flight`]).
+    start_flight: bool,
+    /// The move turns about the vertical instead of drawing the point looked
+    /// at through the eye: to and from [`View::Home`], which looks the other
+    /// way.
+    turning: bool,
 }
 
 impl CameraMachine {
@@ -381,6 +490,8 @@ impl CameraMachine {
             t: MOVE_S,
             dur: MOVE_S,
             flying_in: false,
+            start_flight: false,
+            turning: false,
         }
     }
 
@@ -395,12 +506,14 @@ impl CameraMachine {
         if view == self.view {
             return;
         }
-        if self.flying_in && self.moving() {
+        self.turning = View::Home == view || View::Home == self.view;
+        if self.flying_in && self.moving() && !self.turning {
             self.dur = (self.dur - self.t).max(dur);
         } else {
-            self.dur = dur;
+            self.dur = if self.turning { dur.max(TURN_S) } else { dur };
             self.flying_in = false;
         }
+        self.start_flight = false;
         self.view = view;
         self.from = current;
         self.t = 0.0;
@@ -412,6 +525,22 @@ impl CameraMachine {
         self.t = 0.0;
         self.dur = FLY_IN_S;
         self.flying_in = true;
+        self.start_flight = false;
+        self.turning = false;
+    }
+
+    /// The flight at the app's start ([`Poses::start_flight`]) to the current
+    /// view.
+    pub fn start_flight(&mut self) {
+        self.t = 0.0;
+        self.dur = START_FLIGHT_S;
+        self.flying_in = true;
+        self.start_flight = true;
+    }
+
+    /// Whether [`Self::start_flight`] is under way.
+    pub fn on_start_flight(&self) -> bool {
+        self.start_flight && self.flying_in()
     }
 
     /// The fly-in under way.
@@ -423,6 +552,7 @@ impl CameraMachine {
     pub fn finish(&mut self) {
         self.t = self.dur;
         self.flying_in = false;
+        self.start_flight = false;
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -442,7 +572,12 @@ impl CameraMachine {
     /// The pose to show, with `goal` the current view's pose (the stand's
     /// moves with the orbit).
     pub fn pose(&self, goal: Pose) -> Pose {
-        self.from.lerp(goal, ease(self.t / self.dur.max(1e-3)))
+        let t = ease(self.t / self.dur.max(1e-3));
+        if self.turning && t < 1.0 {
+            self.from.turn_to(goal, t)
+        } else {
+            self.from.lerp(goal, t)
+        }
     }
 }
 
@@ -522,6 +657,124 @@ mod tests {
         // Going to the same view again does not restart the move.
         m.go(View::Stand, last);
         assert!(!m.moving());
+    }
+
+    fn poses(l: &Layout, aspect: f32) -> Poses<'_> {
+        Poses {
+            layout: l,
+            scale: 1.0,
+            yaw: 0.0,
+            aspect,
+        }
+    }
+
+    /// The start room (spec 3.2.8): from 4:3 to ultrawide the three places
+    /// on the front wall are whole in the picture, right of the list, and
+    /// large enough to read; the eye stays in the room.
+    #[test]
+    fn the_rooms_wall_shows_its_three_places_beside_the_list() {
+        use ocw_assets::workshop::{WALL_OBJECT, layout};
+        for bikes in [1, 6, 24] {
+            let l = layout(bikes);
+            for aspect in [4.0 / 3.0, 1.6, 16.0 / 9.0, 21.0 / 9.0, 32.0 / 9.0] {
+                let p = poses(&l, aspect).pose(View::Home, &Orbit::default());
+                let (lo, hi) = l.camera_box();
+                assert!(p.eye.cmpge(lo).all() && p.eye.cmple(hi).all(), "{}", p.eye);
+                let list = ROOM_LIST_VH / (100.0 * aspect) * 2.0 - 1.0;
+                for at in l.wall_places() {
+                    let corner = |x: f32, y: f32| {
+                        let c = Vec3::new(x * WALL_OBJECT.x, y * WALL_OBJECT.y, 0.0) * 0.5;
+                        p.project(aspect, at + c).expect("in front")
+                    };
+                    let (a, b) = (corner(1.0, 1.0), corner(-1.0, -1.0));
+                    let what = format!("{bikes} bikes, {aspect}: {a} {b}");
+                    assert!(a.x > list + 0.01 && b.x < 0.99, "{what}");
+                    assert!(a.y < 0.85 && b.y > -0.85, "{what}");
+                    // At least a seventh of the window's height tall (4:3),
+                    // from 16:9 on more than a fifth.
+                    let least = if aspect < 1.7 { 1.0 / 7.0 } else { 0.2 };
+                    assert!((a.y - b.y) * 0.5 > least, "{what}");
+                }
+            }
+        }
+    }
+
+    /// The flight at the app's start: 4 s, steady at both ends, no jump at
+    /// its end, never through a wall, a bike or the stand, never faster than
+    /// a calm turn of the head; past the bikes, ending at the wall.
+    #[test]
+    fn the_start_flight_goes_past_the_bikes_and_ends_at_the_wall() {
+        use ocw_assets::workshop::layout;
+        for bikes in [1, 3, 6, 12, 24] {
+            let l = layout(bikes);
+            for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+                let ps = poses(&l, aspect);
+                let (lo, hi) = l.camera_box();
+                let n = (START_FLIGHT_S * 60.0) as usize;
+                let at = |i: usize| ps.start_flight(i as f32 / n as f32);
+                let dir = |p: Pose| (p.target - p.eye).normalize();
+                assert_eq!(at(n), ps.pose(View::Home, &Orbit::default()));
+                // The bikes' wall in the picture first.
+                assert!(dir(at(0)).z < -0.3);
+                let (mut fast, mut turn) = (0.0_f32, 0.0_f32);
+                for i in 0..n {
+                    let (a, b) = (at(i), at(i + 1));
+                    let what = format!("{bikes} bikes, {aspect}, frame {i}: {}", a.eye);
+                    assert!(a.eye.cmpge(lo).all() && a.eye.cmple(hi).all(), "{what}");
+                    fast = fast.max(a.eye.distance(b.eye) * 60.0);
+                    turn = turn.max(dir(a).angle_between(dir(b)) * 60.0);
+                    // The bike on the stand (its box) and the stand's post.
+                    let stand = l.stand_bike.0;
+                    let near = a.eye.clamp(
+                        stand + Vec3::new(-0.95, 0.0, -0.45),
+                        stand + Vec3::new(0.95, 1.2, 0.3),
+                    );
+                    assert!(a.eye.distance(near) > 0.5, "{what}: the stand");
+                    // The hung bikes reach 1.3 m out from the wall.
+                    assert!(a.eye.z > ocw_assets::workshop::BACK_WALL_Z + 1.7, "{what}");
+                    // The bench along the left wall.
+                    assert!(a.eye.x > lo.x + 0.7, "{what}: the bench");
+                }
+                assert!(fast < 5.0, "{bikes}, {aspect}: {fast} m/s");
+                assert!(turn < 1.4, "{bikes}, {aspect}: {turn} rad/s");
+                // At rest at both ends: the first and the last tenth of a
+                // second move by millimetres.
+                for (a, b) in [(at(0), at(6)), (at(n - 6), at(n))] {
+                    assert!(a.eye.distance(b.eye) < 0.01);
+                    assert!(dir(a).angle_between(dir(b)) < 0.01);
+                }
+            }
+        }
+    }
+
+    /// From the start room's wall into the workshop and back the camera
+    /// turns round: the point looked at never passes through the eye.
+    #[test]
+    fn between_the_rooms_wall_and_the_workshop_the_camera_turns() {
+        let l = layout();
+        let ps = poses(&l, 16.0 / 9.0);
+        let o = Orbit::default();
+        for (from, to) in [
+            (View::Home, View::Overview),
+            (View::Home, View::Mirror),
+            (View::Stand, View::Home),
+            (View::PhotoWall, View::Home),
+        ] {
+            let mut m = CameraMachine::new(from, ps.pose(from, &o));
+            m.go(to, ps.pose(from, &o));
+            let dir = |p: Pose| (p.target - p.eye).normalize();
+            let mut last = m.pose(ps.pose(to, &o));
+            assert!(dir(last).angle_between(dir(ps.pose(from, &o))) < 1e-2);
+            while m.moving() {
+                m.update(1.0 / 60.0);
+                let now = m.pose(ps.pose(to, &o));
+                let turn = dir(now).angle_between(dir(last));
+                assert!(turn < 0.09, "{from:?} -> {to:?}: {turn} in a frame");
+                assert!(now.eye.distance(now.target) > 0.8);
+                last = now;
+            }
+            assert_eq!(last, ps.pose(to, &o));
+        }
     }
 
     #[test]
