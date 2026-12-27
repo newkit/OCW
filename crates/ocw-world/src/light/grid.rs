@@ -1189,6 +1189,7 @@ impl LightGrid {
             let at = self.layout.texel(i as u32, f as u32, cell);
             let old = self.texels[at];
             let mut next = want;
+            let mut remaining = 0.0;
             if share < 1.0 {
                 let shown = unpack(old);
                 let top = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
@@ -1200,18 +1201,28 @@ impl LightGrid {
                 // The last bit nobody sees at once.
                 let k = share.min(most / far);
                 if far > STEP && far * (1.0 - k) > UNSEEN {
-                    // Above STEP the target can't round to the old RGB9E5
-                    // value, except at the ends of the exponent range.
-                    // Normally we only need to pack the displayed step.
-                    if (old >> 27 == 0 || old >> 27 == 31) && old == pack(want) {
+                    // Above STEP only a saturated or very dark target
+                    // can round to the old RGB9E5 value.
+                    if old >> 27 == 31 && old == pack(want) {
                         continue;
                     }
                     next = std::array::from_fn(|j| shown[j] + way[j] * k);
-                    left = left.max(far * (1.0 - k));
+                    remaining = far * (1.0 - k);
+                }
+            }
+            let mut new = pack(next);
+            if remaining > 0.0 {
+                if new == old && old >> 27 == 0 {
+                    // At the smallest exponent one count is 2^-24. A
+                    // fade to black can round back to the same value
+                    // forever, keeping the whole pane awake. Finish
+                    // only this sub-texel step in the darkest band.
+                    new = pack(want);
+                } else {
+                    left = left.max(remaining);
                     pending |= 1 << f;
                 }
             }
-            let new = pack(next);
             if new != old {
                 self.layout
                     .put(&mut self.texels, i as u32, f as u32, cell, new);
@@ -1597,6 +1608,30 @@ mod tests {
         assert_eq!(g.levels[0].flags[0], MOVING | AGAIN);
         g.show(0, 0, 1.0, 1.0, &light);
         assert_eq!(g.texels[at], 0);
+    }
+
+    #[test]
+    fn a_fade_below_the_smallest_exponent_settles_without_waking_its_pane() {
+        let mut g = small();
+        let step = 1.0 / (1u32 << 24) as f32;
+        let at = g.layout.texel(0, 0, [0; 3]);
+        let dark = [[0.0; 3]; 3];
+        let share = 1.0 - (-TICK_S / FOLLOW_S).exp();
+        for (start, end) in [(16., 0.), (0., 8.)] {
+            let mut light = dark;
+            light[2] = [end * step; 3];
+            g.levels[0].flags[0] = 1;
+            g.texels[at] = pack([start * step; 3]);
+            assert_eq!(g.show(0, 0, share, FASTEST * TICK_S, &light), (0.0, 1));
+            assert_eq!(unpack(g.texels[at]), light[2]);
+            assert_eq!(g.levels[0].flags[0], 0);
+        }
+        // A visible fade still follows the speed limit.
+        g.levels[0].flags[0] = 1;
+        g.texels[at] = pack([1.; 3]);
+        assert!(g.show(0, 0, share, FASTEST * TICK_S, &dark).0 > 0.0);
+        assert!(unpack(g.texels[at])[0] > 0.97);
+        assert_eq!(g.levels[0].flags[0], 1);
     }
 
     #[test]
