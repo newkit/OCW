@@ -37,6 +37,20 @@ class PerfAb(unittest.TestCase):
         _, diffs = perf_ab.compare(run(self.cost, lambda t: 1.4 if t > 70 else 1.0))
         self.assertAlmostEqual(diffs["real - simple"][0], 0.36, delta=0.07)
 
+    def test_a_jumping_clock_is_taken_out(self):
+        # The clock falls to 1 / 1.6 in half of the stretches.
+        def slow(t):
+            return 1.6 if int((t - perf_ab.START_S) // perf_ab.STRETCH_S) % 5 in (1, 2) else 1.0
+
+        frames = run(self.cost, slow)
+        frames["gpu"]["columns"].append("sky")
+        for g, (_, t) in zip(frames["gpu"]["frames"], frames["frames"]):
+            g.append(0.96 * slow(t))
+        _, diffs = perf_ab.compare(perf_ab.at_one_clock(frames))
+        self.assertAlmostEqual(diffs["real - simple"][0], 0.3)
+        self.assertAlmostEqual(diffs["real - simple"][1], 0.0)
+        self.assertIsNone(perf_ab.at_one_clock(run(self.cost, slow)))
+
     def test_the_commands_fit_the_stretches(self):
         args = perf_ab.at_args()
         self.assertEqual(args[:2], ["--at", "24=ground_detail auto"])

@@ -86,6 +86,24 @@ def compare(frames, column="total"):
     return per_state, diffs
 
 
+def at_one_clock(frames):
+    """The run with every frame's total at the GPU's full clock: the sky pass
+    draws the same in every state, so the frame with the fastest sky (its
+    5th percentile) says how much slower the others' clock was. `None`
+    without that pass."""
+    columns = frames["gpu"]["columns"]
+    if "sky" not in columns:
+        return None
+    sky, total = columns.index("sky"), columns.index("total")
+    rows = [list(g) for g in frames["gpu"]["frames"] if g[sky] and g[total] is not None]
+    if len(rows) < 20:
+        return None
+    full = statistics.quantiles([g[sky] for g in rows], n=20)[0]
+    for g in rows:
+        g[total] *= full / g[sky]
+    return {**frames, "gpu": {**frames["gpu"], "frames": rows}}
+
+
 def main(argv):
     global STATES, START_S, ROUNDS
     if argv[:1] == ["--set"] and argv[1:2] and argv[1] in SETS:
@@ -102,11 +120,15 @@ def main(argv):
         with open(os.path.join(run, "frames.json"), encoding="utf-8") as f:
             frames = json.load(f)
         print(os.path.basename(os.path.normpath(run)))
-        for column in ("total", "opaque"):
-            per_state, diffs = compare(frames, column)
-            print(f"  {column}: " + ", ".join(f"{s} {v:.2f} ms" for s, v in per_state.items()))
-            for name, (d, spread, n) in diffs.items():
-                print(f"    {name}: {d:+.2f} ms (± {spread:.2f}, {n} rounds)")
+        steady = at_one_clock(frames)
+        for name, of, column in (("total", frames, "total"), ("opaque", frames, "opaque"),
+                                 ("total at one clock", steady, "total")):
+            if of is None:
+                continue
+            per_state, diffs = compare(of, column)
+            print(f"  {name}: " + ", ".join(f"{s} {v:.2f} ms" for s, v in per_state.items()))
+            for pair, (d, spread, n) in diffs.items():
+                print(f"    {pair}: {d:+.2f} ms (± {spread:.2f}, {n} rounds)")
     return 0
 
 
