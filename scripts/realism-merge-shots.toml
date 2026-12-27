@@ -31,7 +31,7 @@ start = "-2430,2220"
 date = "2026-06-21"
 camera = "160 8 9"
 at = ["12=traffic.demo street"]
-presets = ["noon", "rain"]
+presets = ["noon", "rain", "rain-night"]
 
 [[region]]
 name = "forest"
@@ -40,7 +40,7 @@ world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "-12902,30167"
 date = "2026-06-21"
 camera = "180 7 7"
-presets = ["noon"]
+presets = ["noon", "rain"]
 
 [[region]]
 name = "portal"
@@ -110,6 +110,12 @@ weather = "clear"
 [[preset]]
 name = "rain"
 time = "15:00"
+weather = "rain"
+
+# Wet roads and puddles under street lamps.
+[[preset]]
+name = "rain-night"
+time = "23:30"
 weather = "rain"
 
 [[preset]]
