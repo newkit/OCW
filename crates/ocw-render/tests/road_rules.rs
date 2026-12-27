@@ -1066,10 +1066,22 @@ fn four_tiles(
     whole: &ocw_world::graph::RoadGraph,
     cut: ocw_world::graph::RoadGraph,
 ) -> WorldPackage {
+    four_tiles_at([0, 0], whole, cut)
+}
+
+/// The same with the first tile `at`.
+fn four_tiles_at(
+    at: [i32; 2],
+    whole: &ocw_world::graph::RoadGraph,
+    cut: ocw_world::graph::RoadGraph,
+) -> WorldPackage {
     let mut pkg = package((47.0, 9.0), Vec::new());
     let plain = pkg.tiles.values().next().expect("a tile").clone();
     for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let key = TileKey { x, z };
+        let key = TileKey {
+            x: at[0] + x,
+            z: at[1] + z,
+        };
         let t = Tile {
             key,
             ..plain.clone()
@@ -1126,6 +1138,42 @@ fn a_road_cut_inside_a_tiles_corner_has_no_hole() {
     assert!((4..20).contains(&seen), "{seen}");
 }
 
+/// A strip has a point a few millimetres before a tile's edge, where a grid
+/// block's line cut its road: the road's last segment, a few millimetres
+/// long, pointed up to 15° off in `f32` metres this far out, and the wedge
+/// beside its end was drawn by neither tile (0.6 m², Black Forest north at
+/// (23534, 30000)).
+#[test]
+fn a_strips_point_just_before_a_tiles_edge_opens_no_wedge() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let (x, z) = (23533.432151440527, 30000.0);
+    for d in [0.003, 0.008, 0.011, 0.02, 0.029, 0.031, 0.05] {
+        for (dx, dz) in [(0.165, 0.986), (0.707, 0.707), (0.9, 0.436)] {
+            for turned in [false, true] {
+                // A strip has a point every 5 m.
+                let l = 20.0 + d;
+                let mut v = vec![
+                    [x + dx * l, z + dz * l],
+                    [x, z],
+                    [x - dx * 40.0, z - dz * 40.0],
+                ];
+                if turned {
+                    for q in &mut v {
+                        *q = [2.0 * x - q[0], 2.0 * z - q[1]];
+                    }
+                }
+                let road = |v: &[[f64; 2]], a, b| {
+                    Road::straight(v, a, b, RoadClass::Residential, 5.0, |_| 10.0)
+                };
+                let whole = graph(&v, vec![road(&v, 0, 2)]);
+                let cut = graph(&v, vec![road(&v, 0, 1), road(&v, 1, 2)]);
+                let pkg = four_tiles_at([23, 29], &whole, cut);
+                one_surface(&pkg, &format!("{d} {dx} {turned}"));
+            }
+        }
+    }
+}
+
 /// A road that ends where it began, beside a tile's edge: which of its two
 /// ends a strip there is was read off its first point, which is both (Black
 /// Forest north, way 758706743 at (998, 608): 1 m² of it on itself).
@@ -1164,7 +1212,9 @@ fn a_loop_at_a_tiles_edge_lies_on_nothing() {
 #[test]
 fn a_bend_on_a_tiles_edge_is_drawn() {
     use ocw_world::junction::fixtures::{Road, graph};
-    for past in [-0.004, -0.002, 0.0, 0.002, 0.004] {
+    for past in [
+        -0.02, -0.008, -0.004, -0.002, 0.0, 0.002, 0.004, 0.008, 0.02,
+    ] {
         let v = [[516.0, 998.4], [512.0, 1000.0 + past], [511.4, 995.0]];
         let bend = |points: Vec<[f64; 2]>, from, to| Road {
             from,

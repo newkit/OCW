@@ -904,7 +904,8 @@ fn round_tile(
             let own = own_pieces(e, own, over.iter().filter(|o| o.0 != ei).map(|o| o.1));
             let strips =
                 ocw_world::junction::strips_of(g, ei, size, |p, q, k| k != key && near(p, q));
-            for (s, along) in strips.into_iter().flat_map(|(k, s)| {
+            for (s, along) in strips.into_iter().flat_map(|(k, mut s)| {
+                crate::one_surface::whole_ends(&mut s, size);
                 let s = crate::one_surface::in_tile(&s, k, size).unwrap_or(s);
                 beside_mine(e, &own, s)
             }) {

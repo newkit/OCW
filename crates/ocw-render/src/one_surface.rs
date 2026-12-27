@@ -65,6 +65,11 @@ const VERGE_LIP_M: f64 = 0.03;
 const EDGE_M: f64 = 0.01;
 /// Two points this close are one (m; `f32` package metres).
 const SAME_M: f32 = 0.005;
+/// A strip's point this close to the tile's edge stays its end (m): a
+/// segment of a centimetre in `f32` metres points up to 15° off, and the
+/// row at its end with it (a wedge of 0.6 m² nobody drew, Black Forest
+/// north at (23534, 30000)).
+const NEAR_EDGE_M: f32 = 0.03;
 /// Passes of [`settle`] at most.
 const PASSES: usize = 3;
 /// A lip under a road's surface by this much shows nowhere (m).
@@ -946,13 +951,14 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
         let n = s.points.len();
         let q = edge_point(s.points[o], s.points[i], size);
         let gone = Vec3::from(s.points[o]).distance(Vec3::from(q));
-        // A point of the road on the edge but for `f32` stays where it is:
+        // A point of the road on the edge but for a few centimetres stays
+        // where it is:
         // two strips that meet there still end in the same bits, and the
         // bend between them is drawn.
-        if gone < SAME_M {
+        if gone < NEAR_EDGE_M {
             return;
         }
-        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < SAME_M {
+        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < NEAR_EDGE_M {
             s.points.remove(o);
             return;
         }
@@ -962,9 +968,6 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
             for c in &mut s.dress.crossings {
                 c.along_m -= gone;
             }
-        }
-        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < 0.01 {
-            s.points.remove(i);
         }
     };
     if a != key {
@@ -988,6 +991,36 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
         }
     }
     out
+}
+
+/// Strip `s` without a last or first segment of a few centimetres that ends
+/// on a tile's edge: there a grid block's line cut the road's edge, not its
+/// strip, which ends at the point before (or goes on past it).
+pub(crate) fn whole_ends(s: &mut RoadStrip, size: f64) {
+    let on_edge = |q: [f32; 3]| {
+        [q[0], q[2]].iter().any(|&v| {
+            let v = f64::from(v);
+            (v - (v / size).round() * size).abs() < EDGE_M
+        })
+    };
+    let near = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).distance(Vec3::from(b));
+    if let [.., _, i, o] = s.points[..]
+        && on_edge(o)
+        && near(o, i) < NEAR_EDGE_M
+    {
+        s.points.pop();
+    }
+    if let [o, i, _, ..] = s.points[..]
+        && on_edge(o)
+        && near(o, i) < NEAR_EDGE_M
+    {
+        s.points.remove(0);
+        let gone = near(o, i);
+        s.dress.start_m += gone;
+        for c in &mut s.dress.crossings {
+            c.along_m -= gone;
+        }
+    }
 }
 
 /// Where the segment `p` – `q` between two tiles crosses their edge: the
