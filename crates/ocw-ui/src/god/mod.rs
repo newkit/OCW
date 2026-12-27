@@ -61,10 +61,24 @@ use touchpad::{Scroll, ScrollContext, TouchpadLook, TouchpadSense, WheelNote};
 pub const MENU_NAME: &str = "Unicorn mode";
 
 /// The keys line of the flight HUD.
-pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/F/X: look around (L: ahead), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS: &str = "Up/Down: faster/slower, {rider}: the rider's watts, Left/Right: bank, +/-: climb/descend, mouse, two fingers or A/D/F/X: look around (L: ahead), Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// The keys line of the hover model (`controls.god_flight hover`).
-pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse, two fingers or A/D/F/X: look, Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, {rider}: the rider's watts, mouse, two fingers or A/D/F/X: look, Shift: boost, Ctrl: precise, wheel or pinch: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
+
+/// A keys line with the keys bound to the rider's watts ("O/K").
+fn keys_line(line: &str, b: Option<&crate::bindings::ActiveBindings>) -> String {
+    use ocw_client::bindings::{Action, hud_key};
+    let default = crate::bindings::ActiveBindings::default();
+    let b = b.unwrap_or(&default);
+    let key = |a| hud_key(b.first_key(a));
+    let pair = format!(
+        "{}/{}",
+        key(Action::RiderPowerUp),
+        key(Action::RiderPowerDown)
+    );
+    line.replace("{rider}", &pair)
+}
 
 pub struct GodPlugin;
 
@@ -941,11 +955,14 @@ fn update_view(world: &mut World) {
             landing: g.landing(),
             landing_kind: g.landing_kind(),
             leaving: u.leaving,
-            keys: match f.model {
-                FlightModel::Plane => KEYS,
-                FlightModel::Hover => KEYS_HOVER,
-            }
-            .into(),
+            keys: keys_line(
+                match f.model {
+                    FlightModel::Plane => KEYS,
+                    FlightModel::Hover => KEYS_HOVER,
+                },
+                world.get_resource::<crate::bindings::ActiveBindings>(),
+            ),
+            rider: crate::power_keys::rider_power_text(c),
             velocity: if u.leaving {
                 [0.0, 0.0]
             } else {
