@@ -350,7 +350,7 @@ for scene in "${SCENES[@]}"; do
       LIST=$ROOMS/planned-moved/join.json room planned-changed 46 dee --at "9=menu down" --at "9.4=menu down" --at "9.8=menu down" \
         --at "10.4=menu select" --at "13=menu down" --at "13.6=menu select" --at "15=menu select" --at "$(shot 17 card-before-move)" \
         --at "17.5=planned.ask" --at "$(shot 20 card-moved)" --at "20.5=menu select" --at "$(shot 22.5 card-added-again)" \
-        --at "23=menu back" --at "23.6=menu down" --at "24.2=menu down" --at "24.8=menu down" --at "$(shot 28 page-far-ride)" \
+        --at "23=menu back" --at "23.6=menu down" --at "24.2=menu down" --at "24.8=menu select" --at "25.6=menu up" --at "$(shot 28 page-far-ride)" \
         --at "28.5=menu back" --at "29=set net.public_server $ROOMS/planned-full/join.json" --at "$(shot 34 wall-full)" \
         --at "34.5=menu select" --at "$(shot 38 page-full)"
       unset OWN_FOLDER ;;
