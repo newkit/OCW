@@ -142,6 +142,17 @@ def overlap(a, b):
     return a[0] < b[2] - 0.5 and b[0] < a[2] - 0.5 and a[1] < b[3] - 0.5 and b[1] < a[3] - 0.5
 
 
+def same(a, b):
+    """Two layouts alike: the same parts, no edge moved by more than 2 px."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= 2
+    return a == b
+
+
 class Run:
     def __init__(self, a, root):
         self.a, self.root, self.checks, self.lines = a, root, [], []
@@ -174,6 +185,23 @@ class Run:
         pg.wait_for_function("() => window.ocw && document.getElementById('ocw-status').hidden"
                              " && window.ocwFrames > 20", timeout=seconds * 1000, polling=100)
 
+    def settled(self, pg, still=1.3, limit=20):
+        """The layout (HINT) once it has not changed for `still` seconds in
+        which the app drew again, or as it is after `limit` seconds: the checks
+        then judge that."""
+        t0, last, since, drawn = time.time(), None, 0, 0
+        while True:
+            s, frames = pg.evaluate(HINT), pg.evaluate("window.ocwFrames")
+            now = [s["size"], s["wanted"], s["hint"], s["boxes"]]
+            if last is None or not same(now, last):
+                last, since, drawn = now, time.time(), frames
+            elif time.time() - since >= still and frames - drawn >= 10:
+                return s
+            if time.time() - t0 >= limit:
+                print(f"     the layout of {s['size']} still changes after {limit} s", flush=True)
+                return s
+            pg.wait_for_timeout(200)
+
     # ------------------------------------------------------------ cases
 
     def first(self, browser, engine):
@@ -194,7 +222,7 @@ class Run:
             else:
                 key = [ln for ln in start.split("\n") if "faster" in ln or "F1" in ln]
                 self.check(f"{name}: one short key line when the ride shows", len(key) == 1
-                           and all(k in key[0] for k in ("faster", "stop", "steer", "F1 or ?: all keys"))
+                           and all(k in key[0] for k in ("faster", "slower", "steer", "F1 or ?: all keys"))
                            and "autodrive" not in start and "U-turn" not in start and "console" not in start, start)
                 # (By the ride's own clock: on a busy machine it runs behind the wall's.)
                 def clock(t):
@@ -232,8 +260,7 @@ class Run:
             self.shows(pg)
             for size in ([SCREENS["phone"][0], SCREENS["sideways"][0]] if screen == "phone" else SIZES):
                 pg.set_viewport_size({"width": size[0], "height": size[1]})
-                pg.wait_for_timeout(1300)
-                s = pg.evaluate(HINT)
+                s = self.settled(pg)
                 name = f"{engine} {screen} {size[0]}x{size[1]}"
                 if not s["wanted"]:
                     self.check(f"{name}: the sound waits for a click", False, s)
@@ -324,6 +351,7 @@ class Run:
                 pg.goto(f"{self.root}?route=hills&{RIDE}{TOUCH if touch else ''}")
                 self.shows(pg)
                 seen, opened, on, under, t0 = {}, 0, set(), set(), time.time()
+                since = {}
                 while time.time() - t0 < 14:
                     s, dev = pg.evaluate(HINT), panel()
                     opened += dev["expanded"]
@@ -333,10 +361,18 @@ class Run:
                         under |= {n for n in ("picker place", "navi", "top_panel", "profile")
                                   if n in s["boxes"] and overlap(button, s["boxes"][n])}
                     if note:
-                        on |= {n for n, b in s["boxes"].items() if n != "#ocw-devices-note" and overlap(note, b)}
-                        on |= {"hint"} if s["hint"] and overlap(note, s["hint"]) else set()
+                        # The page places the words every half second: what
+                        # comes up in between (the first ride photo's
+                        # preview in the top-right column) may touch them
+                        # until then, not longer.
+                        now = {n for n, b in s["boxes"].items() if n != "#ocw-devices-note" and overlap(note, b)}
+                        now |= {"hint"} if s["hint"] and overlap(note, s["hint"]) else set()
+                        since = {n: since.get(n, time.time()) for n in now}
+                        on |= {n for n, at in since.items() if time.time() - at > 1.2}
                         if note[0] < 0 or note[1] < 0 or note[2] > s["size"][0] or note[3] > s["size"][1]:
                             on.add("the window's edge")
+                    else:
+                        since = {}
                     if note and "shot" not in seen:
                         seen["shot"] = 1
                         self.shot(pg, f"chromium-devices-{name.replace(', ', '-').replace(' ', '-')}")

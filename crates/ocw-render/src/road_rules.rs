@@ -73,6 +73,8 @@ use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clear;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drawn;
 pub mod sliver;
 pub use sliver::{SLIVER_M, slivers};
 
@@ -2315,10 +2317,23 @@ pub(crate) fn measure_with(
     tiles: Option<&BTreeSet<TileKey>>,
     detect: &Detect<'_>,
 ) -> RuleReport {
+    measure_by(pkg, tiles, drawn::BATCH_TILES, detect)
+}
+
+/// [`measure_with`] with new junctions after every `batch` tiles (whole
+/// rows).
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_by(
+    pkg: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+    batch: usize,
+    detect: &Detect<'_>,
+) -> RuleReport {
     use std::collections::BTreeMap;
 
     let size = f64::from(pkg.tile_size_m);
-    let pj = PackageJunctions::new(pkg);
+    let mut pj = PackageJunctions::new(pkg);
+    let mut swept = 0;
     let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
     for k in pkg.tiles.keys() {
         if tiles.is_none_or(|t| t.contains(k)) {
@@ -2333,6 +2348,13 @@ pub(crate) fn measure_with(
     let mut meshed: HashMap<TileKey, TileRoads> = HashMap::new();
     for (&z, keys) in &rows {
         meshed.retain(|k, _| k.z >= z - 1);
+        if swept >= batch {
+            // (The old one goes first.)
+            drop(pj.take());
+            pj = PackageJunctions::new(pkg);
+            swept = 0;
+        }
+        swept += keys.len();
         let mut need: Vec<TileKey> = keys
             .iter()
             .flat_map(|k| around(*k))
