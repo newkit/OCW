@@ -525,6 +525,10 @@ fn the_ambient_shader_follows_the_twins() {
         "let grid = light_grid::at(p, vec3<f32>(0.0), n);".into(),
         "return smoothstep(line.x - soft, line.x + soft, p.y + BIAS_M);".into(),
         "lights.ambient_color.a > 0.0".into(),
+        // Shade is as bright as its light says: Bevy's own term, less than
+        // half of it and nothing on dark rock, only outside the ride.
+        "let diffuse_ambient = matt(diffuse_color, NdotV);".into(),
+        "    if lights.ambient_color.a > 0.0 {\n        return EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));\n    }\n    return diffuse_color;".into(),
         "return (diffuse_ambient + specular_ambient * specular_occlusion) * light * occlusion;"
             .into(),
     ] {

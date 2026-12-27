@@ -937,8 +937,9 @@ mod tests {
     }
 
     /// The colours that were wrong with the textures (realism stage TX1c):
-    /// asphalt (bleached to a pale grey) is as bright as in the flat look
-    /// and a neutral grey, concrete (yellow) a neutral grey as bright as its
+    /// asphalt (bleached to a pale grey) is as bright as in the flat look,
+    /// a road in use (between fresh, 4 - 5 %, and old, 10 - 15 %) and a
+    /// neutral grey, concrete (yellow) a neutral grey as bright as its
     /// picture; a forest's ground is dark and green-brown (it was beige).
     #[test]
     fn asphalt_concrete_and_the_forest_floor_have_true_colours() {
@@ -954,12 +955,18 @@ mod tests {
         // No violet: never less green than red or blue.
         assert!(asphalt[1] >= asphalt[0] && asphalt[1] >= asphalt[2]);
         assert!(asphalt[2] > 0.95 * asphalt[1] && asphalt[0] > 0.95 * asphalt[1]);
+        assert!((0.07..0.12).contains(&luma(asphalt)), "{asphalt:?}");
         // White lines stand out from it as they do in the flat look.
         let white = luma(ocw_world::road_dress::MarkingStyle::default().line_colour);
         assert!(white / luma(asphalt) > 0.99 * white / luma([r, g, b]));
         // New asphalt is darker than the worn one.
         let worn = lib.road_means[RoadSurface::WornAsphalt.code() as usize];
-        assert!(luma(asphalt) < 0.6 * luma(worn));
+        assert!(luma(asphalt) < 0.9 * luma(worn));
+        let flat = ocw_world::looks::surfaces::road_colour(
+            ocw_world::graph::RoadClass::Secondary,
+            RoadSurface::WornAsphalt,
+        );
+        assert!(same(worn, [flat[0], flat[1], flat[2]]), "{flat:?}");
 
         let layer = crate::house_style::Layer::Concrete;
         let concrete = lib.buildings.as_ref().unwrap().colours[layer as usize];

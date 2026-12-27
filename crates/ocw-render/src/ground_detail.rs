@@ -648,13 +648,17 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+/// Weathered basalt: the drawn lava rock's colour (`assets/materials.toml`,
+/// 8 % of the light).
+const LAVA_SRGB: [f32; 3] = [0.335, 0.312, 0.287];
+
 /// The stone colours of a region (sRGB): the main rock, a second one,
 /// the second's share.
 pub fn stone_srgb(region: FloraRegion, alt_m: f64) -> ([f32; 3], [f32; 3], f32) {
     match region {
         // Basalt and red scoria; pale pumice in Las Cañadas.
-        FloraRegion::Tenerife if alt_m > 1800.0 => ([0.20, 0.19, 0.18], [0.66, 0.60, 0.48], 0.35),
-        FloraRegion::Tenerife => ([0.19, 0.18, 0.17], [0.38, 0.22, 0.16], 0.3),
+        FloraRegion::Tenerife if alt_m > 1800.0 => (LAVA_SRGB, [0.66, 0.60, 0.48], 0.35),
+        FloraRegion::Tenerife => (LAVA_SRGB, [0.38, 0.22, 0.16], 0.3),
         // Granite and gneiss.
         FloraRegion::BlackForest => ([0.53, 0.50, 0.47], [0.40, 0.38, 0.37], 0.4),
         // Limestone (grey and a warmer grey).

@@ -15,6 +15,7 @@
 
 import bevy_pbr::render::{
     pbr_types::PbrInput,
+    pbr_ambient,
     pbr_functions::{calculate_diffuse_color, calculate_F0},
     pbr_lighting::{EnvBRDFApprox, F_AB},
     mesh_view_bindings::{fog, lights, view},
@@ -56,7 +57,7 @@ fn lit_bare(pbr: PbrInput, film: f32, bare: f32) -> vec4<f32> {
     if film <= 0.0 || mode == 1u {
         return c;
     }
-    // The ambient light as Bevy adds it (`pbr_ambient::ambient_light`) …
+    // The ambient light as it is added (`pbr_ambient::ambient_light`) …
     let m = pbr.material;
     let NdotV = max(dot(pbr.N, pbr.V), 0.0001);
     let F0 = calculate_F0(m.base_color.rgb, m.metallic, m.reflectance);
@@ -64,7 +65,7 @@ fn lit_bare(pbr: PbrInput, film: f32, bare: f32) -> vec4<f32> {
         * saturate(dot(F0, vec3<f32>(50.0 * 0.33)));
     let diffuse_color = calculate_diffuse_color(
         m.base_color.rgb, m.metallic, m.specular_transmission, m.diffuse_transmission);
-    let diffuse = EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));
+    let diffuse = pbr_ambient::matt(diffuse_color, NdotV);
     let ambient = view.exposure * lights.ambient_color.rgb;
     // … and as the film gives it (`wet::film_ambient` less Bevy's).
     var share = sky_share(ambient);

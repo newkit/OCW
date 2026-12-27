@@ -972,6 +972,8 @@ fn fragment(
     } else if kind == 1u {
         albedo = albedo * 0.8;
     }
+    // How much of the pixel is a line.
+    var line = 0.0;
     // Markings on the carriageway: on worn roads the paint is worn in
     // flecks and missing on the repaired patches.
     if kind == 0u {
@@ -984,6 +986,7 @@ fn fragment(
         albedo = mix(albedo, look.line_colour.rgb, m.x);
         albedo = mix(albedo, look.cycle_colour.rgb, m.y);
         let cov = max(m.x, m.y);
+        line = cov;
         rough = mix(rough, look.sheen[SHEEN_PAINT].y, cov);
         refl = mix(refl, look.sheen[SHEEN_PAINT].x, cov);
         N = normalize(mix(N, geo_n, cov));
@@ -1100,7 +1103,11 @@ fn fragment(
     let wet = world.weather.x;
     // The water film on the surface (`wet::lit`).
     var film = wet;
-    let soaked = mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet);
+    // Paint and concrete on a road take less water than its asphalt: as the
+    // worn one, which has the plain film.
+    let hard = select(line, 1.0, concrete && kind == 0u && layer <= 1u);
+    let soaks = mix(look.wet_colour[lay / 4u][lay % 4u], look.wet_colour[0].y, hard * f32(layer <= 1u));
+    let soaked = mix(1.0, soaks, wet);
     if kind == 1u || kind == 5u {
         // The road's edge (its lip, the skirts) darkens like the road, or it
         // is a bright line beside it; crossing paint soaks less.

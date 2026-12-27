@@ -152,6 +152,20 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     return light;
 }
 
+// What a surface of the colour `diffuse_color` sends back of the ambient
+// light, over that light: its colour, as Lambert's law has it and as the
+// light grid and the hemisphere light count it (`wet::dry_ambient`). Bevy
+// takes its table for mirrors at the full roughness for it, about 0.45 x the
+// colour - 0.0024: open shade had half its light, and dark rock in it
+// almost none (spec 4.6.7). Other scenes' own light (its alpha, as in
+// `sky_light`) was set with that and keeps it.
+fn matt(diffuse_color: vec3<f32>, NdotV: f32) -> vec3<f32> {
+    if lights.ambient_color.a > 0.0 {
+        return EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));
+    }
+    return diffuse_color;
+}
+
 /// A precomputed `NdotV` is provided because it is computed regardless,
 /// but `world_normal` and the view vector `V` are provided separately for more advanced uses.
 fn ambient_light(
@@ -164,7 +178,7 @@ fn ambient_light(
     perceptual_roughness: f32,
     occlusion: vec3<f32>,
 ) -> vec3<f32> {
-    let diffuse_ambient = EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));
+    let diffuse_ambient = matt(diffuse_color, NdotV);
     let specular_ambient = EnvBRDFApprox(specular_color, F_AB(perceptual_roughness, NdotV));
 
     // No real world material has specular values under 0.02, so we use this range as a
