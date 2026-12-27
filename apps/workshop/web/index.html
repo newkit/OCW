@@ -89,8 +89,11 @@
         } catch (e) { console.warn("ocw-workshop: the pixel ratio stays: " + e); }
       }
     }
+    // The same decision as for a ride (ocw-gpu.js `ocwLight`): phones and
+    // tablets take WebGL 2 by themselves.
+    const light = ocwLight.decide({facts: gpuFacts, query, kind: "route", saved: ocwLight.savedQuality(storage)});
     const gpu = await ocwGpuChoice.choose({
-      query, facts: gpuFacts,
+      query, facts: gpuFacts, light: light.gpuLight,
       gpu: navigator.gpu, webgl2: hasWebgl2, storage,
     });
     window.ocwGpu = gpu;

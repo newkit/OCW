@@ -14,7 +14,15 @@ mk() { make -s --no-print-directory "$@" VERSION_ROOT="$tmp"; }
 v() { sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$tmp/Cargo.toml"; }
 lockv() { awk -v n="$1" '/^name = "/{c=($0=="name = \"" n "\"")} c && /^version = /{gsub(/version = |"/,""); print; exit}' "$tmp/Cargo.lock"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
-start=$(v); IFS=. read -r ma mi pa <<<"$start"
+# A realism test build's version (X.Y.Z-realism.N): the tests start from its X.Y.Z.
+start=$(v); full=$start
+if [ "${full%%-*}" != "$full" ]; then
+  [ "$(mk version)" = "$full" ] || fail "version with a suffix"
+  [ "$(mk version-next)" = "$(IFS=.; set -- ${full%%-*}; echo "$1.$2.$(($3+1))")" ] || fail "version-next drops the suffix"
+  sed -i "s/\"$full\"/\"${full%%-*}\"/" "$tmp/Cargo.toml" "$tmp/Cargo.lock"
+  start=${full%%-*}
+fi
+IFS=. read -r ma mi pa <<<"$start"
 other=$(lockv serde)
 [ "$(mk version)" = "$start" ] || fail "version"
 [ "$(mk version-next)" = "$ma.$mi.$((pa+1))" ] || fail "version-next (default: patch)"
@@ -29,4 +37,16 @@ other=$(lockv serde)
 [ "$(mk version-bump PART=patch)" = "$ma.$((mi+1)).1" ] || fail "patch after minor"
 [ "$(mk version-bump PART=major)" = "$((ma+1)).0.0" ] || fail "major"
 grep -q "^version = \"$((ma+1)).0.0\"" "$tmp/Cargo.toml" || fail "major in Cargo.toml"
-echo "release version tests passed ($start -> $ma.$mi.$((pa+1)) by default, minor, patch, major; dependencies untouched)"
+# Test builds of the realism branch: X.(Y+1).0-realism.1, then N counts up.
+[ "$(mk version-bump PART=realism)" = "$((ma+1)).1.0-realism.1" ] || fail "realism.1"
+[ "$(mk version)" = "$((ma+1)).1.0-realism.1" ] || fail "realism.1 read back"
+[ "$(lockv ocw-desktop)" = "$((ma+1)).1.0-realism.1" ] || fail "Cargo.lock realism.1"
+[ "$(lockv serde)" = "$other" ] || fail "a dependency's version changed (realism)"
+[ "$(mk version-bump PART=realism)" = "$((ma+1)).1.0-realism.2" ] || fail "realism.2"
+[ "$(lockv world-builder)" = "$((ma+1)).1.0-realism.2" ] || fail "Cargo.lock realism.2"
+# The latest release (a fake gh): a test build above it does not count.
+mkdir "$tmp/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" v0.3.0-realism.1 v0.2.9 v0.2.17 web-preview-worlds v0.2.16 v0.1.0-72238db\n' >"$tmp/bin/gh"
+chmod +x "$tmp/bin/gh"
+[ "$(PATH="$tmp/bin:$PATH" mk release-latest)" = 0.2.17 ] || fail "latest release: $(PATH="$tmp/bin:$PATH" mk release-latest)"
+echo "release version tests passed ($start -> $ma.$mi.$((pa+1)) by default, minor, patch, major, realism; dependencies untouched)"
