@@ -26,7 +26,7 @@ import dashboard as d  # noqa: E402
 import github_ci as gc  # noqa: E402
 
 # Reads canned.json beside it: {"runs": [...], "jobs": {run: [...]}, "logs":
-# {job: text}, "error": text}; counts its calls in calls.txt.
+# {job: text}, "notes": {job: [annotation messages]}, "error": text}; counts its calls in calls.txt.
 FAKE_GH = """#!%s
 import json, pathlib, re, sys
 here = pathlib.Path(__file__).parent
@@ -45,6 +45,8 @@ if a[:2] == ["run", "list"]:
     print(json.dumps(rs[:int(opt("--limit"))]))
 elif m := re.search(r"runs/(\\d+)/jobs", a[1]):
     print(json.dumps({"jobs": c["jobs"][m[1]]}))
+elif m := re.search(r"check-runs/(\\d+)/annotations", a[1]):
+    print(json.dumps([{"annotation_level": "failure", "message": x} for x in c["notes"].get(m[1], [])]))
 elif m := re.search(r"jobs/(\\d+)/logs", a[1]):
     if m[1] not in c["logs"]: sys.exit("gh: Gone (HTTP 410)")
     print(c["logs"][m[1]])
@@ -293,6 +295,189 @@ class PanelTest(Base):
         dash.github_ci = self.ci
         self.assertEqual(dash.snapshot()["github_ci"]["level"], "bad")
         self.assertIn("renderGithubCi(st.github_ci)", (HERE / "index.html").read_text())
+
+
+# GitHub's answers of run 1094 of 2026-12-27, shortened.
+NOT_ACQUIRED = ["The job was not acquired by Runner of type hosted even after multiple attempts",
+                "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."]
+BY_PERSON = ["The run was canceled by @someone.", "The operation was canceled."]
+
+
+def lost(i: int, name: str) -> dict:
+    return {"id": i, "name": name, "conclusion": "cancelled", "html_url": "u", "steps": []}
+
+
+class NoRunnerTest(Base):
+    SHA = "%040x" % 2
+
+    def lost_run(self, *more, notes=NOT_ACQUIRED, names=("macos-app", "build-check (macos-latest)"), conclusion="failure"):
+        jobs = [lost(20 + i, n) for i, n in enumerate(names)] + [job(8, "linux", "success"), *more]
+        c = {"runs": [run(2, conclusion), run(1, "success")], "jobs": {"1002": jobs}, "logs": {"7": LOG},
+             "notes": {str(20 + i): notes for i in range(len(names))}, "error": None}
+        (self.bin / "canned.json").write_text(json.dumps(c))
+
+    def record(self, result: str, sha: str = SHA):
+        d_ = self.repo / "test-output" / "checks" / "mac-local"
+        d_.mkdir(parents=True, exist_ok=True)
+        (d_ / (sha + ".json")).write_text(json.dumps({"sha": sha, "result": result}))
+
+    def test_no_runner(self):
+        for conclusion in ("failure", "cancelled"):
+            self.lost_run(conclusion=conclusion)
+            code, out = self.sh()
+            self.assertEqual(code, 4)
+            self.assertIn("CI: NO RUNNER - run 2 of %s: macos-app, build-check (macos-latest) never got a machine "
+                          "at GitHub; everything else passed\n" % self.SHA[:10], out)
+            self.assertNotIn("FAILED", out)
+            got, out = self.sh("--since-landing", self.SHA)
+            self.assertEqual(got, 4)
+            self.assertIn("NO RUNNER - run 2", out)
+        self.assertEqual(self.events(), [])
+
+    def test_no_runner_with_a_pass_on_our_mac(self):
+        self.lost_run()
+        self.assertEqual(self.sh()[0], 4)
+        self.record("pass")
+        for args in ((), ("--since-landing", self.SHA)):
+            code, out = self.sh(*args)
+            self.assertEqual(code, 0)
+            self.assertIn("never got a machine at GitHub; everything else passed; passed on our own Mac", out)
+        self.assertEqual(self.events(), [])
+
+    def test_a_fail_on_our_mac(self):
+        self.lost_run()
+        self.record("fail")
+        for args in ((), ("--since-landing", self.SHA)):
+            code, out = self.sh(*args)
+            self.assertEqual(code, 1)
+            self.assertIn("failed on our own Mac", out)
+        self.assertEqual(self.events(), ["failed"])
+        self.record("pass")
+        self.assertEqual(self.sh()[0], 0)
+        self.assertEqual(self.events(), ["failed", "passed"])
+
+    def test_a_real_failure_beside_a_no_runner_job(self):
+        self.lost_run(job(7))
+        self.record("pass")
+        for args in ((), ("--since-landing", self.SHA)):
+            code, out = self.sh(*args)
+            self.assertEqual(code, 1)
+            self.assertIn('job web, step "Build":', out)
+            self.assertNotIn("NO RUNNER", out)
+
+    def test_cancelled_by_a_person_or_after_steps_is_not_no_runner(self):
+        self.lost_run(notes=BY_PERSON)
+        code, out = self.sh()
+        self.assertEqual(code, 1)  # as before: GitHub calls the run failed
+        self.assertNotIn("NO RUNNER", out)
+        self.lost_run(notes=BY_PERSON, conclusion="cancelled")
+        code, out = self.sh()
+        self.assertEqual(code, 0)  # no result: the run before counts
+        self.assertIn("CI: passed – run 1", out)
+        self.lost_run(job(9, "wasm", "cancelled"), conclusion="cancelled")  # steps ran
+        self.assertIn("CI: passed – run 1", self.sh()[1])
+
+    def test_our_mac_does_not_stand_in_for_other_machines(self):
+        self.lost_run(names=("build-check (windows-latest)",))
+        self.record("pass")
+        code, out = self.sh()
+        self.assertEqual(code, 4)
+        self.assertNotIn("our own Mac", out)
+
+    def test_an_open_failure_is_reported_passed_after_a_no_runner_run(self):
+        self.failing(2)
+        self.sh()
+        self.can([run(1, "success"), run(2), run(3)], {"1002": [job(7)], "1003": [lost(20, "macos-app")]})
+        c = json.loads((self.bin / "canned.json").read_text())
+        c["notes"] = {"20": NOT_ACQUIRED}
+        (self.bin / "canned.json").write_text(json.dumps(c))
+        self.assertEqual(self.sh()[0], 4)
+        self.record("pass", "%040x" % 3)
+        self.assertEqual(self.sh()[0], 0)
+        self.assertEqual(self.events(), ["failed", "passed"])
+
+    def test_the_panel_is_amber_then_green_then_red_at_once(self):
+        now = datetime.datetime.now().timestamp()
+        ci = gc.GithubCi(self.repo, None, run=lambda repo: self.sh("--quiet")[0], clock=lambda: now)
+        self.lost_run()
+        ci.tick()
+        self.assertEqual(ci.wait, gc.POLL_S)  # an answer, no back-off
+        status = gc.add_status({}, ci)
+        self.assertEqual((status["github_ci"]["level"], status["alerts"]), ("warn", []))
+        self.assertIn("no runner", "\n".join(gc.text(status["github_ci"])))
+        self.record("pass")
+        ci.refresh()  # GitHub is not asked again
+        self.assertEqual(gc.add_status({}, ci)["github_ci"]["level"], "ok")
+        self.record("fail")
+        ci.refresh()
+        status = gc.add_status({}, ci)
+        self.assertEqual(status["github_ci"]["level"], "bad")
+        self.assertIn("failed on our own Mac", status["alerts"][0]["text"])
+
+
+# A stand-in remote.sh: `enabled` and `run` answer what fake.json says.
+FAKE_REMOTE = """#!%s
+import json, os, pathlib, sys
+c = json.loads(pathlib.Path(os.environ["FAKE"]).read_text())
+if sys.argv[2] == "enabled":
+    sys.exit(c.get("enabled", 0))
+with open(os.environ["FAKE"] + ".calls", "a") as f:
+    f.write(json.dumps([os.getcwd(), os.environ.get("OCW_REMOTE_CHECKOUT"), sys.argv[1:]]) + "\\n")
+print(c.get("out", ""))
+sys.exit(c.get("exit", 0))
+""" % sys.executable
+
+
+class MacLocalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / "repo"
+        (self.repo / "scripts").mkdir(parents=True)
+        shutil.copy(REPO / "scripts" / "ci-mac-local.sh", self.repo / "scripts")
+        (self.repo / "scripts" / "remote.sh").write_text(FAKE_REMOTE)
+        (self.repo / "scripts" / "remote.sh").chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items() if k != "OCW_CI_STATUS_DIR" and not k.startswith("GIT_")}
+        self.env.update(FAKE=str(self.tmp / "fake.json"), TMPDIR=str(self.tmp / "t"))
+        for a in (["init", "-q"], ["add", "."], ["-c", "user.name=Ada Rider", "-c", "user.email=ada@example.org",
+                                                  "commit", "-qm", "x"]):
+            subprocess.run(["git", *a], cwd=str(self.repo), env=self.env, check=True)
+        self.sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.repo), env=self.env,
+                                  capture_output=True, text=True).stdout.strip()
+
+    def go(self, **fake):
+        (self.tmp / "fake.json").write_text(json.dumps(fake))
+        (self.repo / "untracked.rs").write_text("never sent")
+        r = subprocess.run([str(self.repo / "scripts" / "ci-mac-local.sh"), self.sha], env=self.env,
+                           capture_output=True, text=True)
+        p = self.repo / "test-output" / "checks" / "mac-local" / (self.sha + ".json")
+        rec = json.loads(p.read_text()) if p.exists() else None
+        p.unlink(missing_ok=True)
+        return r.returncode, rec
+
+    def test_records_pass_and_fail_from_a_clean_worktree(self):
+        code, rec = self.go(out="@@ocw-mac-local clippy=0 app=0")
+        self.assertEqual((code, rec["result"], rec["sha"]), (0, "pass", self.sha))
+        code, rec = self.go(out="@@ocw-mac-local clippy=101 app=0", exit=1)
+        self.assertEqual((code, rec["result"], rec["clippy_exit"], rec["app_exit"]), (1, "fail", 101, 0))
+        cwd, checkout, args = json.loads((self.tmp / "fake.json.calls").read_text().splitlines()[0])
+        self.assertEqual((checkout, args[:2]), ("mac-check", ["macos", "run"]))
+        self.assertNotEqual(Path(cwd), self.repo)
+        self.assertFalse((Path(cwd) / "untracked.rs").exists())
+
+    def test_nothing_is_recorded_when_the_mac_did_not_run_it(self):
+        self.assertEqual(self.go(enabled=3), (2, None))
+        for code in (3, 75, 255, 12):
+            self.assertEqual(self.go(exit=code), (2, None))
+
+    def test_it_runs_what_the_workflow_runs(self):
+        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
+        sh = (REPO / "scripts" / "ci-mac-local.sh").read_text()
+        for cmd in ("cargo clippy --workspace --all-targets", "scripts/build-macos-app.sh target/macos"):
+            self.assertIn("run: " + cmd, ci)
+            self.assertIn(cmd, sh)
+        self.assertIn("RUSTFLAGS: -D warnings", ci)
+        self.assertIn("RUSTFLAGS='-D warnings'", sh)
 
 
 if __name__ == "__main__":
