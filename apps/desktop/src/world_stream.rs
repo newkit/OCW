@@ -1098,16 +1098,18 @@ impl DesktopStream {
         let Some(lean) = self.lean.as_mut() else {
             return;
         };
-        let in_use = world
-            .get_resource::<crate::connection::ClientState>()
-            .map(|c| c.0.edges_in_use())
-            .unwrap_or_default();
-        lean.step(now, riders, &in_use);
-        let Some(old) = self.net.clone() else {
+        if lean.look_due(now) {
+            let in_use = world
+                .get_resource::<crate::connection::ClientState>()
+                .map(|c| c.0.edges_in_use())
+                .unwrap_or_default();
+            lean.step(now, riders, &in_use);
+        }
+        let Some(old) = self.net.as_deref() else {
             return;
         };
         let t0 = std::time::Instant::now();
-        let Some(next) = lean.apply(self.resident.streamed_mut(), &old) else {
+        let Some(next) = lean.apply_with(|| self.resident.streamed_mut(), old) else {
             return;
         };
         let rode_on = world
@@ -1168,6 +1170,7 @@ impl DesktopStream {
             sample["roads"] = serde_json::json!({
                 "blocks": st.part.blocks, "blocks_loaded": st.part.added,
                 "blocks_evicted": st.part.dropped, "block_errors": st.failed,
+                "graph_changes": st.changes,
                 "edges": st.part.live_edges, "road_bytes": st.part.live_bytes,
                 "apply_ms_max": st.apply_ms_max,
             });
@@ -1309,8 +1312,7 @@ pub fn stream_world(world: &mut World) {
     let rider = rider.map(|r| to_home.apply(r));
     // 1b. A lean grid ride's graph blocks (spec 4.7.5 E2 part 2).
     if s.lean.is_some() {
-        let riders: Vec<[f64; 2]> = rider.or(centre).into_iter().collect();
-        s.lean_step(world, now, &riders);
+        s.lean_step(world, now, rider.or(centre).as_slice());
     }
     // 2. The plan around the rider, with the road ahead.
     if let Some(c) = centre
@@ -1425,6 +1427,7 @@ pub fn stream_world(world: &mut World) {
         rec.event(
             "world_update",
             serde_json::json!({
+                "frame": world.get_resource::<bevy::diagnostic::FrameCount>().map(|n| n.0),
                 "elapsed_us": start.elapsed().as_micros(),
                 "receive_us": received.as_micros(),
                 "plan_us": planned.saturating_sub(received).as_micros(),
@@ -2245,8 +2248,27 @@ pub(crate) mod tests {
         assert!(st.changes >= 5, "{st:?}");
         assert!(server_changes >= 5, "{server_changes} for {st:?}");
         assert!(client_changes >= 5, "{client_changes} for {st:?}");
+        assert!(
+            s.stats.published >= st.changes,
+            "a graph change must reach the renderer"
+        );
         assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        // All replies have arrived. Poll the same ground with publication
+        // due on every frame, without scheduling any more work.
+        let published = s.stats.published;
+        {
+            let mut s = app.world_mut().resource_mut::<DesktopStream>();
+            s.intervals_s[0] = f64::INFINITY;
+            s.lean.as_mut().unwrap().check_s = f64::INFINITY;
+        }
+        for _ in 0..12 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<DesktopStream>().stats.published,
+            published
+        );
         // The rider stops: this ride was a hundred times faster than any
         // car, now they come from both sides (a minute and a half).
         for _ in 0..4500 {

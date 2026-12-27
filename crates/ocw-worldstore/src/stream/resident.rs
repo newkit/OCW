@@ -203,6 +203,9 @@ pub struct ResidentTiles {
     /// The tiles and orthophotos of the last
     /// [`ResidentTiles::take_package_within`] (`None`: none yet).
     within_last: Option<(Vec<TileKey>, Vec<TileKey>)>,
+    /// Last query since an arrival, eviction or base change. An unchanged
+    /// view can be checked every frame without building two key lists.
+    within_checked: Option<(TileKey, i32)>,
     /// The streamed package changed since then ([`ResidentTiles::streamed_mut`]).
     package_changed: bool,
     pub loaded_total: u64,
@@ -223,6 +226,7 @@ impl ResidentTiles {
             peak_bytes: 0,
             dirty: true,
             within_last: None,
+            within_checked: None,
             package_changed: false,
             loaded_total: 0,
             dropped_total: 0,
@@ -237,9 +241,14 @@ impl ResidentTiles {
     /// blocks, spec 4.7.4 *The browser's lean grid ride*): the next
     /// [`ResidentTiles::take_package`] has the change.
     pub fn streamed_mut(&mut self) -> &mut StreamedPackage {
-        self.dirty = true;
+        self.tiles_changed();
         self.package_changed = true;
         &mut self.package
+    }
+
+    fn tiles_changed(&mut self) {
+        self.dirty = true;
+        self.within_checked = None;
     }
 
     /// The tile under `p` (package metres).
@@ -259,7 +268,7 @@ impl ResidentTiles {
             self.ortho.remove(k);
             self.package.drop_tile_details(*k);
             self.dropped_total += 1;
-            self.dirty = true;
+            self.tiles_changed();
         }
         plan.fetch
             .into_iter()
@@ -289,7 +298,7 @@ impl ResidentTiles {
             self.ortho.remove(k);
             self.package.drop_tile_details(*k);
             self.dropped_total += 1;
-            self.dirty = true;
+            self.tiles_changed();
         }
         plan.fetch
             .into_iter()
@@ -324,6 +333,10 @@ impl ResidentTiles {
     /// The orthophoto corridor's header (its tiles come with
     /// [`ResidentTiles::arrive_ortho`]).
     pub fn set_ortho_head(&mut self, head: Option<ocw_world::ortho::OrthoCorridor>) {
+        if self.ortho_head != head {
+            self.tiles_changed();
+            self.package_changed = true;
+        }
         self.ortho_head = head;
     }
 
@@ -332,7 +345,11 @@ impl ResidentTiles {
     pub fn arrive_ortho(&mut self, key: TileKey, tile: ocw_world::ortho::OrthoTile) {
         if self.tiles.contains_key(&key) || self.pending.contains(&key) {
             self.ortho.insert(key, tile);
-            self.dirty = true;
+            self.tiles_changed();
+            // Replacement imagery keeps its key.
+            if let Some((_, keys)) = &self.within_last {
+                self.package_changed |= keys.binary_search(&key).is_ok();
+            }
         }
     }
 
@@ -362,6 +379,10 @@ impl ResidentTiles {
     /// in, 2026-12-15).
     pub fn take_package_within(&mut self, p: [f64; 2], ring: i32) -> Option<WorldPackage> {
         let c = self.tile_at(p);
+        if self.within_checked == Some((c, ring)) {
+            return None;
+        }
+        self.within_checked = Some((c, ring));
         let near = |k: &TileKey| k.ring(c) <= ring;
         let now = (
             self.tiles
@@ -414,7 +435,10 @@ impl ResidentTiles {
         self.sizes.insert(key, tile.approx_bytes());
         self.tiles.insert(key, tile);
         self.loaded_total += 1;
-        self.dirty = true;
+        self.tiles_changed();
+        if let Some((keys, _)) = &self.within_last {
+            self.package_changed |= keys.binary_search(&key).is_ok();
+        }
         self.peak_bytes = self.peak_bytes.max(self.resident_bytes());
         Ok(())
     }
@@ -808,6 +832,21 @@ mod tests {
         // A near tile comes: a new package with it.
         r.arrive(key(1, 1), chunk(key(1, 1))).unwrap();
         // (0,0), (1,0), (2,0) and (1,1) within ring 1 of 1,0.
+        assert_eq!(r.take_package_within(on, 1).unwrap().tiles.len(), 4);
+        for _ in 0..120 {
+            assert!(r.take_package_within(on, 1).is_none());
+        }
+        // Same centre, changed view radius. A late photo in the ring
+        // (including a replacement with the same key) must reach the view.
+        assert_eq!(r.take_package_within(on, 0).unwrap().tiles.len(), 1);
+        r.set_ortho_head(Some(Default::default()));
+        assert!(r.take_package_within(on, 0).is_some());
+        for _ in 0..2 {
+            r.arrive_ortho(key(1, 0), Default::default());
+            let p = r.take_package_within(on, 0).unwrap();
+            assert!(p.look.ortho.unwrap().tiles.contains_key(&key(1, 0)));
+            assert!(r.take_package_within(on, 0).is_none());
+        }
         assert_eq!(r.take_package_within(on, 1).unwrap().tiles.len(), 4);
         // The streamed package changes (a lean ride's next graph blocks).
         let _ = r.streamed_mut();
