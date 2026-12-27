@@ -106,7 +106,7 @@ pub const LANE_MIDDLE_CLEAR_M: f32 = 0.45;
 pub const TRACK_CLEAR: f32 = 0.35;
 /// A wet ground detail is this much darker at full wetness (the road's
 /// asphalt 0.55, unpaved 0.72: stone, soil and plants in between) …
-pub const WET_DARKEN: f32 = 0.38;
+pub const WET_DARKEN: f32 = 1.0 - crate::sheen::GROUND_DETAIL.wet_colour;
 /// … and this rough (dry: 1): it shines like the wet road.
 pub const WET_ROUGHNESS: f32 = crate::sheen::GROUND_DETAIL.wet_roughness;
 /// The broadleaf share the autumn leaves count with at least in a wood

@@ -97,6 +97,8 @@ struct RoadLook {
     // (`sheen.rs`, spec 4.6.3 item 7): x, y dry reflectance and least
     // roughness, z, w the wet ones.
     sheen: array<vec4<f32>, 10>,
+    // The colour's factor of each layer when wet (by four, like the sizes).
+    wet_colour: array<vec4<f32>, 3>,
 }
 
 const SHEEN_SNOW: u32 = 7u;
@@ -1090,13 +1092,13 @@ fn fragment(
         N = geo_n;
     }
     // The weather (spec §14 Phase 9, S4; `ocw_weather::ground`): a wet
-    // road is darker and glossy (gravel, dirt and verges less, `sheen.rs`); when the puddles fill, water stands in
-    // the hollows (the low spots of a noise relief, the worn wheel ruts,
-    // the edges) as dark mirrors. Snow lies on the verges only (roads are
+    // road is darker and glossy (gravel, dirt and verges less, `sheen.rs`);
+    // when the puddles fill, water stands in the hollows (the low spots of a
+    // noise relief, the worn wheel ruts, the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
     let wet = look.weather.x;
     if wet > 0.0 && kind != 1u && kind != 5u {
-        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wet);
+        albedo = albedo * mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet);
         rough = mix(rough, sheen.w, wet);
         refl = mix(refl, sheen.z, wet);
         rough = max(rough, wet_rough * (1.0 - hole.cover));

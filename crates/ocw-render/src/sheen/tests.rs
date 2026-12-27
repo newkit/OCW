@@ -115,6 +115,17 @@ fn dry_ground_is_matt_and_wet_ground_shines_more() {
             "{id}"
         );
     }
+    // Soaked bare ground keeps 0.50 – 0.65 of its brightness, grass more.
+    for id in [
+        "farmland",
+        "volcanic_ash",
+        "sand",
+        "black_sand",
+        "dirt_road",
+    ] {
+        assert!((0.5..=0.65).contains(&of(id).wet_colour), "{id}");
+    }
+    assert!((0.65..=0.8).contains(&of("meadow").wet_colour));
     // Worn asphalt is polished, paint and bitumen gleam more.
     assert!(of("asphalt_worn").reflectance > of("asphalt").reflectance);
     assert!(PAINT.roughness < of("asphalt_worn").roughness);
@@ -129,7 +140,7 @@ fn dry_ground_is_matt_and_wet_ground_shines_more() {
 /// layers of ground set `ids`.
 fn tile_material(ids: &[String]) -> TerrainMaterial {
     let mut m = terrain_material(terrain_base(None), &default());
-    m.extension.look.sheen = ground(ids);
+    m.extension.look = crate::materials::ground_look(ids);
     m
 }
 
@@ -198,6 +209,54 @@ fn dry_roads_do_not_glow_white() {
     assert_eq!(look.sheen[ROAD_SHEENS - 1], BITUMEN.uniform());
 }
 
+/// What the review saw: soaked ground as pale as dry ground, since the
+/// glint that told it apart is gone. Every material, through the tile's and
+/// the road's uniform, is darker wet than dry – seen across a field away
+/// from the sun clearly, and into the sun outside the glint too.
+#[test]
+fn wet_ground_looks_darker_than_dry_ground() {
+    let m = manifest();
+    let mut sets = vec![GROUND_IDS.map(String::from).to_vec()];
+    for r in &m.regions {
+        sets.push(GROUND_IDS.iter().map(|s| r.layer(s)).collect());
+    }
+    let darker = |id: &str, s: Vec4, colour: f32, most: f32| {
+        let &(_, albedo, rough) = PHOTOGRAPHED.iter().find(|p| p.0 == id).unwrap();
+        let sum = |a, shine, towards| {
+            let (d, s) = light(a, shine, 31.0, 60.0, towards);
+            d + s
+        };
+        for towards in [false, true] {
+            let dry = sum(albedo, (s.x, rough.max(s.y)), towards);
+            let wet = sum(albedo * colour, (s.z, s.w), towards);
+            // Into the sun the wet shine gives a part of it back.
+            let most = if towards { 1.0 } else { most };
+            assert!(wet < most * dry, "{id} {towards}: {:.2}", wet / dry);
+        }
+    };
+    for ids in &sets {
+        let look = tile_material(ids).extension.look;
+        for (i, id) in ids.iter().enumerate() {
+            let most = if id == "snow" { 0.95 } else { 0.87 };
+            darker(id, look.sheen[i], look.wet_colour[i / 4][i % 4], most);
+        }
+    }
+    let road = crate::road_material::RoadLook::default();
+    for id in ["gravel_road", "dirt_road"] {
+        let i = ROAD_IDS.iter().position(|r| *r == id).unwrap();
+        darker(id, road.sheen[i], road.wet_colour[i / 4][i % 4], 0.87);
+    }
+    // The wet asphalt is as dark as it was.
+    let i = ROAD_IDS.iter().position(|r| *r == "asphalt").unwrap();
+    assert_eq!(road.wet_colour[i / 4][i % 4], 0.55);
+    // The colour map (all there is without textures) darkens as well.
+    let look = crate::ground::TerrainLook::default();
+    assert_eq!(
+        look.wet_colour[GROUND_LAYERS / 4][GROUND_LAYERS % 4],
+        COLOUR_MAP.wet_colour
+    );
+}
+
 /// Near and far ground meet without a border: the colour map the near
 /// textures fade to is lit like the far terrain.
 #[test]
@@ -221,9 +280,12 @@ fn the_shaders_take_their_sheen_from_the_table() {
     assert!(ground.contains("pbr_input.material.reflectance = vec3<f32>(reflectance);"));
     assert!(ground.contains(&format!("const SHEEN_MAP: u32 = {GROUND_LAYERS}u;")));
     assert!(ground.contains(&format!("const SNOW: u32 = {}u;", crate::ground::SNOW)));
+    assert!(ground.contains("c = c * mix(1.0, wet_colour, soak);"));
+    assert!(ground.contains("soaked = soaked + wi * look.wet_colour[i / 4u][i % 4u];"));
     let road = include_str!("../road.wesl");
     assert!(road.contains(&format!("sheen: array<vec4<f32>, {ROAD_SHEENS}>")));
     assert!(road.contains("rough = mix(max(a.a, sheen.y), rough, t);"));
+    assert!(road.contains("mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet)"));
     assert!(road.contains("pbr_input.material.reflectance = vec3<f32>(refl);"));
     let first = ROAD_IDS.len();
     for (i, name) in ["SNOW", "PAINT", "BITUMEN"].iter().enumerate() {

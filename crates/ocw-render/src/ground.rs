@@ -363,6 +363,9 @@ pub struct TerrainLook {
     /// ([`crate::sheen::ground`]): x, y dry reflectance and least
     /// roughness, z, w the wet ones.
     pub sheen: [Vec4; crate::sheen::GROUND_SHEENS],
+    /// The colour's factor of each layer, then the colour map, when wet
+    /// ([`crate::sheen::ground_wet_colour`], packed by four).
+    pub wet_colour: [Vec4; 3],
 }
 
 impl Default for TerrainLook {
@@ -381,6 +384,7 @@ impl Default for TerrainLook {
             season_colours: crate::season::palette_uniform(),
             lod: Vec4::splat(-1.0),
             sheen: crate::sheen::ground(&ocw_assets::materials::GROUND_IDS),
+            wet_colour: crate::sheen::ground_wet_colour(&ocw_assets::materials::GROUND_IDS),
         }
     }
 }
