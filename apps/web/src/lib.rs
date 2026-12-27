@@ -82,6 +82,7 @@ pub mod gpx;
 pub mod heap;
 #[cfg(test)]
 mod input_effect;
+pub mod junction_box;
 pub mod loading;
 pub mod memory;
 #[cfg(test)]
@@ -949,7 +950,8 @@ pub fn app_with_settings(
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
     .add_plugins(crash_step::CrashStepPlugin)
-    .add_plugins(console_button::ConsoleButtonPlugin);
+    .add_plugins(console_button::ConsoleButtonPlugin)
+    .add_plugins(junction_box::JunctionBoxPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {
