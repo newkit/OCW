@@ -11,7 +11,8 @@
 //! **The table** ([`Table`]) is the finished picture for every light: the
 //! tonemapper with the grade in one. The one of the setting "Vivid color
 //! mode" ([`vivid`], the default at 100 %) is made from its few numbers
-//! when the first ride camera shows. It goes into the slot of Bevy's
+//! when the first ride camera shows, under the start cover, also at 0 %: the
+//! slider's first move then has it ready. It goes into the slot of Bevy's
 //! `Tonemapping::BlenderFilmic`, which nothing else here uses, and the
 //! cameras switch to that tonemapper. So it costs one texture read as
 //! before, and it also reaches the views without HDR (WebGL 2), whose
@@ -336,9 +337,11 @@ fn apply_look(
     }
 }
 
-/// Keeps the slot's texture at the look's strength: the first table whole
-/// (nothing is seen before it), then a part of the next one each frame. The
-/// slot keeps the last one when the table goes: no camera reads it then.
+/// Keeps the slot's texture at the look's strength: a new table whole
+/// (nothing is seen before it), another strength a part each frame. At
+/// strength 0 the table is made too (tens of milliseconds: under the start
+/// cover, not at the slider's first move), but nothing is mixed. The slot
+/// keeps the last one when the table goes: no camera reads it then.
 fn fill_slot(
     look: Res<ColourLook>,
     mut slot: ResMut<Slot>,
@@ -348,8 +351,7 @@ fn fill_slot(
     images: Option<ResMut<Assets<Image>>>,
 ) {
     let slot = &mut *slot;
-    // At 0 a view without HDR reads the table until it has rested.
-    if cameras.is_empty() || (look.strength() <= 0.0 && !slot.in_use) {
+    if cameras.is_empty() {
         return;
     }
     let (Some(mut luts), Some(mut images)) = (luts, images) else {
@@ -363,8 +365,8 @@ fn fill_slot(
     if slot.broken && !new {
         return;
     }
-    let started = bevy::platform::time::Instant::now();
     if new {
+        let started = bevy::platform::time::Instant::now();
         let blend = blend_of(&look.source, images.get(&luts.tony_mc_mapface));
         slot.work = None;
         slot.shown = None;
@@ -379,6 +381,15 @@ fn fill_slot(
                 return;
             }
         }
+        info!(
+            "colour look: {}, table made in {:.1} ms",
+            look.describe(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
+    }
+    // At 0 a view without HDR reads the table until it has rested.
+    if look.strength() <= 0.0 && !slot.in_use {
+        return;
     }
     let Some((source, blend)) = &slot.blend else {
         return;
@@ -400,9 +411,10 @@ fn fill_slot(
     };
     let layer = table::SIZE * table::SIZE * 8;
     let first = data.len() / layer;
-    let last = match slot.shown {
-        None => table::SIZE,
-        Some(_) => table::SIZE.min(first + table::SIZE.div_ceil(FRAMES)),
+    let last = if new {
+        table::SIZE
+    } else {
+        table::SIZE.min(first + table::SIZE.div_ceil(FRAMES))
     };
     for l in first..last {
         blend.put_layer(l, weights, &mut data);
@@ -416,13 +428,6 @@ fn fill_slot(
         Source::File(_, t) if weights == Weights::even(1.0) => t.image(),
         _ => table::texture(data),
     };
-    if slot.shown.is_none() {
-        info!(
-            "colour look: {} ({:.1} ms)",
-            look.describe(),
-            started.elapsed().as_secs_f64() * 1e3
-        );
-    }
     slot.shown = Some(weights);
     slot.fresh = true;
     // A texture of its own: Bevy's table goes, and where the page shares it

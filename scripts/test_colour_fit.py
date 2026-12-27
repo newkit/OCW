@@ -93,6 +93,24 @@ class Curves(unittest.TestCase):
         self.assertGreater(gain(0.85, 0.045, 225), 1.7)  # pale colours get a little less than the whole gain
         self.assertGreater(gain(0.55, 0.045, 135), 1.7)
 
+    def test_skin_stays_skin(self):
+        """A grade that doubles the chroma and turns every hue: skin gets
+        `SKIN_CAP` and keeps its hue, strong orange, dry grass and red the
+        whole gain."""
+        g = {**cf.neutral_display(), "gain_by_hue": [float(np.log(2.0))] * cf.SECTORS,
+             "turn_by_hue": [0.15] * cf.SECTORS}
+        def polar(srgb):
+            lin = cg.decode(np.array(srgb) / 255.0).astype(np.float32)
+            v = np.stack([cf.to_oklab(lin), cf.to_oklab(cf.display_grade(lin, g))])
+            C, h = np.hypot(v[:, 1], v[:, 2]), np.degrees(np.arctan2(v[:, 2], v[:, 1]))
+            return C[1] / C[0], abs(h[1] - h[0])
+        for skin in ([104, 81, 63], [71, 50, 37], [129, 97, 77], [152, 119, 82], [196, 147, 112]):
+            gain, turn = polar(skin)
+            self.assertAlmostEqual(gain, cf.SKIN_CAP, delta=0.05)
+            self.assertLess(turn, 1.5)
+        for other in ([110, 120, 60], [130, 60, 75]):
+            self.assertGreater(polar(other)[0], 1.5)
+
     def test_lost_pixels_take_their_neighbours(self):
         light = np.ones((6, 6, 3), np.float32)
         lost = np.zeros((6, 6), bool)
@@ -184,7 +202,8 @@ class Fit(unittest.TestCase):
             "lightness": [0, -0.03, -0.05, -0.03, 0.01, 0.04, 0.05, 0.04, 0.03, 0.01, 0],
             "gain_by_lightness": [0.2, 0.5, 0.6, 0.5, 0.4, 0.2, 0.1, 0],
             "gain_by_chroma": [0.1, 0.1, 0.05, 0, -0.05, -0.1, -0.15],
-            "gain_by_hue": [0.0] * cf.SECTORS, "turn_by_hue": [0.08] * cf.SECTORS, "tint": [-0.003, 0.0]})
+            "gain_by_hue": [0.0] * cf.SECTORS, "turn_by_hue": [0.08] * cf.SECTORS, "tint": [-0.003, 0.0],
+            "blue_cap": cf.BLUE_CAP, "skin_cap": cf.SKIN_CAP})
         found, evs, scores, _ = cf.fit(samples(truth, (0.4, -0.1, -0.3)), cf.TODAY, 0.0, "table", steps=9)
         light = samples(truth, (0.0,), 1500)[0]["blocks"].astype(np.float32)[:, 0]
         de = cg.ciede2000(cf.lab_of(cf.shown(truth, light)), cf.lab_of(cf.shown(found, light)))
@@ -214,6 +233,7 @@ class Fit(unittest.TestCase):
         r = cf.load_result(cf.GAME_LOOK)
         self.assertEqual((r["look"]["tonemapper"], r["look"]["carrier"]), (cf.TODAY, "table"))
         self.assertEqual(r["look"]["grade"]["blue_cap"], cf.BLUE_CAP)
+        self.assertEqual(r["look"]["grade"]["skin_cap"], cf.SKIN_CAP)
         for want, got in zip(r["check"], cf.vivid_check(r["look"]), strict=True):
             self.assertEqual(want["at"], got["at"])
             np.testing.assert_allclose(got["rgb"], want["rgb"], atol=2e-4)

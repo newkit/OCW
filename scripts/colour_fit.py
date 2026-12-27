@@ -213,12 +213,17 @@ KNEE = 0.8
 # (`free_of_cap`). The samples say more only because of one low-sun picture;
 # hazy forest got a blue nobody asked for from it.
 BLUE_CAP = 1.35
+# The largest chroma gain of skin (`free_of_skin`), whose hue does not turn
+# either: in the edits it gets about 1.2, and stays as red or gets redder.
+# The hues around it (dry grass, wood, foliage) pull the curves further.
+SKIN_CAP = 1.25
 
 
 def neutral_display():
     return {"lightness": [0.0] * len(L_KNOTS), "gain_by_lightness": [0.0] * len(GAIN_L_KNOTS),
             "gain_by_chroma": [0.0] * len(GAIN_C_KNOTS), "gain_by_hue": [0.0] * SECTORS,
-            "turn_by_hue": [0.0] * SECTORS, "tint": [0.0, 0.0], "blue_cap": BLUE_CAP}
+            "turn_by_hue": [0.0] * SECTORS, "tint": [0.0, 0.0], "blue_cap": BLUE_CAP,
+            "skin_cap": SKIN_CAP}
 
 
 def _fade(x, a, b):
@@ -234,13 +239,22 @@ def free_of_cap(L, h):
     return 1 - _fade(deg, 170, 195) * (1 - _fade(deg, 255, 280)) * _fade(L, 0.30, 0.42) * (1 - _fade(L, 0.66, 0.78))
 
 
+def free_of_skin(C, h):
+    """0 for skin of every tone in every light (Oklab hue 42 - 74, chroma up
+    to 0.1), 1 for other hues, greys and strong orange; soft in between."""
+    deg = np.degrees(h) % 360
+    return 1 - (_fade(deg, 15, 42) * (1 - _fade(deg, 74, 98)) * _fade(C, 0.006, 0.03) * (1 - _fade(C, 0.1, 0.16)))
+
+
 def display_grade(rgb, g):
     """The grade of a finished picture (linear sRGB 0 – 1), in Oklab:
 
     - lightness: L + a smooth curve (`lightness` at `L_KNOTS`),
     - chroma: × exp(`gain_by_lightness` + `gain_by_chroma` + `gain_by_hue`),
-    - that gain is at most `blue_cap` where `free_of_cap` says so,
-    - hue: + `turn_by_hue` (radians, `SECTORS` steps from Oklab hue 0),
+    - that gain is at most `blue_cap` where `free_of_cap` says so, and
+      `skin_cap` where `free_of_skin` does,
+    - hue: + `turn_by_hue` (radians, `SECTORS` steps from Oklab hue 0), not
+      for skin,
     - tint: a and b shifted, nothing at black and white,
     - what sRGB cannot show loses chroma, not hue or lightness, eased in from
       `KNEE` of the largest chroma (never where the picture was there before)."""
@@ -255,7 +269,12 @@ def display_grade(rgb, g):
     if g.get("blue_cap"):
         cap = np.float32(np.log(g["blue_cap"]))
         gain = np.where(gain > cap, cap + free_of_cap(L, h) * (gain - cap), gain)
-    h2 = h + ring(g["turn_by_hue"], h) * coloured
+    turn = ring(g["turn_by_hue"], h) * coloured
+    if g.get("skin_cap"):
+        cap, free = np.float32(np.log(g["skin_cap"])), free_of_skin(C, h)
+        gain = np.where(gain > cap, cap + free * (gain - cap), gain)
+        turn = turn * free
+    h2 = h + turn
     C2 = C * np.exp(gain)
     tint = np.clip(4 * L2 * (1 - L2), 0, 1)
     a2 = C2 * np.cos(h2) + np.float32(g["tint"][0]) * tint
@@ -626,7 +645,7 @@ class Params:
         if self.carrier == "table":
             grade = {k: [float(x) for x in a] for k, a in v.items()}
             grade["lightness"] = [0.0, *grade["lightness"]]
-            grade["blue_cap"] = BLUE_CAP
+            grade["blue_cap"], grade["skin_cap"] = BLUE_CAP, SKIN_CAP
             return look(self.tonemapper, self.key, "table", grade, exposure)
         g = neutral_grading()
 

@@ -63,6 +63,9 @@ pub struct Grade {
     /// The largest chroma gain of blue-green to blue in the middle
     /// lightnesses: distant forest in haze stays forest.
     blue_cap: f32,
+    /// The largest chroma gain of skin, whose hue does not turn either: it
+    /// keeps its colour and does not go ochre.
+    skin_cap: f32,
 }
 
 /// "Vivid color mode" at 100 % as a table; `tony`: Bevy's TonyMcMapface
@@ -154,6 +157,16 @@ fn free_of_cap(l: f32, h: f32) -> f32 {
         * (1.0 - fade(l, 0.66, 0.78))
 }
 
+/// 0 for skin of every tone in every light (Oklab hue 42 – 74, chroma up to
+/// 0.1), 1 for other hues, greys and strong orange; soft in between.
+fn free_of_skin(c: f32, h: f32) -> f32 {
+    let deg = h.to_degrees().rem_euclid(360.0);
+    1.0 - fade(deg, 15.0, 42.0)
+        * (1.0 - fade(deg, 74.0, 98.0))
+        * fade(c, 0.006, 0.03)
+        * (1.0 - fade(c, 0.1, 0.16))
+}
+
 const GAMUT: (usize, usize) = (129, 360);
 
 /// The largest Oklab chroma sRGB can show, by lightness and hue.
@@ -229,7 +242,12 @@ impl<'a> Grader<'a> {
         if gain > cap {
             gain = cap + free_of_cap(l, h) * (gain - cap);
         }
-        let h2 = h + ring(&self.g.turn_by_hue, h) * coloured;
+        let cap = self.g.skin_cap.ln();
+        let free = free_of_skin(c, h);
+        if gain > cap {
+            gain = cap + free * (gain - cap);
+        }
+        let h2 = h + ring(&self.g.turn_by_hue, h) * coloured * free;
         let c2 = c * gain.exp();
         let tint = (4.0 * l2 * (1.0 - l2)).clamp(0.0, 1.0);
         let a2 = c2 * h2.cos() + self.g.tint[0] * tint;
@@ -250,6 +268,7 @@ impl<'a> Grader<'a> {
 mod tests {
     use super::*;
     use crate::colour::table::{SIZE, tests::tony};
+    use bevy::color::Color;
 
     /// The game makes the table the fitter makes (`colour_fit.py vivid`).
     #[test]
@@ -307,6 +326,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    /// Skin of every tone, in the sun, the shade and under cloud, keeps its
+    /// hue and gets a little colour; it once turned ochre (chroma × 2.2).
+    /// The first five are the game's own pixels (sRGB) without the look.
+    #[test]
+    fn skin_stays_skin() {
+        let file: File = serde_json::from_str(VIVID).unwrap();
+        let g = Grader::new(&file.look.grade);
+        for srgb in [
+            [104, 81, 63],   // dark skin under cloud
+            [71, 50, 37],    // in low sun, its shaded side
+            [129, 97, 77],   // at dusk in the snow
+            [152, 119, 82],  // a face in low sun
+            [196, 147, 112], // an arm at noon
+            [226, 184, 160], // light skin
+            [92, 58, 42],    // dark skin in the sun
+            [48, 33, 26],    // and in the shade
+        ] {
+            let c = srgb.map(|v: i32| Color::srgb_u8(v as u8, 0, 0).to_linear().red);
+            let (was, now) = (to_oklab(c), to_oklab(g.apply(c)));
+            let polar = |v: Rgb| (v[1].hypot(v[2]), v[2].atan2(v[1]).to_degrees());
+            let ((c0, h0), (c1, h1)) = (polar(was), polar(now));
+            let gain = c1 / c0;
+            assert!(gain > 0.8 && gain < 1.35, "{srgb:?}: chroma × {gain}");
+            assert!((h1 - h0).abs() < 6.0, "{srgb:?}: hue {h0} → {h1}");
         }
     }
 }

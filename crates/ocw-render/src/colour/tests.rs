@@ -15,6 +15,24 @@ struct Cams {
 /// A ride camera and one as the workshop, portrait and thumbnail cameras
 /// are (no [`FollowCamera`]).
 fn app() -> (App, Cams) {
+    let mut app = headless();
+    let ride = app.world_mut().spawn((ride_camera(), FollowCamera)).id();
+    let workshop = app.world_mut().spawn(ride_camera()).id();
+    app.update();
+    (app, Cams { ride, workshop })
+}
+
+fn ride_camera() -> impl Bundle {
+    (
+        Camera3d::default(),
+        Hdr,
+        Tonemapping::default(),
+        ColorGrading::default(),
+    )
+}
+
+/// No cameras yet.
+fn headless() -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -26,16 +44,7 @@ fn app() -> (App, Cams) {
     .init_asset::<bevy::shader::Shader>()
     .add_plugins(TonemappingPlugin);
     app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
-    let camera = (
-        Camera3d::default(),
-        Hdr,
-        Tonemapping::default(),
-        ColorGrading::default(),
-    );
-    let ride = app.world_mut().spawn((camera.clone(), FollowCamera)).id();
-    let workshop = app.world_mut().spawn(camera).id();
-    app.update();
-    (app, Cams { ride, workshop })
+    app
 }
 
 /// Runs a console line; its answer.
@@ -165,6 +174,63 @@ fn another_strength_comes_whole() {
     app.update();
     assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
     assert!(filmic(&app) != half);
+}
+
+/// A ride that starts at 0 %: the table is made with the first camera (tens
+/// of milliseconds, under the start cover), not at the slider's first move,
+/// which mixes it in parts like every other one.
+#[test]
+fn a_start_at_zero_has_the_table_ready() {
+    let mut app = headless();
+    app.world_mut().resource_mut::<ColourLook>().set_vivid(0.0);
+    let own = slot(&app, |l| &l.blender_filmic);
+    let ride = app.world_mut().spawn((ride_camera(), FollowCamera)).id();
+    app.update();
+    let made = |app: &App| {
+        let b = &app.world().resource::<Slot>().blend;
+        Arc::as_ptr(&b.as_ref().expect("made at 0 % too").1)
+    };
+    let first = made(&app);
+    settle(&mut app);
+    assert_eq!(tonemapping(&app, ride), Tonemapping::TonyMcMapface);
+    assert!(slot(&app, |l| &l.blender_filmic) == own, "nothing is mixed");
+    app.world_mut().resource_mut::<ColourLook>().set_vivid(0.5);
+    for _ in 0..FRAMES - 1 {
+        app.update();
+        assert_eq!(tonemapping(&app, ride), Tonemapping::TonyMcMapface);
+    }
+    app.update();
+    assert_eq!(tonemapping(&app, ride), Tonemapping::BlenderFilmic);
+    assert_eq!(made(&app), first, "made once");
+}
+
+/// The look is in the list of plugins both apps add: without it a ride has
+/// the colours before and the slider's command is unknown.
+#[test]
+fn the_apps_plugins_bring_the_look() {
+    use bevy::render::RenderPlugin;
+    use bevy::render::settings::{RenderCreation, WgpuSettings};
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(RenderPlugin {
+                // No GPU.
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                ..default()
+            })
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<bevy::winit::WinitPlugin>(),
+    )
+    .add_plugins(crate::OcwRenderPlugins);
+    assert!(app.is_plugin_added::<ColourPlugin>());
+    assert_eq!(app.world().resource::<ColourLook>().strength(), 1.0);
 }
 
 /// Without HDR (WebGL 2) every mesh pipeline has the tonemapper in it: it
