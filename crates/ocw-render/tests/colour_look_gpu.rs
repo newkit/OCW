@@ -206,6 +206,7 @@ fn set(app: &mut App, f: impl FnOnce(&mut ColourLook)) {
 #[ignore = "needs a GPU or a software Vulkan driver (make test-hdr-shot)"]
 fn the_table_reaches_the_ride_views_and_leaves_the_workshop_alone() {
     let mut app = app();
+    set(&mut app, ColourLook::clear_table);
     let today = pictures(&mut app);
     assert!(today[0].iter().any(|v| *v > 200), "the chart is there");
     // The pass and the mesh shader make the same picture (their dither
@@ -246,4 +247,19 @@ fn the_table_reaches_the_ride_views_and_leaves_the_workshop_alone() {
 
     set(&mut app, ColourLook::clear_table);
     assert!(pictures(&mut app) == today, "off is today's picture");
+
+    // "Vivid color mode": 100 % changes both ride views alike, 0 % is the
+    // picture before to the bit, whatever was between.
+    set(&mut app, |l| l.set_vivid(1.0));
+    let vivid = pictures(&mut app);
+    for i in [0, 1] {
+        assert!(apart(&vivid[i], &today[i]).1 > 2.0, "camera {i}: vivid");
+    }
+    assert!(apart(&vivid[0], &vivid[1]).1 < 0.6);
+    assert!(vivid[2] == today[2], "the workshop");
+    for s in [0.4, 0.0] {
+        set(&mut app, |l| l.set_vivid(s));
+        step(&mut app, 60);
+    }
+    assert!(pictures(&mut app) == today, "0 % is the picture before");
 }

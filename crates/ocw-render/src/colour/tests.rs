@@ -43,7 +43,16 @@ fn run(app: &mut App, line: &str) -> String {
     let before = app.world().resource::<ConsoleState>().log().len();
     app.world_mut().resource_mut::<ConsoleState>().queue(line);
     app.update();
-    app.world().resource::<ConsoleState>().log()[before + 1..].join("\n")
+    let said = app.world().resource::<ConsoleState>().log()[before + 1..].join("\n");
+    settle(app);
+    said
+}
+
+/// Until another strength is mixed.
+fn settle(app: &mut App) {
+    for _ in 0..2 * FRAMES + 2 {
+        app.update();
+    }
 }
 
 fn tonemapping(app: &App, e: Entity) -> Tonemapping {
@@ -82,32 +91,177 @@ impl Drop for File {
     }
 }
 
-/// Without a command nothing touches a camera or a table.
+/// A new profile: the whole look on the ride camera from its first frame,
+/// and nothing of it in the workshop.
 #[test]
-fn without_a_command_nothing_changes() {
+fn a_ride_begins_with_the_whole_look() {
     let (mut app, cams) = app();
-    let slots = |app: &App| {
-        (
-            slot(app, |l| &l.blender_filmic),
-            slot(app, |l| &l.tony_mc_mapface),
-        )
-    };
-    let before = slots(&app);
+    assert_eq!(app.world().resource::<ColourLook>().strength(), 1.0);
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    assert_eq!(tonemapping(&app, cams.workshop), Tonemapping::TonyMcMapface);
+    assert_eq!(grading(&app, cams.ride), ColorGrading::default());
+    assert_eq!(run(&mut app, "look.vivid"), "Vivid color mode 100 %");
+    let before = slot(&app, |l| &l.blender_filmic);
+    let tony = Table::of_tony(&super::table::tests::tony()).unwrap();
+    assert!(before != tony.image().data.unwrap());
+    // At rest nothing is written again.
     let tick = app.world().read_change_tick();
-    for _ in 0..3 {
+    settle(&mut app);
+    let t = app.world().entity(cams.ride).get_ref::<Tonemapping>();
+    assert!(
+        !t.unwrap()
+            .last_changed()
+            .is_newer_than(tick, app.world().read_change_tick())
+    );
+    assert!(before == slot(&app, |l| &l.blender_filmic));
+}
+
+/// "Vivid color mode" at 0 %: the camera as it was before there was a look
+/// – Bevy's own tonemapper with its own table, untouched, and no grading.
+#[test]
+fn vivid_at_zero_is_the_camera_before() {
+    let (mut app, cams) = app();
+    let own = super::table::tests::tony();
+    for line in ["look.vivid 0", "look.vivid 40", "look.vivid 0"] {
+        run(&mut app, line);
+    }
+    let plain = (
+        Camera3d::default(),
+        Tonemapping::default(),
+        ColorGrading::default(),
+    );
+    assert_eq!(tonemapping(&app, cams.ride), plain.1);
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+    assert_eq!(grading(&app, cams.ride), plain.2);
+    assert!(slot(&app, |l| &l.tony_mc_mapface) == own.data.unwrap());
+}
+
+/// The slider: while the next strength is mixed the last one stays, whole;
+/// from 0 the plain picture stays until the new one is there (never what an
+/// earlier strength left).
+#[test]
+fn another_strength_comes_whole() {
+    let (mut app, cams) = app();
+    let filmic = |app: &App| slot(app, |l| &l.blender_filmic);
+    let full = filmic(&app);
+    let set = |app: &mut App, s: f32| app.world_mut().resource_mut::<ColourLook>().set_vivid(s);
+    set(&mut app, 0.5);
+    for _ in 0..FRAMES - 1 {
+        app.update();
+        assert!(filmic(&app) == full);
+        assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    }
+    app.update();
+    let half = filmic(&app);
+    assert!(half != full);
+    set(&mut app, 0.0);
+    app.update();
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+    set(&mut app, 0.25);
+    for _ in 0..FRAMES - 1 {
+        app.update();
+        assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+    }
+    app.update();
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    assert!(filmic(&app) != half);
+}
+
+/// Without HDR (WebGL 2) every mesh pipeline has the tonemapper in it: it
+/// changes once, when the slider rests, and 0 looks like 0 until then.
+#[test]
+fn without_hdr_the_tonemapper_waits_for_the_slider() {
+    let (mut app, cams) = app();
+    app.world_mut().entity_mut(cams.ride).remove::<Hdr>();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(20),
+    ));
+    app.world_mut().resource_mut::<ColourLook>().set_vivid(0.0);
+    for _ in 0..20 {
+        app.update();
+        assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    }
+    let own = super::table::tests::tony();
+    let today = Blend::new(&Table::of_tony(&own).unwrap(), &vivid::table(&own).unwrap());
+    let zero = today.at(Weights::default()).image().data.unwrap();
+    assert!(slot(&app, |l| &l.blender_filmic) == zero);
+    for _ in 0..10 {
         app.update();
     }
-    for e in [cams.ride, cams.workshop] {
-        assert_eq!(tonemapping(&app, e), Tonemapping::TonyMcMapface);
-        assert_eq!(grading(&app, e), ColorGrading::default());
-        let t = app.world().entity(e).get_ref::<Tonemapping>().unwrap();
-        assert!(
-            !t.last_changed()
-                .is_newer_than(tick, app.world().read_change_tick())
-        );
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+}
+
+/// Under the start cover the ride camera has each of the two tonemappers
+/// once, so the first move of the slider from or to 0 compiles nothing.
+#[test]
+fn both_pipelines_are_compiled_under_the_cover() {
+    for strength in [1.0, 0.0] {
+        let (mut app, cams) = app();
+        app.world_mut()
+            .resource_mut::<ColourLook>()
+            .set_vivid(strength);
+        settle(&mut app);
+        let rest = tonemapping(&app, cams.ride);
+        app.insert_resource(PipelineWarmup {
+            wanted: true,
+            scene_ready: true,
+            ..default()
+        });
+        let seen: Vec<_> = (0..4)
+            .map(|_| {
+                app.update();
+                tonemapping(&app, cams.ride)
+            })
+            .collect();
+        assert!(seen[0] != rest, "{seen:?}");
+        assert_eq!(&seen[1..], [rest; 3]);
     }
-    assert!(before == slots(&app));
-    assert_eq!(run(&mut app, "look.table"), "tonemapper tony, no table");
+}
+
+/// At night the brightness is today's and half of the colour stays; by day
+/// the whole grade; between them many small steps.
+#[test]
+fn the_night_keeps_its_brightness() {
+    assert_eq!(weights(1.0, 0.0), Weights::even(1.0));
+    let night = weights(1.0, 1.0);
+    assert_eq!((night.light, night.colour), (0.0, NIGHT_COLOUR));
+    assert_eq!(weights(0.0, 0.4), Weights::default());
+    let mut last = weights(1.0, 0.0);
+    for i in 1..=100 {
+        let w = weights(1.0, i as f32 / 100.0);
+        assert!(w.light <= last.light && last.light - w.light < 0.07);
+        last = w;
+    }
+
+    // In the app: the view's own daylight.
+    let (mut app, cams) = app();
+    let day = slot(&app, |l| &l.blender_filmic);
+    let zone = ocw_sky::Zone::utc();
+    let mut view = RideView::new(ocw_world::Route::test_loop());
+    // Vaduz, 2026-06-21 23:00 UTC.
+    let sky = ocw_sky::Sky::at(1_782_082_800_000, &zone, (47.14, 9.52), 0.1);
+    assert_eq!(sky.light.darkness, 1.0);
+    view.sky = Some(crate::sky::SkyView {
+        sky,
+        hud: String::new(),
+    });
+    app.insert_resource(view);
+    settle(&mut app);
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    let dark = slot(&app, |l| &l.blender_filmic);
+    assert!(dark != day);
+    // A grey in the dark is as bright as without the look.
+    let own = super::table::tests::tony();
+    let today = Table::of_tony(&own).unwrap();
+    let at = |d: &[u8], i: usize| {
+        let p = 8 * (i + table::SIZE * (i + table::SIZE * i));
+        half::f16::from_le_bytes([d[p + 2], d[p + 3]]).to_f32()
+    };
+    for i in [24, 28, 32] {
+        let (now, was) = (at(&dark, i), today.at(i, i, i)[1]);
+        assert!((now / was - 1.0).abs() < 0.03, "{i}: {was} → {now}");
+        assert!(at(&day, i) != was);
+    }
 }
 
 #[test]
@@ -152,7 +306,7 @@ fn a_table_is_bound_for_the_ride_camera_and_not_for_the_workshop() {
     app.update();
     assert_eq!(tonemapping(&app, second), Tonemapping::BlenderFilmic);
     // That one is not HDR (WebGL 2): the command says what it leaves out.
-    assert!(run(&mut app, "look.table").contains("the sky, clouds, rain and spray stay"));
+    assert!(run(&mut app, "look.table").contains("the clouds, rain and spray stay"));
 
     assert_eq!(run(&mut app, "look.tonemapper agx").lines().count(), 1);
     assert_eq!(tonemapping(&app, cams.ride), Tonemapping::AgX);
@@ -165,6 +319,7 @@ fn a_table_is_bound_for_the_ride_camera_and_not_for_the_workshop() {
 fn strength_zero_is_todays_camera() {
     let (mut app, cams) = app();
     let look = File::new("zero.ktx2", &file(&warm()));
+    run(&mut app, "look.vivid 0");
     let filmic = slot(&app, |l| &l.blender_filmic);
     let said = run(&mut app, &format!("look.table {} 0", look.path()));
     assert!(said.contains("at 0 %"), "{said}");
@@ -178,7 +333,13 @@ fn strength_zero_is_todays_camera() {
     let tony = Table::of_tony(&super::table::tests::tony()).unwrap();
     // As the file has it: in 16-bit floats.
     let graded = Table::from_ktx2(&file(&warm())).unwrap();
-    assert!(half == Blend::new(&tony, &graded).at(0.5).image().data.unwrap());
+    assert!(
+        half == Blend::new(&tony, &graded)
+            .at(Weights::even(0.5))
+            .image()
+            .data
+            .unwrap()
+    );
     run(&mut app, "look.strength 100");
     assert!(slot(&app, |l| &l.blender_filmic) == warm().image().data.unwrap());
     run(&mut app, "look.strength 0");
@@ -232,7 +393,7 @@ fn a_fetched_table_arrives_later() {
     let inbox = app.world().resource::<TableInbox>().clone();
     inbox.put("looks/a.ktx2".into(), Ok(file(&warm())));
     app.update();
-    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+    assert_eq!(app.world().resource::<ColourLook>().strength(), 1.0);
     inbox.put("looks/b.ktx2".into(), Ok(file(&warm())));
     app.update();
     assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
@@ -288,6 +449,10 @@ fn the_commands_are_for_developers() {
     ] {
         run(&mut app, line);
     }
-    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::TonyMcMapface);
+    assert_eq!(tonemapping(&app, cams.ride), Tonemapping::BlenderFilmic);
+    assert_eq!(app.world().resource::<ColourLook>().strength(), 1.0);
     assert_eq!(grading(&app, cams.ride), ColorGrading::default());
+    // The setting's own command is for everyone.
+    run(&mut app, "look.vivid 30");
+    assert_eq!(app.world().resource::<ColourLook>().strength(), 0.3);
 }

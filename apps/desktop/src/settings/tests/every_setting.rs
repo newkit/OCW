@@ -173,6 +173,8 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
     }
     app2.update();
     let w = app2.world();
+    let vivid = w.resource::<ocw_render::colour::ColourLook>().strength();
+    assert_eq!(vivid, 0.9, "display.vivid_color_mode one step down");
     let on = |key: &str| {
         wanted
             .iter()

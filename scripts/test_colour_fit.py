@@ -81,6 +81,18 @@ class Curves(unittest.TestCase):
         self.assertLess(np.abs(turn[seen]).max(), 0.03)
         self.assertLess(np.abs(a[:, 0] - b[:, 0]).max(), 0.012)
 
+    def test_hazy_forest_stays_forest(self):
+        """A grade that doubles the chroma everywhere: the blue-green of far
+        forest gets `BLUE_CAP`, the sky above it and foliage the whole gain."""
+        g = {**cf.neutral_display(), "gain_by_hue": [float(np.log(2.0))] * cf.SECTORS}
+        def gain(L, C, deg):
+            lab = np.array([L, C * np.cos(np.radians(deg)), C * np.sin(np.radians(deg))], np.float32)
+            out = cf.to_oklab(cf.display_grade(cf.from_oklab(lab), g))
+            return float(np.hypot(out[1], out[2]) / C)
+        self.assertAlmostEqual(gain(0.55, 0.045, 225), cf.BLUE_CAP, delta=0.02)
+        self.assertGreater(gain(0.85, 0.045, 225), 1.6)  # what sRGB can show there
+        self.assertGreater(gain(0.55, 0.045, 135), 1.9)
+
     def test_lost_pixels_take_their_neighbours(self):
         light = np.ones((6, 6, 3), np.float32)
         lost = np.zeros((6, 6), bool)
@@ -195,6 +207,23 @@ class Fit(unittest.TestCase):
             self.assertLess(grey["slope_max"], 2.6, path.stem)
             self.assertLess(grey["tint"], 2.5, path.stem)
             self.assertLess(cf.table_error(r["look"])["dE2000 p99"], 3.5, path.stem)
+
+    def test_the_games_look(self):
+        """crates/ocw-render/src/colour/vivid.json has the texels that its
+        own look bakes to (the game's test holds its table to the same)."""
+        r = cf.load_result(cf.GAME_LOOK)
+        self.assertEqual((r["look"]["tonemapper"], r["look"]["carrier"]), (cf.TODAY, "table"))
+        self.assertEqual(r["look"]["grade"]["blue_cap"], cf.BLUE_CAP)
+        for want, got in zip(r["check"], cf.vivid_check(r["look"]), strict=True):
+            self.assertEqual(want["at"], got["at"])
+            np.testing.assert_allclose(got["rgb"], want["rgb"], atol=2e-4)
+
+    def test_the_night_keeps_its_brightness(self):
+        look = cf.load_result(cf.GAME_LOOK)["look"]
+        light = np.random.default_rng(2).random((200, 3)).astype(np.float32) * 0.1
+        now = cf.to_oklab(cf.tonemapped(cf.TODAY, light))
+        night = cf.to_oklab(cf.shown_weighted(look, light, 0.0, 0.5))
+        np.testing.assert_allclose(night[:, 0], now[:, 0], atol=0.01)
 
     def test_dark_colours_are_held_back(self):
         """A strong chroma gain in the darks costs, the same gain in the

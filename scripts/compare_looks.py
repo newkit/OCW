@@ -5,8 +5,9 @@ realism plan C2b).
     compare_looks.py render --out RUN [--looks NAME[=FILE][@S],...] [--sets SET,...] [--only GLOB,...]
         Bakes the looks (scripts/colour-looks/*.json or FILE) into
         RUN/tables/ and renders every shot once per look with
-        `look.table`: RUN/SET/LOOK/hdr/SHOT.{png,ocwhdr}. `today` is no
-        look; `@S` a strength in % (tony@50).
+        `look.table`: RUN/SET/LOOK/hdr/SHOT.{png,ocwhdr}. `today` is "Vivid
+        color mode" at 0 %, `vivid` the game's own; `@S` a strength in %
+        (vivid@50).
     compare_looks.py report RUN
         RUN/pictures/SHOT-LOOK.jpg, SHOT-joined.jpg (the user's edit with
         them where there is one) and RUN/report.{json,txt}: the distance to
@@ -45,9 +46,10 @@ FIT_SCENES = Path(cg.ROOT, "scripts/colour-fit-scenes.toml")
 EDITS = "snow*,green-hills,dry-summit,village-low-sun"
 MORE = "forest-road,town-noon,coast,teide,rain,golden-hour,night"
 # set: scene file, shots, with textures
-SETS = {"more": (cg.SCENES, MORE, True), "dark": (FIT_SCENES, "moonlight-ride", True),
+SETS = {"more": (cg.SCENES, MORE, True), "dark": (FIT_SCENES, "moonlight-ride,overcast", True),
         "edits": (cg.SCENES, EDITS, False), "edits-textured": (cg.SCENES, EDITS, True)}
-TITLES = {"today": "Today", "tony": "TonyMcMapface + table", "agx": "AgX + table",
+TITLES = {"today": "Vivid color mode 0 %", "vivid": "Vivid color mode 100 %",
+          "tony": "TonyMcMapface + table", "agx": "AgX + table",
           "neutral": "Khronos PBR Neutral + table", "edit": "The user's edit"}
 # The tonemapper whose table slot takes a baked look.
 SLOT = "BlenderFilmic"
@@ -62,6 +64,8 @@ def parse_look(text):
         raise ValueError(f"{text}: a strength from 0 to 100, not {s}")
     if name == "today":
         return name, None, 0.0
+    if name == "vivid" and not file:
+        return name if strength == 100 else f"{name}{strength:g}", None, strength
     if not file:
         found = sorted(LOOKS.glob(f"{name}-*.json"))
         if len(found) != 1:
@@ -100,15 +104,24 @@ def cmd_render(a):
                    "--hdr", "--only", only, "--out", str(run / s / name)]
             if textured:
                 cmd.append("--materials")
-            if lk["table"]:
+            if not lk["table"]:
+                cmd += ["--cmd", f"look.vivid {lk['strength']:g}"]
+            else:
                 cmd += ["--cmd", f"look.table {run / 'tables' / lk['table']} {lk['strength']:g}"]
             rc = subprocess.run(cmd, cwd=cg.ROOT).returncode or rc
     return rc
 
 
+# The rows of the ride's note in the middle of the screen ("Offline ...",
+# "release and press again to brake"; pixels from the top).
+NOTE = (236, 284)
+
+
 def corners(h, w):
-    """True where the capture draws neither its time stamp nor the build."""
+    """True where the capture draws neither its time stamp nor the build nor
+    the ride's note."""
     keep = np.ones((h, w), bool)
+    keep[slice(*NOTE), w // 5:-(w // 5)] = False
     for x0, y0, x1, y1 in cg.overlay_boxes(w, h):
         keep[int(y0 * h):int(np.ceil(y1 * h)), int(x0 * w):int(np.ceil(x1 * w))] = False
     return keep
@@ -132,13 +145,40 @@ def emulated(path, table):
     return tries, lost
 
 
+# As in `ocw_render::colour`: the colour left at night, the night's steps.
+NIGHT_COLOUR, NIGHT_STEPS = 0.5, 16
+
+
+def game_table(strength, night):
+    """The table of "Vivid color mode" at a strength (0 - 1) and how dark it
+    is (0 by day, 1 at night)."""
+    look = cf.load_result(cf.GAME_LOOK)["look"]
+    a, b = cf.to_oklab(cf.bake(look, 0.0)), cf.to_oklab(cf.bake(look, 1.0))
+    colour = strength * (1 - night * (1 - NIGHT_COLOUR))
+    return cf.from_oklab(a + np.array([strength * (1 - night), colour, colour], np.float32) * (b - a))
+
+
 def check(run, folder, name, lk, shot, shown):
-    """The game's picture against the emulator's."""
+    """The game's picture against the emulator's. The game knows how dark it
+    is, the capture does not: the best of the night's steps counts."""
+    if not lk["table"] and lk["strength"] > 0:
+        out = {}
+        for night in (0, NIGHT_STEPS, *range(1, NIGHT_STEPS)):
+            for what, d in against(folder, name, game_table(lk["strength"] / 100, night / NIGHT_STEPS), shot, shown).items():
+                if what not in out or d["mean"] < out[what]["mean"]:
+                    out[what] = {**d, "night": night / NIGHT_STEPS}
+            if out and out.get("same frame", {"max": 0})["max"] <= 2:
+                break
+        return out
     table = None
     if lk["table"] and lk["strength"] > 0:
         look = cf.load_result(LOOKS / f"{lk['look']}.json")["look"] if lk["strength"] < 100 else None
         table = (cf.bake(look, lk["strength"] / 100).astype(np.float16).astype(np.float32) if look
                  else hdr_shot.read_lut(run / "tables" / lk["table"]))
+    return against(folder, name, table, shot, shown)
+
+
+def against(folder, name, table, shot, shown):
     out = {}
     for what, capture in (("same frame", folder / name), ("from today", folder / "today")):
         path = capture / "hdr" / f"{shot}.ocwhdr"
