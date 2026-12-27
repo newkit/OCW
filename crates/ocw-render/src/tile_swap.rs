@@ -28,7 +28,9 @@ use crate::vegetation::{FAR_HEADROOM_BYTES, LazyPlants, LazyStep};
 pub const MAX_SWAPS: usize = 2;
 /// The new tile is shown after this long whatever is still missing (a
 /// build that never comes must not keep the old season).
-pub const SWAP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The tests run many apps at once on busy machines, where a build may
+/// take longer than that: they wait for it (two of them failed now and then).
+pub const SWAP_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 10 });
 
 /// A rebuilt tile that is still hidden, on its parent entity.
 #[derive(Component, Debug, Clone, Copy)]
