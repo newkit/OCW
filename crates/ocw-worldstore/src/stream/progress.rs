@@ -39,6 +39,9 @@ pub struct LoadProgress {
     /// What `?world=` said.
     pub world: String,
     pub stage: Stage,
+    /// The place's name as the page knows it before the map does (the
+    /// join info's region; the browser's `window.ocwPlace`).
+    pub place: Option<String>,
     /// "Liechtenstein (liechtenstein@21)", once the manifest is in.
     pub package: Option<String>,
     /// The trust line ("signed by …" or "NOT TRUSTED: …").
@@ -67,22 +70,56 @@ pub struct LoadProgress {
     pub step: Option<String>,
 }
 
-/// A grid spec's short name before its index is read:
-/// `…/grid/blackforest-north-2pass/root.json#32N` → "blackforest-north-2pass
-/// (zone 32N)".
-fn grid_title(spec: &str) -> String {
-    let (path, zone) = spec.split_once('#').unwrap_or((spec, ""));
-    let parts: Vec<&str> = path.trim_end_matches('/').rsplit('/').collect();
-    let name = match parts.first() {
-        Some(&"root.json") | Some(&"grid.json") | Some(&"latest") => parts.get(1).copied(),
-        other => other.copied(),
+/// The maps' names before a map's own index is read: how a map's build,
+/// package or region id starts → what a person calls the place. The page
+/// has the same list for its own first lines (`apps/web/web/index.html`,
+/// `PLACE_NAMES`; a test compares them). A map that is not listed is "the
+/// map" until its own name is known: never the build's name.
+pub const PLACE_NAMES: &[(&str, &str)] = &[
+    ("liechtenstein", "Liechtenstein"),
+    ("andorra", "Andorra"),
+    ("tenerife", "Tenerife"),
+    ("bf-north", "Black Forest (north)"),
+    ("blackforest-north", "Black Forest (north)"),
+    ("black-forest-north", "Black Forest (north)"),
+    ("blackforest", "Black Forest"),
+    ("black-forest", "Black Forest"),
+];
+
+/// The place a world's address or id names: `…/grid/
+/// liechtenstein-nogl-20261220/root.json#32N`, `europe/spain/tenerife@21`,
+/// `grid/32n/andorra` → its [`PLACE_NAMES`] name; `None`: nothing in it a
+/// person would know.
+pub fn place_name(spec: &str) -> Option<&'static str> {
+    let path = spec.split(['#', '?']).next().unwrap_or(spec);
+    // Not the site's name.
+    let path = path
+        .split_once("://")
+        .map_or(path, |(_, p)| p.split_once('/').map_or("", |(_, p)| p));
+    path.rsplit('/').find_map(|part| {
+        let part = part.split('@').next().unwrap_or(part).to_ascii_lowercase();
+        PLACE_NAMES
+            .iter()
+            .find(|(id, _)| {
+                part.strip_prefix(id)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+            .map(|(_, name)| *name)
+    })
+}
+
+/// The name in a loaded map's `Name (id@version)`, without the id; `None`
+/// for one that is only a UTM zone ("32N": a grid without a name).
+fn own_name(package: &str) -> Option<&str> {
+    let name = match package.rsplit_once(" (") {
+        Some((name, id)) if id.ends_with(')') && id.contains('@') => name,
+        _ => package,
     }
-    .unwrap_or(path);
-    if zone.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name} (zone {zone})")
-    }
+    .trim();
+    let zone = name.len() <= 3
+        && name.ends_with(['N', 'S'])
+        && name[..name.len() - 1].parse::<u8>().is_ok();
+    (!name.is_empty() && !zone).then_some(name)
 }
 
 /// The resident-block counter of a lean grid ride (spec 4.7.5 E2), as the
@@ -143,7 +180,23 @@ impl LoadProgress {
         at.map_or(String::new(), |ms| format!(" ({:.1} s)", ms / 1000.0))
     }
 
-    /// The loading screen, one line each.
+    /// The loading screen's title: "Loading Liechtenstein" – the map's own
+    /// name once it is read, before that the place's ([`place_name`]),
+    /// else "Loading the map …"; never a build's name, a version or a
+    /// zone.
+    pub fn title(&self) -> String {
+        self.package
+            .as_deref()
+            .and_then(own_name)
+            .or(self.place.as_deref().filter(|p| !p.is_empty()))
+            .or_else(|| place_name(&self.world))
+            .map_or_else(
+                || "Loading the map …".to_owned(),
+                |name| format!("Loading {name}"),
+            )
+    }
+
+    /// The loading screen, one line each (the title first).
     pub fn lines(&self) -> Vec<String> {
         let mark = |stage: Stage| {
             if self.stage == Stage::Failed {
@@ -157,16 +210,7 @@ impl LoadProgress {
             }
         };
         let grid = super::grid::is_grid_url(&self.world);
-        let mut out = vec![format!(
-            "Loading world {}",
-            match (&self.package, grid) {
-                (Some(p), _) => p.clone(),
-                // A grid before its index is read: its version and zone,
-                // not the URL.
-                (None, true) => grid_title(&self.world),
-                (None, false) => self.world.clone(),
-            }
-        )];
+        let mut out = vec![self.title()];
         out.push(format!(
             "{}manifest{}{}",
             mark(Stage::Manifest),
@@ -305,7 +349,7 @@ mod tests {
         let mut p = LoadProgress::new("https://h.invalid/worlds/grid/bf-2pass/root.json#32N");
         p.stage = Stage::Base;
         let l = p.lines();
-        assert_eq!(l[0], "Loading world bf-2pass (zone 32N)", "not the URL");
+        assert_eq!(l[0], "Loading the map …", "not the URL, not the build");
         assert!(
             l.iter()
                 .any(|x| x.contains("map blocks: reading the world's index")),
@@ -327,7 +371,7 @@ mod tests {
             routes: Default::default(),
         });
         let l = p.lines().join("\n");
-        assert!(l.starts_with("Loading world Black Forest (north)"), "{l}");
+        assert!(l.starts_with("Loading Black Forest (north)"), "{l}");
         assert!(
             l.contains(
                 "… Black Forest (north): map blocks 12 of 42, 180 of 760 MB (30 from cache)"
@@ -348,11 +392,56 @@ mod tests {
         assert!(!l.contains("land use, buildings"), "{l}");
     }
 
+    /// The title from the first moment to the ride (2026-12-26, the live
+    /// site: "Loading world liechtenstein-nogl-20261220 (zone 32N)"): a
+    /// name a person understands, never a build's name, version or zone.
+    #[test]
+    fn the_title_never_names_a_build_a_version_or_a_zone() {
+        let grid = |v: &str| format!("https://files.invalid/worlds/grid/{v}/root.json#32N");
+        for (spec, want) in [
+            (grid("liechtenstein-nogl-20261220"), "Loading Liechtenstein"),
+            (grid("tenerife-main-20261221"), "Loading Tenerife"),
+            (
+                grid("bf-north-20261220-p13"),
+                "Loading Black Forest (north)",
+            ),
+            (grid("andorra-nogl-20261220"), "Loading Andorra"),
+            ("europe/spain/tenerife@21".into(), "Loading Tenerife"),
+            ("grid/32n/liechtenstein".into(), "Loading Liechtenstein"),
+            (
+                "https://h.invalid/europe/liechtenstein/21/manifest.json".into(),
+                "Loading Liechtenstein",
+            ),
+            // Not known: no name at all rather than the build's.
+            (grid("s3d-proof-20270101"), "Loading the map …"),
+            (grid("2026.12.14"), "Loading the map …"),
+            (
+                "https://andorra.invalid/worlds/earth/versions/2026.12.22.2.json#48.79851,8.43595"
+                    .into(),
+                "Loading the map …",
+            ),
+        ] {
+            let mut p = LoadProgress::new(&spec);
+            assert_eq!(p.title(), want, "{spec}");
+            assert_eq!(p.lines()[0], want, "{spec}");
+            // The page knows the place (a join): its name.
+            p.place = Some("Vaduz".into());
+            assert_eq!(p.title(), "Loading Vaduz", "{spec}");
+            // The map's own name wins; one without a name is not "32N".
+            p.package = Some("32N".into());
+            assert_eq!(p.title(), "Loading Vaduz", "{spec}");
+            p.package = Some("Liechtenstein (liechtenstein@21)".into());
+            assert_eq!(p.title(), "Loading Liechtenstein", "{spec}");
+            p.package = Some("Black Forest (north, Karlsruhe)".into());
+            assert_eq!(p.title(), "Loading Black Forest (north, Karlsruhe)");
+        }
+    }
+
     #[test]
     fn the_loading_screen_shows_each_stage() {
         let mut p = LoadProgress::new("liechtenstein");
         let l = p.lines();
-        assert_eq!(l[0], "Loading world liechtenstein");
+        assert_eq!(l[0], "Loading Liechtenstein");
         assert!(l[1].starts_with("… manifest"), "{l:?}");
         p.package = Some("Liechtenstein (liechtenstein@21)".into());
         p.trust = Some("NOT TRUSTED: the package is not signed".into());
@@ -372,7 +461,7 @@ mod tests {
             unavailable: false,
         });
         let l = p.lines();
-        assert_eq!(l[0], "Loading world Liechtenstein (liechtenstein@21)");
+        assert_eq!(l[0], "Loading Liechtenstein");
         assert_eq!(l[1], "✓ manifest 104 kB (0.0 s)");
         assert!(l[2].contains("NOT TRUSTED"));
         assert_eq!(

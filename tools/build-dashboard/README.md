@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.34.0 | 2026-12-26 | **The build log's `servers.jsonl` is small: 11 MB a day instead of 1.1 GB** (*The build log's status lines* below): a line holds the fields its readers use and what changed since the line before; the first line of a day and of a start is whole. Nothing is lost: `server_log.py cat FILE` prints every line with its whole status, old logs too. `server_log.py shrink FILE…` says how much smaller old files would get; it replaces them only with `--replace`. The unit is unchanged. |
 | 1.33.0 | 2026-12-25 | **GitHub's CI result of main is on the dashboard** (spec 11.2 *GitHub's CI is watched*): the *GitHub CI* panel, fed by `scripts/ci-status.sh` every 15 minutes (longer waits while GitHub cannot be asked): per workflow passed / failed, failing since when, the failing job with its first error line and a link to the run; a red alert while one fails, an amber one without an answer for 3 hours; one line in the day's `incidents.jsonl` (`github-ci-failed` / `github-ci-passed`) per change; `github_ci` in `/api/status`. The unit is unchanged. |
 | 1.32.0 | 2026-12-24 | **A job that waits for memory says so, and a machine whose memory is taken up shows it** (spec 11.2 *Memory guard*): `hold` `memory` with the reason (`why`) in the queue; `memory_notes` on a Linux machine's card when a `/tmp` in memory holds more than 5 GB or less than 10 % of the swap is free (sizes only, never file names); `tmp_used` and `mem_pressure` in `/api/status`, which `scripts/pick-machine.sh` uses to leave out a machine short of memory. The unit is unchanged. |
 | 1.31.0 | 2026-12-24 | **Jobs and agents show the Claude model they run with** (spec 11.2.1): a small label ("Opus 5.6") on every agent of the Claude tasks and on every running or waiting job of an agent's checkout or of the main checkout; `model` / `model_id` in `/api/status`, the model in `--once`; nothing where it is not known. The unit is unchanged. |
@@ -291,6 +292,39 @@ Bytes everywhere; `psi` is "some" avg60 in %. The last 24 h are kept in
 memory (read back from the day files on start, bad lines skipped); the
 page draws sparklines of the last 6 h (memory available, 1-min load, root
 disk free; inline SVG, the worst value of each bucket).
+
+## The build log's status lines
+
+`server_log.py`: the dashboard's masked status, once a minute, in
+`test-output/build-log/DAY/servers.jsonl` for the art project. Written whole,
+a line was about 800 KB (over 90 % of it the worlds' tiles, the same every
+minute). Now:
+
+| Key | Content |
+|---|---|
+| `time` | when the status was taken |
+| `status` | on a **whole line** (the first of a day, the first after a start or a failed write) the whole status; else only what the log's readers use: `machines` with `name`, `online`, `error` and the disks' `name` and `pct` |
+| `delta`, `n` | not on a whole line: what changed since the line before (the format is at the top of `server_log.py`), and the line's number since the last whole one |
+
+OCW-ART's `incidents.py` and `journal.py` read `time` and those fields of
+`status` from each line. A reader that needs more uses `server_log.rows(path)`
+or the output of `server_log.py cat FILE`, which give every line with its whole
+status, from old logs too. After a broken or missing line the deltas up to the
+next whole line cannot be read; the readers' fields can.
+
+**Old files** (whole lines only, up to 1.1 GB a day) are made small by hand:
+
+```bash
+python3 tools/build-dashboard/server_log.py shrink FILE…            # how much smaller; writes nothing
+python3 tools/build-dashboard/server_log.py shrink --write FILE…    # FILE.small beside each file, compared with it
+python3 tools/build-dashboard/server_log.py shrink --replace FILE…  # the same, then FILE.small takes FILE's place
+```
+
+The comparison takes every line's whole status and the readers' fields; one
+difference, and the old file stays. A file written to within the last 10
+minutes is left alone. It takes about 5 minutes per GB (3 without an option). The art project
+keeps a copy of each file (`../OCW-ART/build-history/DAY/logs/build-log/`):
+shrink both.
 
 ## Claude tasks
 

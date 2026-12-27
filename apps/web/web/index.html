@@ -186,6 +186,12 @@
       letter-spacing: 0.02em; text-align: center; }
     #ocw-status .ocw-load-lines { white-space: pre-wrap; max-width: 100%; }
     #ocw-status .ocw-load-time { color: #8a93a3; font-size: 13px; font-variant-numeric: tabular-nums; }
+    /* The map's own progress (blocks, tiles, megabytes): for whoever wants
+       to know, below everything else. */
+    #ocw-status .ocw-load-details { white-space: pre-wrap; max-width: 100%; color: #6b7484; font-size: 11px;
+      line-height: 1.45; overflow-wrap: anywhere; }
+    /* A phone held sideways has no room for it (the credits' line lies there). */
+    @media (max-height: 480px) { #ocw-status .ocw-load-details { display: none; } }
     #ocw-status .ocw-load-note { color: #ebcb8b; font: 14px/1.4 system-ui, sans-serif; max-width: 30em; text-align: center; }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
@@ -245,6 +251,17 @@
     #ocw-devices-show.in-row[aria-expanded="true"], #ocw-devices-show.in-row:active { background: rgba(0, 0, 0, 0.6); }
     #ocw-devices-show.in-row:focus-visible { outline: 2px solid #88c0d0; outline-offset: 1px; }
     @media (hover: hover) { #ocw-devices-show.in-row:hover { --line: rgba(255, 255, 255, 0.75); } }
+    /* A device this browser remembers did not come back. */
+    #ocw-devices-show.lost { color: #ebcb8b; }
+    /* The words beside the row's icon (spec 3.2 *Calm first screen*): that a
+       trainer connects there, or which device did not come back. A tap on
+       them opens the panel too. */
+    #ocw-devices-note { position: fixed; box-sizing: border-box; margin: 0; padding: 6px 10px; border: 0;
+      border-radius: 6px; background: rgba(10, 13, 18, 0.72); color: #e5e9f0; cursor: pointer;
+      font: 13px system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    #ocw-devices-note.lost { color: #ebcb8b; }
+    #ocw-devices-note[hidden], html.ocw-controls-hidden #ocw-devices-note { display: none; }
     html.ocw-controls-hidden #ocw-screen-tip { display: none; }
     /* The text bar (spec 3.2.3): while a text field of the in-game menu is
        typed into on a touch device, a tap into this field raises the
@@ -261,9 +278,11 @@
     #ocw-type-bar button { font: 16px system-ui, sans-serif; color: #10141a; background: #88c0d0; border: 0;
       border-radius: 6px; padding: 0 14px; min-height: 44px; min-width: 44px; cursor: pointer; }
     /* The sound's hint (B5): until the first click or key. The volumes and
-       the voice switches are the menu's Audio and Voice pages (B6). */
-    #ocw-sound-hint { position: fixed; top: calc(12px + var(--safe-top)); left: 50%; transform: translateX(-50%);
-      color: #10141a; background: #ebcb8b; border-radius: 4px; padding: 4px 10px;
+       the voice switches are the menu's Audio and Voice pages (B6). Its
+       place is the page's (soundHint): where it covers no number and no
+       button, or it does not show. */
+    #ocw-sound-hint { position: fixed; top: calc(12px + var(--safe-top)); left: calc(8px + var(--safe-left));
+      box-sizing: border-box; width: max-content; color: #10141a; background: #ebcb8b; border-radius: 4px; padding: 4px 10px;
       font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; pointer-events: none; }
     #ocw-sound-hint[hidden] { display: none; }
     /* The GPU note (B7): WebGPU failed here, the ride runs on WebGL 2. */
@@ -387,6 +406,7 @@
     /* The workshop and the dressing room show no ride HUD (4C, v7.96). */
     html[data-scene="workshop"] #ocw-preview-bar,
     html[data-scene="workshop"] #ocw-devices-show,
+    html[data-scene="workshop"] #ocw-devices-note,
     html[data-scene="workshop"] #ocw-devices { display: none !important; }
     /* Opened from the account page (spec 9.2.1 P6): the way back, top left
        above the scene, large enough for a finger. */
@@ -404,7 +424,39 @@
 </head>
 <body>
   <canvas id="ocw-canvas" tabindex="0"></canvas>
-  <div id="ocw-status" class="loading"><div class="ocw-load-head">Loading Open Cycling World …</div></div>
+  <div id="ocw-status" class="loading"><div class="ocw-load-head"></div></div>
+  <script>(() => {
+    // The place a world's address, region id or room names, for the title
+    // from the first moment ("Loading Liechtenstein", never a build's name,
+    // a version or a zone): the rule and the list of
+    // ocw_worldstore::stream::progress (place_name, PLACE_NAMES; a test
+    // compares them). "": nothing in it a person would know.
+    const PLACE_NAMES = [
+      ["liechtenstein", "Liechtenstein"],
+      ["andorra", "Andorra"],
+      ["tenerife", "Tenerife"],
+      ["bf-north", "Black Forest (north)"],
+      ["blackforest-north", "Black Forest (north)"],
+      ["black-forest-north", "Black Forest (north)"],
+      ["blackforest", "Black Forest"],
+      ["black-forest", "Black Forest"],
+    ];
+    const placeName = (spec) => {
+      const path = String(spec || "").split(/[#?]/)[0].replace(/^[^/]*:\/\/[^/]*/, "");
+      for (const part of path.split("/").reverse()) {
+        const id = part.split("@")[0].toLowerCase();
+        const hit = PLACE_NAMES.find(([k]) => id === k || id.startsWith(k + "-"));
+        if (hit) return hit[1];
+      }
+      return "";
+    };
+    window.ocwPlaceName = placeName;
+    const asked = new URLSearchParams(location.search);
+    // The app's title until the map says its own name (WorldOptions::place).
+    window.ocwPlace = placeName(asked.get("world")) || placeName(asked.get("room"));
+    document.querySelector("#ocw-status .ocw-load-head").textContent =
+      window.ocwPlace ? "Loading " + window.ocwPlace : "Loading Open Cycling World …";
+  })();</script>
   <section id="ocw-devices" hidden aria-label="Devices">
     <header><span>Devices</span><button id="ocw-devices-hide" title="Hide">×</button></header>
     <div class="add">
@@ -420,6 +472,7 @@
   <button id="ocw-devices-show" type="button" hidden aria-label="Devices" aria-controls="ocw-devices"
     aria-expanded="false"><svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="2.75"
     fill="currentColor" stroke="none"/><path d="M9.4 18.6a6.5 6.5 0 0 1 0-9.2M18.6 9.4a6.5 6.5 0 0 1 0 9.2M5.5 22.5a12 12 0 0 1 0-17M22.5 5.5a12 12 0 0 1 0 17"/></svg><span>Devices</span></button>
+  <button id="ocw-devices-note" type="button" hidden></button>
   <div id="ocw-type-bar" hidden>
     <input id="ocw-type-input" type="text" placeholder="Tap here to type" aria-label="Text for the menu's field"
       autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done">
@@ -786,7 +839,8 @@
       // buttons; the Devices button): the app's slot above the first-ride tip
       // (portrait), the bottom beside the height profile (landscape), below
       // the first-ride tip, the top.
-      const tipBoxes = () => {
+      // (`skip`: the element to place itself.)
+      const tipBoxes = (skip) => {
         let hud = {}, st = {}, mp = {};
         try { hud = JSON.parse((window.ocw && window.ocw.hudLayout && window.ocw.hudLayout()) || "{}"); } catch (e) { hud = {}; }
         try { st = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { st = {}; }
@@ -799,9 +853,10 @@
         for (const b of hud.zone_bands || []) boxes.push(b);
         if (mp.shown && mp.rect) boxes.push(mp.rect);
         if (mp.bar) boxes.push(mp.bar);
-        for (const id of ["ocw-devices-show", "ocw-devices", "ocw-preview-bar"]) {
+        if (mp.workout) boxes.push(mp.workout);
+        for (const id of ["ocw-devices-show", "ocw-devices-note", "ocw-devices", "ocw-preview-bar"]) {
           const e = document.getElementById(id);
-          if (e && !e.hidden && getComputedStyle(e).display !== "none") {
+          if (e && e !== skip && !e.hidden && getComputedStyle(e).display !== "none") {
             const r = e.getBoundingClientRect();
             if (r.width > 0) boxes.push([r.left, r.top, r.width, r.height]);
           }
@@ -833,6 +888,91 @@
         tip.style.top = `${Math.round(y)}px`;
       };
       addEventListener("resize", () => setTimeout(placeTip, 100));
+      // The first free place for a small note `el` of the page: from the
+      // top in the middle of the upper half, else anywhere from the top, in
+      // the middle or at an edge; 6 px clear of every box of the app and
+      // the page – the numbers, the navi, the junction picker, the
+      // buttons. With `at` (a box: a button the note is about) first beside
+      // that, then under it. false: there is none, or the ride's menu is
+      // open (`el` stays where it is).
+      // (The marks of the touch zones are short lines at the window's edges:
+      // a note at its button may stand between them. It keeps the place of
+      // the junction picker free too.)
+      const placeNote = (el, at) => {
+        let menu = {};
+        try { menu = JSON.parse((window.ocw && window.ocw.menu && window.ocw.menu()) || "{}"); } catch (e) { menu = {}; }
+        if (menu.open) return false;
+        const {hud, boxes} = tipBoxes(el);
+        for (const k of ["junction_fan", "voice_panel", "voice_box", "credit", "devices_slot"]) if (hud[k]) boxes.push(hud[k]);
+        for (const q of ["#ocw-log .bar", "#ocw-log .box", "#ocw-log-offer", "#ocw-gpu-note", "#ocw-screen-tip",
+          "#ocw-back", "#ocw-type-bar", "#ocw-crash", "#ocw-sound-hint", "#ocw-xr-enter", "#ocw-xr-note",
+          "#ocw-xr-pair"]) {
+          const e = document.querySelector(q), r = e && e !== el && e.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) boxes.push([r.left, r.top, r.width, r.height]);
+        }
+        const W = innerWidth, H = innerHeight, gap = 6;
+        const left = insets.left + 8, right = W - insets.right - 8, bottom = H - insets.bottom - 8;
+        el.style.maxWidth = `${Math.max(0, right - left)}px`;
+        el.style.whiteSpace = "";
+        el.style.left = "0px";
+        let {width: w, height: h} = el.getBoundingClientRect();
+        const middle = (left + right - w) / 2;
+        if (at) boxes.push(pickerPlace(hud));
+        const clear = (x, y, all) => !all.some((b) => hits([x - gap, y - gap, w + 2 * gap, h + 2 * gap], b));
+        const free = (x, y) => clear(x, y, boxes);
+        const put = (x, y) => {
+          el.style.left = `${Math.round(x)}px`;
+          el.style.top = `${Math.round(y)}px`;
+          return true;
+        };
+        if (at) {
+          const [l, t, r, b] = [at[0], at[1], at[0] + at[2], at[1] + at[3]], side = gap + 2, y = () => t + (b - t - h) / 2;
+          const bands = JSON.stringify(hud.zone_bands || []), rest = boxes.filter((x) => !bands.includes(JSON.stringify(x)));
+          for (const [x, yy] of [[r + side, y()], [l - side - w, y()], [Math.min(l, right - w), b + side],
+            [Math.max(left, r - w), b + side]]) {
+            if (x >= left - 0.5 && x + w <= right + 0.5 && yy >= insets.top && yy + h <= bottom && clear(x, yy, rest)) return put(x, yy);
+          }
+          // Too long for the room beside the button: in two lines there.
+          const whole = {w, h};
+          el.style.whiteSpace = "normal";
+          el.style.maxWidth = `${Math.max(0, right - r - side)}px`;
+          ({width: w, height: h} = el.getBoundingClientRect());
+          if (right - r - side >= 100 && h < 2 * whole.h && clear(r + side, y(), rest)) return put(r + side, y());
+          el.style.whiteSpace = "";
+          el.style.maxWidth = `${Math.max(0, right - left)}px`;
+          ({w, h} = whole);
+        }
+        for (const [xs, low] of [[[middle], Math.min(bottom, H / 2)], [[middle, left, right - w], bottom]]) {
+          for (let y = insets.top + 12; y + h <= low; y += 4) {
+            const x = xs.find((x) => free(x, y));
+            if (x !== undefined) return put(x, y);
+          }
+        }
+        return false;
+      };
+      // The place where the junction picker comes up at the next junction
+      // (ocw-render::junction::fan_box: 300 x 182 UI px and the key line over
+      // it, at the bottom in the middle or, where the profile is there, right
+      // of it).
+      const pickerPlace = (hud) => {
+        const W = innerWidth, H = innerHeight, k = hud.ui_scale || 1;
+        const middle = W / 2 - 150 * k, beside = hud.profile ? hud.profile[0] + hud.profile[2] + 8 * k : 0;
+        const end = Math.max(middle, Math.min(beside, W - 304 * k)) + 300 * k;
+        return [middle, H - 210 * k, end - middle, 210 * k];
+      };
+      // Whether `r` (a DOMRect) lies on the picker or its place.
+      const overPicker = (r) => {
+        const {hud} = tipBoxes();
+        return [hud.junction_fan, pickerPlace(hud)].some((b) => b && hits([r.left, r.top, r.width, r.height], b));
+      };
+      // Whether a box the page wants to open by itself has room at `r`: on
+      // the right of the road's middle, clear of the numbers, the profile
+      // and the junction picker, also of its place.
+      const roomFor = (r) => {
+        const {hud} = tipBoxes();
+        return r.left >= innerWidth / 2 && r.top >= insets.top + 8 && r.right <= innerWidth && r.bottom <= innerHeight
+          && !overPicker(r) && ![hud.top_panel, hud.top_right, hud.profile].some((b) => b && hits([r.left, r.top, r.width, r.height], b));
+      };
       const hideTip = () => { if (!tip.hidden && tipKind === "turn") mark("ocw.tip.turn"); tip.hidden = true; tipKind = ""; };
       const touchFirst = () => !!(window.matchMedia && matchMedia("(pointer: coarse)").matches) && navigator.maxTouchPoints > 0;
       const portrait = () => innerHeight > innerWidth;
@@ -1046,6 +1186,9 @@
           setInterval(tips, 500);
         },
         overlay,
+        placeNote,
+        roomFor,
+        overPicker,
         state() {
           return JSON.stringify({riding, insets, fullscreen: !!fsElement(), fullscreen_api: fsSupported,
             standalone: standalone(), wake_lock: lockState, wake_lock_error: lockError,
@@ -1076,7 +1219,10 @@
       + `<div class="ocw-load-time">${loadingElapsed(Math.max(0, Math.floor(pageS)))}</div>`
       + (pageS >= STILL_WORKING_S ? `<div class="ocw-load-note">${loadingEsc(STILL_WORKING_NOTE)}</div>` : "");
     window.ocwLoadingHtml = loadingHtml;
-    let pageLoading = {heading: "Loading Open Cycling World …", lines: []};
+    // The place's name for the title and the app: window.ocwPlaceName, ocwPlace
+    // (the script beside the heading, before anything is drawn).
+    const placeName = window.ocwPlaceName;
+    let pageLoading = {heading: window.ocwPlace ? "Loading " + window.ocwPlace : "Loading Open Cycling World …", lines: []};
     const showLoading = (lines, heading) => {
       if (status.dataset.owner) return;
       pageLoading = {heading: heading || pageLoading.heading, lines};
@@ -1364,6 +1510,9 @@
           text = await r.text();
         }
         const info = JSON.parse(text);
+        // (A server's region is not always the room's or the address's name.)
+        window.ocwPlace = placeName(info.world) || placeName(info.world_grid_version) || window.ocwPlace;
+        if (window.ocwPlace) showLoading(pageLoading.lines, "Loading " + window.ocwPlace);
         const hashes = (info.cert_hashes || []).filter((h) => /^[0-9a-f]{64}$/.test(h));
         if (!/^https:\/\/[^/?#]+$/.test(info.webtransport || "") || !hashes.length) throw new Error("no WebTransport address in the join info");
         const p = new URLSearchParams(location.search);
@@ -2002,6 +2151,7 @@
       const msg = document.getElementById("ocw-devices-msg");
       const canvas = document.getElementById("ocw-canvas");
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+      const noteEl = document.getElementById("ocw-devices-note");
       const showText = show.querySelector("span"), showIcon = show.querySelector("svg");
       // The ride's button row (spec 3.2.3 *The Devices button in the row*):
       // the app says where it is (apps/web/src/console_button.rs) and keeps
@@ -2012,6 +2162,9 @@
       // log's buttons and under the ride's menu. No row (a mouse and a
       // keyboard, the HUD off): the button at the bottom right.
       let row = null;
+      // In a small window the button's words would lie where the junction
+      // picker comes up: only "Devices" there.
+      let tight = false;
       const place = () => {
         const at = row && row.devices;
         show.classList.toggle("in-row", !!row);
@@ -2029,7 +2182,7 @@
         else if (show.style.right === "auto") show.style.right = show.style.bottom = "";
         show.hidden = row ? !at || row.covered : !panel.hidden;
         show.setAttribute("aria-expanded", String(!panel.hidden));
-        show.title = row ? show.getAttribute("aria-label") : "";
+        show.title = row || tight ? show.getAttribute("aria-label") : "";
       };
       const toggle = (on) => { panel.hidden = !on; place(); canvas.focus(); };
       document.getElementById("ocw-devices-hide").onclick = () => toggle(false);
@@ -2043,6 +2196,7 @@
       // the device is seen first; opening it again stays open until the
       // next device connects.
       let connected = 0;
+      let said = "";
       let collapseAt = null;
       // Collapsed once for the voice status panel (below).
       let voiceCollapsed = false;
@@ -2050,6 +2204,7 @@
         expanded: !panel.hidden, collapsed: panel.hidden && !show.hidden, in_row: !!(row && row.devices),
         background: getComputedStyle(panel).backgroundColor,
         button: showText.textContent, connected, touch_first: touchFirst, bluetooth: hasBt,
+        label: said, lost, note: noteEl.hidden ? "" : noteEl.textContent,
       });
       const hasBt = !!navigator.bluetooth;
       for (const b of panel.querySelectorAll("button[data-kind]")) {
@@ -2096,11 +2251,64 @@
           + (touchFirst ? "touch the top of the screen for faster, the bottom for slower" : "↑ / ↓")
           + "). Trainers connect in Chrome or Edge.";
       }
-      // A touch-first phone or tablet without Web Bluetooth (iOS: Safari
-      // and every browser there) can connect nothing: the panel starts
-      // collapsed to its button, so it does not cover the ride (spec 3.2
-      // *Phone layout*); a tap opens it.
-      if (!hasBt && touchFirst) toggle(false); else { panel.hidden = false; place(); }
+      // The panel starts folded into its button in every browser, so it
+      // does not cover the first view of the ride (spec 3.2 *Calm first
+      // screen*); a click opens it. Where a trainer can be connected the
+      // button says so until one is.
+      panel.hidden = true;
+      place();
+      const noDevice = hasBt ? "Devices: connect a trainer" : "Devices";
+      // Once, ACT_S after the ride's first picture, the page tells the rider
+      // what they ride without: a device this browser knows did not come
+      // back (switched off, or the browser wants its chooser again). With a
+      // mouse the box opens by itself, where it has room beside the road
+      // and the junction picker and the rider has not opened or closed it
+      // before; on a touch screen or in a small window, where it would
+      // cover both, a few words stand at the button instead. The button
+      // says it too, until the device is there.
+      const ACT_S = 8, NOTE_S = 30;
+      let rideShows = null, checked = false, lost = false;
+      let touched = false, byItself = false, noRoom = false;
+      addEventListener("resize", () => { tight = false; });
+      const byRider = () => { touched = true; byItself = false; };
+      for (const b of [show, document.getElementById("ocw-devices-hide")]) b.addEventListener("click", byRider);
+      noteEl.onclick = () => { byRider(); toggle(true); };
+      // Seconds the ride has been in sight (null: the loading screen).
+      const inSight = () => {
+        if (!document.getElementById("ocw-status").hidden) rideShows = null;
+        else if (rideShows === null) rideShows = performance.now();
+        return rideShows === null ? null : (performance.now() - rideShows) / 1000;
+      };
+      // The remembered devices the rider rides without, a trainer first: of
+      // their kind (trainer, power meter, strap, steering) none is connected
+      // – a strap that is back does not stand for the trainer, another
+      // trainer does. A strap that shall not reconnect at the start waits
+      // for nobody; the bridge brings the devices of the other computer.
+      const missing = (j) => {
+        const on = j.devices.filter((d) => d.state === "connected");
+        if (on.some((d) => d.id === "bridge")) return [];
+        const rank = (r) => ["trainer", "power"].includes(r.as) ? 0 : 1;
+        return j.remembered.filter((r) => (j.hr_reconnect || r.id !== j.hr_paired) && !on.some((d) => d.as === r.as))
+          .sort((a, b) => rank(a) - rank(b));
+      };
+      // The words at the button (the row's icon; a small window's button only
+      // for a missing device): where a trainer connects, for the first seconds of a ride without a known device,
+      // or which device did not come back, until the rider opens the box.
+      const say = (j, gone, s) => {
+        let text = "";
+        if ((row ? row.devices : noRoom) && !show.hidden && panel.hidden && !touched && s !== null) {
+          if (lost && s < ACT_S + NOTE_S) text = `${gone[0].name} is not connected`;
+          else if (row && s < ACT_S && hasBt && j.bluetooth !== "NoAdapter" && !j.devices.length && !j.remembered.length) {
+            text = "Connect a trainer";
+          }
+        }
+        if (noteEl.textContent !== text) noteEl.textContent = text;
+        noteEl.classList.toggle("lost", lost);
+        noteEl.hidden = !text;
+        if (!text) return;
+        const r = show.getBoundingClientRect();
+        if (!window.ocwScreen.placeNote(noteEl, [r.left, r.top, r.width, r.height])) noteEl.hidden = true;
+      };
       const render = () => {
         // The in-game menu (B6) has the screen: the panel steps aside.
         let menu;
@@ -2115,6 +2323,15 @@
         const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
         if (panel.style.bottom !== above) panel.style.bottom = above;
         if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
+        // (In a low window the button has no room above the map: in the
+        // corner under it, or beside it.)
+        if (!(row && row.devices) && !show.hidden) {
+          const h = show.getBoundingClientRect().height;
+          const low = map.shown && map.rect && map.rect[1] < h + 16;
+          if (low) show.style.bottom = "";
+          const at = low && map.rect[1] + map.rect[3] + h + 44 > window.innerHeight ? `${Math.round(window.innerWidth - map.rect[0] + 8)}px` : "";
+          if (show.style.right !== at) show.style.right = at;
+        }
         // The voice status panel (spec 7.1.13) has the right edge under
         // the HUD's top-right lines. The first time the open panel would
         // meet it, the panel collapses to its button (as when a device
@@ -2140,24 +2357,49 @@
         let j;
         try { j = JSON.parse(window.ocw.devices() || "null"); } catch (e) { j = null; }
         if (!j) return;
+        const gone = missing(j), s = inSight();
+        if (s !== null && s >= ACT_S && !checked) {
+          checked = true;
+          lost = gone.length > 0;
+          if (lost && !touched && panel.hidden && !row) {
+            byItself = true;
+            toggle(true);
+          }
+        }
+        if (!gone.length) lost = false;
+        // Opened by itself it covers nothing the rider needs (looked at
+        // before it is drawn, and again in a window made smaller).
+        if (byItself && !panel.hidden && (row || !window.ocwScreen.roomFor(panel.getBoundingClientRect()))) {
+          noRoom = true;
+          toggle(false);
+        }
         const on = j.devices.filter((d) => d.state === "connected");
         if (on.length > connected) collapseAt = performance.now() + 2000;
         connected = on.length;
         if (collapseAt !== null && performance.now() >= collapseAt) {
           collapseAt = null;
-          if (!panel.hidden && connected) toggle(false);
+          // (Not while it says that another device is not there.)
+          if (!panel.hidden && connected && !(byItself && lost)) toggle(false);
         }
-        // The button says what is connected: "Devices ● KICKR 250 W".
+        // The button says what is connected: "Devices ● KICKR 250 W" – or
+        // which device did not come back.
         const first = on[0];
-        const label = !first ? "Devices"
+        const label = lost ? `Not connected: ${gone[0].name}` : !first ? noDevice
           : `Devices ● ${first.name}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
             : first.heart_rate_bpm != null ? ` ${Math.round(first.heart_rate_bpm)} bpm` : ""}`
             + (on.length > 1 ? ` +${on.length - 1}` : "");
-        if (showText.textContent !== label) {
-          showText.textContent = label;
-          show.setAttribute("aria-label", label.replace(" ●", ":"));
-          show.classList.toggle("connected", !!first);
+        const words = () => !tight ? label : first && !lost ? "Devices ●" : "Devices";
+        if (showText.textContent !== words() || said !== label) {
+          said = label;
+          showText.textContent = words();
+          show.setAttribute("aria-label", lost ? `Devices, ${label}` : label.replace(" ●", ":"));
+          show.classList.toggle("connected", !!first && !lost);
+          show.classList.toggle("lost", lost);
           place();
+        }
+        if (!tight && !row && !show.hidden && window.ocwScreen.overPicker(show.getBoundingClientRect())) {
+          tight = true;
+          showText.textContent = words();
         }
         const rows = [];
         if (j.virtual) rows.push(`<div class="dev">○ Virtual power ${Math.round(j.virtual_w)} W</div>`);
@@ -2169,12 +2411,19 @@
           rows.push(`<div class="dev ${on ? "on" : "wait"}" title="${esc(d.id)}">● ${esc(d.name)} – ${esc(what)}${value}</div>`);
         }
         rows.push(`<div class="dev">${esc(j.trainer)}</div>`);
-        if (!j.devices.length && j.remembered.length) {
-          rows.push(`<div class="note">Last used here: ${j.remembered.map((r) => esc(r.name)).join(", ")}</div>`);
+        // The known devices that are not even trying: the missing ones by
+        // name, the others (another trainer is connected) as a note.
+        const idle = j.remembered.filter((r) => !j.devices.some((d) => d.id === r.id));
+        for (const r of idle.filter((r) => gone.includes(r))) {
+          rows.push(`<div class="dev wait" title="${esc(r.id)}">○ ${esc(r.name)} – not connected</div>`);
         }
+        const other = idle.filter((r) => !gone.includes(r));
+        if (other.length) rows.push(`<div class="note">Last used here: ${other.map((r) => esc(r.name)).join(", ")}</div>`);
         if (j.bluetooth === "NoAdapter") rows.push(`<div class="err">No Bluetooth adapter (or Bluetooth is off).</div>`);
         list.innerHTML = rows.join("");
+        say(j, gone, s);
       };
+      addEventListener("resize", () => setTimeout(render, 100));
       setInterval(render, 500);
     }
 
@@ -2182,12 +2431,17 @@
     // volumes and the voice are the menu's pages since B6.
     function soundHint() {
       const hint = document.getElementById("ocw-sound-hint");
-      setInterval(() => {
+      const step = () => {
         let a;
         try { a = JSON.parse(window.ocw.audio() || "null"); } catch (e) { a = null; }
-        hint.hidden = !(a && a.hint);
         hint.textContent = a && a.hint ? "▶ " + a.hint : "";
-      }, 500);
+        hint.hidden = !hint.textContent;
+        // Never over a number or a button: where there is no room, no hint
+        // (the first click or key starts the sound all the same).
+        if (!hint.hidden && !window.ocwScreen.placeNote(hint)) hint.hidden = true;
+      };
+      setInterval(step, 250);
+      addEventListener("resize", () => setTimeout(step, 100));
     }
   </script>
 </body>

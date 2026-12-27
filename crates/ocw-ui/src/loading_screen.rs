@@ -63,6 +63,9 @@ pub enum LoadingScreen {
     Loading {
         heading: String,
         lines: Vec<String>,
+        /// The world's own progress (map blocks, tiles, megabytes): small,
+        /// under the time.
+        details: Vec<String>,
         /// Whole seconds since the page started.
         elapsed_s: u32,
         /// [`STILL_WORKING_NOTE`] shows.
@@ -80,9 +83,10 @@ impl LoadingScreen {
         if stage.dialog {
             return Self::Hidden;
         }
-        let loading = |heading: &Option<String>, lines: Vec<String>| Self::Loading {
+        let loading = |heading: &Option<String>, lines, details| Self::Loading {
             heading: heading.clone().unwrap_or_else(|| DEFAULT_HEADING.into()),
             lines,
+            details,
             elapsed_s: page_s.max(0.0) as u32,
             still_working: page_s >= STILL_WORKING_S,
         };
@@ -92,9 +96,11 @@ impl LoadingScreen {
                 if let Some(first) = lines.first() {
                     *heading = Some(first.clone());
                 }
-                let mut rest: Vec<String> = lines.iter().skip(1).cloned().collect();
-                rest.extend(stage.link.map(str::to_owned));
-                return loading(heading, rest);
+                return loading(
+                    heading,
+                    stage.link.map(str::to_owned).into_iter().collect(),
+                    lines.iter().skip(1).cloned().collect(),
+                );
             }
             WorldStage::None | WorldStage::Started => {}
         }
@@ -119,7 +125,7 @@ impl LoadingScreen {
             lines.push("✓ world loaded".to_owned());
         }
         lines.push(line.to_owned());
-        loading(heading, lines)
+        loading(heading, lines, Vec::new())
     }
 
     /// The text (for logs and tests: what the rider reads).
@@ -130,6 +136,7 @@ impl LoadingScreen {
             Self::Loading {
                 heading,
                 lines,
+                details,
                 elapsed_s,
                 still_working,
             } => {
@@ -139,17 +146,20 @@ impl LoadingScreen {
                 if *still_working {
                     out.push(STILL_WORKING_NOTE.into());
                 }
+                out.extend(details.iter().cloned());
                 out.join("\n")
             }
         }
     }
 
     /// The page's `#ocw-status` content while loading (the heading, the
-    /// lines, the time, the note; the indicator is the page's CSS).
+    /// lines, the time, the note, the small details; the indicator is the
+    /// page's CSS).
     pub fn html(&self) -> String {
         let Self::Loading {
             heading,
             lines,
+            details,
             elapsed_s,
             still_working,
         } = self
@@ -171,6 +181,12 @@ impl LoadingScreen {
             out += &format!(
                 "<div class=\"ocw-load-note\">{}</div>",
                 escape(STILL_WORKING_NOTE)
+            );
+        }
+        if !details.is_empty() {
+            out += &format!(
+                "<div class=\"ocw-load-details\">{}</div>",
+                escape(&details.join("\n"))
             );
         }
         out
@@ -218,7 +234,7 @@ mod tests {
         let mut cover = StartCover::new(CoverFor::Ride);
         let mut heading = None;
         let world = lines(&[
-            "Loading world Black Forest (north)",
+            "Loading Black Forest (north)",
             "✓ manifest 0.1 MB",
             "… Black Forest (north): map blocks 1 of 42, 9 of 760 MB (0 from cache)",
         ]);
@@ -229,8 +245,17 @@ mod tests {
         );
         assert_eq!(
             s.text(),
-            "Loading world Black Forest (north)\n✓ manifest 0.1 MB\n\
-             … Black Forest (north): map blocks 1 of 42, 9 of 760 MB (0 from cache)\n4 s"
+            "Loading Black Forest (north)\n4 s\n✓ manifest 0.1 MB\n\
+             … Black Forest (north): map blocks 1 of 42, 9 of 760 MB (0 from cache)"
+        );
+        // The map's own numbers are the small lines at the end.
+        assert!(
+            s.html().contains(
+                "<div class=\"ocw-load-time\">4 s</div>\
+                 <div class=\"ocw-load-details\">✓ manifest 0.1 MB\n"
+            ) && !s.html().contains("ocw-load-lines"),
+            "{}",
+            s.html()
         );
         // The world is there, the link connects: on the same screen, under
         // the world's heading.
@@ -239,7 +264,7 @@ mod tests {
         let s = LoadingScreen::at(&st, &mut heading, 6.0);
         assert_eq!(
             s.text(),
-            "Loading world Black Forest (north)\n✓ world loaded\nConnecting to the server …\n6 s"
+            "Loading Black Forest (north)\n✓ world loaded\nConnecting to the server …\n6 s"
         );
         // Joined: the frames settle under the cover.
         assert!(cover.frame(0.016, false));
@@ -281,7 +306,7 @@ mod tests {
     #[test]
     fn the_time_and_the_still_working_note() {
         let cover = StartCover::new(CoverFor::Ride);
-        let world = lines(&["Loading world Tenerife", "… manifest"]);
+        let world = lines(&["Loading Tenerife", "… manifest"]);
         let at = |t: f64| {
             LoadingScreen::at(
                 &stage(WorldStage::Loading(&world), Some(&cover)),
@@ -290,7 +315,7 @@ mod tests {
             )
         };
         let early = at(29.9);
-        assert!(early.text().ends_with("29 s"), "{early:?}");
+        assert!(early.text().contains("\n29 s\n"), "{early:?}");
         assert!(!early.text().contains("Still working"));
         assert!(!early.html().contains("ocw-load-note"));
         let late = at(30.0);
@@ -308,7 +333,7 @@ mod tests {
     #[test]
     fn an_error_and_the_dialog() {
         let cover = StartCover::new(CoverFor::Ride);
-        let failed = lines(&["Loading world X", "failed: HTTP 404"]);
+        let failed = lines(&["Loading X", "failed: HTTP 404"]);
         let s = LoadingScreen::at(
             &stage(WorldStage::Failed(&failed), Some(&cover)),
             &mut None,
@@ -316,7 +341,7 @@ mod tests {
         );
         assert_eq!(
             s,
-            LoadingScreen::Error("Loading world X\nfailed: HTTP 404".into())
+            LoadingScreen::Error("Loading X\nfailed: HTTP 404".into())
         );
         let mut d = stage(WorldStage::Loading(&failed), Some(&cover));
         d.dialog = true;
@@ -327,16 +352,18 @@ mod tests {
     #[test]
     fn the_html_is_escaped() {
         let s = LoadingScreen::Loading {
-            heading: "Loading world <b>&".into(),
+            heading: "Loading <b>&".into(),
             lines: vec!["a \"b\"".into()],
+            details: vec!["c < d".into()],
             elapsed_s: 3,
             still_working: false,
         };
         assert_eq!(
             s.html(),
-            "<div class=\"ocw-load-head\">Loading world &lt;b&gt;&amp;</div>\
+            "<div class=\"ocw-load-head\">Loading &lt;b&gt;&amp;</div>\
              <div class=\"ocw-load-lines\">a &quot;b&quot;</div>\
-             <div class=\"ocw-load-time\">3 s</div>"
+             <div class=\"ocw-load-time\">3 s</div>\
+             <div class=\"ocw-load-details\">c &lt; d</div>"
         );
     }
 }
