@@ -815,6 +815,9 @@ pub struct Grid {
     /// A coarse net (`joint` 0) gets rows until it is this close to the
     /// surface (m), at most `rows`.
     pub off: f32,
+    /// The net ends on its joints' middle lines, edge to edge with its
+    /// neighbours' nets (else whole faces lie over each other there).
+    pub meet: bool,
 }
 
 impl Grid {
@@ -834,7 +837,8 @@ pub const fn grid(sides: u32, rows: u32, joint: f32) -> Grid {
         rows,
         joint,
         off: 0.0,
-        overlap: 0.0015,
+        overlap: 0.0030,
+        meet: true,
     }
 }
 
@@ -853,6 +857,8 @@ pub struct Net {
     shown: Option<Vec<bool>>,
     ends: [End; 2],
     axis: [Vec3; 2],
+    /// The first side's angle.
+    first: f32,
 }
 
 /// [`land`], or – where the slopes of two pieces meet under a joint and
@@ -888,6 +894,8 @@ fn settle(body: &Body, p: Vec3, n: Vec3, reach: f32) -> Option<Vec3> {
     Some(p + n * 0.5 * (a + b))
 }
 
+/// How far a close net's edge goes on over its neighbour's (m).
+const LAP: f32 = 0.0025;
 /// How far a point of a net may move onto the surface, in fillet sizes.
 const REACH: f32 = 1.3;
 /// Moves `p` onto the body's surface: down the slope of the distance, so
@@ -916,6 +924,13 @@ fn land(body: &Body, p: Vec3, reach: f32) -> Option<Vec3> {
         }
     }
     (body.distance(q).abs() < 1e-4).then_some(q)
+}
+
+/// Whether a quad is cut from its first to its third corner: along the
+/// shorter diagonal, and there if they are alike (else the last bit of a
+/// sine would choose, which differs between the platforms).
+pub fn first_diagonal(p: &[Vec3; 4]) -> bool {
+    p[0].distance(p[2]) <= p[1].distance(p[3]) * 1.0005 + 1e-6
 }
 
 impl Net {
@@ -1017,10 +1032,13 @@ impl Net {
             shown,
             ends,
             axis: [tube.at(0.0).t, tube.at(1.0).t],
+            first: g.phi(0),
         };
         let reach = REACH * body.widest() + 0.006;
+        let settle = |p: Vec3, n: Vec3| settle(body, p, n, reach);
         // Up to the joint's middle and a little further. The cut round the
         // wheel belongs to every tube.
+        let mut sunk = vec![false; rows * sides];
         let own_side = |p: Vec3, s: f32| {
             tube.distance(p).0 <= body.others(me, p, s).0 + g.overlap
                 || body.clear.is_some_and(|c| c.distance(p) < 2e-4)
@@ -1047,7 +1065,7 @@ impl Net {
                     net.out.push(true);
                     continue;
                 }
-                match settle(body, own, n, reach) {
+                match settle(own, n) {
                     Some(p) => {
                         let mine = own_side(p, s);
                         net.pos.push(p);
@@ -1055,9 +1073,111 @@ impl Net {
                         net.out.push(mine);
                     }
                     None => {
+                        sunk[j * sides + k] = true;
                         net.pos.push(own);
                         net.nrm.push(n);
                         net.out.push(false);
+                    }
+                }
+            }
+        }
+        // The net ends on the joint's middle line: a point beyond it moves
+        // back, on the way to its neighbour on this side, to just behind
+        // where the neighbour's net takes over. So the two nets meet edge
+        // to edge, and no large face of one lies slanting through the
+        // other's (the crumpled corner at a deep head tube).
+        if net.shown.is_none() && g.meet {
+            let lands = |s: f32, phi: f32| {
+                settle(tube.point(s, phi), tube.out_of(s, phi)).filter(|p| own_side(*p, s))
+            };
+            let mine = net.out.clone();
+            let turn = TAU / sides as f32;
+            for i in 0..rows {
+                for k in 0..sides {
+                    if mine[i * sides + k] || inset[i] > 0.0 {
+                        continue;
+                    }
+                    let around = [
+                        (i.wrapping_sub(1), k, 0.0),
+                        (i + 1, k, 0.0),
+                        (i, (k + 1) % sides, 1.0),
+                        (i, (k + sides - 1) % sides, -1.0),
+                        (i.wrapping_sub(1), (k + 1) % sides, 1.0),
+                        (i.wrapping_sub(1), (k + sides - 1) % sides, -1.0),
+                        (i + 1, (k + 1) % sides, 1.0),
+                        (i + 1, (k + sides - 1) % sides, -1.0),
+                    ];
+                    // Deep in an acute corner no way leads out but sideways:
+                    // there the net's ridge goes back along the tube to where
+                    // it comes out of the corner, else both tubes' nets
+                    // leave the corner's bottom open.
+                    if sunk[i * sides + k] {
+                        const FAR: usize = 6;
+                        let own = |j: &usize| mine[j * sides + k] && inset[*j] == 0.0;
+                        let up = (i + 1..rows.min(i + FAR)).find(own);
+                        let down = (i.saturating_sub(FAR)..i).rev().find(own);
+                        let row = match (up, down) {
+                            (Some(u), Some(d)) if i - d < u - i => Some(d),
+                            (None, d) => d,
+                            (u, _) => u,
+                        };
+                        if let Some(j) = row {
+                            let (mut a, mut b) = (net.at[j], net.at[i]);
+                            for _ in 0..8 {
+                                let m = 0.5 * (a + b);
+                                if lands(m, g.phi(k)).is_some() {
+                                    a = m;
+                                } else {
+                                    b = m;
+                                }
+                            }
+                            if let Some(p) = lands(a, g.phi(k)) {
+                                net.pos[i * sides + k] = p;
+                                net.nrm[i * sides + k] = net.at_end(body, p, a);
+                                continue;
+                            }
+                        }
+                    }
+                    let mut best: Option<(f32, f32, Vec3)> = None;
+                    let far = net.pos[i * sides + k];
+                    for (j, m, dk) in around {
+                        if j >= rows || !mine[j * sides + m] || inset[j] > 0.0 {
+                            continue;
+                        }
+                        let (s0, s1) = (net.at[j], net.at[i]);
+                        let (f0, f1) = (g.phi(k) + dk * turn, g.phi(k));
+                        let (mut a, mut b) = (0.0f32, 1.0f32);
+                        let mut at = None;
+                        for _ in 0..6 {
+                            let u = 0.5 * (a + b);
+                            let s = s0 + (s1 - s0) * u;
+                            if let Some(p) = lands(s, f0 + (f1 - f0) * u) {
+                                a = u;
+                                at = Some((s, p));
+                            } else {
+                                b = u;
+                            }
+                        }
+                        let from = net.pos[j * sides + m];
+                        let (mut s, mut p) = at.unwrap_or((s0, from));
+                        // A little further, over the neighbour's edge.
+                        let u = (a + LAP / from.distance(far).max(1e-4)).min(1.0);
+                        let on = (s0 + (s1 - s0) * u, f0 + (f1 - f0) * u);
+                        if let Some(q) = settle(tube.point(on.0, on.1), tube.out_of(on.0, on.1))
+                            && q.distance(p) < 2.0 * LAP
+                        {
+                            (s, p) = (on.0, q);
+                        }
+                        // The way that takes it back least: where three nets
+                        // meet their corners reach each other.
+                        let moved = p.distance_squared(far);
+                        if best.is_none_or(|b| moved < b.0 * 0.999 - 1e-12) {
+                            best = Some((moved, s, p));
+                        }
+                    }
+                    if let Some((_, s, p)) = best {
+                        net.pos[i * sides + k] = p;
+                        net.nrm[i * sides + k] = net.at_end(body, p, s);
                     }
                 }
             }
@@ -1076,7 +1196,7 @@ impl Net {
                             .any(|&(u, v)| {
                                 let s = net.at[i] + u * (net.at[i + 1] - net.at[i]);
                                 let phi = g.phi(k) + v / sides as f32 * TAU;
-                                settle(body, tube.point(s, phi), tube.out_of(s, phi), reach)
+                                settle(tube.point(s, phi), tube.out_of(s, phi))
                                     .is_some_and(|p| own_side(p, s))
                             }),
                     );
@@ -1129,14 +1249,27 @@ impl Net {
         pick: impl Fn(Vec3, Vec3) -> &'static str,
         cap: &'static str,
     ) {
+        self.emit_by(p, |_, n, c| pick(n, c), cap);
+    }
+
+    /// [`Net::emit`] with the paint by the quad's angle round the section
+    /// first (its middle's, from the section's width on towards its front):
+    /// a border between two paints that follows the tube's line.
+    pub fn emit_by(
+        &self,
+        p: &mut Parts,
+        pick: impl Fn(f32, Vec3, Vec3) -> &'static str,
+        cap: &'static str,
+    ) {
         let mut quads: BTreeMap<&'static str, Vec<[usize; 4]>> = BTreeMap::new();
         for i in 0..self.rows - 1 {
             for k in 0..self.sides {
                 let Some(q) = self.quad(i, k) else { continue };
                 let n: Vec3 = q.iter().map(|&v| self.nrm[v]).sum();
                 let c: Vec3 = q.iter().map(|&v| self.pos[v]).sum::<Vec3>() / 4.0;
+                let phi = self.first + (k as f32 + 0.5) / self.sides as f32 * TAU;
                 quads
-                    .entry(pick(n.normalize_or(Vec3::Y), c))
+                    .entry(pick(phi, n.normalize_or(Vec3::Y), c))
                     .or_default()
                     .push(q);
             }
@@ -1153,9 +1286,8 @@ impl Net {
                     }
                     of[i]
                 });
-                // Cut along the shorter diagonal.
                 let at = |i: usize| self.pos[q[i]];
-                let two = if at(0).distance_squared(at(2)) <= at(1).distance_squared(at(3)) {
+                let two = if first_diagonal(&[0, 1, 2, 3].map(at)) {
                     [[0, 1, 2], [0, 2, 3]]
                 } else {
                     [[0, 1, 3], [1, 2, 3]]

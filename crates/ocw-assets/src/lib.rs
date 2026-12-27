@@ -438,7 +438,9 @@ mod tests {
                 assert_eq!(p.material, q.material, "{stale}: {}", x.name);
                 // Positions within a few steps of the writer's 1/65536 m
                 // grid (sin / cos differ in the last bits between
-                // platforms), normals within its 1/32767.
+                // platforms), normals within 0.03 degrees (the bikes'
+                // frames take theirs from the slope of a distance over
+                // 0.25 mm: the same last bits show there more).
                 let far: Vec<(usize, f32)> = p
                     .positions
                     .iter()
@@ -463,7 +465,7 @@ mod tests {
                     .normals
                     .iter()
                     .zip(&q.normals)
-                    .any(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)) > 1e-4);
+                    .any(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)) > 5e-4);
                 assert!(!bent, "{stale}: {} normals", x.name);
             }
         }

@@ -131,6 +131,14 @@ impl Shape {
         c
     }
 
+    /// Adds all of `o` (its corners white).
+    pub fn append(&mut self, o: &Shape) {
+        let base = self.base();
+        self.positions.extend_from_slice(&o.positions);
+        self.normals.extend_from_slice(&o.normals);
+        self.indices.extend(o.indices.iter().map(|i| base + i));
+    }
+
     /// Adds triangles with area-weighted smooth vertex normals.
     pub fn add_smooth(&mut self, verts: &[Vec3], tris: &[[u32; 3]]) {
         let base = self.base();

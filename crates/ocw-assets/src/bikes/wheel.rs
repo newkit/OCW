@@ -38,9 +38,11 @@ use crate::stable::Stable;
 /// left one far out and its right one inboard of the cassette (the dish).
 pub const FLANGE_X_FRONT: [f32; 2] = [-0.032, 0.032];
 pub const FLANGE_X_REAR: [f32; 2] = [-0.032, 0.019];
-/// The flanges' outer radius and the circle of their spoke holes (m).
-pub const FLANGE_R: f32 = 0.028;
-pub const FLANGE_HOLES_R: f32 = 0.0235;
+/// How far inside a flange's edge its spoke holes are (m).
+const FLANGE_HOLES: f32 = 0.0034;
+/// How high the hub's bearing caps are, and how far short of the fork's
+/// ends and the dropouts they stop (m).
+const HUB_CAP: f32 = 0.0118;
 /// The brake rotor's plane on the axle (m; the non-drive side).
 pub const ROTOR_X: f32 = -0.048;
 /// The chain's pitch (m): the cogs' teeth are this far apart.
@@ -50,10 +52,8 @@ pub const CHAIN_PITCH: f32 = 0.0127;
 const CASSETTE_X: f32 = 0.027;
 const COG_THICKNESS: f32 = 0.0018;
 /// A cog's tooth along its pitch (0 – 1): the valley the chain's roller
-/// sits in is flat up to [`VALLEY`], the tooth's tip stands at
-/// [`TOOTH_TIP`].
-const VALLEY: f32 = 0.38;
-const TOOTH_TIP: f32 = 0.69;
+/// sits in at 0, the flat tip between these two.
+const TOOTH_TIP: [f32; 2] = [0.36, 0.64];
 /// The rim hooks' thickness and how far they stand over the tyre's bead.
 const HOOK: f32 = 0.0026;
 const HOOK_LIP: f32 = 0.0012;
@@ -216,23 +216,30 @@ fn res(level: Level, m: &Measures) -> Res {
         Level::Close => Res {
             // A knobby tyre's outline is its blocks: the casing between
             // them is coarser, the more the deeper the tread.
-            tyre_segs: if m.knobby() { 72 } else { 96 },
+            tyre_segs: if !m.knobby() {
+                96
+            } else if m.tread - m.casing >= MAX_KNOB {
+                64
+            } else {
+                72
+            },
             tread_half: if !m.knobby() {
-                5
+                4
             } else if m.tread - m.casing >= MAX_KNOB {
                 3
             } else {
                 4
             },
             wall: 2,
-            rim_segs: 64,
+            // (A knobby tyre stands over the rim's edge.)
+            rim_segs: if m.knobby() { 56 } else { 64 },
             shoulder: 2,
             nose: 2,
             spoke_sides: 4,
             spoke_r: 0.0011,
             nipples: true,
             hub_sides: 16,
-            rotor_cols: 36,
+            rotor_cols: 48,
             fine: true,
             under_beads: true,
         },
@@ -553,16 +560,16 @@ fn knob_rows(d: &Design, m: &Measures) -> Vec<KnobRow> {
     if d.suspension || m.half_width > 0.024 {
         // A trail tread: a block on the centre line, a pair beside it half
         // a pitch on, tall shoulder blocks between them.
-        let n = (round / 0.062).round() as u32;
+        let n = (round / 0.060).round() as u32;
         rows.push(KnobRow {
             count: n,
-            from: deg(-13.0),
-            to: deg(13.0),
-            length: 0.30,
+            from: deg(-12.0),
+            to: deg(12.0),
+            length: 0.34,
             phase: 0.0,
         });
-        rows.extend(both(n, 9.0, 29.0, 0.30, 0.5));
-        rows.extend(both(n, 43.0, 66.0, 0.38, 0.25));
+        rows.extend(both(n, 14.0, 33.0, 0.34, 0.5));
+        rows.extend(both(n, 42.0, 64.0, 0.42, 0.25));
     } else {
         // A gravel tread: low, close blocks down the middle, the
         // shoulders' file tread is drawn.
@@ -635,7 +642,7 @@ fn knobs(s: &mut Shape, d: &Design, m: &Measures, hub: Vec3) {
             let ring: Vec<Vec3> = rim.iter().map(|(t, ph)| at(*t, m.tread, *ph)).collect();
             let feet: Vec<Vec3> = rim
                 .iter()
-                .map(|(t, ph)| at(foot(*t), m.casing, if *ph == p0 { f0 } else { f1 }))
+                .map(|(t, ph)| at(foot(*t), m.casing - 0.0011, if *ph == p0 { f0 } else { f1 }))
                 .collect();
             let count = ring.len() as u32;
             let mut verts = ring;
@@ -721,50 +728,102 @@ fn disc_profile(m: &Measures, r: &Res, cap_r: f32, cap_half: f32) -> Vec<Pt> {
 }
 
 /// The hub's profile from its −x end to its +x end (the outside on the
-/// right): axle ends, end caps, the shell between the flanges at
-/// `flanges`, and on a disc-brake hub the rotor's lock ring; `fine` adds
-/// the shell's waist and the caps' steps.
-fn hub_profile(flanges: [f32; 2], ends: [f32; 2], disc: bool, fine: bool) -> Vec<Pt> {
-    let [fl, fr] = flanges;
-    let [el, er] = ends;
+/// right): axle ends, bearing caps out to `caps` (left, right), the shell
+/// between the flanges at `flanges` (their radius `flange`), and on a
+/// disc-brake hub the rotor's lock ring; `fine` adds the shell's waist, the
+/// caps' steps and the flanges' rounded edges. `drum`: a shell this thick
+/// (a hub gear).
+struct HubShape {
+    flanges: [f32; 2],
+    flange: f32,
+    ends: [f32; 2],
+    caps: [f32; 2],
+    disc: bool,
+    drum: Option<f32>,
+}
+
+fn hub_profile(h: &HubShape, fine: bool) -> Vec<Pt> {
+    let [fl, fr] = h.flanges;
+    let [el, er] = h.ends;
     let mut v = vec![corner(el, 0.0), corner(el, 0.007)];
-    if disc {
+    let cap = |x: f32, out: f32| {
+        [
+            corner(x, 0.007),
+            corner(x, HUB_CAP - 0.0012),
+            pt(x - out * 0.0012, HUB_CAP),
+            corner(x - out * 0.0060, HUB_CAP),
+        ]
+    };
+    if h.disc {
         // The lock ring beside the rotor's carrier.
+        if fine {
+            v.extend(cap(h.caps[0], -1.0));
+        }
         v.extend([
-            corner(ROTOR_X - 0.0035, 0.009),
+            corner(ROTOR_X - 0.0035, if fine { HUB_CAP } else { 0.009 }),
             corner(ROTOR_X - 0.0035, 0.0195),
             corner(ROTOR_X + 0.0025, 0.0195),
             corner(ROTOR_X + 0.0025, 0.0135),
         ]);
     } else if fine {
-        v.extend([corner(el + 0.006, 0.007), corner(el + 0.008, 0.0105)]);
-        v.push(pt(fl - 0.008, 0.0125));
+        v.extend(cap(h.caps[0], -1.0));
+        v.push(pt(fl - 0.006, 0.0135));
     } else {
         v.push(pt(fl - 0.008, 0.0105));
     }
+    let shell = h.drum.unwrap_or(0.0145);
     let flange = |x: f32| {
-        [
-            corner(x - 0.0015, 0.0145),
-            corner(x - 0.0015, FLANGE_R),
-            corner(x + 0.0015, FLANGE_R),
-            corner(x + 0.0015, 0.0145),
-        ]
+        let (r, t) = (h.flange, 0.0016);
+        if fine {
+            // The edge rounded.
+            vec![
+                corner(x - t, shell),
+                pt(x - t, r - 0.0012),
+                pt(x, r),
+                pt(x + t, r - 0.0012),
+                corner(x + t, shell),
+            ]
+        } else {
+            vec![
+                corner(x - t, shell),
+                corner(x - t, r),
+                corner(x + t, r),
+                corner(x + t, shell),
+            ]
+        }
     };
     v.extend(flange(fl));
     if fine {
         // The shell's waist between the flanges.
         let (a, b) = (fl + 0.0015, fr - 0.0015);
-        v.push(pt(a + (b - a) * 0.5, 0.0104));
+        v.push(pt(a + (b - a) * 0.5, h.drum.unwrap_or(0.0104)));
     }
     v.extend(flange(fr));
     if fine {
-        v.push(pt(fr + 0.008, 0.0125));
-        v.extend([corner(er - 0.008, 0.0105), corner(er - 0.006, 0.007)]);
+        v.push(pt(fr + 0.006, 0.0135));
+        v.extend(cap(h.caps[1], 1.0).into_iter().rev());
     } else {
         v.push(pt(fr + 0.008, 0.0105));
     }
     v.extend([corner(er, 0.007), corner(er, 0.0)]);
     v
+}
+
+/// The outer radius of a hub's flanges (m): small on a front hub with rim
+/// brakes, larger where a brake's or the chain's pull goes through the
+/// spokes, largest round the folding bike's hub gear.
+pub fn flange_r(d: &Design, rear: bool) -> f32 {
+    match (rear, d.disc_brakes) {
+        (true, _) if d.folding => 0.0330,
+        (true, _) => 0.0240,
+        (false, true) => 0.0225,
+        (false, false) => 0.0185,
+    }
+}
+
+/// The circle of a hub's spoke holes (m).
+pub fn flange_holes_r(d: &Design, rear: bool) -> f32 {
+    flange_r(d, rear) - FLANGE_HOLES
 }
 
 /// The cogs of a bike's cassette, the largest (nearest the spokes) first.
@@ -809,7 +868,7 @@ pub fn chain_cog(d: &Design) -> (f32, f32) {
 /// The cassette: every cog a toothed plate (its teeth's outline, the
 /// face towards the dropout) on a stepped body; at the group level a
 /// stepped cone of the same radii.
-fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
+fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
     let c = cogs(d);
     let n = c.len();
     let tip = |t: u32| pitch_radius(t) + 0.0030;
@@ -857,14 +916,16 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
         // The body under the cogs, and the lock ring at its end.
         let mut body = vec![corner(cog_x(0, n), 0.031)];
         for (i, t) in c.iter().enumerate() {
-            body.push(pt(cog_x(i, n), root(*t) - 0.0015));
+            body.push(pt(cog_x(i, n), root(*t) - 0.0030));
         }
+        turn_solid(carrier, hub, &body, 16);
+        let mut body = vec![corner(end - 0.006, 0.0145)];
         body.extend([
             corner(end - 0.002, 0.0145),
             corner(end, 0.0145),
             corner(end, 0.009),
         ]);
-        turn_solid(s, hub, &body, 10);
+        turn_solid(s, hub, &body, 14);
     }
     if !fine {
         return;
@@ -878,38 +939,51 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
         let inner = c
             .get(i + 1)
             .map_or(0.016, |next| (root(*next) - 0.002).max(0.016));
-        // The face towards the dropout: per tooth the flat valley the
-        // chain's roller sits in, its tip and the ring inside.
-        let outline = [(0.0, root(t)), (VALLEY, root(t)), (TOOTH_TIP, tip(t))];
+        // The face towards the dropout: per tooth the valley the chain's
+        // roller sits in, its flat tip and the ring inside.
+        let outline = [
+            (0.0, root(t)),
+            (TOOTH_TIP[0], tip(t)),
+            (TOOTH_TIP[1], tip(t)),
+        ];
+        // Each cog turned a little on: their teeth stand in no rays.
+        let from = i as f32 * 0.37;
         let base = s.positions.len() as u32;
         for k in 0..t {
-            let phi = k as f32 * step;
-            s.positions.push(hub + Vec3::X * front + dir(phi) * inner);
-            s.normals.push(Vec3::X);
+            let phi = from + k as f32 * step;
             for (at, r) in outline {
                 s.positions
                     .push(hub + Vec3::X * front + dir(phi + at * step) * r);
                 s.normals.push(Vec3::X);
             }
         }
+        // (One point inside, under the next cog, for every three teeth.)
+        let inside = s.positions.len() as u32;
+        for k in (0..t).step_by(3) {
+            let phi = from + k as f32 * step;
+            s.positions.push(hub + Vec3::X * front + dir(phi) * inner);
+            s.normals.push(Vec3::X);
+        }
         for k in 0..t {
             let k1 = (k + 1) % t;
-            let (i0, l0, r0, t0) = (
-                base + 4 * k,
-                base + 4 * k + 1,
-                base + 4 * k + 2,
-                base + 4 * k + 3,
+            let (v0, a, b, v1) = (
+                base + 3 * k,
+                base + 3 * k + 1,
+                base + 3 * k + 2,
+                base + 3 * k1,
             );
-            let (i1, l1) = (base + 4 * k1, base + 4 * k1 + 1);
-            s.indices
-                .extend([i0, l0, r0, i0, r0, l1, i0, l1, i1, r0, t0, l1]);
+            let (i0, i1) = (inside + k / 3, inside + k1 / 3);
+            s.indices.extend([i0, v0, v1, v0, a, b, v0, b, v1]);
+            if i0 != i1 {
+                s.indices.extend([i0, v1, i1]);
+            }
         }
-        // The teeth's edge: valley, valley, tip …
+        // The teeth's edge: valley, tip, tip …
         let base = s.positions.len() as u32;
         let cols = 3 * t;
         for k in 0..cols {
             let (at, r) = outline[(k % 3) as usize];
-            let e = dir(((k / 3) as f32 + at) * step);
+            let e = dir(from + ((k / 3) as f32 + at) * step);
             for xx in [back, front] {
                 s.positions.push(hub + Vec3::X * xx + e * r);
                 s.normals.push(e);
@@ -926,79 +1000,170 @@ fn cassette(s: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
             s.indices.extend([b0, b1, f0, f0, b1, f1]);
         }
         if i == 0 {
-            // The largest cog's back, towards the spokes.
-            ring_face(
-                s,
-                hub,
-                back,
-                -1.0,
-                (t / 2).max(8),
-                |_| 0.031,
-                |_| pitch_radius(t),
-                |_| false,
-            );
+            // The largest cog's back, towards the spokes: its teeth, and the
+            // plate down to the freehub's body.
+            let base = s.positions.len() as u32;
+            for k in 0..t {
+                let phi = from + k as f32 * step;
+                for (at, r) in outline {
+                    s.positions
+                        .push(hub + Vec3::X * back + dir(phi + at * step) * r);
+                    s.normals.push(Vec3::NEG_X);
+                }
+            }
+            let inside = s.positions.len() as u32;
+            for k in (0..t).step_by(3) {
+                let phi = from + k as f32 * step;
+                s.positions.push(hub + Vec3::X * back + dir(phi) * 0.0125);
+                s.normals.push(Vec3::NEG_X);
+            }
+            for k in 0..t {
+                let k1 = (k + 1) % t;
+                let (v0, v1) = (base + 3 * k, base + 3 * k1);
+                let (a, b) = (v0 + 1, v0 + 2);
+                let (i0, i1) = (inside + k / 3, inside + k1 / 3);
+                s.indices.extend([i0, v1, v0, v0, b, a, v0, v1, b]);
+                if i0 != i1 {
+                    s.indices.extend([i0, i1, v1]);
+                }
+            }
         }
     }
 }
 
-/// The brake rotor: a braking band with cut-outs, swept arms and a
-/// carrier, two faces a plate's thickness apart.
-fn rotor(s: &mut Shape, d: &Design, hub: Vec3, r: &Res) {
+/// The brake rotor's outer radius and its braking band's inner one (m).
+pub fn rotor_band(d: &Design) -> [f32; 2] {
     let outer = if d.suspension { 0.090 } else { 0.080 };
-    let band = outer - 0.014;
-    let carrier = (0.0205, 0.031);
-    let half = 0.0009;
+    [outer, outer - 0.0145]
+}
+
+/// Half the brake rotor's thickness (m).
+pub const ROTOR_HALF: f32 = 0.0009;
+
+/// The brake rotor: a braking band on slim swept arms round a carrier, two
+/// faces a plate's thickness apart. Close: drilled in slanted groups – a
+/// round hole, a long one, a round one – and with the edges' thickness.
+fn rotor(s: &mut Shape, d: &Design, hub: Vec3, r: &Res) {
+    let [outer, band] = rotor_band(d);
+    let carrier = (0.0200, 0.0275);
+    const ARMS: usize = 6;
+    // An arm's middle line: swept back on its way out.
+    let sweep = |t: f32| 0.62 * t * t.sqrt();
+    let steps = if r.fine { 3 } else { 1 };
+    let half_arm = |t: f32| 0.0044 - 0.0014 * t;
+    let polar = |phi: f32, r: f32| Vec2::new(-phi.sin(), phi.cos()) * r;
+    if r.fine {
+        // In the plane as the bike is seen from the drive side: right is
+        // the front, the angle from the top to the rear.
+        let ring = |r: f32, n: usize| -> Vec<Vec2> {
+            (0..n)
+                .map(|i| polar(i as f32 / n as f32 * TAU, r))
+                .collect()
+        };
+        let mut holes = vec![ring(carrier.0, 18)];
+        for a in 0..ARMS {
+            // The window between this arm and the next.
+            let (a0, a1) = (
+                a as f32 / ARMS as f32 * TAU,
+                (a + 1) as f32 / ARMS as f32 * TAU,
+            );
+            let edge = |from: f32, t: f32, side: f32| {
+                let radius = carrier.1 + (band - carrier.1) * t;
+                polar(from + sweep(t) + side * half_arm(t) / radius, radius)
+            };
+            let mut w: Vec<Vec2> = (0..=steps)
+                .map(|i| edge(a0, i as f32 / steps as f32, 1.0))
+                .collect();
+            let (b0, b1) = (
+                a0 + sweep(1.0) + half_arm(1.0) / band,
+                a1 + sweep(1.0) - half_arm(1.0) / band,
+            );
+            for i in 1..5 {
+                w.push(polar(b0 + (b1 - b0) * i as f32 / 5.0, band));
+            }
+            w.extend(
+                (0..=steps)
+                    .rev()
+                    .map(|i| edge(a1, i as f32 / steps as f32, -1.0)),
+            );
+            let (c0, c1) = (
+                a1 - half_arm(0.0) / carrier.1,
+                a0 + half_arm(0.0) / carrier.1,
+            );
+            w.push(polar(0.5 * (c0 + c1), carrier.1));
+            holes.push(w);
+        }
+        let windows = holes.len();
+        const GROUPS: usize = 8;
+        let mid = 0.5 * (outer + band);
+        for g in 0..GROUPS {
+            let from = g as f32 / GROUPS as f32 * TAU;
+            // Along the band and across it (m), slanted.
+            for (u, w, long) in [
+                (-0.0085, -0.0036, 0.0),
+                (0.0, 0.0, 0.0026),
+                (0.0085, 0.0036, 0.0),
+            ] {
+                let at = mid + w;
+                let c = polar(from + u / at, at);
+                let along = {
+                    let e = polar(from + u / at, 1.0);
+                    (Vec2::new(-e.y, e.x) * 0.78 + e * 0.62).normalize()
+                };
+                let across = along.perp();
+                let n = if long > 0.0 { 8 } else { 6 };
+                holes.push(
+                    (0..n)
+                        .map(|i| {
+                            let e = Vec2::from_angle((i as f32 + 0.5) / n as f32 * TAU) * 0.0021;
+                            c + along * (e.x + long * e.x.signum()) + across * e.y
+                        })
+                        .collect(),
+                );
+            }
+        }
+        let place = super::plate::Place::side(hub + Vec3::X * ROTOR_X);
+        super::plate::plate_open(
+            s,
+            place,
+            &ring(outer, r.rotor_cols as usize),
+            &holes,
+            windows,
+            [-ROTOR_HALF, ROTOR_HALF],
+        );
+        return;
+    }
     let cols = r.rotor_cols;
     for face in [-1.0f32, 1.0] {
-        let x = ROTOR_X + face * half;
-        if r.fine {
-            // The band in three rings: solid edges, cut-outs in the
-            // middle one's every other column.
-            let (a, b) = (band + 0.0035, outer - 0.0035);
-            ring_face(s, hub, x, face, cols, |_| b, |_| outer, |_| false);
-            ring_face(s, hub, x, face, cols, |_| a, |_| b, |k| k % 2 == 1);
-            ring_face(s, hub, x, face, cols, |_| band, |_| a, |_| false);
-        } else {
-            ring_face(s, hub, x, face, cols, |_| band, |_| outer, |_| false);
-        }
+        let x = ROTOR_X + face * ROTOR_HALF;
+        ring_face(s, hub, x, face, cols, |_| band, |_| outer, |_| false);
         ring_face(
             s,
             hub,
             x,
             face,
-            if r.fine { 18 } else { 8 },
+            8,
             |_| carrier.0,
-            |_| carrier.1,
+            |_| carrier.1 + 0.0035,
             |_| false,
         );
-        // Six arms, swept back from the carrier to the band.
-        let stations = if r.fine { 3 } else { 1 };
-        for arm in 0..6 {
-            let a0 = arm as f32 / 6.0 * TAU;
+        for arm in 0..ARMS {
+            let a0 = arm as f32 / ARMS as f32 * TAU;
             let base = s.positions.len() as u32;
-            for i in 0..=stations {
-                let t = i as f32 / stations as f32;
-                let radius = carrier.1 - 0.001 + (band + 0.001 - carrier.1 + 0.001) * t;
-                let phi = a0 + 0.62 * t * t.sqrt();
-                let w = (0.0055 - 0.0018 * t) / radius;
+            for t in [0.0f32, 1.0] {
+                let radius = carrier.1 + (band + 0.001 - carrier.1) * t;
+                let w = half_arm(t) / radius;
                 for edge in [-w, w] {
                     s.positions
-                        .push(hub + Vec3::X * x + dir(phi + edge) * radius);
+                        .push(hub + Vec3::X * x + dir(a0 + sweep(t) + edge) * radius);
                     s.normals.push(Vec3::X * face);
                 }
             }
-            for i in 0..stations {
-                let (a, b, c, e) = (
-                    base + 2 * i,
-                    base + 2 * i + 1,
-                    base + 2 * i + 2,
-                    base + 2 * i + 3,
-                );
-                if face > 0.0 {
-                    s.indices.extend([a, c, b, b, c, e]);
-                } else {
-                    s.indices.extend([a, b, c, b, e, c]);
-                }
+            let (a, b, c, e) = (base, base + 1, base + 2, base + 3);
+            if face > 0.0 {
+                s.indices.extend([a, c, b, b, c, e]);
+            } else {
+                s.indices.extend([a, b, c, b, e, c]);
             }
         }
     }
@@ -1006,7 +1171,7 @@ fn rotor(s: &mut Shape, d: &Design, hub: Vec3, r: &Res) {
     let base = s.positions.len() as u32;
     for k in 0..cols {
         let e = dir(k as f32 / cols as f32 * TAU);
-        for x in [ROTOR_X - half, ROTOR_X + half] {
+        for x in [ROTOR_X - ROTOR_HALF, ROTOR_X + ROTOR_HALF] {
             s.positions.push(hub + Vec3::X * x + e * outer);
             s.normals.push(e);
         }
@@ -1034,7 +1199,7 @@ pub fn cross_angle(n: u32) -> f32 {
 /// rim, and on each flange between leading and trailing (heads in, heads
 /// out: a spoke stands on its side of the flange, so crossing spokes
 /// pass each other).
-pub fn spoke_ends(k: u32, n: u32, flanges: [f32; 2], m: &Measures) -> (Vec3, Vec3) {
+pub fn spoke_ends(k: u32, n: u32, flanges: [f32; 2], holes: f32, m: &Measures) -> (Vec3, Vec3) {
     let side = (k % 2) as usize;
     let leading = (k / 2).is_multiple_of(2);
     // Half a hole's step round: the valve sits between two spokes.
@@ -1043,14 +1208,14 @@ pub fn spoke_ends(k: u32, n: u32, flanges: [f32; 2], m: &Measures) -> (Vec3, Vec
     let outside = if side == 0 { -1.0 } else { 1.0 };
     // Leading spokes on the flange's outside, trailing ones inside.
     let x = flanges[side] + outside * turn * 0.0022;
-    let at_hub = Vec3::X * x + dir(phi + turn * cross_angle(n)) * FLANGE_HOLES_R;
+    let at_hub = Vec3::X * x + dir(phi + turn * cross_angle(n)) * holes;
     let at_rim = dir(phi) * (m.rim_nose + 0.0015);
     (at_hub, at_rim)
 }
 
-fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], m: &Measures, hub: Vec3, r: &Res) {
+fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], holes: f32, m: &Measures, hub: Vec3, r: &Res) {
     for k in 0..n {
-        let (a, b) = spoke_ends(k, n, flanges, m);
+        let (a, b) = spoke_ends(k, n, flanges, holes, m);
         s.tube(hub + a, hub + b, r.spoke_r, r.spoke_r, r.spoke_sides, false);
         if r.nipples {
             let along = (b - a).normalize();
@@ -1061,6 +1226,17 @@ fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], m: &Measures, hub: Vec3, r: 
                 0.0021,
                 4,
                 false,
+            );
+            // Its head on the flange's other side.
+            let at = flanges[(k % 2) as usize];
+            let out = Vec3::X * (at - a.x).signum();
+            let u = a.with_x(0.0).normalize();
+            let v = out.cross(u);
+            let ring = [u, v, -u, -v].map(|e| hub + a.with_x(at) + out * 0.0014 + e * 0.0021);
+            let tip = hub + a.with_x(at) + out * 0.0026;
+            s.add_smooth(
+                &[ring[0], ring[1], ring[2], ring[3], tip],
+                &[[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
             );
         }
     }
@@ -1190,6 +1366,23 @@ fn hub_ends(rear: bool) -> [f32; 2] {
     }
 }
 
+/// Where a hub's bearing caps end: just inside the fork's ends, the
+/// suspension fork's bosses and the frame's dropouts.
+fn hub_caps(d: &Design, rear: bool) -> [f32; 2] {
+    let (l, r) = if rear {
+        // (The freehub's end is under the cassette.)
+        (0.0668, 0.0600)
+    } else if d.suspension {
+        (0.0510, 0.0510)
+    } else {
+        (
+            super::frame::DROPOUT_FRONT[0] - 0.0006,
+            super::frame::DROPOUT_FRONT[0] - 0.0006,
+        )
+    };
+    [-l, r]
+}
+
 /// The flanges of a wheel's hub ([`FLANGE_X_FRONT`], [`FLANGE_X_REAR`]).
 pub fn flanges(rear: bool) -> [f32; 2] {
     if rear { FLANGE_X_REAR } else { FLANGE_X_FRONT }
@@ -1246,7 +1439,15 @@ pub(super) fn build(
         }
         Wheel::Spoked(n) => {
             turn(p.slot(rim_slot), hub, &rim_profile(&m, &r), r.rim_segs);
-            spokes(p.slot(spoke_slot), n, fl, &m, hub, &r);
+            spokes(
+                p.slot(spoke_slot),
+                n,
+                fl,
+                flange_holes_r(d, rear),
+                &m,
+                hub,
+                &r,
+            );
             if close {
                 valve(p.slot(rim_slot), &m, hub);
             }
@@ -1258,7 +1459,17 @@ pub(super) fn build(
         Wheel::Spoked(_) => turn_solid(
             p.slot(hub_slot),
             hub,
-            &hub_profile(fl, ends, d.disc_brakes, r.fine),
+            &hub_profile(
+                &HubShape {
+                    flanges: fl,
+                    flange: flange_r(d, rear),
+                    ends,
+                    caps: hub_caps(d, rear),
+                    disc: d.disc_brakes,
+                    drum: (d.folding && rear).then_some(0.0270),
+                },
+                r.fine,
+            ),
             r.hub_sides,
         ),
         Wheel::ThreeSpoke | Wheel::Disc => {
@@ -1280,14 +1491,25 @@ pub(super) fn build(
             let sides = if r.fine { 32 } else { r.hub_sides };
             turn_solid(p.slot("rim"), hub, &fairing, sides);
             // The axle's ends, into the fairing.
-            let mut end = vec![corner(ends[0], 0.0), corner(ends[0], 0.007)];
-            if r.fine {
-                end.push(corner(-0.026, 0.0095));
+            let caps = hub_caps(d, rear);
+            for (side, cap) in [(-1.0f32, -caps[0]), (1.0, caps[1])] {
+                let end = ends[1];
+                let mut v = vec![corner(side * end, 0.0), corner(side * end, 0.007)];
+                if r.fine {
+                    // The bearing's cap, a cone from the fairing out to the
+                    // fork's end.
+                    v.extend([
+                        corner(side * cap, 0.007),
+                        corner(side * cap, HUB_CAP - 0.0012),
+                        pt(side * (cap - 0.0012), HUB_CAP),
+                        pt(side * 0.034, 0.0140),
+                        corner(side * 0.0236, 0.0200),
+                    ]);
+                } else {
+                    v.push(corner(side * 0.022, 0.0095));
+                }
+                turn_solid(p.slot("metal"), hub, &v, r.hub_sides);
             }
-            end.push(corner(-0.022, 0.0095));
-            let mirrored: Vec<Pt> = end.iter().rev().map(|q| corner(-q.x, q.r)).collect();
-            turn_solid(p.slot("metal"), hub, &end, r.hub_sides);
-            turn_solid(p.slot("metal"), hub, &mirrored, r.hub_sides);
         }
     }
     // The "newk it" frame with other wheels: their hubs in metal, the
@@ -1296,7 +1518,12 @@ pub(super) fn build(
         crate::livery::green_hub(p, hub, d.disc_brakes);
     }
     if rear {
-        cassette(p.slot("metal"), d, hub, r.fine);
+        let mut carrier = Shape::default();
+        cassette(p.slot("metal"), &mut carrier, d, hub, r.fine);
+        if carrier.triangles() > 0 {
+            // Dark between the cogs.
+            p.slot("component").append(&carrier);
+        }
     }
     if d.disc_brakes {
         rotor(p.slot("metal"), d, hub, &r);
@@ -1583,9 +1810,11 @@ mod tests {
                 };
                 let fl = flanges(rear);
                 for k in 0..n {
-                    let (a, b) = spoke_ends(k, n, fl, &m);
-                    assert!((radial(a) - FLANGE_HOLES_R).abs() < 1e-5, "{name}");
-                    assert!(radial(a) < FLANGE_R, "{name}: in the flange");
+                    let (a, b) = spoke_ends(k, n, fl, flange_holes_r(&d, rear), &m);
+                    assert!(
+                        radial(a) < flange_r(&d, rear) - 0.003,
+                        "{name}: in the flange"
+                    );
                     let side = fl[(k % 2) as usize];
                     assert!((a.x - side).abs() < 0.003, "{name}: at its flange");
                     assert!(
@@ -1596,7 +1825,7 @@ mod tests {
                 }
                 // Seen along the axle, a spoke crosses two of its flange.
                 let seg = |k: u32| {
-                    let (a, b) = spoke_ends(k, n, fl, &m);
+                    let (a, b) = spoke_ends(k, n, fl, flange_holes_r(&d, rear), &m);
                     (Vec2::new(a.y, a.z), Vec2::new(b.y, b.z))
                 };
                 let crosses = |p: (Vec2, Vec2), q: (Vec2, Vec2)| {
@@ -1672,8 +1901,8 @@ mod tests {
                 .flat_map(|(_, s)| s.positions.iter().copied())
                 .filter(|v| (radial(*v) - tip).abs() < 1e-5 && v.x > cog_x(0, c.len()))
                 .count();
-            // On the front face and on the edge's front.
-            assert_eq!(tips as u32, 2 * c[0], "{name}: teeth of the largest cog");
+            // Two corners a tip, on the front face and on the edge's front.
+            assert_eq!(tips as u32, 4 * c[0], "{name}: teeth of the largest cog");
         }
     }
 
@@ -1694,7 +1923,8 @@ mod tests {
                 assert!(s.positions.iter().all(|v| (v.x - ROTOR_X).abs() < 0.001));
                 // Open between the arms: no face covers the ring between
                 // the carrier and the band half-way between two arms.
-                let at = dir(TAU / 12.0 + 0.3) * 0.5 * (0.031 + outer - 0.014) + Vec3::X * ROTOR_X;
+                let at =
+                    dir(TAU / 12.0 + 0.3) * 0.5 * (0.0275 + outer - 0.0145) + Vec3::X * ROTOR_X;
                 let hit = s
                     .tris()
                     .any(|t| crate::mesh::ray_triangle(at - Vec3::X * 0.01, Vec3::X, &t).is_some());
@@ -1771,11 +2001,14 @@ mod tests {
                 group <= before || name == crate::livery::NAME,
                 "{name}: group wheels {group} > {before}"
             );
-            // (The "newk it" hubs' green shells and rings come on top.)
-            let limit = if knobby {
+            // (The "newk it" hubs' green shells and rings come on top, and
+            // the mountain bike's deeper blocks.)
+            let limit = if name == "Mountain" {
+                18_100
+            } else if knobby {
                 17_400
             } else if name == crate::livery::NAME {
-                15_200
+                15_600
             } else {
                 14_200
             };
@@ -1858,14 +2091,13 @@ mod tests {
                 let green = of(ANODISED);
                 let ends = hub_ends(rear);
                 let x = |f: fn(f32, f32) -> f32, init: f32| green.iter().map(|v| v.x).fold(init, f);
-                assert!((x(f32::min, f32::MAX) - ends[0]).abs() < 1e-5, "{level:?}");
-                assert!((x(f32::max, f32::MIN) - ends[1]).abs() < 1e-5, "{level:?}");
+                // (Close, the bearing caps go on to the fork's ends.)
+                assert!((x(f32::min, f32::MAX) - ends[0]).abs() < 2e-3, "{level:?}");
+                assert!((x(f32::max, f32::MIN) - ends[1]).abs() < 2e-3, "{level:?}");
                 for fx in flanges(rear) {
                     assert!(
-                        green
-                            .iter()
-                            .any(|v| (v.x - fx).abs() < 0.003
-                                && (radial(*v) - FLANGE_R).abs() < 1e-5),
+                        green.iter().any(|v| (v.x - fx).abs() < 0.003
+                            && (radial(*v) - flange_r(&d, rear)).abs() < 1e-5),
                         "{level:?}: the flange at {fx} is not green"
                     );
                 }

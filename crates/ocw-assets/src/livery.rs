@@ -124,14 +124,31 @@ fn inside(contours: &[Vec<Vec2>], p: Vec2) -> bool {
 /// The area inside `contours` as triangles (a constrained Delaunay
 /// triangulation of the contours' points, the triangles inside kept).
 fn fill_contours(contours: &[Vec<Vec2>]) -> Flat {
+    fill_leaning(contours, 0.0)
+}
+
+/// [`fill_contours`] with the points leaning by `lean` while the triangles
+/// are chosen. In a regular outline – a ring, a toothed wheel, a rectangle
+/// – four corners lie on one circle, and the last bit of a sine (which
+/// differs between the platforms) would choose the diagonal; leaning,
+/// they do not.
+pub(crate) fn fill_leaning(contours: &[Vec<Vec2>], lean: f64) -> Flat {
     use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
     let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    let mut own: Vec<Vec2> = Vec::new();
     for c in contours {
         let handles: Vec<_> = c
             .iter()
             .map(|p| {
-                cdt.insert(Point2::new(f64::from(p.x), f64::from(p.y)))
-                    .expect("a finite point")
+                let (x, y) = (f64::from(p.x), f64::from(p.y));
+                let v = cdt
+                    .insert(Point2::new(x + lean * y, y))
+                    .expect("a finite point");
+                if v.index() >= own.len() {
+                    own.resize(v.index() + 1, *p);
+                }
+                own[v.index()] = *p;
+                v
             })
             .collect();
         for i in 0..handles.len() {
@@ -143,9 +160,7 @@ fn fill_contours(contours: &[Vec<Vec2>]) -> Flat {
     }
     let mut flat = Flat::default();
     for face in cdt.inner_faces() {
-        let tri = face
-            .vertices()
-            .map(|v| Vec2::new(v.position().x as f32, v.position().y as f32));
+        let tri = face.vertices().map(|v| own[v.fix().index()]);
         if inside(contours, (tri[0] + tri[1] + tri[2]) / 3.0) {
             flat.add_ccw(&tri);
         }
@@ -734,7 +749,7 @@ impl Board {
                 };
                 if bend < 3e-5 {
                     add(&[0, 1, 2, 3]);
-                } else if p[0].distance_squared(p[2]) <= p[1].distance_squared(p[3]) {
+                } else if crate::bikes::surface::first_diagonal(&p) {
                     add(&[0, 1, 2]);
                     add(&[0, 2, 3]);
                 } else {
@@ -1049,10 +1064,18 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
     );
 }
 
+/// Where round the rim the word's middle stands in the model's rest
+/// position (rad from the top, + to the rear): in front 45° ahead of the
+/// top, on the rear wheel behind it – neither the fork nor a seat stay or
+/// chain stay crosses it.
+pub fn rim_word_at(rear: bool) -> f32 {
+    if rear { 0.24 * PI } else { -PI / 4.0 }
+}
+
 /// The rim decals on both side walls of a deep rim (hub `hub`; the wall
 /// straight in section from `foot` to `top`, each (distance from the
-/// middle plane, radius)): "newk it" in its letters round the upper
-/// front, and opposite a panel – the front rim's pink with the name
+/// middle plane, radius)): "newk it" in its letters
+/// ([`rim_word_at`]), and opposite a panel – the front rim's pink with the name
 /// small in ink, the rear rim's yellow letters and a small yellow block.
 /// The words follow the wall: whole on it, from its foot to its top.
 pub fn rim_wall(p: &mut Parts, hub: Vec3, foot: Vec2, top: Vec2, rear: bool) {
@@ -1069,24 +1092,24 @@ pub fn rim_wall(p: &mut Parts, hub: Vec3, foot: Vec2, top: Vec2, rear: bool) {
     } else {
         0.6
     };
+    let word = rim_word_at(rear);
     for side in [-1.0f32, 1.0] {
-        // The letters round the upper front (45° ahead of the top).
         let d = RimDecal {
             hub,
             side,
             foot,
             top,
-            at: -PI / 4.0,
+            at: word,
         };
         d.emit(p.slot(LIGHT), &outline, LIFT_OUTLINE * lift);
         d.emit(p.slot(colour), &letters, LIFT_FILL * lift);
-        // The panel opposite, low behind.
+        // The panel opposite.
         let panel = RimDecal {
             hub,
             side,
             foot,
             top,
-            at: 3.0 * PI / 4.0,
+            at: word + PI,
         };
         let len = if rear { 0.03 } else { 0.13 };
         let mut f = Flat::default();
