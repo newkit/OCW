@@ -204,7 +204,7 @@ pub fn chain(d: &Design, f: &Frame) -> Chain {
 /// The chain, link by link: outer links with their plates outside, inner
 /// ones between them; a link is two plates waisted between their pins
 /// with the rollers between them.
-fn links(p: &mut Parts, chain: &Chain) {
+fn links(p: &mut Parts, chain: &Chain, inner: &'static str) {
     let pins = chain.pins();
     let n = pins.len();
     for i in 0..n {
@@ -297,8 +297,9 @@ fn links(p: &mut Parts, chain: &Chain) {
             put([4, 6, 7]);
             p.slot("component").add_shaded(&verts, &tris);
         }
-        // The inner links are the darker ones.
-        p.slot(if outer { "metal" } else { "component" })
+        // The inner links are a shade darker (in black the chain read as a
+        // dashed line from a metre on).
+        p.slot(if outer { "metal" } else { inner })
             .add_shaded(&verts, &tris);
     }
 }
@@ -679,7 +680,7 @@ pub(super) fn fixed(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &Fra
         );
     }
     let way = chain(d, f);
-    links(p, &way);
+    links(p, &way, if d.folding { "metal" } else { "alloy" });
     if let Some(r) = derailleur(d, f) {
         super::derailleur::rear(p, kit, f, shape, &r, &way);
     } else {

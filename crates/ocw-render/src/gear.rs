@@ -538,7 +538,8 @@ pub fn surface(
         }
         GearKind::Grip => {
             roughness = 0.82;
-            (strength, size) = (1.0, 0.0025);
+            // A fine grain: the tape's turns are shapes of their own (15T).
+            (strength, size) = (0.35, 0.0025);
         }
         GearKind::Leather => {
             roughness = 0.5;

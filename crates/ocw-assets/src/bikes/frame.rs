@@ -1284,20 +1284,20 @@ fn size(part: Part, level: Level, off: [f32; 2]) -> Option<Grid> {
     match level {
         Level::Close => match part {
             Part::Head => g(22, 12, 1.6),
-            Part::Down => g(20, 17, 7.0),
-            Part::Top => g(16, 18, 7.0),
-            Part::Seat => g(18, 18, 5.0),
+            Part::Down => g(18, 16, 7.0),
+            Part::Top => g(14, 16, 7.0),
+            Part::Seat => g(16, 17, 5.0),
             Part::Shell => g(18, 6, 2.0),
-            Part::ChainStay => g(10, 15, 2.5),
-            Part::SeatStay => g(10, 13, 3.0),
+            Part::ChainStay => g(10, 13, 2.5),
+            Part::SeatStay => g(10, 12, 3.0),
             // (Too short to be cut to their joints' lines.)
             Part::Dropout => over(10, 2),
             Part::Mount => over(8, 4),
             Part::Bridge => g(10, 5, 1.5),
-            Part::Blades => g(14, 33, 2.0),
+            Part::Blades => g(14, 29, 2.0),
             Part::Crown => g(20, 5, 1.0),
             Part::Lug => g(12, 2, 1.0),
-            Part::Lower => g(12, 6, 2.0),
+            Part::Lower => g(11, 6, 2.0),
             Part::Arch | Part::Brace => g(8, 8, 1.5),
         },
         Level::Group => match part {
@@ -1467,7 +1467,7 @@ fn stanchions(p: &mut Parts, l: &FrameLines, f: &Frame, level: Level) {
     let down = f.steer_dir;
     let base = f.head_bottom + f.rake_dir() * f.fork_offset();
     let sides = match level {
-        Level::Close => 18,
+        Level::Close => 14,
         Level::Group => 8,
         Level::Far => 3,
     };
@@ -1900,7 +1900,7 @@ pub(super) fn seat_post(
     let short = if level == Level::Close { 0.010 } else { 0.0 };
     post.add(post_bar(shape, f, high - short, level));
     let (sides, bevel) = match level {
-        Level::Close => (24, 0.0025),
+        Level::Close => (18, 0.0025),
         Level::Group => (6, 0.0),
         Level::Far => (3, 0.0),
     };
@@ -1921,7 +1921,7 @@ pub(super) fn seat_post(
         ],
         k: [0.0; 2],
     }));
-    Net::new(&head, 0, grid(16, 8, 1.0), ends).emit(p, |_, _| slot, slot);
+    Net::new(&head, 0, grid(12, 5, 1.0), [End::Hidden; 2]).emit(p, |_, _| slot, slot);
 }
 
 #[cfg(test)]

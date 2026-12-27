@@ -163,6 +163,12 @@ fn disc_front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShap
             hub - Vec3::X * (shape.lines.fork_x - 0.004) + along * t + to * back
         };
         let top = (f.head_bottom - hub).dot(along);
+        // Up to the left lever.
+        let rise = match d.bars {
+            Bars::Flat { rise, .. } => rise,
+            _ => 0.0,
+        };
+        let lever = f.bar_clamp + super::cockpit::reservoir_end(rise, -1.0);
         hose(
             p,
             &[
@@ -173,8 +179,9 @@ fn disc_front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShap
                 leg(top - 0.13, r + 0.018),
                 leg(top - 0.02, r + 0.020) - Vec3::X * 0.004,
                 f.head_bottom - f.steer_dir * 0.050 - Vec3::X * 0.050 + f.rake_dir() * 0.030,
-                f.bar_clamp - Vec3::X * 0.052 + Vec3::new(0.0, -0.026, -0.012),
-                f.bar_clamp - Vec3::X * 0.056,
+                f.bar_clamp + Vec3::new(-0.066, -0.040, -0.040),
+                lever + Vec3::new(0.034, -0.004, -0.010),
+                lever,
             ],
         );
         for t in [0.215, 0.315] {
@@ -447,6 +454,18 @@ fn arms(p: &mut Parts, d: &Design, m: &Measures, r: &Rim) {
             z,
             [Face::Sharp; 2],
         );
+        // Beside a wide tyre the arm stands off: the shoe on its stud.
+        let foot = place.point(q(s * (pad + shoe), yp), 0.0005);
+        if beside - pad - shoe > 0.0010 {
+            p.slot("metal").tube(
+                foot,
+                foot + place.right * s * (beside - pad),
+                0.003,
+                0.003,
+                6,
+                false,
+            );
+        }
         let bolt = place.point(q(s * (beside + 0.0080), yp), 0.0005);
         screw(p.slot("metal"), bolt, place.right * s, 0.0040, 0.0026);
     }
@@ -520,12 +539,28 @@ fn cable(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, r: &Rim, rear
             13,
         );
     } else {
-        // (The folding bike: into its handlepost, below the bars.)
-        let bar = if d.folding {
-            f.steerer_top + f.steer_dir * 0.075 + side * 0.006
-        } else {
-            f.bar_clamp + side * 0.034 + Vec3::new(0.0, -0.016, -0.012)
-        };
+        if d.folding {
+            // Up beside the handlepost to the lever.
+            let lever = super::cockpit::city_lever(f, d, side.x.signum());
+            let mid = f.steerer_top.lerp(f.head_top, 0.5) + f.rake_dir() * 0.040;
+            housing(
+                p.slot("component"),
+                &[
+                    from,
+                    from + up * 0.020 + side * 0.002,
+                    from.lerp(mid, 0.5) + f.rake_dir() * 0.020 + side * 0.012,
+                    mid + side * 0.018,
+                    f.bar_clamp + Vec3::new(0.0, 0.010, -0.052) + side * 0.056,
+                    lever - side * 0.030 + Vec3::new(0.0, -0.004, -0.012),
+                    lever,
+                ],
+                0.0022,
+                16,
+            );
+            return;
+        }
+        // Under the tape's end.
+        let bar = f.bar_clamp + side * 0.068 + Vec3::new(0.0, -0.0105, -0.004);
         housing(
             p.slot("component"),
             &[

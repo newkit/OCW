@@ -50,10 +50,15 @@ pub const CHAIN_PITCH: f32 = 0.0127;
 /// Where the cassette's largest cog stands on the axle and how far apart
 /// the cogs are (m); a cog's thickness.
 const CASSETTE_X: f32 = 0.027;
-const COG_THICKNESS: f32 = 0.0018;
-/// A cog's tooth along its pitch (0 – 1): the valley the chain's roller
-/// sits in at 0, the flat tip between these two.
-const TOOTH_TIP: [f32; 2] = [0.36, 0.64];
+const COG_THICKNESS: f32 = 0.0017;
+/// A cog's teeth: how far a tip stands over the chain's pitch circle and
+/// the valley's floor lies under it (m), and half that floor's share of
+/// the pitch: wide round valleys, small teeth between them.
+const TOOTH: [f32; 2] = [0.0014, 0.0018];
+const VALLEY: f32 = 0.24;
+/// How wide the bright ring under a cog's teeth is; inside it the dark
+/// carrier shows (m).
+const COG_RING: f32 = 0.0024;
 /// The rim hooks' thickness and how far they stand over the tyre's bead.
 const HOOK: f32 = 0.0026;
 const HOOK_LIP: f32 = 0.0012;
@@ -217,11 +222,11 @@ fn res(level: Level, m: &Measures) -> Res {
             // A knobby tyre's outline is its blocks: the casing between
             // them is coarser, the more the deeper the tread.
             tyre_segs: if !m.knobby() {
-                96
+                88
             } else if m.tread - m.casing >= MAX_KNOB {
-                64
+                52
             } else {
-                72
+                64
             },
             tread_half: if !m.knobby() {
                 4
@@ -230,18 +235,19 @@ fn res(level: Level, m: &Measures) -> Res {
             } else {
                 4
             },
-            wall: 2,
+            // (A knobby tyre's side wall is short.)
+            wall: if m.knobby() { 1 } else { 2 },
             // (A knobby tyre stands over the rim's edge.)
-            rim_segs: if m.knobby() { 56 } else { 64 },
+            rim_segs: if m.knobby() { 48 } else { 54 },
             shoulder: 2,
             nose: 2,
             spoke_sides: 4,
             spoke_r: 0.0011,
             nipples: true,
             hub_sides: 16,
-            rotor_cols: 48,
+            rotor_cols: 42,
             fine: true,
-            under_beads: true,
+            under_beads: false,
         },
         // The far level is the plain wheel of `bikes::wheel_far`.
         Level::Group | Level::Far => Res {
@@ -506,8 +512,8 @@ fn tyre(p: &mut Parts, d: &Design, kit: &Kit, m: &Measures, hub: Vec3, r: &Res, 
             from = i;
         }
     }
-    // Closed under the beads, inside the rim, where nobody sees it (the
-    // group level leaves it out).
+    // Closed under the beads, inside the rim, where nobody sees it (only
+    // for the tests).
     if r.under_beads {
         let (first, last) = (pts[0], pts[pts.len() - 1]);
         turn(
@@ -560,7 +566,7 @@ fn knob_rows(d: &Design, m: &Measures) -> Vec<KnobRow> {
     if d.suspension || m.half_width > 0.024 {
         // A trail tread: a block on the centre line, a pair beside it half
         // a pitch on, tall shoulder blocks between them.
-        let n = (round / 0.060).round() as u32;
+        let n = (round / 0.067).round() as u32;
         rows.push(KnobRow {
             count: n,
             from: deg(-12.0),
@@ -573,7 +579,7 @@ fn knob_rows(d: &Design, m: &Measures) -> Vec<KnobRow> {
     } else {
         // A gravel tread: low, close blocks down the middle, the
         // shoulders' file tread is drawn.
-        let n = (round / 0.030).round() as u32;
+        let n = (round / 0.033).round() as u32;
         rows.push(KnobRow {
             count: n,
             from: deg(-17.0),
@@ -671,7 +677,10 @@ fn rim_profile(m: &Measures, r: &Res) -> Vec<Pt> {
         // From the top down to the spoke bed's middle on the side `s`.
         let mut v = Vec::new();
         if hook {
-            v.push(corner(s * m.bead_half, m.rim_top));
+            // (Under a knobby tyre's belly nobody sees the edge's top.)
+            if !m.knobby() || r.under_beads {
+                v.push(corner(s * m.bead_half, m.rim_top));
+            }
             // The shoulder's corner, rounded; the wall leaves it tangent.
             let c = Vec2::new(m.rim_half - SHOULDER, m.rim_top - SHOULDER);
             for i in 0..=r.shoulder {
@@ -694,9 +703,12 @@ fn rim_profile(m: &Measures, r: &Res) -> Vec<Pt> {
     let mut pts = side(-1.0);
     pts.push(pt(0.0, m.rim_nose));
     pts.extend(side(1.0).into_iter().rev());
-    // Across under the tyre.
-    let first = pts[0];
-    pts.push(first);
+    // Across under the tyre, between the hooks: nobody sees it, the close
+    // level leaves it out.
+    if r.under_beads || !hook {
+        let first = pts[0];
+        pts.push(first);
+    }
     pts
 }
 
@@ -832,11 +844,11 @@ pub fn cogs(d: &Design) -> &'static [u32] {
         &[16]
     } else if d.suspension || d.knobs > 0.0 {
         // One chainring: a wide cassette.
-        &[42, 37, 32, 28, 24, 21, 19, 17, 15, 13, 11]
+        &[42, 36, 30, 25, 21, 18, 15, 13, 11]
     } else if d.bars == super::Bars::Aero {
-        &[25, 23, 21, 19, 17, 16, 15, 14, 13, 12, 11]
+        &[25, 23, 21, 19, 17, 15, 13, 12, 11]
     } else {
-        &[30, 27, 24, 21, 19, 17, 15, 14, 13, 12, 11]
+        &[30, 26, 23, 20, 17, 15, 13, 12, 11]
     }
 }
 
@@ -847,13 +859,13 @@ pub fn pitch_radius(teeth: u32) -> f32 {
 
 /// Where cog `i` of `n` stands on the axle (its middle plane).
 pub fn cog_x(i: usize, n: usize) -> f32 {
-    // Eleven cogs fill the freehub; fewer keep their spacing, more (a
-    // twelfth) stand closer.
+    // They fill the freehub: nine, so that a gap a good way wider than a
+    // cog is between two (eleven close ones read as one ragged cone).
     if n == 1 {
         // One gear: on the chain's line.
         return 0.045;
     }
-    let step = 0.0036_f32.min(0.036 / (n - 1) as f32);
+    let step = 0.036 / (n - 1) as f32;
     CASSETTE_X + i as f32 * step
 }
 
@@ -871,8 +883,8 @@ pub fn chain_cog(d: &Design) -> (f32, f32) {
 fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: bool) {
     let c = cogs(d);
     let n = c.len();
-    let tip = |t: u32| pitch_radius(t) + 0.0030;
-    let root = |t: u32| pitch_radius(t) - 0.0036;
+    let tip = |t: u32| pitch_radius(t) + TOOTH[0];
+    let root = |t: u32| pitch_radius(t) - TOOTH[1];
     // The lock ring's end.
     let end = cog_x(n - 1, n) + 0.0035;
     if n == 1 {
@@ -916,9 +928,9 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
         // The body under the cogs, and the lock ring at its end.
         let mut body = vec![corner(cog_x(0, n), 0.031)];
         for (i, t) in c.iter().enumerate() {
-            body.push(pt(cog_x(i, n), root(*t) - 0.0030));
+            body.push(pt(cog_x(i, n), root(*t) - COG_RING));
         }
-        turn_solid(carrier, hub, &body, 16);
+        turn_solid(carrier, hub, &body, 20);
         let mut body = vec![corner(end - 0.006, 0.0145)];
         body.extend([
             corner(end - 0.002, 0.0145),
@@ -935,22 +947,14 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
         let x = cog_x(i, n);
         let (front, back) = (x + COG_THICKNESS * 0.5, x - COG_THICKNESS * 0.5);
         let step = TAU / t as f32;
-        // Inside, the face reaches under the next smaller cog.
-        let inner = c
-            .get(i + 1)
-            .map_or(0.016, |next| (root(*next) - 0.002).max(0.016));
-        // The face towards the dropout: per tooth the valley the chain's
-        // roller sits in, its flat tip and the ring inside.
-        let outline = [
-            (0.0, root(t)),
-            (TOOTH_TIP[0], tip(t)),
-            (TOOTH_TIP[1], tip(t)),
-        ];
+        // Inside, the face reaches a little under the carrier's cone.
+        let inner = (root(t) - COG_RING - 0.0018).max(0.0135);
+        // The face towards the dropout: per tooth the two ends of the
+        // valley the chain's roller sits in, the tip after it.
+        let outline = [(-VALLEY, root(t)), (VALLEY, root(t)), (0.5, tip(t))];
         // Each cog turned a little on: their teeth stand in no rays.
         let from = i as f32 * 0.37;
-        // Shaded as if turned: the teeth lean outwards, the plate inwards.
-        // Eleven flat faces one behind the other had one grey and ran
-        // together into a disc.
+        // Shaded as if turned: the teeth lean outwards, the ring inwards.
         let lean = |e: Vec3, by: f32| (Vec3::X + e * by).normalize();
         let base = s.positions.len() as u32;
         for k in 0..t {
@@ -958,7 +962,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
             for (at, r) in outline {
                 let e = dir(phi + at * step);
                 s.positions.push(hub + Vec3::X * front + e * r);
-                s.normals.push(lean(e, if at == 0.0 { 0.1 } else { 0.5 }));
+                s.normals.push(lean(e, if at == 0.5 { 0.30 } else { 0.08 }));
             }
         }
         // (One point inside, under the next cog, for every three teeth.)
@@ -966,7 +970,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
         for k in (0..t).step_by(3) {
             let phi = from + k as f32 * step;
             s.positions.push(hub + Vec3::X * front + dir(phi) * inner);
-            s.normals.push(lean(dir(phi), -0.6));
+            s.normals.push(lean(dir(phi), -0.35));
         }
         for k in 0..t {
             let k1 = (k + 1) % t;
@@ -977,7 +981,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
                 base + 3 * k1,
             );
             let (i0, i1) = (inside + k / 3, inside + k1 / 3);
-            s.indices.extend([i0, v0, v1, v0, a, b, v0, b, v1]);
+            s.indices.extend([i0, v0, a, i0, a, v1, a, b, v1]);
             if i0 != i1 {
                 s.indices.extend([i0, v1, i1]);
             }
@@ -1001,7 +1005,10 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
                 base + 2 * k1,
                 base + 2 * k1 + 1,
             );
-            s.indices.extend([b0, b1, f0, f0, b1, f1]);
+            // (Between two cogs the valleys' floors are in the dark.)
+            if k % 3 != 0 || i == 0 || n == 1 {
+                s.indices.extend([b0, b1, f0, f0, b1, f1]);
+            }
         }
         if i == 0 {
             // The largest cog's back, towards the spokes: its teeth, and the
@@ -1026,7 +1033,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
                 let (v0, v1) = (base + 3 * k, base + 3 * k1);
                 let (a, b) = (v0 + 1, v0 + 2);
                 let (i0, i1) = (inside + k / 3, inside + k1 / 3);
-                s.indices.extend([i0, v1, v0, v0, b, a, v0, v1, b]);
+                s.indices.extend([i0, a, v0, i0, v1, a, a, v1, b]);
                 if i0 != i1 {
                     s.indices.extend([i0, i1, v1]);
                 }
@@ -1082,8 +1089,8 @@ fn rotor(s: &mut Shape, d: &Design, hub: Vec3, r: &Res) {
                 a0 + sweep(1.0) + half_arm(1.0) / band,
                 a1 + sweep(1.0) - half_arm(1.0) / band,
             );
-            for i in 1..5 {
-                w.push(polar(b0 + (b1 - b0) * i as f32 / 5.0, band));
+            for i in 1..4 {
+                w.push(polar(b0 + (b1 - b0) * i as f32 / 4.0, band));
             }
             w.extend(
                 (0..=steps)
@@ -1115,7 +1122,7 @@ fn rotor(s: &mut Shape, d: &Design, hub: Vec3, r: &Res) {
                     (Vec2::new(-e.y, e.x) * 0.78 + e * 0.62).normalize()
                 };
                 let across = along.perp();
-                let n = if long > 0.0 { 8 } else { 6 };
+                let n = if long > 0.0 { 6 } else { 5 };
                 holes.push(
                     (0..n)
                         .map(|i| {
@@ -1217,7 +1224,18 @@ pub fn spoke_ends(k: u32, n: u32, flanges: [f32; 2], holes: f32, m: &Measures) -
     (at_hub, at_rim)
 }
 
-fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], holes: f32, m: &Measures, hub: Vec3, r: &Res) {
+/// `covered`: the right flange is behind the cassette.
+#[allow(clippy::too_many_arguments)]
+fn spokes(
+    s: &mut Shape,
+    n: u32,
+    flanges: [f32; 2],
+    holes: f32,
+    m: &Measures,
+    hub: Vec3,
+    r: &Res,
+    covered: bool,
+) {
     for k in 0..n {
         let (a, b) = spoke_ends(k, n, flanges, holes, m);
         s.tube(hub + a, hub + b, r.spoke_r, r.spoke_r, r.spoke_sides, false);
@@ -1231,7 +1249,11 @@ fn spokes(s: &mut Shape, n: u32, flanges: [f32; 2], holes: f32, m: &Measures, hu
                 4,
                 false,
             );
-            // Its head on the flange's other side.
+            // Its head on the flange's other side, unless that is behind the
+            // cassette's cone.
+            if covered && k % 2 == 1 {
+                continue;
+            }
             let at = flanges[(k % 2) as usize];
             let out = Vec3::X * (at - a.x).signum();
             let u = a.with_x(0.0).normalize();
@@ -1451,6 +1473,7 @@ pub(super) fn build(
                 &m,
                 hub,
                 &r,
+                rear && !d.folding,
             );
             if close {
                 valve(p.slot(rim_slot), &m, hub);
@@ -1898,15 +1921,15 @@ mod tests {
             // The close level's teeth: as many tips as teeth on the
             // largest cog's circle.
             let p = wheel_parts(&d, &kit, true, Level::Close);
-            let tip = pitch_radius(c[0]) + 0.0030;
+            let tip = pitch_radius(c[0]) + TOOTH[0];
             let tips = p
                 .shapes()
                 .filter(|(s, _)| *s == "metal")
                 .flat_map(|(_, s)| s.positions.iter().copied())
                 .filter(|v| (radial(*v) - tip).abs() < 1e-5 && v.x > cog_x(0, c.len()))
                 .count();
-            // Two corners a tip, on the front face and on the edge's front.
-            assert_eq!(tips as u32, 4 * c[0], "{name}: teeth of the largest cog");
+            // A tip is one point, on the front face and on the edge's front.
+            assert_eq!(tips as u32, 2 * c[0], "{name}: teeth of the largest cog");
         }
     }
 

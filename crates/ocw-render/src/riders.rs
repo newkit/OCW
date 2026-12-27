@@ -4177,8 +4177,9 @@ pub(crate) mod tests {
             assert!(close == 0 && group >= 4, "rider {id}: {close} {group}");
         }
         // The close parts hang under their nodes: the wheels turn with
-        // theirs, the cranks and rings with the pedals', the frame and the
-        // seat post stand with theirs.
+        // theirs, the cranks and rings with the pedals', the bars steer,
+        // the pedals stay level, the frame and the seat post stand with
+        // theirs.
         {
             let mut q = app
                 .world_mut()
@@ -4189,12 +4190,21 @@ pub(crate) mod tests {
                 .filter(|(n, _)| n.as_str().starts_with("close_"))
                 .map(|(n, c)| format!("{n} under {}", w.get::<Name>(c.parent()).unwrap()))
                 .collect();
-            for node in ["wheel_front", "wheel_rear", "crank", "bike", "saddle"] {
+            for node in [
+                "wheel_front",
+                "wheel_rear",
+                "crank",
+                "bike",
+                "saddle",
+                "handlebar",
+                "pedal_l",
+                "pedal_r",
+            ] {
                 let want = format!("close_{node} under {node}");
                 let n = under.iter().filter(|u| **u == want).count();
                 assert_eq!(n, 3, "{want}: {under:?}");
             }
-            assert_eq!(under.len(), 15, "{under:?}");
+            assert_eq!(under.len(), 24, "{under:?}");
         }
         // The others (3 – 11 m away, inside the range) have no place.
         for id in 4..=12u32 {
