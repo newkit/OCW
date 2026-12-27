@@ -50,13 +50,20 @@ fn app(dir: &Path) -> App {
 /// [`app`] with its start options: a ride, or `--start-room` (spec 3.2.8).
 /// Set up as `main` does it.
 pub(crate) fn app_with(dir: &Path, start: &[&str]) -> App {
+    let mut v = vec!["--virtual"];
+    v.extend_from_slice(start);
+    app_built(dir, &v, |_| ())
+}
+
+/// [`app_with`] without its trainer, with what `before` adds before the
+/// plugins.
+pub(crate) fn app_built(dir: &Path, start: &[&str], before: impl FnOnce(&mut App)) -> App {
     let capture = dir.join("capture");
     let cache = dir.join("no-cache");
     let mut argv = vec![
         "ocw-desktop",
         "--bots",
         "0",
-        "--virtual",
         "--capture",
         capture.to_str().unwrap(),
         // An empty world cache: the World list is the test routes only.
@@ -103,6 +110,7 @@ pub(crate) fn app_with(dir: &Path, start: &[&str]) -> App {
         // The walks ride the test loop.
         app.insert_resource(RideView::new(Route::test_loop()));
     }
+    before(&mut app);
     app.add_plugins((
         crate::settings::SettingsPlugin,
         crate::connection::ConnectionPlugin {
@@ -146,7 +154,7 @@ pub(crate) fn app_with(dir: &Path, start: &[&str]) -> App {
             open_url: Some(|_| Ok(())),
             data_dir: Some(dir.join("data")),
         },
-        crate::start::StartPlugin { mode: Some(mode) },
+        crate::start::StartPlugin,
     ));
     app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
     for _ in 0..5 {
@@ -282,24 +290,78 @@ fn the_navi_shows_what_the_menu_was_told_to() {
     }
 }
 
-/// The same walk in the start room (spec 3.2.8): every page the menu has
-/// is reached there and works without a ride. By touch: the keys do not
-/// open the menu in the room yet (stage 3).
-#[test]
-fn menu_walk_in_the_start_room() {
-    let dir = temp("menu-room");
+/// Pages of a ride's menu alone: the start room's list has no row for them.
+/// (Strava's page has a row there; by touch the Settings' tabs do not turn.)
+const RIDE_ONLY: &[&str] = &[
+    "Top ",
+    "Ride ",
+    "Events ",
+    "Navi ",
+    "Confirm",
+    "EndRide ",
+    "Sub(WorldHome)",
+    "Sub(PlacesNear)",
+    "Sub(PlaceInfo)",
+    "Sub(Weather",
+    "Sub(Routes)",
+    "Sub(Rides)",
+    "Sub(GpxImport)",
+    "Sub(Workouts)",
+    "Sub(TimeMachine)",
+    "Sub(Calendar",
+    "Sub(Season)",
+    "Sub(RiderList)",
+    "Sub(EventRules)",
+    "Sub(Traffic",
+    "Sub(Strava",
+];
+
+/// The walk in the start room (spec 3.2.8) from its list, by `via`: every
+/// page of the room, and every other page but those of a ride, is reached
+/// there and works without a ride.
+fn walk_in_the_room(via: Via) {
+    use ocw_client::menu::model::Page;
+    let dir = temp(&format!("menu-room-{via:?}"));
     let mut app = app_with(&dir, &["--start-room"]);
-    let w = menu_walk::walk(&mut app, Via::Touch);
-    let fails = menu_walk::verdict(&w, Platform::Desktop, Via::Touch);
+    crate::room_list_tests::to_the_list(&mut app);
+    let w = menu_walk::walk(&mut app, via);
     println!(
-        "start room: {} pages reached, {} lines",
+        "start room by {via:?}: {} pages reached, {} lines",
         w.reached.len(),
         w.lines.len()
     );
+    let mut fails = Vec::new();
+    for f in menu_walk::verdict(&w, Platform::Desktop, via) {
+        let page = f.strip_prefix(&format!("Desktop by {via:?}: "));
+        let rides =
+            |p: &str| p.contains(" not reached") && RIDE_ONLY.iter().any(|r| p.starts_with(r));
+        if !page.is_some_and(rides) {
+            fails.push(f);
+        }
+    }
+    for p in [Page::Room, Page::RoomMore, Page::OpenRooms, Page::Planned] {
+        if !w.reached.contains(&p) {
+            fails.push(format!("{p:?} not reached by {via:?}"));
+        }
+    }
     assert!(fails.is_empty(), "{fails:#?}\n{}", w.trace.join("\n"));
-    assert!(w.reached.len() > 50, "{} pages", w.reached.len());
     assert!(ocw_ui::room::in_room(app.world()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn menu_walk_in_the_start_room_by_keys() {
+    walk_in_the_room(Via::Keys);
+}
+
+#[test]
+fn menu_walk_in_the_start_room_by_pad() {
+    walk_in_the_room(Via::Pad);
+}
+
+#[test]
+fn menu_walk_in_the_start_room_by_touch() {
+    walk_in_the_room(Via::Touch);
 }
 
 /// The commands not run without arguments in the walk, and why.
@@ -340,6 +402,10 @@ fn console_walk_in_the_start_room() {
 /// start room: `console_lines_in_the_start_room` fails for a command that is
 /// missing here and in [`ROOM_SKIP`].
 const ROOM_LINES: &[&str] = &[
+    // The way to a ride and back (3.2.8 stage 2).
+    "ride.end room",
+    "ride.end room --yes",
+    "ride.without-trainer",
     // The trainer and the sensors.
     "sim.power 100",
     "sim.power -50",
@@ -406,6 +472,7 @@ const ROOM_LINES: &[&str] = &[
     "god.cruise 1 0 0",
     "god.pose 0 0 50 0 0",
     "god.scroll 1 1 0.1",
+    "god.pointer 1 1 0.1",
     "god.view first",
     "hud.navi.fields ride power,speed",
     "hud.units imperial",
@@ -430,7 +497,6 @@ const ROOM_LINES: &[&str] = &[
     "strava.mark-uploaded none",
     "strava.waiting no",
     "set ride.bots 3",
-    "start.choose local",
     // The worlds.
     "host.plan bots +1",
     "world list",
@@ -462,6 +528,7 @@ const ROOM_LINES: &[&str] = &[
 /// Lines that lead to a ride: run last, each in a room of its own.
 const LEAVING: &[&str] = &[
     "ride.switch --route hills",
+    "ride.again",
     "world switch none",
     "host start --port 48931 --upnp off --voice off",
     // (Nobody answers there.)
@@ -494,7 +561,11 @@ fn console_lines_in_the_start_room() {
 
 /// The child of [`console_lines_in_the_start_room`].
 fn room_lines(dir: &Path) {
-    let make = || app_with(dir, &["--start-room"]);
+    let make = || {
+        let mut app = app_with(dir, &["--start-room"]);
+        crate::room_list_tests::to_the_list(&mut app);
+        app
+    };
     let first = |l: &str| l.split_whitespace().next().unwrap_or_default().to_owned();
     let skipped = |l: &str| {
         let c = first(l);
@@ -513,7 +584,12 @@ fn room_lines(dir: &Path) {
     let lines: Vec<(&str, bool)> = ROOM_LINES
         .iter()
         .map(|l| (*l, true))
-        .chain(menu.iter().map(|l| (l.as_str(), false)))
+        // (LEAVING has the rows that ride.)
+        .chain(
+            menu.iter()
+                .filter(|l| !ocw_client::menu::room::starts_ride(l))
+                .map(|l| (l.as_str(), false)),
+        )
         .filter(|(l, _)| !skipped(l))
         .collect();
     println!("WALK subcommands {} lines", lines.len());

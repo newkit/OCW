@@ -129,7 +129,18 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::ConfirmEvent => Walk,
         Page::HostBrowser => only_browser("the desktop hosts rides"),
         Page::ConfirmRestart => only_desktop("a reload restarts the browser app"),
-        Page::ConfirmQuit => only_desktop("the browser's tab closes"),
+        Page::ConfirmQuit if desktop => App("a start that has no room (the kiosk)"),
+        Page::ConfirmQuit => Absent("the browser's tab closes"),
+        // Where the start room is (spec 3.2.8); *Quit* elsewhere.
+        Page::EndRide if desktop => Walk,
+        Page::EndRide => App("a ride that can end in the start room"),
+        Page::ConfirmEndHosted => App("a hosted ride others have joined ends"),
+        Page::RideEnded => App("a route's end"),
+        Page::LoadingRide | Page::NotStarted => App("a ride loaded from the start room"),
+        // The start room's own pages (`ocw_ui::room`; walked in the desktop's
+        // `room_list_tests`).
+        Page::Room | Page::RoomMore | Page::OpenRooms | Page::Planned => App("the start room"),
+        Page::NoTrainer | Page::WaitTrainer => App("a ride from the start room without a trainer"),
         Page::Captures => only_browser("the desktop saves files"),
         Page::WorkshopLocked => only_browser("the desktop's workshop is a scene"),
         Page::ConfirmTrust => App("a world signed by an unknown key asks"),
@@ -250,7 +261,6 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         // Its row is on the route page of a streamed grid world.
         P::HostGpx => Data("a streamed grid world to host on"),
         P::HostLink => Data("hosting a ride"),
-        P::Start => App("the desktop's start choice"),
         // The OCW folder's questions (spec 3.2.4a): asked after a folder
         // change, and at the first start with data in the old places.
         P::FilesMove => App("asked when the OCW folder changes"),
@@ -381,7 +391,6 @@ pub fn all_pages() -> Vec<Page> {
         P::HostSummary,
         P::HostLink,
         P::HostGpx,
-        P::Start,
         P::Traffic,
         P::TrafficMore,
         P::Regions,
@@ -404,6 +413,17 @@ pub fn all_pages() -> Vec<Page> {
         Page::Settings,
         Page::ConfirmRestart,
         Page::ConfirmQuit,
+        Page::EndRide,
+        Page::ConfirmEndHosted,
+        Page::RideEnded,
+        Page::LoadingRide,
+        Page::NotStarted,
+        Page::Room,
+        Page::RoomMore,
+        Page::OpenRooms,
+        Page::Planned,
+        Page::NoTrainer,
+        Page::WaitTrainer,
         Page::ConfirmSwitch,
         Page::ConfirmEvent,
         Page::Captures,
@@ -463,15 +483,15 @@ fn menu(app: &App) -> &ocw_client::menu::model::Menu {
     &app.world().resource::<MenuState>().menu
 }
 
-/// Drives the menu with one device.
-struct Driver {
+/// Drives the menu with one device (also for the apps' own tests).
+pub struct Driver {
     via: Via,
     pad: Option<Entity>,
     inputs: usize,
 }
 
 impl Driver {
-    fn new(app: &mut App, via: Via) -> Self {
+    pub fn new(app: &mut App, via: Via) -> Self {
         let pad = (via == Via::Pad).then(|| app.world_mut().spawn(Gamepad::default()).id());
         if via == Via::Touch {
             app.insert_resource(MenuTouch(true));
@@ -560,7 +580,8 @@ impl Driver {
         }
     }
 
-    fn open(&mut self, app: &mut App) {
+    /// The menu button: Esc, Start, ☰.
+    pub fn open(&mut self, app: &mut App) {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Escape),
             Via::Pad => self.button(app, GamepadButton::Start),
@@ -596,7 +617,8 @@ impl Driver {
         }
     }
 
-    fn back(&mut self, app: &mut App) {
+    /// One page back: Backspace, B, the back gesture.
+    pub fn back(&mut self, app: &mut App) {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Backspace),
             Via::Pad => self.button(app, GamepadButton::East),
@@ -626,7 +648,7 @@ impl Driver {
 
     /// Focuses item `i` and confirms it; `false` if the device cannot
     /// focus it.
-    fn select(&mut self, app: &mut App, i: usize) -> bool {
+    pub fn select(&mut self, app: &mut App, i: usize) -> bool {
         if self.via == Via::Touch {
             self.pointer(app, MenuPointerEvent::Click(i));
             return true;
@@ -679,7 +701,7 @@ impl Driver {
 
     /// Confirms the item called `name` (its number and value aside),
     /// turning a paged list to it.
-    fn pick(&mut self, app: &mut App, name: &str) -> bool {
+    pub fn pick(&mut self, app: &mut App, name: &str) -> bool {
         self.find(app, name).is_some_and(|i| self.select(app, i))
     }
 
@@ -855,7 +877,24 @@ fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
                         lines.push(line.to_owned());
                         Step::Stay
                     }
-                    ItemKind::Resume
+                    ItemKind::EndRide(to) => {
+                        lines.push(to.line().to_owned());
+                        Step::Stay
+                    }
+                    ItemKind::RunOpen(line, p) => {
+                        lines.push(line.to_owned());
+                        Step::Linked(Page::Sub(p), line.to_owned())
+                    }
+                    ItemKind::RideAgain => {
+                        lines.push(ocw_client::menu::room::RIDE_AGAIN.to_owned());
+                        Step::Stay
+                    }
+                    ItemKind::AgainAlone => {
+                        lines.push(ocw_client::menu::room::AGAIN_ALONE.to_owned());
+                        Step::Stay
+                    }
+                    ItemKind::RideAnyway
+                    | ItemKind::Resume
                     | ItemKind::Back
                     | ItemKind::RunPending
                     | ItemKind::RunPendingBack
@@ -869,15 +908,19 @@ fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
 }
 
 /// Walks the whole menu from the top page with one device (the menu is
-/// closed before and after). The app must have this crate's menu
+/// closed before and after), or, in the start room, from its list, which
+/// stands open (Back there opens *More*). The app must have this crate's menu
 /// ([`crate::menu::MenuPlugin`]) and keys, pads and pointer as resources
 /// (`ButtonInput<KeyCode>` without Bevy's input plugin, which would clear
 /// the presses before the menu reads them).
 pub fn walk(app: &mut App, via: Via) -> Walk {
     let mut d = Driver::new(app, via);
     let mut w = Walk::default();
-    d.open(app);
-    if menu(app).page() != Some(Page::Top) {
+    let room = menu(app).page() == Some(Page::Room);
+    if !room {
+        d.open(app);
+    }
+    if !room && menu(app).page() != Some(Page::Top) {
         w.problems.push(format!(
             "{via:?} did not open the menu: {:?}",
             menu(app).page()
@@ -887,7 +930,8 @@ pub fn walk(app: &mut App, via: Via) -> Walk {
     visit(app, &mut d, &mut w, 0);
     // Back from the top page closes the menu.
     d.back(app);
-    if menu(app).is_open() {
+    let after = room.then_some(Page::RoomMore);
+    if menu(app).page() != after {
         w.problems.push(format!(
             "Back on the top page left {:?} open",
             menu(app).page()

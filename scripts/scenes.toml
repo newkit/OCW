@@ -765,7 +765,7 @@ shot = 6
 
 [[scene]]
 name = "freeride-junction-keys"
-description = "Free ride junction in Vaduz before the lock point (spec 3.2.5): the key hint above the fan (Del/Q < exit > PgDn/E) and the HUD's key line (left/right: steer, Del/Q PgDn/E: exit)"
+description = "Free ride junction in Vaduz before the lock point (spec 3.2.5): the key hint above the fan (Del/Q < exit > PgDn/E); the HUD has the ride's first short key line, without the exit keys (spec 3.2 *Calm first screen*)"
 world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "60"]
 at = ["2.5=ride.turn +"]
@@ -846,6 +846,17 @@ args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-243
 at = ["1=time 14:00", "3=god on", "4=god.pose -2700 2600 90 60 -10", "4.2=god.cruise 0.3 0 0", "5=god.scroll 160 0 1.5", "7=god.scroll -260 0 2", "9.5=god.scroll 0 -60 1", "10.8=god.scroll 90 110 1"]
 warmup = 4
 video = 9
+
+# god.pointer sends the window's cursor events; the rider's look differs
+# from the other flight scenes'.
+[[scene]]
+name = "god-mouse-look-video"
+description = "Video: the mouse looks around freely in unicorn mode, no button held (spec 14 Phase 13B *The pointer is never caught*) – the unicorn flies straight on over Vaduz while the pointer goes up to the sky, down to the town, left and right; the course stays"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "200"]
+at = ["0.6=character --body b --hair bun --hair-colour #B3482A --skin 4", "1=time 10:30", "3=god on", "4=god.pose -2700 2600 110 60 -10", "4.2=god.cruise 0.3 0 0", "5=god.pointer 0 -110 1.4", "6.8=god.pointer 0 160 1.8", "9=god.pointer 0 -96 1", "10.2=god.pointer -200 0 1.4", "12=god.pointer 260 0 2.2"]
+warmup = 4
+video = 11
 
 [[scene]]
 name = "god-inspect-tenerife"

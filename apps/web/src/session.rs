@@ -81,6 +81,9 @@ pub struct SessionConfig {
     /// headset say (page option `xrquality`, spec 14I *The headset level*:
     /// for comparisons, e.g. `xrquality=low` against the `headset` level).
     pub xr_quality: Option<ocw_render::quality::QualityLevel>,
+    /// The app's reports in the page's log every 2 s (`?reports=1`; else
+    /// seldom, `crate::reports`).
+    pub reports: bool,
     /// Touch steering for this visit (page option `touch=auto|on|off`,
     /// spec §3.2.3: a temporary `controls.touch_steer`).
     pub touch: Option<String>,
@@ -90,6 +93,9 @@ pub struct SessionConfig {
     /// The material library's textures (the page configuration's folder,
     /// the page option `materials`; `crate::materials`).
     pub materials: crate::materials::MaterialsOptions,
+    /// The memory guard's budget in MB (page option `guard-mb`, for tests;
+    /// `None`: the memory mode's).
+    pub guard_mb: Option<u64>,
     /// The signed-in rider's access token for a remote ride's hello (spec
     /// §9.1; this tab's, from the account's sign-in).
     pub access_token: Option<String>,
@@ -141,9 +147,11 @@ impl Default for SessionConfig {
             roundabout_exit: Default::default(),
             quality: None,
             xr_quality: None,
+            reports: false,
             touch: None,
             memory: None,
             materials: Default::default(),
+            guard_mb: None,
             access_token: None,
             voice_off: None,
             net_reader: Default::default(),
@@ -871,7 +879,24 @@ impl WebSession {
     /// the virtual trainer's; ↓ never brakes, with no keyboard power left
     /// it lowers the virtual trainer's power to 0 W).
     pub fn throttle(&mut self, key: &mut KeyThrottle, keys: ThrottleKeys, dt_s: f64, now_s: f64) {
-        let (msgs, virtual_w) = key.update(&mut self.client, keys, dt_s, now_s);
+        let out = key.update(&mut self.client, keys, dt_s, now_s);
+        self.throttled(out);
+    }
+
+    /// [`Self::throttle`] while flying as a unicorn (spec 3.2 *The rider's
+    /// watts in flight*).
+    pub fn throttle_in_flight(
+        &mut self,
+        key: &mut KeyThrottle,
+        keys: ThrottleKeys,
+        dt_s: f64,
+        now_s: f64,
+    ) {
+        let out = key.update_in_flight(&mut self.client, keys, dt_s, now_s);
+        self.throttled(out);
+    }
+
+    fn throttled(&mut self, (msgs, virtual_w): (Vec<Vec<u8>>, Option<f64>)) {
         if let Some(w) = virtual_w {
             self.set_power(w);
         }

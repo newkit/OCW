@@ -87,6 +87,13 @@ pub struct TerrainLook {
     /// a start below 0: off): xy the geomorph's band, zw the band the
     /// tile fades out over where the far level is under it.
     pub lod: Vec4,
+    /// How much each layer shines, then the colour map
+    /// ([`crate::sheen::ground`]): x, y dry reflectance and least
+    /// roughness, z, w the wet ones.
+    pub sheen: [Vec4; crate::sheen::GROUND_SHEENS],
+    /// The colour's factor of each layer, then the colour map, when wet
+    /// ([`crate::sheen::ground_wet_colour`], packed by four).
+    pub wet_colour: [Vec4; 3],
 }
 
 impl Default for TerrainLook {
@@ -102,6 +109,8 @@ impl Default for TerrainLook {
             ortho_blend: ortho.1,
             season_colours: crate::season::palette_uniform(),
             lod: Vec4::splat(-1.0),
+            sheen: crate::sheen::ground(&ocw_assets::materials::GROUND_IDS),
+            wet_colour: crate::sheen::ground_wet_colour(&ocw_assets::materials::GROUND_IDS),
         }
     }
 }
@@ -215,6 +224,16 @@ impl MaterialExtension for GroundExtension {
                 AssetPath::from_path_buf(embedded_path!("ground.wesl")).with_source("embedded"),
             ),
         )
+    }
+}
+
+/// The near ground's standard material under the extension: the land-use
+/// colour map, matt like the far terrain it meets ([`crate::sheen`]; the
+/// layers' own sheen is in [`TerrainLook::sheen`]).
+pub fn terrain_base(colour_map: Option<Handle<Image>>) -> StandardMaterial {
+    StandardMaterial {
+        base_color_texture: colour_map,
+        ..crate::sheen::COLOUR_MAP.material()
     }
 }
 

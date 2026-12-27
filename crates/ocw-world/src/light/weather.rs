@@ -22,6 +22,12 @@ pub struct SurfaceWeather {
     pub ramp: Ramp,
 }
 
+/// How much of its brightness soaked ground keeps: a meadow's, between
+/// bare soil and stones (`ocw_render::sheen`, whose tests compare it) …
+pub const WET_GROUND: f32 = 0.68;
+/// … and a wet paved road.
+pub const WET_ROAD: f32 = 0.55;
+
 const GROUND_SNOW: [f32; 3] = [0.86, 0.89, 0.93];
 const ROOF_SNOW: [f32; 3] = [0.88, 0.9, 0.94];
 const CROWN_SNOW: [f32; 3] = [0.85, 0.88, 0.92];
@@ -88,11 +94,11 @@ impl SurfaceWeather {
         let damp = |c: [f32; 3], k: f32| c.map(|v| v * (1.0 + (k - 1.0) * self.wet));
         match h.kind {
             HitKind::Ground => mix(
-                damp(c, 0.78),
+                damp(c, WET_GROUND),
                 GROUND_SNOW,
                 smoothstep(0.62, 0.86, up) * snow_patches(snow),
             ),
-            HitKind::Road => damp(c, 0.55),
+            HitKind::Road => damp(c, WET_ROAD),
             HitKind::Water | HitKind::Under => c,
             HitKind::Wall | HitKind::Roof => mix(
                 damp(c, 0.82),

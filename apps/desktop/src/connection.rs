@@ -194,8 +194,9 @@ pub fn rider_hello(world: &mut World) -> Vec<u8> {
     let profile = rider.physics();
     let parts = crate::workshop::riding_parts(world, &rider.name, profile.bike);
     let damage = crate::workshop::riding_damage(world, &rider.name);
+    let look = crate::workshop::riding_look(world, &rider.name, profile.bike, rider.look());
     let mut client = ClientCore::new(Route::test_loop(), args.name.clone(), profile)
-        .with_look(rider.look())
+        .with_look(look)
         .with_parts(&parts)
         .with_damage(damage);
     client.set_access_token(crate::account::access_token(world));
@@ -274,9 +275,10 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     // The condition from earlier rides (spec §14 Phase 12 Q6): the
     // garage's, healed over the real time since.
     let damage = crate::workshop::riding_damage(world, &rider.name);
+    let look = crate::workshop::riding_look(world, &rider.name, profile.bike, rider.look());
     let mut client = client
         .with_autodrive_at_start(autodrive)
-        .with_look(rider.look())
+        .with_look(look)
         .with_parts(&parts)
         .with_damage(damage);
     client.set_proximity_cue(rules.proximity_cue);
@@ -1620,6 +1622,65 @@ pub(crate) mod tests {
         assert!(!log.iter().any(|l| l.contains("Disconnected")), "{log:?}");
         // The app keeps running.
         app.update();
+    }
+
+    /// The power keys on a joined server (QUIC, compact snapshots), a
+    /// trainer that was sending before the join: the window's ↑ raises the
+    /// power the server rides this rider with – as its snapshots say – and
+    /// his speed, ↓ takes it back to the legs' own (report of 2026-12-26).
+    #[test]
+    fn typed_up_and_down_work_on_a_joined_server() {
+        use ocw_devices::DeviceEvent;
+        use ocw_ui::input_effect as ie;
+        let (addr, fp, stop, thread) = remote_server(1);
+        let addr = addr.to_string();
+        let mut app = app_with(&["--route", "loop", "--server", &addr, "--server-cert", &fp]);
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins((crate::input::InputPlugin, ocw_ui::bindings::BindingsPlugin));
+        ie::real_input(&mut app);
+        let legs = |app: &mut App, watts: f64, t: f64| {
+            let sample = {
+                let mut c = app.world_mut().resource_mut::<ClientState>();
+                c.0.set_virtual_device(false);
+                c.0.on_device_event(DeviceEvent::Power {
+                    watts,
+                    cadence_rpm: Some(80.0),
+                    timestamp: Duration::from_secs_f64(t),
+                })
+            };
+            if let Some(s) = sample {
+                app.world().resource::<Link>().send_bytes(s);
+            }
+        };
+        legs(&mut app, 100.0, 0.0);
+        assert!(update_until(&mut app, |c| c.rider_id().is_some()
+            && c.stats().snapshots > 3));
+        legs(&mut app, 100.0, 1.0);
+        // What the server says of the own rider: the snapshot's row.
+        let served = |c: &ClientCore| c.confirmed_ride().unwrap_or_default();
+        assert!(update_until(&mut app, |c| (served(c).0 - 100.0).abs() < 1.0));
+        for _ in 0..8 {
+            ie::type_key(&mut app, KeyCode::ArrowUp, 1);
+        }
+        let keys = app.world().resource::<ClientState>().0.key_power_w();
+        assert!(keys >= 200.0, "{keys}");
+        let v0 = served(&app.world().resource::<ClientState>().0).1;
+        assert!(
+            update_until(&mut app, |c| (served(c).0 - (100.0 + keys)).abs() < 1.0),
+            "the server rides {:?}",
+            served(&app.world().resource::<ClientState>().0)
+        );
+        assert!(update_until(&mut app, |c| served(c).1 > v0 + 0.5));
+        for _ in 0..40 {
+            if app.world().resource::<ClientState>().0.key_power_w() <= 0.0 {
+                break;
+            }
+            ie::type_key(&mut app, KeyCode::ArrowDown, 1);
+        }
+        assert!(update_until(&mut app, |c| (served(c).0 - 100.0).abs() < 1.0));
+        assert!(!app.world().resource::<ClientState>().0.braking());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
     }
 
     #[test]

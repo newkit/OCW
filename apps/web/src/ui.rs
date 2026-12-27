@@ -970,7 +970,17 @@ pub fn hud_layout_view_json(
     boxes: &ocw_render::hud::HudBoxes,
     touch: &ocw_render::touch_hud::TouchLayout,
     voice: &ocw_render::voice_panel::VoicePanelInfo,
+    junction: Option<(&ocw_render::JunctionView, bevy::math::Rect)>,
 ) -> String {
+    // Where a finger meets each arrow, and the choice (the page tests).
+    let taps = junction.map(|(j, fan)| {
+        let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
+        let g = ocw_render::junction::FanGeometry::of_box(fan);
+        ocw_render::junction::fan_slots(&angles)
+            .into_iter()
+            .map(|a| g.on_arm(a).to_array())
+            .collect::<Vec<_>>()
+    });
     serde_json::json!({
         "compact": layout.compact,
         "narrow": layout.narrow,
@@ -991,6 +1001,8 @@ pub fn hud_layout_view_json(
         "credit": boxes.credit,
         "voice_box": boxes.voice_box,
         "junction_fan": boxes.junction_fan,
+        "junction_taps": taps,
+        "junction_selected": junction.map(|(j, _)| j.selected),
         // The touch steering's first-ride tip, the slot of the page's
         // screen tip (portrait) and the chevrons (spec 3.2.3).
         "touch_tip": boxes.touch_tip,
@@ -1011,12 +1023,16 @@ pub fn hud_layout_view_json(
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)] // a Bevy system
 fn publish_hud_layout(
     layout: Option<Res<ocw_render::hud_fit::HudLayout>>,
     scale: Option<Res<UiScale>>,
     boxes: Option<Res<ocw_render::hud::HudBoxes>>,
     touch: Option<Res<ocw_render::touch_hud::TouchLayout>>,
     voice: Option<Res<ocw_render::voice_panel::VoicePanelInfo>>,
+    choice: Option<Res<ocw_render::junction_clear::JunctionBox>>,
+    view: Option<Res<ocw_render::RideView>>,
+    mut told: Local<Option<(usize, usize, bevy::math::Rect)>>,
 ) {
     let (Some(layout), Some(boxes)) = (layout, boxes) else {
         return;
@@ -1025,6 +1041,13 @@ fn publish_hud_layout(
         || boxes.is_changed()
         || touch.as_ref().is_some_and(|t| t.is_changed())
         || voice.as_ref().is_some_and(|v| v.is_changed());
+    let junction = view
+        .as_ref()
+        .and_then(|v| v.junction.as_ref())
+        .zip(choice.and_then(|c| c.fan));
+    let now = junction.map(|(j, r)| (j.exits.len(), j.selected, r));
+    let changed = changed || now != *told;
+    *told = now;
     if changed || HUD_LAYOUT_JSON.lock().expect("not poisoned").is_empty() {
         let none = ocw_render::touch_hud::TouchLayout::default();
         *HUD_LAYOUT_JSON.lock().expect("not poisoned") = hud_layout_view_json(
@@ -1033,6 +1056,7 @@ fn publish_hud_layout(
             &boxes,
             touch.as_deref().unwrap_or(&none),
             voice.as_deref().unwrap_or(&Default::default()),
+            junction,
         );
     }
 }
@@ -1726,6 +1750,9 @@ mod tests {
             window.resolution.set_scale_factor(1.25);
             window.resolution.set_scale_factor_override(cap);
             let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+            // The app's first frame, which spawns the camera, is over.
+            app.world_mut()
+                .spawn((Transform::default(), ocw_render::camera::FollowCamera));
             let logical_per_css = app.world().get::<Window>(win).unwrap().width() / css.x;
             run_for(&mut app, 600);
             console(&mut app, "set controls.camera_return stay");
@@ -1835,6 +1862,39 @@ mod tests {
                 (d1 - d0).abs() > 0.3,
                 "{case}: the wheel zoomed {d0} → {d1}"
             );
+            // Unicorn mode (the user's report of 2026-12-26): the same
+            // mouse, no button, looks up in the camera as drawn – with that
+            // zoomed chase camera behind it –, by the way the pointer is
+            // seen to go; no Pointer Lock (the page's comes from the
+            // window's grab mode), the pointer stays visible.
+            tap(&mut app, KeyCode::KeyG);
+            let flying = |app: &App| app.world().resource::<ocw_ui::god::GodStatus>().flying;
+            for _ in 0..100 {
+                if !flying(&app) {
+                    run_for(&mut app, 50);
+                }
+            }
+            run_for(&mut app, 1000);
+            assert!(flying(&app));
+            step(&mut app, Vec2::new(1000.0, 600.0), 0.0);
+            let pitch = |app: &mut App| {
+                let mut q = app
+                    .world_mut()
+                    .query_filtered::<&Transform, With<ocw_render::camera::FollowCamera>>();
+                q.single(app.world()).unwrap().forward().y.asin()
+            };
+            let a = pitch(&mut app);
+            for k in 1..=20 {
+                step(&mut app, Vec2::new(1000.0, 600.0 - 5.0 * k as f32), 0.0);
+            }
+            let up = pitch(&mut app) - a;
+            let want = 100.0 * logical_per_css * ocw_ui::god::input::LOOK_RAD_PER_PX as f32;
+            assert!(
+                (up - want).abs() < 0.03,
+                "{case}: the pointer up looked up {up}, not {want}"
+            );
+            let c = app.world().get::<bevy::window::CursorOptions>(win).unwrap();
+            assert!(c.visible && c.grab_mode == bevy::window::CursorGrabMode::None);
         }
     }
 
@@ -1999,9 +2059,13 @@ mod tests {
         assert!(out.contains("° N") && out.contains("° E"), "{out}");
     }
 
+    /// `ms` of frames, 10 ms each: on a busy machine, where one frame can
+    /// take longer than all of them should, still every frame.
     fn run_for(app: &mut App, ms: u64) {
         let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_millis(ms) {
+        let mut frames = 0;
+        while frames < ms / 10 || start.elapsed() < std::time::Duration::from_millis(ms) {
+            frames += 1;
             app.update();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -2607,11 +2671,7 @@ mod tests {
             "{:?}",
             f.panel
         );
-        let json = crate::god::flight_json(
-            app.world().resource::<ocw_ui::god::GodStatus>(),
-            app.world().resource::<ocw_ui::god::FlightPointer>(),
-            rv,
-        );
+        let json = crate::god::flight_json(app.world().resource::<ocw_ui::god::GodStatus>(), rv);
         let j: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(j["flying"], true);
         assert!(j["pos"][1].as_f64().is_some());

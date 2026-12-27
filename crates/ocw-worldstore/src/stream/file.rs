@@ -818,8 +818,19 @@ pub fn open_package(
     opts: &LoadOptions,
     params: OpenParams,
 ) -> Result<OpenedPackage, LoadError> {
+    open_package_with(spec, opts, params, &mut |_| {})
+}
+
+/// [`open_package`]; `on_block`: how far a grid's graph blocks are (the
+/// loading strip, spec 3.2.8; a package has none).
+pub fn open_package_with(
+    spec: &str,
+    opts: &LoadOptions,
+    params: OpenParams,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<OpenedPackage, LoadError> {
     if let Some(g) = grid_spec(spec) {
-        return open_grid(&g, opts, params);
+        return open_grid_with(&g, opts, params, on_block);
     }
     let Verified {
         path,
@@ -977,7 +988,7 @@ pub(crate) fn grid_base(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, super::grid::GridOpened), LoadError> {
-    grid_base_with_part(g, opts, false).map(|(w, o, _)| (w, o))
+    grid_base_with_part(g, opts, false, &mut |_| {}).map(|(w, o, _)| (w, o))
 }
 
 /// [`grid_base`], also giving back the zone's graph part for `OCWBLK03`
@@ -986,6 +997,7 @@ pub(crate) fn grid_base_with_part(
     g: &GridSpec,
     opts: &LoadOptions,
     keep_part: bool,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<
     (
         LoadedWorld,
@@ -1000,7 +1012,7 @@ pub(crate) fn grid_base_with_part(
         &local_index_params(opts),
         None::<&MemoryStore>,
         None,
-        &mut |_| {},
+        on_block,
         keep_part,
     ))
     .map_err(|e| LoadError::Package(g.index.clone(), e))?;
@@ -1184,8 +1196,18 @@ pub fn open_grid(
     opts: &LoadOptions,
     params: OpenParams,
 ) -> Result<OpenedPackage, LoadError> {
+    open_grid_with(g, opts, params, &mut |_| {})
+}
+
+/// [`open_grid`] with its blocks' progress.
+fn open_grid_with(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<OpenedPackage, LoadError> {
     let started = std::time::Instant::now();
-    let (world, opened) = grid_base(g, opts)?;
+    let (world, opened, _) = grid_base_with_part(g, opts, false, on_block)?;
     serve_local_grid(g, opts, params, world, opened, started, false)
 }
 

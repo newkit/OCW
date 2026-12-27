@@ -36,6 +36,17 @@ pub fn reduced_motion(world: &World) -> bool {
         .is_some_and(|a| a.reduced_motion)
 }
 
+/// [`reduced_motion`] before the settings' console lines have run (the
+/// start room opens in the app's first frame, spec 3.2.8): on by the option
+/// or by the setting itself.
+pub fn wants_reduced_motion(world: &World) -> bool {
+    reduced_motion(world)
+        || world
+            .get_resource::<crate::settings::UserSettings>()
+            .and_then(|s| s.settings.get("display.reduced_motion").ok())
+            .is_some_and(|v| v.to_string() == "on")
+}
+
 fn switch(m: &clap::ArgMatches, now: bool) -> Result<bool, String> {
     match m.get_one::<String>("value").map(String::as_str) {
         None | Some("toggle") => Ok(!now),

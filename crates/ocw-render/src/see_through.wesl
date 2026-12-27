@@ -23,6 +23,9 @@ import ocw_render::crown;
 import ocw_render::wet;
 import ocw_render::maps;
 
+// The ground detail's reflectance when wet (`sheen::GROUND_DETAIL`).
+const WET_BITS_REFLECTANCE: f32 = 0.25;
+
 struct SeeThroughFade {
     // x: near fade radius, y/z: sight radius at the eye/at the focus,
     // w: ramp width.
@@ -310,6 +313,7 @@ fn fragment(
         let c = pbr_input.material.base_color;
         pbr_input.material.base_color = vec4<f32>(c.rgb * (1.0 - see_through.sway.z * wet), c.a);
         pbr_input.material.perceptual_roughness = 1.0 + (see_through.sway.w - 1.0) * wet;
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(WET_BITS_REFLECTANCE), wet);
     }
     // Snow on the crowns' upper sides (spec §14 Phase 9, S4): the
     // weather's or the season's (S8), whichever covers more.

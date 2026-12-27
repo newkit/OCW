@@ -260,6 +260,9 @@ pub struct WorkshopView {
     /// page: its *Back to my account* is the only Back, the user,
     /// 2026-12-01).
     pub own_back: bool,
+    /// The ‹ Back button shows for the mouse too (the start room, spec
+    /// 3.2.8: nothing else there leads to its list).
+    pub back_by_mouse: bool,
     /// The dressing room's "‹ Workshop" at the left edge (spec 4C *Back
     /// to the workshop*; the user's iPhone, 2026-12-02: "add a clickable
     /// arrow on the left side that says < workshop"): `Some(focused)`
@@ -307,6 +310,9 @@ pub struct WorkshopView {
     /// The room's decoration (spec 14 Phase 4, 4P): what it is made of;
     /// `None`: the bare room.
     pub decor: Option<crate::workshop_decor::DecorView>,
+    /// The start room (spec 3.2.8): the wall opposite the bikes has its own
+    /// lights, for the things the rider reads there.
+    pub wall_lights: bool,
 }
 
 /// The dressing room's tabs (the character editor, the body's regions,
@@ -342,6 +348,7 @@ impl Default for WorkshopView {
             ride_window: true,
             touch: false,
             own_back: true,
+            back_by_mouse: false,
             to_workshop: None,
             to_dressing: None,
             go_ride: None,
@@ -356,6 +363,7 @@ impl Default for WorkshopView {
             arrival: None,
             moving: false,
             decor: None,
+            wall_lights: false,
         }
     }
 }
@@ -689,6 +697,7 @@ impl Plugin for WorkshopPlugin {
                     cycle_lens,
                     sync_helmet_hook,
                     draw_ui,
+                    quiet_bars,
                 )
                     .chain()
                     .in_set(WorkshopDrawSet),
@@ -700,6 +709,51 @@ impl Plugin for WorkshopPlugin {
                     .after(bevy::ui::UiSystems::Layout)
                     .after(bevy::transform::TransformSystems::Propagate),
             );
+    }
+}
+
+/// What tells the room's keys: the hint bar and the ring.
+type KeyHints = (Or<(With<HintBar>, With<Markers>)>, Without<FocusLabel>);
+
+/// Neither of them, nor the ring's name.
+type NoKeyHints = (Without<HintBar>, Without<Markers>, Without<FocusLabel>);
+
+/// While the loading strip lies over the start room (spec 3.2.8) it has the
+/// keys: the hint bar under it, the ring round what the keys chose and its
+/// name are not shown. A bar without words is not shown either.
+fn quiet_bars(
+    menu: Option<Res<crate::menu::MenuView>>,
+    view: Option<Res<WorkshopView>>,
+    mut hint: Query<(&mut Node, Has<HintBar>), KeyHints>,
+    mut label: Query<&mut Node, With<FocusLabel>>,
+    mut status: Query<&mut Node, (With<StatusBar>, NoKeyHints)>,
+) {
+    let strip = menu.is_some_and(|m| m.open && m.strip.is_some());
+    let shown = |on: bool| if on { Display::Flex } else { Display::None };
+    let (hints, says) = view.map_or((true, true), |v| {
+        (
+            !v.hint.is_empty(),
+            !(v.status.is_empty() && v.hearts.is_empty()),
+        )
+    });
+    for (mut n, bar) in &mut hint {
+        let display = shown(!strip && (hints || !bar));
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    for mut n in &mut status {
+        let display = shown(says);
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    if strip {
+        for mut n in &mut label {
+            if n.display != Display::None {
+                n.display = Display::None;
+            }
+        }
     }
 }
 
@@ -761,6 +815,12 @@ struct StatusText;
 struct HeartsText;
 #[derive(Component)]
 struct HintText;
+/// The bar [`HintText`] stands in.
+#[derive(Component)]
+struct HintBar;
+/// The bar [`StatusText`] and [`HeartsText`] stand in.
+#[derive(Component)]
+struct StatusBar;
 #[derive(Component)]
 struct CaptionText;
 #[derive(Component)]
@@ -1183,6 +1243,27 @@ fn open_close(
             layer(),
         ));
     }
+    // The start room's wall opposite the bikes: a light over each of its
+    // three places.
+    if view.wall_lights {
+        for (at, to) in layout.wall_lights() {
+            commands.spawn((
+                WallLight,
+                SpotLight {
+                    intensity: WALL_SPOT,
+                    range: 8.0,
+                    outer_angle: 0.6,
+                    inner_angle: 0.35,
+                    shadow_maps_enabled: false,
+                    color: Color::srgb(1.0, 0.96, 0.9),
+                    ..default()
+                },
+                Transform::from_translation(at).looking_at(to, Vec3::Y),
+                ChildOf(root),
+                layer(),
+            ));
+        }
+    }
     if let Some((mesh, mat)) = scene.mirror_quad.take() {
         commands.spawn((
             Mesh3d(mesh),
@@ -1206,6 +1287,12 @@ const STAND_SPOT: f32 = 900_000.0;
 /// One spot per displayed bike (at most this many, from the left).
 const HOOK_SPOTS: usize = 12;
 const HOOK_SPOT: f32 = 480_000.0;
+/// One spot per place on the start room's wall.
+const WALL_SPOT: f32 = 75_000.0;
+
+/// A light over a place on the start room's wall (tests).
+#[derive(Component)]
+pub struct WallLight;
 
 fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
     let font = |vh: f32| TextFont {
@@ -1279,6 +1366,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.7)),
+                StatusBar,
             ))
             .with_children(|s| {
                 s.spawn((
@@ -1381,6 +1469,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.7)),
+                HintBar,
                 children![(
                     Text::new(""),
                     font(3.0),
@@ -1900,7 +1989,7 @@ fn draw_ui(
         };
     }
     if let Ok(mut n) = nodes.p3().single_mut() {
-        n.display = if view.touch && view.own_back {
+        n.display = if (view.touch || view.back_by_mouse) && view.own_back {
             Display::Flex
         } else {
             Display::None
@@ -4588,6 +4677,52 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The loading strip has the keys (spec 3.2.8): what the room says about
+    /// them, and the focused marker's name, are not shown under it.
+    #[test]
+    fn the_rooms_hints_go_under_the_loading_strip() {
+        let mut app = App::new();
+        app.init_resource::<crate::menu::MenuView>()
+            .add_systems(Update, quiet_bars);
+        let bar = app.world_mut().spawn((Node::default(), HintBar)).id();
+        let ring = app.world_mut().spawn((Node::default(), Markers)).id();
+        let name = app.world_mut().spawn((Node::default(), FocusLabel)).id();
+        let mut shown = |strip: bool| {
+            *app.world_mut().resource_mut::<crate::menu::MenuView>() = crate::menu::MenuView {
+                open: strip,
+                strip: strip.then(Default::default),
+                ..default()
+            };
+            app.update();
+            [bar, ring, name].map(|e| app.world().get::<Node>(e).unwrap().display)
+        };
+        assert_eq!(shown(false), [Display::Flex; 3]);
+        assert_eq!(shown(true), [Display::None; 3]);
+        // (The name comes back as the room draws it.)
+        assert_eq!(shown(false), [Display::Flex, Display::Flex, Display::None]);
+    }
+
+    /// The start room at its list has no hint, and a rider without an
+    /// account no hearts: no empty bar is drawn for them.
+    #[test]
+    fn a_bar_without_words_is_not_shown() {
+        let mut app = App::new();
+        app.insert_resource(WorkshopView::default())
+            .add_systems(Update, quiet_bars);
+        let bar = app.world_mut().spawn((Node::default(), HintBar)).id();
+        let ring = app.world_mut().spawn((Node::default(), Markers)).id();
+        let top = app.world_mut().spawn((Node::default(), StatusBar)).id();
+        let mut shown = |hint: &str, hearts: &str| {
+            let mut v = app.world_mut().resource_mut::<WorkshopView>();
+            (v.hint, v.status, v.hearts) = (hint.into(), String::new(), hearts.into());
+            app.update();
+            [bar, ring, top].map(|e| app.world().get::<Node>(e).unwrap().display)
+        };
+        use Display::{Flex, None};
+        assert_eq!(shown("", ""), [None, Flex, None]);
+        assert_eq!(shown("Enter: go", "12"), [Flex, Flex, Flex]);
+    }
 
     /// The phone's memory budget (spec 4C; the user's iPhone, 2026-12-02:
     /// "the dressing room still crashes on ios"): on WebGL 2 the mirror's

@@ -156,6 +156,20 @@ pub fn road_ahead(view: &RideView, ahead_m: f64) -> Vec<[f64; 2]> {
 /// farther from it (m), so riding along a tile's edge does not rebuild it.
 pub const REACH_DROP_MARGIN_M: f64 = 150.0;
 
+/// The margin of a `reach` this short is the reach itself: the memory
+/// guard's last step (the browser app's `memory::GuardStep::Core`) is there
+/// to give the neighbour tiles' memory back.
+pub const TIGHT_REACH_M: f64 = 50.0;
+
+/// How much farther than `reach` a meshed tile stays (m).
+pub fn drop_margin(reach: f64) -> f64 {
+    if reach <= TIGHT_REACH_M {
+        reach
+    } else {
+        REACH_DROP_MARGIN_M
+    }
+}
+
 /// The distance (m, in the package's metres) from `p` (home metres) to
 /// the ground of tile `id` (0 on it).
 pub fn tile_distance(set: &WorldSet, id: TileId, p: [f64; 2]) -> f64 {
@@ -2040,25 +2054,20 @@ pub(crate) struct PackageMaterials {
     pub(crate) water: Handle<crate::water::WaterMaterial>,
 }
 
-fn setup_materials(
+pub(crate) fn setup_materials(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<SeeThroughMaterial>>,
     mut water: ResMut<Assets<crate::water::WaterMaterial>>,
     mut paths: ResMut<crate::tree_path::TreeMaterials>,
 ) {
-    let vertex_coloured = StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        ..default()
-    };
     let trees = tree_materials.add(crate::see_through::with_crown_alpha(
-        crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
+        crate::see_through::swaying(see_through(crate::sheen::LEAVES.material()), None),
     ));
     paths.prepare(&mut tree_materials, &trees);
     commands.insert_resource(PackageMaterials {
         trees,
-        vertex_coloured: materials.add(vertex_coloured),
+        vertex_coloured: materials.add(crate::sheen::STONE_AND_WOOD.material()),
         water: water.add(crate::water::water_material()),
     });
 }
@@ -2605,7 +2614,7 @@ fn stream_tiles(
     let reach = reach.and_then(|r| r.0).filter(|_| riding);
     // The road ahead, a margin farther for the tiles already meshed.
     let ahead = reach.map_or_else(Vec::new, |r| {
-        road_ahead(&view, r * REACH_AHEAD + REACH_DROP_MARGIN_M)
+        road_ahead(&view, r * REACH_AHEAD + drop_margin(r))
     });
     let ahead_n = reach.map_or(0, |r| {
         ((r * REACH_AHEAD / REACH_AHEAD_STEP_M).ceil() as usize + 1).min(ahead.len())
@@ -2869,9 +2878,10 @@ fn stream_tiles(
         );
     }
     if let Some(r) = reach {
-        let beyond: Vec<TileId> = beyond_reach(set, streamer.loaded.keys(), p, &ahead, r)
-            .filter(|id| !far.contains(id))
-            .collect();
+        let beyond: Vec<TileId> =
+            beyond_reach(set, streamer.loaded.keys(), p, &ahead, r + drop_margin(r))
+                .filter(|id| !far.contains(id))
+                .collect();
         far.extend(beyond);
     }
     for id in far {
@@ -2892,20 +2902,20 @@ fn stream_tiles(
     }
 }
 
-/// The `loaded` tiles beyond `reach` + [`REACH_DROP_MARGIN_M`] of `p`
-/// and off the road `ahead` (sampled that margin farther; the rider's own
+/// The `loaded` tiles beyond `keep` (the reach and its [`drop_margin`])
+/// of `p` and off the road `ahead` (sampled that margin farther; the rider's own
 /// tile is at 0: never; [`NearTileReach`]).
 pub fn beyond_reach<'a>(
     set: &'a WorldSet,
     loaded: impl IntoIterator<Item = &'a TileId> + 'a,
     p: [f64; 2],
     ahead: &'a [[f64; 2]],
-    reach: f64,
+    keep: f64,
 ) -> impl Iterator<Item = TileId> + 'a {
     loaded
         .into_iter()
         .copied()
-        .filter(move |&id| !in_reach(set, id, p, ahead, reach + REACH_DROP_MARGIN_M))
+        .filter(move |&id| !in_reach(set, id, p, ahead, keep))
 }
 
 /// Tile builds running or waiting for their upload at a time, beyond the
@@ -3193,12 +3203,7 @@ fn upload_tile(
     // with the tile's entities), with the tunnel tubes cut out
     // (`tunnel_cut`).
     let mut terrain_mat = terrain_material(
-        StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: t.colour_map.take().map(|map| images.add(map.image())),
-            perceptual_roughness: 1.0,
-            ..default()
-        },
+        crate::ground::terrain_base(t.colour_map.take().map(|map| images.add(map.image()))),
         cut,
     );
     // The ground materials, blended by the tile's splat weights (spec §4.6).
@@ -3790,16 +3795,18 @@ mod tests {
         // never.
         let loaded = [id(0, 0), id(-1, 0), id(1, 0), id(0, 1)];
         assert!(
-            beyond_reach(&set, &loaded, at, &ahead, 30.0)
+            beyond_reach(&set, &loaded, at, &ahead, 30.0 + REACH_DROP_MARGIN_M)
                 .next()
                 .is_none()
         );
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &ahead, -REACH_DROP_MARGIN_M + 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &ahead, 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0)]);
-        let gone: Vec<TileId> =
-            beyond_reach(&set, &loaded, at, &[], -REACH_DROP_MARGIN_M + 10.0).collect();
+        let gone: Vec<TileId> = beyond_reach(&set, &loaded, at, &[], 10.0).collect();
         assert_eq!(gone, vec![id(-1, 0), id(1, 0), id(0, 1)]);
+        // The memory guard's last reach keeps a neighbour twice as far, not
+        // 150 m farther.
+        assert_eq!(drop_margin(200.0), REACH_DROP_MARGIN_M);
+        assert_eq!(drop_margin(40.0), 40.0);
     }
 
     #[test]
@@ -4480,25 +4487,56 @@ mod tests {
             let s = app.world().resource::<TileStreamer>();
             s.loaded.keys().map(|(_, k)| k.x).collect()
         };
+        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
+        // Here the tiles are built on the pool's threads beside the frames,
+        // not between them as on the browser's one: a thread held up at the
+        // end of the rider's tile let the next one be done before it (this
+        // test failed in 14 of 200 runs). So the builds go on only between
+        // the frames here too: this first place in the row holds them back
+        // in the first frame.
+        let turns = app.world().resource::<TileStreamer>().turns.clone();
+        let hold = turns.work();
         app.update();
         assert!(loaded(&app).is_empty(), "built within the first frame");
-        let ground_missing = |app: &App| app.world().resource::<GroundMissing>().0;
         assert!(ground_missing(&app));
-        let mut before = 0;
-        for _ in 0..2000 {
+        assert_eq!(turns.waiting(), 4, "the three builds wait for a slice");
+        let built = |app: &App| -> Vec<i32> {
+            let s = app.world().resource::<TileStreamer>();
+            let done = s.building.iter().filter(|(_, t)| t.is_finished());
+            done.map(|((_, k), _)| k.x).collect()
+        };
+        let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let start = std::time::Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(120), "{what}");
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        };
+        // Short slices until the first tile in the row is done: the
+        // rider's own.
+        turns.grant(Duration::ZERO);
+        drop(hold);
+        wait("a tile built", &mut || {
+            if turns.waiting() == 3 {
+                turns.grant(Duration::from_micros(20));
+            }
+            turns.waiting() < 3
+        });
+        wait("the rider's own tile is built first", &mut || {
+            built(&app).contains(&1)
+        });
+        // All three are there before the next frame: one comes a frame, the
+        // rider's own first.
+        turns.grant(Duration::from_secs(600));
+        wait("all tiles built", &mut || built(&app).len() == 3);
+        for n in 1..=3 {
             app.update();
             let now = loaded(&app);
-            assert!(now.len() <= before + 1, "{before} tiles, then {now:?}");
-            if now.len() == 1 {
-                assert_eq!(now, [1], "the rider's own tile first");
-            }
-            before = now.len();
-            if before == 3 && !ground_missing(&app) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(now.len(), n, "one tile a frame: {now:?}");
+            assert!(now.contains(&1), "the rider's own tile first: {now:?}");
+            assert!(ground_missing(&app), "until all are there");
         }
-        assert_eq!(before, 3);
+        app.update();
         assert!(!ground_missing(&app));
     }
 

@@ -148,13 +148,18 @@ pub const ENV_DIR: &str = "OCW_STEERING_LOG_DIR";
 /// `$OCW_DATA_DIR/logs`, else `<data dir>/ocw/logs`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_dir() -> Option<PathBuf> {
+    log_dirs().into_iter().next()
+}
+
+/// The folders to try for a log file, in order ([`default_dir`], then the
+/// app's own one); the desktop's app log lies beside the steering logs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn log_dirs() -> Vec<PathBuf> {
     folders(
         std::env::var_os(ENV_DIR),
         std::env::var_os(ocw_worldstore::home::ENV_DATA),
         dirs::data_dir(),
     )
-    .into_iter()
-    .next()
 }
 
 /// The folders to try, in order: the override (when set and not empty),
@@ -281,11 +286,7 @@ fn sync(world: &mut World) {
 fn open_sink(world: &World, header: String) -> Result<Sink, String> {
     let dirs = match world.resource::<SteeringLog>().dir.clone() {
         Some(d) => vec![d],
-        None => folders(
-            std::env::var_os(ENV_DIR),
-            std::env::var_os(ocw_worldstore::home::ENV_DATA),
-            dirs::data_dir(),
-        ),
+        None => log_dirs(),
     };
     let f = open_in(&dirs, &header)?;
     info!("steering log: writing {}", f.path().display());

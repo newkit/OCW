@@ -94,6 +94,13 @@ pub struct RoadLook {
     /// crack pattern, y damage drawn up to (m), z the `road.damage` override
     /// ([`RoadDamageOverride::code`]).
     pub detail: Vec4,
+    /// How much each layer shines, then lying snow, paint and bitumen
+    /// ([`crate::sheen::road`]): x, y dry reflectance and least roughness,
+    /// z, w the wet ones.
+    pub sheen: [Vec4; crate::sheen::ROAD_SHEENS],
+    /// The colour's factor of each layer when wet
+    /// ([`crate::sheen::road_wet_colour`], packed by four).
+    pub wet_colour: [Vec4; 3],
 }
 
 /// The damage tables of `road.wesl` for the quality preset's share of the
@@ -297,6 +304,8 @@ impl RoadLook {
             cracks: damage_tables(1.0).cracks,
             holes: damage_tables(1.0).holes,
             detail: damage_detail(&crate::quality::QualityPreset::default()),
+            sheen: crate::sheen::road(),
+            wet_colour: crate::sheen::road_wet_colour(),
         }
     }
 }
@@ -390,11 +399,8 @@ impl RoadMaterials {
         style: &MarkingStyle,
     ) -> Self {
         let ext: WithGlobals<_> = RoadExtension::new(lib, style).into();
-        let base = StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 1.0,
-            ..default()
-        };
+        // The shader takes the layers' sheen from the look.
+        let base = crate::sheen::of("asphalt").material();
         Self {
             strips: assets.add(RoadMaterial {
                 base: base.clone(),
@@ -403,8 +409,7 @@ impl RoadMaterials {
             overlays: assets.add(RoadMaterial {
                 base: StandardMaterial {
                     alpha_mode: AlphaMode::Blend,
-                    perceptual_roughness: 0.55,
-                    ..base
+                    ..crate::sheen::PAINT.material()
                 },
                 extension: ext,
             }),

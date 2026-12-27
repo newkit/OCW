@@ -62,6 +62,10 @@ pub struct SettleGate {
     /// Render pipelines wait to be compiled (set by the app each frame):
     /// the max wait grows to [`MAX_COMPILE_WAIT_S`].
     pub compiling: bool,
+    /// Parts of the scene are not drawn yet (their pipelines are compiled
+    /// off the frame's thread, so the frames are steady meanwhile): such a
+    /// frame does not count as steady.
+    pub undrawn: bool,
 }
 
 /// Why the cover went.
@@ -114,7 +118,9 @@ impl SettleGate {
         self.ready_s = Some(waited);
         // The frame the scene became ready does not count (it may hold
         // the scene's whole spawn).
-        if waited > 0.0 {
+        if self.undrawn {
+            self.window.clear();
+        } else if waited > 0.0 {
             self.window.push(dt_s);
             if self.window.len() > SETTLE_FRAMES {
                 self.window.remove(0);
@@ -295,6 +301,22 @@ impl Plugin for StartCoverPlugin {
                 .in_set(StartCoverSet)
                 .after(ocw_render::workshop::WorkshopDrawSet),
         );
+        app.add_systems(Update, hold_key_help.after(StartCoverSet));
+    }
+}
+
+/// The short key line's seconds begin when the ride comes in sight, not
+/// under the cover or behind the workshop (spec 3.2 *The key help*): on a
+/// slow start it was gone before anybody could read it.
+fn hold_key_help(
+    cover: Option<Res<StartCover>>,
+    view: Option<Res<ocw_render::workshop::WorkshopView>>,
+    help: Option<ResMut<ocw_render::hud::KeyHelp>>,
+) {
+    let Some(mut help) = help else { return };
+    let held = cover.is_some_and(|c| c.covered()) || view.is_some_and(|v| v.open);
+    if help.held != held {
+        help.held = held;
     }
 }
 
@@ -329,6 +351,12 @@ fn step_cover(
     // WebGL 2 compiles on the page's thread: the frames stall until the
     // pipelines are done (WebGPU compiles off it).
     cover.gate.compiling = gpu.is_some_and(|g| g.api == ocw_client::quality::GpuApi::WebGl2)
+        && ocw_render::switches::pipelines_pending() > 0;
+    // The desktop's workshop: whole at the first sight of it, so that the
+    // start room's camera flight (3.2.8) does not go through a room whose
+    // walls and lights still come in.
+    cover.gate.undrawn = cfg!(not(target_arch = "wasm32"))
+        && cover.cover == CoverFor::Workshop
         && ocw_render::switches::pipelines_pending() > 0;
     // The pipeline warm-up (10G *Pipelines under the cover*): from the
     // first frame of a ride's cover; the cover waits for it.
@@ -406,6 +434,53 @@ fn step_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slow start through the app's systems: the short key line waits
+    /// under the cover (its 8 s were over before anybody saw the ride) and
+    /// behind the workshop, and its seconds run once the ride is in sight.
+    #[test]
+    fn the_short_key_line_waits_for_the_ride_in_sight() {
+        use ocw_render::hud::{HelpLine, KeyHelp};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StartCoverPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .init_resource::<KeyHelp>()
+            .init_resource::<ocw_render::workshop::WorkshopView>()
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            .add_systems(Last, |time: Res<Time>, mut help: ResMut<KeyHelp>| {
+                let t = time.elapsed_secs_f64();
+                help.update(t, true, t);
+            });
+        let run = |app: &mut App, frames: u32| {
+            for _ in 0..frames {
+                app.update();
+            }
+            app.world().resource::<KeyHelp>().shown
+        };
+        assert_eq!(run(&mut app, 300), HelpLine::Short, "30 s under the cover");
+        assert!(app.world().resource::<StartCover>().covered());
+        // The world is there, the frames settle: the ride shows.
+        app.world_mut().resource_mut::<RideReady>().0 = true;
+        while app.world().resource::<StartCover>().covered() {
+            app.update();
+        }
+        // The workshop opens over the ride: the seconds wait again.
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = true;
+        assert_eq!(run(&mut app, 300), HelpLine::Short, "30 s in the workshop");
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = false;
+        run(&mut app, 1);
+        while app.world().resource::<StartCover>().covered() {
+            app.update();
+        }
+        assert_eq!(run(&mut app, 70), HelpLine::Short, "7 s in sight");
+        assert_eq!(run(&mut app, 20), HelpLine::None, "gone after 8 s");
+    }
 
     /// Steady frames open the gate after [`SETTLE_FRAMES`], stutter holds
     /// it, and [`MAX_WAIT_S`] opens it anyway.
@@ -499,6 +574,30 @@ mod tests {
             (MAX_COMPILE_WAIT_S - 1.0..MAX_COMPILE_WAIT_S + 1.0).contains(&t),
             "{t}"
         );
+    }
+
+    /// The start room (spec 3.2.8): with no shaders kept from an earlier
+    /// start its frames were steady while its pipelines were still being
+    /// compiled beside them, and the camera flew through an empty picture.
+    #[test]
+    fn steady_frames_of_a_room_not_drawn_yet_do_not_count() {
+        let mut g = SettleGate {
+            undrawn: true,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            assert_eq!(g.frame(1.0 / 60.0, true), None);
+        }
+        g.undrawn = false;
+        let n = (1..100).find(|_| g.frame(1.0 / 60.0, true).is_some());
+        assert_eq!(n, Some(SETTLE_FRAMES), "all of them with the room drawn");
+        // Pipelines that never come: the wait ends all the same.
+        let mut g = SettleGate {
+            undrawn: true,
+            ..Default::default()
+        };
+        let n = (1..10_000).find(|_| g.frame(0.1, true).is_some()).unwrap();
+        assert!((80..83).contains(&n), "{n}");
     }
 
     /// The user's Firefox log of 2026-12-14 (WebGL 2): about 30

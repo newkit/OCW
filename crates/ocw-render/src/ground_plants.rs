@@ -319,7 +319,8 @@ pub struct GroundPlantFade {
     #[uniform(100)]
     pub level: Vec4,
     /// x [`crate::ground_detail::WET_DARKEN`], y
-    /// [`crate::ground_detail::WET_ROUGHNESS`].
+    /// [`crate::ground_detail::WET_ROUGHNESS`], z the reflectance then
+    /// ([`crate::sheen::GROUND_DETAIL`]).
     #[uniform(100)]
     pub wet: Vec4,
     /// The mountains' shadow (`terrain_shadow`).
@@ -338,7 +339,7 @@ impl GroundPlantFade {
             wet: Vec4::new(
                 crate::ground_detail::WET_DARKEN,
                 crate::ground_detail::WET_ROUGHNESS,
-                0.0,
+                crate::sheen::GROUND_DETAIL.wet_reflectance,
                 0.0,
             ),
             terrain_shadow_map: None,
@@ -381,11 +382,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<GroundPlantMateria
     if GroundPlant::ALL.iter().any(|p| p.models().is_empty()) {
         return;
     }
-    let base = StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        ..default()
-    };
+    let base = crate::sheen::GROUND_DETAIL.material();
     let simple = materials.add(ExtendedMaterial {
         base: base.clone(),
         extension: GroundPlantFade::new(false).into(),

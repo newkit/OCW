@@ -94,7 +94,21 @@ struct RoadLook {
     // alligator crack pattern is drawn; y damage drawn up to (m); z the
     // road.damage override (0 auto, 1 … 7 a grade, 8 none).
     detail: vec4<f32>,
+    // How much each layer shines, then lying snow, paint and bitumen
+    // (`sheen.rs`, spec 4.6.3 item 7): x, y dry reflectance and least
+    // roughness, z, w the wet ones.
+    sheen: array<vec4<f32>, 10>,
+    // The colour's factor of each layer when wet (by four, like the sizes).
+    wet_colour: array<vec4<f32>, 3>,
 }
+
+const SHEEN_SNOW: u32 = 7u;
+const SHEEN_PAINT: u32 = 8u;
+const SHEEN_BITUMEN: u32 = 9u;
+// Standing water: a mirror (Bevy's default dielectric).
+const WATER_REFLECTANCE: f32 = 0.5;
+// Crossing paint keeps this much of its colour when wet (`wet::PAINT_DARKEN`).
+const WET_PAINT: f32 = 0.72;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> look: RoadLook;
@@ -821,7 +835,6 @@ fn fragment(
     let v = in.uv.y;
 
     var albedo = pbr_input.material.base_color.rgb;
-    var rough = pbr_input.material.perceptual_roughness;
     var N = pbr_input.N;
     let geo_n = normalize(in.world_normal);
 
@@ -830,6 +843,9 @@ fn fragment(
     if kind == 4u && abs(u) - half < look.crossing_colour.w {
         lay = 6u;
     }
+    let sheen = look.sheen[lay];
+    var refl = sheen.x;
+    var rough = sheen.y;
     // T towards +u (across), B towards +v (along the road).
     let strip = maps::along(geo_n, dp1, dp2, duv1, duv2);
     let T = strip[0];
@@ -842,7 +858,9 @@ fn fragment(
         let nw = normalize(geo_n + look.mode.w * (strip * nt));
         let t = smoothstep(look.mode.y, look.mode.z, dist);
         albedo = mix(a.rgb * look.tints[lay].rgb, albedo, t);
-        rough = mix(clamp(a.a, 0.3, 1.0), rough, t);
+        // The photographed roughness only where it is rougher than the
+        // material is outdoors.
+        rough = mix(max(a.a, sheen.y), rough, t);
         N = normalize(mix(nw, N, t));
     }
 
@@ -966,7 +984,8 @@ fn fragment(
         albedo = mix(albedo, look.line_colour.rgb, m.x);
         albedo = mix(albedo, look.cycle_colour.rgb, m.y);
         let cov = max(m.x, m.y);
-        rough = mix(rough, 0.55, cov);
+        rough = mix(rough, look.sheen[SHEEN_PAINT].y, cov);
+        refl = mix(refl, look.sheen[SHEEN_PAINT].x, cov);
         N = normalize(mix(N, geo_n, cov));
     }
     // Cracks (dark, a little rough) and sealing lines (bitumen: dark and
@@ -975,7 +994,8 @@ fn fragment(
     rough = rough + 0.1 * crack;
     let bitumen = vec3<f32>(0.035, 0.034, 0.033);
     albedo = mix(albedo, min(albedo * 0.6, bitumen + 0.4 * albedo), seal * 0.85);
-    rough = mix(rough, 0.32, seal);
+    rough = mix(rough, look.sheen[SHEEN_BITUMEN].y, seal);
+    refl = mix(refl, look.sheen[SHEEN_BITUMEN].x, seal);
     // Potholes and edge breaks (asphalt, rarely on paving, hollows on
     // gravel and dirt; ocw_world::road_wear::surface_factors): a recess
     // drawn by parallax, normals and shading - the ridden surface is not
@@ -1013,7 +1033,7 @@ fn fragment(
             let seam = (smoothstep(0.9, 1.0, hole.fq) - smoothstep(1.0, 1.1, hole.fq)) * (1.0 - smoothstep(0.06, 0.15, fpx));
             let fresh = albedo * 0.52 * (0.92 + 0.16 * vnoise(vec2<f32>(u, v) * 23.0));
             albedo = mix(albedo, fresh, hole.fill) * (1.0 + 0.3 * seam);
-            rough = mix(rough, 0.62, hole.fill);
+            rough = mix(rough, 0.75, hole.fill);
             N = normalize(mix(N, geo_n, 0.7 * hole.fill));
         }
         if hole.cover > 0.0 || hole.rim > 0.0 {
@@ -1046,7 +1066,7 @@ fn fragment(
                     c = albedo * mix(0.6, 1.5, st.y);
                 }
                 albedo = mix(albedo, c, st.x);
-                rough = mix(rough, 0.75, st.x);
+                rough = mix(rough, 0.95, st.x);
                 let ns = normalize(geo_n + T * st.z + B * st.w);
                 N = normalize(mix(N, ns, st.x));
             }
@@ -1068,29 +1088,32 @@ fn fragment(
         }
         albedo = select(look.line_colour.rgb, look.crossing_colour.rgb, c.y > c.x);
         alpha = max(c.x, c.y) * 0.92;
-        rough = 0.55;
+        rough = look.sheen[SHEEN_PAINT].y;
+        refl = look.sheen[SHEEN_PAINT].x;
         N = geo_n;
     }
     // The weather (spec §14 Phase 9, S4; `ocw_weather::ground`): a wet
-    // road is darker and glossy; when the puddles fill, water stands in
-    // the hollows (the low spots of a noise relief, the worn wheel ruts,
-    // the edges) as dark mirrors. Snow lies on the verges only (roads are
+    // road is darker and glossy (gravel, dirt and verges less, `sheen.rs`);
+    // when the puddles fill, water stands in the hollows (the low spots of a
+    // noise relief, the worn wheel ruts, the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
-    let wetness = world.weather.x;
+    let wet = world.weather.x;
     // The water film on the surface (`wet::lit`).
-    var film = wetness;
+    var film = wet;
+    let soaked = mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet);
     if kind == 1u || kind == 5u {
         // The road's edge (its lip, the skirts) darkens like the road, or it
         // is a bright line beside it; crossing paint soaks less.
         // (A wall in the far mesh, `road_walls`: as its near one.)
-        let soak = mix(1.0, select(0.55, 0.72, kind == 5u), wetness);
-        albedo = albedo * select(soak, mix(1.0, 0.82, wetness), kind == 1u && lines > 0u);
+        let soak = select(soaked, mix(1.0, WET_PAINT, wet), kind == 5u);
+        albedo = albedo * select(soak, mix(1.0, 0.82, wet), kind == 1u && lines > 0u);
     }
-    if wetness > 0.0 && kind != 1u && kind != 5u {
-        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wetness);
-        rough = mix(rough, select(0.2, 0.42, kind == 2u), wetness);
+    if wet > 0.0 && kind != 1u && kind != 5u {
+        albedo = albedo * soaked;
+        rough = mix(rough, sheen.w, wet);
+        refl = mix(refl, sheen.z, wet);
         rough = max(rough, wet_rough * (1.0 - hole.cover));
-        N = normalize(mix(N, geo_n, wetness * 0.6));
+        N = normalize(mix(N, geo_n, wet * 0.6));
         let pud = world.weather.y;
         if pud > 0.0 && (kind == 0u || kind == 4u) {
             var hollow = vnoise(terrain_shadow::pattern_xz(wp.xz) / 3.1) * 0.65 + vnoise(terrain_shadow::pattern_xz(wp.xz) / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
@@ -1102,17 +1125,19 @@ fn fragment(
             let water = smoothstep(level, level + 0.04, hollow) * smoothstep(0.0, 0.2, pud);
             albedo = mix(albedo, albedo * 0.45, water);
             rough = mix(rough, 0.04, water);
+            refl = mix(refl, WATER_REFLECTANCE, water);
             N = normalize(mix(N, geo_n, water));
         }
         // Water stands in the potholes first: from a well wet road on, and
         // to the rim when the puddles fill.
         // Deep holes fill first; shallow ones hold only a film.
-        let fill = clamp(max(1.6 * pud, 1.4 * (wetness - 0.3)) * (0.3 + 12.0 * hole.depth), 0.0, 1.0);
+        let fill = clamp(max(1.6 * pud, 1.4 * (wet - 0.3)) * (0.3 + 12.0 * hole.depth), 0.0, 1.0);
         if hole.cover > 0.0 && fill > 0.0 {
             let water = hole.cover * (1.0 - smoothstep(0.55 + 0.4 * fill, 0.65 + 0.4 * fill, hole.q))
                 * smoothstep(0.0, 0.25, fill);
             albedo = mix(albedo, albedo * 0.4, water);
             rough = mix(rough, 0.03, water);
+            refl = mix(refl, WATER_REFLECTANCE, water);
             N = normalize(mix(N, geo_n, water));
         }
     }
@@ -1120,11 +1145,13 @@ fn fragment(
     if snow > 0.0 && kind == 2u {
         let s = snow * (0.55 + 0.45 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.8));
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), s);
-        rough = mix(rough, 0.6, s);
+        rough = mix(rough, look.sheen[SHEEN_SNOW].y, s);
+        refl = mix(refl, look.sheen[SHEEN_SNOW].x, s);
         film = film * (1.0 - s);
     }
     pbr_input.material.base_color = vec4<f32>(albedo, alpha);
     pbr_input.material.perceptual_roughness = clamp(rough, 0.089, 1.0);
+    pbr_input.material.reflectance = vec3<f32>(refl);
     pbr_input.N = N;
 
     var out: FragmentOutput;

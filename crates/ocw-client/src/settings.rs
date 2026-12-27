@@ -598,7 +598,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.quality",
         kind: Kind::Choice(crate::quality::QualitySetting::CHOICES),
         default: "auto",
-        description: "Graphics quality: shadows, MSAA, view distance, trees, houses, particles; auto = by GPU and device (High on the desktop and WebGPU, Low on WebGL 2 and phones; spec §14 Phase 10 B7)",
+        description: "Graphics quality: shadows, MSAA, view distance, trees, houses, particles; auto = by GPU and device (High on the desktop and WebGPU, Low on WebGL 2 and in the light version of phones and tablets; spec §14 Phase 10 B7)",
         scope: Scope::Live,
         apply: Apply::Command("quality {}"),
     },
@@ -1666,6 +1666,28 @@ pub const SETTINGS: &[SettingDef] = &[
         "DPadDown",
         PAD_CHOICES,
         "Gamepad button: Navigation map zoom (auto, 1 - 7)"
+    ),
+    keys_binding!(
+        "keys.rider_power_up",
+        "O",
+        "Key: In unicorn mode, more keyboard watts for the rider (there up / down are the unicorn's speed)"
+    ),
+    binding!(
+        "pad.rider_power_up",
+        "none",
+        PAD_CHOICES,
+        "Gamepad button: In unicorn mode, more keyboard watts for the rider"
+    ),
+    keys_binding!(
+        "keys.rider_power_down",
+        "K",
+        "Key: In unicorn mode, fewer keyboard watts for the rider, down to 0 W"
+    ),
+    binding!(
+        "pad.rider_power_down",
+        "none",
+        PAD_CHOICES,
+        "Gamepad button: In unicorn mode, fewer keyboard watts for the rider, down to 0 W"
     ),
 ];
 

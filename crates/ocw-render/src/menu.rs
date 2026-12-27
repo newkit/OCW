@@ -129,6 +129,37 @@ pub struct MenuView {
     /// without the veil: World → Regions, the globe on the window's left
     /// beside it (spec 4.7.4 R-2 / R-3).
     pub dock_right: bool,
+    /// A strip at the window's lower edge without the veil, so the room
+    /// behind it stays visible: a ride being loaded (spec 3.2.8).
+    pub strip: Option<MenuStrip>,
+    /// The start room's list (spec 3.2.8), one per item: a narrow panel at
+    /// the window's left edge without the veil, each row with its picture
+    /// and a small second line.
+    pub list: Option<Vec<ListRow>>,
+    /// Drawn over a ride's cover (the page of the ride that waits for its
+    /// trainer, spec 3.2.8).
+    pub over_cover: bool,
+}
+
+/// A row of the start room's list ([`MenuView::list`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListRow {
+    /// `None`: Previous, Next.
+    pub icon: Option<RowIcon>,
+    /// The small line under the label, or two of them (each at most
+    /// [`LIST_SECOND_CHARS`] long).
+    pub second: String,
+    /// Marked: what the rider needs first (*Connect your trainer*).
+    pub mark: bool,
+}
+
+pub use crate::room_icons::RowIcon;
+
+/// The loading strip ([`MenuView::strip`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MenuStrip {
+    /// The bar's filled part (0 – 1); `None`: how far is not known, no bar.
+    pub fraction: Option<f32>,
 }
 
 /// A month view (World → Time → Calendar): the buttons over the grid (items
@@ -543,6 +574,8 @@ impl Plugin for MenuPlugin {
                     quick_taps,
                     draw_menu,
                     fit_rows.after(draw_menu),
+                    draw_strip,
+                    style_menu,
                     draw_chart,
                     crate::echo_scope::draw,
                     measure_menu,
@@ -558,6 +591,32 @@ pub(crate) const TEXT_VH: f32 = 3.2;
 pub(crate) const HINT_VH: f32 = 3.0;
 /// The emphasised lines (a fingerprint: monospaced, larger than the text).
 const EMPHASIS_VH: f32 = 4.0;
+/// The loading strip's bar and the room under the strip.
+const STRIP_BAR_VH: f32 = 1.2;
+const STRIP_MARGIN_VH: f32 = 4.0;
+
+/// The start room's list: the panel, its text sizes, a row's paddings and
+/// its picture (vh).
+pub const ROOM_LIST_WIDTH_VH: f32 = 54.0;
+const LIST_TITLE_VH: f32 = 4.5;
+const LIST_LABEL_VH: f32 = 3.7;
+const LIST_SECOND_VH: f32 = 2.5;
+const LIST_HINT_VH: f32 = 2.6;
+const LIST_PANEL_PAD_VH: f32 = 2.0;
+const LIST_ROW_PAD_VH: (f32, f32) = (1.4, 0.35);
+const LIST_ICON_VH: f32 = 5.0;
+const LIST_ICON_GAP_VH: f32 = 1.6;
+/// Characters the second line of a row has room for.
+pub const LIST_SECOND_CHARS: usize = ((ROOM_LIST_WIDTH_VH
+    - 2.0 * (LIST_PANEL_PAD_VH + PANEL_BORDER_VH + LIST_ROW_PAD_VH.0 + ROW_BORDER_VH)
+    - LIST_ICON_VH
+    - LIST_ICON_GAP_VH)
+    / (ADVANCE_EM * LIST_SECOND_VH)) as usize;
+
+/// The height of a row of the start room's list (vh).
+const fn list_row_vh() -> f32 {
+    (LIST_LABEL_VH + LIST_SECOND_VH) * LINE_HEIGHT + 2.0 * (LIST_ROW_PAD_VH.1 + ROW_BORDER_VH)
+}
 
 /// The chart: bar area, the texts over and under the bars (vh).
 const CHART_BAR_VH: f32 = 9.0;
@@ -693,7 +752,9 @@ pub const SIDE_PANEL_WIDTH_VH: f32 = 72.0;
 /// The width of `view`'s panel (vh): a grid's is wider, the side panel
 /// narrower.
 fn view_panel_vh(view: &MenuView) -> f32 {
-    if view.side {
+    if view.list.is_some() {
+        ROOM_LIST_WIDTH_VH
+    } else if view.side {
         SIDE_PANEL_WIDTH_VH
     } else if view.grid.is_some() || view.calendar.is_some() || view.wide {
         GRID_PANEL_WIDTH_VH
@@ -847,6 +908,9 @@ pub fn page_height_rows_vh(
     paragraphs: usize,
     min_row_vh: f32,
 ) -> f32 {
+    if view.list.is_some() {
+        return list_height_vh(view, min_row_vh);
+    }
     let w = view_content_vh(view, aspect);
     // Empty status and text lines are hidden (no room, no gap).
     let lines = |s: &str, font: f32| {
@@ -888,9 +952,14 @@ pub fn page_height_rows_vh(
     } else {
         0.0
     };
+    let bar = match view.strip {
+        Some(MenuStrip { fraction: Some(_) }) => STRIP_BAR_VH + PANEL_GAP_VH,
+        _ => 0.0,
+    };
     2.0 * (PANEL_PAD_Y_VH + PANEL_BORDER_VH)
         + chart
         + scope
+        + bar
         + 4.0 * PANEL_GAP_VH
         + lines(&view.title, TITLE_VH)
         + lines(&view.status, TEXT_VH)
@@ -899,6 +968,34 @@ pub fn page_height_rows_vh(
         + lines(&view.emphasis.join("\n"), EMPHASIS_VH)
         + list
         + lines(&view.hint, HINT_VH)
+}
+
+/// The height of the start room's list (vh): its title, who rides, the
+/// rows, the hint – one line each.
+fn list_height_vh(view: &MenuView, min_row_vh: f32) -> f32 {
+    let line = |s: &str, font: f32| {
+        if s.is_empty() {
+            0.0
+        } else {
+            font * LINE_HEIGHT + PANEL_GAP_VH
+        }
+    };
+    let n = view.items.len();
+    2.0 * (PANEL_PAD_Y_VH + PANEL_BORDER_VH)
+        + line(&view.title, LIST_TITLE_VH)
+        + line(&view.status, LIST_HINT_VH)
+        + line(&view.hint, LIST_HINT_VH)
+        + 2.0 * LIST_MARGIN_VH
+        + n as f32 * list_row_vh().max(min_row_vh)
+        + view
+            .list
+            .iter()
+            .flatten()
+            .filter(|r| r.second.contains('\n'))
+            .count() as f32
+            * LIST_SECOND_VH
+            * LINE_HEIGHT
+        + LIST_GAP_VH * n.saturating_sub(1) as f32
 }
 
 /// How many of the page's text paragraphs fit (all of them, if the page
@@ -1073,6 +1170,7 @@ pub fn touch_room(view: &MenuView, aspect: f32, scale: f32, height_px: f32) -> O
         status: view.status.clone(),
         hint: view.hint.clone(),
         side: view.side,
+        list: view.list.as_ref().map(|_| Vec::new()),
         ..Default::default()
     };
     let n = (1..=MENU_MAX_ITEMS).rev().find(|&n| {
@@ -1138,6 +1236,11 @@ const MARKED: Color = Color::srgba(1.0, 1.0, 1.0, 0.55);
 /// A chart's bars (the best one is drawn in the focus colour).
 const CHART_BAR: Color = Color::srgb(0.45, 0.68, 0.95);
 
+/// The menu's layer, above the HUD and the junction overlay …
+const MENU_Z: i32 = 100;
+/// … and over a ride's cover (`ocw_ui::start_cover`: three below).
+const OVER_COVER_Z: i32 = i32::MAX - 7;
+
 #[derive(Component)]
 struct MenuRoot;
 /// The highlighted cursor letter of a text field typed into in place
@@ -1156,6 +1259,11 @@ struct MenuEmphasis;
 struct MenuList;
 #[derive(Component)]
 struct MenuHint;
+/// The loading strip's bar and its filled part.
+#[derive(Component)]
+struct MenuStripBar;
+#[derive(Component)]
+struct MenuStripFill;
 #[derive(Component)]
 struct MenuRow(usize);
 /// A grid cell's current-choice frame.
@@ -1193,9 +1301,12 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
-            // Above the HUD and the junction overlay.
-            GlobalZIndex(100),
+            GlobalZIndex(MENU_Z),
             MenuRoot,
+            crate::junction_clear::OpenedOverRide,
+            // Also over the workshop's scene: the start room's pages, and a
+            // menu opened there has the input (spec 3.2.8).
+            crate::workshop::KeepInWorkshop,
             // The veil over the ride stays see-through with high contrast.
             crate::access::AccessExempt,
         ))
@@ -1260,6 +1371,28 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     TextColor(DIM),
                     MenuText,
                 ));
+                panel
+                    .spawn((
+                        Node {
+                            display: Display::None,
+                            width: percent(100),
+                            height: vh(STRIP_BAR_VH),
+                            border_radius: BorderRadius::all(vh(0.5 * STRIP_BAR_VH)),
+                            ..default()
+                        },
+                        BackgroundColor(ROW),
+                        MenuStripBar,
+                    ))
+                    .with_child((
+                        Node {
+                            width: percent(0),
+                            height: percent(100),
+                            border_radius: BorderRadius::all(vh(0.5 * STRIP_BAR_VH)),
+                            ..default()
+                        },
+                        BackgroundColor(FOCUS),
+                        MenuStripFill,
+                    ));
                 panel.spawn((
                     Node {
                         display: Display::None,
@@ -1451,6 +1584,79 @@ fn spawn_rows(
         }
     });
 }
+
+/// The rows of the start room's list: picture, label, second line. A click
+/// or tap counts on the whole row.
+fn spawn_list(
+    commands: &mut Commands,
+    list: Entity,
+    view: &MenuView,
+    cache: &mut crate::room_icons::RowImages,
+    images: &mut Assets<Image>,
+) {
+    let rows = view.list.as_deref().unwrap_or_default();
+    commands.entity(list).despawn_children();
+    commands.entity(list).with_children(|l| {
+        for (i, label) in view.items.iter().enumerate() {
+            let row = rows.get(i).cloned().unwrap_or_default();
+            let colour = if row.mark { FOCUS } else { TEXT };
+            let mut node = l.spawn((
+                Node {
+                    padding: UiRect::axes(vh(LIST_ROW_PAD_VH.0), vh(LIST_ROW_PAD_VH.1)),
+                    border: UiRect::all(vh(ROW_BORDER_VH)),
+                    border_radius: BorderRadius::all(vh(1.0)),
+                    align_items: AlignItems::Center,
+                    column_gap: vh(LIST_ICON_GAP_VH),
+                    ..default()
+                },
+                BackgroundColor(ROW),
+                BorderColor::all(Color::NONE),
+                MenuRow(i),
+                Marked(row.mark),
+            ));
+            node.with_children(|r| {
+                let mut picture = r.spawn(Node {
+                    width: vh(LIST_ICON_VH),
+                    height: vh(LIST_ICON_VH),
+                    flex_shrink: 0.0,
+                    ..default()
+                });
+                if let Some(icon) = row.icon {
+                    picture.insert(
+                        ImageNode::new(crate::room_icons::cached(icon, cache, images))
+                            .with_color(colour),
+                    );
+                }
+                r.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|t| {
+                    t.spawn((
+                        Text::new(label.clone()),
+                        crate::font::heading(FontSize::Vh(LIST_LABEL_VH)),
+                        TextColor(colour),
+                        bevy::text::TextLayout::no_wrap(),
+                    ));
+                    if !row.second.is_empty() {
+                        t.spawn((
+                            Text::new(row.second.clone()),
+                            font(LIST_SECOND_VH),
+                            TextColor(DIM),
+                            bevy::text::TextLayout::no_wrap(),
+                            MenuSecond,
+                        ));
+                    }
+                });
+            });
+            hover_and_click(&mut node, i, label);
+        }
+    });
+}
+
+/// The second line of a row of the start room's list (tests).
+#[derive(Component)]
+pub struct MenuSecond;
 
 type IconCache = std::collections::HashMap<ocw_weather::icon::Icon, Handle<Image>>;
 
@@ -1784,6 +1990,7 @@ pub struct CalendarMoon;
 /// The page's layout key: rows are respawned only when it changes, not on
 /// every focus move or status update.
 type PageKey = (
+    Option<Vec<ListRow>>,
     String,
     Vec<String>,
     Vec<bool>,
@@ -1830,6 +2037,7 @@ fn unicorn_mark(images: &mut Assets<Image>) -> Handle<Image> {
 type ListFilter = (
     With<MenuList>,
     Without<MenuRoot>,
+    Without<MenuTitle>,
     Without<MenuStatus>,
     Without<MenuText>,
     Without<MenuEmphasis>,
@@ -1837,6 +2045,7 @@ type ListFilter = (
 type PanelFilter = (
     With<MenuPanel>,
     Without<MenuRoot>,
+    Without<MenuTitle>,
     Without<MenuList>,
     Without<MenuStatus>,
     Without<MenuText>,
@@ -1860,15 +2069,16 @@ fn draw_menu(
         ),
         Without<MenuRoot>,
     >,
-    (mut images, mut icons, mut unicorn, mut thumbs, speaker): (
+    (mut images, mut icons, mut unicorn, mut thumbs, speaker, mut row_images): (
         ResMut<Assets<Image>>,
         Local<std::collections::HashMap<ocw_weather::icon::Icon, Handle<Image>>>,
         Local<Option<Handle<Image>>>,
         Option<ResMut<crate::thumbs::Thumbnails>>,
         Option<Res<crate::echo_tag::EchoIcon>>,
+        Local<crate::room_icons::RowImages>,
     ),
     mut texts: ParamSet<(
-        Query<&mut Text, With<MenuTitle>>,
+        Query<(&mut Text, &mut Node), (With<MenuTitle>, Without<MenuRoot>)>,
         Query<(&mut Text, &mut Node), (With<MenuStatus>, Without<MenuRoot>)>,
         Query<(&mut Text, &mut Node), (With<MenuText>, Without<MenuRoot>)>,
         Query<&mut Text, With<MenuHint>>,
@@ -1975,21 +2185,21 @@ fn draw_menu(
     // The side panel (the character editor): docked left, the scene
     // beside it free.
     // World → Regions: docked right, the globe left of it.
-    let justify = if view.side {
+    let justify = if view.side || view.list.is_some() {
         JustifyContent::FlexStart
     } else if view.dock_right {
         JustifyContent::FlexEnd
     } else {
         JustifyContent::Center
     };
-    let docked = view.side || view.dock_right;
+    let docked = view.side || view.dock_right || view.strip.is_some() || view.list.is_some();
     let veil_colour = Color::srgba(0.0, 0.0, 0.0, if docked { 0.0 } else { 0.45 });
     if veil.0 != veil_colour {
         veil.0 = veil_colour;
     }
     if node.justify_content != justify {
         node.justify_content = justify;
-        node.padding = if view.side {
+        node.padding = if view.side || view.list.is_some() {
             UiRect::left(vh(2.0))
         } else if view.dock_right {
             UiRect::right(vh(DOCK_MARGIN_VH))
@@ -1997,11 +2207,26 @@ fn draw_menu(
             UiRect::ZERO
         };
     }
+    let align = if view.strip.is_some() {
+        AlignItems::FlexEnd
+    } else {
+        AlignItems::Center
+    };
+    let bottom = if view.strip.is_some() {
+        vh(STRIP_MARGIN_VH)
+    } else {
+        Val::ZERO
+    };
+    if node.align_items != align || node.padding.bottom != bottom {
+        node.align_items = align;
+        node.padding.bottom = bottom;
+    }
     if !view.open {
         *page = None;
         return;
     }
     let key = (
+        view.list.clone(),
         view.title.clone(),
         view.items.clone(),
         view.dimmed.clone(),
@@ -2010,7 +2235,7 @@ fn draw_menu(
         view.calendar.clone(),
     );
     // The same page's rows wait for a press on them to end (RowPressed).
-    *waiting = pressed.0 && page.as_ref().is_some_and(|p| p.0 == key.0 && *p != key);
+    *waiting = pressed.0 && page.as_ref().is_some_and(|p| p.1 == key.1 && *p != key);
     if !*waiting && page.as_ref() != Some(&key) {
         if let Ok((list, mut node)) = list.single_mut() {
             // A grid wraps its cells into rows; a list is a column (the
@@ -2038,6 +2263,9 @@ fn draw_menu(
                     &mut images,
                     thumbs.as_deref_mut(),
                 ),
+                (None, None) if view.list.is_some() => {
+                    spawn_list(&mut commands, list, &view, &mut row_images, &mut images);
+                }
                 (None, None) => {
                     let mark = view.marks.iter().any(|m| m.unicorn).then(|| {
                         unicorn
@@ -2051,6 +2279,14 @@ fn draw_menu(
         }
         if let Ok(mut p) = panel.single_mut() {
             p.width = vh(view_panel_vh(&view));
+            p.padding = UiRect::axes(
+                vh(if view.list.is_some() {
+                    LIST_PANEL_PAD_VH
+                } else {
+                    PANEL_PAD_X_VH
+                }),
+                vh(PANEL_PAD_Y_VH),
+            );
         }
         *page = Some(key);
     }
@@ -2066,13 +2302,80 @@ fn draw_menu(
             _ => Color::NONE,
         });
     }
-    set_text(&mut texts.p0(), &view.title);
+    set_text_or_hide(&mut texts.p0(), &view.title);
     set_text_or_hide(&mut texts.p1(), &view.status);
     // A page too tall for the window drops description paragraphs.
     let shown = fit.page.paragraphs.min(view.text.len());
     set_text_or_hide(&mut texts.p2(), &view.text[..shown].join("\n"));
     set_text(&mut texts.p3(), &view.hint);
     set_text_or_hide(&mut texts.p4(), &view.emphasis.join("\n"));
+}
+
+/// The panel's text sizes and the menu's layer: the start room's list has
+/// smaller ones, and its question over a ride's cover lies over it.
+#[allow(clippy::type_complexity)] // a Bevy system
+fn style_menu(
+    view: Res<MenuView>,
+    mut fonts: ParamSet<(
+        Query<&mut TextFont, With<MenuTitle>>,
+        Query<&mut TextFont, With<MenuStatus>>,
+        Query<&mut TextFont, With<MenuHint>>,
+    )>,
+    mut root: Query<&mut GlobalZIndex, With<MenuRoot>>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    let size =
+        |normal: f32, list: f32| FontSize::Vh(if view.list.is_some() { list } else { normal });
+    let set = |f: Mut<TextFont>, to: FontSize| {
+        let mut f = f;
+        if f.font_size != to {
+            f.font_size = to;
+        }
+    };
+    for f in &mut fonts.p0() {
+        set(f, size(TITLE_VH, LIST_TITLE_VH));
+    }
+    for f in &mut fonts.p1() {
+        set(f, size(TEXT_VH, LIST_HINT_VH));
+    }
+    for f in &mut fonts.p2() {
+        set(f, size(HINT_VH, LIST_HINT_VH));
+    }
+    let z = GlobalZIndex(if view.over_cover {
+        OVER_COVER_Z
+    } else {
+        MENU_Z
+    });
+    for mut r in &mut root {
+        r.set_if_neq(z);
+    }
+}
+
+/// The loading strip's bar (spec 3.2.8).
+fn draw_strip(
+    view: Res<MenuView>,
+    mut bar: Query<&mut Node, (With<MenuStripBar>, Without<MenuStripFill>)>,
+    mut fill: Query<&mut Node, With<MenuStripFill>>,
+) {
+    let fraction = view.strip.and_then(|s| s.fraction);
+    let display = if fraction.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut n in &mut bar {
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    let width = percent(fraction.unwrap_or(0.0).clamp(0.0, 1.0) * 100.0);
+    for mut n in &mut fill {
+        if n.width != width {
+            n.width = width;
+        }
+    }
 }
 
 /// The ride map's picture (straight RGBA, [`MAP_PX`]²).
@@ -2779,6 +3082,77 @@ mod tests {
         natural.max(fit.row_vh) * scale * h / 100.0
     }
 
+    /// The start room's list (spec 3.2.8): from 4:3 to ultrawide its seven
+    /// rows, its title, name and hint fit the window, and every line of a
+    /// row its panel; by touch every row is a finger high.
+    #[test]
+    fn the_start_rooms_list_fits_from_4_3_to_ultrawide() {
+        let labels = [
+            "Connect your trainer",
+            "Ride again",
+            "Where to ride",
+            "Open rooms",
+            "Planned rides",
+            "Workshop",
+            "More",
+        ];
+        let second = "x".repeat(LIST_SECOND_CHARS);
+        let v = MenuView {
+            open: true,
+            title: "Open Cycling World".into(),
+            status: "Ada Rider".into(),
+            items: labels.map(str::to_owned).to_vec(),
+            hint: "Enter/A open   Esc/B more, quit".into(),
+            list: Some(
+                labels
+                    .iter()
+                    .map(|l| ListRow {
+                        icon: Some(RowIcon::More),
+                        second: match *l {
+                            "Ride again" => format!("{second}\n{second}"),
+                            _ => second.clone(),
+                        },
+                        mark: false,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let inner = ROOM_LIST_WIDTH_VH - 2.0 * (LIST_PANEL_PAD_VH + PANEL_BORDER_VH);
+        let row =
+            inner - 2.0 * (LIST_ROW_PAD_VH.0 + ROW_BORDER_VH) - LIST_ICON_VH - LIST_ICON_GAP_VH;
+        let wide = |s: &str, font: f32| s.chars().count() as f32 * ADVANCE_EM * font;
+        assert!(wide(&v.title, LIST_TITLE_VH) <= inner);
+        assert!(wide(&v.hint, LIST_HINT_VH) <= inner);
+        for l in labels {
+            // The headings' font is narrower: under half an em a letter.
+            let wide = l.chars().count() as f32 * 0.5 * LIST_LABEL_VH;
+            assert!(wide <= row, "{l}");
+        }
+        assert!(wide(&second, LIST_SECOND_VH) <= row);
+        for (w, h) in [
+            (1024.0, 768.0),
+            (1280.0, 800.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+            (2560.0, 1080.0),
+            (3840.0, 1080.0),
+        ] {
+            let (aspect, scale) = menu_fit(w / h);
+            assert_eq!(scale, 1.0, "{w}x{h}");
+            for touch in [false, true] {
+                let fit = page_fit(&v, aspect, scale, h, touch);
+                let high = page_height_rows_vh(&v, aspect, fit.paragraphs, fit.row_vh);
+                assert!(high <= PANEL_MAX_VH, "{w}x{h}: {high} vh");
+                if touch {
+                    assert_eq!(touch_room(&v, aspect, scale, h), None, "{w}x{h}");
+                    let px = list_row_vh().max(fit.row_vh) * h / 100.0;
+                    assert!(px >= TOUCH_TARGET_PX - 0.01, "{w}x{h}: {px} px");
+                }
+            }
+        }
+    }
+
     /// Touch mode (spec 3.2.2): every row of a list at least a finger's
     /// 48 px high on a phone in portrait and turned, a tablet and a small
     /// window – the page with as many items as the measured room still
@@ -2955,6 +3329,76 @@ mod tests {
             .iter(app.world())
             .count();
         assert_eq!(bars, 0);
+    }
+
+    /// The loading strip (spec 3.2.8): at the lower edge, no veil, no empty
+    /// title line, its bar as far as the load; the next page is a page
+    /// again.
+    #[test]
+    fn the_loading_strip_lies_at_the_lower_edge_with_its_bar() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            MenuPlugin,
+        ));
+        app.init_asset::<Image>();
+        app.update();
+        let strip = |fraction| MenuView {
+            open: true,
+            status: "Vaduz – Malbun: loading roads, 62 %".into(),
+            items: vec!["Cancel".into()],
+            strip: Some(MenuStrip { fraction }),
+            wide: true,
+            ..default()
+        };
+        let mut look = |v: MenuView| {
+            *app.world_mut().resource_mut::<MenuView>() = v;
+            app.update();
+            app.update();
+            let w = app.world_mut();
+            let (root, veil) = w
+                .query_filtered::<(&Node, &BackgroundColor), With<MenuRoot>>()
+                .single(w)
+                .map(|(n, b)| (n.clone(), b.0.alpha()))
+                .unwrap();
+            let title = w
+                .query_filtered::<&Node, With<MenuTitle>>()
+                .single(w)
+                .unwrap()
+                .display;
+            let bar = w
+                .query_filtered::<&Node, With<MenuStripBar>>()
+                .single(w)
+                .unwrap()
+                .display;
+            let fill = w
+                .query_filtered::<&Node, With<MenuStripFill>>()
+                .single(w)
+                .unwrap()
+                .width;
+            (
+                root.align_items,
+                root.padding.bottom,
+                veil,
+                title,
+                bar,
+                fill,
+            )
+        };
+        let v = strip(Some(0.62));
+        // About a quarter of the window at most: the room stays visible.
+        assert!(page_height_vh(&v, 16.0 / 9.0, 0) < 28.0);
+        let (align, bottom, veil, title, bar, fill) = look(v);
+        assert_eq!((align, bottom), (AlignItems::FlexEnd, vh(STRIP_MARGIN_VH)));
+        assert_eq!((veil, title, bar), (0.0, Display::None, Display::Flex));
+        assert_eq!(fill, percent(62.0));
+        // Not known how far: no bar (no invented number).
+        assert_eq!(look(strip(None)).4, Display::None);
+        let (align, bottom, veil, title, bar, _) = look(page(&["Short."], 3));
+        assert_eq!((align, bottom), (AlignItems::Center, Val::ZERO));
+        assert!(veil > 0.4);
+        assert_eq!((title, bar), (Display::Flex, Display::None));
     }
 
     /// A ride's map (spec 14 Phase 7, 7A): beside the chart it takes no

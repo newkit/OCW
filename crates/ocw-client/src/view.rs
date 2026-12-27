@@ -71,10 +71,16 @@ pub fn fill(
     view.rider_mass_kg = Some(client.rider_mass_kg());
     view.event = client.event_view(now);
     view.ghost = client.ghost_state(now);
+    // Why ↓ or ↑ does nothing more (the soft lock at 0 W, the cap, held at
+    // the start; spec 3.2 *The power keys: seen, logged and in flight*): it
+    // was only on the navi's Status screen, which few riders have open.
+    let hint = client.key_hint().map(str::to_owned);
     if client.is_free_ride() {
         client.paths_into(&mut view.paths);
         view.junction = client.junction_view();
-        view.notice = client.notice();
+        // Why ↑ or ↓ does nothing more goes before the ride's own notices:
+        // it stays for a moment, "Off the route" for as long as one is off.
+        view.notice = hint.clone().or_else(|| client.notice());
         view.route_status = client.route_status();
     }
     // A dropped connection matters more than any ride notice; a ride
@@ -84,7 +90,7 @@ pub fn fill(
     } else if let Some(line) = notices.loading {
         view.notice = Some(line.to_owned());
     } else if !client.is_free_ride() {
-        view.notice = None;
+        view.notice = hint;
     }
     // Collisions (spec §14 Phase 12): the crash line first, then the
     // proximity cue and the crash feed (in events it is in the event panel).

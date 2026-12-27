@@ -58,6 +58,7 @@ pub mod hud_fit;
 pub mod hud_icons;
 pub mod inspect_hud;
 pub mod junction;
+pub mod junction_clear;
 pub mod junction_mesh;
 pub mod late;
 pub mod lazy_houses;
@@ -111,12 +112,14 @@ pub mod road_rules;
 pub mod road_seams;
 pub mod road_style;
 pub mod road_walls;
+pub mod room_icons;
 pub mod safe_area;
 pub mod season;
 pub mod see_through;
 pub mod shader_ready;
 pub mod shadow_fit;
 pub mod sharing;
+pub mod sheen;
 pub mod sky;
 pub mod sky_dome;
 pub mod stamp;
@@ -404,6 +407,9 @@ pub struct FlightView {
     pub leaving: bool,
     /// The keys line of the flight HUD.
     pub keys: String,
+    /// The rider's power while flying (spec 3.2 *The rider's watts in
+    /// flight*): "rider 220 W (+100 keys)"; empty: not shown.
+    pub rider: String,
     /// Horizontal velocity (m/s; x, z): the tiles stream ahead of it
     /// (spec §14 Phase 13D).
     pub velocity: [f64; 2],

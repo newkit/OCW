@@ -55,6 +55,11 @@ struct TerrainLook {
     // grid's surface, its offset in uv_b.x), zw the band the tile fades out
     // over where the far level is under it.
     lod: vec4<f32>,
+    // How much each layer shines, then the colour map (`sheen.rs`, spec
+    // 4.6.3 item 7): x, y dry reflectance and least roughness, z, w wet.
+    sheen: array<vec4<f32>, 10>,
+    // The colour's factor of the same when wet (by four, like the sizes).
+    wet_colour: array<vec4<f32>, 3>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -80,6 +85,8 @@ var ortho_sampler: sampler;
 
 const ROCK: u32 = 3u;
 const LAYERS: u32 = 9u;
+const SNOW: u32 = 7u;
+const SHEEN_MAP: u32 = 9u;
 
 // Whether q is not farther than 2 cm beside the edge a – b (turn: the side
 // the triangle lies on).
@@ -388,6 +395,10 @@ fn fragment(
     // One over the canopy's shade in the ground's colour below: the light
     // grid's light has that shade already (`terrain_shadow::ambient`).
     var bare = 1.0;
+    // How it shines: the layers', towards the colour map with distance.
+    var sheen = look.sheen[SHEEN_MAP];
+    var roughness = sheen.y;
+    var wet_colour = look.wet_colour[SHEEN_MAP / 4u][SHEEN_MAP % 4u];
     if look.mode.x > 0.5 && dist < fade_end {
         let N = normalize(in.world_normal);
         // Splat weights at the cell corners, the lookup warped by noise.
@@ -432,6 +443,8 @@ fn fragment(
         let far = smoothstep(15.0, fade_end, dist);
         var albedo = vec3<f32>(0.0);
         var rough = 0.0;
+        var shine = vec4<f32>(0.0);
+        var soaked = 0.0;
         var n = vec2<f32>(0.0);
         var tri_n = vec3<f32>(0.0);
         for (var i = 0u; i < LAYERS; i = i + 1u) {
@@ -466,7 +479,12 @@ fn fragment(
                 a = alpine_grass(a, pp);
             }
             albedo = albedo + wi * a;
-            rough = rough + wi * s.albedo.a;
+            // The photographed roughness only where it is rougher than the
+            // material is outdoors: a smooth map makes a field a mirror.
+            let sh = look.sheen[i];
+            rough = rough + wi * max(s.albedo.a, sh.y);
+            shine = shine + wi * sh;
+            soaked = soaked + wi * look.wet_colour[i / 4u][i % 4u];
             n = n + wi * s.n;
         }
         // The ground under the canopy gets less light (`ground::canopy_shade`).
@@ -477,7 +495,9 @@ fn fragment(
         let nw = normalize(N + strength * terrain_shadow::pattern_back3(vec3<f32>(n.x, 0.0, n.y) + tri_n));
         let t = smoothstep(fade_start, fade_end, dist);
         pbr_input.material.base_color = vec4<f32>(mix(albedo, pbr_input.material.base_color.rgb, t), 1.0);
-        pbr_input.material.perceptual_roughness = mix(clamp(rough, 0.3, 1.0), pbr_input.material.perceptual_roughness, t);
+        roughness = mix(rough, roughness, t);
+        sheen = mix(shine, sheen, t);
+        wet_colour = mix(soaked, wet_colour, t);
         pbr_input.N = normalize(mix(nw, pbr_input.N, t));
         bare = mix(1.0 / max(canopy, 0.1), 1.0, t);
     }
@@ -517,32 +537,42 @@ fn fragment(
     }
 
     // The weather (spec §14 Phase 9, S4; `ocw_weather::ground`): wet
-    // ground darker and a little glossier; snow on the ground that faces
-    // up (not on cliffs), in patches while it is thin: the weather's or the
-    // season's climatological snow (S8, `season::lying_snow`), whichever
-    // covers more.
+    // ground darker and glossier (dry it is matt, `sheen.rs`); snow on the
+    // ground that faces up (not on cliffs), in patches while it is thin: the
+    // weather's or the season's climatological snow (S8,
+    // `season::lying_snow`), whichever covers more.
     let wx = world.weather;
     var film = wx.x;
+    var reflectance = sheen.x;
     let snow = max(wx.z, season_snow(in.world_position.y));
     if wx.x > 0.0 || snow > 0.0 {
         let gp = pp;
         let up = normalize(in.world_normal).y;
         var c = pbr_input.material.base_color.rgb;
-        var r = pbr_input.material.perceptual_roughness;
-        c = c * mix(1.0, 0.78, wx.x);
-        r = r * mix(1.0, 0.75, wx.x);
+        // Towards the far level, which the rain does not darken, the ground
+        // dries out: no border where they meet.
+        var soak = wx.x;
+        if look.lod.z >= 0.0 {
+            soak = soak * (1.0 - lod_blend::ramp(look.lod.z - (look.lod.w - look.lod.z), look.lod.z, gd));
+        }
+        c = c * mix(1.0, wet_colour, soak);
+        roughness = mix(roughness, sheen.w, wx.x);
+        reflectance = mix(sheen.x, sheen.z, wx.x);
         if snow > 0.0 {
             let patchy = vnoise(gp.xz / 6.0) * 0.6 + vnoise(gp.xz / 1.7) * 0.4;
             let lo = 1.0 - snow * 1.15;
             let s = smoothstep(0.62, 0.86, up) * smoothstep(lo, lo + 0.25, patchy + 0.1);
             c = mix(c, vec3<f32>(0.86, 0.89, 0.93), s);
-            r = mix(r, 0.6, s);
+            let cold = mix(look.sheen[SNOW].xy, look.sheen[SNOW].zw, wx.x);
+            reflectance = mix(reflectance, cold.x, s);
+            roughness = mix(roughness, cold.y, s);
             film = film * (1.0 - s);
             bare = mix(bare, 1.0, s);
         }
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
-        pbr_input.material.perceptual_roughness = r;
     }
+    pbr_input.material.perceptual_roughness = roughness;
+    pbr_input.material.reflectance = vec3<f32>(reflectance);
 
     // Towards the far level the ground takes the far material's light (no
     // specular, fully rough: `far_terrain::far_material`), so both sides of
