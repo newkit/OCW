@@ -20,12 +20,13 @@ use ocw_worldstore::stream::made_up::{self, earth};
 use ocw_worldstore::world_list::StartAt;
 
 use crate::Args;
+use crate::open_rooms_tests::{info, room as a_room, serve};
 use crate::ride::choice::{RideChoice, WorldMode};
 use crate::ride::tests::list_of;
 use crate::ride::{Pending, RoutesDirFor};
 use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
-use crate::walk_tests::{app_with, temp};
+use crate::walk_tests::{app_built, app_with, temp};
 
 const ROUTE: &str = "Strip climb";
 
@@ -59,6 +60,12 @@ fn strip() -> ocw_world::package::WorldPackage {
 /// server and an empty routes folder.
 fn room(name: &str) -> (App, RangeServer, std::path::PathBuf) {
     let dir = temp(name);
+    let app = app_with(&dir, &["--start-room"]);
+    room_of(app, dir)
+}
+
+/// [`room`] of an app just made with `dir`.
+fn room_of(mut app: App, dir: std::path::PathBuf) -> (App, RangeServer, std::path::PathBuf) {
     let files = dir.join("site");
     earth::merge(
         &files.join("worlds/earth"),
@@ -69,7 +76,6 @@ fn room(name: &str) -> (App, RangeServer, std::path::PathBuf) {
     let key = dir.join("earth-root.pub.json");
     std::fs::write(&key, earth::root_key().public().to_json()).unwrap();
     let site = RangeServer::dir(&files, "127.0.0.1:0").unwrap();
-    let mut app = app_with(&dir, &["--start-room"]);
     app.world_mut().resource_mut::<Args>().trust_root.push(key);
     let routes = dir.join("routes");
     std::fs::create_dir_all(&routes).unwrap();
@@ -122,6 +128,40 @@ fn open_page(app: &mut App, hand: &mut Driver) {
 fn press(app: &mut App, at: (f64, f64)) {
     app.world_mut().resource_mut::<GlobeView>().picks.push(at);
     frames(app, 4);
+}
+
+/// Vaduz of the featured places.
+const VADUZ: (f64, f64) = (47.141, 9.521);
+
+/// The start point on the globe.
+fn marked(app: &App) -> (f64, f64) {
+    app.world().resource::<GlobeMarks>().pick.expect("a point")
+}
+
+fn route_on_globe(app: &App) -> bool {
+    !app.world().resource::<GlobeMarks>().route.is_empty()
+}
+
+/// From the open list: the card of Vaduz with the map's route on it, drawn.
+fn vaduz_with_the_route(app: &mut App, hand: &mut Driver) {
+    assert!(hand.pick(app, "Vaduz"));
+    frames(app, 3);
+    assert!(hand.pick(app, "Route"));
+    frames(app, 3);
+    assert!(hand.pick(app, ROUTE));
+    until(app, "the route on the globe", |w| {
+        w.resource::<GlobeMarks>().route.len() > 10
+    });
+    assert!(card_page(app));
+}
+
+/// Back in the room with its list after a ride.
+fn end_ride(app: &mut App) {
+    run(app, &["ride.end room --yes"]);
+    until(app, "the room", |w| {
+        ocw_ui::room::in_room(w) && w.resource::<MenuState>().menu.page() == Some(Page::Room)
+    });
+    frames(app, 16);
 }
 
 /// What the strip said while the ride loaded.
@@ -183,8 +223,7 @@ fn a_free_ride_is_three_presses_on_every_device() {
         assert_eq!(second(&app, "Route").0, "none (1 near here)");
         assert!(hand.pick(&mut app, "Ride"), "{via:?}");
         assert_eq!(rides(&mut app), ["Vaduz"], "{via:?}");
-        let vaduz = (47.141, 9.521);
-        assert!(distance_km(here(&app), vaduz) < 3.0);
+        assert!(distance_km(here(&app), VADUZ) < 3.0);
         // It is the first of the last places now.
         assert_eq!(ocw_ui::places::recent(app.world())[0].name, "Vaduz");
         let _ = std::fs::remove_dir_all(&dir);
@@ -218,14 +257,20 @@ fn a_route_is_chosen_drawn_and_ridden() {
         let line = app.world().resource::<GlobeMarks>().route.clone();
         let start = on_road(made_up::ROAD_X.0);
         assert!(distance_km((line[0][0], line[0][1]), start) < 0.1);
+        // The start point and the globe's line are the route's.
+        assert!(distance_km(marked(&app), start) < 0.1, "{via:?}");
         choose(&mut app, &mut hand, "No route");
         assert!(app.world().resource::<GlobeMarks>().route.is_empty());
+        assert!(distance_km(marked(&app), VADUZ) < 0.1, "{via:?}");
         choose(&mut app, &mut hand, ROUTE);
         assert!(hand.pick(&mut app, "Ride"));
         assert_eq!(rides(&mut app), [ROUTE]);
         let km = to_go(&app) / 1000.0;
         assert!((6.0..7.0).contains(&km), "{km} km");
         assert!(distance_km(here(&app), start) < 0.3);
+        // It counts as a ride at the place, and the globe forgot the line.
+        assert_eq!(ocw_ui::places::recent(app.world())[0].name, "Vaduz");
+        assert!(app.world().resource::<GlobeMarks>().route.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -336,6 +381,18 @@ fn an_own_gpx_file_is_ridden_on_a_changed_map_too() {
         assert!(hand.pick(&mut app, &own));
         frames(&mut app, 3);
         assert_eq!(app.world().resource::<GlobeMarks>().route.len(), 201);
+        // The others need the file too: not hosted without importing it.
+        assert!(hand.pick(&mut app, "With"));
+        frames(&mut app, 3);
+        assert_eq!(second(&app, "With").0, "host a ride here");
+        let set_up = second(&app, "Set up the ride");
+        assert_eq!(set_up, ("import it in Host a ride".into(), true));
+        hand.pick(&mut app, "Set up the ride");
+        frames(&mut app, 3);
+        assert!(card_page(&app));
+        assert!(hand.pick(&mut app, "With"));
+        // (*Ride* takes no press just when it comes.)
+        frames(&mut app, 40);
         assert!(hand.pick(&mut app, "Ride"));
         rides(&mut app);
         let km = distance_km(here(&app), on_road(4_000.0));
@@ -588,4 +645,306 @@ fn the_strip_names_what_is_loaded() {
         "{joins}"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A room of the public server on the earth, near Vaduz.
+fn earth_room(id: &str, title: &str, riders: usize, full: bool) -> serde_json::Value {
+    let mut r = a_room(id, title, riders, full);
+    r["earth_version"] = "2026.12.21.3".into();
+    r
+}
+
+/// *With others*: the room that was chosen stays the chosen one when another
+/// gets fuller, says so when it closes or fills up, and is the one joined,
+/// after four presses.
+#[test]
+fn others_are_the_room_that_was_chosen() {
+    let (mut app, _site, dir) = room("where-others");
+    let friends = |n, full| earth_room("friends", "Friends", n, full);
+    let strangers = |n| earth_room("strangers", "Strangers", n, false);
+    let server = serve(&mut app, info(&[friends(3, false), strangers(2)]));
+    let ask = |app: &mut App| run(app, &["room.ask"]);
+    ask(&mut app);
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 3);
+    assert_eq!(second(&app, "With").0, "alone (or Friends)");
+    assert!(hand.pick(&mut app, "With"));
+    frames(&mut app, 3);
+    assert_eq!(second(&app, "With").0, "Friends, 3 riders");
+    assert_eq!(second(&app, "Ride"), ("with the others".into(), false));
+    server.now(info(&[friends(3, false), strangers(9)]));
+    ask(&mut app);
+    frames(&mut app, 3);
+    assert_eq!(second(&app, "With").0, "Friends, 3 riders");
+    for (rooms, why) in [
+        (vec![strangers(9)], "the room has closed"),
+        (
+            vec![friends(40, true), strangers(9)],
+            "the room is full now",
+        ),
+    ] {
+        server.now(info(&rooms));
+        ask(&mut app);
+        frames(&mut app, 3);
+        assert_eq!(second(&app, "With").0, why);
+        assert_eq!(second(&app, "Ride"), (why.into(), true));
+        hand.pick(&mut app, "Ride");
+        frames(&mut app, 3);
+        assert!(card_page(&app), "it joins nobody");
+    }
+    no_ride(&app);
+    assert!(!server.urls().iter().any(|u| u.contains("room=")));
+    // Open again; *Ride* takes its press a moment later.
+    server.now(info(&[friends(3, false), strangers(9)]));
+    ask(&mut app);
+    frames(&mut app, 45);
+    assert!(hand.pick(&mut app, "Ride"));
+    frames(&mut app, 5);
+    let joined: Vec<String> = server
+        .urls()
+        .into_iter()
+        .filter(|u| u.contains("room="))
+        .collect();
+    assert!(!joined.is_empty(), "{:?}", server.urls());
+    assert!(joined.iter().all(|u| u.contains("friends")), "{joined:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The rooms at a place are free rides: a route sets *With* back to alone.
+#[test]
+fn a_route_is_not_ridden_in_the_others_room() {
+    let (mut app, _site, dir) = room("where-others-route");
+    serve(
+        &mut app,
+        info(&[earth_room("friends", "Friends", 3, false)]),
+    );
+    run(&mut app, &["room.ask"]);
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 3);
+    assert!(hand.pick(&mut app, "With"));
+    frames(&mut app, 3);
+    assert_eq!(second(&app, "With").0, "Friends, 3 riders");
+    assert!(hand.pick(&mut app, "Route"));
+    frames(&mut app, 3);
+    assert!(hand.pick(&mut app, ROUTE));
+    frames(&mut app, 3);
+    assert_eq!(second(&app, "With").0, "alone");
+    assert_eq!(second(&app, "Ride").0, "Strip climb, alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The route on the globe belongs to its card: gone with *Back* to the list,
+/// with another place, and in the ride - also when the question about the
+/// trainer lay over the card as the ride began.
+#[test]
+fn the_route_leaves_the_globe_with_its_card() {
+    let dir = temp("where-route-leaves");
+    let app = app_built(&dir, &["--start-room"], |_| ());
+    let (mut app, _site, dir) = room_of(app, dir);
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    vaduz_with_the_route(&mut app, &mut hand);
+    // Another point: its card has no route.
+    press(&mut app, on_road(20_000.0));
+    assert!(card_page(&app) && !route_on_globe(&app));
+    assert!(!second(&app, "Route").0.contains(ROUTE));
+    hand.back(&mut app);
+    frames(&mut app, 3);
+    vaduz_with_the_route(&mut app, &mut hand);
+    hand.back(&mut app);
+    frames(&mut app, 3);
+    assert_eq!(page(&app), Some(Page::Sub(Sub::Worlds)));
+    assert!(!route_on_globe(&app), "on the list");
+    vaduz_with_the_route(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Ride"));
+    frames(&mut app, 3);
+    assert_eq!(page(&app), Some(Page::NoTrainer));
+    // Not yet: the card is still there under the question.
+    assert!(route_on_globe(&app));
+    hand.back(&mut app);
+    frames(&mut app, 3);
+    assert!(card_page(&app) && route_on_globe(&app));
+    assert!(hand.pick(&mut app, "Ride"));
+    assert!(hand.pick(&mut app, "Ride with the test rider"));
+    until(&mut app, "the ride", riding);
+    app.world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::OpenSub(Sub::Worlds));
+    frames(&mut app, 5);
+    assert_eq!(page(&app), Some(Page::Sub(Sub::Worlds)));
+    assert!(!route_on_globe(&app), "in the ride");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The globe goes to the place that keeps the focus, not to every row
+/// passed.
+#[test]
+fn the_globe_follows_the_place_with_the_focus() {
+    let (mut app, _site, dir) = room("where-follows");
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    let at = rows(&app).iter().position(|r| r == "Vaduz").expect("Vaduz");
+    app.world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::Hover(at));
+    let pick = |app: &App| app.world().resource::<GlobeMarks>().pick;
+    let there = |p: Option<(f64, f64)>| p.is_some_and(|p| distance_km(p, VADUZ) < 0.1);
+    let flight = |app: &mut App| {
+        let mut v = app.world_mut().resource_mut::<GlobeView>();
+        v.globe.flight.take()
+    };
+    flight(&mut app);
+    frames(&mut app, 5);
+    assert!(!there(pick(&app)), "at once");
+    assert!(flight(&mut app).is_none());
+    frames(&mut app, 200);
+    assert!(there(pick(&app)));
+    assert!(flight(&mut app).is_some(), "the camera goes there");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Offline rides what this device keeps: the place and the route ridden with
+/// the network a moment before, from the list and its card; another place
+/// says that it is not here. A finished download alone, which holds none of
+/// the map's own files, makes no ride golden.
+#[test]
+fn offline_rides_what_was_ridden_here_before() {
+    use ocw_worldstore::regions::{Command, RegionDownloader, RegionStatus, State, Status};
+    struct Finished;
+    impl RegionDownloader for Finished {
+        fn send(&self, _: Command) {}
+        fn status(&self) -> Status {
+            Status {
+                regions: vec![RegionStatus {
+                    id: "area:made-up".into(),
+                    name: "Made-up area".into(),
+                    state: Some(State::Done),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        }
+    }
+    let (mut app, site, dir) = room("where-kept");
+    app.insert_resource(ocw_ui::regions::RegionDownloads::with(Box::new(Finished)));
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 3);
+    assert!(hand.pick(&mut app, "Ride"));
+    rides(&mut app);
+    // (The tiles round the start are here once the ride is.)
+    end_ride(&mut app);
+    site.set_down(true);
+    run(&mut app, &["world.list-refresh"]);
+    let offline = |app: &mut App, hand: &mut Driver| {
+        if page(app) == Some(Page::Room) {
+            assert!(hand.pick(app, "Where to ride"));
+        }
+        until(app, "offline, with Vaduz", |w| {
+            let i = ocw_ui::where_to_ride::now(w);
+            i.offline && i.rows(Sub::Worlds).iter().any(|r| r.label == "Vaduz")
+        });
+        frames(app, 3);
+    };
+    offline(&mut app, &mut hand);
+    let listed = ["Search", "Vaduz", "Test route", "More places", "Try again"];
+    assert_eq!(rows(&app), listed);
+    // A point far along the same map.
+    press(&mut app, on_road(45_000.0));
+    until(&mut app, "looked for", |w| {
+        ocw_ui::where_to_ride::now(w).ride_now() == Err("not on this device")
+    });
+    frames(&mut app, 2);
+    assert_eq!(second(&app, "Ride"), ("not on this device".into(), true));
+    hand.back(&mut app);
+    frames(&mut app, 3);
+    // The place rides; its route needs roads that were never read.
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 40);
+    assert_eq!(second(&app, "Ride"), ("a free ride, alone".into(), false));
+    let route = |app: &mut App, hand: &mut Driver| {
+        assert!(hand.pick(app, "Route"));
+        frames(app, 3);
+        assert!(hand.pick(app, ROUTE));
+        until(app, "looked for", |w| {
+            ocw_ui::where_to_ride::now(w).ride_now() != Err("looking on this device ...")
+        });
+        frames(app, 40);
+        second(app, "Ride")
+    };
+    let says = route(&mut app, &mut hand);
+    assert_eq!(says, ("not on this device".into(), true));
+    assert!(hand.pick(&mut app, "Route"));
+    frames(&mut app, 3);
+    assert!(hand.pick(&mut app, "No route"));
+    frames(&mut app, 40);
+    assert!(hand.pick(&mut app, "Ride"));
+    rides(&mut app);
+    assert!(distance_km(here(&app), VADUZ) < 3.0);
+    // The network is back: the route is ridden once, then without it.
+    end_ride(&mut app);
+    site.set_down(false);
+    run(&mut app, &["world.list-refresh"]);
+    open_page(&mut app, &mut hand);
+    until(&mut app, "the map server", |w| {
+        !ocw_ui::where_to_ride::now(w).offline
+    });
+    vaduz_with_the_route(&mut app, &mut hand);
+    frames(&mut app, 40);
+    assert!(hand.pick(&mut app, "Ride"));
+    assert_eq!(rides(&mut app), [ROUTE]);
+    end_ride(&mut app);
+    drop(site);
+    run(&mut app, &["world.list-refresh"]);
+    offline(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 3);
+    let says = route(&mut app, &mut hand);
+    assert_eq!(says, ("Strip climb, alone".into(), false));
+    assert!(hand.pick(&mut app, "Ride"));
+    assert_eq!(rides(&mut app), [ROUTE]);
+    assert!(to_go(&app) > 6000.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With the public server switched off the room asks for no list by itself;
+/// the page asks when the rider opens it.
+#[test]
+fn the_room_asks_for_the_maps_only_with_the_public_server_on() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = temp("where-switched-off");
+    let mut app = app_with(&dir, &["--start-room"]);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut source =
+        ocw_ui::world_list::offline_source("http://127.0.0.1:1/", |_, _, _| Err("offline".into()));
+    let (fetch, n) = (source.fetch.clone(), asked.clone());
+    source.fetch = Arc::new(move |url, inbox| {
+        n.fetch_add(1, Ordering::Relaxed);
+        fetch(url, inbox);
+    });
+    app.insert_resource(source);
+    run(&mut app, &["set net.public_server off"]);
+    to_the_list(&mut app);
+    frames(&mut app, 50);
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    run(&mut app, &["set net.public_server default"]);
+    frames(&mut app, 5);
+    assert_eq!(asked.load(Ordering::Relaxed), 1, "switched on");
+    run(&mut app, &["set net.public_server off"]);
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(250),
+    ));
+    frames(&mut app, 40);
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    assert!(hand.pick(&mut app, "Where to ride"));
+    frames(&mut app, 3);
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "the page");
+    let _ = std::fs::remove_dir_all(&dir);
 }

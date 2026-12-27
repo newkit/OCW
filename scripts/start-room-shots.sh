@@ -24,6 +24,8 @@
 #        routes, a chosen one on the globe, offline, the strip; an earth
 #        site; OCW_SHOTS_SIZES="2520x1080 ...": only those windows) | where-ride (a video: from the list over the globe and a route
 #        into the ride; an earth site) |
+#        where-offline (a ride at Vaduz, then the map server stops: the
+#        list, the card, and the same ride without it; an earth site) |
 #        load (how long a route loads beside a free ride at its start, new
 #        and with its files kept; an earth site)
 #
@@ -60,10 +62,13 @@ ROOMS_PORT=${OCW_SHOTS_ROOMS_PORT:-47933}
 python3 scripts/fake-rooms.py "$ROOMS_PORT" >/dev/null 2>&1 & PIDS+=($!)
 ROOMS=http://127.0.0.1:$ROOMS_PORT
 trap 'kill "${PIDS[@]}" 2>/dev/null || true; rm -rf "$W"' EXIT
-"$bin/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" >"$OUT/serve.log" 2>&1 &
-PIDS+=($!)
 index=grid/latest; [ -z "$EARTH" ] || index=worlds/earth/root.json
-for _ in $(seq 50); do curl -sf -o /dev/null "http://127.0.0.1:$PORT/$index" && break; sleep 0.2; done
+serve_site() {
+  "$bin/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" >>"$OUT/serve.log" 2>&1 &
+  SERVER=$!; PIDS+=("$SERVER")
+  for _ in $(seq 50); do curl -sf -o /dev/null "http://127.0.0.1:$PORT/$index" && break; sleep 0.2; done
+}
+serve_site
 WORLD=http://127.0.0.1:$PORT/grid/latest
 if [ -n "$EARTH" ]; then
   TRUST=(--trust-root "$SITE/root.pub.json")
@@ -255,7 +260,9 @@ for scene in "${SCENES[@]}"; do
       at "menu worlds"; at "menu down"; at "menu down"; at "menu select" 5; pic card
       at "menu down"; at "menu select" 2; pic routes; at "menu down" 1; pic routes-row
       at "menu select" 14; pic route-on-globe
-      at "menu down"; at "menu down"; at "menu select" 1; pic with
+      at "menu back" 4; pic back-on-the-list; at "menu worlds"; at "menu down"; at "menu down"; at "menu select" 2
+      at "menu down"; at "menu select" 1; at "menu down"; at "menu select" 10
+      at "menu down"; at "menu select" 1; pic with-host
       at "place.with alone"; at "menu back"; at "menu down"; at "menu down"; at "menu down"
       at "place.card Vaduz 47.141 9.5209"; at "menu worlds"
       at "menu down"; at "menu down"; at "menu down"; at "menu select" 5; at "place.with others" 1; pic card-room
@@ -273,8 +280,19 @@ for scene in "${SCENES[@]}"; do
       a=(--at "9.4=$long")
       for i in $(seq 1 6); do a+=(--at "$(shot "$(awk -v i="$i" 'BEGIN{printf "%.2f",9.4+i*0.2}')" "strip-$(printf %02d "$i")")"); done
       room where-strip 60 dee "${a[@]}"
-      OCW_WORLD_CATALOGUE=http://127.0.0.1:9/worlds/catalogue.json room where-offline 20 ada --at "8.6=menu down" --at "9=menu select" \
-        --at "$(shot 13 offline)" ;;
+      ;;
+    where-offline)
+      room where-offline 118 ada --at "9=menu down" --at "9.4=menu select" --at "12=place.card Vaduz 47.141 9.5209" --at "13=place.ride" \
+        --at "50=ride.end room --yes" --at "64=world.list-refresh" --at "66=menu down" --at "66.4=menu select" \
+        --at "72=menu down" --at "$(shot 74 offline)" --at "75=menu select" --at "$(shot 77 offline-card)" --at "78=menu select" \
+        --at "$(shot 114 offline-ride)" &
+      run=$!
+      # (The ride has ended by then, and nothing asks for more.)
+      for _ in $(seq 400); do
+        [ "$(tail -n 1 "$OUT/where-offline.mem.csv" 2>/dev/null | cut -d. -f1)" -ge 61 ] 2>/dev/null && break; sleep 0.5
+      done
+      kill "$SERVER"; echo "the map server is stopped"
+      wait $run; serve_site ;;
     where-ride)
       folders dee
       run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/where-ride.mp4" 46 -- \

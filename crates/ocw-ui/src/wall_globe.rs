@@ -415,6 +415,7 @@ fn attitude(lon: f32) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocw_client::menu::model::{Action, Page};
 
     /// Where the maps are looks at the room, north up.
     #[test]
@@ -458,6 +459,55 @@ mod tests {
         }
         assert_eq!(n(&mut app), 1);
         assert!(app.world().resource::<Hung>().picture.is_some(), "no land");
+        // Its rim is there while the row *Where to ride* has the focus.
+        let seen = |app: &mut App| {
+            let w = app.world_mut();
+            let rim = *w
+                .query_filtered::<&Visibility, With<GlobeRim>>()
+                .single(w)
+                .unwrap();
+            rim != Visibility::Hidden
+        };
+        assert!(!seen(&mut app), "no menu, no focus");
+        app.init_resource::<MenuState>();
+        let rows = |app: &App| {
+            app.world()
+                .resource::<MenuState>()
+                .menu
+                .room_rows()
+                .to_vec()
+        };
+        let act = |app: &mut App, a: Action| {
+            app.world_mut().resource_mut::<MenuState>().menu.apply(a);
+            app.update();
+        };
+        act(&mut app, Action::Show(Page::Room));
+        let at = |app: &App, r: RoomRow| {
+            let i = rows(app).iter().position(|x| *x == Some(r));
+            i.expect("the row")
+        };
+        let i = at(&app, RoomRow::Rooms);
+        act(&mut app, Action::Hover(i));
+        assert!(!seen(&mut app));
+        let i = at(&app, RoomRow::Where);
+        act(&mut app, Action::Hover(i));
+        assert!(seen(&mut app));
+        // Behind the big globe neither it nor the board is drawn.
+        let board = app
+            .world_mut()
+            .spawn((Visibility::default(), ocw_render::room_board::RoomBoard))
+            .id();
+        for shown in [true, false, true] {
+            app.insert_resource(crate::globe::GlobeView { shown, ..default() });
+            app.update();
+            let w = app.world_mut();
+            let globe = *w
+                .query_filtered::<&Visibility, With<WallGlobe>>()
+                .single(w)
+                .unwrap();
+            assert_eq!(globe == Visibility::Hidden, shown);
+            assert_eq!(*w.get::<Visibility>(board).unwrap(), globe);
+        }
         app.world_mut().resource_mut::<WorkshopView>().board = None;
         app.update();
         assert_eq!(n(&mut app), 0);

@@ -337,7 +337,8 @@ fn list_text(world: &World) -> String {
 /// pages (spec 4.7.5 E6), and every page with the globe – ask for the
 /// list when they open and every [`REFRESH_S`] while they are open. The start
 /// room asks once: its globe has a pin at each map, and *Where to ride*
-/// opens with them.
+/// opens with them - not with `net.public_server` off, which stops what the
+/// app asks for by itself (spec 3.2.8); the page itself still asks.
 fn start_on_page(world: &mut World, mut was_shown: Local<bool>) {
     let shown = matches!(
         world.get_resource::<MenuState>().and_then(|m| m.menu.page()),
@@ -350,7 +351,10 @@ fn start_on_page(world: &mut World, mut was_shown: Local<bool>) {
     let now = crate::now(world);
     let age = world.resource::<Pending>().asked_s.map(|t| now - t);
     if !shown {
-        if age.is_none() && crate::room::list_open(world) {
+        let server = world
+            .get_resource::<crate::rooms::RoomsSource>()
+            .is_none_or(|s| (s.url)(world).is_some());
+        if age.is_none() && server && crate::room::list_open(world) {
             let _ = refresh(world);
         }
         return;

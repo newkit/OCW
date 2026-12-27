@@ -281,12 +281,7 @@ pub struct RegionStatus {
     pub update: Option<u64>,
     /// The worlds it takes.
     pub worlds: Vec<String>,
-    /// A finished one's tiles: what can be ridden offline.
-    pub tiles: std::sync::Arc<Tiles>,
 }
-
-/// World (package) id → tiles `(x, z)`.
-pub type Tiles = BTreeMap<String, Vec<(i32, i32)>>;
 
 impl RegionStatus {
     pub fn percent(&self) -> u32 {
@@ -361,8 +356,6 @@ pub struct Engine<Src, St> {
     /// Chunk keys known to be in the store, with their sizes.
     present: BTreeMap<String, u64>,
     message: Option<String>,
-    /// [`RegionStatus::tiles`] by region, made once.
-    tiles: std::sync::Mutex<BTreeMap<String, std::sync::Arc<Tiles>>>,
 }
 
 impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
@@ -379,7 +372,6 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
             record,
             present: BTreeMap::new(),
             message: None,
-            tiles: Default::default(),
         };
         let keys: Vec<(String, u64)> = e
             .record
@@ -714,20 +706,6 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
         Some(got)
     }
 
-    /// A finished region's tiles.
-    fn tiles_of(&self, r: &RegionRecord) -> std::sync::Arc<Tiles> {
-        let Ok(mut kept) = self.tiles.lock() else {
-            return Default::default();
-        };
-        if r.state != State::Done {
-            kept.remove(&r.request.id);
-            return Default::default();
-        }
-        kept.entry(r.request.id.clone())
-            .or_insert_with(|| std::sync::Arc::new(r.request.worlds.clone()))
-            .clone()
-    }
-
     pub fn status(&self) -> Status {
         let regions = self
             .record
@@ -771,7 +749,6 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
                     total,
                     update,
                     worlds: r.request.worlds.keys().cloned().collect(),
-                    tiles: self.tiles_of(r),
                 }
             })
             .collect();

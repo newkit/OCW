@@ -6,11 +6,14 @@
 //! (`net.public_server` / `net.server`; `$OCW_WORLD_CATALOGUE` for a test
 //! site); a world installed here is ridden from its installed copy.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use bevy::prelude::*;
 use ocw_client::menu::streamed::StreamedWorlds;
+use ocw_client::menu::where_to_ride::{HereAsk, OwnRoute};
 use ocw_client::public;
 use ocw_ui::world_list::{KeptList, StreamedWorldsMenu, WorldListPlugin, WorldListSource};
 use ocw_world::manifest::UnsignedPolicy;
@@ -26,9 +29,11 @@ pub fn build(app: &mut App) {
     if !app.is_plugin_added::<WorldListPlugin>() {
         app.add_plugins(WorldListPlugin);
     }
-    app.add_systems(Startup, insert_source)
+    app.init_resource::<OwnRead>()
+        .add_systems(Startup, insert_source)
         .insert_resource(ocw_ui::where_to_ride::WhereSource {
             own: read_own_routes,
+            here: look_here,
             can_host: true,
         });
 }
@@ -302,6 +307,53 @@ pub(crate) fn strip_label(world: &World, choice: &RideChoice, joins: bool) -> Op
         .or_else(|| place_label(world, choice))
 }
 
+/// Looks on a thread which of `asks` ride from this device alone.
+fn look_here(world: &World, asks: Vec<HereAsk>, to: ocw_ui::where_to_ride::HereInbox) {
+    let keys: Vec<String> = asks.iter().map(|a| a.key.clone()).collect();
+    let put = |to: &ocw_ui::where_to_ride::HereInbox, key: String, here: bool| {
+        if let Ok(mut g) = to.lock() {
+            g.push((key, here));
+        }
+    };
+    let files = world
+        .get_resource::<crate::Args>()
+        .ok_or_else(|| "no settings".to_owned())
+        .and_then(crate::world_stream::on_device);
+    let inbox = to.clone();
+    let spawned = files.and_then(|files| {
+        std::thread::Builder::new()
+            .name("ocw-on-device".into())
+            .spawn(move || {
+                for a in asks {
+                    let (lat, lon) = a.at;
+                    let got = if a.route {
+                        files.route(&a.spec, lat, lon)
+                    } else {
+                        files.free_ride(&a.spec, lat, lon)
+                    };
+                    if let Err(e) = &got {
+                        debug!("offline, {lat:.4} {lon:.4}: {e}");
+                    }
+                    put(&inbox, a.key, got.is_ok());
+                }
+            })
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = spawned {
+        warn!("this device's maps are not looked at: {e}");
+        for k in keys {
+            put(&to, k, false);
+        }
+    }
+}
+
+/// The rider's GPX files as read, by path: read again only when changed.
+#[derive(Resource, Clone, Default)]
+struct OwnRead(Arc<Mutex<HashMap<PathBuf, ReadFile>>>);
+
+/// A file's time and size, and what is in it.
+type ReadFile = ((Option<SystemTime>, u64), Option<OwnRoute>);
+
 /// The rider's GPX files for *Where to ride*, read on a thread: those of the
 /// routes folder and Downloads, and the ones kept beside imported routes.
 fn read_own_routes(world: &World, to: ocw_ui::where_to_ride::OwnInbox) {
@@ -313,11 +365,15 @@ fn read_own_routes(world: &World, to: ocw_ui::where_to_ride::OwnInbox) {
     if !world.contains_resource::<super::RoutesDirFor>() {
         dirs.extend(dirs::download_dir());
     }
+    let read = world.resource::<OwnRead>().clone();
     let put = to.clone();
     let spawned = std::thread::Builder::new()
         .name("ocw-own-routes".into())
         .spawn(move || {
-            let got = own_routes(&dirs);
+            let got = match read.0.lock() {
+                Ok(mut read) => own_routes(&dirs, OWN_BYTES, &mut read),
+                Err(_) => Vec::new(),
+            };
             if let Ok(mut g) = to.lock() {
                 *g = Some(got);
             }
@@ -330,12 +386,20 @@ fn read_own_routes(world: &World, to: ocw_ui::where_to_ride::OwnInbox) {
     }
 }
 
-/// At most so many files, none bigger than this (bytes).
+/// At most so many files, the newest; none bigger than this (bytes), and not
+/// more than that of all of them.
 const OWN_FILES: usize = 200;
-const OWN_BYTES: u64 = 20_000_000;
+const OWN_FILE_BYTES: u64 = 20_000_000;
+const OWN_BYTES: u64 = 200_000_000;
+/// The points kept of each, for its line on the globe.
+const OWN_POINTS: usize = 2000;
 
-fn own_routes(dirs: &[PathBuf]) -> Vec<ocw_client::menu::where_to_ride::OwnRoute> {
-    let mut files: Vec<PathBuf> = dirs
+fn own_routes(
+    dirs: &[PathBuf],
+    all_bytes: u64,
+    read: &mut HashMap<PathBuf, ReadFile>,
+) -> Vec<OwnRoute> {
+    let mut files: Vec<(PathBuf, (Option<SystemTime>, u64))> = dirs
         .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
         .flatten()
@@ -345,16 +409,34 @@ fn own_routes(dirs: &[PathBuf]) -> Vec<ocw_client::menu::where_to_ride::OwnRoute
                 .is_some_and(|e| e.eq_ignore_ascii_case("gpx"))
                 // A console line cannot name it.
                 && !p.to_string_lossy().contains('"')
-                && p.metadata().is_ok_and(|m| m.len() <= OWN_BYTES)
+        })
+        .filter_map(|p| {
+            let m = p.metadata().ok()?;
+            let of = (m.modified().ok(), m.len());
+            (m.len() <= OWN_FILE_BYTES).then_some((p, of))
         })
         .collect();
-    files.sort();
+    files.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
     files.dedup();
     files.truncate(OWN_FILES);
-    files.iter().filter_map(|p| own_route(p)).collect()
+    let mut sum = 0;
+    files.retain(|(_, (_, len))| {
+        sum += len;
+        sum <= all_bytes
+    });
+    read.retain(|p, _| files.iter().any(|f| f.0 == *p));
+    let mut out = Vec::new();
+    for (p, of) in files {
+        if read.get(&p).is_none_or(|r| r.0 != of) {
+            let got = own_route(&p);
+            read.insert(p.clone(), (of, got));
+        }
+        out.extend(read[&p].1.clone());
+    }
+    out
 }
 
-fn own_route(path: &std::path::Path) -> Option<ocw_client::menu::where_to_ride::OwnRoute> {
+fn own_route(path: &std::path::Path) -> Option<OwnRoute> {
     let text = std::fs::read_to_string(path).ok()?;
     let gpx = ocw_world::gpx::Gpx::parse(&text).ok()?;
     if gpx.points.len() < 2 {
@@ -368,7 +450,9 @@ fn own_route(path: &std::path::Path) -> Option<ocw_client::menu::where_to_ride::
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| ocw_render::font::readable(stem.trim_end_matches(".source")));
     let ele: Vec<f64> = gpx.points.iter().filter_map(|p| p.ele).collect();
-    Some(ocw_client::menu::where_to_ride::OwnRoute {
+    let last = gpx.points.len() - 1;
+    let step = gpx.points.len().div_ceil(OWN_POINTS);
+    Some(OwnRoute {
         name,
         path: path.display().to_string(),
         km: gpx.length_m() / 1000.0,
@@ -376,7 +460,9 @@ fn own_route(path: &std::path::Path) -> Option<ocw_client::menu::where_to_ride::
         points: Arc::new(
             gpx.points
                 .iter()
-                .map(|p| [p.lat, p.lon, p.ele.unwrap_or(f64::NAN)])
+                .enumerate()
+                .filter(|(i, _)| i % step == 0 || *i == last)
+                .map(|(_, p)| [p.lat, p.lon, p.ele.unwrap_or(f64::NAN)])
                 .collect(),
         ),
     })
@@ -517,4 +603,63 @@ pub fn open_for_tests(
         .0
         .push(line);
     Ok(format!("opening {spec}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gpx(points: usize) -> String {
+        let pts: String = (0..points)
+            .map(|i| {
+                let lat = 47.0 + i as f64 * 1e-4;
+                format!("<trkpt lat=\"{lat:.5}\" lon=\"9.5\"><ele>400</ele></trkpt>")
+            })
+            .collect();
+        format!(
+            "<gpx version=\"1.1\" creator=\"Made-up watch\"><trk><trkseg>{pts}</trkseg></trk></gpx>"
+        )
+    }
+
+    /// A folder of long recordings: each is read once until it changes, its
+    /// line is thinned but whole, and together they have a limit, the newest
+    /// first.
+    #[test]
+    fn own_files_are_read_once_thinned_and_limited() {
+        let dir = std::env::temp_dir().join(format!("ocw-own-gpx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let put = |name: &str, points: usize, s: u64| {
+            let p = dir.join(name);
+            std::fs::write(&p, gpx(points)).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(at(s)).unwrap();
+            p
+        };
+        let long = put("long.gpx", 50_001, 1_000);
+        put("new.gpx", 50, 2_000);
+        let dirs = [dir.clone()];
+        let mut read = HashMap::new();
+        let got = own_routes(&dirs, OWN_BYTES, &mut read);
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            (got[0].name.as_str(), got[1].name.as_str()),
+            ("new", "long")
+        );
+        let p = &got[1].points;
+        assert!(p.len() <= OWN_POINTS + 1, "{}", p.len());
+        assert_eq!((p[0][0], p[p.len() - 1][0]), (47.0, 52.0));
+        assert!((got[1].km - 556.0).abs() < 2.0, "{}", got[1].km);
+        // Again: the same points, not read ones.
+        let again = own_routes(&dirs, OWN_BYTES, &mut read);
+        assert!(Arc::ptr_eq(&again[1].points, p));
+        let small = std::fs::metadata(&long).unwrap().len();
+        assert_eq!(own_routes(&dirs, small, &mut read).len(), 1);
+        assert_eq!(read.len(), 1, "forgotten with it");
+        put("new.gpx", 80, 3_000);
+        let changed = own_routes(&dirs, OWN_BYTES, &mut read);
+        assert_eq!(changed[0].points.len(), 80);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

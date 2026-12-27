@@ -689,7 +689,6 @@ mod tests {
             total: 451_000_000,
             update: None,
             worlds: vec!["black-forest--middle".into()],
-            tiles: Default::default(),
         };
         let downloads = Status {
             regions: vec![

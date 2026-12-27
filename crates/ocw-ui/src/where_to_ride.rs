@@ -3,6 +3,7 @@
 //! *Change world*'s ([`crate::globe`], [`crate::start_pick`]); a route is
 //! read with the globe's own block fetcher ([`crate::globe_roads`]).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
@@ -16,12 +17,11 @@ use ocw_client::menu::pages::{Page, Row};
 use ocw_client::menu::places::{self, Place};
 use ocw_client::menu::streamed::{ListState, lat_lon_label};
 use ocw_client::menu::where_to_ride::{
-    CARD_COMMAND, Chosen, Downloaded, OwnRoute, RIDE_COMMAND, ROUTE_COMMAND, RouteHere, Source,
+    CARD_COMMAND, Chosen, HereAsk, OwnRoute, RIDE_COMMAND, ROUTE_COMMAND, RouteHere, Source,
     WITH_COMMAND, WhereInfo, With as Company, is_page, row_place,
 };
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::{CompanionRow, ListRow, MenuCompanion, MenuView};
-use ocw_worldstore::regions::{State, Status};
 
 use crate::globe::{GlobeMarks, GlobeView};
 use crate::globe_names::GlobeNames;
@@ -32,11 +32,18 @@ use crate::world_list::StreamedWorldsMenu;
 /// Where the rider's GPX files come to.
 pub type OwnInbox = Arc<Mutex<Option<Vec<OwnRoute>>>>;
 
+/// Where the answers about this device come to: [`HereAsk::key`] and whether
+/// a ride opens without the network.
+pub type HereInbox = Arc<Mutex<Vec<(String, bool)>>>;
+
 /// What an app with files of its own gives the pages.
 #[derive(Resource, Clone)]
 pub struct WhereSource {
     /// Reads the rider's GPX files into the inbox, off the main thread.
     pub own: fn(&World, OwnInbox),
+    /// Looks for the files of rides on this device, off the main thread;
+    /// every one asked for is answered.
+    pub here: fn(&World, Vec<HereAsk>, HereInbox),
     /// The app can serve a ride (`host.here`).
     pub can_host: bool,
 }
@@ -52,6 +59,14 @@ const RIDE_QUIET_S: f64 = 0.6;
 /// A point this near a named place has its name (km).
 const AT_PLACE_KM: f64 = 0.5;
 
+/// What was looked for on this device.
+#[derive(Default)]
+struct Here {
+    asked: Vec<String>,
+    known: Arc<HashMap<String, bool>>,
+    inbox: HereInbox,
+}
+
 /// The pages' state.
 #[derive(Resource, Default)]
 pub struct WhereState {
@@ -60,12 +75,13 @@ pub struct WhereState {
     own_inbox: Option<OwnInbox>,
     /// What the pages show, made at the head of the frame.
     now: Arc<WhereInfo>,
-    /// The finished downloads and what they were made from.
-    downloaded: (Vec<String>, Arc<Downloaded>),
+    here: Here,
     /// The places near the last start, with what they were made from.
     near: Option<(NearKey, Vec<(Place, f64)>)>,
     /// The route on its way to the globe, or there ([`RouteHere::key`]).
     route: Option<(String, Option<RouteInbox>)>,
+    /// When a route whose line did not come is asked for again.
+    again_s: Option<f64>,
     /// The page of the last frame.
     page: Option<Page>,
     /// The focused place, since when, and whether the globe went there.
@@ -75,6 +91,9 @@ pub struct WhereState {
     rode: Option<((f64, f64), bool)>,
     quiet_s: Option<f64>,
 }
+
+/// A route's line that did not come is asked for again after this (s).
+const AGAIN_S: f64 = 5.0;
 
 type NearKey = ((f64, f64), u64);
 
@@ -140,9 +159,8 @@ pub(crate) fn build(app: &mut App) {
                 if !info.withs().contains(&want) {
                     return Err("not here now".into());
                 }
-                let mut s = world.resource_mut::<WhereState>();
-                let c = s.chosen.as_mut().ok_or("no place chosen")?;
-                c.with = want;
+                let c = info.choose_with(want).ok_or("no place chosen")?;
+                world.resource_mut::<WhereState>().chosen = Some(c);
                 Ok(format!("{want:?}").to_lowercase())
             },
         ))
@@ -241,6 +259,7 @@ fn set_route(world: &mut World, which: &str) -> Result<String, String> {
     // The rooms open at a place are free rides.
     if route.is_some() && c.with == Company::Others {
         c.with = Company::Alone;
+        c.room = None;
     }
     let said = route.as_ref().map_or("none".into(), RouteHere::shown);
     c.route = route;
@@ -291,7 +310,7 @@ fn info(world: &World) -> WhereInfo {
         pick,
         own: s.own.clone(),
         offline,
-        downloaded: s.downloaded.1.clone(),
+        here: s.here.known.clone(),
         can_host: world
             .get_resource::<WhereSource>()
             .is_some_and(|w| w.can_host),
@@ -317,20 +336,28 @@ pub(crate) fn prepare(world: &mut World) {
     let page = open_page(world);
     let was = std::mem::replace(&mut world.resource_mut::<WhereState>().page, page);
     if page.is_none() {
-        // The question about the trainer lies over the card.
-        let on_top = world
-            .get_resource::<MenuState>()
-            .is_some_and(|m| m.menu.on_a_page());
-        if was.is_some() && !on_top {
+        let in_room = crate::room::in_room(world);
+        // The question about the trainer, or a page of the hosted ride, lies
+        // over the card: its route stays for the way back. Never in a ride,
+        // whichever page it began from, nor on another page with the globe.
+        let on_top = in_room && world.get_resource::<MenuState>().is_some_and(|m| {
+            let globe =
+                matches!(m.menu.page(), Some(MenuPage::Sub(p)) if crate::regions::with_globe(p));
+            m.menu.on_a_page() && !globe
+        });
+        if !on_top {
             let mut s = world.resource_mut::<WhereState>();
             s.rest = None;
             s.rode = None;
             clear_route(world);
         }
+        if !in_room {
+            forget_here(world);
+        }
         return;
     }
-    follow_downloads(world);
     follow_near(world);
+    follow_here(world);
     if page == Some(Page::PlaceCard) && was != page {
         ask_own(world);
     }
@@ -365,28 +392,57 @@ pub(crate) fn ride_just_came(world: &World) -> bool {
             .is_some_and(|t| crate::now(world) < t)
 }
 
-fn follow_downloads(world: &mut World) {
-    let Some(dl) = world.get_resource::<crate::regions::RegionDownloads>() else {
-        return;
-    };
-    let done = |s: &Status| -> Vec<String> {
-        let done = s.regions.iter().filter(|r| r.state == Some(State::Done));
-        done.map(|r| r.id.clone()).collect()
-    };
-    let ids = done(&dl.status);
-    if ids == world.resource::<WhereState>().downloaded.0 {
+/// What of the pages' places can be ridden without the network: asked while
+/// the map server is silent, forgotten when it answers and after a ride
+/// (which keeps more).
+fn follow_here(world: &mut World) {
+    let info = info(world);
+    if !info.offline {
+        forget_here(world);
         return;
     }
-    let made = crate::regions::index(world).map(|ix| {
-        let done = dl
-            .status
-            .regions
-            .iter()
-            .filter(|r| r.state == Some(State::Done))
-            .map(|r| (r.name.as_str(), r.tiles.as_ref()));
-        Downloaded::of(&ix, done)
-    });
-    world.resource_mut::<WhereState>().downloaded = (ids, Arc::new(made.unwrap_or_default()));
+    let source = world.get_resource::<WhereSource>().map(|w| w.here);
+    let mut s = world.resource_mut::<WhereState>();
+    let got: Vec<(String, bool)> = s
+        .here
+        .inbox
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    if !got.is_empty() {
+        Arc::make_mut(&mut s.here.known).extend(got);
+    }
+    // One look at a time.
+    if s.here.asked.iter().any(|k| !s.here.known.contains_key(k)) {
+        return;
+    }
+    let new: Vec<HereAsk> = info
+        .asks()
+        .into_iter()
+        .filter(|a| !s.here.known.contains_key(&a.key))
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    s.here.asked = new.iter().map(|a| a.key.clone()).collect();
+    let inbox = s.here.inbox.clone();
+    match source {
+        Some(look) => look(world, new, inbox),
+        // An app that keeps no files.
+        None => {
+            if let Ok(mut g) = inbox.lock() {
+                g.extend(new.into_iter().map(|a| (a.key, false)));
+            }
+        }
+    }
+}
+
+fn forget_here(world: &mut World) {
+    let mut s = world.resource_mut::<WhereState>();
+    if !s.here.asked.is_empty() {
+        // (An answer still under way goes to the old inbox.)
+        s.here = Here::default();
+    }
 }
 
 /// The places near the last start.
@@ -467,36 +523,48 @@ fn follow_focus(world: &mut World) {
     show(world, &round(lat, lon));
 }
 
-/// The chosen route on the globe: a file's points are known, the map's are
-/// read.
+/// The chosen route on the globe while its card or the routes are open: a
+/// file's points are known, the map's are read. The start point is the
+/// route's then, and the place's again without it.
 fn follow_route(world: &mut World) {
     let s = world.resource::<WhereState>();
-    let route = s.chosen.as_ref().and_then(|c| c.route.clone());
+    let of_card = matches!(s.page, Some(Page::PlaceCard | Page::PlaceRoutes));
+    let chosen = s.chosen.as_ref().filter(|_| of_card);
+    let place = chosen.map(|c| (c.place.lat, c.place.lon));
+    let route = chosen.and_then(|c| c.route.clone());
     let key = route.as_ref().map(RouteHere::key);
     if key.as_ref() != s.route.as_ref().map(|r| &r.0) {
         clear_route(world);
         let Some((r, key)) = route.zip(key) else {
-            // Without a route the card is of its place again.
+            // Without a route the card is of its place again. (On the list
+            // the place with the focus is.)
+            if let Some((lat, lon)) = place {
+                crate::start_pick::pick_at(world, lat, lon);
+            }
             return;
         };
+        crate::start_pick::pick_at(world, r.start.0, r.start.1);
         match r.from {
             Source::File { points, .. } => {
                 world.resource_mut::<WhereState>().route = Some((key, None));
                 draw_route(world, points.to_vec());
             }
             Source::Map { spec, block } => {
-                let inbox = RouteInbox::default();
-                world.resource_mut::<WhereState>().route = Some((key, Some(inbox.clone())));
                 show(world, &round(r.start.0, r.start.1));
-                if let Some(f) = world.get_resource::<GlobeBlockFetch>() {
-                    let name = r.name;
-                    f.0.route(RouteAsk { spec, name, block }, inbox);
-                }
+                ask_line(world, key, spec, r.name, block);
             }
         }
         return;
     }
+    let t = crate::now(world);
     let mut s = world.resource_mut::<WhereState>();
+    if s.again_s.is_some_and(|at| t >= at)
+        && let Some((r, key)) = route.zip(key)
+        && let Source::Map { spec, block } = r.from
+    {
+        ask_line(world, key, spec, r.name, block);
+        return;
+    }
     let Some((_, inbox)) = &mut s.route else {
         return;
     };
@@ -512,12 +580,25 @@ fn follow_route(world: &mut World) {
             );
             draw_route(world, line.points);
         }
-        // It can still be ridden: the load says what is wrong.
+        // It can still be ridden: the load says what is wrong. The network
+        // may be back a moment later.
         Some(Err(e)) => {
             *inbox = None;
+            s.again_s = Some(t + AGAIN_S);
             warn!("the chosen route is not drawn: {e}");
         }
         None => {}
+    }
+}
+
+/// Asks for the line of a route of the map.
+fn ask_line(world: &mut World, key: String, spec: String, name: String, block: String) {
+    let inbox = RouteInbox::default();
+    let mut s = world.resource_mut::<WhereState>();
+    s.route = Some((key, Some(inbox.clone())));
+    s.again_s = None;
+    if let Some(f) = world.get_resource::<GlobeBlockFetch>() {
+        f.0.route(RouteAsk { spec, name, block }, inbox);
     }
 }
 
@@ -531,7 +612,8 @@ fn draw_route(world: &mut World, points: Vec<[f64; 3]>) {
 }
 
 fn clear_route(world: &mut World) {
-    world.resource_mut::<WhereState>().route = None;
+    let mut s = world.resource_mut::<WhereState>();
+    (s.route, s.again_s) = (None, None);
     if let Some(mut m) = world.get_resource_mut::<GlobeMarks>()
         && !m.route.is_empty()
     {

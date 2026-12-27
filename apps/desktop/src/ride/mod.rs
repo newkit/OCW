@@ -4077,7 +4077,7 @@ pub(crate) mod tests {
     /// The world list of a test site on this computer (`…/worlds/`), read
     /// from it with the app's trusted keys.
     pub(crate) fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
-        use ocw_worldstore::world_list::{Answer, ListCache, ListFetch, ListTrust};
+        use ocw_worldstore::world_list::{ListCache, ListFetch, ListTrust};
         let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
         let url = format!("{site}/worlds/catalogue.json");
         ocw_ui::world_list::WorldListSource {
@@ -4090,28 +4090,37 @@ pub(crate) mod tests {
                     now_unix_s: opts.now_unix_s,
                     policy: ocw_world::manifest::UnsignedPolicy::Refuse,
                 };
-                let got = ListFetch::with(&url, trust, ListCache::default())
-                    .run(|u| get_local(u).map_or(Answer::Missing, Answer::Body));
+                let got = ListFetch::with(&url, trust, ListCache::default()).run(get_local);
                 *inbox.lock().unwrap() = Some(got);
             }),
         }
     }
 
     /// GET of a file of a test site (`http://127.0.0.1:…`).
-    fn get_local(url: &str) -> Option<Vec<u8>> {
+    fn get_local(url: &str) -> ocw_worldstore::world_list::Answer {
+        use ocw_worldstore::world_list::Answer;
         use std::io::{Read, Write};
-        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
-        let mut s = std::net::TcpStream::connect(host).ok()?;
-        write!(
-            s,
-            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        )
-        .ok()?;
-        let mut all = Vec::new();
-        s.read_to_end(&mut all).ok()?;
-        let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
-        all.starts_with(b"HTTP/1.1 200")
-            .then(|| all[end + 4..].to_vec())
+        let got = || -> std::io::Result<Vec<u8>> {
+            let at = url.strip_prefix("http://").and_then(|u| u.split_once('/'));
+            let (host, path) = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+            let mut s = std::net::TcpStream::connect(host)?;
+            write!(
+                s,
+                "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)?;
+            Ok(all)
+        };
+        let all = match got() {
+            Ok(all) => all,
+            Err(e) => return Answer::Failed(e.to_string()),
+        };
+        match all.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(end) if all.starts_with(b"HTTP/1.1 200") => Answer::Body(all[end + 4..].to_vec()),
+            Some(_) => Answer::Missing,
+            None => Answer::Failed("no answer".into()),
+        }
     }
 
     /// The menu's *Change the ride?* is open for a start alone in a shared

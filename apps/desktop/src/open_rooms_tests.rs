@@ -28,7 +28,7 @@ const URL: &str = "https://rooms.invalid/join.json";
 
 /// What the server from memory does.
 #[derive(Clone)]
-enum Answer {
+pub(crate) enum Answer {
     Info(String),
     Status(u16),
     Said(u16, String),
@@ -42,14 +42,18 @@ enum Answer {
 type State = (Answer, Vec<String>, Option<TextInbox>);
 
 #[derive(Clone)]
-struct Server(Arc<Mutex<State>>);
+pub(crate) struct Server(Arc<Mutex<State>>);
 
 impl Server {
-    fn now(&self, a: Answer) {
+    pub(crate) fn now(&self, a: Answer) {
         self.0.lock().unwrap().0 = a;
     }
-    fn asked(&self) -> usize {
+    pub(crate) fn asked(&self) -> usize {
         self.0.lock().unwrap().1.len()
+    }
+    /// The addresses asked so far.
+    pub(crate) fn urls(&self) -> Vec<String> {
+        self.0.lock().unwrap().1.clone()
     }
     /// The last question is answered after all.
     fn answers_late(&self, a: Answer) {
@@ -60,7 +64,7 @@ impl Server {
 }
 
 /// The app's rooms come from a server from memory (the app's own join).
-fn serve(app: &mut App, answer: Answer) -> Server {
+pub(crate) fn serve(app: &mut App, answer: Answer) -> Server {
     let server = Server(Arc::new(Mutex::new((answer, Vec::new(), None))));
     let s = server.clone();
     let mut source = app.world().resource::<RoomsSource>().clone();
@@ -87,13 +91,13 @@ fn serve(app: &mut App, answer: Answer) -> Server {
     server
 }
 
-fn room(id: &str, title: &str, riders: usize, full: bool) -> serde_json::Value {
+pub(crate) fn room(id: &str, title: &str, riders: usize, full: bool) -> serde_json::Value {
     serde_json::json!({"id": id, "title": title, "state": "open", "riders": riders,
         "full": full, "any_start": true,
         "start": {"lat": 47.14, "lon": 9.52, "name": "Vaduz"}})
 }
 
-fn info(rooms: &[serde_json::Value]) -> Answer {
+pub(crate) fn info(rooms: &[serde_json::Value]) -> Answer {
     Answer::Info(
         serde_json::json!({
             "webtransport": "https://203.0.113.7:47801",

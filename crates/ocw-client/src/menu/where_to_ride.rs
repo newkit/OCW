@@ -7,18 +7,17 @@
 //! does ([`RIDE_COMMAND`]), pressed at once a free ride. What it rides is in
 //! [`Chosen`], so its line needs no names.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ocw_render::hud::Units;
 use ocw_render::menu::RowIcon;
-use ocw_world::geo::Projection;
 use ocw_worldstore::world_list::routes_near;
 
 use super::open_rooms::{RowLook, cut, fact};
 use super::pages::{Activate, Page, Row, info_row, open_row};
 use super::places::{Place, PlacesInfo, distance_km, distance_label, featured};
-use super::rooms::{FittingRoom, fitting};
+use super::rooms::{FittingRoom, all_fitting};
 use super::streamed::{PickPlace, REFRESH_COMMAND, StartPick, lat_lon_label, road_label};
 
 /// `place.card "NAME" LAT LON`: the place the card is of.
@@ -62,7 +61,8 @@ pub struct OwnRoute {
     /// As it can be shown.
     pub name: String,
     pub path: String,
-    /// (latitude, longitude, height m; NaN: none).
+    /// (latitude, longitude, height m; NaN: none): as many as its line on
+    /// the globe needs.
     pub points: Arc<Vec<[f64; 3]>>,
     pub km: f64,
     /// `None`: the file has no heights.
@@ -137,16 +137,25 @@ impl RouteHere {
     }
 
     /// Its row's second line, short: "13 km, +1000 m, 9.8 km off"; an own
-    /// file says that it is one instead of how far away.
+    /// file says that it is one instead of how far away. What has no room is
+    /// left out from the end, never cut.
     fn says(&self, units: Units) -> String {
         let up = self.climb_m.map(|m| format!("+{}", units.height_text(m)));
         let own = self.is_own().then(|| "your GPX".to_owned());
         let off = (!self.is_own()).then(|| format!("{} off", distance_label(self.away_km, units)));
-        [own, self.length(units), up, off]
+        let parts = [own, self.length(units), up, off];
+        parts
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-            .join(", ")
+            .reduce(|line, part| {
+                let longer = format!("{line}, {part}");
+                if longer.chars().count() <= SECOND_CHARS {
+                    longer
+                } else {
+                    line
+                }
+            })
+            .unwrap_or_default()
     }
 
     pub fn is_own(&self) -> bool {
@@ -160,6 +169,9 @@ pub struct Chosen {
     pub place: Place,
     pub route: Option<RouteHere>,
     pub with: With,
+    /// The room chosen with [`With::Others`]: this one, not whichever is the
+    /// fullest a moment later.
+    pub room: Option<String>,
 }
 
 impl Chosen {
@@ -168,76 +180,26 @@ impl Chosen {
             place,
             route: None,
             with: With::Alone,
+            room: None,
         }
     }
 }
 
-type TileSet = HashSet<(i32, i32)>;
-
-/// The map tiles the rider downloaded.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Downloaded {
-    /// Each world's frame, the side of its tiles (m), and those here.
-    worlds: Vec<(Projection, f64, TileSet)>,
-    /// A place in each download, for the list.
-    pub places: Vec<Place>,
+/// Something to look for on this device while the map server is silent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HereAsk {
+    /// Names it in [`WhereInfo::here`].
+    pub key: String,
+    /// The world a ride of it opens, and where it starts (lat, lon).
+    pub spec: String,
+    pub at: (f64, f64),
+    /// A route, which loads all roads of its map; else a free ride.
+    pub route: bool,
 }
 
-impl Downloaded {
-    /// The finished downloads: each its name and its tiles by world id.
-    pub fn of<'a>(
-        index: &ocw_world::area_index::AreaIndex,
-        regions: impl IntoIterator<Item = (&'a str, &'a ocw_worldstore::regions::Tiles)>,
-    ) -> Self {
-        let mut by_world: HashMap<&str, TileSet> = HashMap::new();
-        let mut places = Vec::new();
-        for (name, tiles) in regions {
-            let biggest = tiles.iter().max_by_key(|(_, t)| t.len());
-            if let Some((id, t)) = biggest
-                && let Some(w) = index.worlds.iter().find(|w| w.id == *id)
-                && !t.is_empty()
-            {
-                // The tile in the middle of it.
-                let n = t.len() as i64;
-                let sum = t.iter().fold((0i64, 0i64), |s, t| {
-                    (s.0 + i64::from(t.0), s.1 + i64::from(t.1))
-                });
-                let mid = (sum.0 / n, sum.1 / n);
-                let at = t
-                    .iter()
-                    .min_by_key(|t| {
-                        (i64::from(t.0) - mid.0).pow(2) + (i64::from(t.1) - mid.1).pow(2)
-                    })
-                    .expect("not empty");
-                let s = w.tile_size_m;
-                let (lat, lon) = w
-                    .projection()
-                    .unproject([(f64::from(at.0) + 0.5) * s, (f64::from(at.1) + 0.5) * s]);
-                places.push(Place::new(name, "downloaded", lat, lon));
-            }
-            for (id, t) in tiles {
-                by_world.entry(id).or_default().extend(t.iter().copied());
-            }
-        }
-        Self {
-            worlds: index
-                .worlds
-                .iter()
-                .filter_map(|w| {
-                    let tiles = by_world.remove(w.id.as_str())?;
-                    Some((w.projection(), w.tile_size_m, tiles))
-                })
-                .collect(),
-            places,
-        }
-    }
-
-    pub fn has(&self, lat: f64, lon: f64) -> bool {
-        self.worlds.iter().any(|(p, s, tiles)| {
-            let q = p.project(lat, lon);
-            tiles.contains(&((q[0] / s).floor() as i32, (q[1] / s).floor() as i32))
-        })
-    }
+/// [`HereAsk::key`] of a free ride from a place.
+fn place_key(lat: f64, lon: f64) -> String {
+    format!("{lat:.4} {lon:.4}")
 }
 
 /// What the pages know.
@@ -251,7 +213,9 @@ pub struct WhereInfo {
     /// The map server did not answer the last time: only what is on the disk
     /// can be ridden.
     pub offline: bool,
-    pub downloaded: Arc<Downloaded>,
+    /// What was looked for on this device ([`Self::asks`]): whether a ride
+    /// opens without the network.
+    pub here: Arc<HashMap<String, bool>>,
     /// This app can serve a ride itself.
     pub can_host: bool,
     /// Places near the last start with their distance (km).
@@ -269,14 +233,71 @@ impl WhereInfo {
     fn rideable_at(&self, pick: &PickPlace, lat: f64, lon: f64) -> Rideable {
         match pick {
             PickPlace::NotBuilt => Err("no map here yet"),
-            PickPlace::Unknown if self.offline => Err("not on this device"),
+            PickPlace::Unknown if self.offline => Err(NOT_HERE),
             PickPlace::Unknown => Err("asking for the map ..."),
             PickPlace::NoRoad { .. } => Err("no road within 3 km"),
-            PickPlace::Built { .. } if self.offline && !self.downloaded.has(lat, lon) => {
-                Err("offline: not downloaded")
-            }
-            PickPlace::Built { .. } => Ok(()),
+            PickPlace::Built { .. } => self.opens(&place_key(lat, lon)),
         }
+    }
+
+    /// Whether a ride's files can be had: from the map server, or offline
+    /// from this device.
+    fn opens(&self, key: &str) -> Rideable {
+        match self.here.get(key) {
+            _ if !self.offline => Ok(()),
+            Some(true) => Ok(()),
+            Some(false) => Err(NOT_HERE),
+            None => Err("looking on this device ..."),
+        }
+    }
+
+    /// The place rides now from this device.
+    fn is_here(&self, p: &Place) -> bool {
+        self.here.get(&place_key(p.lat, p.lon)) == Some(&true)
+    }
+
+    /// What to look for on this device: offline every place the pages may
+    /// show, and the chosen route.
+    pub fn asks(&self) -> Vec<HereAsk> {
+        if !self.offline {
+            return Vec::new();
+        }
+        let i = &self.places;
+        let mut out: Vec<HereAsk> = Vec::new();
+        let shown = i.results.iter().take(RESULTS).cloned();
+        let near = self.near.iter().map(|(p, _)| p.clone());
+        let places = (self.chosen.iter().map(|c| c.place.clone()))
+            .chain(i.recent.iter().cloned())
+            .chain(shown)
+            .chain(featured())
+            .chain(near);
+        for p in places {
+            let key = place_key(p.lat, p.lon);
+            if out.iter().any(|a| a.key == key) {
+                continue;
+            }
+            if let PickPlace::Built { spec, .. } =
+                StartPick::at(&i.worlds, i.listed, p.lat, p.lon).place
+            {
+                out.push(HereAsk {
+                    key,
+                    spec,
+                    at: (p.lat, p.lon),
+                    route: false,
+                });
+            }
+        }
+        if let Some(r) = self.chosen.as_ref().and_then(|c| c.route.as_ref())
+            && let Some(spec) = self.route_spec(r)
+        {
+            out.push(HereAsk {
+                key: r.key(),
+                spec,
+                at: r.start,
+                route: true,
+            });
+        }
+        out
     }
 
     fn rideable(&self, p: &Place) -> Rideable {
@@ -305,20 +326,62 @@ impl WhereInfo {
         }
     }
 
-    /// The room open at the card's place: free rides only.
-    pub fn room(&self) -> Option<FittingRoom> {
-        let c = self.chosen.as_ref()?;
+    /// The rooms open at the card's place, the fullest first: free rides
+    /// only.
+    fn rooms(&self) -> Vec<FittingRoom> {
+        let (Some(c), Some(spec)) = (&self.chosen, self.start_spec()) else {
+            return Vec::new();
+        };
         if c.route.is_some() || self.offline {
-            return None;
+            return Vec::new();
         }
-        let spec = self.start_spec()?;
-        fitting(&self.places.rooms, &spec, c.place.lat, c.place.lon)
+        all_fitting(&self.places.rooms, &spec, c.place.lat, c.place.lon)
+    }
+
+    /// The room chosen, as long as it is open; before one is chosen the one
+    /// that is offered.
+    pub fn room(&self) -> Option<FittingRoom> {
+        let chosen = self
+            .chosen
+            .as_ref()
+            .filter(|c| c.with == With::Others)
+            .and_then(|c| c.room.as_deref());
+        let mut all = self.rooms().into_iter();
+        match chosen {
+            Some(id) => all.find(|r| r.id == id),
+            None => all.next(),
+        }
+    }
+
+    /// Why the chosen room is not offered any more.
+    fn room_gone(&self) -> &'static str {
+        let id = self.chosen.as_ref().and_then(|c| c.room.as_deref());
+        let info = self.places.rooms.info.as_ref();
+        let full = info.is_some_and(|i| {
+            let mut open = i.open_rooms().into_iter();
+            open.any(|r| Some(r.id.as_str()) == id && r.full)
+        });
+        if full {
+            "the room is full now"
+        } else {
+            "the room has closed"
+        }
+    }
+
+    /// The card's choice of `with`: of the rooms there the one offered now.
+    pub fn choose_with(&self, with: With) -> Option<Chosen> {
+        let mut c = self.chosen.clone()?;
+        c.with = with;
+        c.room = (with == With::Others)
+            .then(|| self.rooms().into_iter().next().map(|r| r.id))
+            .flatten();
+        Some(c)
     }
 
     /// The choices of *With* now.
     pub fn withs(&self) -> Vec<With> {
         let mut out = vec![With::Alone];
-        if self.room().is_some() {
+        if !self.rooms().is_empty() {
             out.push(With::Others);
         }
         if self.can_host {
@@ -410,22 +473,19 @@ impl WhereInfo {
             return Err("no place chosen");
         };
         if let Some(r) = &c.route {
-            if self.offline && !self.downloaded.has(r.start.0, r.start.1) {
-                return Err("offline: not downloaded");
-            }
             // The others need the route too: Host a ride imports it.
             if c.with == With::Host && r.is_own() {
                 return Err("import it in Host a ride");
             }
             return match self.route_spec(r) {
-                Some(_) => Ok(()),
+                Some(_) => self.opens(&r.key()),
                 None => Err("no map where it starts"),
             };
         }
         let pick = self.card_pick().ok_or("no place chosen")?;
         self.rideable_at(&pick.place, pick.lat, pick.lon)?;
         match (c.with, self.room()) {
-            (With::Others, None) => Err("the room has closed"),
+            (With::Others, None) => Err(self.room_gone()),
             _ => Ok(()),
         }
     }
@@ -434,16 +494,11 @@ impl WhereInfo {
     /// offline only what is on this device.
     fn first_places(&self) -> Vec<Place> {
         let mut out: Vec<Place> = Vec::new();
-        let here = self.downloaded.places.iter().filter(|_| self.offline);
-        for p in (self.places.recent.iter().cloned())
-            .chain(featured())
-            .chain(here.cloned())
-        {
+        for p in self.places.recent.iter().cloned().chain(featured()) {
             let twice = out
                 .iter()
                 .any(|o| distance_km((o.lat, o.lon), (p.lat, p.lon)) < 0.5);
-            let there = !self.offline || self.downloaded.has(p.lat, p.lon);
-            if there && !twice {
+            if !twice && (!self.offline || self.is_here(&p)) {
                 out.push(p);
             }
         }
@@ -461,7 +516,7 @@ impl WhereInfo {
             let detail = format!("{}, {near} from your last start", p.detail);
             let twice = |o: &Place| distance_km((o.lat, o.lon), (p.lat, p.lon)) < 0.5;
             let known = out.iter().any(twice) || self.first_places()[..n].iter().any(twice);
-            if !known && (!self.offline || self.downloaded.has(p.lat, p.lon)) {
+            if !known && (!self.offline || self.is_here(p)) {
                 out.push(Place::new(&p.name, &detail, p.lat, p.lon));
             }
         }
@@ -621,7 +676,7 @@ impl WhereInfo {
     /// narrow window has no room for it).
     pub fn status(&self, globe: bool) -> String {
         if self.offline {
-            "Offline: downloaded places and the test route.".into()
+            "Offline: what this device keeps, and the test route.".into()
         } else if !self.places.listed {
             "Asking for the map ...".into()
         } else if !globe {
@@ -822,7 +877,7 @@ impl WhereInfo {
                 Some(n) if n > 0 => format!("{}, {n} riders", r.name),
                 _ => r.name,
             },
-            (Some(With::Others), None) => "no room is open here".into(),
+            (Some(With::Others), None) => self.room_gone().into(),
             (Some(With::Host), _) => "host a ride here".into(),
             (_, Some(r)) => format!("alone (or {})", cut(&r.name, 14)),
             _ => "alone".into(),
@@ -841,7 +896,7 @@ impl WhereInfo {
             ),
             Some(Activate::Open(Page::OfflineArea)) => (
                 "Download for offline",
-                "Mark an area on the globe. It can then be ridden without a network.",
+                "Keep an area's files on this device. Without a network only places ridden here before can be ridden.",
             ),
             Some(Activate::Run(_)) => (
                 "Test route",
@@ -849,7 +904,7 @@ impl WhereInfo {
             ),
             Some(Activate::Command(_)) => (
                 "Try again",
-                "The map server did not answer. The places on this device can be ridden.",
+                "The map server did not answer. Places ridden here before may still be on this device.",
             ),
             _ => (
                 "Where to ride",
@@ -859,6 +914,9 @@ impl WhereInfo {
         (title.into(), vec![text.into()])
     }
 }
+
+/// Offline, a place or route whose files are not all kept.
+const NOT_HERE: &str = "not on this device";
 
 /// The routes page's first row.
 pub const NO_ROUTE: &str = "No route";
@@ -1026,6 +1084,18 @@ mod tests {
         assert_eq!(i.withs(), [With::Alone, With::Host]);
     }
 
+    /// A long own file's line loses its climb, not half of it.
+    #[test]
+    fn a_long_files_line_is_not_cut() {
+        let mut f = (*own("Fernfahrt", 0.1)).clone();
+        (f.km, f.climb_m) = (9572.0, Some(43_680.0));
+        let i = info(&[], vec![Arc::new(f)]);
+        assert_eq!(
+            second(&i, Page::PlaceRoutes, "Fernfahrt"),
+            "your GPX, 9572 km"
+        );
+    }
+
     /// The Black Forest's case: the row says so and opens nothing.
     #[test]
     fn a_place_without_routes_says_so() {
@@ -1035,22 +1105,39 @@ mod tests {
         assert_eq!(rows[1].confirm, Some(Activate::Disabled));
     }
 
-    /// Offline neither a place nor a route that is not on this device rides,
-    /// and the list has the test route.
+    /// Offline only what opens from this device rides, and the list has the
+    /// test route.
     #[test]
     fn offline_only_what_is_here() {
         let mut i = info(&[("Hausrunde", 1.0, 12.0)], Vec::new());
         i.offline = true;
-        assert_eq!(i.ride_now(), Err("offline: not downloaded"));
+        let asks = i.asks();
+        assert_eq!((asks[0].at, asks[0].route), (HERE, false));
+        assert_eq!(i.ride_now(), Err("looking on this device ..."));
+        let mut here = HashMap::from([(asks[0].key.clone(), false)]);
+        i.here = Arc::new(here.clone());
+        assert_eq!(i.ride_now(), Err(NOT_HERE));
+        here.insert(asks[0].key.clone(), true);
+        i.here = Arc::new(here.clone());
+        assert_eq!(i.ride_now(), Ok(()));
+        // The route needs more than the place does.
         let r = i.routes().remove(0);
         i.chosen.as_mut().unwrap().route = Some(r);
-        assert_eq!(i.ride_now(), Err("offline: not downloaded"));
+        assert_eq!(i.ride_now(), Err("looking on this device ..."));
+        let of_route = i.asks().pop().unwrap();
+        assert!(of_route.route);
+        for (kept, want) in [(false, Err(NOT_HERE)), (true, Ok(()))] {
+            here.insert(of_route.key.clone(), kept);
+            i.here = Arc::new(here.clone());
+            assert_eq!(i.ride_now(), want);
+        }
         let rows = i.rows(Page::Worlds);
         let test = rows.iter().find(|r| r.label == "Test route").unwrap();
         assert_eq!(test.confirm, Some(Activate::Run(TEST_ROUTE.into())));
         assert!(rows.iter().all(|r| row_place(r).is_none()), "{rows:?}");
         assert!(i.status(true).starts_with("Offline"));
         i.offline = false;
+        assert!(i.asks().is_empty());
         assert!(i.status(true).contains("globe") && !i.status(false).contains("globe"));
     }
 
