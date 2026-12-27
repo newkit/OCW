@@ -542,12 +542,28 @@ pub fn surface_strips(
     tile_size: f64,
     neighbours: &[crate::package::RoadStrip],
 ) -> Vec<crate::package::RoadStrip> {
+    surface_strips_of(graph, t, key, tile_size, neighbours, 0..graph.edges.len())
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect()
+}
+
+/// [`surface_strips`] of the edges `edges` only (those that are tunnels;
+/// [`crate::junction::section::tunnel_tiles`]), each with its edge.
+pub fn surface_strips_of(
+    graph: &crate::graph::RoadGraph,
+    t: &TunnelSections,
+    key: crate::package::TileKey,
+    tile_size: f64,
+    neighbours: &[crate::package::RoadStrip],
+    edges: impl IntoIterator<Item = usize>,
+) -> Vec<(usize, crate::package::RoadStrip)> {
     use crate::package::{RoadStrip, TileKey};
     let mut out = Vec::new();
-    for e in graph
-        .edges
-        .iter()
-        .filter(|e| e.tunnel && e.points.len() >= 2)
+    for (ei, e) in edges
+        .into_iter()
+        .filter_map(|i| Some((i, graph.edges.get(i)?)))
+        .filter(|(_, e)| e.tunnel && e.points.len() >= 2)
     {
         let spans = t.drawn_spans(e.id.0);
         if spans.is_empty() {
@@ -635,7 +651,7 @@ pub fn surface_strips(
                 );
                 dress.start_m = run[0].0 as f32;
                 dress.edge_m = len as f32;
-                out.push(RoadStrip {
+                let strip = RoadStrip {
                     class: e.class,
                     width_m: e.width_m as f32,
                     points: run
@@ -646,7 +662,8 @@ pub fn surface_strips(
                     dress,
                     lit: like.map_or(crate::RoadLit::Unknown, |n| n.lit),
                     condition: like.map(|n| n.condition).unwrap_or_default(),
-                });
+                };
+                out.push((ei, strip));
             }
         }
     }

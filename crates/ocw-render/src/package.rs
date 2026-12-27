@@ -37,6 +37,7 @@ use bevy::render::render_resource::{
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures::check_ready};
 use ocw_world::buildings::Building;
 use ocw_world::graph::RoadClass;
+use ocw_world::junction::rank::Rank;
 use ocw_world::landuse::{LandClass, LandUseTile};
 use ocw_world::package::{RoadStrip, Tile, TileKey, WorldPackage};
 use ocw_world::world_set::Residency;
@@ -1060,10 +1061,12 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
     .roads
 }
 
-/// The open and gallery stretches of the tunnels in a tile (spec 3.2): road
-/// strips like any other, the same meshes and materials as the road they
-/// continue (the tunnel drawing adds only the gallery's structure).
-pub(crate) fn tunnel_road_meshes(
+/// The open and gallery stretches of the tunnels in a tile (spec 3.2) for a
+/// world without junctions; with them they are part of the shaped tile
+/// ([`crate::junction_mesh::ShapedTile::with_tunnels`]): road strips like
+/// any other, the same meshes and materials as the road they continue (the
+/// tunnel drawing adds only the gallery's structure).
+fn tunnel_road_meshes(
     pkg: &WorldPackage,
     tile: &Tile,
     ctx: &crate::road_mesh::RoadContext<'_>,
@@ -1079,7 +1082,10 @@ pub(crate) fn tunnel_road_meshes(
         return None;
     }
     let mut m = crate::road_mesh::road_meshes(&open, ctx);
-    crate::road_mesh::open_joints(&mut m.roads, &open, &tile.roads, ctx);
+    let open: Vec<(usize, RoadStrip)> = open.into_iter().map(|s| (0, s)).collect();
+    let near = crate::road_mesh::meeting(&open, &tile.roads);
+    let open: Vec<RoadStrip> = open.into_iter().map(|o| o.1).collect();
+    crate::road_mesh::open_joints(&mut m.roads, &open, &near, ctx);
     Some(m)
 }
 
@@ -1093,6 +1099,20 @@ pub fn tile_road_meshes(
     bridges: &[&ocw_world::bridges::Bridge],
     colours: Option<&[[f32; 3]]>,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> crate::road_mesh::RoadMeshes {
+    tile_road_meshes_as(pkg, tile, bridges, colours, junctions, true)
+}
+
+/// [`tile_road_meshes`]; without `settle` the near roads as if every maker
+/// drew its own ground: what the measure of holes compares with
+/// ([`crate::road_holes::PackageHoles::opened`]).
+pub(crate) fn tile_road_meshes_as(
+    pkg: &WorldPackage,
+    tile: &Tile,
+    bridges: &[&ocw_world::bridges::Bridge],
+    colours: Option<&[[f32; 3]]>,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    settle: bool,
 ) -> crate::road_mesh::RoadMeshes {
     let style = crate::road_style::style_for(pkg.time_zone.as_deref());
     let ground = |x: f32, z: f32| {
@@ -1124,28 +1144,56 @@ pub fn tile_road_meshes(
                 f64::from(pkg.tile_size_m),
                 &tile.roads,
                 style,
+            )
+            .with_tunnels(
+                pj,
+                tile.key,
+                f64::from(pkg.tile_size_m),
+                &tile.roads,
+                pkg.look.tunnels.as_ref(),
             );
-            crate::junction_mesh::shaped_meshes(&shaped, &ctx)
+            crate::junction_mesh::shaped_meshes_as(&shaped, &ctx, settle)
         }
-        _ => crate::road_mesh::road_meshes(&tile.roads, &ctx),
+        _ => {
+            let mut meshes = crate::road_mesh::road_meshes(&tile.roads, &ctx);
+            if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
+                meshes.roads.append(m.roads);
+                meshes.overlays.append(m.overlays);
+            }
+            meshes
+        }
     };
-    if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
-        meshes.roads.append(m.roads);
-        meshes.overlays.append(m.overlays);
-    }
     // The far roads of the headset level (spec 14I): from the strips as
     // the package has them (the junction surfaces are not drawn from afar),
     // as narrow beside a wall as they are near (4.8.6).
-    let narrowed: Vec<Option<ocw_world::junction::Shaped>> = match (junctions, pkg.graph.as_ref()) {
+    // One surface there too (4.8.10 R3): each strip ends at the tile's
+    // edge, the smaller way at the bigger one's.
+    let size = f64::from(pkg.tile_size_m);
+    let far: Vec<ocw_world::package::RoadStrip> = tile
+        .roads
+        .iter()
+        .map(|s| crate::one_surface::in_tile(s, tile.key, size).unwrap_or_else(|| s.clone()))
+        .collect();
+    let (narrowed, ranks) = match (junctions, pkg.graph.as_ref()) {
         (Some(pj), Some(g)) => pj
             .strip_edges(g, tile.key, &tile.roads)
             .into_iter()
-            .zip(&tile.roads)
-            .map(|(e, s)| pj.set.narrowed(g, e?, &s.points, s.width_m / 2.0))
-            .collect(),
-        _ => Vec::new(),
+            .zip(&far)
+            .enumerate()
+            .map(|(i, (e, s))| {
+                let Some(e) = e else {
+                    return (None, Rank::loose(s.class, f64::from(s.width_m), i));
+                };
+                let sh = (s.points.len() >= 2)
+                    .then(|| pj.set.narrowed(g, e, &s.points, s.width_m / 2.0));
+                (sh.flatten(), Rank::strip(g, e))
+            })
+            .unzip(),
+        _ => (Vec::new(), Vec::new()),
     };
-    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &narrowed, &ctx);
+    let (mut m, mut own) = crate::road_mesh::far_road_mesh_owned(&far, &narrowed, &ctx);
+    crate::one_surface::settle(&mut m, &mut own, &ranks, &[]);
+    meshes.far = m;
     meshes
 }
 

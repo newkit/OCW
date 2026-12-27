@@ -1064,6 +1064,7 @@ fn damaged_or_foreign_files_are_refused() {
 mod keyed;
 // Spec 4.7.5 E2: dropping blocks behind the rider.
 mod drop;
+mod refit;
 mod root_manifests;
 // Spec 4.7.5 E4b: the earth root.
 mod earth;

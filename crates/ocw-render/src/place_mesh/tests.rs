@@ -1461,22 +1461,104 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     let high = deck_over_t(4.0);
     assert!(settled_deck(&high, &surfaces, &own_strips(&high, &strip_refs)).is_none());
     // (The bridge's own road: the deck at the edge's profile, 2 cm under
-    // the place's field.)
+    // the place's field, keeps its room under the road, no more.)
     let level = deck_over_t(-0.02);
     if let Some(l) = settled_deck(&level, &surfaces, &own_strips(&level, &strip_refs)) {
-        let moved: Vec<_> = l
-            .points
-            .iter()
-            .filter(|p| {
-                let q = [f64::from(p[0]), f64::from(p[2])];
-                (p[1] - (field(q) as f32 - 0.02)).abs() > 1e-4
+        for p in &l.points {
+            let down = field([f64::from(p[0]), f64::from(p[2])]) as f32 - 0.02 - p[1];
+            assert!(
+                (-1e-4..crate::bridges::DECK_UNDER_SURFACE_M).contains(&down),
+                "the deck of its own road went {down} m down at {p:?}"
+            );
+        }
+    }
+}
+
+/// A tarmac road bends through a junction and goes on as gravel, another
+/// gravel road joins: the tarmac keeps its carriageway, round the bend too,
+/// and the gravel begins along one line – no teeth of one in the other,
+/// however the surface is cut into triangles (the pictures of 2026-12-26).
+#[test]
+fn gravel_begins_at_the_tarmacs_edge_along_one_line() {
+    use ocw_world::junction::wear::WearLine;
+    let c = [0.0, 0.0];
+    let ends = [
+        (true, 2.0, [-20.0, 0.0]),
+        (true, 2.0, [16.0, 9.0]),
+        (false, 1.5, [3.0, 20.0]),
+        (false, 1.5, [18.0, -9.0]),
+    ];
+    let lines = |only_first: bool| -> Vec<(bool, f64, Vec<[f64; 2]>)> {
+        ends.iter()
+            .enumerate()
+            // The second time the tarmac ends in the middle.
+            .map(|(i, &(p, h, e))| (p && (i == 0 || !only_first), h, vec![e, c]))
+            .collect()
+    };
+    for only_first in [false, true] {
+        let roads = lines(only_first);
+        let ms = Materials::new(&roads).unwrap();
+        let frame = WearFrame::new(
+            roads
+                .iter()
+                .enumerate()
+                .map(|(i, r)| WearLine {
+                    pts: r.2.clone(),
+                    vs: vec![0.0, 20.0],
+                    sigma: 1.0,
+                    group: i,
+                    mouths: Vec::new(),
+                })
+                .collect(),
+        );
+        let hard = |tris: &[[[f64; 2]; 3]], q: [f64; 2]| -> Option<bool> {
+            let q = DVec2::from(q);
+            tris.iter().find_map(|t| {
+                ms.parts(&frame, *t).into_iter().find_map(|(p, arm)| {
+                    let n = p.len();
+                    (0..n)
+                        .all(|k| (p[(k + 1) % n] - p[k]).perp_dot(q - p[k]) <= 1e-9)
+                        .then_some(roads[arm].0)
+                })
             })
-            .map(|p| {
-                let hs: Vec<_> = surfaces.at(Vec2::new(p[0], p[2])).collect();
-                (*p, field([f64::from(p[0]), f64::from(p[2])]), hs)
-            })
-            .take(3)
-            .collect();
-        panic!("the deck of its own road moved: {moved:?}");
+        };
+        // The same ground in two ways.
+        let sq = [[-18.0, -8.0], [18.0, -8.0], [18.0, 18.0], [-18.0, 18.0]];
+        let two = [[sq[0], sq[1], sq[2]], [sq[0], sq[2], sq[3]]];
+        let m = [1.3, 4.1];
+        let four = [
+            [sq[0], sq[1], m],
+            [sq[1], sq[2], m],
+            [sq[2], sq[3], m],
+            [sq[3], sq[0], m],
+        ];
+        let (mut other, mut all) = (0, 0);
+        for i in 0..70 {
+            for k in 0..50 {
+                let q = [-17.4 + 0.5 * i as f64, -7.3 + 0.5 * k as f64];
+                let (a, b) = (hard(&two, q), hard(&four, q));
+                assert!(a.is_some() && b.is_some(), "{q:?} no ground");
+                all += 1;
+                other += usize::from(a != b);
+                let on = |j: usize| {
+                    let (a, b) = (DVec2::from(roads[j].2[0]), DVec2::from(c));
+                    let d = (b - a).normalize();
+                    let along = (DVec2::from(q) - a).dot(d);
+                    // A little past the middle: round the outside of the bend.
+                    let past = if only_first { 0.0 } else { 0.4 };
+                    d.perp_dot(DVec2::from(q) - a).abs() < roads[j].1 - 0.02
+                        && along > 0.0
+                        && along < (b - a).length() + past
+                };
+                if on(0) || (!only_first && on(1)) {
+                    assert_eq!(a, Some(true), "{q:?} tarmac, ends {only_first}");
+                }
+                // Straight ahead of where the tarmac ends.
+                if only_first && q[0] > 0.05 && q[0] < 2.0 && q[1].abs() < 1.0 {
+                    assert_eq!(a, Some(false), "{q:?} a cap of tarmac");
+                }
+            }
+        }
+        assert!(other * 100 <= all, "{other} of {all} differ, {only_first}");
     }
 }

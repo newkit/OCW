@@ -137,6 +137,9 @@ struct Held {
     vertices: Vec<u32>,
     edges: Vec<u32>,
     owned: Vec<u64>,
+    /// Its pieces of roads cut at a block line: (the whole road's id, the
+    /// piece, the number of pieces).
+    cut: Vec<(u64, u16, u16)>,
 }
 
 /// What a part holds (spec 4.7.5 E2: the resident-block counter).
@@ -413,7 +416,10 @@ impl GraphPart {
         if self.blocks.is_empty() {
             self.numbering.keyed = true;
         }
-        let mut held = Held::default();
+        let mut held = Held {
+            cut: k.pieces.iter().copied().filter(|p| p.2 > 1).collect(),
+            ..Held::default()
+        };
         let mut local = Vec::with_capacity(n);
         for lv in 0..n {
             let key = k.keys[lv];
@@ -695,6 +701,13 @@ impl GraphPart {
         let mut flags = None;
         let mut any_index = false;
         let mut any_minis = false;
+        // The records name roads as they were before the cut at the block
+        // lines: put right here ([`super::refit`]).
+        let cut = super::refit::CutEdges::new(
+            g,
+            &self.edge_by_id,
+            self.held.values().flat_map(|h| h.cut.iter().copied()),
+        );
         for rec in &self.junctions {
             let j = &rec.data;
             // Index → the part's vertex and edge: through the block's key
@@ -705,18 +718,35 @@ impl GraphPart {
                     None => n.vertex_of.get(&w).copied(),
                 }
             };
-            let fe = |w: u32, _near: Option<u32>| -> Option<u32> {
-                match &rec.tables {
-                    Some((_, ids)) => self.edge_by_id.get(ids.get(w as usize)?).copied(),
-                    None => n.edge_of.get(&w).copied(),
-                }
-            };
+            let fe = |w: u32, _near: Option<u32>| n.edge_of.get(&w).copied();
             if let Some(ix) = &j.index {
                 any_index = true;
                 flags.get_or_insert(ix.flags);
-                let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
-                rules.extend(r);
-                places.extend(p);
+                match &rec.tables {
+                    Some((_, ids)) => {
+                        let id = |w: u32| ids.get(w as usize).copied();
+                        for (w, r) in &ix.rules {
+                            if let (Some(v), Some(r)) = (fv(*w), cut.rule(r, id, fv)) {
+                                rules.push((v, r));
+                            }
+                        }
+                        for p in &ix.places {
+                            let Some(mut q) = cut.place(p, id) else {
+                                continue;
+                            };
+                            let at: Option<Vec<u32>> = p.surfaces.iter().map(|&v| fv(v)).collect();
+                            if let Some(at) = at {
+                                q.surfaces = at;
+                                places.push(q);
+                            }
+                        }
+                    }
+                    None => {
+                        let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
+                        rules.extend(r);
+                        places.extend(p);
+                    }
+                }
             }
             if let Some(m) = &j.mini_roundabouts {
                 any_minis = true;
