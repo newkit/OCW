@@ -313,6 +313,8 @@ pub struct WorkshopView {
     /// The start room (spec 3.2.8): the wall opposite the bikes has its own
     /// lights, for the things the rider reads there.
     pub wall_lights: bool,
+    /// Its board of open rooms (spec 3.2.8 stage 5).
+    pub board: Option<crate::room_board::BoardView>,
 }
 
 /// The dressing room's tabs (the character editor, the body's regions,
@@ -364,6 +366,7 @@ impl Default for WorkshopView {
             moving: false,
             decor: None,
             wall_lights: false,
+            board: None,
         }
     }
 }
@@ -677,6 +680,7 @@ impl Plugin for WorkshopPlugin {
         }
         if !app.is_plugin_added::<crate::workshop_decor::WorkshopDecorPlugin>() {
             app.add_plugins(crate::workshop_decor::WorkshopDecorPlugin);
+            crate::room_board::build(app);
         }
         app.init_resource::<Scene>()
             .init_resource::<crate::workshop_strip::TileStripState>()

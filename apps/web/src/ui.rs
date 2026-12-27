@@ -1097,6 +1097,8 @@ pub fn scaled_boxes(boxes: &ocw_render::menu::MenuBoxes, s: f32) -> ocw_render::
         rows: boxes.rows.iter().map(|b| b.map(r)).collect(),
         arrows: boxes.arrows.iter().map(|&(i, d, b)| (i, d, r(b))).collect(),
         scope: boxes.scope.map(r),
+        beside: boxes.beside.iter().map(|&(e, b)| (e, r(b))).collect(),
+        panels: boxes.panels.iter().map(|&b| r(b)).collect(),
     }
 }
 
@@ -1261,11 +1263,16 @@ fn open_room(world: &mut World, j: &ocw_ui::rooms::RoomJoin) -> Result<String, S
     if j.info.webtransport.is_none() || j.info.cert_hashes.is_empty() {
         return Err("this ride takes no browsers".into());
     }
+    let at =
+        j.at.or_else(|| j.info.start.as_ref().map(|s| (s.lat, s.lon)))
+            .ok_or("the server does not say where this ride starts")?;
     let q = ocw_client::menu::streamed::room_query(
         &page_query(),
         &j.room,
-        (j.lat, j.lon),
-        Some((&j.alone.0, j.alone.1)),
+        at,
+        j.alone
+            .as_ref()
+            .map(|(spec, start)| (spec.as_str(), *start)),
     );
     world
         .get_resource_or_insert_with(OpenedPages::default)

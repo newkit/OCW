@@ -1672,7 +1672,7 @@ fn open(world: &mut World) -> Result<String, String> {
     if s.room
         && let Some(w) = s.scene.as_mut()
     {
-        if w.view() == camera::View::Home {
+        if w.view().at_wall() {
             let l = ocw_assets::workshop::layout(w.bikes.len());
             w.go_station(model::Station::Overview, &l);
         }
@@ -2633,6 +2633,7 @@ fn write_view(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut view: ResMut<WorkshopView>,
     decor: Option<Res<decor::WorkshopDecor>>,
+    wall: Option<Res<crate::open_rooms::Wall>>,
 ) {
     let Some(scene) = &state.scene else {
         if view.open {
@@ -2845,7 +2846,7 @@ fn write_view(
             scene.view(),
             camera::View::Mirror | camera::View::Dress { .. } | camera::View::TryOn
         );
-    let home = scene.view() == camera::View::Home;
+    let home = scene.view().at_wall();
     let condition = if home {
         // The start room's list and wall: nothing else to read.
         Vec::new()
@@ -2957,6 +2958,7 @@ fn write_view(
         // The start room: the mouse has the ‹ Back button too.
         back_by_mouse: state.room && state.active == ActiveInput::Mouse,
         wall_lights: state.room,
+        board: wall.filter(|_| state.room).map(|w| w.0.clone()),
         // "‹ Workshop" at the left edge of the dressing room (the user's
         // iPhone, 2026-12-02): not during the fly-in, and not over an
         // upright phone's picker (its own Back first).

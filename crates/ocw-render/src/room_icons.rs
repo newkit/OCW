@@ -21,19 +21,25 @@ pub enum RowIcon {
     Bike,
     /// *Trainer & sensors*: radio waves.
     Trainer,
+    /// *Join with a link*: two links of a chain.
+    Link,
+    /// *Host a ride*: a house with a flag.
+    Host,
     /// *More*: three dots.
     #[default]
     More,
 }
 
 impl RowIcon {
-    pub const ALL: [RowIcon; 7] = [
+    pub const ALL: [RowIcon; 9] = [
         RowIcon::Again,
         RowIcon::Globe,
         RowIcon::Door,
         RowIcon::Calendar,
         RowIcon::Bike,
         RowIcon::Trainer,
+        RowIcon::Link,
+        RowIcon::Host,
         RowIcon::More,
     ];
 }
@@ -127,6 +133,24 @@ pub fn drawing(icon: RowIcon) -> Drawing {
             for r in [5.4, 9.2, 12.8] {
                 ink.extend(arc([9.0, 14.4], r, r, -40.0, 40.0, 0.9));
             }
+        }
+        RowIcon::Link => {
+            for (a, b) in [([4.2, 13.8], [8.0, 10.0]), ([10.0, 8.0], [13.8, 4.2])] {
+                for d in [-1.9, 1.9] {
+                    ink.push(cap([a[0] + d, a[1] + d], [b[0] + d, b[1] + d], 0.8));
+                }
+                ink.push(cap([a[0] - 1.9, a[1] - 1.9], [a[0] + 1.9, a[1] + 1.9], 0.8));
+                ink.push(cap([b[0] - 1.9, b[1] - 1.9], [b[0] + 1.9, b[1] + 1.9], 0.8));
+            }
+            ink.push(cap([6.6, 11.4], [11.4, 6.6], 0.9));
+        }
+        RowIcon::Host => {
+            ink.push(tri([1.6, 10.2], [9.0, 4.6], [16.4, 10.2]));
+            ink.push(cap([5.4, 11.4], [5.4, 14.8], 1.6));
+            ink.push(cap([12.6, 11.4], [12.6, 14.8], 1.6));
+            ink.push(cap([5.4, 11.0], [12.6, 11.0], 1.2));
+            ink.push(cap([9.0, 4.6], [9.0, 1.4], 0.55));
+            ink.push(tri([9.0, 0.9], [13.6, 2.2], [9.0, 3.5]));
         }
         RowIcon::More => {
             for x in [3.4, 9.0, 14.6] {

@@ -283,6 +283,8 @@ mod tests {
             PlacesRecent,
             PlacesNear,
             PlaceInfo,
+            OpenRooms,
+            OpenRoom(0),
         ]
         .into_iter()
         .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
@@ -311,7 +313,7 @@ mod tests {
                 | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
                 | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
                 | RegionDownload(_) | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo
-                | OfflineArea => {}
+                | OfflineArea | OpenRooms | OpenRoom(_) => {}
             }
         }
         all
@@ -349,7 +351,6 @@ mod tests {
             Page::ConfirmRegionDelete,
             Page::ConfirmRegionCancel,
             Page::RoomMore,
-            Page::OpenRooms,
             Page::Planned,
             Page::NoTrainer,
             Page::WaitTrainer,
@@ -568,6 +569,9 @@ mod tests {
                     .collect(),
                 items,
                 focused: 0,
+                // (The open rooms' pages: `open_rooms_tests`.)
+                companion: None,
+                things: Vec::new(),
                 hint: hint(page, 2, 3),
                 dimmed: Vec::new(),
                 grid,

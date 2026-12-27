@@ -35,6 +35,7 @@
 //! - [`spatial`]: bucket index over road segments
 //! - [`stages`]: stage profile of a world build (time, CPU, peak memory)
 //! - [`water`]: river and lake levels (spec §4.8)
+//! - [`water_under_roads`]: no water on a road: levels lowered, streams cut (spec 4.8.6)
 //! - [`traffic`]: traffic rules, signals, bus lines, car parks and aerodromes (sections `TRFC`, `AERO`; spec 14 Phase 18)
 
 pub mod admin_areas;
@@ -97,4 +98,5 @@ pub mod tunnels;
 pub mod underpass;
 pub mod vegetation;
 pub mod water;
+pub mod water_under_roads;
 pub mod zone_seam;

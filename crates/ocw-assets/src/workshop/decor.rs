@@ -1353,12 +1353,18 @@ fn lin(c: u32) -> [f32; 4] {
 
 /// One material's triangles while built.
 #[derive(Default)]
-struct Mesh {
-    s: Shape,
+pub(super) struct Mesh {
+    pub(super) s: Shape,
 }
 
 impl Mesh {
-    fn quad(&mut self, q: [Vec3; 4], n: Vec3, uv: Option<[[f32; 2]; 4]>, colour: Option<u32>) {
+    pub(super) fn quad(
+        &mut self,
+        q: [Vec3; 4],
+        n: Vec3,
+        uv: Option<[[f32; 2]; 4]>,
+        colour: Option<u32>,
+    ) {
         let b = self.s.positions.len();
         self.s.positions.extend(q);
         self.s.normals.extend([n; 4]);
@@ -1374,7 +1380,7 @@ impl Mesh {
         }
     }
 
-    fn cuboid(&mut self, c: Vec3, half: Vec3, rot: Quat, colour: u32) {
+    pub(super) fn cuboid(&mut self, c: Vec3, half: Vec3, rot: Quat, colour: u32) {
         let b = self.s.positions.len();
         self.s.cuboid(c, half, rot);
         let c = lin(colour);
@@ -1413,7 +1419,7 @@ impl Mesh {
         self.s.colour_from(b as usize, |_| c);
     }
 
-    fn tube(&mut self, a: Vec3, b: Vec3, r: f32, colour: u32) {
+    pub(super) fn tube(&mut self, a: Vec3, b: Vec3, r: f32, colour: u32) {
         let from = self.s.positions.len();
         self.s.tube(a, b, r, r, 6, true);
         let c = lin(colour);
