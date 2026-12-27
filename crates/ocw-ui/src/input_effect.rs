@@ -395,6 +395,15 @@ pub fn raw_axis(app: &mut App, pad: Entity, axis: GamepadAxis, value: f32) {
         )));
 }
 
+/// A button event of a connected gamepad (a trigger: how far it is pulled).
+pub fn raw_button(app: &mut App, pad: Entity, button: GamepadButton, value: f32) {
+    use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+    app.world_mut()
+        .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+            pad, button, value,
+        )));
+}
+
 /// Holds the left stick at `x` for `frames` frames, then centres it.
 pub fn hold_stick_x(app: &mut App, x: f32, frames: usize) {
     with_pad(app, |p| {

@@ -1,16 +1,12 @@
 //! What the power keys (↑ / ↓) share between the apps beside the pure
 //! [`ocw_client::input::KeyThrottle`] (spec 3.2 *Power source and the power
 //! keys*): the pair of keys that sets the rider's watts while flying as a
-//! unicorn ([`flight_throttle_keys`]), the gamepad axes that rest at their
-//! end ([`park_resting_axes`]), and the app log's line for every press
-//! ([`log_power_keys`]): what the trainer gives, what the keys add, and why
-//! a press did nothing – so a log says which it was when "the up key does
-//! not work".
-
-use std::collections::HashMap;
+//! unicorn ([`flight_throttle_keys`]) and the app log's line for every
+//! press ([`log_power_keys`]): what the trainer gives, what the keys add,
+//! and why a press did nothing – so a log says which it was when "the up
+//! key does not work".
 
 use bevy::input::ButtonState;
-use bevy::input::gamepad::RawGamepadEvent;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use ocw_client::bindings::{Action, ORBIT_KEYS};
@@ -47,61 +43,6 @@ pub fn rider_power_text(c: &ClientCore) -> String {
         format!(" ({keys:+.0} keys)")
     };
     format!("rider {:.0} W{part}", c.power_w())
-}
-
-// ------------------------------------------- axes that rest at their end
-
-/// A stick axis whose first reading is at least this far out rests there.
-const PARKED_FROM: f32 = 0.9;
-/// … until it has been seen nearer to the centre than this.
-const PARKED_UNTIL: f32 = 0.5;
-
-/// Whether each stick axis has been seen in use (`true`) or still rests at
-/// its end since its first reading (`false`).
-#[derive(Debug, Default)]
-pub struct AxisRest(HashMap<(Entity, GamepadAxis), bool>);
-
-impl AxisRest {
-    /// A new reading `v` of an axis: whether it counts.
-    fn reads(&mut self, axis: (Entity, GamepadAxis), v: f32) -> bool {
-        let used = self.0.entry(axis).or_insert(v.abs() < PARKED_FROM);
-        *used |= v.abs() < PARKED_UNTIL;
-        *used
-    }
-}
-
-/// Keeps a stick axis at 0 whose **first** reading is at its end until it
-/// has come away from it. A wireless keyboard's or mouse's receiver may
-/// offer a gamepad that has none: all its axes read −32767. Its first event
-/// then held "stop" for good, which takes back every ↑ in the ride, and in
-/// unicorn flight held the speed and the view's pitch against the keys and
-/// the mouse. (`RidePads`' own guard did not see it: a `Gamepad` reads 0 on
-/// every axis before its first event, so the stick looked centred.) A hand
-/// on a real stick passes the values in between and counts at once.
-pub fn park_resting_axes(
-    // The raw events: Bevy writes a changed one only when the value differs
-    // from the `Gamepad`'s, which this holds at 0.
-    mut events: MessageReader<RawGamepadEvent>,
-    mut pads: Query<(Entity, &mut Gamepad)>,
-    mut rest: Local<AxisRest>,
-) {
-    rest.0.retain(|(e, _), _| pads.contains(*e));
-    let mut parked = Vec::new();
-    for ev in events.read() {
-        let RawGamepadEvent::Axis(ev) = ev else {
-            continue;
-        };
-        let axis = (ev.gamepad, ev.axis);
-        parked.retain(|a| *a != axis);
-        if !rest.reads(axis, ev.value) {
-            parked.push(axis);
-        }
-    }
-    for (e, axis) in parked {
-        if let Ok((_, mut pad)) = pads.get_mut(e) {
-            pad.analog_mut().set(axis, 0.0);
-        }
-    }
 }
 
 // ---------------------------------------------------------- the log line
@@ -159,7 +100,7 @@ fn ignored(world: &World, a: Option<Action>, code: Option<KeyCode>) -> Option<St
     {
         return Some("Shift is held: the arrows turn the camera".into());
     }
-    c.power_held_note().map(str::to_owned)
+    None
 }
 
 /// The gamepads, with their names.
@@ -248,11 +189,16 @@ pub fn log_power_keys(
         }
         let state = state_text(world, pads);
         let how = if down { "pressed" } else { "released" };
-        let why = down
-            .then(|| ignored(world, action, code))
-            .flatten()
-            .map(|w| format!(" (no change: {w})"))
-            .unwrap_or_default();
+        // … or what the screen says about it (the cap, the soft lock, held
+        // at the start, very steep).
+        let why = match (down, ignored(world, action, code)) {
+            (false, _) => String::new(),
+            (true, Some(w)) => format!(" (no change: {w})"),
+            (true, None) => crate::client(world)
+                .and_then(ClientCore::key_hint)
+                .map(|h| format!(" (on the screen: {h})"))
+                .unwrap_or_default(),
+        };
         let line = format!("power keys: {what} {how}: {state}{why}");
         info!("{line}");
         world.get_resource_or_init::<LastPowerKey>().0 = line;

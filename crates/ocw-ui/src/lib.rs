@@ -81,6 +81,7 @@ pub mod perf;
 // World → Where to ride: search, featured, recent and near places, About
 // this place (spec 4.7.5 E6).
 pub mod offline_area;
+pub mod pad_rest;
 pub mod photographer;
 pub mod places;
 pub mod power_keys;

@@ -984,7 +984,7 @@ impl Bindings {
             }
         };
         let base = format!(
-            "{}: faster, {}: stop, {}/{}: steer",
+            "{}: faster, {}: slower, {}/{}: steer",
             k(Action::Faster),
             k(Action::Stop),
             k(Action::SteerLeft),

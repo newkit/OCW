@@ -115,13 +115,13 @@ pub struct RideKeys {
 }
 
 /// A ride's first line by default (spec 3.2 *The key help*).
-pub const SHORT_KEYS: &str = "up: faster, down: stop, left/right: steer | F1 or ?: all keys";
+pub const SHORT_KEYS: &str = "up: faster, down: slower, left/right: steer | F1 or ?: all keys";
 /// The route ride's keys by default.
-pub const ROUTE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
+pub const ROUTE_KEYS: &str = "up: faster, down: slower, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
 /// The free ride's keys by default.
-pub const FREE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit, U: U-turn, A: autodrive, W: wild";
+pub const FREE_KEYS: &str = "up: faster, down: slower, left/right: steer, Del/Q PgDn/E: exit, U: U-turn, A: autodrive, W: wild";
 /// A plain ride's keys by default.
-pub const PLAIN_KEYS: &str = "up: faster, down: stop, left/right: steer, A: autodrive, W: wild";
+pub const PLAIN_KEYS: &str = "up: faster, down: slower, left/right: steer, A: autodrive, W: wild";
 /// The junction fan's key hint by default.
 pub const JUNCTION_KEYS: &str = "Del/Q  < exit >  PgDn/E";
 /// The pad's camera hint by default (spec 3.2.6 C4; as
@@ -2580,15 +2580,15 @@ mod tests {
         assert_eq!(w("aaaa | bbbb | cccc", 11), "aaaa | bbbb\ncccc");
         // Too long between separators: break at commas.
         assert_eq!(
-            w("up: faster, down: stop, A: autodrive | F11: screen", 24),
-            "up: faster, down: stop\nA: autodrive\nF11: screen"
+            w("up: faster, down: slower, A: autodrive | F11: screen", 24),
+            "up: faster, down: slower\nA: autodrive\nF11: screen"
         );
         // Line breaks of the input are kept; then words, a too long word
         // is cut (bug 2026-11-17: Bevy wrapped what was left by itself).
         assert_eq!(w("x\nabcdefghij", 4), "x\nabcd\nefgh\nij");
         assert_eq!(w("one two three", 9), "one two\nthree");
         // Nothing longer than the limit where a break is possible.
-        let keys = "Vaduz-Malbun: Landstrasse | 12.34 km | 0:42:00 | riders: 4\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | mouse: camera, C: camera reset, R: restart, V: video | F11: screen | ` or F12: console";
+        let keys = "Vaduz-Malbun: Landstrasse | 12.34 km | 0:42:00 | riders: 4\nup: faster, down: slower, left/right: steer, A: autodrive, W: wild | mouse: camera, C: camera reset, R: restart, V: video | F11: screen | ` or F12: console";
         for max in [40, 80, 120] {
             assert!(
                 w(keys, max).lines().all(|l| l.chars().count() <= max),

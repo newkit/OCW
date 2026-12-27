@@ -201,6 +201,9 @@ pub const HINT_REVERSE: &str = "release and press again to reverse";
 /// The HUD's hint while ↑ is held or pressed at [`MAX_KEY_POWER_W`]: it
 /// does nothing more.
 pub const HINT_MAX: &str = "1000 W is the most the keys add";
+/// The HUD's hint when ↑ adds watts on a climb so steep that they hardly
+/// move the rider ([`ClientCore::steep_note`]).
+pub const HINT_STEEP: &str = "very steep: these watts are only walking pace here";
 /// How long a line that says why a press did nothing stays (s): a tap is
 /// one frame.
 pub const NOTE_S: f64 = 2.5;
@@ -416,7 +419,10 @@ impl KeyThrottle {
         self.watts = wanted.clamp(client.key_power_floor_w(), MAX_KEY_POWER_W);
         if up {
             let capped = self.watts >= MAX_KEY_POWER_W;
-            let why = capped.then_some(HINT_MAX).or(client.power_held_note());
+            let why = client
+                .power_held_note()
+                .or(capped.then_some(HINT_MAX))
+                .or_else(|| client.steep_note(self.watts));
             self.note = why.map(|w| (w, now + NOTE_S));
         } else if press || self.note.is_some_and(|(_, until)| now >= until) {
             self.note = None;

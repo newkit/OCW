@@ -35,6 +35,9 @@ enum Fixture {
     /// A route on the test grid: east along z = 200 m from 100 m before
     /// the crossroads at (200, 200) – as the desktop's table.
     Graph,
+    /// The off-road test world (`ocw_sim::offroad::test_world`): a free
+    /// ride on its road, a meadow with a 40 % ramp beside it.
+    OffRoad,
 }
 
 fn fixture(a: Action) -> Fixture {
@@ -107,6 +110,19 @@ impl Rig {
                 0.0,
                 config.power_w,
             );
+            app.insert_resource(Session(session));
+        }
+        if f == Fixture::OffRoad {
+            let net = ocw_sim::offroad::test_world::world();
+            let start = ocw_sim::FreeRideStart {
+                edge: 0,
+                offset_m: 100.0,
+                forward: true,
+            };
+            let client = ClientCore::free_ride(net.clone(), "Rider", RiderProfile::default())
+                .with_geo_origin((47.14, 9.52));
+            let course = Course::FreeRide { net, start };
+            let session = WebSession::ride(course, client, 0, 0.0, config.power_w);
             app.insert_resource(Session(session));
         }
         app.add_plugins((
@@ -945,6 +961,10 @@ fn rig(_name: &str) -> Rig {
     Rig::new(Fixture::Route)
 }
 
+fn off_road_rig(_name: &str) -> Rig {
+    Rig::new(Fixture::OffRoad)
+}
+
 fn send(r: &mut Rig, bytes: Vec<u8>) {
     r.app.world_mut().resource_mut::<Session>().0.send(&bytes);
 }
@@ -1200,4 +1220,182 @@ fn a_press_that_does_nothing_says_why_in_the_log() {
     let line = press(&mut r, KeyCode::ArrowUp, Key::ArrowUp);
     assert!(line.contains(why), "{line}");
     assert_eq!(r.client().key_power_w(), watts);
+}
+
+/// The same for the triggers and the D-pad, which come as buttons: at half
+/// or full from the first event on they neither take ↑ back nor add watts
+/// by themselves, in the ride and in flight. Found so at the connection,
+/// all at once later, or alone (which only its never moving tells).
+#[test]
+fn a_gamepad_trigger_resting_pulled_does_not_take_the_keys() {
+    use GamepadButton as B;
+    const LT: B = B::LeftTrigger2;
+    const RT: B = B::RightTrigger2;
+    // (frames after the connection, what rests, how far, frames to wait)
+    let cases: [(usize, &[B], f32, usize); 8] = [
+        (5, &[LT], 0.5, 20),
+        (5, &[LT], 1.0, 20),
+        (5, &[RT], 0.5, 20),
+        (5, &[RT], 1.0, 20),
+        (5, &[B::DPadUp], 1.0, 20),
+        (200, &[LT, RT], 1.0, 20),
+        (200, &[LT], 1.0, 450),
+        (200, &[LT], 0.5, 450),
+    ];
+    for (n, (after, rest, value, wait)) in cases.into_iter().enumerate() {
+        let what = format!("{rest:?} at {value} after {after} frames");
+        let mut r = rig(&format!("resting-trigger-{n}"));
+        ie::real_input(&mut r.app);
+        r.client_mut().override_key_power(0.0);
+        trainer_sample(&mut r, 100.0, 0.0);
+        let pad = ie::connect_pad(&mut r.app, "2.4G Wireless Device");
+        r.frames(after);
+        for b in rest {
+            ie::raw_button(&mut r.app, pad, *b, value);
+        }
+        r.frames(wait);
+        trainer_sample(&mut r, 100.0, 60.0);
+        assert_eq!(r.client().power_w(), 100.0, "{what}: nothing held");
+        type_n(&mut r, KeyCode::ArrowUp, 4);
+        let keys = r.client().key_power_w();
+        assert!((100.0..=130.0).contains(&keys), "{what}: up adds {keys}");
+        r.frames(100);
+        assert_eq!(r.client().key_power_w(), keys, "{what}: and they stay");
+        // In flight the triggers climb and descend.
+        type_n(&mut r, KeyCode::KeyG, 1);
+        assert!(r.until(300, |r| r.client().god().flying()));
+        r.frames(100);
+        let height = |r: &Rig| r.client().god().flight().pos[1];
+        let h0 = height(&r);
+        r.frames(60);
+        assert!((height(&r) - h0).abs() < 0.5, "{what}: height {h0}");
+    }
+}
+
+/// A real pad whose stick, trigger or D-pad goes to its end in one event (a
+/// digital stick, a quick flick) counts from the first push on.
+#[test]
+fn the_first_full_push_of_a_real_gamepad_counts() {
+    let mut r = rig("first-push");
+    ie::real_input(&mut r.app);
+    r.client_mut().override_key_power(0.0);
+    trainer_sample(&mut r, 100.0, 0.0);
+    let pad = ie::connect_pad(&mut r.app, "Digital pad");
+    r.frames(100);
+    let mut before = 0.0;
+    for push in 0..3 {
+        for on in [1.0, 0.0] {
+            match push {
+                0 => ie::raw_axis(&mut r.app, pad, GamepadAxis::LeftStickY, on),
+                1 => ie::raw_button(&mut r.app, pad, GamepadButton::RightTrigger2, on),
+                _ => ie::raw_button(&mut r.app, pad, GamepadButton::DPadUp, on),
+            }
+            r.frames(20);
+        }
+        let keys = r.client().key_power_w();
+        assert!(keys >= before + 25.0, "push {push}: {before} -> {keys}");
+        before = keys;
+    }
+}
+
+/// The recording of 2026-12-26: off the road in wild mode, standing on a
+/// steep meadow, a trainer nobody pedals. ↑ adds watts, the HUD shows them,
+/// the server rides with them, and from the first press on the rider moves
+/// – slowly, and the screen says that the slope is why.
+#[test]
+fn typed_up_works_off_the_road_on_a_steep_slope() {
+    use ocw_client::input::HINT_STEEP;
+    let mut r = off_road_rig("typed-off-road");
+    ie::real_input(&mut r.app);
+    r.client_mut().override_key_power(0.0);
+    trainer_sample(&mut r, 0.0, 0.0);
+    r.frames(20);
+    // Onto the 40 % ramp, facing up it.
+    type_n(&mut r, KeyCode::KeyG, 1);
+    assert!(r.until(300, |r| r.client().god().flying()));
+    r.client_mut()
+        .god_mut()
+        .teleport([500.0, 130.0, 250.0], Some(0.0), None);
+    r.frames(20);
+    type_n(&mut r, KeyCode::KeyG, 1);
+    assert!(r.until(1500, |r| !r.client().god().active()), "landed");
+    r.frames(50);
+    assert!(r.client().off_road_now(), "on the meadow");
+    let grade = |r: &Rig| {
+        let c = r.client();
+        c.track().sample(c.state().distance).grade
+    };
+    assert!((grade(&r) - 0.4).abs() < 0.05, "{}", grade(&r));
+    assert!(r.on_server().state.speed < 0.1);
+    let mut last = 0.0;
+    for press in 1..=4 {
+        type_n(&mut r, KeyCode::ArrowUp, 1);
+        let keys = r.client().key_power_w();
+        assert_eq!(r.view().key_power_w, keys, "the HUD's (+N keys)");
+        assert_eq!(
+            r.view().notice.as_deref(),
+            Some(HINT_STEEP),
+            "press {press}: said on the screen"
+        );
+        r.frames(100);
+        assert!((r.on_server().power_w - keys).abs() < 0.5);
+        let v = r.on_server().state.speed;
+        assert!(v > last + 0.02, "press {press}: {last} -> {v} m/s");
+        last = v;
+    }
+    assert!(last < 1.0, "{last} m/s: a crawl");
+    // Enough of them: faster than walking pace, and no hint.
+    type_n(&mut r, KeyCode::ArrowUp, 26);
+    r.frames(300);
+    assert!(r.on_server().state.speed > 1.0);
+    type_n(&mut r, KeyCode::ArrowUp, 1);
+    assert_ne!(r.view().notice.as_deref(), Some(HINT_STEEP));
+}
+
+/// ↑ at the cap and at the start of a race that holds the rider: the reason
+/// stands on the screen for a moment and in the log.
+#[test]
+fn up_says_the_cap_and_the_held_start() {
+    use ocw_client::input::HINT_MAX;
+    let mut r = rig("up-says-why");
+    ie::real_input(&mut r.app);
+    trainer_sample(&mut r, 100.0, 0.0);
+    r.client_mut().override_key_power(990.0);
+    r.frames(5);
+    type_n(&mut r, KeyCode::ArrowUp, 1);
+    assert_eq!(r.view().notice.as_deref(), Some(HINT_MAX));
+    r.frames(200);
+    assert_eq!(r.view().notice, None, "for a moment only");
+    // At the cap already: the log says why nothing changes.
+    ie::key_event(
+        &mut r.app,
+        KeyCode::ArrowUp,
+        bevy::input::keyboard::Key::ArrowUp,
+        true,
+    );
+    r.frames(1);
+    let line = last_power_line(&r);
+    assert!(line.contains(HINT_MAX), "{line}");
+    ie::key_event(
+        &mut r.app,
+        KeyCode::ArrowUp,
+        bevy::input::keyboard::Key::ArrowUp,
+        false,
+    );
+    r.client_mut().override_key_power(0.0);
+    r.frames(200);
+    let race = ocw_sim::EventSpec::Race {
+        laps: None,
+        length_m: Some(300.0),
+    };
+    send(&mut r, ClientCore::event_start_message(&race, Some(60)));
+    assert!(
+        r.until(200, |r| r.client().power_held_note().is_some()),
+        "held at the start: {}",
+        r.log()
+    );
+    type_n(&mut r, KeyCode::ArrowUp, 1);
+    let said = r.view().notice.clone().unwrap_or_default();
+    assert!(said.starts_with("held at the start"), "{said}");
+    assert!(r.client().key_power_w() >= 25.0, "they count later");
 }

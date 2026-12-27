@@ -1411,14 +1411,18 @@ keys new-signing`.
 
 **The keys add to a trainer's power** (spec 3.2 *Power source and the power
 keys*): 100 W pedalled and +100 W of keys ride at 200 W, shown as "200 W
-(+100 keys)" beside the speed; they also move a rider who does not pedal.
++100 keys" beside the speed; they also move a rider who does not pedal.
 ↓ takes them off again and stops at your own power (*release and press
 again to brake*). Without a trainer (the virtual trainer, or no power
 device) ↑ / ↓ set the whole power. The navi's Status screen says which
 source rides: *power: trainer*, *power: virtual + keys* or *power: keys*.
-Every press of a power key leaves a line "power keys: …" in the app's log
-(in the browser: the page log) with the trainer's part, the keys' part and,
-if nothing changed, the reason.
+On a very steep slope a few watts only crawl (24 % on a meadow takes over
+200 W for walking pace); the screen says so. Every press of a power key
+leaves a line "power keys: …" in the app's log with the trainer's part, the
+keys' part and, if nothing changed, the reason. The log is a file: on Linux
+`~/.local/share/ocw/logs/ocw-desktop-DATE-TIME.log` (UTC, one per start, the
+newest 8 are kept; on a kiosk in `/var/tmp/ocw/logs/`), on Windows and macOS
+as said under their installation above, in the browser the page log.
 
 **Input mapping** (spec 3.2.5): every key and gamepad button of the table
 above except the menu (Esc, Enter, the arrows in the menu; Start, A / B in

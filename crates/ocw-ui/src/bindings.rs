@@ -348,11 +348,11 @@ impl Plugin for BindingsPlugin {
             .init_resource::<crate::controls::PadHint>()
             .add_message::<bevy::input::gamepad::RawGamepadEvent>()
             .add_systems(PreUpdate, refresh)
-            // An axis that rests at its end holds nothing, for everything
-            // that reads the pads.
+            // A stick or trigger that rests pushed holds nothing, for
+            // everything that reads the pads.
             .add_systems(
                 PreUpdate,
-                crate::power_keys::park_resting_axes.after(bevy::input::InputSystems),
+                crate::pad_rest::rest_pads.after(bevy::input::InputSystems),
             )
             .add_systems(PostUpdate, crate::power_keys::log_power_keys)
             .add_systems(
