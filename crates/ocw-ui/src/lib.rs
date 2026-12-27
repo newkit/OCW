@@ -81,8 +81,10 @@ pub mod perf;
 // World → Where to ride: search, featured, recent and near places, About
 // this place (spec 4.7.5 E6).
 pub mod offline_area;
+pub mod pad_rest;
 pub mod photographer;
 pub mod places;
+pub mod power_keys;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
 // Where a frame's time goes, as `prof` lines in the log (spec 14I).

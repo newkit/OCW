@@ -1192,6 +1192,39 @@ impl ClientCore {
         self.key_hint
     }
 
+    /// Why the power moves the rider not now, though it counts later: the
+    /// countdown holds him at the start, or he is down after a crash (the
+    /// line under the ride when ↑ is pressed then).
+    pub fn power_held_note(&self) -> Option<&'static str> {
+        if self.event.holds(self.rider_id) {
+            Some("held at the start: the watts count from the start signal")
+        } else if self.own_down() {
+            Some("you are down: the watts count when you are up again")
+        } else if self.damage.held(self.rider_id) {
+            Some("stopped for the repair: the watts count after it")
+        } else {
+            None
+        }
+    }
+
+    /// Why ↑ hardly moves the rider: on a climb of 8 % or more the watts
+    /// (`key_w` of the keys and the device's) are worth less than walking
+    /// pace (3.6 km/h), e.g. 200 W on a meadow of 24 %.
+    pub fn steep_note(&self, key_w: f64) -> Option<&'static str> {
+        const STEEP: f64 = 0.08;
+        const WALKING_MPS: f64 = 1.0;
+        let st = self.predictor.state();
+        let grade = self.track().sample(st.distance).grade;
+        let watts = self.power_w + key_w;
+        if self.god.active() || grade < STEEP || st.speed >= WALKING_MPS || watts <= 0.0 {
+            return None;
+        }
+        let env = ocw_sim::physics::Environment::with_grade(grade)
+            .with_surface(ocw_sim::ride::surface(self.track(), &st));
+        let f = ocw_sim::physics::resistance(&self.effective_profile(), &env, WALKING_MPS);
+        (watts < f.total() * WALKING_MPS).then_some(crate::input::HINT_STEEP)
+    }
+
     /// ↓ is held this frame (`input::KeyThrottle`): with a trainer the
     /// brake holds while it is, whatever the power; let go, pedalling
     /// rides on (spec 3.2 *Power source and the power keys*).
@@ -5098,6 +5131,13 @@ impl ClientCore {
     pub fn state(&self) -> RiderState {
         self.predictor.state()
     }
+    /// What the server's last snapshot says of the own rider: the power it
+    /// rides him with (W) and his speed (m/s); `None` before the first.
+    pub fn confirmed_ride(&self) -> Option<(f64, f64)> {
+        let (_, power) = self.names.get(&self.rider_id?)?;
+        Some((*power, self.confirmed?.0.speed))
+    }
+
     /// The rider's power: the device's plus the keyboard's (↑ / ↓; spec
     /// 3.2 *Power source and the power keys*: always the sum, also with a
     /// trainer – 100 W on the KICKR and +100 W of keys ride at 200 W).
@@ -10054,6 +10094,18 @@ mod tests {
             "{:?}",
             h.client.crash_feed(h.time_s)
         );
+        // ↑ now says why it moves nobody (spec 3.2 *The power keys: seen,
+        // logged and in flight*).
+        let mut key = crate::input::KeyThrottle::default();
+        let up = crate::input::ThrottleKeys {
+            up_pressed: true,
+            up_held: true,
+            ..Default::default()
+        };
+        key.update(&mut h.client, up, 0.02, h.time_s);
+        assert!(h.client.key_hint().unwrap().starts_with("you are down"));
+        h.client.override_key_power(0.0);
+        h.client.set_key_hint(None);
         // While down the prediction holds the server's state; afterwards
         // the rider rides on from where the server put them.
         h.ride(0.0, 2.0);
