@@ -76,6 +76,14 @@ class Recording(unittest.TestCase):
         with self.assertRaises(ValueError):
             Process("server", os.getpid())
 
+    def test_power_actions_follow_the_rider_in_flight(self):
+        report = Report(self.session("desktop"))
+        press = dict(control="throttle", up=True, down=False, map_us=8)
+        report.accept("desktop", 1, "action", press)
+        report.accept("desktop", 2, "action", dict(press, flight=True))
+        lines = [entry["line"] for entry in report.inspect(2)["logs"]]
+        self.assertEqual(lines, ["throttle increase", "throttle increase (rider in flight)"])
+
     def test_tail_rotation_and_redaction(self):
         source, out = self.root / "source", self.root / "out"
         source.write_text("first\nauthorization: sample-value\n")

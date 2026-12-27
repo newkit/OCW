@@ -42,6 +42,7 @@ def run(args, out, stack):
     root.mkdir(mode=0o700)
     env = dict(os.environ, OCW_HOME=str(out / "home"), OCW_AUDIO="off", OCW_ACCOUNT_SERVER="off",
                OCW_CONFIG_DIR=str(out / "config"), OCW_DATA_DIR=str(out / "data"),
+               OCW_STEERING_LOG_DIR=str(out / "data/logs"),
                OCW_ACTIVITIES_DIR=str(out / "activities"), PULSE_SERVER="unix:/nonexistent/ocw-no-audio",
                PIPEWIRE_REMOTE="ocw-no-audio", RUST_LOG="info,wgpu=warn,naga=warn")
     for folder in ("home", "config", "data", "activities"):
@@ -98,6 +99,11 @@ def run(args, out, stack):
         assert summary["metrics"][role + ".peers"]["max"] == 1
         assert summary["metrics"][role + ".dropped"]["max"] == 0
     assert summary["counts"]["server"]["tick"] >= 50
+    if sys.platform.startswith("linux"):
+        # The recorder must not replace the ordinary desktop log layer.
+        native, = (out / "data/logs").glob("ocw-desktop-*.log")
+        for log in (native, out / "desktop.log", folder / "desktop/app.log"):
+            assert log.read_text().count("log file: ") == 1, log
     assert summary["info"]["simulation"]["tick_hz"] > 0
     assert summary["metrics"]["server.total_ms"]["max"] >= summary["metrics"]["server.work_ms"]["max"]
     for kind in ("input", "action", "renderer", "devices", "frame", "image"):

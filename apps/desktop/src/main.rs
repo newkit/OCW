@@ -860,8 +860,13 @@ fn main() -> AppExit {
         // macOS app bundle: log to ~/Library/Logs/OCW (no terminal).
         .set(bevy::log::LogPlugin {
             fmt_layer: logfile::fmt_layer,
-            // The lines kept for the log panel in VR (spec 14I).
-            custom_layer: diagnostics::log_layer,
+            // Keep the VR log panel (spec 14I) and the Linux file even
+            // when the recorder also receives the same events.
+            custom_layer: if diagnostics.is_some() {
+                diagnostics::log_layer
+            } else {
+                logfile::custom_layer
+            },
             // LiveKit's own chatter (its engine, signalling and WebRTC)
             // only from warnings on: our "voice: …" lines say what the
             // voice connection does, the "game server: …" lines the game's

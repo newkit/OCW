@@ -208,6 +208,8 @@ class Report:
                 value = "stick" if d["stick_active"] else {-1: "left", 0: "neutral", 1: "right"}[d["direction"]]
             else:
                 value = "increase" if d["up"] else "decrease" if d["down"] else "neutral"
+                if d.get("flight"):
+                    value += " (rider in flight)"
             self.log(t, role, f"{d['control']} {value}")
         elif kind == "input":
             bucket["braking"] = bucket.get("braking", False) or d["braking"]

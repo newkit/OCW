@@ -1391,8 +1391,8 @@ keys new-signing`.
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | Menu (Resume, Ride, World, Workshop, Navi, Settings, Quit) | Esc | Start / Menu (☰, Options) |
-| Faster: +25 W per press, more while held (with a trainer: ride on after the brake, no extra power) | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
-| Stop: no power, brake (with a trainer: the brake – held, it holds; pedalling rides on) | ↓ | left stick down or left trigger (LT / L2) |
+| Faster: +25 W per press, more while held, up to 1000 W; with a trainer these watts are added to your own | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
+| Slower: takes those watts off again, down to 0 W (with a trainer: your own power); pressed again it brakes, pressed again at a standstill it reverses | ↓ | left stick down or left trigger (LT / L2) |
 | Steer (autodrive: move the line; manual: lean into a curve) | ← / → | left stick (left/right) |
 | Autodrive on/off (on at the start) | A | South button (A / ✕) |
 | Wild mode on/off (leave the road; on also switches autodrive off) | W | West button (X / □) |
@@ -1416,19 +1416,25 @@ keys new-signing`.
 | Console (`help` lists the commands) | `` ` `` or F12 | |
 | Unicorn mode: fly as a unicorn / land on the road below | G | Select + North (Y / △) |
 | Unicorn mode: fly back to where you took off | Shift+G | Select + West (X / □) |
+| Unicorn mode: the rider's extra watts up / down (there ↑ / ↓ are the unicorn's speed) | O / K | – |
 
 ← / → only steer; Page Up and Page Down no longer change the power (spec
 3.2.5): the keyboard's power is ↑ / ↓.
 
-**A trainer's power always counts** (spec 3.2 *Power source and the power
-keys*): while a trainer or power meter sends power, the rider rides with
-its power alone – ↑ adds nothing to it, and keyboard power from before
-ends. ↓ is then the brake: it holds the rider while held and stays on
-(*BRAKE (pedal or up: ride on)* in the HUD) until you **pedal – more than
-20 W for a second** – or press ↑. Without a trainer (the virtual trainer,
-or no power device) ↑ / ↓ set the power as before and ↓ brakes until ↑.
-The HUD's status line says which source rides: *power: trainer*, *power:
-virtual + keys* or *power: keys*.
+**The keys add to a trainer's power** (spec 3.2 *Power source and the power
+keys*): 100 W pedalled and +100 W of keys ride at 200 W, shown as "200 W
++100 keys" beside the speed; they also move a rider who does not pedal.
+↓ takes them off again and stops at your own power (*release and press
+again to brake*). Without a trainer (the virtual trainer, or no power
+device) ↑ / ↓ set the whole power. The navi's Status screen says which
+source rides: *power: trainer*, *power: virtual + keys* or *power: keys*.
+On a very steep slope a few watts only crawl (24 % on a meadow takes over
+200 W for walking pace); the screen says so. Every press of a power key
+leaves a line "power keys: …" in the app's log with the trainer's part, the
+keys' part and, if nothing changed, the reason. The log is a file: on Linux
+`~/.local/share/ocw/logs/ocw-desktop-DATE-TIME.log` (UTC, one per start, the
+newest 8 are kept; on a kiosk in `/var/tmp/ocw/logs/`), on Windows and macOS
+as said under their installation above, in the browser the page log.
 
 **Input mapping** (spec 3.2.5): every key and gamepad button of the table
 above except the menu (Esc, Enter, the arrows in the menu; Start, A / B in
@@ -1493,6 +1499,7 @@ flies forward along its heading. While flying:
 | Climb / descend (the nose pitches up / down; let go to level off) | + / − (the keys that type `+` and `-` on your layout, e.g. `+` and `-` on a German keyboard, `=` and `-` on a US one; or the keypad) | right / left trigger |
 | Look around without changing the course (eases back to straight ahead after 1.5 s; the pointer stays free, at the screen's edge push on) | mouse, no button needed; two fingers on a touchpad; A / D left / right, F / X up / down | right stick |
 | Look straight ahead again | L or the middle mouse button | |
+| The rider's extra watts (he stands below and rides on with them after the landing; shown as "rider 220 W (+100 keys)") | O up, K down (*Input mapping*) | |
 | Boost ×4 / precise ×0.25 | Shift / Ctrl | South (A / ✕): boost |
 | Base speed ×0.25 … ×8 (in the HUD) | mouse wheel; pinch on a touchpad (macOS, browsers) or Ctrl + two fingers | |
 | First-person view from the unicorn's head | C | |

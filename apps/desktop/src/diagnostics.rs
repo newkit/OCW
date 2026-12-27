@@ -21,10 +21,12 @@ use serde_json::json;
 
 use crate::connection::{ClientState, Link, ServerLink};
 
-pub fn log_layer(_: &mut App) -> Option<BoxedLayer> {
-    Some(Box::new(
-        ocw_ui::log_ring::RingLayer::default().and_then(ocw_diagnostics::LogLayer),
-    ))
+pub fn log_layer(app: &mut App) -> Option<BoxedLayer> {
+    Some(with_recorder(crate::logfile::custom_layer(app)))
+}
+
+fn with_recorder(normal: Option<BoxedLayer>) -> BoxedLayer {
+    Box::new(Layer::and_then(normal, ocw_diagnostics::LogLayer))
 }
 
 pub fn install(app: &mut App) -> impl FnOnce() + use<> {
@@ -313,6 +315,24 @@ fn picture(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn the_recorder_keeps_the_log_panel() {
+        use bevy::log::{tracing, tracing_subscriber::prelude::*};
+        let panel = ocw_ui::log_ring::layer(&mut App::new());
+        let subscriber = bevy::log::tracing_subscriber::registry().with(with_recorder(panel));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("diagnostic panel test message");
+        });
+        let tail = ocw_ui::log_ring::tail(ocw_ui::log_ring::KEPT, 0);
+        assert_eq!(
+            tail.lines
+                .iter()
+                .filter(|s| s.contains("diagnostic panel test message"))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn the_renderer_can_deliver_during_desktop_shutdown() {

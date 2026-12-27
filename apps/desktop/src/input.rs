@@ -58,10 +58,14 @@ impl Plugin for InputPlugin {
             // flight.
             .add_systems(
                 Update,
-                (steer, throttle_and_brake)
+                (
+                    steer.run_if(crate::god::not_flying),
+                    // In flight the rider's own pair of keys (spec 3.2 *The
+                    // rider's watts in flight*).
+                    throttle_and_brake,
+                )
                     .run_if(ride_input)
-                    .run_if(ocw_ui::room::in_ride)
-                    .run_if(crate::god::not_flying),
+                    .run_if(ocw_ui::room::in_ride),
             );
     }
 }
@@ -177,7 +181,7 @@ fn throttle_and_brake(
     mut ride_pads: Local<ocw_ui::controls::RidePads>,
     bindings: Option<Res<ActiveBindings>>,
     touch_power: Option<ResMut<ocw_ui::touch::TouchPower>>,
-    mut last_action: Local<(u64, bool, bool)>,
+    mut last_action: Local<(u64, bool, bool, bool)>,
 ) {
     let measuring = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let now = time.elapsed_secs_f64();
@@ -185,14 +189,18 @@ fn throttle_and_brake(
     let b = bindings.as_deref().unwrap_or(&default);
     // The pads' throttle (shared with the browser app: `ocw_ui::controls`).
     let pad = ride_pads.read_bound(pads.iter(), b);
-    if pad.down_pressed {
-        info!("gamepad: power down");
-    }
     // With the touch zones (spec 3.2.3: the top of the screen is faster,
     // the bottom slower).
     let mut throttle = ocw_ui::controls::throttle_keys(b, &keys, &pad);
     if let Some(mut t) = touch_power {
         throttle = throttle.or(t.take());
+    }
+    // Measure the power control actually applied to the rider. In flight
+    // the ordinary throttles control the flight itself.
+    let flight = client.0.god().active();
+    if flight {
+        let pads = pads.iter().map(|(_, p)| p);
+        throttle = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads);
     }
     if let Some((r, started)) = measuring {
         let up = throttle.up_pressed || throttle.up_held;
@@ -200,21 +208,24 @@ fn throttle_and_brake(
             || throttle.down_held
             || throttle.slower_pressed
             || throttle.slower_held;
-        let action = (r.generation(), up, down);
+        let action = (r.generation(), up, down, flight);
         if *last_action != action {
             *last_action = action;
             r.event(
                 "action",
                 serde_json::json!({
-                    "control": "throttle", "up": up, "down": down,
+                    "control": "throttle", "up": up, "down": down, "flight": flight,
                     "map_us": started.elapsed().as_micros(),
                 }),
             );
         }
     }
-    let (msgs, virtual_w) = key
-        .0
-        .update(&mut client.0, throttle, time.delta_secs_f64(), now);
+    let dt = time.delta_secs_f64();
+    let (msgs, virtual_w) = if flight {
+        key.0.update_in_flight(&mut client.0, throttle, dt, now)
+    } else {
+        key.0.update(&mut client.0, throttle, dt, now)
+    };
     if let Some(w) = virtual_w {
         // ↓ with no keyboard power left lowers the virtual trainer's
         // (spec 3.2 *Power source and the power keys*).
