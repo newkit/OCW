@@ -1300,15 +1300,20 @@ impl RidePath {
         let base = self.steps[0].start_m;
         let at = |d: f64, q: [f64; 3]| self.junction_height_at(base + d, [q[0], q[2]]);
         let mut out: Vec<[f64; 3]> = Vec::with_capacity(pts.len());
+        // The same endpoint belongs to both adjacent segments and to
+        // the route itself. Look up its surface only once, including a
+        // miss. No midpoint is needed on an already short segment.
+        let mut previous_on_junction = false;
         for i in 0..pts.len() {
             let q = pts[i];
-            if i > 0 {
+            let height = at(cum[i], q);
+            if i > 0 && cum[i] - cum[i - 1] > JUNCTION_STEP_M {
                 let (a, len) = (pts[i - 1], cum[i] - cum[i - 1]);
-                let mid = std::array::from_fn(|k| 0.5 * (a[k] + q[k]));
-                let near = at(cum[i - 1], a).is_some()
-                    || at(cum[i], q).is_some()
-                    || at(cum[i - 1] + 0.5 * len, mid).is_some();
-                if near && len > JUNCTION_STEP_M {
+                let midpoint_on_junction = || {
+                    let mid = std::array::from_fn(|k| 0.5 * (a[k] + q[k]));
+                    at(cum[i - 1] + 0.5 * len, mid).is_some()
+                };
+                if previous_on_junction || height.is_some() || midpoint_on_junction() {
                     let n = (len / JUNCTION_STEP_M).ceil() as usize;
                     for k in 1..n {
                         let f = k as f64 / n as f64;
@@ -1320,8 +1325,9 @@ impl RidePath {
                     }
                 }
             }
+            previous_on_junction = height.is_some();
             let mut r = q;
-            if let Some(h) = at(cum[i], q) {
+            if let Some(h) = height {
                 r[1] = h;
             }
             out.push(r);

@@ -1108,6 +1108,31 @@ impl Look {
     }
 }
 
+/// Draw a changed route on the compute pool. A full ring has at least
+/// 4 × 4 slots. Keep smaller updates (usually a new row) on this thread.
+/// The scoped jobs return in slot order before the map and turn banner
+/// change together. No previous route can arrive in a later frame.
+fn route_tiles(lines: &[MapLine], look: Look, keys: &[(i32, i32)]) -> Vec<Option<Vec<u8>>> {
+    let draw = |&(ix, iz): &(i32, i32)| {
+        let spec = TileSpec {
+            ix,
+            iz,
+            m_per_texel: look.m_per_texel(),
+            density: look.density(),
+        };
+        render_line_tile(lines, &spec)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if keys.len() >= 16
+        && let Some(pool) = bevy::tasks::ComputeTaskPool::try_get()
+        && pool.thread_num() > 1
+    {
+        use bevy::tasks::ParallelSlice;
+        return keys.par_chunk_map(pool, 1, |_, slot| draw(&slot[0]));
+    }
+    keys.iter().map(draw).collect()
+}
+
 struct Buffer {
     look: Look,
     ring: Ring,
@@ -1263,6 +1288,9 @@ fn route_key(view: &RideView) -> Option<u64> {
 }
 
 fn route_lines(view: &RideView, ahead: &LookAhead) -> Option<(u64, RouteLines)> {
+    // Part of the "map route" total. Distinguish the preview from
+    // drawing the tiles when a junction offers several exits.
+    let _work = crate::frame_load::Work::start("map route lines");
     let key = route_key(view)?;
     let local = view.local()?;
     let d = local.state.distance;
@@ -1610,14 +1638,8 @@ fn update_map(
                 patches.push(slot_patch(h.id(), rring, s, None));
             }
         }
-        for k in missing {
-            let spec = TileSpec {
-                ix: k.0,
-                iz: k.1,
-                m_per_texel: flook.m_per_texel(),
-                density: flook.density(),
-            };
-            let tile = render_line_tile(lines, &spec);
+        let tiles = route_tiles(lines, flook, &missing);
+        for (k, tile) in missing.into_iter().zip(tiles) {
             let slot = rring.slot(k);
             let had = std::mem::replace(&mut filled[slot], tile.is_some());
             if had || tile.is_some() {
@@ -2571,6 +2593,38 @@ mod tests {
                 .as_deref(),
             Some("295 ft up")
         );
+    }
+
+    #[test]
+    fn a_full_route_redraw_matches_individual_tiles_in_ring_order() {
+        #[cfg(not(target_arch = "wasm32"))]
+        bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let look = Look {
+            level: 1,
+            shade: Shade::Day,
+            density4: 5,
+            n: 6,
+            generation: 1,
+        };
+        let rider = [-12.0, 6.0];
+        let mut ring = Ring::new(look.n, look.m_per_texel());
+        ring.follow(rider);
+        let keys = ring.missing(rider);
+        let lines = RouteLines {
+            ahead: vec![rider, [150.0, 80.0], [430.0, 100.0]],
+            behind: vec![[-300.0, -240.0], rider],
+            exits: vec![vec![[150.0, 80.0], [90.0, 250.0]]],
+            ..default()
+        }
+        .lines(&Palette::of(look.shade));
+        let tiles = route_tiles(&lines, look, &keys);
+        assert_eq!(tiles.len(), keys.len());
+        assert!(tiles.iter().any(Option::is_none));
+        assert!(tiles.iter().any(Option::is_some));
+        for (tile, key) in tiles.iter().zip(&keys) {
+            let single = route_tiles(&lines, look, std::slice::from_ref(key));
+            assert!(tile == &single[0], "tile {key:?}");
+        }
     }
 
     /// The route layer: the route around the rider ahead and behind; free
