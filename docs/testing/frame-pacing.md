@@ -50,9 +50,12 @@ mode in both runs. Video readback, encoding and disk writes can affect
 timings. Keep video off for the frame-time comparison.
 
 - Use the frame number on `world_update` to find the matching `frame` event.
-  A publication builds the resident view, updates ground, obstacles and
-  leaves, then hands the data to the ride and renderer. These four times
-  are in microseconds under `publication`. An idle poll has no phase data.
+  The desktop copies the selected tiles on a worker. On the publication
+  frame it picks up that view, updates ground, obstacles and leaves, then
+  hands the data to the ride and renderer. These four main-thread times
+  are in microseconds under `publication`. The worker time (`worker_us`)
+  is reported separately and excluded from `publish_us`. An idle poll
+  has no phase data.
 - `light_show_ms` is part of `light_step_ms`. On desktop both are worker
   times. `light_bytes` counts queued patch data before extraction. Texture
   upload counters cover all images and can arrive one render frame later.

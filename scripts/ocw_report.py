@@ -125,8 +125,9 @@ def pacing(path, start=0, end=None):
                     published += 1
                     stats["publish_ms"].add(at, d["publish_us"] / 1000)
                     if phases := d.get("publication"):
-                        for key in ("build", "ground", "details", "swap"):
-                            stats["publish_" + key + "_ms"].add(at, phases[key + "_us"] / 1000)
+                        for key in ("build", "worker", "ground", "details", "swap"):
+                            if key + "_us" in phases:
+                                stats["publish_" + key + "_ms"].add(at, phases[key + "_us"] / 1000)
                     if previous is not None:
                         stats["publish_interval_ms"].add(at, (t - previous) * 1000)
                     previous = t
@@ -350,8 +351,9 @@ class Report:
             for key in ("receive", "plan", "publish"):
                 peak("world_" + key + "_ms", d[key + "_us"] / 1000)
             if phases := d.get("publication"):
-                for key in ("build", "ground", "details", "swap"):
-                    peak("world_" + key + "_ms", phases[key + "_us"] / 1000)
+                for key in ("build", "worker", "ground", "details", "swap"):
+                    if key + "_us" in phases:
+                        peak("world_" + key + "_ms", phases[key + "_us"] / 1000)
                 peak("world_view_tiles", phases["tiles"])
             bucket["world_published"] = bucket.get("world_published", 0) + int(d["published"])
             if "camera_focus" in d:

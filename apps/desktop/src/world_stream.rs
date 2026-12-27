@@ -97,7 +97,10 @@ pub struct StreamStats {
 /// The home package streamed from its file.
 #[derive(Resource)]
 pub struct DesktopStream {
-    pub resident: ResidentTiles,
+    pub resident: Arc<ResidentTiles>,
+    /// One immutable resident view being copied on the task pool. The
+    /// tile service keeps receiving arrivals while this holds a reader.
+    view_task: Option<bevy::tasks::Task<(WorldPackage, std::time::Duration)>>,
     service: TileService,
     net: Option<Arc<RoadNetwork>>,
     road_feel: Option<Arc<ocw_world::road_feel::RoadFeelMap>>,
@@ -671,7 +674,8 @@ pub fn start(
     }
     Ok((
         DesktopStream {
-            resident,
+            resident: Arc::new(resident),
+            view_task: None,
             service,
             net: parts.net,
             road_feel: parts.road_feel,
@@ -1109,7 +1113,8 @@ impl DesktopStream {
             return;
         };
         let t0 = std::time::Instant::now();
-        let Some(next) = lean.apply_with(|| self.resident.streamed_mut(), old) else {
+        let Some(next) = lean.apply_with(|| Arc::make_mut(&mut self.resident).streamed_mut(), old)
+        else {
             return;
         };
         let rode_on = world
@@ -1261,10 +1266,20 @@ pub fn stream_world(world: &mut World) {
     // asked for again later; only a broken one is given up.
     let trace = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let elapsed = || trace.map_or(std::time::Duration::ZERO, |(_, start)| start.elapsed());
-    let (tiles, orthos) = s.service.take();
+    // A worker preparing the next view borrows the entire resident set,
+    // including the graph. Defer writes through the frame we publish it
+    // so the ride and the renderer always see the same revision. Never
+    // wait for the worker or trigger a copy of the resident set.
+    let building = s.view_task.is_some();
+    let (tiles, orthos) = if building {
+        Default::default()
+    } else {
+        s.service.take()
+    };
     for (key, r) in tiles {
-        if let Err(e) = r.and_then(|b| s.resident.arrive(key, &b)) {
-            s.resident.failed(key);
+        let resident = Arc::make_mut(&mut s.resident);
+        if let Err(e) = r.and_then(|b| resident.arrive(key, &b)) {
+            resident.failed(key);
             if is_offline_error(&e) {
                 debug!("world tile {},{}: {e}", key.x, key.z);
             } else {
@@ -1275,7 +1290,7 @@ pub fn stream_world(world: &mut World) {
     }
     for (key, r) in orthos {
         match r {
-            Ok(t) => s.resident.arrive_ortho(key, t),
+            Ok(t) => Arc::make_mut(&mut s.resident).arrive_ortho(key, t),
             Err(e) => warn!("orthophoto of tile {},{}: {e}", key.x, key.z),
         }
     }
@@ -1283,7 +1298,7 @@ pub fn stream_world(world: &mut World) {
     // Where the rider (or the flying camera) is, and the road ahead when
     // it is due.
     let [plan_s, publish_s, ahead_s] = s.intervals_s;
-    let plan_due = now - s.last_plan_s >= plan_s;
+    let plan_due = !building && now - s.last_plan_s >= plan_s;
     let ahead_due = plan_due && now - s.last_ahead_s >= ahead_s;
     let (centre, radius, rider, ahead) = match world.get_resource::<RideView>() {
         Some(view) => {
@@ -1311,7 +1326,7 @@ pub fn stream_world(world: &mut World) {
     let centre = centre.map(|c| to_home.apply(c));
     let rider = rider.map(|r| to_home.apply(r));
     // 1b. A lean grid ride's graph blocks (spec 4.7.5 E2 part 2).
-    if s.lean.is_some() {
+    if !building && s.lean.is_some() {
         s.lean_step(world, now, rider.or(centre).as_slice());
     }
     // 2. The plan around the rider, with the road ahead.
@@ -1334,14 +1349,14 @@ pub fn stream_world(world: &mut World) {
         }
         // The renderer's ring (wider while flying high) plus one.
         let ring = radius.map_or(3, |r| r + 1).max(3);
-        s.resident.policy = Residency {
+        let resident = Arc::make_mut(&mut s.resident);
+        resident.policy = Residency {
             fetch_radius: ring,
             keep_radius: ring + 2,
             budget_bytes: TILE_BUDGET_BYTES,
         };
         let ahead = std::mem::take(&mut s.ahead);
-        let wanted: Vec<(TileKey, usize)> = s
-            .resident
+        let wanted: Vec<(TileKey, usize)> = resident
             .update_ahead(c, &ahead)
             .into_iter()
             .filter(|(k, _)| !s.failed.contains(k))
@@ -1353,18 +1368,15 @@ pub fn stream_world(world: &mut World) {
     let planned = elapsed();
     let before = s.stats.published;
     let mut publication = None;
-    if let Some(c) = centre
-        && now - s.last_publish_s >= publish_s
-    {
-        let keep = s.resident.policy.keep_radius;
-        if let Some(pkg) = s.resident.take_package_within(c, keep) {
-            s.last_publish_s = now;
+    if let Some(task) = s.view_task.as_mut() {
+        if let Some((pkg, worker)) = bevy::tasks::futures::check_ready(task) {
+            s.view_task = None;
             let built = elapsed();
             ocw_ui::world_stream::ground_tiles(s.ground.as_deref(), &pkg);
             let ground = elapsed();
             ocw_ui::world_stream::detail_tiles(s.net.as_deref(), &pkg);
             let details = elapsed();
-            publication = Some((built, ground, details, pkg.tiles.len()));
+            publication = Some((built, ground, details, pkg.tiles.len(), worker));
             let pkg = Arc::new(pkg);
             s.lamp_pkg = Some(pkg.clone());
             ocw_ui::world_stream::publish(
@@ -1375,6 +1387,22 @@ pub fn stream_world(world: &mut World) {
                 s.woods.as_deref(),
             );
             s.stats.published += 1;
+        }
+    } else if let Some(c) = centre
+        && now - s.last_publish_s >= publish_s
+    {
+        let keep = s.resident.policy.keep_radius;
+        if let Some(build) = ResidentTiles::take_package_job(&mut s.resident, c, keep) {
+            s.last_publish_s = now;
+            s.view_task = Some(
+                bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(
+                    async move {
+                        let start = std::time::Instant::now();
+                        let pkg = build();
+                        (pkg, start.elapsed())
+                    },
+                ),
+            );
         }
     }
     // The neighbours, near the rider (or the camera): in the set's metres.
@@ -1431,9 +1459,10 @@ pub fn stream_world(world: &mut World) {
         };
         // Measure the stages only on a real publication. Keep the final
         // swap separate: it can also release the previous resident view.
-        let phases = publication.map(|(built, ground, details, count)| {
+        let phases = publication.map(|(built, ground, details, count, worker)| {
             serde_json::json!({
                 "build_us": built.saturating_sub(planned).as_micros(),
+                "worker_us": worker.as_micros(),
                 "ground_us": ground.saturating_sub(built).as_micros(),
                 "details_us": details.saturating_sub(ground).as_micros(),
                 "swap_us": published.saturating_sub(details).as_micros(),
@@ -1985,6 +2014,10 @@ pub(crate) mod tests {
         let mut slowest = 0.0f64;
         let mut d = 0.0;
         while d < 15_700.0 {
+            let before = app.world().resource::<DesktopStream>();
+            let building = before.view_task.is_some();
+            let published = before.stats.published;
+            let arrivals = before.resident.loaded_total;
             d += 10.0;
             app.world_mut().resource_mut::<RideView>().riders[0]
                 .state
@@ -1992,6 +2025,14 @@ pub(crate) mod tests {
             let t = std::time::Instant::now();
             app.update();
             slowest = slowest.max(t.elapsed().as_secs_f64());
+            let after = app.world().resource::<DesktopStream>();
+            if building {
+                assert_eq!(after.resident.loaded_total, arrivals);
+            }
+            if after.stats.published != published {
+                assert!(building, "a view is picked up on a later frame");
+                assert!(after.view_task.is_none());
+            }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let s = app.world().resource::<DesktopStream>();
@@ -2002,6 +2043,7 @@ pub(crate) mod tests {
         // Forest north grid, 2026-12-15): at most one per tile that came
         // or went.
         let came_went = s.resident.loaded_total + s.resident.dropped_total;
+        assert!(s.stats.published > 0);
         assert!(
             s.stats.published <= came_went,
             "{} packages for {came_went} tiles that came or went",

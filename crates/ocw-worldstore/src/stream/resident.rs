@@ -8,6 +8,7 @@
 //! rider), so the fetch radius must cover its radius plus one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ocw_world::manifest::FileEntry;
 use ocw_world::package::{StreamedPackage, Tile, TileKey, WorldPackage};
@@ -378,9 +379,30 @@ impl ResidentTiles {
     /// desktop made one every second while the corridor ahead streamed
     /// in, 2026-12-15).
     pub fn take_package_within(&mut self, p: [f64; 2], ring: i32) -> Option<WorldPackage> {
+        self.select_within(p, ring).then(|| self.selected_package())
+    }
+
+    /// Like [`Self::take_package_within`], but only pick the keys here.
+    /// Run the returned job once to copy the selected tiles and their
+    /// details off the frame. The job shares this exact revision until it
+    /// finishes. Leave arrivals queued meanwhile to avoid copying the
+    /// whole resident set on write.
+    pub fn take_package_job(
+        resident: &mut Arc<Self>,
+        p: [f64; 2],
+        ring: i32,
+    ) -> Option<impl FnOnce() -> WorldPackage + use<>> {
+        let r = Arc::get_mut(resident)?;
+        r.select_within(p, ring).then(|| {
+            let snapshot = Arc::clone(resident);
+            move || snapshot.selected_package()
+        })
+    }
+
+    fn select_within(&mut self, p: [f64; 2], ring: i32) -> bool {
         let c = self.tile_at(p);
         if self.within_checked == Some((c, ring)) {
-            return None;
+            return false;
         }
         self.within_checked = Some((c, ring));
         let near = |k: &TileKey| k.ring(c) <= ring;
@@ -397,22 +419,19 @@ impl ResidentTiles {
                 .collect::<Vec<_>>(),
         );
         if !std::mem::take(&mut self.package_changed) && self.within_last.as_ref() == Some(&now) {
-            return None;
+            return false;
         }
         self.within_last = Some(now);
         self.dirty = false;
-        Some(
-            self.package.package_with_ortho(
-                self.tiles
-                    .iter()
-                    .filter(|(k, _)| near(k))
-                    .map(|(_, t)| t.clone()),
-                self.ortho_head.as_ref(),
-                self.ortho
-                    .iter()
-                    .filter(|(k, _)| near(k))
-                    .map(|(k, t)| (*k, t.clone())),
-            ),
+        true
+    }
+
+    fn selected_package(&self) -> WorldPackage {
+        let (tiles, ortho) = self.within_last.as_ref().expect("selected resident view");
+        self.package.package_with_ortho(
+            tiles.iter().map(|k| self.tiles[k].clone()),
+            self.ortho_head.as_ref(),
+            ortho.iter().map(|k| (*k, self.ortho[k].clone())),
         )
     }
 
@@ -446,7 +465,9 @@ impl ResidentTiles {
     /// A tile that could not be fetched (it may be asked for again).
     pub fn failed(&mut self, key: TileKey) {
         self.pending.remove(&key);
-        self.ortho.remove(&key);
+        if self.ortho.remove(&key).is_some() {
+            self.tiles_changed();
+        }
     }
 
     pub fn is_resident(&self, key: TileKey) -> bool {
@@ -847,6 +868,21 @@ mod tests {
             assert!(p.look.ortho.unwrap().tiles.contains_key(&key(1, 0)));
             assert!(r.take_package_within(on, 0).is_none());
         }
+        // A photo can arrive before a pending tile fails.
+        r.arrive_ortho(key(2, 1), Default::default());
+        let expected = r.clone().take_package_within(on, 1).unwrap();
+        let mut shared = Arc::new(r);
+        let job = ResidentTiles::take_package_job(&mut shared, on, 1).unwrap();
+        assert!(Arc::get_mut(&mut shared).is_none());
+        assert!(ResidentTiles::take_package_job(&mut shared, on, 0).is_none());
+        assert_eq!(std::thread::spawn(job).join().unwrap(), expected);
+        assert!(ResidentTiles::take_package_job(&mut shared, on, 1).is_none());
+        Arc::get_mut(&mut shared).unwrap().failed(key(2, 1));
+        let updated = ResidentTiles::take_package_job(&mut shared, on, 1).unwrap()();
+        assert_eq!(updated.look.ortho.unwrap().tiles.len(), 1);
+        let mut r = Arc::into_inner(shared).unwrap();
+        assert!(r.take_package_within(on, 1).is_none());
+        r.arrive(key(1, 1), chunk(key(1, 1))).unwrap();
         assert_eq!(r.take_package_within(on, 1).unwrap().tiles.len(), 4);
         // The streamed package changes (a lean ride's next graph blocks).
         let _ = r.streamed_mut();

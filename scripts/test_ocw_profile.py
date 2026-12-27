@@ -281,7 +281,8 @@ class Recording(unittest.TestCase):
         emit(0, "frame", dt_ms=1000)
         emit(1000000, "world_update", frame=2, published=True, publish_us=11000,
              receive_us=0, plan_us=0, elapsed_us=11000,
-             publication=dict(build_us=5000, ground_us=1000, details_us=2000, swap_us=3000, tiles=22))
+             publication=dict(build_us=5000, worker_us=21000, ground_us=1000, details_us=2000,
+                              swap_us=3000, tiles=22))
         emit(1000001, "frame", frame=2, dt_ms=30, main_ms=19, light_bytes=1024)
         emit(1010000, "frame", frame=3, dt_ms=10, main_ms=4, light_bytes=0)
         emit(2000000, "world_update", frame=4, published=True, publish_us=12000,
@@ -300,12 +301,15 @@ class Recording(unittest.TestCase):
         self.assertEqual(result["metrics"]["publish_interval_ms"]["p50"], 1000)
         self.assertEqual(result["metrics"]["published_main_ms"]["max"], 19)
         self.assertEqual(result["metrics"]["publish_details_ms"]["max"], 2)
+        self.assertEqual(result["metrics"]["publish_worker_ms"]["max"], 21)
+        self.assertEqual(result["metrics"]["publish_ms"]["max"], 12)
         self.assertEqual(result["metrics"]["dt_ms"]["p99"], 40)
         report = Report(folder)
         report.poll()
         self.assertEqual(report.invalid, 0)
         self.assertEqual(report.summary()["metrics"]["desktop.world_view_tiles"]["max"], 22)
         self.assertEqual(report.summary()["metrics"]["desktop.world_swap_ms"]["mean"], 3)
+        self.assertEqual(report.summary()["metrics"]["desktop.world_worker_ms"]["mean"], 21)
 
     def test_pacing_accepts_perf_log_by_column_name_and_rejects_empty_windows(self):
         path = self.root / "frames.json"
