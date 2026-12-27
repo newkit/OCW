@@ -1035,9 +1035,7 @@ fn main() -> AppExit {
         host: ocw_ui::profile::ProfileHost::desktop(),
     })
     .add_systems(Update, ocw_ui::profile::scale_window);
-    if diagnostics.is_some() {
-        diagnostics::install(&mut app);
-    }
+    let finish_capture = diagnostics.as_ref().map(|_| diagnostics::install(&mut app));
     if let Some(request) = consent {
         let line = ride::choice::RideChoice::from_args(&args).to_line();
         let msg = ocw_ui::trust::ask(app.world_mut(), request, Some(line), None, false);
@@ -1050,6 +1048,9 @@ fn main() -> AppExit {
         app.insert_resource(ocw_ui::perf::PerfLog::new(path.clone()));
     }
     let exit = app.run();
+    if let Some(finish) = finish_capture {
+        finish();
+    }
     drop(diagnostics);
     let surface_adapter = surface::restart_adapter();
     if surface_adapter.is_some() || restart::requested() {

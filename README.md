@@ -4580,6 +4580,11 @@ each available kind. To choose the processes, add `--desktop PID` and/or
 `--server PID`. Stop with Ctrl-C, a time limit or by closing an app. Both apps
 can keep running between recordings.
 
+To follow a ride from the start room, launch the desktop with just
+`--diagnostics "$HOME/ocw-traces"`. Attach in the room and leave the
+recorder running as you start and end a ride. A local ride also records
+the simulation ticks inside the desktop process.
+
 ```bash
 python3 scripts/ocw_profile.py list "$HOME/ocw-traces"
 python3 scripts/ocw_profile.py record "$HOME/ocw-traces" --duration 60 --logs --frame-ms 1000

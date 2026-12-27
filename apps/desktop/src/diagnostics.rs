@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bevy::diagnostic::{DiagnosticsStore, FrameCount};
@@ -12,7 +12,9 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::render::view::screenshot::{Captured, Capturing, Screenshot, ScreenshotCaptured};
+use bevy::render::view::screenshot::{
+    Captured, CapturedScreenshots, Capturing, Screenshot, ScreenshotCaptured,
+};
 use bevy::window::PrimaryWindow;
 use ocw_render::autoshot::ShotSource;
 use serde_json::json;
@@ -25,18 +27,34 @@ pub fn log_layer(_: &mut App) -> Option<BoxedLayer> {
     ))
 }
 
-pub fn install(app: &mut App) {
+pub fn install(app: &mut App) -> impl FnOnce() + use<> {
     // The existing frame profiler may already have enabled timestamp queries.
     if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
         app.add_plugins(RenderDiagnosticsPlugin);
     }
-    app.add_systems(
+    // App::run drops the main world while the render thread can still be
+    // sending its last image. Keep the receiver until that readback finishes.
+    let receiver = app
+        .world()
+        .get_resource::<CapturedScreenshots>()
+        .map(|r| CapturedScreenshots(r.0.clone()));
+    let last = LastReadback::default();
+    app.insert_resource(last.clone()).add_systems(
         Last,
         (sample, picture)
             .after(ocw_ui::perf::PerfSet)
             .after(ocw_render::capture::CaptureSet)
             .before(bevy::diagnostic::update_frame_count),
     );
+    move || {
+        let Some(receiver) = receiver else { return };
+        let Some(request) = last.0.lock().unwrap().take() else {
+            return;
+        };
+        if let Some(image) = final_image(&receiver, request.entity) {
+            request.submit(image, Arc::new(()));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -163,9 +181,53 @@ struct Capture {
 
 type Pending = (Without<Capturing>, Without<Captured>);
 
+struct Readback {
+    entity: Entity,
+    picture: ocw_diagnostics::Picture,
+    meta: ocw_render::stamp::ShotMeta,
+}
+
+impl Readback {
+    fn submit(&self, image: Image, pending: Arc<()>) {
+        let meta = self.meta.clone();
+        self.picture.submit(move || {
+            let _pending = pending;
+            let rgb = image
+                .try_into_dynamic()
+                .map_err(|e| e.to_string())?
+                .into_rgb8();
+            ocw_render::stamp::encode_shot(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                Path::new("frame.jpg"),
+                &meta,
+            )
+        });
+    }
+}
+
+// Only metadata crosses App::run. Normal observers clear the slot on delivery.
+#[derive(Resource, Clone, Default)]
+struct LastReadback(Arc<Mutex<Option<Arc<Readback>>>>);
+
+fn final_image(receiver: &CapturedScreenshots, wanted: Entity) -> Option<Image> {
+    let deadline = Instant::now() + Duration::from_millis(100);
+    let queue = receiver.try_lock().ok()?;
+    while let Ok((entity, image)) =
+        queue.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if entity == wanted {
+            return Some(image);
+        }
+    }
+    None
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct CaptureState<'w> {
     exit: Res<'w, Messages<AppExit>>,
+    last: Res<'w, LastReadback>,
     time: Res<'w, Time<Real>>,
     shot: Option<Res<'w, ocw_render::autoshot::AutoScreenshot>>,
     video: Option<Res<'w, ocw_render::capture::CaptureRun>>,
@@ -227,32 +289,60 @@ fn picture(
     let prior = std::mem::replace(&mut state.pending, Arc::downgrade(&marker));
     let mut pending = Some(marker);
     state.last = Some((recording.generation(), Instant::now()));
-    let meta = source.meta();
-    let request = recording.picture(frame.0, origin);
-    commands
-        .entity(entity)
-        .observe(move |event: On<ScreenshotCaptured>| {
+    let request = Arc::new(Readback {
+        entity,
+        picture: recording.picture(frame.0, origin),
+        meta: source.meta(),
+    });
+    *run.last.0.lock().unwrap() = Some(request.clone());
+    commands.entity(entity).observe(
+        move |event: On<ScreenshotCaptured>, last: Res<LastReadback>| {
             let Some(pending) = pending.take() else {
                 return;
             };
+            let _ = last.0.lock().unwrap().take_if(|r| r.entity == entity);
             if prior.upgrade().is_some() {
                 return;
             }
-            let image = event.image.clone();
-            let meta = meta.clone();
-            request.submit(move || {
-                let _pending = pending;
-                let rgb = image
-                    .try_into_dynamic()
-                    .map_err(|e| e.to_string())?
-                    .into_rgb8();
-                ocw_render::stamp::encode_shot(
-                    rgb.as_raw(),
-                    rgb.width(),
-                    rgb.height(),
-                    Path::new("frame.jpg"),
-                    &meta,
-                )
-            });
-        });
+            request.submit(event.image.clone(), pending);
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn the_renderer_can_deliver_during_desktop_shutdown() {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(CapturedScreenshots(Arc::new(Mutex::new(receiver))));
+        let finish = install(&mut app);
+        drop(app);
+        assert!(sender.send((Entity::PLACEHOLDER, Image::default())).is_ok());
+        finish();
+        assert!(
+            sender
+                .send((Entity::PLACEHOLDER, Image::default()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_last_image_must_belong_to_the_requested_screenshot() {
+        let (sender, receiver) = mpsc::channel();
+        let receiver = CapturedScreenshots(Arc::new(Mutex::new(receiver)));
+        let target = Entity::from_raw_u32(7).unwrap();
+        sender
+            .send((Entity::PLACEHOLDER, Image::default()))
+            .unwrap();
+        let mut wanted = Image::default();
+        wanted.texture_descriptor.size.width = 3;
+        sender.send((target, wanted)).unwrap();
+        drop(sender);
+        assert_eq!(final_image(&receiver, target).unwrap().width(), 3);
+        assert!(final_image(&receiver, target).is_none());
+    }
 }
