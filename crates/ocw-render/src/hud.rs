@@ -96,6 +96,9 @@ pub struct AppKeys(pub String);
 /// default bindings' (a test in `ocw_ui::bindings` checks they match).
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct RideKeys {
+    /// The one short line of a ride's first seconds: what a beginner
+    /// needs and the key that shows the rest ([`KeyHelp`]).
+    pub short: String,
     /// A route ride.
     pub route: String,
     /// A free ride.
@@ -111,6 +114,8 @@ pub struct RideKeys {
     pub pad_active: bool,
 }
 
+/// A ride's first line by default (spec 3.2 *The key help*).
+pub const SHORT_KEYS: &str = "up: faster, down: stop, left/right: steer | F1 or ?: all keys";
 /// The route ride's keys by default.
 pub const ROUTE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q PgDn/E: exit (another than the route's leaves it), J: rejoin the route, U: U-turn, A: autodrive";
 /// The free ride's keys by default.
@@ -126,6 +131,7 @@ pub const PAD_KEYS: &str = "R-stick: camera, R3: reset, LB + R-stick: zoom";
 impl Default for RideKeys {
     fn default() -> Self {
         Self {
+            short: SHORT_KEYS.into(),
             route: ROUTE_KEYS.into(),
             free: FREE_KEYS.into(),
             plain: PLAIN_KEYS.into(),
@@ -1720,53 +1726,71 @@ fn format_time(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// What the key help shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HelpLine {
+    /// Nothing.
+    #[default]
+    None,
+    /// The one short line of a ride's first seconds ([`RideKeys::short`]).
+    Short,
+    /// Every key (F1 or "?").
+    Full,
+}
+
 /// The key help under the status line (spec 3.2 *The status line*, H1):
-/// shown for the first [`KeyHelp::FIRST_S`] seconds of a ride, then on F1
-/// or "?" (which also hide it again).
+/// one short line for the first [`KeyHelp::FIRST_S`] seconds of a ride,
+/// every key on F1 or "?" (which also hide them again).
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct KeyHelp {
     started: Option<f64>,
     last_elapsed: f64,
     pinned: bool,
-    dismissed: bool,
+    /// The ride is not in sight yet – the start cover or the workshop lies
+    /// over it (`ocw_ui::start_cover`): the first seconds have not begun.
+    pub held: bool,
     /// Shown now.
-    pub shown: bool,
+    pub shown: HelpLine,
 }
 
 impl KeyHelp {
-    /// How long the keys show at a ride's start (s).
-    pub const FIRST_S: f64 = 15.0;
+    /// How long the short line shows at a ride's start (s).
+    pub const FIRST_S: f64 = 8.0;
 
     /// The help at `now` (s): `riding` while the own rider rides,
-    /// `elapsed` the ride's time (a restart shows the keys again).
-    pub fn update(&mut self, now: f64, riding: bool, elapsed: f64) -> bool {
+    /// `elapsed` the ride's time (a restart shows the short line again).
+    pub fn update(&mut self, now: f64, riding: bool, elapsed: f64) -> HelpLine {
+        let first = |s: Option<f64>| s.is_some_and(|s| now - s < Self::FIRST_S);
         if !riding {
             self.started = None;
-            self.dismissed = false;
-        } else if self.started.is_none() || elapsed + 1.0 < self.last_elapsed {
+        } else if self.started.is_none()
+            || elapsed + 1.0 < self.last_elapsed
+            || (self.held && first(self.started))
+        {
             self.started = Some(now);
-            self.dismissed = false;
         }
         self.last_elapsed = elapsed;
-        self.shown = self.pinned
-            || (!self.dismissed && self.started.is_some_and(|s| now - s < Self::FIRST_S));
+        self.shown = if self.pinned {
+            HelpLine::Full
+        } else if first(self.started) {
+            HelpLine::Short
+        } else {
+            HelpLine::None
+        };
         self.shown
     }
 
-    /// The keys asked for with F1 / "?" (not only the first seconds).
-    pub fn asked(&self) -> bool {
-        self.pinned && self.shown
-    }
-
-    /// F1 or "?": shows the keys until pressed again, or hides them.
+    /// F1 or "?": shows every key until pressed again (also from the short
+    /// line), or hides them – then the short line does not come back
+    /// before the next ride.
     pub fn toggle(&mut self) {
-        if self.shown {
-            self.pinned = false;
-            self.dismissed = true;
+        self.pinned = !self.pinned;
+        if self.pinned {
+            self.shown = HelpLine::Full;
         } else {
-            self.pinned = true;
+            self.shown = HelpLine::None;
+            self.started = self.started.map(|_| f64::NEG_INFINITY);
         }
-        self.shown = !self.shown;
     }
 }
 
@@ -1858,8 +1882,9 @@ fn update_hud(
         return;
     };
     let riding = view.flight.is_none() && view.local().is_some();
-    let help_shown =
-        help.is_some_and(|mut h| h.update(time.elapsed_secs_f64(), riding, view.elapsed_s));
+    let help = help.map_or(HelpLine::None, |mut h| {
+        h.update(time.elapsed_secs_f64(), riding, view.elapsed_s)
+    });
     // God mode (spec §14 Phase 13D): a compact flight panel instead of the
     // bike computer.
     if let Some(f) = &view.flight {
@@ -1920,14 +1945,14 @@ fn update_hud(
     } else {
         rk.plain.as_str()
     };
-    let keys = (help_shown && key_hints).then(|| {
-        if rk.pad_active {
-            // A pad is the active device: its camera line (spec 3.2.6 C4).
-            rk.pad.clone()
-        } else {
-            format!("{keys} | {} | F1: keys", app_keys.0)
-        }
-    });
+    let keys = match help {
+        _ if !key_hints => None,
+        HelpLine::None => None,
+        // A pad is the active device: its camera line (spec 3.2.6 C4).
+        _ if rk.pad_active => Some(rk.pad.clone()),
+        HelpLine::Short => Some(rk.short.clone()),
+        HelpLine::Full => Some(format!("{keys} | {} | F1: keys", app_keys.0)),
+    };
     let mut lines = small_lines(&view, keys, details, compact);
     if let Some(c) = fake_credit.as_deref().and_then(|c| c.0.as_deref()) {
         if !lines.is_empty() {
@@ -2646,7 +2671,7 @@ mod tests {
     /// The status line (spec 3.2 *The status line*, H1) keeps clear of
     /// the other HUD boxes at desktop sizes and on phones in portrait (430
     /// × 932 and 360 × 740 CSS px): the bike computer's panel with the
-    /// longest line – with the key help of the first 15 s (the damage
+    /// longest line – with every key (F1; the damage
     /// details are on the navi's Status screen since H2) – never reaches
     /// the elevation profile, the junction picker or the navi (on a phone
     /// the smaller one above the picker, which has room there), nor the
@@ -2796,29 +2821,50 @@ mod tests {
         }
     }
 
-    /// The key help shows for the first 15 s of a ride, then F1 (or "?")
-    /// brings it back and hides it again; a new ride (or a restart) shows
-    /// it again. Through the HUD: the small lines have the keys, then not.
+    /// A ride starts with one short line (faster, stop, steer, F1) for
+    /// [`KeyHelp::FIRST_S`] seconds; F1 (or "?") shows every key until it
+    /// is pressed again; a new ride (or a restart) starts with the short
+    /// line again. Through the HUD: the small lines have the short line,
+    /// then nothing, then every key.
     #[test]
-    fn the_key_help_hides_after_15_s_and_comes_back_on_f1() {
+    fn a_ride_starts_with_one_short_key_line_and_f1_shows_them_all() {
+        use HelpLine::{Full, None as Nothing, Short};
         let mut h = KeyHelp::default();
-        assert!(!h.update(0.0, false, 0.0), "not riding");
-        assert!(h.update(1.0, true, 0.0));
-        assert!(h.update(15.9, true, 14.9));
-        assert!(!h.update(16.1, true, 15.1), "after 15 s");
+        assert_eq!(h.update(0.0, false, 0.0), Nothing, "not riding");
+        assert_eq!(h.update(1.0, true, 0.0), Short);
+        assert_eq!(h.update(8.9, true, 7.9), Short);
+        assert_eq!(h.update(9.1, true, 8.1), Nothing, "after 8 s");
         h.toggle();
-        assert!(h.update(40.0, true, 39.0), "F1: shown");
-        assert!(h.update(400.0, true, 399.0), "until F1 again");
+        assert_eq!(h.update(40.0, true, 39.0), Full, "F1");
+        assert_eq!(h.update(400.0, true, 399.0), Full, "until F1 again");
         h.toggle();
-        assert!(!h.update(401.0, true, 400.0));
-        // F1 early hides it at once.
+        assert_eq!(h.update(401.0, true, 400.0), Nothing);
+        // F1 on the short line shows every key at once, F1 again nothing.
         let mut e = KeyHelp::default();
-        assert!(e.update(0.0, true, 0.0));
+        assert_eq!(e.update(0.0, true, 0.0), Short);
         e.toggle();
-        assert!(!e.update(1.0, true, 1.0));
-        // A restart (the ride's time goes back) shows it again.
-        assert!(h.update(402.0, true, 0.5), "restart");
-        assert!(!h.update(418.0, true, 16.0));
+        assert_eq!(e.update(1.0, true, 1.0), Full);
+        e.toggle();
+        assert_eq!(e.update(2.0, true, 2.0), Nothing);
+        // A restart (the ride's time goes back) starts again.
+        assert_eq!(h.update(402.0, true, 0.5), Short, "restart");
+        assert_eq!(h.update(411.0, true, 9.0), Nothing);
+        // Under the start cover the seconds do not run (a slow start took
+        // longer than the line shows); once gone it does not come back.
+        let mut c = KeyHelp {
+            held: true,
+            ..KeyHelp::default()
+        };
+        c.update(0.0, true, 0.0);
+        c.update(60.0, true, 60.0);
+        for t in 0..60 {
+            c.update(f64::from(t), true, f64::from(t));
+        }
+        c.held = false;
+        assert_eq!(c.update(60.0, true, 60.0), Short, "the ride is in sight");
+        assert_eq!(c.update(68.0, true, 68.0), Nothing);
+        c.held = true;
+        assert_eq!(c.update(69.0, true, 69.0), Nothing, "the workshop");
         // Through the HUD, with F1 pressed.
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -2845,21 +2891,12 @@ mod tests {
         };
         app.update();
         app.update();
-        assert!(
-            small(&mut app).contains("up: faster"),
-            "{}",
-            small(&mut app)
-        );
-        assert!(small(&mut app).contains("F1: keys"));
-        // 200 ms a frame (under the virtual clock's 250 ms cap): 16 s.
-        for _ in 0..80 {
+        assert_eq!(small(&mut app), SHORT_KEYS, "one short line");
+        // 200 ms a frame (under the virtual clock's 250 ms cap): 9 s.
+        for _ in 0..45 {
             app.update();
         }
-        assert!(
-            !small(&mut app).contains("up: faster"),
-            "{}",
-            small(&mut app)
-        );
+        assert_eq!(small(&mut app), "", "gone after a few seconds");
         let press = |app: &mut App| {
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
@@ -2871,9 +2908,13 @@ mod tests {
             app.update();
         };
         press(&mut app);
-        assert!(small(&mut app).contains("up: faster"), "F1 brings it back");
+        let all = small(&mut app).replace('\n', " ");
+        for key in ["up: faster", "A: autodrive", "P: photo", "F1: keys"] {
+            assert!(all.contains(key), "F1 shows {key}: {all}");
+        }
+        assert!(!all.contains("all keys"), "not the short line: {all}");
         press(&mut app);
-        assert!(!small(&mut app).contains("up: faster"), "F1 hides it");
+        assert_eq!(small(&mut app), "", "F1 hides them");
     }
 
     /// The flight's keys end before the inspection panel, so how to land

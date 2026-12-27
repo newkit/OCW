@@ -55,6 +55,7 @@ import world_quality
 import janitor
 import merge_queue_runner
 import priority_apply
+import server_log
 import spec_questions
 
 HERE = Path(__file__).resolve().parent
@@ -63,7 +64,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.33.0"
+VERSION = "1.34.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -3345,15 +3346,24 @@ def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompt
 RECORD_INTERVAL_S = 60.0
 
 
-def record_line(status: dict, now: float | None = None) -> str:
-    """One JSON line of the build servers' state for the art project's build
-    log (OCW-ART's ART-PROJECT.md §2): the dashboard's status (already masked: no
-    host names, addresses or user names) with the time it was taken."""
-    t = time.localtime(now if now is not None else time.time())
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", t)
-    off = time.strftime("%z", t)
-    stamp += off[:3] + ":" + off[3:] if off else ""
-    return json.dumps({"time": stamp, "status": status}, separators=(",", ":"), sort_keys=True)
+def record_status(st: dict) -> dict:
+    """What of the dashboard's status (already masked: no host names,
+    addresses or user names) goes into the build log for the art project
+    (OCW-ART's ART-PROJECT.md §2). Changes and returns st."""
+    q = st.get("questions")
+    if q:  # counts only: the questions themselves are in the spec
+        st["questions"] = {k: q.get(k) for k in ("open", "decided", "spec_version")}
+    # The coordinator has its own log (DAY/deb.jsonl), the tasks agents.jsonl.
+    st.pop("coordinator", None)
+    for m in st.get("machines") or []:
+        b = m.get("battery")
+        if b:
+            m["battery"] = {k: ({kk: vv for kk, vv in v.items() if kk != "history"} if isinstance(v, dict) else v)
+                            for k, v in b.items() if k != "history"}
+    ct = st.pop("claude_tasks", None)
+    if ct:
+        st["cutover"] = {k: ct["cutover"].get(k) for k in ("ok", "running_tasks", "remote_runs")}
+    return st
 
 
 def record_path(root: Path, now: float | None = None) -> Path:
@@ -3363,27 +3373,12 @@ def record_path(root: Path, now: float | None = None) -> Path:
 
 
 def record_loop(dash, root: Path, interval: float = RECORD_INTERVAL_S):
-    """Appends a status line every `interval` seconds until dash.stop is set."""
+    """Appends a status line every `interval` seconds until dash.stop is set:
+    the readers' fields and what changed since the line before (server_log.py)."""
+    log = server_log.Log()
     while not dash.stop.wait(interval):
         try:
-            p = record_path(root)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            st = dash.snapshot()
-            q = st.get("questions")
-            if q:  # counts only: the questions themselves are in the spec
-                st["questions"] = {k: q.get(k) for k in ("open", "decided", "spec_version")}
-            # The coordinator has its own log (DAY/deb.jsonl), the tasks agents.jsonl.
-            st.pop("coordinator", None)
-            for m in st.get("machines") or []:
-                b = m.get("battery")
-                if b:
-                    m["battery"] = {k: ({kk: vv for kk, vv in v.items() if kk != "history"} if isinstance(v, dict) else v)
-                                    for k, v in b.items() if k != "history"}
-            ct = st.pop("claude_tasks", None)
-            if ct:
-                st["cutover"] = {k: ct["cutover"].get(k) for k in ("ok", "running_tasks", "remote_runs")}
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(record_line(st) + "\n")
+            log.append(record_path(root), record_status(dash.snapshot()))
         except Exception as e:  # recording must never stop the dashboard
             print("build log: %s" % e, file=sys.stderr)
 
