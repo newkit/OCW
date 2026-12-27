@@ -47,6 +47,7 @@ pub mod gear;
 pub mod ground;
 pub mod ground_detail;
 pub mod ground_plants;
+pub mod ground_slopes;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;

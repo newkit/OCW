@@ -685,7 +685,7 @@ pub(crate) fn sync_maps(
             // A tile without splat weights cannot be textured.
             let changes = terrain.get(handle).is_some_and(|m| {
                 let e = &m.extension;
-                (maps.is_none() || e.splat_a.is_some())
+                (maps.is_none() || e.splat.is_some())
                     && slots_differ(maps, &e.albedo, e.look.textured())
             });
             if changes && let Some(mut m) = terrain.get_mut(handle) {
@@ -695,7 +695,7 @@ pub(crate) fn sync_maps(
                 e.normal = maps.map(|m| m.normal.clone());
                 if library.flat {
                     // Given up: the weights are of no more use.
-                    (e.splat_a, e.splat_b) = (None, None);
+                    e.splat = None;
                 }
             }
         }
