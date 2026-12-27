@@ -27,14 +27,16 @@ fn exposure(ev100: f32) -> f32 {
 }
 
 /// What a spot light gives a surface at `p` facing `n` (lux), as the shader
-/// (`spot_light`, without the range's soft end).
+/// (`spot_light`, with the range's soft end).
 fn lux(light: &SpotLight, at: &Transform, p: Vec3, n: Vec3) -> f32 {
     let d = p - at.translation;
     let cos = d.normalize().dot(*at.forward());
     let (a, b) = (light.inner_angle.cos(), light.outer_angle.cos());
     let cone = ((cos - b) / (a - b)).clamp(0.0, 1.0).powi(2);
     let to = -d.normalize();
-    light.intensity / (4.0 * PI) * cone / d.length_squared() * n.dot(to).max(0.0)
+    let end = (d.length_squared() / light.range.powi(2)).powi(2);
+    let reach = (1.0 - end).max(0.0).powi(2);
+    light.intensity / (4.0 * PI) * cone * reach / d.length_squared() * n.dot(to).max(0.0)
 }
 
 /// Every ground and road material of every region sends back at least what
@@ -56,6 +58,20 @@ fn no_ground_is_darker_than_real_ground() {
         // Black sand is the one that is a little under it.
         let least = if id == "black_sand" { 0.035 } else { 0.045 };
         assert!((least..0.9).contains(&a), "{id}: {a:.3}");
+    }
+}
+
+/// The stones lying on the lava are as bright as the lava they broke from:
+/// they were charcoal, 3 % of the light.
+#[test]
+fn the_stones_on_the_lava_are_its_rock() {
+    use ocw_world::flora::FloraRegion;
+    for alt_m in [300.0, 2_100.0] {
+        let (rock, _, _) = crate::ground_detail::stone_srgb(FloraRegion::Tenerife, alt_m);
+        let l = Color::srgb(rock[0], rock[1], rock[2]).to_linear();
+        let stone = luma([l.red, l.green, l.blue]);
+        let share = stone / albedo("lava_rock");
+        assert!((0.9..1.1).contains(&share), "{alt_m} m: {share}");
     }
 }
 
@@ -132,6 +148,8 @@ fn street_lamps_light_the_road_and_not_the_sky() {
     let road = |x: f32| lux(&lamp, &at, Vec3::new(x, 0.0, 0.0), Vec3::Y);
     assert!((5.0..30.0).contains(&road(0.0)), "{}", road(0.0));
     assert!(road(6.0) > 2.0, "{}", road(6.0));
+    // The pools of two lamps nearly meet: a glimmer is left between them.
+    assert!(road(12.0) > 0.5, "{}", road(12.0));
     // The house front above the lamp is dark, below it is lit.
     let front = |y: f32| lux(&lamp, &at, Vec3::new(0.0, y, -4.0), Vec3::Z);
     assert!(front(2.0) > 2.0 && front(7.0) == 0.0);
