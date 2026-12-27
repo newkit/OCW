@@ -335,7 +335,8 @@ pub struct TerrainLook {
     pub params: Vec4,
     /// x: tile size (m); y: canopy shade – the albedo factor where the
     /// splat says forest floor (the ground under the canopy gets less
-    /// light than our low-poly trees' shadows give it).
+    /// light than our low-poly trees' shadows give it); z: the terrain
+    /// grid's samples per side (0: no slope texture, [`crate::ground_slopes`]).
     pub tile: Vec4,
     /// The orthophoto corridor (spec §14 Phase 8 T7, [`crate::ortho`]):
     /// x: 1 = a corridor texture is bound; y: its pixel size (m); z, w: it
@@ -400,7 +401,7 @@ impl TerrainLook {
 }
 
 /// The terrain's material extension: the tunnel cut (binding 100), the
-/// look (101), the tile's splat weights (102 – 104), the ground
+/// look (101), the tile's splat weights (102 – 103), its slopes (104), the ground
 /// material arrays (105 – 107) and the tile's orthophoto corridor (108 –
 /// 109, spec §14 Phase 8 T7).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -418,9 +419,10 @@ pub struct GroundExtension {
     pub look: TerrainLook,
     #[texture(102)]
     #[sampler(103)]
-    pub splat_a: Option<Handle<Image>>,
+    pub splat: Option<Handle<Image>>,
+    /// The ground's slopes ([`crate::ground_slopes`], sampled with 103).
     #[texture(104)]
-    pub splat_b: Option<Handle<Image>>,
+    pub slopes: Option<Handle<Image>>,
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub albedo: Option<Handle<Image>>,
@@ -447,8 +449,8 @@ impl GroundExtension {
             cut_pieces: cut.pieces,
             cut_corners: cut.corners,
             look: TerrainLook::default(),
-            splat_a: None,
-            splat_b: None,
+            splat: None,
+            slopes: None,
             albedo: None,
             normal: None,
             ortho: None,

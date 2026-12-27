@@ -36,7 +36,8 @@ struct TerrainLook {
     material_tint: array<vec4<f32>, 9>,
     // x: normal strength; y: macro scale; z: blend contrast; w: border warp (m).
     params: vec4<f32>,
-    // x: tile size (m); y: canopy shade (albedo factor under forest).
+    // x: tile size (m); y: canopy shade (albedo factor under forest);
+    // z: the terrain grid's samples per side (0: no slope texture).
     tile: vec4<f32>,
     // Orthophoto corridor (Phase 8 T7): x: bound; y: pixel size (m);
     // z, w: view-distance fade (m).
@@ -67,11 +68,11 @@ var<uniform> tunnel_cut: TunnelCut;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<uniform> look: TerrainLook;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
-var splat_a: texture_2d<f32>;
+var splat: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var splat_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
-var splat_b: texture_2d<f32>;
+var slopes: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105)
 var albedo_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106)
@@ -82,6 +83,28 @@ var normal_array: texture_2d_array<f32>;
 var ortho_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var ortho_sampler: sampler;
+
+// The splat weights of layers 0 – 3 (`side` 0) or 4 – 7 (1) at `uv` across
+// the tile: the two halves of one texture (`package::Splat::image`).
+fn splat_weights(uv: vec2<f32>, side: f32) -> vec4<f32> {
+    let n = look.mode.y + 1.0;
+    let p = uv * look.mode.y + 0.5;
+    return textureSampleLevel(splat, splat_sampler, vec2<f32>((p.x + side * n) / (2.0 * n), p.y / n), 0.0);
+}
+
+// The ground's normal at `uv` across the tile, in the tile's own axes: the
+// slope of the cubic B-spline surface through the terrain's heights, not
+// the vertex normals blended over triangles, which drew a row of teeth
+// along every steep edge (`ground_slopes`; `TileSlopes::normal` is the CPU
+// twin). Each slope lies on the grid of its own midpoints: one bilinear
+// sample each.
+fn ground_normal(uv: vec2<f32>) -> vec3<f32> {
+    let p = uv * (look.tile.z - 1.0);
+    let size = look.tile.z + 1.0;
+    let east = textureSampleLevel(slopes, splat_sampler, (p + vec2<f32>(1.0, 0.5)) / size, 0.0).x;
+    let south = textureSampleLevel(slopes, splat_sampler, (p + vec2<f32>(0.5, 1.0)) / size, 0.0).y;
+    return normalize(vec3<f32>(-east, 1.0, -south));
+}
 
 const ROCK: u32 = 3u;
 const LAYERS: u32 = 9u;
@@ -352,9 +375,15 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(
-    in: VertexOutput,
+    vertex_out: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    var in = vertex_out;
+    if look.tile.z > 1.5 {
+        in.world_normal = ground_normal(clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+        in.world_normal = mesh_functions::mesh_normal_local_to_world(in.world_normal, in.instance_index);
+    }
     if tunnel_cut_inside(in.world_position.xyz) {
         discard;
     }
@@ -393,16 +422,14 @@ fn fragment(
     if look.mode.x > 0.5 && dist < fade_end {
         let N = normalize(in.world_normal);
         // Splat weights at the cell corners, the lookup warped by noise.
-        let cells = look.mode.y;
         let warp = look.params.w / look.tile.x;
         let wofs = vec2<f32>(
             vnoise(pw * 0.13) - 0.5,
             vnoise(pw * 0.13 + vec2<f32>(31.7, 11.3)) - 0.5,
         ) * 2.0 * warp;
         let uv = clamp(in.uv + wofs, vec2<f32>(0.0), vec2<f32>(1.0));
-        let suv = (uv * cells + 0.5) / (cells + 1.0);
-        let wa = textureSampleLevel(splat_a, splat_sampler, suv, 0.0);
-        let wb = textureSampleLevel(splat_b, splat_sampler, suv, 0.0);
+        let wa = splat_weights(uv, 0.0);
+        let wb = splat_weights(uv, 1.0);
         var w: array<f32, 9>;
         w[0] = wa.x; w[1] = wa.y; w[2] = wa.z; w[3] = wa.w;
         w[4] = wb.x; w[5] = wb.y; w[6] = wb.z; w[7] = wb.w;
@@ -503,9 +530,7 @@ fn fragment(
             // The photo is of one summer: the season recolours its meadows
             // and fields like the layers (S8), by the tile's splat weights.
             if look.season[3].x > 0.5 && look.mode.x > 0.5 {
-                let cells = look.mode.y;
-                let suv = (ouv * cells + 0.5) / (cells + 1.0);
-                let sw = textureSampleLevel(splat_a, splat_sampler, suv, 0.0);
+                let sw = splat_weights(ouv, 0.0);
                 photo = mix(photo, alpine_grass(season_grass(photo, in.world_position.y), pp), clamp(sw.x, 0.0, 1.0));
                 photo = mix(photo, season_crop(photo, pp, crop_a), clamp(sw.y, 0.0, 1.0));
             }

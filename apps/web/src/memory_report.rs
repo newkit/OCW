@@ -88,6 +88,7 @@ fn strip_uploaded(t: &mut TileMeshes, parts: &mut BTreeMap<&'static str, usize>)
     }
     t.colour_map = None;
     t.splat = None;
+    t.slopes = None;
     n
 }
 

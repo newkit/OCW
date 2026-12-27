@@ -582,6 +582,8 @@ pub struct TileMeshes {
     pub colour_map: Option<ColourMap>,
     /// Splat weights at the cell corners (with a material library).
     pub splat: Option<Splat>,
+    /// The slopes the terrain is lit with ([`crate::ground_slopes`]).
+    pub slopes: Option<crate::ground_slopes::TileSlopes>,
     pub roads: MeshArrays,
     /// Crossings, stop and give-way lines over the roads (blended).
     pub overlays: MeshArrays,
@@ -758,7 +760,8 @@ impl TileLook {
     }
 }
 
-/// Splat weights of a tile: two RGBA8 planes of `(cells + 1)²` corners.
+/// Splat weights of a tile: two RGBA8 planes of `(cells + 1)²` corners
+/// (side by side in one texture, [`Splat::image`]).
 pub struct Splat {
     pub cells: u32,
     pub a: Vec<[u8; 4]>,
@@ -766,13 +769,23 @@ pub struct Splat {
 }
 
 impl Splat {
-    fn image(data: Vec<[u8; 4]>, size: u32, label: &'static str) -> Image {
+    /// The weights as one texture: layers 0 – 3 in its left half, 4 – 7
+    /// in its right one (two textures before v-next; the ground's slopes
+    /// took the other's place, so the terrain binds no more textures than
+    /// WebGL 2 has units for). The shader samples each half between its
+    /// outermost texels' centres only, so neither bleeds into the other.
+    pub fn image(self) -> Image {
+        let size = self.cells + 1;
+        let row = size as usize;
+        let data: Vec<u8> = (self.a.chunks(row).zip(self.b.chunks(row)))
+            .flat_map(|(a, b)| a.iter().chain(b).flatten().copied())
+            .collect();
         Image {
-            data: Some(data.into_iter().flatten().collect()),
+            data: Some(data),
             texture_descriptor: TextureDescriptor {
-                label: Some(label),
+                label: Some("splat weights"),
                 size: Extent3d {
-                    width: size,
+                    width: 2 * size,
                     height: size,
                     depth_or_array_layers: 1,
                 },
@@ -793,15 +806,6 @@ impl Splat {
             asset_usage: RenderAssetUsages::RENDER_WORLD,
             ..default()
         }
-    }
-
-    /// The two weight images.
-    pub fn images(self) -> (Image, Image) {
-        let n = self.cells + 1;
-        (
-            Self::image(self.a, n, "splat weights 0-3"),
-            Self::image(self.b, n, "splat weights 4-7"),
-        )
     }
 }
 
@@ -1944,6 +1948,7 @@ async fn build_tile_parts(
     let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
     turn.pause().await;
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    let slopes = crate::ground_slopes::TileSlopes::of_tile(pkg, key, tile, &terrain.positions);
     turn.pause().await;
     // The plants, the fields' stands, the lamps and the obstacles stand
     // on the ground as drawn (spec §4.6.1).
@@ -2018,6 +2023,7 @@ async fn build_tile_parts(
                 .unwrap_or_else(crate::ground::default_mix);
             tile_splat(pkg, key, cells, &mix)
         }),
+        slopes,
         roads: roads.roads,
         overlays: roads.overlays,
         roads_far: roads.far,
@@ -2172,6 +2178,7 @@ pub fn tile_bytes(t: &TileMeshes) -> u64 {
             .sum::<usize>();
     let obstacles: usize = t.obstacles.chunks.iter().map(|c| c.mesh.bytes()).sum();
     (t.terrain.bytes()
+        + t.slopes.as_ref().map_or(0, |s| s.bytes())
         + t.roads.bytes()
         + t.overlays.bytes()
         + t.roads_far.bytes()
@@ -3176,11 +3183,15 @@ fn upload_tile(
         }
         e.look.mode.y = splat.cells as f32;
         e.look.tile.x = member.package().map_or(1000.0, |p| p.tile_size_m);
-        let (a, b) = splat.images();
-        e.splat_a = Some(images.add(a));
-        e.splat_b = Some(images.add(b));
+        e.splat = Some(images.add(splat.image()));
         e.albedo = Some(ground.albedo.clone());
         e.normal = Some(ground.normal.clone());
+    }
+    // The slopes the ground is lit with (`ground_slopes`).
+    if let Some(slopes) = t.slopes.take() {
+        let e = &mut terrain_mat.extension;
+        e.look.tile.z = (slopes.size - 1) as f32;
+        e.slopes = Some(images.add(slopes.image()));
     }
     let terrain_mat = terrain.add(terrain_mat);
     let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
@@ -4560,6 +4571,16 @@ mod tests {
         assert!(m.terrain.colors.iter().all(|c| *c == [1.0; 4]));
         assert_eq!(m.terrain.uvs.len(), m.terrain.positions.len());
         assert_eq!(m.terrain.uvs[120], [1.0, 1.0]);
+        // The slopes the terrain is lit with, of the terrain as drawn.
+        let slopes = m.slopes.expect("slopes");
+        assert_eq!(slopes.size, 12);
+        let q = &m.terrain.positions;
+        let rise = |a: usize, b: usize| (q[b][1] - q[a][1]) / 10.0;
+        let mean = (rise(4 * 11 + 5, 4 * 11 + 6)
+            + 4.0 * rise(5 * 11 + 5, 5 * 11 + 6)
+            + rise(6 * 11 + 5, 6 * 11 + 6))
+            / 6.0;
+        assert!((slopes.data[5 * 12 + 6][0] - mean).abs() < 1e-5);
         // Colour map: 20 × 20 with mips 10, 5, 2, 1.
         let map = m.colour_map.unwrap();
         assert_eq!((map.size, map.levels), (20, 5));
@@ -4606,6 +4627,13 @@ mod tests {
         assert_eq!(splat.a.len(), 21 * 21);
         // Corner (2, 15) lies in the forest: its mix (forest floor 60 %).
         assert_eq!(splat.a[15 * 21 + 2][crate::ground::FOREST_FLOOR], 153);
+        // One texture: layers 0 – 3 in the left half, 4 – 7 in the right.
+        let (a, b) = (splat.a[15 * 21 + 2], splat.b[15 * 21 + 2]);
+        let image = splat.image();
+        assert_eq!((image.width(), image.height()), (42, 21));
+        let data = image.data.expect("weights");
+        let texel = |x: usize| &data[(15 * 42 + x) * 4..][..4];
+        assert_eq!((texel(2), texel(21 + 2)), (&a[..], &b[..]));
         // The colour map takes the material means: the forest is blue now
         // (darkened by the canopy shade), under the green of the canopy
         // (v6.58: `COLOUR_MAP_CANOPY` of it).
