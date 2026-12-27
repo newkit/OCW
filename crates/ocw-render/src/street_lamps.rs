@@ -26,9 +26,11 @@ use crate::package::{Keep, MeshArrays, TileGround};
 pub const LAMP_LIGHTS: usize = 12;
 /// How far from the camera a lamp gets one of them (m).
 pub const LAMP_LIGHT_RANGE_M: f32 = 220.0;
-/// Light of one street lamp (lumens) and its reach (m): a road lamp's flux.
+/// Light of one street lamp (lumens): a road lamp's flux.
 pub const LAMP_LUMENS: f32 = 3_500.0;
-const LAMP_REACH_M: f32 = 26.0;
+/// Its reach (m): farther out it gives the road under 0.4 lux, and every
+/// pixel in reach costs.
+const LAMP_REACH_M: f32 = 22.0;
 /// A street lamp shines down, not up: its light goes to the half below it,
 /// evenly to the inner angle and down to nothing at the outer one (from
 /// straight down, rad). As a bare bulb it sent half of it into the sky and
