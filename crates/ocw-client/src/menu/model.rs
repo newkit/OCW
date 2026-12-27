@@ -149,8 +149,6 @@ pub enum Page {
     Room,
     /// *More*: my rides, the settings, the account, quit.
     RoomMore,
-    /// *Open rooms* until the list of all rooms is built (stage 5).
-    OpenRooms,
     /// *Planned rides* until they are built (stage 7).
     Planned,
     /// Before the first ride without a trainer: connect one, or ride with
@@ -276,11 +274,11 @@ pub enum When {
     NoTrainer,
     /// … or one is.
     HasTrainer,
-    /// The app uses the public server (the start room).
-    Public,
     /// *Ride again* in a room did not start, and its place can be ridden
     /// alone.
     AgainClosed,
+    /// So, or a room chosen among the open ones did not take the rider.
+    RoomClosed,
 }
 
 impl When {
@@ -294,7 +292,7 @@ impl When {
             Self::NoRoom => !menu.ends_in_room,
             Self::NoTrainer => missing,
             Self::HasTrainer => !missing,
-            Self::Public => list.is_some_and(|l| l.public),
+            Self::RoomClosed => menu.room_ran || Self::AgainClosed.shows(menu),
             Self::AgainClosed => {
                 menu.again_ran && list.is_some_and(|l| l.again.as_ref().is_some_and(|a| a.alone))
             }
@@ -708,8 +706,11 @@ const NOT_STARTED_ITEMS: &[Item] = &[
         item("The same place alone", ItemKind::AgainAlone),
     ),
     when(
-        When::AgainClosed,
-        item("Open rooms", ItemKind::Open(Page::OpenRooms)),
+        When::RoomClosed,
+        item(
+            "Open rooms",
+            ItemKind::Open(Page::Sub(sub::Page::OpenRooms)),
+        ),
     ),
     item("Close", ItemKind::Resume),
 ];
@@ -730,7 +731,7 @@ const ROOM_ITEMS: &[Item] = &[
     room_row(
         RoomRow::Rooms,
         "Open rooms",
-        ItemKind::Open(Page::OpenRooms),
+        ItemKind::Open(Page::Sub(sub::Page::OpenRooms)),
     ),
     room_row(
         RoomRow::Planned,
@@ -773,26 +774,13 @@ const ROOM_MORE_ITEMS: &[Item] = &[
     ),
     BACK,
 ];
-const OPEN_ROOMS_ITEMS: &[Item] = &[
-    when(
-        When::Public,
-        item(
-            "Ride on the public server",
-            ItemKind::RunOpen("join.public", sub::Page::Join),
-        ),
-    ),
+const PLANNED_ITEMS: &[Item] = &[
     item(
-        "Join with a link",
-        ItemKind::Open(Page::Sub(sub::Page::Join)),
-    ),
-    only(
-        Platform::Desktop,
-        "Host a ride",
-        ItemKind::Open(Page::Sub(sub::Page::HostWorld)),
+        "Open rooms",
+        ItemKind::Open(Page::Sub(sub::Page::OpenRooms)),
     ),
     BACK,
 ];
-const PLANNED_ITEMS: &[Item] = &[item("Open rooms", ItemKind::Open(Page::OpenRooms)), BACK];
 const NO_TRAINER_ITEMS: &[Item] = &[
     when(When::NoTrainer, item("Connect trainer", CONNECT_TRAINER)),
     when(
@@ -1028,12 +1016,6 @@ impl Page {
                 items: ROOM_MORE_ITEMS,
                 initial_focus: 0,
             },
-            Page::OpenRooms => PageDef {
-                title: "Open rooms",
-                text: &["The list of all open rooms is not in the app yet."],
-                items: OPEN_ROOMS_ITEMS,
-                initial_focus: 0,
-            },
             Page::Planned => PageDef {
                 title: "Planned rides",
                 text: &["Planned rides are not in the app yet."],
@@ -1202,6 +1184,11 @@ pub struct Menu {
     trainer_asked: bool,
     /// The last ride started from the room was *Ride again*.
     again_ran: bool,
+    /// ... was a room of the server.
+    room_ran: bool,
+    /// The card opened last ([`sub::Page::OpenRoom`]): Back leads to its
+    /// row, wherever the list has it now.
+    last_card: Option<u32>,
     /// The line that waited on the page under [`Page::NoTrainer`].
     asked_under: Option<String>,
 }
@@ -1693,6 +1680,9 @@ impl Menu {
     }
 
     fn push(&mut self, page: Page) {
+        if page == Page::Sub(sub::Page::OpenRooms) {
+            self.last_card = None;
+        }
         // The calendar opens on its day (spec §14 Phase 9 S9a).
         let focus = match page {
             Page::Sub(sub::Page::Calendar(c)) => c.cell_of((c.year, c.month, c.day)).unwrap_or(0),
@@ -2119,6 +2109,13 @@ impl Menu {
     pub fn refresh(&mut self, rows: &impl Fn(sub::Page) -> Vec<Row>) {
         match self.page() {
             Some(Page::Sub(p)) => {
+                if p == sub::Page::OpenRooms {
+                    self.refresh_open_rooms(rows(p));
+                    return;
+                }
+                if let sub::Page::OpenRoom(key) = p {
+                    self.last_card = Some(key);
+                }
                 let ride = super::rooms::focus_row;
                 let had = ride(&self.rows);
                 self.rows = rows(p);
@@ -2130,14 +2127,7 @@ impl Menu {
                     && had.is_none()
                     && let Some(i) = ride(&self.rows)
                 {
-                    let per = match self.list_pages() {
-                        1 => usize::MAX,
-                        _ => self.page_rows(),
-                    };
-                    if let Some(l) = self.stack.last_mut() {
-                        l.scroll = i / per;
-                    }
-                    self.set_focus(i % per);
+                    self.focus_on_row(i);
                 }
                 if matches!(
                     p,
@@ -2172,6 +2162,68 @@ impl Menu {
             }
             _ => self.rows.clear(),
         }
+    }
+
+    /// Focuses row `i` of a [`Page::Sub`] page, on the list's page it is on.
+    fn focus_on_row(&mut self, i: usize) {
+        let per = match self.list_pages() {
+            1 => usize::MAX,
+            _ => self.page_rows(),
+        };
+        if let Some(l) = self.stack.last_mut() {
+            l.scroll = i / per;
+        }
+        self.set_focus(i % per);
+    }
+
+    /// The rows of *Open rooms* (spec 3.2.8 stage 5), which change under the
+    /// rider's hand: the focus stays on its room wherever that is now, on
+    /// *Next* or *Back* on those. The room is gone: on the row in its place.
+    /// The first rooms to come take it from the first row.
+    fn refresh_open_rooms(&mut self, rows: Vec<Row>) {
+        let is_room = |r: &Row| matches!(r.confirm, Some(Activate::Open(sub::Page::OpenRoom(_))));
+        let was = self.slots().get(self.focus()).copied();
+        let first = self.focus() == 0 && self.scroll() == 0;
+        let old = std::mem::replace(&mut self.rows, rows);
+        let at = |c: &Option<Activate>| self.rows.iter().position(|r| r.confirm == *c);
+        let row = match was {
+            _ if old.is_empty() => {
+                let card = self.last_card.map(sub::Page::OpenRoom).map(Activate::Open);
+                card.and_then(|c| at(&Some(c)))
+            }
+            Some(Slot::Row(_)) if first && !old.iter().any(is_room) => {
+                self.rows.iter().position(is_room)
+            }
+            Some(Slot::Row(i)) => old.get(i).and_then(|r| at(&r.confirm)),
+            _ => None,
+        };
+        if let Some(i) = row {
+            self.focus_on_row(i);
+        }
+        let pages = self.list_pages();
+        if let Some(l) = self.stack.last_mut() {
+            l.scroll = l.scroll.min(pages - 1);
+        }
+        let slots = self.slots();
+        match was {
+            Some(w @ (Slot::Prev | Slot::Next | Slot::Back)) if !old.is_empty() => {
+                let i = slots.iter().position(|s| *s == w);
+                self.set_focus(i.unwrap_or(slots.len() - 1));
+            }
+            _ => self.set_focus(self.focus().min(slots.len() - 1)),
+        }
+    }
+
+    /// The menu as Back would show it: what lies under the current page.
+    pub fn under(&self, rows: &impl Fn(sub::Page) -> Vec<Row>) -> Option<Self> {
+        if self.stack.len() < 2 {
+            return None;
+        }
+        let mut m = self.clone();
+        m.stack.pop();
+        m.rows.clear();
+        m.refresh(rows);
+        Some(m)
     }
 
     fn back(&mut self) -> Effect {
@@ -2227,13 +2279,14 @@ impl Menu {
     /// first, over the page it was chosen on (`before` the choice).
     fn ride_from_room(&mut self, before: Self, line: String) -> Effect {
         let again = line == super::room::RIDE_AGAIN;
-        self.again_ran = again;
+        let room = line.split_whitespace().next() == Some(super::rooms::JOIN_COMMAND);
+        (self.again_ran, self.room_ran) = (again, room);
         let missing = |l: &RoomList| l.trainer == TrainerNow::Missing;
         if self.trainer_asked || !self.room_list.as_ref().is_some_and(missing) {
             return Effect::Command(line);
         }
         *self = before;
-        self.again_ran = again;
+        (self.again_ran, self.room_ran) = (again, room);
         self.asked_under = self.pending.take();
         self.ask_on(Page::NoTrainer, line)
     }
@@ -2412,6 +2465,7 @@ mod tests {
             rider: "Ada Rider".into(),
             trainer,
             public: true,
+            rooms: String::new(),
             again: None,
         }));
         m.apply(Action::Open);
@@ -2447,7 +2501,7 @@ mod tests {
         );
         for (row, page) in [
             ("Where to ride", Page::Sub(sub::Page::Worlds)),
-            ("Open rooms", Page::OpenRooms),
+            ("Open rooms", Page::Sub(sub::Page::OpenRooms)),
             ("Planned rides", Page::Planned),
             ("Trainer & sensors", Page::Sub(sub::Page::Devices)),
             ("More", Page::RoomMore),
@@ -2485,6 +2539,88 @@ mod tests {
         assert_eq!(m.page(), Some(Page::Top));
     }
 
+    fn room(id: u32) -> Row {
+        sub::open_row("Ride", None, sub::Page::OpenRoom(id))
+    }
+
+    /// The rows of *Open rooms* with these rooms, and the menu on them.
+    fn open_rooms(m: &mut Menu, ids: &[u32]) {
+        let rows: Vec<Row> = ids
+            .iter()
+            .map(|i| room(*i))
+            .chain([sub::open_row("Join with a link", None, sub::Page::Join)])
+            .collect();
+        m.refresh(&|p| match p {
+            sub::Page::OpenRooms => rows.clone(),
+            _ => Vec::new(),
+        });
+    }
+
+    /// The room with the focus, over the list's pages.
+    fn focused_room(m: &Menu) -> Option<u32> {
+        let row = (*m.shown_rows().get(m.focus())?)?;
+        match m.all_rows()[row].confirm {
+            Some(Activate::Open(sub::Page::OpenRoom(k))) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// The list of rooms changes under the rider's hand (spec 3.2.8): the
+    /// focus stays on its room, over the pages of a long list too; the row
+    /// it is on closes: the next one has it.
+    #[test]
+    fn the_focus_stays_on_its_room_when_the_list_changes() {
+        let mut m = in_the_room(TrainerNow::TestRider);
+        m.apply(Action::OpenSub(sub::Page::OpenRooms));
+        // Nothing there yet; then the first answer.
+        open_rooms(&mut m, &[]);
+        assert_eq!(focused_room(&m), None);
+        open_rooms(&mut m, &[1, 2, 3]);
+        assert_eq!(focused_room(&m), Some(1), "the first room");
+        m.apply(Action::Down);
+        open_rooms(&mut m, &[3, 1, 2]);
+        assert_eq!(focused_room(&m), Some(2));
+        // To the second page of a long list, and back.
+        open_rooms(&mut m, &[10, 11, 12, 13, 14, 15, 16, 17, 2, 1]);
+        assert_eq!(focused_room(&m), Some(2));
+        assert_eq!(m.labels()[0], "Ride");
+        open_rooms(&mut m, &[2, 1]);
+        assert_eq!(focused_room(&m), Some(2));
+        // It closes.
+        open_rooms(&mut m, &[4, 1]);
+        assert_eq!(focused_room(&m), Some(4));
+        // *Back* stays *Back*.
+        m.apply(Action::Up);
+        open_rooms(&mut m, &[1, 2, 3, 4]);
+        assert_eq!(m.labels()[m.focus()], "Back");
+    }
+
+    /// Back from a room's card leads to its row, wherever that is now; and
+    /// the list drawn beside the card has it focused.
+    #[test]
+    fn back_from_a_card_leads_to_its_row() {
+        let mut m = in_the_room(TrainerNow::TestRider);
+        m.apply(Action::OpenSub(sub::Page::OpenRooms));
+        open_rooms(&mut m, &[1, 2, 3]);
+        m.apply(Action::Click(1));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::OpenRoom(2))));
+        open_rooms(&mut m, &[]);
+        let now = |p| match p {
+            sub::Page::OpenRooms => vec![room(3), room(1), room(2)],
+            _ => Vec::new(),
+        };
+        let list = m.under(&now).expect("the list");
+        assert_eq!((focused_room(&list), list.focus()), (Some(2), 2));
+        m.apply(Action::Back);
+        m.refresh(&now);
+        assert_eq!((focused_room(&m), m.focus()), (Some(2), 2));
+        // Once more from the room's list: from the top again.
+        m.apply(Action::Back);
+        m.apply(Action::OpenSub(sub::Page::OpenRooms));
+        m.refresh(&now);
+        assert_eq!(focused_room(&m), Some(3));
+    }
+
     /// The trainer comes and goes: its row moves, the focus stays on its row.
     #[test]
     fn the_focus_stays_on_its_row_when_the_trainer_comes() {
@@ -2517,14 +2653,30 @@ mod tests {
         // *Cancel* is not an answer: the next ride asks again.
         click(&mut m, "Cancel");
         assert_eq!(m.page(), Some(Page::Room));
-        click(&mut m, "Open rooms");
-        assert_eq!(click(&mut m, "Ride on the public server"), Effect::None);
+        let page = Page::Sub(sub::Page::OpenRoom(7));
+        let join = Row {
+            confirm: Some(Activate::Run("room.join tuesday".into())),
+            ..Row::action("Join", "")
+        };
+        let rows = |p| match p {
+            sub::Page::OpenRoom(_) => vec![join.clone()],
+            _ => Vec::new(),
+        };
+        m.apply_with(Action::OpenSub(sub::Page::OpenRoom(7)), rows);
+        assert_eq!(m.apply_with(Action::Confirm, rows), Effect::None);
         assert_eq!(m.page(), Some(Page::NoTrainer));
+        // *Cancel* there leads back to the room's card.
+        m.apply_with(Action::Back, rows);
+        assert_eq!(m.page(), Some(page));
+        m.apply_with(Action::Confirm, rows);
         assert_eq!(
             click(&mut m, "Ride with the test rider"),
-            Effect::Command("join.public".into())
+            Effect::Command("room.join tuesday".into())
         );
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Join)));
+        assert_eq!(m.page(), Some(Page::Room));
+        // It does not take the rider: the way to the other rooms.
+        m.apply(Action::Show(Page::NotStarted));
+        assert_eq!(m.labels(), ["Open rooms", "Close"]);
         m.apply(Action::Close);
         assert_eq!(
             click(&mut m, FIRST_RIDE),
@@ -3345,7 +3497,6 @@ mod tests {
                 Page::WorkshopLocked,
                 Page::Room,
                 Page::RoomMore,
-                Page::OpenRooms,
                 Page::Planned,
                 Page::NoTrainer,
                 Page::WaitTrainer,
@@ -3364,7 +3515,7 @@ mod tests {
                 };
                 let in_the_room = matches!(
                     page,
-                    Page::Room | Page::RoomMore | Page::OpenRooms | Page::Planned | Page::NoTrainer
+                    Page::Room | Page::RoomMore | Page::Planned | Page::NoTrainer
                 );
                 for mode in [
                     RideMode::Alone,

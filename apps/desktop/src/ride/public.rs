@@ -3,7 +3,7 @@
 //! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
 //! `join public` (the page's first row, the start room's *Open rooms*, `--join public`)
-//! fetches the server's join info in the background (10 s, at most 64 kB),
+//! fetches the server's join info in the background (10 s, at most 256 kB),
 //! checks its world as the kiosk does – an installed package of the
 //! server's id whose SHA-256 is the server's, else its id and version –
 //! and then joins its desktop link like any `join LINK`. A missing world
@@ -129,22 +129,21 @@ struct Task {
 }
 
 /// A room of the public server and where to start in it (degrees; spec
-/// 3.2.1 *Riding with others at a place*).
+/// 3.2.1 *Riding with others at a place*; `None`: where the room does).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub room: String,
-    pub lat: f64,
-    pub lon: f64,
+    pub at: Option<(f64, f64)>,
 }
 
 impl Pick {
-    /// The room's link with the place in it.
+    /// The room's link, with the place in it.
     fn link(&self, link: &str) -> Result<String, String> {
         let mut l = ocw_protocol::join::JoinLink::parse(link)?;
         if !ocw_client::menu::rooms::is_main(&self.room) {
             l.room = Some(self.room.clone());
         }
-        l.start = ocw_protocol::join::LinkPlace::new(self.lat, self.lon);
+        l.start = (self.at).and_then(|(lat, lon)| ocw_protocol::join::LinkPlace::new(lat, lon));
         Ok(l.to_link())
     }
 }
@@ -179,7 +178,7 @@ pub fn joined(world: &World) -> Option<Result<(), String>> {
 /// What the start room's strip says while the public server is asked or its
 /// world downloaded (spec 3.2.8).
 pub(super) fn loading(world: &World) -> Option<ocw_client::menu::room::LoadStrip> {
-    world.get_resource::<Task>()?;
+    let task = world.get_resource::<Task>()?;
     let state = world
         .get_resource::<JoinUi>()
         .and_then(|j| j.info.public.as_ref())
@@ -194,7 +193,13 @@ pub(super) fn loading(world: &World) -> Option<ocw_client::menu::room::LoadStrip
                 p => format!("downloading, {p}"),
             },
         ),
-        _ => ("Public server".into(), "asking it what it rides".into()),
+        _ => match &task.pick {
+            Some(p) => (
+                super::again::room_name(world, &p.room),
+                "asking the server what it rides".into(),
+            ),
+            None => ("Public server".into(), "asking it what it rides".into()),
+        },
     };
     Some(ocw_client::menu::room::LoadStrip {
         place,

@@ -68,6 +68,7 @@ impl Plugin for TouchSteerPlugin {
             .init_resource::<ocw_render::camera::CameraInput>()
             .add_message::<HapticPulse>()
             .add_systems(Update, touch_steer.after(crate::RideViewSet));
+        crate::dev_junction::plugin(app);
     }
 }
 
@@ -358,7 +359,7 @@ fn cursor(world: &mut World) -> Option<Pos> {
 }
 
 /// The frame's touch steering (see the module docs).
-fn touch_steer(world: &mut World) {
+pub(crate) fn touch_steer(world: &mut World) {
     let now = crate::now(world);
     let dt = world
         .get_resource::<Time>()
@@ -433,6 +434,17 @@ fn touch_steer(world: &mut World) {
     if let Some(f) = &fan {
         zones.excluded.push(f.rect);
     }
+    // What would touch the fan is not drawn while it shows
+    // (`ocw_render::junction_clear`), so it takes no tap either: the whole
+    // fan is the arrows'.
+    let off_the_fan = |r: &Rect| {
+        fan.as_ref().is_none_or(|f| {
+            r.max.x <= f.rect.min.x
+                || r.min.x >= f.rect.max.x
+                || r.max.y <= f.rect.min.y
+                || r.min.y >= f.rect.max.y
+        })
+    };
     // The menu and hide buttons are tap targets, not steering: where
     // they were drawn in the last frame.
     let buttons_on = world.resource::<RideTouch>().buttons;
@@ -443,7 +455,7 @@ fn touch_steer(world: &mut World) {
         Some(a) => a.0.clone(),
         None => world.get_resource::<ocw_render::hud::HudBoxes>().cloned(),
     };
-    let buttons_at = if buttons_on {
+    let mut buttons_at = if buttons_on {
         button_rects(
             ui_off,
             ui_size,
@@ -455,6 +467,7 @@ fn touch_steer(world: &mut World) {
     } else {
         Vec::new()
     };
+    buttons_at.retain(|(_, r)| off_the_fan(r));
     zones.excluded.extend(buttons_at.iter().map(|(_, r)| *r));
     // The navi: a tap on it shows its next screen, never steers (spec 3.2
     // H2) – in the ride, not in flight (a finger there turns the unicorn).
@@ -464,7 +477,8 @@ fn touch_steer(world: &mut World) {
         // tab (a tap shows screen 1 again).
         .and_then(|i| i.rect.or(i.bar.map(|b| b.screen)).or(i.tab))
         .filter(|_| ride_input && crate::riding(world) && crate::god::not_flying(world))
-        .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h));
+        .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h))
+        .filter(off_the_fan);
     zones.excluded.extend(navi);
     // The faster / slower zones (the top and bottom quarter of the safe
     // area) while the power is the virtual trainer's and the page shows
@@ -614,6 +628,7 @@ fn touch_steer(world: &mut World) {
     touch.tapped_exit = frame.exit.or(touch.tapped_exit);
     let mut exit_chosen = false;
     if let Some(i) = frame.exit
+        && !crate::dev_junction::choose(world, i)
         && let Some(mut client) = crate::client_mut(world)
         && let Some(said) = client.choose_exit(i)
     {
@@ -1917,6 +1932,45 @@ mod tests {
         assert_eq!(line(&app), l0);
         let t = app.world().resource::<RideTouch>();
         assert_eq!((t.tapped_exit, t.last.tap), (Some(2), None));
+    }
+
+    /// Nothing takes a tap from the fan (spec 2.2.1): with the navi's box
+    /// right over the arrows (it is not drawn there then) every arrow of a
+    /// junction with two to six exits still chooses its exit, and the navi
+    /// does not turn its page. The junction is `dev.junction`'s.
+    #[test]
+    fn what_lies_over_the_fan_takes_no_tap() {
+        let mut app = app();
+        app.insert_resource(ocw_render::navi_map::NaviMapInfo {
+            rect: Some([0.0, 360.0, 1280.0, 360.0]),
+            ..default()
+        });
+        let g = ocw_render::junction::fan_geometry(Vec2::new(1280.0, 720.0), 1.0);
+        let mut id = 0;
+        for n in crate::dev_junction::EXITS {
+            app.world_mut()
+                .insert_resource(crate::dev_junction::MadeUpJunction(Some(
+                    crate::dev_junction::made_up(n, false),
+                )));
+            app.update();
+            let j = app.world().resource::<RideView>().junction.clone().unwrap();
+            let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
+            for (i, slot) in ocw_render::junction::fan_slots(&angles).iter().enumerate() {
+                let p = g.on_arm(*slot);
+                id += 1;
+                hold(&mut app, id, p.x, p.y, 1);
+                app.update();
+                let j = app.world().resource::<RideView>().junction.clone().unwrap();
+                assert_eq!(j.selected, i, "{n} exits, arrow {i} at {p}");
+            }
+        }
+        assert_eq!(app.world().resource::<RideTouch>().navi_taps, 0);
+        // Without a junction the navi is there for the finger again.
+        app.world_mut()
+            .insert_resource(crate::dev_junction::MadeUpJunction(None));
+        app.update();
+        hold(&mut app, id + 1, g.pivot.x, g.pivot.y, 1);
+        assert_eq!(app.world().resource::<RideTouch>().navi_taps, 1);
     }
 
     /// The pulses the touch system wrote (spec 3.2.3 *Haptics*).

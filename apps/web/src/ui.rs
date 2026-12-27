@@ -932,7 +932,17 @@ pub fn hud_layout_view_json(
     boxes: &ocw_render::hud::HudBoxes,
     touch: &ocw_render::touch_hud::TouchLayout,
     voice: &ocw_render::voice_panel::VoicePanelInfo,
+    junction: Option<(&ocw_render::JunctionView, bevy::math::Rect)>,
 ) -> String {
+    // Where a finger meets each arrow, and the choice (the page tests).
+    let taps = junction.map(|(j, fan)| {
+        let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
+        let g = ocw_render::junction::FanGeometry::of_box(fan);
+        ocw_render::junction::fan_slots(&angles)
+            .into_iter()
+            .map(|a| g.on_arm(a).to_array())
+            .collect::<Vec<_>>()
+    });
     serde_json::json!({
         "compact": layout.compact,
         "narrow": layout.narrow,
@@ -953,6 +963,8 @@ pub fn hud_layout_view_json(
         "credit": boxes.credit,
         "voice_box": boxes.voice_box,
         "junction_fan": boxes.junction_fan,
+        "junction_taps": taps,
+        "junction_selected": junction.map(|(j, _)| j.selected),
         // The touch steering's first-ride tip, the slot of the page's
         // screen tip (portrait) and the chevrons (spec 3.2.3).
         "touch_tip": boxes.touch_tip,
@@ -973,12 +985,16 @@ pub fn hud_layout_view_json(
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)] // a Bevy system
 fn publish_hud_layout(
     layout: Option<Res<ocw_render::hud_fit::HudLayout>>,
     scale: Option<Res<UiScale>>,
     boxes: Option<Res<ocw_render::hud::HudBoxes>>,
     touch: Option<Res<ocw_render::touch_hud::TouchLayout>>,
     voice: Option<Res<ocw_render::voice_panel::VoicePanelInfo>>,
+    choice: Option<Res<ocw_render::junction_clear::JunctionBox>>,
+    view: Option<Res<ocw_render::RideView>>,
+    mut told: Local<Option<(usize, usize, bevy::math::Rect)>>,
 ) {
     let (Some(layout), Some(boxes)) = (layout, boxes) else {
         return;
@@ -987,6 +1003,13 @@ fn publish_hud_layout(
         || boxes.is_changed()
         || touch.as_ref().is_some_and(|t| t.is_changed())
         || voice.as_ref().is_some_and(|v| v.is_changed());
+    let junction = view
+        .as_ref()
+        .and_then(|v| v.junction.as_ref())
+        .zip(choice.and_then(|c| c.fan));
+    let now = junction.map(|(j, r)| (j.exits.len(), j.selected, r));
+    let changed = changed || now != *told;
+    *told = now;
     if changed || HUD_LAYOUT_JSON.lock().expect("not poisoned").is_empty() {
         let none = ocw_render::touch_hud::TouchLayout::default();
         *HUD_LAYOUT_JSON.lock().expect("not poisoned") = hud_layout_view_json(
@@ -995,6 +1018,7 @@ fn publish_hud_layout(
             &boxes,
             touch.as_deref().unwrap_or(&none),
             voice.as_deref().unwrap_or(&Default::default()),
+            junction,
         );
     }
 }
@@ -1035,6 +1059,8 @@ pub fn scaled_boxes(boxes: &ocw_render::menu::MenuBoxes, s: f32) -> ocw_render::
         rows: boxes.rows.iter().map(|b| b.map(r)).collect(),
         arrows: boxes.arrows.iter().map(|&(i, d, b)| (i, d, r(b))).collect(),
         scope: boxes.scope.map(r),
+        beside: boxes.beside.iter().map(|&(e, b)| (e, r(b))).collect(),
+        panels: boxes.panels.iter().map(|&b| r(b)).collect(),
     }
 }
 
@@ -1199,11 +1225,16 @@ fn open_room(world: &mut World, j: &ocw_ui::rooms::RoomJoin) -> Result<String, S
     if j.info.webtransport.is_none() || j.info.cert_hashes.is_empty() {
         return Err("this ride takes no browsers".into());
     }
+    let at =
+        j.at.or_else(|| j.info.start.as_ref().map(|s| (s.lat, s.lon)))
+            .ok_or("the server does not say where this ride starts")?;
     let q = ocw_client::menu::streamed::room_query(
         &page_query(),
         &j.room,
-        (j.lat, j.lon),
-        Some((&j.alone.0, j.alone.1)),
+        at,
+        j.alone
+            .as_ref()
+            .map(|(spec, start)| (spec.as_str(), *start)),
     );
     world
         .get_resource_or_insert_with(OpenedPages::default)

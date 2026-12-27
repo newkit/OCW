@@ -2068,22 +2068,17 @@ pub(crate) struct PackageMaterials {
     pub(crate) water: Handle<crate::water::WaterMaterial>,
 }
 
-fn setup_materials(
+pub(crate) fn setup_materials(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<SeeThroughMaterial>>,
     mut water: ResMut<Assets<crate::water::WaterMaterial>>,
 ) {
-    let vertex_coloured = StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        ..default()
-    };
     commands.insert_resource(PackageMaterials {
         trees: tree_materials.add(crate::see_through::with_crown_alpha(
-            crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
+            crate::see_through::swaying(see_through(crate::sheen::LEAVES.material()), None),
         )),
-        vertex_coloured: materials.add(vertex_coloured),
+        vertex_coloured: materials.add(crate::sheen::STONE_AND_WOOD.material()),
         water: water.add(crate::water::water_material()),
     });
 }
@@ -3163,12 +3158,7 @@ fn upload_tile(
     // with the tile's entities), with the tunnel tubes cut out
     // (`tunnel_cut`).
     let mut terrain_mat = terrain_material(
-        StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: t.colour_map.take().map(|map| images.add(map.image())),
-            perceptual_roughness: 1.0,
-            ..default()
-        },
+        crate::ground::terrain_base(t.colour_map.take().map(|map| images.add(map.image()))),
         cut,
     );
     // The ground materials, blended by the tile's splat weights (spec §4.6).

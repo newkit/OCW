@@ -701,11 +701,12 @@ fn poly(pts: &[(f32, f32)]) -> Option<Path> {
     b.finish()
 }
 
-struct Outline<'a> {
-    b: &'a mut PathBuilder,
-    x: f32,
-    y: f32,
-    s: f32,
+/// A glyph's outline in the making, at (`x`, baseline `y`), `s` per font unit.
+pub(crate) struct Outline<'a> {
+    pub b: &'a mut PathBuilder,
+    pub x: f32,
+    pub y: f32,
+    pub s: f32,
 }
 
 impl ttf_parser::OutlineBuilder for Outline<'_> {
