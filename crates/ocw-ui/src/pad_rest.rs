@@ -23,8 +23,8 @@
 //!
 //! A resting stick axis counts nothing until it comes back to the centre,
 //! a resting trigger or direction only what it is pushed beyond its rest.
-//! The other buttons are left alone: the first thing a pad (or a VR
-//! controller) sends is often a real press of one.
+//! The other buttons are left alone: the first thing a pad sends is often a
+//! real press of one.
 
 use std::collections::HashMap;
 
@@ -129,10 +129,15 @@ pub struct PadRests(HashMap<Entity, PadRest>);
 
 /// Holds the controls that rest pushed at what they count (see the module),
 /// before anything reads the pads.
+/// The VR controllers are left out: they have no rest to guess (OpenXR and
+/// WebXR read them from their centre).
 pub fn rest_pads(
     time: Option<Res<Time>>,
     mut events: MessageReader<RawGamepadEvent>,
-    mut pads: Query<(Entity, &mut Gamepad, Option<&Name>)>,
+    mut pads: Query<
+        (Entity, &mut Gamepad, Option<&Name>),
+        Without<ocw_render::vr::controllers::VrPad>,
+    >,
     mut rests: Local<PadRests>,
 ) {
     let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
