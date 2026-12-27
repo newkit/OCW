@@ -1059,3 +1059,140 @@ fn a_road_across_a_tiles_corner_has_no_hole() {
     }
     assert!((2..10).contains(&seen), "{seen}");
 }
+
+/// `roads` over four tiles round (1000, 1000), the strips cut from `whole`
+/// (the build's roads), the graph `cut` (the grid's).
+fn four_tiles(
+    whole: &ocw_world::graph::RoadGraph,
+    cut: ocw_world::graph::RoadGraph,
+) -> WorldPackage {
+    let mut pkg = package((47.0, 9.0), Vec::new());
+    let plain = pkg.tiles.values().next().expect("a tile").clone();
+    for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let key = TileKey { x, z };
+        let t = Tile {
+            key,
+            ..plain.clone()
+        };
+        pkg.tiles.insert(key, t);
+    }
+    for e in 0..whole.edges.len() {
+        for (k, s) in ocw_world::junction::strips_of(whole, e, 1000.0, |_, _, _| true) {
+            pkg.tiles.get_mut(&k).expect("a tile").roads.push(s);
+        }
+    }
+    pkg.graph = Some(std::sync::Arc::new(cut));
+    pkg
+}
+
+/// Nothing lies on anything and the cut opened no hole.
+fn one_surface(pkg: &WorldPackage, what: &str) {
+    let h = ocw_render::road_holes::measure_package(pkg, None);
+    assert!(h.opened.is_empty(), "{what}: {:?}", h.opened);
+    let r = measure_package(pkg, None, &[]);
+    assert_eq!(count(&r, "road.overlap"), 0, "{what}: {:?}", r.findings);
+}
+
+/// A grid block's line cuts a road inside the corner of a tile that none of
+/// its strips' points lie in: the strip belongs to the road before the line
+/// and is drawn to the tile's edge, along the road after it. Taken for the
+/// next tile's, it left a hole of up to 11 m² (Tenerife at (9000, -21002),
+/// Black Forest north at (4001, -10003)).
+#[test]
+fn a_road_cut_inside_a_tiles_corner_has_no_hole() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let mut seen = 0;
+    for k in 0..10 {
+        let before = 0.5 * f64::from(k) * std::f64::consts::FRAC_1_SQRT_2;
+        for turned in [false, true] {
+            let mut v = vec![
+                [1050.0 + before, 1052.0 + before],
+                [998.0, 1000.0],
+                [901.0, 903.0],
+            ];
+            if turned {
+                v.reverse();
+            }
+            let road = |v: &[[f64; 2]], a, b| {
+                Road::straight(v, a, b, RoadClass::Residential, 5.0, |_| 10.0)
+            };
+            let whole = graph(&v, vec![road(&v, 0, 2)]);
+            let cut = graph(&v, vec![road(&v, 0, 1), road(&v, 1, 2)]);
+            let pkg = four_tiles(&whole, cut);
+            seen += usize::from(pkg.tiles[&TileKey { x: 0, z: 1 }].roads.is_empty());
+            one_surface(&pkg, &format!("{k} {turned}"));
+        }
+    }
+    assert!((4..20).contains(&seen), "{seen}");
+}
+
+/// A road that ends where it began, beside a tile's edge: which of its two
+/// ends a strip there is was read off its first point, which is both (Black
+/// Forest north, way 758706743 at (998, 608): 1 m² of it on itself).
+#[test]
+fn a_loop_at_a_tiles_edge_lies_on_nothing() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let v = [[999.64, 611.14], [998.4, 640.0]];
+    let make = || {
+        let points = vec![
+            v[0],
+            [1001.49, 598.84],
+            [1003.79, 590.18],
+            [1000.0, 540.0],
+            [930.0, 560.0],
+            [935.57, 600.22],
+            v[0],
+        ];
+        let ring = Road {
+            from: 0,
+            to: 0,
+            points,
+            class: RoadClass::Residential,
+            width_m: 5.0,
+            height: Box::new(|_| 10.0),
+        };
+        let to = Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |_| 10.0);
+        graph(&v, vec![ring, to])
+    };
+    one_surface(&four_tiles(&make(), make()), "loop");
+}
+
+/// A road bends sharply a few millimetres beside a tile's edge: the line
+/// that cut the grid's roads made four edges of it, one of them a few
+/// millimetres long, and the outside of the bend was not drawn (1.2 m²,
+/// Tenerife at (30113, -30000)).
+#[test]
+fn a_bend_on_a_tiles_edge_is_drawn() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    for past in [-0.004, -0.002, 0.0, 0.002, 0.004] {
+        let v = [[516.0, 998.4], [512.0, 1000.0 + past], [511.4, 995.0]];
+        let bend = |points: Vec<[f64; 2]>, from, to| Road {
+            from,
+            to,
+            points,
+            class: RoadClass::Path,
+            width_m: 1.8,
+            height: Box::new(|_| 10.0),
+        };
+        let whole = graph(&v, vec![bend(v.to_vec(), 0, 2)]);
+        let cut = if past > 0.0 {
+            // Where the two legs cross z = 1000.
+            let at = |a: [f64; 2], b: [f64; 2]| {
+                let t = (1000.0 - a[1]) / (b[1] - a[1]);
+                [a[0] + (b[0] - a[0]) * t, 1000.0]
+            };
+            let w = [v[0], at(v[0], v[1]), at(v[2], v[1]), v[2]];
+            graph(
+                &w,
+                vec![
+                    bend(vec![w[0], w[1]], 0, 1),
+                    bend(vec![w[1], v[1], w[2]], 1, 2),
+                    bend(vec![w[2], w[3]], 2, 3),
+                ],
+            )
+        } else {
+            graph(&v, vec![bend(v.to_vec(), 0, 2)])
+        };
+        one_surface(&four_tiles(&whole, cut), &format!("{past}"));
+    }
+}

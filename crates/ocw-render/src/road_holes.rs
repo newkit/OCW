@@ -536,6 +536,13 @@ pub const STEP_DY_M: f32 = 3.0;
 /// Hole spots up to this size are counted apart, not as a hole place of
 /// the build (m²: four samples; a sample on a triangle's edge in f32).
 pub const TOLERANCE_M2: f32 = 0.25;
+/// A gap narrower than this between two pieces that meet is a seam, not a
+/// hole the cut opened (m; the samples lie on lines that roads meet on, and
+/// `f32` package metres are 4 mm apart 40 km out).
+const SEAM_M: f32 = 0.01;
+/// Tiles side by side that are measured together (memory).
+#[cfg(not(target_arch = "wasm32"))]
+const COLUMNS: i32 = 12;
 
 /// One uncovered sample of a package with what the measure knows of its
 /// strip.
@@ -710,10 +717,13 @@ pub fn measure_package(
 
     let size = f64::from(pkg.tile_size_m);
     let junctions = crate::junction_mesh::PackageJunctions::new(pkg);
-    let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
+    // Rows of a few columns: a whole region's rows (Black Forest north: 90
+    // tiles, meshed twice where a hole is) took 36 GB.
+    let mut rows: BTreeMap<(i32, i32), Vec<TileKey>> = BTreeMap::new();
     for k in pkg.tiles.keys() {
         if tiles.is_none_or(|t| t.contains(k)) {
-            rows.entry(k.z).or_default().push(*k);
+            let col = k.x.div_euclid(COLUMNS);
+            rows.entry((col, k.z)).or_default().push(*k);
         }
     }
     for keys in rows.values_mut() {
@@ -752,9 +762,10 @@ pub fn measure_package(
     };
     let mut out = PackageHoles::default();
     let mut meshed: HashMap<TileKey, Meshed> = HashMap::new();
-    for (&z, keys) in &rows {
+    for (&(col, z), keys) in &rows {
         // Only the rows round this one stay meshed (memory).
-        meshed.retain(|k, _| k.z >= z - 1);
+        let columns = col * COLUMNS - 1..=(col + 1) * COLUMNS;
+        meshed.retain(|k, _| (z - 1..=z + 1).contains(&k.z) && columns.contains(&k.x));
         let mut need: Vec<TileKey> = keys
             .iter()
             .flat_map(|k| around(*k))
@@ -829,8 +840,16 @@ pub fn measure_package(
                 .map(|h| {
                     let s = &strips[h.strip];
                     let hole = h.dy.is_none_or(|d| d.abs() > STEP_DY_M);
+                    let gap = || {
+                        !(0u8..8).any(|i| {
+                            let d = Vec2::from_angle(f32::from(i) * std::f32::consts::FRAC_PI_4)
+                                * SEAM_M;
+                            index.probe_near(h.at.xz() + d, h.at.y, HEIGHT_TOL_M).0
+                                == Probe::Covered
+                        })
+                    };
                     PackageSample {
-                        opened: hole && covered_before(&h),
+                        opened: hole && gap() && covered_before(&h),
                         h,
                         tile: *k,
                         class: s.class,
@@ -863,6 +882,9 @@ pub fn measure_package(
         }
         out.tiles += keys.len();
     }
+    out.found.sort_by_key(|f| (f.tile.z, f.tile.x));
+    out.folds.sort_by_key(|f| (f.0.z, f.0.x));
+    out.mixed.sort_by_key(|f| (f.0.z, f.0.x));
     out.places = places(&out.found, PackageSample::is_hole);
     out.opened = places(&out.found, |f| f.opened);
     out

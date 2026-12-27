@@ -200,6 +200,37 @@ fn nothing_jumps_beside_a_junctions_corner() {
     assert!(led > 1000 && most > 0.002, "{led} {most}");
 }
 
+/// A road that ends on a track's ground, 20 cm above or under it: the ridden
+/// height leads to its end from 3 m before it, straight on and beside it
+/// (Black Forest north, way 956179504 at (-3866, 1613): 9.7 cm within 5 cm
+/// of riding, 2026-12-27; twin tunnels at a gallery's end alike).
+#[test]
+fn nothing_jumps_at_a_roads_end() {
+    for dh in [0.2, -0.2] {
+        for (z, turn) in [(0.0, 0.0), (0.6, 0.0), (0.0, 0.08), (-0.8, -0.05)] {
+            let v = [[0.0, 0.0], [60.0, 60.0 * turn], [-40.0, z], [40.0, z]];
+            let n = RoadNetwork::new(graph(
+                &v,
+                vec![
+                    Road::straight(&v, 0, 1, RoadClass::Residential, 6.0, move |_| 20.0 + dh),
+                    Road::straight(&v, 2, 3, RoadClass::Track, 3.0, |_| 20.0),
+                ],
+            ));
+            for side in [-1.2, 0.0, 1.2] {
+                let at = |s: f64| n.surface_height(1, s, [-40.0 + s, z + side]);
+                let mut last = at(20.0);
+                assert!((last - 20.0).abs() < 1e-9);
+                for k in 1..200 {
+                    let h = at(20.0 + 0.05 * f64::from(k) * 2.0);
+                    assert!((h - last).abs() < 0.03, "{dh} {z} {turn} {side} {k}");
+                    last = h;
+                }
+                assert!((at(45.0) - 20.0 - dh).abs() < 1e-6, "on the road");
+            }
+        }
+    }
+}
+
 /// A network grown by a block keeps the stretches found of a road round
 /// which nothing changed (the first height on a road looks at every road
 /// near it, too slow to do again in the tick after a block came), and looks

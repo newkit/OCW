@@ -247,16 +247,7 @@ impl RoadNetwork {
     /// [`TURN_M`] along `dir`, [`SIDE_M`] across it).
     fn edge_of(&self, over: &Over, p: [f64; 2], dir: [f64; 2]) -> Option<[f64; 2]> {
         if let Over::Strip(o) = over {
-            let geo = self.geometry(*o);
-            let (s, d) = geo.nearest_s(p);
-            let half = 0.5 * self.graph.edges[*o].width_m;
-            if d <= half || d - half > TURN_M {
-                return None;
-            }
-            let c = geo.point_at(s);
-            let t = (half - 1e-6) / d;
-            let q = [c[0] + (p[0] - c[0]) * t, c[2] + (p[1] - c[2]) * t];
-            return Some(q);
+            return self.strip_edge_of(*o, p, dir);
         }
         // The nearest point of its triangles, near as [`Self::beside`]
         // counts it: it moves on evenly with `p` whatever the outline does
@@ -323,6 +314,64 @@ impl RoadNetwork {
         let v = [q[0] - p[0], q[1] - p[1]];
         let l = v[0].hypot(v[1]).max(1e-9);
         Some([q[0] + v[0] / l * 1e-6, q[1] + v[1] / l * 1e-6])
+    }
+
+    /// [`Self::edge_of`] for edge `o`'s strip: the row of its drawn part
+    /// nearest to `p`, and on it the point nearest to it – past the strip's
+    /// end too, where the next piece of the same road begins or a tunnel's
+    /// roof does.
+    fn strip_edge_of(&self, o: usize, p: [f64; 2], dir: [f64; 2]) -> Option<[f64; 2]> {
+        let geo = self.geometry(o);
+        let (s, d) = geo.nearest_s(p);
+        let half = 0.5 * self.graph.edges[o].width_m;
+        if d - half > TURN_M {
+            return None;
+        }
+        let near = |[a, b]: [f64; 2]| {
+            // A hair inside: its height is asked for there.
+            let at = s.clamp(a + 1e-3, b - 1e-3);
+            let c = geo.point_at(at);
+            let (u, w) = (geo.point_at(at - 0.05), geo.point_at(at + 0.05));
+            let t = super::unit([w[0] - u[0], w[2] - u[2]]);
+            let off = (p[0] - c[0]) * -t[1] + (p[1] - c[2]) * t[0];
+            let off = off.clamp(1e-6 - half, half - 1e-6);
+            let q = [c[0] - t[1] * off, c[2] + t[0] * off];
+            let v = [q[0] - p[0], q[1] - p[1]];
+            let (along, aside) = (v[0] * dir[0] + v[1] * dir[1], v[1] * dir[0] - v[0] * dir[1]);
+            (q, (along / TURN_M).hypot(aside / SIDE_M))
+        };
+        self.strip_spans(o)
+            .into_iter()
+            .filter(|[a, b]| b - a > 0.01 && s > a - 2.0 * TURN_M && s < b + 2.0 * TURN_M)
+            .map(near)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|q| q.1 < 1.0)
+            .map(|q| q.0)
+    }
+
+    /// The parts of edge `o` drawn as its own strip (m along it): between
+    /// its mouths, without the places on it; a tunnel's in the open.
+    fn strip_spans(&self, o: usize) -> Vec<[f64; 2]> {
+        let (g, js) = (&self.graph, &self.junctions);
+        if g.edges[o].tunnel {
+            let open = self.tunnels.as_ref();
+            return open.map_or(Vec::new(), |t| {
+                let spans = t.drawn_spans(g.edges[o].id.0);
+                spans.into_iter().map(|(a, b)| [a, b]).collect()
+            });
+        }
+        let [m0, m1] = js.mouths(g, o);
+        let (mut from, end) = (m0, self.geometry(o).length() - m1);
+        let mut runs: Vec<[f64; 2]> = js.place_runs(g, o).iter().map(|r| [r.s0, r.s1]).collect();
+        runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut out = Vec::new();
+        for [a, b] in runs {
+            out.push([from, a.min(end)]);
+            from = from.max(b);
+        }
+        out.push([from, end]);
+        out.retain(|[a, b]| b > a);
+        out
     }
 
     /// The height of `over` at `p`, if it reaches there.

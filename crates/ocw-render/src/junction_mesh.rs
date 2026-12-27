@@ -817,6 +817,19 @@ fn round_tile(
             })
             .collect()
     };
+    // The tile's strips that end on its edge: one drawn past the point where
+    // a grid block's line cut its road goes on along the next road there.
+    let on_edge = |q: [f32; 3]| {
+        [(0, 0), (2, 1)].iter().any(|&(c, k)| {
+            let d = f64::from(q[c]) - lo[k];
+            d.abs().min((d - size).abs()) < 0.05
+        })
+    };
+    let over: Vec<(usize, &RoadStrip)> = mine
+        .iter()
+        .flat_map(|(&e, s)| s.iter().map(move |s| (e, *s)))
+        .filter(|(_, s)| on_edge(s.points[0]) || on_edge(s.points[s.points.len() - 1]))
+        .collect();
     let mut seen_edges = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     for k in &around {
@@ -888,11 +901,12 @@ fn round_tile(
             }
             let mut last: Option<[Vec3; 2]> = None;
             let own = mine.get(&ei).map_or(&[][..], Vec::as_slice);
+            let own = own_pieces(e, own, over.iter().filter(|o| o.0 != ei).map(|o| o.1));
             let strips =
                 ocw_world::junction::strips_of(g, ei, size, |p, q, k| k != key && near(p, q));
             for (s, along) in strips.into_iter().flat_map(|(k, s)| {
                 let s = crate::one_surface::in_tile(&s, k, size).unwrap_or(s);
-                beside_mine(e, own, s)
+                beside_mine(e, &own, s)
             }) {
                 let (mut tris, ends) = strip_round(g, pj, ei, &s, along);
                 if let (Some(a), Some([b, _])) = (last, ends) {
@@ -958,41 +972,126 @@ fn turn_between(a: [Vec3; 2], b: [Vec3; 2]) -> Vec<([Vec3; 3], f32)> {
     out
 }
 
-/// Strip `s` of edge `e` as a next tile may draw it, without the pieces
-/// this tile's strips `own` of the edge lie on; each with how far along the
-/// road it begins and which way that runs (as `own` count it: a cut road's
-/// strips count from the whole road's start, its edge from the cut).
-fn beside_mine(
+/// Where a tile's strips lie on edge `e`, each as `[[s, along]; 2]`: where
+/// it begins and ends on the edge and how far along the road those are as
+/// the strip counts (a cut road's strips count from the whole road's start,
+/// its edge from the cut). `own`: the edge's strips; `others`: other roads'
+/// strips whose end may run on along this one (a road that a grid block's
+/// line cut inside a tile's corner: the strip belongs to the road before the
+/// line and is drawn to the tile's edge, up to 11 m² past it).
+fn own_pieces<'a>(
     e: &ocw_world::graph::Edge,
     own: &[&RoadStrip],
+    others: impl Iterator<Item = &'a RoadStrip>,
+) -> Vec<[[f64; 2]; 2]> {
+    let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
+    let cum = ocw_world::junction::cumulative_lengths(&e.points);
+    for o in own {
+        let l = length(&o.points);
+        let s0 = f64::from(o.dress.start_m);
+        let (a, _) = station_of(e, &cum, &o.points, false);
+        let (b, _) = station_of(e, &cum, &o.points, true);
+        out.push([[a, s0], [b, s0 + l]]);
+    }
+    let on = |q: Vec3| {
+        let (s, d) = ocw_world::junction::placed::station(e, &cum, flat(q));
+        (d.abs() < 0.15).then_some(s)
+    };
+    for o in others {
+        let l = length(&o.points);
+        let s0 = f64::from(o.dress.start_m);
+        for last in [false, true] {
+            let mut p: Vec<Vec3> = o.points.iter().map(|q| Vec3::from(*q)).collect();
+            if last {
+                p.reverse();
+            }
+            let Some(s) = on(p[0]) else { continue };
+            // From that end on as far as it lies on this road.
+            let (mut to, mut gone) = ((s, 0.0f32), 0.0f32);
+            'walk: for w in p.windows(2) {
+                let long = w[0].distance(w[1]);
+                let n = (long / 0.1).ceil().max(1.0) as u32;
+                for k in 1..=n {
+                    let t = k as f32 / n as f32;
+                    let Some(s) = on(w[0].lerp(w[1], t)) else {
+                        break 'walk;
+                    };
+                    to = (s, gone + t * long);
+                }
+                gone += long;
+            }
+            if (to.0 - s).abs() < 0.1 {
+                continue;
+            }
+            let d = f64::from(to.1);
+            let along = |d: f64| if last { s0 + l - d } else { s0 + d };
+            out.push([[s, along(0.0)], [to.0, along(d)]]);
+            if d > l - 0.05 {
+                break; // All of it.
+            }
+        }
+    }
+    out
+}
+
+fn flat(q: Vec3) -> [f64; 2] {
+    [f64::from(q.x), f64::from(q.z)]
+}
+
+/// The length of a strip's points (m).
+fn length(p: &[[f32; 3]]) -> f64 {
+    p.windows(2)
+        .map(|w| f64::from(Vec3::from(w[0]).distance(Vec3::from(w[1]))))
+        .sum()
+}
+
+/// Where the points' first point (`last`: the last) lies along edge `e` and
+/// which way they run there (+1: as the edge). Read off the middle of the
+/// segment beside it: a road that ends where it began has two places for
+/// that point, and past the edge's end there is none.
+fn station_of(
+    e: &ocw_world::graph::Edge,
+    cum: &[f64],
+    points: &[[f32; 3]],
+    last: bool,
+) -> (f64, f64) {
+    let n = points.len();
+    let (q, i) = if last { (n - 1, n - 2) } else { (0, 1) };
+    let (q, i) = (Vec3::from(points[q]), Vec3::from(points[i]));
+    let at = |t: f32| ocw_world::junction::placed::station(e, cum, flat(q.lerp(i, t)));
+    let long = q.xz().distance(i.xz());
+    for t in [0.5, 0.75, 0.25, 0.9, 0.1] {
+        let (a, b) = (at(t), at(t + 0.05));
+        if a.1.abs().max(b.1.abs()) < 0.15 && (b.0 - a.0).abs() > 0.02 * f64::from(long) {
+            let way = (b.0 - a.0).signum();
+            let s = a.0 - way * f64::from(t * long);
+            return (s, if last { -way } else { way });
+        }
+    }
+    (at(0.0).0, 1.0)
+}
+
+/// Strip `s` of edge `e` as a next tile may draw it, without the pieces
+/// this tile's strips lie on (`mine`, [`own_pieces`]); each with how far
+/// along the road it begins and which way that runs, as those count it.
+fn beside_mine(
+    e: &ocw_world::graph::Edge,
+    mine: &[[[f64; 2]; 2]],
     s: RoadStrip,
 ) -> Vec<(RoadStrip, [f32; 2])> {
-    if s.points.len() < 2 {
+    // A few millimetres between two cuts: no tile draws it, and its rows
+    // point anywhere (it claimed the outside of a bend, a hole of 1.8 m²).
+    if s.points.len() < 2 || length(&s.points) < 0.05 {
         return Vec::new();
     }
-    if own.is_empty() {
+    if mine.is_empty() {
         let along = [s.dress.start_m, 1.0];
         return vec![(s, along)];
     }
     let cum = ocw_world::junction::cumulative_lengths(&e.points);
-    let at = |q: [f32; 3]| {
-        let p = [f64::from(q[0]), f64::from(q[2])];
-        ocw_world::junction::placed::station(e, &cum, p).0
-    };
-    let len = |a: [f32; 3], b: [f32; 3]| f64::from(Vec3::from(a).distance(Vec3::from(b)));
-    // Mine: from – to on the edge and what `along` is there.
-    let mine: Vec<[[f64; 2]; 2]> = own
-        .iter()
-        .map(|o| {
-            let (a, b) = (o.points[0], o.points[o.points.len() - 1]);
-            let l: f64 = o.points.windows(2).map(|w| len(w[0], w[1])).sum();
-            let s0 = f64::from(o.dress.start_m);
-            [[at(a), s0], [at(b), s0 + l]]
-        })
-        .collect();
     // The strip's points by where they lie on the edge.
     let mut pts: Vec<(f64, [f32; 3])> = Vec::with_capacity(s.points.len());
-    let mut t = at(s.points[0]);
+    let mut t = station_of(e, &cum, &s.points, false).0;
     for (i, q) in s.points.iter().enumerate() {
         if i > 0 {
             let p = s.points[i - 1];
@@ -1001,7 +1100,7 @@ fn beside_mine(
         pts.push((t, *q));
     }
     let mut keep = vec![[pts[0].0, t]];
-    for [a, b] in &mine {
+    for [a, b] in mine {
         let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
         keep = keep
             .into_iter()

@@ -63,6 +63,8 @@ const VERGE_LIP_M: f64 = 0.03;
 /// A point this close to a tile's edge may lie on either side of it (m;
 /// package coordinates are `f32`).
 const EDGE_M: f64 = 0.01;
+/// Two points this close are one (m; `f32` package metres).
+const SAME_M: f32 = 0.005;
 /// Passes of [`settle`] at most.
 const PASSES: usize = 3;
 /// A lip under a road's surface by this much shows nowhere (m).
@@ -944,6 +946,16 @@ pub fn in_tile(s: &RoadStrip, key: TileKey, size: f64) -> Option<RoadStrip> {
         let n = s.points.len();
         let q = edge_point(s.points[o], s.points[i], size);
         let gone = Vec3::from(s.points[o]).distance(Vec3::from(q));
+        // A point of the road on the edge but for `f32` stays where it is:
+        // two strips that meet there still end in the same bits, and the
+        // bend between them is drawn.
+        if gone < SAME_M {
+            return;
+        }
+        if n > 2 && Vec3::from(q).distance(Vec3::from(s.points[i])) < SAME_M {
+            s.points.remove(o);
+            return;
+        }
         s.points[o] = q;
         if first {
             s.dress.start_m += gone;
