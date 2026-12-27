@@ -5,6 +5,11 @@ STATE one of the keys below; `slow` never answers in time, `once` answers
 one time (`normal`) and then with an error, `odd` says of each of its rooms
 that it has ended, by a title nobody can read.
 
+Its planned rides (stage 7) are at STATE/id/rides.json: `planned` has some,
+the first one's room open, the times counted from now; `empty` has none, the
+other states are servers without a calendar. Their calendar files are at
+STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens.
+
   fake-rooms.py PORT
 """
 import http.server
@@ -29,7 +34,44 @@ ODD = ["The longest name anybody ever gave to a Sunday morning group ride", "東
        "\u202eevil\u202c\n\tride", "Zalgo\u0335\u0321\u0300\u0301 loop", "Grüße aus Łódź 🚴"]
 
 
+# A planned ride: days from today and its local time (None: in ten minutes),
+# name, world, route, km, climb, kind.
+PLANNED = [(0, None, "Lunch loop", "Liechtenstein", "Vaduz - Malbun", 13.3, 1148, "group"),
+           (1, 10, "Valley climbers", "Andorra", "Andorra la Vella - Coll d'Ordino", 21.6, 962, "group"),
+           (1, 18, "Easy legs", "Liechtenstein", None, None, None, "group"),
+           (4, 14, "New year's ride", "Black Forest north", "Freudenstadt - Kniebis", 31.2, 640, "group"),
+           (8, 19, "Teide time trial", "Tenerife", "Puerto de la Cruz - Teide", 43.7, 2320, "tt"),
+           (15, 9, "Two passes", "Andorra", "Pas de la Casa - Envalira", 18.4, 705, "race")]
+
+
+def planned(state):
+    if state == "empty":
+        return []
+    if state != "planned":
+        return None
+    out = []
+    for i, (days, hour, title, world, route, km, climb, kind) in enumerate(PLANNED):
+        t = time.localtime(time.time() + 600)
+        at = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + days, hour if hour else t.tm_hour,
+                          0 if hour else t.tm_min // 5 * 5 + 5, 0, 0, 0, -1))
+        out.append({"id": 41 + i, "title": title, "starts_at": int(at), "world": world, "route": route,
+                    "km": km, "climb_m": climb, "kind": kind,
+                    "join": f"/ride/?together=1&room=ride-{41 + i}"})
+    return out
+
+
+def calendar_file(ride):
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(ride["starts_at"]))
+    return "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Made up//EN", "BEGIN:VEVENT",
+                        f"UID:ride-{ride['id']}@127.0.0.1", f"DTSTAMP:{stamp}", f"DTSTART:{stamp}",
+                        f"SUMMARY:{ride['title']}", "END:VEVENT", "END:VCALENDAR", ""])
+
+
 def rooms(state):
+    if state == "planned":
+        first = room(0, PLANNED[0][2], 3)
+        first["id"] = "ride-41"
+        return [first, room(1, NAMES[1], 1)]
     if state in ("normal", "once"):
         return [room(0, NAMES[0], 3), room(1, NAMES[1], 1), room(2, NAMES[2], 0)]
     if state == "many":
@@ -65,11 +107,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if state == "once" and state in asked:
             return self.send_error(503)
         asked.add(state)
+        where = self.path.split("?")[0]
+        rides = planned(state)
+        ride = next((r for r in rides or [] if f"ride-{r['id']}" in self.path or f"/{r['id']}.ics" in where), None)
+        if "/id/" in where:
+            if rides is None or (where.endswith(".ics") and not ride):
+                return self.send_error(404)
+            ics = where.endswith(".ics")
+            return self.say(200, calendar_file(ride) if ics else json.dumps(rides),
+                            "text/calendar" if ics else "application/json")
+        if ride and ride["id"] != 41 and "room=" in self.path:
+            at = ride["starts_at"] * 1000
+            return self.say(404, json.dumps({"room": f"ride-{ride['id']}", "state": "planned",
+                                             "now": int(time.time() * 1000), "opens_at": at - 900_000,
+                                             "starts_at": at, "title": ride["title"]}))
         gone = state == "odd" and "room=" in self.path
         ended = {"state": "ended", "title": ODD[3] + " " + ODD[1]}
-        body = json.dumps(ended if gone else answer(state)).encode()
-        self.send_response(404 if gone else 200)
-        self.send_header("Content-Type", "application/json")
+        self.say(404 if gone else 200, json.dumps(ended if gone else answer(state)))
+
+    def say(self, status, text, kind="application/json"):
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

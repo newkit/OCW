@@ -24,7 +24,7 @@ use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
 use crate::walk_tests::{app_built, app_with, temp};
 
-const URL: &str = "https://rooms.invalid/join.json";
+pub(crate) const URL: &str = "https://rooms.invalid/join.json";
 
 /// What the server from memory does.
 #[derive(Clone)]
@@ -122,13 +122,13 @@ fn board(app: &App) -> BoardView {
     v.board.clone().expect("the board on the wall")
 }
 
-fn camera(app: &App) -> Option<View> {
+pub(crate) fn camera(app: &App) -> Option<View> {
     let s = app.world().resource::<WorkshopState>();
     s.scene.as_ref().map(|w| w.view())
 }
 
 /// Lets `s` seconds pass, a quarter of one per frame.
-fn wait(app: &mut App, s: f64) {
+pub(crate) fn wait(app: &mut App, s: f64) {
     let step = |ms| TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms));
     app.insert_resource(step(250));
     frames(app, (s * 4.0) as usize);
@@ -143,7 +143,7 @@ fn open_page(app: &mut App) {
     assert_eq!(page(app), Some(Page::Sub(Sub::OpenRooms)));
 }
 
-fn point(app: &mut App, e: MenuPointerEvent) {
+pub(crate) fn point(app: &mut App, e: MenuPointerEvent) {
     app.world_mut().resource_mut::<MenuPointer>().0.push(e);
     frames(app, 3);
 }

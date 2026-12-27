@@ -347,7 +347,7 @@ fn walk_in_the_room(via: Via) {
         Page::Sub(ocw_client::menu::pages::Page::OpenRooms),
         Page::Sub(ocw_client::menu::pages::Page::Worlds),
         Page::Sub(ocw_client::menu::pages::Page::PlacesMore),
-        Page::Planned,
+        Page::Sub(ocw_client::menu::pages::Page::PlannedRides),
     ] {
         if !w.reached.contains(&p) {
             fails.push(format!("{p:?} not reached by {via:?}"));

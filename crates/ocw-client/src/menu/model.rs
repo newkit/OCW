@@ -149,8 +149,6 @@ pub enum Page {
     Room,
     /// *More*: my rides, the settings, the account, quit.
     RoomMore,
-    /// *Planned rides* until they are built (stage 7).
-    Planned,
     /// Before the first ride without a trainer: connect one, or ride with
     /// the test rider ([`Menu::pending`] waits).
     NoTrainer,
@@ -736,7 +734,7 @@ const ROOM_ITEMS: &[Item] = &[
     room_row(
         RoomRow::Planned,
         "Planned rides",
-        ItemKind::Open(Page::Planned),
+        ItemKind::Open(Page::Sub(sub::Page::PlannedRides)),
     ),
     room_row(
         RoomRow::Workshop,
@@ -771,13 +769,6 @@ const ROOM_MORE_ITEMS: &[Item] = &[
             line: super::room::QUIT,
             close: false,
         },
-    ),
-    BACK,
-];
-const PLANNED_ITEMS: &[Item] = &[
-    item(
-        "Open rooms",
-        ItemKind::Open(Page::Sub(sub::Page::OpenRooms)),
     ),
     BACK,
 ];
@@ -1012,12 +1003,6 @@ impl Page {
                 items: ROOM_MORE_ITEMS,
                 initial_focus: 0,
             },
-            Page::Planned => PageDef {
-                title: "Planned rides",
-                text: &["Planned rides are not in the app yet."],
-                items: PLANNED_ITEMS,
-                initial_focus: 0,
-            },
             Page::NoTrainer => PageDef {
                 title: "Your trainer",
                 // What is connected: from the app.
@@ -1182,9 +1167,10 @@ pub struct Menu {
     again_ran: bool,
     /// ... was a room of the server.
     room_ran: bool,
-    /// The card opened last ([`sub::Page::OpenRoom`]): Back leads to its
-    /// row, wherever the list has it now.
-    last_card: Option<u32>,
+    /// The card opened last ([`sub::Page::OpenRoom`],
+    /// [`sub::Page::PlannedRide`]): Back leads to its row, wherever the list
+    /// has it now.
+    last_card: Option<sub::Page>,
     /// The line that waited on the page under [`Page::NoTrainer`].
     asked_under: Option<String>,
 }
@@ -1677,7 +1663,10 @@ impl Menu {
     }
 
     fn push(&mut self, page: Page) {
-        if page == Page::Sub(sub::Page::OpenRooms) {
+        if matches!(
+            page,
+            Page::Sub(sub::Page::OpenRooms | sub::Page::PlannedRides)
+        ) {
             self.last_card = None;
         }
         // The calendar opens on its day (spec §14 Phase 9 S9a).
@@ -2106,12 +2095,15 @@ impl Menu {
     pub fn refresh(&mut self, rows: &impl Fn(sub::Page) -> Vec<Row>) {
         match self.page() {
             Some(Page::Sub(p)) => {
-                if p == sub::Page::OpenRooms {
-                    self.refresh_open_rooms(rows(p));
+                if matches!(
+                    p,
+                    sub::Page::OpenRooms | sub::Page::PlannedRides | sub::Page::PlannedDay(_)
+                ) {
+                    self.refresh_server_list(p, rows(p));
                     return;
                 }
-                if let sub::Page::OpenRoom(key) = p {
-                    self.last_card = Some(key);
+                if matches!(p, sub::Page::OpenRoom(_) | sub::Page::PlannedRide(_)) {
+                    self.last_card = Some(p);
                 }
                 let ride = super::rooms::focus_row;
                 let had = ride(&self.rows);
@@ -2173,20 +2165,31 @@ impl Menu {
         self.set_focus(i % per);
     }
 
-    /// The rows of *Open rooms* (spec 3.2.8 stage 5), which change under the
-    /// rider's hand: the focus stays on its room wherever that is now, on
-    /// *Next* or *Back* on those. The room is gone: on the row in its place.
-    /// The first rooms to come take it from the first row.
-    fn refresh_open_rooms(&mut self, rows: Vec<Row>) {
-        let is_room = |r: &Row| matches!(r.confirm, Some(Activate::Open(sub::Page::OpenRoom(_))));
+    /// The rows of *Open rooms* and *Planned rides* (spec 3.2.8 stages 5 and
+    /// 7), which change under the rider's hand: the focus stays on its room
+    /// wherever that is now, on *Next* or *Back* on those. The room is gone:
+    /// on the row in its place. The first rooms to come take it from the
+    /// first row.
+    fn refresh_server_list(&mut self, page: sub::Page, rows: Vec<Row>) {
+        let is_room = |r: &Row| {
+            matches!(
+                r.confirm,
+                Some(Activate::Open(
+                    sub::Page::OpenRoom(_) | sub::Page::PlannedRide(_)
+                ))
+            )
+        };
         let was = self.slots().get(self.focus()).copied();
         let first = self.focus() == 0 && self.scroll() == 0;
         let old = std::mem::replace(&mut self.rows, rows);
         let at = |c: &Option<Activate>| self.rows.iter().position(|r| r.confirm == *c);
         let row = match was {
             _ if old.is_empty() => {
-                let card = self.last_card.map(sub::Page::OpenRoom).map(Activate::Open);
-                card.and_then(|c| at(&Some(c)))
+                // (Before the rides may stand *Choose a day*.)
+                let ride = first && page == sub::Page::PlannedRides;
+                self.last_card
+                    .and_then(|c| at(&Some(Activate::Open(c))))
+                    .or_else(|| ride.then(|| self.rows.iter().position(is_room)).flatten())
             }
             Some(Slot::Row(_)) if first && !old.iter().any(is_room) => {
                 self.rows.iter().position(is_room)
@@ -2337,8 +2340,9 @@ impl Menu {
             self.clear();
             self.push(self.base());
             // The place's card stands under its list, also from a point
-            // pressed on the globe: *Back* leads there.
-            if super::where_to_ride::is_page(p) {
+            // pressed on the globe, and a day of the calendar under its
+            // rides: *Back* leads there.
+            if super::where_to_ride::is_page(p) || super::planned::is_page(p) {
                 let above = std::iter::successors(p.parent(), |q| q.parent());
                 let above: Vec<_> = above.collect();
                 for q in above.into_iter().rev() {
@@ -2472,6 +2476,7 @@ mod tests {
             trainer,
             public: true,
             rooms: String::new(),
+            planned: String::new(),
             again: None,
         }));
         m.apply(Action::Open);
@@ -2508,7 +2513,7 @@ mod tests {
         for (row, page) in [
             ("Where to ride", Page::Sub(sub::Page::Worlds)),
             ("Open rooms", Page::Sub(sub::Page::OpenRooms)),
-            ("Planned rides", Page::Planned),
+            ("Planned rides", Page::Sub(sub::Page::PlannedRides)),
             ("Trainer & sensors", Page::Sub(sub::Page::Devices)),
             ("More", Page::RoomMore),
         ] {
@@ -3503,7 +3508,6 @@ mod tests {
                 Page::WorkshopLocked,
                 Page::Room,
                 Page::RoomMore,
-                Page::Planned,
                 Page::NoTrainer,
                 Page::WaitTrainer,
             ] {
@@ -3519,10 +3523,7 @@ mod tests {
                     }));
                     m
                 };
-                let in_the_room = matches!(
-                    page,
-                    Page::Room | Page::RoomMore | Page::Planned | Page::NoTrainer
-                );
+                let in_the_room = matches!(page, Page::Room | Page::RoomMore | Page::NoTrainer);
                 for mode in [
                     RideMode::Alone,
                     RideMode::Joined,

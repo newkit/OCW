@@ -237,13 +237,15 @@ pub enum View {
     /// The same wall with *Open rooms* (stage 5): its board large, right of
     /// the page's panels.
     Rooms,
+    /// ... with *Planned rides* (stage 7): its calendar.
+    Planned,
 }
 
 impl View {
     /// Whether the camera looks at the start room's wall: the menu has the
     /// input, nothing of the workshop does.
     pub fn at_wall(self) -> bool {
-        matches!(self, View::Home | View::Rooms)
+        matches!(self, View::Home | View::Rooms | View::Planned)
     }
 }
 
@@ -253,6 +255,17 @@ pub const DRESS_UPRIGHT_BACK: f32 = 1.3;
 /// The front view's (no reflection) field of view on an upright window
 /// (rad, vertical).
 pub const DRESS_UPRIGHT_FRONT_FOV: f32 = 1.45;
+
+/// The share of the window's width the panels of the start room's pages take
+/// (two side by side in a wide window, [`ocw_render::menu_beside`]).
+pub fn panels_share(aspect: f32) -> f32 {
+    let panels = if ocw_render::menu_beside::fits(aspect) {
+        2.0 * ROOM_LIST_VH
+    } else {
+        ROOM_LIST_VH
+    };
+    (panels / (100.0 * aspect.max(1.2))).min(0.74)
+}
 
 /// The fixed poses of the room's views.
 pub struct Poses<'a> {
@@ -352,7 +365,8 @@ impl Poses<'_> {
             }
             View::Photo(p) => Pose::new(p - Vec3::Z * 0.75, p),
             View::Home => self.home(),
-            View::Rooms => self.rooms(),
+            View::Rooms => self.beside_page(ocw_render::room_board::PLACE),
+            View::Planned => self.beside_page(ocw_render::wall_calendar::PLACE),
         }
     }
 
@@ -378,18 +392,13 @@ impl Poses<'_> {
         }
     }
 
-    /// [`View::Rooms`]: the board of open rooms fills what the panels leave
-    /// (two side by side in a wide window, [`ocw_render::menu_beside`]).
-    fn rooms(&self) -> Pose {
-        use ocw_assets::workshop::{WALL_OBJECT, room_board::PLACE};
-        let at = self.layout.wall_places()[PLACE];
+    /// [`View::Rooms`], [`View::Planned`]: the wall's thing at `place` fills
+    /// what the panels leave ([`panels_share`]).
+    fn beside_page(&self, place: usize) -> Pose {
+        use ocw_assets::workshop::WALL_OBJECT;
+        let at = self.layout.wall_places()[place];
         let a = self.aspect.max(1.2);
-        let panels = if ocw_render::menu_beside::fits(self.aspect) {
-            2.0 * ROOM_LIST_VH
-        } else {
-            ROOM_LIST_VH
-        };
-        let taken = (panels / (100.0 * a)).min(0.74);
+        let taken = panels_share(self.aspect);
         // The wall's width in the picture: the board and 0.1 m beside it, at
         // most two thirds of the window high.
         let wide = ((WALL_OBJECT.x + 0.2) / (1.0 - taken)).max(a * WALL_OBJECT.y / 0.66);
@@ -740,47 +749,56 @@ mod tests {
     /// its rooms' names can be read from the sofa (ten-foot rule: 2.5 % of
     /// the picture's height).
     #[test]
-    fn the_board_of_open_rooms_stands_beside_its_page() {
-        use ocw_assets::workshop::{WALL_OBJECT, layout, room_board};
-        for bikes in [1, 6, 24] {
-            let l = layout(bikes);
-            for aspect in [4.0 / 3.0, 1.6, 16.0 / 9.0, 21.0 / 9.0, 32.0 / 9.0] {
-                let ps = poses(&l, aspect);
-                let p = ps.pose(View::Rooms, &Orbit::default());
-                let (lo, hi) = l.camera_box();
-                let what = format!("{bikes} bikes, {aspect}");
-                assert!(
-                    p.eye.cmpge(lo).all() && p.eye.cmple(hi).all(),
-                    "{what}: {}",
-                    p.eye
-                );
-                let at = l.wall_places()[room_board::PLACE];
-                let high = |p: Pose, h: f32| {
-                    let y = |d: f32| p.project(aspect, at + Vec3::Y * d).unwrap().y;
-                    (y(h * 0.5) - y(-h * 0.5)) * 0.5
-                };
-                let corner = |x: f32, y: f32| {
-                    let c = Vec3::new(x * WALL_OBJECT.x, y * WALL_OBJECT.y, 0.0) * 0.5;
-                    p.project(aspect, at + c).expect("in front")
-                };
-                let (a, b) = (corner(1.0, 1.0), corner(-1.0, -1.0));
-                let n = if ocw_render::menu_beside::fits(aspect) {
-                    2.0
-                } else {
-                    1.0
-                };
-                let panels = n * ROOM_LIST_VH / (100.0 * aspect) * 2.0 - 1.0;
-                assert!(a.x > panels && b.x < 1.0, "{what}: {a} {b}, {panels}");
-                assert!(a.y < 0.9 && b.y > -0.9, "{what}: {a} {b}");
-                let home = ps.pose(View::Home, &Orbit::default());
-                assert!(high(p, 1.0) > high(home, 1.0), "{what}");
-                let text = high(home, room_board::row_text_m());
-                let least = match aspect {
-                    a if a < 1.5 => 0.018,
-                    a if a < 1.7 => 0.024,
-                    _ => 0.025,
-                };
-                assert!(text >= least, "{what}: letters of {text}");
+    fn the_board_and_the_calendar_stand_beside_their_pages() {
+        use ocw_assets::workshop::{WALL_OBJECT, layout, room_board, wall_calendar};
+        for (view, place, letters) in [
+            (View::Rooms, room_board::PLACE, room_board::row_text_m()),
+            (
+                View::Planned,
+                wall_calendar::PLACE,
+                wall_calendar::next_text_m(),
+            ),
+        ] {
+            for bikes in [1, 6, 24] {
+                let l = layout(bikes);
+                for aspect in [4.0 / 3.0, 1.6, 16.0 / 9.0, 21.0 / 9.0, 32.0 / 9.0] {
+                    let ps = poses(&l, aspect);
+                    let p = ps.pose(view, &Orbit::default());
+                    let (lo, hi) = l.camera_box();
+                    let what = format!("{view:?}, {bikes} bikes, {aspect}");
+                    assert!(
+                        p.eye.cmpge(lo).all() && p.eye.cmple(hi).all(),
+                        "{what}: {}",
+                        p.eye
+                    );
+                    let at = l.wall_places()[place];
+                    let high = |p: Pose, h: f32| {
+                        let y = |d: f32| p.project(aspect, at + Vec3::Y * d).unwrap().y;
+                        (y(h * 0.5) - y(-h * 0.5)) * 0.5
+                    };
+                    let corner = |x: f32, y: f32| {
+                        let c = Vec3::new(x * WALL_OBJECT.x, y * WALL_OBJECT.y, 0.0) * 0.5;
+                        p.project(aspect, at + c).expect("in front")
+                    };
+                    let (a, b) = (corner(1.0, 1.0), corner(-1.0, -1.0));
+                    let n = if ocw_render::menu_beside::fits(aspect) {
+                        2.0
+                    } else {
+                        1.0
+                    };
+                    let panels = n * ROOM_LIST_VH / (100.0 * aspect) * 2.0 - 1.0;
+                    assert!(a.x > panels && b.x < 1.0, "{what}: {a} {b}, {panels}");
+                    assert!(a.y < 0.9 && b.y > -0.9, "{what}: {a} {b}");
+                    let home = ps.pose(View::Home, &Orbit::default());
+                    assert!(high(p, 1.0) > high(home, 1.0), "{what}");
+                    let text = high(home, letters);
+                    let least = match aspect {
+                        a if a < 1.5 => 0.018,
+                        a if a < 1.7 => 0.024,
+                        _ => 0.025,
+                    };
+                    assert!(text >= least, "{what}: letters of {text}");
+                }
             }
         }
     }
@@ -844,6 +862,7 @@ mod tests {
             (View::Home, View::Overview),
             (View::Home, View::Mirror),
             (View::Rooms, View::Overview),
+            (View::Planned, View::Overview),
             (View::Stand, View::Home),
             (View::PhotoWall, View::Home),
         ] {

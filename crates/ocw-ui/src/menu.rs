@@ -448,6 +448,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         rows
     } else if matches!(page, sub::Page::OpenRooms | sub::Page::OpenRoom(_)) {
         crate::open_rooms::rows(world, page)
+    } else if ocw_client::menu::planned::is_page(page) {
+        // Planned rides (stage 7).
+        crate::planned::rows(world, page)
     } else if page.is_history_page() {
         ocw_client::menu::history::rows(page, &crate::history::info(world))
     } else if page.is_binding_page() {
@@ -728,6 +731,7 @@ pub(crate) fn menu_input(world: &mut World) {
     world.resource_mut::<MenuState>().menu.set_ride_mode(mode);
     crate::room::follow_load(world);
     crate::where_to_ride::prepare(world);
+    crate::planned::prepare(world);
     // Touch mode in a short window (spec 3.2.2): lists paged by the room
     // the renderer measured for finger-sized rows.
     let room = world
@@ -788,6 +792,7 @@ pub(crate) fn menu_input(world: &mut World) {
         matches!(page, Some(Page::Sub(sub::Page::OpenRoom(_))))
             && crate::rooms::join_just_came(world)
             || crate::where_to_ride::ride_just_came(world)
+            || crate::planned::join_just_came(world)
     };
     if quiet || (no_join && world.resource::<MenuState>().menu.focus() == 0) {
         pressed.confirm = false;
@@ -820,6 +825,7 @@ pub(crate) fn menu_input(world: &mut World) {
     );
     let mut actions = std::mem::take(&mut world.resource_mut::<MenuState>().queued);
     let mut beside = None;
+    let mut spot = None;
     let results =
         !open && !console_open && crate::client(world).is_some_and(|c| c.results_showing(now));
     if results && (pressed.escape || pressed.confirm || pressed.back) {
@@ -861,6 +867,10 @@ pub(crate) fn menu_input(world: &mut World) {
                 beside = (!quiet).then_some(i);
                 None
             }
+            MenuPointerEvent::Spot(i) => {
+                spot = Some(i);
+                None
+            }
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),
             // A swipe over the calendar: the next / previous month.
@@ -874,6 +884,10 @@ pub(crate) fn menu_input(world: &mut World) {
     // A row of the list beside a card: back to the list, and that row.
     if let Some(i) = beside {
         actions.extend([Action::Back, Action::Click(i)]);
+    }
+    // A day of the calendar beside the page.
+    if let Some(i) = spot {
+        actions.extend(crate::planned::press(world, i));
     }
     let mut lines = Vec::new();
     world.resource_scope(|world, mut state: Mut<MenuState>| {
@@ -1179,8 +1193,10 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         } else {
             Vec::new()
         },
+        spots: Vec::new(),
     };
     crate::open_rooms::dress(world, menu, &mut view);
+    crate::planned::dress(world, menu, &mut view);
     crate::where_to_ride::dress(world, menu, &mut view);
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {

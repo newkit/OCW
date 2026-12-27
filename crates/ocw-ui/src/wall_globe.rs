@@ -53,7 +53,11 @@ pub struct GlobeRim;
 #[derive(Component)]
 struct Pins;
 
-type OnTheWall = Or<(With<WallGlobe>, With<ocw_render::room_board::RoomBoard>)>;
+type OnTheWall = Or<(
+    With<WallGlobe>,
+    With<ocw_render::room_board::RoomBoard>,
+    With<ocw_render::wall_calendar::Calendar>,
+)>;
 
 type Mask = Arc<Mutex<Option<Vec<u8>>>>;
 
@@ -76,7 +80,7 @@ pub(crate) fn build(app: &mut App) {
 }
 
 /// While the big globe is open, a picture over the wall, neither this one nor
-/// the board looks out behind it and the panels.
+/// the board or the calendar looks out behind it and the panels.
 fn behind(
     big: Option<Res<crate::globe::GlobeView>>,
     mut things: Query<&mut Visibility, OnTheWall>,
