@@ -103,6 +103,19 @@ class Recording(unittest.TestCase):
         self.assertNotIn("sample-value", out.read_text())
         self.assertIn("final line", out.read_text())
 
+    def test_blank_imported_line_does_not_mark_a_recording_as_damaged(self):
+        folder = self.session("server")
+        source = self.root / "source"
+        source.write_text("first\n\nthird\n")
+        tail = LogTail(source, folder / "server-0.log", 2048)
+        self.addCleanup(tail.close)
+        tail.poll()
+        self.emit(folder / "server", 1, "end", {"reason": "exit"})
+        report = Report(folder)
+        report.poll()
+        self.assertEqual(report.counts["server"]["logs"], 3)
+        self.assertFalse(report.summary()["incomplete"])
+
     def test_joint_attach_to_live_producers(self):
         def simulate(role, path):
             until = time.monotonic() + 8
@@ -164,12 +177,13 @@ class Recording(unittest.TestCase):
         attack = "</script><script>window.untrusted=true</script>"
         (folder / "desktop/app.log").write_text("1000 " + attack + "\n")
         self.emit(folder / "desktop", 100, "image", {"file": "../escape"})
+        self.emit(folder / "desktop", 200, "end", {"reason": []})
         self.emit(folder / "desktop", 10, "frame", {"dt_ms": 10})
         self.emit(folder / "desktop", 11000, "frame", {"dt_ms": 42})
         report = Report(folder)
         report.poll()
         report.save()
-        self.assertEqual(report.invalid, 1)
+        self.assertEqual(report.invalid, 2)
         self.assertTrue(report.summary()["incomplete"])
         self.assertEqual(report.summary()["metrics"]["desktop.frame_ms"]["p95"], 42)
         html = (folder / "report.html").read_text()

@@ -108,7 +108,8 @@ class Report:
                 self.partial.discard(path)
                 try:
                     if log:
-                        stamp, message = line.decode("utf-8", "replace").rstrip().split(" ", 1)
+                        # A blank source line still has its timestamp separator.
+                        stamp, message = line.decode("utf-8", "replace").rstrip("\r\n").split(" ", 1)
                         self.log((int(stamp) + offset) // 1000, role, message)
                         self.counts[role]["logs"] += 1
                     else:
@@ -154,6 +155,8 @@ class Report:
             self.started.add(role)
             self.info[role] = d
         elif kind == "end":
+            if not isinstance(d.get("reason"), str):
+                raise ValueError("Malformed end event")
             self.ends[role] = d["reason"]
             peak("dropped", d.get("dropped"))
         elif kind == "process":
