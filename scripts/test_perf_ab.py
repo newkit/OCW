@@ -63,6 +63,17 @@ class PerfAb(unittest.TestCase):
         finally:
             perf_ab.STATES, perf_ab.START_S, perf_ab.ROUNDS = before
 
+    def test_the_bikes_cap_is_a_set(self):
+        before = perf_ab.STATES, perf_ab.START_S, perf_ab.ROUNDS
+        try:
+            self.assertEqual(perf_ab.main(["--set", "bikes-cap", "--at"]), 0)
+            args = perf_ab.at_args()
+            self.assertEqual(args[1::2][:4], ["24=riders.bike_level auto --cap 5", "28=riders.bike_level auto --cap 4",
+                                              "32=riders.bike_level auto --cap 3", "36=riders.bike_level group"])
+            self.assertEqual(len(args), 2 * 4 * 8)
+        finally:
+            perf_ab.STATES, perf_ab.START_S, perf_ab.ROUNDS = before
+
 
 if __name__ == "__main__":
     unittest.main()

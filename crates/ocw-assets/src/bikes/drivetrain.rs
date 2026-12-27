@@ -965,7 +965,7 @@ fn front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShape) {
     let t = shape.seat_tube();
     let up = 0.150;
     let (c, _, _, s) = t.frame(up / t.length);
-    let from = c + Vec3::X * (s.a - 0.002) + Vec3::Z * -0.002;
+    let from = c + Vec3::X * (s.a * 0.35) + Vec3::Z * -0.002;
     let to = at(bb + unit(1.66) * (r + 0.0185), 0.0432);
     let big = if kit.electronic { 1.35 } else { 1.0 };
     let box_ = |a: f32, b: f32| oval(a * big, b * big, 3.2);

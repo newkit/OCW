@@ -948,13 +948,17 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
         ];
         // Each cog turned a little on: their teeth stand in no rays.
         let from = i as f32 * 0.37;
+        // Shaded as if turned: the teeth lean outwards, the plate inwards.
+        // Eleven flat faces one behind the other had one grey and ran
+        // together into a disc.
+        let lean = |e: Vec3, by: f32| (Vec3::X + e * by).normalize();
         let base = s.positions.len() as u32;
         for k in 0..t {
             let phi = from + k as f32 * step;
             for (at, r) in outline {
-                s.positions
-                    .push(hub + Vec3::X * front + dir(phi + at * step) * r);
-                s.normals.push(Vec3::X);
+                let e = dir(phi + at * step);
+                s.positions.push(hub + Vec3::X * front + e * r);
+                s.normals.push(lean(e, if at == 0.0 { 0.1 } else { 0.5 }));
             }
         }
         // (One point inside, under the next cog, for every three teeth.)
@@ -962,7 +966,7 @@ fn cassette(s: &mut Shape, carrier: &mut Shape, d: &Design, hub: Vec3, fine: boo
         for k in (0..t).step_by(3) {
             let phi = from + k as f32 * step;
             s.positions.push(hub + Vec3::X * front + dir(phi) * inner);
-            s.normals.push(Vec3::X);
+            s.normals.push(lean(dir(phi), -0.6));
         }
         for k in 0..t {
             let k1 = (k + 1) % t;

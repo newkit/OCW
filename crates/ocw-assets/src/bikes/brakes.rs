@@ -520,7 +520,12 @@ fn cable(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, r: &Rim, rear
             13,
         );
     } else {
-        let bar = f.bar_clamp + side * 0.034 + Vec3::new(0.0, -0.016, -0.012);
+        // (The folding bike: into its handlepost, below the bars.)
+        let bar = if d.folding {
+            f.steerer_top + f.steer_dir * 0.075 + side * 0.006
+        } else {
+            f.bar_clamp + side * 0.034 + Vec3::new(0.0, -0.016, -0.012)
+        };
         housing(
             p.slot("component"),
             &[
