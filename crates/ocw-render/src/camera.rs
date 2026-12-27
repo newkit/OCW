@@ -77,6 +77,7 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>()
             .init_resource::<CameraOrbit>()
+            .init_resource::<FlightOrbit>()
             .init_resource::<SkyLook>()
             .init_resource::<CameraLens>()
             .init_resource::<CameraObstacles>()
@@ -1105,6 +1106,16 @@ pub fn flight_eye(f: &crate::FlightView, solid: &dyn Fn(f64, f64) -> Option<f64>
     (eye, eye + dir * 50.0)
 }
 
+/// The orbit around the unicorn the console's `camera.orbit` asked for
+/// ([`flight_orbit_eye`]); `None`: the normal flight camera. Its own
+/// resource, not the ride's [`CameraOrbit`]: a chase camera the rider had
+/// zoomed or turned while riding used to take over the flight, and as the
+/// orbit's height is its own, looking up and down then changed nothing
+/// (the user's report of 2026-12-26). It ends when the rider looks around
+/// and with the flight.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct FlightOrbit(pub Option<CameraOrbit>);
+
 /// The flight camera orbited by the console's `camera.orbit` (scenes and
 /// videos: the unicorn from the side, its wings beating): around the
 /// unicorn at the orbit's yaw from behind its view, pitch and distance,
@@ -1143,6 +1154,7 @@ type FollowExtras<'w, 's> = (
     OrbitLink<'w>,
     Option<Res<'w, CameraLens>>,
     (Option<Res<'w, crate::drawn::DrawnFrame>>, Local<'s, u64>),
+    Option<Res<'w, FlightOrbit>>,
 );
 
 /// The close-up's resource and the local rider's head and avatar.
@@ -1201,7 +1213,7 @@ pub(crate) fn follow(
     mut focus: ResMut<CameraFocus>,
     mut smoothed_target: Local<Option<Vec3>>,
     mut tilt: Local<TiltState>,
-    (sky_look, mut link, lens, (drawn, mut seen)): FollowExtras,
+    (sky_look, mut link, lens, (drawn, mut seen), flight_orbit): FollowExtras,
     mut close: CloseUpParams,
 ) {
     // The ride frame rebased at a zone seam (spec 4.7.5 E3 part 2): the
@@ -1267,7 +1279,8 @@ pub(crate) fn follow(
             return;
         };
         let solid = |x: f64, z: f64| solid_height(ground.as_deref(), &obstacles, x, z);
-        if let Some((eye, target)) = flight_orbit_eye(f, &orbit, &solid) {
+        let around = flight_orbit.and_then(|o| o.0);
+        if let Some((eye, target)) = around.and_then(|o| flight_orbit_eye(f, &o, &solid)) {
             cam.translation = eye;
             cam.look_at(target, Vec3::Y);
         } else {

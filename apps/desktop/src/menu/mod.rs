@@ -9,8 +9,7 @@
 //! model → `MenuView`, menu functions as console lines) `ocw_ui::menu`.
 //! This module adds the desktop's own pages through [`MenuHooks`]: the
 //! world catalog (Change world, About this world), routes, rides, GPX
-//! import, workouts from the workouts folder, the rider profiles (god
-//! mode's captured pointer is the shared menu's, `ocw_ui::god`).
+//! import, workouts from the workouts folder, the rider profiles.
 //!
 //! [`ClientCore::hold_steering`]: crate::client::ClientCore::hold_steering
 
@@ -67,10 +66,6 @@ impl Plugin for MenuPlugin {
 /// The rows of the desktop's own pages: the World and the Ride / Navi
 /// lists (from the ride catalog).
 fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<settings_pages::Row>> {
-    // The start choice (spec 3.2.4).
-    if page == settings_pages::Page::Start {
-        return Some(crate::start::rows(world));
-    }
     // The OCW folder and its questions (spec 3.2.4a).
     if let Some(rows) = crate::home::rows(world, page) {
         return Some(rows);
@@ -263,7 +258,6 @@ mod tests {
             HostSummary,
             HostLink,
             HostGpx,
-            Start,
             Calendar(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
             CalendarDates(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
             Season,
@@ -310,7 +304,7 @@ mod tests {
                 | HistoryRideFile(_) | HistoryWeeks | HistoryMonths | HistoryBests
                 | HistoryWaiting | StravaWaiting | EventRules | Account | TrustedKeys
                 | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime | HostWeather
-                | HostOptions | HostSummary | HostLink | HostGpx | Start | Devices | Steering
+                | HostOptions | HostSummary | HostLink | HostGpx | Devices | Steering
                 | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
                 | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
                 | CharacterHair | CharacterHairAge | CharacterFacialHair | CharacterMakeup
@@ -354,6 +348,11 @@ mod tests {
             Page::ConfirmDelete,
             Page::ConfirmRegionDelete,
             Page::ConfirmRegionCancel,
+            Page::RoomMore,
+            Page::OpenRooms,
+            Page::Planned,
+            Page::NoTrainer,
+            Page::WaitTrainer,
         ];
         let sub = all_sub_pages().into_iter().map(Page::Sub);
         for page in pages.into_iter().chain(sub) {
@@ -481,6 +480,15 @@ mod tests {
                     "Heart rate 142 bpm on average, 171 bpm at most".to_string(),
                     "Cadence 84 rpm on average".to_string(),
                 ],
+                // The trainer question (3.2.8), with a long name.
+                Page::NoTrainer | Page::WaitTrainer => {
+                    ocw_client::menu::room::no_trainer_text(&ocw_client::menu::room::RoomList {
+                        trainer: ocw_client::menu::room::TrainerNow::Connecting(
+                            "Made-up Smart Trainer 4 with a long name 0001".into(),
+                        ),
+                        ..Default::default()
+                    })
+                }
                 Page::NotStarted => ocw_client::menu::room::failed_text(
                     "Could not load the ride: https://worlds.example.org/grids/liechtenstein-and-the-valley/2026-12-24/root.json: error sending the request (dns error: failed to lookup address information: Temporary failure in name resolution)",
                 ),
@@ -600,6 +608,9 @@ mod tests {
                 // World → Regions beside the globe (spec 4.7.4): the
                 // normal width, docked right.
                 dock_right: matches!(page, Page::Sub(p) if ocw_ui::regions::with_globe(p)),
+                // (The list has its own test in `ocw_render::menu`.)
+                list: None,
+                over_cover: page == Page::WaitTrainer,
                 // The loading strip with its bar (3.2.8).
                 strip: (page == Page::LoadingRide)
                     .then_some(ocw_render::menu::MenuStrip { fraction: Some(0.62) }),
@@ -1500,114 +1511,6 @@ mod tests {
                 .unwrap()
                 .with_temperature(w.temperature_c)
         );
-    }
-
-    /// The start choice (spec 3.2.4 Q3, Q5): the page opens with the last
-    /// choice focused, Enter takes it and it is kept in `ocw.toml`.
-    #[test]
-    fn the_start_choice_preselects_the_last_choice_and_enter_takes_it() {
-        use crate::config::{ConfigFiles, load_start_choice, save_start_choice};
-        use crate::start::{StartMode, StartPlugin};
-        use ocw_client::menu::start::Choice;
-        let dir = std::env::temp_dir().join(format!("ocw-start-choice-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let files = ConfigFiles::in_dir(&dir);
-        let start = |files: &ConfigFiles| {
-            let f = files.clone();
-            let mut app = app_with(move |a| {
-                a.insert_resource(f).add_plugins(StartPlugin {
-                    mode: Some(StartMode::Ask),
-                });
-            });
-            app.update();
-            app
-        };
-        // Last time: locally.
-        save_start_choice(&files, Choice::Local).unwrap();
-        let mut app = start(&files);
-        let v = view(&app);
-        assert_eq!(v.title, "Open Cycling World");
-        // The public server first (spec 11.5; the deploy server, 11.6 Q1).
-        assert_eq!(v.items[0], "Ride on the public server (ocw.newk.it)");
-        assert_eq!(v.items[1], "Connect to a server");
-        assert!(v.items[2].starts_with("Ride locally as"), "{:?}", v.items);
-        assert!(v.items[2].ends_with("last choice"), "{:?}", v.items);
-        assert_eq!(v.focused, 2, "the last choice is preselected");
-        tap(&mut app, KeyCode::Enter);
-        assert!(!app.world().resource::<MenuState>().menu.is_open());
-        let log = app.world().resource::<ConsoleState>().log().join("\n");
-        assert!(log.contains("riding locally as"), "{log}");
-        assert!(log.contains("Training mode"), "{log}");
-        assert_eq!(load_start_choice(&files), Some(Choice::Local));
-        // Last time: a server – Enter opens Connect to a server (Ride →
-        // Join: the address field and the recent servers).
-        save_start_choice(&files, Choice::Server).unwrap();
-        let mut app = start(&files);
-        assert_eq!(view(&app).focused, 1);
-        tap(&mut app, KeyCode::Enter);
-        assert_eq!(view(&app).title, "Join a ride");
-        assert_eq!(load_start_choice(&files), Some(Choice::Server));
-        // Down + Enter: the other one, kept for the next start.
-        let mut app = start(&files);
-        tap(&mut app, KeyCode::ArrowDown);
-        tap(&mut app, KeyCode::Enter);
-        assert!(!app.world().resource::<MenuState>().menu.is_open());
-        assert_eq!(load_start_choice(&files), Some(Choice::Local));
-        // `net.public_server off`: no public row (the last public choice
-        // falls back to Connect to a server). Nothing here is fetched.
-        save_start_choice(&files, Choice::Public).unwrap();
-        let mut app = start(&files);
-        assert_eq!(view(&app).focused, 0);
-        let mut us = ocw_ui::settings::UserSettings::default();
-        us.settings.set_temp("net.public_server", "off").unwrap();
-        app.insert_resource(us);
-        app.world_mut()
-            .resource_mut::<ConsoleState>()
-            .queue("start.ask");
-        app.update();
-        app.update();
-        let v = view(&app);
-        assert!(
-            v.items[0].starts_with("Connect to a server"),
-            "{:?}",
-            v.items
-        );
-        assert!(v.items[0].ends_with("last choice"), "{:?}", v.items);
-        assert_eq!(v.focused, 0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Kiosks, screenshots, captures and scripted runs never stop at the
-    /// question: the app the tests build (a capture run) has no page open.
-    #[test]
-    fn a_deciding_option_skips_the_start_choice() {
-        let mut app = app_with(|a| {
-            a.add_plugins(crate::start::StartPlugin::default());
-        });
-        app.update();
-        assert!(!app.world().resource::<MenuState>().menu.is_open());
-    }
-
-    /// `--vr` (or `vr.enabled`) rides locally at once: no start question
-    /// in the headset (spec 14 Phase 11, 11K; the first WiVRn run on
-    /// leela, 2026-12-16). The same start without `--vr` asks.
-    #[test]
-    fn a_vr_start_rides_locally_without_the_start_choice() {
-        for (vr, asks) in [(true, false), (false, true)] {
-            let mut argv = vec!["ocw-desktop", "--bots", "0", "--virtual"];
-            if vr {
-                argv.push("--vr");
-            }
-            let args = Args::parse_from(argv);
-            let mut app = app_with(move |a| {
-                a.insert_resource(args)
-                    .add_plugins(crate::start::StartPlugin::default());
-            });
-            app.update();
-            let open = app.world().resource::<MenuState>().menu.is_open();
-            assert_eq!(open, asks, "--vr {vr}: the start choice open {open}");
-        }
     }
 
     /// The OCW folder's app (spec 3.2.4a): the desktop's menu with the

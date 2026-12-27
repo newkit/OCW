@@ -233,10 +233,10 @@ impl Plugin for WebSessionPlugin {
         )
         .add_systems(
             Update,
-            // Unicorn mode (spec §14 Phase 13B): the riding keys do
-            // nothing in flight, as on the desktop.
+            // Unicorn mode (spec §14 Phase 13B): in flight only the
+            // rider's own pair of power keys counts, as on the desktop.
             (
-                keys.run_if(ride_input).run_if(ocw_ui::god::not_flying),
+                keys.run_if(ride_input),
                 send_steer,
                 crate::heap::open,
                 update_view,
@@ -493,6 +493,14 @@ fn keys(
     // bottom slower): a phone has no ↑ / ↓.
     if let Some(mut t) = touch_power {
         power_keys = power_keys.or(t.take());
+    }
+    if s.client.god().active() {
+        // The arrows, the pads and the screen are the flight's; the
+        // rider's watts have their own pair of keys (spec 3.2 *The rider's
+        // watts in flight*).
+        let rider = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads.iter().map(|(_, p)| p));
+        s.throttle_in_flight(&mut throttle, rider, dt, now);
+        return;
     }
     s.throttle(&mut throttle, power_keys, dt, now);
     // An event's results panel takes A / South first (spec §2.3), as on

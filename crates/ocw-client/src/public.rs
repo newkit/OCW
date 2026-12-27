@@ -303,7 +303,7 @@ pub fn host_of(url: &str) -> &str {
     }
 }
 
-/// The row of the Join page and the start choice: "Public server
+/// The row of the Join page and of *Open rooms*: "Public server
 /// (ocw.newk.it)".
 pub fn label(url: &str) -> String {
     if host_of(url) == host_of(TESTING_JOIN_INFO) {

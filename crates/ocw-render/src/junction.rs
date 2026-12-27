@@ -15,17 +15,20 @@ pub struct JunctionPlugin;
 
 impl Plugin for JunctionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_overlay).add_systems(
-            Update,
-            (
-                // With the navi's layout: the picker and the full navi
-                // never share a frame on an upright phone.
-                update_overlay.after(crate::navi_map::MapFitSet),
-                update_notice,
-                place_notice,
-                place_fan,
-            ),
-        );
+        crate::junction_clear::plugin(app);
+        app.add_systems(Startup, (spawn_overlay, crate::junction_clear::spawn_strip))
+            .add_systems(
+                Update,
+                (
+                    // With the navi's layout: the picker and the full navi
+                    // never share a frame on an upright phone.
+                    update_overlay.after(crate::navi_map::MapFitSet),
+                    update_notice,
+                    place_notice,
+                    place_fan,
+                    crate::junction_clear::update_strip,
+                ),
+            );
     }
 }
 
@@ -186,6 +189,12 @@ pub struct FanGeometry {
     pub arrow_len: f32,
 }
 
+/// The width left of the fan moved all the way right, in a UI area `w` UI
+/// px wide.
+pub(crate) fn room_beside_fan(w: f32) -> f32 {
+    w - RIGHT_EDGE - WIDTH - SIDE_GAP
+}
+
 /// The fan's box in UI px on a UI area of `window` UI px: bottom centre,
 /// or – where it would cover the elevation profile's box (`left`, UI px;
 /// a phone in portrait) – right of it, as far as the window allows. It
@@ -230,6 +239,27 @@ pub fn fan_geometry_beside(window: Vec2, ui_scale: f32, left: Option<Rect>) -> F
         max: b.max * s,
         pivot: Vec2::new(b.min.x + WIDTH / 2.0, b.min.y + PIVOT_Y) * s,
         arrow_len: ARROW_LEN * s,
+    }
+}
+
+impl FanGeometry {
+    /// The geometry of the fan drawn in the box `min` – `max`.
+    pub fn of_box(b: Rect) -> Self {
+        let s = b.width() / WIDTH;
+        Self {
+            min: b.min,
+            max: b.max,
+            pivot: b.min + Vec2::new(WIDTH / 2.0, PIVOT_Y) * s,
+            arrow_len: ARROW_LEN * s,
+        }
+    }
+
+    /// A point on the arm drawn in the direction `slot` ([`fan_slots`]),
+    /// two thirds out: where a finger meets it.
+    pub fn on_arm(&self, slot: f64) -> Vec2 {
+        let len = if slot.abs() > 120.0 { DOWN_ARM } else { 1.0 };
+        let (sin, cos) = (slot as f32).to_radians().sin_cos();
+        self.pivot + Vec2::new(sin, -cos) * self.arrow_len * len * 0.67
     }
 }
 
@@ -318,6 +348,7 @@ fn spawn_overlay(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.3)),
             Visibility::Hidden,
             Overlay,
+            crate::junction_clear::JunctionPart,
         ))
         .with_children(|o| {
             o.spawn((
@@ -532,9 +563,15 @@ fn place_fan(
     safe: Option<Res<crate::safe_area::SafeArea>>,
     scale: Option<Res<UiScale>>,
     profile: Query<
-        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+        (
+            Entity,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &InheritedVisibility,
+        ),
         (With<crate::hud::ProfilePanel>, Without<Overlay>),
     >,
+    made_way: Res<crate::junction_clear::MadeWay>,
     mut overlay: Query<&mut Node, With<Overlay>>,
 ) {
     let (Ok(window), Ok(mut node)) = (windows.single(), overlay.single_mut()) else {
@@ -544,8 +581,10 @@ fn place_fan(
     let win = crate::safe_area::ui_area(window, safe.as_deref()).1 / k;
     let left = profile
         .iter()
-        .find(|(c, _, v)| v.get() && c.size().x > 0.0)
-        .map(|(c, t, _)| {
+        // (Hidden for the fan itself: its place still counts, else the fan
+        // would jump to and fro.)
+        .find(|(e, c, _, v)| (v.get() || made_way.contains(*e)) && c.size().x > 0.0)
+        .map(|(_, c, t, _)| {
             let inv = c.inverse_scale_factor();
             let centre = t.translation * inv;
             let half = c.size() * inv * 0.5;

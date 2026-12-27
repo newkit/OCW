@@ -8,8 +8,8 @@
 //!   `[settings]` (the settings registry, its groups as `[settings.audio]`,
 //!   …), `[riders]` (the local riders, the one *Ride locally* rides),
 //!   `[devices]` (remembered trainers and sensors), `[servers]` (the
-//!   recent servers of *Connect to a server*), `[start]` (the last start
-//!   choice) and `[strava]` (Strava's switches that are not secret). It is
+//!   recent servers of *Join with a link*), `[start]` (the last ride,
+//!   for *Ride again*) and `[strava]` (Strava's switches that are not secret). It is
 //!   edited in place: a section the app saves replaces only that section,
 //!   comments and order elsewhere stay.
 //! - **`secrets.toml`** next to it, readable only by the user (mode 0600 on
@@ -46,6 +46,8 @@ use std::sync::Mutex;
 
 use bevy::prelude::Resource;
 use toml_edit::{DocumentMut, Item, Table};
+
+use crate::ride::again::LastRide;
 
 pub mod examples;
 
@@ -890,10 +892,14 @@ fn section_table(slot: Slot) -> Result<toml::Table, String> {
     }
 }
 
-/// The last start choice (`[start] choice`, spec 3.2.4 Q3).
-pub fn load_start_choice(files: &ConfigFiles) -> Option<ocw_client::menu::start::Choice> {
-    let t = section_table(files.section("start")).ok()?;
-    ocw_client::menu::start::Choice::parse(t.get("choice")?.as_str()?)
+/// The last ride, for *Ride again* (`[start]`, spec 3.2.8); `None`: none,
+/// or lines that are no ride's (`LastRide::is_valid`).
+pub fn load_last_ride(files: &ConfigFiles) -> Option<LastRide> {
+    let mut t = section_table(files.section("start")).ok()?;
+    // The old start choice (until v12.17).
+    t.remove("choice");
+    let last: LastRide = toml::Value::Table(t).try_into().ok()?;
+    last.is_valid().then_some(last)
 }
 
 /// `[files] migrate` (spec 3.2.4a): `never` when the rider declined the
@@ -905,15 +911,11 @@ pub fn save_files_migrate(files: &ConfigFiles, value: &str) -> Result<(), String
     slot.write(&toml::to_string(&t).expect("a table"))
 }
 
-/// Saves the start choice.
-pub fn save_start_choice(
-    files: &ConfigFiles,
-    choice: ocw_client::menu::start::Choice,
-) -> Result<(), String> {
-    let slot = files.section("start");
-    let mut t = section_table(slot.clone())?;
-    t.insert("choice".into(), toml::Value::String(choice.id().into()));
-    slot.write(&toml::to_string(&t).expect("a table"))
+/// Saves the last ride.
+pub fn save_last_ride(files: &ConfigFiles, last: &LastRide) -> Result<(), String> {
+    files
+        .section("start")
+        .write(&toml::to_string(last).map_err(|e| e.to_string())?)
 }
 
 #[cfg(test)]
@@ -1315,15 +1317,35 @@ mod tests {
     }
 
     #[test]
-    fn the_start_choice_is_kept() {
-        use ocw_client::menu::start::Choice;
+    fn the_last_ride_is_kept() {
         let dir = temp_dir("start");
         let files = ConfigFiles::in_dir(&dir);
-        assert_eq!(load_start_choice(&files), None);
-        save_start_choice(&files, Choice::Server).unwrap();
-        assert_eq!(load_start_choice(&files), Some(Choice::Server));
-        save_start_choice(&files, Choice::Local).unwrap();
-        assert_eq!(load_start_choice(&files), Some(Choice::Local));
+        assert_eq!(load_last_ride(&files), None);
+        // What an older version kept there is no ride.
+        files
+            .section("start")
+            .write("choice = \"local\"\n")
+            .unwrap();
+        assert_eq!(load_last_ride(&files), None);
+        let mut last = LastRide {
+            again: "room.join tuesday 47.141 9.521".into(),
+            place: "Vaduz".into(),
+            with: "tuesday".into(),
+            alone: Some("ride.switch --world \"https://worlds.example.org/grid/v1/root.json#32N\" --free-ride --at 47.141,9.521".into()),
+            workout: None,
+        };
+        save_last_ride(&files, &last).unwrap();
+        assert_eq!(load_last_ride(&files).as_ref(), Some(&last));
+        last = LastRide {
+            again: "ride.switch --route hills".into(),
+            workout: Some("workout start --example sweet-spot".into()),
+            ..Default::default()
+        };
+        save_last_ride(&files, &last).unwrap();
+        assert_eq!(load_last_ride(&files), Some(last));
+        // A line that is no ride's is not run.
+        files.section("start").write("again = \"quit\"\n").unwrap();
+        assert_eq!(load_last_ride(&files), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1404,7 +1426,11 @@ mod tests {
             files: files.clone(),
         };
         store.save("[audio]\nmaster = 40\n").unwrap();
-        save_start_choice(&files, ocw_client::menu::start::Choice::Server).unwrap();
+        let last = LastRide {
+            again: "ride.switch --route hills".into(),
+            ..Default::default()
+        };
+        save_last_ride(&files, &last).unwrap();
         files
             .secret("ant")
             .write("network_key = \"0A1B2C3D4E5F6071\"\n")
@@ -1429,7 +1455,10 @@ mod tests {
         );
         let t: toml::Table = toml::from_str(&text).unwrap();
         assert_eq!(t["settings"]["audio"]["master"].as_integer(), Some(55));
-        assert_eq!(t["start"]["choice"].as_str(), Some("server"));
+        assert_eq!(
+            t["start"]["again"].as_str(),
+            Some("ride.switch --route hills")
+        );
         assert!(toml::from_str::<toml::Table>(block).unwrap().is_empty());
         let secrets = std::fs::read_to_string(&files.secrets).unwrap();
         let s: toml::Table = toml::from_str(&secrets).unwrap();

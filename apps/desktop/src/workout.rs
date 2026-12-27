@@ -84,6 +84,12 @@ pub fn load_file(path: &std::path::Path) -> Result<Workout, String> {
     Workout::parse_file(&path.to_string_lossy(), &text).map_err(|e| e.to_string())
 }
 
+/// The line that starts the workout of `file` again, from any folder.
+fn start_line(file: &str) -> String {
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.into());
+    format!("workout start \"{}\"", path.display())
+}
+
 #[derive(Resource, Default)]
 pub struct Workouts(pub WorkoutSession);
 
@@ -195,22 +201,34 @@ fn register_commands(app: &mut App) {
                 "load" => {
                     let path = sm.get_one::<String>("file").expect("required");
                     let w = load_file(std::path::Path::new(path))?;
-                    world.resource_mut::<Workouts>().0.load(w)
+                    let said = world.resource_mut::<Workouts>().0.load(w)?;
+                    crate::ride::again::workout_loaded(world, start_line(path));
+                    Ok(said)
                 }
                 "start" => {
-                    let w = match (
+                    let (w, line) = match (
                         sm.get_one::<String>("file"),
                         sm.get_one::<String>("example"),
                     ) {
-                        (Some(f), _) => Some(load_file(std::path::Path::new(f))?),
-                        (None, Some(e)) => Some(example(e)?),
-                        (None, None) => None,
+                        (Some(f), _) => {
+                            (Some(load_file(std::path::Path::new(f))?), start_line(f))
+                        }
+                        (None, Some(e)) => {
+                            (Some(example(e)?), format!("workout start --example {e}"))
+                        }
+                        (None, None) => (None, String::new()),
                     };
                     let mut ws = world.resource_mut::<Workouts>();
                     if let Some(w) = w {
                         ws.0.load(w)?;
                     }
-                    ws.0.start()
+                    let said = ws.0.start()?;
+                    if !line.is_empty() {
+                        crate::ride::again::workout_loaded(world, line);
+                    }
+                    // *Ride again* has it too (spec 3.2.8).
+                    crate::ride::again::workout_started(world);
+                    Ok(said)
                 }
                 "list" => {
                     let dir = workouts_dir();

@@ -224,6 +224,7 @@
        device is connected (a click opens it again). */
     #ocw-devices { position: fixed; bottom: calc(28px + var(--safe-bottom)); right: calc(12px + var(--safe-right));
       width: 340px; max-width: calc(100% - 24px - var(--safe-left) - var(--safe-right)); box-sizing: border-box;
+      max-height: calc(100% - 36px - var(--safe-top) - var(--safe-bottom)); overflow: auto;
       padding: 10px 12px; border-radius: 6px; background: rgba(10, 13, 18, 0.32);
       border: 1px solid rgba(216, 222, 233, 0.18); pointer-events: none;
       text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.6);
@@ -343,6 +344,9 @@
     #ocw-status .ocw-wait-links a { margin: 0 0.6em; }
     #ocw-status [hidden] { display: none; }
   </style>
+  <!-- The choice at a junction is never covered (spec 2.2.1): what of the
+       page would lie on its arrows makes way. -->
+  <script src="ocw-junction.js" crossorigin="anonymous"></script>
   <!-- The GPU choice and the WebGPU watchdog (B7, B8a). -->
   <script src="ocw-gpu.js" crossorigin="anonymous"></script>
   <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
@@ -2415,9 +2419,24 @@
         // §3.2): the panel and its button step above it.
         let map;
         try { map = JSON.parse(window.ocw.hudMap ? window.ocw.hudMap() || "{}" : "{}"); } catch (e) { map = {}; }
-        const above = map.shown && map.rect ? `${Math.round(window.innerHeight - map.rect[1] + 8)}px` : "";
-        if (panel.style.bottom !== above) panel.style.bottom = above;
-        if (!(row && row.devices) && show.style.bottom !== above) show.style.bottom = above;
+        // So do they above the arrows of a junction (spec 2.2.1), if they
+        // would touch them.
+        const junction = window.ocwJunction && window.ocwJunction.box;
+        const above = (e) => {
+          const r = e.getBoundingClientRect();
+          const tops = map.shown && map.rect ? [map.rect[1]] : [];
+          if (junction && r.left < junction[2] + 8 && r.right > junction[0] - 8) tops.push(junction[1]);
+          return tops.length ? `${Math.round(window.innerHeight - Math.min(...tops) + 8)}px` : "";
+        };
+        const up = above(panel);
+        if (panel.style.bottom !== up) panel.style.bottom = up;
+        // Where the room above is lower than the panel, it scrolls (and
+        // takes the finger for that).
+        const room = up ? `calc(100% - ${up} - 8px - var(--safe-top))` : "";
+        if (panel.style.maxHeight !== room) panel.style.maxHeight = room;
+        panel.style.pointerEvents = panel.scrollHeight > panel.clientHeight + 1 ? "auto" : "";
+        const showUp = row && row.devices ? show.style.bottom : above(show);
+        if (show.style.bottom !== showUp) show.style.bottom = showUp;
         // (In a low window the button has no room above the map: in the
         // corner under it, or beside it.)
         if (!(row && row.devices) && !show.hidden) {
@@ -2520,6 +2539,7 @@
       };
       addEventListener("resize", () => setTimeout(render, 100));
       setInterval(render, 500);
+      window.addEventListener("ocw-junction", render);
     }
 
     // The sound's hint (spec §14 Phase 10 B5) until the first gesture; the

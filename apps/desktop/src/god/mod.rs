@@ -64,7 +64,7 @@ mod tests {
     }
 
     /// G1 end to end on the local server (spec §14 Phase 13F): enter, the
-    /// view and the pointer, fly, land on the route, standing.
+    /// view, fly, land on the route, standing.
     #[test]
     fn god_toggles_flies_and_lands_on_the_local_server() {
         let mut app = app();
@@ -80,10 +80,6 @@ mod tests {
             phase(&app)
         );
         app.update();
-        assert!(
-            app.world().resource::<FlightPointer>().captured,
-            "pointer captured"
-        );
         let view = app.world().resource::<RideView>();
         assert!(view.flight.is_some());
         assert_eq!(view.unicorns.len(), 1);
@@ -177,7 +173,6 @@ mod tests {
             phase(&app)
         );
         app.update();
-        assert!(!app.world().resource::<FlightPointer>().captured);
         assert!(app.world().resource::<RideView>().flight.is_none());
         let out = run(&mut app, "god status");
         assert!(out.iter().any(|l| l.starts_with("riding")), "{out:?}");

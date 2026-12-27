@@ -46,8 +46,8 @@
 //!
 //! **Unicorn mode (Phase 13 G5):** the desktop's god mode, shared as
 //! `ocw_ui::god` – G (or World → Unicorn mode) flies, + / − by what the
-//! key types, the gamepad, touch on the left half, the inspection (I, P),
-//! the mouse look in the page's Pointer Lock ([`god`]); a shared ride
+//! key types, the gamepad, touch on the left half, the inspection (I, B),
+//! the look with the free mouse pointer, [`god`]; a shared ride
 //! keeps the server's rules (the host flies).
 //!
 //! **Worlds over HTTP (B2):** `?world=liechtenstein&route=vaduz-malbun`
@@ -82,6 +82,7 @@ pub mod gpx;
 pub mod heap;
 #[cfg(test)]
 mod input_effect;
+pub mod junction_box;
 pub mod loading;
 pub mod memory;
 #[cfg(test)]
@@ -949,7 +950,8 @@ pub fn app_with_settings(
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
     .add_plugins(crash_step::CrashStepPlugin)
-    .add_plugins(console_button::ConsoleButtonPlugin);
+    .add_plugins(console_button::ConsoleButtonPlugin)
+    .add_plugins(junction_box::JunctionBoxPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {

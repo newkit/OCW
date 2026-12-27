@@ -168,16 +168,16 @@ impl Drawing {
     }
 }
 
-fn cap(a: [f32; 2], b: [f32; 2], r: f32) -> Ink {
+pub(crate) fn cap(a: [f32; 2], b: [f32; 2], r: f32) -> Ink {
     Ink::S(Shape::Capsule(Vec2::from(a), Vec2::from(b), r))
 }
-fn disc(c: [f32; 2], r: f32) -> Ink {
+pub(crate) fn disc(c: [f32; 2], r: f32) -> Ink {
     Ink::S(Shape::Disc(Vec2::from(c), r))
 }
-fn ring(c: [f32; 2], inner: f32, outer: f32) -> Ink {
+pub(crate) fn ring(c: [f32; 2], inner: f32, outer: f32) -> Ink {
     Ink::S(Shape::Ring(Vec2::from(c), inner, outer))
 }
-fn tri(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> Ink {
+pub(crate) fn tri(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> Ink {
     Ink::T(Tri(Vec2::from(a), Vec2::from(b), Vec2::from(c)))
 }
 /// A filled rectangle as two triangles.
@@ -388,19 +388,24 @@ pub fn drawing(icon: Icon) -> Drawing {
 /// The mask of a drawing: white RGBA8 with the coverage as alpha, row-major
 /// from the top, `(ICON × TEXELS)²` texels.
 pub fn mask(d: &Drawing) -> (UVec2, Vec<u8>) {
-    let n = (ICON * TEXELS).round() as u32;
+    mask_at(d, TEXELS)
+}
+
+/// [`mask`] with `texels` texels per icon px.
+pub(crate) fn mask_at(d: &Drawing, texels: f32) -> (UVec2, Vec<u8>) {
+    let n = (ICON * texels).round() as u32;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
         for x in 0..n {
-            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / TEXELS;
-            let a = (0.5 - d.distance(p) * TEXELS).clamp(0.0, 1.0);
+            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / texels;
+            let a = (0.5 - d.distance(p) * texels).clamp(0.0, 1.0);
             out.extend_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]);
         }
     }
     (UVec2::splat(n), out)
 }
 
-fn image(dim: UVec2, data: Vec<u8>) -> Image {
+pub(crate) fn image(dim: UVec2, data: Vec<u8>) -> Image {
     use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     Image::new(
