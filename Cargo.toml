@@ -263,7 +263,8 @@ bevy_ecs = { path = "vendor/bevy_ecs" }
 bevy_text = { path = "vendor/bevy_text" }
 offset-allocator = { path = "vendor/offset-allocator" }
 # One 3D texture of our own in every view (spec 4.6.7): the light grid for
-# riders, vehicles and everything with Bevy's own material.
+# riders, vehicles and everything with Bevy's own material. Sun filtering
+# on desktop rides also uses the existing scene globals.
 bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [workspace.lints.rust]

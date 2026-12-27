@@ -942,13 +942,65 @@ impl RoadLodMode {
     }
 }
 
+/// Sun shadow comparisons in desktop rides. The map sizes, coverage,
+/// cascade overlap and all geometry are independent of this choice.
+#[derive(
+    Resource, Debug, Default, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize,
+)]
+pub enum ShadowFilter {
+    /// Balanced on High and Medium, the camera's own filter otherwise.
+    #[default]
+    Auto,
+    /// The camera's original nine comparisons per cascade.
+    Gaussian,
+    /// Keep the nearest cascade, use a four-sample tent beyond it.
+    Balanced,
+    /// One hardware-filtered comparison throughout, for measuring the cost.
+    Hardware,
+}
+
+impl ShadowFilter {
+    /// `globals.scene[1].w` in Bevy's `shadows.wesl`. Leave every other
+    /// scene and the headset and browser paths alone.
+    pub(crate) fn shader_value(self, level: QualityLevel, desktop_ride: bool) -> f32 {
+        if !desktop_ride
+            || !matches!(
+                level,
+                QualityLevel::High | QualityLevel::Medium | QualityLevel::Low
+            )
+        {
+            return 0.0;
+        }
+        match self {
+            Self::Gaussian => 0.0,
+            Self::Auto if level == QualityLevel::Low => 0.0,
+            Self::Auto | Self::Balanced => 1.0,
+            Self::Hardware => 2.0,
+        }
+    }
+}
+
 pub struct QualityPlugin;
 
 impl Plugin for QualityPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderQuality>()
             .init_resource::<RoadLodMode>()
+            .init_resource::<ShadowFilter>()
             .add_systems(PostUpdate, apply_quality);
+        #[cfg(not(target_arch = "wasm32"))]
+        app.console_command(ConsoleCommand::new(
+            Permission::User,
+            clap::Command::new("shadow.filter")
+                .about("Sun shadow filtering in a desktop ride. Auto keeps the near cascade sharp and uses a smaller filter farther away on High and Medium. Gaussian restores the original, hardware uses one sample.")
+                .arg(clap::Arg::new("mode").value_parser(clap::value_parser!(ShadowFilter))),
+            |world, m| {
+                if let Some(mode) = m.get_one::<ShadowFilter>("mode") {
+                    *world.resource_mut::<ShadowFilter>() = *mode;
+                }
+                Ok(format!("shadow filter: {:?}", world.resource::<ShadowFilter>()))
+            },
+        ));
         app.console_command(ConsoleCommand::new(
             Permission::User,
             clap::Command::new("road.lod")
@@ -1066,6 +1118,54 @@ fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_desktop_rides_change_the_sun_filter() {
+        use QualityLevel::{High, Low, Medium, Vr};
+        use ShadowFilter::{Auto, Balanced, Gaussian, Hardware};
+        assert_eq!(ShadowFilter::default(), Auto);
+        for filter in [Auto, Balanced, Gaussian, Hardware] {
+            assert_eq!(filter.shader_value(High, false), 0.0);
+            assert_eq!(filter.shader_value(Vr, true), 0.0);
+        }
+        for level in [High, Medium] {
+            assert_eq!(Auto.shader_value(level, true), 1.0);
+            assert_eq!(Balanced.shader_value(level, true), 1.0);
+            assert_eq!(Gaussian.shader_value(level, true), 0.0);
+            assert_eq!(Hardware.shader_value(level, true), 2.0);
+        }
+        assert_eq!(Auto.shader_value(Low, true), 0.0);
+    }
+
+    #[test]
+    fn four_pcf_reads_give_the_interpolated_tent() {
+        // Check the paired linear reads for every combination of lit and
+        // shaded texels along an axis. The 2D filter is their outer product.
+        for mask in 0..16 {
+            let [a, b, c, d] = [1, 2, 4, 8].map(|i| f32::from(mask & i != 0));
+            for step in 0..=64 {
+                let s = step as f32 / 64.0;
+                let left = a + 2.0 * b + c;
+                let right = b + 2.0 * c + d;
+                let wa = 3.0 - 2.0 * s;
+                let wb = 1.0 + 2.0 * s;
+                let first = b + (a - b) * ((1.0 - s) / wa);
+                let second = c + (d - c) * (s / wb);
+                assert!((first * wa + second * wb - (left + s * (right - left))).abs() < 1e-6);
+            }
+        }
+        let shader = include_str!("../../../vendor/bevy_pbr/src/render/shadows.wesl");
+        let tent = shader
+            .split_once("fn sample_sun_tent(")
+            .unwrap()
+            .1
+            .split_once("fn sample_directional_cascade(")
+            .unwrap()
+            .0;
+        assert_eq!(tent.matches("sample_shadow_map_hardware(").count(), 4);
+        assert!(tent.contains("* (1.0 / 16.0)"));
+        assert!(shader.contains("if cascade_index > 0u {"));
+    }
 
     fn same_range(a: Option<&VisibilityRange>, b: Option<&VisibilityRange>) -> bool {
         a == b

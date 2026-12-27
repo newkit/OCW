@@ -56,6 +56,7 @@ use ocw_world::road_surface::RoadSurface;
 
 use crate::RideView;
 use crate::light_grid::{GridLight, LightGridUniform, VECTORS};
+use crate::quality::{RenderQuality, ShadowFilter};
 use crate::terrain_shadow::{ShadowWindow, TerrainShadowMap};
 use crate::tunnel_lamps;
 use crate::world_globals::WorldGlobals;
@@ -692,6 +693,9 @@ pub(crate) fn share(
     light: Res<HemisphereLight>,
     grid: Res<LightGridUniform>,
     switch: Option<Res<GridLight>>,
+    filter: Option<Res<ShadowFilter>>,
+    quality: Option<Res<RenderQuality>>,
+    vr: Option<Res<crate::vr::VrConfig>>,
     tunnels: Option<Res<crate::tunnel::Tunnels>>,
     mut scene: ResMut<SceneGlobals>,
 ) {
@@ -714,14 +718,22 @@ pub(crate) fn share(
         }
         _ => [Vec4::ZERO; tunnel_lamps::VECTORS],
     };
-    scene.set_if_neq(scene_globals(
+    let mut next = scene_globals(
         &world,
         window.as_ref(),
         &grid,
         &lamps,
         &light.road_now(),
         free,
-    ));
+    );
+    if let (Some(filter), Some(quality)) = (filter, quality) {
+        let desktop_ride = !cfg!(target_arch = "wasm32")
+            && vr.is_none()
+            && view.as_deref().and_then(RideView::local).is_some();
+        // The ground's colour occupies xyz. w is the ride's sun filter.
+        next.0[1].w = filter.shader_value(quality.0.level, desktop_ride);
+    }
+    scene.set_if_neq(next);
 }
 
 /// The module of Bevy's ambient light.

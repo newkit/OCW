@@ -3,7 +3,7 @@ import package::render::{
     mesh_view_bindings as view_bindings,
     shadow_sampling::{
         SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
-        sample_shadow_map, sample_shadow_map_pcss,
+        sample_shadow_map, sample_shadow_map_pcss, sample_shadow_map_hardware,
     }
 };
 
@@ -175,6 +175,25 @@ fn world_to_directional_light_local(
     return vec4(light_local, depth, 1.0);
 }
 
+// OCW: a separable [1 2 1] tent, interpolated between texel centres.
+// The four weights on one axis are (1-s, 2-s, 1+s, s). Pair neighbours
+// so four hardware PCF reads cover the product of both axes.
+@if(SHADOW_FILTER_METHOD_GAUSSIAN && !NO_ARRAY_TEXTURES_SUPPORT)
+fn sample_sun_tent(uv: vec2<f32>, depth: f32, layer: i32) -> f32 {
+    let size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let pixel = uv * size - 0.5;
+    let centre = floor(pixel) + 0.5;
+    let s = fract(pixel);
+    let wa = 3.0 - 2.0 * s;
+    let wb = 1.0 + 2.0 * s;
+    let a = (centre - (1.0 - s) / wa) / size;
+    let b = (centre + 1.0 + s / wb) / size;
+    return (wa.x * wa.y * sample_shadow_map_hardware(a, depth, layer)
+          + wb.x * wa.y * sample_shadow_map_hardware(vec2(b.x, a.y), depth, layer)
+          + wa.x * wb.y * sample_shadow_map_hardware(vec2(a.x, b.y), depth, layer)
+          + wb.x * wb.y * sample_shadow_map_hardware(b, depth, layer)) * (1.0 / 16.0);
+}
+
 fn sample_directional_cascade(
     light_id: u32,
     cascade_index: u32,
@@ -210,6 +229,19 @@ fn sample_directional_cascade(
         );
     }
 
+    @if(SHADOW_FILTER_METHOD_GAUSSIAN && !NO_ARRAY_TEXTURES_SUPPORT) {
+        // OCW: only ride views have zero ambient alpha. Other cameras,
+        // point and spot lights and the soft-shadow path stay unchanged.
+        let mode = view_bindings::globals.scene[1].w;
+        if mode > 0.5 && view_bindings::lights.ambient_color.a == 0.0 {
+            if mode > 1.5 {
+                return sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+            }
+            if cascade_index > 0u {
+                return sample_sun_tent(light_local.xy, light_local.z, array_index);
+            }
+        }
+    }
     return sample_shadow_map(
         light_local.xy,
         light_local.z,
