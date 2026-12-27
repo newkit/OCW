@@ -14,19 +14,43 @@ desktop obtains the pinned version and hash from the server's join
 response. Its tile source is the testing file server. Use distinct config
 and data directories for each run and the same warmed world cache.
 
-With the test server running and the desktop's `settings.net.public_server`
-pointing to its join endpoint, set `settings.net.server` to `"testing"` and
-`settings.worlds.streaming` to `"on"`. Run the following in a graphical
-session with `OUT` set to a fresh directory.
+With a local copy of the signed test Earth in `EARTH`, start the server
+in a separate terminal. Use a fresh private directory for `OUT`. The
+local server needs the regional data for the ride under that root.
 
 ```bash
 mkdir -p "$OUT"
+target/release/ocw-server --listen 127.0.0.1:18722 \
+  --webtransport 127.0.0.1:18723 --join-http 127.0.0.1:18724 \
+  --join-upstream none --voice off --voice-public-host 127.0.0.1 \
+  --tls-dir "$OUT/tls" --bots 0 --weather clear --seed 14 \
+  --world "$EARTH/latest#48.798510,8.435950" \
+  --earth-root-url https://ocw-test.newk.it/worlds/earth/root.json
+```
+
+Check that `http://127.0.0.1:18724/join.json` returns the expected
+`earth_version` and `earth_root_sha256`. In the graphical session choose
+the same `OUT` and a shared test cache in `OCW_WORLD_CACHE`.
+
+```bash
+export OCW_CONFIG_DIR="$OUT/config" OCW_DATA_DIR="$OUT/data" OCW_AUDIO=off
+mkdir -p "$OCW_CONFIG_DIR" "$OCW_DATA_DIR"
+cat > "$OCW_CONFIG_DIR/ocw.toml" <<'TOML'
+[settings.net]
+server = "testing"
+public_server = "http://127.0.0.1:18724/join.json"
+
+[settings.worlds]
+streaming = "on"
+TOML
 target/release/ocw-desktop --no-args-file --join public --bots 0 \
   --account-server off --record false --real-weather false --random-start false \
-  --no-audio --no-ant --power 350 --fullscreen --no-vsync \
+  --no-audio --no-ant --ble-sim 'Simulated strap:-58:77' --power 350 \
+  --world-cache "$OCW_WORLD_CACHE" --fullscreen --no-vsync \
   --cmd 'quality high' --cmd 'camera.mode chase' --cmd 'fps on' --cmd 'perf graph on' \
   --cmd 'time 2026-06-20 11:00' --at '8=time 2026-06-20 11:00' --at '9=time pause' \
-  --at '11=camera.mode chase' --perf-log "$OUT/perf" --frame-profile on \
+  --at '11=camera.mode chase' --at '18=light.grid' --at '47=light.grid' \
+  --at '79=light.grid' --perf-log "$OUT/perf" --frame-profile on \
   --log-fps 10 --screenshot "$OUT/end.jpg" --screenshot-delay 94
 ```
 
@@ -81,6 +105,10 @@ timings. Keep video off for the frame-time comparison.
   for shading opaque objects, including the cost of sampling those maps.
   The diagnostic recorder sums the passes it receives. Neither is
   the CPU time spent preparing commands or waiting for presentation.
+- In the performance log, `map route` covers the whole route redraw.
+  `map route lines` measures the preview inside it. Work below 4 ms
+  has no marker. `wait for near tiles` measures the time the first
+  frame or a teleport waits for the required tiles to finish.
 - The window uses each recording's own clock. A later attachment changes
   its origin. Check event drops, the timing of the first frame and the
   length of the window before comparing results.
