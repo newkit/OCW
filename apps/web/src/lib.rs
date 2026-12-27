@@ -46,8 +46,8 @@
 //!
 //! **Unicorn mode (Phase 13 G5):** the desktop's god mode, shared as
 //! `ocw_ui::god` – G (or World → Unicorn mode) flies, + / − by what the
-//! key types, the gamepad, touch on the left half, the inspection (I, P),
-//! the mouse look in the page's Pointer Lock ([`god`]); a shared ride
+//! key types, the gamepad, touch on the left half, the inspection (I, B),
+//! the look with the free mouse pointer, [`god`]; a shared ride
 //! keeps the server's rules (the host flies).
 //!
 //! **Worlds over HTTP (B2):** `?world=liechtenstein&route=vaduz-malbun`

@@ -142,11 +142,8 @@ pub fn back_to_room(world: &mut World) {
     if let Some(mut m) = world.get_resource_mut::<MenuState>() {
         m.queue(Action::Close);
     }
-    // A flight's captured pointer and state end with the ride.
-    crate::god::free_pointer(world);
-    if let Some(mut g) = world.get_resource_mut::<crate::god::GodStatus>() {
-        *g = Default::default();
-    }
+    // A flight's state ends with the ride.
+    crate::god::set_status(world, Default::default());
 }
 
 /// Says `text` in the room for a while.
@@ -432,22 +429,23 @@ mod tests {
         assert_eq!(left, 0);
     }
 
-    /// Back in the room nothing of a flight is left: no unicorn mode, the
-    /// mouse pointer free.
+    /// Back in the room nothing of a flight is left: no unicorn mode, no
+    /// orbit around the unicorn.
     #[test]
     fn a_flight_ends_with_its_ride() {
-        use crate::god::{FlightPointer, GodStatus};
+        use crate::god::GodStatus;
+        use ocw_render::camera::FlightOrbit;
         let mut app = App::new();
         app.insert_resource(GodStatus {
             active: true,
             flying: true,
             asking: false,
         })
-        .insert_resource(FlightPointer { captured: true });
+        .insert_resource(FlightOrbit(Some(Default::default())));
         back_to_room(app.world_mut());
         let w = app.world();
         assert_eq!(*w.resource::<GodStatus>(), GodStatus::default());
-        assert!(!w.resource::<FlightPointer>().captured);
+        assert_eq!(*w.resource::<FlightOrbit>(), FlightOrbit(None));
     }
 
     /// A ride that fails within a frame of its strip (a join refused on the
