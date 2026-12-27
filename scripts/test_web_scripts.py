@@ -403,6 +403,22 @@ class NoSound(unittest.TestCase):
 
         self.assertEqual(asyncio.run(go()), ([wb.MUTE_JS], [wb.MUTE_JS]))
 
+    def test_a_picture_of_the_loading_page_asks_without_an_error(self):
+        # test-web-light and test-web-first-screen take pictures while the
+        # wasm loads: window.ocw is there, its functions throw.
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.skipTest("no node")
+
+        def ask(ocw):
+            js = "globalThis.window = {ocw: %s}; console.log(JSON.stringify(eval(%s)))" % (
+                ocw, json.dumps(wb.PICTURE_LIGHT_JS))
+            return json.loads(subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(ask("undefined"), "")
+        self.assertEqual(ask("{}"), "")
+        self.assertEqual(ask("{pictureLight() { let wasm; return wasm.__wbindgen_free(); }}"), "")
+        self.assertEqual(ask("{pictureLight: () => 'x'}"), "x")
+
     def test_pictures_wait_for_the_rides_light(self):
         import contextlib
         import io

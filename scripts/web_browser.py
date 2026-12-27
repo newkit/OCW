@@ -262,7 +262,10 @@ MUTE_JS = r"""
 """
 
 
-PICTURE_LIGHT_JS = "window.ocw && window.ocw.pictureLight ? window.ocw.pictureLight() : ''"
+# (While the page still loads, `window.ocw` has its functions but no wasm behind
+# them: the call throws, and a picture of the loading page has no light to wait for.)
+PICTURE_LIGHT_JS = ("(() => { try { return window.ocw && window.ocw.pictureLight ? window.ocw.pictureLight() : ''; }"
+                    " catch (e) { return ''; } })()")
 # A picture waits at most this long for its light (s, OCW_LIGHT_WAIT).
 LIGHT_WAIT_S = 30.0
 
