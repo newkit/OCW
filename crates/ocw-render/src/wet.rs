@@ -354,7 +354,7 @@ mod tests {
 
     /// No film, no change; between dry and wet it goes over evenly.
     #[test]
-    fn a_dry_surface_keeps_bevys_ambient_light() {
+    fn a_dry_surface_keeps_its_ambient_light() {
         for v in ANGLES {
             let bevy = dry_ambient(0.2, F0, 0.85, v, 1.9);
             assert_eq!(film_ambient(0.2, F0, 0.85, v, 1.9, 0.3, 0.0), bevy);
@@ -373,6 +373,8 @@ mod tests {
         let wet = include_str!("wet.wesl");
         assert!(wet.contains("if film <= 0.0 || mode == 1u {\n        return c;"));
         assert!(wet.contains("dot(F0, vec3<f32>(50.0 * 0.33))"));
+        // What it takes away is the ambient light that was added.
+        assert!(wet.contains("let diffuse = pbr_ambient::matt(diffuse_color, NdotV);"));
         assert!(wet.contains(&format!("const HORIZON: f32 = {HORIZON};")));
         let road = include_str!("road.wesl");
         // The road's edge darkens as its road does, the crossing paint less.
