@@ -2102,7 +2102,10 @@ impl Menu {
                     self.refresh_server_list(p, rows(p));
                     return;
                 }
-                if matches!(p, sub::Page::OpenRoom(_) | sub::Page::PlannedRide(_)) {
+                if matches!(
+                    p,
+                    sub::Page::OpenRoom(_) | sub::Page::PlannedRide(_) | sub::Page::PlannedDays
+                ) {
                     self.last_card = Some(p);
                 }
                 let ride = super::rooms::focus_row;

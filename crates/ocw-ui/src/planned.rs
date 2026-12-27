@@ -11,7 +11,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bevy::math::Vec3;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::menu::model::{Action, Menu, Page};
@@ -24,7 +23,7 @@ use ocw_client::menu::room::RoomRow;
 use ocw_client::room_wait::{Reply, poll_url};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::menu::{CompanionRow, ListRow, MenuCompanion, MenuSpot, MenuView};
-use ocw_render::wall_calendar::{PLACE, Sheet, arrow_rects, day_rect};
+use ocw_render::wall_calendar::{Sheet, arrow_rects, day_rect, on_face};
 use ocw_render::workshop::WorkshopView;
 
 use crate::menu::MenuState;
@@ -743,35 +742,40 @@ fn spots(world: &World) -> Vec<MenuSpot> {
         fov: v.fov_y,
     };
     let layout = ocw_assets::workshop::layout(v.bikes.len());
-    let Some(f) = face_rect(&pose, scene.aspect, &layout) else {
-        return Vec::new();
-    };
     let day = world.resource::<Rides>().day;
     places(&wall.calendar.sheet)
         .into_iter()
-        .map(|(spot, [l, t, r, b])| MenuSpot {
-            rect: [
-                f[0] + (f[2] - f[0]) * l,
-                f[1] + (f[3] - f[1]) * t,
-                f[0] + (f[2] - f[0]) * r,
-                f[1] + (f[3] - f[1]) * b,
-            ],
-            ring: matches!(spot, Spot::Day(d) if Some(d) == day),
+        .filter_map(|(spot, at)| {
+            Some(MenuSpot {
+                rect: in_window(&pose, scene.aspect, &layout, at)?,
+                ring: matches!(spot, Spot::Day(d) if Some(d) == day),
+            })
         })
         .collect()
 }
 
-/// Where the calendar's face is in the window (shares of it).
-fn face_rect(pose: &Pose, aspect: f32, layout: &ocw_assets::workshop::Layout) -> Option<[f32; 4]> {
-    let at = layout.wall_places()[PLACE];
-    let f = ocw_assets::workshop::room_board::face_size() * 0.5;
-    // Seen from the room +X is on the left.
-    let corner = |x: f32, y: f32| {
-        let n = pose.project(aspect, at + Vec3::new(x * f.x, y * f.y, 0.0))?;
-        Some(((n.x + 1.0) * 0.5, (1.0 - n.y) * 0.5))
-    };
-    let (a, b) = (corner(1.0, 1.0)?, corner(-1.0, -1.0)?);
-    Some([a.0, a.1, b.0, b.1])
+/// A part of the calendar's face (its shares) in the window (shares of it).
+fn in_window(
+    pose: &Pose,
+    aspect: f32,
+    layout: &ocw_assets::workshop::Layout,
+    [l, t, r, b]: [f32; 4],
+) -> Option<[f32; 4]> {
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (x, y) in [(l, t), (r, t), (r, b), (l, b)] {
+        let n = pose.project(aspect, on_face(layout, x, y))?;
+        let (x, y) = ((n.x + 1.0) * 0.5, (1.0 - n.y) * 0.5);
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    Some(out)
+}
+
+/// Whether the page hides its calendar: in a narrow window the list lies
+/// over the half of it, and *Choose a day* leads to the days.
+pub(crate) fn hides_calendar(scene: Option<&WorkshopState>) -> bool {
+    scene
+        .and_then(|s| s.scene.as_ref())
+        .is_some_and(|w| w.view() == View::Planned && w.aspect < SPOTS_MIN_ASPECT)
 }
 
 /// A place was pressed: a day's page, or the calendar turns.

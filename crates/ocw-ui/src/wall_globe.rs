@@ -80,12 +80,15 @@ pub(crate) fn build(app: &mut App) {
 }
 
 /// While the big globe is open, a picture over the wall, neither this one nor
-/// the board or the calendar looks out behind it and the panels.
+/// the board or the calendar looks out behind it and the panels; nor in a
+/// narrow window beside *Planned rides*.
 fn behind(
     big: Option<Res<crate::globe::GlobeView>>,
+    state: Option<Res<crate::workshop::WorkshopState>>,
     mut things: Query<&mut Visibility, OnTheWall>,
 ) {
-    let want = if big.is_some_and(|g| g.shown) {
+    let narrow = crate::planned::hides_calendar(state.as_deref());
+    let want = if narrow || big.is_some_and(|g| g.shown) {
         Visibility::Hidden
     } else {
         Visibility::Inherited

@@ -112,7 +112,7 @@ pub struct Planned {
     gone: Vec<Ride>,
     said: HashMap<u32, RoomSaid>,
     /// What *Add to my calendar* did last: for which ride, and its words.
-    filed: Option<(u32, Vec<String>)>,
+    filed: Option<(u32, Result<String, String>)>,
     /// The time now, to the minute.
     pub now: UnixMs,
     pub zone: LocalZone,
@@ -514,7 +514,11 @@ impl Planned {
             Known::Here if self.rides.is_empty() => "No rides planned yet.".into(),
             Known::Here => {
                 let t = self.seen.unwrap_or(self.now);
-                format!("In {}, updated {}", self.your_time(t), self.zone.clock(t))
+                format!(
+                    "Your time ({}), updated {}",
+                    self.zone.label(t),
+                    self.zone.clock(t)
+                )
             }
         }
     }
@@ -539,6 +543,10 @@ impl Planned {
                 _ => self.status(),
             };
         };
+        // (In the place of the words below, the card's height stays.)
+        if matches!(&self.filed, Some((k, Ok(_))) if *k == key) {
+            return "Saved. Open it with your calendar.".into();
+        }
         if self.can_join(key) {
             return String::new();
         }
@@ -606,9 +614,14 @@ impl Planned {
         if !r.kind.is_empty() {
             out.push(fact("Kind", &r.kind));
         }
-        if let Some((_, words)) = self.filed.as_ref().filter(|(k, _)| *k == key) {
-            out.push(String::new());
-            out.extend(words.iter().cloned());
+        match self.filed.as_ref().filter(|(k, _)| *k == key) {
+            Some((_, Ok(path))) => {
+                let path: Vec<char> = path.chars().collect();
+                let lines = path.chunks(CARD_CHARS);
+                out.extend(lines.map(|c| c.iter().collect::<String>()));
+            }
+            Some((_, Err(e))) => out.push(format!("Not saved: {}", cut(e, 90))),
+            None => {}
         }
         out
     }
@@ -656,19 +669,7 @@ impl Planned {
 
     /// The calendar file was saved (as the rider sees the path) or not.
     pub fn filed(&mut self, key: u32, went: Result<String, String>) {
-        let words = match went {
-            Ok(path) => {
-                let mut out = vec!["Saved. Open it with your calendar:".to_owned()];
-                let path: Vec<char> = path.chars().collect();
-                out.extend(
-                    path.chunks(CARD_CHARS)
-                        .map(|c| c.iter().collect::<String>()),
-                );
-                out
-            }
-            Err(e) => vec![format!("Not saved: {}", cut(&e, 90))],
-        };
-        self.filed = Some((key, words));
+        self.filed = Some((key, went));
     }
 
     /// Its card was closed: the next one does not say where a file went.

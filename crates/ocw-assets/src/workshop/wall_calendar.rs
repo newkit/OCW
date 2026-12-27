@@ -178,6 +178,13 @@ pub fn day_rect(s: &Sheet, i: usize) -> Option<[f32; 4]> {
     })
 }
 
+/// A point of the face (shares of its width and height) in the room.
+pub fn on_face(l: &Layout, x: f32, y: f32) -> glam::Vec3 {
+    let f = face_size();
+    let (x, y) = ((x - 0.5) * f.x, (0.5 - y) * f.y);
+    on_wall(l.wall_places()[PLACE], x, y, FACE_DEPTH)
+}
+
 /// Where the arrows to the month before and after are on the face.
 pub fn arrow_rects() -> [[f32; 4]; 2] {
     let h = HEAD / height();
@@ -268,16 +275,15 @@ fn large(c: &mut Pen, s: &Sheet) {
             (_, _, 6) => RED,
             _ => INK,
         };
-        // The number, and beside it the first ride's time.
-        let base = (t + b) * 0.5 + 0.018;
+        // The number, and under it the first ride's time.
+        let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
         if marked {
-            c.at(&d.number.to_string(), l + 0.011, base, 0.05, 0.05, ink);
-            let text = day_text(d);
-            let room = r - l - 0.071;
-            let w = c.width(&text, 0.042).min(room);
-            c.at(&text, r - 0.011 - w, base, 0.042, room, 0xFFE9A8);
+            let k = ((b - t) / 0.094).min(1.0);
+            c.centred(&d.number.to_string(), x, y - 0.001 * k, 0.042 * k, 0.1, ink);
+            let room = r - l - 0.024;
+            c.centred(&day_text(d), x, y + 0.034 * k, 0.037 * k, room, 0xFFE9A8);
         } else {
-            c.centred(&d.number.to_string(), (l + r) * 0.5, base, 0.05, 0.1, ink);
+            c.centred(&d.number.to_string(), x, y + 0.018, 0.05, 0.1, ink);
         }
         if d.today {
             outline(c, inner, RED, 0.007);

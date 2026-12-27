@@ -94,7 +94,7 @@ fn the_rides_on_every_place() {
             "the days with rides"
         ]
     );
-    assert_eq!(p.status(), "In your time (CET), updated 10:00");
+    assert_eq!(p.status(), "Your time (CET), updated 10:00");
     assert_eq!(
         p.card(key(7)),
         [
@@ -427,9 +427,10 @@ fn the_calendar_file() {
         card.concat().contains("Calendar/ocw-ride-7.ics"),
         "{card:?}"
     );
-    assert!(card.iter().any(|l| l.starts_with("Saved.")));
+    assert!(p.card_status(key(7)).starts_with("Saved."));
     p.filed(key(7), Err("no space left".into()));
     assert!(p.card(key(7)).last().unwrap().contains("no space left"));
+    assert!(p.card_status(key(7)).starts_with("You can join"));
     p.forget_filed();
     assert_eq!(p.card(key(7)).len(), 5);
 }
@@ -476,6 +477,24 @@ fn the_focus_stays_on_its_ride() {
     assert_eq!(m.page(), Some(MenuPage::Sub(Page::PlannedRide(key(1)))));
     m.apply_with(Action::Back, |q| p.rows(q));
     assert_eq!(focused(&m), is(1));
+    // From the days, a day and one of its rides back to *Choose a day*, not
+    // to the ride opened before.
+    let days = Some(Activate::Open(Page::PlannedDays));
+    while focused(&m) != days {
+        m.apply_with(Action::Down, |q| p.rows(q));
+    }
+    for _ in 0..3 {
+        m.apply_with(Action::Confirm, |q| p.rows(q));
+    }
+    assert!(matches!(
+        m.page(),
+        Some(MenuPage::Sub(Page::PlannedRide(_)))
+    ));
+    for _ in 0..3 {
+        m.apply_with(Action::Back, |q| p.rows(q));
+    }
+    assert_eq!(m.page(), Some(MenuPage::Sub(Page::PlannedRides)));
+    assert_eq!(focused(&m), days);
     // A day of the calendar opens over the list, on its first ride.
     let day = i32::try_from(p.day_of(key(3)).unwrap()).unwrap();
     m.apply_with(Action::OpenSub(Page::PlannedDay(day)), |q| p.rows(q));

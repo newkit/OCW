@@ -22,6 +22,7 @@ use ocw_ui::menu::MenuState;
 use ocw_ui::menu_walk::{Driver, Via};
 use ocw_ui::planned::PlannedSource;
 use ocw_ui::rooms::TextInbox;
+use ocw_ui::workshop::WorkshopState;
 use ocw_ui::workshop::camera::View;
 use serde_json::{Value, json};
 
@@ -140,7 +141,7 @@ fn the_page_a_card_and_a_day_on_every_device() {
         let v = view(&app);
         assert_eq!(v.title, "Planned rides");
         assert_eq!(v.items[..2], ["Evening spin", "Tuesday ride"], "{via:?}");
-        assert_eq!(v.status, "In your time (CET), updated 10:00");
+        assert_eq!(v.status, "Your time (CET), updated 10:00");
         assert_eq!(camera(&app), Some(View::Planned));
         assert_eq!(v.companion.as_ref().unwrap().title, "Evening spin");
         assert!(hand.pick(&mut app, "Tuesday ride"), "{via:?}");
@@ -234,6 +235,31 @@ fn the_calendar_on_the_wall() {
     assert_eq!(rings, [true, false, false, false]);
     let inside = |r: [f32; 4]| r[0] > 0.5 && r[2] < 1.0 && r[1] > 0.0 && r[3] < 1.0;
     assert!(v.spots.iter().all(|s| inside(s.rect)), "{:?}", v.spots);
+    // The ring lies on its day of the drawn sheet, in the paper's plane.
+    let (day, sheet) = (v.spots[0].rect, wall(&app).sheet);
+    let i = sheet.days.iter().position(|d| d.number == 28).unwrap();
+    let r = ocw_render::wall_calendar::day_rect(&sheet, i).unwrap();
+    let w = app.world().resource::<WorkshopView>();
+    let pose = ocw_ui::workshop::camera::Pose {
+        eye: w.eye,
+        target: w.target,
+        fov: w.fov_y,
+    };
+    let at = ocw_assets::workshop::layout(w.bikes.len()).wall_places()[2];
+    let size = ocw_assets::workshop::room_board::face_size();
+    let (x, y) = ((r[0] + r[2]) * 0.5 - 0.5, 0.5 - (r[1] + r[3]) * 0.5);
+    let middle = at + Vec3::new(-x * size.x, y * size.y, -0.02);
+    let aspect = app
+        .world()
+        .resource::<WorkshopState>()
+        .scene
+        .as_ref()
+        .unwrap()
+        .aspect;
+    let n = pose.project(aspect, middle).unwrap();
+    let (x, y) = ((n.x + 1.0) * 0.5, (1.0 - n.y) * 0.5);
+    assert!((x - (day[0] + day[2]) * 0.5).abs() < 2e-3, "{x} {day:?}");
+    assert!((y - (day[1] + day[3]) * 0.5).abs() < 2e-3, "{y} {day:?}");
     point(&mut app, MenuPointerEvent::Spot(3));
     let s = wall(&app).sheet;
     assert_eq!(
@@ -266,8 +292,8 @@ fn the_times_are_the_computers() {
     let dir = temp("planned-zones");
     let (mut app, _cal) = app(&dir, vec![ride(7, "Late ride", NOW + 13 * HOUR)]);
     assert_eq!(second(&app, "Planned rides"), "next: today 23:00");
-    let zone = |id: &str| Some(LocalZone::Named(Zone::get(id).unwrap()));
-    app.world_mut().resource_mut::<PlannedSource>().zone = zone("Asia/Tokyo");
+    let tokyo = LocalZone::Named(Zone::get("Asia/Tokyo").unwrap());
+    app.world_mut().resource_mut::<PlannedSource>().zone = Some(tokyo);
     app.world_mut().resource_mut::<Clock>().0 += 60_000;
     frames(&mut app, 4);
     assert_eq!(second(&app, "Planned rides"), "next: Tue 07:00");
@@ -409,14 +435,11 @@ fn the_last_list_is_kept_for_a_start_offline() {
     let dir = temp("planned-kept");
     let (mut app, _cal) = app(&dir, three());
     // It is written on a thread.
-    let kept = |app: &App| {
-        let s = app.world().resource::<PlannedSource>().clone();
-        (s.kept)(app.world())
-    };
     until(&mut app, "the kept list", |w| {
         (w.resource::<PlannedSource>().kept)(w).is_some()
     });
-    assert!(kept(&app).unwrap().contains("Tuesday ride"));
+    let kept = (app.world().resource::<PlannedSource>().kept)(app.world());
+    assert!(kept.unwrap().contains("Tuesday ride"));
     drop(app);
     let mut app = app_with(&dir, &["--start-room"]);
     let mut source = app.world().resource::<PlannedSource>().clone();
@@ -497,7 +520,7 @@ fn many_rides_fit_every_window() {
     }
     run(&mut app, &[&format!("planned.file {}", key_of("3"))]);
     frames(&mut app, 4);
-    assert!(view(&app).text.concat().contains("Saved."));
+    assert!(view(&app).status.starts_with("Saved."));
     fits(&app);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -514,6 +514,7 @@ const ROOM_LINES: &[&str] = &[
     "place.card \"Vaduz\" 47.14 9.52",
     "place.with host",
     "place.route none",
+    "planned.file 7",
     // The riders and the workshop.
     "hearts.grant 500",
     "bikes.buy none",
@@ -555,6 +556,7 @@ const ROOM_SKIP: &[(&str, &str)] = &[
     ("files.home", "a folder dialog"),
     ("host", "opens a port on the network (LEAVING has it)"),
     ("place.go", "loads a streamed world"),
+    ("planned.ask", "fetches the public server's rides"),
     ("room.ask", "fetches the public server's rooms"),
     ("room.join", "fetches the public server's rooms"),
     (

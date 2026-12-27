@@ -9,7 +9,7 @@ use ocw_assets::workshop::room_board::BoardModel;
 
 pub use ocw_assets::workshop::wall_calendar::{
     Day, NEXT_RIDES, NextRide, PIXELS, PLACE, Sheet, arrow_rects, day_rect, model, next_text_m,
-    render,
+    on_face, render,
 };
 
 use crate::wall_picture::WallPicture;

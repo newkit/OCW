@@ -6,8 +6,8 @@ one time (`normal`) and then with an error, `odd` says of each of its rooms
 that it has ended, by a title nobody can read.
 
 Its planned rides (stage 7) are at STATE/id/rides.json: `planned` has some,
-the first one's room open, the times counted from now; `empty` has none, the
-other states are servers without a calendar. Their calendar files are at
+the first one's room open, the times counted from now; `empty` has none, `planned-once` answers the
+first question only, the other states are servers without a calendar. Their calendar files are at
 STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens.
 
   fake-rooms.py PORT
@@ -47,7 +47,7 @@ PLANNED = [(0, None, "Lunch loop", "Liechtenstein", "Vaduz - Malbun", 13.3, 1148
 def planned(state):
     if state == "empty":
         return []
-    if state != "planned":
+    if state not in ("planned", "planned-once"):
         return None
     out = []
     for i, (days, hour, title, world, route, km, climb, kind) in enumerate(PLANNED):
@@ -68,7 +68,7 @@ def calendar_file(ride):
 
 
 def rooms(state):
-    if state == "planned":
+    if state in ("planned", "planned-once"):
         first = room(0, PLANNED[0][2], 3)
         first["id"] = "ride-41"
         return [first, room(1, NAMES[1], 1)]
@@ -104,10 +104,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         state = self.path.strip("/").split("/")[0]
         if state == "slow":
             time.sleep(60)
-        if state == "once" and state in asked:
-            return self.send_error(503)
-        asked.add(state)
         where = self.path.split("?")[0]
+        key = where if state == "planned-once" else state
+        if state.endswith("once") and key in asked:
+            return self.send_error(503)
+        asked.add(key)
         rides = planned(state)
         ride = next((r for r in rides or [] if f"ride-{r['id']}" in self.path or f"/{r['id']}.ics" in where), None)
         if "/id/" in where:

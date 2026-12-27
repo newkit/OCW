@@ -85,6 +85,7 @@ fi
 cat >"$W/app.sh" <<'E'
 #!/usr/bin/env bash
 # (Its OCW folder in the run's own home.)
+[ -z "${OWN_FOLDER:-}" ] || unset OCW_DATA_DIR
 HOME=$APP_HOME "$REAL_APP" "$@" & p=$!
 trap 'kill $p 2>/dev/null' TERM INT
 t0=$(date +%s.%N)
@@ -308,6 +309,7 @@ for scene in "${SCENES[@]}"; do
         --at "30=menu up" --at "31=menu select"
       local_only "$OUT/where-ride.log" ;;
     planned)
+      export OWN_FOLDER=1 # ~/OCW, as a rider's: a card names the file there
       if [ -z "${OCW_SHOTS_SIZES:-}" ]; then
       a=(); t=9
       at() { a+=(--at "$t=$1"); t=$(awk -v t="$t" -v w="${2:-0.4}" 'BEGIN{print t+w}'); }
@@ -324,19 +326,21 @@ for scene in "${SCENES[@]}"; do
       at "menu up"; at "menu up" 0.6; pic page-choose; at "menu select" 1; pic days
       at "menu down"; at "menu select" 1.5; pic day
       at "menu down" 0.8; pic day-second
-      at "menu back"; at "menu back"; for _ in 1 2 3 4; do at "menu down"; done; at "menu select" 1.5; pic card-next-month
+      at "menu back"; at "menu back"; for _ in 1 2 3 4; do at "menu down"; done; at "menu select" 1.5; pic page-next
       at "menu back"; at "menu back" 1.5
       list empty; pic wall-none; at "menu select" 2.5; pic page-none
       list normal; pic page-old-server
-      list offline; pic page-offline; list off; pic page-off
-      list planned; pic page-again
+      list planned-once; at "planned.ask" 2; pic page-offline
+      at "menu down" 1.5; pic page-offline-ride
+      list offline; pic page-offline-new; list off; pic page-off
       room planned "$(awk -v t="$t" 'BEGIN{print int(t+2)}')" bea "${a[@]}"
       fi
       for size in ${OCW_SHOTS_SIZES:-1440x1080 2520x1080 900x1080}; do
         LIST=$ROOMS/planned/join.json OCW_SIZE=$size room "planned-$size" 24 cy --at "9.4=menu down" --at "9.8=menu down" \
           --at "10.2=menu down" --at "$(shot 11 "wall-$size")" --at "11.4=menu select" --at "$(shot 15 "page-$size")" \
           --at "15.5=menu down" --at "16=menu select" --at "$(shot 18.5 "card-$size")" --at "19=menu back" --at "$(shot 21 "page-second-$size")"
-      done ;;
+      done
+      unset OWN_FOLDER ;;
     planned-video)
       LIST=$ROOMS/planned/join.json folders dee
       run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/planned.mp4" 26 -- \
