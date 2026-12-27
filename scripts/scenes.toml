@@ -765,7 +765,7 @@ shot = 6
 
 [[scene]]
 name = "freeride-junction-keys"
-description = "Free ride junction in Vaduz before the lock point (spec 3.2.5): the key hint above the fan (Del/Q < exit > PgDn/E) and the HUD's key line (left/right: steer, Del/Q PgDn/E: exit)"
+description = "Free ride junction in Vaduz before the lock point (spec 3.2.5): the key hint above the fan (Del/Q < exit > PgDn/E); the HUD has the ride's first short key line, without the exit keys (spec 3.2 *Calm first screen*)"
 world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "60"]
 at = ["2.5=ride.turn +"]

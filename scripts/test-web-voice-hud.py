@@ -193,6 +193,11 @@ def run_view(tw, web_ui_test, a, base, httpd, label, size, phone, insets, summar
         check("hidden without voice", got.get("voice_shape") == "hidden" and not got.get("voice_panel"),
               {k: got.get(k) for k in ("voice_shape", "voice_panel")})
         ui.shot("no-voice")
+        # The page's Devices panel starts folded: open for the first state.
+        if not phone:
+            cdp.eval("document.getElementById('ocw-devices-show').click()")
+            ui.pump(0.7)
+            check("the page's Devices panel opens", devices_box() is not None, devices_box())
         for state, shape, rows in STATES:
             ui.console(f"dev.voice_hud {state}")
             got = wait_hud(lambda x: x.get("voice_shape") == shape and x.get("voice_panel")

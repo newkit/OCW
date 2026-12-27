@@ -401,11 +401,18 @@ class UiTest:
         """The Devices panel (spec 3.2 Q2, 2026-11-19: "b and make it a
         transparent overlay"): a semi-transparent overlay above the map
         (window.ocw.hudMap()), × collapses it to the button, the button
-        opens it again. Screenshots -devices-expanded, -devices-collapsed.
+        opens it again; it starts folded (spec 3.2 *Calm first screen*).
+        Screenshots -devices-expanded, -devices-collapsed.
         The collapse once a device connects: test-web-ble.py."""
         self.pump(0.7)
+        st, js = self.devices_panel_state(), self.devices_js()
+        self.check("devices: folded into the button at the start",
+                   not st.get("visible") and st.get("show_button") and js.get("collapsed"), (st, js))
+        self.click("#ocw-devices-show")
+        # (The page places the box every half second.)
+        self.pump(0.7)
         st, js, m = self.devices_panel_state(), self.devices_js(), self.hud_map()
-        self.check("devices: expanded at the start (no device yet)",
+        self.check("devices: the button opens the box",
                    st.get("visible") and not st.get("show_button") and js.get("expanded"), (st, js))
         alpha = 1.0
         bg = js.get("background", "")
