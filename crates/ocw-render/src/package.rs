@@ -419,7 +419,8 @@ pub struct MeshArrays {
     /// along in metres; empty otherwise).
     pub uvs: Vec<[f32; 2]>,
     /// Second texture coordinates (roads: material layer, 1 on the edge
-    /// faces; empty otherwise).
+    /// faces. Terrain uses the height offset to the far grid and
+    /// detailed streams use velocity in m/s).
     pub uvs_b: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// The mesh made of them already ([`Self::pack`]); they are empty then.
@@ -4364,6 +4365,20 @@ mod tests {
             assert!(arrays.indices.iter().all(|&i| (i as usize) < n));
         }
         assert_eq!(m.terrain.positions.len(), m.terrain.uvs_b.len());
+        assert!(old.water.uvs_b.is_empty());
+        if matches!(std::env::var("OCW_WATER_FLOW").as_deref(), Ok("0" | "off")) {
+            assert!(m.water.uvs_b.is_empty());
+        } else {
+            assert_eq!(m.water.positions.len(), m.water.uvs_b.len());
+            assert_eq!(m.water.uvs_b.iter().filter(|&&v| v == [0.5, 0.]).count(), 5);
+            assert!(
+                m.water
+                    .uvs_b
+                    .iter()
+                    .zip(&m.water.uvs)
+                    .all(|(&v, &uv)| uv[1] == crate::water::KIND_RIVER || v == [0.; 2])
+            );
+        }
         let g = TileGround::new(&p, key, Some(&m.terrain));
         assert!((g.height(75., 15.).unwrap() - 2.7).abs() < 0.001);
         assert_eq!(g.height(55., 15.), Some(5.5));

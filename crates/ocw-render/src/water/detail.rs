@@ -89,6 +89,10 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
     let step = patch.size_m / (n - 1) as f32;
     let mut normals = vec![Vec3::ZERO; patch.vertices.len()];
     let mut wet = vec![u32::MAX; patch.vertices.len()];
+    let flow = !patch.replaced.is_empty() && super::currents_enabled();
+    if flow {
+        water.uvs_b.resize(water.positions.len(), [0.; 2]);
+    }
     for v in &patch.vertices {
         let [x, h, z] = v.bed;
         let far = coarse(terrain, n, x / step, z / step);
@@ -129,6 +133,13 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
                     v.level - h
                 };
                 water.uvs.push([depth, kind]);
+                if flow {
+                    water.uvs_b.push(if f.surface == Surface::Stream {
+                        v.flow
+                    } else {
+                        [0.; 2]
+                    });
+                }
             }
             water.indices.push(wet[j]);
         }

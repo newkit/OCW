@@ -14,7 +14,9 @@
 //! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_LAKE`], [`KIND_RIVER`],
 //!   [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
 //!   areas, the sea: `package::water_arrays`) and the ribbons
-//!   ([`ribbon_arrays`]).
+//!   ([`ribbon_arrays`]). A tile with a detailed stream also has
+//!   `uv_b` for downstream velocity in local m/s. All other water on
+//!   the tile gets the zero vector.
 //! - **Ribbons:** each river or stream of the tile as a strip of its width
 //!   along its points: across it three vertices (bank, middle, bank), the
 //!   depth 0 on the banks; a wide river lies flat at its level (its channel
@@ -22,9 +24,14 @@
 //!   ([`RIBBON_LIFT_M`] above it, its stored level lies below the ground).
 
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
 use ocw_world::package::{TileKey, WorldPackage};
 
@@ -60,6 +67,17 @@ pub struct WaterExtension {
 }
 
 impl MaterialExtension for WaterExtension {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Only water's UV1 represents a vector in the tile frame.
+        descriptor.vertex.shader_defs.push("OCW_WATER".into());
+        Ok(())
+    }
+
     /// The Earth's curvature (spec 4.7.4 Q12).
     fn vertex_shader() -> ShaderRef {
         crate::lod_blend::curved_vertex(crate::switches::plain_other())
@@ -223,14 +241,23 @@ pub(crate) fn ribbon_arrays_except(
     m
 }
 
-/// Appends `b` to `a` (indices shifted).
-pub fn append(a: &mut MeshArrays, b: MeshArrays) {
-    let base = a.positions.len() as u32;
-    a.positions.extend(b.positions);
-    a.normals.extend(b.normals);
-    a.colors.extend(b.colors);
-    a.uvs.extend(b.uvs);
-    a.indices.extend(b.indices.into_iter().map(|i| i + base));
+/// Compare with no stream motion while retaining the same bed and
+/// shoreline. Read once during tile construction, never per frame.
+fn currents_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !matches!(std::env::var("OCW_WATER_FLOW").as_deref(), Ok("0" | "off"))
+    });
+    *ENABLED
+}
+
+/// Append two surfaces. The first detailed stream adds a flow attribute
+/// to the whole mesh, including any lake or old ribbon already present.
+pub fn append(a: &mut MeshArrays, mut b: MeshArrays) {
+    if !a.uvs_b.is_empty() || !b.uvs_b.is_empty() {
+        a.uvs_b.resize(a.positions.len(), [0.; 2]);
+        b.uvs_b.resize(b.positions.len(), [0.; 2]);
+    }
+    a.append(b);
 }
 
 #[cfg(test)]
@@ -273,6 +300,39 @@ mod tests {
         };
         p.look.water_lines = Some(WaterLines::from_lines(&lines, 100.0));
         p
+    }
+
+    #[test]
+    fn only_a_current_needs_a_second_uv_set_and_other_water_gets_zero() {
+        let water = |n, flow: Option<[f32; 2]>| {
+            let mut m = MeshArrays::default();
+            m.positions.resize(n, [0.; 3]);
+            if let Some(v) = flow {
+                m.uvs_b.resize(n, v);
+            }
+            m.indices = (0..n as u32).collect();
+            m
+        };
+        let mut tile = water(2, None);
+        append(&mut tile, water(1, None));
+        assert!(tile.uvs_b.is_empty());
+        append(&mut tile, water(2, Some([0.6, -0.5])));
+        append(&mut tile, water(1, None));
+        append(&mut tile, water(1, Some([-0.25, 0.3])));
+        assert_eq!(
+            tile.uvs_b,
+            [
+                [0.; 2],
+                [0.; 2],
+                [0.; 2],
+                [0.6, -0.5],
+                [0.6, -0.5],
+                [0.; 2],
+                [-0.25, 0.3]
+            ]
+        );
+        assert_eq!(tile.positions.len(), tile.uvs_b.len());
+        assert_eq!(tile.indices, (0..7).collect::<Vec<_>>());
     }
 
     #[test]

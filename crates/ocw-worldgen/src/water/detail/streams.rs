@@ -254,7 +254,9 @@ fn join(g: &Grid, old: [[f32; 3]; 3], station: f64) -> Result<Row, Skip> {
             depth: 0.,
             distance_m: station,
         },
-        0.25,
+        // The draped neighbour has no current data. Let the moving
+        // pattern fade to rest before this shared row.
+        0.,
     );
     for (s, p) in samples[1..4].iter_mut().zip(old) {
         s.p = xz(p);

@@ -217,11 +217,21 @@ fn a_directed_channel_has_one_owner_and_retains_the_original_line_and_edges() {
     assert_eq!(pkg.look.water_lines, old);
     let w = WaterTile::of(&pkg, KEY).unwrap();
     assert!((wet_area(w) - 160.).abs() < 0.01);
-    assert!(
+    let flow = |x, z| {
         w.vertices
             .iter()
-            .any(|v| v.flow[0] > 0.4 && v.flow[1] == 0.)
-    );
+            .find(|v| v.bed[0] == x && v.bed[2] == z)
+            .expect("channel row")
+            .flow
+    };
+    // The undirected neighbour at either end has no velocity.
+    for x in [100., 180.] {
+        assert_eq!(flow(x, 100.), [0.; 2]);
+    }
+    let [speed, across] = flow(140., 100.);
+    assert!(speed > 0.4 && across == 0.);
+    let margin = flow(140., 101.);
+    assert!((margin[0] - 0.35 * speed).abs() < 1e-5 && margin[1] == 0.);
     let mut previous = f32::INFINITY;
     for i in 1..80 {
         let at = w.sample(201, 100. + i as f32, 100.).unwrap();
