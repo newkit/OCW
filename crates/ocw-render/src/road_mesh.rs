@@ -1804,27 +1804,35 @@ fn side_dress_run(
             let lip = lip_of(i);
             let e = e0 + side * d.kerbs[i].0;
             let outer = top + out * sh.width;
+            let n = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
             let (q, u, kind, layer, colour, normal) = match row {
-                0 => (top, e, Kind::Wall, KERB_LAYER, look.wall_colour, out),
+                // The step down to the verge is a part of it: in the walls'
+                // brown it was a thin dark line along every road without
+                // kerbs. (Lit as the verge is, whichever way it faces.)
+                0 => (
+                    top,
+                    e,
+                    Kind::Wall,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
+                ),
                 1 => (
                     top.with_y(lip),
                     e + side * 0.03,
                     Kind::Wall,
-                    KERB_LAYER,
-                    look.wall_colour,
-                    out,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
                 ),
-                2 => {
-                    let n = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
-                    (
-                        outer.with_y(sh.outer_y),
-                        e + side * sh.width,
-                        Kind::Shoulder,
-                        look.shoulder_layer,
-                        look.shoulder_colour,
-                        n,
-                    )
-                }
+                2 => (
+                    outer.with_y(sh.outer_y),
+                    e + side * sh.width,
+                    Kind::Shoulder,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
+                ),
                 _ => (
                     outer.with_y(sh.bottom_y),
                     e + side * (sh.width + sh.outer_y - sh.bottom_y),
@@ -1858,7 +1866,33 @@ fn side_dress_run(
             ribbon(m, b, a, nn, both);
         }
     };
-    face(m, r0, r1, false);
+    let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
+    if ledges.contains(&true) {
+        // Beside the top of a wall between two roads it is the wall's.
+        let first = m.positions.len() as u32;
+        for row in [r0, r1] {
+            for i in 0..nn {
+                let v = recoded(m, row + i, wall_code) as usize;
+                let c = look.wall_colour;
+                m.colors[v] = [c[0], c[1], c[2], m.colors[v][3]];
+                m.normals[v] = d.out[i as usize].to_array();
+            }
+        }
+        for i in 0..nn - 1 {
+            let (a, b) = if ledges[i as usize] || ledges[i as usize + 1] {
+                (first + i, first + nn + i)
+            } else {
+                (r0 + i, r1 + i)
+            };
+            if side > 0.0 {
+                ribbon(m, a, b, 2, false);
+            } else {
+                ribbon(m, b, a, 2, false);
+            }
+        }
+    } else {
+        face(m, r0, r1, false);
+    }
     // The shoulder's inner row in its own material.
     let si_row = m.positions.len() as u32;
     for i in 0..n {
@@ -1884,7 +1918,6 @@ fn side_dress_run(
     // the fade's noise, and its kind changed inside it). The verge is
     // shoulder-coded at every point (one profile, decision 2026-12-18);
     // the skirt or wall hangs from a wall-coded copy of its outer row.
-    let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
     // Where a wall stands out of the ground it is one of stone or concrete
     // (`road_walls`), with the points beside it, which end its quads.
     let stands = |i: usize| !d.decks[i] && shoulders[i].wall_m() > crate::road_walls::STANDS_M;
@@ -2836,6 +2869,38 @@ mod tests {
             .count();
         // Only the lip's top row (11 points × 2 sides) is above the lip.
         assert_eq!(walls_above, 22);
+    }
+
+    /// The step from the carriageway down to its verge has the verge's
+    /// colour, layer and light: it was a thin dark brown line along every
+    /// gravel road (2026-12-28).
+    #[test]
+    fn the_step_down_to_the_verge_is_no_dark_line() {
+        let g = |_: f32, _: f32| Some(99.9);
+        let dress = RoadDress::of_class(RoadClass::Track, 4.0);
+        let mut s = strip(RoadClass::Track, 4.0, 100.0, dress);
+        s.surface = RoadSurface::Gravel;
+        let m = meshes(&[s], &g).roads;
+        let look = |v: usize| {
+            let n = m.normals[v].map(|c| (c * 1e4).round());
+            (decode_b(m.uvs_b[v][0]).0, m.colors[v], n)
+        };
+        let top = 100.0 + crate::ROAD_SURFACE_LIFT_M;
+        let kind = |v: usize| decode_b(m.uvs_b[v][0]).1;
+        let verge = (0..m.positions.len())
+            .find(|&v| kind(v) == Kind::Shoulder as u8 && m.positions[v][2] > 50.0)
+            .map(look)
+            .unwrap();
+        let mut steps = 0;
+        for t in m.indices.as_chunks::<3>().0 {
+            let v = t.map(|i| i as usize);
+            let high = v.iter().all(|&v| m.positions[v][1] > top - 0.035);
+            if kind(v[0]) == Kind::Wall as u8 && high && m.positions[v[0]][2] > 50.0 {
+                assert_eq!(v.map(look), [verge; 3]);
+                steps += 1;
+            }
+        }
+        assert_eq!(steps, 20);
     }
 
     /// Ground that drops 3 m (a wall) and 0.5 m (a verge) by turns along

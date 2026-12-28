@@ -24,6 +24,15 @@ fn along(n: Vec3, dp1: Vec3, dp2: Vec3, duv1: Vec2, duv2: Vec2) -> [Vec3; 2] {
     [t * k, s * k]
 }
 
+/// `terrain_shadow::faces_sun`: how much of the sun's light the relief on a
+/// face may take.
+fn faces_sun(face: Vec3, to_sun: Vec3) -> f32 {
+    let t = (face.dot(to_sun) / FACES_SUN).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+const FACES_SUN: f32 = 0.06;
+
 /// Round domes, one to a picture: the height and the normal (right, up).
 fn dome(place: Vec2) -> (f32, Vec2) {
     let d = place - place.floor() - 0.5;
@@ -490,4 +499,41 @@ fn every_shader_goes_through_the_one_convention() {
     // The macro picture's turn and back.
     let m = Mat2::from_cols(rot(Vec2::X), rot(Vec2::Y));
     assert!((m.transpose() * Vec2::new(0.3, 0.7) - rot_back(Vec2::new(0.3, 0.7))).length() < 1e-6);
+}
+
+/// A wall in its own shade has no sunlit stones, however steep its relief:
+/// the walls of an underpass were full of white dots (Ordino, 2026-12-28).
+/// A sunlit wall keeps all of its relief.
+#[test]
+fn no_stone_on_a_shaded_wall_is_in_the_sun() {
+    let lit = |face: Vec3, sun: Vec3| {
+        let side = face.cross(Vec3::Y);
+        let mut most = 0.0f32;
+        for i in 0..64 {
+            let t = i as f32 / 64.0 * std::f32::consts::TAU;
+            let n = (face + (side * t.cos() + Vec3::Y * t.sin()) * 0.9).normalize();
+            most = most.max(n.dot(sun).max(0.0) * faces_sun(face, sun));
+        }
+        most
+    };
+    let face = Vec3::Z;
+    for (z, y) in [(-0.01, 0.8), (-0.3, 0.6), (-0.6, 0.7), (0.0, 1.0)] {
+        assert_eq!(lit(face, Vec3::new(0.3, y, z).normalize()), 0.0, "{y} {z}");
+    }
+    let sun = Vec3::new(0.3, 0.7, 0.3).normalize();
+    assert!(lit(face, sun) > face.dot(sun) && faces_sun(face, sun) == 1.0);
+    // The shaders do the same, with shadow maps and without.
+    let light = include_str!("terrain_shadow.wesl");
+    for line in [
+        format!("const FACES_SUN: f32 = {FACES_SUN:.2};"),
+        "smoothstep(0.0, FACES_SUN, dot(surface, to_sun))".into(),
+        "var sun = v * input.directional_shadow_factor;".into(),
+        "sun = v * mix(cascade, 1.0, fade) * input.directional_shadow_factor;".into(),
+    ] {
+        assert!(light.contains(&line), "{line}");
+    }
+    let walls = include_str!("building.wesl");
+    assert!(walls.contains(
+        "pbr_input.directional_shadow_factor = terrain_shadow::faces_sun(normalize(in.world_normal));"
+    ));
 }

@@ -514,8 +514,15 @@ pub fn opening_mesh(
                     );
                 }
                 for k in 1..poly.len() as u32 - 1 {
-                    m.indices.extend([base, base + k, base + k + 1]);
-                    m.indices.extend([base, base + k + 1, base + k]);
+                    // Only its lower side: it reaches a little past the
+                    // deck's face, and from above the sun lit it as a white
+                    // band there (Andorra, 2026-12-28).
+                    let [a, b, c] = [0, k, k + 1].map(|i| poly[i as usize].xz());
+                    if (b - a).perp_dot(c - a) > 0.0 {
+                        m.indices.extend([base, base + k, base + k + 1]);
+                    } else {
+                        m.indices.extend([base, base + k + 1, base + k]);
+                    }
                 }
             }
         }

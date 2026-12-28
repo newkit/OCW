@@ -270,6 +270,73 @@ fn a_place_is_drawn_as_it_is_ridden() {
     assert!(n > 500, "{n}");
 }
 
+/// A track runs along its tile's edge, and the T's place begins 0.6 m behind
+/// that edge: the track's verge, 1.75 m wide, ends where the place begins. It
+/// lay on it (Black Forest north, tile (-1, -13), 2026-12-28): the tile
+/// asked only for the places whose box touched its own.
+#[test]
+fn a_verge_ends_at_a_place_just_behind_the_tiles_edge() {
+    // The tiles' edge at z = 495.65; the place reaches from 496.25 on.
+    const EDGE: f64 = C[1] - 3.75 - 0.6;
+    let v = [
+        C,
+        [C[0] - 120.0, C[1]],
+        [C[0] + 120.0, C[1]],
+        [C[0], C[1] + 120.0],
+        [C[0] + 2.0, EDGE - 1.35],
+        [C[0] + 60.0, EDGE - 1.35],
+    ];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Secondary, 7.5, |s| (s - 120.0) * 0.03),
+            Road::straight(&v, 0, 2, RoadClass::Secondary, 7.5, |s| s * 0.03),
+            Road::straight(&v, 0, 3, RoadClass::Tertiary, 6.0, |s| s * 0.05),
+            Road::straight(&v, 4, 5, RoadClass::Track, 2.0, |s| (s + 2.0) * 0.03),
+        ],
+    );
+    let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+    index.places = vec![t_place(&g)].into();
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let mut pj = PackageJunctions::of_graph(&g, EDGE);
+    pj.set = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
+    pj.index_places(EDGE);
+    let track: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .filter(|s| s.class == RoadClass::Track)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 1, z: 0 }, EDGE, &track, &style);
+    assert!(t.places.is_empty(), "the next tile draws it");
+    let ground = |x: f32, _: f32| Some((x - C[0] as f32) * 0.03 - 0.85);
+    let c = ctx(&style, &ground);
+    let on_the_place = |settle: bool| {
+        let mut m = crate::junction_mesh::drawn_tile(&t, &c, settle)
+            .meshes
+            .roads;
+        let verge: Vec<u32> = m
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Shoulder as u8)
+            .flatten()
+            .copied()
+            .collect();
+        m.indices = verge;
+        (4..19)
+            .filter(|x| {
+                let q = [C[0] + f64::from(*x), C[1] - 3.75 + 0.1];
+                mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).is_some()
+            })
+            .count()
+    };
+    assert_eq!(on_the_place(false), 15, "the verge is wide enough");
+    assert_eq!(on_the_place(true), 0);
+}
+
 /// The strips meet the place at its mouth rows: each ends on its row, at
 /// the place's drawn height there – no gap, no overlap; nothing of a
 /// strip lies inside the place.

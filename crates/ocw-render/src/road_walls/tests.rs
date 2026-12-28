@@ -145,8 +145,8 @@ fn decks_are_concrete_and_dry_below() {
             );
             under += 1;
         } else if concrete && walls.normals[i][1] > 0.7 {
-            // (Its upper side, inside the deck.)
-            assert_eq!(walls.colors[i][3], 0.0);
+            // (Lit by the sun it was a white band along the deck.)
+            panic!("the upper side of an underside at {:?}", walls.positions[i]);
         } else if concrete {
             assert_eq!(walls.colors[i][3], 1.0);
             faces += 1;
