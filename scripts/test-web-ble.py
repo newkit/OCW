@@ -321,18 +321,17 @@ def hr_mode(r, url):
     """Settings -> Devices -> Heart rate in the browser (spec 3.4.2)."""
     from web_ui_test import KEYS
 
-    def key(name, times=1):
+    def key(name):
         code, vk, text = KEYS[name]
-        for _ in range(times):
-            down = {"type": "keyDown", "key": name, "code": code,
-                    "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
-            if text:
-                down["text"] = text
-            r.cdp.call("Input.dispatchKeyEvent", down)
-            r.pump(0.12)
-            r.cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": name, "code": code,
-                                                  "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})
-            r.pump(0.12)
+        for kind in ("keyDown", "keyUp"):
+            event = {"type": kind, "key": name, "code": code,
+                     "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+            if text and kind == "keyDown":
+                event["text"] = text
+            r.cdp.call("Input.dispatchKeyEvent", event)
+            # A slow frame can swallow the release between two Down taps.
+            r.cdp.eval("new Promise(resolve => requestAnimationFrame(resolve))", await_promise=True)
+            r.pump(0)
 
     def menu():
         raw = r.cdp.eval("window.ocw && window.ocw.menu ? window.ocw.menu() : ''")
@@ -354,8 +353,15 @@ def hr_mode(r, url):
         items = m.get("items", [])
         at = next((i for i, it in enumerate(items) if it.startswith(prefix)), None)
         if at is None:
-            return False
-        key("ArrowDown", (at - m.get("focused", 0)) % len(items))
+            return r.check(f"menu contains {prefix}", False, json.dumps(items))
+        current = m["focused"]
+        while current != at:
+            key("ArrowDown")
+            current = (current + 1) % len(items)
+            m = wait_menu(lambda m: m.get("focused") == current)
+            if m.get("focused") != current:
+                return r.check(f"menu moves to row {current} on the way to {prefix}", False,
+                               json.dumps(m))
         return True
 
     def items():
@@ -376,7 +382,8 @@ def hr_mode(r, url):
     # Traffic under World).
     key("Escape")
     m = wait_menu(lambda m: m.get("items"))
-    focus("Settings")
+    if not focus("Settings"):
+        return
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Settings")
     its = m.get("items", [])
@@ -384,13 +391,15 @@ def hr_mode(r, url):
             "Devices" in its and "Display" in its
             and not any(i.startswith("Heart-rate sensor") or "traffic" in i.lower() for i in its),
             json.dumps(its))
-    focus("Devices")
+    if not focus("Devices"):
+        return
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Devices")
     r.check("Devices has the Trainer, Heart rate and Steering rows",
             all(any(i.startswith(x) for i in items()) for x in ("Trainer", "Heart rate", "Steering")),
             json.dumps(items()))
-    focus("Heart rate")
+    if not focus("Heart rate"):
+        return
     r.pump(0.4)
     r.shot("hr-settings")
     key("Enter")
@@ -407,7 +416,8 @@ def hr_mode(r, url):
     r.check("Discover lists the chooser row", any(i.startswith("Choose a Bluetooth strap") for i in items()),
             json.dumps(items()))
     r.shot("hr-discover")
-    focus("Choose a Bluetooth strap")
+    if not focus("Choose a Bluetooth strap"):
+        return
     key("Enter")
     j = r.wait("the paired strap", lambda j: j.get("hr_paired")
                and any(d["as"] == "hr" and d["heart_rate_bpm"] == 142 for d in j["devices"]), 15)
