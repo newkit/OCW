@@ -31,6 +31,9 @@ use ocw_world::package::{TileKey, WorldPackage};
 use crate::package::{Keep, MeshArrays};
 use crate::world_globals::{WithGlobals, WorldGlobals};
 
+mod crossings;
+pub use crossings::under_roads;
+
 /// The water's material: standard PBR with the water shader.
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExtension>>;
 
@@ -127,6 +130,25 @@ pub(crate) fn follow_wind(view: Option<Res<crate::RideView>>, mut globals: ResMu
     }
 }
 
+/// A half-ribbon in upward winding. Use the other diagonal if a bank
+/// turns inwards and the usual split would leave a triangle outside.
+/// At a clipped corner just one triangle has area.
+fn ribbon_quad(m: &mut MeshArrays, [a, b, c, d]: [u32; 4]) {
+    let area = |[i, j, k]: [u32; 3]| {
+        let [a, b, c] = [i, j, k].map(|i| m.positions[i as usize]);
+        (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+    };
+    let mut faces = [[a, b, d], [b, c, d]];
+    if faces.iter().any(|&t| area(t) < 0.0) {
+        faces = [[a, b, c], [a, c, d]];
+    }
+    for face in faces {
+        if area(face) > 0.0 {
+            m.indices.extend(face);
+        }
+    }
+}
+
 /// The ribbons of the rivers and streams of tile `key` (section `WATR`),
 /// on the cells `keep` accepts; `ground` is the drawn ground at (x, z).
 pub fn ribbon_arrays(
@@ -151,20 +173,14 @@ pub fn ribbon_arrays(
         }
         let wide = f64::from(l.width_m) >= 8.0;
         let base = m.positions.len() as u32;
-        for j in 0..n {
-            let p = l.points[j];
-            let (a, b) = (l.points[j.saturating_sub(1)], l.points[(j + 1).min(n - 1)]);
-            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
-            let side = [-dz / len, dx / len];
-            let half = p[3] / 2.0;
-            for (s, across) in [(-1.0f32, 0.0f32), (0.0, 1.0), (1.0, 0.0)] {
-                let (x, z) = (p[0] + side[0] * half * s, p[2] + side[1] * half * s);
+        for row in ocw_world::water_lines::ribbon_rows(&l.points) {
+            for (i, [x, level, z]) in row.into_iter().enumerate() {
+                let across = if i == 1 { 1.0 } else { 0.0 };
                 let g = ground(f64::from(x), f64::from(z)).map(|g| g as f32);
-                let y = g.map_or(p[1], |g| p[1].max(g + RIBBON_LIFT_M));
+                let y = g.map_or(level, |g| level.max(g + RIBBON_LIFT_M));
                 let depth = if wide {
                     // The water over the channel; 0 on the banks.
-                    g.map_or(1.0, |g| (p[1] - g).max(0.0)) * across
+                    g.map_or(1.0, |g| (level - g).max(0.0)) * across
                 } else {
                     STREAM_DEPTH_M * across
                 };
@@ -184,21 +200,10 @@ pub fn ribbon_arrays(
             }
             let r = base + 3 * j as u32;
             let q = r + 3;
-            // Two quads across: left bank – middle – right bank.
-            m.indices.extend([
-                r,
-                q,
-                r + 1,
-                r + 1,
-                q,
-                q + 1,
-                r + 1,
-                q + 1,
-                r + 2,
-                r + 2,
-                q + 1,
-                q + 2,
-            ]);
+            // The bank-to-centre direction comes first so the front
+            // faces point up (+y), independent of the flow direction.
+            ribbon_quad(&mut m, [r, r + 1, q + 1, q]);
+            ribbon_quad(&mut m, [r + 1, r + 2, q + 2, q + 1]);
         }
     }
     m
@@ -299,6 +304,85 @@ mod tests {
         let none = |_: [f64; 2]| false;
         let cut = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, Some(&none), &ground);
         assert!(cut.indices.is_empty());
+    }
+
+    fn assert_upward(mesh: &MeshArrays) {
+        assert!(!mesh.indices.is_empty());
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| Vec3::from(mesh.positions[i as usize]));
+            assert!((b - a).cross(c - a).y > 0.0, "{t:?} at {a}, {b}, {c}");
+        }
+    }
+
+    #[test]
+    fn both_halves_face_the_sky_in_either_direction_and_across_tiles() {
+        // A steep descent, a width change and a border segment.
+        let mut points = vec![
+            [75., 440., 50., 2.],
+            [95., 412., 50., 3.],
+            [105., 411., 55., 4.],
+            [120., 405., 60., 2.],
+        ];
+        for _ in 0..2 {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: points.clone(),
+            }]);
+            for x in 0..=1 {
+                let key = TileKey { x, z: 0 };
+                let mesh = ribbon_arrays(&pkg, key, None, &|_, _| None);
+                assert_upward(&mesh);
+                // Each piece may also carry one span owned by the
+                // following tile. Clip to this tile's open interval.
+                let keep = |p: [f64; 2]| p[0] != 100. && TileKey::containing(p, 100.) == key;
+                let cut = ribbon_arrays(&pkg, key, Some(&keep), &|_, _| None);
+                assert_eq!(cut.indices.len(), 12);
+                assert_upward(&cut);
+            }
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn inside_banks_meet_at_a_short_bend_without_folding() {
+        // The last 40 cm turn sharply on a 2 m stream. Its inner bank
+        // would double back across the preceding section.
+        for sign in [-1., 1.] {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: vec![
+                    [10., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15.25, 400., 10. + sign * 0.33, 2.],
+                ],
+            }]);
+            let m = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, None, &|_, _| Some(400.));
+            let inner = if sign > 0. { 2 } else { 0 };
+            assert_eq!(m.positions[3 + inner], m.positions[6 + inner]);
+            assert_eq!(m.indices.len(), 7 * 3);
+            assert_upward(&m);
+        }
+    }
+
+    #[test]
+    fn concave_bank_keeps_both_faces_and_repeated_points_add_no_faces() {
+        for sign in [-1., 1.] {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: vec![
+                    [10., 400., 10., 2.],
+                    [10., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15.4, 400., 10. + sign * 1.24, 2.],
+                ],
+            }]);
+            let m = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, None, &|_, _| None);
+            assert_eq!(m.indices.len(), 8 * 3);
+            assert_eq!(m.positions[6..9], m.positions[9..12]);
+            assert_ne!(m.positions[6], m.positions[8]);
+            assert_upward(&m);
+        }
     }
 
     #[test]

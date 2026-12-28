@@ -1821,6 +1821,7 @@ pub fn build_tile_meshes_with(
 /// What of a tile is made with the junction surfaces: its first half.
 pub(crate) struct TileRoadPart {
     roads: crate::road_mesh::RoadMeshes,
+    ribbons: MeshArrays,
     walls: MeshArrays,
     terrain: MeshArrays,
     lamps: crate::street_lamps::TileLamps,
@@ -1846,6 +1847,12 @@ async fn tile_road_part(
     let own = crate::bridges::own_bridges(pkg, key, keep);
     let mut roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
     turn.pause().await;
+    // Fit to the actual pavement before the phone path packs its arrays.
+    let mut ribbons = crate::water::ribbon_arrays(pkg, key, keep, &|x, z| pkg.surface_height(x, z));
+    if !ribbons.indices.is_empty() {
+        crate::water::under_roads(&mut ribbons, &roads.roads);
+        turn.pause().await;
+    }
     let walls = {
         use ocw_world::looks::wall_look::{Stand, WallLooks};
         let looks = WallLooks::of_tile(pkg, key, &near);
@@ -1871,6 +1878,7 @@ async fn tile_road_part(
     let bridges = crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own);
     Some(TileRoadPart {
         roads,
+        ribbons,
         walls,
         terrain,
         lamps,
@@ -1890,6 +1898,7 @@ async fn build_tile_on_roads(
 ) -> Option<TileMeshes> {
     let TileRoadPart {
         roads,
+        ribbons,
         walls,
         terrain,
         lamps,
@@ -2023,9 +2032,6 @@ async fn build_tile_on_roads(
             let mut w = lu.map_or_else(MeshArrays::default, |(lu, _)| {
                 water_arrays_kept(pkg, tile, lu, keep)
             });
-            // The rivers and streams along their course (section WATR).
-            let ribbons =
-                crate::water::ribbon_arrays(pkg, key, keep, &|x, z| pkg.surface_height(x, z));
             crate::water::append(&mut w, ribbons);
             w
         },
@@ -3697,6 +3703,33 @@ mod tests {
             aero: None,
             projection: None,
         }
+    }
+
+    #[test]
+    fn a_stream_clears_the_road_even_when_the_road_mesh_is_packed_early() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let mut pkg = package();
+        let key = TileKey { x: 0, z: 0 };
+        let line = WaterLine {
+            width_m: 2.,
+            points: [45., 50., 55.].map(|z| [50., 5.2, z, 2.]).into(),
+        };
+        pkg.look.water_lines = Some(WaterLines::from_lines(&[line], 100.));
+        let normal = build_tile_meshes(&pkg, key).unwrap();
+        let lean = build_tile_meshes_look(
+            &pkg,
+            key,
+            None,
+            &TileLook {
+                lean: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let places = normal.water.places();
+        assert_eq!(places.len(), 9);
+        assert!(places[3..6].iter().all(|p| p[1] < 5.0));
+        assert_eq!(places, lean.water.places());
     }
 
     /// The memory per resident tile (spec §14 Phase 10 B2): meshes up to
