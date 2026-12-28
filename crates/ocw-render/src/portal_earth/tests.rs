@@ -287,6 +287,11 @@ fn the_earth_never_ends_in_the_air() {
             let e = earth(&pkg, None, TUNNEL as u32, &t);
             let r = rims(&pkg, &t, &e);
             assert!(r.is_empty(), "{name}, falling {fall} to 1: {:?}", r[0]);
+            // Nor does its wall run down a cliff.
+            let foot = (e.face.positions.iter())
+                .map(|p| t.samples[0].road_y - f64::from(p[1]))
+                .fold(0.0, f64::max);
+            assert!(foot < 7.5, "{name}, falling {fall} to 1: {foot} m down");
             if fall < 1.0 && s == Shape::default() {
                 for m in &t.mouths {
                     let [before, now] = bare_m2(&pkg, &t, m, &e);

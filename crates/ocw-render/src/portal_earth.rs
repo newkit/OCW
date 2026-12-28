@@ -47,6 +47,10 @@ const STEEPEST: f64 = RUNS[RUNS.len() - 1];
 /// the tunnel's road (m): the most its wall to the front is high under the
 /// roof.
 const DEEP_M: f64 = 2.5;
+/// It meets the ground no deeper than this under the tunnel's road (m):
+/// down a cliff it was a ribbon of wall and earth 40 m long (Tenerife way
+/// 1154534472).
+const FOOT_M: f64 = 5.0;
 /// Beside the tube it is this much higher than over its roof's edge, and
 /// falls from this far beside it (m): the arch's shoulder is covered.
 const SHOULDER_M: f64 = 0.6;
@@ -536,7 +540,7 @@ impl Row {
             if y <= ground {
                 return true;
             }
-            if y - ground > most {
+            if y - ground > most || y < self.road_y - FOOT_M {
                 return false;
             }
         }
