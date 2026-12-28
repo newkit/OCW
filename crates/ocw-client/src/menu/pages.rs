@@ -702,16 +702,16 @@ impl Page {
             Self::RidingAids | Self::UnicornControls | Self::Bindings => Some(Self::Controls),
             Self::Bots => Some(Self::RidingAids),
             Self::BindGroup(_) | Self::BindReset => Some(Self::Bindings),
-            Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera | Self::Performance => {
-                Some(Self::Display)
-            }
+            Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera => Some(Self::Display),
             Self::Vr | Self::NaviScreens => Some(Self::Hud),
             Self::NaviList | Self::NaviReset => Some(Self::NaviScreens),
             Self::NaviScreen(_) => Some(Self::NaviList),
             Self::NaviFields(s) => Some(Self::NaviScreen(s)),
             Self::NaviPick(s, _) => Some(Self::NaviFields(s)),
             Self::NaviPickGroup(s, i, _) => Some(Self::NaviPick(s, i)),
-            Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
+            Self::ViewDistance | Self::WorldDetail | Self::Photographer | Self::Performance => {
+                Some(Self::Graphics)
+            }
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
             // Settings → Devices (decision of 2026-12-11): the role pages,
             // ANT+ and the search under one page.
@@ -2012,7 +2012,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // ten-foot rule: six rows).
             open_row("Camera", Some(camera_summary(settings)), Page::Camera),
             // Traffic moved to World → Traffic (spec 3.4.2 Q1).
-            // M9 (the FPS counter moved to Graphics: six rows).
+            // M9.
             open_row(
                 "Accessibility",
                 Some(access_summary(settings)),
@@ -2027,17 +2027,18 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 right: None,
                 confirm: Some(Activate::Open(Page::Graphics)),
             },
-            // Spec 11.4.2 Q6 (c): the graph and the report.
-            open_row(
-                "Performance",
-                settings
-                    .get("display.perf_graph")
+            // The colours of the ride (spec 11.4.5), a slider: Left and
+            // Right. Performance moved to Graphics for it (six rows).
+            Row {
+                value: settings
+                    .get("display.vivid_color_mode")
                     .ok()
-                    .map(|v| format!("graph {v}")),
-                Page::Performance,
-            ),
+                    .map(|v| format!("{v} %")),
+                ..setting_row(settings, "display.vivid_color_mode", "Vivid color mode")
+            },
         ],
         Page::Performance => vec![
+            setting_row(settings, "display.fps", "FPS counter"),
             setting_row(settings, "display.perf_graph", "Performance graph"),
             Row::action("Save performance report", "perf report"),
         ],
@@ -2056,7 +2057,15 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 Some(world_detail_summary(settings)),
                 Page::WorldDetail,
             ),
-            setting_row(settings, "display.fps", "FPS counter"),
+            // Spec 11.4.2 Q6 (c): the FPS counter, the graph and the report.
+            open_row(
+                "Performance",
+                settings
+                    .get("display.perf_graph")
+                    .ok()
+                    .map(|v| format!("graph {v}")),
+                Page::Performance,
+            ),
             setting_row(settings, "display.fullscreen", "Fullscreen (next start)"),
             // The ride photographer (spec 2.11): its own page with the
             // other riders' photographers (Q5; the ten-foot rule: six rows).
@@ -2360,6 +2369,42 @@ mod tests {
             "vr.runtime",
             crate::menu::model::Platform::Browser
         ));
+    }
+
+    /// "Vivid color mode" (spec 11.4.5) is a row of Display itself, 100 %
+    /// for a new profile, Left and Right move it by 10 between 0 and 100;
+    /// Performance with the FPS counter moved to Graphics for it.
+    #[test]
+    fn vivid_color_mode_is_a_slider_under_display() {
+        let none = Riders::default();
+        let mut s = Settings::default();
+        let label = "Vivid color mode";
+        let display = rows(Page::Display, &s, &none);
+        assert!(display.len() <= 6, "the ten-foot rule");
+        let r = row(&display, label);
+        assert_eq!(r.value.as_deref(), Some("100 %"));
+        assert_eq!(r.left.as_deref(), Some("set display.vivid_color_mode 90"));
+        assert_eq!(r.right.as_deref(), Some("set display.vivid_color_mode 100"));
+        s.set("display.vivid_color_mode", "0").unwrap();
+        let display = rows(Page::Display, &s, &none);
+        let r = row(&display, label);
+        assert_eq!(r.value.as_deref(), Some("0 %"));
+        assert_eq!(r.right.as_deref(), Some("set display.vivid_color_mode 10"));
+        assert!(s.set("display.vivid_color_mode", "101").is_err());
+        for p in [
+            crate::menu::model::Platform::Desktop,
+            crate::menu::model::Platform::Browser,
+        ] {
+            assert!(crate::settings::applies("display.vivid_color_mode", p));
+        }
+
+        let graphics = rows(Page::Graphics, &s, &none);
+        assert!(graphics.len() <= 6);
+        let r = row(&graphics, "Performance");
+        assert_eq!(r.confirm, Some(Activate::Open(Page::Performance)));
+        assert_eq!(Page::Performance.parent(), Some(Page::Graphics));
+        let page = rows(Page::Performance, &s, &none);
+        assert!(page.iter().any(|r| r.label == "FPS counter"));
     }
 
     /// Graphics → Ride photographer (spec 2.11 Q5): the own photographer

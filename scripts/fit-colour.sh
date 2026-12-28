@@ -8,19 +8,23 @@
 # and draws the previews. Run it after a change of the colours in the world
 # (textures, light, exposure); it changes nothing in the game.
 #
-#   scripts/fit-colour.sh [--machine M] [--reuse RUN] [--originals DIR] [--jobs N]
+#   scripts/fit-colour.sh [--machine M] [--reuse RUN] [--originals DIR] [--jobs N] [--names NAME,...]
 #
 # The result comes back to test-output/colour-fit/RUN/fit-TIME/ (summary.txt first);
 # the captures stay on the machine. --reuse RUN fits an earlier run's
 # captures again (on the machine that has them). --originals: the folder of
 # the pictures the user graded (`original` in the scene file), by default
 # the art project's archive; without them the fit has only today's renders.
+# --names: only these combinations (tony-key0-table is the game's).
+#
+# The look goes into the game with
+#   scripts/colour_fit.py vivid FIT/one/tony-key0-table-one.json --source RUN
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-inside() { # RUN_DIR FRESH JOBS FIT: on the build machine
+inside() { # RUN_DIR FRESH JOBS FIT [NAMES]: on the build machine
   local r=$1 fresh=$2 jobs=$3 o=$1/$4 shots="snow-*,green-hills,snowfall,dry-summit,village-low-sun" grade="python3 scripts/colour_grade.py"
-  local fit="python3 scripts/colour_fit.py" best names one all data=(--flat "$1/flat" "$1/textured=0.5")
+  local only=${5:-} fit="python3 scripts/colour_fit.py" best names one all data=(--flat "$1/flat" "$1/textured=0.5")
   if [ "$fresh" = 1 ]; then
     $grade render --hdr --materials --only "$shots" --out "$r/textured"
     $grade render --hdr --only "$shots" --out "$r/flat"
@@ -38,7 +42,7 @@ inside() { # RUN_DIR FRESH JOBS FIT: on the build machine
   $fit prepare --out "$o/samples.npz" "${data[@]}"
   {
     echo "== all combinations: score on the samples, exposure per scene"
-    $fit fit "$o/samples.npz" --out "$o/fits" --jobs "$jobs" | grep -v ' step '
+    $fit fit "$o/samples.npz" --out "$o/fits" --jobs "$jobs" ${only:+--names "$only"} | grep -v ' step '
     names=$($fit finalists "$o/fits" | paste -sd,)
     echo; echo "== the finalists with one exposure for all scenes"
     $fit fit "$o/samples.npz" --names "$names" --exposure one --start "$o/fits" --out "$o/one" --jobs "$jobs" | grep -v ' step '
@@ -63,8 +67,8 @@ inside() { # RUN_DIR FRESH JOBS FIT: on the build machine
     echo; echo "== ramps"
     $fit check "${all[@]}"
     best=${names%%,*}
-    echo; echo "== other scenes at 25, 50, 75 and 100 %, $best with one exposure"
-    $fit apply "$o/one/$best-one.json" "$r"/more/hdr/*.ocwhdr "$r"/dark/hdr/*.ocwhdr --strength 0.25,0.5,0.75,1 --out "$o/checks"
+    echo; echo "== other scenes at 50 and 100 %, and as at night, $best with one exposure"
+    $fit apply "$o/one/$best-one.json" "$r"/more/hdr/*.ocwhdr "$r"/dark/hdr/*.ocwhdr --strength 0.5,1 --night 0.5 --out "$o/checks"
     for n in ${names//,/ }; do
       case $n in *-table) $fit bake "$o/one/$n-one.json" "$o/one/$n-one.ktx2" ;; esac
     done
@@ -74,14 +78,15 @@ inside() { # RUN_DIR FRESH JOBS FIT: on the build machine
 if [ "${1:-}" = --inside ]; then
   shift; inside "$@"; exit
 fi
-MACHINE="" REUSE="" ORIGINALS="" JOBS=8
+MACHINE="" REUSE="" ORIGINALS="" JOBS=8 NAMES=""
 while [ $# -gt 0 ]; do
   case $1 in
     --machine) MACHINE=${2:?}; shift 2 ;;
     --reuse) REUSE=${2:?}; shift 2 ;;
     --originals) ORIGINALS=${2:?}; shift 2 ;;
+    --names) NAMES=${2:?}; shift 2 ;;
     --jobs) JOBS=${2:?}; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "fit-colour.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -102,7 +107,7 @@ fi
 echo "colour fit on $MACHINE, run $RUN"
 rc=0
 OCW_REMOTE_CLASS=long OCW_REMOTE_LABEL="colour fit $RUN" scripts/remote.sh "$MACHINE" run \
-  "scripts/fit-colour.sh --inside $OUT $([ -n "$REUSE" ] && echo 0 || echo 1) $JOBS $FIT" || rc=$?
+  "scripts/fit-colour.sh --inside $OUT $([ -n "$REUSE" ] && echo 0 || echo 1) $JOBS $FIT $NAMES" || rc=$?
 mkdir -p test-output/colour-fit
 scripts/remote.sh "$MACHINE" fetch "$OUT" test-output/colour-fit --exclude '*.ocwhdr' --exclude '*.png' --exclude '*.mp4' --exclude originals || rc=2
 echo "colour fit: $OUT/$FIT/summary.txt (exit $rc)"
