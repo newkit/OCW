@@ -56,6 +56,8 @@ pub enum BlockView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuyView {
     pub name: String,
+    /// "Now on: Road - climbing": the other bike that gives it up.
+    pub place: Option<String>,
     pub compare: String,
     /// "No effect in Profile and Equal races".
     pub note: Option<String>,
@@ -93,9 +95,54 @@ pub struct TrialPage(pub Option<PageView>);
 
 /// An upright window has the panel under the rider, from this part of the
 /// height on.
-pub const UPRIGHT_TOP: f32 = 0.4;
+pub const UPRIGHT_TOP: f32 = 0.38;
 /// The panel's right edge on a wide window (logical px at 720 px height).
 pub const WIDE_RIGHT: f32 = 643.0;
+
+/// A letter's width in the UI font, in font sizes (every letter has the
+/// same).
+const LETTER: f32 = 0.6;
+/// The list's width, a row's second line and the word under a picture.
+const LIST_W: f32 = 252.0;
+const NOW_FONT: f32 = 11.5;
+const WORD_FONT: f32 = 12.0;
+/// The page's padding at each side, wide and upright.
+const PAGE_SIDE: [f32; 2] = [13.0, 9.0];
+const GAP: f32 = 4.0;
+const MORE_FONT: f32 = 11.5;
+
+fn letters(width: f32, font: f32) -> usize {
+    (width / (font * LETTER)) as usize
+}
+
+/// The page's inner width: on a wide window, or on a phone `upright` px
+/// wide.
+fn page_width(upright: Option<f32>) -> f32 {
+    match upright {
+        // (The panel's and the list's borders.)
+        None => WIDE_RIGHT - 16.0 - 2.0 - LIST_W - 2.0 * PAGE_SIDE[0],
+        Some(w) => w - 2.0 * PAGE_SIDE[1],
+    }
+}
+
+/// The letters a list row's second line has room for, with a colour square
+/// beside it or without.
+pub fn row_letters(square: bool) -> usize {
+    // The list's padding and border; the row's; the arrow with its gap.
+    let row = LIST_W - 19.0 - 22.0 - (18.0 * LETTER + 8.0);
+    letters(row - if square { 26.0 + 8.0 } else { 0.0 }, NOW_FONT)
+}
+
+/// The letters the word under a picture has room for.
+pub fn word_letters(upright: Option<f32>) -> usize {
+    // A card's border and padding.
+    letters((page_width(upright) - 3.0 * GAP) / 4.0 - 8.0, WORD_FONT)
+}
+
+/// The letters the page's last line has room for beside its arrow.
+pub fn more_letters(upright: Option<f32>) -> usize {
+    letters(page_width(upright) - 20.0 - 8.0 - 16.0 * LETTER, MORE_FONT)
+}
 
 /// Pictures on one sheet: hair has more lines, as faces are all it shows.
 pub fn per_sheet(upright: bool, hair: bool) -> usize {
@@ -122,18 +169,24 @@ struct FrontLight;
 /// The part of the page that scrolls.
 #[derive(Component)]
 struct Scrolled;
+/// The sign at its lower edge that it goes on below.
+#[derive(Component)]
+struct GoesOn;
 
 pub struct WorkshopPagePlugin;
 
 impl Plugin for WorkshopPagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TrialPage>().add_systems(
-            Update,
-            (
-                (draw_page, front_light).after(super::workshop::WorkshopDrawSet),
-                log_room,
-            ),
-        );
+        app.init_resource::<TrialPage>()
+            .add_systems(
+                Update,
+                (
+                    (draw_page, front_light).after(super::workshop::WorkshopDrawSet),
+                    log_room,
+                ),
+            )
+            // After the layout, so the sign is there with the page.
+            .add_systems(PostUpdate, goes_on.after(bevy::ui::UiSystems::PostLayout));
     }
 }
 
@@ -227,6 +280,32 @@ fn log_room(
     }
 }
 
+/// How far below the page's lower edge it must go on for the sign (px of
+/// the screen).
+const HIDDEN_MIN: f32 = 6.0;
+
+/// Whether a page of `content` height, scrolled down by `at`, goes on below
+/// a window of `height`.
+fn hidden_below(content: f32, height: f32, at: f32) -> bool {
+    content - height - at > HIDDEN_MIN
+}
+
+/// The sign shows while there is more below.
+fn goes_on(
+    page: Query<(&ComputedNode, &ScrollPosition), With<Scrolled>>,
+    mut sign: Query<&mut Visibility, With<GoesOn>>,
+) {
+    let (Ok((n, at)), Ok(mut v)) = (page.single(), sign.single_mut()) else {
+        return;
+    };
+    let at = at.y / n.inverse_scale_factor();
+    v.set_if_neq(if hidden_below(n.content_size().y, n.size().y, at) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_page(
     mut commands: Commands,
@@ -282,7 +361,7 @@ fn draw_page(
                     top: percent(UPRIGHT_TOP * 100.0),
                     bottom: px(0),
                     flex_direction: FlexDirection::Column,
-                    padding: UiRect::axes(u.v(9.0), u.v(6.0)),
+                    padding: UiRect::axes(u.v(PAGE_SIDE[1]), u.v(6.0)),
                     border: UiRect::top(u.v(1.0)),
                     border_radius: BorderRadius::top(u.v(14.0)),
                     row_gap: u.v(4.0),
@@ -324,7 +403,7 @@ fn draw_page(
             .with_children(|c| {
                 c.spawn((
                     Node {
-                        width: u.v(252.0),
+                        width: u.v(LIST_W),
                         flex_shrink: 0.0,
                         height: percent(100),
                         flex_direction: FlexDirection::Column,
@@ -341,7 +420,7 @@ fn draw_page(
                     min_width: px(0),
                     height: percent(100),
                     flex_direction: FlexDirection::Column,
-                    padding: UiRect::axes(u.v(13.0), u.v(9.0)),
+                    padding: UiRect::axes(u.v(PAGE_SIDE[0]), u.v(9.0)),
                     row_gap: u.v(4.0),
                     ..default()
                 })
@@ -481,7 +560,7 @@ fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
                 ));
                 l.spawn((
                     Text::new(&r.now),
-                    u.font(11.5),
+                    u.font(NOW_FONT),
                     TextColor(DIM),
                     TextLayout::no_wrap(),
                 ));
@@ -530,46 +609,80 @@ fn page_body(
     upright: bool,
     pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
 ) {
-    c.spawn((
-        Node {
-            flex_direction: FlexDirection::Column,
-            flex_grow: 1.0,
-            flex_basis: px(0),
-            min_height: px(0),
-            row_gap: u.v(5.0),
-            overflow: Overflow::scroll_y(),
-            ..default()
-        },
-        ScrollPosition(Vec2::new(0.0, p.scroll / u.0)),
-        Scrolled,
-    ))
+    c.spawn(Node {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        flex_basis: px(0),
+        min_height: px(0),
+        ..default()
+    })
     .with_children(|c| {
-        for b in &p.blocks {
-            block(c, u, b, upright, pic);
-        }
-        if let Some(m) = &p.more {
-            c.spawn((
-                Node {
-                    height: u.v(if upright { 44.0 } else { 36.0 }),
-                    flex_shrink: 0.0,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
-                    padding: UiRect::horizontal(u.v(10.0)),
-                    border_radius: u.round(4.0),
-                    ..default()
-                },
-                BackgroundColor(CARD),
-                children![
-                    (
-                        Text::new(m),
-                        u.font(12.5),
-                        TextColor(Color::WHITE),
-                        TextLayout::no_wrap()
-                    ),
-                    (Text::new("›"), u.font(16.0), TextColor(DIM)),
-                ],
-            ));
-        }
+        c.spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: px(0),
+                min_width: px(0),
+                min_height: px(0),
+                row_gap: u.v(5.0),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            ScrollPosition(Vec2::new(0.0, p.scroll / u.0)),
+            Scrolled,
+        ))
+        .with_children(|c| {
+            for b in &p.blocks {
+                block(c, u, b, upright, pic);
+            }
+            if let Some(m) = &p.more {
+                c.spawn((
+                    Node {
+                        height: u.v(if upright { 44.0 } else { 36.0 }),
+                        flex_shrink: 0.0,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::horizontal(u.v(10.0)),
+                        border_radius: u.round(4.0),
+                        ..default()
+                    },
+                    BackgroundColor(CARD),
+                    children![
+                        (
+                            Text::new(m),
+                            u.font(MORE_FONT),
+                            TextColor(Color::WHITE),
+                            TextLayout::no_wrap()
+                        ),
+                        (Text::new("›"), u.font(16.0), TextColor(DIM)),
+                    ],
+                ));
+            }
+        });
+        c.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(0),
+                bottom: px(0),
+                height: u.v(24.0),
+                align_items: AlignItems::End,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_top(vec![
+                ColorStop::percent(PANEL, 60.0),
+                ColorStop::percent(PANEL.with_alpha(0.0), 100.0),
+            ])),
+            Visibility::Hidden,
+            GoesOn,
+            children![(
+                Text::new("↓ more below"),
+                u.font(12.0),
+                TextColor(GOLD),
+                TextLayout::no_wrap()
+            )],
+        ));
     });
     if let Some(b) = &p.buy {
         c.spawn((
@@ -586,13 +699,26 @@ fn page_body(
             BorderColor::all(LINE),
         ))
         .with_children(|c| {
-            c.spawn((Text::new(&b.name), u.head(15.0), TextColor(Color::WHITE)));
-            if !b.compare.is_empty() {
-                c.spawn((
-                    Text::new(&b.compare),
-                    u.font(12.0),
-                    TextColor(Color::srgb(0.6, 0.9, 0.65)),
-                ));
+            // The name and what is different share a line where they fit.
+            c.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: u.v(10.0),
+                ..default()
+            })
+            .with_children(|c| {
+                c.spawn((Text::new(&b.name), u.head(15.0), TextColor(Color::WHITE)));
+                if !b.compare.is_empty() {
+                    c.spawn((
+                        Text::new(&b.compare),
+                        u.font(12.0),
+                        TextColor(Color::srgb(0.6, 0.9, 0.65)),
+                    ));
+                }
+            });
+            if let Some(p) = &b.place {
+                c.spawn((Text::new(p), u.font(12.0), TextColor(Color::WHITE)));
             }
             if let Some(n) = &b.note {
                 c.spawn((Text::new(n), u.font(11.0), TextColor(DIM)));
@@ -643,7 +769,7 @@ fn block(
             .with_children(|h| {
                 title(h, u, t);
                 if *of > 1 {
-                    let tall = if upright { 34.0 } else { 26.0 };
+                    let tall = if upright { 44.0 } else { 26.0 };
                     h.spawn(Node {
                         align_items: AlignItems::Center,
                         column_gap: u.v(8.0),
@@ -663,13 +789,13 @@ fn block(
             c.spawn(Node {
                 display: Display::Grid,
                 grid_template_columns: RepeatedGridTrack::flex(4, 1.0),
-                column_gap: u.v(4.0),
-                row_gap: u.v(4.0),
+                column_gap: u.v(GAP),
+                row_gap: u.v(GAP),
                 ..default()
             })
             .with_children(|l| {
                 for card in cards {
-                    picture(l, u, card, pic(&card.thumb));
+                    picture(l, u, card, upright, pic(&card.thumb));
                 }
             });
         }
@@ -807,7 +933,15 @@ fn block(
     });
 }
 
-fn picture(l: &mut ChildSpawnerCommands, u: Px, card: &CardView, image: Handle<Image>) {
+fn picture(
+    l: &mut ChildSpawnerCommands,
+    u: Px,
+    card: &CardView,
+    upright: bool,
+    image: Handle<Image>,
+) {
+    // (On a phone the race number stays in sight under them.)
+    let side = if upright { 50.0 } else { 56.0 };
     let on = card.tone == Tone::On;
     let trying = card.tone == Tone::Trying;
     l.spawn((
@@ -830,8 +964,8 @@ fn picture(l: &mut ChildSpawnerCommands, u: Px, card: &CardView, image: Handle<I
     .with_children(|c| {
         c.spawn((
             Node {
-                width: u.v(56.0),
-                height: u.v(56.0),
+                width: u.v(side),
+                height: u.v(side),
                 border_radius: u.round(3.0),
                 ..default()
             },
@@ -851,7 +985,7 @@ fn picture(l: &mut ChildSpawnerCommands, u: Px, card: &CardView, image: Handle<I
             };
             c.spawn((
                 Text::new(word),
-                u.font(if on || trying { 11.0 } else { 12.0 }),
+                u.font(if on || trying { 11.0 } else { WORD_FONT }),
                 TextColor(match card.tone {
                     Tone::On => GOLD,
                     Tone::Trying => Color::WHITE,
@@ -876,5 +1010,16 @@ mod tests {
         assert_eq!(per_sheet(true, false), 4);
         assert_eq!(per_sheet(false, false), 8);
         assert_eq!(per_sheet(false, true), 16);
+    }
+
+    /// The sign at the lower edge is there while something is out of sight,
+    /// and gone at the page's end.
+    #[test]
+    fn a_page_says_that_it_goes_on() {
+        assert!(hidden_below(500.0, 449.0, 0.0));
+        assert!(hidden_below(500.0, 449.0, 30.0));
+        assert!(!hidden_below(500.0, 449.0, 51.0));
+        assert!(!hidden_below(400.0, 449.0, 0.0));
+        assert!(crate::font::covers("↓ more below … √ on now"));
     }
 }

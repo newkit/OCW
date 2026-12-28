@@ -60,7 +60,9 @@ fn run(app: &mut App, line: &str) -> String {
     let before = app.world().resource::<ConsoleState>().log().len();
     app.world_mut().resource_mut::<ConsoleState>().queue(line);
     frames(app, 3);
-    app.world().resource::<ConsoleState>().log()[before..].join("\n")
+    // (A long log is trimmed at its start.)
+    let log = app.world().resource::<ConsoleState>().log();
+    log[before.min(log.len())..].join("\n")
 }
 
 fn state_of(app: &App) -> serde_json::Value {
@@ -906,4 +908,96 @@ fn the_version_line_is_the_ride_apps_text() {
         .map(|t| t.0.clone())
         .collect();
     assert_eq!(shown, vec![id]);
+}
+
+/// The simple workshop's order (4T stage 1): every look its pages offer –
+/// colours, designs, numbers, shine, cut, hair, face, glasses, lens – is on
+/// after the console line its press runs, also over a bought pair of
+/// glasses and the self-tinting lens.
+#[test]
+fn every_look_of_the_simple_workshop_is_put_on_by_its_line() {
+    use ocw_ui::workshop::order::{self, GroupId, Here, Press, Status, Tab, What};
+    use ocw_ui::workshop::picker::CharSlot;
+
+    fn with<T>(app: &App, f: impl FnOnce(&Here) -> T) -> T {
+        let rider = ocw_ui::profiles::local_rider(app.world());
+        let g = app.world().resource::<WorkshopState>();
+        let garage = g.wallet.get(&rider.name).expect("a garage");
+        let mut look = rider.look();
+        look.character = rider.character();
+        f(&Here {
+            cat: ocw_assets::shipped::catalogue(),
+            garage,
+            bike: garage.active_bike(),
+            look,
+            balance: 0,
+            access: order::Access::Open,
+            undo: false,
+            hang_frames: true,
+            tried: None,
+            full_build: false,
+            answers: order::Answers::default(),
+        })
+    }
+
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    run(&mut app, "hearts.grant 5000");
+    let wear = |app: &mut App, id: &str| {
+        run(app, &format!("workshop.buy {id}"));
+        let worn = with(app, |h| h.garage.items.iter().any(|i| i.part == id));
+        assert!(worn, "{id} was not bought");
+    };
+    wear(&mut app, "glasses.retro.mid");
+    let groups: Vec<GroupId> = with(&app, |h| {
+        Tab::ALL
+            .into_iter()
+            .flat_map(|t| t.rows(h.answers))
+            .flat_map(|r| order::page(h, *r).groups)
+            .map(|g| g.id)
+            .collect()
+    });
+    let mut tried = 0;
+    for id in groups {
+        let all = with(&app, |h| order::choices(h, id));
+        // The one that is on goes last: then it is not on any more.
+        let (on, off): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| c.status == Status::OnNow);
+        for c in off.into_iter().chain(on) {
+            let look = with(&app, |h| order::look_with(h.look, &c.what).is_some());
+            if !look || matches!(c.what, What::Number(n) if n % 111 > 1) {
+                continue;
+            }
+            // Bought things that a free choice takes the place of.
+            if matches!(id, GroupId::Colour(ocw_ui::workshop::designer::Field::Lens)) {
+                run(&mut app, "workshop.buy lens.self-tinting.mid");
+            }
+            // (The free glasses took the pair off; only a pair has a frame.)
+            if matches!(id, GroupId::Char(CharSlot::GlassesFrame)) {
+                run(&mut app, "workshop.buy glasses.retro.mid");
+            }
+            let line = with(&app, |h| {
+                let now = order::choices(h, id);
+                let Some(c) = now.iter().find(|x| x.what == c.what) else {
+                    // A colour outside the palette is there while it is on.
+                    assert_eq!(c.status, Status::OnNow, "{c:?} is gone");
+                    return None;
+                };
+                match order::press(h, c) {
+                    Press::PutOn(l) => Some(l),
+                    Press::Nothing => None,
+                    p => panic!("{c:?}: {p:?}"),
+                }
+            });
+            let Some(line) = line else { continue };
+            let said = run(&mut app, &line);
+            let status = with(&app, |h| {
+                let now = order::choices(h, id);
+                now.into_iter().find(|x| x.what == c.what).map(|x| x.status)
+            });
+            assert_eq!(status, Some(Status::OnNow), "{id:?}: {line}: {said}");
+            tried += 1;
+        }
+    }
+    assert!(tried > 200, "{tried}");
 }

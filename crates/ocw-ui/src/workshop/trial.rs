@@ -196,6 +196,7 @@ pub fn show(
         };
         Some(BuyView {
             name: name.clone(),
+            place: order::place(&here, c),
             compare: cmp.text,
             note: cmp.speed.then(|| order::NO_EFFECT.to_string()),
             enabled: b.does != order::Does::Nothing,

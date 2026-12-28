@@ -512,7 +512,8 @@ fn a_press_does_what_the_picture_says() {
     assert_eq!(button(&h, &c), None);
     // On another bike: shown, the button moves it.
     let c = find(&h, wheels, "wheels.road-alloy.mid");
-    assert_eq!(word(&h, &c).0, "on Road - climbing");
+    assert_eq!(word(&h, &c).0, "other bike");
+    assert_eq!(place(&h, &c).unwrap(), "Now on: Road - climbing");
     assert_eq!(press(&h, &c), Press::Try);
     let b = button(&h, &c).unwrap();
     assert_eq!(b.label, "Move it here");
@@ -636,9 +637,34 @@ fn the_lines_put_the_choice_on() {
                 ["workshop.paint", p, "--bike", b] => {
                     after.paint(ANN, b, Rgb::parse(p)).unwrap();
                 }
-                // (The look's lines are the designer's and the character's
-                // own, tested there.)
-                _ => continue,
+                ["bikes.buy", frame] => {
+                    let r = after.buy_bike(cat(), ANN, frame, &[]).unwrap();
+                    let b = after.get(ANN).unwrap().bike(&r.bike).unwrap().clone();
+                    assert_eq!(
+                        after
+                            .get(ANN)
+                            .unwrap()
+                            .part_on(cat(), &b, Slot::Frame)
+                            .unwrap()
+                            .id,
+                        frame
+                    );
+                    continue;
+                }
+                ["bikes.hang", i] => {
+                    let i = i.parse().unwrap();
+                    let id = after.hang_frame(cat(), ANN, i).unwrap();
+                    let g = after.get(ANN).unwrap();
+                    assert!(g.bike_of(i).is_some_and(|b| b.id == id));
+                    continue;
+                }
+                // (The look's lines: the workshop app's tests, through the
+                // console.)
+                _ => {
+                    let look = matches!(words[0], "character" | "kit.design" | "kit.colours");
+                    assert!(look, "nothing tests {l}");
+                    continue;
+                }
             }
             let g2 = after.get(ANN).unwrap();
             let h2 = here(g2, g2.bike(&bike.id).unwrap(), 0);
@@ -670,6 +696,176 @@ fn the_standard_crank_is_the_gear_sets() {
     };
     let item: u32 = l.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert_eq!(g.item(item).unwrap().part, "crankset.road-endurance.mid");
+}
+
+/// A rider with two gear sets on two bikes, the crank of the road bike's
+/// taken to the climbing bike (today's workshop allows it).
+fn mixed() -> Wallet {
+    let mut w = new_rider();
+    w.grant(ANN, 10_000);
+    w.buy(cat(), ANN, "road", "groupset.road-mech.mid").unwrap();
+    let crank = item_of(&w, "crankset.road-endurance.mid");
+    w.equip(cat(), ANN, "road-climbing", crank).unwrap();
+    w
+}
+
+fn item_of(w: &Wallet, part: &str) -> u32 {
+    let g = w.get(ANN).unwrap();
+    g.items.iter().find(|i| i.part == part).unwrap().id
+}
+
+/// *Standard* never takes a crank off another bike with one press: it is
+/// shown, the button moves it, and the box says from where.
+#[test]
+fn a_standard_crank_on_another_bike_is_only_shown() {
+    let mut w = mixed();
+    let crank = item_of(&w, "crankset.road-endurance.mid");
+    {
+        let g = w.get(ANN).unwrap();
+        let h = here(g, g.bike("road").unwrap(), 0);
+        let c = choices(&h, GroupId::Part(Slot::Crankset)).remove(0);
+        assert_eq!(c.what, What::GearSetsCrank);
+        assert_eq!(press(&h, &c), Press::Try, "{c:?}");
+        assert_eq!(place(&h, &c).unwrap(), "Now on: Road - climbing");
+        let b = button(&h, &c).unwrap();
+        assert_eq!(b.label, "Move it here");
+        assert_eq!(
+            b.does,
+            Does::Run(format!("workshop.equip {crank} --bike road"))
+        );
+        // The box compares it like any other part.
+        let part = find_part(&h, "crankset.road-endurance.mid");
+        assert_eq!(compare(&h, &c), part);
+    }
+    // The gear set taken off: the crank is still on the other bike, so
+    // putting the set back asks for the button too.
+    w.unequip(ANN, "road", Slot::Groupset).unwrap();
+    let g = w.get(ANN).unwrap();
+    assert!(g.bike_of(crank).is_some_and(|b| b.id == "road-climbing"));
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = find(&h, GroupId::Part(Slot::Groupset), "groupset.road-mech.mid");
+    assert_eq!(press(&h, &c), Press::Try, "{c:?}");
+    assert_eq!(
+        place(&h, &c).unwrap(),
+        "Some of its parts are on: Road - climbing"
+    );
+}
+
+/// The box of a catalogue part, whatever page it is on.
+fn find_part(h: &Here, id: &str) -> Compare {
+    compare(
+        h,
+        &Choice {
+            what: What::Part(id.into()),
+            name: String::new(),
+            status: Status::Yours(None),
+            swatch: None,
+        },
+    )
+}
+
+/// No press takes anything off another bike, on any bike of a rider who
+/// mixed gear sets: that is the button's.
+#[test]
+fn a_press_never_robs_another_bike() {
+    for w in [mixed(), collector()] {
+        let g = w.get(ANN).unwrap().clone();
+        for bike in &g.bikes {
+            let h = here(&g, bike, 1000);
+            for (_, _, c) in shown(&h) {
+                let Press::PutOn(l) = press(&h, &c) else {
+                    continue;
+                };
+                let words: Vec<&str> = l.split_whitespace().collect();
+                let ["workshop.equip", i, "--bike", b] = words[..] else {
+                    continue;
+                };
+                let mut after = w.clone();
+                after.equip(cat(), ANN, b, i.parse().unwrap()).unwrap();
+                for other in g.bikes.iter().filter(|x| x.id != b) {
+                    let now = after.get(ANN).unwrap().bike(&other.id).unwrap();
+                    assert_eq!(now.parts, other.parts, "{}: {l}", bike.id);
+                }
+            }
+        }
+    }
+}
+
+/// A bike with a named frame has that name everywhere, as in today's
+/// workshop ("newk it 2").
+#[test]
+fn a_named_bike_keeps_its_name() {
+    let mut w = new_rider();
+    w.grant(ANN, 50_000);
+    let named = cat()
+        .parts
+        .iter()
+        .find(|p| p.model == ocw_assets::livery::FRAME_VARIANT)
+        .unwrap();
+    let id = w.buy_bike(cat(), ANN, &named.id, &[]).unwrap().bike;
+    w.buy(cat(), ANN, &id, "wheels.road-alloy.mid").unwrap();
+    let g = w.get(ANN).unwrap();
+    let bike = g.bike(&id).unwrap();
+    let name = g.label(cat(), bike);
+    assert!(name.starts_with(ocw_assets::livery::NAME), "{name}");
+    assert_ne!(name, bike.label());
+    let h = here(g, bike, 0);
+    let mine = choices(&h, GroupId::Bikes);
+    assert!(mine.iter().any(|c| c.name == name), "{mine:?}");
+    let row = &rows(&h, Tab::Bike)[0];
+    assert!(row.now.starts_with(&name), "{row:?}");
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = find(&h, GroupId::Part(Slot::Wheels), "wheels.road-alloy.mid");
+    assert_eq!(place(&h, &c).unwrap(), format!("Now on: {name}"));
+}
+
+/// The words fit where they are drawn: under a picture on the narrowest
+/// phone, in a row's second line with any rider's name, and in the *More*
+/// line.
+#[test]
+fn the_words_fit_their_places() {
+    use ocw_render::workshop_page as drawn;
+    for square in [false, true] {
+        assert!(
+            now_letters(square) <= drawn::row_letters(square),
+            "{square}"
+        );
+    }
+    let sizes = [None, Some(360.0), Some(390.0)];
+    for at in sizes {
+        assert!(WORD_LETTERS <= drawn::word_letters(at), "{at:?}");
+    }
+    let mut w = collector();
+    w.garage("Maximiliane Berghoferin", ProfileId::Road);
+    let long = w.get("Maximiliane Berghoferin").unwrap();
+    let g = w.get(ANN).unwrap();
+    for (g, bike) in g
+        .bikes
+        .iter()
+        .map(|b| (g, b))
+        .chain([(long, long.active_bike())])
+    {
+        for balance in [0, 1000, UNLIMITED] {
+            let h = here(g, bike, balance);
+            for (_, group, c) in shown(&h) {
+                let (w, tone) = word(&h, &c);
+                // (The one that is on has a tick before it.)
+                let n = w.chars().count() + if tone == Tone::On { 2 } else { 0 };
+                assert!(n <= WORD_LETTERS, "{group:?}: {w}");
+            }
+            for r in Tab::ALL.into_iter().flat_map(|t| rows(&h, t)) {
+                let n = r.now.chars().count();
+                assert!(n <= now_letters(r.swatch.is_some()), "{r:?}");
+                if let Some(m) = page(&h, r.id).more_label() {
+                    for at in sizes {
+                        assert!(m.chars().count() <= drawn::more_letters(at), "{at:?} {m}");
+                    }
+                }
+            }
+        }
+    }
+    let row = &rows(&here(long, long.active_bike(), 0), Tab::Rider)[0];
+    assert_eq!(row.now, "Maximiliane Bergh… · 178 cm");
 }
 
 /// Everything today's workshop sells and hangs is still sold and hung: each
@@ -801,7 +997,6 @@ fn names_are_short_words() {
         for t in Tab::ALL {
             for r in rows(&h, t) {
                 assert!(!r.now.is_empty() && !r.now.contains('#'), "{r:?}");
-                assert!(r.now.chars().count() <= 34, "{r:?}");
                 for g in page(&h, r.id).groups {
                     let mut seen = BTreeSet::new();
                     for c in &g.choices {

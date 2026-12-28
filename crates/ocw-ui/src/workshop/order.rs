@@ -596,11 +596,36 @@ impl Here<'_> {
     /// The item of `part` the rider would take: a spare one, else one on
     /// another bike.
     fn owned(&self, part: &str) -> Option<&Item> {
-        let mine = || self.garage.items.iter().filter(|i| i.part == part);
-        let bike = |i: &Item| self.garage.bike_of(i.id).map(|b| b.id.as_str());
-        mine()
-            .find(|i| bike(i).is_none())
-            .or_else(|| mine().find(|i| bike(i) != Some(&self.bike.id)))
+        let here = |i: &Item| {
+            let b = self.garage.bike_of(i.id);
+            b.is_some_and(|b| b.id == self.bike.id)
+        };
+        self.garage
+            .items
+            .iter()
+            .filter(|i| i.part == part && !here(i))
+            .min_by_key(|i| self.elsewhere(i).is_some())
+    }
+
+    /// The other bike that would lose a part if `item` came here: the one
+    /// it is on, or that has a crank, cassette or chain of this gear set.
+    fn elsewhere(&self, item: &Item) -> Option<&Bike> {
+        std::iter::once(item)
+            .chain(self.garage.with_groupset(item.id))
+            .filter_map(|i| self.garage.bike_of(i.id))
+            .find(|b| b.id != self.bike.id)
+    }
+
+    /// What a press on the owned `item` means: put on, or – never at once –
+    /// taken off another bike.
+    fn owned_status(&self, item: &Item) -> Status {
+        match self.elsewhere(item) {
+            Some(b) => Status::OnBike {
+                item: item.id,
+                bike: self.garage.label(self.cat, b),
+            },
+            None => Status::Yours(Some(item.id)),
+        }
     }
 
     fn part_status(&self, p: &Part) -> Status {
@@ -613,13 +638,7 @@ impl Here<'_> {
             return Status::OnNow;
         }
         if let Some(i) = self.owned(&p.id) {
-            return match self.garage.bike_of(i.id) {
-                Some(b) => Status::OnBike {
-                    item: i.id,
-                    bike: b.label(),
-                },
-                None => Status::Yours(Some(i.id)),
-            };
+            return self.owned_status(i);
         }
         if p.is_base() {
             return Status::Yours(None);
@@ -762,7 +781,7 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
             .iter()
             .map(|b| Choice {
                 what: What::Bike(b.id.clone()),
-                name: b.label(),
+                name: garage.label(cat, b),
                 status: if b.id == bike.id {
                     Status::OnNow
                 } else {
@@ -830,7 +849,8 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                 status: if on == own {
                     Status::OnNow
                 } else {
-                    Status::Yours(here.gear_sets_crank().map(|i| i.id))
+                    here.gear_sets_crank()
+                        .map_or(Status::Yours(None), |i| here.owned_status(i))
                 },
                 swatch: None,
             };
@@ -1008,15 +1028,16 @@ pub fn rows(here: &Here, tab: Tab) -> Vec<Row> {
         .iter()
         .filter_map(|&id| {
             let p = page(here, id);
-            let now = now(here, &p);
+            // (A square takes some of the line's room.)
+            let swatch = p
+                .under(Fold::Open)
+                .find(|g| g.id.how() == How::Colours)
+                .and_then(|g| g.choices[g.on()?].swatch);
+            let now = now(here, &p, now_letters(swatch.is_some()));
             (id.opens().is_some() || !p.groups.is_empty()).then(|| Row {
                 id,
-                swatch: p
-                    .under(Fold::Open)
-                    // (No beard has no colour.)
-                    .filter(|_| now != NOTHING)
-                    .find(|g| g.id.how() == How::Colours)
-                    .and_then(|g| g.choices[g.on()?].swatch),
+                // (No beard has no colour.)
+                swatch: swatch.filter(|_| now != NOTHING),
                 now,
                 damaged: p.groups.iter().any(|g| damaged(here, g.id)),
             })
@@ -1027,13 +1048,41 @@ pub fn rows(here: &Here, tab: Tab) -> Vec<Row> {
 /// Nothing of it is on.
 const NOTHING: &str = "None";
 
-/// A row's second line: what is on, in few words.
-fn now(here: &Here, p: &Page) -> String {
+/// The letters a row's second line has room for, beside a colour square or
+/// alone (the list as drawn: `ocw_render::workshop_page::row_letters`, held
+/// together by a test).
+pub const fn now_letters(square: bool) -> usize {
+    if square { 22 } else { 27 }
+}
+
+/// The letters the word under a picture has room for (a card of four on a
+/// phone of 360 px; `ocw_render::workshop_page::word_letters`).
+pub const WORD_LETTERS: usize = 10;
+
+/// `text` in at most `letters`, cut with "…".
+fn cut(text: &str, letters: usize) -> String {
+    if text.chars().count() <= letters {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(letters.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end_matches([' ', '·']))
+}
+
+/// A row's second line: what is on, in few words and at most `letters`.
+fn now(here: &Here, p: &Page, letters: usize) -> String {
+    // A name of any length keeps what stands behind it in sight.
+    let named = |name: &str, rest: String| {
+        let room = letters.saturating_sub(rest.chars().count());
+        format!("{}{rest}", cut(name, room))
+    };
     match p.row {
-        RowId::MyBikes => format!("{} · {} bikes", here.bike.label(), here.garage.bikes.len()),
-        RowId::Profile => format!(
-            "{} · {} cm",
-            here.garage.rider, here.look.character.height_cm
+        RowId::MyBikes => named(
+            &here.garage.label(here.cat, here.bike),
+            format!(" · {} bikes", here.garage.bikes.len()),
+        ),
+        RowId::Profile => named(
+            &here.garage.rider,
+            format!(" · {} cm", here.look.character.height_cm),
         ),
         row => {
             let on = |how: How| {
@@ -1055,7 +1104,7 @@ fn now(here: &Here, p: &Page) -> String {
             if names.is_empty() {
                 NOTHING.into()
             } else {
-                names.join(" · ")
+                cut(&names.join(" · "), letters)
             }
         }
     }
@@ -1263,10 +1312,25 @@ pub fn word(here: &Here, c: &Choice) -> (String, Tone) {
         Status::Look => (String::new(), Tone::Plain),
         Status::Yours(_) => ("yours".into(), Tone::Plain),
         Status::Free => ("free".into(), Tone::Plain),
-        Status::OnBike { bike, .. } => (format!("on {bike}"), Tone::Plain),
+        // (Which one: [`place`], in the box; a bike's name has no room.)
+        Status::OnBike { .. } => ("other bike".into(), Tone::Plain),
         Status::Price(p) if *p > here.balance => (hearts(*p), Tone::Short),
         Status::Price(p) => (hearts(*p), Tone::Price),
     }
+}
+
+/// The box's line for a part of another bike: which bike it is that gives
+/// it up.
+pub fn place(here: &Here, c: &Choice) -> Option<String> {
+    let Status::OnBike { item, bike } = &c.status else {
+        return None;
+    };
+    Some(if here.garage.bike_of(*item).is_some() {
+        format!("Now on: {bike}")
+    } else {
+        // A spare gear set whose crank, cassette or chain rides elsewhere.
+        format!("Some of its parts are on: {bike}")
+    })
 }
 
 /// Selling what the rider owns of `c` – always asked. A spare one goes
@@ -1371,10 +1435,15 @@ pub struct Compare {
 pub const NO_EFFECT: &str = "No effect in Profile and Equal races";
 
 pub fn compare(here: &Here, c: &Choice) -> Compare {
-    let What::Part(id) = &c.what else {
-        return Compare::default();
+    let p = match &c.what {
+        What::Part(id) => here.cat.get(id),
+        What::GearSetsCrank => match here.gear_sets_crank() {
+            Some(i) => here.cat.get(&i.part),
+            None => here.cat.base(Slot::Crankset, here.bike.profile().bike()),
+        },
+        _ => None,
     };
-    let Some(p) = here.cat.get(id) else {
+    let Some(p) = p else {
         return Compare::default();
     };
     if matches!(p.slot, Slot::Glasses | Slot::Lens) || c.status == Status::OnNow {

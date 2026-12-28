@@ -1893,6 +1893,7 @@ pub(crate) fn close_for_ride(world: &mut World) {
     s.to_list = false;
     s.queued.clear();
     s.scene = None;
+    s.trial = None;
     if locked(world).is_err() {
         return;
     }
