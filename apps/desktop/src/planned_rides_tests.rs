@@ -31,10 +31,10 @@ use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
 use crate::walk_tests::{app_with, temp};
 
-const RIDES: &str = "https://rooms.invalid/id/rides.json";
-const HOUR: i64 = 3_600_000;
+pub(crate) const RIDES: &str = "https://rooms.invalid/id/rides.json";
+pub(crate) const HOUR: i64 = 3_600_000;
 /// Mon 28 Dec 2026, 10:00 in Berlin.
-const NOW: i64 = 1_798_448_400_000;
+pub(crate) const NOW: i64 = 1_798_448_400_000;
 
 /// The answers by URL, and what was asked.
 type State = (HashMap<String, Result<(u16, String), String>>, Vec<String>);
@@ -78,7 +78,7 @@ const SILENT: &str = "silent";
 #[derive(Resource)]
 struct Clock(i64);
 
-fn ride(id: i64, title: &str, starts: i64) -> Value {
+pub(crate) fn ride(id: i64, title: &str, starts: i64) -> Value {
     json!({"id": id, "title": title, "starts_at": starts / 1000, "world": "Liechtenstein",
         "route": "Vaduz – Malbun", "km": 13.3, "climb_m": 1148.0, "kind": "group",
         "join": format!("/ride/?together=1&room=ride-{id}")})
@@ -103,6 +103,8 @@ fn app(dir: &Path, rides: Vec<Value>) -> (App, Calendar) {
     let mut source = app.world().resource::<PlannedSource>().clone();
     source.fetch = Arc::new(move |url: String, inbox: TextInbox| {
         let mut g = c.0.lock().unwrap();
+        // (With or without the word that somebody waits.)
+        let url = url.split("&wait=").next().unwrap_or_default().to_owned();
         let a = g.0.get(&url).cloned();
         g.1.push(url);
         let a = a.unwrap_or(Ok((404, "no such ride".into())));
@@ -336,8 +338,9 @@ fn the_times_are_the_computers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The ride's room: the card says when it opens, then has *Join*, which
-/// comes under a resting finger and rides only a moment later.
+/// The ride's room, for a rider who joins by hand: the card says when it
+/// opens, then has *Join*, which comes under a resting finger and rides only
+/// a moment later. (By itself: `planned_wait_tests`.)
 #[test]
 fn a_ride_is_joined_once_its_room_is_open() {
     for via in [Via::Keys, Via::Pad, Via::Touch] {
@@ -353,30 +356,34 @@ fn a_ride_is_joined_once_its_room_is_open() {
         assert!(hand.pick(&mut app, "Tuesday ride"));
         wait(&mut app, 2.0);
         let v = view(&app);
-        assert!(v.text[1].starts_with("Room    opens 10:45"), "{:?}", v.text);
-        assert_eq!(v.items, ["Add to my calendar", "Back"]);
-        assert_eq!(cal.asked(wait_url), 1);
-        wait(&mut app, 50.0);
-        assert_eq!(cal.asked(wait_url), 1, "once a minute");
+        let has = |v: &MenuView, line: &str| v.text.iter().any(|t| t.contains(line));
+        assert!(has(&v, "Room    opens 10:45"), "{:?}", v.text);
+        assert_eq!(v.items, ["Do not join", "Add to my calendar", "Back"]);
+        assert!(hand.pick(&mut app, "Do not join"), "{via:?}");
+        frames(&mut app, 2);
+        assert_eq!(view(&app).items[0], "Join when it opens");
         // It opens.
         app.world_mut().resource_mut::<Clock>().0 = opens;
         serve(&mut app, info(&[room("ride-7", "Tuesday ride", 3, false)]));
         for _ in 0..4000 {
             app.update();
-            if view(&app).items.len() == 3 {
+            if view(&app).items[0] == "Join" {
                 break;
             }
         }
         let v = view(&app);
         assert_eq!(v.items, ["Join", "Add to my calendar", "Back"], "{via:?}");
         assert!(v.list.as_ref().unwrap()[0].mark);
-        assert!(v.text[1].ends_with("open now, 3 riders"), "{:?}", v.text);
         hand.select(&mut app, 0);
         frames(&mut app, 3);
         assert!(
             matches!(page(&app), Some(Page::Sub(Sub::PlannedRide(_)))),
             "{via:?}: it rides by accident"
         );
+        until(&mut app, "the room in the list", |w| {
+            let v = w.resource::<MenuView>();
+            v.text[1].ends_with("open now, 3 riders")
+        });
         frames(&mut app, 40);
         hand.select(&mut app, 0);
         frames(&mut app, 3);

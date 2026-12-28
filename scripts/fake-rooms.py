@@ -12,12 +12,22 @@ calendar file was taken, `planned-full` has a full room, the other states are se
 STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens
 (as the real server, for rides within seven days).
 
-  fake-rooms.py PORT
+`wait-WHAT-T` (stage 8) has one ride somebody waits for; T is a moment in
+Unix seconds. WHAT `open` and `full`: its room opens at T. `moved`,
+`cancelled`, `failed`, `ended`, `gone` and `offline`: it would open five
+minutes after T, and at T that happens to it. `late`: it should
+have opened at T and never does. Two others wait too. With
+UPSTREAM (the join info of a real server on this computer that has the room
+ride-51) an `open` one can be joined.
+
+  fake-rooms.py PORT [UPSTREAM]
 """
 import http.server
 import json
 import sys
 import time
+import urllib.error
+import urllib.request
 
 PLACES = [("Vaduz", 47.141, 9.521), ("Freiburg", 47.995, 7.850),
           ("Andorra la Vella", 42.508, 1.522), ("Puerto de la Cruz", 28.414, -16.549)]
@@ -94,6 +104,32 @@ def rooms(state):
     return []
 
 
+WAIT_TITLE = "Evening spin"
+tokens = set()  # those who wait
+
+
+def waited(state):
+    """WHAT, whether T has come, the ride of the list and when its room opens."""
+    _, what, at = state.split("-")
+    come = time.time() >= int(at)
+    opens = int(at) if what in ("open", "full", "late") else int(at) + 300
+    if what == "moved" and come:
+        opens += 1800
+    return what, come, {"id": 51, "title": WAIT_TITLE, "starts_at": opens + 900, "world": "Liechtenstein",
+                        "route": "Vaduz - Malbun", "km": 13.3, "climb_m": 1148, "kind": "group",
+                        "join": "/ride/?together=1&room=ride-51"}, opens
+
+
+def upstream(query):
+    try:
+        with urllib.request.urlopen(sys.argv[2] + query, timeout=5) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except OSError:  # (not running)
+        return 200, answer("normal")
+
+
 def answer(state):
     info = {"webtransport": "https://127.0.0.1:9", "cert_hashes": ["ab" * 32],
             "any_start": True, "earth_version": "2026.12.21.1",
@@ -111,6 +147,8 @@ asked = set()
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         state = self.path.strip("/").split("/")[0]
+        if state.startswith("wait-"):
+            return self.wait(state)
         if state == "slow":
             time.sleep(60)
         where = self.path.split("?")[0]
@@ -140,6 +178,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         gone = state == "odd" and "room=" in self.path
         ended = {"state": "ended", "title": ODD[3] + " " + ODD[1]}
         self.say(404 if gone else 200, json.dumps(ended if gone else answer(state)))
+
+    def wait(self, state):
+        what, come, ride, opens = waited(state)
+        path, _, query = self.path.partition("?")
+        if what == "offline" and come:
+            return self.send_error(503)
+        if path.endswith("/id/rides.json"):
+            return self.say(200, json.dumps([] if what == "gone" and come else [ride]))
+        if "/id/" in path:
+            return self.say(200, calendar_file(ride), "text/calendar")
+        is_open = what in ("open", "full") and come
+        if "room=" not in query:
+            info = answer("normal")
+            if is_open:
+                info["rooms"].insert(0, {**room(0, WAIT_TITLE, 40 if what == "full" else 3, what == "full"), "id": "ride-51"})
+            return self.say(200, json.dumps(info))
+        if is_open:
+            status, info = upstream("?room=ride-51") if len(sys.argv) > 2 else (200, answer("normal"))
+            return self.say(status, json.dumps({**info, "full": what == "full"}))
+        said = {"room": "ride-51", "state": "planned", "now": int(time.time() * 1000), "opens_at": opens * 1000,
+                "starts_at": ride["starts_at"] * 1000, "title": WAIT_TITLE}
+        if come and what in ("cancelled", "failed", "ended"):
+            said["state"] = what
+            # (The real server's own sentences.)
+            said["reason"] = {"cancelled": "This ride was cancelled by the organiser.",
+                              "failed": "This ride's room did not open.",
+                              "ended": "This ride is over \u2013 thank you for riding!"}[what]
+        if come and what == "gone":
+            said = {"room": "ride-51", "state": "unknown", "now": said["now"]}
+        tokens.update(p[5:] for p in query.split("&") if p.startswith("wait="))
+        said["waiting"] = 2 + len(tokens)
+        return self.say(404, json.dumps(said))
 
     def say(self, status, text, kind="application/json"):
         body = text.encode()

@@ -785,7 +785,8 @@ pub(crate) fn menu_input(world: &mut World) {
     // An Enter, A or tap meant to skip the camera flight does not start the
     // list's first row (spec 3.2.8).
     let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
-        && crate::room::list_just_opened(world);
+        && crate::room::list_just_opened(world)
+        || crate::planned::question_just_came(world);
     // Nor does one on *Try again* start the *Join* that came in its place.
     let no_join = {
         let page = world.resource::<MenuState>().menu.page();
@@ -889,6 +890,10 @@ pub(crate) fn menu_input(world: &mut World) {
     if let Some(i) = spot {
         actions.extend(crate::planned::press(world, i));
     }
+    // The open card of a planned ride joins by itself (spec 3.2.8 stage 8).
+    if crate::planned::joins_itself(world, &actions) {
+        actions.push(Action::Click(0));
+    }
     let mut lines = Vec::new();
     world.resource_scope(|world, mut state: Mut<MenuState>| {
         let rows = |p| sub_rows(world, p);
@@ -907,6 +912,7 @@ pub(crate) fn menu_input(world: &mut World) {
             }
         }
     });
+    lines.retain(|l| !crate::planned::pressed_wait(world, l));
     {
         let mut console = world.resource_mut::<ConsoleState>();
         for line in lines {

@@ -187,6 +187,7 @@ fn the_card_joins_the_open_room() {
     p.room_said(
         key(7),
         &Reply::from_http(404, &answer.to_string(), "ride-7"),
+        false,
     );
     assert_eq!(
         p.card(key(7))[1],
@@ -194,7 +195,11 @@ fn the_card_joins_the_open_room() {
     );
     // An old server's plain "no such room" says nothing.
     let mut old = of(vec![ride(7, "Tuesday ride", 2)]);
-    old.room_said(key(7), &Reply::from_http(404, "no such room", "ride-7"));
+    old.room_said(
+        key(7),
+        &Reply::from_http(404, "no such room", "ride-7"),
+        false,
+    );
     assert!(!old.card(key(7)).iter().any(|l| l.starts_with("Room")));
     p.rooms = rooms(&[("ride-7", 3, false)]);
     assert!(p.room_wanted(key(7)).is_none());
@@ -319,13 +324,21 @@ fn moved_cancelled_begun_and_over() {
     assert_eq!(p.card_status(key(8)), "This ride is no longer planned.");
     assert!(p.rows(Page::PlannedRide(key(8))).is_empty());
     let gone = json!({"room": "ride-7", "state": "cancelled", "now": NOW});
-    p.room_said(key(7), &Reply::from_http(404, &gone.to_string(), "ride-7"));
+    p.room_said(
+        key(7),
+        &Reply::from_http(404, &gone.to_string(), "ride-7"),
+        false,
+    );
     assert_eq!(p.card_status(key(7)), "This ride is cancelled.");
     assert!(p.rows(Page::PlannedRide(key(7))).is_empty());
     // One that vanished is asked for: its room may say why.
     assert_eq!(p.room_wanted(key(8)), Some("ride-8"));
     let gone = json!({"room": "ride-8", "state": "cancelled", "now": NOW});
-    p.room_said(key(8), &Reply::from_http(404, &gone.to_string(), "ride-8"));
+    p.room_said(
+        key(8),
+        &Reply::from_http(404, &gone.to_string(), "ride-8"),
+        false,
+    );
     assert_eq!(p.card_status(key(8)), "This ride is cancelled.");
     assert!(p.room_wanted(key(8)).is_none(), "nothing left to ask");
     // Begun without an open room: after the others, never "next".
@@ -377,7 +390,11 @@ fn a_saved_ride_that_changes_says_so() {
     assert!(p.card_status(key(7)).starts_with("Saved."));
     let said = |p: &mut Planned, state: &str| {
         let a = json!({"room": "ride-7", "state": state, "now": NOW});
-        p.room_said(key(7), &Reply::from_http(404, &a.to_string(), "ride-7"));
+        p.room_said(
+            key(7),
+            &Reply::from_http(404, &a.to_string(), "ride-7"),
+            false,
+        );
     };
     said(&mut p, "cancelled");
     assert_eq!(p.card_status(key(7)), "This ride is cancelled.");
@@ -398,7 +415,11 @@ fn the_words_of_a_rides_room() {
         ("ended", "This ride is over."),
     ] {
         let a = json!({"room": "ride-7", "state": state, "now": NOW});
-        p.room_said(key(7), &Reply::from_http(404, &a.to_string(), "ride-7"));
+        p.room_said(
+            key(7),
+            &Reply::from_http(404, &a.to_string(), "ride-7"),
+            false,
+        );
         assert_eq!(p.card_status(key(7)), says);
         assert!(p.rows(Page::PlannedRide(key(7))).is_empty(), "{state}");
     }
@@ -611,4 +632,72 @@ fn the_focus_stays_on_its_ride() {
     assert_eq!(focused(&m), is(2));
     m.apply_with(Action::Back, |q| p.rows(q));
     assert_eq!(m.page(), Some(MenuPage::Sub(Page::PlannedRides)));
+}
+
+/// The open card's wait without an app (spec 3.2.8 stage 8): it joins once,
+/// three seconds after the room opened, by whichever answer; a reason of the
+/// server is cut and cleaned.
+#[test]
+fn the_open_card_waits() {
+    let opens = NOW + 90_000;
+    let said = |state: &str| {
+        let a = json!({"room": "ride-7", "state": state, "now": NOW, "opens_at": opens,
+            "starts_at": opens + 15 * 60_000, "waiting": 1,
+            "reason": format!("\u{202e}no world\n{}", "x".repeat(300))});
+        Reply::from_http(404, &a.to_string(), "ride-7")
+    };
+    let mut r = ride(7, "Tuesday ride", 0);
+    r["starts_at"] = ((opens + 15 * 60_000) / 1000).into();
+    for listed in [false, true] {
+        let mut p = of(vec![r.clone()]);
+        p.rooms = rooms(&[]);
+        p.room_said(key(7), &said("planned"), false);
+        assert!(p.big(key(7)).is_none(), "not open: beside the list");
+        assert!(!p.watch(Some(key(7)), NOW, 0.0));
+        assert!(p.big(key(7)).is_none(), "not told on this card yet");
+        p.room_said(key(7), &said("planned"), false);
+        assert!(!p.watch(Some(key(7)), NOW + 400, 0.4));
+        assert_eq!(p.big(key(7)).unwrap(), "Opens in 1:30");
+        assert_eq!(
+            p.wait_text(key(7)),
+            ["It joins by itself then.", "1 rider waiting"]
+        );
+        assert!(!p.watch(Some(key(7)), opens + 200, 90.2));
+        assert_eq!(p.big(key(7)).unwrap(), "Opening …");
+        assert_eq!(p.card_status(key(7)), "");
+        if listed {
+            p.set_rooms(rooms(&[("ride-7", 3, false)]));
+        } else {
+            p.room_said(key(7), &Reply::Open, false);
+        }
+        let first = |p: &Planned| labels(p, Page::PlannedRide(key(7)))[0].clone();
+        assert!(!p.watch(Some(key(7)), opens + 1_000, 91.0));
+        assert_eq!(
+            (p.big(key(7)).unwrap(), first(&p)),
+            ("Joining in 3 s".into(), DO_NOT_JOIN.into())
+        );
+        assert!(!p.watch(Some(key(7)), opens + 3_500, 93.5));
+        assert_eq!(p.big(key(7)).unwrap(), "Joining in 1 s");
+        assert!(p.watch(Some(key(7)), opens + 4_000, 94.0));
+        assert_eq!(first(&p), DO_NOT_JOIN, "until it joins");
+        assert!(p.join_now());
+        assert_eq!(first(&p), open_rooms::JOIN);
+        assert!(!p.watch(Some(key(7)), opens + 4_020, 94.1), "once");
+        assert!(!p.join_now());
+        // Closed again, by the list: its own old word does not hold it open.
+        p.set_rooms(rooms(&[("ride-7", 3, false)]));
+        p.set_rooms(rooms(&[]));
+        assert!(!p.can_join(key(7)));
+    }
+    let mut p = of(vec![r]);
+    p.room_said(key(7), &said("failed"), false);
+    let says = p.card_status(key(7));
+    assert!(
+        says.starts_with("Its room could not be opened: no world"),
+        "{says}"
+    );
+    assert!(
+        says.chars().count() < 130 && !says.contains(['\n', '\u{202e}']),
+        "{says}"
+    );
 }

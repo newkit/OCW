@@ -10,7 +10,8 @@
 // mirrors the Rust state machine rule for rule; the two are held equal by
 // the shared cases (crates/ocw-client/src/room_wait_cases.json: the Rust
 // test and scripts/test_web_scripts.py with Node run the same inputs to the
-// same cards and poll delays). The desktop app (stage 4) uses the Rust one.
+// same cards and poll delays). The start room's cards of
+// planned rides (3.2.8 stage 8) use the Rust one.
 //
 //   ocwRoomWait.fromHttp(status, body, room)   → reply
 //   ocwRoomWait.networkError(text)             → reply (cannot be reached)
@@ -27,6 +28,7 @@
   const FAST_WINDOW_MS = 60000;
   const FAST_POLL_MS = 1500;
   const FAST_JITTER_MS = 1000;
+  const FAST_SPREAD_MS = 5000;
   const LATE_FAST_MS = 120000;
   const LATE_POLL_MS = 10000;
   const FAR_JITTER_MS = 30000;
@@ -113,7 +115,7 @@
     else {
       const rem = a.opens_at - now;
       if (rem > LIVE_BEFORE_MS) d = (rem - LIVE_BEFORE_MS) + j * FAR_JITTER_MS;
-      else if (rem > FAST_WINDOW_MS) d = Math.max(Math.min(around(POLL_MS), rem - FAST_WINDOW_MS), 1000);
+      else if (rem > FAST_WINDOW_MS) d = Math.max(Math.min(around(POLL_MS), rem - FAST_WINDOW_MS + j * FAST_SPREAD_MS), 1000);
       else if (rem > -LATE_FAST_MS) d = FAST_POLL_MS + j * FAST_JITTER_MS;
       else d = around(LATE_POLL_MS);
     }
