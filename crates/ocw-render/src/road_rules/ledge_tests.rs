@@ -140,6 +140,7 @@ fn an_open_stretch_of_a_tunnel_gives_way_to_the_wall_beside_it() {
     pkg.look.tunnels = Some(t);
     let w = dress(&meshes(&pkg).roads);
     let net = RoadNetwork::new(pkg.graph.clone().unwrap()).with_package_junctions(&pkg);
+    let pj = crate::junction_mesh::PackageJunctions::new(&pkg).unwrap();
     let mut x = 384.0;
     while x < 590.0 {
         let (e, at) = if x < 500.0 {
@@ -148,6 +149,12 @@ fn an_open_stretch_of_a_tunnel_gives_way_to_the_wall_beside_it() {
             (LOWER[1], x - 500.0)
         };
         let r = net.edge_span(e, at);
+        // (The strips are drawn by the same edge.)
+        let [left, right] = pj.set.edge_span(pkg.graph.as_deref().unwrap(), e, at);
+        assert!(
+            (left - r.left).abs() < 1e-6 && (right - r.right).abs() < 1e-6,
+            "{x}: {left} {right}, {r:?}"
+        );
         // (Whole again up to the portal.)
         assert!(x > 580.0 || r.left + r.right < 6.7, "{x}: {r:?}");
         for k in 0..=8 {

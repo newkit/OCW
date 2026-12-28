@@ -435,6 +435,20 @@ fn a_wall_of_a_road_lying_on_the_lane_is_told_apart() {
             .collect()
     };
     assert_eq!(keys(&ways), [CLOSED]);
+    // A deck a little under a rider's height is low, a lower one closes the
+    // way (Andorra, 2026-12-28: 1.89 m over 0.2 m of its length).
+    for (up, key) in [(1.87, LOW), (1.8, CLOSED)] {
+        let deck = [Obstacle {
+            part: "bridge deck",
+            who: None,
+            tri: [at(-1.0, -1.5, up), at(1.0, -1.5, up), at(0.0, 1.5, up)],
+            surface: false,
+            joint: None,
+        }];
+        let b = sweep(p, &ways, &deck, &flat, std::slice::from_ref(&none));
+        let k: Vec<_> = b.iter().map(|b| b.key).collect();
+        assert_eq!(k, [key], "{up} m");
+    }
     let v = [at(-20.0, 3.4, 0.0), at(20.0, 3.4, 0.0)].map(|q| [f64::from(q.x), f64::from(q.z)]);
     let beside = Road::straight(&v, 0, 1, RoadClass::Service, 4.0, |_| LOWER_Y + 1.2);
     let g2 = graph(&v, vec![beside]);

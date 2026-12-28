@@ -743,15 +743,8 @@ pub(crate) fn clear(
         }
     }
     let bodies = structures.clone();
-    // The ground as drawn: the tile's, and the earth over the tunnels' ends.
-    let earth: Vec<crate::portal_earth::Earth> = (tubes.iter().zip(&structures))
-        .map(|((ei, _), t)| crate::portal_earth::earth(pkg, pj, *ei, t))
-        .filter(|e| !e.is_empty())
-        .collect();
-    let drawn_ground = |x: f64, z: f64| {
-        let e = earth.iter().filter_map(|e| e.height(x, z));
-        ground.height(x, z).map(|g| e.fold(g, f64::max))
-    };
+    let tunnels = tubes.iter().map(|(ei, _)| *ei).zip(&bodies);
+    let drawn_ground = drawn_ground(pkg, pj, &ground, tunnels);
     let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect());
     let mut cuts = Cuts {
         pkg,
@@ -1036,6 +1029,24 @@ pub(super) fn clear_sweep<'a>(
     super::Sweep::new(tiles, move |c, pj, out| {
         clear(pkg, c, pj, parked.as_ref(), out);
     })
+}
+
+/// The ground as drawn: the tile's, and the earth over the ends of the
+/// `tunnels` (their edges, as drawn) where that lies higher.
+fn drawn_ground<'a>(
+    pkg: &WorldPackage,
+    pj: Option<&PackageJunctions>,
+    ground: &'a TileGround<'_>,
+    tunnels: impl Iterator<Item = (u32, &'a crate::tunnel::PackageTunnel)>,
+) -> impl Fn(f64, f64) -> Option<f64> + 'a {
+    let earth: Vec<crate::portal_earth::Earth> = tunnels
+        .map(|(ei, t)| crate::portal_earth::earth(pkg, pj, ei, t))
+        .filter(|e| !e.is_empty())
+        .collect();
+    move |x, z| {
+        let e = earth.iter().filter_map(|e| e.height(x, z));
+        ground.height(x, z).map(|g| e.fold(g, f64::max))
+    }
 }
 
 /// The largest place of each class first.

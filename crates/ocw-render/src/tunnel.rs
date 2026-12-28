@@ -1138,6 +1138,19 @@ fn update_tunnels(
     tunnels.stretches = stretches;
 }
 
+/// The tunnels' part of an app, for a test that has the rest.
+#[cfg(test)]
+pub(crate) fn test_app(app: &mut App) {
+    app.init_resource::<Tunnels>()
+        .add_systems(Update, update_tunnels);
+}
+
+/// Looks for tunnels again in the next frame.
+#[cfg(test)]
+pub(crate) fn scan_again(app: &mut App) {
+    app.world_mut().resource_mut::<Tunnels>().scanned_at = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

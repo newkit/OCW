@@ -534,6 +534,14 @@ pub fn of_crossings(
     out
 }
 
+/// All rows of a graph: of its crossings, and of the decks over the side of
+/// a way they do not cross.
+pub fn rows(g: &RoadGraph, crossings: &[PlannedCrossing], headroom: &[f64]) -> Vec<Clearance> {
+    let mut out = of_crossings(g, crossings, headroom);
+    out.extend(of_overhangs(g, crossings, headroom));
+    out
+}
+
 /// A way beside a bridge is looked at this far apart, and the bridge (m) …
 const SIDE_LOOK_M: f64 = 4.0;
 const SIDE_DECK_M: f64 = 1.0;
@@ -987,7 +995,8 @@ mod tests {
             g.edges[0].bridge = true;
             g
         };
-        let rows = |g: &RoadGraph| of_overhangs(g, &crossings(g, |_| 0), &by_class(g));
+        // (As the build asks for them.)
+        let rows = |g: &RoadGraph| rows(g, &crossings(g, |_| 0), &by_class(g));
         let r = rows(&world(0.0));
         // All along it, as it hangs over all of it.
         assert_eq!(r.len(), 11, "{r:?}");

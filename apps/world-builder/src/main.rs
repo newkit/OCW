@@ -3002,12 +3002,7 @@ fn prepared_graph(
         let clearances = stage("crossings: clearance rows", || {
             let cs = ocw_worldgen::plan_check::plan_crossings(&graph);
             let headroom = ocw_worldgen::clearance::of_osm(&graph, osm);
-            let mut rows = ocw_worldgen::clearance::of_crossings(&graph, &cs, &headroom);
-            // A deck over the side of a way it does not cross.
-            rows.extend(ocw_worldgen::clearance::of_overhangs(
-                &graph, &cs, &headroom,
-            ));
-            rows
+            ocw_worldgen::clearance::rows(&graph, &cs, &headroom)
         });
         if log {
             let by = |lo: f64, hi: f64| {
@@ -3798,7 +3793,7 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
     // the roads as any other.
     const BANK_ROUNDS: usize = 6;
     let mut out = Vec::new();
-    let mut shores = std::collections::HashSet::new();
+    let mut shores = ocw_worldgen::water_under_roads::Shores::default();
     for _ in 0..BANK_ROUNDS {
         let (lines, banks) = settle_once(pkg, had, &mut shores);
         out.extend(lines);
@@ -3816,7 +3811,7 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
 fn settle_once(
     pkg: &mut ocw_world::WorldPackage,
     had: &mut ground_marks::Marks,
-    shores: &mut std::collections::HashSet<ocw_worldgen::water_under_roads::Cell>,
+    shores: &mut ocw_worldgen::water_under_roads::Shores,
 ) -> (Vec<String>, bool) {
     use ocw_render::road_rules::drawn;
     use ocw_worldgen::water_under_roads as wr;
@@ -3861,7 +3856,7 @@ fn settle_once(
         .map(|w| w.0)
         .collect();
     let wet: Vec<[f64; 3]> = wet.into_iter().map(|w| w.0).collect();
-    let w = wr::lower_water_under_roads(pkg, &open);
+    let w = wr::lower_water_under_roads(pkg, &open, shores, &roads_beside);
     *had = ground_marks::Marks::of(pkg);
     // Every grid point left out, for looking at them (`x,z,level,over`).
     if let Some(path) = std::env::var_os("OCW_WATER_LEFT_OUT") {
@@ -3916,8 +3911,8 @@ fn settle_once(
         let _ = std::fs::write(&path, old + &l);
     }
     out.push(format!(
-        "clean: shores: the water ended in the air at {} grid points, now at {}; {} vertices of filled beds dug out, {} raised to a shore (up to {:.1} m), {} left dry, {} cells without water coloured as the ground beside",
-        s.floating, s.left, s.deepened, s.raised, s.max_raised_m, s.dry.len(), s.recoloured
+        "clean: shores: the water ended in the air at {} grid points, now at {}; {} small waters brought down as a whole, {} vertices of filled beds dug out, {} raised to a shore (up to {:.1} m), {} left dry, {} cells without water coloured as the ground beside",
+        s.floating, s.left, w.ponds + s.ponds, s.deepened, s.raised, s.max_raised_m, s.dry.len(), s.recoloured
     ));
     (out, s.raised > 0 || bank.is_some_and(|b| b.raised > 0))
 }

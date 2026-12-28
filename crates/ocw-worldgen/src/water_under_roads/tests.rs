@@ -96,7 +96,7 @@ fn a_lake_gives_way_to_the_road_beside_it() {
     });
     let roads = road(100.0, 400.0);
     assert!(grid_water_over(&pkg, roads[0]));
-    let st = lower_water_under_roads(&mut pkg, &roads);
+    let st = levels_under_roads(&mut pkg, &roads);
     assert!(
         st.violations > 0 && st.max_lowered_m < 0.6 && st.left_out.is_empty(),
         "{st:?}"
@@ -120,7 +120,7 @@ fn a_lake_gives_way_to_the_road_beside_it() {
     }
     // Water under the road (a bridge) stays.
     let before = pkg.landuse.clone();
-    let st = lower_water_under_roads(&mut pkg, &road(50.0, 403.0));
+    let st = levels_under_roads(&mut pkg, &road(50.0, 403.0));
     assert_eq!((st.violations, pkg.landuse), (0, before));
 }
 
@@ -196,7 +196,7 @@ fn a_road_on_a_lakes_last_grid_line_is_dry() {
     for x in [50.0, 50.2] {
         let mut pkg = pkg.clone();
         assert!(grid_water_over(&pkg, [x, 400.0, 52.5]), "{x}");
-        lower_water_under_roads(&mut pkg, &[[x, 400.0, 52.5]]);
+        levels_under_roads(&mut pkg, &[[x, 400.0, 52.5]]);
         assert!(!grid_water_over(&pkg, [x, 400.002, 52.5]), "{x}");
     }
 }
@@ -221,7 +221,7 @@ fn ground_and_water_give_way_in_the_worlds_last_cell() {
     let p = [198.0, 399.0, 98.0];
     crate::clean::settle_terrain_under_surfaces(&mut pkg, 0.05, &[p]);
     assert!(pkg.surface_height(p[0], p[2]).unwrap() < 398.951);
-    lower_water_under_roads(&mut pkg, &[p]);
+    levels_under_roads(&mut pkg, &[p]);
     assert!(!grid_water_over(&pkg, [p[0], p[1] + 2e-3, p[2]]));
 }
 
@@ -247,7 +247,7 @@ fn a_pond_far_over_a_path_ends_before_it() {
     for p in &mut roads {
         p[1] += p[2] * 0.05;
     }
-    let st = lower_water_under_roads(&mut pkg, &roads);
+    let st = levels_under_roads(&mut pkg, &roads);
     assert_eq!(st.lowered, 0, "{st:?}");
     assert!(st.left_out.len() >= 2 * N as usize && st.left_out[0].over_m >= 6.0);
     assert!(roads.iter().all(|p| !grid_water_over(&pkg, *p)));
@@ -313,7 +313,7 @@ fn water_too_high_beside_a_road_ends_at_a_bank_along_it() {
             roads.push([20.0 + d[0] * s + d[1] * l, 400.05, d[1] * s - d[0] * l]);
         }
     }
-    let st = lower_water_under_roads(&mut pkg, &roads);
+    let st = levels_under_roads(&mut pkg, &roads);
     assert!(!st.left_out.is_empty() && st.left_out[0].level_m == 405.5);
     let b = bank_beside_roads(&mut pkg, &st.left_out, &roads);
     assert!(b.raised > 0 && b.recoloured > 0, "{b:?}");
@@ -407,7 +407,7 @@ fn water_over_a_slope_ends_at_a_shore() {
     });
     let mut plain = pkg.clone();
     let none = |_: &WorldPackage, _: &[LeftOut]| Vec::new();
-    let st = close_shores(&mut plain, &mut HashSet::new(), &none);
+    let st = close_shores(&mut plain, &mut Shores::default(), &none);
     assert!(
         st.floating > 10 && st.left == 0 && st.dry.is_empty(),
         "{st:?}"
@@ -433,18 +433,22 @@ fn water_over_a_slope_ends_at_a_shore() {
         .collect();
     let on_grid = |x: &&f64| (*x / 5.0 - (*x / 5.0).round()).abs() < 0.06;
     assert!(ends.iter().filter(on_grid).count() <= 2, "{ends:?}");
-    // Brought down again by a step after it: raised once only, then dry, and
-    // the water spreads no further.
-    let mut tried = HashSet::new();
+    // Brought down again by a step after it: raised once only, then the pond
+    // comes down or dries up, and the water spreads no further
+    // (Liechtenstein, 2026-12-28, -2900, 4190: 13 m outside the mapped pond).
+    let mut tried = Shores::default();
     let mut again = pkg.clone();
     let points = |w: &WorldPackage| w.landuse.as_ref().unwrap().tiles[&key].water.len();
     close_shores(&mut again, &mut tried, &none);
     let first = points(&again);
     again.tiles = pkg.tiles.clone();
     let st = close_shores(&mut again, &mut tried, &none);
-    assert!(st.left == 0 && !st.dry.is_empty(), "{st:?}");
-    assert!(points(&again) < first);
-    // A road a little lower beside it and a house: dry there, no ground.
+    assert!(
+        st.left == 0 && st.raised == 0 && st.ponds + st.dry.len() > 0,
+        "{st:?}"
+    );
+    assert!(points(&again) <= first);
+    // A road a little lower beside it and a house: it comes down, no ground.
     let line: Vec<[f64; 3]> = (0..=99)
         .map(|z| [74.0, h(74.0) + 0.1, f64::from(z)])
         .collect();
@@ -460,14 +464,24 @@ fn water_over_a_slope_ends_at_a_shore() {
     };
     pkg.buildings = Some([(key, vec![house])].into());
     let before = pkg.clone();
-    let st = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| line.clone());
+    let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| line.clone());
+    assert!(st.ponds > 0 && st.left == 0 && st.recoloured > 0, "{st:?}");
+    // (Some centimetres over the road between two points: the build looks at
+    // the roads again after each round.)
+    let low = levels_under_roads(&mut pkg, &line);
     assert!(
-        !st.dry.is_empty() && st.left == 0 && st.recoloured > 0,
-        "{st:?}"
+        low.max_lowered_m < 0.15 && low.left_out.is_empty(),
+        "{low:?}"
     );
+    assert!(2 * showing(&pkg) > showing(&plain));
     for p in &line {
         let g = |w: &WorldPackage| w.surface_height(p[0], p[2]).unwrap();
-        assert!((g(&pkg) - g(&before)).abs() < 1e-3, "{p:?}");
+        assert!(
+            (-0.095..0.25).contains(&(g(&before) - g(&pkg))),
+            "{p:?} {} {}",
+            g(&before),
+            g(&pkg)
+        );
         assert!(!grid_water_over(&pkg, *p));
     }
     let g = |w: &WorldPackage| w.surface_height(53.0, 74.0).unwrap();
@@ -480,11 +494,11 @@ fn water_over_a_slope_ends_at_a_shore() {
 #[test]
 fn a_big_water_keeps_its_water_where_its_edge_is_high() {
     let key = TileKey { x: 0, z: 0 };
-    let left = |side: u32| {
+    let left = |side: u32, level: f32| {
         let mut pkg = world();
         let water = (0..N * N)
             .filter(|i| i % N < side && i / N < side)
-            .map(|i| (i, 405.0))
+            .map(|i| (i, level))
             .collect();
         pkg.landuse = Some(LandUse {
             cells: 2,
@@ -508,13 +522,13 @@ fn a_big_water_keeps_its_water_where_its_edge_is_high() {
             parts: Default::default(),
         };
         pkg.buildings = Some([(key, vec![roof])].into());
-        let st = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| Vec::new());
+        let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| Vec::new());
         assert!(st.floating > 0 && st.left == 0, "{st:?}");
         pkg.landuse.unwrap().tiles[&key].water.len()
     };
-    assert!(left(20) >= 400);
+    assert!(left(20, 405.0) >= 400);
     // (No cell with four corners is left: nothing is drawn.)
-    assert!(left(8) < 4);
+    assert!(left(8, 409.0) < 4);
 }
 
 /// A park pond with a footpath round it 0.2 m over the water (Vaduz,
@@ -540,7 +554,7 @@ fn a_pond_with_a_path_just_over_it_stays() {
     // (Also with the path as high as the water.)
     let path = road(76.0, 401.0);
     let mut low = pkg.clone();
-    let st = close_shores(&mut low, &mut HashSet::new(), &|_, _| path.clone());
+    let st = close_shores(&mut low, &mut Shores::default(), &|_, _| path.clone());
     assert!(st.left == 0 && st.dry.is_empty(), "{st:?}");
     let t = &low.landuse.as_ref().unwrap().tiles[&key];
     for w in t.water.iter().filter(|w| !wet(w.0)) {
@@ -548,7 +562,7 @@ fn a_pond_with_a_path_just_over_it_stays() {
         assert!(w.1 < h + 0.05, "water on land: {w:?} over {h}");
     }
     let path = road(76.0, 401.2);
-    let st = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| path.clone());
+    let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| path.clone());
     assert!(st.left == 0 && st.dry.is_empty(), "{st:?}");
     assert!(pkg.landuse.as_ref().unwrap().tiles[&key].water.len() >= n);
     // The water shows over the whole pond, not only at its middle.
@@ -584,7 +598,7 @@ fn a_pond_without_a_bed_gets_one_but_not_under_a_road() {
         .into(),
     });
     let path = road(50.0, 400.1);
-    let st = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| path.clone());
+    let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| path.clone());
     assert!(st.deepened > 200, "{st:?}");
     let h = |x: f64| pkg.surface_height(x, 50.0).unwrap();
     assert!(h(20.0) <= 400.0 - BED_UNDER_M && h(80.0) <= 400.0 - BED_UNDER_M);
@@ -613,10 +627,216 @@ fn no_bank_is_a_mound() {
         .into(),
     });
     let path = road(52.0, 400.05);
-    let st = lower_water_under_roads(&mut pkg, &path);
+    let st = levels_under_roads(&mut pkg, &path);
     assert!(!st.left_out.is_empty());
     let b = bank_beside_roads(&mut pkg, &st.left_out, &path);
     assert_eq!(b.raised, 0, "{b:?}");
-    let s = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| path.clone());
+    let s = close_shores(&mut pkg, &mut Shores::default(), &|_, _| path.clone());
     assert!(s.left == 0 && s.max_raised_m <= SHORE_MAX_M, "{s:?}");
+}
+
+/// One tile with a round water of `r` metres at its middle `up` over the
+/// ground, coloured as water, its bed a metre deep.
+fn pond(r: f64, up: f64) -> WorldPackage {
+    let key = TileKey { x: 0, z: 0 };
+    let n = N as usize;
+    let mut pkg = world();
+    let inside = |x: f64, z: f64| (x - 50.0).hypot(z - 50.0) < r;
+    let at = |i: usize| ((i % n) as f64 * 5.0, (i / n) as f64 * 5.0);
+    let wet = |i: &usize| inside(at(*i).0, at(*i).1);
+    for i in (0..n * n).filter(wet) {
+        pkg.tiles.get_mut(&key).unwrap().heights[i] = (399.0 + up) as f32;
+    }
+    let water = (0..n * n).filter(wet);
+    let water = water.map(|i| (i as u32, (400.0 + up) as f32)).collect();
+    let classes = (0..400)
+        .map(
+            |c| match inside((c % 20) as f64 * 5.0 + 2.5, (c / 20) as f64 * 5.0 + 2.5) {
+                true => LandClass::Water,
+                false => LandClass::Meadow,
+            },
+        )
+        .collect();
+    pkg.landuse = Some(LandUse {
+        cells: 20,
+        tiles: [(key, LandUseTile { classes, water })].into(),
+    });
+    pkg
+}
+
+/// How many places of the drawn water show, looked at every metre.
+fn showing(pkg: &WorldPackage) -> usize {
+    let wet = |x: f64, z: f64| {
+        let g = pkg.surface_height(x, z).unwrap();
+        Under::at(x, z, 5.0, g, &|i, k| water_level(pkg, i, k)).is_some()
+    };
+    (0..100)
+        .flat_map(|x| (0..100).map(move |z| (f64::from(x) + 0.5, f64::from(z) + 0.5)))
+        .filter(|p| wet(p.0, p.1))
+        .count()
+}
+
+/// A tank with a road beside it 1.5 m lower than its level (Tenerife,
+/// 2026-12-28, 15438, -12318: 675 m² became 75): point by point it dried up
+/// from the edge. It comes down under the road as a whole and stays.
+#[test]
+fn a_pond_comes_down_before_it_dries_up() {
+    let mut pkg = pond(16.0, 1.5);
+    let path = road(70.0, 400.05);
+    let before = showing(&pkg);
+    let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| path.clone());
+    assert!(st.ponds >= 1 && st.left == 0, "{st:?}");
+    let now = showing(&pkg);
+    assert!(3 * now > 2 * before, "{before} -> {now} m² ({st:?})");
+    let t = &pkg.landuse.as_ref().unwrap().tiles[&TileKey { x: 0, z: 0 }];
+    let highest = t.water.iter().map(|w| w.1).fold(0.0, f32::max);
+    assert!(highest > 398.4 && highest < 401.4, "{highest}");
+    // The road over it: brought down as well.
+    let mut pkg = pond(16.0, 1.5);
+    let path = road(63.0, 400.05);
+    let st = lower_water_under_roads(&mut pkg, &path, &mut Shores::default(), &|_, _| {
+        path.clone()
+    });
+    assert_eq!((st.ponds, st.left_out.len()), (1, 0), "{st:?}");
+    assert!(path.iter().all(|p| !grid_water_over(&pkg, *p)));
+}
+
+/// A tank far over the road does not sink into a pit, and one corner over a
+/// path is no reason to bring a big pond down.
+#[test]
+fn a_pond_sinks_no_further_than_it_is_worth() {
+    let far = road(70.0, 391.0);
+    let mut pkg = pond(16.0, 1.5);
+    let mut mem = Shores::default();
+    for _ in 0..4 {
+        close_shores(&mut pkg, &mut mem, &|_, _| far.clone());
+    }
+    let lowest = |p: &WorldPackage| {
+        let h = &p.tiles[&TileKey { x: 0, z: 0 }].heights;
+        h.iter().copied().fold(f32::INFINITY, f32::min)
+    };
+    assert!(f64::from(lowest(&pkg)) >= 400.5 - FALL_M - 0.3);
+    let mut pkg = pond(40.0, 0.0);
+    let v = pkg.landuse.as_ref().unwrap().tiles[&TileKey { x: 0, z: 0 }]
+        .water
+        .len();
+    assert!(v > 150);
+    let n = lower_ponds(
+        &mut pkg,
+        &[((10, 3), 2.5)],
+        &mut Shores::default(),
+        &|_, _| Vec::new(),
+        true,
+    );
+    assert_eq!(n, 0);
+}
+
+/// A canal's level is not brought down for one place at its end.
+#[test]
+fn a_long_water_does_not_come_down() {
+    let key = TileKey { x: 0, z: 0 };
+    let mut pkg = world();
+    let strip = |k: u32| (0..N).map(move |i| (k * N + i, 401.0f32));
+    let water: Vec<_> = (9..=11).flat_map(strip).collect();
+    let tiles = [0, 1].map(|x| {
+        let water = water.clone();
+        let classes = vec![LandClass::Water; 4];
+        (TileKey { x, z: 0 }, LandUseTile { classes, water })
+    });
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: BTreeMap::from(tiles),
+    });
+    let high = [((0, 10), 1.0), ((1, 10), 1.0), ((2, 10), 1.0)];
+    let look = |p: &mut WorldPackage| {
+        lower_ponds(p, &high, &mut Shores::default(), &|_, _| Vec::new(), false)
+    };
+    assert_eq!(look(&mut pkg), 0);
+    // As long as a tile only: it does.
+    pkg.landuse
+        .as_mut()
+        .unwrap()
+        .tiles
+        .remove(&TileKey { x: 1, z: 0 });
+    assert_eq!(look(&mut pkg), 1);
+    assert!(water_level(&pkg, 5, 10).unwrap() < 400.0);
+    let _ = key;
+}
+
+/// Ground coloured as water that shows none: a stream as wide as its cells
+/// keeps its colour, a brook through them is its ribbon only (Liechtenstein's
+/// canal, 2026-12-28: blue banks).
+#[test]
+fn a_wide_stream_keeps_its_colour_and_a_brooks_banks_do_not() {
+    let blue = |width: f32| {
+        let mut pkg = with_stream(stream(width, 400.0));
+        let tile = |x| {
+            let t = LandUseTile {
+                classes: vec![LandClass::Water; 400],
+                water: Vec::new(),
+            };
+            (TileKey { x, z: 0 }, t)
+        };
+        let mut lu = LandUse {
+            cells: 20,
+            tiles: [tile(0)].into(),
+        };
+        // (Some ground to take the colour from.)
+        lu.tiles.values_mut().next().unwrap().classes[..20].fill(LandClass::Meadow);
+        pkg.landuse = Some(lu);
+        close_shores(&mut pkg, &mut Shores::default(), &|_, _| Vec::new());
+        let c = &pkg.landuse.as_ref().unwrap().tiles[&TileKey { x: 0, z: 0 }].classes;
+        c.iter().filter(|c| **c == LandClass::Water).count()
+    };
+    assert!(blue(12.0) >= 40, "{}", blue(12.0));
+    assert_eq!(blue(1.0), 0);
+}
+
+/// The Valira in Andorra (2026-12-28, -6542, 4162): a river a metre deep with
+/// a path beside it 25 cm lower than its level. No bank can rise over the
+/// path, and the river dried up cell after cell, 1,750 of 2,200 m². Its level
+/// dips beside the path instead.
+#[test]
+fn a_river_beside_a_lower_path_keeps_its_water() {
+    let mut pkg = world();
+    let near = TileKey { x: 0, z: 0 };
+    let other = TileKey { x: 1, z: 0 };
+    let n = N as usize;
+    let mut t = pkg.tiles[&near].clone();
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        *h = match i / n {
+            8..=12 => 399.0,
+            13.. => 399.7,
+            _ => 401.0,
+        };
+    }
+    pkg.tiles.insert(near, t.clone());
+    pkg.tiles.insert(other, t);
+    let water: Vec<(u32, f32)> = (8 * n..13 * n).map(|i| (i as u32, 400.0)).collect();
+    let classes: Vec<LandClass> = (0..400)
+        .map(|c| match c / 20 {
+            8..=11 => LandClass::Water,
+            _ => LandClass::Meadow,
+        })
+        .collect();
+    let tile = LandUseTile { classes, water };
+    pkg.landuse = Some(LandUse {
+        cells: 20,
+        tiles: [(near, tile.clone()), (other, tile)].into(),
+    });
+    let path: Vec<[f64; 3]> = (0..40)
+        .map(|k| [80.0 + f64::from(k), 399.75, 66.0])
+        .collect();
+    let st = close_shores(&mut pkg, &mut Shores::default(), &|_, _| path.clone());
+    let level = |i| water_level(&pkg, i, 10);
+    let all: Vec<f64> = (0..=2 * (i64::from(N) - 1)).filter_map(level).collect();
+    assert_eq!(all.len(), 2 * n - 1, "{st:?}");
+    let low = all.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(low < 399.95 && low > 400.0 - DIP_M - 0.1, "{low}");
+    assert!(
+        all.windows(2).all(|w| (w[0] - w[1]).abs() < 0.06),
+        "{all:?}"
+    );
+    assert!(all[0] > low + 0.02, "{all:?}");
+    assert!(path.iter().all(|p| !grid_water_over(&pkg, *p)));
 }

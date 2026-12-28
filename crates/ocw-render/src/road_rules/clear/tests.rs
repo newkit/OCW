@@ -659,3 +659,18 @@ fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
     assert_eq!(triangles(&all), triangles(&few));
     assert!(few.len() * 20 < all.len(), "{} of {}", few.len(), all.len());
 }
+
+/// The earth over a tunnel's end is ground too: the sweep sees it where it
+/// lies over the terrain.
+#[test]
+fn the_earth_over_a_portal_counts_as_ground() {
+    use ocw_world::tunnels::fixture::TUNNEL;
+    let pkg = crate::portal_earth::tests::pulled_down(&Default::default());
+    let t = crate::portal_earth::tests::tunnel(&pkg);
+    let ground = super::TileGround::new(&pkg, TileKey { x: 0, z: 0 }, None);
+    let drawn = super::drawn_ground(&pkg, None, &ground, [(TUNNEL as u32, &t)].into_iter());
+    let plain = |x: f64, z: f64| pkg.surface_height(x, z).unwrap();
+    let over = drawn(404.0, 500.0).unwrap() - plain(404.0, 500.0);
+    assert!(over > 5.0, "{over}");
+    assert!((drawn(404.0, 700.0).unwrap() - plain(404.0, 700.0)).abs() < 1e-3);
+}

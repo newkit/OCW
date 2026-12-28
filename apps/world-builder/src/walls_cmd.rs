@@ -63,7 +63,7 @@ use crate::clear_cmd::Clear;
 use crate::fences_cmd::Fences;
 use ocw_render::junction_mesh::PackageJunctions;
 use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES};
-use ocw_render::portal_rules::{self, GAP, ON_ROAD};
+use ocw_render::portal_rules::{self, GAP, ON_ROAD, RIM};
 use ocw_render::road_rules::{AllRules, RuleFinding, RuleReport, Who, measure_all, sweep_log};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
@@ -261,7 +261,7 @@ impl Walls {
         !self.structures.is_empty()
             || self.unexplained() > 0
             || self.passages_of(CLOSED) > 0
-            || self.portals_of(GAP) + self.portals_of(ON_ROAD) > 0
+            || self.portals_of(GAP) + self.portals_of(ON_ROAD) + self.portals_of(RIM) > 0
             || !self.fences.read.is_empty()
             || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
     }
@@ -521,9 +521,10 @@ fn portals_line(w: &Walls) -> String {
         (a.0 + f.samples, a.1 + f.value, a.2.max(f.value))
     });
     format!(
-        "tunnel portals: {} with a gap, {} with something over the road, of {}; {} with another tunnel's tube in the road (listed); bare tube behind the frames: {now:.0} m² (at most {worst:.0} at one), {before} m² over the terrain alone",
+        "tunnel portals: {} with a gap, {} with something over the road, {} whose earth ends in the air, of {}; {} with another tunnel's tube in the road (listed); bare tube behind the frames: {now:.0} m² (at most {worst:.0} at one), {before} m² over the terrain alone",
         w.portals_of(GAP),
         w.portals_of(ON_ROAD),
+        w.portals_of(RIM),
         w.portal_count,
         w.portals_of(portal_rules::TUBES)
     )
@@ -653,7 +654,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
     }
     // (What fails the build first.)
     let of = |key: &'static str| w.portals.findings.iter().filter(move |f| f.key == key);
-    let keys = [GAP, ON_ROAD, portal_rules::TUBES, portal_rules::BARE];
+    let keys = [GAP, ON_ROAD, RIM, portal_rules::TUBES, portal_rules::BARE];
     for f in keys.into_iter().flat_map(|k| of(k).take(list)) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
         let _ = writeln!(
@@ -795,7 +796,7 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
         "{}: {} place(s) where something stands in a way under a road, {} tunnel portal(s) with a gap or something over the road, {} wall(s) on a road, {} barrier(s) in another one – every way under a road stays open, no wall, railing or pillar may stand on a rideable road surface, and no fence in a fence (world-builder walls-check){}",
         world.display(),
         w.passages_of(CLOSED),
-        w.portals_of(GAP) + w.portals_of(ON_ROAD),
+        w.portals_of(GAP) + w.portals_of(ON_ROAD) + w.portals_of(RIM),
         w.structures.len()
             + if strict {
                 w.dress.findings.len() + w.concrete.findings.len()

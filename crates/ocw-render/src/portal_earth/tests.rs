@@ -1,7 +1,7 @@
 use super::*;
 use ocw_world::tunnels::fixture::{Shape, TUNNEL, shapes, world};
 
-fn tunnel(pkg: &WorldPackage) -> PackageTunnel {
+pub(crate) fn tunnel(pkg: &WorldPackage) -> PackageTunnel {
     let g = pkg.graph.as_deref().unwrap();
     let i = TUNNEL as u32;
     let next = ocw_world::tunnels::mouth::goes_on(g, &[i])[&i];
@@ -11,7 +11,7 @@ fn tunnel(pkg: &WorldPackage) -> PackageTunnel {
 /// The ground behind both portals pulled down to the road over 10 m, as the
 /// rule that no ground stands on a road leaves it where a square lies in
 /// front of the portal.
-fn pulled_down(s: &Shape) -> WorldPackage {
+pub(crate) fn pulled_down(s: &Shape) -> WorldPackage {
     let mut pkg = world(s);
     let n = pkg.samples as usize;
     let sp = pkg.spacing_m();
@@ -23,7 +23,8 @@ fn pulled_down(s: &Shape) -> WorldPackage {
             let z = o[1] + (i / n) as f64 * sp;
             let behind = (x - 400.0).min(600.0 - x);
             if (0.0..=10.0).contains(&behind) && (z - 500.0).abs() < 25.0 {
-                *y = y.min(99.6);
+                // (Its road lies at 100 m in the tunnel's middle.)
+                *y = y.min((99.6 + s.grade * (x - 500.0)) as f32);
             }
         }
     }
@@ -77,12 +78,29 @@ fn the_earth_keeps_off_a_road_beside_the_tube() {
         bridge: false,
     };
     let far = [500.0, 500.0];
-    let at = |z: f64| limit(std::slice::from_ref(&road), far, [20.0, z], false);
+    let at = |z: f64| limit(std::slice::from_ref(&road), &[far], [20.0, z], false);
     assert!(at(0.0) < 99.7 && at(3.9) < 99.7);
     assert!((at(9.0) - (100.0 - UNDER_ROAD_M + 5.0)).abs() < 1e-6);
     // The road the tunnel goes on as takes no room behind the plane.
-    let own = limit(std::slice::from_ref(&road), [0.0, 0.0], [-2.0, 0.0], false);
+    let own = limit(
+        std::slice::from_ref(&road),
+        &[[0.0, 0.0]],
+        [-2.0, 0.0],
+        false,
+    );
     assert!(own.is_infinite());
+    // The earth asks for it, and keeps a building free.
+    let beside = at(3.9);
+    let above = Above {
+        roads: vec![road],
+        portals: vec![far],
+        squares: Vec::new(),
+        houses: vec![vec![[60.0, 60.0], [70.0, 60.0], [70.0, 70.0], [60.0, 70.0]]],
+    };
+    assert_eq!(above.limit([20.0, 3.9], 90.0), beside);
+    assert_eq!(above.limit([65.0, 65.0], 90.0), f64::NEG_INFINITY);
+    assert_eq!(above.limit([70.8, 65.0], 90.0), f64::NEG_INFINITY);
+    assert!(above.limit([72.0, 65.0], 90.0) > 100.0);
 }
 
 /// A path over the tube below a steep bank: the earth under the path and the
@@ -95,7 +113,7 @@ fn the_earth_stays_under_a_path_between_its_points() {
     let t = tunnel(&pkg);
     let m = t.mouths.iter().min_by(|a, b| a.s.total_cmp(&b.s)).unwrap();
     let x = &m.road[0];
-    let y = x.road_y + over_tube(m.kind, 0.0, x.half) + 0.2;
+    let y = x.road_y + roof(m.kind, 0.0, x.half) + DEPTH_M + 0.2;
     assert!((x.p[0] - 398.5).abs() < 0.1, "{:?} {:?}", x.p, x.dir);
     // The path from x = 403.2 to 405, the bank from there up to x = 410.
     let (n, sp) = (pkg.samples as usize, pkg.spacing_m());
@@ -149,8 +167,9 @@ fn the_earth_stays_under_a_square_on_the_roof() {
         );
         let above = Above {
             roads: Vec::new(),
-            portal: [0.0, 10.0],
+            portals: vec![[0.0, 10.0]],
             squares: vec![Square::new(Arc::new(s))],
+            houses: Vec::new(),
         };
         above.limit([10.0, 9.0], 21.3)
     };
@@ -235,4 +254,138 @@ fn an_open_stretchs_verge_ends_at_the_tunnel_beside_it() {
             "ground {up} m over the road: {most} m of the lane"
         );
     }
+}
+
+/// The terrain of `pkg` lowered by `by` (m) at (x, z).
+fn lowered(pkg: &mut WorldPackage, by: &dyn Fn(f64, f64) -> f64) {
+    let (n, sp) = (pkg.samples as usize, pkg.spacing_m());
+    for (key, tile) in &mut pkg.tiles {
+        let o = key.origin(f64::from(pkg.tile_size_m));
+        for (i, h) in tile.heights.iter_mut().enumerate() {
+            let at = [o[0] + (i % n) as f64 * sp, o[1] + (i / n) as f64 * sp];
+            *h -= by(at[0], at[1]) as f32;
+        }
+    }
+}
+
+/// Tenerife, path tunnels 1154534472 and 1154534476 (2026-12-28): the hill
+/// falls off beside the tube more steeply than the earth, which went on for
+/// 24 m and ended up to 80 m over the ground, with a concrete wall as high
+/// beside the frame. It ends on the ground now, whatever the slope, and on a
+/// gentle one it still covers the tube.
+#[test]
+fn the_earth_never_ends_in_the_air() {
+    for (name, s) in shapes() {
+        for (fall, from) in [(0.4, 3.0), (0.9, 6.0), (1.3, 4.0), (3.0, 4.0), (8.0, 2.0)] {
+            let mut pkg = pulled_down(&s);
+            lowered(&mut pkg, &|x, z| {
+                let beside = z - 500.0 - s.width_m / 2.0 - from;
+                let hill = (390.0..=610.0).contains(&x);
+                if hill { beside.max(0.0) * fall } else { 0.0 }
+            });
+            let t = tunnel(&pkg);
+            let e = earth(&pkg, None, TUNNEL as u32, &t);
+            let r = rims(&pkg, &t, &e);
+            assert!(r.is_empty(), "{name}, falling {fall} to 1: {:?}", r[0]);
+            if fall < 1.0 && s == Shape::default() {
+                for m in &t.mouths {
+                    let [before, now] = bare_m2(&pkg, &t, m, &e);
+                    assert!(before > 20.0 && now < BARE_LEAST_M2, "{before} -> {now}");
+                }
+            }
+        }
+    }
+}
+
+/// A tube on flat ground from one portal to the other: one earth covers it
+/// all, with a wall at both ends (Tenerife 100829415: each portal's earth
+/// ended in the air before the other's).
+#[test]
+fn a_tube_without_a_hill_is_covered_from_end_to_end() {
+    let s = Shape {
+        rise: 0.002,
+        ..Shape::default()
+    };
+    let pkg = world(&s);
+    let t = tunnel(&pkg);
+    let e = earth(&pkg, None, TUNNEL as u32, &t);
+    assert!(rims(&pkg, &t, &e).is_empty());
+    for m in &t.mouths {
+        let [before, now] = bare_m2(&pkg, &t, m, &e);
+        assert!(before > 200.0 && now < BARE_LEAST_M2, "{before} -> {now}");
+        let x = &m.road[0];
+        let wall = |p: &&[f32; 3]| {
+            let d = [f64::from(p[0]) - x.p[0], f64::from(p[2]) - x.p[1]];
+            (d[0] * x.dir[0] + d[1] * x.dir[1]).abs() < 0.5
+        };
+        assert!(e.face.positions.iter().filter(wall).count() > 40);
+    }
+    let q = [500.0, 500.0];
+    let lying = |t: &[u32; 3]| {
+        height_in(
+            &t.map(|i| Vec3::from(e.positions[i as usize])),
+            Vec2::from(q),
+        )
+    };
+    let n = (e.indices.as_chunks::<3>().0.iter())
+        .filter(|t| lying(t).is_some())
+        .count();
+    assert!((1..=2).contains(&n), "{n} over each other");
+}
+
+/// [`rims`] sees an end in the air: the earth of a gentle hill over the
+/// terrain of a cliff.
+#[test]
+fn an_end_in_the_air_is_found() {
+    let mut pkg = pulled_down(&Shape::default());
+    let t = tunnel(&pkg);
+    let e = earth(&pkg, None, TUNNEL as u32, &t);
+    assert!(!e.is_empty() && rims(&pkg, &t, &e).is_empty());
+    lowered(&mut pkg, &|_, z| if z > 505.0 { 30.0 } else { 0.0 });
+    let r = rims(&pkg, &t, &e);
+    assert!(r[0].1 > 10.0, "{r:?}");
+}
+
+/// Both apps draw the earth: with the terrain's material of its tile, as soon
+/// as the tile is there.
+#[test]
+fn the_app_draws_the_earth() {
+    use crate::ground::TerrainMaterial;
+    use crate::package::{PackageWorld, TileStreamer};
+    let pkg = pulled_down(&Shape::default());
+    let parts = earth(&pkg, None, TUNNEL as u32, &tunnel(&pkg)).by_tile(1000.0);
+    let points = (320..=420)
+        .step_by(5)
+        .map(|x| [f64::from(x), 100.0, 500.0])
+        .collect();
+    let road = ocw_world::Route::from_points("t", "T", points, false, 6.0).unwrap();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<TerrainMaterial>()
+        .init_resource::<TileStreamer>()
+        .insert_resource(crate::RideView {
+            riders: vec![crate::status_line::tests::rider()],
+            ..crate::RideView::new(road)
+        })
+        .insert_resource(PackageWorld::single(Arc::new(pkg)));
+    crate::tunnel::test_app(&mut app);
+    let drawn = |app: &mut App| {
+        let world = app.world_mut();
+        let mut q = world.query::<(&Mesh3d, &MeshMaterial3d<TerrainMaterial>)>();
+        q.iter(world).count()
+    };
+    app.update();
+    assert_eq!(drawn(&mut app), 0);
+    let world = app.world_mut();
+    let material = world.resource::<Assets<TerrainMaterial>>().reserve_handle();
+    let mut tiles = world.resource_mut::<TileStreamer>();
+    for k in parts.keys() {
+        tiles.terrain.insert((0, *k), material.clone());
+    }
+    crate::tunnel::scan_again(&mut app);
+    app.update();
+    assert_eq!(drawn(&mut app), parts.len());
 }

@@ -624,15 +624,24 @@ pub fn level_water_with(
 /// where the elevation model has measured the water itself.
 const FLAT_M: f64 = 0.5;
 /// Where it has not, the water stands no higher than all but this share of
-/// its bank.
+/// its bank …
 const LOW_BANK: f64 = 0.1;
+/// … but at most this much under its median (m): below that the high bank is
+/// a wall of ground (Tenerife, a pond on a steep slope: 17 m) …
+const FALL_M: f64 = 3.0;
+/// … and only a water no longer than this (m) comes down at all: a canal's
+/// low end is no level for its upper one (Liechtenstein, 2026-12-28: the
+/// canal at -2340, 7365 lay 2.4 m deeper).
+const LONG_M: f64 = 150.0;
 
 /// One level for a lake: the median DEM height at the grid points inside
 /// it, where the model shows a level surface there. A pond on a slope
 /// (mapped over ground the model has as a slope, a tank or a pool cut into
 /// it) has a median metres over its lower bank: the water would stand there
 /// as a sheet in the air, over the path at its foot (Liechtenstein: 5.5 m;
-/// Tenerife's water tanks: up to 11 m). It lies as high as its low bank.
+/// Tenerife's water tanks: up to 11 m). It lies as high as its low bank, or
+/// [`FALL_M`] under its median; what is still too high there is settled with
+/// the roads ([`crate::water_under_roads`]).
 fn lake_level(lake: &Lake, spacing: f64, ground: &impl Fn([f64; 2]) -> Option<f64>) -> Option<f64> {
     let mut hs = Vec::new();
     let b = lake.bbox;
@@ -655,6 +664,10 @@ fn lake_level(lake: &Lake, spacing: f64, ground: &impl Fn([f64; 2]) -> Option<f6
     if hs.len() >= 4 && share(&hs, 0.75) - share(&hs, 0.25) <= FLAT_M {
         return median;
     }
+    let b = lake.bbox;
+    if median.is_some() && (b[2] - b[0]).hypot(b[3] - b[1]) > LONG_M {
+        return median;
+    }
     let mut bank: Vec<f64> = lake
         .rings
         .iter()
@@ -664,7 +677,7 @@ fn lake_level(lake: &Lake, spacing: f64, ground: &impl Fn([f64; 2]) -> Option<f6
     bank.sort_by(f64::total_cmp);
     let low = (!bank.is_empty()).then(|| share(&bank, LOW_BANK));
     match (median, low) {
-        (Some(m), Some(l)) => Some(m.min(l)),
+        (Some(m), Some(l)) => Some(m.min(l.max(m - FALL_M))),
         // (Smaller than a grid cell: its bank alone.)
         (m, l) => m.or(l),
     }
@@ -1037,10 +1050,33 @@ mod tests {
     /// on ground the model has as a slope stood at its median, metres over
     /// the path at its low side.
     #[test]
-    fn a_pond_on_a_slope_lies_as_high_as_its_low_bank() {
+    fn a_pond_on_a_slope_lies_as_low_as_its_low_bank_or_three_metres() {
         let slope = |p: [f64; 2]| Some(500.0 + 0.3 * p[0]);
         let l = lake_level(&pond(), 5.0, &slope).unwrap();
-        assert!((500.0..=501.0).contains(&l), "{l}");
+        assert!((502.9..=503.1).contains(&l), "{l}");
+        let gentle = |p: [f64; 2]| Some(500.0 + 0.1 * p[0]);
+        let l = lake_level(&pond(), 5.0, &gentle).unwrap();
+        assert!((500.0..=500.4).contains(&l), "{l}");
+    }
+
+    /// A canal 400 m long that falls 5 m (Liechtenstein, 2026-12-28, at
+    /// -2340, 7365): the level of its low end lay metres deep in its bed.
+    #[test]
+    fn a_long_water_does_not_sink_to_its_low_end() {
+        let r = vec![
+            [0.0, 0.0],
+            [400.0, 0.0],
+            [400.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 0.0],
+        ];
+        let canal = Lake {
+            osm_id: 8,
+            bbox: bbox(r.iter()),
+            rings: vec![r],
+        };
+        let l = lake_level(&canal, 5.0, &|p: [f64; 2]| Some(500.0 + p[0] / 80.0)).unwrap();
+        assert!((l - 502.5).abs() < 0.1, "{l}");
     }
 
     /// Where the model has the water itself its level stays, whatever the

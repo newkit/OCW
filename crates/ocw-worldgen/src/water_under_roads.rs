@@ -87,6 +87,8 @@ pub struct LevelStats {
     pub max_lowered_m: f64,
     /// Vertices the water was taken from, the worst first.
     pub left_out: Vec<LeftOut>,
+    /// Small waters brought down as a whole.
+    pub ponds: usize,
 }
 
 /// Lowers the grid's water levels under the road points `roads` (x, road
@@ -94,8 +96,48 @@ pub struct LevelStats {
 /// ([`WATER_DEPTH_M`] under it) is not the water's there: a pond on a slope
 /// has one level, metres over a path at its foot, and bent down to the path
 /// it was a sheet standing on edge (Liechtenstein, 2026-12-26: 12 m within
-/// one cell). The water ends a cell before the road instead.
-pub fn lower_water_under_roads(pkg: &mut WorldPackage, roads: &[[f64; 3]]) -> LevelStats {
+/// one cell). A small water comes down as a whole as far as that keeps most of
+/// it ([`lower_ponds`], `mem`, `beside` as in [`close_shores`]); what is left
+/// too high ends a cell before the road instead.
+pub fn lower_water_under_roads(
+    pkg: &mut WorldPackage,
+    roads: &[[f64; 3]],
+    mem: &mut Shores,
+    beside: RoadsBeside,
+) -> LevelStats {
+    let ponds = lower_ponds_over(pkg, roads, mem, beside);
+    LevelStats {
+        ponds,
+        ..levels_under_roads(pkg, roads)
+    }
+}
+
+/// [`lower_ponds`] for the waters that show over the road points `roads`.
+fn lower_ponds_over(
+    pkg: &mut WorldPackage,
+    roads: &[[f64; 3]],
+    mem: &mut Shores,
+    beside: RoadsBeside,
+) -> usize {
+    let mut out = 0;
+    for _ in 0..POND_LOOKS {
+        let level = |i, k| water_level(pkg, i, k);
+        let cons: Vec<Under> = (roads.iter())
+            .filter_map(|p| Under::at(p[0], p[2], pkg.spacing_m(), p[1] - UNDER_M, &level))
+            .collect();
+        let high: Vec<(Cell, f64)> = (lowered_under(&cons, &level).iter())
+            .map(|(v, old, new)| (*v, old - new))
+            .collect();
+        let n = lower_ponds(pkg, &high, mem, beside, false);
+        if n == 0 {
+            break;
+        }
+        out += n;
+    }
+    out
+}
+
+fn levels_under_roads(pkg: &mut WorldPackage, roads: &[[f64; 3]]) -> LevelStats {
     let sp = pkg.spacing_m();
     let step = i64::from(pkg.samples) - 1;
     let shared: &WorldPackage = pkg;
@@ -309,6 +351,272 @@ const BED_UNDER_M: f64 = 0.25;
 /// makes its neighbour the shore.
 const SHORE_ROUNDS: usize = 24;
 
+/// A small water that stands too high somewhere at its edge comes down by
+/// this much at most (m) …
+const FALL_M: f64 = 3.0;
+/// … if it is no longer than this (m): a canal has no one level that fits
+/// both its ends.
+const LONG_M: f64 = 150.0;
+/// The water of a grid point lost at the edge weighs as much as bringing this
+/// many down by a metre: a corner over a path is no reason to sink a whole
+/// reservoir.
+const LOST_WEIGHT: f64 = 30.0;
+/// A long or big water comes down by this much at most (m), and only near the
+/// place that needs it: by this much less each metre farther off. Its bed
+/// there is at least so deep.
+const DIP_M: f64 = 0.6;
+const DIP_SLOPE: f64 = 0.01;
+const DIP_BED_M: f64 = 0.6;
+/// Its bed is dug no steeper than this from a road's edge down (m per m), and
+/// from this far under it.
+const DIG_SLOPE: f64 = 0.6;
+const DIG_UNDER_M: f64 = 0.3;
+/// How often a look brings the same waters down again at most.
+const POND_LOOKS: usize = 8;
+
+/// What the looks at a world's shores remember.
+#[derive(Debug, Clone, Default)]
+pub struct Shores {
+    /// The vertices raised by an earlier look; one that a road or a step
+    /// after it brought down again dries up, so the looks come to an end.
+    tried: HashSet<Cell>,
+    /// The vertices a shore was raised at outside the water: they are no bed
+    /// of it, and no shore lies outside them again.
+    round: HashSet<Cell>,
+    /// By how much the water at a vertex was brought down (m).
+    fallen: HashMap<Cell, f64>,
+}
+
+/// Brings the small waters down that stand too high at the vertices `high`
+/// (with how much, m): one level fits a tank mapped on a slope, or a pond a
+/// path runs round, only if it lies under the path and its low bank. Taken
+/// away at the edge instead, vertex by vertex, one water in six of Tenerife's
+/// was gone (2026-12-28). By how much weighs the points lost at the edge
+/// against the whole water sunk. The bed is dug as deep again, but not in
+/// under a road or a house. Returns how many waters.
+fn lower_ponds(
+    pkg: &mut WorldPackage,
+    high: &[(Cell, f64)],
+    mem: &mut Shores,
+    beside: RoadsBeside,
+    dips: bool,
+) -> usize {
+    let sp = pkg.spacing_m();
+    let step = i64::from(pkg.samples) - 1;
+    let by: HashMap<Cell, f64> = high.iter().copied().collect();
+    let mut seen: HashSet<Cell> = HashSet::new();
+    // (Each water's points with how far they come down.)
+    let mut fall: Vec<Vec<(Cell, f64)>> = Vec::new();
+    let mut first: Vec<Cell> = by.keys().copied().collect();
+    first.sort_unstable();
+    for v in first {
+        if seen.contains(&v) || water_level(pkg, v.0, v.1).is_none_or(|l| l <= 0.0) {
+            continue;
+        }
+        let mut body = vec![v];
+        seen.insert(v);
+        let mut at = 0;
+        while at < body.len() {
+            let v = body[at];
+            at += 1;
+            for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let c = (v.0 + d.0, v.1 + d.1);
+                if water_level(pkg, c.0, c.1).is_some_and(|l| l > 0.0) && seen.insert(c) {
+                    body.push(c);
+                }
+            }
+        }
+        let long = |of: fn(&Cell) -> i64| {
+            let (lo, hi) = (body.iter().map(of).min(), body.iter().map(of).max());
+            (hi.unwrap_or(0) - lo.unwrap_or(0)) as f64 * sp
+        };
+        if body.len() >= BIG_WATER || long(|c| c.0).hypot(long(|c| c.1)) > LONG_M {
+            if dips {
+                let d = dip(pkg, &body, &by, mem);
+                if !d.is_empty() {
+                    fall.push(d);
+                }
+            }
+            continue;
+        }
+        let had = (body.iter())
+            .filter_map(|c| mem.fallen.get(c))
+            .fold(0.0f64, |a, b| a.max(*b));
+        let needs: Vec<f64> = body.iter().filter_map(|c| by.get(c)).copied().collect();
+        let cost = |d: f64| {
+            let lost = needs.iter().filter(|n| **n > d + 1e-6).count();
+            LOST_WEIGHT * lost as f64 + d * body.len() as f64
+        };
+        let best = (needs.iter().copied())
+            .filter(|d| *d > 0.0 && d + had <= FALL_M)
+            .min_by(|a, b| cost(*a).total_cmp(&cost(*b)).then(a.total_cmp(b)));
+        if let Some(d) = best.filter(|d| cost(*d) < cost(0.0)) {
+            // (Heights are kept as f32.)
+            let d = d + 0.005;
+            mem.fallen.extend(body.iter().map(|c| (*c, had + d)));
+            fall.push(body.into_iter().map(|c| (c, d)).collect());
+        }
+    }
+    if fall.is_empty() {
+        return 0;
+    }
+    let places: Vec<LeftOut> = (fall.iter().flatten())
+        .map(|(v, _)| left_at(*v, sp))
+        .collect();
+    let reach = CREST_CELLS * sp;
+    let near = Near::new(beside(pkg, &places), reach);
+    let houses = houses(pkg);
+    // (A point so near a road carries it.)
+    let cell_m = sp * std::f64::consts::SQRT_2;
+    for body in &fall {
+        for &(v, d) in body {
+            let Some(l) = water_level(pkg, v.0, v.1).map(|l| l - d) else {
+                continue;
+            };
+            set_level(pkg, v, step, Some(l as f32));
+            let Some(h) = ground(pkg, v, step) else {
+                continue;
+            };
+            let least = (near.of([v.0 as f64 * sp, v.1 as f64 * sp]))
+                .map(|(p, off)| p[1] - DIG_UNDER_M - DIG_SLOPE * (off - cell_m).max(0.0))
+                .fold(l - BED_UNDER_M, f64::max);
+            if least < h && !houses.contains(&v) && !mem.round.contains(&v) {
+                crate::clean::set_vertex(pkg, v.0, v.1, least as f32);
+            }
+        }
+    }
+    fall.len()
+}
+
+/// How far each point of the long or big water `body` comes down for the
+/// `needs` of its points beside a road a little lower: there by so much, less
+/// by [`DIP_SLOPE`] from there on. A shore could not rise over the road, and
+/// cell after cell of a river a metre deep dried up for some centimetres
+/// (Andorra, the Valira, 2026-12-28, -6542, 4162: 1,750 of 2,200 m²).
+fn dip(
+    pkg: &WorldPackage,
+    body: &[Cell],
+    needs: &HashMap<Cell, f64>,
+    mem: &mut Shores,
+) -> Vec<(Cell, f64)> {
+    let sp = pkg.spacing_m();
+    let step = i64::from(pkg.samples) - 1;
+    let had = |c: &Cell| mem.fallen.get(c).copied().unwrap_or(0.0);
+    let mut by: HashMap<Cell, f64> = HashMap::new();
+    let mut open: Vec<Cell> = Vec::new();
+    for c in body {
+        // (Not for the water that has run over its bank: that dries up.)
+        let depth = |c: &Cell| Some(water_level(pkg, c.0, c.1)? - ground(pkg, *c, step)?);
+        let need = needs.get(c).copied().unwrap_or(0.0);
+        let bed = need > 0.0 && depth(c).is_some_and(|d| d > DIP_BED_M);
+        if bed && need + had(c) <= DIP_M {
+            by.insert(*c, need + 0.005);
+            open.push(*c);
+        }
+    }
+    let of: HashSet<Cell> = body.iter().copied().collect();
+    let mut at = 0;
+    while at < open.len() {
+        let v = open[at];
+        at += 1;
+        let d = by[&v] - DIP_SLOPE * sp;
+        if d <= 0.0 {
+            continue;
+        }
+        for (i, k) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let c = (v.0 + i, v.1 + k);
+            if of.contains(&c) && by.get(&c).is_none_or(|b| d > b + 1e-9) {
+                by.insert(c, d);
+                open.push(c);
+            }
+        }
+    }
+    let mut out: Vec<(Cell, f64)> = by.into_iter().collect();
+    out.sort_by_key(|x| x.0);
+    for (c, d) in &out {
+        *mem.fallen.entry(*c).or_default() += d;
+    }
+    out
+}
+
+fn left_at(v: Cell, sp: f64) -> LeftOut {
+    LeftOut {
+        vertex: v,
+        at: [v.0 as f64 * sp, v.1 as f64 * sp],
+        level_m: 0.0,
+        over_m: 0.0,
+    }
+}
+
+/// Road points by cells of the distance they count within.
+struct Near {
+    reach: f64,
+    at: HashMap<Cell, Vec<[f64; 3]>>,
+}
+
+impl Near {
+    fn new(points: Vec<[f64; 3]>, reach: f64) -> Self {
+        let mut out = Self {
+            reach,
+            at: HashMap::new(),
+        };
+        for p in points {
+            let c = out.cell([p[0], p[2]]);
+            out.at.entry(c).or_default().push(p);
+        }
+        out
+    }
+
+    fn cell(&self, q: [f64; 2]) -> Cell {
+        let c = q.map(|a| (a / self.reach).floor() as i64);
+        (c[0], c[1])
+    }
+
+    /// The points within the reach of `q`, each with how far off (m).
+    fn of(&self, q: [f64; 2]) -> impl Iterator<Item = ([f64; 3], f64)> + '_ {
+        let b = self.cell(q);
+        (-1..=1)
+            .flat_map(move |i| (-1..=1).map(move |k| (b.0 + i, b.1 + k)))
+            .filter_map(|c| self.at.get(&c))
+            .flatten()
+            .map(move |p| (*p, (p[0] - q[0]).hypot(p[2] - q[1])))
+            .filter(|x| x.1 < self.reach)
+    }
+}
+
+/// The vertices in a building's outline or a cell beside it: not all of the
+/// box round a house askew to the grid.
+fn houses(pkg: &WorldPackage) -> HashSet<Cell> {
+    let sp = pkg.spacing_m();
+    let v_of = |v: f64| (v / sp).floor() as i64;
+    let mut out = HashSet::new();
+    for b in pkg.buildings.iter().flat_map(|b| b.values()).flatten() {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &b.outline {
+            for a in 0..2 {
+                lo[a] = lo[a].min(f64::from(p[a]));
+                hi[a] = hi[a].max(f64::from(p[a]));
+            }
+        }
+        if lo[0] <= hi[0] {
+            let near = |c: &Cell| {
+                (-1..=1).any(|i| {
+                    (-1..=1).any(|k| {
+                        let p = [(c.0 + i) as f64 * sp, (c.1 + k) as f64 * sp].map(|a| a as f32);
+                        ocw_world::ortho::point_in_ring(p, &b.outline)
+                    })
+                })
+            };
+            out.extend(
+                (v_of(lo[0]) - 1..=v_of(hi[0]) + 2)
+                    .flat_map(|i| (v_of(lo[1]) - 1..=v_of(hi[1]) + 2).map(move |k| (i, k)))
+                    .filter(near),
+            );
+        }
+    }
+    out
+}
+
 /// What [`close_shores`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShoreStats {
@@ -318,6 +626,8 @@ pub struct ShoreStats {
     pub left: usize,
     /// Vertices whose bed was dug out again ([`filled_beds`]).
     pub deepened: usize,
+    /// Small waters brought down as a whole ([`lower_ponds`]).
+    pub ponds: usize,
     /// Ground raised to a shore (vertices), and by how much at most (m).
     pub raised: usize,
     pub max_raised_m: f64,
@@ -471,48 +781,16 @@ fn filled_beds(pkg: &WorldPackage) -> Vec<(Cell, f64)> {
 /// a shore ([`SHORE_MAX_M`] at most) shaped by the water round it, so its
 /// line runs smoothly; beside a road or a house, or with too much missing,
 /// the water dries up instead. Cells coloured as water without any get the
-/// colour of the ground beside (streams keep theirs). `roads`: the drawn
-/// road points round the given vertices ([`bank_beside_roads`]). `tried`:
-/// the vertices raised by an earlier call; one that a road or a step after it
-/// brought down again dries up now, so the steps come to an end.
-pub fn close_shores(
-    pkg: &mut WorldPackage,
-    tried: &mut HashSet<Cell>,
-    roads: RoadsBeside,
-) -> ShoreStats {
+/// colour of the ground beside (streams keep theirs). Before a small water
+/// dries up it comes down as a whole ([`lower_ponds`]). `roads`: the drawn
+/// road points round the given vertices ([`bank_beside_roads`]). `mem`: what
+/// the calls for one world remember.
+pub fn close_shores(pkg: &mut WorldPackage, mem: &mut Shores, roads: RoadsBeside) -> ShoreStats {
     let mut st = ShoreStats::default();
     let sp = pkg.spacing_m();
     let step = i64::from(pkg.samples) - 1;
     let reach = CREST_CELLS * sp;
-    let bucket = |x: f64, z: f64| ((x / reach).floor() as i64, (z / reach).floor() as i64);
-    let mut houses: HashSet<Cell> = HashSet::new();
-    let v_of = |v: f64| (v / sp).floor() as i64;
-    for b in pkg.buildings.iter().flat_map(|b| b.values()).flatten() {
-        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-        for p in &b.outline {
-            for a in 0..2 {
-                lo[a] = lo[a].min(f64::from(p[a]));
-                hi[a] = hi[a].max(f64::from(p[a]));
-            }
-        }
-        if lo[0] <= hi[0] {
-            // In the outline or a cell beside it: not all of the box round a
-            // house askew to the grid.
-            let near = |c: &Cell| {
-                (-1..=1).any(|i| {
-                    (-1..=1).any(|k| {
-                        let p = [(c.0 + i) as f64 * sp, (c.1 + k) as f64 * sp].map(|a| a as f32);
-                        ocw_world::ortho::point_in_ring(p, &b.outline)
-                    })
-                })
-            };
-            houses.extend(
-                (v_of(lo[0]) - 1..=v_of(hi[0]) + 2)
-                    .flat_map(|i| (v_of(lo[1]) - 1..=v_of(hi[1]) + 2).map(move |k| (i, k)))
-                    .filter(near),
-            );
-        }
-    }
+    let houses = houses(pkg);
     let big = big_waters(pkg);
     let most = |v: Cell| match big.contains(&v) {
         true => BIG_SHORE_MAX_M,
@@ -520,38 +798,23 @@ pub fn close_shores(
     };
     // First the beds (Vaduz, a park pond, 2026-12-27: its ground within 10 cm
     // of the water everywhere), but not under a road or a house.
-    let filled = match tried.is_empty() {
+    let filled = match mem.tried.is_empty() {
         true => filled_beds(pkg),
         false => Vec::new(),
     };
     if !filled.is_empty() {
-        let places: Vec<LeftOut> = (filled.iter())
-            .map(|&(v, level_m)| LeftOut {
-                vertex: v,
-                at: [v.0 as f64 * sp, v.1 as f64 * sp],
-                level_m,
-                over_m: 0.0,
-            })
-            .collect();
-        let mut at: HashMap<Cell, Vec<[f64; 2]>> = HashMap::new();
-        for p in roads(pkg, &places) {
-            at.entry(bucket(p[0], p[2])).or_default().push([p[0], p[2]]);
-        }
+        let places: Vec<LeftOut> = filled.iter().map(|x| left_at(x.0, sp)).collect();
+        let near = Near::new(roads(pkg, &places), BED_BESIDE_M);
         for (v, l) in filled {
             let q = [v.0 as f64 * sp, v.1 as f64 * sp];
-            let b = bucket(q[0], q[1]);
-            let beside = (-1..=1)
-                .flat_map(|i| (-1..=1).map(move |k| (b.0 + i, b.1 + k)))
-                .filter_map(|c| at.get(&c))
-                .flatten()
-                .any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < BED_BESIDE_M);
-            if !beside && !houses.contains(&v) {
+            if near.of(q).next().is_none() && !houses.contains(&v) {
                 st.deepened += 1;
                 crate::clean::set_vertex(pkg, v.0, v.1, (l - BED_UNDER_M) as f32);
             }
         }
     }
-    for round in 0..SHORE_ROUNDS {
+    let mut looks = 0;
+    for round in 0..SHORE_ROUNDS + POND_LOOKS {
         let shore = floating_shores(pkg);
         st.left = shore.len();
         if round == 0 {
@@ -560,34 +823,19 @@ pub fn close_shores(
         if shore.is_empty() {
             break;
         }
-        let places: Vec<LeftOut> = (shore.iter())
-            .map(|&(v, level_m)| LeftOut {
-                vertex: v,
-                at: [v.0 as f64 * sp, v.1 as f64 * sp],
-                level_m,
-                over_m: 0.0,
-            })
-            .collect();
-        let mut at: HashMap<Cell, Vec<[f64; 3]>> = HashMap::new();
-        for p in roads(pkg, &places) {
-            at.entry(bucket(p[0], p[2])).or_default().push(p);
-        }
+        let places: Vec<LeftOut> = shore.iter().map(|x| left_at(x.0, sp)).collect();
+        let near = Near::new(roads(pkg, &places), reach);
         // The ground at `v` may rise as far as this: under the lowest road
         // beside it, and hardly at a house (a river under a covered bridge
         // or a boathouse stays a river).
         let cap = |v: Cell| -> f64 {
             let q = [v.0 as f64 * sp, v.1 as f64 * sp];
-            let b = bucket(q[0], q[1]);
             let house = match houses.contains(&v) && !big.contains(&v) {
                 true => ground(pkg, v, step).map_or(f64::INFINITY, |h| h + HOUSE_MAX_M),
                 false => f64::INFINITY,
             };
-            (-1..=1)
-                .flat_map(|i| (-1..=1).map(move |k| (b.0 + i, b.1 + k)))
-                .filter_map(|c| at.get(&c))
-                .flatten()
-                .filter(|p| (p[0] - q[0]).hypot(p[2] - q[1]) < reach)
-                .map(|p| p[1] - UNDER_M)
+            near.of(q)
+                .map(|(p, _)| p[1] - UNDER_M)
                 .fold(house, f64::min)
         };
         let share = |v: Cell| -> f64 {
@@ -610,14 +858,14 @@ pub fn close_shores(
             // (Flat under a road that lies just over the water.)
             let to = shaped.min(cap(v));
             let need = to - ground(pkg, v, step)?;
-            (to > level - FLOAT_M && need <= most && !tried.contains(&v)).then_some(to)
+            (to > level - FLOAT_M && need <= most && !mem.tried.contains(&v)).then_some(to)
         };
         let ends: HashMap<Cell, f64> = shore.iter().copied().collect();
         let mut raise: HashMap<Cell, f64> = HashMap::new();
         let mut wider: HashMap<Cell, f64> = HashMap::new();
         let mut dry: Vec<(Cell, f64)> = Vec::new();
         for &(v, level) in &shore {
-            if tried.contains(&v) {
+            if mem.tried.contains(&v) {
                 dry.push((v, level - ground(pkg, v, step).unwrap_or(level)));
                 continue;
             }
@@ -634,6 +882,7 @@ pub fn close_shores(
                         .as_ref()
                         .is_some_and(|l| l.tiles.contains_key(&key))
                 });
+                let holds = holds && !mem.round.contains(&v);
                 match shore_at(c, level, most(v)).filter(|_| holds) {
                     Some(to) => {
                         // (No water over the ground out there: beside a path
@@ -658,6 +907,29 @@ pub fn close_shores(
                 None => dry.push((v, level - ground(pkg, v, step).unwrap_or(level))),
             }
         }
+        // A small water comes down first as far as that keeps it. (At `v` it
+        // must meet the ground as it is, or as it may rise there.)
+        let high: Vec<(Cell, f64)> = (dry.iter())
+            .map(|&(v, need)| {
+                let as_is = need - FLOAT_M;
+                let (l, c) = (ends[&v], cap(v));
+                let raised = (l - FLOAT_M - c).max(need + SHORE_OVER_M - most(v));
+                let by = match mem.tried.contains(&v) {
+                    true => as_is,
+                    false => as_is.min(raised),
+                };
+                (v, by.max(0.0) + 0.02)
+            })
+            .collect();
+        let fallen = match looks < POND_LOOKS {
+            true => lower_ponds(pkg, &high, mem, roads, true),
+            false => 0,
+        };
+        if fallen > 0 {
+            looks += 1;
+            st.ponds += fallen;
+            continue;
+        }
         // First what dries up: a shore raised for water that goes the next
         // round would stand as a mound.
         if !dry.is_empty() {
@@ -669,6 +941,7 @@ pub fn close_shores(
             continue;
         }
         for (v, l) in wider {
+            mem.round.insert(v);
             set_level(pkg, v, step, Some(l as f32));
         }
         let mut up: Vec<(Cell, f64)> = raise.into_iter().collect();
@@ -681,7 +954,7 @@ pub fn close_shores(
             st.raised += 1;
             st.max_raised_m = st.max_raised_m.max(to - h);
             if water_level(pkg, v.0, v.1).is_none_or(|l| to > l - FLOAT_M) {
-                tried.insert(v);
+                mem.tried.insert(v);
             }
             crate::clean::set_vertex(pkg, v.0, v.1, to as f32);
         }
@@ -716,6 +989,10 @@ fn set_level(pkg: &mut WorldPackage, v: Cell, step: i64, to: Option<f32>) {
     }
 }
 
+/// Of nine places in a land-use cell so many lie under a stream where the
+/// cell is its colour.
+const STREAM_CELL: usize = 5;
+
 /// [`recolour_dry`] of every cell of the package that no stream covers.
 fn recolour_all_dry(pkg: &mut WorldPackage) -> usize {
     let streams = StreamCells::new(pkg);
@@ -724,12 +1001,16 @@ fn recolour_all_dry(pkg: &mut WorldPackage) -> usize {
     };
     let n = i64::from(lu.cells);
     let cell_m = f64::from(pkg.tile_size_m) / n as f64;
+    // (A brook through a cell is its ribbon, not the whole cell: the ground
+    // on both its banks was blue, Liechtenstein, 2026-12-28.)
     let free = |c: Cell| {
         const AT: [f64; 3] = [0.1, 0.5, 0.9];
-        !AT.iter().any(|a| {
-            AT.iter()
-                .any(|b| streams.holds([(c.0 as f64 + a) * cell_m, 0.0, (c.1 as f64 + b) * cell_m]))
-        })
+        let under = (AT.iter().flat_map(|a| AT.map(|b| [*a, b])))
+            .filter(|[a, b]| {
+                streams.holds([(c.0 as f64 + a) * cell_m, 0.0, (c.1 as f64 + b) * cell_m])
+            })
+            .count();
+        under < STREAM_CELL
     };
     let cells = (lu.tiles.iter())
         .filter(|(k, _)| pkg.tiles.contains_key(k))

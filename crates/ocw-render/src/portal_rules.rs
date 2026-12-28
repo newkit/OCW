@@ -36,6 +36,9 @@ pub const TUBES: &str = "portal.tubes";
 /// [`BARE_LEAST_M2`] (another road over or right beside the tube leaves the
 /// earth no room).
 pub const BARE: &str = "portal.bare";
+/// The earth over a tunnel's end that ends in the air, or a wall beside the
+/// frame far down a cliff ([`crate::portal_earth::rims`]); `value` in m.
+pub const RIM: &str = "portal.rim";
 /// Less than this is the seam at the frame (m²).
 pub const BARE_LEAST_M2: f64 = 3.0;
 /// Looked for this high over and deep under the road (m), up to this far
@@ -570,6 +573,35 @@ pub(crate) fn portal_sweep<'a>(
                     note: format!(
                         "the portal at {:.1} m of way {}: {bare:.0} m² of the tube in the open behind it ({before:.0} m² over the terrain alone)",
                         m.s, e.osm_way
+                    ),
+                });
+            }
+            // (Each at its nearest mouth.)
+            let nearest = |p: [f64; 3]| {
+                let far = |m: &Mouth| {
+                    let q = m.road[0].p;
+                    (q[0] - p[0]).hypot(q[1] - p[2])
+                };
+                (0..t.mouths.len())
+                    .filter(|&o| roofed(t.mouths[o].kind) && !t.mouths[o].road.is_empty())
+                    .min_by(|&a, &b| far(&t.mouths[a]).total_cmp(&far(&t.mouths[b])))
+            };
+            let mut rims = crate::portal_earth::rims(pkg, t, &earths[&i]);
+            rims.retain(|r| nearest(r.0) == Some(k));
+            if let Some(&(at, over)) = rims.first() {
+                out.push(RuleFinding {
+                    key: RIM,
+                    at,
+                    value: over as f32,
+                    samples: rims.len(),
+                    tile: c.key,
+                    who: Who::Edge(i),
+                    other: None,
+                    note: format!(
+                        "the portal at {:.1} m of way {}: the earth over it ends {over:.1} m over the ground ({} places)",
+                        m.s,
+                        e.osm_way,
+                        rims.len()
                     ),
                 });
             }

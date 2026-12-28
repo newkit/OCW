@@ -229,6 +229,8 @@ pub fn classify(key: &str) -> Option<Class> {
             "tunnels (tunnel_mesh)",
             Pending("4.8.6 Q2"),
         ),
+        // The earth over a portal ends on the ground, never in the air.
+        "portal.rim" => safety("I25", "portal_rim", "m", "tunnels (portal_earth)", Fail),
         // A tube bare on the slope behind its portal although the hill is
         // closed there (`ocw_render::portal_earth`): another road over it
         // or right beside it leaves the earth no room.
@@ -933,7 +935,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 69] = [
+const KEYS: [&str; 70] = [
     "clear.detail",
     "plants.on_road",
     "plants.in_tunnel",
@@ -941,6 +943,7 @@ const KEYS: [&str; 69] = [
     "portal.on_road",
     "portal.tubes",
     "portal.bare",
+    "portal.rim",
     "walls.on_road",
     "passage.closed",
     "passage.no_gap",

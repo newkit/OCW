@@ -600,3 +600,33 @@ fn a_built_package_has_no_ground_and_no_water_on_its_roads() {
         assert!(moved < 0.003, "{moved} m");
     }
 }
+
+/// The build gives water over a path its bank, along the path, before the
+/// shores are closed (the step's own line says so).
+#[test]
+fn water_over_a_path_gets_a_bank_beside_it() {
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    settle_under_drawn_roads(&mut pkg);
+    // A lake 2 m over the ground all over the window.
+    let heights = &pkg.tiles[&KEY].heights;
+    let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let water: Vec<(u32, f32)> = (heights.iter().enumerate())
+        .filter(|(_, h)| **h > low)
+        .map(|(i, h)| (i as u32, h + 2.0))
+        .collect();
+    let t = LandUseTile {
+        classes: vec![LandClass::Meadow; 4],
+        water,
+    };
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(KEY, t)].into(),
+    });
+    let lines = settle_changed(&mut pkg, &mut Marks::default());
+    let bank = (lines.iter())
+        .find(|l| l.starts_with("clean: a bank between"))
+        .unwrap_or_else(|| panic!("no bank: {lines:#?}"));
+    assert!(!bank.contains(" 0 vertices raised"), "{bank}");
+    assert_eq!(area(&pkg, WATER), 0.0);
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+}

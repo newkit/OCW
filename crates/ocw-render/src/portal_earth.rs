@@ -6,8 +6,15 @@
 //! end, Liechtenstein). The road stays free, and the hill is made up here:
 //! earth over the tube from the frame's back into the slope, falling off to
 //! the sides at 1:1.5 like a cut-and-cover tunnel's, in 1 m steps instead
-//! of 5 m ones, ended beside every other road, with a low concrete wall to
-//! the front beside the frame.
+//! of 5 m ones, ended beside every other road and building, with a low
+//! concrete wall to the front beside the frame.
+//!
+//! Everywhere it ends on the ground. Where the hill falls as steeply the
+//! earth falls steeper, up to [`RUNS`]; where it would not meet the ground
+//! even so it covers the tube only as high as it does, and at a cliff not at
+//! all: the tube stays bare there ([`Side`]). Drawn on regardless it ended in
+//! the air (Tenerife, 2026-12-28: a concrete wall tens of metres high beside
+//! a small path tunnel). [`rims`] looks for such an end.
 //!
 //! [`earth`] makes it from the package as it is; both apps draw it with the
 //! terrain's own material ([`crate::tunnel`]), the road rules count it as
@@ -32,8 +39,19 @@ use crate::tunnel::PackageTunnel;
 /// The earth lies this deep over the tube's inside (m): under the top of the
 /// portal's frame (0.9 m).
 const DEPTH_M: f64 = 0.65;
-/// It falls off to the sides by one metre over this many.
-const RUN: f64 = 1.5;
+/// It falls off to the sides by one metre over this many: over the first
+/// with which it meets the ground.
+const RUNS: [f64; 5] = [1.5, 1.2, 1.0, 0.8, 0.65];
+const STEEPEST: f64 = RUNS[RUNS.len() - 1];
+/// It lies so far over the ground at most where that is this much lower than
+/// the tunnel's road (m): the most its wall to the front is high under the
+/// roof.
+const DEEP_M: f64 = 2.5;
+/// Beside the tube it is this much higher than over its roof's edge, and
+/// falls from this far beside it (m): the arch's shoulder is covered.
+const SHOULDER_M: f64 = 0.6;
+/// Per metre along the tunnel its slope steepens by this at most (1 / run).
+const STEEPEN: f64 = 0.12;
 /// Its grid across the tunnel (m), and how far it reaches beside the tube.
 const ACROSS_M: f64 = 1.0;
 const REACH_M: f64 = 24.0;
@@ -57,8 +75,17 @@ const OVER_M: f64 = 0.25;
 /// A square this little over the tunnel's road (m) is the road's own, in the
 /// tube; a higher one lies over the tunnel, if only right on its roof.
 const OWN_M: f64 = 2.2;
-/// Where the ground is higher the earth lies this far under it (m).
+/// Where the ground is higher the earth lies this far under it (m); where
+/// it goes under the ground beside the tube, up to this far.
 const HIDDEN_M: f64 = 0.15;
+const DIP_M: f64 = 1.0;
+/// It ends this far from a building (m).
+const HOUSE_FREE_M: f64 = 1.0;
+/// On the tube it lies this much over its outside (m): against its bare part
+/// it is closed.
+const ON_TUBE_M: f64 = 0.02;
+/// An end of the earth this much over the ground hangs in the air (m).
+pub const RIM_LEAST_M: f64 = 0.4;
 /// The frame hides the earth's front this far beside the tube (m).
 const FRAME_RIM_M: f64 = 0.85;
 /// The wall to the front stands this much over the earth and reaches this
@@ -224,16 +251,17 @@ fn roads_near(pkg: &WorldPackage, g: &RoadGraph, edge: u32, at: [f64; 2], r: f64
 }
 
 /// How high earth may lie at `q` beside `roads`. A road's end within a metre
-/// of `portal` is the one the tunnel goes on as: it takes no room behind the
+/// of one of the `portals` is the one the tunnel goes on as: it takes no room behind the
 /// portal's plane. `between` the earth's points it counts only where it lies
 /// (turning off right at the frame it leaves the tube's corner bare else).
 fn limit<'a>(
     roads: impl IntoIterator<Item = &'a Road>,
-    portal: [f64; 2],
+    portals: &[[f64; 2]],
     q: [f64; 2],
     between: bool,
 ) -> f64 {
     let mut top = f64::INFINITY;
+    let at_portal = |p: [f64; 2]| (portals.iter()).any(|o| (p[0] - o[0]).hypot(p[1] - o[1]) < 1.0);
     for r in roads {
         // The road's nearest point: its distance and its height there.
         let mut near: Option<(f64, f64)> = None;
@@ -243,7 +271,6 @@ fn limit<'a>(
             let d = [b[0] - a[0], b[1] - a[1]];
             let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
             let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l2;
-            let at_portal = |p: [f64; 2]| (p[0] - portal[0]).hypot(p[1] - portal[1]) < 1.0;
             // (Right beside its first metres stands the portal's frame.)
             let first = |t: f64| t * l2.sqrt() < FRAME_OUT_M;
             let beside = |p: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) > r.half + 1.3;
@@ -262,10 +289,7 @@ fn limit<'a>(
             continue;
         };
         let ends = [r.points.first(), r.points.last()];
-        let here = ends
-            .into_iter()
-            .flatten()
-            .any(|(p, _)| (p[0] - portal[0]).hypot(p[1] - portal[1]) < 1.0);
+        let here = ends.into_iter().flatten().any(|(p, _)| at_portal(*p));
         if between && here && off > r.half + 0.2 {
             continue;
         }
@@ -288,8 +312,9 @@ fn limit<'a>(
 /// squares over the tunnel, as drawn.
 struct Above {
     roads: Vec<Road>,
-    portal: [f64; 2],
+    portals: Vec<[f64; 2]>,
     squares: Vec<Square>,
+    houses: Vec<Vec<[f32; 2]>>,
 }
 
 /// A square kept with the box round its surface.
@@ -328,8 +353,23 @@ fn near_cell(q: [f64; 2]) -> (i32, i32) {
 impl Above {
     /// How high earth may lie at `q`, over the tunnel's road at `road_y`.
     fn limit(&self, q: [f64; 2], road_y: f64) -> f64 {
-        let top = limit(self.roads.iter(), self.portal, q, false);
+        if self.at_house(q) {
+            return f64::NEG_INFINITY;
+        }
+        let top = limit(self.roads.iter(), &self.portals, q, false);
         self.squares_limit(q, road_y, top)
+    }
+
+    fn at_house(&self, q: [f64; 2]) -> bool {
+        const R: f64 = HOUSE_FREE_M;
+        (self.houses.iter()).any(|h| {
+            [[0.0, 0.0], [R, 0.0], [-R, 0.0], [0.0, R], [0.0, -R]]
+                .iter()
+                .any(|d| {
+                    let p = [q[0] + d[0], q[1] + d[1]].map(|a| a as f32);
+                    ocw_world::ortho::point_in_ring(p, h)
+                })
+        })
     }
 
     fn squares_limit(&self, q: [f64; 2], road_y: f64, mut top: f64) -> f64 {
@@ -369,7 +409,7 @@ impl Above {
     fn between(&self, near: &Near, q: [f64; 2], road_y: f64) -> f64 {
         let l = near.get(&near_cell(q)).map_or(&[][..], Vec::as_slice);
         let roads = l.iter().map(|i| &self.roads[*i]);
-        self.squares_limit(q, road_y, limit(roads, self.portal, q, true))
+        self.squares_limit(q, road_y, limit(roads, &self.portals, q, true))
     }
 
     /// Lowers the earth's points where it would lie over a road between
@@ -418,38 +458,45 @@ fn cell(i: usize, k: usize) -> [[(usize, usize); 3]; 2] {
 struct Point {
     at: Vec3,
     ground: f64,
-    /// Lower it would lie in the tube.
-    least: f64,
+    /// The tube's outside there; none beside the tube.
+    tube: Option<f64>,
+    /// In the tube, where it is bare: not drawn.
+    bare: bool,
+    /// Beside the tube, but lower than its roof's edge: what lies on the roof
+    /// does not go on to there.
+    low: bool,
 }
 
 impl Point {
     /// How far it lies over the ground (m), NaN in the tube.
     fn over(&self) -> f64 {
-        let y = f64::from(self.at.y);
-        if y < self.least && y > self.ground {
+        if self.bare {
             f64::NAN
         } else {
-            y - self.ground
+            f64::from(self.at.y) - self.ground
         }
     }
 }
 
-/// The tube's outside over the road at lateral offset `l` (m): its roof, and
-/// beside it the slope.
-fn over_tube(kind: SectionKind, l: f64, half: f64) -> f64 {
-    let roof = |l: f64| match kind {
+/// The tube's roof over the road at lateral offset `l` (m).
+fn roof(kind: SectionKind, l: f64, half: f64) -> f64 {
+    match kind {
         SectionKind::Box => tn::BOX_ROOF_M,
         _ => tn::roof_height(l, half),
-    };
-    if l.abs() <= half {
-        return roof(l) + DEPTH_M;
     }
-    // From over the wall's edge, so that the arch's shoulder is covered.
-    let beside = l.abs() - half;
-    roof(half) + DEPTH_M + 0.6 - (beside - 0.6).max(0.0) / RUN
+}
+
+/// The earth beside the tube on one side of a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Side {
+    /// Its height over the road at the tube's edge (m) …
+    edge: f64,
+    /// … and how far it falls off by a metre.
+    run: f64,
 }
 
 /// A row of the earth across the tunnel.
+#[derive(Clone, Copy)]
 struct Row {
     p: [f64; 2],
     road_y: f64,
@@ -463,21 +510,90 @@ impl Row {
     fn at(&self, l: f64) -> [f64; 2] {
         [self.p[0] - self.dir[1] * l, self.p[1] + self.dir[0] * l]
     }
+
+    /// The tube's edge on its outside (m beside the road's middle).
+    fn edge(&self) -> f64 {
+        self.half + f64::from(crate::tunnel_mesh::SHELL_M)
+    }
+
+    /// How high the earth stands at the tube's edge that covers it whole
+    /// (m over the road).
+    fn whole(&self) -> f64 {
+        roof(self.kind, self.half, self.half) + DEPTH_M + SHOULDER_M
+    }
+
+    /// The side `sign` with the earth from `s` on: whether it meets the
+    /// ground within its reach, and never stands high over it.
+    fn meets(&self, pkg: &WorldPackage, above: &Above, sign: f64, s: Side) -> bool {
+        let most = self.whole() + DEEP_M;
+        for k in 0..=(REACH_M / ACROSS_M) as usize {
+            let beside = k as f64 * ACROSS_M;
+            let q = self.at(sign * (self.edge() + beside));
+            let Some(ground) = pkg.surface_height(q[0], q[1]) else {
+                return true;
+            };
+            let y = (self.road_y + s.at(beside)).min(above.limit(q, self.road_y));
+            if y <= ground {
+                return true;
+            }
+            if y - ground > most {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The highest earth on side `sign` that meets the ground, as gently
+    /// falling as that allows.
+    fn side(&self, pkg: &WorldPackage, above: &Above, sign: f64) -> Side {
+        let q = self.at(sign * self.edge());
+        let ground = pkg.surface_height(q[0], q[1]).unwrap_or(self.road_y) - self.road_y;
+        let edge = self.whole();
+        let none = Side {
+            edge: ground.min(edge),
+            run: STEEPEST,
+        };
+        let full = RUNS.map(|run| Side { edge, run });
+        let lower = (1..200)
+            .map(|k| edge - 0.25 * f64::from(k))
+            .take_while(|e| *e > none.edge)
+            .map(|edge| Side {
+                edge,
+                run: STEEPEST,
+            });
+        (full.into_iter().chain(lower))
+            .find(|s| self.meets(pkg, above, sign, *s))
+            .unwrap_or(none)
+    }
 }
 
-/// The rows behind mouth `m` of `t`, from its plane into the hill, as far as
-/// the ground does not cover the tube.
-fn rows(t: &PackageTunnel, m: &Mouth) -> Vec<Row> {
-    let Some(x) = m.road.first() else {
-        return Vec::new();
-    };
-    let mut out = vec![Row {
+impl Side {
+    /// The earth's height over the road `beside` the tube's edge (m).
+    fn at(&self, beside: f64) -> f64 {
+        self.edge - (beside - SHOULDER_M).max(0.0) / self.run
+    }
+}
+
+/// The row right behind the plane of mouth `m`.
+fn first_row(m: &Mouth) -> Option<Row> {
+    let x = m.road.first()?;
+    Some(Row {
         p: [0, 1].map(|k| x.p[k] - BEHIND_M * x.dir[k]),
         road_y: x.road_y,
         dir: x.dir,
         half: x.half,
         kind: m.kind,
-    }];
+    })
+}
+
+/// The rows behind mouth `m` of `t`, from its plane into the hill, as far as
+/// the ground does not cover the tube: there the earth ends on it. Or up to
+/// the plane of another mouth, with that mouth's place in the list.
+fn rows(t: &PackageTunnel, m: &Mouth) -> (Vec<Row>, Option<usize>) {
+    let Some(first) = first_row(m) else {
+        return (Vec::new(), None);
+    };
+    let mut out = vec![first];
     let kind_at = |s: f64| {
         (t.sections.iter())
             .find(|k| s >= k.from - 1e-6 && s <= k.to + 1e-6)
@@ -491,12 +607,14 @@ fn rows(t: &PackageTunnel, m: &Mouth) -> Vec<Row> {
         inwards.reverse();
     }
     let mut covered = 0;
+    let mut last = m.s;
     for x in inwards {
         // (The frame may stand a little out of the roofed section.)
         let near = (m.s - x.s).abs() < FRAME_OUT_M;
         let Some(kind) = kind_at(x.s).or(near.then_some(m.kind)) else {
             break;
         };
+        last = x.s;
         out.push(Row {
             p: x.p,
             road_y: x.road_y,
@@ -508,6 +626,58 @@ fn rows(t: &PackageTunnel, m: &Mouth) -> Vec<Row> {
         covered = if deep { covered + 1 } else { 0 };
         if covered >= COVERED_SAMPLES {
             break;
+        }
+    }
+    if covered >= COVERED_SAMPLES {
+        return (out, None);
+    }
+    let other = (t.mouths.iter()).position(|o| {
+        roofed(o.kind) && (o.s - m.s) * m.out < 0.0 && (o.s - last).abs() < FRAME_OUT_M
+    });
+    // (Rows past its plane or right at it are not needed.)
+    if let Some((o, end)) = other.and_then(|i| Some((&t.mouths[i], first_row(&t.mouths[i])?))) {
+        let out_of = o.road[0].dir;
+        while out.len() > 1
+            && out.last().is_some_and(|r| {
+                (r.p[0] - end.p[0]) * out_of[0] + (r.p[1] - end.p[1]) * out_of[1] > -0.3
+            })
+        {
+            out.pop();
+        }
+        out.push(Row {
+            dir: end.dir.map(|v| -v),
+            ..end
+        });
+    }
+    (out, other)
+}
+
+/// The earth's sides along `rows`: between two rows it falls no more steeply
+/// than to the sides.
+fn sides(pkg: &WorldPackage, above: &Above, rows: &[Row], ends: bool) -> Vec<[Side; 2]> {
+    let mut out: Vec<[Side; 2]> = (rows.iter())
+        .map(|r| [-1.0, 1.0].map(|sign| r.side(pkg, above, sign)))
+        .collect();
+    if let (true, Some(r), Some(l)) = (ends, rows.last(), out.last_mut()) {
+        for (s, sign) in l.iter_mut().zip([-1.0, 1.0]) {
+            let q = r.at(sign * r.edge());
+            let ground = pkg.surface_height(q[0], q[1]).unwrap_or(r.road_y) - r.road_y;
+            s.edge = s.edge.min(ground);
+        }
+    }
+    let n = out.len();
+    let far = |a: usize, b: usize| {
+        let (a, b) = (rows[a].p, rows[b].p);
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    };
+    let forth = (1..n).map(|i| (i, i - 1));
+    let back = (1..n).rev().map(|i| (i - 1, i));
+    for (i, from) in forth.chain(back) {
+        let d = far(i, from);
+        let next = out[from];
+        for (s, o) in out[i].iter_mut().zip(next) {
+            s.edge = s.edge.min(o.edge + d / STEEPEST);
+            s.run = s.run.min(1.0 / (1.0 / o.run - STEEPEN * d).max(1e-3));
         }
     }
     out
@@ -525,13 +695,21 @@ pub fn earth(
     let Some(g) = pkg.graph.as_deref() else {
         return out;
     };
-    for m in t.mouths.iter().filter(|m| roofed(m.kind)) {
-        over_mouth(pkg, g, pj, edge, t, m, &mut out);
+    // Mouths another one's earth has come out at.
+    let mut done = vec![false; t.mouths.len()];
+    for (i, m) in t.mouths.iter().enumerate() {
+        if roofed(m.kind) && !done[i] {
+            let other = over_mouth(pkg, g, pj, edge, t, m, &mut out);
+            if let Some(other) = other {
+                done[other] = true;
+            }
+        }
     }
     out.index();
     out
 }
 
+/// The earth from mouth `m` on; if it goes on to another mouth, which.
 fn over_mouth(
     pkg: &WorldPackage,
     g: &RoadGraph,
@@ -540,13 +718,12 @@ fn over_mouth(
     t: &PackageTunnel,
     m: &Mouth,
     out: &mut Earth,
-) {
-    let rows = rows(t, m);
-    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
-        return;
-    };
+) -> Option<usize> {
+    let (rows, other) = rows(t, m);
+    let ends = other.is_none();
+    let (first, last) = (rows.first()?, rows.last()?);
     if rows.len() < 2 {
-        return;
+        return None;
     }
     let portal = first.p;
     let long = (last.p[0] - portal[0]).hypot(last.p[1] - portal[1]);
@@ -566,40 +743,17 @@ fn over_mouth(
     }
     let above = Above {
         roads: roads_near(pkg, g, edge, mid, r),
-        portal,
+        portals: if ends {
+            vec![portal]
+        } else {
+            vec![portal, last.p]
+        },
         squares,
+        houses: houses_near(pkg, mid, r),
     };
-    let n = (2.0 * REACH_M / ACROSS_M) as usize;
-    // Lateral offsets, also at the tube's edges.
-    let across = |r: &Row, k: usize| (-REACH_M + ACROSS_M * k as f64) * (1.0 + r.half / REACH_M);
-    let mut grid: Vec<Vec<Point>> = Vec::new();
-    for r in &rows {
-        let row = (0..=n)
-            .map(|k| {
-                let l = across(r, k);
-                let q = r.at(l);
-                let ground = pkg.surface_height(q[0], q[1]).unwrap_or(f64::INFINITY);
-                let full = r.road_y + over_tube(r.kind, l, r.half);
-                let top = full.min(above.limit(q, r.road_y));
-                let y = if ground.is_finite() {
-                    top.max(ground - HIDDEN_M)
-                } else {
-                    r.road_y
-                };
-                Point {
-                    at: Vec3::new(q[0] as f32, y as f32, q[1] as f32),
-                    ground,
-                    least: if l.abs() <= r.half {
-                        full - DEPTH_M
-                    } else {
-                        f64::NEG_INFINITY
-                    },
-                }
-            })
-            .collect();
-        grid.push(row);
-    }
-    above.keep_under(&rows, &mut grid);
+    let sides = sides(pkg, &above, &rows, ends);
+    let grid = grid(pkg, &above, &rows, &sides, ends);
+    let n = grid[0].len() - 1;
     let base = out.positions.len() as u32;
     let w = n as u32 + 1;
     for (i, row) in grid.iter().enumerate() {
@@ -622,6 +776,10 @@ fn over_mouth(
                 if over.iter().all(|o| *o < 0.02) || over.iter().any(|o| o.is_nan()) {
                     continue;
                 }
+                let of = t.map(|x| &grid[x.0][x.1]);
+                if of.iter().any(|p| p.low) && of.iter().any(|p| p.tube.is_some()) {
+                    continue;
+                }
                 let p = t.map(|x| grid[x.0][x.1].at);
                 let up = (p[1] - p[0]).cross(p[2] - p[0]).y;
                 if up.abs() < 1e-6 {
@@ -633,20 +791,176 @@ fn over_mouth(
             }
         }
     }
-    face(pkg, first, &above, &mut out.face);
+    face(first, &grid[0], &mut out.face);
+    if !ends {
+        // (Seen from out there, left is right.)
+        let mut points = grid.into_iter().next_back()?;
+        points.reverse();
+        let end = Row {
+            dir: last.dir.map(|v| -v),
+            ..*last
+        };
+        face(&end, &points, &mut out.face);
+    }
+    other
+}
+
+/// The buildings within `r` of `at`.
+fn houses_near(pkg: &WorldPackage, at: [f64; 2], r: f64) -> Vec<Vec<[f32; 2]>> {
+    let near = |o: &[[f32; 2]]| {
+        o.iter()
+            .any(|p| (f64::from(p[0]) - at[0]).hypot(f64::from(p[1]) - at[1]) < r)
+    };
+    let size = f64::from(pkg.tile_size_m);
+    let k = [-r, r].map(|d| TileKey::containing([at[0] + d, at[1] + d], size));
+    let tiles = (k[0].x - 1..=k[1].x + 1)
+        .flat_map(|x| (k[0].z - 1..=k[1].z + 1).map(move |z| TileKey { x, z }));
+    (tiles.filter_map(|k| pkg.buildings.as_ref()?.get(&k)))
+        .flatten()
+        .filter(|b| near(&b.outline))
+        .map(|b| b.outline.clone())
+        .collect()
+}
+
+/// The earth's points: on each row over the tube and to both sides of it.
+/// `ends`: the last row lies under the ground.
+fn grid(
+    pkg: &WorldPackage,
+    above: &Above,
+    rows: &[Row],
+    sides: &[[Side; 2]],
+    ends: bool,
+) -> Vec<Vec<Point>> {
+    let beside = (REACH_M / ACROSS_M) as usize;
+    let inner = (2.0 * rows[0].half / ACROSS_M).ceil().max(2.0) as usize;
+    let mut grid: Vec<Vec<Point>> = Vec::new();
+    for (i, (r, sides)) in rows.iter().zip(sides).enumerate() {
+        let last = ends && i + 1 == rows.len();
+        let ground = |q: [f64; 2]| pkg.surface_height(q[0], q[1]).unwrap_or(f64::INFINITY);
+        let point = |q: [f64; 2], y: f64, ground: f64, tube: Option<f64>| Point {
+            at: Vec3::new(
+                q[0] as f32,
+                (if ground.is_finite() { y } else { r.road_y }) as f32,
+                q[1] as f32,
+            ),
+            ground,
+            tube,
+            bare: false,
+            low: false,
+        };
+        let wall = r.road_y + roof(r.kind, r.half, r.half) - 0.05;
+        // From the tube's edge out: over once it has met the ground.
+        let side = |k: usize, sign: f64| -> Vec<Point> {
+            let mut met = last;
+            (0..=beside)
+                .map(|b| {
+                    let q = r.at(sign * (r.edge() + ACROSS_M * b as f64));
+                    let g = ground(q);
+                    let y =
+                        (r.road_y + sides[k].at(ACROSS_M * b as f64)).min(above.limit(q, r.road_y));
+                    let mut p = if met {
+                        point(q, g - HIDDEN_M, g, None)
+                    } else {
+                        point(q, y.max(g - DIP_M), g, None)
+                    };
+                    met |= y <= g;
+                    p.low = b == 0 && y < wall && g < wall;
+                    p
+                })
+                .collect()
+        };
+        let mut row = side(0, -1.0);
+        row.reverse();
+        for k in 1..inner {
+            let l = r.half * (2.0 * k as f64 / inner as f64 - 1.0);
+            let q = r.at(l);
+            let g = ground(q);
+            let tube = r.road_y + roof(r.kind, l, r.half) + f64::from(crate::tunnel_mesh::SHELL_M);
+            // Over the whole roof, or up from a side that is lower.
+            let mut top = r.road_y + roof(r.kind, l, r.half) + DEPTH_M;
+            for (s, d) in sides.iter().zip([r.half + l, r.half - l]) {
+                if s.edge < r.whole() - 1e-6 {
+                    top = top.min(r.road_y + s.edge + d / STEEPEST);
+                }
+            }
+            let top = if last { f64::NEG_INFINITY } else { top };
+            let y = top.min(above.limit(q, r.road_y)).max(g - HIDDEN_M);
+            // (Hidden under the ground, but not down into the tube.)
+            let y = if g > tube { y.max(tube) } else { y };
+            row.push(point(q, y, g, Some(tube)));
+        }
+        row.extend(side(1, 1.0));
+        grid.push(row);
+    }
+    above.keep_under(rows, &mut grid);
+    for p in grid.iter_mut().flatten() {
+        let y = f64::from(p.at.y);
+        p.bare = p.tube.is_some_and(|t| y < t - 0.01 && y > p.ground);
+    }
+    lean(rows, above, &mut grid);
+    grid
+}
+
+/// Closes the earth against the tube's bare part: a point in the tube beside
+/// earth lies on its outside.
+fn lean(rows: &[Row], above: &Above, grid: &mut [Vec<Point>]) {
+    let (n, w) = (grid.len(), grid[0].len());
+    let mut on = Vec::new();
+    for i in 0..n {
+        for k in 1..w - 1 {
+            let (true, Some(tube)) = (grid[i][k].bare, grid[i][k].tube) else {
+                continue;
+            };
+            let earth = |i: usize, k: usize| {
+                let p = &grid[i][k];
+                !p.bare && !p.low && p.over() > 0.02
+            };
+            let near = (i.saturating_sub(1)..=(i + 1).min(n - 1))
+                .any(|a| (k - 1..=k + 1).any(|b| earth(a, b)));
+            let q = [grid[i][k].at.x, grid[i][k].at.z].map(f64::from);
+            if near && tube + ON_TUBE_M < above.limit(q, rows[i].road_y) {
+                on.push((i, k, tube + ON_TUBE_M));
+            }
+        }
+    }
+    for (i, k, y) in on {
+        grid[i][k].at.y = y as f32;
+        grid[i][k].bare = false;
+    }
+    // Where it stays bare the earth beside it goes no higher than its wall.
+    let beside = (REACH_M / ACROSS_M) as usize;
+    for (r, row) in rows.iter().zip(grid) {
+        let wall = (r.road_y + roof(r.kind, r.half, r.half) + ON_TUBE_M) as f32;
+        for (k, tube) in [(beside, beside + 1), (w - 1 - beside, w - 2 - beside)] {
+            if row[tube].bare {
+                row[k].at.y = row[k].at.y.min(wall.max((row[k].ground - DIP_M) as f32));
+            }
+        }
+    }
 }
 
 /// The wall that holds the earth back to the front beside the frame, on both
-/// sides down to where the earth meets the ground.
-fn face(pkg: &WorldPackage, r: &Row, above: &Above, out: &mut MeshArrays) {
+/// sides down to where the earth (its first row, `points`) meets the ground.
+fn face(r: &Row, points: &[Point], out: &mut MeshArrays) {
     const STEP_M: f64 = 0.5;
     const V: f32 = 0.42;
     let out_dir = Vec3::new(r.dir[0] as f32, 0.0, r.dir[1] as f32);
+    let beside = (REACH_M / ACROSS_M) as usize;
     let col = |l: f64| {
+        // Between two points beside the tube.
+        let t = ((l.abs() - r.edge()) / ACROSS_M).max(0.0);
+        let b = (t as usize).min(beside - 1);
+        let of = |b: usize| match l < 0.0 {
+            true => &points[beside - b],
+            false => &points[points.len() - 1 - beside + b],
+        };
+        let mix = |f: &dyn Fn(&Point) -> f64| {
+            let (a, c) = (f(of(b)), f(of(b + 1)));
+            a + (c - a) * (t - b as f64)
+        };
+        let (earth, ground) = (mix(&|p| f64::from(p.at.y)), mix(&|p| p.ground));
         let q = r.at(l);
-        let ground = pkg.surface_height(q[0], q[1])?;
-        let earth = (r.road_y + over_tube(r.kind, l, r.half)).min(above.limit(q, r.road_y));
-        (earth > ground + 0.02).then(|| {
+        (ground.is_finite() && earth > ground + 0.02).then(|| {
             let at = |y: f64| Vec3::new(q[0] as f32, y as f32, q[1] as f32);
             [at(ground - FACE_FOOT_M), at(earth + FACE_OVER_M)]
         })
@@ -687,7 +1001,7 @@ fn face(pkg: &WorldPackage, r: &Row, above: &Above, out: &mut MeshArrays) {
 /// How much of the tube's outside lies in the open within [`BARE_REACH_M`]
 /// behind mouth `m` (m²), with the ground alone and with the earth over it.
 pub fn bare_m2(pkg: &WorldPackage, t: &PackageTunnel, m: &Mouth, earth: &Earth) -> [f64; 2] {
-    let rows = rows(t, m);
+    let (rows, _) = rows(t, m);
     let mut out = [0.0; 2];
     let mut from = 0.0;
     for w in rows.windows(2) {
@@ -724,6 +1038,75 @@ pub fn bare_m2(pkg: &WorldPackage, t: &PackageTunnel, m: &Mouth, earth: &Earth) 
             }
         }
     }
+    out
+}
+
+/// Where the earth over the tunnel `t` ends in the air: the middles of its
+/// open edges [`RIM_LEAST_M`] or more over the ground and the tube, with how
+/// far (m), but not at a portal's frame; and of its walls to the front that
+/// are higher than one beside a road on the ground.
+pub fn rims(pkg: &WorldPackage, t: &PackageTunnel, earth: &Earth) -> Vec<([f64; 3], f64)> {
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in earth.indices.as_chunks::<3>().0 {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let at_frame = |p: [f64; 2]| {
+        t.mouths.iter().filter(|m| roofed(m.kind)).any(|m| {
+            m.road.first().is_some_and(|x| {
+                let d = [p[0] - x.p[0], p[1] - x.p[1]];
+                (d[0] * x.dir[0] + d[1] * x.dir[1]).abs() < 0.6
+                    && d[0].hypot(d[1]) < REACH_M + x.half + 1.0
+            })
+        })
+    };
+    // What the earth may lie on at `p`: the ground, or the tube.
+    let under = |p: [f64; 3]| {
+        let ground = pkg.surface_height(p[0], p[2]).unwrap_or(f64::INFINITY);
+        let near = (t.samples.iter())
+            .map(|x| ((x.p[0] - p[0]).hypot(x.p[1] - p[2]), x))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let tube = near.and_then(|(_, x)| {
+            let l = (p[2] - x.p[1]) * x.dir[0] - (p[0] - x.p[0]) * x.dir[1];
+            let kind = (t.sections.iter())
+                .filter(|k| roofed(k.kind))
+                .find(|k| (k.from - FRAME_OUT_M..=k.to + FRAME_OUT_M).contains(&x.s))?
+                .kind;
+            // (Against its wall as well as on its roof.)
+            (l.abs() < x.half + 0.3).then(|| x.road_y + roof(kind, l, x.half) + SHOULDER_M)
+        });
+        tube.map_or(ground, |t| ground.max(t))
+    };
+    let mut out: Vec<([f64; 3], f64)> = Vec::new();
+    for ((a, b), n) in edges {
+        if n != 1 {
+            continue;
+        }
+        let (a, b) = [a, b]
+            .map(|i| earth.positions[i as usize].map(f64::from))
+            .into();
+        let mid = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+        if at_frame([mid[0], mid[2]]) {
+            continue;
+        }
+        let over = [a, mid, b]
+            .iter()
+            .map(|p| p[1] - under(*p))
+            .fold(f64::INFINITY, f64::min);
+        if over > RIM_LEAST_M {
+            out.push((mid, over));
+        }
+    }
+    // (Its foot stands in the ground.)
+    let most = tn::BOX_ROOF_M.max(tn::CROWN_M) + DEPTH_M + SHOULDER_M + DEEP_M;
+    for f in earth.face.positions.chunks(4).step_by(3) {
+        let high = f64::from(f[1][1] - f[0][1]) - FACE_FOOT_M - FACE_OVER_M;
+        if high > most {
+            out.push((f[1].map(f64::from), high));
+        }
+    }
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])));
     out
 }
 
