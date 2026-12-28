@@ -11,8 +11,8 @@
 //!   zenith), a broken band of foam on the shallowest water and the
 //!   surface fading out at the shore, so land and water meet softly.
 //!   No textures: the same in WebGPU, WebGL 2 and the Quest.
-//! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_LAKE`], [`KIND_RIVER`],
-//!   [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
+//! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_POND`], [`KIND_LAKE`],
+//!   [`KIND_RIVER`], [`KIND_STREAM`], [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
 //!   areas, the sea: `package::water_arrays`) and the ribbons
 //!   ([`ribbon_arrays`]). A tile with a detailed stream also has
 //!   `uv_b` for downstream velocity in local m/s. All other water on
@@ -46,8 +46,12 @@ pub use crossings::under_roads;
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExtension>>;
 
 /// Kinds of water (`uv.y`).
+pub const KIND_POND: f32 = -1.0;
 pub const KIND_LAKE: f32 = 0.0;
 pub const KIND_RIVER: f32 = 1.0;
+/// A fitted channel. Interpolates down to KIND_RIVER at each
+/// draped join, inside the shader's river band (0.5 to 1.5).
+pub const KIND_STREAM: f32 = 1.25;
 pub const KIND_SEA: f32 = 2.0;
 
 /// A ribbon lies this far above the drawn ground where the ground is above

@@ -3,11 +3,74 @@
 //! vertices remain at the start of the terrain for height queries.
 
 use bevy::math::Vec3;
+use ocw_world::landuse::{LandClass, LandUseTile};
 use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::water_detail::{Surface, WaterTile};
 use std::sync::Arc;
 
-use super::{KIND_LAKE, KIND_RIVER, Keep, MeshArrays};
+use super::{KIND_LAKE, KIND_POND, KIND_RIVER, KIND_STREAM, Keep, MeshArrays};
+
+/// Keep the same bed and current for a native visual comparison.
+pub(crate) fn banks_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !matches!(std::env::var("OCW_WATER_BANKS").as_deref(), Ok("0" | "off"))
+    });
+    *ENABLED
+}
+
+/// OCW's colour map paints water over entire land-use cells. A narrow
+/// fitted stream would leave a blue halo on the grass. Continue the
+/// nearest dry ground under it before filtering and making mip levels.
+/// Only the tint changes. The original areas, plants and classes stay
+/// in the tile for the fallback and for other users of the land use.
+pub(crate) fn bank_colours(
+    patch: &WaterTile,
+    n: u32,
+    lu: &LandUseTile,
+    cells: u32,
+) -> Option<LandUseTile> {
+    if !banks_enabled() || cells < n || !cells.is_multiple_of(n) {
+        return None;
+    }
+    let scale = cells / n;
+    let mut dry = None;
+    for (&id, cell) in &patch.cells {
+        let (x, z) = (id % n, id / n);
+        if !cell.replace_area && !lu.water.is_empty() {
+            let i = (n + 1) * z + x;
+            if [i, i + 1, i + n + 1, i + n + 2]
+                .iter()
+                .all(|&j| lu.water_level(j).is_some())
+            {
+                continue;
+            }
+        }
+        for r in z * scale..(z + 1) * scale {
+            for c in x * scale..(x + 1) * scale {
+                let k = (r * cells + c) as usize;
+                if lu.classes[k] != LandClass::Water {
+                    continue;
+                }
+                let map = dry.get_or_insert_with(|| LandUseTile {
+                    classes: lu.classes.clone(),
+                    water: Vec::new(),
+                });
+                let mut best = (u32::MAX, LandClass::Meadow);
+                for j in r.saturating_sub(2)..=(r + 2).min(cells - 1) {
+                    for i in c.saturating_sub(2)..=(c + 2).min(cells - 1) {
+                        let ground = lu.classes[(j * cells + i) as usize];
+                        let d = i.abs_diff(c).pow(2) + j.abs_diff(r).pow(2);
+                        if d < best.0 && ground != LandClass::Water {
+                            best = (d, ground);
+                        }
+                    }
+                }
+                map.classes[k] = best.1;
+            }
+        }
+    }
+    dry
+}
 
 pub(crate) fn active(
     pkg: &WorldPackage,
@@ -89,6 +152,7 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
     let step = patch.size_m / (n - 1) as f32;
     let mut normals = vec![Vec3::ZERO; patch.vertices.len()];
     let mut wet = vec![u32::MAX; patch.vertices.len()];
+    let banks = banks_enabled();
     let flow = !patch.replaced.is_empty() && super::currents_enabled();
     if flow {
         water.uvs_b.resize(water.positions.len(), [0.; 2]);
@@ -99,7 +163,15 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
         terrain.positions.push([ox + x, h, oz + z]);
         terrain.colors.push([1.; 4]);
         terrain.uvs.push([x / patch.size_m, z / patch.size_m]);
-        terrain.uvs_b.push([far - h, 0.]);
+        // The signed distance interpolates across the shore at 1.
+        // Original ground has 0 in this slot. The dry corners are
+        // negative so the effect ends before the unchanged grid.
+        let shore = if banks {
+            1. + v.shore_m.clamp(-step, 2.)
+        } else {
+            0.
+        };
+        terrain.uvs_b.push([far - h, shore]);
     }
     for f in patch.cells.values().flat_map(|c| &c.faces) {
         let [a, b, c] = f
@@ -108,7 +180,7 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
         let normal = (b - a).cross(c - a);
         let kind = match f.surface {
             Surface::Bank => None,
-            Surface::Pond => Some(KIND_LAKE),
+            Surface::Pond => Some(if banks { KIND_POND } else { KIND_LAKE }),
             Surface::Stream => Some(KIND_RIVER),
         };
         for i in f.indices {
@@ -131,6 +203,13 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
                     (v.level - h).min(0.37 * v.shore_m - 0.02)
                 } else {
                     v.level - h
+                };
+                // Keep the draped end row exactly like the old ribbon.
+                // Its zero velocity is in the tile even with motion off.
+                let kind = if banks && f.surface == Surface::Stream && v.flow != [0.; 2] {
+                    KIND_STREAM
+                } else {
+                    kind
                 };
                 water.uvs.push([depth, kind]);
                 if flow {

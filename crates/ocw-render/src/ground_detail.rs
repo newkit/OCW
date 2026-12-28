@@ -1,3 +1,6 @@
+//! Detailed Earth shores also place stones and reed clumps, through
+//! the same clearance, season, quality and chunk logic as the roads.
+//!
 //! Near-field ground detail (spec §4.6.2): the small things on the verges,
 //! the shoulders and the ground beside the roads, where the rider looks –
 //! road-edge gravel, pebbles, a few larger rocks, dirt and dust patches,
@@ -43,6 +46,8 @@
 //! a wet road darkens the bits and makes them shine ([`wet_look`]).
 
 use std::sync::{Arc, Weak};
+
+mod banks;
 
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
@@ -1264,6 +1269,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
             local += len;
         }
     }
+    banks::scatter(ctx, rect, p, &decks, &mut out);
     out
 }
 
@@ -1679,6 +1685,7 @@ pub fn tile_detail(
         }
     }
     let ground = TileGround::new(pkg, key, Some(terrain));
+    banks::mark(&ground, pkg.samples - 1, &mut near);
     let chunks = near
         .iter()
         .enumerate()

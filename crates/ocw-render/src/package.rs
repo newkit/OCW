@@ -419,8 +419,8 @@ pub struct MeshArrays {
     /// along in metres; empty otherwise).
     pub uvs: Vec<[f32; 2]>,
     /// Second texture coordinates (roads: material layer, 1 on the edge
-    /// faces. Terrain uses the height offset to the far grid and
-    /// detailed streams use velocity in m/s).
+    /// faces. Terrain uses the offset to the far grid and a shore mask.
+    /// Detailed streams use velocity in m/s).
     pub uvs_b: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// The mesh made of them already ([`Self::pack`]); they are empty then.
@@ -1110,6 +1110,11 @@ impl<'a> TileGround<'a> {
             .filter(|m| n >= 2 && (m.positions.len() == n * n || bed.is_some()))
             .map(|m| (m, key.origin(f64::from(pkg.tile_size_m))));
         Self { pkg, mesh, bed }
+    }
+
+    /// Only add bank detail where the drawn terrain includes the new bed.
+    pub(crate) fn banks(&self) -> Option<&'a ocw_world::water_detail::WaterTile> {
+        self.bed.filter(|_| crate::water::detail::banks_enabled())
     }
 
     /// The drawn ground's height at local (x, z).
@@ -2074,10 +2079,13 @@ async fn build_tile_on_roads(
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
     turn.pause().await;
     let colour_map = lu.map(|(lu, cells)| {
+        let banks = detail
+            .as_deref()
+            .and_then(|w| crate::water::detail::bank_colours(w, pkg.samples - 1, lu, cells));
         colour_map_seasonal(
             pkg,
             tile,
-            lu,
+            banks.as_ref().unwrap_or(lu),
             cells,
             look.palette.as_deref(),
             satellite.as_ref(),
@@ -4351,6 +4359,20 @@ mod tests {
         patch.check(11).unwrap();
         p.look.water_detail.insert(key, Arc::new(patch));
         let m = build_tile_meshes(&p, key).unwrap();
+        let tint = |mesh: &TileMeshes| {
+            let rgba = &mesh.colour_map.as_ref().unwrap().data;
+            rgba[..20 * 20 * 4].as_chunks::<4>().0.to_vec()
+        };
+        // One 10 m replacement covers four 5 m water-coloured cells.
+        let before = tint(&old);
+        let after = tint(&m);
+        for i in 0..400 {
+            let fitted = (14..16).contains(&(i % 20)) && (2..4).contains(&(i / 20));
+            assert_eq!(
+                before[i] != after[i],
+                fitted && crate::water::detail::banks_enabled()
+            );
+        }
         // One six-index grid cell and a twelve-index ribbon out, four
         // new triangles in each mesh. The road strip stays unchanged.
         assert_eq!(m.terrain.indices.len(), old.terrain.indices.len() + 6);
@@ -4371,12 +4393,17 @@ mod tests {
         } else {
             assert_eq!(m.water.positions.len(), m.water.uvs_b.len());
             assert_eq!(m.water.uvs_b.iter().filter(|&&v| v == [0.5, 0.]).count(), 5);
+            let kind = if crate::water::detail::banks_enabled() {
+                crate::water::KIND_STREAM
+            } else {
+                crate::water::KIND_RIVER
+            };
             assert!(
                 m.water
                     .uvs_b
                     .iter()
                     .zip(&m.water.uvs)
-                    .all(|(&v, &uv)| uv[1] == crate::water::KIND_RIVER || v == [0.; 2])
+                    .all(|(&v, &uv)| uv[1] == kind || v == [0.; 2])
             );
         }
         let g = TileGround::new(&p, key, Some(&m.terrain));
@@ -4414,6 +4441,7 @@ mod tests {
         p.look.water_lines = None;
         let without = build_tile_meshes(&p, key).unwrap();
         assert_eq!(without.terrain.indices, old.terrain.indices);
+        assert_eq!(tint(&without), before);
         assert_eq!(without.water.indices.len(), old.water.indices.len() - 12);
     }
 

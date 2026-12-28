@@ -14,7 +14,7 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use ocw_render::package::MeshArrays;
-use ocw_render::water::{KIND_LAKE, KIND_RIVER, WaterMaterial, water_material};
+use ocw_render::water::{KIND_POND, KIND_RIVER, KIND_STREAM, WaterMaterial, water_material};
 use ocw_render::world_globals::WorldGlobals;
 use ocw_render::{OcwRenderPlugins, RideView};
 
@@ -45,8 +45,15 @@ fn setup(
             m.positions.push([x, 0., z + i as f32 - 2.]);
             m.normals.push([0., 1., 0.]);
             m.colors.push([1.; 4]);
-            m.uvs
-                .push([0.4, if i == 2 { KIND_LAKE } else { KIND_RIVER }]);
+            // The original foam animation only shows in shallow
+            // water. A windless fitted pond must stay still here too.
+            m.uvs.push(if i == 2 {
+                [0.12, KIND_POND]
+            } else if velocity.is_some() {
+                [0.4, KIND_STREAM]
+            } else {
+                [0.4, KIND_RIVER]
+            });
             if let Some(v) = velocity {
                 m.uvs_b.push([v, 0.]);
             }
@@ -172,7 +179,7 @@ fn flow_follows_the_channel_with_wind_off() {
             "strip {strip}, shifted {diff}, still {at_rest}"
         );
     }
-    for i in [2, 3] {
-        assert!(error(&a, &b, i, 0) < 0.2, "still strip {i} moved");
-    }
+    let pond = error(&a, &b, 2, 0);
+    assert!(pond < 0.001, "a calm pond's shallows moved by {pond}");
+    assert!(error(&a, &b, 3, 0) < 0.2, "undirected strip moved");
 }
