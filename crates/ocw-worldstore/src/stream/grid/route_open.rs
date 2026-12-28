@@ -18,9 +18,11 @@ use super::*;
 pub struct RouteOpened {
     pub grid: GridOpened,
     /// The route's blocks ([`LeanZone`], its part and the route's name in
-    /// the zone); `None`: the whole zone (the route is not in the zone's
-    /// list, or its blocks are of an older format).
-    pub lean: Option<(LeanZone, GraphPart, String)>,
+    /// the zone; no name: no route was asked for and the zone has none, the
+    /// blocks are those around its start); `None`: the whole zone (the
+    /// route is not in the zone's list, or its blocks are of an older
+    /// format).
+    pub lean: Option<(LeanZone, GraphPart, Option<String>)>,
 }
 
 /// The name of the zone's route `asked` names (by name or slug, any case);
@@ -36,8 +38,9 @@ pub fn listed_route(zone: &ZoneEntry, asked: Option<&str>) -> Option<usize> {
 }
 
 /// Opens grid version `spec` for a ride on the zone's route `route`
-/// (`None`: its first): the blocks along the route and within `reach_m` of
-/// its start.
+/// (`None`: its first, and in a zone without a route a free ride from the
+/// earth's start or the zone's origin): the blocks along the route and
+/// within `reach_m` of its start.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_route<F: RangeFetch, S: crate::stream::ChunkStore>(
     fetch: &F,
@@ -57,14 +60,27 @@ pub async fn open_route<F: RangeFetch, S: crate::stream::ChunkStore>(
         base_url: version.base_url.clone(),
         signed: version.root_sha256.is_some(),
     };
-    if let Some(r) = listed_route(&zone, route)
+    let listed = listed_route(&zone, route);
+    if route.is_none() && listed.is_none() {
+        let at = match version.earth {
+            Some(_) => LeanAt::Middle,
+            None => LeanAt::Local([0.0, 0.0]),
+        };
+        let (grid, lean, part) =
+            open_zone_around(fetch, version, zone, keep, &[at], reach_m, on_block).await?;
+        return Ok(RouteOpened {
+            grid,
+            lean: Some((lean, part, None)),
+        });
+    }
+    if let Some(r) = listed
         && let Some((roads, name)) =
             route_blocks(fetch, &lean, &zone, r, keep, reach_m, on_block).await?
     {
         let (grid, lean, part) = lean_opened(version, lean, roads)?;
         return Ok(RouteOpened {
             grid,
-            lean: Some((lean, part, name)),
+            lean: Some((lean, part, Some(name))),
         });
     }
     let (grid, _) = open_whole(fetch, version, zone, keep, on_block, false).await?;
