@@ -216,6 +216,11 @@ impl StravaRecording {
         self.recorder.is_some()
     }
 
+    /// The samples recorded so far.
+    pub fn samples(&self) -> usize {
+        self.recorder.as_ref().map_or(0, |r| r.records().len())
+    }
+
     /// The badge's time: seconds recorded so far (`None`: not recording).
     pub fn elapsed_s(&self, game_s: f64) -> Option<f64> {
         self.since.map(|s| (game_s - s).max(0.0))

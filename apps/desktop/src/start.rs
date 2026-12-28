@@ -350,8 +350,8 @@ mod tests {
     #[test]
     fn every_script_starts_as_before() {
         // `cargo run -p ocw-desktop` and packages, not starts of a script;
-        // the room's own pictures.
-        const NOT: [&str; 1] = ["start-room-shots.sh"];
+        // the room's own pictures and times.
+        const NOT: [&str; 2] = ["start-room-shots.sh", "start-room-times.py"];
         let deciding: Vec<String> = Args::command()
             .get_arguments()
             .filter_map(|a| a.get_long().map(|l| format!("--{l}")))

@@ -26,6 +26,8 @@ pub struct RideSetup {
     /// Free ride or a route on the road graph.
     pub free: Option<FreeRideSetup>,
     pub world: Option<WorldSetup>,
+    /// The tiles round the start, built while it loaded ([`super::tiles`]).
+    pub tiles: Option<ocw_render::tiles_ahead::TilesAhead>,
 }
 
 /// The world package of a ride.
@@ -77,6 +79,7 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
         terrain_base,
         free: None,
         world: None,
+        tiles: None,
     };
     let Some(spec) = &args.world else {
         return Ok(setup);
