@@ -940,8 +940,9 @@ fn picture(
     upright: bool,
     image: Handle<Image>,
 ) {
-    // (On a phone the race number stays in sight under them.)
-    let side = if upright { 50.0 } else { 56.0 };
+    // (So the race number stays in sight on a phone, and all of the Jersey
+    // page on a wide window while something is tried on.)
+    let side = if upright { 50.0 } else { 52.0 };
     let on = card.tone == Tone::On;
     let trying = card.tone == Tone::Trying;
     l.spawn((
