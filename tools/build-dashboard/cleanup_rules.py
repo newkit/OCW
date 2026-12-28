@@ -124,6 +124,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from task_files import TASKS_SH
+
 AGENT_PREFIX = "worktree-agent-"
 # Long-lived branches that work lands on (spec 11.2); `main` always counts.
 INTEGRATION_ENV = "OCW_GC_INTEGRATION_BRANCHES"
@@ -714,9 +716,10 @@ def _psq(s: str) -> str:
 
 
 # (Its variables have names of their own: sh functions share the caller's.
-# OCW_TASKS_DIR moves the marker directory in the tests, OCW_GC_TMP the temp
-# directories searched: the tests must not see the machine's own.)
-POSIX_BUSY = (r'''busy() { for bm in "${OCW_TASKS_DIR:-/tmp/ocw-tasks}"/*.json; do [ -e "$bm" ] || continue; bq=${bm##*/}; bq=${bq%%-*}; '''
+# OCW_TASKS_TMP moves the task files' /tmp in the tests, OCW_GC_TMP the temp
+# directories searched: the tests must not see the machine's own. The task
+# files of every build account count: a checkout is rather kept than deleted.)
+POSIX_BUSY = (TASKS_SH + "\n" + r'''busy() { for bm in $(ocw_tasks_ls); do bq=${bm##*/}; bq=${bq%%-*}; '''
               r'''grep -q "\"checkout\":\"$1\"" "$bm" && ps -p "$bq" >/dev/null 2>&1 && return 0; done; return 1; }''')
 
 
@@ -819,9 +822,10 @@ for g in "$HOME"/ocw-release-*; do
   k=$(kb "$g"); gm=$(newest "$g" "$g"/*); echo "r ${k:-0} ${gm:-0} $w ${g##*/}"
 done
 echo @@busy
-for g in "${OCW_TASKS_DIR:-/tmp/ocw-tasks}"/*.json; do [ -e "$g" ] || continue; q=${g##*/}; q=${q%%-*}; ps -p "$q" >/dev/null 2>&1 && sed -n 's/.*"checkout":"\([^"]*\)".*/\1/p' "$g"; done
+@TASKS@
+for g in $(ocw_tasks_ls); do q=${g##*/}; q=${q%%-*}; ps -p "$q" >/dev/null 2>&1 && sed -n 's/.*"checkout":"\([^"]*\)".*/\1/p' "$g"; done
 echo @@end
-""".replace("@REPO@", _sh_path(repo_path)).replace("@LOOSE@", _loose_sh(base_name(repo_path)))
+""".replace("@REPO@", _sh_path(repo_path)).replace("@LOOSE@", _loose_sh(base_name(repo_path))).replace("@TASKS@", TASKS_SH)
 
 
 DATA_KEEP_KB = 1048576  # a branch checkout's data/ of this size (1 GB) or more stays when the checkout goes
