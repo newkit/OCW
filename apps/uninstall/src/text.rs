@@ -13,6 +13,8 @@ pub struct Text {
     pub nothing: &'static str,
     /// `{}`: the link.
     pub link: &'static str,
+    /// `{}`: a user's folder the program does not trust.
+    pub odd: &'static str,
     pub keys: &'static str,
     /// `{}`: the folder.
     pub moved: &'static str,
@@ -31,12 +33,13 @@ pub const ENGLISH: Text = Text {
     kinds: [
         "&Rides, photos, rider profiles and the workshop",
         "&Settings, sign-ins, secrets and logs",
-        "R&outes, workouts and OCW Studio's projects and autosaves",
+        "R&outes, workouts and OCW Studio's work: patches, built worlds, autosaves",
         "Downloaded &worlds (they can be downloaded again)",
     ],
     measuring: "looking \u{2026}",
     nothing: "nothing there",
     link: "{} is a link: it stays and is not followed.",
+    odd: "Nothing can be deleted: {} is an unusual place for a user's folder.",
     keys: "The signing keys of worlds you built yourself always stay.",
     moved: "Your OCW folder is at {}. It stays; delete it yourself if you no longer need it.",
     uninstall: "&Uninstall",
@@ -53,12 +56,13 @@ pub const GERMAN: Text = Text {
     kinds: [
         "&Fahrten, Fotos, Fahrerprofile und die Werkstatt",
         "&Einstellungen, Anmeldungen, Zugangsdaten und Protokolle",
-        "&Routen, Workouts sowie Projekte und Sicherungen von OCW Studio",
+        "&Routen, Workouts und OCW Studio: Patches, gebaute Welten, Sicherungen",
         "Heruntergeladene &Welten (lassen sich erneut herunterladen)",
     ],
     measuring: "wird ermittelt \u{2026}",
     nothing: "nichts vorhanden",
     link: "{} ist eine Verknüpfung: Sie bleibt, ihr wird nicht gefolgt.",
+    odd: "Hier lässt sich nichts löschen: {} ist ein ungewöhnlicher Ort für einen Benutzerordner.",
     keys: "Die Signaturschlüssel selbst gebauter Welten bleiben immer.",
     moved: "Dein OCW-Ordner liegt in {}. Er bleibt; lösche ihn selbst, wenn du ihn nicht mehr brauchst.",
     uninstall: "&Deinstallieren",
@@ -109,7 +113,7 @@ mod tests {
     #[test]
     fn both_languages_are_complete() {
         for t in [&ENGLISH, &GERMAN] {
-            for s in [t.link, t.moved, t.confirm] {
+            for s in [t.link, t.odd, t.moved, t.confirm] {
                 assert_eq!(s.matches("{}").count(), 1, "{s}");
             }
             let mut keys: Vec<char> = t

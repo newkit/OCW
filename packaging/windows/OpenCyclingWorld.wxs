@@ -30,8 +30,11 @@
     <!-- A newer version replaces the installed one and keeps its features,
          folder and scope; the same version of another commit too (test
          builds); an older one refuses. The old files go inside the new
-         installation's transaction: if it fails, the old version is back. -->
-    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+         installation's transaction: if it fails, the old version is back.
+         IgnoreLanguage: the German texts have another ProductLanguage, and a
+         version installed in one language has to be found by the next one
+         running in the other. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes"
                   DowngradeErrorMessage="!(loc.Downgrade)" />
 
     <Launch Condition="Installed OR (VersionNT64 AND VersionNT &gt;= 603)" Message="!(loc.NeedsWindows10)" />
@@ -48,13 +51,27 @@
       <RegistrySearch Id="FolderAll" Root="HKLM" Key="Software\newk it\Open Cycling World" Name="InstallFolder" Type="raw" Bitness="always64" />
     </Property>
     <Property Id="INSTALLFOLDER" Secure="yes" />
-    <SetProperty Action="ScopeOfInstalled" Id="OCWSCOPE" Value="all" After="AppSearch" Sequence="ui"
-                 Condition="ALLUSERS=1 OR (OCWFOLDERALL AND NOT OCWFOLDERME)" />
+    <!-- On the pages an installation for all users is found before Windows
+         looks for older versions and takes over their features (it does both
+         once, before the first page, and only in the scope set then). So the
+         search for the folders goes first. -->
+    <!-- OCWNOTHING does not exist: that clears the property. -->
+    <CustomAction Id="ScopeOfInstalled" Property="OCWSCOPE" Value="all" />
+    <CustomAction Id="AllUsersThere" Property="ALLUSERS" Value="1" />
+    <CustomAction Id="NotPerUserThere" Property="MSIINSTALLPERUSER" Value="[OCWNOTHING]" />
+    <InstallUISequence>
+      <AppSearch Sequence="10" />
+      <Custom Action="ScopeOfInstalled" Sequence="11" Condition="ALLUSERS=1 OR (OCWFOLDERALL AND NOT OCWFOLDERME)" />
+      <Custom Action="AllUsersThere" Sequence="12" Condition="NOT Installed AND OCWSCOPE=&quot;all&quot;" />
+      <Custom Action="NotPerUserThere" Sequence="13" Condition="NOT Installed AND OCWSCOPE=&quot;all&quot;" />
+      <FindRelatedProducts Sequence="25" />
+    </InstallUISequence>
     <SetProperty Action="KeepFolderMe" Id="INSTALLFOLDER" Value="[OCWFOLDERME]" After="AppSearch" Sequence="execute"
                  Condition="NOT INSTALLFOLDER AND OCWFOLDERME AND ALLUSERS&lt;&gt;1" />
     <SetProperty Action="KeepFolderAll" Id="INSTALLFOLDER" Value="[OCWFOLDERALL]" After="KeepFolderMe" Sequence="execute"
                  Condition="NOT INSTALLFOLDER AND OCWFOLDERALL AND ALLUSERS=1" />
-    <!-- Never twice on one computer, once for all and once for a user. -->
+    <!-- Never for all and for the same user besides. A copy another user has
+         of their own is not seen: it lies in their part of the registry. -->
     <CustomAction Id="OtherScopeMe" Error="!(loc.InstalledForMe)" />
     <CustomAction Id="OtherScopeAll" Error="!(loc.InstalledForAll)" />
 
@@ -122,6 +139,7 @@
       <Component><File Source="$(Stage)\README-windows.txt" /></Component>
       <Component><File Source="$(Stage)\LICENSE-MIT" /></Component>
       <Component><File Source="$(Stage)\LICENSE-APACHE" /></Component>
+      <Component><File Source="$(Stage)\THIRD-PARTY-NOTICES.txt" /></Component>
       <?if $(VoiceServer) = 1 ?>
       <Component><File Source="$(Stage)\livekit-server.exe" /></Component>
       <Component><File Source="$(Stage)\livekit-server.LICENSE.txt" /></Component>

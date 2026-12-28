@@ -67,8 +67,10 @@
           <Publish Property="INSTALLFOLDER" Value="[OCWDIRME]" Order="5" Condition="OCWSCOPE = &quot;me&quot;" />
           <Publish Property="INSTALLFOLDER" Value="[OCWDIRALL]" Order="6" Condition="OCWSCOPE = &quot;all&quot;" />
           <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="7" />
-          <!-- Again, now in the chosen scope: it looks only there. -->
-          <Publish Event="DoAction" Value="FindRelatedProducts" Order="8" />
+          <!-- Again, now in the chosen scope: it looks only there. An
+               installation whose folder is known was found before the first
+               page (InstallUISequence), in its own scope. -->
+          <Publish Event="DoAction" Value="FindRelatedProducts" Order="8" Condition="NOT OCWFOLDERME AND NOT OCWFOLDERALL" />
           <Publish Event="NewDialog" Value="CustomizeDlg" Order="9" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">

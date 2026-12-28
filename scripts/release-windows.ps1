@@ -22,7 +22,8 @@
 #                    windows-amd64, put into target\voice-server\windows-amd64)
 #   -MsiOnly         only the MSI, from the folder staged before (tests)
 #   -TestVersion     X.Y.Z for the MSI alone, named ...-test-X.Y.Z.msi (tests of
-#                    the upgrade)
+#                    the upgrade); English only, so that the next version, in
+#                    German on our machine, meets one of another language
 #
 # One MSI for both languages: English, with the German one embedded as a
 # transform that Windows Installer applies by itself where Windows' display
@@ -74,6 +75,20 @@ if (-not $SkipBuild -and -not $MsiOnly) {
         '-p', 'ocw-studio', '-p', 'ocw-uninstall', '--features', 'ocw-desktop/voice')
     Step 'material library'
     Run 'cargo' @('run', '-q', '--release', '-p', 'ocw-assets', '--', 'materials', 'fetch')
+    # What others wrote: the crates in our programs, and what is no crate.
+    # WebRTC's text is beside the library its crate downloaded.
+    Step 'third-party notices'
+    $webrtc = @(Get-ChildItem -Path (Join-Path $release 'build\scratch-*\out\livekit_webrtc\livekit\*\*\LICENSE.md') -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 1)
+    if ($webrtc.Count -ne 1) { throw 'the licences of WebRTC are not where its crate puts them' }
+    $fonts = Join-Path $root 'crates\ocw-render\assets\fonts'
+    Run 'cargo' @('run', '-q', '--release', '-p', 'ocw-notices', '--', '--out', (Join-Path $release 'THIRD-PARTY-NOTICES.txt'),
+        '--target', 'x86_64-pc-windows-msvc', '--features', 'ocw-desktop/voice',
+        '--package', 'ocw-desktop', '--package', 'ocw-server', '--package', 'world-builder',
+        '--package', 'ocw-studio', '--package', 'ocw-uninstall',
+        '--extra', "WebRTC (voice)=$($webrtc[0].FullName)",
+        '--extra', "Fira Mono (font)=$fonts\OFL.txt", '--extra', "Oswald (font)=$fonts\OFL-Oswald.txt",
+        '--extra', "Noto Color Emoji (font)=$fonts\OFL-NotoColorEmoji.txt")
 }
 
 # ---- Stage -----------------------------------------------------------------
@@ -87,7 +102,7 @@ if (-not $MsiOnly) {
     Step "stage $base"
     if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
     foreach ($r in $rows) {
-        if ($r.Optional -and -not $VoiceServer) { continue }
+        if ($r.Optional -and -not $VoiceServer) { Write-Output "  left out: $($r.As) (-VoiceServer)"; continue }
         $dir = Join-Path $stage (Split-Path $r.As)
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $files = @(Get-Item -Path (Join-Path $root $r.From) -ErrorAction SilentlyContinue)
@@ -103,10 +118,22 @@ if ($bad.Count) { throw "never in a release: $($bad.Name -join ', ')" }
 
 if (-not $MsiOnly) {
     Step 'zip'
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = "$stage.zip"
     Remove-Item -Force -LiteralPath $zip -ErrorAction SilentlyContinue
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+    # Entry by entry: CreateFromDirectory writes `\` into the names under
+    # Windows PowerShell, and other systems unpack that without folders.
+    $names = @($staged | ForEach-Object { "$base/" + $_.FullName.Substring($stage.Length + 1).Replace('\', '/') })
+    $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    try {
+        for ($i = 0; $i -lt $staged.Count; $i++) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $staged[$i].FullName, $names[$i], [IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally { $z.Dispose() }
+    $z = [IO.Compression.ZipFile]::OpenRead($zip)
+    try { $in = @($z.Entries | ForEach-Object { "$($_.FullName) $($_.Length)" }) } finally { $z.Dispose() }
+    $want = @(for ($i = 0; $i -lt $staged.Count; $i++) { "$($names[$i]) $($staged[$i].Length)" })
+    if (($in -match '\\') -or (Compare-Object $in $want)) { throw 'the zip is not the staged folder' }
 }
 
 # ---- MSI -------------------------------------------------------------------
@@ -165,13 +192,15 @@ function Wix([string]$culture, [int]$lang, [string]$compression, [string]$to) {
 $en = Join-Path $work 'en.msi'
 $de = Join-Path $work 'de.msi'
 Wix 'en-US' 1033 $(if ($TestVersion) { 'low' } else { 'high' }) $en
-# Only its texts are used: its cabinet need not be packed.
-Wix 'de-DE' 1031 'none' $de
-
-# ---- German as an embedded transform ---------------------------------------
-Step 'embed German'
 Add-Type -Path (Join-Path $src 'Msi.cs')
-[OcwMsi]::Embed($en, $de, (Join-Path $work 'de.mst'), '1031')
+if (-not $TestVersion) {
+    # Only its texts are used: its cabinet need not be packed.
+    Wix 'de-DE' 1031 'none' $de
+
+    # ---- German as an embedded transform -----------------------------------
+    Step 'embed German'
+    [OcwMsi]::Embed($en, $de, (Join-Path $work 'de.mst'), '1031')
+}
 
 # ---- What was packed is what was staged ------------------------------------
 Step 'check the MSI against the folder'

@@ -7,9 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Small on purpose: this program deletes files, so it has no dependencies
-# but the system's own calls (Windows only) – no `dirs`, no environment
-# variables, no configuration.
+# Small on purpose: this program deletes files. It reads a downloaded
+# world's manifest and compares the files with it, and asks the system for
+# the folders (Windows only) – no `dirs`, no environment variables, no
+# configuration.
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -34,6 +39,7 @@ ocw-winres.workspace = true
 [dev-dependencies]
 # The apps' own list of the rider's folders (`home`), to hold the table against.
 ocw-worldstore.workspace = true
+ocw-world.workspace = true
 tempfile = "3"
 
 # As in ocw-desktop: unsafe only in the Windows calls (`win`).

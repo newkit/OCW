@@ -13,6 +13,7 @@ Game     secrets.example.toml         packaging/secrets.example.toml
 Game     README-windows.txt           packaging/windows/README-windows.txt
 Game     LICENSE-MIT                  LICENSE-MIT
 Game     LICENSE-APACHE               LICENSE-APACHE
+Game     THIRD-PARTY-NOTICES.txt      target/release/THIRD-PARTY-NOTICES.txt
 Game     materials/*.ktx2             assets/materials/*.ktx2
 Game     materials/manifest.toml      assets/materials/manifest.toml
 Game     materials/plants.toml        assets/materials/plants.toml

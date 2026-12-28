@@ -13,12 +13,19 @@
 //! - No link or junction is followed: an entry that is one, or that lies
 //!   behind one, stays ([`Refusal::Link`]); a link inside a deleted folder
 //!   is removed itself, what it points to stays.
+//! - Of the downloaded worlds only what the apps downloaded goes: the caches
+//!   ([`CACHES`]) and, in a world's folder, the files its manifest lists,
+//!   while they are byte for byte what was downloaded. OCW Studio saves
+//!   patches, routes and built packages beside the world that is open: those
+//!   are the kind *routes*, and any other file there stays.
 //! - An unknown kind deletes nothing ([`parse_kinds`]); an upgrade or a
 //!   repair never gets here (the installer's condition) and is refused once
 //!   more by the program (`--upgrading`).
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 /// The kinds of data the page has a checkbox for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,7 +125,8 @@ impl Folders {
 ///
 /// Not listed, so never deleted: `ocw/location` (where the OCW folder is,
 /// if moved), `ocw/keys` (the signing keys of worlds a rider built: they
-/// cannot be made again) and whatever else lies there.
+/// cannot be made again) and whatever else lies there. A file's backups
+/// (`NAME.bak`, `NAME.bak.2`, …) go with it. The worlds: [`WORLDS`].
 pub const ENTRIES: &[(Kind, Base, &str)] = &[
     (Kind::Rides, Base::Home, "OCW/Activities"),
     (Kind::Rides, Base::Home, "OCW/Profiles"),
@@ -143,27 +151,17 @@ pub const ENTRIES: &[(Kind, Base, &str)] = &[
     ),
     (Kind::Settings, Base::Home, "OCW/config"),
     (Kind::Settings, Base::Roaming, "ocw/ocw.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/ocw.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/secrets.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/secrets.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/settings.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/settings.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/kiosk-settings.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/kiosk-settings.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/riders.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/riders.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/devices.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/devices.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/joins.txt"),
-    (Kind::Settings, Base::Roaming, "ocw/joins.txt.bak"),
     (Kind::Settings, Base::Roaming, "ocw/strava.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/strava.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/strava-token.toml"),
-    (Kind::Settings, Base::Roaming, "ocw/strava-token.toml.bak"),
     (Kind::Settings, Base::Roaming, "ocw/strava-sync.toml"),
     (Kind::Settings, Base::Roaming, "ocw/strava-manual.toml"),
     (Kind::Settings, Base::Roaming, "ocw/account.json"),
-    (Kind::Settings, Base::Roaming, "ocw/account.json.bak"),
     (Kind::Settings, Base::Roaming, "ocw/trusted-keys.json"),
     (Kind::Settings, Base::Roaming, "ocw/trusted-roots"),
     (Kind::Settings, Base::Roaming, "ocw/fonts"),
@@ -180,14 +178,35 @@ pub const ENTRIES: &[(Kind, Base, &str)] = &[
     (Kind::Routes, Base::Roaming, "ocw/routes"),
     (Kind::Routes, Base::Roaming, "ocw/workouts"),
     (Kind::Routes, Base::Roaming, "ocw/studio"),
-    (Kind::Worlds, Base::Roaming, "ocw/worlds"),
-    (Kind::Worlds, Base::Local, "ocw/worlds"),
 ];
 
-/// Entries of another kind inside a folder of [`ENTRIES`]: they stay when
-/// only the folder's kind is deleted (the rides a rider follows are kept
-/// among the worlds).
-pub const KEPT_INSIDE: &[(&str, &str)] = &[("ocw/worlds", "subscribed-rides.json")];
+/// The folders of downloaded worlds (`ocw_worldstore::WorldCache`): never
+/// deleted as a whole, see [`downloaded`] and [`studio_work`].
+pub const WORLDS: &[(Base, &str)] = &[(Base::Roaming, "ocw/worlds"), (Base::Local, "ocw/worlds")];
+
+/// What the apps keep directly in a folder of [`WORLDS`] beside the worlds
+/// themselves: streamed tiles, regions, unfinished downloads, two lists. No
+/// app saves a rider's work in them.
+pub const CACHES: &[&str] = &[
+    "stream",
+    "regions",
+    ".partial",
+    "world-list.json",
+    "planned-rides.json",
+];
+/// The downloaded route library there: its list, and one file per route.
+const LIBRARY: &str = "routes";
+const LIBRARY_FILES: &[&str] = &["routes.json", "route.gpx"];
+
+const MANIFEST: &str = "manifest.json";
+/// OCW Studio's work beside an open world: `X.ocwpatch`, `routes/*.ocwroute`
+/// and the packages it built in `patched/`.
+const PATCH: &str = "ocwpatch";
+const ROUTE: &str = "ocwroute";
+const ROUTES: &str = "routes";
+const PATCHED: &str = "patched";
+/// World ids have at most eight parts, then the version and `routes`.
+const DEPTH: usize = 12;
 
 /// The folders that are removed when nothing is left in them.
 const PARENTS: &[(Base, &str)] = &[
@@ -308,27 +327,226 @@ pub struct Found {
     pub refused: Vec<Refusal>,
 }
 
-/// Looks for a kind's data; deletes nothing.
-pub fn find(folders: &Folders, kind: Kind) -> Found {
-    let mut out = Found::default();
+/// The names in a folder that are no link, sorted; folders and files apart.
+fn listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        match is_link(&p) {
+            Ok(false) if p.is_dir() => dirs.push(p),
+            Ok(false) => files.push(p),
+            _ => {}
+        }
+    }
+    dirs.sort();
+    files.sort();
+    (dirs, files)
+}
+
+fn named(p: &Path, name: &str) -> bool {
+    p.file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+}
+
+fn has_extension(p: &Path, ext: &str) -> bool {
+    p.extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+}
+
+/// The downloaded files of the world in `dir`: those its manifest lists,
+/// while size and SHA-256 are the manifest's, and the manifest. Nothing if
+/// there is no manifest or it cannot be read.
+fn world_files(dir: &Path) -> Vec<PathBuf> {
+    let manifest = dir.join(MANIFEST);
+    if is_link(&manifest).unwrap_or(true) {
+        return Vec::new();
+    }
+    let Some(json) = std::fs::read(&manifest)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(files) = json["signed"]["files"].as_array() else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|f| {
+            let name = f["path"].as_str()?;
+            // A plain file name, as the apps ask of a manifest.
+            if name.is_empty() || name == ".." || name == "." || name.contains(['/', '\\', ':']) {
+                return None;
+            }
+            let p = dir.join(name);
+            let same = !is_link(&p).unwrap_or(true)
+                && std::fs::metadata(&p)
+                    .is_ok_and(|m| m.is_file() && Some(m.len()) == f["size"].as_u64())
+                && sha256(&p).ok().as_deref() == f["sha256"].as_str();
+            same.then_some(p)
+        })
+        .collect();
+    out.push(manifest);
+    out
+}
+
+fn sha256(p: &Path) -> io::Result<String> {
+    let mut h = Sha256::new();
+    io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What the apps downloaded into a folder of [`WORLDS`].
+fn downloaded(root: &Path) -> Vec<PathBuf> {
+    fn worlds(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let version = dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().parse::<u64>().is_ok());
+        if version && dir.join(MANIFEST).is_file() {
+            out.extend(world_files(dir));
+        } else if depth < DEPTH {
+            for d in listing(dir).0 {
+                worlds(&d, depth + 1, out);
+            }
+        }
+    }
+    fn library(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let (dirs, files) = listing(dir);
+        out.extend(
+            files
+                .into_iter()
+                .filter(|f| LIBRARY_FILES.iter().any(|n| named(f, n))),
+        );
+        if depth < DEPTH {
+            for d in dirs {
+                library(&d, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let (dirs, files) = listing(root);
+    for p in files.into_iter().chain(dirs) {
+        if CACHES.iter().any(|n| named(&p, n)) {
+            out.push(p);
+        } else if named(&p, LIBRARY) {
+            library(&p, 1, &mut out);
+        } else if p.is_dir() {
+            worlds(&p, 1, &mut out);
+        }
+    }
+    out
+}
+
+/// OCW Studio's work beside the worlds of a folder of [`WORLDS`].
+fn studio_work(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let (dirs, files) = listing(dir);
+    let in_routes = named(dir, ROUTES);
+    out.extend(
+        files
+            .into_iter()
+            .filter(|f| has_extension(f, PATCH) || (in_routes && has_extension(f, ROUTE))),
+    );
+    for d in dirs {
+        if depth == 0 && CACHES.iter().any(|n| named(&d, n)) {
+            continue;
+        }
+        if named(&d, PATCHED) {
+            out.push(d);
+        } else if depth < DEPTH {
+            studio_work(&d, depth + 1, out);
+        }
+    }
+}
+
+/// A file's backups beside it: `NAME.bak` and `NAME.bak.2`, `.3`, ….
+fn backups(file: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Vec::new();
+    };
+    let start = format!("{}.bak", name.to_string_lossy().to_lowercase());
+    listing(dir)
+        .1
+        .into_iter()
+        .filter(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            match n.to_lowercase().strip_prefix(&start) {
+                Some("") => true,
+                Some(rest) => rest
+                    .strip_prefix('.')
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())),
+                None => false,
+            }
+        })
+        .collect()
+}
+
+/// Every file and folder that is of `kind`, and what stays although it is
+/// named (links). The page shows this list, and it is what is deleted.
+fn items(folders: &Folders, kind: Kind) -> (Vec<PathBuf>, Vec<Refusal>) {
+    let (mut out, mut refused) = (Vec::new(), Vec::new());
+    // All three or nothing: a system that names one of them oddly is not
+    // understood here.
+    for b in [Base::Home, Base::Roaming, Base::Local] {
+        if let Err(r) = check_base(folders.base(b)) {
+            refused.push(r);
+        }
+    }
+    if !refused.is_empty() {
+        return (out, refused);
+    }
     for (_, base, rel) in ENTRIES.iter().filter(|(k, ..)| *k == kind) {
         match locate(folders, *base, rel) {
-            Ok(Some(p)) => {
-                let (mut files, mut bytes) = measure(&p);
-                for (dir, name) in KEPT_INSIDE.iter().filter(|(d, _)| d == rel) {
-                    debug_assert!(!dir.is_empty());
-                    let (n, b) = measure(&p.join(name));
-                    files -= n;
-                    bytes -= b;
-                }
-                if files > 0 || !KEPT_INSIDE.iter().any(|(d, _)| d == rel) {
-                    out.files += files;
-                    out.bytes += bytes;
-                    out.paths.push(p);
-                }
-            }
+            Ok(Some(p)) => out.push(p),
             Ok(None) => {}
-            Err(r) => out.refused.push(r),
+            Err(r) => refused.push(r),
+        }
+        // Also when the file itself is gone (it was read and set aside). A
+        // link on the way is refused above, for the folder here.
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        if name.contains('.')
+            && let Ok(Some(dir)) = locate_parent(folders, *base, dir)
+        {
+            out.extend(backups(&dir.join(name)));
+        }
+    }
+    if matches!(kind, Kind::Worlds | Kind::Routes) {
+        for (base, rel) in WORLDS {
+            match locate(folders, *base, rel) {
+                Ok(Some(p)) if kind == Kind::Worlds => out.extend(downloaded(&p)),
+                Ok(Some(p)) => studio_work(&p, 0, &mut out),
+                Ok(None) => {}
+                Err(r) => refused.push(r),
+            }
+        }
+    }
+    (out, refused)
+}
+
+/// Looks for a kind's data; deletes nothing.
+pub fn find(folders: &Folders, kind: Kind) -> Found {
+    let (items, refused) = items(folders, kind);
+    let mut out = Found {
+        refused,
+        ..Found::default()
+    };
+    for p in items {
+        let (files, bytes) = measure(&p);
+        out.files += files;
+        out.bytes += bytes;
+        // The worlds as one folder: they are many files.
+        let shown = match kind {
+            Kind::Worlds => WORLDS
+                .iter()
+                .map(|(b, rel)| {
+                    rel.split('/')
+                        .fold(folders.base(*b).to_path_buf(), |d, x| d.join(x))
+                })
+                .find(|w| p.starts_with(w))
+                .unwrap_or(p),
+            _ => p,
+        };
+        if !out.paths.contains(&shown) {
+            out.paths.push(shown);
         }
     }
     out
@@ -363,51 +581,35 @@ fn remove(p: &Path) -> io::Result<()> {
 /// use) does not stop the others.
 pub fn delete(folders: &Folders, kinds: &[Kind]) -> Report {
     let mut report = Report::default();
-    // All three or nothing: a system that names one of them oddly is not
-    // understood here.
-    for b in [Base::Home, Base::Roaming, Base::Local] {
-        if let Err(r) = check_base(folders.base(b)) {
-            report.refused.push(r);
+    // All looked for before the first goes: one kind's files say what
+    // another one's are.
+    let mut todo: Vec<PathBuf> = Vec::new();
+    for kind in kinds {
+        let (items, refused) = items(folders, *kind);
+        todo.extend(items);
+        for r in refused {
+            if !report.refused.contains(&r) {
+                report.refused.push(r);
+            }
         }
     }
-    if !report.refused.is_empty() || kinds.is_empty() {
+    let odd = |r: &Refusal| matches!(r, Refusal::Base(_));
+    if kinds.is_empty() || report.refused.iter().any(odd) {
         return report;
     }
-    for (_, base, rel) in ENTRIES.iter().filter(|(k, ..)| kinds.contains(k)) {
-        let p = match locate(folders, *base, rel) {
-            Ok(Some(p)) => p,
-            Ok(None) => continue,
-            Err(r) => {
-                report.refused.push(r);
-                continue;
-            }
-        };
-        let kept: Vec<&str> = KEPT_INSIDE
-            .iter()
-            .filter(|(d, _)| d == rel)
-            .map(|(_, n)| *n)
-            .collect();
-        let parts: Vec<PathBuf> = if kept.is_empty() {
-            vec![p]
-        } else {
-            match std::fs::read_dir(&p) {
-                Ok(rd) => rd
-                    .flatten()
-                    .filter(|e| !kept.iter().any(|k| e.file_name() == *k))
-                    .map(|e| e.path())
-                    .collect(),
-                Err(e) => {
-                    report.failed.push((p, e.to_string()));
-                    continue;
-                }
-            }
-        };
-        for part in parts {
-            match remove(&part) {
-                Ok(()) => report.deleted.push(part),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => report.failed.push((part, e.to_string())),
-            }
+    for p in todo {
+        match remove(&p) {
+            Ok(()) => report.deleted.push(p),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => report.failed.push((p, e.to_string())),
+        }
+    }
+    let worlds = kinds
+        .iter()
+        .any(|k| matches!(k, Kind::Worlds | Kind::Routes));
+    for (base, rel) in WORLDS.iter().filter(|_| worlds) {
+        if let Ok(Some(p)) = locate(folders, *base, rel) {
+            remove_empty(&p, 0);
         }
     }
     for (base, rel) in PARENTS {
@@ -417,6 +619,17 @@ pub fn delete(folders: &Folders, kinds: &[Kind]) -> Report {
         }
     }
     report
+}
+
+/// Removes the empty folders below `dir` (a world's whose files are gone);
+/// links are not entered.
+fn remove_empty(dir: &Path, depth: usize) {
+    for d in listing(dir).0 {
+        if depth < DEPTH {
+            remove_empty(&d, depth + 1);
+        }
+        let _ = std::fs::remove_dir(d);
+    }
 }
 
 /// [`locate`] for the parents (one part is enough there: they are removed
@@ -507,6 +720,18 @@ mod tests {
         fs::write(p, text).unwrap();
     }
 
+    /// A downloaded world as the apps' cache has it.
+    fn world(dir: &Path, files: &[(&str, &str)]) {
+        let mut list = Vec::new();
+        for (name, text) in files {
+            put(&dir.join(name), text);
+            let sum = sha256(&dir.join(name)).unwrap();
+            list.push(serde_json::json!({"path": name, "size": text.len(), "sha256": sum}));
+        }
+        let m = serde_json::json!({"signed": {"id": "europe/liechtenstein", "files": list}});
+        put(&dir.join(MANIFEST), &m.to_string());
+    }
+
     fn is_file_name(rel: &str) -> bool {
         rel.rsplit('/').next().unwrap().contains('.')
     }
@@ -531,6 +756,22 @@ mod tests {
                 put(&p.join("deep").join("file.txt"), "12345");
             }
         }
+        let worlds = f.roaming.join("ocw").join("worlds");
+        world(
+            &worlds.join("europe").join("liechtenstein").join("14"),
+            &[("l.ocwpkg", "roads"), ("valley.gpx", "a route")],
+        );
+        put(&worlds.join("stream").join("ab").join("abcd"), "tile");
+        put(&worlds.join("regions").join("regions.json"), "{}");
+        put(&worlds.join(".partial").join("x@1").join("x.part"), "x");
+        put(&worlds.join("world-list.json"), "{}");
+        put(&worlds.join("routes").join("routes.json"), "{}");
+        put(
+            &worlds.join("routes").join("li").join("3").join("route.gpx"),
+            "r",
+        );
+        let local = f.local.join("ocw").join("worlds");
+        world(&local.join("andorra").join("27"), &[("a.ocwpkg", "a")]);
         // Not ours, or never deleted.
         put(&f.home.join("OCW").join("my notes.txt"), "notes");
         put(&f.home.join("Documents").join("a.txt"), "a");
@@ -570,11 +811,9 @@ mod tests {
         out
     }
 
-    fn left(h: &Home, kind: Kind) -> usize {
-        ENTRIES
-            .iter()
-            .filter(|(k, b, r)| *k == kind && h.f.base(*b).join(r).exists())
-            .count()
+    fn left(h: &Home, kind: Kind) -> (u64, u64) {
+        let f = find(&h.f, kind);
+        (f.files, f.bytes)
     }
 
     #[cfg(unix)]
@@ -630,19 +869,126 @@ mod tests {
         let r = delete(&h.f, &[Kind::Worlds]);
         assert!(r.refused.is_empty() && r.failed.is_empty(), "{r:?}");
         let after = tree(&h.f.home);
-        let gone: Vec<_> = before.iter().filter(|x| !after.contains(x)).collect();
-        assert_eq!(gone.len(), 2, "{gone:?}");
-        assert!(
-            gone.iter()
-                .all(|(p, _)| p.components().any(|c| c.as_os_str() == "worlds"))
-        );
-        let followed =
+        let mut gone: Vec<_> = before.iter().filter(|x| !after.contains(x)).collect();
+        gone.retain(|(p, _)| !p.components().any(|c| c.as_os_str() == "worlds"));
+        assert!(gone.is_empty(), "{gone:?}");
+        let worlds = h.f.roaming.join("ocw").join("worlds");
+        let left: Vec<_> = tree(&worlds).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(left, [worlds.join("subscribed-rides.json")]);
+        // The emptied folders too.
+        assert!(!worlds.join("europe").exists() && !worlds.join("stream").exists());
+        assert!(!h.f.local.join("ocw").join("worlds").exists());
+    }
+
+    /// OCW Studio saves beside the open world, also when that is a
+    /// downloaded one: its patch, its routes and the packages it built are
+    /// no download. The default uninstall leaves them, and everything else
+    /// that was not downloaded; ticking *routes* deletes them.
+    #[test]
+    fn studio_work_beside_a_downloaded_world_is_no_download() {
+        let h = home();
+        let worlds = h.f.roaming.join("ocw").join("worlds");
+        let li = worlds.join("europe").join("liechtenstein").join("14");
+        let before = (left(&h, Kind::Routes), left(&h, Kind::Worlds));
+        let work = [
+            li.join("l.ocwpatch"),
+            li.join("l.2-bridge.ocwpatch"),
+            li.join("routes").join("mine.ocwroute"),
+            li.join("patched").join("l.ocwpkg"),
+            li.join("patched").join("l.ocwpkg.manifest.json"),
+            worlds.join("routes").join("beside.ocwroute"),
+        ];
+        for w in &work {
+            put(w, "mine");
+        }
+        // Saved by hand under a name of their own, and a downloaded route
+        // changed in place.
+        let other = [
+            li.join("exported.gpx"),
+            li.join("valley.gpx"),
+            li.join("routes").join("notes.txt"),
+        ];
+        for o in &other {
+            put(o, "my route");
+        }
+        assert_eq!(left(&h, Kind::Routes).0, before.0.0 + work.len() as u64);
+        assert_eq!(left(&h, Kind::Worlds).0, before.1.0 - 1);
+
+        let r = delete(&h.f, &[Kind::Worlds]);
+        assert!(r.refused.is_empty() && r.failed.is_empty(), "{r:?}");
+        for w in work.iter().chain(&other) {
+            assert!(w.is_file(), "{}", w.display());
+        }
+        assert!(!li.join("l.ocwpkg").exists() && !li.join(MANIFEST).exists());
+        assert!(!worlds.join("stream").exists());
+        assert!(!worlds.join("routes").join("routes.json").exists());
+
+        // Found again without the world, by a second uninstall.
+        let r = delete(&h.f, &[Kind::Routes]);
+        assert!(r.refused.is_empty() && r.failed.is_empty(), "{r:?}");
+        for w in &work {
+            assert!(!w.exists(), "{}", w.display());
+        }
+        for o in &other {
+            assert!(o.is_file(), "{}", o.display());
+        }
+    }
+
+    /// A world whose manifest cannot be read, or names files elsewhere.
+    #[test]
+    fn a_manifest_decides_only_about_files_beside_it() {
+        let h = home();
+        let li =
             h.f.roaming
                 .join("ocw")
                 .join("worlds")
-                .join("subscribed-rides.json");
-        assert!(followed.is_file());
-        assert!(!h.f.local.join("ocw").join("worlds").exists());
+                .join("europe")
+                .join("liechtenstein");
+        put(&li.join("15").join(MANIFEST), "no json");
+        put(&li.join("15").join("l.ocwpkg"), "roads");
+        let ride = h.outside.join("precious.fit");
+        let sum = sha256(&ride).unwrap();
+        let names = [
+            ride.display().to_string(),
+            "../precious.fit".into(),
+            "..\\precious.fit".into(),
+            "..".into(),
+            String::new(),
+        ];
+        let files: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({"path": n, "size": 4, "sha256": sum}))
+            .collect();
+        put(&li.join("precious.fit"), "ride");
+        put(
+            &li.join("16").join(MANIFEST),
+            &serde_json::json!({"signed": {"files": files}}).to_string(),
+        );
+        delete(&h.f, &[Kind::Worlds]);
+        assert!(ride.is_file() && li.join("precious.fit").is_file());
+        assert!(li.join("15").join("l.ocwpkg").is_file());
+        assert!(!li.join("16").exists() && !li.join("14").exists());
+    }
+
+    /// A settings file's numbered backups can hold a sign-in, too.
+    #[test]
+    fn backups_go_with_their_file() {
+        let h = home();
+        let ocw = h.f.roaming.join("ocw");
+        fs::remove_file(ocw.join("strava-token.toml")).unwrap();
+        let old = [
+            "strava-token.toml.bak",
+            "strava-token.toml.bak.2",
+            "secrets.toml.bak.13",
+        ];
+        let foreign = ["secrets.toml.bak.old", "secrets.toml.backup", "mine.bak"];
+        for n in old.iter().chain(&foreign) {
+            put(&ocw.join(n), "token");
+        }
+        let r = delete(&h.f, &[Kind::Settings]);
+        assert!(r.failed.is_empty(), "{r:?}");
+        assert!(old.iter().all(|n| !ocw.join(n).exists()));
+        assert!(foreign.iter().all(|n| ocw.join(n).is_file()));
     }
 
     #[test]
@@ -771,6 +1117,10 @@ mod tests {
                 let r = delete(&f, &Kind::ALL);
                 assert!(r.deleted.is_empty() && !r.refused.is_empty(), "{bad}");
                 assert_eq!(tree(&good.f.home), before);
+                // And the page is told so, for every kind.
+                let found = find(&f, Kind::Worlds);
+                assert_eq!(found.files, 0, "{bad}");
+                assert!(matches!(found.refused[..], [Refusal::Base(_), ..]));
             }
         }
         assert!(check_base(&good.f.home).is_ok());
@@ -795,14 +1145,14 @@ mod tests {
                 if i != j && base == b2 {
                     assert!(!rel.eq_ignore_ascii_case(r2), "{rel} twice");
                     if let Some(name) = rel.strip_prefix(&format!("{r2}/")) {
-                        assert!(KEPT_INSIDE.contains(&(*r2, name)), "{rel} in {r2}");
+                        panic!("{rel} in {r2}: {name}");
                     }
                 }
             }
         }
-        for (dir, name) in KEPT_INSIDE {
-            let rel = format!("{dir}/{name}");
-            assert!(ENTRIES.iter().any(|(_, _, r)| *r == rel));
+        // The worlds have rules of their own, never a row.
+        for (k, _, rel) in ENTRIES {
+            assert!(*k != Kind::Worlds && *rel != "ocw/worlds", "{rel}");
         }
     }
 
@@ -826,13 +1176,57 @@ mod tests {
         }
     }
 
+    /// The names of the caches and of Studio's files are the apps' own.
+    #[test]
+    fn the_worlds_folder_is_the_apps_one() {
+        use ocw_worldstore as ws;
+        assert_eq!(MANIFEST, ws::cache::MANIFEST_FILE);
+        assert!(CACHES.contains(&ws::stream::disk::STREAM_DIR));
+        let cache = ws::WorldCache::new("/c");
+        let partial = cache.partial_dir("a/b", 1);
+        let first = partial.strip_prefix("/c").unwrap().components().next();
+        assert!(CACHES.iter().any(|c| first.unwrap().as_os_str() == *c));
+        assert!(LIBRARY_FILES.contains(&ws::route_library::ROUTES_FILE));
+        assert!(LIBRARY_FILES.contains(&ws::route_library::ROUTE_FILE));
+        // A world the cache itself lists is one this program sees, by a
+        // manifest the apps wrote.
+        let h = home();
+        let root = h.f.roaming.join("ocw").join("worlds");
+        let made = ws::WorldCache::new(&root).dir("europe/made-up", 3);
+        let mut m = ocw_world::manifest::Manifest::new(
+            "europe/made-up",
+            "Made up",
+            3,
+            0,
+            "test",
+            vec![ocw_world::manifest::Attribution::openstreetmap()],
+        )
+        .unwrap();
+        m.add_file("made-up.ocwpkg", b"roads").unwrap();
+        put(&made.join("made-up.ocwpkg"), "roads");
+        let json = ocw_world::manifest::SignedManifest::unsigned(&m).to_json();
+        put(&made.join(MANIFEST), &json);
+        assert_eq!(world_files(&made).len(), 2);
+        delete(&h.f, &[Kind::Worlds]);
+        assert!(!made.exists());
+        // Where OCW Studio saves (its own functions are in a Bevy app).
+        assert_eq!(PATCH, ocw_world::patch::EXTENSION);
+        assert_eq!(
+            ROUTE,
+            ocw_world::formats::TrackFormat::GraphRoute.extension()
+        );
+        let routes = include_str!("../../studio/src/routes.rs");
+        let build = include_str!("../../studio/src/build.rs");
+        assert!(routes.contains(&format!(".join(\"{ROUTES}\")")));
+        assert!(build.contains(&format!("dir.join(\"{PATCHED}\")")));
+    }
+
     #[test]
     fn sizes_and_the_moved_folder() {
         let h = home();
         let w = find(&h.f, Kind::Worlds);
-        // Two folders with one file of 5 bytes; the followed rides are not
-        // counted as worlds.
-        assert_eq!((w.files, w.bytes, w.paths.len()), (2, 10, 2));
+        // Shown as the two folders; the followed rides are not counted.
+        assert_eq!((w.files, w.paths.len()), (11, 2));
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             places(&h.f, &w.paths),

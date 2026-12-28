@@ -41,6 +41,7 @@ members = [
     "crates/ocw-account-api",
     "crates/ocw-test-issuer",
     "crates/ocw-heap-map",
+    "crates/ocw-notices",
 ]
 
 [workspace.package]

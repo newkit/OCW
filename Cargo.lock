@@ -6841,6 +6841,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocw-notices"
+version = "0.2.17"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ocw-portrait"
 version = "0.2.17"
 dependencies = [
@@ -7067,7 +7074,10 @@ name = "ocw-uninstall"
 version = "0.2.17"
 dependencies = [
  "ocw-winres",
+ "ocw-world",
  "ocw-worldstore",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.61.2",
 ]

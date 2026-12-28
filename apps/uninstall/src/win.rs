@@ -279,11 +279,12 @@ fn show(h: HWND, page: &Page, i: usize, found: &Found) {
     } else {
         String::new()
     };
-    if let Some(data::Refusal::Link(p)) = found.refused.first() {
-        places = format!(
-            "{} {places}",
-            t.link.replace("{}", &p.display().to_string())
-        );
+    if let Some(r) = found.refused.first() {
+        let (why, p) = match r {
+            data::Refusal::Link(p) => (t.link, p),
+            data::Refusal::Base(p) => (t.odd, p),
+        };
+        places = format!("{} {places}", why.replace("{}", &p.display().to_string()));
     }
     let (id, places_id) = (
         i32::from(ID_KIND) + i as i32,

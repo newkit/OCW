@@ -31,6 +31,7 @@ UPGRADE_CODE = "845139E5-1148-4CD4-AB06-D7854495624C"
 # What a release's folder has to have, whatever layout.txt says.
 NEEDED = {"ocw-desktop.exe", "ocw-studio.exe", "world-builder.exe", "ocw-server.exe",
           "secrets.example.toml", "README-windows.txt", "LICENSE-MIT", "LICENSE-APACHE",
+          "THIRD-PARTY-NOTICES.txt",
           "materials/manifest.toml", "materials/plants.toml", "materials/CREDITS.md", "materials/*.ktx2"}
 
 
@@ -153,7 +154,7 @@ class Package(unittest.TestCase):
             (tree / "target/release/ocw-server.exe").unlink()
             with self.assertRaises(FileNotFoundError):
                 stage(tree, out)
-        for s in (r"Where-Object { $_ -and $_ -notlike '#*' }", "if ($r.Optional -and -not $VoiceServer) { continue }",
+        for s in (r"Where-Object { $_ -and $_ -notlike '#*' }", "if ($r.Optional -and -not $VoiceServer) { Write-Output \"  left out: $($r.As) (-VoiceServer)\"; continue }",
                   "throw \"nothing to stage for $($r.From)\""):
             self.assertIn(s, self.release, "release-windows.ps1 no longer stages like this test")
 
@@ -211,6 +212,31 @@ class Package(unittest.TestCase):
             self.assertNotIn(a.get("Execute"), ("deferred", "rollback"))
         default = [p.get("Value") for p in self.all("Property") if p.get("Id") == "OCWDELETE"]
         self.assertEqual(default, ["worlds"])
+
+    def test_an_update_finds_every_installed_version(self):
+        """Whatever language it was installed in, and for all users too."""
+        up = self.wxs.find(f".//{NS}MajorUpgrade")
+        self.assertEqual(up.get("IgnoreLanguage"), "yes")
+        self.assertEqual(up.get("AllowSameVersionUpgrades"), "yes")
+        # Windows looks for older versions and takes over their features once,
+        # before the first page, in the scope set then: the scope comes first.
+        ui = self.wxs.find(f".//{NS}InstallUISequence")
+        order = [e.get("Action") or e.tag[len(NS):] for e in sorted(ui, key=lambda e: int(e.get("Sequence")))]
+        self.assertEqual(order, ["AppSearch", "ScopeOfInstalled", "AllUsersThere", "NotPerUserThere", "FindRelatedProducts"])
+        again = [p for p in self.ui.iter(NS + "Publish") if p.get("Value") == "FindRelatedProducts"]
+        self.assertEqual([p.get("Condition") for p in again], ["NOT OCWFOLDERME AND NOT OCWFOLDERALL"])
+
+    def test_the_zip_has_names_every_system_reads(self):
+        self.assertNotIn("::CreateFromDirectory(", self.release)
+        self.assertIn(".Replace('\\', '/')", self.release)
+
+    def test_the_notices_cover_every_program(self):
+        """The third-party notices are made for each program that ships."""
+        given = set(re.findall(r"'--package', '([\w-]+)'", self.release))
+        exes = {s[:-4] for _, s, _, optional in layout() if s.endswith(".exe") and not optional}
+        self.assertEqual(given, exes | {"ocw-uninstall"})
+        fonts = {p.name for p in (ROOT / "crates/ocw-render/assets/fonts").glob("OFL*.txt")}
+        self.assertEqual(set(re.findall(r"\$fonts\\(OFL[\w-]*\.txt)", self.release)), fonts)
 
     def test_the_uninstall_program_knows_the_installed_ones(self):
         win = text(ROOT / "apps/uninstall/src/win.rs")

@@ -33,8 +33,10 @@ Uninstalling
 ------------
 Settings > Apps > Open Cycling World > Uninstall. A page asks what happens to
 your data: downloaded worlds are deleted unless you untick them; rides,
-settings and secrets, routes and OCW Studio's autosaves stay unless you tick
-them. If you moved your OCW folder to another place, it stays in any case.
+settings and secrets, routes and OCW Studio's work stay unless you tick them.
+What OCW Studio saved beside a downloaded world (patches, routes, built
+worlds) counts as its work, not as a download. If you moved your OCW folder to
+another place, it stays in any case.
 
 
 Without questions (scripts, administrators)
@@ -62,5 +64,6 @@ Only the data of the user who uninstalls are ever deleted.
 
 Licences
 --------
-MIT or Apache-2.0 (LICENSE-MIT, LICENSE-APACHE); the surfaces' sources are in
-materials\CREDITS.md. Map data (c) OpenStreetMap contributors, ODbL.
+MIT or Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The programs contain work of
+others: THIRD-PARTY-NOTICES.txt has its authors and licences. The surfaces'
+sources are in materials\CREDITS.md. Map data (c) OpenStreetMap contributors, ODbL.

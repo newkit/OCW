@@ -21,6 +21,12 @@
 #             Installer's service, which Windows does not let a non-administrator
 #             use over SSH (error 1601): then the part says NOT RUN. In a
 #             desktop session of the account it runs (scripts\win-gui-run.ps1).
+#   allusers  as an administrator only: an installation for all users, its
+#             silent upgrade and its removal. Not asked for by default.
+#
+# Only by hand, on a desktop: the pages over an installation for all users
+# with changed features (the game server on, OCW Studio off): the third page
+# has to show the same choice.
 #
 # Exit code 0: every part that ran is fine. A part that could not run is
 # named on the last lines and is never counted as passed.
@@ -91,6 +97,34 @@ if ('package' -in $parts) {
         $code = (& $q $l[0] "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'" 1)[0][0]
         Same $code $prop.ProductCode "$name is the same product"
     }
+
+    # An update finds what is installed whatever language it was installed in.
+    foreach ($t in $null, ':1031') {
+        $rows = & $q $t 'SELECT `UpgradeCode`, `Language`, `ActionProperty` FROM `Upgrade`' 3
+        $name = if ($t) { 'German' } else { 'English' }
+        Same @($rows | ForEach-Object { "$($_[0])[$($_[1])]$($_[2])" } | Sort-Object) @("$($prop.UpgradeCode)[]WIX_DOWNGRADE_DETECTED", "$($prop.UpgradeCode)[]WIX_UPGRADE_DETECTED") "$name looks for every language"
+    }
+    # On the pages the scope is known before older versions are looked for.
+    $ui = @{}; foreach ($r in (& $q $null 'SELECT `Action`, `Sequence`, `Condition` FROM `InstallUISequence`' 3)) { $ui[$r[0]] = $r }
+    $order = 'AppSearch', 'ScopeOfInstalled', 'AllUsersThere', 'NotPerUserThere', 'FindRelatedProducts', 'MigrateFeatureStates', 'WelcomeDlg'
+    Same @($order | Sort-Object { [int]$ui[$_][1] }) $order 'pages: scope, older versions, their features, first page'
+    $scope = 'ScopeOfInstalled', 'AllUsersThere', 'NotPerUserThere'
+    $ask = 'prop:ALLUSERS', 'prop:MSIINSTALLPERUSER', 'prop:OCWSCOPE'
+    Same ([OcwMsi]::Plan($msi, @('OCWFOLDERALL=C:\There\'), $scope, $ask)) @('1', '', 'all') 'an installation for all users is updated for all users'
+    foreach ($c in @(@('OCWFOLDERALL=C:\There\', 1, 'installed for all'), @('OCWFOLDERME=C:\There\', 0, 'installed for me'), @('OCWFOLDERME=', 0, 'nothing installed'))) {
+        Same ([OcwMsi]::Plan($msi, @($c[0]), @(), @("if:$($ui['ScopeOfInstalled'][2])"))) @($c[1]) "  only then: $($c[2])"
+    }
+
+    # The zip: names with / and the same files.
+    $zip = "$stage.zip"
+    if (Test-Path -LiteralPath $zip) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $z = [IO.Compression.ZipFile]::OpenRead($zip)
+        try { $names = @($z.Entries | ForEach-Object FullName) } finally { $z.Dispose() }
+        Check (-not ($names -match '\\') -and ($names -contains "$(Split-Path $stage -Leaf)/materials/CREDITS.md")) "zip: $($names.Count) names with /"
+    } else { Check $false 'the zip is there' }
+    $notices = Get-Content -Raw -LiteralPath (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
+    Check (($notices -match '(?m)^bevy \d') -and ($notices -match '(?m)^livekit \d') -and ($notices -match 'For: WebRTC')) "third-party notices: $([int]($notices.Length / 1000)) KB"
 
     $cost = 'CostInitialize', 'FileCost', 'CostFinalize'
     $what = 'feature:Game', 'feature:DesktopShortcut', 'feature:Studio', 'feature:Server' # 3: installed, -1: not chosen
@@ -196,12 +230,14 @@ function Put-Back {
     }
 }
 # One file of every kind, and what must never go.
+$world = "$roaming\ocw\worlds\europe\liechtenstein\14"
 $sample = [ordered]@{
     rides = "$homeDir\OCW\Activities\2026-12-28\ride.fit", "$homeDir\OCW\Profiles\ada.toml", "$roaming\ocw\rides\old.fit", "$roaming\ocw\worlds\subscribed-rides.json"
     settings = "$homeDir\OCW\config\ocw.toml", "$roaming\ocw\secrets.toml", "$local\OCW\Logs\ocw-desktop.log"
-    routes = "$homeDir\OCW\Routes\a.gpx", "$homeDir\OCW\Studio\autosave\a.json", "$roaming\ocw\workouts\w.toml"
-    worlds = "$roaming\ocw\worlds\europe\liechtenstein\14\manifest.json", "$roaming\ocw\worlds\stream\ab\abcd"
-    never = "$roaming\ocw\keys\world.key", "$homeDir\OCW\notes of mine.txt"
+    # Beside a downloaded world, OCW Studio's work.
+    routes = "$homeDir\OCW\Routes\a.gpx", "$homeDir\OCW\Studio\autosave\a.json", "$roaming\ocw\workouts\w.toml", "$world\l.ocwpatch", "$world\routes\mine.ocwroute", "$world\patched\l.ocwpkg"
+    worlds = "$world\l.ocwpkg", "$world\manifest.json", "$roaming\ocw\worlds\stream\ab\abcd"
+    never = "$roaming\ocw\keys\world.key", "$homeDir\OCW\notes of mine.txt", "$world\exported.gpx"
 }
 function Make-Data {
     foreach ($d in $ours) { if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d } }
@@ -209,6 +245,8 @@ function Make-Data {
         New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null
         [IO.File]::WriteAllText($f, 'made up')
     }
+    $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$world\l.ocwpkg").Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$world\manifest.json", "{`"signed`": {`"files`": [{`"path`": `"l.ocwpkg`", `"size`": 7, `"sha256`": `"$sum`"}]}}")
 }
 function Left-Of { @($sample.Keys | Where-Object { @($sample[$_] | Where-Object { Test-Path -LiteralPath $_ }).Count -eq $sample[$_].Count }) }
 function Gone-Of { @($sample.Keys | Where-Object { @($sample[$_] | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0 }) }
@@ -241,10 +279,10 @@ if ('data' -in $parts) {
         [IO.File]::WriteAllText((Join-Path $else 'precious.fit'), 'precious')
         Remove-Item -Recurse -Force -LiteralPath "$homeDir\OCW\Activities"
         cmd /c mklink /J "$homeDir\OCW\Activities" $else | Out-Null
-        cmd /c mklink /J "$roaming\ocw\worlds\there" $else | Out-Null
+        cmd /c mklink /J "$roaming\ocw\worlds\stream\there" $else | Out-Null
         $r = Start-Quiet $setup '--delete "rides,worlds" --upgrading ""'
         Check ((Get-Content -LiteralPath (Join-Path $else 'precious.fit')) -eq 'precious') 'what junctions point to stays'
-        Check (-not (Test-Path -LiteralPath "$roaming\ocw\worlds")) 'a junction inside a deleted folder goes itself'
+        Check (-not (Test-Path -LiteralPath "$roaming\ocw\worlds\stream")) 'a junction inside a deleted folder goes itself'
         Check ($r.Text -match 'is a link') 'and a folder that is one stays'
         # The environment has no say.
         Make-Data
@@ -455,6 +493,28 @@ if ('install' -in $parts) {
             }
         }
     } finally { Put-Back }
+}
+
+
+# ===== allusers =============================================================
+if ('allusers' -in $parts) {
+    Write-Output 'allusers'
+    $admin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole('Administrators')
+    $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenCyclingWorld'
+    $there = Join-Path $env:ProgramFiles 'Open Cycling World'
+    if (-not $admin -or -not $older.Count) {
+        $script:notRun += 'allusers: needs an administrator and a second MSI (-TestVersion)'
+        Write-Output '  NOT RUN: needs an administrator and a second MSI (-TestVersion)'
+    } else {
+        if ((Test-Path $key) -or (Test-Path -LiteralPath $there)) { throw 'Open Cycling World is installed for all users: not touched' }
+        $every = 'ALLUSERS=1 MSIINSTALLPERUSER=""'
+        Same (Msi "/i `"$($older[0])`" $every ADDLOCAL=Game,Server" 'all-install.log') 0 'installs for all users'
+        Same (Msi "/i `"$msi`" $every" 'all-upgrade.log') 0 'upgrade for all users'
+        Check ((Test-Path "$there\ocw-server.exe") -and -not (Test-Path "$there\ocw-studio.exe")) 'the same features'
+        Check ((Get-ItemProperty $key).DisplayVersion -like "$((Split-Path $msi -Leaf).Split('-')[1]) *") 'the new version'
+        Same (Msi "/x `"$msi`" OCWDELETE=none" 'all-uninstall.log') 0 'uninstall'
+        Check (-not (Test-Path $key) -and -not (Test-Path -LiteralPath $there)) 'nothing left installed'
+    }
 }
 
 Write-Output ''
