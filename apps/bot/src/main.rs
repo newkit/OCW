@@ -15,7 +15,7 @@
 //!
 //! The first forms connect `--riders` riders (one QUIC connection each),
 //! on a route or – with a streamed world (`--world`, or the join info's
-//! grid version) – on the road network, riding through the junctions,
+//! world) – on the road network, riding through the junctions,
 //! rides until `--seconds` or the server's shutdown, prints progress, and
 //! ends with one `OCW-BOT-REPORT {json}` line. Exit code 0 if every rider
 //! joined and none lost its connection. The second form checks a whole
@@ -111,14 +111,15 @@ struct RideArgs {
     insecure_dev: bool,
     /// The server's join info (`https://HOST/join.json`, with `?room=ID`
     /// for a room): its link, certificate, room and streamed world (the
-    /// grid version's root on the same site, the riders' start). Instead
+    /// earth on the same site, the riders' start). Instead
     /// of --server / --server-cert. Anonymous; no room is created.
     #[arg(long, value_name = "URL", conflicts_with_all = ["server", "server_cert"])]
     join_info: Option<String>,
-    /// A streamed world's grid version on this computer (`DIR[#ZONE]`, its
-    /// `root.json` / `grid.json`) or on a files site (`https://…/root.json#ZONE`):
+    /// A streamed world: a grid build on this computer (`DIR[#ZONE]`, its
+    /// `root.json` / `grid.json`) or the earth of a files site
+    /// (`https://…/worlds/earth/root.json#LAT,LON`):
     /// the riders ride its road network (free ride / a route on the graph).
-    /// Default with --join-info: the join info's grid version.
+    /// Default with --join-info: the join info's world.
     #[arg(long, value_name = "GRID")]
     world: Option<String>,
     /// Where the world's graph blocks are loaded first (package metres
@@ -402,7 +403,7 @@ fn ride(args: &RideArgs) -> i32 {
     let joined = args.join_info.as_deref().map(|url| {
         let j = ocw_bot::join::fetch(url).unwrap_or_else(|e| fail(e));
         tracing::info!(
-            world = j.grid_root.as_deref().unwrap_or("(none)"),
+            world = j.world.as_deref().unwrap_or("(none)"),
             room = j.room.as_deref().unwrap_or("main"),
             "join info read"
         );
@@ -439,7 +440,7 @@ fn ride(args: &RideArgs) -> i32 {
     let world_spec = args
         .world
         .clone()
-        .or_else(|| joined.as_ref().and_then(|j| j.grid_root.clone()));
+        .or_else(|| joined.as_ref().and_then(|j| j.world.clone()));
     let mut cache_dir_made = None;
     let mut world = world_spec.map(|w| {
         let source = if w.starts_with("https://") || w.starts_with("http://") {

@@ -630,7 +630,7 @@ mod tests {
             .collect();
         ListedWorld {
             title: made_up::NAME.into(),
-            kind: crate::world_list::ListedKind::Grid {
+            kind: crate::world_list::ListedKind::Earth {
                 version: "v1".into(),
                 zone: "32N".into(),
             },

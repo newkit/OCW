@@ -665,7 +665,7 @@ fn panels(
     if let Some(path) = path_dialog(
         &ctx,
         "Open world",
-        "World: a streamed grid (its folder or root.json, #ZONE; …/grid/latest; an https:// root) or a package (a .ocwpkg path, or an installed id):",
+        "World: a streamed build (its folder or root.json, #ZONE), the earth (https://…/worlds/earth/root.json#LAT,LON) or a package (a .ocwpkg path, or an installed id):",
         "Open",
         &mut state.open_path,
     ) {

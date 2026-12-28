@@ -47,9 +47,20 @@ pub fn list_url(world: &World) -> String {
     {
         return u;
     }
-    let join = super::public::url(world);
+    list_url_of(super::public::url(world).as_deref())
+}
+
+/// [`list_url`] before there is an app: the public server's.
+pub(super) fn default_list_url() -> String {
+    match std::env::var("OCW_WORLD_CATALOGUE") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => list_url_of(Some(public::selected().join_info())),
+    }
+}
+
+fn list_url_of(join: Option<&str>) -> String {
     list_url_for(
-        join.as_deref(),
+        join,
         public::PUBLIC_JOIN_INFO,
         ocw_worldstore::http::DEFAULT_CATALOGUE_URL,
     )
@@ -283,13 +294,13 @@ pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> 
     })
 }
 
-/// The listed world a ride's spec opens: also when it was given by its list
-/// (`…/grid/latest`) or with a place of its own.
+/// The listed world a ride's spec opens: also when it was given by the
+/// earth's newest (`…/earth/root.json`) or with a place of its own.
 fn listed_world(world: &World, spec: &str) -> Option<ListedWorld> {
     let all = world.get_resource::<StreamedWorldsMenu>()?.0.globe_worlds();
     let found = all.iter().find(|w| w.spec == spec);
     // The site's only map.
-    let site = |s: &str| s.split_once("/grid/").map(|p| p.0.to_owned());
+    let site = |s: &str| s.split_once("/earth/").map(|p| p.0.to_owned());
     let only = || {
         let w = all.first().filter(|_| all.len() == 1)?;
         (site(spec).is_some() && site(spec) == site(&w.spec)).then_some(w)

@@ -26,8 +26,9 @@ cp "$W/root.pub.json" "$SITE/"
 for r in "$@"; do
   name=${r%%=*} from=${r#*=}
   v=$(basename "$from")
-  mkdir "$W/$name"
-  cp -a --reflink=auto "$from" "$W/$name/$v"
+  # ("/.": the files, also when the folder is reached by a link.)
+  mkdir -p "$W/$name/$v"
+  cp -a --reflink=auto "$from/." "$W/$name/$v/"
   rm -rf "$W/$name/$v/root.json" "$W/$name/$v/manifests"
   "$WB" grid-root "$W/$name/$v" --key "$W/sign.key" --version "$v"
   "$WB" earth merge --anywhere --earth "$SITE/worlds/earth" --region "$W/$name/$v" --name "$name" --key "$W/sign.key"

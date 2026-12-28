@@ -410,6 +410,8 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_world::geo::{Projection, UtmFrame, UtmZone};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+    use ocw_worldstore::made_up_site::{Region, Site};
+    use ocw_worldstore::stream::grid::start_suffix;
     use std::sync::Arc;
 
     #[derive(Resource)]
@@ -433,21 +435,7 @@ mod tests {
     }
 
     fn site() -> Vec<(String, Vec<u8>)> {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        vec![
-            (
-                "https://files.invalid/worlds/grid/latest".into(),
-                b"v1".to_vec(),
-            ),
-            (
-                "https://files.invalid/worlds/grid/v1/root.json".into(),
-                root.as_bytes().to_vec(),
-            ),
-        ]
+        Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"])]).files
     }
 
     fn opened(
@@ -532,7 +520,7 @@ mod tests {
         let (lat, lon) = frame().unproject([1380.0, 300.0]);
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
         assert!(said.contains("Hauptstrasse"), "{said}");
-        assert!(said.contains("--start 1380,300"), "{said}");
+        assert!(said.contains(&start_suffix(lat, lon)), "{said}");
         let m = app.world().resource::<StreamedWorldsMenu>().0.clone();
         let p = m.pick.clone().unwrap();
         let rows = pick_rows(&p, &Default::default());
@@ -595,7 +583,7 @@ mod tests {
         assert!(matches!(m.state, ListState::Failed(_)), "{:?}", m.state);
         let (lat, lon) = frame().unproject([1380.0, 300.0]);
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
-        assert!(said.contains("--start 1380,300"), "{said}");
+        assert!(said.contains(&start_suffix(lat, lon)), "{said}");
         app.world_mut().resource_mut::<StreamedWorldsMenu>().0 = Default::default();
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
         assert!(said.contains("not loaded"), "{said}");
