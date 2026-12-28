@@ -79,7 +79,7 @@ pub(crate) fn plugin(app: &mut App) {
 const TOUCH_PX: f32 = 0.5;
 /// A root this large (share of the UI area, both ways) is a screen of its
 /// own if it fills it, else a frame around the HUD's parts.
-const SCREEN_SHARE: f32 = 0.98;
+pub(crate) const SCREEN_SHARE: f32 = 0.98;
 /// A transparent box at most this large (share of the UI area, both ways)
 /// holds the parts of one element (a chevron's two bars), a larger one is
 /// a column or row of several.
@@ -96,12 +96,12 @@ type NodeData = (
 
 /// Everything a UI node can draw with (`bevy_ui_render`'s extractors).
 #[derive(QueryData)]
-struct Paint {
+pub(crate) struct Paint {
     background: Option<&'static BackgroundColor>,
     gradient: Option<&'static BackgroundGradient>,
     picture: Has<ImageNode>,
     map: Has<MaterialNode<crate::navi_map::NaviMapMaterial>>,
-    text: Option<&'static Text>,
+    pub(crate) text: Option<&'static Text>,
     border: Option<&'static BorderColor>,
     border_gradient: Option<&'static BorderGradient>,
     outline: Option<&'static Outline>,
@@ -118,7 +118,7 @@ impl PaintItem<'_, '_> {
     }
 
     /// The outline's reach outside the box (physical px).
-    fn outline(&self, c: &ComputedNode) -> f32 {
+    pub(crate) fn outline(&self, c: &ComputedNode) -> f32 {
         match self.outline {
             Some(o) if o.color.alpha() > 0.0 && c.outline_width > 0.0 => {
                 c.outline_width + c.outline_offset
@@ -129,7 +129,7 @@ impl PaintItem<'_, '_> {
 
     /// Whether the node itself draws something (its children aside);
     /// `words`: the text has any.
-    fn draws(&self, c: &ComputedNode, words: bool) -> bool {
+    pub(crate) fn draws(&self, c: &ComputedNode, words: bool) -> bool {
         let b = c.border;
         let edge = b.min_inset.max_element().max(b.max_inset.max_element()) > 0.0;
         self.fills()
@@ -150,14 +150,14 @@ impl PaintItem<'_, '_> {
 
 /// The node's box (physical px, a turned one's bounding box), `reach` wider
 /// on every side.
-fn bounds(c: &ComputedNode, t: &UiGlobalTransform, reach: f32) -> Rect {
+pub(crate) fn bounds(c: &ComputedNode, t: &UiGlobalTransform, reach: f32) -> Rect {
     let m = t.matrix2;
     let half = c.size() * 0.5 + reach;
     let half = (m.x_axis * half.x).abs() + (m.y_axis * half.y).abs();
     Rect::from_center_half_size(t.translation, half)
 }
 
-fn touch(a: Rect, b: Rect, slack: f32) -> bool {
+pub(crate) fn touch(a: Rect, b: Rect, slack: f32) -> bool {
     let i = a.intersect(b);
     i.width() > slack && i.height() > slack
 }

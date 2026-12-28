@@ -30,6 +30,13 @@ use super::planned_time::{LocalZone, day_text};
 use super::rooms::join_there;
 use crate::room_wait::{self, Phase, Reply, RoomAnswer, RoomState, countdown, kind_label};
 
+#[path = "planned_subs.rs"]
+mod subs;
+pub use subs::{
+    Around, END_S, JOIN_RIDE_COMMAND, Line, SUBSCRIBE, SUBSCRIBE_COMMAND, UNSUBSCRIBE,
+    subscribe_line,
+};
+
 /// The console line that asks the server for its planned rides now.
 pub const ASK_COMMAND: &str = "planned.ask";
 /// The console line that saves a ride's calendar file (`planned.file KEY`).
@@ -175,6 +182,15 @@ pub struct Planned {
     clock: UnixMs,
     /// What *Add to my calendar* did last.
     filed: Option<Filed>,
+    /// The rides subscribed to (stage 9), the one whose line shows, and what
+    /// it says at its end.
+    subs: Vec<subs::Subscription>,
+    shown: Option<u32>,
+    ending: Option<subs::Ending>,
+    /// The app can remember subscriptions, and says when a room opens
+    /// (`display.ride_messages`).
+    pub can_subscribe: bool,
+    pub tells: bool,
     /// The time now, to the minute.
     pub now: UnixMs,
     pub zone: LocalZone,
@@ -218,7 +234,7 @@ impl Ride {
         let starts = v.get("starts_at")?.as_i64()?;
         let starts = (946_684_800..4_102_444_800)
             .contains(&starts)
-            .then_some(starts * 1000)?;
+            .then(|| starts * 1000)?;
         let room = v
             .get("join")
             .and_then(Value::as_str)
@@ -300,6 +316,7 @@ impl Planned {
         self.seen = Some(self.now);
         (self.trying, self.unreadable) = (false, false);
         self.known = Known::Here;
+        self.subs_listed();
         self.sort();
     }
 
@@ -343,17 +360,22 @@ impl Planned {
         self.said.clear();
         self.wait = None;
         self.filed = None;
+        self.subs.clear();
+        (self.shown, self.ending) = (None, None);
     }
 
-    /// The minute, the rooms or the rides changed: soonest first, those that
-    /// have begun and whose room is known to be closed at the end, long past
-    /// ones not at all.
+    /// The minute, the rooms or the rides changed: the subscribed ones first,
+    /// then soonest first, those that have begun and whose room is known to be
+    /// closed at the end, long past ones not at all.
     pub fn sort(&mut self) {
-        let (now, rooms) = (self.now, &self.rooms);
+        let (now, rooms, subs) = (self.now, &self.rooms, &self.subs);
+        let mine = |r: &Ride| subs.iter().any(|s| s.is(r.key));
         self.rides
             .retain(|r| now - r.starts < OVER_MS || is_open(rooms, &r.room));
-        self.rides
-            .sort_by_cached_key(|r| (is_shut(rooms, r, now), r.starts, r.title.clone()));
+        self.rides.sort_by_cached_key(|r| {
+            let shut = is_shut(rooms, r, now);
+            (shut, !mine(r), r.starts, r.title.clone())
+        });
     }
 
     /// The list of open rooms was answered.
@@ -378,6 +400,7 @@ impl Planned {
     /// What the join info of the ride's room said ([`Self::room_wanted`]);
     /// `full`: of an open one.
     pub fn room_said(&mut self, key: u32, reply: &Reply, full: bool) {
+        self.sub_said(key, reply, full);
         let waiting = self.waiting(key).is_some();
         let s = self.said.entry(key).or_default();
         (s.open, s.lost) = (None, false);
@@ -583,6 +606,7 @@ impl Planned {
         of(&self.rides)
             .map(|i| (&self.rides[i], true))
             .or_else(|| of(&self.gone).map(|i| (&self.gone[i], false)))
+            .or_else(|| self.sub_ride(key).map(|r| (r, false)))
     }
 
     /// Whether the card `key` has *Join*.
@@ -670,9 +694,9 @@ impl Planned {
                     (self.days().len() > 1).then(|| open_row(CHOOSE_DAY, None, Page::PlannedDays));
                 let long = self.rides.len() > SHORT_LIST;
                 out.extend(choose.clone().filter(|_| long));
-                out.extend(self.rides.iter().map(ride));
+                out.extend(self.unlisted().chain(&self.rides).map(ride));
                 out.extend(choose.filter(|_| !long));
-                if self.rides.is_empty() {
+                if self.rides.is_empty() && self.subs.is_empty() {
                     out.push(open_row("Open rooms", None, Page::OpenRooms));
                 }
             }
@@ -712,7 +736,11 @@ impl Planned {
                 if offline && !self.can_join(key) {
                     out.push(again());
                 }
-                if there && self.can_file && self.ended(key).is_none() {
+                out.extend(self.sub_row(key));
+                // (Not beside *Try again* on a card that waits: five rows
+                // leave no room for the ride's facts.)
+                let crowded = offline && self.waiting(key).is_some();
+                if there && self.can_file && !crowded && self.ended(key).is_none() {
                     out.push(Row::action(TO_CALENDAR, format!("{FILE_COMMAND} {key}")));
                 }
             }
@@ -759,14 +787,19 @@ impl Planned {
                     return RowLook::default();
                 };
                 let open = is_open(&self.rooms, &r.room);
+                let mine = self.is_subscribed(*key);
+                let over = self.sub_over(*key);
+                let on_its_day = matches!(page, Page::PlannedDay(_));
                 RowLook {
-                    icon: Some(if open {
-                        RowIcon::Door
-                    } else {
-                        RowIcon::Calendar
+                    icon: Some(match (mine, open) {
+                        (true, _) => RowIcon::Bell,
+                        (_, true) => RowIcon::Door,
+                        _ => RowIcon::Calendar,
                     }),
-                    second: self.second(r, matches!(page, Page::PlannedDay(_))),
-                    grey: self.known != Known::Here || is_shut(&self.rooms, r, self.now),
+                    second: over.map_or_else(|| self.second(r, on_its_day), str::to_owned),
+                    grey: self.known != Known::Here
+                        || is_shut(&self.rooms, r, self.now)
+                        || over.is_some(),
                     mark: false,
                 }
             }
@@ -798,6 +831,9 @@ impl Planned {
                 } else {
                     look(RowIcon::Door, "stay here, join by hand")
                 }
+            }
+            Some(Activate::Command(c)) if c.starts_with(SUBSCRIBE_COMMAND) => {
+                look(RowIcon::Bell, self.sub_row_says(c))
             }
             Some(Activate::Command(_)) => look(RowIcon::Calendar, "saves a calendar file"),
             _ => RowLook::default(),
@@ -847,7 +883,9 @@ impl Planned {
             Known::Asking => "Asking the server …".into(),
             Known::Offline => self.last_seen(),
             Known::NoCalendar => "This server has no planned rides to show.".into(),
-            Known::Here if self.rides.is_empty() => "No rides planned yet.".into(),
+            Known::Here if self.rides.is_empty() && self.subs.is_empty() => {
+                "No rides planned yet.".into()
+            }
             Known::Here => {
                 let t = self.seen.unwrap_or(self.now);
                 format!(
@@ -1029,20 +1067,7 @@ impl Planned {
         if let Some(o) = self.opens(r).filter(|_| there && self.ended(key).is_none()) {
             out.push(fact("Room", &o));
         }
-        if !r.world.is_empty() {
-            out.push(fact("Where", &r.world));
-        }
-        match &r.route {
-            Route::Unsaid => {}
-            Route::Free => out.push(fact("Ride", "a free ride, any road")),
-            Route::Named(n) => out.push(fact("Route", n)),
-        }
-        if let Some(l) = self.length(r) {
-            out.push(fact("Length", &l));
-        }
-        if !r.kind.is_empty() {
-            out.push(fact("Kind", &r.kind));
-        }
+        // (Before the facts, whose last ones a small window leaves out.)
         match self.filed(key).map(|f| (f.starts, &f.went)) {
             Some((t, Ok(_))) if there && t != r.starts => {
                 out.push("Add it again for the new time.".into());
@@ -1059,6 +1084,20 @@ impl Planned {
             }
             Some((_, Err(e))) => out.push(format!("Not saved: {}", cut(e, 90))),
             None => {}
+        }
+        if !r.world.is_empty() {
+            out.push(fact("Where", &r.world));
+        }
+        match &r.route {
+            Route::Unsaid => {}
+            Route::Free => out.push(fact("Ride", "a free ride, any road")),
+            Route::Named(n) => out.push(fact("Route", n)),
+        }
+        if let Some(l) = self.length(r) {
+            out.push(fact("Length", &l));
+        }
+        if !r.kind.is_empty() {
+            out.push(fact("Kind", &r.kind));
         }
         out
     }
@@ -1130,7 +1169,11 @@ impl Planned {
             Known::Offline => "server not reached".into(),
             Known::NoCalendar => "none on this server".into(),
             Known::Asking if self.rides.is_empty() => "asking the server …".into(),
-            Known::Asking | Known::Here => match self.next().next() {
+            // (Said until the rider has seen its card or the list.)
+            Known::Here if self.subs.iter().any(|s| s.is_news(self)) => {
+                "a ride of yours is off".into()
+            }
+            Known::Asking | Known::Here => match self.next().first() {
                 Some(r) if self.can_join(r.key) => "open now: join it".into(),
                 Some(r) if is_open(&self.rooms, &r.room) => "open now, but full".into(),
                 Some(r) => format!("next: {}", self.zone.when(r.starts, self.now)),
@@ -1139,7 +1182,8 @@ impl Planned {
                 None => match self
                     .rides
                     .iter()
-                    .rfind(|r| !is_shut(&self.rooms, r, self.now))
+                    .filter(|r| !is_shut(&self.rooms, r, self.now))
+                    .max_by_key(|r| r.starts)
                 {
                     Some(r) => format!("started {}", self.away(r.starts)),
                     None => "none planned".into(),
@@ -1148,11 +1192,13 @@ impl Planned {
         }
     }
 
-    /// The rides that can still be ridden, soonest first.
-    fn next(&self) -> impl Iterator<Item = &Ride> {
-        self.rides
-            .iter()
-            .filter(|r| r.starts >= self.now || is_open(&self.rooms, &r.room))
+    /// The rides that can still be ridden, soonest first, whether subscribed
+    /// to or not.
+    fn next(&self) -> Vec<&Ride> {
+        let ahead = |r: &&Ride| r.starts >= self.now || is_open(&self.rooms, &r.room);
+        let mut out: Vec<&Ride> = self.rides.iter().filter(ahead).collect();
+        out.sort_by_key(|r| r.starts);
+        out
     }
 
     /// The month (year, month) the calendar shows for a day, moved by
@@ -1196,6 +1242,7 @@ impl Planned {
                         .map(|r| self.zone.clock(r.starts))
                         .unwrap_or_default(),
                     rides: rides.len(),
+                    mine: rides.iter().any(|r| self.is_subscribed(r.key)),
                 }
             })
             .collect();
@@ -1211,6 +1258,7 @@ impl Planned {
         }
         out.next = self
             .next()
+            .into_iter()
             .take(NEXT_RIDES)
             .map(|r| {
                 let open = is_open(&self.rooms, &r.room);
@@ -1222,6 +1270,7 @@ impl Planned {
                     },
                     name: cut(&r.title, WALL_NAME_CHARS),
                     open,
+                    mine: self.is_subscribed(r.key),
                 }
             })
             .collect();

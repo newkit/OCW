@@ -499,3 +499,6 @@ fn every_arrow_s_middle_is_in_the_fan() {
         }
     }
 }
+
+#[path = "ride_line_tests.rs"]
+mod ride_line_tests;

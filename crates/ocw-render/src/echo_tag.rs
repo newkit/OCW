@@ -170,6 +170,7 @@ fn place_tag(
                 BorderColor::all(cyan),
                 Visibility::Hidden,
                 EchoTag,
+                crate::ride_line::PinnedInWorld,
             ))
             .with_children(|t| {
                 t.spawn((
