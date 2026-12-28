@@ -157,6 +157,9 @@ impl WaterTile {
             }
         }
         let mut wet = false;
+        // Reuse one buffer for the whole tile. Neighbouring faces
+        // normally give us pairs of opposite half-edges.
+        let mut edges = Vec::new();
         for (&key, cell) in &self.cells {
             if key >= n * n || cell.faces.is_empty() {
                 return Err("invalid WDET cell".into());
@@ -164,7 +167,7 @@ impl WaterTile {
             let x = f64::from(key % n) * step;
             let z = f64::from(key / n) * step;
             let mut area = 0.;
-            let mut edges = BTreeSet::new();
+            edges.clear();
             for face in &cell.faces {
                 let mut p = [[0.; 2]; 3];
                 for (i, dst) in face.indices.iter().zip(&mut p) {
@@ -190,19 +193,25 @@ impl WaterTile {
                 }
                 area += 0.5 * twice;
                 let [a, b, c] = face.indices;
-                for e in [(a, b), (b, c), (c, a)] {
-                    if !edges.insert(e) {
-                        return Err("duplicate WDET edge".into());
-                    }
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    // Both indices were bounds checked above. A record
+                    // fits at most MAX_BYTES / 32 vertices, so the low
+                    // word has room for a direction bit as well.
+                    let pair = (u64::from(u.min(v)) << 32) | (u64::from(u.max(v)) << 1);
+                    edges.push(pair | u64::from(u > v));
                 }
             }
             // In an oriented tiling every interior edge occurs once each
             // way. Area alone would accept a doubled half and a hole.
-            for &(a, b) in &edges {
-                if edges.contains(&(b, a)) {
-                    continue;
-                }
-                let [p, q] = [a, b].map(|i| self.vertices[i as usize].bed);
+            edges.sort_unstable();
+            for pair in edges.chunk_by(|a, b| a >> 1 == b >> 1) {
+                let edge = match pair {
+                    [a, b] if a != b => continue,
+                    [one] => *one,
+                    _ => return Err("duplicate WDET edge".into()),
+                };
+                let p = self.vertices[(edge >> 32) as usize].bed;
+                let q = self.vertices[((edge as u32) >> 1) as usize].bed;
                 let boundary = |dim: usize, base: f64| {
                     let v = f64::from(p[dim]) - base;
                     p[dim] == q[dim] && (v.abs() < 0.0001 || (v - step).abs() < 0.0001)
@@ -277,7 +286,12 @@ impl WaterTile {
             size_m: r.f32()?,
             ..Self::default()
         };
-        for _ in 0..r.u32()? {
+        let count = r.u32()? as usize;
+        if count > (b.len() - r.position()) / 32 {
+            return Err("invalid WDET vertex count".into());
+        }
+        tile.vertices.reserve_exact(count);
+        for _ in 0..count {
             tile.vertices.push(Vertex {
                 bed: [r.f32()?, r.f32()?, r.f32()?],
                 level: r.f32()?,
@@ -293,8 +307,12 @@ impl WaterTile {
                 1 => true,
                 _ => return Err("invalid WDET mask".into()),
             };
-            let mut faces = Vec::new();
-            for _ in 0..r.u32()? {
+            let count = r.u32()? as usize;
+            if count > (b.len() - r.position()) / 13 {
+                return Err("invalid WDET face count".into());
+            }
+            let mut faces = Vec::with_capacity(count);
+            for _ in 0..count {
                 let surface = match r.u8()? {
                     0 => Surface::Bank,
                     1 => Surface::Pond,
@@ -458,6 +476,45 @@ mod tests {
                 "invalid or oversized WDET data"
             );
         }
+    }
+
+    #[test]
+    fn only_a_single_opposite_pair_closes_an_interior_edge() {
+        let mut tile = (*fixture(1000., 201)).clone();
+        let faces = &mut tile.cells.get_mut(&0).unwrap().faces;
+        faces.reverse();
+        for f in faces {
+            f.indices.rotate_left(1);
+        }
+        tile.check(201).unwrap();
+
+        // Same coordinates and area, but a second index on one side
+        // of the internal seam. The faces are no longer connected.
+        let mut split = tile.clone();
+        split.vertices.push(split.vertices[2]);
+        split.cells.get_mut(&0).unwrap().faces[0].indices[0] = 4;
+        assert_eq!(split.check(201).unwrap_err(), "open WDET edge");
+        let faces = &mut tile.cells.get_mut(&0).unwrap().faces;
+        faces.push(faces[0]);
+        assert_eq!(tile.check(201).unwrap_err(), "duplicate WDET edge");
+    }
+
+    #[test]
+    fn reject_oversized_counts_before_reserving_memory() {
+        let tile = fixture(1000., 201);
+        let mut raw = Vec::new();
+        tile.write(&mut raw);
+        let faces = 8 + tile.vertices.len() * 32 + 4 + 5;
+        raw[faces..faces + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            WaterTile::read(&raw, 201).unwrap_err(),
+            "invalid WDET face count"
+        );
+        raw[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            WaterTile::read(&raw, 201).unwrap_err(),
+            "invalid WDET vertex count"
+        );
     }
 
     #[test]
