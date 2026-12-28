@@ -26,12 +26,12 @@ use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
 use crate::walk_tests::{app_built, app_with, temp};
 
-const MIN: i64 = 60_000;
-const ROOM: &str = "https://rooms.invalid/join.json?room=ride-7";
+pub(crate) const MIN: i64 = 60_000;
+pub(crate) const ROOM: &str = "https://rooms.invalid/join.json?room=ride-7";
 
 /// What the server says of the ride's room.
 #[derive(Clone)]
-enum Said {
+pub(crate) enum Said {
     /// It opens then; the ride starts 15 min later.
     Planned(i64),
     /// One of its last words, with a reason.
@@ -45,9 +45,9 @@ enum Said {
     Nothing,
 }
 
-struct Host {
+pub(crate) struct Host {
     /// Its time (Unix ms).
-    now: i64,
+    pub(crate) now: i64,
     rides: Vec<Value>,
     said: Said,
     /// The questions for the room: when, and the address.
@@ -55,19 +55,19 @@ struct Host {
 }
 
 #[derive(Resource, Clone)]
-struct Hosted(Arc<Mutex<Host>>);
+pub(crate) struct Hosted(pub(crate) Arc<Mutex<Host>>);
 
 impl Hosted {
-    fn says(&self, said: Said) {
+    pub(crate) fn says(&self, said: Said) {
         self.0.lock().unwrap().said = said;
     }
-    fn rides(&self, rides: Vec<Value>) {
+    pub(crate) fn rides(&self, rides: Vec<Value>) {
         self.0.lock().unwrap().rides = rides;
     }
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         self.0.lock().unwrap().now
     }
-    fn asked(&self) -> Vec<(i64, String)> {
+    pub(crate) fn asked(&self) -> Vec<(i64, String)> {
         self.0.lock().unwrap().asked.clone()
     }
 
@@ -123,24 +123,24 @@ fn joined_info(full: bool) -> String {
 
 /// The computer's clock beside the server's (ms).
 #[derive(Resource)]
-struct Wrong(i64);
+pub(crate) struct Wrong(pub(crate) i64);
 
 /// The rooms the app joined.
 #[derive(Resource, Default)]
-struct Joined(Vec<String>);
+pub(crate) struct Joined(Vec<String>);
 
 /// The app, its list open; the ride's room opens in `opens` (ms).
-struct Test {
-    app: App,
-    host: Hosted,
-    rooms: Server,
+pub(crate) struct Test {
+    pub(crate) app: App,
+    pub(crate) host: Hosted,
+    pub(crate) rooms: Server,
 }
 
 fn test(dir: &Path, opens: i64) -> Test {
     with(app_with(dir, &["--start-room"]), opens)
 }
 
-fn with(mut app: App, opens: i64) -> Test {
+pub(crate) fn with(mut app: App, opens: i64) -> Test {
     let host = Hosted(Arc::new(Mutex::new(Host {
         now: NOW,
         rides: Vec::new(),
@@ -176,24 +176,24 @@ fn with(mut app: App, opens: i64) -> Test {
     t
 }
 
-fn card() -> Page {
+pub(crate) fn card() -> Page {
     Page::Sub(Sub::PlannedRide(key_of("7")))
 }
 
 impl Test {
     /// The room opens at `opens`, by the list and by its own word.
-    fn plan(&mut self, opens: i64) {
+    pub(crate) fn plan(&mut self, opens: i64) {
         self.host.says(Said::Planned(opens));
         let r = ride(7, "Tuesday ride", opens + 15 * MIN);
         self.host.rides(vec![r]);
     }
     /// The room is open for both questions.
-    fn opens(&self, full: bool) {
+    pub(crate) fn opens(&self, full: bool) {
         self.host.says(Said::Open { full });
         self.rooms
             .now(info(&[room("ride-7", "Tuesday ride", 3, full)]));
     }
-    fn open_card(&mut self) {
+    pub(crate) fn open_card(&mut self) {
         queue(
             &mut self.app,
             Action::OpenSub(Sub::PlannedRide(key_of("7"))),
@@ -214,7 +214,7 @@ impl Test {
         t.split(':')
             .fold(0, |s, p| s * 60 + p.parse::<i64>().unwrap())
     }
-    fn joined(&self) -> usize {
+    pub(crate) fn joined(&self) -> usize {
         self.app.world().resource::<Joined>().0.len()
     }
     fn says(&self, line: &str) -> bool {
@@ -229,12 +229,12 @@ impl Test {
     }
 }
 
-fn queue(app: &mut App, a: Action) {
+pub(crate) fn queue(app: &mut App, a: Action) {
     app.world_mut().resource_mut::<MenuState>().queue(a);
     frames(app, 4);
 }
 
-fn done(dir: &Path) {
+pub(crate) fn done(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -250,7 +250,7 @@ fn the_open_card_counts_down_and_joins_by_itself() {
     assert!(v.emphasis.is_empty(), "{:?}", v.emphasis);
     assert!(t.says("opens 11:01, in 61 min") || t.says("opens 11:01, in 1 h 1"));
     assert!(v.status.contains("last hour"), "{}", v.status);
-    assert_eq!(v.items, ["Add to my calendar", "Back"]);
+    assert_eq!(v.items, ["Subscribe", "Add to my calendar", "Back"]);
     // The hour begins.
     wait(&mut t.app, 125.0);
     let v = t.view();
@@ -258,7 +258,8 @@ fn the_open_card_counts_down_and_joins_by_itself() {
         v.text[..2],
         ["It joins by itself then.", "3 riders waiting"]
     );
-    assert_eq!(v.items, ["Do not join", "Add to my calendar", "Back"]);
+    let rows = ["Do not join", "Subscribe", "Add to my calendar", "Back"];
+    assert_eq!(v.items, rows);
     // Steady: each second one less, over many answers of the server.
     let mut last = t.left();
     assert!((3400..3600).contains(&last), "{last}");
@@ -281,6 +282,7 @@ fn the_open_card_counts_down_and_joins_by_itself() {
         let v = w.resource::<MenuView>();
         v.emphasis == ["Joining in 3 s"] && v.text[0] == "The room is open."
     });
+    frames(&mut t.app, 2);
     assert!(t.rooms.asked() > listed, "the list of rooms is asked too");
     assert_eq!(t.view().items[0], "Do not join", "it can be stopped still");
     wait(&mut t.app, 2.5);
@@ -806,7 +808,7 @@ fn an_older_server_promises_nothing() {
     let v = t.view();
     assert_eq!(v.status, "You can join when its room is open.");
     assert!(v.emphasis.is_empty() && !t.says("by itself"));
-    assert_eq!(v.items, ["Add to my calendar", "Back"]);
+    assert_eq!(v.items, ["Subscribe", "Add to my calendar", "Back"]);
     t.opens(false);
     t.stays("not told");
     assert_eq!(t.view().items[0], "Join");

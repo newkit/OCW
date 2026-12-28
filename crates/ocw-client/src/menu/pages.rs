@@ -1904,6 +1904,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "display.photo_preview", "Photo preview"),
             // The voice status panel (spec 7.1.13): off / compact / full.
             setting_row(settings, "display.voice_hud", "Voice status"),
+            // The line when a subscribed ride's room opens (spec 3.2.8).
+            setting_row(settings, "display.ride_messages", "Planned ride messages"),
         ],
         // From the training history (`menu::history`).
         Page::History

@@ -292,12 +292,15 @@ pub(crate) fn pad_just_pressed<'a>(
 /// for 1 s – spec 3.2.6 Q3: R3 is the camera's reset now). While an
 /// action is on [`ocw_client::bindings::HOLD_SELECT`], a short Select
 /// press is decided on its release (`hold`, `dt`: the frame's seconds).
+/// `line`: Select was part of a press of its own
+/// ([`crate::ride_line::RideLine::chord`]).
 pub fn voice_toggles<'a>(
     b: Option<&ActiveBindings>,
     keys: Option<&ButtonInput<KeyCode>>,
     pads: impl IntoIterator<Item = &'a Gamepad>,
     hold: &mut crate::controls::SelectHold,
     dt: f64,
+    line: bool,
 ) -> Vec<ocw_voice::hotkeys::Toggle> {
     use ocw_client::bindings::HOLD_SELECT;
     use ocw_voice::hotkeys::Toggle;
@@ -306,9 +309,10 @@ pub fn voice_toggles<'a>(
     let pads: Vec<&Gamepad> = pads.into_iter().collect();
     let hold_bound = ACTIONS.iter().any(|d| bound.pad(d.action) == HOLD_SELECT);
     let select = pads.iter().any(|p| p.pressed(GamepadButton::Select));
-    let chord = pads
-        .iter()
-        .any(|p| p.just_pressed(GamepadButton::North) || p.just_pressed(GamepadButton::West));
+    let chord = line
+        || pads
+            .iter()
+            .any(|p| p.just_pressed(GamepadButton::North) || p.just_pressed(GamepadButton::West));
     let press = hold.step(select, chord, dt);
     let mut out = Vec::new();
     for (a, t) in [

@@ -629,6 +629,7 @@ pub struct MenuCorePlugin;
 
 impl Plugin for MenuCorePlugin {
     fn build(&self, app: &mut App) {
+        crate::ride_line::plugin(app);
         app.init_resource::<InputContext>()
             .init_resource::<MenuView>()
             .init_resource::<MenuPointer>()
@@ -1378,7 +1379,7 @@ pub(crate) struct MenuRoot;
 #[derive(Component)]
 pub struct MenuCursorLetter;
 #[derive(Component)]
-struct MenuTitle;
+pub(crate) struct MenuTitle;
 #[derive(Component)]
 struct MenuStatus;
 #[derive(Component)]
@@ -1407,7 +1408,7 @@ pub(crate) struct Beside {
 #[derive(Component)]
 struct Marked(bool);
 #[derive(Component)]
-struct MenuPanel;
+pub(crate) struct MenuPanel;
 /// The chart's container (empty and hidden without a chart).
 #[derive(Component)]
 struct MenuChartNode;

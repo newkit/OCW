@@ -44,6 +44,9 @@ pub struct FeedFrame<'a> {
     pub menu: Option<&'a MenuView>,
     /// The workout's change counter (`WorkoutSession::lap_count`).
     pub workout_laps: Option<u64>,
+    /// How often the room of a subscribed ride has opened (its soft tone;
+    /// spec 3.2.8 stage 9).
+    pub ride_opens: u32,
     /// Seconds since the last frame (the rhythm of the rub, wings and
     /// hooves).
     pub dt_s: f64,
@@ -90,6 +93,8 @@ pub struct AudioFeed {
     /// away already whooshed.
     ufos_heard: bool,
     ufos_away: Vec<u64>,
+    /// The openings heard ([`FeedFrame::ride_opens`]).
+    ride_opens: u32,
 }
 
 /// The mix from the settings (`audio.master` … `audio.mute`) and the
@@ -187,6 +192,10 @@ impl AudioFeed {
         self.vehicles(f.view, &mut out);
         self.ufos(f.view, &mut out);
         let now = Instant::now();
+        if f.ride_opens != self.ride_opens {
+            self.ride_opens = f.ride_opens;
+            out.push(MixerMsg::Cue(Cue::RideOpens, now));
+        }
         out.extend(self.cues(f).into_iter().map(|(c, at)| match at {
             Some(p) => MixerMsg::SpatialCue(c, p, now),
             None => MixerMsg::Cue(c, now),
@@ -755,6 +764,26 @@ mod tests {
         );
         assert_eq!(feed.watch.vehicle_cue, 0);
         assert!(feed.frame(&FeedFrame::default()).is_empty(), "once");
+    }
+
+    /// The room of a subscribed ride opens (spec 3.2.8 stage 9): one tone, in
+    /// the start room as in a ride.
+    #[test]
+    fn a_room_that_opens_is_heard_once() {
+        let view = RideView::new(ocw_world::Route::test_loop());
+        for view in [None, Some(&view)] {
+            let mut feed = AudioFeed::default();
+            let mut heard = |n| {
+                let msgs = feed.frame(&FeedFrame {
+                    view,
+                    ride_opens: n,
+                    ..Default::default()
+                });
+                let is = |m: &&MixerMsg| matches!(m, MixerMsg::Cue(Cue::RideOpens, _));
+                msgs.iter().filter(is).count()
+            };
+            assert_eq!([0, 1, 1, 1, 2, 2].map(&mut heard), [0, 1, 0, 0, 1, 0]);
+        }
     }
 
     /// The cues: a menu opening, a crash nearby, the workout's steps, a

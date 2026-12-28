@@ -972,7 +972,7 @@ fn quitting_while_a_ride_loads_does_not_wait_for_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     s.local_addr().unwrap().port()
 }

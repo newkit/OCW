@@ -732,6 +732,7 @@ pub(crate) fn menu_input(world: &mut World) {
     crate::room::follow_load(world);
     crate::where_to_ride::prepare(world);
     crate::planned::prepare(world);
+    crate::ride_line::prepare(world);
     // Touch mode in a short window (spec 3.2.2): lists paged by the room
     // the renderer measured for finger-sized rows.
     let room = world
@@ -786,7 +787,8 @@ pub(crate) fn menu_input(world: &mut World) {
     // list's first row (spec 3.2.8).
     let quiet = world.resource::<MenuState>().menu.page() == Some(Page::Room)
         && crate::room::list_just_opened(world)
-        || crate::planned::question_just_came(world);
+        || crate::planned::question_just_came(world)
+        || crate::ride_line::question_just_came(world);
     // Nor does one on *Try again* start the *Join* that came in its place.
     let no_join = {
         let page = world.resource::<MenuState>().menu.page();

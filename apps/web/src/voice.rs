@@ -148,6 +148,7 @@ fn hotkeys(
     pads: Query<&Gamepad>,
     bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
     time: Option<Res<Time>>,
+    line: Option<Res<ocw_ui::ride_line::RideLine>>,
     mut hold: Local<ocw_ui::controls::SelectHold>,
     mut console: ResMut<ConsoleState>,
 ) {
@@ -158,6 +159,7 @@ fn hotkeys(
         pads.iter(),
         &mut hold,
         dt,
+        line.is_some_and(|l| l.chord()),
     ) {
         console.queue(t.command());
     }

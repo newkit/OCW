@@ -229,6 +229,7 @@ pub(crate) fn page_text(world: &World, page: Page) -> Option<Vec<String>> {
         Page::ConfirmEndHosted => Some(room::end_hosted_text(mode, &keeping)),
         // *Quit* where there is no room: a host is told the same.
         Page::ConfirmQuit => Some(room::disconnected(mode).into_iter().collect()),
+        Page::JoinOpened => Some(crate::ride_line::question(world)),
         Page::RideEnded => Some(pages.map(|p| p.ended.clone()).unwrap_or_default()),
         Page::NotStarted => Some(room::failed_text(pages.map_or("", |p| &p.failed))),
         Page::NoTrainer => Some(room::no_trainer_text(&list_now(world))),

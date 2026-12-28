@@ -37,9 +37,17 @@
 #        before, counting down, stopped, long due, and each other end; OCW_SHOTS_SIZES: only the count in those windows) |
 #        wait-last (the last seconds and the opening) | wait-video (a video as the screen shows it, in real
 #        time: the last half minute, the room opens, the ride) |
+#        subscribe (a planned ride's card with *Subscribe*, the marks in the
+#        list and on the wall) | line (the line of such a ride whose room
+#        has opened: over the list, a page, in the workshop; full) |
+#        line-ends (it is moved, cancelled) | line-ride (in a ride, beside a junction choice, the
+#        question; OCW_SHOTS_SIZES: only those windows) | line-video (a video
+#        in real time: a ride, the line comes, *Join*, the question, the
+#        other ride) |
 #        load (how long a route loads beside a free ride at its start, new
 #        and with its files kept; an earth site)
 #
+# OCW_SHOTS_TRUST=FILE: the public key of a site signed with a test root.
 # Never asks the public server: the lists come from this computer.
 #
 # Writes $OUT/NAME.jpg and the logs (OUT: OCW_SHOTS_OUT, default
@@ -74,6 +82,8 @@ python3 scripts/fake-rooms.py "$ROOMS_PORT" "http://127.0.0.1:$((HOST_PORT + 2))
 ROOMS=http://127.0.0.1:$ROOMS_PORT
 trap 'kill "${PIDS[@]}" 2>/dev/null || true; rm -rf "$W"' EXIT
 index=grid/latest; [ -z "$EARTH" ] || index=worlds/earth/root.json
+# A grid signed with a made-up test root: that root's public key.
+[ -z "${OCW_SHOTS_TRUST:-}" ] || TRUST=(--trust-root "$OCW_SHOTS_TRUST")
 serve_site() {
   "$bin/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" >>"$OUT/serve.log" 2>&1 &
   SERVER=$!; PIDS+=("$SERVER")
@@ -253,7 +263,7 @@ for scene in "${SCENES[@]}"; do
       cargo build -q --release -p ocw-server
       J=$((HOST_PORT + 2)) B="47.1410,9.5209"
       "$bin/ocw-server" --listen "127.0.0.1:$HOST_PORT" --webtransport "127.0.0.1:$((HOST_PORT + 3))" --join-http "127.0.0.1:$J" \
-        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 \
+        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 "${TRUST[@]}" \
         --world "$SITE/grid/latest#$B" --world-manifest-url "http://127.0.0.1:$PORT/grid/<grid-version>/root.json" \
         --room "tuesday=#$B,Vaduz" >"$OUT/join-server.log" 2>&1 & PIDS+=($!)
       for _ in $(seq 240); do
@@ -391,7 +401,7 @@ for scene in "${SCENES[@]}"; do
       cargo build -q --release -p ocw-server
       J=$((HOST_PORT + 2)) B="47.1410,9.5209"
       "$bin/ocw-server" --listen "127.0.0.1:$HOST_PORT" --webtransport "127.0.0.1:$((HOST_PORT + 3))" --join-http "127.0.0.1:$J" \
-        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 \
+        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 "${TRUST[@]}" \
         --world "$SITE/grid/latest#$B" --world-manifest-url "http://127.0.0.1:$PORT/grid/<grid-version>/root.json" \
         --room "ride-51=#$B,Vaduz" >"$OUT/wait-server.log" 2>&1 & PIDS+=($!)
       for _ in $(seq 240); do
@@ -401,6 +411,51 @@ for scene in "${SCENES[@]}"; do
       LIST=$ROOMS/wait-open-$(($(date +%s) + 40))/join.json room wait-video 80 ada --video-dir "$OUT/video" \
         --at "9=video start" --at "10=menu down" --at "10.8=menu down" --at "11.6=menu down" --at "13=menu select" --at "16=menu select" \
         --at "70=video stop" ;;
+    subscribe)
+      LIST=$ROOMS/planned/join.json room subscribe 28 bea --at "9=menu down" --at "9.4=menu down" --at "9.8=menu down" \
+        --at "10.4=menu select" --at "13=menu down" --at "13.4=menu down" --at "13.8=menu select" --at "$(shot 16 card-subscribe)" \
+        --at "16.5=menu select" --at "$(shot 18 card-subscribed)" --at "18.5=menu back" --at "$(shot 21 list-marked)" \
+        --at "21.5=menu back" --at "$(shot 24 wall-marked)" ;;
+    line)
+      # (Subscribed through the card: *Do not join* is its first row.)
+      sub=("${open[@]}" --at "15=menu down" --at "15.4=menu select" --at "16=menu back" --at "16.6=menu back")
+      LIST=$(waits open 30) room line 76 ada "${sub[@]}" --at "$(shot 60 line-room)" --at "60.5=menu voice" --at "$(shot 63 line-page)" \
+        --at "63.5=menu close" --at "64.5=workshop open" --at "$(shot 69 line-workshop)"
+      a=(); for i in $(seq 0 9); do a+=(--at "$(shot "$((34 + i * 2))" "line-full-$i")"); done
+      LIST=$(waits full 30) room line-full 56 dee "${sub[@]}" "${a[@]}"
+      ;;
+    line-ends)
+      sub=("${open[@]}" --at "15=menu down" --at "15.4=menu select" --at "16=menu back" --at "16.6=menu back")
+      for what in then off; do
+        a=(); for i in $(seq 0 19); do a+=(--at "$(shot "$((70 + i * 4))" "line-$what-$(printf %02d "$i")")"); done
+        LIST=$(waits $what 30) room "line-$what" 162 cy "${sub[@]}" "${a[@]}" \
+          --at "$(shot 152 "line-$what-wall")" --at "152.4=menu select" --at "$(shot 156 "line-$what-list")" --at "156.5=menu select" --at "$(shot 159 "line-$what-card")"
+      done ;;
+    line-ride)
+      sub=("${open[@]}" --at "15=menu down" --at "15.4=menu select" --at "16=menu back")
+      ride=(--at "17=ride.switch --world $WORLD --route \"$ROUTE\"" --at "40=time 2026-06-20 11:00" --at "40.2=weather clear")
+      for size in ${OCW_SHOTS_SIZES:-}; do
+        LIST=$(waits open 40) OCW_SIZE=$size room "line-ride-$size" 80 dee "${sub[@]}" "${ride[@]}" --at "$(shot 70 "ride-line-$size")" \
+          --at "71=dev.junction 4" --at "$(shot 74 "ride-line-junction-$size")"
+      done
+      [ -z "${OCW_SHOTS_SIZES:-}" ] || continue
+      LIST=$(waits open 40) room line-ride 92 bea "${sub[@]}" "${ride[@]}" --at "$(shot 50 ride-before)" --at "$(shot 70 ride-line)" \
+        --at "71=dev.junction 4" --at "$(shot 74 ride-line-junction)" --at "75=dev.junction off" --at "78=planned.line join" --at "$(shot 80 ride-question)" \
+        --at "81=menu select" --at "$(shot 84 ride-goes-on)" ;;
+    line-video)
+      cargo build -q --release -p ocw-server
+      J=$((HOST_PORT + 2)) B="47.1410,9.5209"
+      "$bin/ocw-server" --listen "127.0.0.1:$HOST_PORT" --webtransport "127.0.0.1:$((HOST_PORT + 3))" --join-http "127.0.0.1:$J" \
+        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 "${TRUST[@]}" \
+        --world "$SITE/grid/latest#$B" --world-manifest-url "http://127.0.0.1:$PORT/grid/<grid-version>/root.json" \
+        --room "ride-51=#$B,Vaduz" >"$OUT/line-server.log" 2>&1 & PIDS+=($!)
+      for _ in $(seq 240); do
+        curl -fsS "http://127.0.0.1:$J/join.json" 2>/dev/null | grep -q '"state": *"open"' && break; sleep 0.5
+      done
+      mkdir -p "$OUT/video"
+      LIST=$(waits open 60) room line-video 125 ada --video-dir "$OUT/video" "${open[@]}" --at "15=menu down" --at "15.4=menu select" \
+        --at "17=ride.switch --world $WORLD --route \"$ROUTE\"" --at "40=time 2026-06-20 11:00" --at "40.2=weather clear" \
+        --at "56=video start" --at "90=planned.line join" --at "93=menu up" --at "94.5=menu select" --at "120=video stop" ;;
     load)
       python3 scripts/start-room-loads.py lines "$SITE/worlds/earth/root.json" "http://127.0.0.1:$PORT/worlds/earth/versions" >"$W/load.txt"
       for n in $(seq "${OCW_SHOTS_LOADS:-2}"); do
