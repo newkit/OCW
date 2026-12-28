@@ -834,8 +834,9 @@ async fn drive(
         s.quota = quota;
         s.persisted = persisted;
     }
-    // A grid version (spec 4.7.4 S-3a / S-3c: `?world=…/root.json[#ZONE]`,
-    // `…/grid/latest`, or the unsigned `…/grid.json`): its signed root and
+    // The earth (spec 4.7.5: `?world=…/earth/root.json#LAT,LON`), a local
+    // build's grid (`…/root.json[#ZONE]`, the unsigned `…/grid.json`) or
+    // the one a server names (4.7.4 S-3c): its signed root and
     // block manifests checked, its blocks joined into the base here, its
     // tiles through the same driver from the tile files. The root, the
     // manifests and the blocks are kept in OPFS beside the tiles, so the

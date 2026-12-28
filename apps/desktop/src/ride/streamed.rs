@@ -21,6 +21,8 @@ use ocw_worldstore::world_list::{
     ListCache, ListTrust, ListedArea, ListedKind, ListedWorld, StartAt, list_url_for,
 };
 
+use ocw_ui::planned::PlannedSource;
+
 use super::RideCatalog;
 use super::choice::{RideChoice, WorldMode};
 use super::pages::Catalog;
@@ -45,9 +47,20 @@ pub fn list_url(world: &World) -> String {
     {
         return u;
     }
-    let join = super::public::url(world);
+    list_url_of(super::public::url(world).as_deref())
+}
+
+/// [`list_url`] before there is an app: the public server's.
+pub(super) fn default_list_url() -> String {
+    match std::env::var("OCW_WORLD_CATALOGUE") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => list_url_of(Some(public::selected().join_info())),
+    }
+}
+
+fn list_url_of(join: Option<&str>) -> String {
     list_url_for(
-        join.as_deref(),
+        join,
         public::PUBLIC_JOIN_INFO,
         ocw_worldstore::http::DEFAULT_CATALOGUE_URL,
     )
@@ -72,6 +85,9 @@ fn insert_source(world: &mut World) {
         return;
     }
     world.insert_resource(rooms_source());
+    if !world.contains_resource::<PlannedSource>() {
+        world.insert_resource(planned_source());
+    }
     let url = list_url(world);
     if cfg!(test) {
         world.insert_resource(ocw_ui::world_list::offline_source(&url, open));
@@ -278,13 +294,13 @@ pub(super) fn place_label(world: &World, choice: &RideChoice) -> Option<String> 
     })
 }
 
-/// The listed world a ride's spec opens: also when it was given by its list
-/// (`…/grid/latest`) or with a place of its own.
+/// The listed world a ride's spec opens: also when it was given by the
+/// earth's newest (`…/earth/root.json`) or with a place of its own.
 fn listed_world(world: &World, spec: &str) -> Option<ListedWorld> {
     let all = world.get_resource::<StreamedWorldsMenu>()?.0.globe_worlds();
     let found = all.iter().find(|w| w.spec == spec);
     // The site's only map.
-    let site = |s: &str| s.split_once("/grid/").map(|p| p.0.to_owned());
+    let site = |s: &str| s.split_once("/earth/").map(|p| p.0.to_owned());
     let only = || {
         let w = all.first().filter(|_| all.len() == 1)?;
         (site(spec).is_some() && site(spec) == site(&w.spec)).then_some(w)
@@ -530,32 +546,82 @@ pub fn cached_keys(c: &Catalog) -> Vec<String> {
     out
 }
 
-/// The ride switches `world.open` asked for (tests).
+/// Asks a server on a thread of its own (tests: none answers).
+fn fetch_text(url: String, inbox: ocw_ui::rooms::TextInbox) {
+    let to = inbox.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ocw-rooms".into())
+        .spawn(move || {
+            let got = if cfg!(test) {
+                Err(format!("{url}: connection refused"))
+            } else {
+                super::public::fetch_status(&url)
+            };
+            if let Ok(mut g) = to.lock() {
+                *g = Some(got);
+            }
+        });
+    if let Err(e) = spawned
+        && let Ok(mut g) = inbox.lock()
+    {
+        *g = Some(Err(format!("cannot start: {e}")));
+    }
+}
+
+/// The last list of planned rides, beside the list of worlds.
+const PLANNED_FILE: &str = "planned-rides.json";
+
+fn planned_file(world: &World) -> Option<PathBuf> {
+    let args = world.get_resource::<crate::Args>()?;
+    let opts = crate::worlds::load_options(args).ok()?;
+    Some(opts.cache.root().join(PLANNED_FILE))
+}
+
+/// The public server's planned rides (spec 3.2.8 stage 7).
+fn planned_source() -> PlannedSource {
+    PlannedSource {
+        fetch: Arc::new(fetch_text),
+        save: Some(save_calendar),
+        kept: |world| std::fs::read_to_string(planned_file(world)?).ok(),
+        keep: |world, text| {
+            let Some(p) = planned_file(world) else { return };
+            // (A small file, on a thread: a network home may be slow.)
+            let _ = std::thread::Builder::new()
+                .name("ocw-planned".into())
+                .spawn(move || {
+                    let dir = p.parent().map_or(Ok(()), std::fs::create_dir_all);
+                    let went = dir.map_err(|e| e.to_string()).and_then(|()| {
+                        ocw_worldstore::stream::disk::write_atomic(&p, text.as_bytes())
+                    });
+                    if let Err(e) = went {
+                        warn!("{}: {e}", p.display());
+                    }
+                });
+        },
+        now: None,
+        zone: None,
+    }
+}
+
+/// A planned ride's calendar file into the OCW folder's `Calendar`; the same
+/// ride has the same file.
+fn save_calendar(world: &mut World, name: &str, text: &str) -> Result<String, String> {
+    let home = world
+        .get_resource::<crate::home::Home>()
+        .ok_or("this computer has no home folder")?;
+    let dir = home.dirs.calendar();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    ocw_worldstore::stream::disk::write_atomic(&path, text.as_bytes())?;
+    Ok(home.shown(&path))
+}
+
 /// The public server's rooms for Where to ride (spec 3.2.1 *Riding with
 /// others at a place*).
 fn rooms_source() -> ocw_ui::rooms::RoomsSource {
     ocw_ui::rooms::RoomsSource {
         url: Arc::new(super::public::url),
-        fetch: Arc::new(|url, inbox| {
-            let to = inbox.clone();
-            let spawned = std::thread::Builder::new()
-                .name("ocw-rooms".into())
-                .spawn(move || {
-                    let got = if cfg!(test) {
-                        Err(format!("{url}: connection refused"))
-                    } else {
-                        super::public::fetch_status(&url)
-                    };
-                    if let Ok(mut g) = to.lock() {
-                        *g = Some(got);
-                    }
-                });
-            if let Err(e) = spawned
-                && let Ok(mut g) = inbox.lock()
-            {
-                *g = Some(Err(format!("cannot start: {e}")));
-            }
-        }),
+        fetch: Arc::new(fetch_text),
         join: |world, j| {
             super::public::start_room(
                 world,
@@ -586,6 +652,7 @@ fn rooms_source() -> ocw_ui::rooms::RoomsSource {
     }
 }
 
+/// The ride switches `world.open` asked for (tests).
 #[cfg(test)]
 #[derive(Resource, Default)]
 pub struct Opened(pub Vec<String>);

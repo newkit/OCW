@@ -1278,6 +1278,112 @@ class RoomWaitPage(unittest.TestCase):
             self.assertIn("ocw-room-wait.js", (HERE / f).read_text(), f)
 
 
+OLD_MAPS_NODE = r"""
+const M = require(process.argv[1]);
+const [q, earth] = [new URLSearchParams(process.argv[2]), JSON.parse(process.argv[3])];
+const asked = [];
+const get = async (u) => {
+  asked.push(u);
+  if (typeof earth === "number") throw Object.assign(new Error("HTTP " + earth), {status: earth});
+  if (!earth) throw new Error("offline");
+  return earth;
+};
+M.open(q, "https://ride.invalid/ride/", get).then((r) =>
+  console.log(JSON.stringify({gone: !!r.gone, unreachable: !!r.unreachable, globe: r.globe || "",
+    query: r.query ? r.query.toString() : "", asked})));
+"""
+
+
+class OldMaps(unittest.TestCase):
+    """Links to the published per-region grids of before (spec 4.7.5 *The
+    earth is the only published map*, apps/web/web/ocw-old-maps.js)."""
+
+    JS = HERE.parent / "apps/web/web/ocw-old-maps.js"
+    GRID = "world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N"
+    EARTH = {"signed": {"regions": [
+        {"name": "black-forest-north", "version": "bf-north-20261220"},
+        {"name": "hills", "version": "hills-main-20261221", "routes": [
+            {"name": "Fictional Cañada (F-1)", "slug": "fictional-canada-f-1", "start": [48.8, 8.3], "end": [48.9, 8.4]},
+            {"name": "Fictional - Arcalís", "slug": "fictional-arcalis", "start": [42.5, 1.5], "end": [42.6, 1.4]}]}]}}
+    AT = "https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Froot.json%23"
+
+    def setUp(self):
+        self.node = shutil.which("node") or shutil.which("nodejs")
+        if not self.node:
+            self.skipTest("no Node.js here")
+
+    def run_node(self, code, *args):
+        r = subprocess.run([self.node, "-e", code, str(self.JS), *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def open(self, query, earth=EARTH):
+        return self.run_node(OLD_MAPS_NODE, query, json.dumps(earth))
+
+    def grid(self, version, q):
+        return f"world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2F{version}%2Froot.json%2332N{q}"
+
+    def test_an_old_link_opens_its_place_on_the_earth(self):
+        got = self.open(self.GRID + "&free=1&at=47.141,9.521&name=Ada")
+        self.assertEqual(got["query"], f"world={self.AT}47.141000%2C9.521000&free=1&name=Ada")
+        self.assertEqual(got["asked"], [], "the link says where")
+        # A route by its name, in any case, and by its slug, as the site's
+        # start list and the app write it: the app gets the name.
+        for route in ("Fictional%20Ca%C3%B1ada%20(F-1)", "fictional%20ca%C3%B1ada%20(f-1)", "fictional-canada-f-1"):
+            got = self.open(self.GRID + "&route=" + route)
+            self.assertEqual(got["query"], f"world={self.AT}48.800000%2C8.300000&route=Fictional+Ca%C3%B1ada+%28F-1%29")
+            self.assertEqual(got["asked"], ["https://files.invalid/worlds/earth/root.json"])
+
+    def test_every_link_of_a_start_list_opens(self):
+        # The queries of the public ride page's start list (2026-12-27):
+        # a region's free ride without a start, its routes by slug.
+        for version, q, at in (
+                ("hills-main-20261221", "&free=1", "48.800000%2C8.300000"),
+                ("hills-older", "&free=1", "48.800000%2C8.300000"),
+                ("hills-main-20261221", "&route=fictional-arcalis", "42.500000%2C1.500000"),
+                # A region without a listed route: its featured place.
+                ("bf-north-20261220", "&free=1", "48.760600%2C8.239800")):
+            got = self.open(self.grid(version, q))
+            self.assertTrue(got["query"].startswith(f"world={self.AT}{at}&"), (version, q, got))
+        rust = (HERE.parent / "crates/ocw-client/src/menu/places.rs").read_text()
+        self.assertIn('Place::new("Baden-Baden", "Black Forest north", 48.7606, 8.2398)', rust)
+
+    def test_a_place_nobody_knows_is_said(self):
+        # The old zone's own metres, no start in a region the earth has not,
+        # a route it has not: never another place, and a way to the globe.
+        for q in ("&free=1&near=1380,300", "", "&route=Nobody", "&at=95,9"):
+            got = self.open(self.GRID + q)
+            self.assertTrue(got["gone"], q)
+            self.assertTrue(got["globe"].startswith(f"?world={self.AT}48.760600%2C8.239800"), got)
+            self.assertIn("free=1", got["globe"])
+            self.assertNotIn("route=", got["globe"])
+        # A site without an earth: gone, no globe here.
+        got = self.open(self.GRID + "&free=1", 404)
+        self.assertEqual((got["gone"], got["globe"]), (True, ""))
+
+    def test_no_answer_is_not_a_map_that_is_gone(self):
+        for earth in (None, 503):
+            got = self.open(self.GRID + "&route=fictional-arcalis", earth)
+            self.assertEqual((got["gone"], got["unreachable"], got["query"]), (False, True, ""))
+
+    def test_only_published_grids(self):
+        code = "const M = require(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(M.isPublishedGrid)))"
+        urls = {"https://files.invalid/worlds/grid/v1/root.json#32N": True,
+                "https://files.invalid/worlds/grid/latest": True,
+                "https://files.invalid/worlds/earth/root.json#48.8,8.3": False,
+                "https://files.invalid/worlds/pkg/a/1/manifest.json": False,
+                "http://127.0.0.1:8080/worlds/grid/v1/root.json": False,
+                "https://localhost:8443/worlds/grid/v1/root.json": False}
+        self.assertEqual(self.run_node(code, json.dumps(list(urls))), list(urls.values()))
+
+    def test_the_page_uses_it_and_guesses_no_grid(self):
+        page = (HERE.parent / "apps/web/web/index.html").read_text()
+        self.assertIn('<script src="ocw-old-maps.js"', page)
+        self.assertNotIn('"/worlds/grid/"', page)
+        for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
+            self.assertIn("ocw-old-maps.js", (HERE / f).read_text(), f)
+
+
 class RoomImage(unittest.TestCase):
     """scripts/test-web-room-image.py's pure parts (spec 11.4)."""
 
@@ -1290,8 +1396,8 @@ class RoomImage(unittest.TestCase):
         self.assertEqual(rim.room_query("main", "chromium-webgpu", ""), "together=1&name=Ada%20Rider&gpu=webgpu")
         self.assertEqual(rim.room_query("tenerife", "chromium-webgl2", ""),
                          "together=1&room=tenerife&name=Ada%20Rider&gpu=webgl2")
-        q = rim.room_query("solo:andorra-cb-20261220:31N:10767/12", "webkit", "")
-        self.assertTrue(q.startswith("world=/worlds/grid/andorra-cb-20261220/root.json%2331N&free=1&near=10767,12"), q)
+        q = rim.room_query("earth:42.5063/1.5218", "webkit", "")
+        self.assertTrue(q.startswith("world=/worlds/earth/root.json%2342.5063,1.5218&free=1"), q)
         self.assertIn("gpu=webgl2&quality=low&memory=saver", q)
 
     def test_rooms_come_from_the_start_list(self):

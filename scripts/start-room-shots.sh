@@ -26,6 +26,13 @@
 #        into the ride; an earth site) |
 #        where-offline (a ride at Vaduz, then the map server stops: the
 #        list, the card, and the same ride without it; an earth site) |
+#        planned (the wall calendar and Planned rides, from the same made-up
+#        list: the wall with its three things, the page, a day, a card
+#        before and after its room opens, nothing planned, an older server,
+#        offline, a narrow window; OCW_SHOTS_SIZES as for where) |
+#        planned-changed (a saved ride that moves, one more than a week
+#        away, a full room) |
+#        planned-video (a video: from the list over the page to a day and one of its rides) |
 #        load (how long a route loads beside a free ride at its start, new
 #        and with its files kept; an earth site)
 #
@@ -79,7 +86,9 @@ fi
 # drive.sh runs this in the app's place: the app, with its memory noted.
 cat >"$W/app.sh" <<'E'
 #!/usr/bin/env bash
-"$REAL_APP" "$@" & p=$!
+# (Its OCW folder in the run's own home.)
+[ -z "${OWN_FOLDER:-}" ] || unset OCW_DATA_DIR
+HOME=$APP_HOME "$REAL_APP" "$@" & p=$!
 trap 'kill $p 2>/dev/null' TERM INT
 t0=$(date +%s.%N)
 echo "s,rss_mb" >"$MEM_CSV"
@@ -97,7 +106,7 @@ export REAL_APP=$bin/ocw-desktop
 room() {
   local name=$1 s=$2 rider=$3; shift 3
   folders "$rider"
-  run_env MEM_CSV="$OUT/$name.mem.csv" OCW_APP="$W/app.sh" \
+  run_env APP_HOME="$W/run" MEM_CSV="$OUT/$name.mem.csv" OCW_APP="$W/app.sh" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name-last.jpg" "$s" -- \
     --no-args-file --start-room "${TRAINER[@]}" "${TRUST[@]}" --bots 0 --record true "$@"
   local_only "$OUT/$name-last.log"
@@ -301,6 +310,58 @@ for scene in "${SCENES[@]}"; do
         --at "18=menu select" --at "20=menu down" --at "20.8=menu select" --at "22.5=menu down" --at "23.5=menu select" \
         --at "30=menu up" --at "31=menu select"
       local_only "$OUT/where-ride.log" ;;
+    planned)
+      export OWN_FOLDER=1 # ~/OCW, as a rider's: a card names the file there
+      if [ -z "${OCW_SHOTS_SIZES:-}" ]; then
+      a=(); t=9
+      at() { a+=(--at "$t=$1"); t=$(awk -v t="$t" -v w="${2:-0.4}" 'BEGIN{print t+w}'); }
+      pic() { a+=(--at "$(shot "$t" "$1")"); t=$(awk -v t="$t" 'BEGIN{print t+0.5}'); }
+      list() { case $1 in offline) at "set net.public_server http://127.0.0.1:9/join.json" 2.5 ;; off) at "set net.public_server off" 2.5 ;; *) at "set net.public_server $ROOMS/$1/join.json" 2.5 ;; esac; }
+      list planned; pic wall
+      at "menu down"; at "menu down"; at "menu down" 0.8; pic wall-focus
+      at "menu select" 3; pic page
+      at "menu down" 1.5; pic page-second
+      at "menu up"; at "menu select" 2; pic card-open
+      at "menu back"; at "menu down"; at "menu select" 2; pic card
+      at "menu select" 1.5; pic card-saved; at "menu back"
+      # (More than five rides: *Choose a day* is before them.)
+      at "menu up"; at "menu up" 0.6; pic page-choose; at "menu select" 1; pic days
+      at "menu down"; at "menu select" 1.5; pic day
+      at "menu down" 0.8; pic day-second
+      at "menu back"; at "menu back"; for _ in 1 2 3 4; do at "menu down"; done; at "menu select" 1.5; pic page-next
+      at "menu up" 1.5; pic page-next-month; at "menu back" 1.5
+      list empty; pic wall-none; at "menu select" 2.5; pic page-none
+      list normal; pic page-old-server
+      list planned-once; at "planned.ask" 2; pic page-offline
+      at "menu down" 1.5; pic page-offline-ride
+      list offline; pic page-offline-new; list off; pic page-off
+      room planned "$(awk -v t="$t" 'BEGIN{print int(t+2)}')" bea "${a[@]}"
+      fi
+      for size in ${OCW_SHOTS_SIZES:-1440x1080 2520x1080 900x1080}; do
+        LIST=$ROOMS/planned/join.json OCW_SIZE=$size room "planned-$size" 24 cy --at "9.4=menu down" --at "9.8=menu down" \
+          --at "10.2=menu down" --at "$(shot 11 "wall-$size")" --at "11.4=menu select" --at "$(shot 15 "page-$size")" \
+          --at "15.5=menu down" --at "16=menu select" --at "$(shot 18.5 "card-$size")" --at "19=menu back" --at "$(shot 21 "page-second-$size")"
+      done
+      unset OWN_FOLDER ;;
+    planned-changed)
+      # A ride that moves after its calendar file was saved, one more than a
+      # week away, and one whose room is full.
+      export OWN_FOLDER=1
+      LIST=$ROOMS/planned-moved/join.json room planned-changed 46 dee --at "9=menu down" --at "9.4=menu down" --at "9.8=menu down" \
+        --at "10.4=menu select" --at "13=menu down" --at "13.6=menu select" --at "15=menu select" --at "$(shot 17 card-before-move)" \
+        --at "17.5=planned.ask" --at "$(shot 20 card-moved)" --at "20.5=menu select" --at "$(shot 22.5 card-added-again)" \
+        --at "23=menu back" --at "23.6=menu down" --at "24.2=menu down" --at "24.8=menu select" --at "25.6=menu up" --at "$(shot 28 page-far-ride)" \
+        --at "28.5=menu back" --at "29=set net.public_server $ROOMS/planned-full/join.json" --at "$(shot 34 wall-full)" \
+        --at "34.5=menu select" --at "$(shot 38 page-full)"
+      unset OWN_FOLDER ;;
+    planned-video)
+      LIST=$ROOMS/planned/join.json folders dee
+      run_env OCW_APP="$REAL_APP" .claude/skills/run-ocw/drive.sh video-wayland "$OUT/planned.mp4" 30 -- \
+        --no-args-file --start-room --capture-warmup 0 "${TRAINER[@]}" --bots 0 \
+        --at "7=menu down" --at "7.8=menu down" --at "8.6=menu down" --at "10=menu select" --at "13=menu down" \
+        --at "14.5=menu down" --at "16.5=menu up" --at "17.1=menu up" --at "17.7=menu up" --at "19=menu select" \
+        --at "21=menu down" --at "22.5=menu select" --at "25=menu select" --at "28=menu back"
+      local_only "$OUT/planned.log" ;;
     load)
       python3 scripts/start-room-loads.py lines "$SITE/worlds/earth/root.json" "http://127.0.0.1:$PORT/worlds/earth/versions" >"$W/load.txt"
       for n in $(seq "${OCW_SHOTS_LOADS:-2}"); do

@@ -457,7 +457,7 @@ pub struct GridVersion {
 /// 4.7.4 S-3c, *The server's road graph*): the version, its root's hash,
 /// the zone ridden and the graph blocks the session's graph is joined
 /// from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GridWorldId {
     pub version: String,
     pub root_sha256: Option<ocw_world::manifest::Sha256Hash>,
@@ -467,6 +467,9 @@ pub struct GridWorldId {
     /// A version of the earth root (spec 4.7.5 *E4d – built*): `version`
     /// is the earth version, `root_sha256` its root file's.
     pub earth: bool,
+    /// Where the earth was opened (degrees): which `blocks` the zone has
+    /// follows from it.
+    pub start: Option<(f64, f64)>,
 }
 
 impl GridWorldId {
@@ -481,6 +484,7 @@ impl GridWorldId {
                 .map(|b| (b.name.clone(), b.sha256))
                 .collect(),
             earth: v.earth.is_some(),
+            start: v.earth.as_ref().map(|e| e.start),
         }
     }
 }

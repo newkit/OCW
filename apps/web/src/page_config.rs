@@ -468,32 +468,33 @@ mod tests {
     }
 
     /// Spec 4.7.4 *The join of a grid world*, the browser's side: a join
-    /// info naming `world_grid_version` (the test server's, 2026-12-13)
-    /// becomes `world=` the version's root on the join info's site with
-    /// the zone (index.html, the rule of `ocw_client::public::
-    /// grid_root_url`), which the app streams as a grid; the rejoin does
-    /// not take that URL for the join info's id `grid/32n`.
+    /// info naming `world_grid_version` and where that is
+    /// (`world_manifest`) becomes `world=` that root with the zone
+    /// (index.html, the rule of `JoinInfo::grid_root`), which the app
+    /// streams as a grid; the rejoin does not take that URL for the join
+    /// info's id `grid/32n`. Without the address the page guesses none.
     #[test]
     fn a_grid_worlds_join_info_rides_the_grid_by_its_root() {
         let page = include_str!("../web/index.html");
         assert!(
             page.contains("info.world_grid_version")
-                && page.contains("\"/worlds/grid/\" + gridVersion + \"/root.json\""),
-            "index.html makes the grid's root URL"
+                && page
+                    .contains("info.world_manifest.endsWith(\"/\" + gridVersion + \"/root.json\")")
+                && page.contains("p.set(\"world\", named + "),
+            "index.html takes the grid's address from the server"
         );
         let info = ocw_client::public::JoinInfo::parse(&format!(
             r#"{{"webtransport": "https://203.0.113.7:47811", "cert_hashes": ["{}"],
-                "world": "grid/32n", "world_sha256": "{}", "world_grid_version": "bf-2pass"}}"#,
+                "world": "grid/32n", "world_sha256": "{}", "world_grid_version": "bf-2pass",
+                "world_manifest": "https://files.example.org/worlds/grid/bf-2pass/root.json"}}"#,
             "ab".repeat(32),
             "cd".repeat(32)
         ))
         .unwrap();
-        let root = info
-            .grid_root_url("https://ocw-test.example.org/join.json")
-            .unwrap();
+        let root = info.grid_root().unwrap();
         assert_eq!(
             root,
-            "https://ocw-test.example.org/worlds/grid/bf-2pass/root.json#32N"
+            "https://files.example.org/worlds/grid/bf-2pass/root.json#32N"
         );
         let c =
             PageConfig::parse(r#"{"server": "https://ocw-test.example.org/join.json"}"#).unwrap();

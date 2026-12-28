@@ -22,6 +22,11 @@
 //! with it. Roots signed before carry no list: their routes are known
 //! once a ride opened the zone, as before.
 //!
+//! Published per-region grids are gone (spec 4.7.5 *The earth is the only
+//! published map*): one that a ride opened before, or an option names, is
+//! never offered ([`listing`]). What is kept of it on this device stays
+//! until the cache needs its room.
+//!
 //! The list and its entries are pure and wasm-safe; the file is native.
 
 use serde::{Deserialize, Serialize};
@@ -188,7 +193,8 @@ impl GridWorld {
 /// The grid worlds to offer: the one ridden now, then those kept on this
 /// device (most recently opened first), then the listed ones – each spec
 /// once (the first wins); names shared by several entries get their
-/// version, so every row says which one it is.
+/// version, so every row says which one it is. A published grid is left
+/// out ([`crate::retired`]).
 pub fn listing(now: Option<GridWorld>, kept: &[GridWorld], listed: &[GridWorld]) -> Vec<GridWorld> {
     let mut out: Vec<GridWorld> = Vec::new();
     let all = now
@@ -206,6 +212,9 @@ pub fn listing(now: Option<GridWorld>, kept: &[GridWorld], listed: &[GridWorld])
             ..g
         }));
     for g in all {
+        if crate::retired::is_published_grid(&g.spec) {
+            continue;
+        }
         if !out.iter().any(|o| o.spec == g.spec) {
             out.push(g);
         }
@@ -298,7 +307,8 @@ mod file {
 mod tests {
     use super::*;
 
-    const SITE: &str = "https://files.invalid/worlds/grid";
+    /// A grid built here, served on this computer.
+    const SITE: &str = "http://127.0.0.1:9/worlds/grid";
 
     fn opened(version: &str, routes: &[&str]) -> GridWorld {
         GridWorld::opened(
@@ -371,6 +381,23 @@ mod tests {
             "now's routes win"
         );
         assert!(listing(None, &[], &[]).is_empty());
+    }
+
+    /// A published grid kept from an app of before, or named by an option,
+    /// is not offered (spec 4.7.5); the file still lists it.
+    #[test]
+    fn published_grids_are_not_offered() {
+        let old = |v: &str| GridWorld {
+            spec: format!("https://files.invalid/worlds/grid/{v}/root.json#32N"),
+            ..opened(v, &["Up the Hill"])
+        };
+        let l = listing(
+            Some(old("v3")),
+            &[old("v2"), opened("v1", &[])],
+            &[old("v4")],
+        );
+        assert_eq!(l.len(), 1);
+        assert!(l[0].spec.starts_with(SITE));
     }
 
     #[test]

@@ -193,17 +193,6 @@ pub fn is_url(spec: &str) -> bool {
     spec.starts_with("https://") || spec.starts_with("http://")
 }
 
-/// The spec of the session's version `version` for a ride on the grid
-/// world `spec` (spec 4.7.4 S-3e): only for a grid on a files site
-/// (`…/grid/latest`, `…/grid/<version>/root.json`) – that version's root
-/// on the same site; `None` for files on this computer and packages.
-pub fn session_version_spec(spec: &str, version: &str) -> Option<String> {
-    if !is_url(spec) {
-        return None;
-    }
-    ocw_worldstore::stream::grid::version_spec(spec, version)
-}
-
 /// The route list of a grid version from its signed root alone (spec
 /// 4.7.4 *The route list in the root*): a files site's (the hosts this
 /// app may fetch worlds from, the root kept in the stream cache) or a
@@ -2412,21 +2401,6 @@ pub(crate) mod tests {
             "{line}"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Spec 4.7.4 S-3e: the session's version is followed only for a grid
-    /// on a files site – the same site's version root; a grid on this
-    /// computer and a package keep the note (the rider opens it).
-    #[test]
-    fn the_sessions_grid_version_is_followed_only_from_a_files_site() {
-        assert_eq!(
-            session_version_spec("https://h.invalid/worlds/grid/latest", "2026.12.05").as_deref(),
-            Some("https://h.invalid/worlds/grid/2026.12.05/root.json")
-        );
-        assert!(session_version_spec("data/grid-test/li/grid/latest", "test-li").is_none());
-        assert!(
-            session_version_spec("https://h.invalid/worlds/pkg/li/14/manifest.json", "x").is_none()
-        );
     }
 
     /// Spec 4.7.4 S-2, at the app layer: the desktop streams Streamtown

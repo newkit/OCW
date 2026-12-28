@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Pictures of World -> Where to ride (spec 4.7.5 E6 part 1) on a Linux build
-# machine: a served grid version is linked (hard links, nothing of it
-# changes) into a scratch site with its name index (`world-builder
-# grid-names`, the root signed with the preview test key when it is here), served on loopback,
-# and the desktop app – fresh config / data / cache dirs, a made-up rider,
+# machine: a region's local build is copied into a scratch site as one earth
+# (scripts/start-room-site.sh: signed by a throwaway key, with its routes and
+# names; the build itself is only read), served on loopback, and the desktop
+# app – fresh config / data / cache dirs, a made-up rider,
 # the virtual trainer, no sound – shows the page's search, featured and
 # recent places, rides from a featured place (the streamed world opened at
 # the road nearest it), shows About this place there, and the HUD's clock
@@ -12,7 +12,7 @@
 #
 #   scripts/where-to-ride-shots.sh GRID PORT RIDE_WORLD
 #
-# GRID        a grid folder with `latest` (relative to $HOME unless
+# GRID        a local build's grid folder with `latest` (relative to $HOME unless
 #             absolute), e.g. ocw-two-pass/site/grid
 # RIDE_WORLD  the package the app rides first (not in GRID's zone)
 # Writes $OUT/NAME.jpg and .log (OUT: OCW_SHOTS_OUT, default
@@ -30,26 +30,18 @@ S=${OCW_NAMES_SITE:-$HOME/ocw-e6-places}
 OUT=${OCW_SHOTS_OUT:-test-output/where-to-ride}
 T=$S/shots-run
 rm -rf "$S/site"
-mkdir -p "$S/site/grid" "$OUT" "$T"
-cp -al "$GRID/$V" "$S/site/grid/$V"
-echo "$V" >"$S/site/grid/latest"
-rm -rf "$S/site/grid/$V/names"
+mkdir -p "$S" "$OUT" "$T"
+scripts/start-room-site.sh "$S/site" "region=$GRID/$V" >"$OUT/site.log" 2>&1 || { tail -20 "$OUT/site.log" >&2; exit 1; }
+tail -5 "$OUT/site.log"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 tdir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 cargo build -q --release -p world-builder -p ocw-desktop
 export OCW_APP=$tdir/release/ocw-desktop
-# Signed with the preview test key (a made-up root the apps trust, as the
-# live test grid) when it is here, so the ride from a place opens it.
-KEY=${OCW_PREVIEW_SIGNING_KEY:-$HOME/.config/ocw/preview-keys/web-preview-2026.key}
-SIGN=()
-[ -f "$KEY" ] && SIGN=(--key "$KEY")
-scripts/capped.sh --max 12G --name where-to-ride -- \
-  "$tdir/release/world-builder" grid-names "$S/site/grid/$V" "${SIGN[@]}" >"$OUT/grid-names.log" 2>&1
 "$tdir/release/world-builder" serve "$S/site" --bind "127.0.0.1:$PORT" >"$T/serve.log" 2>&1 &
 SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
 for _ in $(seq 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$PORT/grid/latest" && break
+  curl -sf -o /dev/null "http://127.0.0.1:$PORT/worlds/earth/root.json" && break
   sleep 0.2
 done
 rider() { # NAME DIR
@@ -73,9 +65,9 @@ shot() {
   rider "$who" "$c"
   echo "== $name ($secs s, rider $who)"
   if OCW_CONFIG_DIR=$c OCW_DATA_DIR=$d OCW_WORLD_CACHE=$k OCW_AUDIO=off OCW_TEST_OUTPUT=off \
-    OCW_WORLD_CATALOGUE="http://127.0.0.1:$PORT/catalogue.json" \
+    OCW_WORLD_CATALOGUE="http://127.0.0.1:$PORT/worlds/catalogue.json" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "$secs" -- \
-    --no-args-file --virtual --bots 0 --no-audio "$@"; then
+    --no-args-file --virtual --bots 0 --no-audio --trust-root "$S/site/root.pub.json" "$@"; then
     ls -l "$OUT/$name.jpg"
   else
     echo "FAILED: $name" >&2

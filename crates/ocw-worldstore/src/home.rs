@@ -55,8 +55,12 @@ pub const WORKOUTS: &str = "Workouts";
 pub const PROFILES: &str = "Profiles";
 pub const STUDIO: &str = "Studio";
 pub const CONFIG: &str = "config";
+/// The planned rides' calendar files (spec 3.2.8 stage 7).
+pub const CALENDAR: &str = "Calendar";
 /// The folders of the layout, in the order they are moved.
-pub const SUBFOLDERS: [&str; 6] = [CONFIG, ACTIVITIES, ROUTES, WORKOUTS, PROFILES, STUDIO];
+pub const SUBFOLDERS: [&str; 7] = [
+    CONFIG, ACTIVITIES, ROUTES, WORKOUTS, PROFILES, STUDIO, CALENDAR,
+];
 
 /// The old config folder's entries that stay in the system's config folder
 /// (the pointer itself, the world builder's signing keys).
@@ -301,6 +305,16 @@ impl UserDirs {
     /// The ride records (the history's FIT files and sidecars).
     pub fn rides(&self) -> PathBuf {
         self.profiles.join("rides")
+    }
+
+    /// The planned rides' calendar files: in the OCW folder, before the move
+    /// and in a test's data folder beside the other data.
+    pub fn calendar(&self) -> PathBuf {
+        if self.profiles == self.root.join(PROFILES) {
+            self.root.join(CALENDAR)
+        } else {
+            self.profiles.join("calendar")
+        }
     }
 
     pub fn ghosts(&self) -> PathBuf {

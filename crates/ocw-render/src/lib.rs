@@ -142,6 +142,8 @@ pub mod thumbs;
 pub mod tile_strip;
 pub mod tile_swap;
 pub mod touch_hud;
+pub mod wall_calendar;
+pub mod wall_picture;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
 pub mod traffic;

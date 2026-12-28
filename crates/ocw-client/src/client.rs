@@ -6538,6 +6538,7 @@ mod tests {
             zone: "32N".into(),
             blocks: Vec::new(),
             earth: false,
+            start: None,
         };
         let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
             let mut server = GameServer::new(

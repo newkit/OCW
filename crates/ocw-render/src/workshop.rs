@@ -315,6 +315,8 @@ pub struct WorkshopView {
     pub wall_lights: bool,
     /// Its board of open rooms (spec 3.2.8 stage 5).
     pub board: Option<crate::room_board::BoardView>,
+    /// Its wall calendar (stage 7).
+    pub calendar: Option<crate::wall_calendar::CalendarView>,
 }
 
 /// The dressing room's tabs (the character editor, the body's regions,
@@ -367,6 +369,7 @@ impl Default for WorkshopView {
             decor: None,
             wall_lights: false,
             board: None,
+            calendar: None,
         }
     }
 }
@@ -680,7 +683,8 @@ impl Plugin for WorkshopPlugin {
         }
         if !app.is_plugin_added::<crate::workshop_decor::WorkshopDecorPlugin>() {
             app.add_plugins(crate::workshop_decor::WorkshopDecorPlugin);
-            crate::room_board::build(app);
+            crate::wall_picture::build::<crate::room_board::Board>(app);
+            crate::wall_picture::build::<crate::wall_calendar::Sheet>(app);
         }
         app.init_resource::<Scene>()
             .init_resource::<crate::workshop_strip::TileStripState>()

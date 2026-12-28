@@ -112,6 +112,10 @@ pub struct LastRides {
 
 #[cfg(test)]
 impl LastRides {
+    pub(crate) fn set_last(&mut self, last: LastRide) {
+        self.last = Some(last);
+    }
+
     pub(crate) fn last(&self) -> Option<&LastRide> {
         self.last.as_ref()
     }
@@ -178,11 +182,12 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
         .clone()
         .ok_or("there is no last ride yet")?;
     let line = if alone {
-        last.alone.ok_or("the last ride was alone already")?
+        let alone = last.alone.clone();
+        alone.ok_or("the last ride was alone already")?
     } else {
-        last.again
+        last.again.clone()
     };
-    world.resource_mut::<LastRides>().starts = last.workout.map(|w| (line.clone(), w));
+    world.resource_mut::<LastRides>().starts = last.workout.clone().map(|w| (line.clone(), w));
     let words = split_line(&line);
     let num = |i: usize| -> Result<f64, String> {
         words
@@ -196,14 +201,28 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
                 .try_get_matches_from(&words)
                 .map_err(|e| e.to_string())?;
             let choice = RideChoice::from_switch(&SwitchArgs::from_matches(&m))?;
-            // Once an unknown world key is trusted: this again, with its
-            // workout.
+            // One of an older app, in a map that is gone: its place.
+            let hint = super::retired::Hint {
+                place: Some(last.place.as_str()).filter(|p| !p.is_empty()),
+                at: joined_at(&last.again),
+            };
+            // Once an unknown world key is trusted, or the world list came:
+            // this again, with its workout.
             let this = if alone {
                 room::AGAIN_ALONE
             } else {
                 room::RIDE_AGAIN
             };
-            super::begin_switch_as(world, choice, this.into())
+            let here = match super::retired::place(world, choice.clone(), hint, this)? {
+                super::retired::Placed::Ride(c) => c,
+                super::retired::Placed::Asked(said) => return Ok(said),
+            };
+            if here != choice
+                && let Some(s) = &mut world.resource_mut::<LastRides>().starts
+            {
+                s.0 = here.to_line();
+            }
+            super::begin_switch_as(world, here, this.into())
         }
         Some(rooms::JOIN_COMMAND) => {
             let pick = public::Pick {
@@ -221,6 +240,16 @@ fn again(world: &mut World, alone: bool) -> Result<String, String> {
         }
         _ => Err(format!("{line}: not a ride")),
     }
+}
+
+/// Where a `room.join ID LAT LON` line joins.
+fn joined_at(line: &str) -> Option<(f64, f64)> {
+    let words = split_line(line);
+    let [join, _, lat, lon] = words.as_slice() else {
+        return None;
+    };
+    (join == rooms::JOIN_COMMAND).then_some(())?;
+    Some((lat.parse().ok()?, lon.parse().ok()?))
 }
 
 /// The place or route of `choice` for the row.
@@ -279,10 +308,6 @@ pub(super) fn room_name(world: &World, id: &str) -> String {
 
 /// A ride began (`then`: what its load was for).
 pub(super) fn rode(world: &mut World, choice: &RideChoice, then: Option<Then>) {
-    // The same session in another version of its map.
-    if then == Some(Then::Rejoin) {
-        return;
-    }
     let joined = matches!(then, Some(Then::Join | Then::Follow));
     if !joined {
         world.remove_resource::<JoinedPublic>();

@@ -98,6 +98,10 @@ pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId
             })
             .collect(),
         earth: g.earth,
+        start: g.start.map(|(lat, lon)| v1::EarthStart {
+            lat_e6: (lat * 1e6).round() as i32,
+            lon_e6: (lon * 1e6).round() as i32,
+        }),
     }
 }
 

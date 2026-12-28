@@ -1710,15 +1710,36 @@ pub fn kept_root_routes(
         let start = super::grid::source_of(spec).and_then(|s| s.start);
         return super::grid::earth::kept_earth_routes(&bytes, start);
     }
+    Some(kept_zone(&bytes, spec)?.routes)
+}
+
+/// The zone `spec` names in a root's bytes (else its first).
+fn kept_zone(bytes: &[u8], spec: &str) -> Option<ocw_world::grid::root::RootZone> {
     let opened =
-        ocw_world::grid::root::open_root(&bytes, &TrustStore::default(), 0, UnsignedPolicy::Warn)
+        ocw_world::grid::root::open_root(bytes, &TrustStore::default(), 0, UnsignedPolicy::Warn)
             .ok()?;
     let zone = super::grid::source_of(spec).and_then(|s| s.zone);
-    let z = match zone {
-        Some(want) => opened.root.zones.iter().find(|z| z.zone == want)?,
-        None => opened.root.zones.first()?,
-    };
-    Some(z.routes.clone())
+    opened
+        .root
+        .zones
+        .into_iter()
+        .find(|z| zone.as_ref().is_none_or(|want| *want == z.zone))
+}
+
+/// The zone of a grid version a ride opened, from its kept root (as
+/// [`kept_root_routes`]): its frame says where the zone's metres are, for
+/// a saved start in a grid that is gone ([`crate::retired`]).
+pub fn kept_root_zone(
+    cache_dir: &Path,
+    root_sha256: &str,
+    spec: &str,
+) -> Option<ocw_world::grid::root::RootZone> {
+    use super::ChunkStore;
+    let sha = ocw_world::manifest::Hex::<32>::parse(root_sha256).ok()?;
+    let bytes = now(DiskStore::new(cache_dir).read(&sha.to_string())).ok()??;
+    (ocw_world::manifest::sha256(&bytes) == sha)
+        .then(|| kept_zone(&bytes, spec))
+        .flatten()
 }
 
 /// Opens a zone of a grid version on a files site (spec 4.7.4 S-3e):

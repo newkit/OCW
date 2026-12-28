@@ -72,8 +72,9 @@ use ocw_sim::god::FlightModel;
 )]
 pub struct Args {
     /// The world to open: a package (a .ocwpkg path or an installed id) or
-    /// a streamed grid version – its folder or `root.json` (`#ZONE`), a
-    /// grid's `…/grid/latest`, or the same on a files site (`https://…`).
+    /// a streamed world – a build here by its folder or `root.json`
+    /// (`#ZONE`), or the earth of a files site
+    /// (`https://…/worlds/earth/root.json#LAT,LON`).
     #[arg(long, value_name = "PATH|ID|URL")]
     pub world: Option<String>,
     /// The workspace to start in.
