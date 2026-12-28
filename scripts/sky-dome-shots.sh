@@ -15,6 +15,8 @@ export OCW_SCENES_WORLD_CACHE=${OCW_SCENES_WORLD_CACHE:-$HOME/.cache/ocw-look/wo
 mkdir -p "$OCW_SCENES_WORLD_CACHE"
 python3 - "$RAW" > "$RAW/scenes.toml" <<'PY'
 import json, sys
+sys.path.insert(0, "scripts")
+import earth_place
 raw = sys.argv[1]
 conf = json.load(open("scripts/sky-dome-shots.json"))
 print('[defaults]')
@@ -38,7 +40,7 @@ for p in conf["places"]:
     print("\n[[scene]]")
     print(f'name = "{p["name"]}"')
     print(f'description = "The sky dome beside the atmosphere: {p["name"]}"')
-    print("args = " + json.dumps(["--world", conf["worlds"][p["world"]], "--free-ride", f"--start={p['near']}"]))
+    print("args = " + json.dumps(["--world", earth_place.world(p["world"], p["near"]), "--free-ride", f"--start={p['near']}"]))
     print("at = " + json.dumps(at))
     print(f"video = 1\nwarmup = {int(t) + 2}")
 PY

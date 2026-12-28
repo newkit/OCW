@@ -21,6 +21,8 @@ export OCW_SCENES_WORLD_CACHE=${OCW_SCENES_WORLD_CACHE:-$HOME/.cache/ocw-look/wo
 mkdir -p "$OCW_SCENES_WORLD_CACHE"
 python3 - "$RAW" "$STATES" "${OCW_SKY_SHOTS:-}" > "$RAW/scenes.toml" <<'PY'
 import json, sys
+sys.path.insert(0, "scripts")
+import earth_place
 raw, states, only = sys.argv[1], sys.argv[2].split(), sys.argv[3].split()
 conf = json.load(open("scripts/sky-atmosphere-shots.json"))
 COMMANDS = {
@@ -53,7 +55,7 @@ for p in conf["places"]:
     print("\n[[scene]]")
     print(f'name = "{p["name"]}"')
     print(f'description = "The desktop sky: {p["name"]}"')
-    print("args = " + json.dumps(["--world", conf["worlds"][p["world"]], "--free-ride", f"--start={p['near']}"]))
+    print("args = " + json.dumps(["--world", earth_place.world(p["world"], p["near"]), "--free-ride", f"--start={p['near']}"]))
     r = p["rider"]
     print(f'riders = """\nactive = "{r["name"]}"\n\n[[rider]]')
     for k, v in r.items():

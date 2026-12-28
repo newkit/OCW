@@ -7,7 +7,8 @@ WebGPU build at High and the WebGL 2 build at Low.
 
 Saves OUT/web-<gpu>-<quality>-{sky,ambient,dry}.jpg: the rule, the look before
 it (`wet.reflection ambient`) and the dry road in the same light. Exits 1 on a
-rendering error. The world streams from the files site."""
+rendering error. The place is on the published
+earth (scripts/earth_place.py)."""
 
 import argparse
 import importlib.util
@@ -20,13 +21,16 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import earth_place  # noqa: E402
 import web_browser  # noqa: E402
 
-WORLD = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
-# The public key the pinned worlds of the files site are signed under.
+NEAR = "-2430,2220"
+WORLD = urllib.parse.quote(earth_place.world("liechtenstein", NEAR), safe="")
+# The public key the published earth is signed under.
 ROOTS = os.path.join(HERE, "../crates/ocw-worldstore/keys/preview-roots.json")
 SETUP = ["view auto off", "traffic road off", "traffic air off", "hud off",
          "camera.orbit 160 6 7", "camera.aim 6 2", "time 2026-05-20 15:00", "time pause",
@@ -105,7 +109,7 @@ def main():
             for gpu, quality in (("webgpu", "high"), ("webgl2", "low")):
                 label = f"web-{gpu}-{quality}"
                 url = (f"{root}?gpu={gpu}&quality={quality}&bots=0&power=0&world={WORLD}"
-                       f"&trust-root={root_key}&free=1&near=-2430,2220")
+                       f"&trust-root={root_key}&free=1&near={NEAR}")
                 r = webgl2.ride(tw, cdp, url, label, lines, timeout=180.0)
                 say(SETUP)
                 time.sleep(20.0)

@@ -85,7 +85,11 @@ head_co=$(rem "$head_sha" checkout)
 echo "== base: $BASE (${base_sha:0:9}) in $base_co; head: $HEADREF (${head_sha:0:9}) in $head_co"
 rem "$base_sha" sync
 q() { printf '%q' "$1"; }
-render="python3 scripts/look_suite.py --shots $SHOTS render ${PASS[*]}"
+# The earth's version both trees ride (OCW_LOOK_EARTH; default: today's).
+EARTH=${OCW_LOOK_EARTH:-$(curl -fsS --max-time 30 https://ocw-files.newk.it/worlds/earth/latest | tr -d '[:space:]')}
+[[ $EARTH =~ ^[0-9.]+$ ]] || { echo "test-look.sh: no earth version ('$EARTH')" >&2; exit 2; }
+echo "== the earth: version $EARTH"
+render="OCW_LOOK_EARTH=$EARTH python3 scripts/look_suite.py --shots $SHOTS render ${PASS[*]}"
 # One run, one slot: BASE in its checkout, HEAD in this one, the diff.
 remote_cmd="(cd $base_co && OCW_BUILD_ID=$base_sha OCW_LOOK_REF=$(q "$BASE") OCW_LOOK_MACHINE=$MACHINE $render --out $OUT/base); b=\$?; \
 OCW_LOOK_REF=$(q "$HEADREF") OCW_LOOK_MACHINE=$MACHINE $render --out $OUT/head; h=\$?; \

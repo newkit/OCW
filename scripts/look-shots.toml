@@ -5,8 +5,10 @@
 # `make test-look BASE=REF HEAD=REF` does both trees on a GPU machine.
 #
 # Keep it fixed: a change here makes every earlier run incomparable. A new
-# region or preset is a new name; the worlds are pinned grid versions on
-# the files site (never `latest`), so both trees ride the same data.
+# region or preset is a new name; the worlds are places on the
+# published earth (scripts/earth_place.py), and scripts/test-look.sh pins one
+# of its versions for the run (OCW_LOOK_EARTH), so both trees ride the same
+# data.
 
 [render]
 # The picture: HUD-free (`hud = false`; drive.sh's FPS counter off too),
@@ -49,8 +51,8 @@ ssim_min = 0.97
 de_mean_max = 0.6
 de_p95_max = 1.0
 
-# --- regions: a streamed grid version, a start (frame metres x east, z
-# south of the grid's origin), the date and the camera (`camera.orbit` yaw,
+# --- regions: the earth at the place, a start (metres x east, z
+# south of the region's origin), the date and the camera (`camera.orbit` yaw,
 # pitch, distance). A start is flat or uphill, so the rider stands at 0 W
 # (checked with `rider.state`: Black Forest +2.6 %, Tenerife +3.4 %, Vaduz
 # 0 %; a start on -0.5 % rolled 2.5 m in 30 s, and the stills differed).
@@ -58,7 +60,7 @@ de_p95_max = 1.0
 [[region]]
 name = "bf"
 title = "Black Forest north: the Schwarzwaldhochstrasse below the Hornisgrinde (forest, meadows)"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.60480,8.20099"
 start = "-12902,30167"
 date = "2026-06-15"
 camera = "200 9 14"
@@ -66,7 +68,7 @@ camera = "200 9 14"
 [[region]]
 name = "tf"
 title = "Tenerife: Las Canadas del Teide (lava, broom, the volcano)"
-world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#28.23821,-16.62995"
 start = "-10919,5333"
 date = "2026-06-15"
 camera = "150 9 14"
@@ -74,7 +76,7 @@ camera = "150 9 14"
 [[region]]
 name = "vaduz"
 title = "Liechtenstein: a street in Vaduz (town: houses, lamps, the Rhine valley's slopes)"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
 start = "-2430,2220"
 date = "2026-06-15"
 camera = "160 8 14"
@@ -85,7 +87,7 @@ camera = "160 8 14"
 [[region]]
 name = "bridge-covered"
 title = "Liechtenstein: the covered wooden bridge over the Rhine at Vaduz (posts, board walls, roof)"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13245,9.51167"
 start = "-3196,2990"
 date = "2026-06-15"
 camera = "90 4 40"
@@ -94,7 +96,7 @@ presets = ["noon"]
 [[region]]
 name = "bridge-stone"
 title = "Black Forest north: a stone bridge of three arches over a river and a road (arches, stone parapets)"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.86935,8.68399"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "90 4 35"
@@ -103,7 +105,7 @@ presets = ["noon"]
 [[region]]
 name = "bridge-truss"
 title = "Black Forest north: a steel truss bridge in Karlsruhe (chords, posts, diagonals, rails)"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#49.00591,8.47220"
 start = "7400,-14247"
 date = "2026-06-15"
 camera = "90 4 30"
@@ -112,7 +114,7 @@ presets = ["noon"]
 [[region]]
 name = "bridge-viaduct"
 title = "Andorra: the CG-2's concrete viaduct, 208 m long and 22 m high (deck, parapets, piers)"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "90 4 55"

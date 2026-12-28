@@ -26,7 +26,7 @@ de_p95_max = 1.0
 [[region]]
 name = "town"
 title = "Vaduz: a street with vehicles in both lanes"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
 start = "-2430,2220"
 date = "2026-06-21"
 camera = "160 8 9"
@@ -36,7 +36,7 @@ presets = ["noon", "rain", "rain-night"]
 [[region]]
 name = "forest"
 title = "Black Forest north: a road through the forest, along the riding direction"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.60480,8.20099"
 start = "-12902,30167"
 date = "2026-06-21"
 camera = "180 7 7"
@@ -45,7 +45,7 @@ presets = ["noon", "rain"]
 [[region]]
 name = "portal"
 title = "Andorra: a tunnel's portal, the road bending in front of it"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.57946,1.48062"
 start = "-9685,-4235"
 date = "2026-06-21"
 at = ["16=camera.path key -9699.6 1599.3 -4250.1 315 0", "16.2=camera.path key -9699.6 1599.3 -4250.1 315 0", "16.4=camera.path play --seconds 100000"]
@@ -54,7 +54,7 @@ presets = ["afternoon"]
 [[region]]
 name = "portal-skew"
 title = "Andorra: a tunnel that leaves its hill at a skew"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.46955,1.49201"
 start = "-8967,7986"
 date = "2026-06-21"
 at = ["16=camera.path key -8965.1 919.1 7965.2 343 -2", "16.2=camera.path key -8965.1 919.1 7965.2 343 -2", "16.4=camera.path play --seconds 100000"]
@@ -63,7 +63,7 @@ presets = ["afternoon"]
 [[region]]
 name = "snow"
 title = "Vaduz in snow"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
 start = "-2430,2220"
 date = "2027-01-20"
 camera = "165 8 9"
@@ -73,7 +73,7 @@ presets = ["snowfall"]
 [[region]]
 name = "moonlight"
 title = "Andorra: the Envalira road in snow under the full moon"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902"
 start = "8192,-910"
 date = "2027-01-21"
 camera = "200 8 8"
@@ -82,7 +82,7 @@ presets = ["night"]
 [[region]]
 name = "rider"
 title = "Liechtenstein: a rider close by"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
 start = "-2430,2220"
 date = "2026-06-21"
 camera = "130 4 2.6"
@@ -91,7 +91,7 @@ presets = ["noon"]
 [[region]]
 name = "slope"
 title = "Triesenberg: houses on a slope, each side down to its own ground"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
 start = "-809,4580"
 date = "2026-06-21"
 at = ["16=camera.path key -822.3 878 4611.6 300 6", "16.2=camera.path key -822.3 878 4611.6 300 6", "16.4=camera.path play --seconds 100000"]

@@ -28,7 +28,7 @@
 #
 # Every still is the last frame of a one-frame --capture run after `warmup`
 # seconds of stepped game time, so two runs draw the same moment. The worlds
-# are pinned versions, never `latest`. Place, time, weather, camera, rider
+# are places on the published earth (scripts/earth_place.py). Place, time, weather, camera, rider
 # and hat are the graded picture's: a fixed comparison, the exception to
 # "vary the riders". Do not change a shot; a new one gets a new name.
 
@@ -39,7 +39,7 @@ cmds = ["set display.quality high", "hud off", "hud.profile off", "traffic road 
 [[scene]]
 name = "snow-forest"
 description = "Black Forest north, a forest track near Ruhestein in snowfall under an overcast sky: a rider in the red fedora and a bot in the Christmas hat, from the front"
-args = ["--bots", "1", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start", "-11936,36603", "--power", "230", "--window", "1920x1080"]
+args = ["--bots", "1", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.54700,8.21499", "--free-ride", "--start", "-11936,36603", "--power", "230", "--window", "1920x1080"]
 cmds = ["time 2026-12-24 15:30", "weather snow", "workshop.buy helmet.red-fedora.entry", "character --body b --hair short --hair-colour #3E2723 --skin 6"]
 at = ["0.8=dev.bot_bike 1 --bike road --power 275 --lane 1.6 --name Bea --parts helmet.christmas-hat.entry", "3=camera.orbit 0 10 7", "7=camera.orbit 70 8 6", "11=camera.orbit 180 8 6"]
 video = 0.04
@@ -79,7 +79,7 @@ snow = [[0.02, 0.62, 0.28, 0.62, 0.28, 0.68, 0.02, 0.82]]
 [[scene]]
 name = "snow-hill"
 description = "Andorra, the Envalira road below a snowy hill, blue sky: the red fedora, purple chevrons, orange gravel bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
 cmds = ["time 2027-01-20 14:00", "weather clear", "workshop.buy helmet.red-fedora.entry"]
 at = ["1=camera.orbit 200 8 13"]
 video = 0.04
@@ -118,7 +118,7 @@ snow = [[0.02, 0.38, 0.3, 0.38, 0.52, 0.45, 0.52, 0.6, 0.02, 0.68]]
 [[scene]]
 name = "green-hills"
 description = "Andorra, the Envalira road between green hills in the sun: the Christmas hat, purple chevrons, orange gravel bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
 cmds = ["time 2026-07-12 17:30", "weather clear", "workshop.buy helmet.christmas-hat.entry"]
 at = ["1=camera.orbit 200 9 14"]
 video = 0.04
@@ -157,7 +157,7 @@ ground = [[0.02, 0.05, 0.12, 0.05, 0.35, 0.35, 0.35, 0.55, 0.02, 0.75]]
 [[scene]]
 name = "snow-dusk"
 description = "Andorra, below Port d'Envalira at dusk in snowfall, conifers: the Christmas hat, green jersey, the newk it bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.50689,1.52218", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
 cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.christmas-hat.entry", "weather snow", "time 2026-12-24 17:15", "teleport 23", "camera.orbit 195 9 6"]
 at = []
 video = 0.04
@@ -199,7 +199,7 @@ snow = [[0.02, 0.32, 0.2, 0.32, 0.25, 0.5, 0.25, 0.66, 0.02, 0.7], [0.72, 0.4, 0
 [[scene]]
 name = "snowfall"
 description = "Andorra, below Port d'Envalira in heavy snowfall and fog, from the side: the Christmas hat, pink jersey, the newk it bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240", "--window", "2560x1440"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.50689,1.52218", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240", "--window", "2560x1440"]
 cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.christmas-hat.entry", "weather snow", "time 2026-12-24 15:40", "teleport 23", "camera.orbit 100 6 3.4"]
 at = []
 video = 0.04
@@ -241,7 +241,7 @@ road = [[0.02, 0.83, 0.3, 0.85, 0.3, 0.89, 0.02, 0.87], [0.72, 0.9, 0.98, 0.9, 0
 [[scene]]
 name = "dry-summit"
 description = "Andorra, a dirt track on the dry green hills at the Envalira summit, sun: the red fedora, pink sash kit, teal bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "9900,-500", "--power", "220", "--window", "1920x1080"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.54875,1.71990", "--free-ride", "--start", "9900,-500", "--power", "220", "--window", "1920x1080"]
 cmds = ["time 2026-08-20 18:00", "weather clear", "workshop.buy helmet.red-fedora.entry"]
 at = ["1=camera.orbit 160 8 14"]
 video = 0.04
@@ -282,7 +282,7 @@ ground = [[0.02, 0.2, 0.13, 0.2, 0.13, 0.5, 0.02, 0.5], [0.3, 0.3, 0.5, 0.33, 0.
 [[scene]]
 name = "village-low-sun"
 description = "Andorra la Vella, a house and forested slopes in low sun: the red fedora, purple jersey, the newk it bike"
-args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.50689,1.52218", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
 cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.red-fedora.entry", "weather clear", "time 2026-10-14 17:20", "camera.orbit 200 9 6"]
 at = []
 video = 0.04
@@ -335,7 +335,7 @@ ground = [[0.02, 0.62, 0.4, 0.62, 0.4, 0.65, 0.02, 0.685]]
 [[scene]]
 name = "forest-road"
 description = "Summer forest road at the Rote Lache, Black Forest: late-afternoon sun through beeches, firs and spruces"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-4415,17981"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.71516,8.31463", "--free-ride", "--start=-4415,17981"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 160 6 6.5",
@@ -375,7 +375,7 @@ shorts_color = "#1E1E22"
 [[scene]]
 name = "town-noon"
 description = "Balzers, Liechtenstein, at noon in June: plaster façades, tiled roofs, asphalt, trees and the valley's slopes"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.06712,9.50396", "--free-ride", "--start=-3734,10254"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 195 6 7",
@@ -415,7 +415,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "coast"
 description = "The coast road at Almáciga (Anaga), Tenerife, in May: sea, dry hills, asphalt"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=32079,-31318"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.57350,-16.19550", "--free-ride", "--start=32079,-31318"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 203 8 7",
@@ -455,7 +455,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "teide"
 description = "The Teide from the Llano de Ucanca, Tenerife, on a May afternoon: lava, gravel, fair-weather clouds"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-11351,7961"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.21444,-16.63399", "--free-ride", "--start=-11351,7961"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 207 5 6.5",
@@ -495,7 +495,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "rain"
 description = "Rain on a forest road at Kaltenbronn, Black Forest, in May: wet road, puddles, firs, a misty valley; the camera looks down on the road, because a wet road seen at a flat angle turns nearly white"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.70753,8.40193", "--free-ride", "--start=2000,18883"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 200 22 6.5",
@@ -536,7 +536,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "golden-hour"
 description = "Low sun below Vaduz castle, Liechtenstein, in August: stone walls, cobbles, the valley in shade"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.14048,9.52464", "--free-ride", "--start=-2219,2091"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 165 5 6.5",
@@ -576,7 +576,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "night"
 description = "Night in Baden-Baden, Black Forest: bike light, street lamps and lit windows"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.76060,8.24050", "--free-ride", "--start=-9817,12878"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 195 6 6.5",

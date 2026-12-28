@@ -3,7 +3,7 @@
 
     scripts/web-preview-site.py [--build target/web-preview]
         [--worlds target/web-preview-worlds/release] [--out target/web-preview-site]
-        [--crates crates.json] [--build-id TEXT] [--max-mb 1000]
+        [--crates crates.json] [--build-id TEXT] [--max-mb 1000] [--no-materials]
         [--xr-build target/web-preview-xr]
         [--workshop-build target/web-preview-workshop] [--commit SHA] [--version X.Y.Z]
 
@@ -40,7 +40,11 @@ page configuration: worlds/, the public server's join info and voice
 (PUBLIC_SERVER, spec 11.5 *Join info*; --no-server: none), no sign-in, the
 start page's rides), credits.html (attribution, licences, the privacy note),
 licenses/ (the font's OFL), .nojekyll, version.json (version, commit), and site.txt (its first lines
-`version X.Y.Z` and `commit SHA`, then every file with its size). Fails when the site is over --max-mb (GitHub Pages: 1 GB).
+`version X.Y.Z` and `commit SHA`, then every file with its size). Fails when the site is over
+--max-mb (default 1000: GitHub Pages holds 1 GB; our own release site passes
+1300, Makefile PREVIEW_MAX_MB). --no-materials leaves the texture set
+(materials/, about 140 MB) out: the page draws flat surfaces. GitHub Pages
+needs it to stay under its limit (spec 14 Phase 10 B8a).
 """
 
 import argparse
@@ -585,6 +589,7 @@ def main():
                    help="the full commit sha for the footer's link (default: git rev-parse HEAD)")
     p.add_argument("--version", default="", help="the version (default: Cargo.toml's workspace version)")
     p.add_argument("--max-mb", type=float, default=1000.0)
+    p.add_argument("--no-materials", action="store_true", help="leave the texture set out (flat surfaces)")
     p.add_argument("--xr-build", default=None)
     p.add_argument("--workshop-build", default=None)
     a = p.parse_args()
@@ -606,7 +611,7 @@ def main():
                  " (scripts/build-web.sh --preview fetches it)")
     info = release_info(a.commit, a.version, a.build_id)
     config = page_config(found, server, a.build_id, start_rides(found, app_bytes(a.build), server))
-    textures = materials(a.build, a.out)
+    textures = None if a.no_materials else materials(a.build, a.out)
     if textures:
         config["materials"] = textures
     config["version"] = info["version"]
@@ -642,7 +647,7 @@ def main():
           + (f"; WebXR at xr/: {xr_files} files" if xr_files else "")
           + (f"; the workshop app at workshop/: {workshop_files} files" if workshop_files else "") + ")")
     if total > a.max_mb * 1e6:
-        sys.exit(f"the site is {total / 1e6:.0f} MB, over {a.max_mb:.0f} MB (GitHub Pages: 1 GB)")
+        sys.exit(f"the site is {total / 1e6:.0f} MB, over {a.max_mb:.0f} MB (--max-mb; GitHub Pages: 1 GB)")
 
 
 if __name__ == "__main__":

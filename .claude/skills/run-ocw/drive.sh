@@ -162,6 +162,24 @@ hdr_check() {
   fi
 }
 
+# Fails a run whose map (`--world https://…`) was not loaded: the app then
+# rides its built-in test route, and the pictures show the wrong place
+# (spec 11.4 *Places on the earth*). With a server the server says the map.
+world_check() {
+  local prev="" spec="" a
+  for a in "${APP_ARGS[@]}"; do
+    case $a in --server|--join|--start-room|--server=*|--join=*) return 0 ;; --world=*) spec=${a#--world=} ;; esac
+    [ "$prev" = "--world" ] && spec=$a
+    prev=$a
+  done
+  case $spec in *://*) ;; *) return 0 ;; esac
+  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qE 'world package |world: a lean ride|world streaming: started with' || {
+    echo "the map $spec was not loaded (the pictures show the built-in route), see $log" >&2
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^--world: |no longer available' >&2 || true
+    exit 1
+  }
+}
+
 # Says when the pictures show the light from before the light grid was there
 # (spec 11.4 *Pictures wait for their light*): the app waits for it, but not
 # for ever.
@@ -174,6 +192,7 @@ report() {
   local expected=$1 status=$2
   [ "$status" -eq 0 ] || { echo "app failed, see $log" >&2; tail -20 "$log" >&2; exit 1; }
   [ -s "$out" ] || { echo "no screenshot written, see $log" >&2; exit 1; }
+  world_check
   local actual
   actual=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -oE 'window_system="?[a-z0-9]+' | head -1 | cut -d= -f2 | tr -d '"' || true)
   [ "$actual" = "$expected" ] || {
@@ -250,6 +269,7 @@ encode_video() {
   [ "$status" -eq 0 ] || { echo "app failed, see $log" >&2; tail -20 "$log" >&2; exit 1; }
   last=$(find "$frames" -name 'frame_*.png' | sort | tail -1)
   [ -n "$last" ] || { echo "no frames captured, see $log" >&2; exit 1; }
+  world_check
   if [ -s "$frames/still.jpg" ]; then cp "$frames/still.jpg" "$shot"; else shot="${out%.*}.png"; cp "$last" "$shot"; fi
   # OCW_CAPTURE_PNG=1: the last frame also as a lossless OUT.png (the look
   # suite's stills, spec 11.4 *Look suite*).

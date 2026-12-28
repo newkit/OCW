@@ -1,10 +1,5 @@
 {
- "about": "The desktop's sky (spec 14 Phase 9, 9B; realism plan L1b): fixed places, times, views and riders for scripts/sky-atmosphere-shots.sh. near: where the free ride starts (X,Z); look: camera heading and pitch.",
- "worlds": {
-  "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
-  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json",
-  "blackforest": "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
- },
+ "about": "The desktop's sky (spec 14 Phase 9, 9B; realism plan L1b): fixed places, times, views and riders for scripts/sky-atmosphere-shots.sh. near: where the free ride starts (X,Z in the metres of the region `world`, scripts/earth_place.py); look: camera heading and pitch.",
  "places": [
   {
    "name": "rhine",

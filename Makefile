@@ -325,6 +325,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_colour_fit.py
 	python3 scripts/test_compare_looks.py
 	python3 scripts/test_look_diff.py
+	python3 scripts/test_earth_place.py
 	python3 scripts/test_web_xr_start.py
 	python3 scripts/test_web_junction.py
 	python3 scripts/test_web_old_maps.py
@@ -438,7 +439,7 @@ web-preview-xr: ## The WebXR preview build into target/web-preview-xr/ (spec §1
 	WEB_GPU=webxr WEB_OUT=target/web-preview-xr scripts/build-web.sh --preview
 
 web-preview-site: ## Assemble the preview's site into target/web-preview-site/ (config.json, credits.html, the signed worlds of target/web-preview-worlds/release/ or a downloaded web-preview-worlds release; PREVIEW_WORLDS); with target/web-preview-xr/ (make web-preview-xr) the WebXR build under xr/; with target/web-preview-workshop/ (make workshop-web-preview) the workshop app under workshop/
-	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) --build-id "$(PREVIEW_BUILD_ID)" $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
+	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) --max-mb $(PREVIEW_MAX_MB) --build-id "$(PREVIEW_BUILD_ID)" $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
 
 web-preview-worlds: ## On marge only (the preview's keys): sign the preview's worlds, publish them and upload them to the pre-release web-preview-worlds
 	scripts/publish-preview-worlds.sh --upload
@@ -521,6 +522,9 @@ PREVIEW_WORLDS ?= target/web-preview-worlds/release
 # The build id the page log shows ("page build:", config.json "build"): the commit (OCW_BUILD_ID, which remote.sh and the deploy kit set where there is no .git; else scripts/build-id.sh; else "unknown") and the date. Override: PREVIEW_BUILD_ID=text (no "·").
 PREVIEW_BUILD_ID ?= $(or $(OCW_BUILD_ID),$(shell scripts/build-id.sh),unknown) $(shell date +%F)
 PREVIEW_SITE ?= target/web-preview-site
+# The largest site for our own server (scripts/release-site.sh). GitHub Pages
+# holds 1000 MB: its workflow leaves the texture set out.
+PREVIEW_MAX_MB ?= 1300
 PREVIEW_URL ?=
 WEB_WORLD ?= liechtenstein
 WEB_WORLD_ROUTE ?= vaduz-malbun
@@ -795,6 +799,7 @@ test-look: ## Look-regression suite (spec 11.4 *Look suite*): BASE=REF (default 
 
 test-look-scripts: ## Unit tests of the look suite's scripts (look_diff.py, look_suite.py; numpy for the pixel tests)
 	python3 scripts/test_look_diff.py
+	python3 scripts/test_earth_place.py
 
 test-perf-scripts: ## Unit tests of the frame-rate scripts (perf_baseline.py: medians, majority, bands, baselines)
 	python3 scripts/test_perf_scripts.py
@@ -916,9 +921,10 @@ dashboard-uninstall: ## Stop and remove the build dashboard user service
 # and the workspace crates in Cargo.lock, commits "Release X.Y.Z" and pushes;
 # build the release binaries from that commit; `make release-publish` tags
 # vX.Y.Z and creates the GitHub release. VERSION_ROOT points the version
-# targets at another checkout (tests). Release tags: vX.Y.Z. A test build of the
-# realism branch is X.Y.Z-realism.N (PART=realism counts N up), above main's
-# numbers; it is never the latest release and main's next number ignores it.
+# targets at another checkout (tests). Release tags: vX.Y.Z. A test build of
+# a branch, like the realism branch's of 2026-12-26, is X.Y.Z-realism.N
+# (PART=realism counts N up), above main's numbers; it is never the latest
+# release and main's next number ignores it.
 VERSION_ROOT ?= $(CURDIR)
 PART ?= patch
 GH_REPO ?= newkit/OCW

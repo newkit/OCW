@@ -10,7 +10,7 @@ cmds = ["set display.quality high", "view auto off", "traffic road off", "traffi
 [[scene]]
 name = "forest-to-village"
 description = "Vaduz - Malbun from km 3.4 (after a teleport the notice \"Off the route\" stays until the first junction, so the ride begins further down): the last trees, then the houses of Triesenberg, a July afternoon"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--route", "Vaduz - Malbun", "--power", "0"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13956,9.52156", "--route", "Vaduz - Malbun", "--power", "0"]
 at = [
     "3=key.hold Down on",
     "4=time 2026-07-05 16:30",

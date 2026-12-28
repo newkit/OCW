@@ -13,8 +13,8 @@ the wasm memory and the GPU memory the renderer allocated
 the peak). `--check` (`make test-ride-phone-memory`) exits 1 unless the peak
 stays within the budget: wasm <= 240 MB, GPU <= 80 MB (MB = 2^20 bytes). The
 workshop app's budget (150 / 60 MB) is checked by diag-workshop-memory.py.
-`--region` rides a streamed world of the files site instead
-(scripts/material-web-shots.json, at 400 W, `--seconds`), once per
+`--region` rides a place of that region on the published earth instead
+(scripts/earth_place.py, at 400 W, `--seconds`; a map that did not load fails), once per
 `--materials` value, within the same budget from the first sample to the
 last (`make test-ride-phone-regions`: a minute each, `-long`: ten; 10G
 *Where a phone's memory goes*). With `--materials on` (`make
@@ -92,14 +92,24 @@ REGION_ROUTE = {"tenerife": "Las Cañadas (TF-21)"}
 
 def region_query(name, materials):
     """The page options of a phone's ride on a streamed region."""
-    with open(os.path.join(HERE, "material-web-shots.json")) as f:
-        world = json.load(f)["worlds"][name.split("-")[0]]
+    sys.path.insert(0, HERE)
+    import earth_place
+    world = earth_place.world(name.split("-")[0], REGION_START[name], REGION_ROUTE.get(name))
     with open(os.path.join(ROOT, "crates/ocw-worldstore/keys/preview-roots.json")) as f:
         root = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
     q = {"world": world, "trust-root": root, "gpu": "webgl2", "quality": "low", "bots": 1, "power": 400,
          "touch": "on", "name": "Ines Climber", "materials": materials}
     q.update({"free": 1, "near": REGION_START[name]} if REGION_START[name] else {"route": REGION_ROUTE[name]})
     return urllib.parse.urlencode(q)
+
+
+def map_verdict(samples, waited=None):
+    """(ok, text): the region's map was there. Without it the page shows a
+    message or rides without ground, and its memory says nothing."""
+    if waited:
+        return False, f"the ride never showed ({waited})"
+    tiles = max((s.get("tiles") or 0 for s in samples), default=0)
+    return (True, f"{tiles} tiles") if tiles else (False, "the map was not loaded (no tile drawn)")
 
 
 def textures_verdict(samples):
@@ -178,7 +188,7 @@ def launch(pw, name, mute_browser):
 def ride(sync_playwright, mute_browser, root, label, query, a):
     """One ride: samples, the picture, the verdict (True: within budget)."""
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{label}" if label else "")
-    samples, lines = [], []
+    samples, lines, waited = [], [], None
     t0 = time.time()
     with sync_playwright() as pw:
         browser = launch(pw, a.browser, mute_browser)
@@ -208,8 +218,9 @@ def ride(sync_playwright, mute_browser, root, label, query, a):
                                  " && window.ocwFrames > 20", timeout=180000)
         except Exception as e:  # noqa: BLE001
             lines.append(f"wait: {e}")
+            waited = " ".join((pg.text_content("#ocw-status") or "no status").split())[:200]
         sample("ride shows")
-        end = time.time() + a.seconds
+        end = time.time() + (0 if waited else a.seconds)
         while time.time() < end:
             pg.wait_for_timeout(a.every * 1000)
             sample(f"ride +{round(a.seconds - (end - time.time()))} s")
@@ -224,6 +235,10 @@ def ride(sync_playwright, mute_browser, root, label, query, a):
         text += "; OVER THE BUDGET, known (at most %d / %d MB until the roads are made near the rider only)" % KNOWN_OVER[region]
     if label and not label.endswith("-off"):
         there, more = textures_verdict(samples)
+        text = f"{text}; {more}"
+        ok = ok and there
+    if label or waited:
+        there, more = map_verdict(samples, waited)
         text = f"{text}; {more}"
         ok = ok and there
     if label:

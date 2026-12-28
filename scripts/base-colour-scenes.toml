@@ -12,7 +12,7 @@ pick = false
 [[scene]]
 name = "bf-road"
 description = "Black Forest: regular asphalt on the Schwarzwaldhochstrasse, at noon, near, wet and at a low sun"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-12902,30167"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.60480,8.20099", "--free-ride", "--start=-12902,30167"]
 at = [
     "1=camera.orbit 200 9 14",
     "3=key.hold Down on",
@@ -68,7 +68,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "tf-gorge"
 description = "Tenerife: regular asphalt on the Masca road"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--route", "Masca - Santiago del Teide"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.30531,-16.83956", "--route", "Masca - Santiago del Teide"]
 at = [
     "1=camera.orbit 205 10 5",
     "3=key.hold Down on",
@@ -114,7 +114,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "bf-forest"
 description = "Karlsbad, Black Forest north: open ground mapped as forest beside a track (60 % needles, 40 % moss), a slope behind"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=9922,-5069"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.92350,8.50750", "--free-ride", "--start=9922,-5069"]
 at = [
     "1=camera.orbit 155 14 5",
     "3=key.hold Down on",
@@ -160,7 +160,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "bf-join"
 description = "L 83 above Buehl: worn asphalt meets regular asphalt, forest on both sides"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11381,23918"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.66115,8.22076", "--free-ride", "--start=-11381,23918"]
 at = [
     "1=camera.orbit 180 14 7",
     "3=key.hold Down on",
@@ -218,7 +218,7 @@ shorts_color = "#1B5E20"
 [[scene]]
 name = "li-join"
 description = "Triesenberg: the street Grosssteg, worn asphalt meets regular asphalt"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=1876,5208"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.11217,9.57833", "--free-ride", "--start=1876,5208"]
 at = [
     "1=camera.orbit 180 14 7",
     "3=key.hold Down on",
@@ -266,7 +266,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "bf-meadow"
 description = "Baiersbronn: a meadow slope from afar behind the village street"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-574,41710"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.50200,8.36950", "--free-ride", "--start=-574,41710"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -312,7 +312,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "worn-road"
 description = "L 83 above Buehl: worn asphalt, which must not change"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11092,23691"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.66322,8.22465", "--free-ride", "--start=-11092,23691"]
 at = [
     "1=camera.orbit 150 14 3",
     "3=key.hold Down on",
@@ -358,7 +358,7 @@ shorts_color = "#1B5E20"
 [[scene]]
 name = "ad-town"
 description = "An Andorran town from above: flat concrete roofs, regular asphalt"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=-5407,-1554"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55600,1.53330", "--free-ride", "--start=-5407,-1554"]
 at = [
     "1=camera.orbit 20 38 80",
     "3=key.hold Down on",
@@ -404,7 +404,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "ad-viaduct"
 description = "Andorra: the CG-2's concrete viaduct"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=11212,-475"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588", "--free-ride", "--start=11212,-475"]
 at = [
     "1=camera.orbit 90 4 55",
     "3=key.hold Down on",
@@ -450,7 +450,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "rhine-flat"
 description = "Karlsruhe, the Rhine plain: flat roofs of the port from above"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=7400,-14247"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#49.00591,8.47220", "--free-ride", "--start=7400,-14247"]
 at = [
     "1=camera.orbit 200 35 110",
     "3=key.hold Down on",

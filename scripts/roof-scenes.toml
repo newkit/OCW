@@ -12,7 +12,7 @@ pick = false
 [[scene]]
 name = "bf-village"
 description = "Baiersbronn, a Black Forest village: clay tiles; also in snow"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-574,41710"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.50200,8.36950", "--free-ride", "--start=-574,41710"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -64,7 +64,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "rhine-town"
 description = "Ettlingen, a town of the Rhine plain: clay tiles, flat roofs"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2611,-7010"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.94049,8.40749", "--free-ride", "--start=2611,-7010"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -110,7 +110,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "li-village"
 description = "Triesenberg, Liechtenstein: tiles, a few slate, shingle and metal roofs"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-809,4580"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300", "--free-ride", "--start=-809,4580"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -157,7 +157,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "ad-town"
 description = "Ordino, Andorra: slate on nearly every roof; also in rain"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=-5407,-1554"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55600,1.53330", "--free-ride", "--start=-5407,-1554"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -212,7 +212,7 @@ shorts_color = "#1E1E22"
 [[scene]]
 name = "tf-town"
 description = "Puerto de la Cruz, Tenerife: roof terraces and pale coatings"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-3067,-14211"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.41550,-16.55251", "--free-ride", "--start=-3067,-14211"]
 at = [
     "1=camera.orbit 160 9 14",
     "3=key.hold Down on",
@@ -263,7 +263,7 @@ shorts_color = "#37474F"
 [[scene]]
 name = "worn-road"
 description = "Worn asphalt on the L 83 Sandstrasse in the northern Black Forest, close to the wheel; dry and wet"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11092,23691"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.66322,8.22465", "--free-ride", "--start=-11092,23691"]
 at = [
     "1=camera.orbit 150 14 3",
     "3=key.hold Down on",
@@ -314,7 +314,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "worn-road-tf"
 description = "Worn asphalt on the TF-82 in the west of Tenerife: the cracks and the lines"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-26510,-6590"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.34380,-16.79060", "--free-ride", "--start=-26510,-6590"]
 at = [
     "1=camera.orbit 150 14 3",
     "3=key.hold Down on",
@@ -360,7 +360,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "worn-road-ad"
 description = "A paved track (grade 1) in Andorra: cracked worn asphalt"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=558,-3535"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.57474,1.60554", "--free-ride", "--start=558,-3535"]
 at = [
     "1=camera.orbit 150 14 3",
     "3=key.hold Down on",

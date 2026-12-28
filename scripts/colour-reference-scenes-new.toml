@@ -6,8 +6,8 @@
 #
 # Deterministic: a --capture run steps the game time 1/25 s per frame, the clock
 # is paused, the weather is a fixed preset, the rider has 0 W (the held Down key
-# keeps the power at 0; it does not brake) and the worlds are pinned grid versions
-# of the files site (never `latest`). On a falling road the rider creeps: town-noon
+# keeps the power at 0; it does not brake) and every place is one of the
+# published earth (scripts/earth_place.py). On a falling road the rider creeps: town-noon
 # and teide shift by up to half a metre between runs, the others repeat. The
 # picture is the PNG the `screenshot` command saves at second 30.
 #
@@ -23,7 +23,7 @@ pick = false
 [[scene]]
 name = "forest-road"
 description = "Summer forest road at the Rote Lache, Black Forest: late-afternoon sun through beeches, firs and spruces"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-4415,17981"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.71516,8.31463", "--free-ride", "--start=-4415,17981"]
 at = [
     "1=camera.orbit 160 6 6.5",
     "1=camera.aim 6 2",
@@ -66,7 +66,7 @@ shorts_color = "#1E1E22"
 [[scene]]
 name = "town-noon"
 description = "Balzers, Liechtenstein, at noon in June: plaster façades, tiled roofs, asphalt, trees and the valley's slopes"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.06712,9.50396", "--free-ride", "--start=-3734,10254"]
 at = [
     "1=camera.orbit 195 6 7",
     "1=camera.aim -6 2",
@@ -109,7 +109,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "coast"
 description = "The coast road at Almáciga (Anaga), Tenerife, in May: sea, dry hills, asphalt"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=32079,-31318"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.57350,-16.19550", "--free-ride", "--start=32079,-31318"]
 at = [
     "1=camera.orbit 203 8 7",
     "1=camera.aim -6 2",
@@ -152,7 +152,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "teide"
 description = "The Teide from the Llano de Ucanca, Tenerife, on a May afternoon: lava, gravel, fair-weather clouds"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-11351,7961"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#28.21444,-16.63399", "--free-ride", "--start=-11351,7961"]
 at = [
     "1=camera.orbit 207 5 6.5",
     "1=camera.aim -5 2",
@@ -195,7 +195,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "rain"
 description = "Rain on a forest road at Kaltenbronn, Black Forest, in May: wet road, puddles, firs, a misty valley; the camera looks down on the road, because a wet road seen at a flat angle turns nearly white"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.70753,8.40193", "--free-ride", "--start=2000,18883"]
 at = [
     "1=camera.orbit 200 22 6.5",
     "1=camera.aim -4 4",
@@ -239,7 +239,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "golden-hour"
 description = "Low sun below Vaduz castle, Liechtenstein, in August: stone walls, cobbles, the valley in shade"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.14048,9.52464", "--free-ride", "--start=-2219,2091"]
 at = [
     "1=camera.orbit 165 5 6.5",
     "1=camera.aim 8 3",
@@ -282,7 +282,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "night"
 description = "Night in Baden-Baden, Black Forest: bike light, street lamps and lit windows"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.76060,8.24050", "--free-ride", "--start=-9817,12878"]
 at = [
     "1=camera.orbit 195 6 6.5",
     "1=camera.aim -6 3",

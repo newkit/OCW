@@ -1,9 +1,5 @@
 {
- "about": "The sky without compute shaders (spec 14 Phase 9, 9B; realism plan L1): fixed places, times and views for scripts/sky-dome-web-shots.py (the phone) and scripts/sky-dome-shots.sh (the desktop). near: where the free ride starts (X,Z in the grid's metres); look: camera.look, bearing and elevation in degrees.",
- "worlds": {
-  "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
-  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
- },
+ "about": "The sky without compute shaders (spec 14 Phase 9, 9B; realism plan L1): fixed places, times and views for scripts/sky-dome-web-shots.py (the phone) and scripts/sky-dome-shots.sh (the desktop). near: where the free ride starts (X,Z in the metres of the region `world`, scripts/earth_place.py); look: camera.look, bearing and elevation in degrees.",
  "places": [
   {
    "name": "rhine",

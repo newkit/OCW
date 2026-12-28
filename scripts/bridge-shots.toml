@@ -30,7 +30,7 @@ de_p95_max = 1.0
 [[region]]
 name = "concrete-side"
 title = "Andorra: the CG-2's concrete viaduct from the side"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "-110 4 38"
@@ -40,7 +40,7 @@ presets = ["noon"]
 [[region]]
 name = "concrete-near"
 title = "Andorra: the concrete viaduct's parapet and deck side close by"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "-120 3 13"
@@ -50,7 +50,7 @@ presets = ["noon"]
 [[region]]
 name = "concrete-ride"
 title = "Andorra: on the concrete viaduct, behind the rider"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "20 13 5"
@@ -61,7 +61,7 @@ presets = ["noon"]
 [[region]]
 name = "concrete-below"
 title = "Andorra: the concrete viaduct from below"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.54870,1.73588"
 start = "11212,-475"
 date = "2026-06-15"
 at = ["10=teleport 0.16", "16=camera.path key 11236 2040 -469.5 335 28", "16.2=camera.path key 11236 2040 -469.5 335 28", "16.4=camera.path play --seconds 100000"]
@@ -72,7 +72,7 @@ presets = ["noon", "rain"]
 [[region]]
 name = "stone-side"
 title = "Black Forest north: a stone bridge of three arches over a river and a road"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.86935,8.68399"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "75 3 26"
@@ -81,7 +81,7 @@ presets = ["noon"]
 [[region]]
 name = "stone-near"
 title = "Black Forest north: the stone bridge's arch and parapet close by"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.86935,8.68399"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "55 0 13"
@@ -90,7 +90,7 @@ presets = ["noon"]
 [[region]]
 name = "stone-ride"
 title = "Black Forest north: on the stone bridge, behind the rider"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.86935,8.68399"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "25 13 5"
@@ -102,7 +102,7 @@ presets = ["noon"]
 [[region]]
 name = "timber-side"
 title = "Liechtenstein: the covered wooden bridge over the Rhine from the side"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13245,9.51167"
 start = "-3196,2990"
 date = "2026-06-15"
 at = ["10=teleport 0.11", "16=camera.path key -3202.3 465.5 3013.2 17 -1", "16.2=camera.path key -3202.3 465.5 3013.2 17 -1", "16.4=camera.path play --seconds 100000"]
@@ -111,7 +111,7 @@ presets = ["noon", "rain"]
 [[region]]
 name = "timber-near"
 title = "Liechtenstein: the covered bridge's boards, posts and roof close by"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13245,9.51167"
 start = "-3196,2990"
 date = "2026-06-15"
 at = ["10=teleport 0.11", "16=camera.path key -3197.6 465 2999.1 16 0", "16.2=camera.path key -3197.6 465 2999.1 16 0", "16.4=camera.path play --seconds 100000"]
@@ -120,7 +120,7 @@ presets = ["noon"]
 [[region]]
 name = "timber-ride"
 title = "Liechtenstein: inside the covered bridge, behind the rider"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13245,9.51167"
 start = "-3196,2990"
 date = "2026-06-15"
 at = ["10=teleport 0.11", "16=camera.closeup face 14 8 3.0"]
@@ -131,7 +131,7 @@ presets = ["noon"]
 [[region]]
 name = "steel-side"
 title = "Karlsruhe: a steel truss from the side"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#49.00591,8.47220"
 start = "7400,-14247"
 date = "2026-06-15"
 camera = "75 4 22"
@@ -140,7 +140,7 @@ presets = ["evening"]
 [[region]]
 name = "steel-ride"
 title = "Karlsruhe: on the steel truss, behind the rider"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#49.00591,8.47220"
 start = "7400,-14247"
 date = "2026-06-15"
 camera = "20 8 5"
@@ -151,7 +151,7 @@ presets = ["evening"]
 [[region]]
 name = "concrete-curve"
 title = "Black Forest north: a high curved concrete bridge"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.54546,8.72837"
 start = "25952,37036"
 date = "2026-06-15"
 camera = "-70 6 32"

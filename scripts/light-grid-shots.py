@@ -36,11 +36,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import earth_place  # noqa: E402
 import look_suite  # noqa: E402
 
-GRID = "https://ocw-files.newk.it/worlds/grid/"
-BF, AD = GRID + "bf-north-20261220-p13/root.json", GRID + "andorra-nogl-20261220/root.json"
-LI, TF = GRID + "liechtenstein-nogl-20261220/root.json", GRID + "tenerife-main-20261221/root.json"
+# The regions of the places (scripts/earth_place.py).
+BF, AD, LI, TF = "blackforest", "andorra", "liechtenstein", "tenerife"
 CLEAR, GREY = ["weather clear"], ["weather overcast"]
 
 # place, what it shows, world, start (lat,lon), camera commands,
@@ -194,6 +194,11 @@ def stay(start, t, end):
     return brake + [f"{k + 0.3:g}=teleport.xz {spot}" for k in range(int(t), int(end))]
 
 
+def earth(region, start):
+    """The published earth at a start: degrees ("." in it) or metres."""
+    return (f"{earth_place.EARTH}#{start}" if "." in start else earth_place.world(region, start))
+
+
 def base(name, title, world, start, power):
     # Local metres, or degrees.
     at = "--start-at" if "." in start else "--start"
@@ -201,7 +206,7 @@ def base(name, title, world, start, power):
         "name": name, "description": title,
         "args": ["--no-args-file", "--virtual", "--no-audio", "--bots", "0",
                  "--power", str(power), "--real-weather", "false", "--random-start", "false",
-                 "--window", "2560x1536", "--world", world, "--free-ride", f"{at}={start}"],
+                 "--window", "2560x1536", "--world", earth(world, start), "--free-ride", f"{at}={start}"],
         "cmds": ["view auto off", "set display.quality high", "traffic road off",
                  "traffic air off", "traffic ufo off", "hud off", "hud.profile off",
                  "hud.photo_preview off"],
@@ -284,7 +289,7 @@ def web(places, out, states, gpu):
             lines = []
             pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
             pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
-            q = {"gpu": gpu, "quality": "high", "bots": 0, "power": 0, "world": world,
+            q = {"gpu": gpu, "quality": "high", "bots": 0, "power": 0, "world": earth(world, start),
                  "trust-root": key, "name": "Ada Rider", "free": 1, "near": start}
             pg.goto(f"http://127.0.0.1:{httpd.server_address[1]}/?" + urllib.parse.urlencode(q))
 

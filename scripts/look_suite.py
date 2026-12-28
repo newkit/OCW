@@ -68,6 +68,12 @@ def load(path: Path = SHOTS) -> dict:
     for key in ("render", "region", "preset"):
         if key not in data:
             sys.exit(f"{path}: no [{key}]")
+    # One version of the earth for every run of a comparison
+    # (scripts/test-look.sh), whatever is published meanwhile.
+    version = os.environ.get("OCW_LOOK_EARTH")
+    for r in data["region"]:
+        if version and "/earth/root.json#" in r.get("world", ""):
+            r["world"] = r["world"].replace("/earth/root.json#", f"/earth/versions/{version}.json#")
     names = [r["name"] for r in data["region"]] + [p["name"] for p in data["preset"]]
     if len(set(names)) != len(names):
         sys.exit(f"{path}: region and preset names must be unique")
@@ -278,6 +284,7 @@ def render(a: argparse.Namespace) -> int:
         "ref": os.environ.get("OCW_LOOK_REF", ""),
         "sha": build_id(),
         "machine": os.environ.get("OCW_LOOK_MACHINE", ""),
+        "earth": os.environ.get("OCW_LOOK_EARTH", ""),
         "window_system": "x11" if a.x11 else "wayland",
         "adapters": adapters,
         "shots_sha256": hashlib.sha256(Path(a.shots).read_bytes()).hexdigest(),

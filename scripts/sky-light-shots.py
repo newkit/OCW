@@ -27,15 +27,16 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import earth_place  # noqa: E402
 import look_suite  # noqa: E402
 
-GRID = "https://ocw-files.newk.it/worlds/grid/"
-BF = GRID + "bf-north-20261220-p13/root.json"
-LI, TF = GRID + "liechtenstein-nogl-20261220/root.json", GRID + "tenerife-main-20261221/root.json"
+# The regions of the places (scripts/earth_place.py).
+BF, LI, TF = "blackforest", "liechtenstein", "tenerife"
 
 # place, what it shows, world, start, camera commands,
 # lights: (name, local time, weather commands)
@@ -132,7 +133,7 @@ def scene(place, raw, states):
             at += [f"{t:g}=light.hemisphere {switch}", f"{t + 0.5:g}=light.hemisphere",
                    f"{t + 1.5:g}=screenshot {raw}/{name}-{label}-{state}.png"]
             t += 2.5
-    ride = ["--world", world, "--free-ride", f"--start={start}"] if world else ["--route", start]
+    ride = ["--world", earth_place.world(world, start), "--free-ride", f"--start={start}"] if world else ["--route", start]
     return {
         "name": name, "description": title,
         "args": ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
@@ -182,7 +183,7 @@ def load(name, file):
 
 def web(places, out, folder, size, states):
     import web_browser
-    # The public key the pinned worlds of the files site are signed under.
+    # The public key the published earth is signed under.
     roots = (ROOT / "crates/ocw-worldstore/keys/preview-roots.json").read_text()
     root_key = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', roots).group(1)
     webgl2 = load("test_web_webgl2", "test-web-webgl2.py")
@@ -239,7 +240,7 @@ def web(places, out, folder, size, states):
 
             for name, _, world, start, camera, lights in places:
                 label = f"phone-webgl2-{name}"
-                url = (f"{root}?gpu=webgl2&quality=low&bots=0&power=0&world={world}"
+                url = (f"{root}?gpu=webgl2&quality=low&bots=0&power=0&world={urllib.parse.quote(earth_place.world(world, start), safe='')}"
                        f"&trust-root={root_key}&free=1&near={start}")
                 r = webgl2.ride(tw, cdp, url, label, lines, timeout=180.0)
                 say(["view auto off", *(CARS if name.startswith("cars-") else ["traffic road off"]),

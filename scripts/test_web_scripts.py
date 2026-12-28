@@ -846,6 +846,32 @@ class PreviewXrSite(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("GitHub Pages: 1 GB", r.stderr)
 
+    def test_pages_leaves_the_textures_out_and_our_site_may_be_larger(self):
+        with tempfile.TemporaryDirectory() as root:
+            web, xr = os.path.join(root, "web"), os.path.join(root, "xr")
+            self.build(web, ["index.html", "ocw_web_bg.wasm", "ocw_web_webgl2_bg.wasm"])
+            self.build(xr, ["index.html", "ocw_web_webxr_bg.wasm"])
+            os.makedirs(os.path.join(web, "materials"))
+            Path(web, "materials", "index.json").write_text(json.dumps({"files": [{"file": "road.bin"}]}))
+            for f in ("CREDITS.md", "road.bin"):
+                Path(web, "materials", f).write_text("x")
+            self.release(os.path.join(root, "rel"))
+            with_set, _ = self.run_site(root, "--xr-build", xr)
+            without, _ = self.run_site(root, "--xr-build", xr, "--no-materials")
+            self.assertIn("materials/road.bin", self.files(with_set))
+            for page in ("", "xr/"):
+                key = json.loads(Path(with_set, page, "config.json").read_text())["materials"]
+                self.assertEqual(key, "../materials/" if page else "materials/")
+                self.assertNotIn("materials", json.loads(Path(without, page, "config.json").read_text()))
+            self.assertFalse([f for f in self.files(without) if f.startswith("materials/")])
+        repo = HERE.parent
+        pages = (repo / ".github/workflows/web-preview.yml").read_text()
+        self.assertIn("scripts/web-preview-site.py --no-materials --crates", pages)
+        self.assertNotIn("--max-mb", pages)
+        make = (repo / "Makefile").read_text()
+        self.assertIn("--max-mb $(PREVIEW_MAX_MB)", make)
+        self.assertRegex(make, r"(?m)^PREVIEW_MAX_MB \?= 1[1-9]\d\d$")
+
 
 class VrSiteWithTheServer(unittest.TestCase):
     """The VR page rides on the public server like the normal page (its VR

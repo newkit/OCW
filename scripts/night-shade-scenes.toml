@@ -5,7 +5,7 @@
 [[scene]]
 name = "town-noon"
 description = "Vaduz at noon"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 160 8 9", "4=time 2026-06-21 13:20", "5=time pause", "5=weather clear", "8=time 2026-06-21 13:20", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -39,7 +39,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "forest-noon"
 description = "Black Forest: an open road at noon"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start", "-12902,30167", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.60480,8.20099", "--free-ride", "--start", "-12902,30167", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 180 7 7", "4=time 2026-06-21 13:20", "5=time pause", "5=weather clear", "8=time 2026-06-21 13:20", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -73,7 +73,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "slope-noon"
 description = "Triesenberg: a timber house, half in the shade, noon"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-809,4580", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300", "--free-ride", "--start", "-809,4580", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["4=time 2026-06-21 13:20", "5=time pause", "5=weather clear", "8=time 2026-06-21 13:20", "9=time pause", "9=weather clear", "16=camera.path key -822.3 878 4611.6 300 6", "16.2=camera.path key -822.3 878 4611.6 300 6", "16.4=camera.path play --seconds 100000"]
 video = 0.04
@@ -107,7 +107,7 @@ helmet_finish = "matte"
 [[scene]]
 name = "snow-snowfall"
 description = "Vaduz in falling snow, a dry road"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 165 8 9", "4=time 2027-01-20 12:30", "5=time pause", "5=weather snow", "8=time 2027-01-20 12:30", "9=time pause", "9=weather snow", "11=weather snowcover=0.8"]
 video = 0.04
@@ -141,7 +141,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "moonlight-night"
 description = "Andorra: snow under the full moon, a street lamp"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902", "--free-ride", "--start", "8192,-910", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 200 8 8", "4=time 2027-01-21 23:30", "5=time pause", "5=weather clear", "8=time 2027-01-21 23:30", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -175,7 +175,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "town-rain-night"
 description = "Vaduz: a wet street at night"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 160 8 9", "4=time 2026-06-21 23:30", "5=time pause", "5=weather rain", "8=time 2026-06-21 23:30", "9=time pause", "9=weather rain"]
 video = 0.04
@@ -209,7 +209,7 @@ helmet_finish = "matte"
 [[scene]]
 name = "town-dry-night"
 description = "Vaduz: the same street, dry"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 160 8 9", "4=time 2026-06-21 23:30", "5=time pause", "5=weather clear", "8=time 2026-06-21 23:30", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -243,7 +243,7 @@ helmet_finish = "matte"
 [[scene]]
 name = "beam-close"
 description = "Vaduz: the bike light on the road, from close behind"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 25 14 4.5", "4=time 2026-06-21 23:30", "5=time pause", "5=weather clear", "8=time 2026-06-21 23:30", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -277,7 +277,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "beam-moonlight"
 description = "Andorra: the bike light on dark asphalt, from behind"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902", "--free-ride", "--start", "8192,-910", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 8 12 5", "4=time 2027-01-21 23:30", "5=time pause", "5=weather clear", "8=time 2027-01-21 23:30", "9=time pause", "9=weather clear"]
 video = 0.04
@@ -311,7 +311,7 @@ helmet_finish = "gloss"
 [[scene]]
 name = "town-low-sun"
 description = "Vaduz: the street in the evening sun"
-args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start", "-2430,2220", "--window", "1920x1080"]
 cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
 at = ["1=camera.orbit 160 8 9", "4=time 2026-06-21 20:10", "5=time pause", "5=weather clear", "8=time 2026-06-21 20:10", "9=time pause", "9=weather clear"]
 video = 0.04

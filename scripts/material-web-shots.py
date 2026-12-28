@@ -21,7 +21,8 @@ SCENE-{today,table}.jpg, both with `--materials`.
 webkit: Playwright's WebKit as an iPhone (`make deps-webkit`; on a Mac with
 Apple's GPU, whose ASTC an iPhone has too). chromium: the pinned headless
 Chromium on the machine's GPU. Exits 1 when a page reported an error or the
-textures did not come. The worlds stream from the files site.
+textures did not come. The places are on the published
+earth (scripts/earth_place.py).
 """
 import argparse
 import fnmatch
@@ -38,6 +39,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import earth_place  # noqa: E402
 import web_browser  # noqa: E402
 
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -152,7 +154,7 @@ def main():
                 pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
                 pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
                 q = {"gpu": a.gpu, "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
-                     "world": conf["worlds"][s["world"]], "trust-root": root_key, "materials": option,
+                     "world": earth_place.world(s["world"], s.get("near"), s.get("route")), "trust-root": root_key, "materials": option,
                      "name": RIDERS[s["rider"]]}
                 q.update({"route": s["route"]} if "route" in s else {"free": 1, "near": s["near"]})
                 pg.goto(root + "?" + urllib.parse.urlencode(q))

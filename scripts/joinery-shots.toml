@@ -27,7 +27,7 @@ de_p95_max = 1.0
 [[region]]
 name = "bf-near"
 title = "Baiersbronn, Black Forest: a white house with green shutters close by"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.50200,8.36950"
 start = "-574,41710"
 date = "2026-06-15"
 at = ["16=camera.path key -554 569.5 41727.3 130 5", "16.2=camera.path key -554 569.5 41727.3 130 5", "16.4=camera.path play --seconds 100000"]
@@ -36,7 +36,7 @@ presets = ["noon", "low"]
 [[region]]
 name = "bf-dark-near"
 title = "Baiersbronn, Black Forest: a dark timber house close by"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.50200,8.36950"
 start = "-574,41710"
 date = "2026-06-15"
 at = ["16=camera.path key -594.8 572 41726.6 232 5", "16.2=camera.path key -594.8 572 41726.6 232 5", "16.4=camera.path play --seconds 100000"]
@@ -45,7 +45,7 @@ presets = ["noon"]
 [[region]]
 name = "li-near"
 title = "Triesenberg, Liechtenstein: a big house with slatted shutters close by"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
 start = "-809,4580"
 date = "2026-06-15"
 at = ["16=camera.path key -819 878.8 4605.5 355 8", "16.2=camera.path key -819 878.8 4605.5 355 8", "16.4=camera.path play --seconds 100000"]
@@ -54,7 +54,7 @@ presets = ["noon", "low", "rain", "night"]
 [[region]]
 name = "li-chalet-near"
 title = "Triesenberg, Liechtenstein: a house with a timber upper floor close by"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
 start = "-809,4580"
 date = "2026-06-15"
 at = ["16=camera.path key -822.3 878 4611.6 300 6", "16.2=camera.path key -822.3 878 4611.6 300 6", "16.4=camera.path play --seconds 100000"]
@@ -63,7 +63,7 @@ presets = ["noon"]
 [[region]]
 name = "ad-near"
 title = "Ordino, Andorra: a stone house close by"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.55600,1.53330"
 start = "-5407,-1554"
 date = "2026-06-15"
 at = ["16=camera.path key -5429 1293 -1582.5 348 5", "16.2=camera.path key -5429 1293 -1582.5 348 5", "16.4=camera.path play --seconds 100000"]
@@ -72,7 +72,7 @@ presets = ["noon"]
 [[region]]
 name = "tf-near"
 title = "Puerto de la Cruz, Tenerife: a tall double door close by"
-world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#28.41550,-16.55251"
 start = "-3067,-14211"
 date = "2026-06-15"
 at = ["16=camera.path key -3144.7 6.1 -14325 164 -3", "16.2=camera.path key -3144.7 6.1 -14325 164 -3", "16.4=camera.path play --seconds 100000"]
@@ -81,7 +81,7 @@ presets = ["noon", "night"]
 [[region]]
 name = "rhine-near"
 title = "Ettlingen on the Rhine plain: a smooth front door close by"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.94049,8.40749"
 start = "2611,-7010"
 date = "2026-06-15"
 at = ["16=camera.path key 2626.7 133.9 -7027.9 127 0", "16.2=camera.path key 2626.7 133.9 -7027.9 127 0", "16.4=camera.path play --seconds 100000"]
@@ -92,7 +92,7 @@ presets = ["noon"]
 [[region]]
 name = "bf-street"
 title = "Baiersbronn, Black Forest: houses along the street"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.50200,8.36950"
 start = "-574,41710"
 date = "2026-06-15"
 camera = "90 4 7"
@@ -101,7 +101,7 @@ presets = ["noon", "low"]
 [[region]]
 name = "li-street"
 title = "Triesenberg, Liechtenstein: houses along the street"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
 start = "-809,4580"
 date = "2026-06-15"
 at = ["16=camera.path key -807.6 876.3 4617.4 325 5", "16.2=camera.path key -807.6 876.3 4617.4 325 5", "16.4=camera.path play --seconds 100000"]
@@ -110,7 +110,7 @@ presets = ["noon", "low", "rain", "night"]
 [[region]]
 name = "li-side"
 title = "Triesenberg, Liechtenstein: a big house across the street"
-world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
 start = "-809,4580"
 date = "2026-06-15"
 at = ["16=camera.path key -816.9 876.6 4615.5 55 4", "16.2=camera.path key -816.9 876.6 4615.5 55 4", "16.4=camera.path play --seconds 100000"]
@@ -119,7 +119,7 @@ presets = ["noon"]
 [[region]]
 name = "ad-street"
 title = "Ordino, Andorra: stone houses above the street"
-world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.55600,1.53330"
 start = "-5407,-1554"
 date = "2026-06-15"
 camera = "0 4 7"
@@ -128,7 +128,7 @@ presets = ["noon"]
 [[region]]
 name = "tf-street"
 title = "Puerto de la Cruz, Tenerife: a street of the town"
-world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#28.41550,-16.55251"
 start = "-3067,-14211"
 date = "2026-06-15"
 at = ["16=camera.path key -3126.8 5.6 -14329.3 254 2", "16.2=camera.path key -3126.8 5.6 -14329.3 254 2", "16.4=camera.path play --seconds 100000"]
@@ -137,7 +137,7 @@ presets = ["noon", "rain"]
 [[region]]
 name = "rhine-street"
 title = "Ettlingen on the Rhine plain: a lane of the old town"
-world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.94049,8.40749"
 start = "2611,-7010"
 date = "2026-06-15"
 at = ["16=camera.path key 2625.2 133.2 -7021.9 37 1", "16.2=camera.path key 2625.2 133.2 -7021.9 37 1", "16.4=camera.path play --seconds 100000"]

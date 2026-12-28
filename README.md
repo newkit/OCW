@@ -167,13 +167,18 @@ with it). On Windows a start from Explorer shows no console window; its log
 is in `%LOCALAPPDATA%\OCW\Logs\ocw-desktop.log`.
 
 **Ground, road, house and gear textures** (spec §4.6): `make materials`
-(`scripts/fetch-materials.sh`) downloads the material library once – 31 CC0
-materials from ambientCG and Poly Haven (with Phase 8 T6 the jersey knit,
-the carbon twill and the saddle leather for riders and bikes), pinned by URL
-and SHA-256 in
-`assets/materials.toml` – checks every hash, converts it to KTX2 (1024², BC3 /
-BC5, mipmapped) and writes the git-ignored `assets/materials/` (about 57 MB,
-with `CREDITS.md`). The world packages are then drawn with meadow, forest
+(`scripts/fetch-materials.sh`) downloads the material library once – 38 CC0
+materials from ambientCG and Poly Haven (with the jersey knit, the carbon
+twill and the saddle leather for riders and bikes) and the photographs the
+trees' bark, leaves and needles are made from, pinned by URL and SHA-256 in
+`assets/materials.toml` and `assets/plants.toml` – checks every hash, converts
+it to KTX2 (BC7 / BC5, mipmapped) and writes the git-ignored
+`assets/materials/` (about 130 MB, with `CREDITS.md`). **Run `make materials`
+again after pulling a change of those two files** (only what changed is made
+again): with an older library houses and trees stay plain, and the app's log
+says so. The browser app has a set of its own: `make materials-web` writes
+`assets/materials-web/` (about 138 MB), `make web` puts it into the page;
+without it the page draws flat surfaces. The world packages are then drawn with meadow, forest
 floor, rock, gravel, asphalt, paving … instead of flat colours; without the
 library (or with `OCW_MATERIALS=off`) the app draws the flat land-use colours.
 The packaging scripts and `deploy-test.sh` fetch and ship it beside the

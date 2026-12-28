@@ -12,7 +12,7 @@ pick = false
 [[scene]]
 name = "vaduz"
 description = "Rain in Vaduz, Liechtenstein, at a flat angle: wet asphalt, a crossing, pale verges (the finding of 2026-12-22); by day, at dusk, at night"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2430,2220"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184", "--free-ride", "--start=-2430,2220"]
 at = [
     "1=camera.orbit 160 6 7",
     "1=camera.aim 6 2",
@@ -88,7 +88,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "town-night"
 description = "A wet town at night, Baden-Baden: street lamps, lit windows and the bike light on the wet road, in rain and under a clear sky after it"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.76060,8.24050", "--free-ride", "--start=-9817,12878"]
 at = [
     "1=camera.orbit 195 6 6.5",
     "1=camera.aim -6 3",
@@ -151,7 +151,7 @@ shorts_color = "#37474F"
 [[scene]]
 name = "cobbles"
 description = "Cobbled street below Vaduz castle, Liechtenstein, in rain and in the evening sun after it"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.14048,9.52464", "--free-ride", "--start=-2219,2091"]
 at = [
     "1=camera.orbit 165 5 6.5",
     "1=camera.aim 8 3",
@@ -214,7 +214,7 @@ shorts_color = "#0D47A1"
 [[scene]]
 name = "low-sun"
 description = "A wet road under a low sun after the rain, Balzers, Liechtenstein"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.06712,9.50396", "--free-ride", "--start=-3734,10254"]
 at = [
     "1=camera.orbit 195 6 7",
     "1=camera.aim -6 2",
@@ -265,7 +265,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "glitter"
 description = "Into the low sun after the rain: its light on the wet cobbles below Vaduz castle, Liechtenstein"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.14048,9.52464", "--free-ride", "--start=-2219,2091"]
 at = [
     "1=camera.orbit 75 14 8",
     "1=camera.aim 0 4",
@@ -316,7 +316,7 @@ shorts_color = "#263238"
 [[scene]]
 name = "rain"
 description = "The colour reference scene `rain` (scripts/colour-reference-scenes-new.toml, realism C1a): Rain on a forest road at Kaltenbronn, Black Forest, in May"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#48.70753,8.40193", "--free-ride", "--start=2000,18883"]
 at = [
     "1=camera.orbit 200 22 6.5",
     "1=camera.aim -4 4",

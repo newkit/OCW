@@ -87,7 +87,9 @@ jobs:
         run: |
           xr=()
           if [ "${{ steps.xr.outcome }}" = success ]; then xr=(--xr-build target/web-preview-xr); fi
-          scripts/web-preview-site.py --crates target/web-preview-crates.json "${xr[@]}" \
+          # Pages holds 1 GB: the texture set stays out (about 140 MB); the
+          # page draws flat surfaces, the public ride page has the set.
+          scripts/web-preview-site.py --no-materials --crates target/web-preview-crates.json "${xr[@]}" \
             --build-id "$(git rev-parse --short HEAD) ($(date -u +%Y-%m-%d))"
           cat target/web-preview/sizes.txt
           tail -1 target/web-preview-site/site.txt

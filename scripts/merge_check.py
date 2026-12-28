@@ -125,6 +125,7 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("colour-fit", "python3 scripts/test_colour_fit.py"),
            ("compare-looks", "python3 scripts/test_compare_looks.py"),
            ("look-diff", "python3 scripts/test_look_diff.py"),
+           ("earth-place", "python3 scripts/test_earth_place.py"),
            ("web-xr-start", "python3 scripts/test_web_xr_start.py"),
            ("web-junction", "python3 scripts/test_web_junction.py"),
            ("web-old-maps", "python3 scripts/test_web_old_maps.py"),

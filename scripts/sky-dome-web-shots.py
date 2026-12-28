@@ -11,7 +11,7 @@ camera, rider and paused clock with `sky.dome off` and `on`. With --frames
 also the frame times of both, and with the clock 600 times as fast (a new sky
 table all the time). OUT/report.json has the numbers; exits 1 on an error in
 the page. webkit: Playwright's WebKit as an iPhone (on a Mac: Apple's GPU).
-The worlds stream from the files site.
+The places are on the published earth (scripts/earth_place.py).
 """
 import argparse
 import importlib.util
@@ -46,6 +46,7 @@ def main():
     shots = load("material_web_shots", "material-web-shots.py")
     sync_playwright = shots.playwright()
     ios = load("test_web_ios", "test-web-ios.py")
+    import earth_place
     import web_browser
     with open(os.path.join(HERE, "sky-dome-shots.json")) as f:
         conf = json.load(f)
@@ -78,7 +79,7 @@ def main():
             pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
             pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
             q = {"gpu": "webgl2", "quality": "low", "memory": "phone", "bots": 0, "power": 0,
-                 "materials": "off", "world": conf["worlds"][place["world"]], "trust-root": root_key,
+                 "materials": "off", "world": earth_place.world(place["world"], place["near"]), "trust-root": root_key,
                  "name": place["rider"], "free": 1, "near": place["near"]}
             pg.goto(root + "?" + urllib.parse.urlencode(q))
 

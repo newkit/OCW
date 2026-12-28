@@ -12,7 +12,7 @@ cmds = ["set display.quality high", "hud off", "hud.profile off", "hud.photo_pre
 [[scene]]
 name = "moonlight"
 description = "Andorra, below Port d'Envalira in the snow at a high full moon, clear sky"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.50689,1.52218", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240"]
 cmds = ["time pause", "weather clear", "time 2026-12-24 23:30", "teleport 23", "camera.orbit 195 9 9"]
 video = 0.04
 warmup = 24
@@ -41,7 +41,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "moonlight-ride"
 description = "Andorra, the Envalira road in deep snow under the full moon, clear sky: the framing of the graded snow-hill, without HUD text over it (scripts/compare_looks.py)"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902", "--free-ride", "--start", "8192,-910"]
 at = [
     "1=camera.orbit 200 8 8",
     "3=key.hold Down on",
@@ -79,7 +79,7 @@ shorts_color = "#212121"
 [[scene]]
 name = "tunnel"
 description = "Inside the CG-2 tunnel (Andorra la Vella - Envalira km 5.2) at noon: lamps, vault, the bright exit"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "0"]
+args = ["--world", "https://ocw-files.newk.it/worlds/earth/root.json#42.50689,1.52218", "--route", "Andorra la Vella - Port d'Envalira", "--power", "0"]
 cmds = ["time pause", "weather clear", "time 2026-07-02 12:30", "teleport 5.18"]
 video = 0.04
 warmup = 20
@@ -108,7 +108,7 @@ shorts_color = "#1E1E22"
 [[scene]]
 name = "overcast"
 description = "Under a closed grey sky: the town of `town-noon` in flat light (scripts/compare_looks.py)"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/earth/root.json#47.06712,9.50396", "--free-ride", "--start=-3734,10254"]
 cmds = ["hud.photo_preview off"]
 at = [
     "1=camera.orbit 195 6 7",
