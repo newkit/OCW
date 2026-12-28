@@ -283,6 +283,9 @@ def start(env, work, out, name, seconds, lines, site):
          f"{seconds:.0f}", "--", "--no-args-file", "--start-room", "--virtual", "--power", "230",
          "--bots", "0", "--record", "true", "--trust-root", os.path.join(site, "root.pub.json"), *at],
         cwd=HERE, env=env, check=True, stdout=subprocess.DEVNULL)
+    with open(os.path.join(out, f"{name}.log"), errors="replace") as f:
+        if "no material library found" in f.read():
+            sys.exit("the app ran without its textures: scripts/fetch-materials.sh first")
     print(name, rides(os.path.join(out, f"{name}.log")), flush=True)
 
 
