@@ -170,7 +170,11 @@ class Run:
         self.exceptions = []
         self.cdp.call("Page.navigate", {"url": url})
         self.log(f"navigate {url}")
-        ok = self.wait("the ride", lambda j: j.get("joined"), 60)
+        # A cold renderer can spend several seconds compiling pipelines
+        # after joining. Start the device deadlines once the ride draws,
+        # as in the WebKit test. Keep the 60 s startup deadline.
+        ok = self.wait("the rendered ride", lambda j: j.get("joined") and self.cdp.eval(
+            "window.ocwFrames > 10 && document.getElementById('ocw-status')?.hidden"), 60)
         return ok is not None
 
     def fake_writes(self, key="trainer"):
