@@ -21,7 +21,10 @@ WGPU_BACKEND=vulkan cargo test --locked -p ocw-render --test water_current_gpu -
 
 The test draws four strips at 40 pixels per metre with wind turned off.
 In 100 ms the two 1 m/s patterns must move four pixels in opposite
-directions, within one pixel. Matching the shifted frames must reduce
+directions, within one pixel. The second strip is on a tile displaced
+by 32 m east and 48 m south and rotated a quarter turn. Its local
+negative Z velocity must become negative X in the ride. The translation
+must leave its speed unchanged. Matching the shifted frames must reduce
 the error. A pond and an older stream share the camera and must remain
 still.
 
