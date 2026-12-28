@@ -361,7 +361,6 @@ fn about(
         if let Some(i) = ocw_worldstore::world_list::locate(worlds, lat, lon).map(|(i, _)| i) {
             let w = &worlds[i];
             a.version = Some(match &w.kind {
-                ListedKind::Grid { version, zone } => format!("{version} ({zone})"),
                 ListedKind::Earth { version, zone } => format!("earth {version} ({zone})"),
                 ListedKind::Package { id, version } => format!("{id} v{version}"),
             });
@@ -451,19 +450,17 @@ mod tests {
     use ocw_client::menu::streamed::ListState;
     use std::sync::Arc;
 
-    fn bf_zone() -> ocw_worldstore::world_list::ListedWorld {
-        let root = r#"{"signed": {"format": 1, "version": "2026.12.18", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101,
-              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        ocw_worldstore::world_list::worlds_of_root(
-            "https://h.invalid/worlds/grid/v1/root.json",
-            root.as_bytes(),
-        )
-        .unwrap()
-        .remove(0)
+    fn earth() -> ocw_worldstore::world_list::ListedWorld {
+        use ocw_worldstore::made_up_site::{Region, Site};
+        let blocks = [
+            "32N/432/5392/16",
+            "32N/448/5392/16",
+            "32N/432/5408/16",
+            "32N/448/5408/16",
+        ];
+        Site::earth(&[Region::new("Black Forest", &blocks)])
+            .listed()
+            .remove(0)
     }
 
     fn app() -> App {
@@ -480,7 +477,7 @@ mod tests {
             })
             .add_plugins(crate::world_list::WorldListPlugin);
         app.world_mut().resource_mut::<StreamedWorldsMenu>().0.state =
-            ListState::Loaded(vec![bf_zone()]);
+            ListState::Loaded(vec![earth()]);
         app.update();
         app
     }
@@ -536,7 +533,7 @@ mod tests {
 
     /// Spec 4.7.5 E6 at the app layer: a featured place's row rides from
     /// there – `place.go` locates it in the listed world, remembers it as
-    /// recent and opens the world at its metres (`world.open … --start`);
+    /// recent and opens the earth there (`world.open …#LAT,LON`);
     /// a place outside what is built refuses and is not remembered.
     #[test]
     fn a_featured_place_rides_from_there_and_becomes_recent() {
@@ -549,7 +546,7 @@ mod tests {
         let log = run(&mut app, &line);
         assert!(log.contains("Baden-Baden -> world.open"), "{log}");
         assert!(
-            log.contains("opened https://h.invalid/worlds/grid/v1/root.json#32N Some("),
+            log.contains(&format!("opened {}#48.760600,8.239800 None", earth().spec)),
             "{log}"
         );
         let r = recent(app.world());

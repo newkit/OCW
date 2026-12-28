@@ -315,10 +315,8 @@ function Get-StreamUrl($Info, $Source, [string]$World, [string]$Url) {
     $zone = [regex]::Match($World, '^grid/([0-9]{1,2}[ns])(?:/.*)?$')
     if (-not $grid -or -not $zone.Success) { return "" }
     $root = Get-JsonText $Source "world_manifest" $file
-    if ($root.Length -gt 300 -or -not $root.EndsWith("/" + $grid + "/root.json")) {
-        if (-not $origin) { return "" }
-        $root = $origin + "/worlds/grid/" + $grid + "/root.json"
-    }
+    # (The server's address; none is guessed: the earth is the only published map.)
+    if ($root.Length -gt 300 -or -not $root.EndsWith("/" + $grid + "/root.json")) { return "" }
     return $root + "#" + $zone.Groups[1].Value.ToUpperInvariant()
 }
 
@@ -360,7 +358,7 @@ function ConvertFrom-JoinInfo([string]$Json, [string]$Room = "", [string]$Url = 
     $route = Get-JsonField $src "route"
     if ($world.StartsWith("grid/")) {
         $r.Stream = Get-StreamUrl $d $src $world $Url
-        if (-not $r.Stream) { $r.Never = $true; $r.Error = "the server rides the streamed world $world, but does not say which version of it"; return $r }
+        if (-not $r.Stream) { $r.Never = $true; $r.Error = "the server rides the streamed world $world, but does not say where it is"; return $r }
     }
     $spec = $world + $(if ($world -and $ver) { "@" + $ver } else { "" })
     $link = "" + (Get-JsonField $d "join")

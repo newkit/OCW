@@ -254,7 +254,8 @@ version = text("world_version", r"[0-9]{1,12}", src)
 sha = text("world_sha256", r"[0-9a-f]{64}", src)
 route = src.get("route") if isinstance(src.get("route"), str) else ""
 # A streamed world's address, as the app finds it for `--join public`
-# (ocw_client::public: earth_root_url, grid_root_url).
+# (ocw_client::public: earth_root_url, grid_root; a grid's address is the
+# server's, none is guessed).
 stream = ""
 if world.startswith("grid/"):
     VERSION = r"[0-9A-Za-z_-][0-9A-Za-z._-]{0,63}"
@@ -272,10 +273,10 @@ if world.startswith("grid/"):
             if abs(lat) <= 90 and abs(lon) <= 180:
                 stream += "#%.6f,%.6f" % (lat, lon)
     elif grid and zone:
-        stream = site_url("world_manifest", src, "/" + grid + "/root.json") or (site and "%s/worlds/grid/%s/root.json" % (site, grid))
+        stream = site_url("world_manifest", src, "/" + grid + "/root.json")
         stream = stream and stream + "#" + zone.group(1).upper()
     if not stream:
-        stop("never", "the server rides the streamed world %s, but does not say which version of it" % world)
+        stop("never", "the server rides the streamed world %s, but does not say where it is" % world)
 enc = lambda v, safe="@/": urllib.parse.quote(v, safe=safe)
 link = d.get("join") if isinstance(d.get("join"), str) else ""
 if not re.fullmatch(r"ocw://[0-9A-Za-z.:\[\]-]+\?" + URL + "{1,1000}", link or ""):

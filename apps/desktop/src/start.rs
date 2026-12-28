@@ -20,6 +20,7 @@ use ocw_ui::menu::MenuState;
 use ocw_world::Route;
 
 use crate::Args;
+use crate::ride::retired::AtStart;
 use crate::ride::setup::RideSetup;
 
 /// The option that decides the start, if one does (`None`: the room).
@@ -134,12 +135,41 @@ pub fn insert_start(world: &mut World, setup: Option<RideSetup>) -> Route {
     route
 }
 
+/// What becomes of the ride the command line named in a map that is gone
+/// ([`crate::ride::retired::at_the_start`]): said in the room, or over the
+/// ride a script starts instead; or asked for once the app runs.
+#[derive(Resource, Default)]
+pub struct NotStarted(pub Option<AtStart>);
+
+fn not_started(world: &mut World) {
+    let left = world
+        .get_resource_mut::<NotStarted>()
+        .and_then(|mut n| n.0.take());
+    match left {
+        None => {}
+        Some(AtStart::Gone(why)) => say_not_started(world, &why),
+        Some(AtStart::Ask(line)) => world
+            .resource_mut::<ocw_render::console::ConsoleState>()
+            .queue(line),
+    }
+}
+
+/// Why a ride did not start: a page of the room, or over the ride that
+/// goes on.
+pub(crate) fn say_not_started(world: &mut World, why: &str) {
+    if ocw_ui::room::in_room(world) {
+        ocw_ui::room::failed(world, why);
+    } else {
+        ocw_ui::world_list::say(world, format!("This ride did not start: {why}"));
+    }
+}
+
 /// Opens what `--start-choice` asks for.
 pub struct StartPlugin;
 
 impl Plugin for StartPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, open_at_start);
+        app.add_systems(Startup, (open_at_start, not_started).chain());
     }
 }
 

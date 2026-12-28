@@ -552,19 +552,20 @@ pub fn note(s: &StreamedWorlds) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use ocw_worldstore::world_list::{Answer, ListFetch, ListedArea, ListedKind};
+    use ocw_worldstore::made_up_site::{CATALOGUE, Region, Site};
+    use ocw_worldstore::world_list::{ListFetch, ListedArea, ListedKind};
 
-    fn grid(title: &str, zone: &str) -> ListedWorld {
+    fn world(title: &str, id: &str) -> ListedWorld {
         ListedWorld {
             title: title.into(),
-            kind: ListedKind::Grid {
-                version: "v1".into(),
-                zone: zone.into(),
+            kind: ListedKind::Package {
+                id: format!("test/{id}"),
+                version: 4,
             },
-            spec: format!("https://h.invalid/worlds/grid/v1/root.json#{zone}"),
+            spec: format!("https://h.invalid/worlds/pkg/test/{id}/4/manifest.json"),
             bytes: 2_000_000_000,
             area_km2: Some(10752.0),
             routes: Vec::new(),
@@ -597,8 +598,8 @@ mod tests {
         assert!(note(&s).contains("connection refused"));
         s.state = ListState::Loaded(Vec::new());
         assert_eq!(rows(&s)[0].value.as_deref(), Some("none on files.invalid"));
-        let bf = grid("Black Forest (north, Karlsruhe)", "32N");
-        let island = grid("Isla Ficticia", "28R");
+        let bf = world("Black Forest (north, Karlsruhe)", "forest");
+        let island = world("Isla Ficticia", "isla");
         s.state = ListState::Loaded(vec![bf.clone(), island.clone()]);
         s.cached = vec![bf.key()];
         s.riding = Some(island.spec.clone());
@@ -609,7 +610,7 @@ mod tests {
         assert_eq!(
             r[0].confirm,
             Some(Activate::Ask(
-                "world.open \"https://h.invalid/worlds/grid/v1/root.json#32N\"".into()
+                "world.open \"https://h.invalid/worlds/pkg/test/forest/4/manifest.json\"".into()
             ))
         );
         assert!(r[1].value.as_deref().unwrap().ends_with(" - riding"));
@@ -624,34 +625,26 @@ mod tests {
         }
     }
 
-    /// A grid zone of the made-up test root with its block around the
-    /// frame's origin.
-    fn bf_zone() -> ListedWorld {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        ocw_worldstore::world_list::worlds_of_root(
-            "https://h.invalid/worlds/grid/v1/root.json",
-            root.as_bytes(),
-        )
-        .unwrap()
-        .remove(0)
+    /// The made-up site with one region on its earth.
+    fn site() -> Site {
+        Site::earth(&[Region::new(
+            "Black Forest (north, Karlsruhe)",
+            &["32N/448/5408/16"],
+        )])
     }
 
-    /// Spec 3.2.1 *Start point on the globe*: a pick inside a built zone
-    /// gives *Ride from here* with the point in the zone's metres (the
-    /// desktop's `--start X,Z`, the browser's `near=`), the road's name
-    /// once known; outside: *Not built yet* and no ride; without the
+    fn earth() -> ListedWorld {
+        site().listed().remove(0)
+    }
+
+    /// Spec 3.2.1 *Start point on the globe*: a pick on built land gives
+    /// *Ride from here* with the point in the earth's address
+    /// (`#LAT,LON`, both apps), the road's name once known; outside: *Not built yet* and no ride; without the
     /// list: nothing told. The pick's rows come first.
     #[test]
     fn a_picked_point_rides_from_there_or_is_not_built() {
-        let bf = bf_zone();
-        let ListedArea::Blocks { frame, .. } = bf.area.clone().unwrap() else {
-            panic!()
-        };
-        let (lat, lon) = frame.unproject([2500.0, -1200.0]);
+        let bf = earth();
+        let (lat, lon) = (48.888, 8.407);
         let mut s = StreamedWorlds {
             host: "h.invalid".into(),
             state: ListState::Loaded(vec![bf.clone()]),
@@ -662,7 +655,7 @@ mod tests {
         let line = p.ride_line().unwrap();
         assert_eq!(
             line,
-            "world.open \"https://h.invalid/worlds/grid/v1/root.json#32N\" --start 2500,-1200"
+            format!("world.open \"{}#48.888000,8.407000\"", bf.spec)
         );
         s.pick = Some(p.clone());
         let r = rows(&s);
@@ -670,7 +663,7 @@ mod tests {
         assert!(r[0].value.as_deref().unwrap().ends_with(" E"), "{:?}", r[0]);
         assert_eq!(r[1].label, RIDE_FROM_HERE);
         assert_eq!(r[1].confirm, Some(Activate::Ask(line)));
-        assert_eq!(r[2].label, "Black Forest (north, Karlsruhe)");
+        assert_eq!(r[2].label, "Earth");
         // The road, once the app knows it.
         let mut known = p.clone();
         if let PickPlace::Built { road, .. } = &mut known.place {
@@ -724,12 +717,11 @@ mod tests {
         assert_eq!(pick_rows(&unknown, &Default::default()).len(), 1);
         // The browser's page of the pick starts near the point.
         assert_eq!(
-            page_query_at(
-                "?name=Ada",
-                &bf.spec,
-                Some(StartAt::Local([2500.0, -1200.0]))
-            ),
-            "?name=Ada&world=https%3A%2F%2Fh.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near=2500,-1200"
+            page_query("?name=Ada", &format!("{}#48.888000,8.407000", bf.spec)),
+            format!(
+                "?name=Ada&world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fearth%2Fversions%2F{}.json%2348.888000%2C8.407000&free=1",
+                site().version
+            )
         );
         assert_eq!(lat_lon_label(-33.9, -70.5), "33.9000 S, 70.5000 W");
     }
@@ -748,7 +740,7 @@ mod tests {
             },
             spec: "https://h.invalid/worlds/pkg/europe/andorra/27/manifest.json".into(),
             area: Some(ListedArea::Bounds([42.43, 1.41, 42.66, 1.79])),
-            ..grid("Andorra", "31N")
+            ..world("Andorra", "andorra")
         };
         let p = StartPick::at(std::slice::from_ref(&pkg), true, 42.5078, 1.5218);
         let line = p.ride_line().unwrap();
@@ -810,7 +802,7 @@ mod tests {
     fn a_stale_list_is_marked() {
         let mut s = StreamedWorlds {
             state: ListState::Failed("offline".into()),
-            last: vec![bf_zone()],
+            last: vec![earth()],
             stale: Some("20 Dec 2026, 14:05 UTC".into()),
             ..Default::default()
         };
@@ -831,7 +823,7 @@ mod tests {
     #[test]
     fn the_globe_keeps_the_last_list_offline() {
         let mut s = StreamedWorlds {
-            last: vec![bf_zone()],
+            last: vec![earth()],
             state: ListState::Failed("offline".into()),
             ..Default::default()
         };
@@ -842,7 +834,6 @@ mod tests {
     }
 
     /// Both apps' public list is the files site's catalogue.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_public_list_is_the_files_sites_catalogue() {
         assert_eq!(
@@ -857,9 +848,9 @@ mod tests {
         assert_eq!(
             page_query(
                 "?bots=3&world=liechtenstein&route=vaduz-malbun&name=Ada",
-                "https://h.invalid/worlds/grid/v1/root.json#32N"
+                "https://h.invalid/worlds/earth/root.json"
             ),
-            "?bots=3&name=Ada&world=https%3A%2F%2Fh.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1"
+            "?bots=3&name=Ada&world=https%3A%2F%2Fh.invalid%2Fworlds%2Fearth%2Froot.json&free=1"
         );
         assert_eq!(page_query("", "a@1"), "?world=a%401&free=1");
     }
@@ -867,24 +858,14 @@ mod tests {
     /// A fetched list (an in-memory site) becomes the rows.
     #[test]
     fn a_fetched_list_becomes_rows() {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 0, "northing0": 0, "name": "Black Forest (north, Karlsruhe)",
-              "origin": [48.8, 8.3], "tile_size_m": 1000, "samples": 101, "blocks": ["32N/400/5360/16"]}],
-            "manifests": []}}"#;
-        let list = ListFetch::new("https://h.invalid/worlds/catalogue.json")
-            .run(|u: &str| match u {
-                "https://h.invalid/worlds/grid/latest" => Answer::Body(b"v1".to_vec()),
-                "https://h.invalid/worlds/grid/v1/root.json" => Answer::Body(root.into()),
-                _ => Answer::Missing,
-            })
-            .unwrap();
+        let list = ListFetch::new(CATALOGUE).run(|u| site().get(u)).unwrap();
         let s = StreamedWorlds {
             host: "h.invalid".into(),
             state: ListState::Loaded(list.worlds),
             ..Default::default()
         };
         let r = rows(&s);
-        assert_eq!(r[0].label, "Black Forest (north, Karlsruhe)");
-        assert_eq!(r[0].value.as_deref(), Some("256 km2"));
+        assert_eq!(r[0].label, "Earth");
+        assert_eq!(r[0].value.as_deref(), Some("streamed"));
     }
 }

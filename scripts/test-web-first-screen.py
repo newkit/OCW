@@ -69,8 +69,9 @@ SIZES = [(320, 568), (390, 844), (600, 900), (640, 360), (844, 390), (1024, 640)
          (1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
 # At these the hint must show (there is room beside everything).
 USUAL = [(1024, 768), (1280, 720), (1280, 800), (1440, 900), (1920, 1080), (2560, 1440), (390, 844)]
-GRID = "worlds/grid/liechtenstein-nogl-20261220/root.json"
-LIVE = "https://ocw-files.newk.it/" + GRID
+# A map whose folder is named after its place, and the published earth.
+MAP = "worlds/pkg/liechtenstein/15/manifest.json"
+EARTH = "https://ocw-files.newk.it/worlds/earth/root.json%2347.141,9.521"
 PREVIEW_ROOTS = os.path.join(HERE, "..", "crates", "ocw-worldstore", "keys", "preview-roots.json")
 # (Playwright's WebKit on the Mac reports no coarse pointer: touch=on, as
 # scripts/test-web-webkit.py.)
@@ -442,10 +443,10 @@ class Run:
     def title(self, browser, engine):
         join = json.dumps({
             "webtransport": "https://127.0.0.1:9", "cert_hashes": ["ab" * 32], "world": "grid/32n/black-forest-north-karlsruhe",
-            "world_grid_version": "bf-north-20261220-p13", "world_start": [4578, 8789]})
+            "earth_version": "2026.12.21.3", "start": {"lat": 48.7606, "lon": 8.2398}})
         # (Room ids are the server's: this one says nothing about the place.)
         for case, query, want in (
-                ("address", f"world={self.root}{GRID}%2332N&route=vaduz-malbun&{RIDE}", "Loading Liechtenstein"),
+                ("address", f"world={self.root}{MAP}&route=vaduz-malbun&{RIDE}", "Loading Liechtenstein"),
                 ("room", f"together=1&{RIDE}", "Loading Black Forest (north)")):
             ctx, pg = self.page(browser, "laptop", NO_BLUETOOTH, {"server": "https://rides.example/join.json"})
             pg.route("**/join.json*", lambda r: r.fulfill(
@@ -481,7 +482,7 @@ class Run:
         for screen in self.a.screens.split(","):
             ctx, pg = self.page(browser, screen, NO_BLUETOOTH if engine == "webkit" else "")
             name = f"{self.a.pictures}-{engine}-{screen}"
-            pg.goto(f"{self.root}?world={LIVE}%2332N&route=vaduz-malbun&trust-root={root}&{RIDE.replace('quality=low&', '')}"
+            pg.goto(f"{self.root}?world={EARTH}&free=1&trust-root={root}&{RIDE.replace('quality=low&', '')}"
                     f"{TOUCH if SCREENS[screen][1] else ''}")
             pg.wait_for_function("() => /manifest/.test(document.getElementById('ocw-status').textContent)", timeout=90000,
                                  polling=50)

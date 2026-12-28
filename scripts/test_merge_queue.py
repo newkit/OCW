@@ -364,6 +364,14 @@ class Batches(Scratch):
         self.assertGreater(snap["backoff_until"], snap["batch"]["ended_ts"])
         self.assertFalse((self.ctx.worktrees / "batch-1").exists())
 
+    def test_a_step_no_machine_can_run_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "check.log"
+            log.write_text("x\n%s web-junction\n" % mq.merge_check.NOT_RUN)
+            self.assertEqual(mq.machine_reason(log), "no available machine can run web-junction")
+            log.write_text("%s leela\n" % mq.merge_check.MACHINE_PROBLEM)
+            self.assertIn("disk full", mq.machine_reason(log))
+
     def test_failing_twice_needs_bisect_and_lands_nothing(self):
         self.branch("a", files={"a.txt": "a"})
         self.branch("b", files={"b.txt": "b"})

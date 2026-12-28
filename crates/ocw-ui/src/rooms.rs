@@ -642,6 +642,7 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_render::menu::MenuView;
     use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+    use ocw_worldstore::stream::grid::start_suffix;
     use std::collections::HashMap;
 
     const URL: &str = "https://ride.invalid/join.json";
@@ -694,7 +695,7 @@ mod tests {
     fn info(room: Option<&str>, riders: usize, full: bool) -> String {
         let (lat, lon) = frame().unproject([1380.0, 1500.0]);
         let mut one = serde_json::json!({
-            "world": "grid/32n", "world_grid_version": "v1",
+            "earth_version": "2026.12.21.3",
             "start": {"lat": lat, "lon": lon},
             "riders": riders, "full": full, "any_start": true,
         });
@@ -723,21 +724,8 @@ mod tests {
     }
 
     fn site() -> Vec<(String, Vec<u8>)> {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Made-up Forest", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        vec![
-            (
-                "https://files.invalid/worlds/grid/latest".into(),
-                b"v1".to_vec(),
-            ),
-            (
-                "https://files.invalid/worlds/grid/v1/root.json".into(),
-                root.as_bytes().to_vec(),
-            ),
-        ]
+        use ocw_worldstore::made_up_site::{Region, Site};
+        Site::earth(&[Region::new("Made-up Forest", &["32N/448/5408/16"])]).files
     }
 
     /// The menu with Where to ride over a server from memory.
@@ -878,7 +866,8 @@ mod tests {
         let at = j.at.expect("the picked place");
         assert!((at.0 - lat).abs() < 1e-5 && (at.1 - lon).abs() < 1e-5);
         let alone = j.alone.as_ref().expect("the ride alone there");
-        assert!(alone.0.ends_with("#32N"), "{alone:?}");
+        assert!(alone.0.contains("/worlds/earth/"), "{alone:?}");
+        assert!(alone.0.ends_with(&start_suffix(lat, lon)), "{alone:?}");
         assert!(did.opened.is_empty(), "no ride alone");
     }
 

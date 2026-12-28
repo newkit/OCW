@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.35.0 | 2026-12-28 | **The jobs of a second build account on a machine are seen and counted** (spec 11.2 *Two build accounts on one machine*): the task files of every account are read (`/tmp/ocw-tasks` and `/tmp/ocw-tasks-UID`), by the janitor and `remote-gc.sh` too; jobs and branches of the other account carry "(second account)"; a merge slot held by a run without a task file is busy. The unit is unchanged. |
 | 1.34.1 | 2026-12-27 | *GitHub CI*: a run whose jobs never got a runner at GitHub is amber ("no runner") without an alert, not red; green with a pass of `scripts/ci-mac-local.sh` on our own Mac, red with a failure there | no |
 | 1.34.0 | 2026-12-26 | **The build log's `servers.jsonl` is small: 11 MB a day instead of 1.1 GB** (*The build log's status lines* below): a line holds the fields its readers use and what changed since the line before; the first line of a day and of a start is whole. Nothing is lost: `server_log.py cat FILE` prints every line with its whole status, old logs too. `server_log.py shrink FILE…` says how much smaller old files would get; it replaces them only with `--replace`. The unit is unchanged. |
 | 1.33.0 | 2026-12-25 | **GitHub's CI result of main is on the dashboard** (spec 11.2 *GitHub's CI is watched*): the *GitHub CI* panel, fed by `scripts/ci-status.sh` every 15 minutes (longer waits while GitHub cannot be asked): per workflow passed / failed, failing since when, the failing job with its first error line and a link to the run; a red alert while one fails, an amber one without an answer for 3 hours; one line in the day's `incidents.jsonl` (`github-ci-failed` / `github-ci-passed`) per change; `github_ci` in `/api/status`. The unit is unchanged. |
@@ -676,7 +677,11 @@ slot number), the time of the last state change (`since`) and the machine's
 slot count (`slots`). The run deletes it on exit (EXIT trap / `finally`). A
 marker whose PID is gone, or belongs to a process started after the marker (PID
 reused), is stale: the dashboard ignores it (and only counts it), the next
-`remote.sh run` on that machine deletes it.
+`remote.sh run` of the same account on that machine deletes it.
+
+On Linux a second build account that may not write to `/tmp/ocw-tasks` has its
+own folder `/tmp/ocw-tasks-UID`; all are read (`task_files.py`, which takes the
+shell functions from `scripts/remote-tasks.sh`, the source `remote.sh` uses).
 
 ## Build slots
 
@@ -689,7 +694,8 @@ start, then PID) still waits, a waiting run leaves the free slot to it
 session ended (remote.sh interrupted) gives up on Linux and macOS.
 
 - Linux: `flock -n` on `/tmp/ocw-build-slot-N.lock`, held on fd 9 by the run's
-  shell; the kernel drops it when the shell dies.
+  shell; the kernel drops it when the shell dies. The file is opened for
+  reading, so every build account of the machine can lock it.
 - macOS (no flock): `mkdir /tmp/ocw-build-slot-N.d` (atomic) with the owner's
   PID in `pid`; the EXIT trap removes it (also after INT/TERM/HUP). A
   directory whose PID is gone, or that has no PID after a minute, is taken

@@ -297,9 +297,6 @@ joins volcano "${earth}28.304460%2C-16.566470" "&room=volcano"
 joins island "https%3A%2F%2Ffiles.example.org%2Fworlds%2Fgrid%2Fisland-1%2Froot.json%2328N" "&room=island"
 echo "$dry" | grep -q "streamed from https://files.example.org/worlds/grid/island-1/root.json#28N" || { echo "FAIL: dry-run stream: $dry"; fail=1; }
 echo "$dry" | grep -qx "  --virtual" && ! echo "$dry" | grep -qE "^  --(world|route|no-neighbours|start-at)" || { echo "FAIL: streamed args: $dry"; fail=1; }
-joins here "http%3A%2F%2F127.0.0.1%3A$port%2Fworlds%2Fgrid%2Fisland-1%2Froot.json%2328N" "&room=here"
-# An address that is not one is not used: the version's place on the server's site.
-joins quote "http%3A%2F%2F127.0.0.1%3A$port%2Fworlds%2Fgrid%2Fv1%2Froot.json%2328N" "&room=quote"
 # A room on a package world still needs the package (here by its manifest).
 refused() { # $1 room, $2 why
   dry=$(room_dry "$1")
@@ -313,7 +310,10 @@ rm -f "$OCW_KIOSK_DIR/kioskworld.ocwpkg.manifest.json"
 refused nowhere "the server has no room nowhere (its rooms: main, island, here, volcano, packed, soon, full, dots, quote)"
 refused soon "the room soon is not open yet"
 refused full "the room full is full"
-refused dots "does not say which version"
+# No address, or one that is none: said, none is guessed.
+refused here "does not say where it is"
+refused dots "does not say where it is"
+refused quote "does not say where it is"
 refused "x'; touch pwned; '" "OCW_KIOSK_ROOM is not a room id"
 # Run: the room from kiosk-local.env.
 cp "$OCW_KIOSK_DIR/kiosk-local.env" "$t/local.env"
@@ -336,7 +336,7 @@ kiosk=$!
 wait_for '[ "$(runs)" -ge 1 ]' "app started without the room"
 tail -1 "$t/runs" | grep -q -- "--server 127.0.0.1" || { echo "FAIL: no local fallback without the room: $(tail -1 "$t/runs")"; fail=1; }
 grep -q "the server has no room later .*falling back to the local mode" "$XDG_STATE_HOME/ocw/kiosk.log" || { echo "FAIL: missing room log"; fail=1; }
-sed 's/"id": "here"/"id": "later"/' "$t/www/join.json" > "$t/www/.j" && mv -f "$t/www/.j" "$t/www/join.json"
+sed 's/"id": "volcano"/"id": "later"/' "$t/www/join.json" > "$t/www/.j" && mv -f "$t/www/.j" "$t/www/join.json"
 wait_for 'tail -1 "$t/runs" | grep -q -- "&room=later"' "switch once the room is there"
 kill -TERM "$kiosk"; wait "$kiosk" 2>/dev/null || true
 pkill -f "sleep 60[01]" 2>/dev/null || true

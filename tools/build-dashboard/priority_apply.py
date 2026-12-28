@@ -3,7 +3,7 @@
 1.18.0, spec 11.2 *Build priority*): "Apply to running jobs".
 
 Only the processes `scripts/remote.sh run` started: the PIDs of its task
-files (`/tmp/ocw-tasks/PID-START.json`, Windows `%TEMP%\\ocw-tasks`) and
+files (`/tmp/ocw-tasks*/PID-START.json`, Windows `%TEMP%\\ocw-tasks`) and
 their descendants, owned by the build user – never another user's or the
 desktop's processes. The snippets run on the machine over the dashboard's SSH
 (`dashboard.run_ssh`; POSIX ones under /bin/sh):
@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import re
 
+from task_files import TASKS_SH
+
 LEVELS = ("normal", "low", "background")
 # `@@result total=N changed=C unchanged=U failed=F` ends every snippet's
 # output; `@@error TEXT` lines come before it.
@@ -43,9 +45,9 @@ def nice_for(level: str, nice) -> int:
 
 POSIX_SNIPPET = r'''
 me=$(id -u); os=@OS@; level=@LEVEL@; want=@NICE@
-dir=${OCW_TASKS_DIR:-/tmp/ocw-tasks}
+@TASKS@
 roots=
-for f in $(find "$dir" -name '*.json' 2>/dev/null); do
+for f in $(ocw_tasks_ls); do
   b=${f##*/}; p=${b%%-*}
   case $p in ''|*[!0-9]*) continue ;; esac
   [ "$(ps -o uid= -p "$p" 2>/dev/null | tr -d ' ')" = "$me" ] || continue
@@ -112,7 +114,7 @@ def snippet(os_name: str, level: str, nice) -> str:
         return WINDOWS_SNIPPET.replace("@CLASS@", WINDOWS_CLASS[level])
     plat = "macos" if str(os_name).lower() == "macos" else "linux"
     return (POSIX_SNIPPET.replace("@OS@", plat).replace("@LEVEL@", level)
-            .replace("@NICE@", str(nice_for(level, nice))))
+            .replace("@NICE@", str(nice_for(level, nice))).replace("@TASKS@", TASKS_SH))
 
 
 def parse_output(out: str) -> dict:

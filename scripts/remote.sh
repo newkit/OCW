@@ -118,6 +118,14 @@
 # running in slot N) and since when, and the machine's slot count. The run removes it when it ends; markers whose PID is gone
 # (killed runs) are ignored by the dashboard and swept by the next run.
 #
+# Two build accounts on one Linux machine (spec 11.2, scripts/remote-tasks.sh)
+# share its slots: a lock file is opened for reading only, which is all flock
+# needs, whoever made it; task files go to /tmp/ocw-tasks where this account
+# may write there, else to /tmp/ocw-tasks-UID, and every reader reads all of
+# them. Nothing of another account is changed, deleted or followed through a
+# symlink. An older remote.sh cannot open a lock file of another account
+# (it opens for writing), so no run here leaves a slot to a waiting one.
+#
 # Another checkout (the private hosting repository, newkit/ocw-server, its
 # CLAUDE.md): OCW_REMOTE_TREE=DIR syncs and builds DIR instead of this tree,
 # with this checkout's machine config, slots and priorities – on the
@@ -153,6 +161,10 @@ conf=$config_dir/machines.toml
 # Absolute, because the sync runs from inside the snapshot directory.
 config_dir=$(cd "$config_dir" && pwd)
 conf=$config_dir/machines.toml
+
+# Where the task files are (functions for the machine, see that file).
+tasks_sh="ocw_tmp=/tmp; $(grep -v '^#' "$ocw_root/scripts/remote-tasks.sh")"
+tasks_sh=${tasks_sh//$'\n'/ }
 
 # Minimal TOML lookup: key of the [[machine]] block with name = MACHINE,
 # falling back to [defaults]. `field KEY [FILE]` (default machines.toml).
@@ -458,7 +470,7 @@ psq() { local q="'"; printf "'%s'" "${1//$q/$q$q}"; }
 # proves faster than sccache alone.
 read -r -d '' seed_sh <<'EOF' || true
 ocw_seed() { m=$1; r=$2; [ "$m" = "$r" ] && return 0; [ -e "$r/target" ] && return 0; [ -d "$m/target" ] || return 0;
-for g in $(find /tmp/ocw-tasks/ -name '*.json' 2>/dev/null); do grep -q '"state":"running"' $g && grep -q "\"checkout\":\"${m##*/}\"" $g && { echo "remote.sh: main checkout busy, no target/ seed" >&2; return 0; }; done;
+for g in $(ocw_tasks_ls); do ocw_own $g && grep -q '"state":"running"' $g && grep -q "\"checkout\":\"${m##*/}\"" $g && { echo "remote.sh: main checkout busy, no target/ seed" >&2; return 0; }; done;
 [ -d $m/target/debug/.fingerprint ] || return 0; probe=$(find $m/target $m/target/debug -maxdepth 1 -type f 2>/dev/null | head -n 1); [ -n "$probe" ] || return 0;
 ocw_cpc() { if [ "$(uname -s)" = Darwin ]; then cp -c -Rp "$@"; else cp -a --reflink=always "$@"; fi; };
 mkdir -p $r/target.seed; ocw_cpc $probe $r/target.seed/ 2>/dev/null || { rm -rf $r/target.seed; echo "remote.sh: no copy-on-write clones here, no target/ seed (sccache only)" >&2; return 0; };
@@ -648,7 +660,7 @@ sync_tree() {
   fi
   local out stale_cmd="sh -c '$(stale_script)' ocw-stale $repo"
   if [ "${OCW_SEED:-0}" = 1 ]; then
-    out=$("${SSH[@]}" "$target" "${seed_sh//$'\n'/ } mkdir -p $repo && ocw_seed $main_repo $repo && $stale_cmd" <"$snap_dir/present") || return 1
+    out=$("${SSH[@]}" "$target" "$tasks_sh ${seed_sh//$'\n'/ } mkdir -p $repo && ocw_seed $main_repo $repo && $stale_cmd" <"$snap_dir/present") || return 1
   else
     out=$("${SSH[@]}" "$target" "mkdir -p $repo && $stale_cmd" <"$snap_dir/present") || return 1
   fi
@@ -890,7 +902,7 @@ profile_check() { # REMOTE_PID (of the run, its own marker is skipped)
   if [ "$os" = windows ]; then
     out=$("${SSH[@]}" "$target" "$(ps_encoded "\$ErrorActionPreference = 'SilentlyContinue'; Set-Location -LiteralPath $(psq "$repo"); \$h = '$h'; \$f = '.ocw-profile-hash'; \$old = if (Test-Path -LiteralPath \$f) { ([IO.File]::ReadAllText(\$f)).Trim() } else { '' }; if (\$old -eq \$h) { exit 0 }; if (\$old -and (Test-Path -LiteralPath 'target\\debug')) { \$busy = @(Get-ChildItem -LiteralPath (Join-Path \$env:TEMP 'ocw-tasks') -Filter '*.json' | Where-Object { \$_.BaseName -notlike '$1-*' -and (Get-Process -Id (\$_.BaseName -split '-')[0]) -and ((Get-Content -Raw -LiteralPath \$_.FullName) -match ('\"checkout\":\"' + $(psq "$checkout_dir") + '\"')) -and ((Get-Content -Raw -LiteralPath \$_.FullName) -match '\"state\":\"running\"') }); if (\$busy.Count) { '@@profile busy'; exit 0 }; \$kb = [int64](((Get-ChildItem -LiteralPath 'target\\debug' -Recurse -File -Force | Measure-Object Length -Sum).Sum) / 1KB); Rename-Item -LiteralPath 'target\\debug' -NewName ('debug.ocw-profile.' + \$PID); Remove-Item -Recurse -Force -LiteralPath ('target\\debug.ocw-profile.' + \$PID); '@@profile removed ' + \$kb }; [IO.File]::WriteAllText(\$f, \$h)")" </dev/null 2>/dev/null | tr -d '\r') || return 0
   else
-    out=$("${SSH[@]}" "$target" "cd $repo 2>/dev/null || exit 0; h=$h; old=\$(cat .ocw-profile-hash 2>/dev/null); [ \"\$old\" = \"\$h\" ] && exit 0; if [ -n \"\$old\" ] && [ -d target/debug ]; then for g in \$(find /tmp/ocw-tasks -name '*.json' 2>/dev/null); do q=\${g##*/}; q=\${q%%-*}; [ \"\$q\" = '$1' ] && continue; grep -q '\"checkout\":\"$checkout_dir\"' \$g && grep -q '\"state\":\"running\"' \$g && ps -p \$q >/dev/null 2>&1 && { echo '@@profile busy'; exit 0; }; done; kb=\$(du -sk target/debug | cut -f1); mv target/debug target/debug.ocw-profile.\$\$ && rm -rf target/debug.ocw-profile.\$\$ && echo \"@@profile removed \$kb\"; fi; echo \$h >.ocw-profile-hash" </dev/null 2>/dev/null) || return 0
+    out=$("${SSH[@]}" "$target" "$tasks_sh cd $repo 2>/dev/null || exit 0; h=$h; old=\$(cat .ocw-profile-hash 2>/dev/null); [ \"\$old\" = \"\$h\" ] && exit 0; if [ -n \"\$old\" ] && [ -d target/debug ]; then for g in \$(ocw_tasks_ls); do ocw_own \$g || continue; q=\${g##*/}; q=\${q%%-*}; [ \"\$q\" = '$1' ] && continue; grep -q '\"checkout\":\"$checkout_dir\"' \$g && grep -q '\"state\":\"running\"' \$g && ps -p \$q >/dev/null 2>&1 && { echo '@@profile busy'; exit 0; }; done; kb=\$(du -sk target/debug | cut -f1); mv target/debug target/debug.ocw-profile.\$\$ && rm -rf target/debug.ocw-profile.\$\$ && echo \"@@profile removed \$kb\"; fi; echo \$h >.ocw-profile-hash" </dev/null 2>/dev/null) || return 0
   fi
   case "$out" in
     *"@@profile removed"*)
@@ -966,7 +978,7 @@ sync_watch() {
 # waiting run leaves the free slot to it (Linux/macOS; before v2.59 the
 # first poll won, and a run could wait 20 min while later ones went
 # ahead). Linux: flock on
-# /tmp/ocw-build-slot-N.lock; macOS (no flock): atomic mkdir of
+# /tmp/ocw-build-slot-N.lock (shared by every account); macOS (no flock): atomic mkdir of
 # /tmp/ocw-build-slot-N.d holding the owner's PID (taken over when that PID
 # is gone); Windows: %TEMP%\ocw-tasks\slot-N.lock opened exclusively.
 case "$os" in windows | macos) default_slots=1 ;; *) default_slots=2 ;; esac
@@ -1050,9 +1062,10 @@ shq() { local q="'" r="'\\''"; printf "'%s'" "${1//"$q"/"$r"}"; }
 # (and frees a macOS slot dir, $ocw_ld), markers of dead PIDs are swept.
 # POSIX sh only: the remote shell is bash on Linux, zsh on macOS.
 read -r -d '' marker_sh <<'EOF' || true
-ocw_d=/tmp/ocw-tasks; mkdir -p $ocw_d 2>/dev/null; ocw_t0=$(date +%s); ocw_f=$ocw_d/$$-$ocw_t0.json;
-for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do p=${g##*/}; ps -p ${p%%-*} >/dev/null 2>&1 || rm -f $g; done;
-ocw_hold=; ocw_why=; ocw_mark() { printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,"hold":"%s","why":"%s",%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_hold" "$ocw_why" "$ocw_meta" >$ocw_f.tmp 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
+ocw_d=$(ocw_tasks_dir); [ -n "$ocw_d" ] || { ocw_d=/dev/null/none; echo 'remote.sh: no folder for the task file can be used in /tmp on this machine: the dashboard does not see this run' >&2; };
+ocw_t0=$(date +%s); ocw_f=$ocw_d/$$-$ocw_t0.json;
+for g in $(ocw_tasks_ls); do ocw_own $g || continue; p=${g##*/}; ps -p ${p%%-*} >/dev/null 2>&1 || rm -f $g; done;
+ocw_hold=; ocw_why=; ocw_mark() { rm -f $ocw_f.tmp 2>/dev/null; ( umask 022; set -o noclobber; printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,"hold":"%s","why":"%s",%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_hold" "$ocw_why" "$ocw_meta" >$ocw_f.tmp ) 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
 ocw_ld=; trap 'rm -f $ocw_f $ocw_f.tmp; [ -n "$ocw_ld" ] && [ "$(cat $ocw_ld/pid 2>/dev/null)" = "$$" ] && rm -rf $ocw_ld; :' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM;
 EOF
 
@@ -1078,11 +1091,19 @@ exit $ocwRc
 EOF
 
 # Linux: flock(1) on a lock file per slot, held on fd 9 by the run's shell
-# (the kernel drops it when the shell dies). The job runs in `{ CMD } 9>&-`,
+# (the kernel drops it when the shell dies). Opened for reading: the file may
+# be another account's, and even one everybody may write to cannot be opened
+# with `>` in /tmp then (fs.protected_regular). A new one is made without
+# following anything (noclobber) and for every account. A lock that is a
+# symlink, no plain file or not readable is said once and left out (ocw_take
+# returns 2). The job runs in `{ CMD } 9>&-`,
 # so it and the daemons it starts never inherit the lock: the slot is free
 # when the job's shell ends, even if a daemon (adb server, Xvfb, ...) lives on.
 read -r -d '' slot_take_flock <<'EOF' || true
-ocw_take() { exec 9>/tmp/ocw-build-slot-$1.lock && flock -n 9; };
+ocw_bad=; ocw_take() { ocw_l=$ocw_tmp/ocw-build-slot-$1.lock;
+[ -e $ocw_l ] || [ -L $ocw_l ] || ( umask 000; set -o noclobber; : >$ocw_l ) 2>/dev/null;
+if [ -L $ocw_l ] || [ ! -f $ocw_l ] || [ ! -r $ocw_l ]; then case " $ocw_bad " in *" $1 "*) ;; *) ocw_bad="$ocw_bad $1"; echo "remote.sh: the lock file of build slot $1 on this machine cannot be used (a symlink, no plain file or not readable): slot left out" >&2 ;; esac; return 2; fi;
+exec 9<$ocw_l && flock -n 9 && [ $ocw_l -ef /proc/self/fd/9 ] && [ ! -L $ocw_l ]; };
 ocw_free() { exec 9>&-; };
 EOF
 
@@ -1091,18 +1112,22 @@ EOF
 # the same queue: the merge slot's queue ("q":"merge", ocw_q=merge) and the
 # normal slots' queue are separate, and a long run held back by a merge
 # check ("hold":"merge") is in neither; a light run (ocw_light=1) does not
-# wait behind one held for memory. `ocw_mbusy` is true while a live
+# wait behind one held for memory. Another account's run counts only if it
+# could take the slot that is free here: its remote.sh shares lock files
+# ("share":1) and it tries at least as many slots. `ocw_mbusy` is true while a live
 # run of kind merge (running or waiting) has a marker on the machine.
 read -r -d '' slot_fifo <<'EOF' || true
-ocw_older() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
+ocw_older() { for g in $(ocw_tasks_ls); do [ "${g##*/}" = "${ocw_f##*/}" ] && continue;
 grep -q '"state":"waiting"' $g 2>/dev/null || continue;
 grep -q '"hold":"merge"' $g 2>/dev/null && continue;
 [ "${ocw_light:-0}" = 1 ] && grep -q '"hold":"memory"' $g 2>/dev/null && continue;
 if grep -q '"q":"merge"' $g 2>/dev/null; then [ "${ocw_q:-}" = merge ] || continue; else [ "${ocw_q:-}" = merge ] && continue; fi;
+if ! ocw_own $g; then grep -q '"share":1[,}]' $g 2>/dev/null || continue;
+if [ "${ocw_q:-}" != merge ]; then ocw_gn=$(sed -n 's/.*"slots":\([0-9]*\).*/\1/p' $g); [ "${ocw_gn:-0}" -ge "${ocw_ns:-0}" ] || continue; fi; fi;
 ocw_gs=$(sed -n 's/.*"start":\([0-9]*\).*/\1/p' $g); ocw_gp=${g##*/}; ocw_gp=${ocw_gp%%-*}; [ -n "$ocw_gs" ] || continue;
 if [ $ocw_gs -lt $ocw_t0 ] || { [ $ocw_gs -eq $ocw_t0 ] && [ $ocw_gp -lt $$ ]; }; then ps -p $ocw_gp >/dev/null 2>&1 && return 0; fi;
 done; return 1; };
-ocw_mbusy() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
+ocw_mbusy() { for g in $(ocw_tasks_ls); do [ "${g##*/}" = "${ocw_f##*/}" ] && continue;
 grep -q '"kind":"merge"' $g 2>/dev/null || continue; ocw_gp=${g##*/}; ps -p ${ocw_gp%%-*} >/dev/null 2>&1 && return 0;
 done; return 1; };
 EOF
@@ -1113,7 +1138,7 @@ EOF
 # No /proc/meminfo (macOS): always room.
 read -r -d '' mem_sh <<'EOF' || true
 ocw_mem() { ocw_why=; [ "${ocw_light:-0}" = 1 ] && return 0; [ -r ${ocw_proc:=/proc}/meminfo ] || return 0;
-ocw_new=0; ocw_now=$(date +%s); for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
+ocw_new=0; ocw_now=$(date +%s); for g in $(ocw_tasks_ls); do [ "${g##*/}" = "${ocw_f##*/}" ] && continue;
 grep -q '"state":"running"' $g 2>/dev/null || continue; grep -q '"light":1' $g 2>/dev/null && continue;
 ocw_gs=$(sed -n 's/.*"since":\([0-9]*\).*/\1/p' $g); [ -n "$ocw_gs" ] && [ $((ocw_now - ocw_gs)) -lt 60 ] || continue;
 ocw_gp=${g##*/}; ps -p ${ocw_gp%%-*} >/dev/null 2>&1 && ocw_new=$((ocw_new + 1)); done;
@@ -1135,8 +1160,9 @@ EOF
 # memory; it holds no slot meanwhile. The merge slot is recorded as slot null
 # in the marker (kind merge says which). `any` as slot: no limit (slots = 0).
 read -r -d '' slot_wait <<'EOF' || true
-ocw_try() { ocw_short=; for s in @SLOTS@; do { [ $s = any ] || ocw_take $s; } || continue;
-if ocw_mem; then ocw_n=$s; return 0; fi; ocw_short=1; break; done; ocw_free; return 1; };
+ocw_try() { ocw_short=; ocw_some=; for s in @SLOTS@; do if [ $s != any ]; then ocw_take $s; ocw_trc=$?; [ $ocw_trc = 2 ] || ocw_some=1; [ $ocw_trc = 0 ] || continue; fi;
+if ocw_mem; then ocw_n=$s; return 0; fi; ocw_some=1; ocw_short=1; break; done; ocw_free;
+[ -n "$ocw_some" ] || { echo 'remote.sh: gave up: no lock file of a build slot can be used on this machine. Nothing was run.' >&2; exit 75; }; return 1; };
 ocw_hold_set() { ocw_h=$1; ocw_hold=$1; [ "$1" = memory ] || ocw_why=; ocw_mark waiting; };
 ocw_slot() { ocw_w=; ocw_h=; ocw_pp=$PPID; ocw_n=; while :; do
 if [ -n "${ocw_long:-}" ] && ocw_mbusy; then
@@ -1197,18 +1223,20 @@ EOF
 # as before (a background job would ignore INT). OOMPolicy=kill: passing the
 # ceiling ends the whole job, not its biggest process only. sccache's server
 # is started outside the scope, so it neither counts nor dies with a job.
+# --expand-environment=no: a new systemd (262 on leela) else replaces every
+# ${VAR} in the command before bash sees it (${PIPESTATUS[0]} became empty).
 read -r -d '' job_sh <<'EOF' || true
 ocw_job() { ocw_u=; ocw_pp=${ocw_pp:-$PPID}; ocw_mc=$ocw_mmax;
 if [ "$ocw_os" = linux ]; then
 [ -n "${RUSTC_WRAPPER:-}" ] && "$RUSTC_WRAPPER" --start-server </dev/null >/dev/null 2>&1 9>&-;
 [ "$ocw_mc" = -1 ] && ocw_mc=$(awk '$1 == "MemTotal:" { printf "%d", $2 * 0.8 / 1024 }' /proc/meminfo);
 [ "$ocw_mc" != off ] && [ $ocw_msw -gt $ocw_mc ] && ocw_msw=$ocw_mc;
-if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -p OOMPolicy=kill -p MemoryMax=100M -- true </dev/null >/dev/null 2>&1 9>&-; then ocw_u=ocw-job-$$-$ocw_t0.scope;
+if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet --expand-environment=no -p OOMPolicy=kill -p MemoryMax=100M -- true </dev/null >/dev/null 2>&1 9>&-; then ocw_u=ocw-job-$$-$ocw_t0.scope;
 elif [ "$ocw_mc" != off ]; then echo 'remote.sh: no user systemd on this machine: the job runs without a memory ceiling' >&2; fi; fi;
 sh -c "$ocw_watch" ocw-watch $$ $ocw_pp "$ocw_u" </dev/null >/dev/null 2>&1 9>&- & ocw_wd=$!;
 if [ -n "$ocw_u" ]; then
-if [ "$ocw_mc" = off ]; then systemd-run --user --scope --quiet --unit=$ocw_u -- bash -c "$ocw_cmd" 9>&-;
-else systemd-run --user --scope --quiet --unit=$ocw_u -p OOMPolicy=kill -p MemoryMax=${ocw_mc}M -p MemorySwapMax=${ocw_msw}M -- bash -c "$ocw_cmd" 9>&-; fi;
+if [ "$ocw_mc" = off ]; then systemd-run --user --scope --quiet --expand-environment=no --unit=$ocw_u -- bash -c "$ocw_cmd" 9>&-;
+else systemd-run --user --scope --quiet --expand-environment=no --unit=$ocw_u -p OOMPolicy=kill -p MemoryMax=${ocw_mc}M -p MemorySwapMax=${ocw_msw}M -- bash -c "$ocw_cmd" 9>&-; fi;
 elif [ "$ocw_os" = linux ]; then bash -c "$ocw_cmd" 9>&-;
 else ( eval "$ocw_cmd" ) 9>&-; fi; ocw_jrc=$?;
 if [ "$(ps -o ppid= -p $$ | tr -d ' ')" != "$ocw_pp" ]; then exec >/dev/null 2>&1; wait $ocw_wd; exit 129; fi;
@@ -1394,10 +1422,10 @@ case "$action" in
     # N, `ocw_slot` waits for one (slot_wait).
     if [ "$os" = macos ]; then take=${slot_take_macos//$'\n'/ }; else take=${slot_take_flock//$'\n'/ }; fi
     waits=${slot_wait//@SLOTS@/${slot_list:-any}}
-    slot_guard="$take ${slot_fifo//$'\n'/ } ${mem_sh//$'\n'/ } ${waits//$'\n'/ } ocw_q=$slot_q; ocw_light=$mem_light; ocw_mmin=$mem_min; ocw_msp=$mem_swap; ocw_mpm=$mem_psi; ocw_mwait=$mem_wait; ${long_sh}ocw_slot; case \"\$ocw_n\" in merge | any) ocw_n=null ;; esac; "
+    slot_guard="$take ${slot_fifo//$'\n'/ } ${mem_sh//$'\n'/ } ${waits//$'\n'/ } ocw_q=$slot_q; ocw_ns=$slots; ocw_light=$mem_light; ocw_mmin=$mem_min; ocw_msp=$mem_swap; ocw_mpm=$mem_psi; ocw_mwait=$mem_wait; ${long_sh}ocw_slot; case \"\$ocw_n\" in merge | any) ocw_n=null ;; esac; "
     label_json=""; [ -n "$(task_label)" ] && label_json="\"label\":$(json_str "$(task_label)"),"
-    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),${label_json}\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"light\":$mem_light,\"os\":\"$os\""
-    marker="ocw_meta=$(shq "$meta"); ${marker_sh//$'\n'/ } "
+    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),${label_json}\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"light\":$mem_light,\"share\":1,\"os\":\"$os\""
+    marker="ocw_meta=$(shq "$meta"); $tasks_sh ${marker_sh//$'\n'/ } "
     # After the slot: the handshake (@@ocw-sync, see with_sync), then the
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "

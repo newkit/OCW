@@ -750,11 +750,11 @@ class PosixRunTest(unittest.TestCase):
         put(self.tmp / "home" / "ocw-release-0.2.3" / "worlds" / "w.pkg", 100)
         put(self.tmp / "home" / "ocw-release-0.2.7-worlds" / "w.pkg", 100)
         self.env = dict(os.environ, HOME=str(self.tmp / "home"), TMPDIR=str(self.tmp / "tmp"),
-                        OCW_TASKS_DIR=str(self.tmp / "tasks"), OCW_GC_TMP=str(self.tmp / "tmp"))
+                        OCW_TASKS_TMP=str(self.tmp / "tasks"), OCW_GC_TMP=str(self.tmp / "tmp"))
 
     def marker(self, pid, checkout):
-        put(self.tmp / "tasks" / ("%d-1.json" % pid), 0)
-        (self.tmp / "tasks" / ("%d-1.json" % pid)).write_text(
+        put(self.tmp / "tasks" / "ocw-tasks" / ("%d-1.json" % pid), 0)
+        (self.tmp / "tasks" / "ocw-tasks" / ("%d-1.json" % pid)).write_text(
             '{"v":1,"pid":%d,"state":"running","slot":1,"checkout":"%s","branch":"x"}\n' % (pid, checkout))
 
     def test_a_live_task_marker_protects_its_checkout(self):
@@ -1119,8 +1119,8 @@ class PosixRunTest(unittest.TestCase):
         d = self.loose_checkout()
         bindir = self.tmp / "bin"
         bindir.mkdir()
-        marker = self.tmp / "tasks" / ("%d-1.json" % os.getpid())
-        marker.parent.mkdir()
+        marker = self.tmp / "tasks" / "ocw-tasks" / ("%d-1.json" % os.getpid())
+        marker.parent.mkdir(parents=True)
         (bindir / "du").write_text("#!/bin/sh\necho '{\"checkout\":\"swipe-before-HEAD\"}' >'%s'\nexec %s \"$@\"\n" % (
             marker, shutil.which("du")))
         (bindir / "du").chmod(0o755)
