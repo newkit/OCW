@@ -86,6 +86,7 @@ pub mod quality;
 pub mod ragdoll;
 pub mod region_look;
 pub mod render_counts;
+pub mod ride_line;
 pub mod riders;
 pub mod road_corners;
 pub mod road_ends;

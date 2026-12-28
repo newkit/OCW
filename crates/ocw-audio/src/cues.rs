@@ -75,6 +75,9 @@ pub enum Cue {
     /// A UFO darting away (spec 18E T9): a falling sci-fi sweep over a
     /// rushing whoosh.
     UfoWhoosh,
+    /// The room of a planned ride the rider subscribed to is open (spec
+    /// 3.2.8 stage 9): two soft bell notes, below speech.
+    RideOpens,
     /// A test tone on a bus (`audio.play test-music` …).
     Test(Bus),
     /// The start's announcer speaking a call (spec 6.2 *Start pen*; a
@@ -84,7 +87,7 @@ pub enum Cue {
 
 impl Cue {
     /// The names `audio.play` takes.
-    pub const NAMES: [(&'static str, Cue); 31] = [
+    pub const NAMES: [(&'static str, Cue); 32] = [
         ("move", Cue::UiMove),
         ("value", Cue::UiValue),
         ("confirm", Cue::UiConfirm),
@@ -111,6 +114,7 @@ impl Cue {
         ("whoosh", Cue::PassWhoosh),
         ("vehicle-behind", Cue::VehicleBehind),
         ("ufo-whoosh", Cue::UfoWhoosh),
+        ("ride-opens", Cue::RideOpens),
         ("test-music", Cue::Test(Bus::Music)),
         ("test-effects", Cue::Test(Bus::Effects)),
         ("test-voice", Cue::Test(Bus::Voice)),
@@ -159,6 +163,7 @@ impl Cue {
             Cue::PassWhoosh => 1.1,
             Cue::VehicleBehind => 0.36,
             Cue::UfoWhoosh => 1.5,
+            Cue::RideOpens => 1.3,
             Cue::Test(_) => 0.8,
             Cue::Announce(v, c) => crate::announcer::clip_duration_s(v, c),
         }
@@ -321,6 +326,11 @@ impl CueVoice {
                 band * 1.1 * (click(0.0) + click(0.16)) + tone(t, 0.0, 0.04, 1800.0, 0.06)
             }
             Cue::Proximity => bell(t, 0.0, 0.5, 1318.5, 0.12),
+            // G5, then C6 while it rings on: no clip, no sharp start.
+            Cue::RideOpens => {
+                let swell = (t / 0.03).min(1.0);
+                swell * (bell(t, 0.0, 0.9, 784.0, 0.09) + bell(t, 0.22, 1.08, 1046.5, 0.08))
+            }
             // Two reeds a little apart (a car horn's major third, ~420 and
             // ~510 Hz, rich in harmonics), on and off sharply.
             Cue::Horn => {
@@ -624,6 +634,61 @@ mod tests {
     use super::*;
 
     const SR: f32 = 48_000.0;
+
+    /// The tone of a room that opens is soft: well below the announcer's
+    /// speech and the countdown at any moment, it starts and ends without a
+    /// click, and the effects' volume and the mute hold for it.
+    #[test]
+    fn the_tone_of_a_ride_that_opens_is_softer_than_speech() {
+        use crate::mix::Mix;
+        let play = |cue: Cue| {
+            let mut v = CueVoice::new(cue, SR);
+            let mut out = Vec::new();
+            while !v.done(SR) {
+                out.push(v.sample(SR));
+            }
+            out
+        };
+        // The loudest 50 ms.
+        let loud = |s: &[f32]| {
+            s.chunks(2400)
+                .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+                .fold(0.0, f32::max)
+        };
+        let tone = play(Cue::RideOpens);
+        let speech = play(Cue::Announce(
+            ocw_sim::event::Announcer::default(),
+            ocw_sim::event::StartCall::Count(3),
+        ));
+        assert!(loud(&tone) > 0.02, "{}", loud(&tone));
+        assert!(
+            loud(&tone) < 0.6 * loud(&speech),
+            "{} {}",
+            loud(&tone),
+            loud(&speech)
+        );
+        assert!(loud(&tone) < 0.5 * loud(&play(Cue::CountdownBeep)));
+        let peak = tone.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(peak < 0.25, "{peak}");
+        assert!(tone[..48].iter().all(|x| x.abs() < 0.02), "no click");
+        assert!(tone[tone.len() - 480..].iter().all(|x| x.abs() < 0.02));
+        assert_eq!(Cue::RideOpens.bus(), Bus::Effects);
+        let gain = |m: Mix| m.gains().get(Bus::Effects);
+        assert_eq!(
+            gain(Mix {
+                mute: true,
+                ..Mix::default()
+            }),
+            0.0
+        );
+        assert_eq!(
+            gain(Mix {
+                effects: 0,
+                ..Mix::default()
+            }),
+            0.0
+        );
+    }
 
     #[test]
     fn contact_cues_bump_crash_remount_and_proximity() {

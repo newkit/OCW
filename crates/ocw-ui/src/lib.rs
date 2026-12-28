@@ -102,6 +102,8 @@ pub mod rooms;
 pub mod roundabout;
 // World → Regions (spec 4.7.4 R-2): the page, the downloads, `region …`.
 pub mod regions;
+// The line when the room of a subscribed ride opens (spec 3.2.8 stage 9).
+pub mod ride_line;
 pub mod rider_commands;
 pub mod riders_page;
 pub mod settings;

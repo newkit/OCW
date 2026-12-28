@@ -165,6 +165,7 @@ fn feed(
     workouts: Option<Res<crate::workout::Workouts>>,
     audio: Res<GameAudio>,
     at: Option<Res<ocw_ui::room::Whereabouts>>,
+    line: Option<Res<ocw_ui::ride_line::RideLine>>,
     mut feed: Local<AudioFeed>,
 ) {
     // The start room (spec 3.2.8): only the menu's clicks, nothing of a ride.
@@ -178,6 +179,7 @@ fn feed(
             .as_deref()
             .filter(|_| ride)
             .map(|w| w.0.lap_count()),
+        ride_opens: line.map_or(0, |l| l.tones),
         dt_s: time.delta_secs_f64(),
     });
     for m in msgs {

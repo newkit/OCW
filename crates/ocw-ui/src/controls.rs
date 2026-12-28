@@ -1293,6 +1293,7 @@ mod tests {
                 [&pad],
                 &mut hold,
                 dt,
+                false,
             ));
             pad.digital_mut().clear();
         }
@@ -1303,15 +1304,27 @@ mod tests {
             [&pad],
             &mut hold,
             dt,
+            false,
         ));
         assert_eq!(toggles, [ocw_voice::hotkeys::Toggle::Speaker]);
         pad.digital_mut().clear();
         pad.digital_mut().press(GamepadButton::Select);
-        let t = crate::bindings::voice_toggles(Some(&b), None, [&pad], &mut hold, dt);
+        let t = crate::bindings::voice_toggles(Some(&b), None, [&pad], &mut hold, dt, false);
         assert!(t.is_empty(), "decided on release");
         pad.digital_mut().release(GamepadButton::Select);
-        let t = crate::bindings::voice_toggles(Some(&b), None, [&pad], &mut hold, dt);
+        let t = crate::bindings::voice_toggles(Some(&b), None, [&pad], &mut hold, dt, false);
         assert_eq!(t, [ocw_voice::hotkeys::Toggle::Mic]);
+        // Select was held for the line of a planned ride: no microphone.
+        for (down, line) in [(true, false), (true, true), (false, false)] {
+            pad.digital_mut().clear();
+            if down {
+                pad.digital_mut().press(GamepadButton::Select);
+            } else {
+                pad.digital_mut().release(GamepadButton::Select);
+            }
+            let t = crate::bindings::voice_toggles(Some(&b), None, [&pad], &mut hold, dt, line);
+            assert!(t.is_empty(), "{t:?}");
+        }
     }
     #[test]
     fn a_gamepad_entity_reads_its_buttons() {

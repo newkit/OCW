@@ -135,6 +135,7 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::EndRide if desktop => Walk,
         Page::EndRide => App("a ride that can end in the start room"),
         Page::ConfirmEndHosted => App("a hosted ride others have joined ends"),
+        Page::JoinOpened => App("the line of a subscribed ride, pressed in a ride"),
         Page::RideEnded => App("a route's end"),
         Page::LoadingRide | Page::NotStarted => App("a ride loaded from the start room"),
         // The start room's own pages (`ocw_ui::room`; walked in the desktop's
@@ -431,6 +432,7 @@ pub fn all_pages() -> Vec<Page> {
         Page::ConfirmQuit,
         Page::EndRide,
         Page::ConfirmEndHosted,
+        Page::JoinOpened,
         Page::RideEnded,
         Page::LoadingRide,
         Page::NotStarted,

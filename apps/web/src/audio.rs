@@ -391,6 +391,8 @@ fn feed(
         // The menus come with B6.
         menu: None,
         workout_laps: s.map(|s| s.devices.workout.lap_count()),
+        // (No subscribed rides in the browser, spec 3.2.8.)
+        ride_opens: 0,
         dt_s: time.delta_secs_f64(),
     });
     let cues = std::mem::take(&mut *VOICE_CUES.lock().expect("not poisoned"));

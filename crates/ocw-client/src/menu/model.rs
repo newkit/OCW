@@ -81,6 +81,10 @@ pub enum Action {
     /// Ask before a hosted ride with other riders ends (`ride.end` on the
     /// console; spec 3.2.8).
     AskEndHosted(EndTo),
+    /// *Join* on the line of a subscribed ride (its card's key; spec 3.2.8
+    /// stage 9): joins from the start room, asks first in a ride
+    /// ([`Page::JoinOpened`]).
+    JoinPlanned(u32),
 }
 
 /// Where *End ride* leads (spec 3.2.8).
@@ -135,6 +139,10 @@ pub enum Page {
     /// "End the shared ride?": a hosted ride others have joined, before it
     /// ends ([`Menu::pending`]); Cancel is focused.
     ConfirmEndHosted,
+    /// "Leave this ride?": the line of a subscribed ride whose room is open was
+    /// pressed in a ride ([`Menu::pending`]): what becomes of it, from the
+    /// app. *Ride on* is focused.
+    JoinOpened,
     /// The end card at a route's end: the ride's numbers (from the app),
     /// *Back to the room*, *Ride again*, *Ride on*.
     RideEnded,
@@ -685,6 +693,10 @@ const END_HOSTED_ITEMS: &[Item] = &[
     item("End it for everyone", ItemKind::RunPending),
     item("Cancel", ItemKind::Back),
 ];
+const JOIN_OPENED_ITEMS: &[Item] = &[
+    item("End this ride and join", ItemKind::RunPending),
+    item("Ride on", ItemKind::Resume),
+];
 const RIDE_ENDED_ITEMS: &[Item] = &[
     item("Back to the room", ItemKind::EndRide(EndTo::Room)),
     item(
@@ -967,6 +979,13 @@ impl Page {
                 // How many riders are disconnected: from the app.
                 text: &[],
                 items: END_HOSTED_ITEMS,
+                initial_focus: 1,
+            },
+            Page::JoinOpened => PageDef {
+                title: "Leave this ride?",
+                // Which ride opens, what becomes of this one: from the app.
+                text: &[],
+                items: JOIN_OPENED_ITEMS,
                 initial_focus: 1,
             },
             Page::RideEnded => PageDef {
@@ -2235,6 +2254,7 @@ impl Menu {
                 self.page(),
                 Some(
                     Page::ConfirmSwitch
+                        | Page::JoinOpened
                         | Page::ConfirmEndHosted
                         | Page::ConfirmEvent
                         | Page::ConfirmForget
@@ -2266,6 +2286,10 @@ impl Menu {
         {
             return effect;
         }
+        // (Pressed in the workshop: the list comes under its question.)
+        if matches!(action, Action::JoinPlanned(_)) && self.room_list.is_some() && !self.is_open() {
+            self.push(Page::Room);
+        }
         let before = self.room_list.is_some().then(|| self.clone());
         let effect = self.apply_generic(action);
         self.follow_date(&effect);
@@ -2282,7 +2306,11 @@ impl Menu {
     /// first, over the page it was chosen on (`before` the choice).
     fn ride_from_room(&mut self, before: Self, line: String) -> Effect {
         let again = line == super::room::RIDE_AGAIN;
-        let room = line.split_whitespace().next() == Some(super::rooms::JOIN_COMMAND);
+        let room = [
+            super::rooms::JOIN_COMMAND,
+            super::planned::JOIN_RIDE_COMMAND,
+        ]
+        .contains(&line.split_whitespace().next().unwrap_or_default());
         (self.again_ran, self.room_ran) = (again, room);
         let missing = |l: &RoomList| l.trainer == TrainerNow::Missing;
         if self.trainer_asked || !self.room_list.as_ref().is_some_and(missing) {
@@ -2311,6 +2339,20 @@ impl Menu {
         if let Action::AskEndHosted(to) = action {
             let e = self.open_dialog(Page::ConfirmEndHosted);
             self.pending = Some(to.line().to_owned());
+            return e;
+        }
+        if let Action::JoinPlanned(key) = action {
+            let line = format!("{} {key}", super::planned::JOIN_RIDE_COMMAND);
+            if self.room_list.is_some() {
+                return self.run_and_close(line);
+            }
+            // (A question that waits is answered with no.)
+            while self.is_open() && self.pending.is_some() && self.page() != Some(Page::JoinOpened)
+            {
+                self.back();
+            }
+            let e = self.open_dialog(Page::JoinOpened);
+            self.pending = Some(line);
             return e;
         }
         if let Action::Show(p) = action {
@@ -2372,6 +2414,7 @@ impl Menu {
             | Action::Show(_)
             | Action::Hide(_)
             | Action::AskEndHosted(_)
+            | Action::JoinPlanned(_)
             | Action::OpenSub(_) => Effect::None,
             Action::Fine(d) => self.apply_generic(if d < 0 { Action::Left } else { Action::Right }),
             // A grid: the arrows move the focus in two directions.
@@ -3488,6 +3531,62 @@ mod tests {
         }
     }
 
+    /// *Join* on the line of a subscribed ride (spec 3.2.8 stage 9): in the
+    /// start room it joins, over whatever is open, with the question about a
+    /// missing trainer; in a ride it asks first, over a page and over another
+    /// question too, and staying is what a second press does.
+    #[test]
+    fn the_line_of_a_ride_joins_in_the_room_and_asks_in_a_ride() {
+        let line = "planned.join 5";
+        let list = |trainer| RoomList {
+            trainer,
+            ..RoomList::default()
+        };
+        for closed in [false, true] {
+            let mut m = Menu::default();
+            m.set_room_list(Some(list(TrainerNow::TestRider)));
+            if !closed {
+                m.apply(Action::Open);
+                m.apply(Action::OpenSub(sub::Page::PlannedRides));
+            }
+            assert_eq!(
+                m.apply(Action::JoinPlanned(5)),
+                Effect::Command(line.into())
+            );
+            assert_eq!(m.page(), Some(Page::Room));
+            let mut m = Menu::default();
+            m.set_room_list(Some(list(TrainerNow::Missing)));
+            if !closed {
+                m.apply(Action::Open);
+            }
+            assert_eq!(m.apply(Action::JoinPlanned(5)), Effect::None);
+            assert_eq!(m.page(), Some(Page::NoTrainer));
+            assert_eq!(m.pending(), Some(line));
+            m.apply(Action::Back);
+            assert_eq!(m.page(), Some(Page::Room), "closed {closed}");
+        }
+        // In a ride: closed, on a page, on another question.
+        for before in [None, Some(Page::Ride), Some(Page::ConfirmSwitch)] {
+            let mut m = Menu::default();
+            if let Some(p) = before {
+                m.apply(Action::Open);
+                m.ask_on(p, "ride.switch --route hills".into());
+                if p == Page::Ride {
+                    m.pending = None;
+                }
+            }
+            let e = m.apply(Action::JoinPlanned(5));
+            let opened = before.is_none();
+            assert_eq!(e, if opened { Effect::Opened } else { Effect::None });
+            assert_eq!((m.page(), m.focus()), (Some(Page::JoinOpened), 1));
+            let mut yes = m.clone();
+            assert_eq!(m.apply(Action::Confirm), Effect::Closed, "it rides on");
+            assert_eq!((m.page(), m.pending()), (None, None));
+            assert_eq!(yes.apply(Action::Click(0)), Effect::Command(line.into()));
+            assert!(!yes.is_open());
+        }
+    }
+
     #[test]
     fn every_page_fits_the_ten_foot_limits() {
         for platform in [Platform::Desktop, Platform::Browser] {
@@ -3502,6 +3601,7 @@ mod tests {
                 Page::ConfirmQuit,
                 Page::EndRide,
                 Page::ConfirmEndHosted,
+                Page::JoinOpened,
                 Page::RideEnded,
                 Page::LoadingRide,
                 Page::NotStarted,
@@ -3571,7 +3671,8 @@ mod tests {
                 if !matches!(page, Page::Top | Page::Room) {
                     let leaves = |i: &&Item| {
                         i.kind == ItemKind::Back
-                            || page.alone() && i.kind == ItemKind::Resume
+                            || (page.alone() || page == Page::JoinOpened)
+                                && i.kind == ItemKind::Resume
                             || matches!(i.kind, ItemKind::Command { line, close: true }
                                 if line == crate::menu::room::TO_ROOM)
                     };

@@ -16,7 +16,8 @@ STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens
 Unix seconds. WHAT `open` and `full`: its room opens at T. `moved`,
 `cancelled`, `failed`, `ended`, `gone` and `offline`: it would open five
 minutes after T, and at T that happens to it. `late`: it should
-have opened at T and never does. Two others wait too. With
+have opened at T and never does. `then`: it opens at T and is moved 25
+seconds later, `off`: it opens at T and is cancelled then. Two others wait too. With
 UPSTREAM (the join info of a real server on this computer that has the room
 ride-51) an `open` one can be joined.
 
@@ -113,6 +114,10 @@ def waited(state):
     _, what, at = state.split("-")
     come = time.time() >= int(at)
     opens = int(at) if what in ("open", "full", "late") else int(at) + 300
+    if what in ("then", "off"):
+        opens = int(at)
+        if what == "then" and time.time() >= opens + 25:
+            opens += 2400
     if what == "moved" and come:
         opens += 1800
     return what, come, {"id": 51, "title": WAIT_TITLE, "starts_at": opens + 900, "world": "Liechtenstein",
@@ -181,14 +186,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def wait(self, state):
         what, come, ride, opens = waited(state)
+        shut = time.time() >= int(state.split("-")[2]) + 25
         path, _, query = self.path.partition("?")
         if what == "offline" and come:
             return self.send_error(503)
         if path.endswith("/id/rides.json"):
-            return self.say(200, json.dumps([] if what == "gone" and come else [ride]))
+            return self.say(200, json.dumps([] if what == "gone" and come or what == "off" and shut else [ride]))
         if "/id/" in path:
             return self.say(200, calendar_file(ride), "text/calendar")
-        is_open = what in ("open", "full") and come
+        is_open = come and (what in ("open", "full") or what in ("then", "off") and not shut)
         if "room=" not in query:
             info = answer("normal")
             if is_open:
@@ -199,6 +205,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.say(status, json.dumps({**info, "full": what == "full"}))
         said = {"room": "ride-51", "state": "planned", "now": int(time.time() * 1000), "opens_at": opens * 1000,
                 "starts_at": ride["starts_at"] * 1000, "title": WAIT_TITLE}
+        what = "cancelled" if what == "off" else what
         if come and what in ("cancelled", "failed", "ended"):
             said["state"] = what
             # (The real server's own sentences.)

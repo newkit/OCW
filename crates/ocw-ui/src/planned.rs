@@ -8,6 +8,11 @@
 //! `net.public_server` off. The ride whose card is seen is asked for once a
 //! minute more: when its room opens.
 //!
+//! **Subscribed rides (stage 9)** have a slower question of their own, one at
+//! a time and also in a ride: from an hour before the room opens
+//! ([`Planned::subscribed_ask`]). They are kept on this device for each
+//! server; what follows from the answers is [`crate::ride_line`]'s.
+//!
 //! **Waiting (stage 8):** the open card of a ride whose room opens within the
 //! hour asks as the browser's page does ([`ocw_client::room_wait`]), counts
 //! down by the server's clock and presses its own *Join* ([`joins_itself`]):
@@ -22,7 +27,7 @@ use ocw_client::menu::model::{Action, Menu, Page};
 use ocw_client::menu::open_rooms::{PAGE_EVERY_S, RowLook, WALL_EVERY_S, ask_after};
 use ocw_client::menu::pages::{self as sub, Activate, Row};
 use ocw_client::menu::planned::{
-    self as model, ASK_COMMAND, FILE_COMMAND, Known, Planned, WAIT_COMMAND,
+    self as model, ASK_COMMAND, FILE_COMMAND, Known, Planned, WAIT_COMMAND, subscribe_line,
 };
 use ocw_client::menu::planned_file::readable_file;
 use ocw_client::menu::planned_time::LocalZone;
@@ -77,10 +82,25 @@ pub struct PlannedSource {
     /// The last list, kept for a start without the network.
     pub kept: fn(&World) -> Option<String>,
     pub keep: fn(&World, String),
+    /// The subscribed rides of all servers, kept on this device; `None`: this
+    /// app keeps none, and offers none.
+    pub subscribed: Option<SubscribedStore>,
     /// The time (Unix ms) and the time zone; `None`: the computer's.
     pub now: Option<fn(&World) -> i64>,
     pub zone: Option<LocalZone>,
 }
+
+/// Where the subscribed rides are kept: a JSON object, each server's by its
+/// join info's address.
+#[derive(Debug, Clone, Copy)]
+pub struct SubscribedStore {
+    pub load: fn(&World) -> Option<String>,
+    pub save: fn(&World, String),
+}
+
+/// What [`ServerRides`] is answered and followed in.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlannedSet;
 
 /// The server's planned rides, as the app knows them.
 #[derive(Resource, Debug, Clone, Default)]
@@ -118,6 +138,10 @@ struct Rides {
     /// The ride whose room was asked for, and when each is asked for next.
     room: Option<Asked>,
     next_ask: HashMap<u32, f64>,
+    /// When the room of each subscribed ride is asked for next (s).
+    sub_ask: HashMap<u32, f64>,
+    /// The subscriptions as last kept.
+    kept_subs: serde_json::Value,
     /// The server's clock beside the computer's, by its last answers.
     clock: ServerClock,
     clock_said: bool,
@@ -156,13 +180,16 @@ pub(crate) fn build(app: &mut App) {
                 ask,
                 pump,
                 ask_room,
+                ask_subscribed,
                 pump_room,
                 follow_card,
+                keep_subscribed,
                 pump_file,
                 look,
                 follow_wall,
             )
                 .chain()
+                .in_set(PlannedSet)
                 .after(crate::open_rooms::follow_wall),
         )
         .console_command(ConsoleCommand::new(
@@ -251,9 +278,79 @@ fn follow_url(world: &mut World) {
     let mut p = world.resource_mut::<ServerRides>();
     p.0.can_file = source.save.is_some();
     p.0.reset(url.is_some());
+    p.0.can_subscribe = source.subscribed.is_some();
     if let Some((rides, at)) = kept {
         p.0.kept(rides, at);
     }
+    let all = all_subscribed(world);
+    if let Some(mine) = url.and_then(|u| all.get(&u).cloned()) {
+        world
+            .resource_mut::<ServerRides>()
+            .0
+            .set_subscriptions(&mine);
+    }
+    // (As it reads back: only what changes is written.)
+    let now = world.resource::<ServerRides>().0.subscriptions();
+    world.resource_mut::<Rides>().kept_subs = now;
+}
+
+/// The subscriptions kept on this device, by server.
+fn all_subscribed(world: &World) -> serde_json::Map<String, serde_json::Value> {
+    let store = world.get_resource::<PlannedSource>();
+    let text = store
+        .and_then(|s| s.subscribed)
+        .and_then(|s| (s.load)(world));
+    match text.map(|t| serde_json::from_str(&t)) {
+        Some(Ok(serde_json::Value::Object(o))) => o,
+        _ => Default::default(),
+    }
+}
+
+/// [`model::SUBSCRIBE_COMMAND`].
+pub(crate) fn subscribe(world: &mut World, key: u32, on: bool) -> Result<String, String> {
+    if on && !world.resource::<ServerRides>().0.can_subscribe {
+        return Err("this app keeps no subscriptions".into());
+    }
+    let said = world.resource_mut::<ServerRides>().0.subscribe(key, on)?;
+    world.resource_mut::<Rides>().sub_ask.remove(&key);
+    info!("{said}");
+    Ok(said)
+}
+
+/// The rider is in this room: no line for its ride.
+pub(crate) fn joined(world: &mut World, room: &str) {
+    if let Some(mut p) = world.get_resource_mut::<ServerRides>() {
+        p.0.joined_room(room);
+    }
+}
+
+/// Drops what is over once it was seen, and keeps what changed.
+fn keep_subscribed(world: &mut World) {
+    if world.resource::<ServerRides>().0.has_subscriptions() {
+        let page = is_page(menu_page(world)) && crate::room::in_room(world);
+        let now = server_ms(world);
+        let mut p = world.resource_mut::<ServerRides>();
+        p.bypass_change_detection().0.tidy_subscriptions(page, now);
+    }
+    let now = world.resource::<ServerRides>().0.subscriptions();
+    if world.resource::<Rides>().kept_subs == now {
+        return;
+    }
+    world.resource_mut::<ServerRides>().set_changed();
+    world.resource_mut::<Rides>().kept_subs = now.clone();
+    let store = world
+        .get_resource::<PlannedSource>()
+        .and_then(|s| s.subscribed);
+    let (Some(store), Some(url)) = (store, join_info(world)) else {
+        return;
+    };
+    let mut all = all_subscribed(world);
+    if now.as_array().is_some_and(Vec::is_empty) {
+        all.remove(&url);
+    } else {
+        all.insert(url, now);
+    }
+    (store.save)(world, serde_json::Value::Object(all).to_string());
 }
 
 /// The computer's time (Unix ms).
@@ -265,7 +362,7 @@ fn computers_ms(world: &World) -> i64 {
 }
 
 /// The time by the server's clock, where it has said it (Unix ms).
-fn server_ms(world: &World) -> i64 {
+pub(crate) fn server_ms(world: &World) -> i64 {
     let clock = world.resource::<Rides>().clock;
     clock.server_now(computers_ms(world))
 }
@@ -313,6 +410,7 @@ fn follow_clock(world: &mut World, mut last: Local<Option<(f64, i64)>>) {
     let mut r = world.resource_mut::<Rides>();
     (r.room, r.asked_s, r.inbox) = (None, None, None);
     r.next_ask.clear();
+    r.sub_ask.clear();
     // Further: it slept, or was put forward; only the server knows. Back: no
     // sleep, and the server's time goes on.
     if off < -CLOCK_JUMP_MS && r.clock_said {
@@ -454,7 +552,10 @@ fn pump(world: &mut World) {
                     .filter(|k| !p.0.has_said(*k))
                     .collect();
                 let mut r = world.resource_mut::<Rides>();
-                moved.iter().for_each(|k| _ = r.next_ask.remove(k));
+                for k in &moved {
+                    r.next_ask.remove(k);
+                    r.sub_ask.remove(k);
+                }
                 keep(world, &text);
             }
             Err(e) => no_list(world, &e, true),
@@ -499,7 +600,7 @@ fn ride_seen(menu: &Menu) -> Option<u32> {
 }
 
 /// The ride whose card is open on the screen, in the start room.
-fn open_card(world: &World) -> Option<u32> {
+pub(crate) fn open_card(world: &World) -> Option<u32> {
     match menu_page(world)? {
         Page::Sub(sub::Page::PlannedRide(k)) if crate::room::in_room(world) => Some(k),
         _ => None,
@@ -550,6 +651,55 @@ fn ask_room(world: &mut World, mut opened: Local<Option<u32>>) {
     });
 }
 
+/// Asks for the room of a subscribed ride whose time has come: one at a time,
+/// after the card's own question, and never as one who waits there. Off the
+/// frame like every question ([`PlannedSource::fetch`]).
+fn ask_subscribed(world: &mut World) {
+    let p = &world.resource::<ServerRides>().0;
+    if !p.tells || !p.has_subscriptions() || p.known == Known::Off {
+        return;
+    }
+    let (now, server) = (crate::now(world), server_ms(world));
+    let r = world.resource::<Rides>();
+    let p = &world.resource::<ServerRides>().0;
+    // Without its clock the server is asked once for the next ride: the
+    // computer's may be hours off.
+    let next = p.subscribed().first().copied().filter(|_| !r.clock_said);
+    let mut new = Vec::new();
+    let mut due = None;
+    for key in p.subscribed() {
+        match r.sub_ask.get(&key) {
+            Some(t) if now >= *t => due = due.or(Some(key)),
+            Some(_) => {}
+            None => {
+                let ms = if next == Some(key) && !p.sub_is_over(key) {
+                    Some((jitter() * 5_000.0) as i64)
+                } else {
+                    p.subscribed_ask(key, true, server, jitter())
+                };
+                new.push((key, ms.map_or(f64::INFINITY, |ms| now + ms as f64 / 1000.0)));
+            }
+        }
+    }
+    let ask = due.filter(|_| r.room.is_none()).and_then(|key| {
+        let url = poll_url(&join_info(world)?, &p.room_of(key)?, None);
+        Some((key, fetch(world, url)?))
+    });
+    let mut r = world.resource_mut::<Rides>();
+    r.sub_ask.extend(new);
+    if let Some((key, inbox)) = ask {
+        debug!("asking for the room of a subscribed ride");
+        // (Until its answer; without one in time it is asked again later.)
+        r.sub_ask.insert(key, now + NO_ROOM_ANSWER_S + 60.0);
+        r.room = Some(Asked {
+            key,
+            inbox,
+            since_s: now,
+            counted: false,
+        });
+    }
+}
+
 fn pump_room(world: &mut World) {
     let now = crate::now(world);
     let Some(asked) = &world.resource::<Rides>().room else {
@@ -592,8 +742,13 @@ fn pump_room(world: &mut World) {
         again = again.min(1.0);
     }
     let moved = p.0.disagrees(key);
+    let sub = (p.0.is_subscribed(key)).then(|| p.0.subscribed_ask(key, false, server, jitter()));
     let mut r = world.resource_mut::<Rides>();
     r.next_ask.insert(key, now + again);
+    if let Some(ms) = sub {
+        let at = ms.map_or(f64::INFINITY, |ms| now + ms as f64 / 1000.0);
+        r.sub_ask.insert(key, at);
+    }
     if reply == Reply::Open {
         // It has just opened: the list of rooms has it.
         crate::rooms::ask_now(world);
@@ -664,6 +819,12 @@ pub(crate) fn question_just_came(world: &World) -> bool {
 /// *Do not join* and its opposite count in the frame of the press, not when
 /// the console runs its lines. Whether `line` is one of them.
 pub(crate) fn pressed_wait(world: &mut World, line: &str) -> bool {
+    if let Some((key, on)) = subscribe_line(line) {
+        if let Err(e) = subscribe(world, key, on) {
+            debug!("{line}: {e}");
+        }
+        return true;
+    }
     let on = match line.strip_prefix(WAIT_COMMAND).map(str::trim) {
         Some("on") => true,
         Some("off") => false,
