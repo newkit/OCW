@@ -352,6 +352,7 @@ fn add(out: &mut Vec<Obstacle>, m: &MeshArrays, part: &'static str, who: Option<
 /// galleries), and the tunnels, for the terrain cut out there.
 pub(crate) fn tunnel_structures(
     pkg: &WorldPackage,
+    pj: Option<&PackageJunctions>,
     edges: &[u32],
 ) -> (Vec<(u32, MeshArrays)>, Vec<PackageTunnel>) {
     let (mut meshes, mut structures) = (Vec::new(), Vec::new());
@@ -370,7 +371,7 @@ pub(crate) fn tunnel_structures(
         let m = t.meshes(0);
         let mut all = m.tube;
         all.append(m.lit);
-        all.append(crate::portal_earth::earth(pkg, ei, &t).face);
+        all.append(crate::portal_earth::earth(pkg, pj, ei, &t).face);
         meshes.push((ei, all));
         structures.push(t);
     }
@@ -483,7 +484,7 @@ impl PassageSweep {
                     bridge_parts(s.as_ref().unwrap_or(b), who)
                 })
                 .collect();
-            let (tubes, structures) = tunnel_structures(pkg, pj.passages.edges(c.key));
+            let (tubes, structures) = tunnel_structures(pkg, Some(pj), pj.passages.edges(c.key));
             let ground = |x: f64, z: f64| pkg.surface_height(x, z);
             let openings: Vec<_> = (-1..=1)
                 .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))

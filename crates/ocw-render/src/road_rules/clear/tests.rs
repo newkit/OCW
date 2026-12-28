@@ -443,7 +443,7 @@ fn a_tree_and_a_post_inside_a_tunnel_are_found() {
     // By height: a trunk on the hill over the roof, one beside the wall.
     let g = pkg.graph.as_deref().expect("roads");
     let edges = [ocw_world::passages::fixture::UNDER as u32];
-    let (_, structures) = crate::passages::tunnel_structures(&pkg, &edges);
+    let (_, structures) = crate::passages::tunnel_structures(&pkg, None, &edges);
     let tubes = Tubes::new(edges.into_iter().zip(&structures).collect());
     let at = |right: f64, up: f64| {
         let [x, z] = street(&s, 0.0, right);

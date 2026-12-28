@@ -651,7 +651,10 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             );
         }
     }
-    for f in w.portals.findings.iter().take(list) {
+    // (What fails the build first.)
+    let of = |key: &'static str| w.portals.findings.iter().filter(move |f| f.key == key);
+    let keys = [GAP, ON_ROAD, portal_rules::TUBES, portal_rules::BARE];
+    for f in keys.into_iter().flat_map(|k| of(k).take(list)) {
         let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
         let _ = writeln!(
             out,

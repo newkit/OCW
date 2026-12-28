@@ -15,14 +15,17 @@
 //! tubes still lies in the open.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use ocw_world::graph::RoadGraph;
+use ocw_world::junction::place::PlaceSurface;
 use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::tunnels as tn;
 use ocw_world::tunnels::SectionKind;
 use ocw_world::tunnels::mouth::{Mouth, roofed};
 
+use crate::junction_mesh::PackageJunctions;
 use crate::package::MeshArrays;
 use crate::tunnel::PackageTunnel;
 
@@ -45,6 +48,15 @@ const ROAD_FREE_M: f64 = 1.0;
 /// It stays this far under another road's surface (m), and under a bridge.
 const UNDER_ROAD_M: f64 = 0.35;
 const UNDER_BRIDGE_M: f64 = 2.0;
+/// It begins this far behind the portal's plane (m), where the road ends.
+const BEHIND_M: f64 = 0.1;
+/// Between its points it is looked at every so many metres, and may lie this
+/// much over what it may there (m): still under the road.
+const LOOK_M: f64 = 0.25;
+const OVER_M: f64 = 0.25;
+/// A square this little over the tunnel's road (m) is the road's own, in the
+/// tube; a higher one lies over the tunnel, if only right on its roof.
+const OWN_M: f64 = 2.2;
 /// Where the ground is higher the earth lies this far under it (m).
 const HIDDEN_M: f64 = 0.15;
 /// The frame hides the earth's front this far beside the tube (m).
@@ -213,8 +225,14 @@ fn roads_near(pkg: &WorldPackage, g: &RoadGraph, edge: u32, at: [f64; 2], r: f64
 
 /// How high earth may lie at `q` beside `roads`. A road's end within a metre
 /// of `portal` is the one the tunnel goes on as: it takes no room behind the
-/// portal's plane.
-fn limit(roads: &[Road], portal: [f64; 2], q: [f64; 2]) -> f64 {
+/// portal's plane. `between` the earth's points it counts only where it lies
+/// (turning off right at the frame it leaves the tube's corner bare else).
+fn limit<'a>(
+    roads: impl IntoIterator<Item = &'a Road>,
+    portal: [f64; 2],
+    q: [f64; 2],
+    between: bool,
+) -> f64 {
     let mut top = f64::INFINITY;
     for r in roads {
         // The road's nearest point: its distance and its height there.
@@ -243,6 +261,14 @@ fn limit(roads: &[Road], portal: [f64; 2], q: [f64; 2]) -> f64 {
         let Some((off, y)) = near.filter(|_| !goes_on) else {
             continue;
         };
+        let ends = [r.points.first(), r.points.last()];
+        let here = ends
+            .into_iter()
+            .flatten()
+            .any(|(p, _)| (p[0] - portal[0]).hypot(p[1] - portal[1]) < 1.0);
+        if between && here && off > r.half + 0.2 {
+            continue;
+        }
         let beside = off - r.half - ROAD_FREE_M;
         let under = if r.bridge {
             UNDER_BRIDGE_M
@@ -256,6 +282,156 @@ fn limit(roads: &[Road], portal: [f64; 2], q: [f64; 2]) -> f64 {
         top = top.min(y - under + beside.max(0.0));
     }
     top
+}
+
+/// What keeps the earth down near a portal: the roads in the open and the
+/// squares over the tunnel, as drawn.
+struct Above {
+    roads: Vec<Road>,
+    portal: [f64; 2],
+    squares: Vec<Square>,
+}
+
+/// A square kept with the box round its surface.
+struct Square {
+    surface: Arc<PlaceSurface>,
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Square {
+    fn new(surface: Arc<PlaceSurface>) -> Self {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for v in &surface.vertices {
+            for (k, x) in [v[0], v[2]].into_iter().enumerate() {
+                lo[k] = lo[k].min(x);
+                hi[k] = hi[k].max(x);
+            }
+        }
+        Self { surface, lo, hi }
+    }
+
+    fn holds(&self, q: [f64; 2], r: f64) -> bool {
+        (0..2).all(|k| q[k] >= self.lo[k] - r && q[k] <= self.hi[k] + r)
+    }
+}
+
+/// The roads whose surface may lie in each cell of [`NEAR_M`].
+type Near = HashMap<(i32, i32), Vec<usize>>;
+const NEAR_M: f64 = 4.0;
+
+fn near_cell(q: [f64; 2]) -> (i32, i32) {
+    let c = q.map(|x| (x / NEAR_M).floor() as i32);
+    (c[0], c[1])
+}
+
+impl Above {
+    /// How high earth may lie at `q`, over the tunnel's road at `road_y`.
+    fn limit(&self, q: [f64; 2], road_y: f64) -> f64 {
+        let top = limit(self.roads.iter(), self.portal, q, false);
+        self.squares_limit(q, road_y, top)
+    }
+
+    fn squares_limit(&self, q: [f64; 2], road_y: f64, mut top: f64) -> f64 {
+        let r = ROAD_FREE_M;
+        for s in self.squares.iter().filter(|s| s.holds(q, r)) {
+            for d in [[0.0, 0.0], [r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]] {
+                let y = s.surface.height_at([q[0] + d[0], q[1] + d[1]]);
+                if let Some(y) = y.filter(|y| *y > road_y + OWN_M) {
+                    top = top.min(y - UNDER_ROAD_M);
+                }
+            }
+        }
+        top
+    }
+
+    /// The roads by cell (their points are [`tn::STEP_M`] apart).
+    fn near(&self) -> Near {
+        let mut out = Near::new();
+        for (i, r) in self.roads.iter().enumerate() {
+            let n = ((r.half + ROAD_FREE_M + tn::STEP_M) / NEAR_M).ceil() as i32;
+            for (p, _) in &r.points {
+                let c = near_cell(*p);
+                for x in c.0 - n..=c.0 + n {
+                    for z in c.1 - n..=c.1 + n {
+                        let l = out.entry((x, z)).or_default();
+                        if l.last() != Some(&i) {
+                            l.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// [`Self::limit`] between the earth's points, of the roads there alone.
+    fn between(&self, near: &Near, q: [f64; 2], road_y: f64) -> f64 {
+        let l = near.get(&near_cell(q)).map_or(&[][..], Vec::as_slice);
+        let roads = l.iter().map(|i| &self.roads[*i]);
+        self.squares_limit(q, road_y, limit(roads, self.portal, q, true))
+    }
+
+    /// Lowers the earth's points where it would lie over a road between
+    /// them: a path is narrower than its cells.
+    fn keep_under(&self, rows: &[Row], grid: &mut [Vec<Point>]) {
+        let near = self.near();
+        for i in 0..grid.len().saturating_sub(1) {
+            for k in 0..grid[i].len() - 1 {
+                for t in cell(i, k) {
+                    if t.iter().all(|x| grid[x.0][x.1].over() < 0.02) {
+                        continue;
+                    }
+                    let v = t.map(|x| grid[x.0][x.1].at);
+                    let long = (v[1] - v[0]).xz().length().max((v[2] - v[0]).xz().length());
+                    let n = (f64::from(long) / LOOK_M).ceil().max(1.0) as usize;
+                    let mut down = 0.0f64;
+                    for a in 0..=n {
+                        for b in 0..=n - a {
+                            let [a, b] = [a, b].map(|x| x as f32 / n as f32);
+                            let p = v[0] + (v[1] - v[0]) * a + (v[2] - v[0]) * b;
+                            let most =
+                                self.between(&near, [p.x, p.z].map(f64::from), rows[i].road_y);
+                            down = down.max(f64::from(p.y) - most - OVER_M);
+                        }
+                    }
+                    if down > 0.0 {
+                        for x in t {
+                            grid[x.0][x.1].at.y -= down as f32;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The two triangles of the earth's grid from (i, k).
+fn cell(i: usize, k: usize) -> [[(usize, usize); 3]; 2] {
+    [
+        [(i, k), (i, k + 1), (i + 1, k)],
+        [(i, k + 1), (i + 1, k + 1), (i + 1, k)],
+    ]
+}
+
+/// A point of the earth's grid.
+struct Point {
+    at: Vec3,
+    ground: f64,
+    /// Lower it would lie in the tube.
+    least: f64,
+}
+
+impl Point {
+    /// How far it lies over the ground (m), NaN in the tube.
+    fn over(&self) -> f64 {
+        let y = f64::from(self.at.y);
+        if y < self.least && y > self.ground {
+            f64::NAN
+        } else {
+            y - self.ground
+        }
+    }
 }
 
 /// The tube's outside over the road at lateral offset `l` (m): its roof, and
@@ -296,7 +472,7 @@ fn rows(t: &PackageTunnel, m: &Mouth) -> Vec<Row> {
         return Vec::new();
     };
     let mut out = vec![Row {
-        p: x.p,
+        p: [0, 1].map(|k| x.p[k] - BEHIND_M * x.dir[k]),
         road_y: x.road_y,
         dir: x.dir,
         half: x.half,
@@ -338,14 +514,19 @@ fn rows(t: &PackageTunnel, m: &Mouth) -> Vec<Row> {
 }
 
 /// The earth over the ends of tunnel `edge` of `pkg`, drawn as `t` (in the
-/// package's metres).
-pub fn earth(pkg: &WorldPackage, edge: u32, t: &PackageTunnel) -> Earth {
+/// package's metres), under the roads as `pj` draws them.
+pub fn earth(
+    pkg: &WorldPackage,
+    pj: Option<&PackageJunctions>,
+    edge: u32,
+    t: &PackageTunnel,
+) -> Earth {
     let mut out = Earth::default();
     let Some(g) = pkg.graph.as_deref() else {
         return out;
     };
     for m in t.mouths.iter().filter(|m| roofed(m.kind)) {
-        over_mouth(pkg, g, edge, t, m, &mut out);
+        over_mouth(pkg, g, pj, edge, t, m, &mut out);
     }
     out.index();
     out
@@ -354,6 +535,7 @@ pub fn earth(pkg: &WorldPackage, edge: u32, t: &PackageTunnel) -> Earth {
 fn over_mouth(
     pkg: &WorldPackage,
     g: &RoadGraph,
+    pj: Option<&PackageJunctions>,
     edge: u32,
     t: &PackageTunnel,
     m: &Mouth,
@@ -369,59 +551,78 @@ fn over_mouth(
     let portal = first.p;
     let long = (last.p[0] - portal[0]).hypot(last.p[1] - portal[1]);
     let mid = [0, 1].map(|k| (portal[k] + last.p[k]) / 2.0);
-    let roads = roads_near(pkg, g, edge, mid, long / 2.0 + REACH_M + 15.0);
+    let r = long / 2.0 + REACH_M + 15.0;
+    let near =
+        [-r, r].map(|d| TileKey::containing([mid[0] + d, mid[1] + d], f64::from(pkg.tile_size_m)));
+    let mut squares: Vec<Square> = Vec::new();
+    for x in near[0].x..=near[1].x {
+        for z in near[0].z..=near[1].z {
+            for s in pj.map_or_else(Vec::new, |pj| pj.place_surfaces_near(g, TileKey { x, z })) {
+                if !squares.iter().any(|o| Arc::ptr_eq(&o.surface, &s)) {
+                    squares.push(Square::new(s));
+                }
+            }
+        }
+    }
+    let above = Above {
+        roads: roads_near(pkg, g, edge, mid, r),
+        portal,
+        squares,
+    };
     let n = (2.0 * REACH_M / ACROSS_M) as usize;
     // Lateral offsets, also at the tube's edges.
     let across = |r: &Row, k: usize| (-REACH_M + ACROSS_M * k as f64) * (1.0 + r.half / REACH_M);
-    // Each vertex: its place, its height, whether it shows.
-    let mut grid: Vec<Vec<(Vec3, f64)>> = Vec::new();
+    let mut grid: Vec<Vec<Point>> = Vec::new();
     for r in &rows {
         let row = (0..=n)
             .map(|k| {
                 let l = across(r, k);
                 let q = r.at(l);
                 let ground = pkg.surface_height(q[0], q[1]).unwrap_or(f64::INFINITY);
-                let top = (r.road_y + over_tube(r.kind, l, r.half)).min(limit(&roads, portal, q));
-                // (Kept that low by a road it would lie in the tube.)
-                let inside =
-                    l.abs() <= r.half && top < r.road_y + over_tube(r.kind, l, r.half) - DEPTH_M;
-                let over = if inside { f64::NAN } else { top - ground };
+                let full = r.road_y + over_tube(r.kind, l, r.half);
+                let top = full.min(above.limit(q, r.road_y));
                 let y = if ground.is_finite() {
                     top.max(ground - HIDDEN_M)
                 } else {
                     r.road_y
                 };
-                (Vec3::new(q[0] as f32, y as f32, q[1] as f32), over)
+                Point {
+                    at: Vec3::new(q[0] as f32, y as f32, q[1] as f32),
+                    ground,
+                    least: if l.abs() <= r.half {
+                        full - DEPTH_M
+                    } else {
+                        f64::NEG_INFINITY
+                    },
+                }
             })
             .collect();
         grid.push(row);
     }
+    above.keep_under(&rows, &mut grid);
     let base = out.positions.len() as u32;
     let w = n as u32 + 1;
     for (i, row) in grid.iter().enumerate() {
         for (k, v) in row.iter().enumerate() {
-            let at = |i: usize, k: usize| grid[i][k].0;
+            let at = |i: usize, k: usize| grid[i][k].at;
             let along = at((i + 1).min(grid.len() - 1), k) - at(i.saturating_sub(1), k);
             let side = at(i, (k + 1).min(n)) - at(i, k.saturating_sub(1));
             let up = along.cross(side);
             let up = if up.y < 0.0 { -up } else { up };
-            out.positions.push(v.0.to_array());
+            out.positions.push(v.at.to_array());
             out.normals.push(up.normalize_or(Vec3::Y).to_array());
         }
     }
     for i in 0..grid.len() - 1 {
         for k in 0..n {
             let v = |i: usize, k: usize| (i as u32) * w + k as u32;
-            for t in [
-                [(i, k), (i, k + 1), (i + 1, k)],
-                [(i, k + 1), (i + 1, k + 1), (i + 1, k)],
-            ] {
+            for t in cell(i, k) {
                 // Only what lies over the ground somewhere.
-                let over = t.map(|x| grid[x.0][x.1].1);
+                let over = t.map(|x| grid[x.0][x.1].over());
                 if over.iter().all(|o| *o < 0.02) || over.iter().any(|o| o.is_nan()) {
                     continue;
                 }
-                let p = t.map(|x| grid[x.0][x.1].0);
+                let p = t.map(|x| grid[x.0][x.1].at);
                 let up = (p[1] - p[0]).cross(p[2] - p[0]).y;
                 if up.abs() < 1e-6 {
                     continue;
@@ -432,19 +633,19 @@ fn over_mouth(
             }
         }
     }
-    face(pkg, first, &roads, portal, &mut out.face);
+    face(pkg, first, &above, &mut out.face);
 }
 
 /// The wall that holds the earth back to the front beside the frame, on both
 /// sides down to where the earth meets the ground.
-fn face(pkg: &WorldPackage, r: &Row, roads: &[Road], portal: [f64; 2], out: &mut MeshArrays) {
+fn face(pkg: &WorldPackage, r: &Row, above: &Above, out: &mut MeshArrays) {
     const STEP_M: f64 = 0.5;
     const V: f32 = 0.42;
     let out_dir = Vec3::new(r.dir[0] as f32, 0.0, r.dir[1] as f32);
     let col = |l: f64| {
         let q = r.at(l);
         let ground = pkg.surface_height(q[0], q[1])?;
-        let earth = (r.road_y + over_tube(r.kind, l, r.half)).min(limit(roads, portal, q));
+        let earth = (r.road_y + over_tube(r.kind, l, r.half)).min(above.limit(q, r.road_y));
         (earth > ground + 0.02).then(|| {
             let at = |y: f64| Vec3::new(q[0] as f32, y as f32, q[1] as f32);
             [at(ground - FACE_FOOT_M), at(earth + FACE_OVER_M)]

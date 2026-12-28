@@ -341,7 +341,7 @@ impl<'a> Cuts<'a> {
     pub(super) fn of_tunnels(pkg: &'a WorldPackage, edges: &[u32]) -> Self {
         Self {
             pkg,
-            tunnels: crate::passages::tunnel_structures(pkg, edges).1,
+            tunnels: crate::passages::tunnel_structures(pkg, None, edges).1,
             openings: Vec::new(),
             at: HashMap::new(),
         }
@@ -732,7 +732,7 @@ pub(crate) fn clear(
     let plain = |s: &'static str| move |_: &Hit| s.to_string();
 
     // The tunnels' meshes and the terrain's cuts.
-    let (tubes, structures) = crate::passages::tunnel_structures(pkg, edges);
+    let (tubes, structures) = crate::passages::tunnel_structures(pkg, pj, edges);
     let height = |x: f64, z: f64| pkg.surface_height(x, z);
     let mut openings: Vec<CutPiece> = Vec::new();
     if let Some(pj) = pj {
@@ -745,7 +745,7 @@ pub(crate) fn clear(
     let bodies = structures.clone();
     // The ground as drawn: the tile's, and the earth over the tunnels' ends.
     let earth: Vec<crate::portal_earth::Earth> = (tubes.iter().zip(&structures))
-        .map(|((ei, _), t)| crate::portal_earth::earth(pkg, *ei, t))
+        .map(|((ei, _), t)| crate::portal_earth::earth(pkg, pj, *ei, t))
         .filter(|e| !e.is_empty())
         .collect();
     let drawn_ground = |x: f64, z: f64| {

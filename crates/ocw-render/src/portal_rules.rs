@@ -491,12 +491,13 @@ pub(crate) fn portal_sweep<'a>(
         return None;
     }
     let ground = move |x: f64, z: f64| pkg.surface_height(x, z);
+    let pj = crate::junction_mesh::PackageJunctions::new(pkg);
     let mut earths: HashMap<u32, crate::portal_earth::Earth> = HashMap::new();
     for &(i, _) in portals.values().flatten() {
         let (t, _) = &all.drawn[&i];
         earths
             .entry(i)
-            .or_insert_with(|| crate::portal_earth::earth(pkg, i, t));
+            .or_insert_with(|| crate::portal_earth::earth(pkg, pj.as_ref(), i, t));
     }
     let sweep = crate::road_rules::Sweep::new(Some(&keys), move |c, pj, out| {
         // The openings under other roads near the tile.

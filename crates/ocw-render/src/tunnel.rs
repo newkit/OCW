@@ -786,6 +786,7 @@ fn package_tunnels_near(
         if near.is_empty() {
             continue;
         }
+        let mut junctions = None;
         for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &near) {
             let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
                 continue;
@@ -806,7 +807,8 @@ fn package_tunnels_near(
                     })
                     .collect()
             };
-            let earth = crate::portal_earth::earth(pkg, ei, &t);
+            let pj = junctions.get_or_insert_with(|| crate::junction_mesh::package_junctions(pkg));
+            let earth = crate::portal_earth::earth(pkg, pj.as_deref(), ei, &t);
             out.push(((mi, ei as usize), t.framed(&m.frame), decks, earth));
         }
     }

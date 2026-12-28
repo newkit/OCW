@@ -39,7 +39,7 @@ fn the_hill_closes_behind_a_portal_whose_ground_was_pulled_down() {
     for (name, s) in shapes() {
         let pkg = pulled_down(&s);
         let t = tunnel(&pkg);
-        let e = earth(&pkg, TUNNEL as u32, &t);
+        let e = earth(&pkg, None, TUNNEL as u32, &t);
         assert_eq!(t.mouths.len(), 2, "{name}");
         for m in &t.mouths {
             let [before, now] = bare_m2(&pkg, &t, m, &e);
@@ -66,7 +66,7 @@ fn the_hill_closes_behind_a_portal_whose_ground_was_pulled_down() {
 use crate::portal_rules::BARE_LEAST_M2;
 
 /// The most of a tube's corner a road turning off at the frame leaves bare.
-pub(crate) const ROAD_AT_CORNER_M2: f64 = 35.0;
+pub(crate) const ROAD_AT_CORNER_M2: f64 = 37.0;
 
 /// Beside another road the earth ends with room to its edge.
 #[test]
@@ -77,19 +77,92 @@ fn the_earth_keeps_off_a_road_beside_the_tube() {
         bridge: false,
     };
     let far = [500.0, 500.0];
-    let at = |z: f64| limit(std::slice::from_ref(&road), far, [20.0, z]);
+    let at = |z: f64| limit(std::slice::from_ref(&road), far, [20.0, z], false);
     assert!(at(0.0) < 99.7 && at(3.9) < 99.7);
     assert!((at(9.0) - (100.0 - UNDER_ROAD_M + 5.0)).abs() < 1e-6);
     // The road the tunnel goes on as takes no room behind the plane.
-    let own = limit(std::slice::from_ref(&road), [0.0, 0.0], [-2.0, 0.0]);
+    let own = limit(std::slice::from_ref(&road), [0.0, 0.0], [-2.0, 0.0], false);
     assert!(own.is_infinite());
+}
+
+/// A path over the tube below a steep bank: the earth under the path and the
+/// ground in the bank are both off it, but not what is drawn between them
+/// (Tenerife, 2026-12-28: ground on a path over a tunnel's end). And none of
+/// it stands in the portal's plane, where the road begins.
+#[test]
+fn the_earth_stays_under_a_path_between_its_points() {
+    let mut pkg = pulled_down(&Shape::default());
+    let t = tunnel(&pkg);
+    let m = t.mouths.iter().min_by(|a, b| a.s.total_cmp(&b.s)).unwrap();
+    let x = &m.road[0];
+    let y = x.road_y + over_tube(m.kind, 0.0, x.half) + 0.2;
+    assert!((x.p[0] - 398.5).abs() < 0.1, "{:?} {:?}", x.p, x.dir);
+    // The path from x = 403.2 to 405, the bank from there up to x = 410.
+    let (n, sp) = (pkg.samples as usize, pkg.spacing_m());
+    for (key, tile) in &mut pkg.tiles {
+        let o = key.origin(f64::from(pkg.tile_size_m));
+        for (i, h) in tile.heights.iter_mut().enumerate() {
+            let at = [o[0] + (i % n) as f64 * sp, o[1] + (i / n) as f64 * sp];
+            if at[0] >= 400.0 && at[0] <= 415.0 && (at[1] - 500.0).abs() < 30.0 {
+                *h = match at[0] {
+                    x if x < 401.0 => y - 1.5,
+                    x if x < 406.0 => y - 0.3,
+                    _ => y + 8.0,
+                } as f32;
+            }
+        }
+    }
+    let g = Arc::make_mut(pkg.graph.as_mut().unwrap());
+    let mut path = g.edges[TUNNEL].clone();
+    path.id.0 = 9999;
+    path.tunnel = false;
+    path.width_m = 1.8;
+    path.points = vec![[404.1, 480.0], [404.1, 520.0]];
+    path.profile = vec![y; path.profile.len()];
+    g.edges.push(path);
+    let e = earth(&pkg, None, TUNNEL as u32, &t);
+    let mut seen = 0;
+    for k in -160..=160 {
+        for w in [-0.85, -0.4, 0.0, 0.4, 0.85] {
+            let q = [404.1 + w, 500.0 + f64::from(k) / 8.0];
+            assert!(pkg.surface_height(q[0], q[1]).unwrap() < y, "the ground");
+            if let Some(h) = e.height(q[0], q[1]) {
+                seen += 1;
+                assert!(h < y, "{h} over the path at {y}, at {q:?}");
+            }
+        }
+    }
+    assert!(seen > 0, "no earth over the tube");
+    assert_eq!(e.height(x.p[0], x.p[1]), None);
+}
+
+/// A square right on the tunnel's roof keeps the earth down (27.97 m over a
+/// road at 21.3 m, Santa Cruz de Tenerife); the tunnel's own, in the tube
+/// at its road's height there, does not.
+#[test]
+fn the_earth_stays_under_a_square_on_the_roof() {
+    let square = |y: f64| {
+        let v = |x: f64, z: f64| [x, y, z];
+        let s = PlaceSurface::of_triangles(
+            vec![v(0.0, 0.0), v(20.0, 0.0), v(20.0, 20.0), v(0.0, 20.0)],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let above = Above {
+            roads: Vec::new(),
+            portal: [0.0, 10.0],
+            squares: vec![Square::new(Arc::new(s))],
+        };
+        above.limit([10.0, 9.0], 21.3)
+    };
+    assert!((square(27.97) - (27.97 - UNDER_ROAD_M)).abs() < 1e-6);
+    assert!(square(21.4).is_infinite());
 }
 
 /// Each tile gets its own part, textured across it, all of it once.
 #[test]
 fn the_tiles_share_the_earth_out() {
     let pkg = pulled_down(&Shape::default());
-    let e = earth(&pkg, TUNNEL as u32, &tunnel(&pkg));
+    let e = earth(&pkg, None, TUNNEL as u32, &tunnel(&pkg));
     // (Tiles of 450 m would part it between the portals.)
     let parts = e.by_tile(450.0);
     assert!(parts.len() > 1);
