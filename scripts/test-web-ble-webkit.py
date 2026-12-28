@@ -251,9 +251,12 @@ def ride(page, root, out):
         window.ocw.refreshBluetooth(false);
         window.ocw.refreshBluetooth(true);
     }""")
-    wait("d.virtual && !d.devices.length")
+    # Let the panel render the disconnection, then a new connection.
+    # A power meter auto-collapses the panel just like a strap.
+    wait("d.virtual && !d.devices.length && JSON.parse(window.ocwDevicesPanel()).connected === 0")
     pair("power")
     wait("d.rider_power_w === 321 && d.devices[0].as === 'power'")
+    wait("document.getElementById('ocw-devices').hidden")
     assert page.evaluate(f"{DEVICES}.devices[0].control") is None
     assert page.evaluate(f"{FAKE}.writes.length") == 0
     print("PASS  Reload, removal, missing getDevices and manual recovery", flush=True)
