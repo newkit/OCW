@@ -1520,6 +1520,19 @@ message WorldGridId {
   // `earth/versions/<version>.json`, `zone` the start's zone. Absent: a
   // per-region grid.
   bool earth = 5;
+  // Where the session opened the earth (its `#LAT,LON`): the roads are read
+  // around it, so `blocks` – and WorldPackageId.graph_hash made from them –
+  // follow from the version and this place. A client opens the earth at the
+  // same place (spec 4.7.5 *A join opens the earth at the session's place*).
+  // Absent: not the earth, or an older server.
+  EarthStart start = 6;
+}
+
+// A place in millionths of a degree (WGS 84, about 0.1 m; the six decimals
+// of an address's `#LAT,LON`).
+message EarthStart {
+  sint32 lat_e6 = 1;
+  sint32 lon_e6 = 2;
 }
 
 message GridBlockRef {

@@ -492,6 +492,38 @@ fn grid_choice(
         .get_resource::<crate::connection::ClientState>()
         .and_then(|c| c.0.world_grid().cloned());
     let label = grid_label(grid);
+    // The earth (spec 4.7.5 *A join opens the earth at the session's
+    // place*): opened where the server opened it, also when this version of
+    // it is ridden here from another place.
+    if grid.earth {
+        let same = ours.is_some_and(|o| o.root_sha256 == grid.root_sha256);
+        let spec = [
+            (found_stream.as_deref(), true),
+            (link.world_url(), true),
+            (spec_here.as_deref(), false),
+        ]
+        .into_iter()
+        .filter_map(|(at, servers)| {
+            let at = at?;
+            let may = streaming_on(world) || !crate::world_stream::is_url(at) || (!servers && same);
+            may.then(|| ocw_client::join::earth_spec(at, servers, grid))?
+        })
+        .next();
+        return match spec {
+            Some(spec) => {
+                info!(world = %spec, "the server rides the earth ({label}): opened at its place");
+                Ok(RideChoice::World { world: spec, mode })
+            }
+            None => Err(JoinFailure::WorldMissing(format!(
+                "the server rides {name} on the earth ({label}), and {}",
+                if streaming_on(world) {
+                    "the link does not say where that map is: join it from Open rooms, or ask its host for a link with world=https://…/earth/root.json"
+                } else {
+                    "worlds.streaming is off: turn it on (the map is streamed) and join again"
+                }
+            ))),
+        };
+    }
     if let (Some(spec), Some(ours)) = (&spec_here, &ours)
         && ours.version == grid.version
         && ours.root_sha256 == grid.root_sha256
@@ -602,6 +634,11 @@ fn load(world: &mut World, choice: RideChoice) -> Result<String, String> {
     // A grid world: the root loaded must be the server's (its SHA-256 is
     // the world's content hash, spec 4.7.4 S-3c).
     let (name, sha256, hint) = match &course.grid {
+        Some(g) if g.earth => (
+            format!("{name} ({})", grid_label(g)),
+            g.root_sha256.clone(),
+            Some("join again from Open rooms".to_owned()),
+        ),
         Some(g) if !g.root_sha256.is_empty() => (
             format!("{name} ({})", grid_label(g)),
             g.root_sha256.clone(),
