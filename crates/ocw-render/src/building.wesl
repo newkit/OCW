@@ -407,6 +407,7 @@ fn fragment(
     pbr_input.material.perceptual_roughness = rough;
     pbr_input.material.emissive = vec4<f32>(emissive, 1.0);
     pbr_input.N = n;
+    pbr_input.directional_shadow_factor = terrain_shadow::faces_sun(normalize(in.world_normal));
 
     var out: FragmentOutput;
     out.color = wet::lit(pbr_input, film);

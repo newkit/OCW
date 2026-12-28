@@ -709,8 +709,9 @@ pub(crate) fn share(
     let at = view.as_deref().and_then(crate::package::rider_position);
     let window = at.and_then(|p| map.window(p));
     let lamps = match (tunnels, view.as_deref().and_then(RideView::local)) {
-        // Only the grid's light ends at them.
-        (Some(t), Some(l)) if grid.share.w > 0.0 => {
+        // (The grid's light ends at them, and the daylight of a portal that
+        // stands in a tunnel, `tunnel_lit.wesl`.)
+        (Some(t), Some(l)) => {
             let p = view
                 .as_deref()
                 .map(|v| v.track(l.id).sample(l.state.distance).position);

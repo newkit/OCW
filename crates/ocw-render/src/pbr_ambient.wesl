@@ -100,7 +100,6 @@ fn road_share(p: vec3<f32>, n: vec3<f32>) -> f32 {
     return clamp(share * (1.0 - smoothstep(ROAD_NEAR_M, ROAD_FAR_M, abs(along))), 0.0, 1.0);
 }
 
-@if(APP_VIEW_TEXTURE) {
 // The lamp-lit pieces of the tunnels around the rider in `globals.scene`
 // (`tunnel_lamps::vectors`): how many, then the two ends of each and how
 // much the lamps count there.
@@ -125,7 +124,6 @@ fn in_lamp_light(p: vec3<f32>) -> f32 {
         most = max(most, c.w * side * up * end);
     }
     return most;
-}
 }
 
 // How much of the flat ambient light a small free thing gets, by colour

@@ -168,6 +168,21 @@ fn sun_direct(pbr: PbrInput) -> vec3<f32> {
     return lighting::directional_light(0u, &li, true);
 }
 
+// How much of the sun's direct light a face with the normal `surface` lets
+// its relief have: none where it faces away from the sun. A normal map tips
+// stones on a shaded wall towards the sun, and the shadow maps, which know
+// only the flat wall, do not stop it: white dots. (Twin:
+// `relief::faces_sun`.)
+const FACES_SUN: f32 = 0.06;
+
+fn faces_sun(surface: vec3<f32>) -> f32 {
+    if view_bindings::lights.n_directional_lights == 0u {
+        return 1.0;
+    }
+    let to_sun = view_bindings::lights.directional_lights[0].direction_to_light;
+    return smoothstep(0.0, FACES_SUN, dot(surface, to_sun));
+}
+
 // The last part of the cascades' reach over which their shadow fades out
 // (a share of the last cascade's far bound): the trees' and riders'
 // shadows end softly, not at a line across the ground.
@@ -219,7 +234,8 @@ fn lit_in_sun(pbr: PbrInput, v: f32, light: vec3<f32>) -> vec4<f32> {
             && (view_bindings::lights.directional_lights[0].flags
                 & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
     }
-    var sun = v;
+    // (Bevy takes the factor only together with its shadow maps.)
+    var sun = v * input.directional_shadow_factor;
     if casts {
         let fade = cascade_fade(input.world_position);
         if fade <= 0.0 || fade >= 1.0 {

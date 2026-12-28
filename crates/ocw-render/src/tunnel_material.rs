@@ -24,6 +24,14 @@ pub type TunnelLitMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<Tunn
 /// wall, which the light above the roof would reach.
 pub const LOWER_M: f32 = 2.0;
 
+/// A tunnel's vault above the riders' space, which its lamps' pieces
+/// ([`crate::tunnel_lamps`]) end at, asks for them from so much lower (m).
+pub const VAULT_M: f32 = 2.5;
+
+/// Between these shares of the lamps' light a part goes from the daylight
+/// into the tunnel's.
+pub const INSIDE: [f32; 2] = [0.15, 0.5];
+
 /// Nothing of its own but the mountains' shadow.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct TunnelLit {
@@ -75,6 +83,9 @@ mod tests {
         let cell = GridSpec::DESKTOP.cells[0];
         assert!(s.contains(&format!("const HALF_CELL_M: f32 = {:.1};", 0.5 * cell)));
         assert!(s.contains(&format!("const LOWER_M: f32 = {:.1};", super::LOWER_M)));
+        assert!(s.contains(&format!("const VAULT_M: f32 = {:.1};", super::VAULT_M)));
+        let [a, b] = super::INSIDE;
+        assert!(s.contains(&format!("smoothstep({a:.2}, {b:.1}, lamps)")));
         assert_eq!(super::LOWER_M, cell);
         assert!(s.contains("terrain_shadow::lit_in_sun(pbr_input, sun, light)"));
         for i in 0..40 {
@@ -83,6 +94,40 @@ mod tests {
             let above = (at / cell).floor() * cell + cell;
             let weight = (at / cell).fract();
             assert!(above <= ceiling + 1e-3 || weight < 1e-3, "{ceiling}");
+        }
+    }
+
+    /// The frame of a side tunnel's mouth stands in the main tunnel: all of
+    /// what is seen of it, up to the crown, takes the lamps' grey light,
+    /// not the green of the meadow over the hill (Andorra, 2026-12-28). A
+    /// portal at the open end keeps the daylight.
+    #[test]
+    fn a_portal_inside_a_tunnel_has_the_lamps_light() {
+        use crate::tunnel_lamps::{Piece, share};
+        use bevy::prelude::*;
+        use ocw_world::tunnels as tn;
+
+        let tube = [Piece {
+            ends: [Vec3::ZERO, Vec3::X * 100.0],
+            share: [0.0, 1.0],
+        }];
+        let light = |p: Vec3| share(&tube, p).max(share(&tube, p - Vec3::Y * super::VAULT_M));
+        let half = tn::half_width(7.0) as f32;
+        for i in 0..=20 {
+            let a = std::f32::consts::PI * i as f32 / 20.0;
+            let wall = tn::WALL_M as f32;
+            let crown = tn::CROWN_M as f32;
+            for p in [
+                Vec3::new(99.0, wall + (crown - wall) * a.sin(), half * a.cos()),
+                Vec3::new(99.0, wall * i as f32 / 20.0, half),
+            ] {
+                assert!(light(p) > super::INSIDE[1], "{p}: {}", light(p));
+                // (The frame, a metre thick, may reach into the tube.)
+                for x in [-1.5, 0.0, 1.0] {
+                    let out = p.with_x(x);
+                    assert!(light(out) < super::INSIDE[0], "{out}");
+                }
+            }
         }
     }
 }

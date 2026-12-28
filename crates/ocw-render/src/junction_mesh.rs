@@ -803,7 +803,8 @@ pub fn shape_tile<'a>(
     out
 }
 
-/// How far a road's surface reaches past its points (m; half the widest).
+/// How far a road's surface reaches past its points (m; half the widest, or
+/// half a narrower one with its verge).
 const ROUND_M: f64 = 10.0;
 
 /// What the next tiles draw over or beside the ground tile `t` draws on
@@ -874,8 +875,14 @@ fn round_tile(
     for k in &around {
         for &i in pj.place_home.get(k).map_or(&[][..], Vec::as_slice) {
             let i = i as usize;
-            // Cheap first: its box, without decoding it.
-            if !pj.set.place_scan(i).is_some_and(|p| reach(p.lo, p.hi, 0.0)) {
+            // Cheap first: its box, without decoding it. (The tile's verges
+            // reach past its edge: one lay on a place that begins 0.6 m
+            // behind it, Black Forest north at (-538, -12001), 2026-12-28.)
+            if !pj
+                .set
+                .place_scan(i)
+                .is_some_and(|p| reach(p.lo, p.hi, ROUND_M))
+            {
                 continue;
             }
             if let (Some(sf), Some(rec)) = (pj.set.place_surface(g, i), pj.set.stored_place(i)) {
@@ -901,7 +908,7 @@ fn round_tile(
                     continue;
                 }
                 if let Some(p) = pj.set.own_patch(g, v)
-                    && reach(p.min, p.max, 0.0)
+                    && reach(p.min, p.max, ROUND_M)
                     && !(pj.set.has_places() && pj.set.patch_place(p.vertex).is_some())
                 {
                     out.push(Round {
