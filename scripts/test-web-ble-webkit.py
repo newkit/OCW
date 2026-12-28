@@ -94,6 +94,9 @@ def ride(page, root, out):
     page.evaluate(f"{FAKE}.reject = null; delete navigator.bluetooth.getAvailability")
     pair("hr")
     wait("d.devices.some(s => s.heart_rate_bpm === 142) && d.virtual")
+    # A strap alone folds the panel after two seconds. Let it finish,
+    # then reopen it so the timer cannot land in the middle of a tap.
+    wait("document.getElementById('ocw-devices').hidden")
     # A permission list requested on foreground return can predate the
     # rider's next choice. Keep its snapshot until the trainer is live.
     open_panel()
@@ -267,8 +270,42 @@ def ride(page, root, out):
     assert page.evaluate(f"{FAKE}.connects.trainer") == connections
     assert page.evaluate(f"Object.values({FAKE}.listeners).every(n => n === 1)")
     assert page.evaluate(f"{FAKE}.writes.length") == n
-    assert not errors, errors
     print("PASS  Selecting the trainer as a power meter revokes control without duplicating GATT", flush=True)
+
+    # Two trainers with the same advertised name. Match the approval to
+    # the live row and check actual writes to each peripheral separately.
+    approve()
+    wait(f"f.writes.length > {n} + 2")
+    page.evaluate(f"{FAKE}.chooseSecond = true")
+    pair("trainer")
+    wait("d.devices.length === 2 && d.devices.every(t => t.control?.ready && !t.control.allowed)")
+    open_panel()
+    rows = page.locator("#ocw-devices-list .sample")
+    # The panel refreshes on its own timer, after the device snapshot.
+    page.wait_for_function("""() =>
+        document.querySelectorAll('#ocw-trainer-access button:enabled').length === 2 &&
+        document.getElementById('ocw-devices-list').textContent.includes('156 W')""")
+    assert "#1 OCW Fake FTMS" in rows.nth(0).inner_text() and "321 W" in rows.nth(0).inner_text()
+    assert "#2 OCW Fake FTMS" in rows.nth(1).inner_text() and "156 W" in rows.nth(1).inner_text()
+    n = page.evaluate(f"{FAKE}.writesOf('trainer').length")
+    assert page.evaluate(f"{FAKE}.writesOf('second').length") == 0
+    shot("two-trainers")
+    allow_second = page.get_by_role("button", name="Allow trainer control for #2 OCW Fake FTMS")
+    assert allow_second.inner_text() == "Allow trainer control for #2"
+    allow_second.tap()
+    wait("f.writesOf('second').length >= 3")
+    page.evaluate("window.ocw.console('erg.target 136')")
+    wait("d.devices[1].power_w === 136 && d.devices[1].control.allowed && !d.devices[0].control.allowed")
+    assert page.evaluate(f"{FAKE}.writesOf('trainer').length") == n
+    assert page.evaluate(f"{FAKE}.writesOf('second').slice(0, 3).map(w => w.bytes[0])") == [0, 7, 17]
+    page.get_by_role("button", name="Stop trainer control for #2 OCW Fake FTMS").tap()
+    wait("d.devices.every(t => !t.control.allowed)")
+    page.evaluate(f"{FAKE}.drop('trainer', 60000)")
+    wait("d.devices[0].state === 'reconnecting'")
+    page.wait_for_function("() => document.querySelectorAll('#ocw-trainer-access button').length === 1")
+    assert allow_second.is_visible()
+    assert not errors, errors
+    print("PASS  Same-name trainer readings and control buttons identify the same device", flush=True)
 
 
 def main():

@@ -31,6 +31,9 @@ readings clears the displayed watts and cadence and ends control.
 Return a permission list captured before a new pairing and verify that
 the new device stays connected. Tap Stop during a pending FTMS write
 and check that its completion cannot start a second command.
+Select two trainers with the same advertised name. Check that the
+number beside each power reading matches its control button and that
+only the approved trainer receives commands.
 Inspect the FTMS writes and indications as well as telemetry. A rejected
 control request must leave readings available. Check both an in-session
 drop and a full reload. Check the existing Chromium tests separately,

@@ -146,9 +146,14 @@
   }
 
   const devices = {};
-  function trainer() {
-    if (devices.trainer) return devices.trainer;
-    const d = devices.trainer = new Device("trainer", "fake-ftms-0001", "OCW Fake FTMS");
+  function trainer(key = "trainer") {
+    if (devices[key]) return devices[key];
+    // Two trainers can advertise exactly the same name. Keep their
+    // readings and resistance targets independent.
+    const first = key === "trainer";
+    const ride = first ? state : { power: 156, cadence: 80 };
+    state.connects[key] = 0;
+    const d = devices[key] = new Device(key, first ? "fake-ftms-0001" : "fake-ftms-0002", "OCW Fake FTMS");
     const info = d._service(U.dis);
     d._char(info, U.mfr, { read: true }, () => [...new TextEncoder().encode("OCW")]);
     const ftms = d._service(U.ftms);
@@ -165,16 +170,16 @@
         control._emit([0x80, op, 0x05]);
         return;
       }
-      if (op === 0x05) state.erg = bytes[1] | (bytes[2] << 8);
-      if (op === 0x11) state.erg = null;
+      if (op === 0x05) ride.erg = bytes[1] | (bytes[2] << 8);
+      if (op === 0x11) ride.erg = null;
       state.indications.push([op, 0x01]);
       control._emit([0x80, op, 0x01]);
     };
     setInterval(() => {
       if (state.silent) return;
-      const w = state.erg ?? state.power;
+      const w = ride.erg ?? ride.power;
       const speed = 3000; // 30 km/h in 0.01 km/h
-      const c = state.cadence * 2;
+      const c = ride.cadence * 2;
       bike._emit([0x44, 0x00, speed & 255, speed >> 8, c & 255, c >> 8, w & 255, (w >> 8) & 255]);
     }, 250);
     return d;
@@ -186,7 +191,7 @@
     setInterval(() => hrm._emit([0x00, state.hr]), 1000);
     return d;
   }
-  const make = { trainer, hr: strap };
+  const make = { trainer, second: () => trainer("second"), hr: strap };
 
   const PERMITTED = "ocwFakeBlePermitted";
   const permitted = () => { try { return JSON.parse(sessionStorage.getItem(PERMITTED) || "[]"); } catch (e) { return []; } };
@@ -210,7 +215,7 @@
     state.requests.push(JSON.parse(JSON.stringify(options || {})));
     state.activation.push(navigator.userActivation?.isActive);
     const wanted = (options && options.filters || []).flatMap((f) => f.services || []);
-    const key = wanted.includes(U.hrs) ? "hr" : "trainer";
+    const key = wanted.includes(U.hrs) ? "hr" : state.chooseSecond ? "second" : "trainer";
     note(`requestDevice -> ${key} (user activation: ${navigator.userActivation ? navigator.userActivation.isActive : "?"})`);
     return new Promise((resolve, reject) => setTimeout(() => {
       if (state.reject) {

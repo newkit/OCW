@@ -667,8 +667,10 @@ Physical iPhones, iPads and the extension still need a ride test.
    Tap **+ Trainer** and check power and cadence. If the browser does
    not list previously authorized devices after a reload, choose them
    again. OCW never opens the chooser at startup.
-4. To let OCW change resistance, wait for a fresh power reading, check the
-   current trainer mode and tap **Allow trainer control** for that trainer.
+4. To let OCW change resistance, wait for a fresh power reading and check
+   the current trainer mode. If several trainers are listed, match the
+   number beside your live watts to the number on **Allow trainer control**
+   before tapping it. The numbers can change after a reload.
    **Stop trainer control** stops new commands. The trainer may keep
    its last setting. Selecting the trainer as a power meter, switching
    trainers, disconnecting, suspending the tab, losing power data for

@@ -250,6 +250,7 @@
       border-radius: 6px; background: rgba(10, 13, 18, 0.8); color: #e5e9f0; }
     #ocw-bt-setup a, #ocw-trainer-access button { display: block; margin-top: 6px; }
     #ocw-bt-setup button, #ocw-trainer-access button { min-height: 36px; margin-top: 6px; }
+    #ocw-trainer-access > div + div { margin-top: 8px; padding-top: 8px; border-top: 1px solid #495569; }
     #ocw-devices button[hidden] { display: none; }
     #ocw-devices.webkit { background: rgba(14, 21, 31, 0.94); }
     #ocw-devices.webkit .add { gap: 4px; }
@@ -2493,6 +2494,12 @@
       panel.hidden = true;
       place();
       let controlsShown = "";
+      // Same-model trainers can advertise identical names. Match each
+      // approval to its live watts, including across drops and reordering.
+      // The numbers last only for this page. Never display the device ID.
+      const trainerNumbers = new Map();
+      const deviceLabel = d => trainerNumbers.size > 1 && trainerNumbers.has(d.id)
+        ? `#${trainerNumbers.get(d.id)} ${d.name}` : d.name;
       // Once, ACT_S after the ride's first picture, the page tells the rider
       // what they ride without: a device this browser knows did not come
       // back (switched off, or the browser wants its chooser again). With a
@@ -2628,6 +2635,11 @@
         }
         const on = j.devices.filter((d) => d.state === "connected");
         const trainers = on.filter(d => d.control);
+        for (const d of j.devices) {
+          if (d.guarded && d.as === "trainer" && !trainerNumbers.has(d.id)) {
+            trainerNumbers.set(d.id, trainerNumbers.size + 1);
+          }
+        }
         if (on.length > connected) {
           collapseAt = performance.now() + 2000;
           if (hasBt && msg.className === "note") msg.textContent = "";
@@ -2645,7 +2657,7 @@
         const first = on[0];
         const noDevice = hasBt ? "Devices: connect a trainer" : "Devices";
         const label = lost ? `Not connected: ${gone[0].name}` : !first ? noDevice
-          : `Devices ● ${first.name}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
+          : `Devices ● ${deviceLabel(first)}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
             : first.heart_rate_bpm != null ? ` ${Math.round(first.heart_rate_bpm)} bpm` : ""}`
             + (on.length > 1 ? ` +${on.length - 1}` : "");
         const words = () => !tight ? label : first && !lost ? "Devices ●" : "Devices";
@@ -2670,7 +2682,7 @@
             + (d.cadence_rpm != null ? ` · ${Math.round(d.cadence_rpm)} rpm` : "")
             : d.heart_rate_bpm != null ? `${Math.round(d.heart_rate_bpm)} bpm` : "";
           rows.push(`<div class="dev sample ${on ? "on" : "wait"}" title="${esc(what)}">
-            <span>● ${esc(d.name)}${value ? "" : " – " + esc(what)}</span><span>${value}</span></div>`);
+            <span>● ${esc(deviceLabel(d))}${value ? "" : " – " + esc(what)}</span><span>${value}</span></div>`);
         }
         rows.push(`<div class="dev trainer-mode">${esc(j.trainer)}</div>`);
         // The known devices that are not even trying: the missing ones by
@@ -2684,15 +2696,19 @@
         if (j.bluetooth === "NoAdapter" && !on.length) rows.push(`<div class="note">Bluetooth may be off. You can still try the chooser.</div>`);
         list.innerHTML = rows.join("");
         virtual.hidden = !j.virtual;
-        const controls = hasBt ? on.filter(d => d.guarded && d.as === "trainer").map(({name, control: c}) => {
-          if (!c) return `<div>${esc(name)} · Readings only. Trainer control unavailable.</div>`;
+        const controls = hasBt ? on.filter(d => d.guarded && d.as === "trainer").map(d => {
+          const c = d.control, name = esc(deviceLabel(d));
+          if (!c) return `<div>${name} · Readings only. Trainer control unavailable.</div>`;
           const note = c.allowed ? "Resistance control allowed for this connection."
             : c.refused ? "Control was refused. Readings only."
             : c.ready ? "Readings only. Allow OCW to change resistance for hills and workouts?"
             : "Readings only. Waiting for fresh trainer power.";
-          return `<div><strong>${esc(name)}</strong> · ${note}
-            <button data-control="${c.token}" data-allow="${!c.allowed}" ${c.ready ? "" : "disabled"}>
-              ${c.allowed ? "Stop trainer control" : "Allow trainer control"}</button></div>`;
+          const action = c.allowed ? "Stop trainer control" : "Allow trainer control";
+          // On a short screen the heading may have scrolled out of view.
+          const target = trainerNumbers.size > 1 ? ` for #${trainerNumbers.get(d.id)}` : "";
+          return `<div><strong>${name}</strong> · ${note}
+            <button data-control="${c.token}" data-allow="${!c.allowed}" ${c.ready ? "" : "disabled"}
+              aria-label="${action} for ${name}">${action}${target}</button></div>`;
         }).join("") : "";
         // Preserve focus and taps between the press and release.
         if (controls !== controlsShown) {
