@@ -37,6 +37,7 @@ members = [
     "crates/ocw-bridge",
     "apps/studio",
     "apps/portrait",
+    "apps/uninstall",
     "crates/ocw-account-api",
     "crates/ocw-test-issuer",
     "crates/ocw-heap-map",

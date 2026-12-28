@@ -134,6 +134,7 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("web-first-vertex", "python3 scripts/test_web_first_vertex.py"),
            ("ocw-profile", "python3 scripts/test_ocw_profile.py"),
            ("ocw-monitor", "python3 scripts/test_ocw_monitor.py"),
+           ("windows-installer", "python3 scripts/test_windows_installer.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 # Steps that need something not every machine has. Without it the step ends

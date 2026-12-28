@@ -1,0 +1,24 @@
+# What a Windows release consists of (spec 11.7, v-next): read by
+# scripts/release-windows.ps1 (it stages these files; the zip and the MSI are
+# made from that one folder) and by scripts/test_windows_installer.py (which
+# holds it against OpenCyclingWorld.wxs).
+#
+#   FEATURE  STAGED AS                 FROM (in the checkout)
+#
+# A name with a `*` is every such file. `?` before the feature: only when the
+# release has the file. Never the brand font (OCW_BUNDLE_BRAND_FONT is off,
+# spec 3.2.7), never a world (4.7.2 Q6).
+Game     ocw-desktop.exe              target/release/ocw-desktop.exe
+Game     secrets.example.toml         packaging/secrets.example.toml
+Game     README-windows.txt           packaging/windows/README-windows.txt
+Game     LICENSE-MIT                  LICENSE-MIT
+Game     LICENSE-APACHE               LICENSE-APACHE
+Game     materials/*.ktx2             assets/materials/*.ktx2
+Game     materials/manifest.toml      assets/materials/manifest.toml
+Game     materials/plants.toml        assets/materials/plants.toml
+Game     materials/CREDITS.md         assets/materials/CREDITS.md
+?Game    livekit-server.exe           target/voice-server/windows-amd64/livekit-server.exe
+?Game    livekit-server.LICENSE.txt   target/voice-server/windows-amd64/livekit-server.LICENSE.txt
+Studio   ocw-studio.exe               target/release/ocw-studio.exe
+Studio   world-builder.exe            target/release/world-builder.exe
+Server   ocw-server.exe               target/release/ocw-server.exe
