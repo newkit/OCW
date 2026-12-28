@@ -83,6 +83,9 @@ const DECK_MAX_M: f64 = 1.05;
 /// What stands within this of a road lying on the lane is that road's edge
 /// (m).
 const ON_IT_M: f64 = 1.0;
+// (The dress of a road that lies on the lane lower than [`SURFACE_M`] is its
+// edge right beside it, within [`EDGE_M`]: two tunnels mapped in each other,
+// 0.28 m apart in front of the one's portal, Tenerife 24331330.)
 /// A surface's edge lies up to this much lower than the surface beside it
 /// (m): a road drawn so little over [`MIN_GAP_M`] lies on the lane, too.
 const ON_IT_TOL_M: f64 = 0.15;
@@ -208,6 +211,7 @@ pub fn sweep(
         let key = if deck {
             LOW
         } else if ways.on_it([x, z], a.y, SURFACE_M, ON_IT_M)
+            || (matches!(o.0, VERGE | WALL) && ways.on_it([x, z], a.y, FOOT_M, EDGE_M))
             || on_lane(
                 x,
                 z,

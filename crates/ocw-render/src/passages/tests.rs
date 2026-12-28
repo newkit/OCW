@@ -440,6 +440,25 @@ fn a_wall_of_a_road_lying_on_the_lane_is_told_apart() {
     let g2 = graph(&v, vec![beside]);
     let on = LowerWays::new(&g2, &g2.adjacency(), None, all, [0], [0.0; 2], [1000.0; 2]);
     assert_eq!(keys(&on), [NO_GAP]);
+    // Lying on it by a step only, the wall right at that road's edge is its,
+    // one farther off is not.
+    let low = |off: f64| {
+        let v = v.map(|q| {
+            [
+                q[0] + f64::from(right.x) * off,
+                q[1] + f64::from(right.z) * off,
+            ]
+        });
+        let g = graph(
+            &v,
+            vec![Road::straight(&v, 0, 1, RoadClass::Service, 4.0, |_| {
+                LOWER_Y + 0.25
+            })],
+        );
+        LowerWays::new(&g, &g.adjacency(), None, all, [0], [0.0; 2], [1000.0; 2])
+    };
+    assert_eq!(keys(&low(0.2)), [NO_GAP]);
+    assert_eq!(keys(&low(0.6)), [CLOSED]);
 }
 
 /// Beside the opening's approach a road runs 1.5 m higher along the street:
