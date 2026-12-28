@@ -48,7 +48,7 @@ def ride(page, root, out):
         wait("d.devices.some(t => t.control && !t.control.allowed)")
 
     def restart(fragment):
-        page.goto(root + "?route=hills&power=120&bots=0#" + fragment)
+        page.goto(root + "?auth=off&route=hills&power=120&bots=0#" + fragment)
         wait("d.virtual !== undefined && document.getElementById('ocw-status').hidden && window.ocwFrames > 10", timeout=120000)
         assert page.evaluate("window.ocwGpu.api") == "webgl2"
 

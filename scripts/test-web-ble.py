@@ -642,14 +642,16 @@ def main():
     stats = {}
     httpd = tw.web_serve().server(a.dir, stats=stats)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    # Few bots, a gentle virtual power (the device's must show), FTP for ERG.
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/?bots=2&power=120&name=Web+BLE"
+    # Keep these local rides independent of public account discovery.
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/?auth=off&bots=2&power=120&name=Web+BLE"
 
     w, h = a.size.split("x")
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     flags = [
         "--headless=new", "--remote-debugging-pipe", f"--user-data-dir={profile}",
         "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        "--disable-background-networking",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
         "--no-proxy-server", "--password-store=basic",
         f"--window-size={w},{h}", "--hide-scrollbars", "--mute-audio",
         # No real microphone either (spec 11.4): a fake capture device.
