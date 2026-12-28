@@ -107,7 +107,8 @@ def run(args, out, stack):
                OCW_CONFIG_DIR=str(out / "config"), OCW_DATA_DIR=str(out / "data"),
                OCW_STEERING_LOG_DIR=str(out / "data/logs"),
                OCW_ACTIVITIES_DIR=str(out / "activities"), PULSE_SERVER="unix:/nonexistent/ocw-no-audio",
-               PIPEWIRE_REMOTE="ocw-no-audio", RUST_LOG="info,wgpu=warn,naga=warn")
+               PIPEWIRE_REMOTE="ocw-no-audio", RUST_LOG="info,wgpu=warn,naga=warn",
+               NO_COLOR="1")  # the logs are searched for "addr=…"
     for folder in ("home", "config", "data", "activities"):
         (out / folder).mkdir()
     # The simulated strap and a virtual trainer. No real sensor or sign-in.
