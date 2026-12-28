@@ -75,7 +75,7 @@ fn a_route_ride_reads_its_routes_blocks_only() {
     assert!(zone.blocks.len() >= 6, "{}", zone.blocks.len());
     let (o, seen) = open(&fetch, "ada-s-mile");
     let (_, part, name) = o.lean.expect("the route's blocks");
-    assert_eq!(name, "Ada's Mile");
+    assert_eq!(name.as_deref(), Some("Ada's Mile"));
     let n = part.blocks().len();
     assert!((2..=3).contains(&n), "10 km run through two or three: {n}");
     let read = fetch
