@@ -14,21 +14,26 @@
 //! the looks: the wheel radius and the frame geometry stay the profile's,
 //! so the rig (saddle, grips, cranks) does too.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use glam::{Quat, Vec2, Vec3};
 use ocw_core::{BikeType, ProfileId};
 
+use crate::finish::Finish;
 use crate::mesh::{Cap, Parts, Ring, Shape};
 use crate::model::{Model, Node};
 use crate::pose::{self, BikeRig, Fit, PoseParams, RiderRig, bike_nodes::*};
 use crate::rider;
+use crate::steps::pause;
 
 pub mod brakes;
+mod cockpit;
 pub mod derailleur;
 pub mod drivetrain;
 pub mod frame;
 pub mod plate;
+mod seat;
+mod small;
 pub mod surface;
 pub mod wheel;
 
@@ -858,13 +863,60 @@ fn tyre_crown(d: &Design) -> f32 {
 /// The far model's wheel: a coarse tyre whose vertex points straight down
 /// (the far wheels do not turn), a disc wheel's face.
 fn wheel_far(p: &mut Parts, d: &Design, kind: Wheel, hub: Vec3) {
-    let r = d.wheel_radius;
-    // The folding bike's tyres are coloured (hot pink in its file).
-    p.slot(if d.folding { "tyre_colour" } else { "tyre" })
-        .torus(hub, Vec3::X, r - d.tyre * 0.5, d.tyre * 0.5, 12, 10, 0.0);
-    if kind == Wheel::Disc {
-        let rim_out = r - d.tyre + 0.004;
-        p.slot("tyre").annulus(hub, Vec3::X, 0.0, rim_out, 0.02, 10);
+    let m = wheel::Measures::new(d);
+    // One band for tyre and rim: the crown, the shoulder on both sides, the
+    // rim's spoke bed. (The folding bike's tyres are coloured, hot pink
+    // in its file; its bright rim is too thin to be seen that far.)
+    let nose = match kind {
+        Wheel::Disc => 0.020,
+        _ if d.folding => m.bead,
+        _ => m.rim_nose,
+    };
+    // The shoulder a leaning bike rides on: a leaning tyre touches the road
+    // here too (`ocw_render::wheel_contact`).
+    let shoulder = m.section(0.72, m.tread);
+    let row = |x: f32, r: f32, n: Vec2| wheel::Row {
+        x,
+        r,
+        n: n.normalize(),
+    };
+    const SEGS: u32 = 22;
+    let s = p.slot(if d.folding { "tyre_colour" } else { "tyre" });
+    for side in [-1.0f32, 1.0] {
+        let mut rows = vec![
+            row(0.0, m.radius, Vec2::Y),
+            row(side * shoulder.x, shoulder.y, Vec2::new(side, 0.35)),
+            row(0.0, nose, Vec2::new(side * 0.8, -0.6)),
+        ];
+        // The profile runs with its outside on the right.
+        if side > 0.0 {
+            rows.reverse();
+        }
+        wheel::turn_strip(s, hub, &rows, SEGS);
+    }
+    let s = p.slot("tyre");
+    match kind {
+        Wheel::Disc => {}
+        // Its three blades, thin from the side the rider's friends see.
+        Wheel::ThreeSpoke => {
+            for k in 0..3 {
+                let a = k as f32 / 3.0 * TAU;
+                let e = Vec3::new(0.0, a.cos(), a.sin());
+                let t = Vec3::new(0.0, -a.sin(), a.cos());
+                let (r0, r1) = (0.0, nose + 0.01);
+                let quad = [
+                    hub + e * r0 + t * 0.026,
+                    hub + e * r0 - t * 0.026,
+                    hub + e * r1 - t * 0.024,
+                    hub + e * r1 + t * 0.024,
+                ];
+                s.add_flat(&quad, &[[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]]);
+            }
+        }
+        Wheel::Spoked(_) => {
+            let r = if d.disc_brakes { 0.024 } else { 0.018 };
+            s.tube(hub - Vec3::X * 0.045, hub + Vec3::X * 0.045, r, r, 3, false);
+        }
     }
 }
 
@@ -949,32 +1001,26 @@ fn bars(p: &mut Parts, d: &Design, kit: &Kit, c: Vec3, sides: u32, hi: bool) {
             } else {
                 "bar_tape"
             };
+            if hi {
+                cockpit::group_drop(p, d, kit, c, tape);
+                drop_cockpit(p, kit, c, hw, reach, sides);
+                return;
+            }
             for side in [-1.0f32, 1.0] {
                 let pts: Vec<Vec3> = path
                     .iter()
                     .map(|v| c + Vec3::new(v.x * side, v.y, v.z))
                     .collect();
                 p.slot(tape).sweep(&pts, &radii, sides, true);
-                if hi {
-                    // Hood and brake lever.
-                    let (hood, radii, rot) = hood_body(hw, reach, flare, side);
-                    let hood = c + hood;
-                    p.slot("component").ellipsoid(hood, radii, rot, 4, 6);
-                    let lever = lever_path(hw, reach, drop, flare)
-                        .map(|v| c + Vec3::new(v.x * side, v.y, v.z));
-                    p.slot("component")
-                        .sweep(&lever, &[0.007, 0.006, 0.005], 4, false);
-                }
-            }
-            if hi {
-                drop_cockpit(p, kit, c, hw, reach, sides);
             }
         }
         Bars::Aero => {
             for side in [-1.0f32, 1.0] {
                 let s = |v: Vec3| c + Vec3::new(v.x * side, v.y, v.z);
                 let pts: Vec<Vec3> = AERO_BASE.0.iter().map(|v| s(*v)).collect();
+                p.pen(Finish::Own);
                 p.slot("bar_tape").sweep(&pts, &AERO_BASE.1, sides, true);
+                p.ink("bar_tape", Finish::Black);
                 // Extension with a ski bend at the tip.
                 let pts: Vec<Vec3> = AERO_EXT.0.iter().map(|v| s(*v)).collect();
                 p.slot("component").sweep(&pts, &AERO_EXT.1, sides, true);
@@ -992,6 +1038,7 @@ fn bars(p: &mut Parts, d: &Design, kit: &Kit, c: Vec3, sides: u32, hi: bool) {
                     Vec3::new(0.04, 0.008, 0.055),
                     Quat::IDENTITY,
                 );
+                p.ink("bar_tape", Finish::Cloth);
                 if hi {
                     p.slot("component").tube(
                         s(Vec3::new(0.218, 0.0, -0.13)),
@@ -1062,10 +1109,12 @@ fn bars(p: &mut Parts, d: &Design, kit: &Kit, c: Vec3, sides: u32, hi: bool) {
                 sides,
                 true,
             );
+            p.pen(Finish::Own);
             for side in [-1.0f32, 1.0] {
                 let s = |v: Vec3| c + Vec3::new(v.x * side, v.y, v.z);
                 let (a, b, r) = flat_grip(hw, rise);
                 p.slot("tyre").tube(s(a), s(b), r, r, sides, true);
+                p.ink("tyre", Finish::Rubber);
                 if hi {
                     p.slot("component").tube(
                         s(Vec3::new(hw - 0.15, rise + 0.01, 0.018)),
@@ -1278,9 +1327,77 @@ pub fn held_bars(profile: ProfileId) -> HeldBars {
     out
 }
 
+/// What the right hand can touch on `profile`'s bike as the close level
+/// draws it: the tape or the grip, the hood, the levers, each with what
+/// is wound over it (m).
+#[cfg(test)]
+pub(crate) fn drawn_grips(profile: ProfileId) -> Vec<(&'static str, surface::Tube, f32)> {
+    let rig = RiderRig::from_model(crate::shipped::rider_model()).expect("rider rig");
+    let (d, kit) = configure(profile, &[]);
+    let c = Frame::new(&design(profile), &rig).bar_clamp;
+    match d.bars {
+        Bars::Drop { .. } => {
+            let [blade, paddle] = cockpit::blades(c, &d, 1.0).unwrap();
+            vec![
+                (
+                    "tape",
+                    cockpit::drop_line(c, &d, 1.0, cockpit::tape_r(&kit)).unwrap(),
+                    0.0,
+                ),
+                ("hood", cockpit::hood(c, &d, 1.0).unwrap(), 0.0),
+                ("blade", blade, 0.0),
+                ("paddle", paddle, 0.0),
+            ]
+        }
+        Bars::Aero => {
+            let base = cockpit::base_bar(c);
+            let end = base.frame(1.0).0;
+            vec![
+                ("base", base, 0.0034),
+                ("extension", cockpit::aero_extension(c, 1.0), 0.0033),
+                ("lever", cockpit::base_lever(end), 0.0),
+            ]
+        }
+        Bars::Flat { width, rise } => {
+            let (a, b, _) = flat_grip(width * 0.5, rise);
+            vec![
+                (
+                    "grip",
+                    surface::Tube::bar(
+                        c + a,
+                        c + b,
+                        Vec3::Y,
+                        surface::round(cockpit::GRIP_R * 1e3),
+                        0.0,
+                    ),
+                    0.0,
+                ),
+                ("lever", cockpit::flat_blade(c, rise, 1.0), 0.0),
+            ]
+        }
+        Bars::Swept { width, rise, sweep } => {
+            let (a, b, _) = swept_grip(width * 0.5, rise, sweep);
+            vec![
+                (
+                    "grip",
+                    surface::Tube::bar(
+                        c + a,
+                        c + b,
+                        Vec3::Y,
+                        surface::round(cockpit::GRIP_R * 1e3),
+                        0.0,
+                    ),
+                    0.0,
+                ),
+                ("lever", cockpit::city_blade(c, &d, 1.0), 0.0),
+            ]
+        }
+    }
+}
+
 /// The bike's fixed parts at `level`: frame, fork and what is mounted on
 /// them (the bike's own node, and the far model's).
-fn bike_parts(
+async fn bike_parts(
     p: &mut Parts,
     d: &Design,
     kit: &Kit,
@@ -1295,49 +1412,53 @@ fn bike_parts(
         "frame"
     };
     let hi = level != Level::Far;
-    // Round parts rounder close by (the drivetrain's and the cockpit's
-    // stages rebuild them).
-    let sides = match level {
-        Level::Close => 20,
-        Level::Group => 8,
-        Level::Far => 4,
-    };
+    let close = level == Level::Close;
+    let sides = if hi { 8 } else { 4 };
     let cluster = f.bb + f.seat_dir * d.top_tube_at;
     frame::build(p, shape, d, kit, f, frame_slot, level);
+    pause().await;
     // Steerer, spacers and stem (the folding bike: a tall chrome
     // handlepost with its own fold clamp).
     let post_slot = if d.folding { "chrome" } else { "component" };
-    p.slot(post_slot).tube(
-        f.head_top,
-        f.steerer_top + f.steer_dir * -0.02,
-        if d.folding { 0.016 } else { 0.018 },
-        if d.folding { 0.016 } else { 0.018 },
-        sides,
-        true,
-    );
     if d.folding {
-        // The handlepost's fold clamp above the head tube, and the
-        // main tube's hinge with its quick-release lever.
-        let collar = f.head_top - f.steer_dir * 0.05;
-        p.slot("chrome").tube(
-            collar + f.steer_dir * 0.02,
-            collar - f.steer_dir * 0.02,
-            0.021,
-            0.021,
+        // The main tube's hinge with its quick-release lever.
+        frame::hinge(p, shape, "frame", level);
+    }
+    if close {
+        cockpit::stem(p, d, kit, f, shape);
+        pause().await;
+    } else {
+        p.slot(post_slot).tube(
+            f.head_top,
+            f.steerer_top + f.steer_dir * -0.02,
+            if d.folding { 0.016 } else { 0.018 },
+            if d.folding { 0.016 } else { 0.018 },
             sides,
             true,
         );
-        frame::hinge(p, shape, "frame", level);
+        if d.folding {
+            // The handlepost's fold clamp above the head tube, and the
+            // main tube's hinge with its quick-release lever.
+            let collar = f.head_top - f.steer_dir * 0.05;
+            p.slot("chrome").tube(
+                collar + f.steer_dir * 0.02,
+                collar - f.steer_dir * 0.02,
+                0.021,
+                0.021,
+                sides,
+                true,
+            );
+        }
+        let carbon_stem = hi && matches!(kit.cockpit, Cockpit::Carbon | Cockpit::Integrated);
+        p.slot(if carbon_stem { "carbon" } else { post_slot }).tube(
+            f.steerer_top - f.steer_dir * 0.005,
+            f.bar_clamp,
+            0.017,
+            0.016,
+            sides,
+            true,
+        );
     }
-    let carbon_stem = hi && matches!(kit.cockpit, Cockpit::Carbon | Cockpit::Integrated);
-    p.slot(if carbon_stem { "carbon" } else { post_slot }).tube(
-        f.steerer_top - f.steer_dir * 0.005,
-        f.bar_clamp,
-        0.017,
-        0.016,
-        sides,
-        true,
-    );
     // Seat post (near: in the saddle node, so that it moves with the
     // saddle when the rider's height sets another saddle height,
     // spec §14 Phase 4, 4C).
@@ -1347,11 +1468,12 @@ fn bike_parts(
     }
     // Drivetrain: chain runs, rear derailleur (the folding bike: one
     // sprocket, no derailleur, a chainguard over the ring).
-    let close = level == Level::Close;
     let derailleur = derailleur::derailleur(d, f);
     if close {
         drivetrain::fixed(p, d, kit, f, shape);
+        pause().await;
         brakes::build(p, d, kit, f, shape, frame_slot);
+        pause().await;
     } else {
         // Two rods from the ring's top and bottom to the cassette's middle
         // cog and to the lower pulley.
@@ -1364,14 +1486,20 @@ fn bike_parts(
             Some(r) => Vec3::new(r.x, r.lower.y - 0.022, -r.lower.x),
         };
         for (y, to) in [(ring, cog + Vec3::Y * sprocket), (-ring, low)] {
-            p.slot("metal")
-                .tube(f.bb + chain_x + Vec3::Y * y, to, 0.004, 0.004, 3, false);
+            let from = f.bb + chain_x + Vec3::Y * y;
+            let s = p.slot("metal");
+            let first = s.positions.len();
+            drivetrain::rod(s, from, to);
+            s.finish_from(first, Finish::ChainRun, |v| v.distance(from));
         }
     }
     if d.folding {
         folding_extras(p, d, f, level);
     }
-    if hi && d.folding {
+    if close && d.folding {
+        let rack = folding_rack(d, f);
+        small::folding_lamps(p, f, Vec3::new(0.0, rack.y - 0.035, rack.z + 0.012));
+    } else if hi && d.folding {
         // The folding bike's lamps: a box lamp on the head tube's
         // front, the red reflector lamp at the end of the rack.
         let at = f.head_top.lerp(f.head_bottom, 0.45) + f.rake_dir() * 0.05;
@@ -1402,7 +1530,7 @@ fn bike_parts(
             let turn = Quat::from_rotation_x(0.17);
             let (h, l) = (0.0095, 0.024);
             plate::plate(
-                p.slot("component"),
+                p.slot("metal"),
                 plate::Place {
                     at: f.bb + Vec3::new(0.0505, d.rings.0 + 0.012, 0.018),
                     right: turn * Vec3::NEG_Z,
@@ -1450,8 +1578,11 @@ fn bike_parts(
         }
     }
     if hi {
-        if kit.cables {
+        if kit.cables && close {
+            cockpit::cables(p, f, shape);
+        } else if kit.cables {
             // Housings from the levers along the down tube.
+            p.pen(Finish::Own);
             for side in [-1.0f32, 1.0] {
                 let x = Vec3::X * side * (shape.lines.down[1].a + 0.0015);
                 p.slot("component").sweep(
@@ -1462,9 +1593,10 @@ fn bike_parts(
                         f.head_bottom.lerp(f.bb, 0.8) + x,
                     ],
                     &[0.0025; 4],
-                    if close { 6 } else { 4 },
+                    4,
                     false,
                 );
+                p.ink("component", Finish::Housing);
             }
         }
         // No white down-tube panel: the paint shows (user, 2026-11-26).
@@ -1472,12 +1604,13 @@ fn bike_parts(
         // Beside the tubes: a bottle's radius and the cage's room away.
         let beside = |t: &surface::Tube, s: f32, front: bool| {
             let (c, dir, y, sec) = t.frame(s);
-            let out = if front {
-                y * (sec.f + 0.041)
-            } else {
-                -y * (sec.r + 0.041)
-            };
-            (c + out, dir)
+            let (way, tube) = if front { (y, sec.f) } else { (-y, sec.r) };
+            small::Spot {
+                at: c + way * (tube + 0.041),
+                dir,
+                out: way,
+                tube: 0.041,
+            }
         };
         let mut spots = Vec::new();
         if d.bottles >= 1 {
@@ -1492,7 +1625,12 @@ fn bike_parts(
         } else {
             "bottle"
         };
-        for (c, dir) in spots {
+        for spot in spots {
+            if close {
+                small::bottle(p, kit, &spot);
+                continue;
+            }
+            let (c, dir) = (spot.at, spot.dir);
             p.slot(bottle)
                 .tube(c - dir * 0.1, c + dir * 0.08, 0.036, 0.036, 10, true);
             p.slot("component")
@@ -1526,21 +1664,41 @@ fn bike_parts(
         if kit.bag {
             // A longer bag with a reflective strip along its top.
             let half = Vec3::new(0.032, 0.04, 0.095);
-            let (c, along) = on_top(0.76, half);
-            p.slot("component").cuboid(c, half, along);
-            p.slot("decal").cuboid(
-                c + along * Vec3::new(0.0, 0.041, 0.0),
-                Vec3::new(0.008, 0.002, 0.085),
-                along,
-            );
+            if close {
+                small::bag(p, shape, 0.76, half, true);
+            } else {
+                let (c, along) = on_top(0.76, half);
+                p.pen(Finish::Own);
+                p.slot("component").cuboid(c, half, along);
+                p.ink("component", Finish::Cloth);
+                p.slot("decal").cuboid(
+                    c + along * Vec3::new(0.0, 0.041, 0.0),
+                    Vec3::new(0.008, 0.002, 0.085),
+                    along,
+                );
+            }
         } else if d.bag {
             let half = Vec3::new(0.028, 0.035, 0.07);
-            let (c, along) = on_top(0.80, half);
-            p.slot("component").cuboid(c, half, along);
+            if close {
+                small::bag(p, shape, 0.80, half, false);
+            } else {
+                let (c, along) = on_top(0.80, half);
+                p.pen(Finish::Own);
+                p.slot("component").cuboid(c, half, along);
+                p.ink("component", Finish::Cloth);
+            }
         }
         // The post's back at the lamps.
         let behind = shape.lines.post.r;
         match kit.lights {
+            _ if close => {
+                if kit.lights == Lamps::Set || !d.folding {
+                    small::rear_lamp(p, kit, f, shape, cluster, post_top);
+                }
+                if d.suspension {
+                    seat::dropper(p, f, shape);
+                }
+            }
             Lamps::Set => {
                 // The set's rear lamp on the seat post, facing back.
                 let at = cluster.lerp(post_top, 0.45) + Vec3::Z * (behind + 0.012);
@@ -1578,43 +1736,18 @@ fn saddle_parts(
     shape: &frame::FrameShape,
     level: Level,
 ) {
+    if level == Level::Close {
+        seat::build(p, d, kit, f, shape);
+        return;
+    }
     let s = f.saddle;
-    let r = |z: f32, hw: f32, hh: f32| Ring {
-        centre: s + Vec3::new(0.0, -0.014, z),
-        u: Vec3::X * hw,
-        v: Vec3::Y * hh,
-    };
-    let (back, nose) = if d.bars == Bars::Aero {
-        (0.06, -0.17)
-    } else if d.folding {
-        (0.085, -0.17)
-    } else {
-        (0.08, -0.19)
-    };
-    // Short-nose saddle: shorter and wider at the front.
-    let (nose, front_w) = if kit.short_nose {
-        (nose + 0.035, 0.026)
-    } else {
-        (nose, 0.019)
-    };
-    // The folding bike's sprung city saddle: broader at the back.
-    let wide = if d.folding { 1.45 } else { 1.0 };
-    p.slot("component").loft(
-        &[
-            r(back, 0.068 * wide, 0.017 * wide.sqrt()),
-            r(back - 0.06, 0.066 * wide, 0.02 * wide.sqrt()),
-            r(-0.06, 0.032 * wide.sqrt() + (front_w - 0.019), 0.017),
-            r(nose + 0.03, front_w, 0.013),
-        ],
-        10,
-        false,
-        Cap::Flat,
-        Cap::Point(s + Vec3::new(0.0, -0.016, nose)),
-    );
+    let (back, nose) = seat::group(p, d, kit, f);
+    let rail = -0.0365;
+    p.pen(Finish::Polished);
     for x in [-0.022f32, 0.022] {
         p.slot("metal").tube(
-            s + Vec3::new(x, -0.03, back - 0.02),
-            s + Vec3::new(x, -0.03, nose + 0.05),
+            s + Vec3::new(x, rail, back - 0.040),
+            s + Vec3::new(x * 0.8, rail + 0.006, nose + 0.055),
             0.0035,
             0.0035,
             4,
@@ -1634,6 +1767,7 @@ fn saddle_parts(
             );
         }
     }
+    p.pen(Finish::Own);
     let post_top = f.saddle - Vec3::Y * 0.035 + Vec3::Z * -0.025;
     let slot = if kit.carbon_post {
         "carbon"
@@ -1670,7 +1804,7 @@ pub fn build_with(
     for lod in [rider::Detail::High, rider::Detail::Low] {
         let hi = lod == rider::Detail::High;
         let mut p = Parts::new();
-        bike_parts(&mut p, &d, &kit, &f, &shape, Level::of(lod));
+        crate::steps::finish(bike_parts(&mut p, &d, &kit, &f, &shape, Level::of(lod)));
         if hi {
             p.attach(&mut m, root);
         } else {
@@ -1739,7 +1873,7 @@ pub fn build_with(
                     shape.indices.extend(prim.indices.iter().map(|i| base + i));
                 }
             }
-            p.remap(far_slot).attach(&mut m, lod1);
+            p.without_finishes().remap(far_slot).attach(&mut m, lod1);
         }
     }
     // Wheels.
@@ -1762,7 +1896,6 @@ pub fn build_with(
     // Cranks (rest: the right arm up) and pedals.
     let crank = m.add(Node::new(CRANK, Some(root), f.bb));
     let mut p = Parts::new();
-    let l = d.crank;
     // The axle ends half a millimetre outside the arms' faces (0.075): in
     // one plane with them the two flicker through each other.
     p.slot("metal").tube(
@@ -1773,29 +1906,14 @@ pub fn build_with(
         8,
         true,
     );
-    let (big, small) = d.rings;
-    p.slot("metal")
-        .annulus(f.bb + Vec3::X * 0.05, Vec3::X, big - 0.013, big, 0.004, 32);
-    if let Some(r) = small {
-        p.slot("metal")
-            .annulus(f.bb + Vec3::X * 0.043, Vec3::X, r - 0.012, r, 0.004, 28);
-    }
-    for k in 0..4 {
-        let rot = Quat::from_rotation_x(k as f32 / 4.0 * TAU + PI / 4.0);
-        let len = big - 0.015;
-        p.slot("component").cuboid(
-            f.bb + Vec3::X * 0.054 + rot * Vec3::new(0.0, len * 0.5, 0.0),
-            Vec3::new(0.004, len * 0.5, 0.008),
-            rot,
-        );
-    }
+    drivetrain::group_rings(&mut p, &d, &f);
     if kit.power {
         // A power-meter spider between the rings and the arm.
         p.slot("carbon").annulus(
             f.bb + Vec3::X * 0.058,
             Vec3::X,
             0.02,
-            big - 0.018,
+            d.rings.0 - 0.018,
             0.008,
             24,
         );
@@ -1812,19 +1930,15 @@ pub fn build_with(
     } else {
         "component"
     };
-    p.slot(arm).cuboid(
-        f.bb + Vec3::new(0.068, l * 0.5, 0.0),
-        Vec3::new(0.007, l * 0.5 + 0.014, 0.013),
-        Quat::IDENTITY,
-    );
-    p.slot(arm).cuboid(
-        f.bb + Vec3::new(-0.068, -l * 0.5, 0.0),
-        Vec3::new(0.007, l * 0.5 + 0.014, 0.013),
-        Quat::IDENTITY,
-    );
+    if d.folding {
+        p.pen(Finish::Polished);
+    }
+    for side in [1.0f32, -1.0] {
+        drivetrain::group_arm(p.slot(arm), f.bb, side, d.crank, kit.carbon_cranks);
+    }
     p.attach(&mut m, crank);
     for (s, side) in [(0usize, -1.0f32), (1, 1.0)] {
-        let at = Vec3::new(side * PEDAL_X, if s == 0 { -l } else { l }, 0.0);
+        let at = pedal_at(&d, s);
         let n = m.add(Node::new(PEDAL[s], Some(crank), at));
         let mut p = Parts::new();
         let c = f.bb + at;
@@ -1988,14 +2102,44 @@ pub fn build_with(
     m
 }
 
+/// Where pedal `s` (0 left, 1 right) hangs on the cranks (the right arm
+/// up).
+fn pedal_at(d: &Design, s: usize) -> Vec3 {
+    let side = if s == 0 { -1.0 } else { 1.0 };
+    Vec3::new(side * PEDAL_X, side * d.crank, 0.0)
+}
+
 /// The close level of [`build_with`]'s bike (spec 14 Phase 15, 15B *Three
 /// levels*): the rig nodes that have one (empty, at their places) with a
 /// `close_<node>` child each that holds the meshes shown instead of that
 /// node's when the bike is close to the camera: the frame and what is
 /// mounted on it ([`frame`], [`drivetrain`], [`brakes`]), the wheels
-/// ([`wheel`]), the cranks, the saddle's post. [`build_file`] hangs it into the file; the game builds a
+/// ([`wheel`]), the cranks and the pedals ([`small`]), the handlebar
+/// ([`cockpit`]), the saddle on its post ([`seat`]). [`build_file`] hangs it into the file; the game builds a
 /// fitted bike's only when it is first shown close.
 pub fn build_close(profile: ProfileId, rider_model: &Model, variants: &[&str]) -> Model {
+    crate::steps::finish(close_in_steps(profile, rider_model, variants, false))
+}
+
+/// [`build_close`] in steps of about a millisecond at most
+/// ([`crate::steps`]): for the first look at a fitted bike during a ride,
+/// where no frame may wait for the whole of it.
+pub async fn build_close_in_steps(
+    profile: ProfileId,
+    rider_model: &Model,
+    variants: &[&str],
+) -> Model {
+    close_in_steps(profile, rider_model, variants, true).await
+}
+
+/// `slowly`: the frame's nets step by step too (else at once, each on a
+/// thread of its own where there are threads).
+async fn close_in_steps(
+    profile: ProfileId,
+    rider_model: &Model,
+    variants: &[&str],
+    slowly: bool,
+) -> Model {
     let rig = RiderRig::from_model(rider_model).expect("rider rig");
     let (d, kit) = configure(profile, variants);
     let f = Frame::new(&design(profile), &rig);
@@ -2007,23 +2151,43 @@ pub fn build_close(profile: ProfileId, rider_model: &Model, variants: &[&str]) -
         p.attach(m, c);
     };
     let shape = frame::FrameShape::new(frame::lines(profile, kit.newkit_frame), &d, &f);
+    if slowly {
+        frame::prepare(&shape).await;
+    }
+    pause().await;
     let mut p = Parts::new();
-    bike_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
+    bike_parts(&mut p, &d, &kit, &f, &shape, Level::Close).await;
     hang(&mut m, root, p);
     for (name, hub, kind, rear) in [
         (WHEEL_FRONT, f.front_hub, d.front, false),
         (WHEEL_REAR, f.rear_hub, d.rear, true),
     ] {
         let n = m.add(Node::new(name, Some(root), hub));
+        pause().await;
         let mut p = Parts::new();
         wheel::build(&mut p, &d, &kit, kind, hub, rear, Level::Close);
         hang(&mut m, n, p);
     }
     let crank = m.add(Node::new(CRANK, Some(root), f.bb));
+    pause().await;
     let mut p = Parts::new();
     drivetrain::crank(&mut p, &d, &kit, &f);
     hang(&mut m, crank, p);
+    for (s, side) in [(0usize, -1.0f32), (1, 1.0)] {
+        let at = pedal_at(&d, s);
+        let n = m.add(Node::new(PEDAL[s], Some(crank), at));
+        pause().await;
+        let mut p = Parts::new();
+        small::pedal(&mut p, &d, &kit, f.bb + at, side);
+        hang(&mut m, n, p);
+    }
+    let bar = m.add(Node::new(HANDLEBAR, Some(root), f.bar_clamp));
+    pause().await;
+    let mut p = Parts::new();
+    cockpit::build(&mut p, &d, &kit, &f, &shape);
+    hang(&mut m, bar, p);
     let saddle = m.add(Node::new(SADDLE, Some(root), f.saddle));
+    pause().await;
     let mut p = Parts::new();
     saddle_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
     hang(&mut m, saddle, p);
@@ -2083,6 +2247,7 @@ const FOLDING_REAR_FENDER: (f32, f32) = (-1.05, 1.95);
 /// far level gets plain fenders and the rack's deck).
 fn folding_extras(p: &mut Parts, d: &Design, f: &Frame, level: Level) {
     let hi = level != Level::Far;
+    let close = level == Level::Close;
     use std::f32::consts::FRAC_PI_2;
     let r = d.wheel_radius + 0.02;
     let n = if hi { 18 } else { 6 };
@@ -2093,6 +2258,41 @@ fn folding_extras(p: &mut Parts, d: &Design, f: &Frame, level: Level) {
         (f.front_hub, FOLDING_FRONT_FENDER),
         (f.rear_hub, FOLDING_REAR_FENDER),
     ] {
+        if close {
+            small::mudguard(p.slot("chrome"), hub, r + 0.0018, [a0, a1], 0.0300, 0.0009);
+            // The stripe down its middle.
+            small::mudguard(
+                p.slot("paint_red"),
+                hub,
+                r + 0.0035,
+                [a0 + 0.08, a1 - 0.08],
+                0.0055,
+                0.0,
+            );
+            // Two stays per side from the band's edge to the axle.
+            for side in [-1.0f32, 1.0] {
+                for (back, end) in [(0.16f32, 0.0f32), (0.62, 0.006)] {
+                    let a = a1 - back;
+                    let at =
+                        |rr: f32, x: f32| hub + Vec3::new(side * x, a.cos() * rr, a.sin() * rr);
+                    let foot = hub + Vec3::new(side * 0.0635, end, 0.004 + end);
+                    small::rod(
+                        p.slot("metal"),
+                        &[
+                            at(r - 0.0060, 0.0290),
+                            at(r - 0.0090, 0.0350),
+                            at(r - 0.0300, 0.0480),
+                            at(r * 0.5, 0.0610),
+                            foot,
+                        ],
+                        0.0022,
+                        5,
+                        5,
+                    );
+                }
+            }
+            continue;
+        }
         arc_strip(p.slot("chrome"), hub, r, a0, a1, 0.03, 0.0035, n);
         if hi {
             arc_strip(
@@ -2121,7 +2321,13 @@ fn folding_extras(p: &mut Parts, d: &Design, f: &Frame, level: Level) {
     let front_z = f.bb.z + f.seat_dir.z * d.stays_at + 0.03;
     let deck_y = back.y;
     let rail = |x: f32, z: f32| Vec3::new(x, deck_y, z);
-    let sides = if hi { 6 } else { 3 };
+    let sides = if close {
+        8
+    } else if hi {
+        6
+    } else {
+        3
+    };
     for x in [-0.07f32, 0.07] {
         p.slot("frame")
             .tube(rail(x, front_z), rail(x, back.z), 0.005, 0.005, sides, true);
@@ -2190,6 +2396,10 @@ fn folding_extras(p: &mut Parts, d: &Design, f: &Frame, level: Level) {
     // wall.
     let blade = f.fork_blade();
     let at = blade[FORK_BLADE_POINTS / 2] + Vec3::X * 0.06;
+    if close {
+        small::dynamo(p, f, at);
+        return;
+    }
     p.slot("chrome").tube(
         at + f.steer_dir * 0.03,
         at - f.steer_dir * 0.045,
@@ -2282,6 +2492,8 @@ pub fn rig(profile: ProfileId) -> BikeRig {
 
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod small_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2437,6 +2649,44 @@ mod tests {
             })
             .collect();
         (points, scalars, slots)
+    }
+
+    /// Regression (the review of the bikes): a fitted bike's close level
+    /// was built in one go in the frame that first showed it (100 ms and
+    /// more). In steps it is the same bike, and no step is a large part of
+    /// it: a frame can take a few and go on.
+    #[test]
+    fn a_close_bike_built_in_steps_is_the_same_bike() {
+        let rider = std::sync::Arc::new(crate::rider::build(crate::rider::Detail::High));
+        for (profile, v) in [
+            (ProfileId::Gravel, "wheel-gravel-carbon"),
+            (ProfileId::RoadAero, crate::livery::FRAME_VARIANT),
+            (ProfileId::Folding, "computer-large"),
+        ] {
+            let r = rider.clone();
+            let mut steps =
+                crate::steps::Steps::new(
+                    async move { build_close_in_steps(profile, &r, &[v]).await },
+                );
+            let (mut n, mut worst, mut sum) = (0, 0.0f64, 0.0);
+            let m = loop {
+                let t = std::time::Instant::now();
+                let done = steps.step();
+                let t = t.elapsed().as_secs_f64() * 1e3;
+                n += 1;
+                sum += t;
+                worst = worst.max(t);
+                if t > 2.0 {
+                    println!("  step {n}: {t:.1} ms");
+                }
+                if let Some(m) = done {
+                    break m;
+                }
+            };
+            println!("{profile:?} {v}: {sum:.1} ms in {n} steps, the longest {worst:.1} ms");
+            assert!(n >= 9, "{n} steps");
+            assert!(m == build_close(profile, &rider, &[v]), "{profile:?}");
+        }
     }
 
     /// The realistic bikes keep the rig (the realism plan's bikes, every
@@ -2608,6 +2858,61 @@ mod tests {
                 far_draws_now <= far_draws,
                 "{id}: {far_draws_now} far draws"
             );
+        }
+    }
+
+    /// The far level's wheels are round at 40 m (BK5): their outline is
+    /// within 5 mm of the tyre's circle (a pixel there is 14 mm at 1440
+    /// lines), about as wide as the tyre, and none of the level's vertices
+    /// carries a finish (it is drawn with plain materials).
+    #[test]
+    fn the_far_wheels_are_round() {
+        for (id, m) in &eight_bikes() {
+            let lod1 = m.node(LOD1).unwrap();
+            for node in [WHEEL_FRONT, WHEEL_REAR] {
+                let i = m.node(node).unwrap();
+                let hub = Vec3::from(m.world(i).translation);
+                let near = m.nodes[i].primitives.iter();
+                let tyre: Vec<Vec3> = near
+                    .filter(|p| m.materials[p.material].name.starts_with("tyre"))
+                    .flat_map(|p| p.positions.iter().map(|v| Vec3::from(*v)))
+                    .collect();
+                let radius = tyre
+                    .iter()
+                    .map(|v| v.with_x(0.0).length())
+                    .fold(0.0, f32::max);
+                let half = tyre.iter().map(|v| v.x.abs()).fold(0.0, f32::max);
+                let (mut reach, mut wide) = (vec![0.0f32; 90], 0.0f32);
+                for p in &m.nodes[lod1].primitives {
+                    assert!(p.uvs.iter().all(|uv| uv[0] == 0.0), "{id}");
+                    if !m.materials[p.material].name.starts_with("tyre") {
+                        continue;
+                    }
+                    for t in p.indices.chunks(3) {
+                        for k in 0..3 {
+                            let q = |k: usize| Vec3::from(p.positions[t[k % 3] as usize]) - hub;
+                            // Along the edge, by 4 degrees round the hub.
+                            for step in 0..=20 {
+                                let v = q(k).lerp(q(k + 1), step as f32 / 20.0);
+                                let r = v.with_x(0.0).length();
+                                if r > radius + 1e-3 {
+                                    continue; // the other wheel
+                                }
+                                let a = v.z.atan2_st(v.y).rem_euclid(TAU) / TAU * 90.0;
+                                let slot = &mut reach[(a as usize).min(89)];
+                                *slot = slot.max(r);
+                                wide = wide.max(v.x.abs().min(half + 0.1));
+                            }
+                        }
+                    }
+                }
+                let least = reach.iter().copied().fold(f32::MAX, f32::min);
+                assert!(
+                    least > radius - 0.005,
+                    "{id} {node}: {least} of {radius} somewhere"
+                );
+                assert!(wide > half * 0.6, "{id} {node}: {wide} of {half}");
+            }
         }
     }
 

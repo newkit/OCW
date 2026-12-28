@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
 
+use crate::finish::{self, Finish};
 use crate::model::{Model, Primitive};
 use crate::slots;
 
@@ -109,6 +110,32 @@ impl Shape {
     pub fn uv_from(&mut self, from: usize, f: impl Fn(usize) -> [f32; 2]) {
         self.uvs.resize(from, [0.0; 2]);
         self.uvs.extend((0..self.positions.len() - from).map(f));
+    }
+
+    /// Gives every vertex added since `from` the finish `f` and the
+    /// coordinate `along` returns for its position. (What was added before
+    /// and has none yet stays open: [`Parts::pen`].)
+    pub fn finish_from(&mut self, from: usize, f: Finish, along: impl Fn(Vec3) -> f32) {
+        if self.uvs.len() < from {
+            self.uvs.resize(from, [finish::PENDING, 0.0]);
+        }
+        self.uvs.truncate(from);
+        self.uvs.extend(
+            self.positions[from..]
+                .iter()
+                .map(|v| [f.code(), (along(*v) * 4096.0).round() / 4096.0]),
+        );
+    }
+
+    /// Every vertex without a finish gets `f`.
+    fn settle(&mut self, f: Finish) {
+        self.uvs
+            .resize(self.positions.len(), [finish::PENDING, 0.0]);
+        for uv in &mut self.uvs {
+            if uv[0] == finish::PENDING {
+                uv[0] = f.code();
+            }
+        }
     }
 
     /// The texture coordinates for a primitive: none, or one per vertex.
@@ -489,6 +516,9 @@ pub fn ray_last_hit(o: Vec3, d: Vec3, tris: &[[Vec3; 3]]) -> Option<f32> {
 #[derive(Debug, Clone, Default)]
 pub struct Parts {
     by_slot: BTreeMap<&'static str, Shape>,
+    /// The finish of what is added from now on ([`Parts::pen`]; `None`:
+    /// these parts have none, their texture coordinates are their own).
+    pen: Option<Finish>,
 }
 
 impl Parts {
@@ -500,6 +530,38 @@ impl Parts {
     pub fn slot(&mut self, slot: &'static str) -> &mut Shape {
         debug_assert!(slots::get(slot).is_some(), "unknown slot {slot}");
         self.by_slot.entry(slot).or_default()
+    }
+
+    /// Everything added from now on, in any slot, has the finish `f` (until
+    /// the next call; before the first one [`Finish::Own`]).
+    pub fn pen(&mut self, f: Finish) {
+        self.settle();
+        self.pen = Some(f);
+    }
+
+    /// What was added to `slot` since the last [`Parts::pen`] or `ink` of it
+    /// has the finish `f`: for a net whose faces go to several slots.
+    pub fn ink(&mut self, slot: &'static str, f: Finish) {
+        self.pen.get_or_insert_default();
+        if let Some(s) = self.by_slot.get_mut(slot) {
+            s.settle(f);
+        }
+    }
+
+    fn settle(&mut self) {
+        let f = self.pen.unwrap_or_default();
+        for s in self.by_slot.values_mut() {
+            s.settle(f);
+        }
+    }
+
+    /// The same shapes without finishes (the far level: plain materials).
+    pub fn without_finishes(mut self) -> Parts {
+        for s in self.by_slot.values_mut() {
+            s.uvs.clear();
+        }
+        self.pen = None;
+        self
     }
 
     pub fn triangles(&self) -> usize {
@@ -536,7 +598,17 @@ impl Parts {
 
     /// Moves the shapes (built in model space) into node `node` of `model`:
     /// into the node's local frame, one primitive per slot.
-    pub fn attach(self, model: &mut Model, node: usize) {
+    pub fn attach(mut self, model: &mut Model, node: usize) {
+        let open = |s: &Shape| s.uvs.iter().any(|uv| uv[0] == finish::PENDING);
+        if self.pen.is_some() || self.by_slot.values().any(open) {
+            self.settle();
+            for s in self.by_slot.values_mut() {
+                // (A slot of its own surface only needs no coordinates.)
+                if s.uvs.iter().all(|uv| uv[0] == 0.0) {
+                    s.uvs.clear();
+                }
+            }
+        }
         let inv = model.world(node).inverse();
         for (slot, shape) in self.by_slot {
             if shape.indices.is_empty() {

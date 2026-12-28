@@ -5,19 +5,22 @@
 //!
 //! `cargo run --release -p ocw-assets --example bike-preview -- OUT_DIR
 //! [--bike STEM,…] [--view NAME,…] [--variants ID,…] [--level close|group|far]
-//! [--at NODE:DX,DY,DZ:YAW,PITCH,DIST] [--size WxH]`
+//! [--at NODE:DX,DY,DZ:YAW,PITCH,DIST] [--size WxH]
+//! [--rider hoods|handshake|tops|drops]`
 //!
 //! - `STEM`: a bike file's (`road-aero`, `tt`, `road-aero-newkit`, …);
 //! - `NAME`: `side`, `front34`, `rear34`, `drivetrain`, `cockpit`,
 //!   `frontwheel`, `saddle` – the realism plan's cameras;
 //! - `--at`: a camera of one's own round a rig node (yaw 0: from in front,
-//!   90: from the drive side, 180: from behind).
+//!   90: from the drive side, 180: from behind);
+//! - `--rider`: the default rider sits on the bike, the hands there.
 //!
 //! A surface seen from its inside is drawn in magenta: a hole, or a part
 //! turned inside out.
 
 use glam::{Mat3, Vec2, Vec3};
 use ocw_assets::model::{Model, is_close_level};
+use ocw_assets::pose::{self, BikeRig, Fit, PoseParams, RiderRig};
 use ocw_assets::{bikes, livery, rider};
 use ocw_core::ProfileId;
 
@@ -98,6 +101,40 @@ fn triangles(m: &Model, level: &str, frame: Vec3) -> Vec<Tri> {
         }
     }
     out
+}
+
+/// The default rider on the bike `bike`, the hands in the `grip`.
+fn seated(near: &Model, bike: &Model, grip: &str) -> Model {
+    let bike = BikeRig::from_model(bike).expect("a bike rig");
+    let rig = RiderRig::from_model(near).expect("a rider rig");
+    let on = |name: &str| if grip == name { 1.0 } else { 0.0 };
+    let params = PoseParams {
+        crank: 1.1,
+        handshake: on("handshake"),
+        tops: on("tops"),
+        drops: on("drops"),
+        ..Default::default()
+    };
+    let p = pose::pose(&rig, &bike, &Fit::new(&rig, &bike), &params);
+    let mut m = near.clone();
+    p.apply(&mut m);
+    let shown = rider::base_visible();
+    let hands: Vec<&str> = (0..2)
+        .map(|s| rider::hand::node(p.hand_shapes[s], s))
+        .collect();
+    let hide: Vec<usize> = rider::optional()
+        .into_iter()
+        .filter(|n| !shown.contains(n))
+        .chain(rider::hand::nodes())
+        .filter(|n| !hands.contains(n))
+        .filter_map(|n| m.node(n))
+        .collect();
+    for i in 0..m.nodes.len() {
+        if hide.iter().any(|&h| m.is_below(i, h)) {
+            m.nodes[i].primitives.clear();
+        }
+    }
+    m
 }
 
 fn srgb(v: f32) -> u8 {
@@ -297,6 +334,7 @@ fn main() {
     let (mut stems, mut views, mut variants) = (Vec::new(), Vec::new(), Vec::new());
     let (mut level, mut size) = (String::from("close"), (1600usize, 900usize));
     let mut at: Vec<String> = Vec::new();
+    let mut on: Option<String> = None;
     let list = |s: &str| s.split(',').map(String::from).collect::<Vec<_>>();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -307,6 +345,7 @@ fn main() {
             "--variants" => variants = list(next()),
             "--level" => level = next().into(),
             "--at" => at.push(next().into()),
+            "--rider" => on = Some(next().into()),
             "--size" => {
                 let v = next();
                 let (w, h) = v.split_once('x').expect("WxH");
@@ -326,8 +365,11 @@ fn main() {
         let mut fitted: Vec<&str> = own.to_vec();
         fitted.extend(variants.iter().map(String::as_str));
         let m = bikes::build_file(profile, &near, &low, &fitted);
-        let tris = triangles(&m, &level, paint(stem));
+        let mut tris = triangles(&m, &level, paint(stem));
         println!("{stem}{tail} {level}: {} triangles", tris.len());
+        if let Some(grip) = &on {
+            tris.extend(triangles(&seated(&near, &m, grip), "group", Vec3::ONE));
+        }
         let mine = |n: &&ocw_assets::model::Node| {
             !n.primitives.is_empty() && (level == "close") == n.name.starts_with("close_")
         };

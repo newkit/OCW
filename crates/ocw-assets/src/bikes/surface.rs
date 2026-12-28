@@ -21,6 +21,7 @@ use std::f32::consts::TAU;
 use glam::{Vec2, Vec3};
 
 use crate::mesh::Parts;
+use crate::steps::{finish, pause};
 
 // --- Sections ----------------------------------------------------------------
 
@@ -818,6 +819,10 @@ pub struct Grid {
     /// The net ends on its joints' middle lines, edge to edge with its
     /// neighbours' nets (else whole faces lie over each other there).
     pub meet: bool,
+    /// Beyond the middle of a joint the net dives this deep under the
+    /// surface (m, at most): under its neighbour's flat faces, so that only
+    /// the neighbour's paint is seen there.
+    pub sink: f32,
 }
 
 impl Grid {
@@ -839,6 +844,7 @@ pub const fn grid(sides: u32, rows: u32, joint: f32) -> Grid {
         off: 0.0,
         overlap: 0.0030,
         meet: true,
+        sink: 0.0,
     }
 }
 
@@ -896,6 +902,8 @@ fn settle(body: &Body, p: Vec3, n: Vec3, reach: f32) -> Option<Vec3> {
 
 /// How far a close net's edge goes on over its neighbour's (m).
 const LAP: f32 = 0.0025;
+/// How steep a net dives beyond its joint ([`Grid::sink`]).
+const SLOPE: f32 = 0.45;
 /// How far a point of a net may move onto the surface, in fillet sizes.
 const REACH: f32 = 1.3;
 /// Moves `p` onto the body's surface: down the slope of the distance, so
@@ -936,6 +944,11 @@ pub fn first_diagonal(p: &[Vec3; 4]) -> bool {
 impl Net {
     /// The net of tube `me` of `body`.
     pub fn new(body: &Body, me: usize, g: Grid, ends: [End; 2]) -> Self {
+        finish(Self::new_in_steps(body, me, g, ends))
+    }
+
+    /// [`Net::new`] with a pause after every row ([`crate::steps`]).
+    pub async fn new_in_steps(body: &Body, me: usize, g: Grid, ends: [End; 2]) -> Self {
         let tube = &body.tubes[me];
         const FINE: usize = 64;
         const ROUND: usize = 8;
@@ -969,6 +982,7 @@ impl Net {
                 / step;
             let joint = (1.0 - (near / k).max(0.0)).clamp(0.0, 1.0);
             weight[i] = 1.0 + (g.joint - 1.0).max(0.0) * joint.sqrt() + 0.12 * bend + 6.0 * grow;
+            pause().await;
         }
         let hidden = |i: usize| deepest[i] < -0.0015;
         let mut first = 0;
@@ -1046,6 +1060,7 @@ impl Net {
         for (j, inset) in inset.iter().enumerate() {
             let s = net.at[j];
             let q = tube.at(s);
+            pause().await;
             for k in 0..sides {
                 let v = q.sec.point(g.phi(k));
                 let own = q.p + q.x * v.x + q.y * v.y;
@@ -1093,6 +1108,7 @@ impl Net {
             let mine = net.out.clone();
             let turn = TAU / sides as f32;
             for i in 0..rows {
+                pause().await;
                 for k in 0..sides {
                     if mine[i * sides + k] || inset[i] > 0.0 {
                         continue;
@@ -1187,6 +1203,7 @@ impl Net {
         if net.shown.is_none() {
             let mut shown = Vec::with_capacity((rows - 1) * sides);
             for i in 0..rows - 1 {
+                pause().await;
                 for k in 0..sides {
                     let corners = [(i, k), (i, k + 1), (i + 1, k), (i + 1, k + 1)];
                     let some = corners.iter().any(|&(i, k)| net.out[net.index(i, k)]);
@@ -1203,6 +1220,18 @@ impl Net {
                 }
             }
             net.shown = Some(shown);
+        }
+        if g.sink > 0.0 {
+            for i in 0..rows {
+                let s = net.at[i];
+                for (p, n) in net.pos[i * sides..(i + 1) * sides]
+                    .iter_mut()
+                    .zip(&net.nrm[i * sides..])
+                {
+                    let beyond = tube.distance(*p).0 - body.others(me, *p, s).0;
+                    *p -= *n * (SLOPE * beyond).clamp(0.0, g.sink);
+                }
+            }
         }
         net
     }
