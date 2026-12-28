@@ -2190,6 +2190,19 @@ impl TileStreamer {
     pub(crate) fn builds(&self) -> bool {
         !self.building.is_empty() || !self.ready.is_empty()
     }
+
+    /// The tiles built and not uploaded ([`crate::tiles_ahead`]).
+    pub(crate) fn built_ahead(&self) -> usize {
+        self.ready.len()
+    }
+
+    /// Built ahead of a ride ([`crate::tiles_ahead`]): only what is done
+    /// stays, and the ride's first frame is a jump to its start.
+    pub(crate) fn keep_built(&mut self) {
+        self.building.clear();
+        self.last_position = None;
+        self.urgent = 0;
+    }
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2641,7 +2654,7 @@ fn load_neighbours(
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
-fn stream_tiles(
+pub(crate) fn stream_tiles(
     mut commands: Commands,
     world: Res<PackageWorld>,
     view: Res<RideView>,
@@ -2903,6 +2916,10 @@ fn stream_tiles(
             .into_iter()
             .filter(|id| !streamer.loaded.contains_key(id) && wanted.contains(id))
             .collect();
+        // (Those of [`crate::tiles_ahead`] are done already.)
+        let ahead = (streamer.ready.iter())
+            .filter(|(id, _)| urgent.contains(id))
+            .count();
         let mut done = Vec::new();
         for id in urgent {
             if let Some(task) = streamer.building.remove(&id)
@@ -2914,7 +2931,7 @@ fn stream_tiles(
         streamer
             .ready
             .retain(|(id, _)| !done.iter().any(|(d, _)| d == id));
-        streamer.urgent = done.len();
+        streamer.urgent = done.len() + ahead;
         for t in done.into_iter().rev() {
             streamer.ready.push_front(t);
         }
@@ -6588,5 +6605,57 @@ mod tests {
             between[0] > summer[0] && between[0] < winter[0],
             "{between:?}"
         );
+    }
+
+    /// The tiles built on the loading thread (`tiles_ahead`) are the ones
+    /// the ride's first frame would have built: it takes them and builds
+    /// none. Those of another world are left alone; a tile that is not in
+    /// the package is no tile, ahead as in the ride.
+    #[test]
+    fn tiles_built_ahead_are_the_first_frames_tiles() {
+        use crate::tiles_ahead::{Looks, build, give};
+        let mut holed = bumpy_row(0..3);
+        let last = *holed.tiles.keys().next_back().unwrap();
+        holed.tiles.remove(&last);
+        for (what, pkg) in [("whole", bumpy_row(0..3)), ("a tile missing", holed)] {
+            let first_frame = |same: Option<bool>, thinned: bool| {
+                let mut app = stream_app(pkg.clone());
+                app.init_resource::<crate::season::SeasonCache>();
+                app.finish();
+                let w = app.world_mut();
+                w.run_schedule(Startup);
+                let mut ahead = 0;
+                if let Some(same) = same {
+                    let looks = Looks::of(w).expect("a renderer");
+                    let world = if same {
+                        w.resource::<PackageWorld>().clone()
+                    } else {
+                        PackageWorld::single(Arc::new(pkg.clone()))
+                    };
+                    let sky = ocw_sky::Sky::at(0, &ocw_sky::Zone::utc(), (47.0, 9.0), 0.0);
+                    let t = build(&looks, &world, [100.0, 5.0, 50.0], sky);
+                    ahead = t.len();
+                    if thinned {
+                        w.insert_resource(PlantThinning(2));
+                    }
+                    give(w, t);
+                    let given = w.resource::<TileStreamer>().built_ahead();
+                    let taken = same && !thinned;
+                    assert_eq!(given, if taken { ahead } else { 0 }, "{what}");
+                }
+                let mut r = Racer::new(w);
+                r.frame(w);
+                (ahead, tiles(&mut app))
+            };
+            let (_, without) = first_frame(None, false);
+            assert!(without.1 > 0, "{what}");
+            let (ahead, with) = first_frame(Some(true), false);
+            assert!(ahead > 0, "{what}: nothing built ahead");
+            assert_eq!(with, without, "{what}");
+            let other = first_frame(Some(false), false).1;
+            assert_eq!(other, without, "{what}: another world");
+            // (The settings changed meanwhile: built anew.)
+            first_frame(Some(true), true);
+        }
     }
 }

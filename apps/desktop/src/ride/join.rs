@@ -69,6 +69,9 @@ pub struct Probe {
     /// a new UDP flow, [`HANDSHAKE_RETRY_S`]).
     hello: Vec<u8>,
     flows: (u32, f64),
+    /// The server holds the rider at the start while the course loads:
+    /// when it last heard so (spec 3.2.8 stage 10).
+    held: Option<f64>,
 }
 
 /// After how many seconds still without a handshake a join opens a new
@@ -161,6 +164,7 @@ fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
         waiting: None,
         hello,
         flows: (1, now),
+        held: None,
     });
     Ok(msg)
 }
@@ -307,6 +311,9 @@ fn pump(world: &mut World) {
     }
     let mut learned = None;
     for bytes in messages {
+        if ocw_client::join::holds_start(&bytes) {
+            world.resource_mut::<Probe>().held = Some(now);
+        }
         if let Some(course) = world.resource_mut::<JoinUi>().info.flow.on_message(&bytes) {
             learned = Some(course);
         }
@@ -325,6 +332,15 @@ fn pump(world: &mut World) {
         };
         fail(world, why);
         return;
+    }
+    // The roads are still on their way.
+    let mut p = world.resource_mut::<Probe>();
+    if p.held
+        .is_some_and(|t| now - t >= ocw_client::client::STILL_LOADING_EVERY_S)
+    {
+        p.held = Some(now);
+        let client = p.client.get_mut().expect("not poisoned");
+        client.send(ocw_client::client::still_loading());
     }
     if let Some(course) = learned {
         info!(course = %course.describe(), "the server's course");

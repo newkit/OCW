@@ -26,9 +26,11 @@ use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, T
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
 
+mod start_wait;
 mod steer_device;
 mod steer_log;
 mod sync;
+pub use start_wait::{STILL_LOADING_EVERY_S, still_loading};
 pub use sync::SyncStats;
 
 /// Minimum time between steering messages while the target changes.
@@ -473,6 +475,8 @@ pub struct ClientCore {
     room: Option<String>,
     /// The last Welcome took the rider over (`Welcome.resumed`).
     resumed: bool,
+    /// The ride waits until the rider sees it (spec 3.2.8 stage 10).
+    start: start_wait::StartWait,
     /// The other riders' photographer shots (spec §2.11, v4.38).
     photos: crate::photographer::RemoteShots,
     /// Voice blocks (spec §7.1.7 Q9): the server this client rides on
@@ -639,6 +643,7 @@ impl ClientCore {
             rejoin_token: None,
             room: None,
             resumed: false,
+            start: start_wait::StartWait::default(),
             photos: Default::default(),
             server_scope: ocw_voice::riders::LOCAL_SCOPE.into(),
             accounts: BTreeMap::new(),
@@ -934,6 +939,7 @@ impl ClientCore {
                 .map(|(lat_deg, lon_deg)| v1::PlaceOnEarth { lat_deg, lon_deg }),
             rides_earth: true,
             roundabout_exit: ocw_protocol::roundabout_to_wire(self.ring_exit),
+            holds_start: self.start.waits(),
         })))
     }
 
@@ -1382,6 +1388,7 @@ impl ClientCore {
                 // its snapshots are not older than the last one seen.
                 self.rejoin_token = Some(w.rejoin_token.clone()).filter(|t| !t.is_empty());
                 self.resumed = w.resumed;
+                self.start.on_welcome(w.holds_start);
                 self.stats.last_snapshot_tick = 0;
                 // Compact snapshots and the input ack (spec 6.2.1 T1, O2).
                 self.sync_welcome(&w);
@@ -2382,12 +2389,7 @@ impl ClientCore {
                     self.predictor.set_wild(true);
                     self.set_autodrive(false);
                 }
-                if self.event.holds(self.rider_id)
-                    || god.is_some()
-                    || self.god.active()
-                    || down
-                    || jumped
-                {
+                if self.held_at_start() || god.is_some() || self.god.active() || down || jumped {
                     // Held at an event's start line, flying in god mode
                     // (the road position frozen, then placed by the
                     // server), or down: exactly the server's.
@@ -3635,7 +3637,7 @@ impl ClientCore {
         if self.rider_id.is_none() {
             return;
         }
-        if self.event.holds(self.rider_id) || self.god.active() || self.was_down {
+        if self.held_at_start() || self.god.active() || self.was_down {
             // (Stopped by the road after damage, spec §14 Phase 12E, is
             // `was_down` too: the server's state.)
             // The countdown: the server holds the field at the start line;
@@ -5743,6 +5745,7 @@ mod tests {
     mod room_bound_tests;
     mod roundabout_tests;
     mod smooth_tests;
+    mod start_wait_tests;
     mod traffic_tests;
     mod whole_rides;
 

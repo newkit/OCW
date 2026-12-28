@@ -420,6 +420,12 @@ pub fn probe_hello(hello: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Whether this is the Welcome of a server that holds the rider at the
+/// start (spec 3.2.8 stage 10).
+pub fn holds_start(bytes: &[u8]) -> bool {
+    matches!(decode_server(bytes), Ok(S::Welcome(w)) if w.holds_start)
+}
+
 /// Whether to keep a message received before the switch: all reliable
 /// ones; snapshots only the newest few (the app keeps the last
 /// [`KEEP_SNAPSHOTS`]).

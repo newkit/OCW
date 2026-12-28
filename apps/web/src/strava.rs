@@ -296,7 +296,7 @@ fn observe(time: Res<Time>, session: Option<Res<Session>>, mut s: ResMut<WebStra
         return;
     }
     let c = &session.0.client;
-    if c.rider_id().is_none() {
+    if c.rider_id().is_none() || c.waits_at_start() {
         return;
     }
     let now = time.elapsed_secs_f64();

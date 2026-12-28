@@ -215,7 +215,11 @@ pub(super) fn open(
 }
 
 /// The ride switch of `world.open`.
-fn switch_choice(world: &World, spec: &str, start: Option<StartAt>) -> Result<RideChoice, String> {
+pub(super) fn switch_choice(
+    world: &World,
+    spec: &str,
+    start: Option<StartAt>,
+) -> Result<RideChoice, String> {
     if spec.is_empty() {
         return Err("world.open needs a world URL".into());
     }

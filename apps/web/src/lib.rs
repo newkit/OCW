@@ -92,6 +92,8 @@ pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
 pub mod photo_wall;
+#[cfg(test)]
+mod place_link_tests;
 pub mod plugin;
 pub mod profile;
 pub mod reports;
@@ -265,7 +267,7 @@ pub fn ride_options(query: &str, dev_page: bool, level: &str) -> (SessionConfig,
 /// `bots` (0–50), `power` (W), `start` (km), `name`, `ftp` (W, for
 /// workouts), and the world
 /// package (spec §14 Phase 10 B2): `world` (a manifest URL, `ID@VERSION`
-/// or `ID`), `free=1` (a free ride), `tiles` (fetch radius in tiles),
+/// or `ID`), `free=1` (a free ride; a place without a `route` is one too), `tiles` (fetch radius in tiles),
 /// `keep` (keep radius), `memory-mb` (budget of the resident tiles),
 /// `cache-mb` (OPFS budget), `cache=0`. On a development page
 /// (`dev_page`: localhost) also `allow-unsigned=1`, `trust=dev` and
@@ -583,6 +585,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     // `route=` it names is never a reason for the load to fail.
     if let Some(w) = world.as_mut() {
         w.shared = remote.is_some();
+        w.open_at_own_place();
     }
     config.world = world;
     config.room = room_option(&pairs);
@@ -1770,6 +1773,8 @@ pub fn start() {
         deep_link::DeepLink::new(open, back, account_start.callback.is_some())
     });
     let world = config.world.clone();
+    let covered = !query.split(['?', '&']).any(|kv| kv == "cover=0");
+    config.waits = covered && deep.is_none();
     let mut app = app_with_settings(config, settings, settings_warnings);
     app.insert_resource(account_start)
         .add_plugins(account::WebAccountPlugin);
@@ -1781,7 +1786,7 @@ pub fn start() {
     } else {
         ocw_ui::start_cover::CoverFor::Ride
     };
-    if !query.split(['?', '&']).any(|kv| kv == "cover=0") {
+    if covered {
         app.insert_resource(ocw_ui::start_cover::StartCover::new(cover));
     }
     if let Some(d) = deep {

@@ -29,7 +29,7 @@ use crate::walk_tests::{app_with, temp};
 
 /// The desktop in the start room, recording every ride; its rides run on
 /// the local server's own thread, as in the app (not stepped).
-fn room(dir: &Path) -> App {
+pub(crate) fn room(dir: &Path) -> App {
     let mut app = app_with(dir, &["--start-room", "--record", "true"]);
     as_in_the_app(&mut app, dir);
     app
@@ -100,7 +100,7 @@ fn frame(app: &mut App) {
 /// How long a test waits for something at most (a busy machine is slow).
 const AT_MOST: Duration = Duration::from_secs(60);
 
-fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
+pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     let t = Instant::now();
     while t.elapsed() < AT_MOST {
         frame(app);
@@ -123,18 +123,26 @@ fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     );
 }
 
-fn log(app: &App) -> String {
+pub(crate) fn log(app: &App) -> String {
     app.world().resource::<ConsoleState>().log().join("\n")
 }
 
-fn frames(app: &mut App, n: usize) {
+pub(crate) fn frames(app: &mut App, n: usize) {
     for _ in 0..n {
         frame(app);
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-fn riding(w: &World) -> bool {
+/// In a ride, and the rider sees it (the strip is gone too).
+pub(crate) fn in_sight(w: &World) -> bool {
+    let cover = w.get_resource::<ocw_ui::start_cover::StartCover>();
+    riding(w)
+        && cover.is_none_or(|c| !c.covered())
+        && w.resource::<MenuState>().menu.page() != Some(Page::LoadingRide)
+}
+
+pub(crate) fn riding(w: &World) -> bool {
     !ocw_ui::room::in_room(w)
         && w.get_resource::<ClientState>()
             .is_some_and(|c| c.0.rider_id().is_some())
@@ -176,7 +184,7 @@ fn began(app: &App) -> Option<i64> {
     app.world().resource::<Recording>().recorder.start_unix_s()
 }
 
-fn page(app: &App) -> Option<Page> {
+pub(crate) fn page(app: &App) -> Option<Page> {
     app.world().resource::<MenuState>().menu.page()
 }
 
@@ -424,7 +432,7 @@ fn another_ride_right_after_cancel() {
     until(&mut app, "load 3", started(3));
     go.send(Ok(())).unwrap();
     go.send(Ok(())).unwrap();
-    until(&mut app, "the ride", riding);
+    until(&mut app, "the ride", in_sight);
     assert_eq!(page(&app), None);
     assert_eq!(
         app.world().resource::<CurrentRide>().choice.describe(),
@@ -604,7 +612,7 @@ fn a_hosted_ride_asks_and_closes_its_server() {
         &[&format!("host start --port {port} --upnp off --voice off")],
     );
     until(&mut app, "hosting", |w| {
-        w.contains_resource::<crate::ride::host::Hosting>() && riding(w)
+        w.contains_resource::<crate::ride::host::Hosting>() && in_sight(w)
     });
     // Its server rules here: no dev commands, as for any rider on it.
     let rights = |app: &App| app.world().resource::<ConsoleState>().permission;

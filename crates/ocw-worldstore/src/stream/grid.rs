@@ -356,6 +356,16 @@ pub fn start_suffix(lat: f64, lon: f64) -> String {
     format!("{ZONE_SEP}{lat:.6},{lon:.6}")
 }
 
+/// Grid `spec` opened from (`lat`, `lon`) instead of the start its suffix
+/// names: an earth reads only the land around its start, so the place a
+/// ride starts at has to be in the spec. A zone named stays.
+pub fn spec_from(spec: &str, lat: f64, lon: f64) -> String {
+    match split_suffix(spec) {
+        (path, None, _) => format!("{path}{}", start_suffix(lat, lon)),
+        _ => spec.to_string(),
+    }
+}
+
 /// `…/root.json`, `…/grid.json` or `…/grid/latest`, each with an optional
 /// `#ZONE`; `None` for anything else (a package).
 pub fn source_of(spec: &str) -> Option<GridSource> {
@@ -855,6 +865,7 @@ const PART_TRIES: u32 = 3;
 /// the whole block against its SHA-256; nothing here is trusted.
 pub async fn get_block<F: RangeFetch>(fetch: &F, url: &str, size: u64) -> Result<Vec<u8>, String> {
     if size <= super::BLOCK_PARTS_OVER {
+        fetch.sized(url, size);
         return get_all(fetch, url).await;
     }
     let mut out = Vec::with_capacity(size as usize);
@@ -1407,8 +1418,21 @@ pub async fn open_lean_around<F: RangeFetch, S: super::ChunkStore>(
 ) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
-    let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
+    open_zone_around(fetch, version, zone, keep, places, reach_m, on_block).await
+}
+
+/// [`open_lean_around`] in `zone` of the version read.
+async fn open_zone_around<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    version: GridVersion,
+    zone: ZoneEntry,
+    keep: Option<&S>,
+    places: &[LeanAt],
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&BlockProgress),
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    let base_url = version.base_url.clone();
     // An earth ride without a place: its start (spec 4.7.5 *E4c – built*).
     let mut want = Vec::new();
     for at in places {

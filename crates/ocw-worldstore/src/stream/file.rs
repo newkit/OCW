@@ -200,6 +200,13 @@ async fn http_get(
     range: Option<Range<u64>>,
 ) -> Result<HttpResponse, String> {
     let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
+    // Nobody pressed for this load: the kept copy, no request.
+    if small
+        && h.config().unasked.as_ref().is_some_and(|u| u.reads_kept())
+        && let Some(body) = meta.and_then(|dir| kept_meta(dir, url))
+    {
+        return Ok(HttpResponse { status: 200, body });
+    }
     let r = h.get(url, range).await;
     let (true, Some(dir)) = (small, meta) else {
         return r;
@@ -244,6 +251,9 @@ impl RangeFetch for MetaHttp {
     }
     fn damaged(&self, url: &str) -> bool {
         self.http.damaged(url)
+    }
+    fn sized(&self, url: &str, bytes: u64) {
+        self.http.sized(url, bytes);
     }
 }
 

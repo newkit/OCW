@@ -33,7 +33,7 @@ pub fn fill(
     notices: Notices<'_>,
     shake: bool,
 ) {
-    view.elapsed_s = elapsed_s;
+    view.elapsed_s = client.ride_time_s(now, elapsed_s);
     view.game_s = client.server_time_s(now);
     // The climbing next to the distance (spec 3.2).
     view.climbing_m = client.rider_id().map(|_| client.climbing_m());

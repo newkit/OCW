@@ -164,6 +164,14 @@ pub(super) fn shown(world: &World) -> Option<Again> {
         .map(LastRide::shown)
 }
 
+/// The last ride alone, as its console line (none: there was none, or only
+/// with others).
+pub(super) fn alone_line(world: &World) -> Option<String> {
+    let last = world.get_resource::<LastRides>()?.last.as_ref()?;
+    let line = last.alone.as_ref().unwrap_or(&last.again);
+    line.starts_with("ride.switch ").then(|| line.clone())
+}
+
 /// The workout of a *Ride again* that was cancelled, failed or refused goes
 /// with it: the next ride – the same place chosen by hand too – has none
 /// that nobody asked for.

@@ -397,7 +397,8 @@ pub fn sample(client: &ClientCore, game_s: f64) -> Sample {
 /// marker at its start (spec §14 Phase 12E). `wall_unix_s` is the wall
 /// clock (the start time of the ride).
 pub fn observe_client(rec: &mut RideRecorder, client: &ClientCore, game_s: f64, wall_unix_s: i64) {
-    if client.rider_id().is_none() {
+    // (Nothing before the rider sees the ride, spec 3.2.8 stage 10.)
+    if client.rider_id().is_none() || client.waits_at_start() {
         return;
     }
     rec.observe(

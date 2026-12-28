@@ -287,6 +287,7 @@ pub(crate) fn record(
     if let Some(mut s) = strava
         && s.0.is_recording()
         && client.0.rider_id().is_some()
+        && !client.0.waits_at_start()
     {
         let t = time.elapsed_secs_f64();
         let c = &client.0;

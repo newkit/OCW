@@ -1194,7 +1194,11 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         strip: None,
         // The room's list, at the left of its wall.
         list: (page == Page::Room).then(|| crate::room::list_rows(menu)),
-        over_cover: page == Page::WaitTrainer,
+        over_cover: page == Page::WaitTrainer
+            || (page == Page::LoadingRide
+                && world
+                    .get_resource::<crate::start_cover::StartCover>()
+                    .is_some_and(|c| c.covered())),
         companion: None,
         things: if page == Page::Room {
             crate::open_rooms::things(world, menu)
