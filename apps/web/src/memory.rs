@@ -344,9 +344,10 @@ pub fn install_limits(app: &mut App, mode: MemoryMode) {
     }
 }
 
-/// Lets the table of the Blender Filmic tonemapping go, which nothing here
-/// uses (every view has Bevy's default, TonyMcMapface, or none): 2 MB of
-/// graphics memory and 2 MB of heap for the whole visit. The small AgX
+/// Lets the table of the Blender Filmic tonemapping go: 2 MB of graphics
+/// memory and 2 MB of heap. Its slot is the ride's colours'
+/// (`ocw_render::colour`), which bring a table of their own; at "Vivid color
+/// mode" 0 % and in the workshop nothing reads it. The small AgX
 /// table stays: views without a table bind it.
 pub fn drop_unused_tonemapping(app: &mut App) {
     if let Some(mut luts) = app

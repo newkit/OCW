@@ -602,6 +602,19 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("quality {}"),
     },
+    // The game's colours (spec 11.4.5 *Vivid color mode*).
+    SettingDef {
+        key: "display.vivid_color_mode",
+        kind: Kind::Int {
+            min: 0,
+            max: 100,
+            step: 10,
+        },
+        default: "100",
+        description: "Vivid color mode: how strong the colours of the ride are in %, 0 - 100 (0 = the plain colours, exactly as before there was this setting; 100 = the whole look: deeper blacks, richer greens and skies)",
+        scope: Scope::Live,
+        apply: Apply::Command("look.vivid {}"),
+    },
     // The render distance (spec §14 Phase 10, 10G; `view_distance`).
     SettingDef {
         key: "display.view_distance",
