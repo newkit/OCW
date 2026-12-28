@@ -664,6 +664,13 @@ pub fn start(
         opened.ortho.as_deref(),
         &mut failed,
     )?;
+    wait_ground(
+        &service,
+        &mut resident,
+        start,
+        opened.ortho.as_deref(),
+        &mut failed,
+    )?;
     // A start on a neighbour's road (a free ride in a world set) has no
     // home tiles near it: the neighbours are primed instead
     // ([`DesktopStream::prime_neighbours`]).
@@ -770,6 +777,40 @@ fn wait_first(
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     Ok(())
+}
+
+/// The ground at the start that did not come (the network, a server error)
+/// is asked for again, up to `FIRST_GROUND_WAIT_S`; then the ride starts
+/// without it (spec 4.7.4 *Loading*; the browser's rule). A broken tile
+/// (`failed`) is not waited for.
+fn wait_ground(
+    service: &TileService,
+    resident: &mut ResidentTiles,
+    start: [f64; 2],
+    ortho: Option<&ocw_worldstore::stream::file::OrthoFile>,
+    failed: &mut BTreeSet<TileKey>,
+) -> Result<(), String> {
+    use ocw_worldstore::stream::schedule::{FIRST_GROUND_M, FIRST_GROUND_WAIT_S};
+    let t0 = std::time::Instant::now();
+    loop {
+        let mut lost = resident.lacking_near(start, FIRST_GROUND_M);
+        lost.retain(|k| !failed.contains(k));
+        if lost.is_empty() {
+            return Ok(());
+        }
+        if t0.elapsed().as_secs_f64() >= FIRST_GROUND_WAIT_S {
+            warn!("the map at the start did not load: the ride begins without it");
+            return Ok(());
+        }
+        progress::step("the map at the start did not load, trying again");
+        for _ in 0..20 {
+            progress::go_on()?;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let again = resident.ask(&lost);
+        service.request(&again);
+        wait_first(service, resident, &again, ortho, failed)?;
+    }
 }
 
 impl DesktopStream {
@@ -2250,21 +2291,22 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Spec 4.7.4 S-2, at the app layer: the desktop streams Streamtown
-    /// from a files site (a local HTTP server), the network goes mid-ride –
-    /// the ride goes on in what is on the device (no tile is a failure, the
-    /// drawn world always has the tile under the rider), the road network
-    /// gets the cached area (the long road leaves it, so no path plans onto
-    /// it) and the HUD says how far the cache reaches; back online all of
-    /// it is lifted.
-    #[test]
-    fn the_network_goes_mid_ride_and_the_ride_stays_in_the_cached_area() {
+    /// [`package`] on a files site, opened over HTTP: the site, the opened
+    /// package, the whole one and the cache's folder.
+    fn town_on_a_site(
+        name: &str,
+    ) -> (
+        ocw_worldstore::serve::RangeServer,
+        OpenedPackage,
+        WorldPackage,
+        std::path::PathBuf,
+    ) {
         use ocw_world::manifest::{
             Manifest, RootKeyPair, SignedManifest, SigningKeyPair, TrustStore,
         };
         use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
         let dir = std::env::temp_dir().join(format!(
-            "ocw-stream-http-{}-{}",
+            "ocw-stream-http-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2296,7 +2338,7 @@ pub(crate) mod tests {
             ),
             ("w/test/streamtown/1/streamtown.ocwpkg".to_string(), bytes),
         ]);
-        let mut opened = ocw_worldstore::stream::file::open_http(
+        let opened = ocw_worldstore::stream::file::open_http(
             "test/streamtown",
             &format!("{}/w/", site.url()),
             ocw_worldstore::stream::file::HttpOpen {
@@ -2311,6 +2353,46 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(opened.url.is_some(), "streamed from the site");
+        (site, opened, full, dir)
+    }
+
+    /// Regression (the ride page's report of 2026-12-27, the desktop's
+    /// side): the network is away while the first tiles are asked for.
+    /// The ride does not begin on the coarse ground: the tile under the
+    /// rider is asked for until it is there.
+    #[test]
+    fn a_start_waits_for_the_ground_that_did_not_come() {
+        let (site, mut opened, full, dir) = town_on_a_site("ground");
+        site.set_down(true);
+        let parts = RideParts {
+            route_points: Vec::new(),
+            net: Some(Arc::new(RoadNetwork::new(full.graph.clone().unwrap()))),
+            road_feel: None,
+            ground: None,
+            obstacles: None,
+            woods: None,
+        };
+        let (_, first) = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                site.set_down(false);
+            });
+            start(&mut opened, [100.0, 500.0], &[], parts).unwrap()
+        });
+        assert!(first.tiles.contains_key(&TileKey { x: 0, z: 0 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 S-2, at the app layer: the desktop streams Streamtown
+    /// from a files site (a local HTTP server), the network goes mid-ride –
+    /// the ride goes on in what is on the device (no tile is a failure, the
+    /// drawn world always has the tile under the rider), the road network
+    /// gets the cached area (the long road leaves it, so no path plans onto
+    /// it) and the HUD says how far the cache reaches; back online all of
+    /// it is lifted.
+    #[test]
+    fn the_network_goes_mid_ride_and_the_ride_stays_in_the_cached_area() {
+        let (site, mut opened, full, dir) = town_on_a_site("ride");
         let net = Arc::new(RoadNetwork::new(full.graph.clone().unwrap()));
         let parts = RideParts {
             route_points: Vec::new(),

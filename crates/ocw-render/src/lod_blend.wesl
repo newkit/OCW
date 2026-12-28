@@ -12,6 +12,9 @@
 //   keeps a pixel where the screen noise is below 1 − s(d), the coarser one
 //   where it is at or above it, so every pixel is drawn exactly once; a
 //   band with its start below 0 is off.
+// - `on_ground`: the pixel lies over a loaded level-0 tile (`lod_blend.rs`:
+//   `GroundMask::leaves_out`) – a coarse square whose finer level has not
+//   come leaves it out.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -67,4 +70,32 @@ fn keep(n: f32, d: f32, inner: vec2<f32>, outer: vec2<f32>) -> bool {
         o = ramp(outer.x, outer.y, d);
     }
     return n >= 1.0 - i && n < 1.0 - o;
+}
+
+const GROUND_TILES: i32 = 11;
+
+// Whether a loaded level-0 tile lies at `p`: `ground` xy the first tile's
+// corner, z a tile's side (0: none); a bit of `tiles` each, row by row.
+fn ground_tile(p: vec2<f32>, ground: vec4<f32>, tiles: vec4<u32>) -> bool {
+    let c = vec2<i32>(floor((p - ground.xy) / ground.z));
+    if any(c < vec2<i32>(0)) || any(c >= vec2<i32>(GROUND_TILES)) {
+        return false;
+    }
+    let i = u32(c.y * GROUND_TILES + c.x);
+    var words = tiles;
+    return ((words[i / 32u] >> (i % 32u)) & 1u) == 1u;
+}
+
+// Whether the pixel of noise `n` at `p`, `d` from the eye, is left to the
+// loaded ground: a tile there and at the edge's width to every side.
+fn on_ground(p: vec2<f32>, d: f32, n: f32, ground: vec4<f32>, tiles: vec4<u32>) -> bool {
+    if ground.z <= 0.0 {
+        return false;
+    }
+    let o = d * mix(0.02, 0.15, n);
+    return ground_tile(p, ground, tiles)
+        && ground_tile(p + vec2<f32>(o, 0.0), ground, tiles)
+        && ground_tile(p - vec2<f32>(o, 0.0), ground, tiles)
+        && ground_tile(p + vec2<f32>(0.0, o), ground, tiles)
+        && ground_tile(p - vec2<f32>(0.0, o), ground, tiles);
 }

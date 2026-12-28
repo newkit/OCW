@@ -300,6 +300,26 @@ impl ResidentTiles {
             .collect()
     }
 
+    /// The package's tiles within `reach_m` of `p` that are neither here
+    /// nor on their way.
+    pub fn lacking_near(&self, p: [f64; 2], reach_m: f64) -> Vec<TileKey> {
+        let size = f64::from(self.package.head.tile_size_m);
+        let ring = (reach_m / size).ceil() as i32;
+        tiles_around(&self.chunks, self.tile_at(p), ring)
+            .into_iter()
+            .filter(|k| !self.tiles.contains_key(k) && !self.pending.contains(k))
+            .filter(|k| super::schedule::box_distance(*k, size, p) <= reach_m)
+            .collect()
+    }
+
+    /// Asks for `keys` again (now pending): the tiles with their chunks.
+    pub fn ask(&mut self, keys: &[TileKey]) -> Vec<(TileKey, usize)> {
+        keys.iter()
+            .filter_map(|k| self.chunks.get(k).map(|c| (*k, *c)))
+            .filter(|(k, _)| self.pending.insert(*k))
+            .collect()
+    }
+
     /// Forgets the pending tiles the rider left behind: beyond the keep
     /// radius of `p` and not `ahead` (a fast unicorn flight or a jump
     /// left 120 – 147 tiles queued in the user's log of 2026-12-14, the
@@ -418,6 +438,11 @@ impl ResidentTiles {
     pub fn failed(&mut self, key: TileKey) {
         self.pending.remove(&key);
         self.ortho.remove(&key);
+    }
+
+    /// Whether the package has tile `key` (here or not).
+    pub fn has_tile(&self, key: TileKey) -> bool {
+        self.chunks.contains_key(&key)
     }
 
     pub fn is_resident(&self, key: TileKey) -> bool {
