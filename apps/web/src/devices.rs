@@ -15,8 +15,8 @@
 //! - Every SIM / ERG command goes to every device (each ignores what it
 //!   does not support) and to the virtual trainer (ERG: it reports the
 //!   target).
-//! - Browsers without Web Bluetooth (Firefox, Safari, iOS; spec §14
-//!   Phase 10 Q1) ride with virtual power and say so.
+//! - Browsers without a Bluetooth chooser keep virtual power. On WebKit
+//!   each trainer connection starts read-only.
 //! - ANT+ sensors (spec 14 Phase 17 A5) come through the page's stick over
 //!   WebUSB (`crate::ant`): found by *Find ANT+ sensors*
 //!   ([`WebDevices::start_ant_scan`]), connected by id, then devices like
@@ -36,9 +36,10 @@ use ocw_client::menu::heart_rate::{HrInfo, HrLive, HrPairing};
 use ocw_client::trainer::{TrainerControl, TrainerMode};
 use ocw_client::workout::WorkoutSession;
 use ocw_core::RiderProfile;
+use ocw_devices::ble::runner::{STALE_AFTER, TrainerAccess};
 use ocw_devices::ble::web::{DeviceKind, Remembered, RememberedDevice};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use ocw_devices::ble::FoundDevice;
 use ocw_devices::{DeviceCommand, DeviceEvent, DeviceHandle};
@@ -54,19 +55,18 @@ struct AntScan {
 pub enum Bluetooth {
     /// Not known yet (the check is asynchronous).
     Unknown,
-    /// `navigator.bluetooth` is missing: Firefox, Safari, iOS.
+    /// There is no usable Bluetooth chooser in this context.
     Missing,
-    /// Web Bluetooth, but no adapter (`getAvailability()` false).
+    /// Advisory only. A chooser may still work when `getAvailability()` is false.
     NoAdapter,
     Available,
 }
 
 /// The message for browsers without Web Bluetooth (the page overlay and
 /// the console show it).
-pub const NO_WEB_BLUETOOTH: &str = "This browser has no Web Bluetooth (Firefox, Safari and every browser on iOS): riding with virtual power (↑ / ↓). Trainers, power meters and heart-rate straps connect in Chrome or Edge on Windows, macOS, Linux, ChromeOS and Android.";
+pub const NO_WEB_BLUETOOTH: &str = "No Web Bluetooth here. Ride with virtual power (↑ / ↓) or the desktop sensor bridge. Use Chrome or Edge, or open Devices in Safari for extension setup.";
 /// The message when the browser has Web Bluetooth but no adapter.
-pub const NO_ADAPTER: &str =
-    "No Bluetooth adapter found (or Bluetooth is off): riding with virtual power.";
+pub const NO_ADAPTER: &str = "Bluetooth may be off. Check the adapter or try the device chooser.";
 
 /// A connection's state as the events tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,12 +97,15 @@ pub struct Device {
     pub name: String,
     events: Mutex<Receiver<DeviceEvent>>,
     commands: Sender<DeviceCommand>,
+    access: Option<Arc<TrainerAccess>>,
     pub kind: DeviceKind,
     /// The browser's id (per origin).
     pub id: String,
     pub state: LinkState,
     /// Last power (W) and heart rate (bpm) it reported.
     pub power_w: Option<f64>,
+    power_at: Option<web_time::Instant>,
+    cadence_rpm: Option<f64>,
     pub heart_rate_bpm: Option<f64>,
     /// Power samples so far.
     pub samples: u64,
@@ -113,6 +116,21 @@ pub struct Device {
 }
 
 impl Device {
+    fn clear_readings(&mut self) {
+        self.power_w = None;
+        self.power_at = None;
+        self.cadence_rpm = None;
+        self.heart_rate_bpm = None;
+        self.hr_at = None;
+    }
+
+    fn stop(&self) {
+        if let Some(a) = &self.access {
+            a.disconnect();
+        }
+        let _ = self.commands.send(DeviceCommand::Shutdown);
+    }
+
     fn delivers_power(&self) -> bool {
         matches!(self.kind, DeviceKind::Trainer | DeviceKind::PowerMeter)
     }
@@ -157,6 +175,9 @@ pub struct WebDevices {
     /// The device whose heart rate was used last (no strap paired: the
     /// first that sends).
     hr_from: Option<String>,
+    // Drop any samples queued before a guarded page was suspended.
+    paused: bool,
+    lost_power: bool,
 }
 
 impl WebDevices {
@@ -186,6 +207,8 @@ impl WebDevices {
             hr_changed: false,
             pair_next_strap: false,
             hr_from: None,
+            paused: false,
+            lost_power: false,
         }
     }
 
@@ -391,26 +414,41 @@ impl WebDevices {
     /// remembered for this origin once it connected. Returns the console
     /// line.
     pub fn add(&mut self, handle: DeviceHandle, kind: DeviceKind, id: String) -> String {
+        self.add_with_access(handle, kind, id, None)
+    }
+
+    pub fn add_with_access(
+        &mut self,
+        handle: DeviceHandle,
+        kind: DeviceKind,
+        id: String,
+        access: Option<Arc<TrainerAccess>>,
+    ) -> String {
         let name = handle.name.clone();
         self.devices.retain(|d| {
             let again = d.id == id;
             if again {
-                let _ = d.commands.send(DeviceCommand::Shutdown);
+                d.stop();
             }
             !again
         });
-        // The latest target at once (the backend applies it when connected).
-        if let Some(cmd) = self.last_command {
+        // A guarded trainer must never start with a previous target.
+        if access.is_none()
+            && let Some(cmd) = self.last_command
+        {
             let _ = handle.commands.send(cmd);
         }
         self.devices.push(Device {
             name: name.clone(),
             events: Mutex::new(handle.events),
             commands: handle.commands,
+            access,
             kind,
             id: id.clone(),
             state: LinkState::Connecting,
             power_w: None,
+            power_at: None,
+            cadence_rpm: None,
             heart_rate_bpm: None,
             samples: 0,
             hr_at: None,
@@ -429,6 +467,58 @@ impl WebDevices {
         line
     }
 
+    /// Handle a manual choice of a device that may already be live.
+    /// Reuse its listener. A trainer chosen as a meter loses control.
+    pub fn select_browser_device(&mut self, id: &str, kind: DeviceKind) {
+        for d in &mut self.devices {
+            let Some(access) = &d.access else { continue };
+            if d.id != id {
+                if kind == DeviceKind::Trainer {
+                    access.revoke();
+                }
+            } else if d.kind != kind
+                && d.delivers_power()
+                && matches!(kind, DeviceKind::PowerMeter | DeviceKind::Trainer)
+            {
+                access.select_trainer(kind == DeviceKind::Trainer);
+                d.kind = kind;
+                if self.remembered.kind_of(id).is_some() {
+                    self.remembered.remember(RememberedDevice {
+                        kind,
+                        id: id.into(),
+                        name: d.name.clone(),
+                    });
+                    self.remembered_changed = true;
+                }
+            }
+        }
+    }
+
+    /// A hidden page may not have received disconnect events. Do not
+    /// display old readings while waiting for the first new samples.
+    pub fn clear_browser_readings(&mut self) {
+        self.paused = true;
+        for d in &mut self.devices {
+            if d.access.is_some() {
+                self.lost_power |= d.power_w.is_some();
+                d.clear_readings();
+            }
+        }
+    }
+
+    /// The extension or site permission went away. Preserve the remembered
+    /// IDs for a future grant, without touching the sensor bridge or USB.
+    pub fn retain_browser_devices(&mut self, grants: &[String]) {
+        self.devices.retain(|d| {
+            if d.access.is_some() && !grants.contains(&d.id) {
+                self.lost_power |= d.power_w.is_some();
+                d.stop();
+                return false;
+            }
+            true
+        });
+    }
+
     /// Stops and forgets devices by id or name (any case), or `all`.
     /// Returns how many were stopped or forgotten.
     pub fn forget(&mut self, which: &str) -> usize {
@@ -436,7 +526,7 @@ impl WebDevices {
         self.devices.retain(|d| {
             let hit = which == "all" || d.id == which || d.name.eq_ignore_ascii_case(which);
             if hit {
-                let _ = d.commands.send(DeviceCommand::Shutdown);
+                d.stop();
                 n += 1;
             }
             !hit
@@ -456,15 +546,32 @@ impl WebDevices {
     /// events) in order; connects and drops go to the console.
     pub fn poll(&mut self, client: &mut ClientCore) -> Vec<Vec<u8>> {
         let mut samples = Vec::new();
-        let mut lost_power = false;
+        let mut lost_power = std::mem::take(&mut self.lost_power);
+        let paused = std::mem::take(&mut self.paused);
         // One heart rate (spec 3.4.2): the paired strap's while it runs,
         // else the first device's that sends one.
         let mut hr_source = self.hr_source();
         for d in &mut self.devices {
+            if d.access.is_some() {
+                if d.power_at.is_some_and(|t| t.elapsed() >= STALE_AFTER) {
+                    d.power_w = None;
+                    d.cadence_rpm = None;
+                    d.power_at = None;
+                    lost_power = true;
+                }
+                if d.hr_at.is_some_and(|t| t.elapsed() >= STALE_AFTER) {
+                    d.heart_rate_bpm = None;
+                }
+            }
             let events: Vec<DeviceEvent> =
                 d.events.lock().expect("not poisoned").try_iter().collect();
             for event in events {
                 match event {
+                    DeviceEvent::Power { .. } | DeviceEvent::HeartRate { .. }
+                        if paused && d.access.is_some() =>
+                    {
+                        continue;
+                    }
                     DeviceEvent::Connected { kind } => {
                         d.state = LinkState::Connected(kind);
                         let mut line = format!("{}: connected ({kind})", d.name);
@@ -494,7 +601,7 @@ impl WebDevices {
                         } else if d.state == LinkState::Connecting {
                             d.state = LinkState::Reconnecting;
                         }
-                        d.power_w = None;
+                        d.clear_readings();
                         lost_power |= d.delivers_power();
                     }
                     DeviceEvent::Failed { reason } => {
@@ -506,11 +613,15 @@ impl WebDevices {
                             );
                         }
                         d.state = LinkState::Failed(reason.text());
-                        d.power_w = None;
+                        d.clear_readings();
                         lost_power |= d.delivers_power();
                     }
-                    DeviceEvent::Power { watts, .. } => {
+                    DeviceEvent::Power {
+                        watts, cadence_rpm, ..
+                    } => {
                         d.power_w = Some(watts);
+                        d.power_at = Some(web_time::Instant::now());
+                        d.cadence_rpm = cadence_rpm;
                         d.samples += 1;
                     }
                     DeviceEvent::HeartRate { bpm, .. } => {
@@ -582,6 +693,11 @@ impl WebDevices {
         }
         let cmd = self.trainer.follow(now_s, client)?;
         for d in &self.devices {
+            if let Some(a) = &d.access
+                && !a.status().is_some_and(|s| s.allowed)
+            {
+                continue;
+            }
             let _ = d.commands.send(cmd);
         }
         self.last_command = Some(cmd);
@@ -613,7 +729,7 @@ impl WebDevices {
         if self.uses_virtual() {
             let why = match self.bluetooth {
                 Bluetooth::Missing => " (no Web Bluetooth here)",
-                Bluetooth::NoAdapter => " (no Bluetooth adapter)",
+                Bluetooth::NoAdapter => " (Bluetooth may be off)",
                 _ => "",
             };
             parts.insert(0, format!("Virtual trainer {virtual_w:.0} W{why}"));
@@ -629,7 +745,7 @@ impl WebDevices {
             match self.bluetooth {
                 Bluetooth::Unknown => "checking",
                 Bluetooth::Missing => "not in this browser (virtual power)",
-                Bluetooth::NoAdapter => "no adapter (virtual power)",
+                Bluetooth::NoAdapter => "Bluetooth may be off, try the chooser",
                 Bluetooth::Available => "available",
             }
         );
@@ -675,6 +791,11 @@ impl WebDevices {
                     LinkState::Reconnecting => ("reconnecting", None),
                     LinkState::Failed(_) => ("failed", None),
                 };
+                let control = d.access.as_ref().and_then(|a| a.status()).map(|s| {
+                    serde_json::json!({
+                        "token": s.token, "ready": s.ready, "allowed": s.allowed, "refused": s.refused
+                    })
+                });
                 serde_json::json!({
                     "name": d.name,
                     "id": d.id,
@@ -682,6 +803,9 @@ impl WebDevices {
                     "state": state,
                     "kind": kind,
                     "power_w": d.power_w,
+                    "cadence_rpm": d.cadence_rpm,
+                    "guarded": d.access.is_some(),
+                    "control": control,
                     "heart_rate_bpm": d.heart_rate_bpm,
                     "samples": d.samples,
                 })
@@ -777,8 +901,7 @@ impl WebDevices {
         DevicesInfo {
             scan: Scan::Chooser(match self.bluetooth {
                 Bluetooth::Missing => Some("no Web Bluetooth in this browser".into()),
-                Bluetooth::NoAdapter => Some("no Bluetooth adapter".into()),
-                Bluetooth::Unknown | Bluetooth::Available => None,
+                Bluetooth::Unknown | Bluetooth::Available | Bluetooth::NoAdapter => None,
             }),
             entries,
             messages: self.recent.messages.clone(),
@@ -829,8 +952,7 @@ impl WebDevices {
                 .map(|d| d.name.clone()),
             bluetooth: match self.bluetooth {
                 Bluetooth::Missing => Some(ocw_client::menu::heart_rate::NO_WEB_BLUETOOTH.into()),
-                Bluetooth::NoAdapter => Some("no Bluetooth adapter (or it is off)".into()),
-                Bluetooth::Unknown | Bluetooth::Available => None,
+                Bluetooth::Unknown | Bluetooth::Available | Bluetooth::NoAdapter => None,
             },
             scanned: self.ant_scanned,
         }
@@ -1175,8 +1297,8 @@ mod tests {
         );
         assert!(d.list().starts_with("Web Bluetooth: not in this browser"));
         d.bluetooth = Bluetooth::NoAdapter;
-        assert!(d.status(180.0).contains("(no Bluetooth adapter)"));
-        assert!(NO_WEB_BLUETOOTH.contains("Firefox") && NO_WEB_BLUETOOTH.contains("Chrome"));
+        assert!(d.status(180.0).contains("(Bluetooth may be off)"));
+        assert!(NO_WEB_BLUETOOTH.contains("Safari") && NO_WEB_BLUETOOTH.contains("Chrome"));
     }
 
     /// Settings → Devices → Heart rate in the browser (spec 3.4.2): the strap
@@ -1254,7 +1376,53 @@ mod tests {
         assert_eq!(client.heart_rate_bpm(), Some(101.0));
     }
 
-    /// Without Web Bluetooth (Safari, iOS) the page says so (not hidden).
+    #[test]
+    fn guarded_devices_start_without_a_cached_command_and_stop_on_removal() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.);
+        d.last_command = Some(DeviceCommand::SetTargetPower(275.));
+        let (handle, events, commands) = backend("Meter");
+        let gate = Arc::new(TrainerAccess::new(true));
+        d.add_with_access(handle, DeviceKind::Trainer, "bt".into(), Some(gate));
+        assert!(commands.try_recv().is_err());
+        events
+            .send(DeviceEvent::Connected { kind: "trainer" })
+            .unwrap();
+        events.send(power(123.)).unwrap();
+        let mut client = joined_client();
+        d.poll(&mut client);
+        assert_eq!(d.json(0.)["devices"][0]["cadence_rpm"], 88.);
+        d.control(0.1, 0., &client);
+        assert!(commands.try_recv().is_err());
+        d.devices[0].power_at = Some(web_time::Instant::now() - STALE_AFTER);
+        d.poll(&mut client);
+        assert_eq!(client.power_w(), 0.);
+        assert!(d.json(0.)["devices"][0]["cadence_rpm"].is_null());
+        events.send(power(123.)).unwrap();
+        d.poll(&mut client);
+        assert_eq!(client.power_w(), 123.);
+        events.send(power(300.)).unwrap();
+        d.clear_browser_readings();
+        d.poll(&mut client);
+        assert_eq!(client.power_w(), 0.);
+        assert!(d.json(0.)["devices"][0]["power_w"].is_null());
+        d.retain_browser_devices(&["bt".into()]);
+        assert!(!d.uses_virtual());
+        d.retain_browser_devices(&[]);
+        assert!(d.uses_virtual());
+        assert_eq!(d.remembered.kind_of("bt"), Some(DeviceKind::Trainer));
+        assert!(matches!(commands.try_recv(), Ok(DeviceCommand::Shutdown)));
+    }
+
+    #[test]
+    fn a_negative_availability_hint_never_disables_a_working_chooser() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.);
+        d.bluetooth = Bluetooth::NoAdapter;
+        let info = d.menu_info();
+        assert!(matches!(info.scan, Scan::Chooser(None)));
+        assert!(info.hr.bluetooth.is_none());
+    }
+
+    /// A browser without a chooser explains what to check.
     #[test]
     fn without_web_bluetooth_the_heart_rate_page_says_why() {
         let mut d = WebDevices::new(RiderProfile::default(), 200.0);

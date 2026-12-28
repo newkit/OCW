@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -26,7 +27,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use super::super::RECONNECT_DELAY;
-use super::super::runner::Timer;
+use super::super::runner::{Timer, TrainerAccess};
 use super::{CharProps, DeviceKind, GattEvent, WebCharacteristic, WebGatt, run_device};
 use crate::{DeviceBackend, DeviceError, DeviceHandle};
 
@@ -37,11 +38,11 @@ extern "C" {
 
     type Bluetooth;
     #[wasm_bindgen(method, js_name = requestDevice, catch)]
-    fn request_device(this: &Bluetooth, options: &JsValue) -> Result<Promise, JsValue>;
+    fn request_device(this: &Bluetooth, options: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, js_name = getDevices, catch)]
-    fn get_devices(this: &Bluetooth) -> Result<Promise, JsValue>;
+    fn get_devices(this: &Bluetooth) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, js_name = getAvailability, catch)]
-    fn get_availability(this: &Bluetooth) -> Result<Promise, JsValue>;
+    fn get_availability(this: &Bluetooth) -> Result<JsValue, JsValue>;
 
     /// A `BluetoothDevice`.
     #[derive(Clone)]
@@ -119,13 +120,20 @@ async fn wait(p: Result<Promise, JsValue>) -> Result<JsValue, DeviceError> {
 }
 
 fn bluetooth() -> Option<Bluetooth> {
-    let nav = Reflect::get(&js_sys::global(), &"navigator".into()).ok()?;
+    let global = js_sys::global();
+    if !flag(&global, "isSecureContext") {
+        return None;
+    }
+    let nav = Reflect::get(&global, &"navigator".into()).ok()?;
     let bt = Reflect::get(&nav, &"bluetooth".into()).ok()?;
-    (!bt.is_undefined() && !bt.is_null()).then(|| bt.unchecked_into())
+    Reflect::get(&bt, &"requestDevice".into())
+        .ok()?
+        .is_function()
+        .then(|| bt.unchecked_into())
 }
 
-/// Whether this browser has Web Bluetooth (`navigator.bluetooth`;
-/// Chromium – Firefox and Safari have none, spec §14 Phase 10 Q1).
+/// Check the chooser on demand. A browser extension can provide it after
+/// startup. Neither availability nor remembered devices are required.
 pub fn has_web_bluetooth() -> bool {
     bluetooth().is_some()
 }
@@ -134,7 +142,7 @@ pub fn has_web_bluetooth() -> bool {
 /// (`None`: no Web Bluetooth, or the browser does not say).
 pub async fn availability() -> Option<bool> {
     let p = bluetooth()?.get_availability().ok()?;
-    JsFuture::from(p).await.ok()?.as_bool()
+    JsFuture::from(Promise::resolve(&p)).await.ok()?.as_bool()
 }
 
 /// Opens the browser's device chooser for `kind`. Must run synchronously
@@ -145,13 +153,49 @@ pub fn request(
 ) -> Result<impl Future<Output = Result<BluetoothDevice, String>>, String> {
     let bt = bluetooth().ok_or("this browser has no Web Bluetooth")?;
     let options = js_sys::JSON::parse(&kind.request_options()).map_err(err_text)?;
-    let p = bt.request_device(&options).map_err(err_text)?;
+    let p = bt.request_device(&options).map_err(chooser_error)?;
     Ok(async move {
-        JsFuture::from(p)
+        let value = JsFuture::from(Promise::resolve(&p))
             .await
-            .map(JsCast::unchecked_into)
-            .map_err(err_text)
+            .map_err(chooser_error)?;
+        device(value).ok_or_else(|| "No usable Bluetooth device returned. Try again.".into())
     })
+}
+
+// Never pass extension exception text (possibly containing identifiers)
+// straight into the page or ride log.
+fn chooser_error(error: JsValue) -> String {
+    let field = |key: &str| {
+        Reflect::get(&error, &key.into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+    };
+    let message = field("message").to_ascii_lowercase();
+    match field("name").as_str() {
+        "NotAllowedError" | "SecurityError" => {
+            "Bluetooth access denied. Check this site's permissions and try again."
+        }
+        "AbortError" => "Bluetooth selection cancelled.",
+        "NotFoundError" if message.contains("cancel") => "Bluetooth selection cancelled.",
+        "NotFoundError" => {
+            "No device selected. Check that a matching device is awake and nearby, then retry."
+        }
+        _ if message.contains("powered off") || message.contains("turned off") => {
+            "Bluetooth is off. Turn it on and try again."
+        }
+        _ => "Could not open or complete Bluetooth selection. Check Bluetooth and try again.",
+    }
+    .into()
+}
+
+fn device(value: JsValue) -> Option<BluetoothDevice> {
+    let id = Reflect::get(&value, &"id".into()).ok()?.as_string()?;
+    let gatt = Reflect::get(&value, &"gatt".into()).ok()?;
+    let listener = Reflect::get(&value, &"addEventListener".into()).ok()?;
+    let remove = Reflect::get(&value, &"removeEventListener".into()).ok()?;
+    (!id.is_empty() && gatt.is_object() && listener.is_function() && remove.is_function())
+        .then(|| value.unchecked_into())
 }
 
 fn err_text(e: JsValue) -> String {
@@ -162,18 +206,31 @@ fn err_text(e: JsValue) -> String {
 }
 
 /// The devices this origin may use without the chooser
-/// (`navigator.bluetooth.getDevices()`: Chromium with the persistent
-/// permissions backend); empty where the browser has no such list.
+/// (`navigator.bluetooth.getDevices()`), empty where the browser has no list.
 pub async fn permitted_devices() -> Vec<BluetoothDevice> {
-    let Some(p) = bluetooth().and_then(|b| b.get_devices().ok()) else {
-        return Vec::new();
+    permitted_device_list().await.unwrap_or_default()
+}
+
+/// A successful empty list revokes existing grants. An unsupported
+/// optional method tells us nothing about a manually paired device.
+pub async fn permitted_device_list() -> Option<Vec<BluetoothDevice>> {
+    let result = match bluetooth()?.get_devices() {
+        Ok(p) => JsFuture::from(Promise::resolve(&p)).await,
+        Err(e) => Err(e),
     };
-    match JsFuture::from(p).await {
-        Ok(list) => Array::from(&list)
-            .iter()
-            .map(JsCast::unchecked_into)
-            .collect(),
-        Err(_) => Vec::new(),
+    match result {
+        Ok(list) if Array::is_array(&list) => {
+            Some(Array::from(&list).iter().filter_map(device).collect())
+        }
+        Err(e)
+            if matches!(
+                Reflect::get(&e, &"name".into()).ok()?.as_string()?.as_str(),
+                "SecurityError" | "NotAllowedError"
+            ) =>
+        {
+            Some(Vec::new())
+        }
+        _ => None,
     }
 }
 
@@ -198,6 +255,7 @@ type Listener = Closure<dyn FnMut(JsValue)>;
 /// The [`WebGatt`] over one `BluetoothDevice`.
 pub struct JsGatt {
     device: BluetoothDevice,
+    access: Option<Arc<TrainerAccess>>,
     chars: RefCell<Vec<GattCharacteristic>>,
     /// The value listeners of the current characteristics (removed when
     /// they are discovered again).
@@ -208,9 +266,17 @@ pub struct JsGatt {
 
 impl JsGatt {
     pub fn new(device: BluetoothDevice) -> Self {
+        Self::with_access(device, None)
+    }
+
+    fn with_access(device: BluetoothDevice, access: Option<Arc<TrainerAccess>>) -> Self {
         let sink: Sink = Rc::default();
         let s = sink.clone();
+        let permission = access.clone();
         let on_disconnect: Listener = Closure::new(move |_e: JsValue| {
+            if let Some(a) = &permission {
+                a.disconnect();
+            }
             if let Some(tx) = s.borrow_mut().take() {
                 let _ = tx.unbounded_send(GattEvent::Disconnected);
             }
@@ -221,6 +287,7 @@ impl JsGatt {
         );
         Self {
             device,
+            access,
             chars: RefCell::default(),
             listeners: RefCell::default(),
             sink,
@@ -279,6 +346,10 @@ fn bytes_of(v: &JsValue) -> Vec<u8> {
 }
 
 impl WebGatt for JsGatt {
+    fn trainer_access(&self) -> Option<&TrainerAccess> {
+        self.access.as_deref()
+    }
+
     async fn connect(&self) -> Result<(), DeviceError> {
         wait(self.server()?.connect()).await.map(|_| ())
     }
@@ -343,7 +414,11 @@ impl WebGatt for JsGatt {
     async fn start_notifications(&self, index: usize) -> Result<(), DeviceError> {
         let c = self.char(index)?;
         let sink = self.sink.clone();
+        let access = self.access.clone();
         let listener: Listener = Closure::new(move |e: JsValue| {
+            if access.as_ref().is_some_and(|a| !a.visible()) {
+                return;
+            }
             let value = Reflect::get(&e, &"target".into())
                 .and_then(|t| Reflect::get(&t, &"value".into()))
                 .map(|v| bytes_of(&v))
@@ -357,8 +432,15 @@ impl WebGatt for JsGatt {
             "characteristicvaluechanged",
             listener.as_ref().unchecked_ref(),
         );
-        self.listeners.borrow_mut().push((c.clone(), listener));
-        wait(c.start_notifications()).await.map(|_| ())
+        if let Err(e) = wait(c.start_notifications()).await {
+            c.remove_listener(
+                "characteristicvaluechanged",
+                listener.as_ref().unchecked_ref(),
+            );
+            return Err(e);
+        }
+        self.listeners.borrow_mut().push((c, listener));
+        Ok(())
     }
 
     fn set_events(&self, sink: UnboundedSender<GattEvent>) {
@@ -387,6 +469,7 @@ pub struct WebBluetoothBackend {
     name: String,
     id: String,
     slot: u32,
+    access: Option<Arc<TrainerAccess>>,
 }
 
 impl WebBluetoothBackend {
@@ -398,7 +481,18 @@ impl WebBluetoothBackend {
             .unwrap_or_else(|| "Bluetooth device".into());
         let id = device.id();
         WAITING.with(|w| w.borrow_mut().insert(slot, device));
-        Self { name, id, slot }
+        Self {
+            name,
+            id,
+            slot,
+            access: None,
+        }
+    }
+
+    /// Require explicit permission before changing trainer resistance.
+    pub fn with_access(mut self, access: Arc<TrainerAccess>) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// The browser's id of the device (per origin; for the remembered
@@ -421,7 +515,7 @@ impl DeviceBackend for WebBluetoothBackend {
         let (ev_tx, ev_rx) = mpsc::channel();
         let name = self.name.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let gatt = JsGatt::new(device);
+            let gatt = JsGatt::with_access(device, self.access);
             run_device(&gatt, &cmd_rx, &ev_tx, &JsTimer, RECONNECT_DELAY, &name).await;
         });
         Ok(DeviceHandle {

@@ -553,7 +553,13 @@ def emulation_mode(r, url):
     subs = [o for o in ops if o.startswith("subscribe")]
     r.check("subscriptions reach the device", len(subs) >= 2, f"{subs}")
     first = [w[0] for w in writes]
-    r.check("Wahoo control writes leave: unlock, SIM mode, grade", first[:3] == [0x20, 0x43, 0x46], f"{first}")
+    # The protocol sets wind before grade when the ride starts with
+    # non-zero wind. Check both legal sequences, including packet sizes.
+    grade = 3 if first[2:3] == [0x47] else 2
+    r.check("Wahoo control writes leave: unlock, SIM mode, optional wind, grade",
+            first[:2] == [0x20, 0x43] and first[grade:grade + 1] == [0x46]
+            and writes[0] == [0x20, 0xee, 0xfc] and len(writes[1]) == 7
+            and all(len(w) == 3 for w in writes[2:grade + 1]), f"{first}")
     r.summary["emulation"] = {"ops": ops, "writes": writes}
     r.shot("emulation")
 

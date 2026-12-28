@@ -12,9 +12,12 @@ use futures::future::{Either, select};
 use futures::{Stream, StreamExt};
 use web_time::Instant;
 
-use super::protocol::{Output, TrainerProtocol};
+use super::protocol::{ControlState, Output, TrainerProtocol, is_busy};
 use crate::gatt::{ftms::Features, uuids};
 use crate::{DeviceCommand, DeviceError, DeviceEvent};
+
+mod access;
+pub use access::{ControlStatus, STALE_AFTER, TrainerAccess};
 
 /// Stream of `(characteristic, value)` notifications; it ends when the
 /// device disconnects (if the link knows; else [`GattLink::is_connected`]
@@ -25,6 +28,11 @@ pub type Notifications = Pin<Box<dyn Stream<Item = (u16, Vec<u8>)> + Send>>;
 /// Implemented by the btleplug link, the Web Bluetooth link and test mocks.
 #[allow(async_fn_in_trait)] // used on a single-threaded executor only
 pub trait GattLink {
+    /// Links requiring the rider to opt into control for each connection.
+    fn trainer_access(&self) -> Option<&TrainerAccess> {
+        None
+    }
+
     /// SIG characteristics the device offers (after service discovery).
     fn characteristics(&self) -> Vec<u16>;
     async fn read(&self, characteristic: u16) -> Result<Vec<u8>, DeviceError>;
@@ -96,8 +104,29 @@ pub async fn run<L: GattLink, T: Timer>(
     let control = protocol.control_characteristic();
     tracing::info!(kind = protocol.describe(), "BLE device ready");
     let mut stream = link.notifications().await?;
+    let access = link.trainer_access();
+    let mut can_control = available.contains(&control);
     for c in protocol.subscriptions() {
-        link.subscribe(c).await?;
+        if let Err(e) = link.subscribe(c).await {
+            if access.is_none()
+                || !matches!(
+                    c,
+                    uuids::FITNESS_MACHINE_CONTROL_POINT | uuids::WAHOO_TRAINER_CONTROL
+                )
+            {
+                return Err(e);
+            }
+            // Losing control indications must not take working power
+            // readings away. Never write to an unacknowledged endpoint.
+            if c == control {
+                can_control = false;
+            }
+        }
+    }
+    let _connection = access.map(|a| a.connect(can_control));
+    if access.is_some() {
+        // The supervisor also collects targets during a reconnect pause.
+        *last_target = None;
     }
     let _ = events.send(DeviceEvent::Connected {
         kind: protocol.describe(),
@@ -109,6 +138,8 @@ pub async fn run<L: GattLink, T: Timer>(
         control,
         started,
         log: &mut log,
+        access,
+        grant: grant(access),
     };
     if let Some(cmd) = *last_target {
         let out = protocol.on_command(cmd, started.elapsed());
@@ -118,7 +149,25 @@ pub async fn run<L: GattLink, T: Timer>(
     let mut tick = pin!(timer.sleep(TICK));
     let mut last_check = Instant::now();
     loop {
-        match select(stream.next(), tick.as_mut()).await {
+        let next = select(stream.next(), tick.as_mut()).await;
+        let current = grant(access);
+        if current != io.grant {
+            // Forget pending commands, busy retries and late indications
+            // from the previous grant. Keep the notification stream open.
+            protocol = TrainerProtocol::new(&available, features);
+            io.grant = current;
+            *last_target = None;
+            loop {
+                match commands.try_recv() {
+                    Ok(DeviceCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
+                        return Ok(RunEnd::Shutdown);
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+        }
+        match next {
             Either::Left((n, _)) => match n {
                 Some((c, value)) => {
                     if c == control {
@@ -136,6 +185,7 @@ pub async fn run<L: GattLink, T: Timer>(
                         Ok(DeviceCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                             return Ok(RunEnd::Shutdown);
                         }
+                        Ok(_) if io.grant.is_none() => continue,
                         Ok(cmd) => {
                             if is_target(cmd) {
                                 *last_target = Some(cmd);
@@ -263,6 +313,14 @@ impl WarnLimiter {
     }
 }
 
+/// Unguarded links retain their usual control and replay behaviour.
+fn grant(access: Option<&TrainerAccess>) -> Option<u32> {
+    match access {
+        None => Some(0),
+        Some(a) => a.status().filter(|s| s.allowed).map(|s| s.token),
+    }
+}
+
 /// What [`run`] moves the protocol's output through.
 struct Io<'a, L> {
     link: &'a L,
@@ -270,6 +328,8 @@ struct Io<'a, L> {
     control: u16,
     started: Instant,
     log: &'a mut WarnLimiter,
+    access: Option<&'a TrainerAccess>,
+    grant: Option<u32>,
 }
 
 impl<L: GattLink> Io<'_, L> {
@@ -285,16 +345,37 @@ impl<L: GattLink> Io<'_, L> {
                 }
             }
             for e in std::mem::take(&mut out.events) {
+                if matches!(e, DeviceEvent::Power { .. })
+                    && let Some(a) = self.access
+                {
+                    a.power(Instant::now());
+                }
                 // The app may already be gone during shutdown; nothing to do then.
                 let _ = self.events.send(e);
+            }
+            if let Some(a) = self.access
+                && protocol.control_state() == ControlState::Refused
+            {
+                a.refused();
             }
             let writes = std::mem::take(&mut out.control_writes);
             if writes.is_empty() {
                 return;
             }
             for value in writes {
+                // A write can finish after the page was hidden or the
+                // link dropped. Recheck before every follow-up write.
+                if self.grant.is_none() || self.grant != grant(self.access) {
+                    return;
+                }
                 tracing::debug!(?value, "control point write");
                 let result = self.link.write(self.control, &value).await;
+                if let Err(e) = &result
+                    && !is_busy(e)
+                    && let Some(a) = self.access
+                {
+                    a.refused();
+                }
                 let next = protocol.on_write_result(
                     &value,
                     result.as_ref().map(|_| ()),

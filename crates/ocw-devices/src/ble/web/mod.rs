@@ -1,5 +1,5 @@
 //! Trainers and sensors over the browser's Web Bluetooth (spec §14 Phase 10
-//! B4; Chromium only, Q1).
+//! B4), including a browser extension providing the standard API.
 //!
 //! The browser hands the page `BluetoothDevice` objects (after its device
 //! chooser: [`DeviceKind::request_options`]) with GATT services and
@@ -40,7 +40,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
     BluetoothDevice, JsGatt, JsTimer, WebBluetoothBackend, availability, has_web_bluetooth,
-    permitted_devices, request,
+    permitted_device_list, permitted_devices, request,
 };
 
 /// Wahoo's own services on KICKRs (asked for as optional services, so the
@@ -195,6 +195,11 @@ pub enum GattEvent {
 /// characteristics of the last [`discover`](Self::discover).
 #[allow(async_fn_in_trait)] // the page's event loop: one thread
 pub trait WebGatt {
+    /// Optional per-connection permission to send trainer commands.
+    fn trainer_access(&self) -> Option<&runner::TrainerAccess> {
+        None
+    }
+
     /// `device.gatt.connect()` (also again, after a drop).
     async fn connect(&self) -> Result<(), DeviceError>;
     /// `device.gatt.connected`.
@@ -244,6 +249,15 @@ impl<'a, G: WebGatt> WebGattLink<'a, G> {
         let mut by_number = BTreeMap::new();
         for (i, c) in found.iter().enumerate() {
             if let Some(n) = uuids::short_of(&c.uuid) {
+                if gatt.trainer_access().is_some()
+                    && matches!(
+                        n,
+                        uuids::FITNESS_MACHINE_CONTROL_POINT | uuids::WAHOO_TRAINER_CONTROL
+                    )
+                    && !(c.props.write || c.props.write_without_response)
+                {
+                    continue;
+                }
                 by_number.entry(n).or_insert((i, c.props));
             }
         }
@@ -263,6 +277,10 @@ impl<'a, G: WebGatt> WebGattLink<'a, G> {
 }
 
 impl<G: WebGatt> GattLink for WebGattLink<'_, G> {
+    fn trainer_access(&self) -> Option<&runner::TrainerAccess> {
+        self.gatt.trainer_access()
+    }
+
     fn characteristics(&self) -> Vec<u16> {
         self.by_number.keys().copied().collect()
     }
@@ -431,6 +449,8 @@ pub(crate) mod fake {
     use crate::gatt::ftms;
 
     pub struct FakeDevice {
+        pub access: Option<runner::TrainerAccess>,
+        pub refuse_control_indications: bool,
         pub chars: Vec<WebCharacteristic>,
         pub connected: Cell<bool>,
         pub connects: Cell<u32>,
@@ -484,6 +504,8 @@ pub(crate) mod fake {
             let mut features = ((1u32 << 1) | (1 << 14)).to_le_bytes().to_vec();
             features.extend(((1u32 << 3) | (1 << 13)).to_le_bytes());
             Self {
+                access: None,
+                refuse_control_indications: false,
                 chars,
                 connected: Cell::new(false),
                 connects: Cell::new(0),
@@ -586,6 +608,10 @@ pub(crate) mod fake {
     }
 
     impl WebGatt for FakeDevice {
+        fn trainer_access(&self) -> Option<&runner::TrainerAccess> {
+            self.access.as_ref()
+        }
+
         async fn connect(&self) -> Result<(), DeviceError> {
             self.connects.set(self.connects.get() + 1);
             if self.fail_connects.get() > 0 {
@@ -641,6 +667,9 @@ pub(crate) mod fake {
             Ok(())
         }
         async fn start_notifications(&self, index: usize) -> Result<(), DeviceError> {
+            if self.refuse_control_indications && self.chars[index].props.indicate {
+                return Err(DeviceError::Bluetooth("not permitted".into()));
+            }
             self.notifying
                 .borrow_mut()
                 .push(self.chars[index].uuid.clone());
@@ -804,6 +833,105 @@ mod tests {
             got
         });
         assert_eq!(got, vec![(uuids::INDOOR_BIKE_DATA, BIKE_DATA.to_vec())]);
+    }
+
+    #[test]
+    fn guarded_trainer_only_sends_current_targets_after_a_fresh_opt_in() {
+        let mut fake = FakeDevice::ftms_trainer();
+        fake.access = Some(runner::TrainerAccess::new(true));
+        let gate = fake.trainer_access().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (events, received) = mpsc::channel();
+        rt().block_on(async {
+            let device = run_device(&fake, &rx, &events, &TokioTimer, AGAIN, "guarded");
+            let script = async {
+                tx.send(sim(0.08)).unwrap();
+                ms(150).await;
+                let old = gate.status().unwrap().token;
+                assert!(!gate.set_allowed(old, true));
+                fake.notify(uuids::INDOOR_BIKE_DATA, &BIKE_DATA);
+                ms(150).await;
+                assert!(
+                    received
+                        .try_iter()
+                        .any(|e| matches!(e, DeviceEvent::Power { .. }))
+                );
+                assert!(fake.control_writes().is_empty());
+                assert!(gate.set_allowed(old, true));
+                ms(150).await;
+                assert!(fake.control_writes().is_empty());
+                tx.send(sim(0.02)).unwrap();
+                ms(300).await;
+                let written = fake.control_writes();
+                assert_eq!(
+                    written.iter().map(|b| b[0]).collect::<Vec<_>>(),
+                    [0, 7, 0x11]
+                );
+                fake.drop_link();
+                ms(150).await;
+                tx.send(DeviceCommand::SetTargetPower(200.)).unwrap();
+                ms(450).await;
+                assert_eq!(fake.connects.get(), 2);
+                fake.notify(uuids::INDOOR_BIKE_DATA, &BIKE_DATA);
+                ms(150).await;
+                assert!(!gate.set_allowed(old, true));
+                assert!(gate.set_allowed(gate.status().unwrap().token, true));
+                ms(150).await;
+                assert_eq!(fake.control_writes(), written);
+                tx.send(DeviceCommand::SetTargetPower(95.)).unwrap();
+                ms(300).await;
+                assert_eq!(fake.control_writes().last().unwrap(), &[5, 95, 0]);
+                let before = fake.control_writes();
+                gate.foreground(false);
+                tx.send(sim(0.06)).unwrap();
+                ms(150).await;
+                gate.foreground(true);
+                ms(150).await;
+                assert_eq!(fake.control_writes(), before);
+                tx.send(DeviceCommand::Shutdown).unwrap();
+            };
+            let (end, _) = tokio::join!(device, script);
+            assert_eq!(end, RunEnd::Shutdown);
+            assert!(gate.status().is_none());
+        });
+    }
+
+    #[test]
+    fn a_guarded_kickr_needs_consent_and_control_indications_before_unlock() {
+        for (trainer, denied) in [(true, false), (true, true), (false, false)] {
+            let mut fake = FakeDevice::kickr();
+            fake.access = Some(runner::TrainerAccess::new(trainer));
+            fake.refuse_control_indications = denied;
+            let gate = fake.trainer_access().unwrap();
+            let (tx, rx) = mpsc::channel();
+            let (events, received) = mpsc::channel();
+            rt().block_on(async {
+                let device = run_device(&fake, &rx, &events, &TokioTimer, AGAIN, "kickr");
+                let script = async {
+                    ms(150).await;
+                    fake.notify(uuids::CYCLING_POWER_MEASUREMENT, &[0, 0, 0xB4, 0]);
+                    tx.send(sim(0.08)).unwrap();
+                    ms(200).await;
+                    assert!(
+                        received
+                            .try_iter()
+                            .any(|e| matches!(e, DeviceEvent::Power { .. }))
+                    );
+                    assert!(fake.control_writes().is_empty());
+                    assert_eq!(gate.status().is_some(), trainer && !denied);
+                    if let Some(s) = gate.status() {
+                        assert!(gate.set_allowed(s.token, true));
+                        ms(150).await;
+                        tx.send(sim(0.01)).unwrap();
+                        ms(300).await;
+                        assert_eq!(fake.control_writes()[0][0], wahoo::op::UNLOCK);
+                    }
+                    tx.send(DeviceCommand::Shutdown).unwrap();
+                };
+                let (end, _) = tokio::join!(device, script);
+                assert_eq!(end, RunEnd::Shutdown);
+            });
+        }
     }
 
     /// The whole trainer flow over the Web Bluetooth adapter and the

@@ -645,28 +645,15 @@ fn devices(
     let s = &mut session.0;
     #[cfg(target_arch = "wasm32")]
     {
-        use ocw_devices::DeviceBackend;
         if !*loaded {
             // The first frame of the ride: this origin's devices.
             s.devices.remembered = crate::browser_devices::load_remembered();
             s.devices.hr = crate::browser_devices::load_hr();
         }
         s.devices.bluetooth = crate::browser_devices::bluetooth();
-        let (pending, lines) = crate::browser_devices::take_pending();
-        for line in lines {
+        for line in crate::browser_devices::hand_over(&mut s.devices) {
+            info!("{line}");
             console.print(line);
-        }
-        for (backend, kind) in pending {
-            let id = backend.device_id().to_string();
-            let name = backend.name().to_string();
-            match backend.start() {
-                Ok(handle) => {
-                    let line = s.devices.add(handle, kind, id);
-                    info!("{line}");
-                    console.print(line);
-                }
-                Err(e) => console.print(format!("{name}: {e}")),
-            }
         }
         // The sensor bridge (spec 14 Phase 10, 10D.2): the page's code
         // (`?bridge=`, or this origin's last one) at the first frame.
@@ -790,6 +777,7 @@ pub fn pair_hr(s: &mut WebSession, which: &str) -> Result<String, String> {
     }
     // `bluetooth`, or a remembered strap the browser reaches only through
     // its chooser.
+    #[cfg(not(target_arch = "wasm32"))]
     if s.devices.bluetooth == Bluetooth::Missing {
         return Err(crate::devices::NO_WEB_BLUETOOTH.into());
     }
@@ -969,7 +957,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("devices.connect")
-            .about("Choose a Bluetooth trainer, power meter or heart-rate strap in the browser's list (trainer, power, hr; Chrome / Edge; the page's buttons do the same), or connect an ANT+ sensor the search found (its ant: id)")
+            .about("Choose a Bluetooth trainer, power meter or heart-rate strap (trainer, power, hr). Use Devices for Safari setup and trainer control. ANT+ sensors use their ant: id.")
             .arg(Arg::new("kind").required(true)),
         |world, m| {
             let kind = m.get_one::<String>("kind").expect("required");

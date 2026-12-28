@@ -248,15 +248,15 @@ app and serve it yourself, as below.
   on unoptimised with a warning when it cannot. Optional: Python's
   `brotli` module (or the `brotli` tool) adds the brotli size to
   `sizes.txt`.
-- **A browser.** Chrome or Edge 113+ draw with WebGPU, and they are the
-  only ones with **Web Bluetooth**, so you need one of them to ride with a
-  trainer. On Debian: `sudo apt install chromium`. Firefox should run the
+- **A browser.** Chrome or Edge 113+ draw with WebGPU and support
+  **Web Bluetooth**. On Debian: `sudo apt install chromium`. Firefox should run the
   page with WebGPU or WebGL 2 and virtual power, but nobody has tried it yet.
   **Safari** (macOS, and every browser on iPhone and iPad) gets the WebGL 2
   build: Safari 26 has WebGPU on by default, but the WebGPU build gave an
   iPhone 15 on iOS 26 sound and no image, so the page does not use Safari's
-  WebGPU yet (`?gpu=webgpu` tries it). Phones ride with virtual power (no
-  Web Bluetooth on iOS) and steer by touch (see
+  WebGPU yet (`?gpu=webgpu` tries it). On iPhone and iPad, see
+  [Bluetooth in Safari](#bluetooth-in-safari) for the experimental extension
+  option. Phones can ride with virtual power and steer by touch (see
   [touch steering](#touch-steering-in-the-browser)). On Linux, WebGPU and Web Bluetooth are still behind flags
   in Chromium. Start it like this (the browser tests use the same flags):
   ```bash
@@ -587,8 +587,9 @@ rider's build: rolling and wind resistance, mass, the weather's wind) or
 
 Once a trainer or power meter is connected, the virtual power stops. A
 dropped device reconnects by itself (the HUD and the panel say
-"reconnecting"), and the last SIM or ERG target is sent again. The site
-remembers its devices (`localStorage`). Where Chromium keeps the permission
+"reconnecting"). Chromium sends the last SIM or ERG target again.
+WebKit starts each connection with readings only. The site remembers its
+devices (`localStorage`). Where the browser lists permitted devices
 (`navigator.bluetooth.getDevices()`), they reconnect after a reload without
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
@@ -600,9 +601,8 @@ needs); the strap you pick is paired, its heart rate shows on the page and
 the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
 (below), the same page runs the **ANT+ search** next to it and lists the
 ANT+ straps with their device number and heart rate; *Pair this sensor*
-pairs one. Safari, every browser on iOS (WebKit) and Firefox have neither
-Web Bluetooth nor WebUSB: the page says so ("Bluetooth: none in Safari,
-iOS, Firefox", "no WebUSB here: Chrome, Edge") instead of hiding the rows.
+pairs one. If the browser lacks a Bluetooth chooser or WebUSB, the
+corresponding row explains why it is unavailable.
 Console: `hr.pair bluetooth|ID`, `hr.scan`, `hr.forget`, `hr.reconnect
 on|off`, `hr.status`.
 
@@ -646,10 +646,37 @@ stick at a time (close Zwift, Garmin Express, the desktop app).
   `make test-web-ant` (a fake `navigator.usb` that speaks the simulated
   stick's bytes; then WebKit without WebUSB).
 
-**Browsers without Web Bluetooth** (Firefox, Safari, every browser on iOS,
-Chromium on Linux without the flag above): the panel says so and the ride
+**Browsers without Web Bluetooth** include Firefox and Safari without an
+extension. The panel says so and the ride
 uses **virtual power** (↑ / ↓, `sim.power`) – or the trainer of the
 desktop app through the sensor bridge (below).
+
+#### Bluetooth in Safari
+
+This is experimental. The browser test uses simulated devices in WebKit.
+Physical iPhones, iPads and the extension still need a ride test.
+
+1. Open the ride over HTTPS in a regular Safari tab on an iPhone or iPad.
+   Keep the default WebGL 2 build. Open **Devices** on the ride.
+2. The optional [beacio extension](https://beacio.com/setup) supplies
+   Web Bluetooth. Review its permissions, enable it in Safari and allow it
+   on the ride site. Return to the ride and tap **Check again** if needed.
+   OCW loads no beacio scripts. You can also keep virtual power or use the
+   desktop sensor bridge.
+3. Tap **+ Heart rate** and choose the strap. Check for changing readings.
+   Tap **+ Trainer** and check power and cadence. If the browser does
+   not list previously authorized devices after a reload, choose them
+   again. OCW never opens the chooser at startup.
+4. To let OCW change resistance, wait for a fresh power reading, check the
+   current trainer mode and tap **Allow trainer control** for that trainer.
+   **Stop trainer control** stops new commands. The trainer may keep
+   its last setting. Selecting the trainer as a power meter, switching
+   trainers, disconnecting, suspending the tab, losing power data for
+   five seconds or having a control request refused clears permission. After a
+   reconnect, check the readings and opt in again if desired.
+
+See [Safari Bluetooth checks](docs/testing/safari-bluetooth.md) for
+the test procedure and outstanding hardware checks.
 
 #### The trainer of the desktop app in the browser (sensor bridge)
 
@@ -1365,8 +1392,10 @@ keys new-signing`.
 
 #### Limitations today
 
-- Trainers and sensors only in Chromium-based browsers (Chrome, Edge;
-  on Linux with the flag). Elsewhere: virtual power.
+- Chromium browsers support Bluetooth trainers and sensors (on Linux
+  enable the flag above). [Bluetooth in Safari](#bluetooth-in-safari)
+  through an extension is experimental. Virtual power and the desktop
+  sensor bridge remain available.
 - Safari and Firefox are untested, and so are real phones and tablets
   (the browser matrix comes with hosting, B8): touch steering, the safe
   areas, the wake lock and Add to Home Screen are tested in WebKit's

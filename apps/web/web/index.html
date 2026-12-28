@@ -69,7 +69,7 @@
     and a strict Content-Security-Policy ('wasm-unsafe-eval' for the module).
     Options in the query string: ?route=loop&bots=3&power=250&start=1.5&name=Ada&ftp=250
     Devices (B4): the panel bottom right opens the browser's Web Bluetooth
-    chooser (Chrome / Edge); without Web Bluetooth it says so and the ride
+    chooser (including extensions in Safari). Without it the ride
     uses virtual power. A transparent overlay (the ride shows through it);
     once a device connects it collapses to a small button, a click opens it
     again (spec 3.2 Q2, 2026-11-19). On a touch device the button is an icon
@@ -245,6 +245,23 @@
     #ocw-devices .on { color: #a3d9a5; } #ocw-devices .wait { color: #ebcb8b; }
     #ocw-devices .note { color: #aab4c3; white-space: normal; margin-top: 4px; }
     #ocw-devices .err { color: #ffb4a8; white-space: normal; margin-top: 4px; }
+    #ocw-devices a { color: #b7daf7; text-underline-offset: 3px; }
+    #ocw-bt-setup, #ocw-trainer-access:not(:empty) { margin-top: 6px; padding: 8px;
+      border-radius: 6px; background: rgba(10, 13, 18, 0.8); color: #e5e9f0; }
+    #ocw-bt-setup a, #ocw-trainer-access button { display: block; margin-top: 6px; }
+    #ocw-bt-setup button, #ocw-trainer-access button { min-height: 36px; margin-top: 6px; }
+    #ocw-devices button[hidden] { display: none; }
+    #ocw-devices.webkit { background: rgba(14, 21, 31, 0.94); }
+    #ocw-devices.webkit .add { gap: 4px; }
+    #ocw-devices.webkit .trainer-mode { white-space: normal; font-size: 12px; line-height: 1.3; }
+    #ocw-devices.webkit .add button { font-size: 12px; min-height: 36px; padding: 4px; }
+    #ocw-devices.webkit .add button:disabled { display: none; }
+    #ocw-devices .sample { display: flex; gap: 6px; justify-content: space-between; }
+    #ocw-devices .sample span:first-child { overflow: hidden; text-overflow: ellipsis; }
+    #ocw-devices .sample span:last-child { flex: none; }
+    #ocw-devices.webkit #ocw-trainer-access button { background: #335479; }
+    #ocw-devices.webkit #ocw-bt-setup { padding: 6px 8px; }
+    #ocw-devices.webkit:not([hidden]) ~ #ocw-sound-hint { display: none; }
     #ocw-devices-show { position: fixed; bottom: calc(28px + var(--safe-bottom));
       right: calc(12px + var(--safe-right)); max-width: 260px;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -500,8 +517,19 @@
       <button data-kind="hr">+ Heart rate</button>
       <button data-ant hidden title="An ANT+ USB stick (WebUSB: Chrome, Edge; on Windows with the WinUSB driver)">+ ANT+ stick</button>
     </div>
+    <div id="ocw-bt-setup" hidden>
+      <div id="ocw-bt-safari" hidden>
+        On iPhone or iPad, the third-party beacio extension can add Bluetooth.
+        Enable it in Safari and allow access to this site.
+        <a href="https://beacio.com/setup" target="_blank" rel="noopener noreferrer"
+           referrerpolicy="no-referrer">Set up Bluetooth in Safari ↗</a>
+      </div>
+      <button id="ocw-bt-retry">Check again</button>
+      <button id="ocw-bt-virtual">Ride with virtual power</button>
+    </div>
     <div id="ocw-devices-list"></div>
-    <div id="ocw-devices-msg" class="note"></div>
+    <div id="ocw-trainer-access" aria-live="polite"></div>
+    <div id="ocw-devices-msg" class="note" role="status"></div>
   </section>
   <!-- The icon: a sensor and its radio waves (no Bluetooth logo: a trademark). -->
   <button id="ocw-devices-show" type="button" hidden aria-label="Devices" aria-controls="ocw-devices"
@@ -523,7 +551,7 @@
     <main>
       <h1><img src="ocw.svg" alt="" onerror="this.remove()">Open Cycling World <span class="badge">browser preview</span></h1>
       <p class="lead" id="ocw-start-lead">An open-source indoor cycling simulation, in your browser: ride solo on a test
-        route or in Liechtenstein, with virtual power or your smart trainer over Bluetooth (Chrome or Edge).
+        route or in Liechtenstein, with virtual power or a smart trainer over Web Bluetooth.
         This is a development build – expect rough edges.</p>
       <h2>Choose a ride</h2>
       <p class="soon" id="ocw-start-phone" hidden>Phones and tablets ride the light version: less detail, so that
@@ -546,7 +574,7 @@
       <ul>
         <li><b>Virtual power:</b> ↑ more power, ↓ brake; A autodrive, ← / → your line or lean. Free ride: Delete / Page Down (or Q / E) the junction's exit to the left / right.</li>
         <li><b>Smart trainer, power meter, heart rate:</b> the Devices panel, bottom right; on a phone or tablet the
-          sensor button at the top opens it (Web Bluetooth: Chrome or Edge on Windows, macOS, ChromeOS and Android; on Linux behind a flag).</li>
+          sensor button at the top opens it. Use a browser with Web Bluetooth. On iPhone or iPad, open Devices in Safari for extension setup.</li>
         <li><b>Menu:</b> Esc (or the gamepad's Start) – events, workouts, the time and weather machines,
           settings, screenshots and the ride's FIT file. The camera: mouse drag and wheel, Shift + arrows
           and + / −, the gamepad's right stick (LB + stick: zoom); C, the middle click or R3 reset it.</li>
@@ -1319,6 +1347,9 @@
     // are two builds; ocw-gpu.js decides (`?gpu=webgl2` / `webgpu` choose,
     // a WebGPU failure remembered here and Safari's WebGPU take WebGL 2).
     const gpuFacts = ocwGpuChoice.facts(navigator, window);
+    // Platform affects the setup hint and trainer consent only. Pairing
+    // depends on the API being available at the time of the tap.
+    Object.defineProperty(window, "ocwWebKit", {value: gpuFacts.webkit});
     const pageStorage = (() => { try { return window.localStorage; } catch (e) { return null; } })();
     // This tab's storage: it survives a reload, also the one iOS Safari
     // makes after it killed the page (the page's own reloads are counted
@@ -1891,7 +1922,7 @@
       const caps = [
         [choice.webgpuLabel, !!navigator.gpu],
         ["WebGL 2", (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; } })()],
-        ["Web Bluetooth (trainers)", !!navigator.bluetooth],
+        ["Web Bluetooth (trainers)", bluetoothAvailable()],
       ];
       document.getElementById("ocw-start-caps").innerHTML = "This browser: " + caps.map(([n, ok]) =>
         `<span class="${ok ? "yes" : "no"}">${ok ? "✓" : "✗"} ${esc(n)}</span>`).join("");
@@ -1899,7 +1930,7 @@
         (config.version ? "Open Cycling World " + config.version + " · " : "") + "Build " + config.build;
       if (joinInfo) {
         document.getElementById("ocw-start-lead").textContent = "An open-source indoor cycling simulation, in your browser: ride solo on a test "
-          + "route or in the worlds, or together with everyone on the public server, with virtual power or your smart trainer over Bluetooth (Chrome or Edge). This is a development build – expect rough edges.";
+          + "route or in the worlds, or together with everyone on the public server, with virtual power or a smart trainer over Web Bluetooth. This is a development build – expect rough edges.";
         document.getElementById("ocw-start-soon").textContent = "Ride together: the rides on the public server join everyone who is on it, "
           + "with voice chat (every ride starts with your voice off: M turns it on). Others see the name you ride with. "
           + "Sign-in, and with it your own rider's look, is coming in the hosted version.";
@@ -2194,6 +2225,10 @@
       document.getElementById("ocw-canvas").focus();
       // Riding (spec 3.2.3 TS4): gestures blocked, the screen kept on.
       window.ocwScreen.ride();
+      const foreground = () => window.ocw.refreshBluetooth(!document.hidden);
+      document.addEventListener("visibilitychange", foreground);
+      addEventListener("pageshow", foreground);
+      addEventListener("pagehide", () => window.ocw.refreshBluetooth(false));
       if (deepLink) backBar(window.ocw); else devicesPanel();
       soundHint();
       if (gpu.xr) ocwXr.offer(window.ocw);
@@ -2286,8 +2321,18 @@
       setInterval(show, 400);
     }
 
+    function bluetoothAvailable() {
+      try {
+        return window.isSecureContext && typeof navigator.bluetooth?.requestDevice === "function";
+      } catch (_) {
+        // A disabled extension can leave a getter that throws.
+        return false;
+      }
+    }
+
     function devicesPanel() {
       const panel = document.getElementById("ocw-devices");
+      panel.classList.toggle("webkit", gpuFacts.webkit);
       const show = document.getElementById("ocw-devices-show");
       const list = document.getElementById("ocw-devices-list");
       const msg = document.getElementById("ocw-devices-msg");
@@ -2326,7 +2371,12 @@
         show.setAttribute("aria-expanded", String(!panel.hidden));
         show.title = row || tight ? show.getAttribute("aria-label") : "";
       };
-      const toggle = (on) => { panel.hidden = !on; place(); canvas.focus(); };
+      const toggle = (on) => {
+        if (on) refreshBluetooth(true);
+        panel.hidden = !on;
+        place();
+        canvas.focus();
+      };
       document.getElementById("ocw-devices-hide").onclick = () => toggle(false);
       show.onclick = () => toggle(panel.hidden);
       window.ocwDevicesRow = (json) => {
@@ -2348,19 +2398,66 @@
         button: showText.textContent, connected, touch_first: touchFirst, bluetooth: hasBt,
         label: said, lost, note: noteEl.hidden ? "" : noteEl.textContent,
       });
-      const hasBt = !!navigator.bluetooth;
+      let hasBt;
+      const setup = document.getElementById("ocw-bt-setup");
+      const safari = document.getElementById("ocw-bt-safari");
+      const virtual = document.getElementById("ocw-bt-virtual");
+      const access = document.getElementById("ocw-trainer-access");
+      const message = (text, error = false) => {
+        msg.className = error ? "err" : "note";
+        msg.textContent = text;
+        setTimeout(() => { if (hasBt && msg.textContent === text) msg.textContent = ""; }, 8000);
+      };
+      const refreshBluetooth = (probe) => {
+        const present = bluetoothAvailable();
+        const changed = present !== hasBt;
+        if (probe || changed) window.ocw.refreshBluetooth(!document.hidden);
+        if (!changed && !probe) return;
+        hasBt = present;
+        for (const b of panel.querySelectorAll("button[data-kind]")) b.disabled = !hasBt;
+        setup.hidden = hasBt;
+        safari.hidden = !window.isSecureContext || !gpuFacts.ios || navigator.standalone
+          || /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent);
+        if (!hasBt) {
+          msg.className = "note";
+          msg.textContent = window.isSecureContext
+            ? "This page has no Web Bluetooth. Use the desktop sensor bridge or virtual power ("
+              + (touchFirst ? "touch the top to go faster, the bottom to slow down" : "↑ / ↓") + ")."
+            : "Open this page over HTTPS to use Bluetooth. Virtual power is available.";
+        } else if (changed) {
+          msg.textContent = "";
+        }
+      };
+      document.getElementById("ocw-bt-retry").onclick = () => {
+        refreshBluetooth(true);
+        if (hasBt) message("Bluetooth is available. Choose a device above.");
+        else msg.textContent += " Still unavailable.";
+      };
+      virtual.onclick = () => toggle(false);
+      access.onclick = (event) => {
+        const button = event.target.closest("button[data-control]");
+        if (!event.isTrusted || !button || button.disabled) return;
+        const allow = button.dataset.allow === "true";
+        if (!window.ocw.trainerControl(Number(button.dataset.control), allow)) {
+          message("Check the trainer connection and wait for fresh power.", true);
+        } else {
+          msg.textContent = "";
+          button.disabled = true;
+        }
+      };
       for (const b of panel.querySelectorAll("button[data-kind]")) {
-        b.disabled = !hasBt;
         b.onclick = () => {
+          // A strap may have just connected. Its timer must not close
+          // the panel while the rider is choosing a second device.
+          collapseAt = null;
+          refreshBluetooth(false);
+          if (!hasBt) return;
           try {
-            msg.className = "note";
-            msg.textContent = window.ocw.connectDevice(b.dataset.kind);
+            // No await or permissions dialog before the browser chooser.
+            message(window.ocw.connectDevice(b.dataset.kind));
           } catch (e) {
-            msg.className = "err";
-            msg.textContent = String(e);
+            message(String(e), true);
           }
-          const said = msg.textContent;
-          setTimeout(() => { if (msg.textContent === said) msg.textContent = ""; }, 8000);
           canvas.focus();
         };
       }
@@ -2388,18 +2485,14 @@
         && ((window.matchMedia && matchMedia("(pointer: coarse)").matches)
           || /iPhone|iPad|iPod|Android|Mobile/.test(navigator.userAgent)
           || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
-      if (!hasBt) {
-        msg.textContent = "This browser has no Web Bluetooth (Firefox, Safari, iOS): riding with virtual power ("
-          + (touchFirst ? "touch the top of the screen for faster, the bottom for slower" : "↑ / ↓")
-          + "). Trainers connect in Chrome or Edge.";
-      }
+      refreshBluetooth(false);
       // The panel starts folded into its button in every browser, so it
       // does not cover the first view of the ride (spec 3.2 *Calm first
       // screen*); a click opens it. Where a trainer can be connected the
       // button says so until one is.
       panel.hidden = true;
       place();
-      const noDevice = hasBt ? "Devices: connect a trainer" : "Devices";
+      let controlsShown = "";
       // Once, ACT_S after the ride's first picture, the page tells the rider
       // what they ride without: a device this browser knows did not come
       // back (switched off, or the browser wants its chooser again). With a
@@ -2440,7 +2533,7 @@
         let text = "";
         if ((row ? row.devices : noRoom) && !show.hidden && panel.hidden && !touched && s !== null) {
           if (lost && s < ACT_S + NOTE_S) text = `${gone[0].name} is not connected`;
-          else if (row && s < ACT_S && hasBt && j.bluetooth !== "NoAdapter" && !j.devices.length && !j.remembered.length) {
+          else if (row && s < ACT_S && hasBt && !j.devices.length && !j.remembered.length) {
             text = "Connect a trainer";
           }
         }
@@ -2452,6 +2545,9 @@
         if (!window.ocwScreen.placeNote(noteEl, [r.left, r.top, r.width, r.height])) noteEl.hidden = true;
       };
       const render = () => {
+        refreshBluetooth(false);
+        const notice = window.ocw.bluetoothNotice();
+        if (notice) message(notice, true);
         // The in-game menu (B6) has the screen: the panel steps aside.
         let menu;
         try { menu = JSON.parse(window.ocw.menu() || "{}"); } catch (e) { menu = {}; }
@@ -2531,7 +2627,13 @@
           toggle(false);
         }
         const on = j.devices.filter((d) => d.state === "connected");
-        if (on.length > connected) collapseAt = performance.now() + 2000;
+        const trainers = on.filter(d => d.control);
+        if (on.length > connected) {
+          collapseAt = performance.now() + 2000;
+          if (hasBt && msg.className === "note") msg.textContent = "";
+        }
+        if (trainers.some(d => !d.control.allowed) ||
+            j.devices.some(d => d.guarded && d.state === "connecting")) collapseAt = null;
         connected = on.length;
         if (collapseAt !== null && performance.now() >= collapseAt) {
           collapseAt = null;
@@ -2541,6 +2643,7 @@
         // The button says what is connected: "Devices ● KICKR 250 W" – or
         // which device did not come back.
         const first = on[0];
+        const noDevice = hasBt ? "Devices: connect a trainer" : "Devices";
         const label = lost ? `Not connected: ${gone[0].name}` : !first ? noDevice
           : `Devices ● ${first.name}${first.power_w != null ? ` ${Math.round(first.power_w)} W`
             : first.heart_rate_bpm != null ? ` ${Math.round(first.heart_rate_bpm)} bpm` : ""}`
@@ -2563,11 +2666,13 @@
         for (const d of j.devices) {
           const on = d.state === "connected";
           const what = on ? (d.kind || "") : d.state + " …";
-          const value = d.power_w != null ? ` · ${Math.round(d.power_w)} W`
-            : d.heart_rate_bpm != null ? ` · ${Math.round(d.heart_rate_bpm)} bpm` : "";
-          rows.push(`<div class="dev ${on ? "on" : "wait"}" title="${esc(d.id)}">● ${esc(d.name)} – ${esc(what)}${value}</div>`);
+          const value = d.power_w != null ? `${Math.round(d.power_w)} W`
+            + (d.cadence_rpm != null ? ` · ${Math.round(d.cadence_rpm)} rpm` : "")
+            : d.heart_rate_bpm != null ? `${Math.round(d.heart_rate_bpm)} bpm` : "";
+          rows.push(`<div class="dev sample ${on ? "on" : "wait"}" title="${esc(what)}">
+            <span>● ${esc(d.name)}${value ? "" : " – " + esc(what)}</span><span>${value}</span></div>`);
         }
-        rows.push(`<div class="dev">${esc(j.trainer)}</div>`);
+        rows.push(`<div class="dev trainer-mode">${esc(j.trainer)}</div>`);
         // The known devices that are not even trying: the missing ones by
         // name, the others (another trainer is connected) as a note.
         const idle = j.remembered.filter((r) => !j.devices.some((d) => d.id === r.id));
@@ -2576,8 +2681,24 @@
         }
         const other = idle.filter((r) => !gone.includes(r));
         if (other.length) rows.push(`<div class="note">Last used here: ${other.map((r) => esc(r.name)).join(", ")}</div>`);
-        if (j.bluetooth === "NoAdapter") rows.push(`<div class="err">No Bluetooth adapter (or Bluetooth is off).</div>`);
+        if (j.bluetooth === "NoAdapter" && !on.length) rows.push(`<div class="note">Bluetooth may be off. You can still try the chooser.</div>`);
         list.innerHTML = rows.join("");
+        virtual.hidden = !j.virtual;
+        const controls = hasBt ? on.filter(d => d.guarded && d.as === "trainer").map(({name, control: c}) => {
+          if (!c) return `<div>${esc(name)} · Readings only. Trainer control unavailable.</div>`;
+          const note = c.allowed ? "Resistance control allowed for this connection."
+            : c.refused ? "Control was refused. Readings only."
+            : c.ready ? "Readings only. Allow OCW to change resistance for hills and workouts?"
+            : "Readings only. Waiting for fresh trainer power.";
+          return `<div><strong>${esc(name)}</strong> · ${note}
+            <button data-control="${c.token}" data-allow="${!c.allowed}" ${c.ready ? "" : "disabled"}>
+              ${c.allowed ? "Stop trainer control" : "Allow trainer control"}</button></div>`;
+        }).join("") : "";
+        // Preserve focus and taps between the press and release.
+        if (controls !== controlsShown) {
+          access.innerHTML = controls;
+          controlsShown = controls;
+        }
         say(j, gone, s);
       };
       addEventListener("resize", () => setTimeout(render, 100));

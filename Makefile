@@ -547,6 +547,10 @@ test-web-ant: web ## ANT+ over WebUSB without hardware (spec 14 Phase 17 A5): he
 	scripts/test-web-ant.py --out test-output/web-ant
 	scripts/test-web-ant.py --out test-output/web-ant --engine webkit
 
+.PHONY: test-web-ble-webkit
+test-web-ble-webkit: web ## WebKit with a simulated Safari extension, strap and trainer (make deps-webkit)
+	python3 scripts/test-web-ble-webkit.py --out test-output/web
+
 test-web-ble: web ## Headless Chromium with a fake Web Bluetooth FTMS trainer + HR strap: connect by click, power from the device, SIM / ERG writes, drop + reconnect, reload, no-Bluetooth fallback; screenshots into test-output/web/
 	scripts/test-web-ble.py --out test-output/web --mode fake
 
