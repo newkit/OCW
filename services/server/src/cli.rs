@@ -97,10 +97,13 @@ pub trait Observer: Send {
 
 /// The log of a server binary: `RUST_LOG`, else `info`.
 pub fn init_tracing() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
+    use tracing_subscriber::prelude::*;
+    tracing_subscriber::registry()
+        .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
+        .with(tracing_subscriber::fmt::layer())
+        .with(ocw_diagnostics::LogLayer)
         .init();
 }
 
@@ -176,6 +179,9 @@ fn parse_voice_url(s: &str) -> Result<String, String> {
 #[derive(clap::Parser, Debug, Clone)]
 #[command(version, about = "Open Cycling World headless game server")]
 pub struct Args {
+    /// Allow a local recorder to attach in this private directory (off by default).
+    #[arg(long, value_name = "DIR")]
+    pub diagnostics: Option<PathBuf>,
     /// Number of server-side test riders.
     #[arg(long, default_value_t = 10)]
     pub bots: u32,
@@ -1135,6 +1141,8 @@ fn finish_room_loads(
 /// Runs the server until `--seconds` pass or it is stopped (Ctrl-C, a
 /// signal), with a hosted server's `extras` (none for the plain one).
 pub fn run(args: &Args, extras: Extras) {
+    let _diagnostics =
+        ocw_diagnostics::arm(args.diagnostics.as_deref(), ocw_diagnostics::Role::Server);
     let Extras {
         auth,
         auth_required,
@@ -1367,6 +1375,7 @@ pub fn run(args: &Args, extras: Extras) {
     let mut rooms_opened = 0u64;
     let mut join_rooms: Vec<ocw_server::net::JoinRoom> = Vec::new();
     let mut main_riders = 0;
+    let mut last_traffic: Option<(u64, Instant)> = None;
     loop {
         let started = Instant::now();
         let late = if args.fast {
@@ -1406,7 +1415,11 @@ pub fn run(args: &Args, extras: Extras) {
                 o.page(&page_info(&args, n, &join_world));
             }
         }
-        let broadcast = server.tick();
+        let recording = ocw_diagnostics::attached();
+        let before_sim = recording.map(|_| started.elapsed());
+        let mut parts = recording.map(|_| crate::TickTimes::default());
+        let broadcast = server.tick_with_times(parts.as_mut());
+        let main_sim = before_sim.map(|before| started.elapsed().saturating_sub(before));
         let directed = server.take_directed();
         if let Some(net) = &mut net {
             net.broadcast(&server, &broadcast);
@@ -1530,6 +1543,52 @@ pub fn run(args: &Args, extras: Extras) {
                     speed_kmh = format!("{:.1}", mps_to_kmh(r.state.speed)),
                     distance_km = format!("{:.3}", r.state.distance / 1000.0),
                 );
+            }
+        }
+        if let (Some(recording), Some(parts)) = (recording, parts) {
+            // The server's existing tick stats stop after broadcast. Also
+            // measure everything up to the sleep, including observer callbacks,
+            // log writes and the once-a-second room housekeeping.
+            let total = started.elapsed();
+            recording.event(
+                "tick",
+                serde_json::json!({
+                    "tick": server.session().tick(),
+                    "work_us": took.as_micros(), "late_us": late.as_micros(),
+                    "budget_us": tick.as_micros(), "fast": args.fast,
+                    "before_sim_us": before_sim.unwrap_or_default().as_micros(),
+                    "main_sim_us": main_sim.unwrap_or_default().as_micros(),
+                    "feed_tiles_us": parts.feed_tiles.as_micros(),
+                    "session_step_us": parts.session_step.as_micros(),
+                    "total_us": total.as_micros(),
+                    "rooms": 1 + rooms.len(),
+                    "riders": server.session().rider_count()
+                        + rooms.iter().map(|r| r.server.session().rider_count()).sum::<usize>(),
+                }),
+            );
+            let generation = recording.generation();
+            let first = last_traffic.is_none_or(|(g, _)| g != generation);
+            if first {
+                recording.event(
+                    "simulation",
+                    serde_json::json!({
+                        "version": env!("CARGO_PKG_VERSION"), "commit": env!("OCW_COMMIT"),
+                        "tick_hz": SIM_TICK_HZ, "fast": args.fast,
+                    }),
+                );
+            }
+            if first || last_traffic.is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(1)) {
+                last_traffic = Some((generation, Instant::now()));
+                if let Some(n) = &net {
+                    let quic = n.counters(Transport::Quic);
+                    let web = n.counters(Transport::WebTransport);
+                    recording.event("network", serde_json::json!({
+                        "traffic": n.traffic(), "web_peers": n.peers_on(Transport::WebTransport),
+                        "messages_in": quic.messages_in + web.messages_in,
+                        "connections": quic.connections + web.connections,
+                        "silent": quic.silent + web.silent,
+                    }));
+                }
             }
         }
         if args.seconds > 0.0 && session.time_s() >= args.seconds {

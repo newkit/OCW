@@ -111,8 +111,7 @@ fn mm(v: f64) -> i32 {
 impl JunctionSet {
     /// The rank of stored place `i`.
     pub fn place_rank(&self, g: &RoadGraph, i: usize) -> Rank {
-        self.stored_places()
-            .get(i)
+        self.stored_place(i)
             .map_or(Rank::LAST, |p| Rank::place(g, p))
     }
 }

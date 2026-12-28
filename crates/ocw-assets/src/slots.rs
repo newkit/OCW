@@ -72,13 +72,16 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 129] = [
+pub const ALL: [Slot; 133] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
     slot("rim", Tint::Fixed, 0x202124, 0.3, 0.35),
     slot("metal", Tint::Fixed, 0xA8ABB0, 0.9, 0.3),
     slot("component", Tint::Fixed, 0x16161A, 0.2, 0.5),
+    // Grey anodised aluminium between the bright `metal` and the black
+    // `component`: a derailleur's link and cage.
+    slot("alloy", Tint::Fixed, 0x6E7278, 0.85, 0.34),
     slot("bar_tape", Tint::Fixed, 0x111113, 0.0, 0.8),
     slot("decal", Tint::Fixed, 0xF2F2EE, 0.0, 0.4),
     slot("bottle", Tint::Fixed, 0xE8E8E2, 0.0, 0.45),
@@ -145,6 +148,11 @@ pub const ALL: [Slot; 129] = [
     // default, its vertex colours the shading), bark per species, `dry`
     // parts (dead fronds, stalks) by their vertex colours.
     slot("leaf", Tint::Fixed, 0x3F6B2C, 0.0, 0.85),
+    // The ground plants (spec 4.6.2 *Real plants near the camera*): the dark
+    // inside of a low shrub (tinted like `leaf`), a flower's petals and eye
+    // (by their vertex colours).
+    slot("leaf_core", Tint::Fixed, 0x3F6B2C, 0.0, 0.95),
+    slot("petal", Tint::Fixed, 0xFFFFFF, 0.0, 0.8),
     slot("needle", Tint::Fixed, 0x2B4A2E, 0.0, 0.85),
     slot("bark", Tint::Fixed, 0x5A4636, 0.0, 0.9),
     slot("dry", Tint::Fixed, 0xFFFFFF, 0.0, 0.9),
@@ -225,6 +233,8 @@ pub const ALL: [Slot; 129] = [
     slot("trim", Tint::Fixed, 0x1F2124, 0.0, 0.7),
     slot("plate", Tint::Fixed, 0xEDEDE6, 0.0, 0.5),
     slot("livery", Tint::Fixed, 0x2F8F83, 0.1, 0.45),
+    // A bus's destination signs (the renderer writes on them).
+    slot("display", Tint::Fixed, 0x0B0B0C, 0.0, 0.2),
     slot("reflector", Tint::Fixed, 0xE07A10, 0.0, 0.3),
     slot("light_head", Tint::Fixed, 0xF4F1E6, 0.1, 0.1),
     slot("light_brake", Tint::Fixed, 0xB3141B, 0.0, 0.2),

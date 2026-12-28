@@ -176,7 +176,7 @@ fn t_place(g: &RoadGraph) -> StoredPlace {
 /// The T's junctions with its place stored (JNCT layout 6).
 fn t_junctions(g: &RoadGraph) -> PackageJunctions {
     let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
-    index.places = vec![t_place(g)];
+    index.places = vec![t_place(g)].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let mut pj = PackageJunctions::of_graph(g, SIZE);
@@ -268,6 +268,73 @@ fn a_place_is_drawn_as_it_is_ridden() {
         x += 0.53;
     }
     assert!(n > 500, "{n}");
+}
+
+/// A track runs along its tile's edge, and the T's place begins 0.6 m behind
+/// that edge: the track's verge, 1.75 m wide, ends where the place begins. It
+/// lay on it (Black Forest north, tile (-1, -13), 2026-12-28): the tile
+/// asked only for the places whose box touched its own.
+#[test]
+fn a_verge_ends_at_a_place_just_behind_the_tiles_edge() {
+    // The tiles' edge at z = 495.65; the place reaches from 496.25 on.
+    const EDGE: f64 = C[1] - 3.75 - 0.6;
+    let v = [
+        C,
+        [C[0] - 120.0, C[1]],
+        [C[0] + 120.0, C[1]],
+        [C[0], C[1] + 120.0],
+        [C[0] + 2.0, EDGE - 1.35],
+        [C[0] + 60.0, EDGE - 1.35],
+    ];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Secondary, 7.5, |s| (s - 120.0) * 0.03),
+            Road::straight(&v, 0, 2, RoadClass::Secondary, 7.5, |s| s * 0.03),
+            Road::straight(&v, 0, 3, RoadClass::Tertiary, 6.0, |s| s * 0.05),
+            Road::straight(&v, 4, 5, RoadClass::Track, 2.0, |s| (s + 2.0) * 0.03),
+        ],
+    );
+    let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+    index.places = vec![t_place(&g)].into();
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let mut pj = PackageJunctions::of_graph(&g, EDGE);
+    pj.set = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
+    pj.index_places(EDGE);
+    let track: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .filter(|s| s.class == RoadClass::Track)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 1, z: 0 }, EDGE, &track, &style);
+    assert!(t.places.is_empty(), "the next tile draws it");
+    let ground = |x: f32, _: f32| Some((x - C[0] as f32) * 0.03 - 0.85);
+    let c = ctx(&style, &ground);
+    let on_the_place = |settle: bool| {
+        let mut m = crate::junction_mesh::drawn_tile(&t, &c, settle)
+            .meshes
+            .roads;
+        let verge: Vec<u32> = m
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Shoulder as u8)
+            .flatten()
+            .copied()
+            .collect();
+        m.indices = verge;
+        (4..19)
+            .filter(|x| {
+                let q = [C[0] + f64::from(*x), C[1] - 3.75 + 0.1];
+                mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).is_some()
+            })
+            .count()
+    };
+    assert_eq!(on_the_place(false), 15, "the verge is wide enough");
+    assert_eq!(on_the_place(true), 0);
 }
 
 /// The strips meet the place at its mouth rows: each ends on its row, at
@@ -565,7 +632,7 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
     // The field: level with the flat roads.
     place.heights = place.points().iter().map(|_| 0.0f32).collect();
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![place];
+    index.places = vec![place].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let mut pj = PackageJunctions::of_graph(&g, SIZE);
@@ -712,7 +779,7 @@ fn places_of_a_package() {
                         if let Some(rh) = pj.set.place_height(&g, m.edge as usize, s, q)
                             && pj
                                 .set
-                                .place_runs(&g, m.edge as usize)
+                                .place_runs(m.edge as usize)
                                 .iter()
                                 .filter(|x| s >= x.s0 && s <= x.s1)
                                 .count()
@@ -787,7 +854,7 @@ fn places_of_a_package() {
     eprintln!("overlapping runs: {sharing} places give {dropped} triangles to a deeper place");
     let taken = (0..g.vertices.len())
         .filter_map(|v| pj.set.own_patch(&g, v))
-        .filter(|p| pj.set.patch_place(&g, p.vertex).is_some())
+        .filter(|p| pj.set.patch_place(p.vertex).is_some())
         .count();
     eprintln!("junction surfaces taken in by drawn places (not drawn): {taken}");
     // The golden places: the knot 2359 and the split at vertex 14490.
@@ -813,7 +880,7 @@ fn places_of_a_package() {
             }),
         ),
     ] {
-        if let Some(i) = recs.iter().position(pick) {
+        if let Some(i) = recs.iter().position(|r| pick(r)) {
             let r = &recs[i];
             let d = pj.set.place_surface(&g, i);
             eprintln!(
@@ -866,7 +933,7 @@ fn t_junctions_with(g: &RoadGraph, f: impl Fn(&mut StoredPlace)) -> PackageJunct
     let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
     let mut p = t_place(g);
     f(&mut p);
-    index.places = vec![p];
+    index.places = vec![p].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()))
@@ -1315,6 +1382,59 @@ fn the_wear_on_a_place_follows_each_members_centre_line() {
     assert!(wear < 0.05, "wear at the vertex {wear}");
 }
 
+/// No triangle of a place stretches its texture (spec 4.6 *Texture in
+/// bends*): past the end of the side road's line at the T's vertex, and
+/// round the corners, the along coordinate runs on with the ground.
+#[test]
+fn no_place_triangle_stretches_its_texture() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let mut strips: Vec<_> = ocw_world::junction::fixtures::strips(&g);
+    // The second time the side road is of gravel: the place's triangles are
+    // cut along the tarmac's edge, and its texture is laid on the pieces.
+    let paved: Vec<_> = strips.iter().map(|x| x.1.clone()).collect();
+    for (e, s) in &mut strips {
+        s.surface = if *e == 2 {
+            RoadSurface::Gravel
+        } else {
+            s.surface
+        };
+    }
+    let mixed: Vec<_> = strips.into_iter().map(|x| x.1).collect();
+    let mut pieces = Vec::new();
+    for strips in [paved, mixed] {
+        pieces.push(place_stretch(&g, &pj, &strips));
+    }
+    assert!(pieces[1] > pieces[0], "nothing cut: {pieces:?}");
+}
+
+/// Checks a place's texture; its number of triangles.
+fn place_stretch(g: &RoadGraph, pj: &PackageJunctions, strips: &[RoadStrip]) -> usize {
+    let style = MarkingStyle::default();
+    let t = shape_tile(g, pj, TileKey { x: 0, z: 0 }, SIZE, strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, g, &t.places[0], &ctx(&style, &ground));
+    let worst = m
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|t| crate::road_mesh::stretch(&m, t))
+        .fold(0.0, f32::max);
+    println!("stretched {worst:.2} times at worst");
+    assert!(worst < 2.0, "the texture is stretched {worst} times");
+    let triangles = m.indices.len() / 3;
+    // Nor do the verges along its outline.
+    let mut m = MeshArrays::default();
+    place_outline(&mut m, g, &t.places[0], &ctx(&style, &ground));
+    let (worst, area) = crate::road_mesh::verge_stretch(&m);
+    println!("verge stretched {worst:.2} times at worst on {area:.0} m²");
+    assert!(area > 10.0, "{area} m² of verge");
+    assert!(worst < 2.0, "the verge is stretched {worst} times");
+    triangles
+}
+
 /// A beam bridge carrying the T's main road across the place, its deck
 /// `up` metres above the place's surface (the place is shaped on its
 /// own: at the Escaldes ring and the Pont de Madrid it lay up to 0.9 m
@@ -1387,7 +1507,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
             keep: &|_| true,
             key,
         };
-        let m = bridge_arrays(&[b]);
+        let m = bridge_arrays(&[(b, [0.0; 3])]);
         let mut f = Vec::new();
         concrete(&c, &[(Who::Bridge(0), &m)], &mut f);
         f
@@ -1425,7 +1545,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     // The main road's strips (the side road's raw strip starts flat across
     // the main road at the T – the place draws it there).
     let strip_refs: Vec<&RoadStrip> = strips[..2].iter().collect();
-    let surfaces = deck_surfaces(&g, &pj, key, &strip_refs);
+    let surfaces = deck_surfaces(&g, &pj, key, &strip_refs, &[&bridge]);
     let settled =
         settled_deck(&bridge, &surfaces, &own_strips(&bridge, &strip_refs)).expect("settled");
     let after = drawn(&|p| on_deck(&near, p));

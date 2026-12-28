@@ -1,0 +1,19 @@
+[package]
+name = "ocw-heap-map"
+description = "Where the browser app's heap goes: a sampling allocator that tells the page each sampled block and its call stack (spec §14 Phase 10, 10G; a measuring tool, never in a shipped build)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+
+# A global allocator cannot be written without `unsafe`: denied everywhere
+# and allowed only for the `GlobalAlloc` impl.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

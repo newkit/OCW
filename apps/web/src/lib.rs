@@ -84,6 +84,7 @@ pub mod heap;
 mod input_effect;
 pub mod junction_box;
 pub mod loading;
+pub mod materials;
 pub mod memory;
 #[cfg(test)]
 mod memory_report;
@@ -438,6 +439,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 Some(m) => config.memory = m,
                 None => bad(),
             },
+            // The material library's textures (`materials`).
+            ("materials", _) => match config.materials.parse(value) {
+                Some(m) => config.materials = m,
+                None => bad(),
+            },
             // Who reads the WebTransport connections (10G *B3 worker*).
             ("net-worker", _) => match netconn::ReaderMode::parse(value) {
                 Some(m) => config.net_reader = m,
@@ -453,6 +459,12 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             ("server" | "cert-hash" | "join", _) => {}
             // The server's room (spec 6.2 *Rooms*), read below.
             ("room", _) if room_value(value).is_some() || value == "main" => {}
+            // The GPU's time per pass (11.4.2), read below.
+            ("gputimes", _) => {
+                if !matches!(value.as_str(), "0" | "1") {
+                    bad();
+                }
+            }
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
@@ -576,6 +588,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     config.room = room_option(&pairs);
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
+    config.gpu_times = pairs.iter().any(|(k, v)| k == "gputimes" && v == "1");
     for (k, v) in &pairs {
         if ocw_client::profile::KEYS.contains(&k.as_str()) && !config.profile.set(k, v) {
             warnings.push(format!("{k}={v}: ignored"));
@@ -871,6 +884,13 @@ pub fn app_with_settings(
             info!("shadow map: {n}² at most (shadowmap={n}; 1 cascade on WebGL 2)")
         });
     }
+    let material_options = config.materials.clone();
+    #[cfg(target_arch = "wasm32")]
+    let fetch_material = browser::fetch_material;
+    #[cfg(not(target_arch = "wasm32"))]
+    let fetch_material: materials::FetchFn = |_, _, _, _| {};
+    #[cfg(target_arch = "wasm32")]
+    app.insert_resource(ocw_render::colour::FetchTable(browser::fetch_colour_table));
     let switches = bisect.render_switches(cfg!(feature = "webgl2"));
     ocw_render::switches::install(&switches);
     app.insert_resource(switches);
@@ -932,6 +952,10 @@ pub fn app_with_settings(
         info!("Open Cycling World {} starting", build_id())
     })
     .add_plugins(OcwRenderPlugins)
+    // The material library's textures over the network, while riding.
+    .add_plugins(move |app: &mut App| {
+        materials::install(app, &material_options, memory, fetch_material);
+    })
     // Phones: smaller shadow maps (the iPhone's memory, v5.42).
     .insert_resource(ocw_render::quality::ShadowMapCap(shadow_cap))
     .insert_resource(memory.tile_pace())
@@ -979,12 +1003,11 @@ pub fn app_with_settings(
     }
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
-    let budget = config
-        .guard_mb
-        .map(|m| memory::MemoryGuard::with_budget(m << 20));
-    if let Some(guard) = budget.or(memory::MemoryGuard::for_mode(memory)) {
-        app.insert_resource(guard);
+    memory::install_limits(&mut app, memory);
+    if let Some(mb) = config.guard_mb {
+        app.insert_resource(memory::MemoryGuard::with_budget(mb << 20));
     }
+    memory::drop_unused_tonemapping(&mut app);
     app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
         app.insert_resource(size);
@@ -993,6 +1016,7 @@ pub fn app_with_settings(
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
     let profile_options = config.profile;
+    let gpu_times = config.gpu_times;
     app.add_plugins(plugin::WebSessionPlugin { config });
     // Settings first: audio and voice start with the saved values.
     app.add_plugins((
@@ -1008,6 +1032,9 @@ pub fn app_with_settings(
     app.add_plugins(webxr::WebXrPlugin::default());
     // The frame's time by part, in the page log (14I *Profiling*).
     app.add_plugins(profile::plugin(profile_options));
+    if gpu_times {
+        app.add_plugins(ocw_ui::perf::GpuTimesPlugin);
+    }
     app
 }
 
@@ -1515,6 +1542,16 @@ pub fn page_start_cover() -> String {
     ui::start_cover_json()
 }
 
+/// `window.ocw.pictureLight()`: whether a picture taken now has its indirect
+/// light, and the light grid's line, as JSON ("" before the first frame;
+/// spec 11.4 *Pictures wait for their light* – scripts/web_browser.py
+/// waits with it).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = pictureLight)]
+pub fn page_picture_light() -> String {
+    ui::picture_light_json()
+}
+
 /// `window.ocw.hudLayout()`: the HUD's layout as JSON (compact on a
 /// phone, the scale, the boxes of the top panel, the top-right column and
 /// the profile in CSS px, the top panel's lines; spec 3.2 *Phone layout*).
@@ -1664,6 +1701,7 @@ pub fn page_heap() -> String {
         "ecs": gpu_memory::ecs(),
         "trace": heap::trace_marks(),
         "guard": memory::guard_json(),
+        "materials": materials::report_json(),
         "net_by_stage": heap::net_by_stage(),
         "probes": heap::probes(),
         "rider": world::rider_at(),
@@ -1900,6 +1938,10 @@ mod tests {
     /// pacing (read by the page).
     #[test]
     fn network_worker_options() {
+        // The GPU's pass times only when asked for (11.4.2).
+        let (c, w) = parse_query("gputimes=1", false);
+        assert!(c.gpu_times && w.is_empty(), "{w:?}");
+        assert!(!parse_query("", false).0.gpu_times);
         let (c, w) = parse_query("net-worker=off&frame-ms=40", false);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.net_reader, netconn::ReaderMode::MainThread);

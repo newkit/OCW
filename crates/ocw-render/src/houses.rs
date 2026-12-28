@@ -11,7 +11,9 @@
 //! windows are lit at night, deterministic per building):
 //!
 //! - `uv_b.x = lower layer + 16 × upper layer` (the upper layer above the
-//!   first storey: timber upper floors);
+//!   first storey: timber upper floors), on walls with windows plus 2048 ×
+//!   the kind of the shutters and 16384 × the kind of the door
+//!   (`joinery.wesl`; 0: plain);
 //! - `uv_b.y = window + 16 × (storey height in dm + 64 × storeys)`, the
 //!   window style + 1 or 0 (no windows: roofs, gables, the far LOD).
 //!
@@ -30,8 +32,14 @@ use ocw_world::buildings::{Building, RoofShape, triangulate};
 use ocw_world::roof_skeleton::{Skeleton, skeleton, triangulate_face};
 
 use crate::house_site::{Lower, Site, WallPlan};
-use crate::house_style::{BalconySide, Dormer, HouseSpec, Layer, MAX_WINDOW_STYLES, WindowStyle};
+use crate::house_style::{
+    BalconySide, DoorKind, Dormer, HouseSpec, Layer, MAX_WINDOW_STYLES, ShutterKind, WindowStyle,
+};
 use crate::package::MeshArrays;
+pub use ocw_world::looks::house_style::{
+    TileSpecs, bays, centroid, door_wall, house_specs, house_specs_sited, measure_site,
+    outline_area,
+};
 
 /// Size of the near-detail chunks (m).
 pub const NEAR_CHUNK_M: f32 = 250.0;
@@ -87,6 +95,9 @@ pub struct Paint {
     /// windows): its lit windows at night (`building.wesl`,
     /// `building_material::window_light`).
     pub light_seed: u32,
+    /// The house's shutters and its door (walls with windows).
+    pub shutters: Option<ShutterKind>,
+    pub door_kind: DoorKind,
 }
 
 /// The number of light seeds (packed into the colour's alpha above the
@@ -111,6 +122,8 @@ impl Paint {
             levels: 0,
             door: 0,
             light_seed: 0,
+            shutters: None,
+            door_kind: DoorKind::Plain,
         }
     }
 
@@ -119,7 +132,15 @@ impl Paint {
         // Storeys always (the upper floors switch material by them), the
         // window style only where windows are drawn.
         let facade = self.window + 16 * (self.storey_dm.min(63) + 64 * self.levels.min(16383));
-        [code(self.lower) + 16.0 * code(self.upper), facade as f32]
+        let joinery = if self.window > 0 {
+            2048 * self.shutters.map_or(0, |s| s as u32) + 16384 * self.door_kind as u32
+        } else {
+            0
+        };
+        [
+            code(self.lower) + 16.0 * code(self.upper) + joinery as f32,
+            facade as f32,
+        ]
     }
 
     pub fn rgba(&self) -> [f32; 4] {
@@ -143,11 +164,17 @@ pub fn decode_uv_b(uv_b: [f32; 2]) -> (u32, u32, u32, f32, u32) {
     let f = uv_b[1].round() as u32;
     (
         l % 16,
-        l / 16,
+        (l / 16) % 16,
         f % 16,
         ((f / 16) % 64) as f32 / 10.0,
         f / (16 * 64),
     )
+}
+
+/// The kinds in [`Paint::uv_b`] (the shader's twin): (shutters, door).
+pub fn decode_joinery(uv_b: [f32; 2]) -> (u32, u32) {
+    let l = uv_b[0].round() as u32;
+    ((l / 2048) % 8, (l / 16384) % 16)
 }
 
 /// Texture coordinates of a face: `uv = (dot(p − at, u), dot(p − at, v) + v0)`.
@@ -176,12 +203,38 @@ impl UvFrame {
         Self { at, u, v, v0: 0.0 }
     }
 
-    /// Flat: world x, z.
+    /// A level face without a direction of its own: world x and z.
     fn flat() -> Self {
         Self {
             at: Vec3::ZERO,
             u: Vec3::X,
             v: Vec3::Z,
+            v0: 0.0,
+        }
+    }
+
+    /// A flat roof over `outline`: along and across its longest wall, from
+    /// that wall's first point, so terrace tiles lie square to the house.
+    fn flat_roof(outline: &[[f32; 2]]) -> Self {
+        let wall = |i: usize| {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            Vec2::from(b) - Vec2::from(a)
+        };
+        let longest = (0..outline.len()).max_by(|&i, &j| {
+            wall(i)
+                .length_squared()
+                .total_cmp(&wall(j).length_squared())
+        });
+        let (at, d) = longest.map_or((Vec2::ZERO, Vec2::X), |i| {
+            (
+                Vec2::from(outline[i]),
+                wall(i).try_normalize().unwrap_or(Vec2::X),
+            )
+        });
+        Self {
+            at: Vec3::new(at.x, 0.0, at.y),
+            u: Vec3::new(d.x, 0.0, d.y),
+            v: Vec3::new(-d.y, 0.0, d.x),
             v0: 0.0,
         }
     }
@@ -272,9 +325,8 @@ impl Out<'_> {
     }
 
     /// Triangles by index into `pts` (a flat roof), facing up or down.
-    fn tris(&mut self, pts: &[Vec3], tris: &[[u32; 3]], up: bool, paint: &Paint) {
+    fn tris(&mut self, pts: &[Vec3], tris: &[[u32; 3]], up: bool, paint: &Paint, uv: &UvFrame) {
         let normal = if up { Vec3::Y } else { Vec3::NEG_Y };
-        let uv = UvFrame::flat();
         for t in tris {
             let base = self.m.positions.len() as u32;
             for &j in t {
@@ -320,28 +372,6 @@ pub fn inset_ring(ring: &[[f32; 2]], d: f32) -> Vec<[f32; 2]> {
             (Vec2::from(ring[i]) - m * d).to_array()
         })
         .collect()
-}
-
-/// Window bays on a wall of `len` metres: (count, u scale).
-pub fn bays(len: f32, bay: f32) -> (u32, f32) {
-    if bay <= 0.0 || len < 0.6 * bay {
-        return (0, 1.0);
-    }
-    let n = (len / bay).round().max(1.0);
-    (n as u32, n * bay / len)
-}
-
-/// The wall that gets the door: the longest outer wall of at least 3 m.
-pub fn door_wall(outline: &[[f32; 2]]) -> Option<usize> {
-    let n = outline.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (Vec2::from(outline[i]), Vec2::from(outline[(i + 1) % n]));
-            (i, a.distance(b))
-        })
-        .filter(|(_, l)| *l >= 3.0)
-        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-        .map(|(i, _)| i)
 }
 
 /// Draws one building at a level of detail into `m` (positions relative
@@ -417,6 +447,8 @@ fn house_arrays_inset(
         levels: u32::from(h.levels),
         door,
         light_seed,
+        shutters: h.shutters,
+        door_kind: h.door,
     };
     // Without a site the door goes on the longest wall (a window style
     // without windows, like the garage's, still has its door); on a site
@@ -670,6 +702,7 @@ fn house_arrays_inset(
         }
     }
     let roof_paint = Paint::plain(h.roof.layer, h.roof.colour);
+    let flat_uv = UvFrame::flat_roof(&b.outline);
     let gable_paint = Paint::plain(h.upper.layer, h.upper.colour);
     // The roof faces' detail in the mid level (dormers, roof windows).
     let detail = (lod == Lod::Mid).then_some(light_seed);
@@ -695,9 +728,9 @@ fn house_arrays_inset(
                     .map(|p| Vec3::new(p[0], eave, p[1]))
                     .collect();
                 let tris = triangulate(&outline, &holes);
-                out.tris(&pts, &tris, true, &roof_paint);
+                out.tris(&pts, &tris, true, &roof_paint, &flat_uv);
                 let under: Vec<Vec3> = pts.iter().map(|p| p.with_y(h.wall_bottom)).collect();
-                out.tris(&under, &tris, false, &gable_paint);
+                out.tris(&under, &tris, false, &gable_paint, &flat_uv);
                 if near {
                     for p in outline.iter().take(12) {
                         let c = Vec2::from(*p)
@@ -706,7 +739,7 @@ fn house_arrays_inset(
                     }
                 }
             } else {
-                flat_roof(&mut out, &outline, &holes, eave, &roof_paint);
+                flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv);
                 if parapet > 0.0 {
                     parapets(&mut out, &outline, &holes, eave, parapet, &gable_paint);
                 }
@@ -724,7 +757,7 @@ fn house_arrays_inset(
             let gabled = h.shape == RoofShape::Gabled;
             let Some((full, top)) = roof_skeleton(&base, &base_holes, gabled) else {
                 // No skeleton for this footprint: a flat roof.
-                flat_roof(&mut out, &outline, &holes, eave, &roof_paint);
+                flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv);
                 return;
             };
             let slope = h.roof_h / top.max(0.1);
@@ -796,7 +829,7 @@ fn house_arrays_inset(
                     &rows,
                     detail,
                 ),
-                _ => flat_roof(&mut out, &outline, &holes, eave, &roof_paint),
+                _ => flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv),
             }
             if near {
                 for (_, row) in &rows {
@@ -861,6 +894,7 @@ fn flat_roof(
     holes: &[Vec<[f32; 2]>],
     eave: f32,
     paint: &Paint,
+    uv: &UvFrame,
 ) {
     let pts: Vec<Vec3> = outline
         .iter()
@@ -868,11 +902,7 @@ fn flat_roof(
         .map(|p| Vec3::new(p[0], eave, p[1]))
         .collect();
     let tris = triangulate(outline, holes);
-    out.tris(&pts, &tris, true, paint);
-}
-
-fn centroid(ring: &[[f32; 2]]) -> Vec2 {
-    ring.iter().map(|p| Vec2::from(*p)).sum::<Vec2>() / ring.len().max(1) as f32
+    out.tris(&pts, &tris, true, paint, uv);
 }
 
 /// The ledge line between base and wall: height and depth (m).
@@ -2220,11 +2250,6 @@ fn balconies(
     }
 }
 
-/// Footprint area of an outline (m²).
-pub fn outline_area(outline: &[[f32; 2]]) -> f32 {
-    (ocw_world::buildings::signed_area(outline) / 2.0).abs() as f32
-}
-
 /// The visibility ranges of the near, mid and far meshes (from their
 /// origins): near fades out over [`NEAR_END_M`], mid over [`MID_END_M`],
 /// far appears at [`FAR_START_M`]. Coverage: wherever a tile is closer
@@ -2268,6 +2293,9 @@ pub struct HousePart {
 pub struct HouseMeshes {
     /// Per [`NEAR_CHUNK_M`] chunk with buildings.
     pub near: Vec<HousePart>,
+    /// In place of `near`: what its chunks are made of near a camera
+    /// ([`crate::package::TileLook::lean`], [`crate::lazy_houses`]).
+    pub near_lazy: Option<NearHouses>,
     pub mid: Option<HousePart>,
     pub far: Option<HousePart>,
 }
@@ -2283,160 +2311,140 @@ impl HouseMeshes {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.triangles() == [0, 0, 0]
+        self.triangles() == [0, 0, 0] && self.near_lazy.is_none()
     }
-}
-
-/// The resolved looks of a tile's buildings and of their parts.
-#[derive(Debug, Clone, Default)]
-pub struct TileSpecs {
-    pub specs: Vec<HouseSpec>,
-    /// Per building the looks of its parts (`Building::parts`, in order).
-    pub parts: Vec<Vec<HouseSpec>>,
-    /// Per building its site (spec 4.8.11; empty or `None`: drawn without
-    /// one).
-    pub sites: Vec<Option<Site>>,
-    /// Per building its parts' sites.
-    pub part_sites: Vec<Vec<Option<Site>>>,
-}
-
-impl TileSpecs {
-    /// The top of building `i`: its own, or its highest part's.
-    pub fn top(&self, i: usize) -> f32 {
-        let own = self.specs.get(i).map_or(f32::MIN, HouseSpec::top);
-        self.parts
-            .get(i)
-            .into_iter()
-            .flatten()
-            .map(HouseSpec::top)
-            .fold(own, f32::max)
-    }
-
-    /// The site of building `i`.
-    pub fn site(&self, i: usize) -> Option<&Site> {
-        self.sites.get(i).and_then(Option::as_ref)
-    }
-
-    /// The site of part `k` of building `i`.
-    pub fn part_site(&self, i: usize, k: usize) -> Option<&Site> {
-        self.part_sites
-            .get(i)
-            .and_then(|v| v.get(k))
-            .and_then(Option::as_ref)
-    }
-}
-
-/// The look of each building of a package tile: the regional style chosen
-/// by the package's time zone, the building's place and elevation
-/// ([`crate::house_style::BuildingStyles::select`]), resolved with its
-/// measured roof colour (`roofs[i]`). Its parts take the building's style
-/// and seed, and the measured roof colour when they cover at least 30 %
-/// of the outline.
-pub fn house_specs(
-    pkg: &ocw_world::package::WorldPackage,
-    buildings: &[Building],
-    roofs: &[Option<ocw_world::look::RoofColour>],
-    look: &crate::house_style::HouseLook,
-) -> TileSpecs {
-    house_specs_sited(pkg, buildings, roofs, look, None)
-}
-
-/// [`house_specs`] on the drawn ground and the roads (spec 4.8.11): each
-/// building's site measured, its ground floor at the ground in front of the
-/// door on the wall facing the nearest road; `None`: as before.
-pub fn house_specs_sited(
-    pkg: &ocw_world::package::WorldPackage,
-    buildings: &[Building],
-    roofs: &[Option<ocw_world::look::RoofColour>],
-    look: &crate::house_style::HouseLook,
-    src: Option<&crate::house_site::SiteSource>,
-) -> TileSpecs {
-    let styles = &*crate::house_style::STYLES;
-    let proj = pkg.projection();
-    let tz = pkg.time_zone.as_deref();
-    let mut out = TileSpecs::default();
-    for (i, b) in buildings.iter().enumerate() {
-        let c = centroid(&b.outline);
-        let ll = proj.unproject([f64::from(c.x), f64::from(c.y)]);
-        let elevation = f64::from(b.base_y + crate::house_style::SINK_M);
-        let style = styles.select(tz, ll, elevation);
-        let measured = roofs.get(i).copied().flatten();
-        let seed = crate::house_style::seed_of(b);
-        let site = src.and_then(|s| measure_site(b, s, styles, style, seed));
-        let spec = crate::house_style::resolve_sited(
-            b,
-            seed,
-            measured,
-            styles,
-            style,
-            look,
-            site.as_ref(),
-            None,
-        );
-        let given = site.as_ref().map(|s| crate::house_style::Given {
-            ground_y: spec.ground_y,
-            mean: s.mean,
-            high: s.high,
-            raise: spec.footing.raise,
-        });
-        let area = outline_area(&b.outline);
-        let mut part_sites = Vec::new();
-        let parts = b
-            .parts
-            .list
-            .iter()
-            .map(|p| {
-                let m = measured.filter(|_| outline_area(&p.outline) >= 0.3 * area);
-                let ps = given
-                    .and(src)
-                    .and_then(|s| measure_site(p, s, styles, style, spec.seed));
-                let h = crate::house_style::resolve_sited(
-                    p,
-                    spec.seed,
-                    m,
-                    styles,
-                    style,
-                    look,
-                    ps.as_ref(),
-                    given,
-                );
-                part_sites.push(ps);
-                h
-            })
-            .collect();
-        out.specs.push(spec);
-        out.parts.push(parts);
-        out.sites.push(site);
-        out.part_sites.push(part_sites);
-    }
-    out
-}
-
-/// The site of `b` (spec 4.8.11): the ground round it measured, and the
-/// drawn ground in front of its door read the way the world check reads it
-/// (`Site::read_door`), so the ground floor and the door's threshold stand
-/// on the ground the rider sees.
-pub fn measure_site(
-    b: &Building,
-    src: &crate::house_site::SiteSource,
-    styles: &crate::house_style::BuildingStyles,
-    style: usize,
-    seed: u64,
-) -> Option<Site> {
-    let mut site = Site::measure(&b.outline, &b.holes, src)?;
-    if !crate::house_site::door_read_on() {
-        return Some(site);
-    }
-    let window = crate::house_style::window_style(b, styles, style);
-    if let Some(spot) = crate::house_style::door_spot(b, &site, window, seed) {
-        site.read_door(&b.outline, spot, src.ground);
-    }
-    Some(site)
 }
 
 /// Parts drawn on top of an outline they do not cover sit this far inside
 /// their own walls (no z-fighting where their walls meet the outline's).
 pub const PART_INSET_M: f32 = 0.05;
+
+/// Building `j` of `buildings` as what is drawn of it: itself, its parts,
+/// or itself with the parts on top.
+fn draw_building(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    j: usize,
+    lod: Lod,
+    m: &mut MeshArrays,
+    origin: Vec3,
+) {
+    let windows = &crate::house_style::STYLES.windows;
+    let b = &buildings[j];
+    let parts = specs.parts.get(j).map(Vec::as_slice).unwrap_or(&[]);
+    let whole = b.parts.cover && parts.len() == b.parts.list.len() && !parts.is_empty();
+    if !whole {
+        let site = specs.site(j);
+        house_arrays_inset(b, &specs.specs[j], site, lod, 0.0, windows, m, origin);
+    }
+    let extra = if whole { 0.0 } else { PART_INSET_M };
+    for (k, (p, h)) in b.parts.list.iter().zip(parts).enumerate() {
+        let site = specs.part_site(j, k);
+        house_arrays_inset(p, h, site, lod, extra, windows, m, origin);
+    }
+}
+
+/// The ground height a group of buildings is placed at.
+fn mean_y<'a>(list: impl Iterator<Item = &'a Building>) -> f32 {
+    let (s, c) = list.fold((0.0, 0), |(s, c), b| (s + b.base_y, c + 1));
+    s / c.max(1) as f32
+}
+
+/// The buildings of each near chunk, with the point its mesh is placed at
+/// (`tile_origin` and `size` as [`tile_houses`]'s).
+fn near_chunks(
+    buildings: &[Building],
+    tile_origin: [f32; 2],
+    size: f32,
+) -> Vec<([f32; 3], Vec<u32>)> {
+    let n = (size / NEAR_CHUNK_M).ceil().max(1.0) as usize;
+    let chunk_of = |b: &Building| {
+        let c = centroid(&b.outline);
+        let i = (((c.x - tile_origin[0]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
+        let k = (((c.y - tile_origin[1]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
+        k * n + i
+    };
+    let mut chunks: Vec<Vec<u32>> = vec![Vec::new(); n * n];
+    for (j, b) in buildings.iter().enumerate() {
+        chunks[chunk_of(b)].push(j as u32);
+    }
+    chunks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(ci, list)| {
+            let (i, k) = (ci % n, ci / n);
+            let origin = [
+                tile_origin[0] + (i as f32 + 0.5) * NEAR_CHUNK_M,
+                mean_y(list.iter().map(|&j| &buildings[j as usize])),
+                tile_origin[1] + (k as f32 + 0.5) * NEAR_CHUNK_M,
+            ];
+            (origin, list)
+        })
+        .collect()
+}
+
+/// The near mesh of the buildings `list`, placed at `origin`.
+fn near_part(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    (origin, list): &([f32; 3], Vec<u32>),
+) -> HousePart {
+    let mut mesh = MeshArrays::default();
+    for &j in list {
+        let at = Vec3::from(*origin);
+        draw_building(buildings, specs, j as usize, Lod::Near, &mut mesh, at);
+    }
+    mesh.shrink_to_fit();
+    HousePart {
+        origin: *origin,
+        mesh,
+    }
+}
+
+/// A tile's near houses not meshed: what a phone keeps to make each chunk
+/// near a camera ([`crate::lazy_houses`]); the same meshes as
+/// [`HouseMeshes::near`].
+pub struct NearHouses {
+    buildings: Vec<Building>,
+    specs: TileSpecs,
+    chunks: Vec<([f32; 3], Vec<u32>)>,
+}
+
+impl NearHouses {
+    /// `None` without buildings.
+    pub fn new(
+        buildings: Vec<Building>,
+        specs: TileSpecs,
+        tile_origin: [f32; 2],
+        size: f32,
+    ) -> Option<Self> {
+        let chunks = near_chunks(&buildings, tile_origin, size);
+        (!chunks.is_empty()).then_some(Self {
+            buildings,
+            specs,
+            chunks,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Where chunk `i` is placed.
+    pub fn origin(&self, i: usize) -> [f32; 3] {
+        self.chunks[i].0
+    }
+
+    /// Chunk `i`, meshed now.
+    pub fn part(&self, i: usize) -> HousePart {
+        near_part(&self.buildings, &self.specs, &self.chunks[i])
+    }
+}
 
 /// The meshes of a tile's houses: near chunks, the merged mid and far
 /// meshes (see the module docs). `tile_origin` is the tile's corner,
@@ -2448,83 +2456,51 @@ pub fn tile_houses(
     tile_origin: [f32; 2],
     size: f32,
 ) -> HouseMeshes {
-    let windows = &crate::house_style::STYLES.windows;
+    let near = near_chunks(buildings, tile_origin, size)
+        .iter()
+        .map(|c| near_part(buildings, specs, c))
+        .collect();
+    HouseMeshes {
+        near,
+        ..mid_and_far(buildings, specs, tile_origin, size)
+    }
+}
+
+/// [`tile_houses`] without the near chunks.
+pub fn mid_and_far(
+    buildings: &[Building],
+    specs: &TileSpecs,
+    tile_origin: [f32; 2],
+    size: f32,
+) -> HouseMeshes {
     if buildings.is_empty() {
         return HouseMeshes::default();
     }
-    let n = (size / NEAR_CHUNK_M).ceil().max(1.0) as usize;
-    let chunk_of = |b: &Building| {
-        let c = centroid(&b.outline);
-        let i = (((c.x - tile_origin[0]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
-        let k = (((c.y - tile_origin[1]) / NEAR_CHUNK_M).floor().max(0.0) as usize).min(n - 1);
-        k * n + i
-    };
-    let mean_y = |list: &mut dyn Iterator<Item = &Building>| {
-        let (s, c) = list.fold((0.0, 0), |(s, c), b| (s + b.base_y, c + 1));
-        s / c.max(1) as f32
-    };
-    // Each building as what is drawn of it.
-    let draw = |j: usize, lod: Lod, m: &mut MeshArrays, origin: Vec3| {
-        let b = &buildings[j];
-        let parts = specs.parts.get(j).map(Vec::as_slice).unwrap_or(&[]);
-        let whole = b.parts.cover && parts.len() == b.parts.list.len() && !parts.is_empty();
-        if !whole {
-            let site = specs.site(j);
-            house_arrays_inset(b, &specs.specs[j], site, lod, 0.0, windows, m, origin);
-        }
-        let extra = if whole { 0.0 } else { PART_INSET_M };
-        for (k, (p, h)) in b.parts.list.iter().zip(parts).enumerate() {
-            let site = specs.part_site(j, k);
-            house_arrays_inset(p, h, site, lod, extra, windows, m, origin);
-        }
-    };
-    let mut chunks: Vec<Vec<usize>> = vec![Vec::new(); n * n];
-    for (j, b) in buildings.iter().enumerate() {
-        chunks[chunk_of(b)].push(j);
-    }
-    let mut out = HouseMeshes::default();
-    for (ci, list) in chunks.iter().enumerate() {
-        if list.is_empty() {
-            continue;
-        }
-        let (i, k) = (ci % n, ci / n);
-        let y = mean_y(&mut list.iter().map(|&j| &buildings[j]));
-        let origin = Vec3::new(
-            tile_origin[0] + (i as f32 + 0.5) * NEAR_CHUNK_M,
-            y,
-            tile_origin[1] + (k as f32 + 0.5) * NEAR_CHUNK_M,
-        );
-        let mut mesh = MeshArrays::default();
-        for &j in list {
-            draw(j, Lod::Near, &mut mesh, origin);
-        }
-        out.near.push(HousePart {
-            origin: origin.to_array(),
-            mesh,
-        });
-    }
     let centre = Vec3::new(
         tile_origin[0] + size / 2.0,
-        mean_y(&mut buildings.iter()),
+        mean_y(buildings.iter()),
         tile_origin[1] + size / 2.0,
     );
     let mut mid = MeshArrays::default();
     let mut far = MeshArrays::default();
     for (j, b) in buildings.iter().enumerate() {
-        draw(j, Lod::Mid, &mut mid, centre);
+        draw_building(buildings, specs, j, Lod::Mid, &mut mid, centre);
         if outline_area(&b.outline) >= FAR_MIN_AREA_M2 {
-            draw(j, Lod::Far, &mut far, centre);
+            draw_building(buildings, specs, j, Lod::Far, &mut far, centre);
         }
     }
-    let part = |mesh: MeshArrays| {
+    let part = |mut mesh: MeshArrays| {
+        mesh.shrink_to_fit();
         (!mesh.indices.is_empty()).then(|| HousePart {
             origin: centre.to_array(),
             mesh,
         })
     };
-    out.mid = part(mid);
-    out.far = part(far);
-    out
+    HouseMeshes {
+        mid: part(mid),
+        far: part(far),
+        ..HouseMeshes::default()
+    }
 }
 
 #[cfg(test)]
@@ -2550,10 +2526,12 @@ pub(crate) mod tests {
             wall: s,
             upper: s,
             roof: Surface {
-                layer: Layer::RoofTiles,
+                layer: Layer::RoofInterlock,
                 colour: [0.5, 0.2, 0.1],
             },
             window: Some(0),
+            shutters: Some(ShutterKind::Louvred),
+            door: DoorKind::Panelled,
             levels: 2,
             storey_h: 3.0,
             chimney: false,
@@ -2695,6 +2673,114 @@ pub(crate) mod tests {
                 ..building(Roof::Flat)
             };
             assert_roof_covers(name, &b);
+        }
+    }
+
+    /// A house has one roof (realism stage TX1): the same layer and colour
+    /// near, mid and far, drawn again after streaming, alone or among
+    /// others.
+    #[test]
+    fn a_house_keeps_its_roof_at_every_distance_and_after_streaming() {
+        let styles = &*crate::house_style::STYLES;
+        let look = crate::house_style::HouseLook::default();
+        let at = |i: usize| -> Building {
+            let (x, z) = (i as f32 * 23.0, i as f32 * 5.0);
+            Building {
+                kind: BuildingKind::House,
+                outline: vec![[x, z], [x + 12.0, z], [x + 12.0, z + 9.0], [x, z + 9.0]],
+                ..building(if i.is_multiple_of(3) {
+                    Roof::Flat
+                } else {
+                    Roof::Gabled { height_m: 3.0 }
+                })
+            }
+        };
+        let village: Vec<Building> = (0..40).map(at).collect();
+        let specs = |v: &[Building], st: usize| TileSpecs {
+            specs: v
+                .iter()
+                .map(|b| crate::house_style::resolve(b, None, styles, st, &look))
+                .collect(),
+            ..Default::default()
+        };
+        // The paint of the faces looking up: the roof.
+        let roofs = |m: &MeshArrays| -> std::collections::BTreeSet<(u32, [u32; 3])> {
+            (0..m.positions.len())
+                .filter(|&k| m.normals[k][1] > 0.3)
+                .map(|k| {
+                    let c = m.colors[k];
+                    let layer = decode_uv_b(m.uvs_b[k]).0;
+                    (layer, [c[0], c[1], c[2]].map(f32::to_bits))
+                })
+                .collect()
+        };
+        for st in 0..styles.styles.len() {
+            let all = specs(&village, st);
+            for (i, b) in village.iter().enumerate() {
+                // Without the near details, whose own tops look up too.
+                let bare = HouseSpec {
+                    parapet: 0.0,
+                    chimney: false,
+                    dormers: None,
+                    balcony: None,
+                    ..all.specs[i]
+                };
+                let want = std::collections::BTreeSet::from([(
+                    bare.roof.layer as u32,
+                    bare.roof.colour.map(f32::to_bits),
+                )]);
+                for lod in [Lod::Near, Lod::Mid, Lod::Far] {
+                    assert_eq!(roofs(&draw(b, &bare, lod)), want, "style {st}, house {i}");
+                }
+                // The tile dropped and streamed in again.
+                let again = specs(std::slice::from_ref(&at(i)), st);
+                assert_eq!(again.specs[0], all.specs[i]);
+            }
+        }
+    }
+
+    /// The covering changes the picture, never the shape (TX1); a flat
+    /// roof's tiles lie square to its longest wall.
+    #[test]
+    fn roof_materials_do_not_change_the_geometry() {
+        let mut b = building(Roof::Flat);
+        let (s, c) = 0.4f32.sin_cos();
+        b.outline = [[0.0, 0.0], [14.0, 0.0], [14.0, 8.0], [0.0, 8.0]]
+            .iter()
+            .map(|p: &[f32; 2]| [300.0 + c * p[0] - s * p[1], 500.0 + s * p[0] + c * p[1]])
+            .collect();
+        for shape in RoofShape::ALL.iter().copied() {
+            let h = spec(shape, if shape == RoofShape::Flat { 0.0 } else { 3.0 });
+            for lod in [Lod::Near, Lod::Mid, Lod::Far] {
+                let first = draw(&b, &h, lod);
+                for layer in Layer::TEXTURED {
+                    let mut h = h;
+                    h.roof.layer = layer;
+                    let m = draw(&b, &h, lod);
+                    assert_eq!(m.positions, first.positions);
+                    assert_eq!(m.normals, first.normals);
+                    assert_eq!(m.indices, first.indices);
+                    assert_eq!(m.uvs, first.uvs);
+                }
+            }
+        }
+        let mut h = spec(RoofShape::Flat, 0.0);
+        h.parapet = 0.0;
+        h.roof.layer = Layer::TerraceTiles;
+        let m = draw(&b, &h, Lod::Near);
+        for (uv, p) in m
+            .uvs
+            .iter()
+            .zip(&m.normals)
+            .zip(&m.uvs_b)
+            .filter(|((_, n), l)| n[1] > 0.9 && decode_uv_b(**l).0 == Layer::TerraceTiles as u32)
+            .zip(&m.positions)
+            .map(|(((uv, _), _), p)| (uv, p))
+        {
+            // Every corner of the 14 x 8 m roof at a corner of its picture.
+            let near = |v: f32, ends: [f32; 2]| ends.iter().any(|e| (v - e).abs() < 1e-3);
+            assert!(near(uv[0], [0.0, 14.0]), "{uv:?} at {p:?}");
+            assert!(near(uv[1].abs(), [0.0, 8.0]), "{uv:?} at {p:?}");
         }
     }
 
@@ -2879,7 +2965,7 @@ pub(crate) mod tests {
             .positions
             .iter()
             .zip(&m.uvs_b)
-            .filter(|(_, b)| b[0] == 0.0)
+            .filter(|(_, b)| decode_uv_b(**b).0 == h.roof.layer as u32)
             .map(|(p, _)| *p)
             .collect();
         let zmin = roof.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
@@ -2939,12 +3025,46 @@ pub(crate) mod tests {
             levels: 4,
             door: 2,
             light_seed: 4095,
+            shutters: Some(ShutterKind::Heart),
+            door_kind: DoorKind::Tall,
         };
         assert_eq!(decode_uv_b(p.uv_b()), (1, 2, 3, 2.8, 4));
+        assert_eq!(decode_joinery(p.uv_b()), (4, 5));
+        // The bits of a bridge (`structure.wesl`) stay clear of them.
+        assert_eq!(p.uv_b()[0] as u32 & (7 * 256), 0);
+        assert_eq!(decode_joinery(Paint { window: 0, ..p }.uv_b()), (0, 0));
         assert_eq!(decode_alpha(p.rgba()[3]), (2, 4095));
         // Walls without windows carry no seed (the far LOD: alpha 0).
         let plain = Paint { window: 0, ..p };
         assert_eq!(decode_alpha(plain.rgba()[3]), (2, 0));
+        // One kind of shutters and door on the whole house, near and mid.
+        for lod in [Lod::Near, Lod::Mid] {
+            for u in &draw(&b, &h, lod).uvs_b {
+                let (_, _, w, ..) = decode_uv_b(*u);
+                if w > 0 && w != ROOF_DETAIL {
+                    assert_eq!(decode_joinery(*u), (1, 1));
+                }
+            }
+        }
+        // A wall with windows stands upright, its u runs along
+        // cross(normal, up) and its v up: `building.wesl` lays the relief of
+        // shutters and doors by that (slats were lit from below).
+        for t in m.indices.chunks(3) {
+            let [i, j, k] = [t[0], t[1], t[2]].map(|i| i as usize);
+            let (_, _, w, ..) = decode_uv_b(m.uvs_b[i]);
+            if w == 0 || w == ROOF_DETAIL {
+                continue;
+            }
+            let normal = Vec3::from(m.normals[i]);
+            let along = normal.cross(Vec3::Y);
+            assert!((along.length() - 1.0).abs() < 1e-4, "{normal}");
+            for (a, b) in [(i, j), (j, k), (k, i)] {
+                let d = Vec3::from(m.positions[b]) - Vec3::from(m.positions[a]);
+                let (u, v) = (m.uvs[b][0] - m.uvs[a][0], m.uvs[b][1] - m.uvs[a][1]);
+                assert!(u * d.dot(along) >= -1e-4 && (v - d.y).abs() < 1e-3);
+                assert!((u.abs() - d.dot(along).abs()).abs() < 0.25 * u.abs() + 1e-3);
+            }
+        }
         // Every wall of one building has the same seed, buildings differ.
         let seeds: std::collections::BTreeSet<u32> = m
             .uvs_b

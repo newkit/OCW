@@ -198,9 +198,11 @@ pub struct StreamShared {
     /// A lean grid ride (spec 4.7.4 *The browser's lean grid ride*): the
     /// zone and the part of its graph the base holds, set with the base
     /// (the app takes them) …
+    /// (`true`: a route ride's blocks, [`crate::stream::grid::route_open`].)
     pub lean: Option<(
         crate::stream::grid::LeanZone,
         ocw_world::grid::part::GraphPart,
+        bool,
     )>,
     /// … the zone, for the task that fetches the next blocks …
     pub lean_zone: Option<std::sync::Arc<crate::stream::grid::LeanZone>>,

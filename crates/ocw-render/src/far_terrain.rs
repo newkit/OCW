@@ -36,7 +36,8 @@ use crate::package::{
 
 /// The far terrain's material: its vertex colours with the crowns of the
 /// forests and the stones of the alpine ground (`far.wesl`, v6.58).
-pub type FarMaterial = ExtendedMaterial<StandardMaterial, FarExtension>;
+pub type FarMaterial =
+    ExtendedMaterial<StandardMaterial, crate::world_globals::WithGlobals<FarExtension>>;
 
 /// `far.wesl`'s parameters: x crown contrast, y stand contrast, z stone
 /// contrast, w the backlit canopy's strength ([`FAR_BACKLIGHT`]); `sun`:
@@ -135,12 +136,7 @@ fn sync_far_light(
     };
     let s = &sky.sky;
     let grid = crate::sky::grid_rotation(view.as_deref().map_or(0.0, |v| v.grid_north_deg));
-    let d = grid
-        * if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
-            crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
-        } else {
-            crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
-        };
+    let d = grid * crate::sky::key_direction(s);
     let want = d.extend(b.open);
     let stale: Vec<_> = mats
         .iter()
@@ -161,9 +157,8 @@ fn sync_far_light(
 pub struct FarExtension {
     #[uniform(100)]
     pub look: FarLook,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -212,7 +207,7 @@ pub fn far_material() -> FarMaterial {
             double_sided: true,
             ..default()
         },
-        extension: FarExtension::default(),
+        extension: Default::default(),
     }
 }
 
@@ -256,31 +251,9 @@ pub const SEA_PLANE_Y: f32 = -0.05;
 /// Half-size of the sea plane beyond the package's tiles (m).
 const SEA_MARGIN_M: f32 = 100_000.0;
 
+pub use ocw_world::looks::season::{CANOPY, measured_tree_cover, tree_cover};
+
 const ROCK: [f32; 3] = [0.5, 0.48, 0.44];
-/// The tree crowns seen from afar (sRGB): the mean crown colour of
-/// `package::tree_arrays`, shaded (their sides and shadows).
-pub const CANOPY: [f32; 3] = [0.11, 0.25, 0.11];
-
-/// How much of the ground the trees of a land class hide from afar
-/// (their chance per cell, `package::tree_density`, seen at a slant).
-pub fn tree_cover(class: LandClass) -> f32 {
-    (crate::package::tree_density(class).0 * 1.1).min(0.95)
-}
-
-/// [`tree_cover`] where the package measured the tree cover density
-/// (`density` 0 … 100 %, spec §14 Phase 8 T3): the chance of the near
-/// trees there (`ocw_world::trees::chance_with_density`), seen the same.
-pub fn measured_tree_cover(class: LandClass, density: Option<u8>) -> f32 {
-    match density {
-        Some(d) => {
-            (ocw_world::trees::chance_with_density(class, crate::package::tree_density(class).0, d)
-                * 1.1)
-                .min(0.95)
-        }
-        None => tree_cover(class),
-    }
-}
-
 /// Samples of the package grid per far grid step: the largest divisor of
 /// the cells per side not above [`FAR_SPACING_M`] (so the far vertices are
 /// package samples and the borders of neighbouring far tiles agree).

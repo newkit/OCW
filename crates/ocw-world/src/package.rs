@@ -641,7 +641,7 @@ impl WorldPackage {
         r.finish("package header")?;
         let s = if head.version >= 2 {
             let mut r = Bytes::new(sections);
-            let s = read_sections(&mut r, head.samples, false, true)?;
+            let s = read_sections(&mut r, head.samples, false, true, &[])?;
             r.finish("package sections")?;
             s
         } else {
@@ -695,7 +695,7 @@ impl WorldPackage {
             tiles.insert(tile.key, tile);
         }
         let sections = if head.version >= 2 {
-            read_sections(&mut r, head.samples, full, false)?
+            read_sections(&mut r, head.samples, full, false, &[])?
         } else {
             Sections::default()
         };
@@ -995,6 +995,7 @@ fn read_sections(
     samples: u32,
     full: bool,
     streamed: bool,
+    skip: &[[u8; 4]],
 ) -> Result<Sections, String> {
     let mut reader = SectionReader::new(samples, full, streamed);
     let count = r.u32()?;
@@ -1005,7 +1006,9 @@ fn read_sections(
         let tag: [u8; 4] = r.arr()?;
         let len = usize::try_from(r.u64()?).map_err(|_| "section too large")?;
         let payload = r.take(len)?;
-        reader.section(tag, payload)?;
+        if !skip.contains(&tag) {
+            reader.section(tag, payload)?;
+        }
     }
     Ok(reader.finish())
 }
@@ -1722,12 +1725,21 @@ impl StreamedPackage {
     /// file order; optional ones such as [`STREAM_SKIPPED_SECTIONS`] may be
     /// left out).
     pub fn from_parts(header: &[u8], sections: &[u8]) -> Result<Self, String> {
+        Self::from_parts_without(header, sections, &[])
+    }
+
+    /// [`Self::from_parts`] with the sections of `skip` left undecoded.
+    pub fn from_parts_without(
+        header: &[u8],
+        sections: &[u8],
+        skip: &[[u8; 4]],
+    ) -> Result<Self, String> {
         let mut r = Bytes::new(header);
         let head = read_head(&mut r)?;
         r.finish("package header")?;
         let s = if head.version >= 2 {
             let mut r = Bytes::new(sections);
-            let s = read_sections(&mut r, head.samples, true, true)?;
+            let s = read_sections(&mut r, head.samples, true, true, skip)?;
             r.finish("package sections")?;
             s
         } else {
@@ -2369,8 +2381,8 @@ impl WorldPackage {
                     (Some(x), Some(y)) => {
                         let mut x = Arc::unwrap_or_clone(x);
                         let y = Arc::unwrap_or_clone(y);
-                        x.rules.extend(y.rules);
-                        x.rules.sort_by_key(|r| r.0);
+                        x.rules.append(y.rules);
+                        x.rules.sort(false);
                         Some(Arc::new(x))
                     }
                     (x, y) => x.or(y),
@@ -2637,13 +2649,6 @@ impl StreamedPackage {
             *t = crate::traffic::TrafficData::for_ride(t);
         }
     }
-
-    /// Drops the road traffic's data (the browser shows no road traffic,
-    /// spec 14 Phase 18 Q9 (b)).
-    pub fn drop_traffic(&mut self) {
-        self.base.traffic = None;
-    }
-
     /// Takes a keyed graph block's graph and junction records out of its
     /// package (spec 4.7.5 E1: the game server's whole zone joined block by
     /// block like a part), keeping its traffic rules (by edge id).
@@ -2723,7 +2728,7 @@ impl StreamedPackage {
     /// package part without tiles, and its strip edges by stable id.
     fn tile_details_of(&self, sect: &[u8]) -> Result<(StreamedPackage, Option<Vec<u64>>), String> {
         let mut r = Bytes::new(sect);
-        let s = read_sections(&mut r, self.head.samples, true, true)?;
+        let s = read_sections(&mut r, self.head.samples, true, true, &[])?;
         r.finish("tile details")?;
         let ids = crate::grid::files::strip_edge_ids_in_sections(sect)?;
         Ok((Self::of_sections(self.head.clone(), s), ids))

@@ -334,6 +334,7 @@ fn step_cover(
     nodes: Query<Entity, With<CoverNode>>,
     gpu: Option<Res<crate::quality::QualityContext>>,
     warmup: Option<ResMut<ocw_render::warmup::PipelineWarmup>>,
+    light: Option<ResMut<ocw_render::light_grid::GridLight>>,
 ) {
     let Some(mut cover) = cover else {
         for e in &nodes {
@@ -373,6 +374,10 @@ fn step_cover(
         }
     }
     let covered = cover.frame(time.delta_secs_f64(), ready);
+    // The light round the rider is measured faster under it.
+    if let Some(mut l) = light {
+        l.cover(covered);
+    }
     if was && !covered {
         cover.first_shown = Some(if workshop_open { "workshop" } else { "ride" });
         cover.compiled_at_open = Some(ocw_render::switches::compiled_total());
@@ -645,9 +650,9 @@ mod tests {
             app.update();
         }
         let s = specimens(&mut app);
-        // Houses, the far view and far plants, rain, spray (the package's
-        // materials come with a package).
-        assert_eq!(s.len(), 5, "{s:?}");
+        // Houses, bridges, fences, the far view and far plants, rain, spray
+        // (the package's materials come with a package).
+        assert_eq!(s.len(), 7, "{s:?}");
         assert!(
             s.iter().all(|(_, p, at)| *p == cam && at.z < 0.0),
             "in front: {s:?}"

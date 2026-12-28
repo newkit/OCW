@@ -92,6 +92,9 @@ impl Sheen {
 /// A film of water that closes over a hard, paved surface: the wet road's
 /// mirror and its dark colour (Phase 9, S4), unchanged.
 const WET_FILM: (f32, f32, f32) = (0.5, 0.2, 0.55);
+/// The same on asphalt: soaked it is as dark as it always was (2.2 % of the
+/// light), whatever its dry colour.
+const WET_ASPHALT: (f32, f32, f32) = (0.5, 0.2, 0.28);
 
 /// The table: material id of the library (`assets/materials.toml`) → its
 /// sheen. Loose, grown or littered ground hides nearly all of the mirror
@@ -132,7 +135,7 @@ pub const TABLE: [(&str, Sheen); 20] = [
     ("dirt_road", sheen((0.12, 0.95), (0.30, 0.70, 0.60))),
     // Asphalt has no strong peak dry (Meister, Hamburg: a specular albedo
     // of 0.001 – 0.011); worn, its stones are polished by the tyres.
-    ("asphalt", sheen((0.20, 0.85), WET_FILM)),
+    ("asphalt", sheen((0.20, 0.85), WET_ASPHALT)),
     ("asphalt_worn", sheen((0.25, 0.80), WET_FILM)),
     ("paving", sheen((0.22, 0.82), WET_FILM)),
     ("sidewalk", sheen((0.20, 0.88), WET_FILM)),

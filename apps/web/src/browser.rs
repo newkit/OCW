@@ -351,6 +351,41 @@ impl ocw_ui::far_view::LodFetch for FarViewFetch {
     }
 }
 
+/// A file of the material library's texture set (`crate::materials`), its
+/// SHA-256 checked by the browser (`integrity`); `index.json` is
+/// revalidated, the packs carry their hash in their name.
+pub(crate) fn fetch_material(
+    url: String,
+    integrity: Option<String>,
+    request: ocw_render::material_stream::Request,
+    inbox: ocw_render::material_stream::Inbox,
+) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let cache = integrity
+            .is_none()
+            .then_some(web_sys::RequestCache::NoCache);
+        let r = get_checked(&url, None, cache, integrity.as_deref()).await;
+        let r = r.and_then(|resp| match resp.status {
+            200 => Ok(resp.body),
+            s => Err(format!("{url}: HTTP {s}")),
+        });
+        inbox.put(request, r);
+    });
+}
+
+/// A colour table for `look.table` (`ocw_render::colour`): the address is
+/// relative to the page.
+pub(crate) fn fetch_colour_table(url: String, inbox: ocw_render::colour::TableInbox) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let r = get(&url, None, Some(web_sys::RequestCache::NoCache)).await;
+        let r = r.and_then(|resp| match resp.status {
+            200 => Ok(resp.body),
+            s => Err(format!("HTTP {s}")),
+        });
+        inbox.put(url, r);
+    });
+}
+
 /// `fetch()` with `Range: bytes=a-b`.
 pub struct BrowserFetch;
 
@@ -365,11 +400,25 @@ async fn get(
     range: Option<Range<u64>>,
     cache: Option<web_sys::RequestCache>,
 ) -> Result<HttpResponse, String> {
+    get_checked(url, range, cache, None).await
+}
+
+/// [`get`]; with an `integrity` (`sha256-…`) the browser refuses other
+/// bytes.
+async fn get_checked(
+    url: &str,
+    range: Option<Range<u64>>,
+    cache: Option<web_sys::RequestCache>,
+    integrity: Option<&str>,
+) -> Result<HttpResponse, String> {
     let window = web_sys::window().ok_or("no window")?;
     let init = RequestInit::new();
     init.set_method("GET");
     if let Some(c) = cache {
         init.set_cache(c);
+    }
+    if let Some(i) = integrity {
+        init.set_integrity(i);
     }
     let headers = Headers::new().map_err(js)?;
     if let Some(r) = &range {
@@ -702,7 +751,7 @@ pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
         .world()
         .get_resource::<WorldStream>()
         .is_some_and(|s| s.session.remote.is_some());
-    let lean = opts.lean_places(remote);
+    let roads = opts.roads_to_open(remote);
     // Change world's globe: the roads of the graph blocks under its view
     // close in (spec 3.2.1), checked as this ride's and kept in its store.
     app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
@@ -716,7 +765,7 @@ pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
             use_cache: opts.use_cache,
         },
     )));
-    wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache, lean));
+    wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache, roads));
 }
 
 /// The Change world globe's graph blocks in the browser (spec 3.2.1
@@ -760,7 +809,7 @@ async fn drive(
     shared: Arc<Mutex<StreamShared>>,
     config: ocw_worldstore::stream::driver::StreamConfig,
     use_cache: bool,
-    lean: Option<Vec<ocw_worldstore::stream::grid::LeanAt>>,
+    roads: crate::world::RoadsToOpen,
 ) {
     let store = if use_cache {
         match OpfsStore::open().await {
@@ -808,32 +857,15 @@ async fn drive(
                 .progress
                 .set_blocks(b);
         };
-        // A free ride loads the graph blocks around its start only, and the
-        // next ones as the rider nears them (`world::grow_lean`).
-        let opened = match lean {
-            Some(at) => ocw_worldstore::stream::grid::open_lean_around(
-                &BrowserFetch,
-                &config.world,
-                &params,
-                store.as_ref(),
-                None,
-                &at,
-                ocw_worldstore::stream::grid::LEAN_START_REACH_M,
-                &mut on_block,
-            )
-            .await
-            .map(|(g, zone, part)| (g, Some((zone, part)))),
-            None => ocw_worldstore::stream::grid::open_base_expecting(
-                &BrowserFetch,
-                &config.world,
-                &params,
-                store.as_ref(),
-                None,
-                &mut on_block,
-            )
-            .await
-            .map(|g| (g, None)),
-        };
+        let opened = crate::world::open_grid(
+            &BrowserFetch,
+            &config.world,
+            &params,
+            store.as_ref(),
+            &roads,
+            &mut on_block,
+        )
+        .await;
         let (g, lean) = match opened {
             Ok(g) => g,
             Err(e) => {
@@ -843,7 +875,7 @@ async fn drive(
                 return;
             }
         };
-        let loaded = lean.as_ref().map(|(_, p)| p.blocks().len());
+        let loaded = lean.as_ref().map(|(_, p, _)| p.blocks().len());
         info!(
             "grid zone {}: {} blocks, {} tiles{}",
             g.zone.zone,
@@ -860,23 +892,16 @@ async fn drive(
         if lean.is_some() {
             wasm_bindgen_futures::spawn_local(fetch_blocks(shared.clone(), store.clone()));
         }
-        let base = g.base.clone();
         let later = store.clone();
-        let d = StreamDriver::new(g.fetch(BrowserFetch), store, config, Box::new(now_ms))
-            .with_known_base(
-                base.manifest.clone(),
-                base.trust.clone(),
-                base.file.clone(),
-                base.file_url.clone(),
-            );
-        {
-            let mut s = shared.lock().expect("not poisoned");
-            s.progress.stage = Stage::FirstTiles;
-            s.base = Some(base);
-            s.grid = Some(g.world_id());
-            s.lean_zone = lean.as_ref().map(|(z, _)| Arc::new(z.clone()));
-            s.lean = lean;
-        }
+        let d = crate::world::grid_driver(
+            &shared,
+            g,
+            lean,
+            BrowserFetch,
+            store,
+            config,
+            Box::new(now_ms),
+        );
         run(d, shared, later).await;
         return;
     }

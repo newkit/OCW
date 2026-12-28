@@ -36,8 +36,18 @@ pub const KEEP_REACH_M: f64 = 4000.0;
 pub const DROP_REACH_M: f64 = 10_000.0;
 /// … for this long (s) is dropped.
 pub const DROP_AFTER_S: f64 = 120.0;
+/// A browser has a block at least this long before the rider reaches it at
+/// the speed ridden (s; [`KEEP_REACH_M`] at 60 km/h) …
+pub const BROWSER_AHEAD_S: f64 = 240.0;
+/// … and those within this distance (m) in any case: more than its map
+/// shows at the widest zoom (about 2.1 km).
+pub const BROWSER_KEEP_MIN_M: f64 = 2500.0;
+/// The browser drops a block nobody was within this distance of (m): each
+/// takes up to 40 MB of a phone's page (spec 10G *Where a phone's memory
+/// goes*); one ridden back to comes from the page's own store.
+pub const BROWSER_DROP_REACH_M: f64 = 5000.0;
 /// The most blocks a browser holds (current, ahead, behind; spec 4.7.5:
-/// 4 – 6 blocks, about 650 – 750 MB peak).
+/// 4 – 6 blocks).
 pub const BROWSER_MAX_BLOCKS: usize = 6;
 /// The most blocks the desktop holds (a 200 km ride within 2 GB).
 pub const DESKTOP_MAX_BLOCKS: usize = 16;
@@ -209,6 +219,21 @@ impl BlockFeed {
         }
     }
 
+    /// The browser's rules ([`BROWSER_KEEP_MIN_M`], [`BROWSER_DROP_REACH_M`]).
+    pub fn browser(max_blocks: usize) -> Self {
+        Self {
+            keep_reach_m: BROWSER_KEEP_MIN_M,
+            drop_reach_m: BROWSER_DROP_REACH_M,
+            ..Self::new(max_blocks)
+        }
+    }
+
+    /// The reach for a rider at `speed_mps`: [`BROWSER_AHEAD_S`] of the way,
+    /// between [`BROWSER_KEEP_MIN_M`] and [`KEEP_REACH_M`].
+    pub fn keep_ahead(&mut self, speed_mps: f64) {
+        self.keep_reach_m = (speed_mps * BROWSER_AHEAD_S).clamp(BROWSER_KEEP_MIN_M, KEEP_REACH_M);
+    }
+
     /// The same rules with the room's bound.
     pub fn with_bound(mut self, bound: RoomBound) -> Self {
         self.bound = bound;
@@ -361,6 +386,53 @@ mod tests {
         assert!(most <= BROWSER_MAX_BLOCKS, "{most}");
         assert!(dropped >= 20, "the blocks behind went: {dropped}");
         assert!(loaded.len() <= 3, "{loaded:?}");
+    }
+
+    /// The browser's rules on the same ride (spec 10G *Where a phone's memory
+    /// goes*): four minutes of road ahead at any speed, up to the others'
+    /// 4 km, and the blocks behind go sooner – fewer are held.
+    #[test]
+    fn a_browser_holds_fewer_blocks_and_has_the_next_one_in_time() {
+        let zone = row(12);
+        let f = frame();
+        for (v, reach) in [(3.0, 2500.0), (12.0, 2880.0), (20.0, 4000.0)] {
+            let mut held = [0.0; 2];
+            for (k, mut feed) in [
+                BlockFeed::new(BROWSER_MAX_BLOCKS),
+                BlockFeed::browser(BROWSER_MAX_BLOCKS),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut loaded: BTreeSet<GridBlock> = BTreeSet::new();
+                let steps = (60_000.0 / v / 3.0) as usize;
+                for i in 0..steps {
+                    let t = 3.0 * i as f64;
+                    let p = [v * t, -4000.0];
+                    if k == 1 {
+                        feed.keep_ahead(v);
+                        assert_eq!(feed.keep_reach_m, reach);
+                    }
+                    let plan = feed.plan(t, &f, &zone, &loaded, &[p], &[], &BTreeSet::new());
+                    for b in &plan.drop {
+                        loaded.remove(b);
+                    }
+                    loaded.extend(plan.want);
+                    held[k] += loaded.len() as f64 / steps as f64;
+                    // The road of the next `reach` metres is there.
+                    for x in [p[0], p[0] + reach - 1.0] {
+                        assert!(
+                            loaded.iter().any(|b| {
+                                let (lo, hi) = b.rect_in(&f);
+                                rect_distance(lo, hi, [x, p[1]]) == 0.0
+                            }),
+                            "{v} m/s, {t} s: no block at {x}"
+                        );
+                    }
+                }
+            }
+            assert!(held[1] < 0.85 * held[0], "{v} m/s: {held:?}");
+        }
     }
 
     /// A block nobody is near stays 2 minutes (a rider turning back finds

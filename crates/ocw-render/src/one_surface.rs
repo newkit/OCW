@@ -31,6 +31,7 @@
 //! drew it.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use bevy::math::{DVec2, DVec3, Vec3Swizzles};
 use bevy::prelude::*;
@@ -338,6 +339,103 @@ fn face(u: &Tri, a: DVec2, b: DVec2, top: &impl Fn(DVec2) -> DVec3) -> Option<[D
     Some([p, down(p, hp), q, down(q, hq)])
 }
 
+/// The carriageway triangles of a tile's roads and of the next tiles': where
+/// each is and its box. The rest is read from the mesh when it is asked for:
+/// kept for every triangle it was the largest moment of a tile's build
+/// (spec 10G *Where a phone's memory goes*).
+struct Roads<'a> {
+    m: &'a MeshArrays,
+    own: &'a [u32],
+    /// Per triangle of `m`: how far along its road (m).
+    along: &'a [f32],
+    ranks: &'a [Rank],
+    round: &'a [Round],
+    list: Vec<Road>,
+}
+
+struct Road {
+    /// [`OF_TILE`], else of `round` which …
+    of: u32,
+    /// … and which triangle of it.
+    n: u32,
+    lo: Vec2,
+    hi: Vec2,
+}
+
+const OF_TILE: u32 = u32::MAX;
+
+impl<'a> Roads<'a> {
+    /// Those of the tile that `keep` names, and all of `round`.
+    fn new(
+        m: &'a MeshArrays,
+        own: &'a [u32],
+        along: &'a [f32],
+        ranks: &'a [Rank],
+        round: &'a [Round],
+        keep: impl Fn(&[u32; 3]) -> bool,
+    ) -> Self {
+        let tile = || {
+            let all = m.indices.as_chunks::<3>().0.iter().enumerate();
+            let kind = |t: &[u32; 3]| decode_b(m.uvs_b[t[0] as usize][0]).1;
+            all.filter(move |(_, t)| kind(t) == Kind::Surface as u8)
+        };
+        let n = tile().count() + round.iter().map(|r| r.tris.len()).sum::<usize>();
+        let mut out = Self {
+            m,
+            own,
+            along,
+            ranks,
+            round,
+            list: Vec::with_capacity(n),
+        };
+        for (n, t) in tile() {
+            if keep(t) {
+                out.add(OF_TILE, n);
+            }
+        }
+        for (k, r) in round.iter().enumerate() {
+            for n in 0..r.tris.len() {
+                out.add(k as u32, n);
+            }
+        }
+        out
+    }
+
+    fn add(&mut self, of: u32, n: usize) {
+        if let Some(t) = self.tri(of, n) {
+            self.list.push(Road {
+                of,
+                n: n as u32,
+                // (Of `f32` corners: exact.)
+                lo: t.lo.as_vec2(),
+                hi: t.hi.as_vec2(),
+            });
+        }
+    }
+
+    fn tri(&self, of: u32, n: usize) -> Option<Tri> {
+        if of != OF_TILE {
+            let r = &self.round[of as usize];
+            let (v, along) = r.tris[n];
+            return Tri::new(usize::MAX, v, r.rank, f64::from(along));
+        }
+        let t = [0, 1, 2].map(|k| self.m.indices[3 * n + k] as usize);
+        let v = t.map(|i| Vec3::from(self.m.positions[i]));
+        let rank = self.ranks.get(self.own[n] as usize).copied();
+        Tri::new(n, v, rank.unwrap_or(Rank::LAST), f64::from(self.along[n]))
+    }
+
+    fn get(&self, i: u32) -> Tri {
+        let r = &self.list[i as usize];
+        self.tri(r.of, r.n as usize).expect("listed: it faces up")
+    }
+}
+
+/// Where along its road triangle `t` lies by its texture (m).
+fn texture_along(m: &MeshArrays, t: &[u32; 3]) -> f32 {
+    (t.iter().map(|&i| m.uvs[i as usize][1])).fold(f32::INFINITY, f32::min)
+}
+
 /// The triangles by cells of [`CELL_M`].
 struct Cells {
     lo: [i32; 2],
@@ -348,10 +446,10 @@ struct Cells {
 }
 
 impl Cells {
-    fn new(tris: &[Tri]) -> Self {
+    fn new(tris: &[Road]) -> Self {
         let (mut lo, mut hi) = ([0; 2], [-1; 2]);
         for (i, t) in tris.iter().enumerate() {
-            let (a, b) = Self::range(t);
+            let (a, b) = Self::span(t.lo.as_dvec2(), t.hi.as_dvec2());
             for k in 0..2 {
                 lo[k] = if i == 0 { a[k] } else { lo[k].min(a[k]) };
                 hi[k] = if i == 0 { b[k] } else { hi[k].max(b[k]) };
@@ -384,10 +482,6 @@ impl Cells {
         out
     }
 
-    fn range(t: &Tri) -> ([i32; 2], [i32; 2]) {
-        Self::span(t.lo, t.hi)
-    }
-
     /// The cells from `lo` to `hi`.
     fn span(lo: DVec2, hi: DVec2) -> ([i32; 2], [i32; 2]) {
         let c = |v: DVec2| [(v.x / CELL_M).floor() as i32, (v.y / CELL_M).floor() as i32];
@@ -401,8 +495,8 @@ impl Cells {
         (a[1]..=b[1]).flat_map(move |z| (a[0]..=b[0]).map(move |x| [x, z]))
     }
 
-    fn each(&mut self, t: &Tri, mut f: impl FnMut(&mut Self, usize)) {
-        let (a, b) = Self::range(t);
+    fn each(&mut self, t: &Road, mut f: impl FnMut(&mut Self, usize)) {
+        let (a, b) = Self::span(t.lo.as_dvec2(), t.hi.as_dvec2());
         for z in a[1]..=b[1] {
             for x in a[0]..=b[0] {
                 let c = (z - self.lo[1]) * self.n[0] + x - self.lo[0];
@@ -427,7 +521,7 @@ impl Cells {
     /// in order).
     fn near(&self, t: &Tri, of: impl Fn(u32) -> bool, out: &mut Vec<u32>) {
         out.clear();
-        let (a, b) = Self::range(t);
+        let (a, b) = Self::span(t.lo, t.hi);
         for z in a[1].max(self.lo[1])..=b[1].min(self.lo[1] + self.n[1] - 1) {
             for x in a[0].max(self.lo[0])..=b[0].min(self.lo[0] + self.n[0] - 1) {
                 let c = ((z - self.lo[1]) * self.n[0] + x - self.lo[0]) as usize;
@@ -450,11 +544,26 @@ fn key(p: [f32; 3]) -> [u32; 3] {
 ///
 /// The seams move corners, and a piece tilted by that may come near the
 /// surface under it: what the first pass changed is looked at again.
-pub fn settle(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[Round]) -> Settled {
+///
+/// `passed`: how far along their road the triangles lie whose texture does
+/// not say it (`road_mesh::Passed`).
+pub(crate) fn settle(
+    m: &mut MeshArrays,
+    own: &mut Vec<u32>,
+    ranks: &[Rank],
+    round: &[Round],
+    passed: &[(Range<usize>, f32)],
+) -> Settled {
     let mut done = Settled::default();
+    let mut along: Vec<f32> = (m.indices.as_chunks::<3>().0.iter())
+        .map(|t| texture_along(m, t))
+        .collect();
+    for (span, at) in passed {
+        along[span.start / 3..span.end / 3].fill(*at);
+    }
     let mut look: Option<Vec<bool>> = None;
     for _ in 0..PASSES {
-        let (s, next) = pass(m, own, ranks, round, look.as_deref());
+        let (s, next) = pass(m, own, &mut along, ranks, round, look.as_deref());
         done.cut += s.cut;
         done.gone += s.gone;
         done.made += s.made;
@@ -463,7 +572,7 @@ pub fn settle(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[R
         }
         look = Some(next);
     }
-    done.lips = lips(m, own, ranks, round);
+    done.lips = lips(m, own, &along, ranks, round);
     done
 }
 
@@ -473,27 +582,20 @@ pub fn settle(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[R
 /// gave to it (a band's lip stood on the tarmac as a line 70 m long, Black
 /// Forest north at (-7485, -6901), the review of 2026-12-26). Higher ones
 /// are walls (4.8.6). Returns how many triangles it cut.
-fn lips(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[Round]) -> usize {
+fn lips(
+    m: &mut MeshArrays,
+    own: &mut Vec<u32>,
+    along: &[f32],
+    ranks: &[Rank],
+    round: &[Round],
+) -> usize {
     let kind_of = |m: &MeshArrays, i: u32| decode_b(m.uvs_b[i as usize][0]).1;
     if m.uvs_b.len() != m.positions.len() || own.len() != m.indices.len() / 3 {
         return 0;
     }
     let rank = |o: u32| ranks.get(o as usize).copied().unwrap_or(Rank::LAST);
-    let mut tris: Vec<Tri> = Vec::new();
-    for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
-        if kind_of(m, t[0]) == Kind::Surface as u8 {
-            let v = t.map(|i| Vec3::from(m.positions[i as usize]));
-            tris.extend(Tri::new(ti, v, rank(own[ti]), 0.0));
-        }
-    }
-    for r in round {
-        tris.extend(
-            r.tris
-                .iter()
-                .filter_map(|(v, _)| Tri::new(usize::MAX, *v, r.rank, 0.0)),
-        );
-    }
-    let cells = Cells::new(&tris);
+    let tris = Roads::new(m, own, along, ranks, round, |_| true);
+    let cells = Cells::new(&tris.list);
     let mut near: Vec<u32> = Vec::new();
     // Per cut face the stretches of it that stay (as parts of its length).
     let mut cuts: Vec<(usize, [usize; 2], Vec<[f64; 2]>)> = Vec::new();
@@ -524,8 +626,14 @@ fn lips(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[Round])
         near.clear();
         cells.within(ca, cb, &mut near);
         let mut gone: Vec<[f64; 2]> = Vec::new();
-        for u in near.iter().map(|&i| &tris[i as usize]) {
-            if u.rank >= mine || u.lo.x > hi.x || u.lo.y > hi.y || u.hi.x < lo.x || u.hi.y < lo.y {
+        for &i in &near {
+            let r = &tris.list[i as usize];
+            let (from, to) = (r.lo.as_dvec2(), r.hi.as_dvec2());
+            if from.x > hi.x || from.y > hi.y || to.x < lo.x || to.y < lo.y {
+                continue;
+            }
+            let u = tris.get(i);
+            if u.rank >= mine {
                 continue;
             }
             // The part of its line on the road's triangle (not one along
@@ -635,7 +743,8 @@ fn lips(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[Round])
                     m.colors
                         .push(std::array::from_fn(|k| mix(&|i| m.colors[i][k])));
                     m.uvs.push(std::array::from_fn(|k| mix(&|i| m.uvs[i][k])));
-                    m.uvs_b.push(m.uvs_b[c[0]]);
+                    // (A wall's second number is a place on it, `road_walls`.)
+                    m.uvs_b.push([m.uvs_b[c[0]][0], mix(&|i| m.uvs_b[i][1])]);
                     (m.positions.len() - 1) as u32
                 })
                 .collect();
@@ -666,6 +775,7 @@ fn lips(m: &mut MeshArrays, own: &mut Vec<u32>, ranks: &[Rank], round: &[Round])
 fn pass(
     m: &mut MeshArrays,
     own: &mut Vec<u32>,
+    along: &mut Vec<f32>,
     ranks: &[Rank],
     round: &[Round],
     look: Option<&[bool]>,
@@ -687,27 +797,8 @@ fn pass(
             .is_some_and(|h| !Cells::of(m, t).any(|c| h.contains(&c)))
     };
     // Every carriageway triangle, by cells.
-    let mut tris: Vec<Tri> = Vec::new();
-    for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
-        if kind_of(m, t[0]) != Kind::Surface as u8 || cold(m, t) {
-            continue;
-        }
-        let v = t.map(|i| Vec3::from(m.positions[i as usize]));
-        let along = t
-            .iter()
-            .map(|&i| f64::from(m.uvs[i as usize][1]))
-            .fold(f64::INFINITY, f64::min);
-        let rank = ranks.get(own[ti] as usize).copied().unwrap_or(Rank::LAST);
-        tris.extend(Tri::new(ti, v, rank, along));
-    }
-    for r in round {
-        tris.extend(
-            r.tris
-                .iter()
-                .filter_map(|(v, along)| Tri::new(usize::MAX, *v, r.rank, f64::from(*along))),
-        );
-    }
-    let cells = Cells::new(&tris);
+    let tris = Roads::new(m, own, along, ranks, round, |t| !cold(m, t));
+    let cells = Cells::new(&tris.list);
     // The triangles' cuts.
     let mut made: Vec<Made> = Vec::new();
     let mut moved: HashMap<(u32, [u32; 3]), f32> = HashMap::new();
@@ -719,23 +810,21 @@ fn pass(
             continue;
         }
         let corners = t.map(|i| Vec3::from(m.positions[i as usize]));
-        let along = t
-            .iter()
-            .map(|&i| f64::from(m.uvs[i as usize][1]))
-            .fold(f64::INFINITY, f64::min);
         let rank = ranks.get(own[ti] as usize).copied().unwrap_or(Rank::LAST);
-        let Some(me) = Tri::new(ti, corners, rank, along) else {
+        let Some(me) = Tri::new(ti, corners, rank, f64::from(along[ti])) else {
             continue;
         };
         let all = look.is_none_or(|look| look[ti]);
         let of = |i: u32| {
-            let u = &tris[i as usize];
-            u.lo.x < me.hi.x
-                && u.lo.y < me.hi.y
-                && u.hi.x > me.lo.x
-                && u.hi.y > me.lo.y
-                && (!road || u.before(&me))
-                && (all || look.is_some_and(|l| l.get(u.n).copied().unwrap_or(false)))
+            let r = &tris.list[i as usize];
+            let (lo, hi) = (r.lo.as_dvec2(), r.hi.as_dvec2());
+            let hot = |l: &[bool]| r.of == OF_TILE && l.get(r.n as usize).copied().unwrap_or(false);
+            lo.x < me.hi.x
+                && lo.y < me.hi.y
+                && hi.x > me.lo.x
+                && hi.y > me.lo.y
+                && (all || look.is_some_and(hot))
+                && (!road || tris.get(i).before(&me))
         };
         cells.near(&me, of, &mut near);
         if near.is_empty() {
@@ -748,10 +837,10 @@ fn pass(
         } else {
             (VERGE_OVER_M, VERGE_UNDER_M)
         };
-        let mut over: Vec<(&Tri, Vec<DVec2>)> = near
+        let mut over: Vec<(Tri, Vec<DVec2>)> = near
             .iter()
-            .map(|&i| &tris[i as usize])
-            .filter_map(|u| Some((u, held(&me, u, below, above)?)))
+            .map(|&i| tris.get(i))
+            .filter_map(|u| held(&me, &u, below, above).map(|c| (u, c)))
             .collect();
         if over.is_empty() {
             continue;
@@ -818,9 +907,10 @@ fn pass(
         return (done, Vec::new());
     }
     let mut keep = vec![true; own.len()];
-    let mut added: Vec<([u32; 3], u32)> = Vec::new();
+    let mut added: Vec<([u32; 3], u32, f32)> = Vec::new();
     for (ti, parts, faces) in made {
         keep[ti] = false;
+        let (who, at) = (own[ti], along[ti]);
         let corner = [0, 1, 2].map(|k| m.indices[3 * ti + k] as usize);
         let v = corner.map(|i| Vec3::from(m.positions[i]));
         let Some(me) = Tri::new(ti, v, Rank::LAST, 0.0) else {
@@ -850,8 +940,17 @@ fn pass(
         for [a, b, c, d] in faces {
             let n = (b - a).cross(c - a).as_vec3().normalize_or_zero();
             let ix = put(m, &[a, b, c, d], Some(n));
-            added.push(([ix[0], ix[1], ix[2]], own[ti]));
-            added.push(([ix[1], ix[3], ix[2]], own[ti]));
+            // Its texture goes down it a metre per metre, square to its top
+            // (from above it is a line: one streak; spec 4.6 *Texture in
+            // bends*).
+            let [s, t] = [ix[0], ix[2]].map(|i| Vec2::from(m.uvs[i as usize]));
+            let down = (t - s).perp().normalize_or(Vec2::X);
+            for (i, h) in [(ix[1], a.y - b.y), (ix[3], c.y - d.y)] {
+                let uv = Vec2::from(m.uvs[i as usize]) + down * h as f32;
+                m.uvs[i as usize] = uv.to_array();
+            }
+            added.push(([ix[0], ix[1], ix[2]], who, at));
+            added.push(([ix[1], ix[3], ix[2]], who, at));
         }
         for p in parts {
             let ix = put(m, &p, None);
@@ -859,7 +958,7 @@ fn pass(
                 let t = [ix[0], ix[k], ix[k + 1]];
                 let q = t.map(|i| Vec3::from(m.positions[i as usize]).xz());
                 if (q[1] - q[0]).perp_dot(q[2] - q[0]).abs() > 1e-7 {
-                    added.push((t, own[ti]));
+                    added.push((t, who, at));
                 }
             }
         }
@@ -889,17 +988,20 @@ fn pass(
         if *k {
             m.indices.copy_within(3 * ti..3 * ti + 3, 3 * at);
             own[at] = own[ti];
+            along[at] = along[ti];
             changed[at] = changed[ti];
             at += 1;
         }
     }
     m.indices.truncate(3 * at);
     own.truncate(at);
+    along.truncate(at);
     changed.truncate(at);
     done.made = added.len();
-    for (t, o) in added {
+    for (t, o, a) in added {
         m.indices.extend(t);
         own.push(o);
+        along.push(a);
         changed.push(true);
     }
     (done, changed)

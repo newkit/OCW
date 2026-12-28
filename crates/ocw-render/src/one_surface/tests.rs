@@ -58,7 +58,7 @@ fn the_smaller_way_ends_at_the_bigger_ones_edge() {
     slab(&mut m, [2.0, 18.0], [5.0, 8.0], 1.05, Kind::Surface);
     let mut own = vec![0, 0, 1, 1];
     let ranks = [rank(RoadClass::Residential, 0), rank(RoadClass::Track, 1)];
-    let s = settle(&mut m, &mut own, &ranks, &[]);
+    let s = settle(&mut m, &mut own, &ranks, &[], &[]);
     assert_eq!(s.cut, 2);
     assert_eq!(own.len(), m.indices.len() / 3);
     let (a, hi, lo) = of(&m, &own, 0);
@@ -82,7 +82,7 @@ fn the_smaller_way_ends_at_the_bigger_ones_edge() {
         }
     }
     // Done once, it is done.
-    assert_eq!(settle(&mut m, &mut own, &ranks, &[]).cut, 0);
+    assert_eq!(settle(&mut m, &mut own, &ranks, &[], &[]).cut, 0);
 }
 
 /// A road crossing above (a bridge, 5 m; a wall's height, 0.5 m) keeps its
@@ -95,7 +95,10 @@ fn surfaces_at_different_heights_stay() {
         slab(&mut m, [8.0, 12.0], [-10.0, 16.0], 1.0 + dy, Kind::Surface);
         let mut own = vec![0, 0, 1, 1];
         let ranks = [rank(RoadClass::Residential, 0), rank(RoadClass::Track, 1)];
-        assert_eq!(settle(&mut m, &mut own, &ranks, &[]), Settled::default());
+        assert_eq!(
+            settle(&mut m, &mut own, &ranks, &[], &[]),
+            Settled::default()
+        );
         assert_eq!(own, vec![0, 0, 1, 1]);
     }
 }
@@ -109,7 +112,7 @@ fn a_verge_never_lies_on_a_road() {
     slab(&mut m, [0.0, 20.0], [3.0, 6.0], 1.0, Kind::Surface);
     let mut own = vec![0, 0, 1, 1];
     let ranks = [rank(RoadClass::Trunk, 0), rank(RoadClass::Path, 1)];
-    settle(&mut m, &mut own, &ranks, &[]);
+    settle(&mut m, &mut own, &ranks, &[], &[]);
     assert!((of(&m, &own, 0).0 - 60.0).abs() < 1e-2);
     assert!((of(&m, &own, 1).0 - 60.0).abs() < 1e-3);
 }
@@ -139,7 +142,7 @@ fn a_cut_ways_lip_goes_with_its_ground() {
     upright(&mut m, [2.0, 8.0], 3.0, [0.8, 2.0]);
     let mut own = vec![0, 0, 1, 1, 0, 0, 1, 1, 1, 1];
     let ranks = [rank(RoadClass::Residential, 0), rank(RoadClass::Path, 1)];
-    let s = settle(&mut m, &mut own, &ranks, &[]);
+    let s = settle(&mut m, &mut own, &ranks, &[], &[]);
     assert_eq!(s.lips, 2);
     assert_eq!(own.len(), m.indices.len() / 3);
     let long = |z: f32, o: u32| -> (f32, f32) {
@@ -174,7 +177,7 @@ fn a_bank_over_a_road_ends_at_its_edge_with_a_face() {
     slab(&mut m, [2.0, 18.0], [5.0, 8.0], 2.2, Kind::Shoulder);
     let mut own = vec![0, 0, 1, 1];
     let ranks = [rank(RoadClass::Residential, 0), rank(RoadClass::Track, 1)];
-    settle(&mut m, &mut own, &ranks, &[]);
+    settle(&mut m, &mut own, &ranks, &[], &[]);
     assert_eq!(own.len(), m.indices.len() / 3);
     let (mut flat, mut face) = (0.0, 0.0);
     for (t, _) in (m.indices.as_chunks::<3>().0.iter().zip(&own)).filter(|(_, w)| **w == 1) {
@@ -199,7 +202,7 @@ fn a_road_in_the_data_twice_is_drawn_once() {
     slab(&mut m, [0.0, 10.0], [0.0, 4.0], 1.0, Kind::Surface);
     slab(&mut m, [0.0, 10.0], [0.0, 4.0], 1.0, Kind::Surface);
     let mut own = vec![0; 4];
-    settle(&mut m, &mut own, &[rank(RoadClass::Track, 0)], &[]);
+    settle(&mut m, &mut own, &[rank(RoadClass::Track, 0)], &[], &[]);
     assert!((of(&m, &own, 0).0 - 40.0).abs() < 1e-2);
 }
 
@@ -214,7 +217,7 @@ fn a_road_over_itself_is_drawn_once() {
         uv[1] += 50.0;
     }
     let mut own = vec![0; 4];
-    settle(&mut m, &mut own, &[rank(RoadClass::Track, 0)], &[]);
+    settle(&mut m, &mut own, &[rank(RoadClass::Track, 0)], &[], &[]);
     assert!((of(&m, &own, 0).0 - 60.0).abs() < 1e-2);
 }
 
@@ -235,8 +238,8 @@ fn the_next_tiles_roads_count() {
     };
     let (ra, rb) = (round(&a, road), round(&b, track));
     let (mut oa, mut ob) = (vec![0; 2], vec![0; 2]);
-    settle(&mut a, &mut oa, &[road], &[rb]);
-    settle(&mut b, &mut ob, &[track], &[ra]);
+    settle(&mut a, &mut oa, &[road], &[rb], &[]);
+    settle(&mut b, &mut ob, &[track], &[ra], &[]);
     assert!((of(&a, &oa, 0).0 - 40.0).abs() < 1e-3);
     assert!((of(&b, &ob, 0).0 - 24.0).abs() < 1e-3);
 }
@@ -307,4 +310,36 @@ fn plain() -> RoadStrip {
         lit: ocw_world::RoadLit::Unknown,
         condition: ocw_world::RoadCondition::UNKNOWN,
     }
+}
+
+/// A road that bends back over itself at a tile's edge keeps the stretch it
+/// passed first, however its texture is laid: this tile's outer edge had
+/// texture for its own length, 0.6 m further on, the next tile counted by the
+/// road, and each left the ground to the other (0.75 m² of a service road and
+/// 0.5 m² of a main road, Black Forest north, tiles (20, 0) and (-14, 44),
+/// 2026-12-28).
+#[test]
+fn a_road_over_itself_at_a_tiles_edge_has_no_gap() {
+    let road = rank(RoadClass::Service, 0);
+    // Both 20 m along the road, this tile's by 0.2 m the first …
+    let mut a = MeshArrays::default();
+    slab(&mut a, [0.0, 10.0], [0.0, 4.0], 1.0, Kind::Surface);
+    let mut b = MeshArrays::default();
+    slab(&mut b, [6.0, 16.0], [0.0, 4.0], 1.0, Kind::Surface);
+    let round = |m: &MeshArrays, along: f32| Round {
+        rank: road,
+        tris: (m.indices.as_chunks::<3>().0.iter())
+            .map(|t| (t.map(|i| Vec3::from(m.positions[i as usize])), along))
+            .collect(),
+    };
+    let (ra, rb) = (round(&a, 20.0), round(&b, 20.2));
+    // … and by its texture the last.
+    for (m, along) in [(&mut a, 20.6), (&mut b, 20.2)] {
+        m.uvs.iter_mut().for_each(|uv| uv[1] = along);
+    }
+    let (mut oa, mut ob) = (vec![0; 2], vec![0; 2]);
+    settle(&mut a, &mut oa, &[road], &[rb], &[(0..6, 20.0)]);
+    settle(&mut b, &mut ob, &[road], &[ra], &[]);
+    assert!((of(&a, &oa, 0).0 - 40.0).abs() < 1e-3);
+    assert!((of(&b, &ob, 0).0 - 24.0).abs() < 1e-3);
 }

@@ -18,7 +18,7 @@ use wgpu::{
 
 use crate::renderer::{wgpu_wrapper, RenderAdapterInfo, RenderDevice, RenderQueue};
 
-use super::RecordDiagnostics;
+use super::{gpu_frames, RecordDiagnostics};
 
 // buffer offset must be divisible by 256, so this constant must be divisible by 32 (=256/8)
 const MAX_TIMESTAMP_QUERIES: u32 = 256;
@@ -51,7 +51,9 @@ impl DiagnosticsRecorder {
         device: &RenderDevice,
         queue: &RenderQueue,
     ) -> DiagnosticsRecorder {
-        let features = device.features();
+        // OCW patch: no pipeline statistics (nobody reads them here, and the
+        // queries around every pass cost GPU time in a run that measures it).
+        let features = device.features() - Features::PIPELINE_STATISTICS_QUERY;
 
         #[cfg(feature = "tracing-tracy")]
         let tracy_gpu_context =
@@ -99,6 +101,28 @@ impl DiagnosticsRecorder {
         }
 
         self.current_frame_mut().begin();
+    }
+
+    /// OCW patch: the timestamps at the boundaries of a tracked render pass
+    /// (`RenderContext::begin_tracked_render_pass`): the query set and the
+    /// indices of its begin and its end. Unlike timestamps inside passes they
+    /// exist on every platform with `TIMESTAMP_QUERY` (WebGPU, Metal too),
+    /// include the resolve at the pass's end, and time passes without a span
+    /// of their own (each shadow cascade).
+    pub(crate) fn tracked_pass(&self, label: Option<&str>) -> Option<(QuerySet, u32, u32)> {
+        self.current_frame_lock().tracked_pass(label)
+    }
+
+    /// OCW patch: before raw passes of a render system on a platform without
+    /// timestamps inside passes: a timestamp now, which a pass span opened
+    /// next on this thread takes as its begin ([`Self::end_encoder_mark`]).
+    pub(crate) fn encoder_mark(&self, encoder: &mut CommandEncoder) -> Option<u32> {
+        self.current_frame_lock().encoder_mark(encoder)
+    }
+
+    /// OCW patch: the render system of [`Self::encoder_mark`] is done.
+    pub(crate) fn end_encoder_mark(&self, encoder: &mut CommandEncoder, mark: u32) {
+        self.current_frame_lock().end_encoder_mark(encoder, mark);
     }
 
     /// Copies data from [`QuerySet`]'s to a [`Buffer`], after which it can be downloaded to CPU.
@@ -212,6 +236,8 @@ struct SpanRecord {
     begin_instant: Option<Instant>,
     end_instant: Option<Instant>,
     pipeline_statistics_index: Option<u32>,
+    /// OCW patch: its tracked pass has the GPU time.
+    timed_by_its_pass: bool,
 }
 
 struct FrameData {
@@ -231,6 +257,12 @@ struct FrameData {
     closed_spans: Vec<SpanRecord>,
     value_buffers: Vec<(Buffer, Cow<'static, str>, bool)>,
     is_mapped: Arc<AtomicBool>,
+    /// OCW patch: the app's number of the frame ([`gpu_frames`]), the
+    /// tracked passes timed at their boundaries whose own span has not
+    /// opened yet, and the encoder marks by thread.
+    app_frame: u64,
+    tracked: Vec<(ThreadId, String)>,
+    marks: Vec<(ThreadId, u32)>,
     callback: Option<Box<dyn FnOnce(RenderDiagnostics) + Send + Sync + 'static>>,
     #[cfg(feature = "tracing-tracy")]
     tracy_gpu_context: Option<tracy_client::GpuContext>,
@@ -292,10 +324,12 @@ impl FrameData {
             device: wgpu_device.clone(),
             timestamps_query_set,
             num_timestamps: 0,
-            supports_timestamps_inside_passes: features
-                .contains(Features::TIMESTAMP_QUERY_INSIDE_PASSES),
-            supports_timestamps_inside_encoders: features
-                .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+            // OCW patch: never on macOS (see `WriteTimestamp for
+            // CommandEncoder`): the pass boundaries are used there.
+            supports_timestamps_inside_passes: !cfg!(target_os = "macos")
+                && features.contains(Features::TIMESTAMP_QUERY_INSIDE_PASSES),
+            supports_timestamps_inside_encoders: !cfg!(target_os = "macos")
+                && features.contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             pipeline_statistics_query_set,
             num_pipeline_statistics: 0,
             buffer_size,
@@ -307,6 +341,9 @@ impl FrameData {
             closed_spans: Vec::new(),
             value_buffers: Vec::new(),
             is_mapped: Arc::new(AtomicBool::new(false)),
+            app_frame: 0,
+            tracked: Vec::new(),
+            marks: Vec::new(),
             callback: None,
             #[cfg(feature = "tracing-tracy")]
             tracy_gpu_context,
@@ -319,6 +356,57 @@ impl FrameData {
         self.path_components.clear();
         self.open_spans.clear();
         self.closed_spans.clear();
+        self.app_frame = gpu_frames::app_frame();
+        self.tracked.clear();
+        self.marks.clear();
+    }
+
+    /// OCW patch: the next two timestamps, if the frame has room for them.
+    fn timestamp_pair(&mut self) -> Option<(QuerySet, u32, u32)> {
+        let set = self.timestamps_query_set.clone()?;
+        let begin = self.num_timestamps;
+        if begin + 2 > MAX_TIMESTAMP_QUERIES {
+            return None;
+        }
+        self.num_timestamps += 2;
+        Some((set, begin, begin + 1))
+    }
+
+    fn tracked_pass(&mut self, label: Option<&str>) -> Option<(QuerySet, u32, u32)> {
+        let label = label?.to_owned();
+        let (set, begin, end) = self.timestamp_pair()?;
+        self.open_span(Some(PassKind::Render), label.clone().into());
+        let span = self.close_span();
+        span.begin_timestamp_index = Some(begin);
+        span.end_timestamp_index = Some(end);
+        self.tracked.push((thread::current().id(), label));
+        Some((set, begin, end))
+    }
+
+    fn encoder_mark(&mut self, encoder: &mut CommandEncoder) -> Option<u32> {
+        if self.supports_timestamps_inside_passes {
+            return None;
+        }
+        let mark = self.write_timestamp(encoder, false)?;
+        let thread = thread::current().id();
+        self.marks.retain(|(t, _)| *t != thread);
+        self.marks.push((thread, mark));
+        Some(mark)
+    }
+
+    fn end_encoder_mark(&mut self, encoder: &mut CommandEncoder, mark: u32) {
+        self.marks.retain(|(_, m)| *m != mark);
+        let mine = |s: &SpanRecord| s.begin_timestamp_index == Some(mark);
+        // More than one pass behind the mark: their times cannot be told
+        // apart, they stay untimed.
+        let end = if self.closed_spans.iter().filter(|s| mine(s)).count() == 1 {
+            self.write_timestamp(encoder, false)
+        } else {
+            None
+        };
+        for span in self.closed_spans.iter_mut().filter(|s| mine(s)) {
+            span.end_timestamp_index = end;
+        }
     }
 
     fn write_timestamp(
@@ -326,11 +414,6 @@ impl FrameData {
         encoder: &mut impl WriteTimestamp,
         is_inside_pass: bool,
     ) -> Option<u32> {
-        // `encoder.write_timestamp` is unsupported on WebGPU.
-        if !self.supports_timestamps_inside_encoders {
-            return None;
-        }
-
         if is_inside_pass && !self.supports_timestamps_inside_passes {
             return None;
         }
@@ -341,7 +424,13 @@ impl FrameData {
 
         let set = self.timestamps_query_set.as_ref()?;
         let index = self.num_timestamps;
-        encoder.write_timestamp(set, index);
+        if self.supports_timestamps_inside_encoders {
+            encoder.write_timestamp(set, index);
+        } else if !encoder.write_boundary_timestamp(set, index) {
+            // OCW patch: WebGPU and Metal have timestamps only at the
+            // boundaries of passes: an encoder writes one with an empty pass.
+            return None;
+        }
         self.num_timestamps += 1;
         Some(index)
     }
@@ -393,6 +482,7 @@ impl FrameData {
             begin_instant: None,
             end_instant: None,
             pipeline_statistics_index: None,
+            timed_by_its_pass: false,
         });
 
         self.open_spans.last_mut().unwrap()
@@ -459,17 +549,44 @@ impl FrameData {
     fn begin_pass<P: Pass>(&mut self, pass: &mut P, name: Cow<'static, str>) {
         let begin_instant = Instant::now();
 
-        let begin_timestamp_index = self.write_timestamp(pass, true);
+        // OCW patch: a tracked pass is timed at its boundaries already; a raw
+        // pass without timestamps inside passes begins at its encoder's mark.
+        let thread = thread::current().id();
+        let tracked = self
+            .tracked
+            .iter()
+            .position(|(t, label)| *t == thread && *label == *name);
+        let begin_timestamp_index = if let Some(i) = tracked {
+            self.tracked.swap_remove(i);
+            None
+        } else if self.supports_timestamps_inside_passes {
+            self.write_timestamp(pass, true)
+        } else {
+            let mark = self.marks.iter().find(|(t, _)| *t == thread);
+            mark.map(|(_, m)| *m)
+        };
         let pipeline_statistics_index = self.write_pipeline_statistics(pass);
 
         let span = self.open_span(Some(P::KIND), name);
+        span.timed_by_its_pass = tracked.is_some();
         span.begin_instant = Some(begin_instant);
         span.begin_timestamp_index = begin_timestamp_index;
         span.pipeline_statistics_index = pipeline_statistics_index;
     }
 
     fn end_pass(&mut self, pass: &mut impl Pass) {
-        let end_timestamp_index = self.write_timestamp(pass, true);
+        // OCW patch: only a pass whose begin was written has an end.
+        let thread = thread::current().id();
+        let timed = self
+            .open_spans
+            .iter()
+            .rfind(|v| v.thread_id == thread)
+            .is_some_and(|v| v.begin_timestamp_index.is_some());
+        let end_timestamp_index = if timed {
+            self.write_timestamp(pass, true)
+        } else {
+            None
+        };
 
         let span = self.close_span();
         span.end_timestamp_index = end_timestamp_index;
@@ -601,6 +718,12 @@ impl FrameData {
             .collect::<Vec<u64>>();
 
         let mut diagnostics = Vec::new();
+        // OCW patch: the frame's times for the app ([`gpu_frames`]).
+        let mut gpu_frame = gpu_frames::GpuFrame {
+            app_frame: self.app_frame,
+            ..Default::default()
+        };
+        let mut whole: Option<(u64, u64)> = None;
 
         for span in &self.closed_spans {
             if let (Some(begin), Some(end)) = (span.begin_instant, span.end_instant) {
@@ -611,10 +734,29 @@ impl FrameData {
                 });
             }
 
-            if let (Some(begin), Some(end)) = (span.begin_timestamp_index, span.end_timestamp_index)
-            {
-                let begin = timestamps[begin as usize] as f64;
-                let end = timestamps[end as usize] as f64;
+            // OCW patch: a timestamp that was not written reads as 0 (or
+            // stands before its begin): no time, not a time of 0.
+            let stamps = match (span.begin_timestamp_index, span.end_timestamp_index) {
+                (Some(b), Some(e)) => {
+                    let (b, e) = (timestamps[b as usize], timestamps[e as usize]);
+                    (b != 0 && e >= b).then_some((b, e))
+                }
+                _ => None,
+            };
+            if !span.timed_by_its_pass {
+                let name = self.path_components[span.path_range.clone()].join("/");
+                match stamps {
+                    Some((b, e)) => {
+                        let ms = (e - b) as f64 * f64::from(timestamp_period_ns) / 1e6;
+                        gpu_frame.passes.push((name, ms as f32));
+                        let (first, last) = whole.unwrap_or((b, e));
+                        whole = Some((first.min(b), last.max(e)));
+                    }
+                    None => gpu_frame.untimed.push(name),
+                }
+            }
+            if let Some((begin, end)) = stamps {
+                let (begin, end) = (begin as f64, end as f64);
                 let value = (end - begin) * (timestamp_period_ns as f64) / 1e6;
 
                 #[cfg(feature = "tracing-tracy")]
@@ -693,6 +835,11 @@ impl FrameData {
             });
         }
 
+        if let Some((b, e)) = whole {
+            gpu_frame.total_ms = ((e - b) as f64 * f64::from(timestamp_period_ns) / 1e6) as f32;
+        }
+        gpu_frames::push(gpu_frame);
+
         callback(RenderDiagnostics(diagnostics));
 
         drop(data);
@@ -748,6 +895,13 @@ pub fn sync_diagnostics(mutex: Res<RenderDiagnosticsMutex>, mut store: ResMut<Di
 
 pub trait WriteTimestamp {
     fn write_timestamp(&mut self, query_set: &QuerySet, index: u32);
+
+    /// OCW patch: writes the timestamp at the boundary of an empty pass, for
+    /// platforms without timestamps in encoders; `false` where that cannot be
+    /// (inside a pass).
+    fn write_boundary_timestamp(&mut self, _query_set: &QuerySet, _index: u32) -> bool {
+        false
+    }
 }
 
 impl WriteTimestamp for CommandEncoder {
@@ -760,6 +914,18 @@ impl WriteTimestamp for CommandEncoder {
             return;
         }
         CommandEncoder::write_timestamp(self, query_set, index);
+    }
+
+    fn write_boundary_timestamp(&mut self, query_set: &QuerySet, index: u32) -> bool {
+        self.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("timestamp"),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(index),
+                end_of_pass_write_index: None,
+            }),
+        });
+        true
     }
 }
 

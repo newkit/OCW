@@ -1,0 +1,46 @@
+{
+  "id": "flora/ground/shrub-bilberry-low",
+  "species": "Bilberry",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "Bilberry",
+  "kind": "shrub",
+  "size_m": 0.4,
+  "seeds": {
+    "a": 51,
+    "b": 52,
+    "c": 53
+  },
+  "fit": {
+    "height": 0.95,
+    "radius": 0.75
+  },
+  "stems": {
+    "triangles": 18,
+    "fat": 1.2
+  },
+  "leaves": {
+    "kind": "kite",
+    "count": 75,
+    "length": 0.2,
+    "width": 0.36,
+    "rise": 0.6
+  },
+  "colour": [
+    0.0331,
+    0.0887,
+    0.0176,
+    1
+  ],
+  "cushion": {
+    "sides": 6,
+    "radius": 0.7,
+    "height": 0.7,
+    "rough": 0.4,
+    "shade": 0.95
+  }
+}

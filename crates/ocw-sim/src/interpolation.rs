@@ -205,8 +205,18 @@ impl SnapshotBuffer {
         playback_tick: f64,
         guess: impl Fn(RiderId) -> Guess,
     ) -> BTreeMap<RiderId, Sampled> {
+        self.sample_list(playback_tick, guess).into_iter().collect()
+    }
+
+    /// [`Self::sample`] as a list, ordered by rider (the view asks for it
+    /// every frame: one allocation instead of a tree's).
+    pub fn sample_list(
+        &self,
+        playback_tick: f64,
+        guess: impl Fn(RiderId) -> Guess,
+    ) -> Vec<(RiderId, Sampled)> {
         let Some((_, newest)) = self.snapshots.last_key_value() else {
-            return BTreeMap::new();
+            return Vec::new();
         };
         let after = self
             .snapshots
@@ -218,17 +228,27 @@ impl SnapshotBuffer {
                 .range(..=playback_tick.max(0.0).floor() as u64)
                 .any(|(_, s)| s.contains_key(id))
         };
-        let mut out: BTreeMap<RiderId, Sampled> = after
-            .keys()
-            .filter_map(|id| Some((*id, self.sample_one(*id, playback_tick, &guess)?)))
-            .collect();
+        let mut out = Vec::with_capacity(after.len().max(newest.len()) + self.keep.len());
+        out.extend(
+            after
+                .keys()
+                .filter_map(|id| Some((*id, self.sample_one(*id, playback_tick, &guess)?))),
+        );
+        let first = out.len();
         for id in newest.keys().chain(self.keep.iter()) {
-            if !out.contains_key(id)
+            let has = |out: &[(RiderId, Sampled)]| {
+                out[..first].binary_search_by_key(id, |r| r.0).is_ok()
+                    || out[first..].iter().any(|r| r.0 == *id)
+            };
+            if !has(&out)
                 && seen(id)
                 && let Some(s) = self.sample_one(*id, playback_tick, &guess)
             {
-                out.insert(*id, s);
+                out.push((*id, s));
             }
+        }
+        if out.len() > first {
+            out.sort_unstable_by_key(|r| r.0);
         }
         out
     }

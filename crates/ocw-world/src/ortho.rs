@@ -102,6 +102,9 @@ pub struct OrthoTile {
     pub chunks: BTreeMap<(u8, u8), Vec<u8>>,
 }
 
+/// A mean colour (linear) of the photo and its weight (0 – 1).
+pub type PhotoCell = ([f32; 3], f32);
+
 impl OrthoCorridor {
     /// Pixels per chunk side.
     pub fn chunk_px(&self, tile_size: f32) -> u32 {
@@ -120,6 +123,27 @@ impl OrthoCorridor {
         Some(decode_weights(&t.weights, u32::from(self.weight_cells) + 1))
     }
 
+    /// The photo's mean colour (linear) and weight (0 – 1) in each of
+    /// `cells` × `cells` squares of tile `key`, row-major along +z: what
+    /// the drawn ground sends back near the roads (the materials only add
+    /// detail, `ocw_render::ortho::apply`). The same on every platform (the
+    /// decoder's plain code, whole-number sums). `None` without the tile.
+    pub fn cell_colours(
+        &self,
+        key: TileKey,
+        tile_size: f32,
+        cells: usize,
+    ) -> Option<Result<Vec<PhotoCell>, String>> {
+        let mut sums = PhotoSums::new(cells);
+        loop {
+            match sums.step(self, key, tile_size)? {
+                Ok(true) => {}
+                Ok(false) => return Some(Ok(sums.cells())),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+
     /// Encoded bytes of all chunks.
     pub fn image_bytes(&self) -> usize {
         self.tiles
@@ -132,6 +156,106 @@ impl OrthoCorridor {
     /// Number of stored chunks.
     pub fn chunk_count(&self) -> usize {
         self.tiles.values().map(|t| t.chunks.len()).sum()
+    }
+}
+
+/// [`OrthoCorridor::cell_colours`] chunk by chunk.
+#[derive(Debug, Clone)]
+pub struct PhotoSums {
+    /// Squares per tile side.
+    cells: usize,
+    /// The colours' sums and the pixels, per square.
+    sums: Vec<[u64; 4]>,
+    weights: Vec<u8>,
+    table: Vec<u64>,
+    next: usize,
+}
+
+impl PhotoSums {
+    pub fn new(cells: usize) -> Self {
+        Self {
+            cells,
+            sums: vec![[0; 4]; cells * cells],
+            weights: Vec::new(),
+            table: (0..=255)
+                .map(|v| {
+                    (f64::from(crate::light::weather::linear([v; 3])[0]) * 65_535.0).round() as u64
+                })
+                .collect(),
+            next: 0,
+        }
+    }
+
+    /// Takes in the next chunk of tile `key`; whether there was one. `None`
+    /// without the tile.
+    pub fn step(
+        &mut self,
+        o: &OrthoCorridor,
+        key: TileKey,
+        tile_size: f32,
+    ) -> Option<Result<bool, String>> {
+        let tile = o.tiles.get(&key)?;
+        if self.next == 0 {
+            match o.weights(key)? {
+                Ok(w) => self.weights = w,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let Some((&(cx, cz), bytes)) = tile.chunks.iter().nth(self.next) else {
+            return Some(Ok(false));
+        };
+        self.next += 1;
+        let (px, n) = (
+            o.chunk_px(tile_size) as usize,
+            o.tile_px(tile_size) as usize,
+        );
+        let rgb = match decode_chunk(bytes, px) {
+            Ok(rgb) => rgb,
+            Err(e) => return Some(Err(format!("orthophoto chunk {cx} {cz}: {e}"))),
+        };
+        let cells = self.cells;
+        let (x0, z0) = (usize::from(cx) * px, usize::from(cz) * px);
+        for (row, line) in rgb.chunks_exact(px * 3).enumerate() {
+            let k = ((z0 + row) * cells / n).min(cells - 1) * cells;
+            for (col, p) in line.as_chunks::<3>().0.iter().enumerate() {
+                let s = &mut self.sums[k + ((x0 + col) * cells / n).min(cells - 1)];
+                for (sum, v) in s.iter_mut().zip(dry_ground(*p)) {
+                    *sum += self.table[usize::from(v)];
+                }
+                s[3] += 1;
+            }
+        }
+        Some(Ok(true))
+    }
+
+    /// The colours and weights of the squares.
+    pub fn cells(&self) -> Vec<PhotoCell> {
+        let cells = self.cells;
+        let corners = self.weights.len().isqrt();
+        let per = corners.saturating_sub(1) as f32 / cells as f32;
+        let weight = |i: usize, k: usize| {
+            let (fx, fz) = ((i as f32 + 0.5) * per, (k as f32 + 0.5) * per);
+            let (x, z) = (
+                (fx as usize).min(corners - 2),
+                (fz as usize).min(corners - 2),
+            );
+            let (tx, tz) = (fx - x as f32, fz - z as f32);
+            let w = |a: usize, b: usize| f32::from(self.weights[(z + b) * corners + x + a]);
+            ((w(0, 0) * (1.0 - tx) + w(1, 0) * tx) * (1.0 - tz)
+                + (w(0, 1) * (1.0 - tx) + w(1, 1) * tx) * tz)
+                / 255.0
+        };
+        self.sums
+            .iter()
+            .enumerate()
+            .map(|(at, s)| {
+                if s[3] == 0 {
+                    return ([0.0; 3], 0.0);
+                }
+                let mean = |j: usize| (s[j] / s[3]) as f32 / 65_535.0;
+                ([mean(0), mean(1), mean(2)], weight(at % cells, at / cells))
+            })
+            .collect()
     }
 }
 
@@ -338,6 +462,56 @@ pub fn quantise_weights(w: &[f32]) -> Vec<u8> {
     w.iter()
         .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
         .collect()
+}
+
+/// What the photo's blue pixels become: the hue of dry, bare ground (sRGB)
+/// and its brightness ([`dry_ground`]).
+const DRY_GROUND: [i32; 3] = [97, 97, 84];
+const DRY_GROUND_LUMA: i32 = 95;
+
+/// A pixel of the photo as the colour of dry ground. Ground is never blue,
+/// but the photo of it is where a wood or a slope shades it: only the blue
+/// sky lights it there, and where the shadow is wider than the builder's
+/// local mean (`ocw_worldgen::corridor::tone`) its cast stays, a band
+/// beside the road that looks like water. So from a blue 0.95 times the
+/// mean of red and green on, the pixel turns to [`DRY_GROUND`] at its own
+/// brightness, wholly from 1.1 times on. Every other colour stays, and the
+/// water is drawn over the ground, not taken from the photo. Whole numbers:
+/// the same on every platform.
+pub fn dry_ground(c: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = c.map(i32::from);
+    let rg = r + g;
+    if 40 * b <= 19 * rg {
+        return c;
+    }
+    let t = ((40 * b - 19 * rg) * 256 / (3 * rg).max(1)).min(256);
+    let y = (299 * r + 587 * g + 114 * b) / 1000;
+    let at = |v: i32, ground: i32| {
+        let to = ground * y / DRY_GROUND_LUMA;
+        (v + (to - v) * t / 256).clamp(0, 255) as u8
+    };
+    [
+        at(r, DRY_GROUND[0]),
+        at(g, DRY_GROUND[1]),
+        at(b, DRY_GROUND[2]),
+    ]
+}
+
+/// A chunk's pixels (RGB bytes), `px` × `px`.
+fn decode_chunk(bytes: &[u8], px: usize) -> Result<Vec<u8>, String> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    // Without the processor's vector code: it may round another way.
+    let options = DecoderOptions::default()
+        .set_use_unsafe(false)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let rgb = d.decode().map_err(|e| e.to_string())?;
+    if d.dimensions() != Some((px, px)) || rgb.len() != px * px * 3 {
+        return Err("wrong size".into());
+    }
+    Ok(rgb)
 }
 
 /// Encodes `corners × corners` weight bytes: each predicted from its
@@ -565,6 +739,104 @@ pub(crate) mod tests {
             encoding: OrthoEncoding::Jpeg,
             sources: vec![0, 1],
             tiles,
+        }
+    }
+
+    /// The light's geometry takes the photo's means (global illumination,
+    /// stage GI1): a chunk of sand and wood, weights 0 – 1 from west to
+    /// east.
+    #[test]
+    fn a_cells_colour_is_the_photos_mean() {
+        let key = TileKey { x: 0, z: 0 };
+        let mut tile = OrthoTile {
+            weights: encode_weights(&[0, 255, 0, 255], 2),
+            chunks: BTreeMap::new(),
+        };
+        let jpeg = include_bytes!("../tests/fixtures/ortho-chunk.jpg");
+        tile.chunks.insert((1, 0), jpeg.to_vec());
+        let mut c = OrthoCorridor {
+            pixel_m: 0.5,
+            half_width_m: 50.0,
+            chunks: 2,
+            weight_cells: 1,
+            encoding: OrthoEncoding::Jpeg,
+            sources: vec![0],
+            tiles: [(key, tile)].into(),
+        };
+        let cells = c.cell_colours(key, 16.0, 4).unwrap().unwrap();
+        // The north-east quarter only.
+        for (at, (rgb, w)) in cells.iter().enumerate() {
+            let want = match (at % 4, at / 4) {
+                (2, 0 | 1) => [0xC8, 0xB4, 0x78],
+                (3, 0 | 1) => [0x3C, 0x64, 0x28],
+                _ => {
+                    assert_eq!(*w, 0.0);
+                    continue;
+                }
+            };
+            assert!((w - (at % 4) as f32 / 4.0 - 0.125).abs() < 1e-6, "{w}");
+            for (got, want) in crate::light::weather::bytes(*rgb).iter().zip(want) {
+                assert!(got.abs_diff(want) <= 3, "{at}: {rgb:?}");
+            }
+        }
+        assert!(c.cell_colours(TileKey { x: 1, z: 0 }, 16.0, 4).is_none());
+        // Another size than the tile says is refused.
+        c.pixel_m = 0.25;
+        assert!(c.cell_colours(key, 16.0, 4).unwrap().is_err());
+    }
+
+    /// Dry ground is never the colour of water: the photo's blue shadows
+    /// beside a forest road (Baden-Baden - Mummelsee, km 7.2, looked like a
+    /// stream along the road) become ground of the same brightness, ground
+    /// colours stay to the bit.
+    #[test]
+    fn dry_ground_is_never_blue() {
+        let luma = |c: [u8; 3]| {
+            let [r, g, b] = c.map(f32::from);
+            0.299 * r + 0.587 * g + 0.114 * b
+        };
+        let ratio = |c: [u8; 3]| 2.0 * f32::from(c[2]) / (f32::from(c[0]) + f32::from(c[1]));
+        // Measured there, and the bluest of the region.
+        for c in [
+            [40, 52, 63],
+            [42, 56, 68],
+            [59, 67, 72],
+            [71, 123, 141],
+            [14, 152, 192],
+        ] {
+            let d = dry_ground(c);
+            assert!(ratio(d) < 0.95, "{c:?} → {d:?}");
+            assert!(d[0] >= d[2], "{c:?} → {d:?}");
+            assert!((luma(d) - luma(c)).abs() < 3.0, "{c:?} → {d:?}");
+        }
+        // Grass, straw, forest floor, sand, warm grey.
+        for c in [
+            [94, 99, 72],
+            [160, 150, 100],
+            [89, 100, 73],
+            [200, 180, 120],
+            [100, 101, 95],
+            [0, 0, 0],
+        ] {
+            assert_eq!(dry_ground(c), c);
+        }
+        // Every colour: never bluer than grey, and no step from one to the next.
+        for r in (0..=255u8).step_by(5) {
+            for g in (0..=255u8).step_by(5) {
+                let mut last = dry_ground([r, g, 0]);
+                for b in 1..=255u8 {
+                    let d = dry_ground([r, g, b]);
+                    if u16::from(r) + u16::from(g) >= 60 {
+                        assert!(ratio(d) <= 1.0, "{:?} → {d:?}", [r, g, b]);
+                    }
+                    if u16::from(r) + u16::from(g) >= 120 {
+                        for (a, z) in last.iter().zip(d) {
+                            assert!(a.abs_diff(z) <= 12, "{last:?} → {d:?}");
+                        }
+                    }
+                    last = d;
+                }
+            }
         }
     }
 

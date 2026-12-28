@@ -41,6 +41,7 @@ make web-preview
 make web-preview-xr
 make workshop-web-preview
 make web-preview-site PREVIEW_WORLDS="$worlds"
+[ -f target/web-preview-site/materials/index.json ] || { echo "the site has no texture set (materials/)" >&2; exit 1; }
 zip=$out/OpenCyclingWorld-$version-$sha-site.zip
 rm -f "$zip"
 (cd target/web-preview-site && zip -qr -9 "$zip" .)

@@ -113,6 +113,7 @@ pub(super) fn primitive(m: Mesh) -> Primitive {
         normals: m.s.normals.iter().map(|n| n.to_array()).collect(),
         colors: m.s.colours(),
         uvs: m.s.uv_list(),
+        uvs_b: Vec::new(),
         indices: m.s.indices,
         targets: Vec::new(),
     }

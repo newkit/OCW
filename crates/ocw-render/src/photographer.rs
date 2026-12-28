@@ -20,10 +20,12 @@
 //! the photographer is never in the photo.
 
 use bevy::camera::RenderTarget;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::NotShadowCaster;
 use bevy::pbr::{AtmosphereSettings, DistanceFog};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::ColorGrading;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use ocw_assets::model::Model;
 use ocw_assets::pose::{self, Holding};
@@ -994,14 +996,22 @@ fn take_photos(world: &mut World) {
                     },
                 ))
                 .id();
-            // The world camera's look: fog, exposure, atmosphere, MSAA.
+            // The world camera's look: fog, exposure, atmosphere, MSAA, colours.
             if let Some(f) = follow {
                 let fog = world.get::<DistanceFog>(f).cloned();
                 let exposure = world.get::<bevy::camera::Exposure>(f).cloned();
                 let atmosphere = world.get::<AtmosphereSettings>(f).cloned();
                 let msaa = world.get::<Msaa>(f).cloned();
                 let filter = world.get::<bevy::light::ShadowFilteringMethod>(f).copied();
+                let tonemapping = world.get::<Tonemapping>(f).copied();
+                let grading = world.get::<ColorGrading>(f).cloned();
                 let mut e = world.entity_mut(cam);
+                if let Some(c) = tonemapping {
+                    e.insert(c);
+                }
+                if let Some(c) = grading {
+                    e.insert(c);
+                }
                 if let Some(c) = fog {
                     e.insert(c);
                 }
@@ -1202,6 +1212,29 @@ mod tests {
             }
             assert!(photo_cams(&mut app).is_empty(), "{fix}: cleaned up");
         }
+    }
+
+    /// The photo has the ride's colours: the camera takes the follow
+    /// camera's tonemapper and grading (spec 11.4.5 *Looks in the app*).
+    #[test]
+    fn a_photo_has_the_rides_colour_look() {
+        let mut app = photo_app("", false);
+        let graded = ColorGrading {
+            global: bevy::render::view::ColorGradingGlobal {
+                exposure: 0.3,
+                ..default()
+            },
+            ..default()
+        };
+        app.world_mut()
+            .spawn((FollowCamera, Tonemapping::BlenderFilmic, graded.clone()));
+        app.update();
+        let (t, g) = app
+            .world_mut()
+            .query_filtered::<(&Tonemapping, &ColorGrading), With<PhotoCamera>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!((*t, g), (Tonemapping::BlenderFilmic, &graded));
     }
 
     /// `photofix=screen`: no second camera, the window's picture.

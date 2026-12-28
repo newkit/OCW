@@ -76,8 +76,8 @@ cycle_colour = "#e8c21c"
 
 [[style]]
 id = "es"
-name = "Spain (Canary Islands)"
-time_zones = ["Atlantic/Canary", "Europe/Madrid"]
+name = "Spain (Canary Islands) and Andorra"
+time_zones = ["Atlantic/Canary", "Europe/Madrid", "Europe/Andorra"]
 # Conventional roads: 10 cm centre lines, dashes 3.5 m / gaps 9 m (2 m / 5.5 m
 # in towns), solid edge lines 15 cm close to the edge.
 centre = { width = 0.1, dash = 3.5, gap = 9.0 }

@@ -5,8 +5,8 @@
 #
 #   scripts/install-materials.sh DEST
 #
-# DEST gets the KTX2 textures, manifest.toml and CREDITS.md (not the
-# fetch stamps). The app finds the library beside its binary (materials/),
+# DEST gets the KTX2 textures, manifest.toml, plants.toml and CREDITS.md (not
+# the fetch stamps). The app finds the library beside its binary (materials/),
 # in ../share/ocw/materials (AppImage, Linux installs) or
 # ../Resources/materials (macOS bundle).
 #
@@ -21,7 +21,8 @@ if [ ! -f assets/materials/manifest.toml ]; then
   exit 0
 fi
 mkdir -p "$dest"
-for f in assets/materials/*.ktx2 assets/materials/manifest.toml assets/materials/CREDITS.md; do
+for f in assets/materials/*.ktx2 assets/materials/manifest.toml assets/materials/plants.toml assets/materials/CREDITS.md; do
+  [ -e "$f" ] || continue # no plants.toml in an older library kept without network
   # Atomic per file (a running kiosk may read the folder).
   install -m 644 "$f" "$dest/.$(basename "$f").new"
   mv -f "$dest/.$(basename "$f").new" "$dest/$(basename "$f")"

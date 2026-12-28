@@ -35,8 +35,9 @@ use ocw_world::road_dress::{CycleLane, LineSpec, MarkingStyle};
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
 use crate::materials::MaterialLibrary;
+use crate::world_globals::WithGlobals;
 
-pub type RoadMaterial = ExtendedMaterial<StandardMaterial, RoadExtension>;
+pub type RoadMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<RoadExtension>>;
 
 /// Uniform of `road.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect, ShaderType)]
@@ -46,6 +47,10 @@ pub struct RoadLook {
     /// Repeat size (m) of the road layers (x of the first vector … w of
     /// the second).
     pub sizes: [Vec4; 2],
+    /// What each layer's picture is multiplied by (rgb; 1 but where the
+    /// library gives the surface another colour than its picture's:
+    /// [`ocw_assets::materials::Material::picture_tint`]).
+    pub tints: [Vec4; 8],
     /// Centre line outside towns: width, dash, gap; w: double-line gap.
     pub centre: Vec4,
     /// Centre line in towns: width, dash, gap; w: edge line inset.
@@ -89,13 +94,6 @@ pub struct RoadLook {
     /// crack pattern, y damage drawn up to (m), z the `road.damage` override
     /// ([`RoadDamageOverride::code`]).
     pub detail: Vec4,
-    /// The weather (spec §14 Phase 9, S4; [`crate::weather::surface_uniform`]):
-    /// x wetness, y puddles, z snow cover, w wind sway.
-    pub weather: Vec4,
-    /// The season (spec §14 Phase 9, S8; [`crate::season::surface_uniform`]):
-    /// x, y the climatological snow ramp over the altitude
-    /// (`clamp(x + y · alt)`), z on.
-    pub season: Vec4,
     /// How much each layer shines, then lying snow, paint and bitumen
     /// ([`crate::sheen::road`]): x, y dry reflectance and least roughness,
     /// z, w the wet ones.
@@ -275,6 +273,7 @@ impl RoadLook {
         Self {
             mode: Vec4::new(0.0, 60.0, 250.0, 0.9),
             sizes: [Vec4::splat(2.0); 2],
+            tints: [Vec4::ONE; 8],
             centre: spec(style.centre, style.double_gap_m),
             centre_town: spec(style.centre_town, style.edge_inset_m),
             lane: spec(style.lane, style.edge_width_m),
@@ -305,8 +304,6 @@ impl RoadLook {
             cracks: damage_tables(1.0).cracks,
             holes: damage_tables(1.0).holes,
             detail: damage_detail(&crate::quality::QualityPreset::default()),
-            weather: Vec4::ZERO,
-            season: Vec4::ZERO,
             sheen: crate::sheen::road(),
             wet_colour: crate::sheen::road_wet_colour(),
         }
@@ -328,9 +325,8 @@ pub struct RoadExtension {
     pub albedo: Option<Handle<Image>>,
     #[texture(103, dimension = "2d_array")]
     pub normal: Option<Handle<Image>>,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -340,27 +336,30 @@ impl RoadExtension {
     /// The road material of a marking style, textured with the library's
     /// road layers if there is one.
     pub fn new(lib: Option<&MaterialLibrary>, style: &MarkingStyle) -> Self {
-        let mut look = RoadLook::of_style(style);
-        let Some(lib) = lib else {
-            return Self {
-                look,
-                albedo: None,
-                normal: None,
-                terrain_shadow: Default::default(),
-                terrain_shadow_map: None,
-            };
-        };
-        look.mode.x = 1.0;
-        for (i, s) in lib.road_sizes.iter().enumerate() {
-            look.sizes[i / 4][i % 4] = *s;
-        }
-        Self {
-            look,
-            albedo: Some(lib.road_albedo.clone()),
-            normal: Some(lib.road_normal.clone()),
-            terrain_shadow: Default::default(),
+        let mut ext = Self {
+            look: RoadLook::of_style(style),
+            albedo: None,
+            normal: None,
             terrain_shadow_map: None,
+        };
+        if let Some(lib) = lib {
+            ext.set_library(lib);
         }
+        ext
+    }
+
+    /// Takes the library's sizes and its textures as they are now (they
+    /// can come later and go again, `materials::sync_maps`).
+    pub fn set_library(&mut self, lib: &MaterialLibrary) {
+        for (i, s) in lib.road_sizes.iter().enumerate() {
+            self.look.sizes[i / 4][i % 4] = *s;
+        }
+        for (slot, [r, g, b]) in self.look.tints.iter_mut().zip(lib.road_tints) {
+            *slot = Vec4::new(r, g, b, 1.0);
+        }
+        self.look.mode.x = if lib.road.is_some() { 1.0 } else { 0.0 };
+        self.albedo = lib.road.as_ref().map(|m| m.albedo.clone());
+        self.normal = lib.road.as_ref().map(|m| m.normal.clone());
     }
 
     pub fn of_library(lib: &MaterialLibrary) -> Self {
@@ -399,7 +398,7 @@ impl RoadMaterials {
         lib: Option<&MaterialLibrary>,
         style: &MarkingStyle,
     ) -> Self {
-        let ext = RoadExtension::new(lib, style);
+        let ext: WithGlobals<_> = RoadExtension::new(lib, style).into();
         // The shader takes the layers' sheen from the look.
         let base = crate::sheen::of("asphalt").material();
         Self {
@@ -550,7 +549,7 @@ mod tests {
             .resource_mut::<Assets<RoadMaterial>>()
             .add(RoadMaterial {
                 base: StandardMaterial::default(),
-                extension: RoadExtension::new(None, &MarkingStyle::default()),
+                extension: RoadExtension::new(None, &MarkingStyle::default()).into(),
             });
         app.update();
         let low = QualityPreset::of(QualityLevel::Low);
@@ -585,7 +584,7 @@ mod tests {
             .resource_mut::<Assets<RoadMaterial>>()
             .add(RoadMaterial {
                 base: StandardMaterial::default(),
-                extension: RoadExtension::new(None, &MarkingStyle::default()),
+                extension: RoadExtension::new(None, &MarkingStyle::default()).into(),
             });
         app.update();
         let mats = app.world().resource::<Assets<RoadMaterial>>();

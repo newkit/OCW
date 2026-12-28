@@ -201,6 +201,15 @@ struct Step {
     /// rides (`None`: off the route, or no route).
     route: RouteState,
     plan_index: Option<usize>,
+    /// What the step slows riders down to where it starts, and how long
+    /// that holds from there ([`RidePath::step_slow`]); worked out with the
+    /// path's index ([`RidePath::index_steps`]).
+    slow: Option<(f64, f64)>,
+    /// The riding line of the step's road
+    /// ([`crate::riding_line::RoadLayout::line`]), and eased over a window
+    /// that lies on roads with this line; from the index too.
+    line_m: f64,
+    eased_m: f64,
 }
 
 /// Where a path is on its route (spec §2.7).
@@ -244,6 +253,23 @@ impl Step {
         }
     }
 
+    /// The path distance of the point `offset` metres along the step's
+    /// edge (from its `from` vertex); `None` where the step does not pass
+    /// there, and for a loop or an off-road part.
+    fn distance_at(&self, offset: f64) -> Option<f64> {
+        let Segment::Edge { from_m, to_m, .. } = self.seg else {
+            return None;
+        };
+        let along = (offset - from_m).abs();
+        let within = (offset - from_m) * (to_m - from_m) >= 0.0 && along <= (to_m - from_m).abs();
+        within.then_some(self.start_m + self.fillet_len + (along - self.trim_start))
+    }
+
+    /// Whether the step starts or ends within [`NEAR_M`] of `near_m`.
+    fn is_near(&self, near_m: f64) -> bool {
+        (self.start_m - near_m).abs() < NEAR_M || (self.end_m() - near_m).abs() < NEAR_M
+    }
+
     /// Recomputes the ridden points for the next step's trim.
     fn rebuild(&mut self, next_trim: f64) {
         let mut pts = self.fillet.clone();
@@ -271,6 +297,25 @@ impl Step {
     }
 }
 
+/// How near a step must start or end for [`RidePath::distance_of`] (m).
+const NEAR_M: f64 = 500.0;
+
+/// An edge step near a rider ([`RidePath::edge_steps_near`]).
+#[derive(Debug, Clone, Copy)]
+pub struct EdgeStep<'a> {
+    pub edge: usize,
+    pub forward: bool,
+    step: &'a Step,
+}
+
+impl EdgeStep<'_> {
+    /// The path distance of the point `offset` metres along the edge (from
+    /// its `from` vertex); `None` where the step does not pass there.
+    pub fn distance_at(&self, offset: f64) -> Option<f64> {
+        self.step.distance_at(offset)
+    }
+}
+
 /// A rider's free-ride path through the road graph.
 #[derive(Debug, Clone)]
 pub struct RidePath {
@@ -287,6 +332,15 @@ pub struct RidePath {
     ring_rules: RingRules,
     /// Geometry of the steps kept (distance 0 = `steps[0].start_m`).
     route: Route,
+    /// The edge steps as (edge, index in `steps`), sorted: where the path
+    /// rides an edge ([`Self::distance_of`]). Rebuilt with the geometry.
+    by_edge: Vec<(usize, usize)>,
+    /// Where each step starts, side by side ([`Self::step_index_at`] is
+    /// asked many times a tick).
+    starts: Vec<f64>,
+    /// The junction the path ends at, extended as far as it goes without a
+    /// decision ([`Self::known_junction`]).
+    junction: Option<Arc<Junction>>,
 }
 
 /// How far a rounded corner's line may cut across the inside of the
@@ -399,6 +453,9 @@ impl RidePath {
             net,
             first_index,
             steps: vec![step],
+            by_edge: Vec::new(),
+            starts: Vec::new(),
+            junction: None,
             ring_rules: RingRules::default(),
         };
         for &s in &segments[1..] {
@@ -431,6 +488,7 @@ impl RidePath {
     /// *Off the roundabout*), in force all the way.
     pub fn with_ring_rule(mut self, rule: RingRule) -> Self {
         self.ring_rules = RingRules::new(rule);
+        self.junction = None;
         self
     }
 
@@ -438,6 +496,8 @@ impl RidePath {
     /// those they enter by path step `from` or a later one.
     pub fn set_ring_rule(&mut self, rule: RingRule, from: u64) {
         self.ring_rules.set(rule, from);
+        // The junction the path ends at has its default by the rule before.
+        self.junction = None;
     }
 
     /// The setting for roundabouts in force ahead.
@@ -465,6 +525,7 @@ impl RidePath {
             self.tracks = Some(p.tracks.clone());
         }
         self.plan = plan;
+        self.junction = None;
         let mut state = before;
         for i in 0..self.steps.len() {
             let (st, idx) = self.route_after(state, &self.steps[i].seg);
@@ -660,6 +721,8 @@ impl RidePath {
         debug_assert!(net.graph().edges.len() >= self.net.graph().edges.len());
         Self {
             net,
+            // The grown network may have more ways on where the path ends.
+            junction: None,
             ..self.clone()
         }
     }
@@ -686,6 +749,7 @@ impl RidePath {
         };
         let mut out = Self {
             net: net.clone(),
+            junction: None,
             ..self.clone()
         };
         for s in &mut out.steps {
@@ -925,6 +989,9 @@ impl RidePath {
     /// distance; the next decision (spec §2.2.1: only the next junction is
     /// active).
     pub fn next_junction(&self) -> Option<(Junction, f64)> {
+        if let Some(j) = self.known_junction() {
+            return Some((j.clone(), self.end_m()));
+        }
         let v = self.end_vertex()?;
         let (edge, forward) = self.arrival()?;
         let heading = self
@@ -1198,10 +1265,7 @@ impl RidePath {
                 let own_strip = off <= half + 0.02
                     && s >= m0
                     && s <= geo.length() - m1
-                    && !js
-                        .place_runs(g, edge)
-                        .iter()
-                        .any(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6);
+                    && js.place_run_at(edge, s).is_none();
                 own_strip
                     .then(|| {
                         js.drawn_height(g, edge, s, p)
@@ -1256,15 +1320,20 @@ impl RidePath {
         let base = self.steps[0].start_m;
         let at = |d: f64, q: [f64; 3]| self.junction_height_at(base + d, [q[0], q[2]]);
         let mut out: Vec<[f64; 3]> = Vec::with_capacity(pts.len());
+        // The same endpoint belongs to both adjacent segments and to
+        // the route itself. Look up its surface only once, including a
+        // miss. No midpoint is needed on an already short segment.
+        let mut previous_on_junction = false;
         for i in 0..pts.len() {
             let q = pts[i];
-            if i > 0 {
+            let height = at(cum[i], q);
+            if i > 0 && cum[i] - cum[i - 1] > JUNCTION_STEP_M {
                 let (a, len) = (pts[i - 1], cum[i] - cum[i - 1]);
-                let mid = std::array::from_fn(|k| 0.5 * (a[k] + q[k]));
-                let near = at(cum[i - 1], a).is_some()
-                    || at(cum[i], q).is_some()
-                    || at(cum[i - 1] + 0.5 * len, mid).is_some();
-                if near && len > JUNCTION_STEP_M {
+                let midpoint_on_junction = || {
+                    let mid = std::array::from_fn(|k| 0.5 * (a[k] + q[k]));
+                    at(cum[i - 1] + 0.5 * len, mid).is_some()
+                };
+                if previous_on_junction || height.is_some() || midpoint_on_junction() {
                     let n = (len / JUNCTION_STEP_M).ceil() as usize;
                     for k in 1..n {
                         let f = k as f64 / n as f64;
@@ -1276,8 +1345,9 @@ impl RidePath {
                     }
                 }
             }
+            previous_on_junction = height.is_some();
             let mut r = q;
-            if let Some(h) = at(cum[i], q) {
+            if let Some(h) = height {
                 r[1] = h;
             }
             out.push(r);
@@ -1285,7 +1355,92 @@ impl RidePath {
         out
     }
 
+    /// Appends `segments` one after the other; the index holds for the
+    /// steps appended also when one of them is refused.
+    fn push_all(&mut self, segments: &[Segment]) -> Result<(), String> {
+        for &s in segments {
+            if let Err(e) = self.push(s) {
+                self.index_steps();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Works out what the ride asks of the steps on every tick (realism
+    /// plan O11): which edge is ridden where, each step's slow-down and
+    /// riding line. After every change of the steps, before anything asks
+    /// where a distance lies.
+    fn index_steps(&mut self) {
+        self.junction = None;
+        self.starts.clear();
+        self.starts.extend(self.steps.iter().map(|s| s.start_m));
+        self.by_edge.clear();
+        for i in 0..self.steps.len() {
+            let s = &self.steps[i];
+            if let Segment::Edge { edge, .. } = s.seg {
+                self.by_edge.push((edge, i));
+            }
+            let (slow, line_m) = (self.step_slow(s), self.step_layout(s).line());
+            let eased_m = crate::riding_line::eased(&[line_m; crate::riding_line::WINDOW]);
+            let s = &mut self.steps[i];
+            (s.slow, s.line_m, s.eased_m) = (slow, line_m, eased_m);
+        }
+        self.by_edge.sort_unstable();
+    }
+
+    /// The speed a step asks for where it starts – a U-turn loop, a sharp
+    /// turn or a tight junction corner into it – and the length it holds
+    /// for; `None`: nothing to slow down for.
+    fn step_slow(&self, s: &Step) -> Option<(f64, f64)> {
+        match s.seg {
+            Segment::Turnaround(_) => Some((
+                uturn_speed(uturn_radius(self.net.edge(s.edge).width_m)),
+                s.len_m,
+            )),
+            Segment::Edge { .. } | Segment::Track(_) if s.entry_angle_deg.abs() > SHARP_DEG => {
+                Some((SHARP_TURN_SPEED_MPS, s.fillet_len))
+            }
+            Segment::Edge { .. } | Segment::Track(_)
+                if s.entry_angle_deg.abs() > CORNER_DEG && s.trim_start > 0.0 =>
+            {
+                // Radius of the rounded corner, at most CORNER_LATERAL_MPS2.
+                let half = (s.entry_angle_deg.abs().to_radians() / 2.0).tan();
+                let r = (s.trim_start / half.max(1e-3)).max(1.0);
+                let v = (CORNER_LATERAL_MPS2 * r).sqrt().max(SHARP_TURN_SPEED_MPS);
+                Some((v, s.fillet_len))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the road of a step is narrower somewhere for a wall beside it
+    /// ([`crate::junction::ledge`]): its line then changes along the step.
+    fn beside_a_wall(&self, s: &Step) -> bool {
+        matches!(s.seg, Segment::Edge { edge, .. } if self.net.beside_a_wall(edge))
+    }
+
+    /// The road of a step as the riding line needs it (whole: what a wall
+    /// takes of it is [`Track::line_layout`]'s).
+    fn step_layout(&self, s: &Step) -> crate::riding_line::RoadLayout {
+        if matches!(s.seg, Segment::Track(_)) {
+            return crate::riding_line::RoadLayout::two_way(TRACK_WIDTH_M);
+        }
+        let e = self.net.edge(s.edge);
+        let mut l = crate::riding_line::RoadLayout::of_edge(e, self.net.keep_left);
+        // A one-way edge ridden against its direction (a U-turn's way
+        // back; `oneway:bicycle=no` edges are two-way in the graph) is
+        // ridden as a two-way road.
+        if let crate::riding_line::WayKind::Road { one_way: true } = l.kind
+            && !e.oneway.allows(s.forward())
+        {
+            l.kind = crate::riding_line::WayKind::Road { one_way: false };
+        }
+        l
+    }
+
     fn rebuild_route(&mut self) {
+        self.index_steps();
         let mut pts: Vec<[f64; 3]> = Vec::new();
         for s in &self.steps {
             let skip = usize::from(!pts.is_empty());
@@ -1336,13 +1491,49 @@ impl RidePath {
         lead_m: f64,
         choose: &mut dyn FnMut(&Junction) -> usize,
     ) -> (Option<u64>, Vec<VertexId>) {
+        let (changed, locked) = self.extend_steps(rider_m, speed, lead_m, choose);
+        if changed.is_some() {
+            self.rebuild_extended();
+        }
+        (changed, locked)
+    }
+
+    /// [`Self::extend_locking`] without the geometry of the new steps
+    /// ([`Self::rebuild_route`], over the whole path: the costly part).
+    fn extend_steps(
+        &mut self,
+        rider_m: f64,
+        speed: f64,
+        lead_m: f64,
+        choose: &mut dyn FnMut(&Junction) -> usize,
+    ) -> (Option<u64>, Vec<VertexId>) {
+        // Most ticks: the path ends at a junction whose lock point is
+        // still ahead. (`choose` is asked once for each junction.)
+        let mut asked = None;
+        if let Some(j) = self.known_junction() {
+            let at = self.end_m();
+            if rider_m + lead_m < at - lock_distance(speed) {
+                return (None, Vec::new());
+            }
+            let i = choose(j);
+            let angle = j.exits[i.min(j.exits.len() - 1)].angle_deg;
+            if rider_m + lead_m < at - exit_lock_distance(speed, angle) {
+                return (None, Vec::new());
+            }
+            asked = Some(i);
+        }
+        self.junction = None;
         let mut locked = Vec::new();
         let mut changed: Option<u64> = None;
+        // The junction it ends at, once only its decision goes on.
+        let mut reached = None;
+        let mut undecided;
         fn mark(i: u64, c: &mut Option<u64>) {
             *c = Some(c.map_or(i, |c| c.min(i)));
         }
         loop {
             // Plain continuations and road ends.
+            undecided = false;
             while self.end_m() - rider_m < HORIZON_M {
                 // On a route: its next step, unless that is a junction
                 // decision (taken at the lock point below) – or it leaves
@@ -1367,7 +1558,10 @@ impl RidePath {
                             mark(first, &mut changed);
                             continue;
                         }
-                        Planned::Junction => break,
+                        Planned::Junction => {
+                            undecided = true;
+                            break;
+                        }
                         // Not reachable from here: free ride (off the route).
                         Planned::Mismatch => {}
                     }
@@ -1409,7 +1603,10 @@ impl RidePath {
                         self.push(Segment::whole(&self.net, e.edge, e.forward))
                             .expect("valid edge");
                     }
-                    _ => break,
+                    _ => {
+                        undecided = true;
+                        break;
+                    }
                 }
             }
             // The lock point of the next junction: that of the exit
@@ -1419,10 +1616,13 @@ impl RidePath {
             };
             // Not asked before the earliest lock point (that of a turn).
             if rider_m + lead_m < at - lock_distance(speed) {
+                reached = undecided.then_some(j);
                 break;
             }
-            let i = choose(&j).min(j.exits.len() - 1);
+            let i = asked.take().unwrap_or_else(|| choose(&j));
+            let i = i.min(j.exits.len() - 1);
             if rider_m + lead_m < at - exit_lock_distance(speed, j.exits[i].angle_deg) {
+                reached = undecided.then_some(j);
                 break;
             }
             locked.push(j.vertex);
@@ -1439,10 +1639,29 @@ impl RidePath {
             };
             self.push(seg).expect("valid edge");
         }
-        if changed.is_some() {
-            self.rebuild_route();
-        }
+        // Offline the ways on depend on the tiles on the device.
+        self.junction = reached
+            .filter(|_| self.net.cached_area().is_none())
+            .map(Arc::new);
         (changed, locked)
+    }
+
+    /// [`Self::rebuild_route`] after [`Self::extend_steps`]: the junction it
+    /// found at the end stays known.
+    fn rebuild_extended(&mut self) {
+        let junction = self.junction.take();
+        self.rebuild_route();
+        self.junction = junction;
+    }
+
+    /// The junction the path ends at, when it is known from the last
+    /// extension that nothing but its decision goes on from here: then
+    /// [`Self::extend_locking`] only has to look at its lock point. Not
+    /// kept while the world is offline, where the ways on depend on the
+    /// tiles on the device.
+    fn known_junction(&self) -> Option<&Junction> {
+        let j = self.junction.as_deref()?;
+        self.net.cached_area().is_none().then_some(j)
     }
 
     /// The most likely path ahead of a rider at `rider_m`, reaching at
@@ -1462,16 +1681,25 @@ impl RidePath {
         }
         let mut path = self.clone();
         let mut first = first;
+        // The geometry once at the end, not after every junction (28 ms a
+        // preview in Vaduz, spec 11.4.2 *Upload pacing*).
+        let mut any = false;
         for _ in 0..PREVIEW_MAX_STEPS {
             if path.end_m() >= want {
                 break;
             }
             // A rider standing at the junction: it is decided now.
             let at = path.next_junction().map_or(path.end_m(), |(_, at)| at);
-            let changed = path.extend(at.max(rider_m), &mut |j| first.take().unwrap_or(j.default));
+            let (changed, _) = path.extend_steps(at.max(rider_m), 0.0, 0.0, &mut |j| {
+                first.take().unwrap_or(j.default)
+            });
             if changed.is_none() {
                 break;
             }
+            any = true;
+        }
+        if any {
+            path.rebuild_extended();
         }
         Some(path)
     }
@@ -1583,16 +1811,41 @@ impl RidePath {
         .expect("valid edge");
     }
 
-    /// Whether [`Self::extend`] would change anything for a rider at
-    /// `rider_m` (so a shared path is only copied when it must change).
-    pub fn needs_extend(&self, rider_m: f64, speed: f64) -> bool {
-        self.needs_extend_lead(rider_m, speed, 0.0)
-    }
-
-    /// [`Self::needs_extend`] for [`Self::extend_locking`] with `lead_m`.
-    pub fn needs_extend_lead(&self, rider_m: f64, speed: f64, lead_m: f64) -> bool {
-        if let Some((_, at)) = self.next_junction() {
-            return rider_m + lead_m >= at - lock_distance(speed);
+    /// Whether [`Self::extend_locking`] would change anything for a rider
+    /// at `rider_m` with the same `lead_m` and `choose` – so a shared path
+    /// is only copied when it changes. From [`lock_distance`] to the lock
+    /// point of the exit chosen now nothing does: copied there in every
+    /// step, the path was a new one in every frame before each junction,
+    /// and all that is made from it was made again (spec 11.4.2 *Upload
+    /// pacing*).
+    pub fn needs_extend(
+        &self,
+        rider_m: f64,
+        speed: f64,
+        lead_m: f64,
+        choose: &mut dyn FnMut(&Junction) -> usize,
+    ) -> bool {
+        if let Some(j) = self.known_junction() {
+            let at = self.end_m();
+            if rider_m + lead_m < at - lock_distance(speed) {
+                return false;
+            }
+            let i = choose(j).min(j.exits.len() - 1);
+            return rider_m + lead_m >= at - exit_lock_distance(speed, j.exits[i].angle_deg);
+        }
+        if let Some((j, at)) = self.next_junction() {
+            if rider_m + lead_m < at - lock_distance(speed) {
+                return false;
+            }
+            // The route goes on here without a decision (or turns round).
+            if let Some(seg) = self.planned()
+                && (matches!(seg, Segment::Edge { edge, .. } if !self.net.edge_cached(edge))
+                    || matches!(self.planned_action(seg), Planned::Push | Planned::Turn))
+            {
+                return true;
+            }
+            let i = choose(&j).min(j.exits.len() - 1);
+            return rider_m + lead_m >= at - exit_lock_distance(speed, j.exits[i].angle_deg);
         }
         (self.end_vertex().is_some() || self.planned().is_some() || self.ends_in_field())
             && self.end_m() - rider_m < HORIZON_M
@@ -1767,10 +2020,8 @@ impl RidePath {
             u = prev;
         }
         detour.reverse();
-        for s in detour {
-            self.push(s)?;
-        }
-        self.push(target)?;
+        detour.push(target);
+        self.push_all(&detour)?;
         self.rebuild_route();
         Ok(first_changed)
     }
@@ -1872,9 +2123,7 @@ impl RidePath {
         self.steps.truncate(keep + same);
         let n = self.steps.len();
         self.steps[n - 1].rebuild(0.0);
-        for &s in &segments[same..] {
-            self.push(s)?;
-        }
+        self.push_all(&segments[same..])?;
         self.rebuild_route();
         Ok(())
     }
@@ -1893,8 +2142,9 @@ impl RidePath {
     }
 
     fn step_index_at(&self, d: f64) -> usize {
-        self.steps
-            .partition_point(|s| s.start_m <= d)
+        debug_assert_eq!(self.starts.len(), self.steps.len());
+        self.starts
+            .partition_point(|start| *start <= d)
             .saturating_sub(1)
     }
 
@@ -1918,25 +2168,30 @@ impl RidePath {
     /// ridden in the same direction, near path distance `near_m` (within
     /// 500 m); `None` if this path does not pass there.
     pub fn distance_of(&self, edge: usize, forward: bool, offset: f64, near_m: f64) -> Option<f64> {
+        let from = self.by_edge.partition_point(|&(e, _)| e < edge);
+        self.by_edge[from..]
+            .iter()
+            .take_while(|&&(e, _)| e == edge)
+            .map(|&(_, i)| &self.steps[i])
+            .filter(|s| s.is_near(near_m) && s.forward() == forward)
+            .find_map(|s| s.distance_at(offset))
+    }
+
+    /// The edge steps [`Self::distance_of`] looks at near path distance
+    /// `near_m`, in the path's order: for mapping many points at once (a
+    /// point's distance is the first step's of its edge and direction that
+    /// passes there).
+    pub fn edge_steps_near(&self, near_m: f64) -> impl Iterator<Item = EdgeStep<'_>> {
         self.steps
             .iter()
-            .filter(|s| (s.start_m - near_m).abs() < 500.0 || (s.end_m() - near_m).abs() < 500.0)
-            .find_map(|s| {
-                let Segment::Edge {
-                    edge: e,
-                    from_m,
-                    to_m,
-                } = s.seg
-                else {
-                    return None;
-                };
-                if e != edge || s.forward() != forward {
-                    return None;
-                }
-                let along = (offset - from_m).abs();
-                let within =
-                    (offset - from_m) * (to_m - from_m) >= 0.0 && along <= (to_m - from_m).abs();
-                within.then_some(s.start_m + s.fillet_len + (along - s.trim_start))
+            .filter(move |s| s.is_near(near_m))
+            .filter_map(|s| match s.seg {
+                Segment::Edge { edge, .. } => Some(EdgeStep {
+                    edge,
+                    forward: s.forward(),
+                    step: s,
+                }),
+                _ => None,
             })
     }
 
@@ -1945,10 +2200,10 @@ impl RidePath {
     /// path's frame: each gate's distance and its gap right of the
     /// direction of travel.
     pub fn gates_between(&self, lo: f64, hi: f64) -> Vec<crate::closure_gates::PathGate> {
-        let gates = self.net.closure_gates();
-        if gates.is_empty() {
+        if !self.net.has_closure_gates() {
             return Vec::new();
         }
+        let gates = self.net.closure_gates();
         let mut out = Vec::new();
         let first = self.step_index_at(lo);
         for s in &self.steps[first..] {
@@ -2102,23 +2357,37 @@ impl Track for RidePath {
 
     fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
         let s = self.step_at(distance);
-        if matches!(s.seg, Segment::Track(_)) {
-            return crate::riding_line::RoadLayout::two_way(TRACK_WIDTH_M);
-        }
-        let e = self.net.edge(s.edge);
-        let mut l = crate::riding_line::RoadLayout::of_edge(e, self.net.keep_left);
-        let span = self.road_span_at(distance);
-        let half = e.width_m / 2.0;
-        l.cut_m = [half - span.left, half - span.right];
-        // A one-way edge ridden against its direction (a U-turn's way
-        // back; `oneway:bicycle=no` edges are two-way in the graph) is
-        // ridden as a two-way road.
-        if let crate::riding_line::WayKind::Road { one_way: true } = l.kind
-            && !e.oneway.allows(s.forward())
-        {
-            l.kind = crate::riding_line::WayKind::Road { one_way: false };
+        let mut l = self.step_layout(s);
+        if self.beside_a_wall(s) {
+            let (span, half) = (self.road_span_at(distance), l.width_m / 2.0);
+            l.cut_m = [half - span.left, half - span.right];
         }
         l
+    }
+
+    fn lines_at(&self, at: &[f64], out: &mut [f64]) {
+        let Some(&first) = at.first() else { return };
+        let mut k = self.step_index_at(first);
+        for (&d, out) in at.iter().zip(out) {
+            while self.starts.get(k + 1).is_some_and(|start| *start <= d) {
+                k += 1;
+            }
+            *out = if self.beside_a_wall(&self.steps[k]) {
+                self.line_layout(d).line()
+            } else {
+                self.steps[k].line_m
+            };
+        }
+    }
+
+    fn eased_line(&self, from: f64, to: f64) -> Option<f64> {
+        let k = self.step_index_at(from);
+        let here = &self.steps[k];
+        let same = |i: usize| self.steps[i].line_m.to_bits() == here.line_m.to_bits();
+        (k..self.steps.len())
+            .take_while(|&i| i == k || self.starts[i] <= to)
+            .all(|i| same(i) && !self.beside_a_wall(&self.steps[i]))
+            .then_some(here.eased_m)
     }
 
     fn surface_height(&self, distance: f64, lateral: f64) -> f64 {
@@ -2158,27 +2427,10 @@ impl Track for RidePath {
             if s.start_m > distance + 250.0 {
                 break;
             }
-            let (v, at, span) = match s.seg {
-                Segment::Turnaround(_) => (
-                    uturn_speed(uturn_radius(self.net.edge(s.edge).width_m)),
-                    s.start_m,
-                    s.len_m,
-                ),
-                Segment::Edge { .. } | Segment::Track(_) if s.entry_angle_deg.abs() > SHARP_DEG => {
-                    (SHARP_TURN_SPEED_MPS, s.start_m, s.fillet_len)
-                }
-                Segment::Edge { .. } | Segment::Track(_)
-                    if s.entry_angle_deg.abs() > CORNER_DEG && s.trim_start > 0.0 =>
-                {
-                    // Radius of the rounded corner, at most CORNER_LATERAL_MPS2.
-                    let half = (s.entry_angle_deg.abs().to_radians() / 2.0).tan();
-                    let r = (s.trim_start / half.max(1e-3)).max(1.0);
-                    let v = (CORNER_LATERAL_MPS2 * r).sqrt().max(SHARP_TURN_SPEED_MPS);
-                    (v, s.start_m, s.fillet_len)
-                }
-                _ => continue,
+            let Some((v, span)) = s.slow else {
+                continue;
             };
-            let ahead = at - distance;
+            let ahead = s.start_m - distance;
             if ahead < -span {
                 continue; // passed
             }
@@ -2191,10 +2443,10 @@ impl Track for RidePath {
     /// In a U-turn loop and on the run-up to it ([`UTURN_RUNUP_M`]): the
     /// rider is steered along the centreline, so the loop stays on the road.
     fn assisted(&self, distance: f64) -> bool {
-        self.in_turnaround(distance)
-            || self
-                .turnaround_ahead(distance)
-                .is_some_and(|(at, _)| at - distance <= UTURN_RUNUP_M)
+        self.steps[self.step_index_at(distance)..]
+            .iter()
+            .take_while(|s| s.start_m - distance <= UTURN_RUNUP_M)
+            .any(|s| matches!(s.seg, Segment::Turnaround(_)) && s.end_m() > distance)
     }
 
     fn extent(&self) -> Option<(f64, f64)> {
@@ -2365,6 +2617,9 @@ fn make_step(
         entry_angle_deg,
         route: RouteState::Finished,
         plan_index: None,
+        slow: None,
+        line_m: 0.0,
+        eased_m: 0.0,
     };
     if let Some(p) = prev
         && !matches!(seg, Segment::Turnaround(_))
@@ -2477,6 +2732,9 @@ fn placeholder_route_at(p: [f64; 3]) -> Route {
     )
     .expect("two distinct points")
 }
+
+#[cfg(test)]
+mod tick_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2689,9 +2947,9 @@ mod tests {
         let v: Vec<[f64; 2]> = (0..40).map(|i| [f64::from(i) * 100.0, 0.0]).collect();
         let e: Vec<(u32, u32)> = (0..39).map(|i| (i, i + 1)).collect();
         let mut p = RidePath::start(net(graph(&v, &e)), 0, 0.0, true, 0.0, 0);
-        assert!(p.needs_extend(0.0, 0.0));
+        assert!(p.needs_extend(0.0, 0.0, 0.0, &mut straight));
         assert_eq!(p.extend(0.0, &mut straight), Some(1));
-        assert!(!p.needs_extend(0.0, 0.0));
+        assert!(!p.needs_extend(0.0, 0.0, 0.0, &mut straight));
         assert!(p.end_m() >= HORIZON_M && p.end_m() < HORIZON_M + 100.1);
         assert!(p.next_junction().is_none());
         // Further along, more is added; old steps are dropped.
@@ -3255,6 +3513,42 @@ mod tests {
         assert_eq!(p.turnaround_ahead(0.0).unwrap().1, TurnReason::Boundary);
     }
 
+    /// [`RidePath::needs_extend`] says yes exactly when extending changes
+    /// the path: not from the earliest lock point on while the exit chosen
+    /// locks later (spec 2.2.1 *Changeable until the last moment*).
+    #[test]
+    fn a_path_needs_extending_only_when_extending_changes_it() {
+        let n = net(grid());
+        let (e01, f01) = grid_edge(&n, 0, 1);
+        let p = RidePath::start(n.clone(), e01, 0.0, f01, 0.0, 0);
+        let (j, at) = p.next_junction().unwrap();
+        let ahead = j.default;
+        let turn = (0..j.exits.len())
+            .find(|&i| j.exits[i].angle_deg.abs() > CORNER_DEG)
+            .unwrap();
+        assert!(j.exits[ahead].angle_deg.abs() <= CORNER_DEG);
+        for (exit, lock) in [
+            (ahead, exit_lock_distance(12.0, 0.0)),
+            (turn, lock_distance(12.0)),
+        ] {
+            for lead in [0.0, 4.0] {
+                let mut yes_from = None;
+                for m in 0..at as i32 {
+                    let d = f64::from(m);
+                    let yes = p.needs_extend(d, 12.0, lead, &mut |_| exit);
+                    let mut q = p.clone();
+                    let (changed, _) = q.extend_locking(d, 12.0, lead, &mut |_| exit);
+                    assert_eq!(yes, changed.is_some(), "exit {exit} at {d} m, lead {lead}");
+                    if yes && yes_from.is_none() {
+                        yes_from = Some(d);
+                    }
+                }
+                let from = yes_from.unwrap();
+                assert!((from - (at - lock - lead)).abs() <= 1.0, "{from}");
+            }
+        }
+    }
+
     #[test]
     fn preview_extends_a_copy_through_the_junctions_ahead() {
         let n = net(grid());
@@ -3273,6 +3567,17 @@ mod tests {
         assert_eq!((p.end_m(), p.next_index()), (180.0, 1));
         // The same geometry where both are known.
         assert_eq!(ahead.sample(100.0), p.sample(100.0));
+        // Its geometry, made once at the end, is what extending junction by
+        // junction makes.
+        let mut step = p.clone();
+        while step.end_m() < 1000.0 {
+            let at = step.next_junction().map_or(step.end_m(), |(_, at)| at);
+            step.extend(at, &mut |j| j.default).expect("extended");
+        }
+        assert_eq!(step.end_m(), ahead.end_m());
+        for m in 0..ahead.end_m() as i32 {
+            assert_eq!(ahead.sample(f64::from(m)), step.sample(f64::from(m)));
+        }
         // The rider's choice at the next junction is taken there.
         let south = j
             .exits

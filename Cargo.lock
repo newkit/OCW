@@ -1016,8 +1016,6 @@ dependencies = [
 [[package]]
 name = "bevy_ecs"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c546460b4e5dbe72a5e8fce733e9306f747d9a74fd0cd67842ee10831d09aa3"
 dependencies = [
  "arrayvec",
  "bevy_ecs_macros",
@@ -1593,8 +1591,6 @@ checksum = "bff34eb29ff4b8a8688bc7299f14fb6b597461ca80fec03ed7d22939ab33e48f"
 [[package]]
 name = "bevy_pbr"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1138d6ed9bbcc43a4d83878062869c20d4292f1112b177acfc1a20cf6ae14f3e"
 dependencies = [
  "arrayvec",
  "bevy_app",
@@ -2008,8 +2004,6 @@ dependencies = [
 [[package]]
 name = "bevy_text"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acee0f4cd88beed48dd1bce01759bc00fc68f9294d34fae4f5f63d881e50fea6"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2023,6 +2017,7 @@ dependencies = [
  "bevy_platform",
  "bevy_reflect",
  "bevy_utils",
+ "guillotiere",
  "parley",
  "serde",
  "smallvec",
@@ -3130,6 +3125,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctt"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626a6205071033752721da3759819436fd0399357e738ff4b609e112a1951331"
+dependencies = [
+ "bytemuck",
+ "ctt-astcenc",
+ "ctt-bc7f",
+ "ctt-etcpak",
+ "ddsfile",
+ "fast_image_resize",
+ "fearless_simd 1.4.0",
+ "flate2",
+ "half",
+ "ktx2",
+ "log",
+ "miniz_oxide 0.9.1",
+ "profiling",
+ "rayon",
+ "thiserror 2.0.21",
+ "zstd",
+]
+
+[[package]]
+name = "ctt-astcenc"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b356b7c701bb207749f7c06cb7c22aa75b55815e0d582917839b851943c22cf2"
+dependencies = [
+ "bitflags 2.13.2",
+ "cc",
+ "paste",
+ "rayon",
+]
+
+[[package]]
+name = "ctt-bc7f"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83cdcd70c7f7d9ea801dd0d9bb10688f82758872b153ae09065bf312cccd8ec0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "ctt-etcpak"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f97514fa1d2c21680ce8d17a8d1339ac599167dcb320cd7a01a8aee275ea094c"
+dependencies = [
+ "cc",
+ "paste",
+]
+
+[[package]]
 name = "ctutils"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3335,6 +3385,18 @@ dependencies = [
  "dbus",
  "libc",
  "tokio",
+]
+
+[[package]]
+name = "ddsfile"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8be425797f9962624aba78dee473dad28c15999e6ee6feb28ad3ee7928a3bc5b"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "enum-primitive-derive",
+ "num-traits",
 ]
 
 [[package]]
@@ -3679,6 +3741,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
+name = "enum-primitive-derive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba7795da175654fe16979af73f81f26a8ea27638d8d9823d317016888a63dc4c"
+dependencies = [
+ "num-traits",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3793,6 +3866,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fastbloom"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3830,6 +3915,12 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "ff"
@@ -6508,16 +6599,19 @@ version = "0.2.17"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "ctt",
  "glam",
  "gltf",
  "image",
  "ktx2",
+ "miniz_oxide 0.8.9",
  "ocw-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "spade",
  "texpresso",
+ "texture2ddecoder",
  "tiny-skia",
  "toml",
  "ttf-parser",
@@ -6612,6 +6706,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spade",
+ "stats_alloc",
  "toml",
  "web-time",
 ]
@@ -6638,6 +6733,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "keyring",
+ "objc2-metal 0.3.2",
  "ocw-account-api",
  "ocw-assets",
  "ocw-audio",
@@ -6646,6 +6742,7 @@ dependencies = [
  "ocw-client",
  "ocw-core",
  "ocw-devices",
+ "ocw-diagnostics",
  "ocw-fit",
  "ocw-protocol",
  "ocw-render",
@@ -6673,6 +6770,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "win32job",
+ "windows",
  "winit",
 ]
 
@@ -6697,6 +6795,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocw-diagnostics"
+version = "0.2.17"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ocw-edit"
 version = "0.2.17"
 dependencies = [
@@ -6713,6 +6823,13 @@ name = "ocw-fit"
 version = "0.2.17"
 dependencies = [
  "fitparser",
+]
+
+[[package]]
+name = "ocw-heap-map"
+version = "0.2.17"
+dependencies = [
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -6762,12 +6879,14 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_egui",
+ "bytemuck",
  "chrono",
  "clap",
  "half",
  "image",
  "ocw-assets",
  "ocw-core",
+ "ocw-heap-map",
  "ocw-map",
  "ocw-sim",
  "ocw-sky",
@@ -6779,11 +6898,13 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "stats_alloc",
  "texpresso",
  "toml",
  "ttf-parser",
  "web-time",
  "wgpu",
+ "wgsl-parse",
 ]
 
 [[package]]
@@ -6798,6 +6919,7 @@ dependencies = [
  "igd-next",
  "ocw-auth",
  "ocw-core",
+ "ocw-diagnostics",
  "ocw-protocol",
  "ocw-sim",
  "ocw-sky",
@@ -6983,6 +7105,7 @@ dependencies = [
  "ocw-core",
  "ocw-devices",
  "ocw-fit",
+ "ocw-heap-map",
  "ocw-protocol",
  "ocw-render",
  "ocw-server",
@@ -7034,6 +7157,7 @@ name = "ocw-world"
 version = "0.2.17"
 dependencies = [
  "ed25519-dalek",
+ "glam",
  "miniz_oxide 0.8.9",
  "ocw-sky",
  "serde",
@@ -7042,6 +7166,7 @@ dependencies = [
  "spade",
  "thiserror 2.0.21",
  "toml",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -7073,6 +7198,7 @@ dependencies = [
  "dirs",
  "fs2",
  "getrandom 0.3.4",
+ "ocw-diagnostics",
  "ocw-world",
  "serde",
  "serde_json",
@@ -7105,8 +7231,6 @@ dependencies = [
 [[package]]
 name = "offset-allocator"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e234d535da3521eb95106f40f0b73483d80bfb3aacf27c40d7e2b72f1a3e00a2"
 dependencies = [
  "log",
  "nonmax",
@@ -7358,6 +7482,12 @@ name = "partition"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "947f833aaa585cf12b8ec7c0476c98784c49f33b861376ffc84ed92adebf2aba"
+
+[[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pbjson"
@@ -7691,6 +7821,19 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+dependencies = [
+ "profiling-procmacros",
+]
+
+[[package]]
+name = "profiling-procmacros"
+version = "1.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "prost"
@@ -9027,6 +9170,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "stats_alloc"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9196,6 +9345,15 @@ checksum = "8550677e2259d675a7841cb1403db35f330cc9e58674c8c5caa12dd12c51dc71"
 dependencies = [
  "libm",
  "rayon",
+]
+
+[[package]]
+name = "texture2ddecoder"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "427ae8ec7f2f0fdd3146b77cfa44bea880caf066f7e55398a8467afe2645c832"
+dependencies = [
+ "paste",
 ]
 
 [[package]]
@@ -9869,7 +10027,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2e9aed918117e8152c9eddfd8362d73c465c23f26c44786aa331707b8a64fa2"
 dependencies = [
  "bytemuck",
- "fearless_simd",
+ "fearless_simd 0.4.1",
  "guillotiere",
  "log",
  "peniko",
@@ -11098,15 +11256,19 @@ name = "world-builder"
 version = "0.2.17"
 dependencies = [
  "clap",
+ "glam",
+ "image",
  "ocw-render",
  "ocw-sim",
  "ocw-sky",
  "ocw-world",
  "ocw-worldgen",
  "ocw-worldstore",
+ "serde",
  "serde_json",
  "tempfile",
  "tikv-jemallocator",
+ "toml",
 ]
 
 [[package]]
@@ -11457,6 +11619,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

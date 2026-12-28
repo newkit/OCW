@@ -498,6 +498,41 @@ fn a_change_in_the_menu_holds_from_the_next_roundabout() {
     assert_eq!(arms(&server, 5), [4, 2, 3]);
 }
 
+/// Started on a roundabout and changed before its first exit: that exit is
+/// taken, in the prediction and on the server (both had remembered the
+/// junction ahead with the exit of the setting before).
+#[test]
+fn a_change_on_the_ring_started_on_holds_at_its_next_exit() {
+    let start = FreeRideStart {
+        edge: 4,
+        offset_m: 0.5,
+        forward: true,
+    };
+    let mut changed = false;
+    let [server, client] = ride_choosing(
+        roundabout_of(&CROSS, 400.0),
+        start,
+        40.0,
+        RingExit::Straight,
+        |c, d| {
+            if d < 0.5 || changed {
+                return;
+            }
+            changed = true;
+            let default = |c: &ClientCore| {
+                let (j, _) = c.next_junction().expect("the first exit ahead");
+                j.exits[j.default].edge
+            };
+            assert_eq!(default(c), 5, "past the first exit");
+            c.set_roundabout_exit(RingExit::First);
+            assert_eq!(default(c), 1, "off by the first exit");
+        },
+    );
+    assert!(changed);
+    assert_eq!(server, [4, 1], "the server's rider");
+    assert_eq!(client, server, "the prediction");
+}
+
 /// Two riders in one session, each with their own choice.
 #[test]
 fn riders_in_one_session_have_their_own_choice() {

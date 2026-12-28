@@ -706,6 +706,11 @@ impl RoadNetwork {
         self.closure_gates.get()
     }
 
+    /// Whether any barrier's gap is in force ([`Self::closure_gates`]).
+    pub fn has_closure_gates(&self) -> bool {
+        self.closure_gates.any()
+    }
+
     /// The shared handle of the barriers' gaps (the collisions read the
     /// boards through it).
     pub fn closure_gate_handle(&self) -> crate::closure_gates::GateHandle {
@@ -914,6 +919,11 @@ impl RoadNetwork {
         &self.graph
     }
 
+    /// [`Self::graph`], shared.
+    pub fn shared_graph(&self) -> std::sync::Arc<RoadGraph> {
+        self.graph.clone()
+    }
+
     /// The junction surfaces of the graph (spec §4.8.8).
     pub fn junctions(&self) -> &crate::junction::JunctionSet {
         &self.junctions
@@ -925,6 +935,11 @@ impl RoadNetwork {
     pub fn edge_span(&self, edge: usize, s: f64) -> crate::track::RoadSpan {
         let [left, right] = self.junctions.edge_span(&self.graph, edge, s);
         crate::track::RoadSpan { left, right }
+    }
+
+    /// Whether a wall beside edge `edge` takes some of its width anywhere.
+    pub fn beside_a_wall(&self, edge: usize) -> bool {
+        self.junctions.ledge(&self.graph, edge).is_some()
     }
 
     /// The width a U-turn loop round the centreline of edge `edge` has at
@@ -976,17 +991,12 @@ impl RoadNetwork {
     /// another road of the place is drawn there: its height.
     fn carrier_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
         let (g, js) = (&self.graph, &self.junctions);
-        let in_run = |e: usize, s: f64| {
-            js.place_runs(g, e)
-                .into_iter()
-                .find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
-        };
         if !js.has_places() {
             return None;
         }
-        let run = in_run(edge, s)?;
+        let run = js.place_run_at(edge, s)?;
         let own = self.geometry(edge).point_at(s)[1];
-        js.stored_places()[run.place]
+        js.stored_place(run.place)?
             .members
             .iter()
             .map(|m| m.edge as usize)
@@ -995,7 +1005,7 @@ impl RoadNetwork {
                 let geo = self.geometry(m);
                 let (sm, d) = geo.nearest_s(p);
                 let half = 0.5 * g.edges[m].width_m;
-                if d > half || in_run(m, sm).is_some() {
+                if d > half || js.place_run_at(m, sm).is_some() {
                     return None;
                 }
                 geo.strip_at(half, sm, p)
@@ -1464,12 +1474,19 @@ impl RoadNetwork {
         cand.sort_unstable();
         let r2 = radius * radius;
         let mut best: Option<(f64, usize, f64, f64)> = None;
-        for i in cand {
-            let i = i as usize;
-            // The polyline first: most candidates are farther.
-            if polyline_d2(&self.graph.edges[i].points, p) > r2 + 1.0 {
-                continue;
-            }
+        // The polylines first (as [`Self::nearest`]): the dense geometry,
+        // which stays once made, only of those as near as the nearest.
+        let coarse: Vec<f64> = cand
+            .iter()
+            .map(|&i| polyline_d2(&self.graph.edges[i as usize].points, p))
+            .collect();
+        let least = coarse.iter().copied().fold(f64::INFINITY, f64::min);
+        if least > r2 + 1.0 {
+            return None;
+        }
+        let near = least + 1e-6 * (1.0 + least);
+        for (i, _) in cand.iter().zip(&coarse).filter(|(_, d)| **d <= near) {
+            let i = *i as usize;
             let g = self.geometry(i);
             for (k, w) in g.points.windows(2).enumerate() {
                 let (a, b) = ([w[0][0], w[0][2]], [w[1][0], w[1][2]]);
@@ -2097,6 +2114,14 @@ pub(crate) mod tests {
         assert_eq!(n.geometry_made(), 0);
         let (e, s) = n.nearest([50.0, 3.0]).unwrap();
         assert!(n.geometry_made() < g.edges.len(), "{}", n.geometry_made());
+        // (Within a reach that holds every road, too: only the nearest's.)
+        let m = RoadNetwork::new(g.clone());
+        let (e2, s2, d2, _) = m.nearest_within([50.0, 3.0], 5000.0).unwrap();
+        assert!(
+            (e2, s2) == (e, s) && (d2 - 3.0).abs() < 1e-9,
+            "{e2} {s2} {d2}"
+        );
+        assert_eq!(m.geometry_made(), 1);
         assert_eq!(*n.geometry(2), EdgeGeometry::new(&g.edges[2]));
         // Brute force over every edge's dense points.
         let mut best = (f64::INFINITY, 0, 0.0);

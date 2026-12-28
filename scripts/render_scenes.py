@@ -59,6 +59,8 @@ DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {
     "name", "description", "world", "args", "cmds", "at", "shot", "video",
     "warmup", "riders", "history", "photos", "max_video_mb", "pick", "routes",
+    "materials",  # false: the flat colours, without the material library
+    "reference",  # the user's graded picture of the scene (scripts/colour_grade.py)
 }
 
 
@@ -157,6 +159,10 @@ def app_args(scene: dict, world: Path | None) -> list[str]:
     args = [expand(a, world) for a in scene["args"]]
     for c in scene["cmds"]:
         args += ["--cmd", expand(c, world)]
+    # OCW_SCENES_CMDS: more console commands for every scene, one a line
+    # (`look.table FILE`: the same shots in another look).
+    for c in os.environ.get("OCW_SCENES_CMDS", "").splitlines():
+        args += ["--cmd", c]
     for entry in scene["at"]:
         t, sep, cmd = str(entry).partition("=")
         if not sep:
@@ -185,8 +191,13 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
         env["OCW_CONFIG_DIR"] = f"{tmp}/config"
         env["OCW_DATA_DIR"] = f"{tmp}/data"
         env["OCW_ACTIVITIES_DIR"] = f"{tmp}/Activities/OCW"
-        env["OCW_WORLD_CACHE"] = f"{tmp}/worlds"
+        # OCW_SCENES_WORLD_CACHE: one world cache for every scene (the look
+        # suite's streamed worlds, filled once per machine), else its own.
+        env["OCW_WORLD_CACHE"] = os.environ.get("OCW_SCENES_WORLD_CACHE") or f"{tmp}/worlds"
         os.makedirs(env["OCW_CONFIG_DIR"])
+        # OCW_SCENES_MATERIALS=on: with the library all the same.
+        if scene.get("materials") is False and os.environ.get("OCW_SCENES_MATERIALS") != "on":
+            env["OCW_MATERIALS"] = "off"
         if scene.get("riders"):
             Path(env["OCW_CONFIG_DIR"], "riders.toml").write_text(scene["riders"])
         if scene.get("photos"):
@@ -222,8 +233,18 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
             else:
                 target = out / f"{scene['name']}.mp4"
                 extra = ["--capture-warmup", f"{scene['warmup']:g}"] if "warmup" in scene else []
-                cmd = [str(DRIVE), f"video{suffix}", str(target), f"{scene['video']:g}", "--",
-                       *extra, *args]
+                seconds = scene["video"]
+                # OCW_SCENES_HDR=1: also the picture before the tonemapper at
+                # the end of the warm-up, hdr/NAME.ocwhdr with its screenshot
+                # hdr/NAME.png (spec 11.4 *HDR capture*). The run goes on for
+                # a second, or it would end before the file is written.
+                if os.environ.get("OCW_SCENES_HDR") == "1" and "warmup" in scene:
+                    hdr = out / "hdr" / scene["name"]
+                    hdr.parent.mkdir(parents=True, exist_ok=True)
+                    extra += ["--at", f"{scene['warmup']:g}=shot.hdr {hdr}"]
+                    seconds += 1.0
+                cmd = [str(DRIVE), f"video{suffix}", str(target), f"{seconds:g}", "--",
+                       *args, *extra]
             print(f"== {scene['name']} ({kind}): {shlex.join(cmd[1:])}", flush=True)
             started = time.monotonic()
             r = subprocess.run(cmd, cwd=ROOT, env=env)

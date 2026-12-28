@@ -252,9 +252,9 @@ fn lamps_keep_off_a_drawn_place_surface() {
     };
     place.heights = vec![0.0; place.point_count()];
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![place];
+    index.places = vec![place].into();
     let js = JunctionSet::with_index(&g, Some(Arc::new(index)));
-    assert!(js.place_drawn(&g, 0), "the test needs a drawn place");
+    assert!(js.place_drawn(0), "the test needs a drawn place");
     let space = LampSpace::new(&pkg, KEY, &all_edges(&pkg), Some(&js));
     // 1.2 m above the plaza, as the 2528 foot over its place.
     assert_eq!(

@@ -452,6 +452,26 @@ pub struct HttpRangeFetch {
     pub mirrored: AtomicU64,
 }
 
+/// The trace never contains an address, object name, query or error text.
+#[cfg(feature = "ocw-diagnostics")]
+fn resource_kind(url: &str, range: bool) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    if path.contains("/supers/") {
+        "super"
+    } else if path.contains("/manifests/") {
+        "square"
+    } else if path.contains("/objects/") {
+        if range { "object_range" } else { "object" }
+    } else if path.contains("/versions/")
+        || path.ends_with("/root.json")
+        || path.ends_with("/latest")
+    {
+        "root"
+    } else {
+        "other"
+    }
+}
+
 impl HttpRangeFetch {
     pub fn new(config: HttpConfig) -> Self {
         Self {
@@ -537,6 +557,36 @@ impl HttpRangeFetch {
     }
 
     fn fetch_one(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, NetError> {
+        #[cfg(feature = "ocw-diagnostics")]
+        if let Some(recording) = ocw_diagnostics::attached() {
+            let start = Instant::now();
+            let ranged = range.is_some();
+            let mut headers = None;
+            let result = self.read_one(url, range, |status| {
+                headers = Some((status, start.elapsed().as_micros()));
+            });
+            let elapsed = start.elapsed().as_micros();
+            recording.event(
+                "world_http",
+                serde_json::json!({
+                    "resource": resource_kind(url, ranged), "range": ranged,
+                    "status": headers.map(|h| h.0), "headers_us": headers.map(|h| h.1),
+                    "elapsed_us": elapsed,
+                    "bytes": result.as_ref().ok().map(|r| r.body.len()),
+                    "ok": result.as_ref().is_ok_and(|r| (200..300).contains(&r.status)),
+                }),
+            );
+            return result;
+        }
+        self.read_one(url, range, |_| {})
+    }
+
+    fn read_one(
+        &self,
+        url: &str,
+        range: Option<Range<u64>>,
+        headers: impl FnOnce(u16),
+    ) -> Result<HttpResponse, NetError> {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let tag = range
             .as_ref()
@@ -549,6 +599,7 @@ impl HttpRangeFetch {
             false,
             tag.as_deref(),
         )?;
+        headers(a.status);
         if let Some(t) = &a.etag {
             self.etags
                 .lock()
@@ -663,6 +714,35 @@ impl RangeFetch for HttpRangeFetch {
 mod tests {
     use super::*;
     use crate::serve::RangeServer;
+
+    #[test]
+    #[cfg(feature = "ocw-diagnostics")]
+    fn diagnostics_only_name_the_class_of_world_data() {
+        assert_eq!(
+            resource_kind("https://example.test/earth/versions/1.json", false),
+            "root"
+        );
+        assert_eq!(
+            resource_kind("https://example.test/supers/abc.json", false),
+            "super"
+        );
+        assert_eq!(
+            resource_kind("https://example.test/manifests/abc.json", false),
+            "square"
+        );
+        assert_eq!(
+            resource_kind("https://example.test/objects/ab/abcdef?private", true),
+            "object_range"
+        );
+        assert_eq!(
+            resource_kind("https://example.test/objects/ab/abcdef", false),
+            "object"
+        );
+        assert_eq!(
+            resource_kind("https://example.test/x?where=/objects/abc", true),
+            "other"
+        );
+    }
 
     /// A request never accepts a compressed body: GitHub Pages answers a
     /// ranged request that accepts gzip with a gzip piece the client

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::VisibilityRange;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use ocw_assets::anim::{self, AnimInput, Animator, Riding};
 use ocw_assets::model::Model;
@@ -35,6 +35,7 @@ use ocw_core::{ProfileId, RiderId, RiderLook};
 
 use ocw_world::Track;
 
+use crate::bike_level::BikeLevelMode;
 use crate::gear::{self, GearMaterial};
 use crate::{Ground, Pavement, RideView, to_vec3};
 
@@ -44,6 +45,9 @@ impl Plugin for RidersPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RiderEntities>()
             .init_resource::<RiderBudget>()
+            .init_resource::<RiderLibrary>()
+            .init_resource::<BikeLevelMode>()
+            .init_resource::<crate::bike_level::CloseBikeCap>()
             .add_systems(
                 PostUpdate,
                 (
@@ -51,11 +55,14 @@ impl Plugin for RidersPlugin {
                     ghost_casts_no_shadow,
                     animate,
                     lod_shadows,
+                    force_far_level,
+                    bike_levels,
                     crate::lens::tint_lenses,
                 )
                     .chain()
                     .before(TransformSystems::Propagate),
             );
+        crate::bike_level::register_commands(app);
     }
 }
 
@@ -125,6 +132,7 @@ pub fn shadow_from_far_model(distance: f32) -> bool {
 /// ([`ghost_casts_no_shadow`]).
 fn lod_shadows(
     mut commands: Commands,
+    mode: Option<Res<BikeLevelMode>>,
     cameras: Query<&GlobalTransform, With<crate::camera::FollowCamera>>,
     avatars: Query<(Entity, &Avatar, &GlobalTransform, Option<&ShadowLod>)>,
     children: Query<&Children>,
@@ -135,7 +143,9 @@ fn lod_shadows(
         if avatar.id == GHOST_ID {
             continue;
         }
-        let far = eye.is_some_and(|eye| shadow_from_far_model(eye.distance(at.translation())));
+        // (`riders.bike_level far`: every rider's far model.)
+        let far = mode.as_deref() == Some(&BikeLevelMode::Far)
+            || eye.is_some_and(|eye| shadow_from_far_model(eye.distance(at.translation())));
         if current.is_some_and(|c| c.far == far) {
             continue;
         }
@@ -652,9 +662,29 @@ pub fn flying(view: &RideView, id: RiderId) -> bool {
     view.unicorns.iter().any(|u| u.id == id && u.turned())
 }
 
-/// What an avatar was built from: rebuilt when it changes.
-#[derive(Component, Debug, Clone, PartialEq)]
-struct AvatarLook {
+/// What an avatar was built from: rebuilt when it changes. Shared with
+/// the rider's entry in [`BuiltLooks`], so an unchanged look is one
+/// pointer compared a frame.
+#[derive(Component, Debug, Clone)]
+struct AvatarLook(std::sync::Arc<AvatarSpec>);
+
+impl std::ops::Deref for AvatarLook {
+    type Target = AvatarSpec;
+
+    fn deref(&self) -> &AvatarSpec {
+        &self.0
+    }
+}
+
+impl PartialEq for AvatarLook {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+/// See [`AvatarLook`].
+#[derive(Debug, Clone, PartialEq)]
+struct AvatarSpec {
     bike: ProfileId,
     look: Option<RiderLook>,
     /// The name the newk.it kit prints ([`kit_name`]; zero for the other
@@ -664,6 +694,91 @@ struct AvatarLook {
     variants: Vec<String>,
     /// The rider variants of the worn kit ([`kit_variants`]).
     kit: Vec<String>,
+}
+
+/// The riders' looks as worked out from the view: again only when the
+/// view's rider changes (the part and kit variants are lookups in the
+/// catalogue and new strings, for every rider in every frame before).
+#[derive(Default)]
+struct BuiltLooks(HashMap<RiderId, BuiltLook>);
+
+struct BuiltLook {
+    /// What `built` was worked out from.
+    bike: ProfileId,
+    look: Option<RiderLook>,
+    name: String,
+    parts: Vec<String>,
+    built: AvatarLook,
+}
+
+impl BuiltLooks {
+    /// The look of rider `id` on `bike` with `look`, named `name`, with
+    /// the fitted `parts`.
+    fn get(
+        &mut self,
+        id: RiderId,
+        bike: ProfileId,
+        look: Option<&RiderLook>,
+        name: &str,
+        parts: &[String],
+    ) -> AvatarLook {
+        if let Some(b) = self.0.get(&id)
+            && b.bike == bike
+            && b.look.as_ref() == look
+            && b.name == name
+            && b.parts == parts
+        {
+            return b.built.clone();
+        }
+        let built = AvatarLook(std::sync::Arc::new(AvatarSpec {
+            bike,
+            look: look.copied(),
+            name: kit_name(look, name),
+            // The "newk it" livery travels as the frame colour (spec 14
+            // Phase 4, 4B; Phase 15).
+            variants: ocw_assets::livery::with_paint(part_variants(parts), look.map(|l| l.frame)),
+            kit: kit_variants(parts),
+        }));
+        self.0.insert(
+            id,
+            BuiltLook {
+                bike,
+                look: look.copied(),
+                name: name.to_owned(),
+                parts: parts.to_vec(),
+                built: built.clone(),
+            },
+        );
+        built
+    }
+}
+
+/// Where each rider is in the view's list, by id (the list's own order is
+/// the local rider first): a lookup per avatar instead of a search.
+#[derive(Default)]
+pub(crate) struct ViewIndex(Vec<(RiderId, usize)>);
+
+impl ViewIndex {
+    pub(crate) fn fill(&mut self, riders: &[crate::RiderView]) {
+        self.0.clear();
+        self.0
+            .extend(riders.iter().enumerate().map(|(i, r)| (r.id, i)));
+        self.0.sort_unstable();
+    }
+
+    /// The (first) rider `id`'s place.
+    pub(crate) fn get(&self, id: RiderId) -> Option<usize> {
+        let at = self.0.partition_point(|r| r.0 < id);
+        self.0.get(at).filter(|r| r.0 == id).map(|r| r.1)
+    }
+}
+
+/// Turns `t` to `q`; a joint that stands still is not marked as changed
+/// (its meshes' places are not worked out again).
+fn turn(t: &mut Mut<Transform>, q: Quat) {
+    if t.rotation != q {
+        t.rotation = q;
+    }
 }
 
 /// The bike model variants (`ocw_assets::bikes::VARIANTS`) of the parts
@@ -889,9 +1004,10 @@ fn sync_riders(
     ground: Option<Res<Ground>>,
     pavement: Option<Res<Pavement>>,
     ragdolls: Option<Res<crate::ragdoll::Ragdolls>>,
-    mut library: Local<Option<Library>>,
+    mut library: ResMut<RiderLibrary>,
+    (mut looks, mut index): (Local<BuiltLooks>, Local<ViewIndex>),
 ) {
-    let lib = library.get_or_insert_with(Library::new);
+    let lib = library.0.get_or_insert_with(Library::new);
     let budget = budget.map(|b| *b).unwrap_or_default();
     // What went last frame is let go now (its handles are dropped).
     lib.since_prune += 1;
@@ -908,14 +1024,13 @@ fn sync_riders(
         .zip(view.local())
         .map(|(g, l)| (GHOST_ID, g, l.id));
     // Remove riders that left.
-    let present: Vec<RiderId> = view
-        .riders
-        .iter()
-        .map(|r| r.id)
-        .chain(ghost.map(|g| g.0))
-        .collect();
+    index.fill(&view.riders);
+    let present = |id: &RiderId| ghost.is_some_and(|g| g.0 == *id) || index.get(*id).is_some();
+    if looks.0.len() > view.riders.len() + usize::from(ghost.is_some()) {
+        looks.0.retain(|id, _| present(id));
+    }
     entities.0.retain(|id, e| {
-        let keep = present.contains(id);
+        let keep = present(id);
         if !keep {
             commands.entity(*e).despawn();
             lib.prune_due = true;
@@ -927,48 +1042,28 @@ fn sync_riders(
         .riders
         .iter()
         .map(|r| {
-            // The "newk it" livery travels as the frame colour (spec 14
-            // Phase 4, 4B; Phase 15).
-            let variants = ocw_assets::livery::with_paint(
-                part_variants(&r.parts),
-                r.look.as_ref().map(|l| l.frame),
-            );
-            let kit = kit_variants(&r.parts);
-            let name = kit_name(r.look.as_ref(), &r.name);
+            let look = looks.get(r.id, r.bike, r.look.as_ref(), &r.name, &r.parts);
             (
                 r.id,
                 r.state,
                 r.id,
                 r.is_local,
-                r.bike,
-                r.look,
-                variants,
-                kit,
+                look,
                 r.wobble,
-                name,
                 r.crash.is_some(),
             )
         })
+        .collect::<Vec<_>>()
+        .into_iter()
         .chain(ghost.and_then(|(id, state, on)| {
             let local = view.local()?;
-            Some((
-                id,
-                state,
-                on,
-                false,
-                local.bike,
-                None,
-                Vec::new(),
-                Vec::new(),
-                0.0,
-                [0; 4],
-                false,
-            ))
+            let look = looks.get(id, local.bike, None, "", &[]);
+            Some((id, state, on, false, look, 0.0, false))
         }));
     // The riders shown this frame, with their place and distance.
-    let mut shown = Vec::new();
-    for (id, state, track_of, is_local, bike, look, variants, kit, wobble, name, crashed) in all {
-        let rig = &lib.bike_rigs[profile_index(bike)];
+    let mut shown = Vec::with_capacity(view.riders.len() + 1);
+    for (id, state, track_of, is_local, look, wobble, crashed) in all {
+        let rig = &lib.bike_rigs[profile_index(look.bike)];
         let mut t = avatar_transform_on(
             view.track(track_of),
             &state,
@@ -997,13 +1092,6 @@ fn sync_riders(
             (Some(eye), _) => eye.distance(t.translation),
             (None, Some(at)) => (state.distance - at).abs() as f32,
             (None, None) => 0.0,
-        };
-        let look = AvatarLook {
-            bike,
-            look,
-            name,
-            variants,
-            kit,
         };
         shown.push((id, is_local, look, t, distance, crashed, eye.is_some()));
     }
@@ -1065,7 +1153,7 @@ fn sync_riders(
             && let Ok((mut tr, _, _, mut vis, _)) = avatars.get_mut(e)
         {
             // Moved also while a rebuild waits for its turn.
-            *tr = t;
+            tr.set_if_neq(t);
             // God mode (spec §14 Phase 13C): the unicorn is the rider.
             let hidden = flying(&view, id) || ragdoll;
             vis.set_if_neq(if hidden {
@@ -1257,7 +1345,10 @@ fn plain_mesh(p: &ocw_assets::model::Primitive) -> Mesh {
     );
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, p.positions.clone());
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, p.normals.clone());
-    m.insert_indices(Indices::U32(p.indices.clone()));
+    m.insert_indices(crate::package::indices(
+        p.indices.clone(),
+        p.positions.len(),
+    ));
     m
 }
 
@@ -1290,6 +1381,9 @@ enum ModelKey {
     Bike(ProfileId),
     /// A bike with fitted parts (4G) or the far rider of a figure.
     Fitted(FittedKey),
+    /// A bike's close level (the realism plan's bikes, BK1): the shipped
+    /// bike's (no variants) or a fitted one's.
+    Close(ProfileId, Vec<String>),
 }
 
 /// The models' meshes on the GPU, their rigs, and the materials by slot
@@ -1308,6 +1402,15 @@ struct Library {
     /// in the bike's `lod1` has the figure's outline and chest, 4S F2);
     /// kept while an avatar holds it ([`AvatarModel`]).
     fitted: HashMap<FittedKey, std::sync::Arc<Model>>,
+    /// The close levels of bikes with fitted parts, built when the first
+    /// such bike is shown close; kept while an avatar holds one
+    /// ([`CloseParts`]).
+    close: HashMap<CloseKey, std::sync::Arc<Model>>,
+    /// The close level being made ready beside the ride, one at a time
+    /// ([`CloseBuild`]).
+    close_build: Option<CloseBuild>,
+    /// The stock bikes whose close level has been read from its file.
+    close_read: Vec<ProfileId>,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
@@ -1341,6 +1444,9 @@ impl Library {
             rider_rig,
             bike_rigs,
             fitted: HashMap::new(),
+            close: HashMap::new(),
+            close_build: None,
+            close_read: Vec::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
             plain_near: HashMap::new(),
@@ -1367,6 +1473,8 @@ impl Library {
         self.uploaded
             .retain(|_, l| l.iter().any(|s| s.as_ref().is_some_and(|p| !p.is_empty())));
         self.fitted
+            .retain(|_, m| std::sync::Arc::strong_count(m) > 1);
+        self.close
             .retain(|_, m| std::sync::Arc::strong_count(m) > 1);
         self.materials.retain(|_, h| in_use(h));
         self.gear.retain(|_, h| in_use(h));
@@ -1604,6 +1712,472 @@ impl Library {
 /// A fitted bike model an avatar is built from (kept while it is shown).
 #[derive(Component)]
 struct AvatarModel(#[allow(dead_code)] std::sync::Arc<Model>);
+
+/// The riders' library of meshes and materials ([`Library`]; made with
+/// the first avatar).
+#[derive(Resource, Default)]
+pub(crate) struct RiderLibrary(Option<Library>);
+
+/// A bike's close level as the library has it.
+enum CloseModel {
+    /// The shipped file's ([`ocw_assets::shipped::bike_close`]).
+    Stock(&'static Model),
+    /// A fitted bike's, built for it.
+    Fitted(std::sync::Arc<Model>),
+}
+
+impl CloseModel {
+    fn get(&self) -> &Model {
+        match self {
+            CloseModel::Stock(m) => m,
+            CloseModel::Fitted(m) => m,
+        }
+    }
+}
+
+/// Which bike a close level is of: its profile and part variants.
+type CloseKey = (ProfileId, Vec<String>);
+
+/// How much of a frame a close level may take where there is one thread
+/// for everything (a browser).
+const CLOSE_BUILD_PER_FRAME: std::time::Duration = std::time::Duration::from_millis(3);
+
+/// A bike's close level while it is made ready – a fitted bike's built
+/// (100 ms and more for the first one on a frame), a stock one's read from
+/// its file: on a background thread, in a browser a few milliseconds a
+/// frame. No frame waits for it; the bike shows its group level until then.
+struct CloseBuild {
+    key: CloseKey,
+    work: CloseWork,
+}
+
+enum CloseWork {
+    Thread(bevy::tasks::Task<Option<CloseModel>>),
+    /// (A cell: the steps are taken by one thread, the library is shared.)
+    Steps(bevy::platform::cell::SyncCell<ocw_assets::steps::Steps<Option<CloseModel>>>),
+}
+
+impl CloseBuild {
+    /// `in_steps`: on this thread, a few steps a [`CloseBuild::poll`].
+    fn start(key: CloseKey, in_steps: bool) -> Self {
+        let (profile, variants) = key.clone();
+        let build = async move {
+            if variants.is_empty() {
+                return ocw_assets::shipped::bike_close(profile).map(CloseModel::Stock);
+            }
+            let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
+            let rider = ocw_assets::shipped::rider_model();
+            let m = ocw_assets::bikes::build_close_in_steps(profile, rider, &ids).await;
+            m.has_close_level()
+                .then(|| CloseModel::Fitted(std::sync::Arc::new(m)))
+        };
+        let work = if in_steps {
+            let steps = ocw_assets::steps::Steps::new(build);
+            CloseWork::Steps(bevy::platform::cell::SyncCell::new(steps))
+        } else {
+            CloseWork::Thread(bevy::tasks::AsyncComputeTaskPool::get().spawn(build))
+        };
+        Self { key, work }
+    }
+
+    /// The close level once it is there (`Some(None)`: the bike has none).
+    fn poll(&mut self) -> Option<Option<CloseModel>> {
+        match &mut self.work {
+            CloseWork::Thread(t) => bevy::tasks::futures::check_ready(t),
+            CloseWork::Steps(s) => {
+                let s = s.get();
+                let start = bevy::platform::time::Instant::now();
+                loop {
+                    if let Some(m) = s.step() {
+                        return Some(m);
+                    }
+                    if start.elapsed() >= CLOSE_BUILD_PER_FRAME {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the library has of a bike's close level.
+enum CloseState {
+    Ready(CloseModel, ModelKey),
+    /// Being made ready, or waiting for its turn: asked for again in the
+    /// next frame.
+    Building,
+    /// The bike has none.
+    None,
+}
+
+impl Library {
+    /// The close level of the bike of `profile` with the part `variants`
+    /// (none: the shipped file's); the first such bike shown close starts
+    /// its [`CloseBuild`].
+    fn close_model(&mut self, profile: ProfileId, variants: &[String]) -> CloseState {
+        let key = (profile, variants.to_vec());
+        let model_key = ModelKey::Close(profile, key.1.clone());
+        if let Some(m) = self.close.get(&key) {
+            return CloseState::Ready(CloseModel::Fitted(m.clone()), model_key);
+        }
+        if variants.is_empty() && self.close_read.contains(&profile) {
+            return match ocw_assets::shipped::bike_close(profile) {
+                Some(m) => CloseState::Ready(CloseModel::Stock(m), model_key),
+                None => CloseState::None,
+            };
+        }
+        let build = self
+            .close_build
+            .get_or_insert_with(|| CloseBuild::start(key.clone(), cfg!(target_arch = "wasm32")));
+        if build.key != key {
+            return CloseState::Building;
+        }
+        let Some(done) = build.poll() else {
+            return CloseState::Building;
+        };
+        self.close_build = None;
+        match done {
+            None => CloseState::None,
+            Some(CloseModel::Stock(m)) => {
+                self.close_read.push(profile);
+                CloseState::Ready(CloseModel::Stock(m), model_key)
+            }
+            Some(CloseModel::Fitted(m)) => {
+                self.close.insert(key, m.clone());
+                CloseState::Ready(CloseModel::Fitted(m), model_key)
+            }
+        }
+    }
+
+    /// Lets go of a finished or half-made close level whose bike does not
+    /// want it any more (`wanted`: those that do), so that the next one
+    /// gets its turn.
+    fn drop_unwanted_build(&mut self, wanted: impl Fn(&CloseKey) -> bool) {
+        if self.close_build.as_ref().is_some_and(|b| !wanted(&b.key)) {
+            self.close_build = None;
+        }
+    }
+}
+
+/// A mesh of a bike's close level ([`crate::bike_level`]).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosePart;
+
+/// A full avatar's bike and its levels of detail ([`crate::bike_level`]):
+/// what its close level is built from, and how far it shows now.
+#[derive(Component)]
+pub struct BikeLevels {
+    profile: ProfileId,
+    variants: Vec<String>,
+    colours: AvatarColours,
+    /// The bike's rig nodes (the near model's) by name.
+    nodes: Vec<(String, Entity)>,
+    /// Nearer than this the close level shows (m; 0: the group level
+    /// alone).
+    limit: f32,
+    close: Option<CloseParts>,
+    /// The bike has no close level: not asked for again.
+    none: bool,
+}
+
+impl BikeLevels {
+    /// Nearer than this the bike shows its close level (m; 0: never).
+    pub fn limit(&self) -> f32 {
+        self.limit
+    }
+}
+
+/// A bike's close level while it is shown.
+struct CloseParts {
+    /// The `close_<node>` nodes (their meshes below them).
+    nodes: Vec<Entity>,
+    parts: Vec<Entity>,
+    /// The group meshes they replace.
+    group: Vec<Entity>,
+    /// The limit's step and which level casts the shadow, as applied.
+    applied: Option<(u16, bool)>,
+    /// A fitted bike's close model (kept while it is shown).
+    _model: Option<std::sync::Arc<Model>>,
+}
+
+/// How many bikes show their close level now (`riders.bike_level`).
+pub(crate) fn close_bikes_shown(world: &mut World) -> usize {
+    let mut q = world.query::<&BikeLevels>();
+    q.iter(world).filter(|l| l.limit > 0.0).count()
+}
+
+/// Spawns the close level of `levels`' bike under its rig nodes: every
+/// `close_<node>` of the close model with its meshes (the gear shader's
+/// materials of the rig node, as the group meshes have them), and finds
+/// the group meshes they replace. `None`: there was nothing to spawn.
+#[allow(clippy::too_many_arguments)]
+fn spawn_close(
+    commands: &mut Commands,
+    lib: &mut Library,
+    (close, key): (CloseModel, ModelKey),
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Mats,
+    levels: &BikeLevels,
+    children: &Query<&Children>,
+    group_parts: &Query<&LodPart, With<Mesh3d>>,
+) -> Option<CloseParts> {
+    use ocw_assets::model::{is_close_level, rig_name};
+    let model = close.get();
+    let list = lib.parts(
+        key,
+        model,
+        false,
+        |i| is_close_level(&model.nodes[i].name),
+        meshes,
+    );
+    let mut out = CloseParts {
+        nodes: Vec::new(),
+        parts: Vec::new(),
+        group: Vec::new(),
+        applied: None,
+        _model: match &close {
+            CloseModel::Fitted(m) => Some(m.clone()),
+            CloseModel::Stock(_) => None,
+        },
+    };
+    for (i, node) in model.nodes.iter().enumerate() {
+        if !is_close_level(&node.name) || list[i].is_empty() {
+            continue;
+        }
+        let rig = rig_name(&node.name);
+        let Some((_, at)) = levels.nodes.iter().find(|(n, _)| n == rig) else {
+            continue;
+        };
+        let e = commands
+            .spawn((
+                Transform {
+                    translation: node.translation,
+                    rotation: node.rotation,
+                    scale: node.scale,
+                },
+                Visibility::Inherited,
+                ChildOf(*at),
+                Name::new(node.name.clone()),
+            ))
+            .id();
+        out.nodes.push(e);
+        for p in &list[i] {
+            let m = &model.materials[p.material];
+            // The group level casts until the close one is shown.
+            let mut part = commands.spawn((
+                part_bundle(p),
+                Transform::IDENTITY,
+                ClosePart,
+                bevy::light::NotShadowCaster,
+                ChildOf(e),
+            ));
+            // The rig node's materials (the saddle's leather, …).
+            match lib.material(mats, &m.name, rig, m.color, &levels.colours, false, false) {
+                PartMaterial::Gear(h) => part.insert(MeshMaterial3d(h)),
+                PartMaterial::Plain(h) => part.insert(MeshMaterial3d(h)),
+            };
+            out.parts.push(part.id());
+        }
+        if let Ok(kids) = children.get(*at) {
+            out.group.extend(
+                kids.iter()
+                    .filter(|k| group_parts.get(*k).is_ok_and(|l| !l.far)),
+            );
+        }
+    }
+    (!out.parts.is_empty()).then_some(out)
+}
+
+/// What decides the bikes' close level besides the camera.
+type LevelRules<'w> = (
+    Option<Res<'w, BikeLevelMode>>,
+    Option<Res<'w, crate::bike_level::CloseBikeCap>>,
+    Option<Res<'w, crate::quality::RenderQuality>>,
+    Option<Res<'w, crate::webgl::OnWebGl>>,
+    Option<Res<'w, RiderBudget>>,
+);
+
+/// Shows the close level on the nearest bikes ([`crate::bike_level`]:
+/// which, how the two levels cross-fade, which one casts the shadow). A
+/// bike's close level is spawned when it is first wanted and goes when
+/// its fade has ended; without a camera (headless runs) no bike has one.
+#[allow(clippy::too_many_arguments)]
+fn bike_levels(
+    mut commands: Commands,
+    time: Res<Time>,
+    (mode, cap, quality, gl, budget): LevelRules,
+    cameras: Query<&GlobalTransform, With<crate::camera::FollowCamera>>,
+    mut avatars: Query<(&Avatar, &GlobalTransform, &mut BikeLevels)>,
+    children: Query<&Children>,
+    group_parts: Query<&LodPart, With<Mesh3d>>,
+    mut library: ResMut<RiderLibrary>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut gear_materials: ResMut<Assets<GearMaterial>>,
+) {
+    use crate::bike_level::{self, Candidate};
+    let Some(eye) = cameras.iter().next().map(GlobalTransform::translation) else {
+        return;
+    };
+    let Some(lib) = library.0.as_mut() else {
+        return;
+    };
+    let mode = mode.map(|m| *m).unwrap_or_default();
+    let preset = quality.map(|q| q.0).unwrap_or_default();
+    let cap = cap.and_then(|c| c.0).unwrap_or_else(|| {
+        bike_level::cap(
+            &preset,
+            gl.is_some_and(|g| g.0),
+            budget.is_some_and(|b| b.full.is_some()),
+        )
+    });
+    let full = bike_level::full_limit(mode);
+    let dt = time.delta_secs();
+    let bikes: Vec<Candidate> = avatars
+        .iter()
+        .map(|(a, at, l)| Candidate {
+            distance: eye.distance(at.translation()),
+            own: a.is_local,
+            has: l.limit > 0.0,
+        })
+        .collect();
+    let wanted = bike_level::wanted(&bikes, cap, mode);
+    let mut mats = Mats {
+        standard: &mut materials,
+        gear: &mut gear_materials,
+    };
+    let mut waiting: Vec<CloseKey> = Vec::new();
+    for ((_, _, mut levels), (bike, wanted)) in avatars.iter_mut().zip(bikes.iter().zip(wanted)) {
+        let wanted = wanted && !levels.none;
+        let limit = bike_level::step_limit(levels.limit, wanted, bike.distance, full, dt);
+        let step = bike_level::quantised(limit);
+        if step == 0 {
+            // The fade has ended: the group level alone again.
+            if let Some(close) = levels.close.take() {
+                for e in close.nodes {
+                    commands.entity(e).despawn();
+                }
+                for e in close.group {
+                    commands
+                        .entity(e)
+                        .insert(near_range())
+                        .remove::<bevy::light::NotShadowCaster>();
+                }
+                lib.prune_due = true;
+            }
+            if levels.limit != 0.0 {
+                levels.limit = 0.0;
+            }
+            continue;
+        }
+        if levels.close.is_none() {
+            let model = match lib.close_model(levels.profile, &levels.variants) {
+                CloseState::Ready(m, key) => (m, key),
+                // Its group level goes on; the fade starts when it is there.
+                CloseState::Building => {
+                    waiting.push((levels.profile, levels.variants.clone()));
+                    continue;
+                }
+                CloseState::None => {
+                    levels.none = true;
+                    continue;
+                }
+            };
+            let built = spawn_close(
+                &mut commands,
+                lib,
+                model,
+                &mut meshes,
+                &mut mats,
+                &levels,
+                &children,
+                &group_parts,
+            );
+            if built.is_none() {
+                levels.none = true;
+                continue;
+            }
+            levels.close = built;
+        }
+        levels.limit = limit;
+        let casts = bike_level::shadow_from_close(limit, bike.distance);
+        let Some(close) = levels.close.as_mut() else {
+            continue;
+        };
+        if close.applied == Some((step, casts)) {
+            continue;
+        }
+        let ranged = close.applied.map(|a| a.0) != Some(step);
+        let cast = close.applied.map(|a| a.1) != Some(casts);
+        for (list, is_close) in [(&close.parts, true), (&close.group, false)] {
+            for e in list {
+                let mut part = commands.entity(*e);
+                if ranged {
+                    part.insert(if is_close {
+                        bike_level::close_range(step)
+                    } else {
+                        bike_level::group_range(step)
+                    });
+                }
+                if cast {
+                    if casts == is_close {
+                        part.remove::<bevy::light::NotShadowCaster>();
+                    } else {
+                        part.insert(bevy::light::NotShadowCaster);
+                    }
+                }
+            }
+        }
+        close.applied = Some((step, casts));
+    }
+    lib.drop_unwanted_build(|key| waiting.contains(key));
+}
+
+/// `riders.bike_level far`: every avatar shows its far model at any
+/// distance (the near models' ranges closed, the far ones' opened), and
+/// its own ranges again afterwards.
+fn force_far_level(
+    mode: Option<Res<BikeLevelMode>>,
+    mut was: Local<bool>,
+    mut parts: Query<(&LodPart, &mut VisibilityRange)>,
+    mut levels: Query<&mut BikeLevels>,
+) {
+    let far = mode.as_deref() == Some(&BikeLevelMode::Far);
+    if !far && !*was {
+        return;
+    }
+    let (near, beyond) = if far {
+        (
+            VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: 0.0..0.0,
+                use_aabb: false,
+            },
+            VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: 1.0e7..1.0e7,
+                use_aabb: false,
+            },
+        )
+    } else {
+        (near_range(), far_range())
+    };
+    for (part, mut range) in &mut parts {
+        let want = if part.far { &beyond } else { &near };
+        if *range != *want {
+            *range = want.clone();
+        }
+    }
+    if !far {
+        // The close levels' ranges are applied afresh.
+        for mut l in &mut levels {
+            if let Some(c) = l.close.as_mut() {
+                c.applied = None;
+            }
+        }
+    }
+    *was = far;
+}
 
 fn profile_index(p: ProfileId) -> usize {
     ProfileId::ALL.iter().position(|q| *q == p).unwrap_or(0)
@@ -1970,6 +2544,28 @@ fn spawn_avatar(
         (!ghost).then_some(root),
         |slot, node, c, is_far| lib.material(materials, slot, node, c, &colours, ghost, is_far),
     );
+    // The bike's levels of detail: the close one comes when the bike is
+    // among the nearest ([`bike_levels`]).
+    if !ghost {
+        commands.entity(root).insert(BikeLevels {
+            profile: built.bike,
+            variants: built.variants.clone(),
+            colours,
+            nodes: bike_model
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    bike_nodes_e[*i] != Entity::PLACEHOLDER
+                        && !far.is_some_and(|f| bike_model.is_below(*i, f))
+                })
+                .map(|(i, n)| (n.name.clone(), bike_nodes_e[i]))
+                .collect(),
+            limit: 0.0,
+            close: None,
+            none: false,
+        });
+    }
     // The bike's lamps (spec §14 Phase 9 Q3: the default ones or the light
     // set): where the lenses are, for the glow far away and the local
     // rider's beam.
@@ -2294,7 +2890,9 @@ pub(crate) fn animate(
     ),
     // The blinks' control (Q33).
     blinks: Option<Res<BlinkControl>>,
+    mut index: Local<ViewIndex>,
 ) {
+    index.fill(&view.riders);
     let dt = time.delta_secs();
     let blinks = blinks.map_or_else(Default::default, |b| b.0);
     let blink_t = time.elapsed_secs_f64();
@@ -2323,7 +2921,7 @@ pub(crate) fn animate(
                 sustained_w: 0.0,
             }
         } else {
-            let Some(r) = view.riders.iter().find(|r| r.id == avatar.id) else {
+            let Some(r) = index.get(avatar.id).map(|i| &view.riders[i]) else {
                 continue;
             };
             // A buckled wheel wobbles (spec §14 Phase 12E, K5).
@@ -2355,7 +2953,7 @@ pub(crate) fn animate(
         // Front and rear (a bent wheel swings sideways as it turns).
         for (w, b) in rig.wheels.into_iter().zip(bent) {
             if let Ok(mut t) = transforms.get_mut(w) {
-                t.rotation = crate::damage_look::wheel_wobble(rig.wheel_angle, b);
+                turn(&mut t, crate::damage_look::wheel_wobble(rig.wheel_angle, b));
             }
         }
         // Far away only the lod1 model shows: no pose needed.
@@ -2447,7 +3045,7 @@ pub(crate) fn animate(
                 };
                 for (e, q) in lock.joints.iter().zip(turns) {
                     if let Ok(mut t) = transforms.get_mut(*e) {
-                        t.rotation = q;
+                        turn(&mut t, q);
                     }
                 }
             }
@@ -2456,16 +3054,19 @@ pub(crate) fn animate(
             continue;
         };
         if let Ok(mut t) = transforms.get_mut(rig.sway) {
-            *t = sway_transform(p.bike_roll, &rig.bike);
+            t.set_if_neq(sway_transform(p.bike_roll, &rig.bike));
         }
         if let Ok(mut t) = transforms.get_mut(rig.pelvis) {
             // The pelvis in the bike frame, under the scaled rider root.
-            t.translation = p.pelvis.0 / rig.scale;
-            t.rotation = p.pelvis.1;
+            let to = p.pelvis.0 / rig.scale;
+            if t.translation != to {
+                t.translation = to;
+            }
+            turn(&mut t, p.pelvis.1);
         }
         for ((_, q), e) in p.rotations().iter().zip(&rig.posed) {
             if let Ok(mut t) = transforms.get_mut(*e) {
-                t.rotation = *q;
+                turn(&mut t, *q);
             }
         }
         // The hands' shapes: round the bar, the phone, open, loose.
@@ -3140,7 +3741,10 @@ pub(crate) mod tests {
             .iter()
             .map(|(_, m)| {
                 m.count_vertices() * m.get_vertex_size() as usize
-                    + m.indices().map_or(0, |i| i.len() * 4)
+                    + m.indices().map_or(0, |i| match i {
+                        bevy::mesh::Indices::U16(i) => i.len() * 2,
+                        bevy::mesh::Indices::U32(i) => i.len() * 4,
+                    })
             })
             .sum();
         Held {
@@ -3186,6 +3790,26 @@ pub(crate) mod tests {
             }
         }
         frames
+    }
+
+    /// Runs until every close level asked for is there (they are made
+    /// ready on another thread, one after the other) and its fade is over.
+    fn levels_settle(app: &mut App) {
+        let mut quiet = 0;
+        for _ in 0..60_000 {
+            app.update();
+            let lib = app.world().resource::<RiderLibrary>().0.as_ref();
+            if lib.is_some_and(|l| l.close_build.is_some()) {
+                quiet = 0;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            } else {
+                quiet += 1;
+                if quiet == 40 {
+                    return;
+                }
+            }
+        }
+        panic!("the close levels never came");
     }
 
     fn tiers(app: &mut App) -> (usize, usize, usize) {
@@ -3523,27 +4147,399 @@ pub(crate) mod tests {
                 let mut parts =
                     app.world_mut()
                         .query::<(Entity, &LodPart, Has<bevy::light::NotShadowCaster>)>();
+                let mut close_parts = app
+                    .world_mut()
+                    .query_filtered::<(Entity, Has<bevy::light::NotShadowCaster>), With<ClosePart>>(
+                    );
                 let w = app.world();
+                let root_of = |w: &World, mut r: Entity| {
+                    while let Some(c) = w.get::<ChildOf>(r) {
+                        r = c.parent();
+                    }
+                    r
+                };
                 let rows: Vec<(LodPart, bool)> = parts
                     .iter(w)
-                    .filter(|(p, _, _)| {
-                        let mut r = *p;
-                        while let Some(c) = w.get::<ChildOf>(r) {
-                            r = c.parent();
-                        }
-                        r == *e
-                    })
+                    .filter(|(p, _, _)| root_of(w, *p) == *e)
                     .map(|(_, l, off)| (*l, !off))
                     .collect();
                 let casting = |far: bool| rows.iter().filter(|(l, c)| l.far == far && *c).count();
                 let all = |far: bool| rows.iter().filter(|(l, _)| l.far == far).count();
                 let far = shadow_from_far_model(d);
                 assert!(all(true) > 0 && all(false) > 0, "avatar {i}");
-                assert_eq!(casting(far), all(far), "d {d}: the whole model casts");
+                // Close by, the bike's close level casts instead of the
+                // group meshes it replaces (`bike_levels`): all of it or
+                // none.
+                let close: Vec<bool> = close_parts
+                    .iter(w)
+                    .filter(|(p, _)| root_of(w, *p) == *e)
+                    .map(|(_, off)| !off)
+                    .collect();
+                let close_casts = close.iter().any(|c| *c);
+                assert!(
+                    !close_casts || close.iter().all(|c| *c),
+                    "d {d}: part of the close level casts"
+                );
+                let handed = if close_casts {
+                    all(false) - casting(false)
+                } else {
+                    0
+                };
+                assert!(!close_casts || (!far && handed > 0), "d {d}");
+                assert_eq!(
+                    casting(far) + handed,
+                    all(far),
+                    "d {d}: the whole model casts"
+                );
                 assert_eq!(casting(!far), 0, "d {d}: the other model casts none");
                 assert_eq!(w.get::<ShadowLod>(*e), Some(&ShadowLod { far }));
             }
         }
+    }
+
+    /// What an avatar shows of its bike's levels: (close meshes in range
+    /// at `d`, close meshes casting, group meshes the close level
+    /// replaces that are in range at `d`, those casting).
+    fn levels_at(app: &mut App, avatar: Entity, d: f32) -> (usize, usize, usize, usize) {
+        let in_range = |r: &VisibilityRange| d >= r.start_margin.start && d < r.end_margin.end;
+        let mut close = app.world_mut().query_filtered::<(
+            Entity,
+            &VisibilityRange,
+            Has<bevy::light::NotShadowCaster>,
+            &ChildOf,
+        ), With<ClosePart>>();
+        let mut group = app.world_mut().query_filtered::<(
+            &VisibilityRange,
+            Has<bevy::light::NotShadowCaster>,
+            &ChildOf,
+        ), With<LodPart>>();
+        let w = app.world();
+        let root_of = |mut r: Entity| {
+            while let Some(c) = w.get::<ChildOf>(r) {
+                r = c.parent();
+            }
+            r
+        };
+        let mine: Vec<_> = close
+            .iter(w)
+            .filter(|(e, ..)| root_of(*e) == avatar)
+            .collect();
+        // The rig nodes the close nodes hang on.
+        let rigs: Vec<Entity> = mine
+            .iter()
+            .map(|(_, _, _, c)| w.get::<ChildOf>(c.parent()).unwrap().parent())
+            .collect();
+        let replaced: Vec<_> = group
+            .iter(w)
+            .filter(|(_, _, c)| rigs.contains(&c.parent()))
+            .collect();
+        (
+            mine.iter().filter(|(_, r, ..)| in_range(r)).count(),
+            mine.iter().filter(|(_, _, off, _)| !off).count(),
+            replaced.iter().filter(|(r, ..)| in_range(r)).count(),
+            replaced.iter().filter(|(_, off, _)| !off).count(),
+        )
+    }
+
+    /// Riders' and bikes' meshes hold 16-bit indices: in a WebGL 2 browser
+    /// all meshes' 32-bit indices share one buffer that grows by half and
+    /// never shrinks, and the bikes' close level pushed it a step further
+    /// (`make test-web-riders-memory`: 4 MB of GPU memory kept after 40
+    /// riders had left).
+    #[test]
+    fn riders_and_bikes_hold_small_indices() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut seen = 0;
+        let mut check = |m: &Model, rider: bool| {
+            for i in 0..m.nodes.len() {
+                for part in node_parts(m, i, rider, &mut meshes) {
+                    let mesh = meshes.get(&part.mesh).unwrap();
+                    assert!(
+                        matches!(mesh.indices(), Some(bevy::mesh::Indices::U16(_))),
+                        "{}",
+                        m.nodes[i].name
+                    );
+                    seen += 1;
+                }
+            }
+        };
+        check(ocw_assets::shipped::rider_model(), true);
+        for p in ProfileId::ALL {
+            check(ocw_assets::shipped::bike_model(p), false);
+            check(ocw_assets::shipped::bike_close(p).unwrap(), false);
+        }
+        assert!(seen > 200, "{seen}");
+    }
+
+    /// The bikes' close level (the realism plan's bikes, BK1): the
+    /// nearest bikes within 12 m of the camera show it – at most the
+    /// quality level's cap, the own bike among them –, under the wheels'
+    /// rig nodes (so it turns with them), with the group meshes it
+    /// replaces out of range and exactly one of the two casting; farther
+    /// away, without a place or in the `group` mode a bike has none, and
+    /// the console's modes force one level.
+    #[test]
+    fn the_nearest_bikes_show_their_close_level() {
+        use crate::bike_level::{CLOSE_FADE_M, CLOSE_M, CloseBikeCap};
+        let mut view = RideView::new(Route::test_loop());
+        // Twelve riders 1 m apart, the own one first; the third on a bike
+        // with fitted parts.
+        for i in 0..12u32 {
+            let mut r = rider(
+                i + 1,
+                ProfileId::ALL[i as usize % ProfileId::ALL.len()],
+                i == 0,
+            );
+            r.state.distance = 10.0 + f64::from(i);
+            if i == 2 {
+                r.bike = ProfileId::Road;
+                r.parts = vec!["wheels.road-carbon.top".into()];
+            }
+            view.riders.push(r);
+        }
+        let mut app = app(view);
+        app.add_plugins(TransformPlugin);
+        // No camera (headless runs): no close level at all.
+        settle(&mut app, 10);
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(close_bikes_shown(app.world_mut()), 0);
+        let entities = app.world().resource::<RiderEntities>().0.clone();
+        let own = entities[&RiderId(1)];
+        let at =
+            |app: &App, e: Entity| app.world().get::<GlobalTransform>(e).unwrap().translation();
+        let own_at = at(&app, own);
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_translation(own_at),
+                crate::camera::FollowCamera,
+            ))
+            .id();
+        levels_settle(&mut app);
+        // High: three bikes, the nearest (the riders are 1 m apart: the
+        // first three), the own one among them.
+        let shown = |app: &mut App| -> Vec<u32> {
+            let mut q = app.world_mut().query::<(&Avatar, &BikeLevels)>();
+            let mut ids: Vec<u32> = q
+                .iter(app.world())
+                .filter(|(_, l)| l.limit() > 0.0)
+                .map(|(a, _)| a.id.0)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(shown(&mut app), (1..=3).collect::<Vec<_>>());
+        for id in 1..=3u32 {
+            let e = entities[&RiderId(id)];
+            let d = at(&app, e).distance(own_at);
+            let (close, close_casts, group, group_casts) = levels_at(&mut app, e, d);
+            assert!(close >= 4, "rider {id}: {close} close meshes");
+            assert_eq!(close_casts, close, "rider {id}: the close level casts");
+            assert_eq!(group, 0, "rider {id}: the group wheels are out of range");
+            assert_eq!(group_casts, 0, "rider {id}");
+            // … and in range again beyond the fade, where the close
+            // level is not.
+            let (close, _, group, _) = levels_at(&mut app, e, CLOSE_M + CLOSE_FADE_M + 0.1);
+            assert!(close == 0 && group >= 4, "rider {id}: {close} {group}");
+        }
+        // The close parts hang under their nodes: the wheels turn with
+        // theirs, the cranks and rings with the pedals', the bars steer,
+        // the pedals stay level, the frame and the seat post stand with
+        // theirs.
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(&Name, &ChildOf), Without<Mesh3d>>();
+            let w = app.world();
+            let under: Vec<String> = q
+                .iter(w)
+                .filter(|(n, _)| n.as_str().starts_with("close_"))
+                .map(|(n, c)| format!("{n} under {}", w.get::<Name>(c.parent()).unwrap()))
+                .collect();
+            for node in [
+                "wheel_front",
+                "wheel_rear",
+                "crank",
+                "bike",
+                "saddle",
+                "handlebar",
+                "pedal_l",
+                "pedal_r",
+            ] {
+                let want = format!("close_{node} under {node}");
+                let n = under.iter().filter(|u| **u == want).count();
+                assert_eq!(n, 3, "{want}: {under:?}");
+            }
+            assert_eq!(under.len(), 24, "{under:?}");
+        }
+        // The others (3 – 11 m away, inside the range) have no place.
+        for id in 4..=12u32 {
+            let e = entities[&RiderId(id)];
+            assert_eq!(levels_at(&mut app, e, 5.0).0, 0, "rider {id}");
+        }
+        // Medium: two; the one that loses its place fades out and its
+        // group wheels cast again.
+        app.insert_resource(crate::quality::RenderQuality(
+            crate::quality::QualityPreset::of(crate::quality::QualityLevel::Medium),
+        ));
+        levels_settle(&mut app);
+        assert_eq!(shown(&mut app), vec![1, 2]);
+        let e = entities[&RiderId(3)];
+        let mut q = app.world_mut().query_filtered::<(
+            &ChildOf,
+            &VisibilityRange,
+            Has<bevy::light::NotShadowCaster>,
+        ), With<LodPart>>();
+        let w = app.world();
+        let wheel = w
+            .get::<BikeLevels>(e)
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(n, _)| n == bike_nodes::WHEEL_FRONT)
+            .unwrap()
+            .1;
+        let rows: Vec<_> = q.iter(w).filter(|(c, ..)| c.parent() == wheel).collect();
+        assert!(rows.len() >= 2);
+        for (_, range, off) in rows {
+            assert!(*range == near_range() && !off, "the group wheel is back");
+        }
+        // Low, phones, WebGL 2: the own bike alone.
+        app.insert_resource(crate::quality::RenderQuality(
+            crate::quality::QualityPreset::of(crate::quality::QualityLevel::Low),
+        ));
+        levels_settle(&mut app);
+        assert_eq!(shown(&mut app), vec![1]);
+        app.insert_resource(crate::quality::RenderQuality::default());
+        app.insert_resource(crate::webgl::OnWebGl(true));
+        levels_settle(&mut app);
+        assert_eq!(shown(&mut app), vec![1], "WebGL 2");
+        app.insert_resource(crate::webgl::OnWebGl(false));
+        // A measured cap below the level's.
+        app.insert_resource(CloseBikeCap(Some(2)));
+        levels_settle(&mut app);
+        assert_eq!(shown(&mut app), vec![1, 2]);
+        app.insert_resource(CloseBikeCap(None));
+        // The console's modes: all, none, the far model.
+        app.insert_resource(BikeLevelMode::Close);
+        levels_settle(&mut app);
+        assert_eq!(shown(&mut app).len(), 12);
+        app.insert_resource(BikeLevelMode::Group);
+        levels_settle(&mut app);
+        assert!(shown(&mut app).is_empty());
+        let mut q = app.world_mut().query_filtered::<(), With<ClosePart>>();
+        assert_eq!(q.iter(app.world()).count(), 0, "the close meshes are gone");
+        app.insert_resource(BikeLevelMode::Far);
+        app.update();
+        app.update();
+        let mut q = app.world_mut().query::<(&LodPart, &VisibilityRange)>();
+        for (part, range) in q.iter(app.world()) {
+            let seen = 5.0 < range.end_margin.end;
+            assert_eq!(seen, part.far, "the far model alone");
+        }
+        app.insert_resource(BikeLevelMode::Auto);
+        levels_settle(&mut app);
+        let mut q = app.world_mut().query::<(&LodPart, &VisibilityRange)>();
+        assert!(
+            q.iter(app.world())
+                .all(|(part, range)| part.far == (range.start_margin.end > 30.0)),
+            "the ranges are back"
+        );
+        assert_eq!(shown(&mut app), (1..=3).collect::<Vec<_>>());
+        // The camera leaves: beyond the fade no bike keeps its close level.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = own_at + Vec3::new(0.0, 60.0, 0.0);
+        app.update();
+        app.update();
+        assert!(shown(&mut app).is_empty());
+    }
+
+    /// Regression (the review of the bikes): a fitted bike's close level
+    /// was built within the frame that first showed it – 100 ms and more.
+    /// It is made ready beside the ride: until it is there the bike shows
+    /// its group level, and one that is not wanted any more is let go.
+    #[test]
+    fn no_frame_waits_for_a_close_bike() {
+        let mut view = RideView::new(Route::test_loop());
+        let mut r = rider(1, ProfileId::Road, true);
+        r.state.distance = 10.0;
+        r.parts = vec!["wheels.road-carbon.top".into()];
+        view.riders.push(r);
+        let mut app = app(view);
+        app.add_plugins(TransformPlugin);
+        settle(&mut app, 10);
+        app.update();
+        let own = app.world().resource::<RiderEntities>().0[&RiderId(1)];
+        let fitted = app.world().get::<BikeLevels>(own).unwrap();
+        assert!(!fitted.variants.is_empty());
+        let at = app.world().get::<GlobalTransform>(own).unwrap();
+        let cam = Transform::from_translation(at.translation());
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), cam, crate::camera::FollowCamera))
+            .id();
+        let building = |app: &App| {
+            let lib = app.world().resource::<RiderLibrary>().0.as_ref().unwrap();
+            lib.close_build.is_some()
+        };
+        let mut frames = 0;
+        while !building(&app) {
+            assert_eq!(close_bikes_shown(app.world_mut()), 0, "built in its frame");
+            app.update();
+            frames += 1;
+            assert!(frames < 5, "the close level is asked for");
+        }
+        assert_eq!(close_bikes_shown(app.world_mut()), 0);
+        let mut close = app.world_mut().query_filtered::<(), With<ClosePart>>();
+        assert_eq!(close.iter(app.world()).count(), 0);
+        let mut group = app.world_mut().query::<(&LodPart, &VisibilityRange)>();
+        assert!(
+            group
+                .iter(app.world())
+                .all(|(p, r)| p.far || *r == near_range()),
+            "the group level is all there"
+        );
+        levels_settle(&mut app);
+        assert_eq!(close_bikes_shown(app.world_mut()), 1);
+        assert!(close.iter(app.world()).count() > 10);
+        // Another bike's is begun, and the camera leaves before it is
+        // there.
+        let lib = app.world_mut().resource_mut::<RiderLibrary>().into_inner();
+        let key = (ProfileId::Folding, vec!["computer-large".to_string()]);
+        lib.0.as_mut().unwrap().close_build = Some(CloseBuild::start(key, false));
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation += Vec3::Y * 60.0;
+        app.update();
+        app.update();
+        assert!(!building(&app), "nobody wants it");
+    }
+
+    /// Where there is one thread for everything (a browser), a close level
+    /// is built a few milliseconds a frame.
+    #[test]
+    fn a_browser_builds_a_close_bike_over_many_frames() {
+        let key = (ProfileId::RoadAero, vec!["wheel-carbon-50".to_string()]);
+        let mut build = CloseBuild::start(key, true);
+        let (mut frames, mut worst) = (0, 0.0f64);
+        let model = loop {
+            let t = std::time::Instant::now();
+            let done = build.poll();
+            worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+            frames += 1;
+            if let Some(m) = done {
+                break m.unwrap();
+            }
+        };
+        println!("{frames} frames, the longest {worst:.1} ms");
+        assert!(frames > 1, "{frames}");
+        assert!(model.get().has_close_level());
     }
 
     /// Every bike type is its shipped model with the rider on it; head

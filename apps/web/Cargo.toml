@@ -64,6 +64,7 @@ base64.workspace = true
 # The live heap for the memory work of B2 (`heap`: a counting wrapper
 # around the system allocator; MIT OR Apache-2.0).
 cap = { version = "0.1.2", features = ["stats"] }
+ocw-heap-map = { workspace = true, optional = true }
 
 # The browser's GPU API (spec §14 Phase 10 B7): Bevy chooses WebGPU or
 # WebGL 2 when it is compiled (its shaders and limits differ), so the page
@@ -86,6 +87,9 @@ preview = []
 # is not shipped on the Quest 1) as its own module (`make web-xr`), so the
 # page's normal builds stay as they are.
 webxr = []
+# Measuring only (`scripts/web-heap-map.py`, 10G *Where a phone's memory
+# goes*): the allocator tells the page each sampled block with its stack.
+heap-map = ["dep:ocw-heap-map"]
 
 # In the browser only: Bevy's web platform glue; wasm-bindgen pinned to
 # the version in Cargo.lock, which the wasm-bindgen CLI of `make web` must

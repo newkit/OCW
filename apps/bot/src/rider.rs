@@ -339,6 +339,7 @@ impl BotRider {
 
     fn on_welcome(&mut self, w: &v1::Welcome, now_s: f64) {
         self.report.route_id = w.route_id.clone();
+        self.report.physics_model = w.physics_model;
         // Riders are distances along the course: the bot must ride the
         // server's (the desktop refuses a mismatch the same way).
         let problem = if w.free_ride && self.free.is_none() {
@@ -713,7 +714,10 @@ impl BotRider {
         let fr = self.free.as_mut()?;
         let own = fr.own.as_mut()?;
         let d = me.distance;
-        if own.needs_extend(d, me.speed) {
+        let choice = fr.choice;
+        if own.needs_extend(d, me.speed, 0.0, &mut |j| {
+            freeride::exit_index(j, choice.as_ref())
+        }) {
             let (_, used) = freeride::advance(Arc::make_mut(own), d, me.speed, fr.choice.as_ref());
             if used {
                 fr.choice = None;

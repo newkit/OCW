@@ -3,7 +3,7 @@
 
     scripts/web-preview-site.py [--build target/web-preview]
         [--worlds target/web-preview-worlds/release] [--out target/web-preview-site]
-        [--crates crates.json] [--build-id TEXT] [--max-mb 1000]
+        [--crates crates.json] [--build-id TEXT] [--max-mb 1000] [--no-materials]
         [--xr-build target/web-preview-xr]
         [--workshop-build target/web-preview-workshop] [--commit SHA] [--version X.Y.Z]
 
@@ -40,7 +40,11 @@ page configuration: worlds/, the public server's join info and voice
 (PUBLIC_SERVER, spec 11.5 *Join info*; --no-server: none), no sign-in, the
 start page's rides), credits.html (attribution, licences, the privacy note),
 licenses/ (the font's OFL), .nojekyll, version.json (version, commit), and site.txt (its first lines
-`version X.Y.Z` and `commit SHA`, then every file with its size). Fails when the site is over --max-mb (GitHub Pages: 1 GB).
+`version X.Y.Z` and `commit SHA`, then every file with its size). Fails when the site is over
+--max-mb (default 1000: GitHub Pages holds 1 GB; our own release site passes
+1300, Makefile PREVIEW_MAX_MB). --no-materials leaves the texture set
+(materials/, about 140 MB) out: the page draws flat surfaces. GitHub Pages
+needs it to stay under its limit (spec 14 Phase 10 B8a).
 """
 
 import argparse
@@ -160,6 +164,20 @@ def place(src, dst):
         os.link(src, dst)
     except OSError:
         shutil.copyfile(src, dst)
+
+
+def materials(build, out):
+    """The material library's texture set of the build (spec 4.6; its
+    index.json and packs) under OUT/materials/; returns the folder for
+    config.json, or None (flat surfaces)."""
+    src = os.path.join(build, "materials")
+    if not os.path.isfile(os.path.join(src, "index.json")):
+        print(f"note: {src}/index.json missing: flat surfaces (scripts/fetch-materials.sh --web)")
+        return None
+    names = [f["file"] for f in json.load(open(os.path.join(src, "index.json")))["files"]]
+    for f in ["index.json", "CREDITS.md", *names]:
+        place(os.path.join(src, f), os.path.join(out, "materials", f))
+    return "materials/"
 
 
 def worlds(index_dir, out):
@@ -283,6 +301,9 @@ def xr_site(xr_build, found, out, build_id="", info=None, server=None):
         "build": (build_id + " · WebXR").strip(" ·"),
         "start": rides,
     }
+    # The site's texture set, if it has one.
+    if os.path.isfile(os.path.join(out, "materials", "index.json")):
+        config["materials"] = "../materials/"
     with open(os.path.join(xr, "config.json"), "w") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -507,9 +528,9 @@ images or tile servers are used. Each world names its sources:</p>
 Authors), SIL Open Font License 1.1 – <a href="licenses/Oswald-OFL.txt">licence text</a>. Where the
 brand font Gobold Uplow (Situjuh Nazara, commercial licence) is served by the public server, the headings use it
 instead; it is not part of this site or of the code.</li>
-<li><b>Textures:</b> the browser preview draws the ground and roads in flat colours; the desktop app's
-texture library is CC0 (ambientCG, Poly Haven):
-<details><summary>The textures of the desktop app</summary><table>
+<li><b>Textures</b> of the ground, roads, houses, bikes and clothes: CC0 (ambientCG, Poly Haven), converted by
+OCW:
+<details><summary>The textures</summary><table>
 <tr><th>Material</th><th>Title</th><th>Author</th><th>Licence</th><th></th></tr>{mats}</table></details></li>
 <li><b>Voice chat:</b> LiveKit's JavaScript SDK (<code>livekit-client</code>, LiveKit, Inc., Apache-2.0) –
 <a href="livekit-client.LICENSE.txt">licence text</a>.</li>
@@ -568,6 +589,7 @@ def main():
                    help="the full commit sha for the footer's link (default: git rev-parse HEAD)")
     p.add_argument("--version", default="", help="the version (default: Cargo.toml's workspace version)")
     p.add_argument("--max-mb", type=float, default=1000.0)
+    p.add_argument("--no-materials", action="store_true", help="leave the texture set out (flat surfaces)")
     p.add_argument("--xr-build", default=None)
     p.add_argument("--workshop-build", default=None)
     a = p.parse_args()
@@ -589,6 +611,9 @@ def main():
                  " (scripts/build-web.sh --preview fetches it)")
     info = release_info(a.commit, a.version, a.build_id)
     config = page_config(found, server, a.build_id, start_rides(found, app_bytes(a.build), server))
+    textures = None if a.no_materials else materials(a.build, a.out)
+    if textures:
+        config["materials"] = textures
     config["version"] = info["version"]
     config["commit"] = info["commit"]
     config["commit_full"] = info["commit_full"]
@@ -622,7 +647,7 @@ def main():
           + (f"; WebXR at xr/: {xr_files} files" if xr_files else "")
           + (f"; the workshop app at workshop/: {workshop_files} files" if workshop_files else "") + ")")
     if total > a.max_mb * 1e6:
-        sys.exit(f"the site is {total / 1e6:.0f} MB, over {a.max_mb:.0f} MB (GitHub Pages: 1 GB)")
+        sys.exit(f"the site is {total / 1e6:.0f} MB, over {a.max_mb:.0f} MB (--max-mb; GitHub Pages: 1 GB)")
 
 
 if __name__ == "__main__":

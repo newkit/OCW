@@ -20,8 +20,10 @@ mod collisions;
 mod config;
 mod connection;
 mod devices;
+mod diagnostics;
 mod ghost;
 mod god;
+mod graphics_memory;
 mod home;
 mod icon;
 mod input;
@@ -451,6 +453,11 @@ pub struct Args {
     /// Seconds of riding before the screenshot is taken.
     #[arg(long, default_value_t = 5.0)]
     pub screenshot_delay: f64,
+    /// With --screenshot: also save the picture before grading and
+    /// tonemapping (linear 16-bit floats, spec 11.4 *HDR capture*) next to
+    /// it as .ocwhdr. Fails when the view is not HDR (simple sky).
+    #[arg(long, requires = "screenshot")]
+    pub screenshot_hdr: bool,
     /// Frame capture: save every frame as DIR/frame_NNNNN.png with game time
     /// advancing exactly 1/--capture-fps per frame (smooth videos even when
     /// rendering is slow), then exit. The server runs stepped, in-process.
@@ -507,6 +514,9 @@ pub struct Args {
     /// p95_ms=…` (mean, longest frame, median and 95th percentile frame).
     #[arg(long, value_name = "SECONDS")]
     pub log_fps: Option<f64>,
+    /// Allow a local recorder to attach in this private directory (off by default).
+    #[arg(long, value_name = "DIR")]
+    pub diagnostics: Option<PathBuf>,
     /// Record every frame's time with what happened in it (tiles built,
     /// pipelines compiled, uploads, snapshots, jumps) and write perf.json
     /// (the summary, the frame-rate rules, the verdict) and frames.json
@@ -514,6 +524,12 @@ pub struct Args {
     /// 10 s and at the exit (spec 11.4.2 S5; console `perf`).
     #[arg(long, value_name = "PATH")]
     pub perf_log: Option<PathBuf>,
+    /// Whether --perf-log also takes the GPU's time per pass (shadows,
+    /// opaque, transparent, sky, post …; timestamp queries, console `perf
+    /// gpu`): on (the default) or off, to compare a run without them
+    /// (spec 11.4.2 *GPU pass times*). Without --perf-log never.
+    #[arg(long, value_name = "on|off", value_parser = ["on", "off"], default_value = "on")]
+    pub gpu_times: String,
     /// What the frame-rate target of `perf` / --perf-log is for: desktop
     /// or kiosk (both 60 fps; spec 11.4.2 Q1). Default: desktop, a
     /// headset's own rate in VR.
@@ -721,6 +737,36 @@ fn queue_fonts(args: Res<Args>, mut extra: ResMut<ocw_render::font::ExtraFonts>)
     }
 }
 
+/// How wgpu sub-allocates GPU memory (spec 11.4.2 S9 *World switch frees
+/// the old world*). wgpu's default (`performance`: Vulkan / DX12 memory
+/// blocks of 128 – 256 MB) kept every block a tile was still using after
+/// a world switch: the app's VRAM grew by about 210 MB a round trip
+/// (2.3 → 3.1 GB over five on leela) while Bevy's own textures and buffers
+/// stayed at 1.27 GB. The app uses `usage` (blocks of 8 – 64 MB): 1.6 →
+/// 1.8 GB, the same frame times. `OCW_GPU_MEMORY` = `performance`,
+/// `usage` or `MIN-MAX` in MB chooses another.
+fn gpu_memory_hints() -> bevy::render::settings::MemoryHints {
+    gpu_memory_hints_of(std::env::var("OCW_GPU_MEMORY").ok().as_deref())
+}
+
+fn gpu_memory_hints_of(v: Option<&str>) -> bevy::render::settings::MemoryHints {
+    use bevy::render::settings::MemoryHints;
+    const MB: u64 = 1024 * 1024;
+    match v.map(str::trim) {
+        Some("performance") => MemoryHints::Performance,
+        Some(range) if range.contains('-') => {
+            let mut parts = range.splitn(2, '-').map(|p| p.trim().parse::<u64>());
+            match (parts.next(), parts.next()) {
+                (Some(Ok(a)), Some(Ok(b))) if a > 0 && a <= b => MemoryHints::Manual {
+                    suballocated_device_memory_block_size: a * MB..b * MB,
+                },
+                _ => MemoryHints::MemoryUsage,
+            }
+        }
+        _ => MemoryHints::MemoryUsage,
+    }
+}
+
 /// jemalloc on Linux, as the game server's (spec 11.5 *Memory*): the app
 /// frees and makes world data all the time while it rides – tiles streamed
 /// in and dropped, their meshes built on the task pool's threads – and
@@ -769,6 +815,8 @@ fn main() -> AppExit {
     // settings and the local riders (spec 3.2.1): before anything reads
     // the options they fill in.
     let loaded = settings::load(&mut args, &matches);
+    let diagnostics =
+        ocw_diagnostics::arm(args.diagnostics.as_deref(), ocw_diagnostics::Role::Desktop);
     // `server = testing` (spec 11.6.1): the test server is what the ride
     // server's and the accounts server's `default` name.
     if let ocw_client::settings::Value::Text(s) =
@@ -870,9 +918,13 @@ fn main() -> AppExit {
         // macOS app bundle: log to ~/Library/Logs/OCW (no terminal).
         .set(bevy::log::LogPlugin {
             fmt_layer: logfile::fmt_layer,
-            // The lines kept for the log panel in VR (spec 14I) and, on
-            // Linux, the log file beside stderr.
-            custom_layer: logfile::custom_layer,
+            // Keep the VR log panel (spec 14I) and the Linux file even
+            // when the recorder also receives the same events.
+            custom_layer: if diagnostics.is_some() {
+                diagnostics::log_layer
+            } else {
+                logfile::custom_layer
+            },
             // LiveKit's own chatter (its engine, signalling and WebRTC)
             // only from warnings on: our "voice: …" lines say what the
             // voice connection does, the "game server: …" lines the game's
@@ -907,6 +959,15 @@ fn main() -> AppExit {
         });
     if let Some(render) = vr_start.render_plugin() {
         plugins = plugins.set(render);
+    } else {
+        plugins = plugins.set(bevy::render::RenderPlugin {
+            render_creation: bevy::render::settings::WgpuSettings {
+                memory_hints: gpu_memory_hints(),
+                ..default()
+            }
+            .into(),
+            ..default()
+        });
     }
     if let Some(index) = far_index {
         info!("far view: {index}");
@@ -1012,6 +1073,7 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
+        .add_plugins(graphics_memory::GraphicsMemoryPlugin)
         // The streamed world (spec 4.7.4 S-1).
         .add_plugins(world_stream::WorldStreamPlugin)
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
@@ -1047,6 +1109,7 @@ fn main() -> AppExit {
         host: ocw_ui::profile::ProfileHost::desktop(),
     })
     .add_systems(Update, ocw_ui::profile::scale_window);
+    let finish_capture = diagnostics.as_ref().map(|_| diagnostics::install(&mut app));
     if let Some(request) = consent {
         let line = ride::choice::RideChoice::from_args(&args).to_line();
         let msg = ocw_ui::trust::ask(app.world_mut(), request, Some(line), None, false);
@@ -1057,8 +1120,15 @@ fn main() -> AppExit {
     }
     if let Some(path) = &args.perf_log {
         app.insert_resource(ocw_ui::perf::PerfLog::new(path.clone()));
+        if args.gpu_times == "on" {
+            app.add_plugins(ocw_ui::perf::GpuTimesPlugin);
+        }
     }
     let exit = app.run();
+    if let Some(finish) = finish_capture {
+        finish();
+    }
+    drop(diagnostics);
     let surface_adapter = surface::restart_adapter();
     if surface_adapter.is_some() || restart::requested() {
         // Everything is shut down (ride saved, devices stopped): start afresh.
@@ -1138,18 +1208,37 @@ fn parse_timed(s: &str) -> Result<(f64, String), String> {
     Ok((t, cmd.trim().to_string()))
 }
 
-/// Queues the `--at` commands whose time has come (each once).
+/// Whether a console command takes a picture (`--at`: it waits for its
+/// light, [`ocw_render::picture_gate`]).
+fn takes_picture(cmd: &str) -> bool {
+    let mut words = cmd.split_whitespace();
+    match words.next() {
+        Some("screenshot" | "shot.hdr" | "vr.shot") => true,
+        Some("video") => words.next() == Some("start"),
+        _ => false,
+    }
+}
+
+/// Queues the `--at` commands whose time has come (each once). While a
+/// picture waits for its light their clock stands, so what comes after it
+/// comes after it.
 fn timed_commands(
     args: Res<Args>,
     time: Res<Time>,
-    mut done: Local<usize>,
+    gate: Option<ResMut<ocw_render::picture_gate::PictureGate>>,
+    (mut done, mut held): (Local<usize>, Local<f64>),
     mut console: ResMut<ConsoleState>,
 ) {
+    let mut gate = gate;
     let mut due: Vec<&(f64, String)> = args.timed.iter().collect();
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     while let Some((t, cmd)) = due.get(*done)
-        && *t <= time.elapsed_secs_f64()
+        && *t <= time.elapsed_secs_f64() - *held
     {
+        if takes_picture(cmd) && gate.as_deref_mut().is_some_and(|g| !g.ask()) {
+            *held += time.delta_secs_f64();
+            return;
+        }
         console.queue(cmd.clone());
         *done += 1;
     }
@@ -1513,6 +1602,34 @@ mod tests {
             ]))
         );
         assert!(Args::try_parse_from(["ocw-desktop", "--relaunch-test", "fork"]).is_err());
+    }
+
+    /// `OCW_GPU_MEMORY` (spec 11.4.2 S9): wgpu's block sizes by name or
+    /// as a range in MB; unset or anything else: the small blocks.
+    #[test]
+    fn gpu_memory_hints_read_the_environment_value() {
+        use bevy::render::settings::MemoryHints as H;
+        const MB: u64 = 1024 * 1024;
+        let manual = |v| match gpu_memory_hints_of(Some(v)) {
+            H::Manual {
+                suballocated_device_memory_block_size: r,
+            } => Some((r.start / MB, r.end / MB)),
+            _ => None,
+        };
+        assert!(matches!(gpu_memory_hints_of(None), H::MemoryUsage));
+        assert!(matches!(
+            gpu_memory_hints_of(Some("performance")),
+            H::Performance
+        ));
+        assert!(matches!(gpu_memory_hints_of(Some("usage")), H::MemoryUsage));
+        assert_eq!(manual("16-64"), Some((16, 64)));
+        assert_eq!(manual(" 8 - 8 "), Some((8, 8)));
+        for bad in ["64-16", "0-8", "a-b", "lots"] {
+            assert!(
+                matches!(gpu_memory_hints_of(Some(bad)), H::MemoryUsage),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -138,6 +138,11 @@ fn every_pixel_shows_exactly_one_level() {
     }
     // Off (R = 0): everything basic.
     assert_eq!(basic_share(0.0, 0.0, band), 1.0);
+    // Without a band (the shadows) it changes at once, also at radius 0.
+    assert_eq!(SHADOW_BAND_M, 0.0);
+    let shares = [39.99, 40.0, 40.01].map(|d| basic_share(d, 40.0, SHADOW_BAND_M));
+    assert_eq!(shares, [0.0, 1.0, 1.0]);
+    assert_eq!(basic_share(0.0, 0.0, SHADOW_BAND_M), 1.0);
 }
 
 /// A tree keeps its shape when it changes level: the close variant of
@@ -198,9 +203,9 @@ fn the_close_model_is_placed_and_tinted_like_the_basic_one() {
             "{sp:?}: stands on its foot"
         );
         assert_eq!(close.uvs_b.len(), close.positions.len());
-        for (p, f) in close.positions.iter().zip(&close.uvs_b) {
-            assert!((p[0] + f[0] - a.base.x).abs() < 1e-3);
-            assert!((p[2] + f[1] - a.base.z).abs() < 1e-3);
+        for f in &close.uvs_b {
+            let f = crate::tree_path::decode(*f);
+            assert!(f.close && f.at.distance(a.base.xz()) < 2e-3);
         }
         for (p, uv) in close.positions.iter().zip(&close.uvs) {
             assert!(
@@ -243,8 +248,17 @@ fn a_bare_crown_draws_the_bark_only() {
         .unwrap();
     let mut m = MeshArrays::default();
     assert!(draw_close(&mut m, &model, Species::Beech, &a, &bare));
-    assert_eq!(m.positions.len(), bark.positions.len());
-    assert_eq!(m.indices.len(), bark.indices.len());
+    // (Every ring closed by a vertex of its own, for the bark's picture, and
+    // a few more rings on the foot.)
+    let rings = |model: &Model| -> usize {
+        let mut woods = model.nodes[0].primitives.iter();
+        let wood = woods.find(|p| model.materials[p.material].name == "bark");
+        let tubes = crate::bark::wood_tubes(wood.unwrap()).unwrap();
+        tubes.iter().map(|t| t.rings).sum()
+    };
+    let more = m.positions.len() - bark.positions.len() - rings(&model);
+    assert!(more <= 90, "{more}");
+    assert!(m.indices.len() - bark.indices.len() <= 6 * more);
     let bc = bark_colour(Species::Beech);
     for c in &m.colors {
         for k in 0..3 {
@@ -256,7 +270,8 @@ fn a_bare_crown_draws_the_bark_only() {
     let spruce = close_model(Species::NorwaySpruce, 0.5).unwrap();
     let mut s = MeshArrays::default();
     draw_close(&mut s, &spruce, Species::NorwaySpruce, &a, &bare);
-    assert_eq!(s.positions.len(), spruce.vertices());
+    let more = s.positions.len() - spruce.vertices() - rings(&spruce);
+    assert!(more <= 90, "{more}");
     // Thinning in autumn: fewer pixels (vertex alpha), a smaller crown.
     let thin = PlantLook {
         leaves: 0.3,
@@ -280,8 +295,8 @@ fn a_bare_crown_draws_the_bark_only() {
     assert!(width(&t) < width(&full));
 }
 
-/// The near mesh of a chunk carries every vertex's foot where a plant has
-/// a close model, and the far mark for the others.
+/// The near mesh of a chunk with a close model in it carries every
+/// vertex's foot, and which plants have one.
 #[test]
 fn near_meshes_carry_the_feet() {
     let plants = NearPlants {
@@ -310,10 +325,11 @@ fn near_meshes_carry_the_feet() {
         Detail::Near,
     );
     let n = beech.positions.len();
-    for (p, f) in m.positions[..n].iter().zip(&m.uvs_b[..n]) {
-        assert!((p[0] + f[0] - 5.0).abs() < 1e-3 && (p[2] + f[1] - 5.0).abs() < 1e-3);
+    for (i, f) in m.uvs_b.iter().enumerate() {
+        let f = crate::tree_path::decode(*f);
+        let x = if i < n { 5.0 } else { -5.0 };
+        assert_eq!((f.at, f.close), (Vec2::new(x, 5.0), i < n));
     }
-    assert!(m.uvs_b[n..].iter().all(|f| *f == NO_FOOT));
     // Only birches: no feet at all.
     let birches = NearPlants {
         plants: vec![plants.plants[1]],
@@ -343,6 +359,8 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .init_asset::<Mesh>()
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<ClosePlants>()
+        .init_resource::<crate::tree_path::TreeMaterials>()
+        .init_resource::<crate::world_globals::WorldGlobals>()
         .insert_resource(crate::quality::RenderQuality(QualityPreset::of(
             QualityLevel::High,
         )))
@@ -384,7 +402,7 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
     assert_eq!(cm.members, vec![0]);
     assert!(w.get::<Mesh3d>(child).is_some(), "built in the frame");
     assert_eq!(w.get::<ChildOf>(child).unwrap().parent(), chunk);
-    // The materials: the close one marked, both with the camera and radii.
+    // The materials: the close one marked; the camera and radii for both.
     let mats = w.resource::<Assets<SeeThroughMaterial>>();
     let close_mat = &w
         .get::<MeshMaterial3d<SeeThroughMaterial>>(child)
@@ -392,12 +410,10 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .0;
     assert_eq!(mats.get(close_mat).unwrap().extension.close_side.x, 1.0);
     assert_eq!(mats.get(&material).unwrap().extension.close_side.x, 0.0);
-    for h in [&material, close_mat] {
-        assert_eq!(
-            mats.get(h).unwrap().extension.close,
-            Vec4::new(eye.x, eye.z, 70.0, 40.0)
-        );
-    }
+    assert_eq!(
+        w.resource::<crate::world_globals::WorldGlobals>().close,
+        Vec4::new(eye.x, eye.z, 70.0, 40.0)
+    );
     // What the shader then draws: the tree at 30 m close, at 120 m basic.
     assert_eq!(basic_share(30.0, state.r_m, BAND_M), 0.0);
     assert_eq!(basic_share(120.0, state.r_m, BAND_M), 1.0);
@@ -409,8 +425,10 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
     assert!(w.get::<CloseChild>(chunk).is_none());
     assert!(w.get_entity(child).is_err());
     assert_eq!(w.resource::<ClosePlants>().r_m, 0.0);
-    let mats = w.resource::<Assets<SeeThroughMaterial>>();
-    assert_eq!(mats.get(&material).unwrap().extension.close.z, 0.0);
+    assert_eq!(
+        w.resource::<crate::world_globals::WorldGlobals>().close.z,
+        0.0
+    );
 }
 
 /// The frame of a jump draws the basic models everywhere: the new place

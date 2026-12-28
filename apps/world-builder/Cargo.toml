@@ -21,6 +21,11 @@ ocw-worldstore.workspace = true
 clap.workspace = true
 # findings.jsonl and quality.json (spec 4.8.10 W1).
 serde_json.workspace = true
+# The light's places (`light-places`): their list, positions, pictures.
+serde.workspace = true
+toml.workspace = true
+glam.workspace = true
+image.workspace = true
 
 # The builder's allocator on Linux (spec 4.7 *Build memory*, as the game
 # server's, 11.5): jemalloc returns what a stage frees to the OS, where

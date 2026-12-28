@@ -263,6 +263,35 @@ mod tests {
     }
 
     #[test]
+    fn route_tiles_keep_crossings_returns_and_casing_at_the_edge() {
+        let pal = Palette::of(Shade::Day);
+        let render = |points| {
+            render_line_tile(
+                &[MapLine {
+                    points,
+                    width: 5.0,
+                    colour: pal.route,
+                    casing: Some((4.0, pal.route_casing)),
+                    layer: 2,
+                }],
+                &spec(),
+            )
+        };
+        // The whole line's box covers the tile but each segment misses.
+        assert!(render(vec![[-40., 32.], [-40., 200.], [180., 200.], [180., 32.]]).is_none());
+        // Both horizontal segments have both ends outside. Only the
+        // casing of the lower one is visible.
+        let points = vec![[-40., 32.], [180., 32.], [180., 131.], [-40., 131.]];
+        let tile = render(points.clone()).unwrap();
+        assert_eq!(px(&tile, 64, 32), pal.route);
+        assert_eq!(px(&tile, 64, 127), pal.route_casing);
+        let mut longer = vec![[-250., 64.]];
+        longer.extend(points);
+        longer.push([-250., 170.]);
+        assert_eq!(render(longer).unwrap(), tile);
+    }
+
+    #[test]
     fn icons_have_their_shapes() {
         let a = rider_arrow(32, [30, 140, 230, 255]);
         assert_eq!(a.len(), 32 * 32 * 4);

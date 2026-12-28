@@ -175,18 +175,20 @@ pub fn write(model: &Model) -> Vec<u8> {
                     }));
                     attributes["COLOR_0"] = json!(accessors.len() - 1);
                 }
-                if p.uvs.len() == p.positions.len() && !p.uvs.is_empty() {
-                    let bytes: Vec<u8> = p
-                        .uvs
+                for (name, list) in [("TEXCOORD_0", &p.uvs), ("TEXCOORD_1", &p.uvs_b)] {
+                    if list.len() != p.positions.len() || list.is_empty() {
+                        continue;
+                    }
+                    let bytes: Vec<u8> = list
                         .iter()
                         .flatten()
                         .flat_map(|f| q(*f).to_le_bytes())
                         .collect();
                     let uv = add_view(&mut bin, &bytes, 34962);
                     accessors.push(json!({
-                        "bufferView": uv, "componentType": 5126, "count": p.uvs.len(), "type": "VEC2"
+                        "bufferView": uv, "componentType": 5126, "count": list.len(), "type": "VEC2"
                     }));
-                    attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
+                    attributes[name] = json!(accessors.len() - 1);
                 }
                 let mut prim = json!({
                     "attributes": attributes,
@@ -518,12 +520,16 @@ pub fn read_opts(
                     .read_colors(0)
                     .map(|c| c.into_rgba_f32().collect())
                     .unwrap_or_default();
-                let uvs: Vec<[f32; 2]> = reader
-                    .read_tex_coords(0)
-                    .map(|t| t.into_f32().collect())
-                    .unwrap_or_default();
+                let coords = |set: u32| -> Vec<[f32; 2]> {
+                    reader
+                        .read_tex_coords(set)
+                        .map(|t| t.into_f32().collect())
+                        .unwrap_or_default()
+                };
+                let (uvs, uvs_b) = (coords(0), coords(1));
                 if (!colors.is_empty() && colors.len() != positions.len())
                     || (!uvs.is_empty() && uvs.len() != positions.len())
+                    || (!uvs_b.is_empty() && uvs_b.len() != positions.len())
                 {
                     return Err(err(format!("node {}: broken vertex attributes", node.name)));
                 }
@@ -551,6 +557,7 @@ pub fn read_opts(
                     indices,
                     colors,
                     uvs,
+                    uvs_b,
                     targets,
                 });
             }

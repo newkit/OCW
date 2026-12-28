@@ -191,6 +191,22 @@ impl Edge {
             .sum()
     }
 
+    /// The place (x, z) `distance` metres from `from` along the centreline
+    /// (the nearest end beyond it).
+    pub fn point_at(&self, distance: f64) -> [f64; 2] {
+        let mut left = distance.max(0.0);
+        for w in self.points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if left <= len && len > 0.0 {
+                let t = left / len;
+                return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            }
+            left -= len;
+        }
+        self.points.last().copied().unwrap_or_default()
+    }
+
     /// Road elevation at `distance` metres from `from` (linear between
     /// profile samples); `None` without a profile.
     pub fn height_at(&self, distance: f64) -> Option<f64> {
@@ -226,6 +242,30 @@ pub struct RoadGraph {
     /// Vertices where a road was cut by the region boundary: the road
     /// continues in the neighbouring region there.
     pub boundary_vertices: BTreeSet<VertexId>,
+}
+
+/// The edges at each vertex of a road graph ([`RoadGraph::adjacency`], or
+/// what a caller keeps of it).
+pub trait EdgesOf {
+    fn at(&self, vertex: usize) -> &[usize];
+}
+
+impl EdgesOf for [Vec<usize>] {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.get(vertex).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl EdgesOf for Vec<Vec<usize>> {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.as_slice().at(vertex)
+    }
+}
+
+impl EdgesOf for std::collections::HashMap<usize, Vec<usize>> {
+    fn at(&self, vertex: usize) -> &[usize] {
+        self.get(&vertex).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl RoadGraph {

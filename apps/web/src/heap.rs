@@ -14,21 +14,38 @@ use cap::Cap;
 
 /// The system allocator with its bytes counted (`cap`: the workspace
 /// forbids `unsafe`, an allocator needs it). No limit.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(all(any(target_arch = "wasm32", test), not(feature = "heap-map")))]
 #[global_allocator]
 static COUNTING: Cap<System> = Cap::new(System, usize::MAX);
 
-#[cfg(not(any(target_arch = "wasm32", test)))]
+#[cfg(all(not(any(target_arch = "wasm32", test)), not(feature = "heap-map")))]
 static COUNTING: Cap<System> = Cap::new(System, usize::MAX);
+
+/// The measuring build (feature `heap-map`): the same counters, and the
+/// sampled blocks told to the page.
+#[cfg(feature = "heap-map")]
+#[global_allocator]
+static MAPPED: ocw_heap_map::HeapMap<Cap<System>> =
+    ocw_heap_map::HeapMap::new(Cap::new(System, usize::MAX));
+
+#[cfg(not(feature = "heap-map"))]
+fn counting() -> &'static Cap<System> {
+    &COUNTING
+}
+
+#[cfg(feature = "heap-map")]
+fn counting() -> &'static Cap<System> {
+    MAPPED.inner()
+}
 
 /// Bytes allocated now (0 where this is not the global allocator).
 pub fn live() -> u64 {
-    COUNTING.allocated() as u64
+    counting().allocated() as u64
 }
 
 /// The most bytes allocated at once since the start.
 pub fn peak() -> u64 {
-    COUNTING.max_allocated() as u64
+    counting().max_allocated() as u64
 }
 
 /// The heap's steps (v5.42, the iPhone's memory): each point of a frame

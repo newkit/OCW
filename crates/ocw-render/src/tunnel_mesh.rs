@@ -24,6 +24,7 @@
 //! the vertex colours hides the repetition.
 
 use bevy::prelude::*;
+use ocw_world::looks::surfaces;
 use ocw_world::tunnels::mouth::{Mouth, roofed};
 use ocw_world::tunnels::{
     self as tn, AxisSample, BOX_ROOF_M, CROWN_M, GALLERY_PILLAR_STEP_M, GALLERY_ROOF_M,
@@ -345,7 +346,7 @@ fn vault_colour(l: f32, h: f32, half: f32, road_half: f32) -> [f32; 4] {
     let band = LIGHT_BAND_M as f32;
     if h <= band + 0.01 {
         // The painted band, a little dirty at the foot.
-        let v = 0.70 + 0.08 * (h / band);
+        let v = surfaces::TUNNEL_BAND + 0.08 * (h / band);
         return [v, v * 0.99, v * 0.95, 1.0];
     }
     if h <= band + 0.09 {
@@ -355,7 +356,7 @@ fn vault_colour(l: f32, h: f32, half: f32, road_half: f32) -> [f32; 4] {
     let up = ((h - band) / (CROWN_M as f32 - band)).clamp(0.0, 1.0);
     let over_lanes = (1.0 - (l.abs() / road_half.max(0.5)).min(1.0)).powf(0.7);
     let soot = 0.35 * up * up + 0.22 * over_lanes * up;
-    let v = 0.47 * (1.0 - soot);
+    let v = surfaces::TUNNEL_CONCRETE * (1.0 - soot);
     let _ = half;
     [v * 1.02, v, v * 0.96, 1.0]
 }
@@ -894,7 +895,7 @@ fn tube_segment(
 
 /// The galleries' concrete (vertex colour, linear, times the texture's
 /// grain): as light as the tube's painted lower band.
-pub const GALLERY_CONCRETE: f32 = 0.76;
+pub const GALLERY_CONCRETE: f32 = surfaces::GALLERY_CONCRETE;
 /// The soot near the slab's valley edge and on its edge face (factor).
 pub const GALLERY_EDGE_SOOT: f32 = 0.66;
 
@@ -930,8 +931,15 @@ fn gallery_segment(
             [b.s as f32 / tm, (h0 + l0) / tm],
             [b.s as f32 / tm, (h1 + l1) / tm],
         ];
-        let (x, y) = (scale(ca, f), scale(cb, f));
-        bl.quad(v, uv, [x, x, y, y]);
+        // The wall's top takes its light from lower down, not through the
+        // roof ([`crate::tunnel_material::LOWER_M`]).
+        let wall = l0 == l1 && h0.min(h1) < roof;
+        let lit = |c: [f32; 4], h: f32| {
+            let low = wall && h == roof;
+            let c = scale(c, f);
+            [c[0], c[1], c[2], if low { 0.0 } else { 1.0 }]
+        };
+        bl.quad(v, uv, [lit(ca, h0), lit(ca, h1), lit(cb, h0), lit(cb, h1)]);
     };
     // The hill-side wall (inner face) and the slab: underside, edge, top.
     let wall = sg * half;
@@ -2134,6 +2142,52 @@ mod tests {
             .sum::<f64>()
             / px.len() as f64;
         assert!(var.sqrt() > 4.0, "{}", var.sqrt());
+    }
+
+    /// The hill-side wall says how much lower its light is taken: nothing at
+    /// its foot, all at its top; nothing else does.
+    #[test]
+    fn a_gallerys_wall_takes_its_light_from_below_the_roof() {
+        for hill_right in [true, false] {
+            let secs = [Section {
+                from: 0.0,
+                to: 100.0,
+                kind: SectionKind::Gallery { hill_right },
+            }];
+            let lit = tunnel_meshes(&axis(100.0), &secs, 9).lit;
+            let low: Vec<_> = (lit.positions.iter().zip(&lit.normals).zip(&lit.colors))
+                .filter(|(_, c)| c[3] < 1.0)
+                .collect();
+            assert!(!low.is_empty());
+            for ((p, n), c) in low {
+                assert_eq!(c[3], 0.0);
+                assert!((p[1] - 100.0 - GALLERY_ROOF_M as f32).abs() < 1e-3, "{p:?}");
+                assert!(n[2].abs() > 0.99, "upright: {n:?}");
+                assert_eq!(p[2] > 0.0, hill_right);
+            }
+        }
+    }
+
+    /// The pipeline warm-up's specimen has the lit parts' vertex layout.
+    #[test]
+    fn the_warm_up_specimen_has_the_galleries_layout() {
+        let secs = [Section {
+            from: 0.0,
+            to: 100.0,
+            kind: SectionKind::Gallery { hill_right: false },
+        }];
+        let lit = tunnel_meshes(&axis(100.0), &secs, 9).lit.mesh();
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let specimen = crate::warmup::SPECIMENS
+            .iter()
+            .find(|s| s.name == "galleries")
+            .map(crate::warmup::specimen_mesh)
+            .unwrap();
+        assert_eq!(layout(&lit), layout(&specimen));
     }
 
     #[test]
