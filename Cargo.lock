@@ -7157,6 +7157,7 @@ dependencies = [
 name = "ocw-worldgen"
 version = "0.3.0-realism.1"
 dependencies = [
+ "glam",
  "image",
  "miniz_oxide 0.8.9",
  "ocw-core",

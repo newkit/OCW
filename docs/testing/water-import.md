@@ -28,5 +28,31 @@ intermittent retention basin. Near 48.79229° N, 8.42141° E it marks a pond.
 The importer reads control tags during the existing node pass. The
 diagnostic does not write tiles or change which widths are drawn.
 
+## Fitting narrow channels
+
+The profile diagnostic takes a small OSM extract, a complete local Earth
+tile for the coordinate frame and optional GeoTIFFs covering the full
+length of the waterways in that extract. Without grids it uses only the
+terrain in that tile. Missing coverage is reported explicitly.
+
+```sh
+cargo test --locked -p ocw-worldgen --lib water::channel
+cargo run --locked -p ocw-worldgen --example water-profile -- \
+  extract.osm.pbf tile.ocwtile dtm/*.tif
+```
+
+Look for matching endpoint levels at confluences. The fit samples the
+ground at most 3 m apart. It limits movement at a bend to 50 cm or one
+quarter of the width, whichever is smaller. A protected bend keeps its
+surveyed position. Both banks meet the water at the same height.
+The bed is 18–45 cm deep. The fitted level can move at most 75 cm from
+the initial estimate, 10 cm below the ground. The ordinary grade limit
+is 30%. A mapped weir or waterfall allows a steeper first span.
+
+The diagnostic checks the longitudinal fit before the builder tests
+road and building clearances. Rejected reaches retain the original
+geometry. Covered reaches have no exposed surface. Only natural channels
+at least 2 m and under 8 m wide are candidates for the new bed.
+
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 via [Geofabrik](https://download.geofabrik.de/europe/germany/baden-wuerttemberg/karlsruhe-regbez.html).
