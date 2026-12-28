@@ -10,7 +10,7 @@
 //!
 //! **Waiting (stage 8):** the open card of a ride whose room opens within the
 //! hour asks as the browser's page does ([`ocw_client::room_wait`]), counts
-//! down by the server's clock and presses its own *Join* ([`follow_card`]):
+//! down by the server's clock and presses its own *Join* ([`joins_itself`]):
 //! the way of a rider's press, with the question about a missing trainer.
 
 use std::collections::HashMap;
@@ -55,6 +55,9 @@ const NO_ROOM_ANSWER_S: f64 = 8.0;
 /// long (s) is a sleep the app's own clock counts.
 const CLOCK_JUMP_MS: i64 = 2_000;
 const ASLEEP_S: f64 = 5.0;
+/// A finger or mouse button that is down when the card would join is waited
+/// for this long (s): its press may be on *Do not join*.
+const PRESS_WAIT_S: f64 = 1.0;
 /// How long a first row that came by itself takes no press (s), as a room's
 /// *Join*.
 const JOIN_QUIET_S: f64 = 0.6;
@@ -117,6 +120,7 @@ struct Rides {
     next_ask: HashMap<u32, f64>,
     /// The server's clock beside the computer's, by its last answers.
     clock: ServerClock,
+    clock_said: bool,
     /// This app among those who wait: any text, new for each run.
     token: String,
     /// The ride with the focus, since when.
@@ -125,6 +129,10 @@ struct Rides {
     /// The open card, its first row, and until when a new one is quiet.
     card: Option<(u32, String)>,
     quiet_s: Option<f64>,
+    /// The open card joins at the next look at the input, and since when.
+    joins_s: Option<f64>,
+    /// Until when the question about the trainer, come by itself, is quiet.
+    question_s: Option<f64>,
     /// The month beside the page: the day it follows, and how many months the
     /// rider turned it from there.
     day: Option<i64>,
@@ -305,6 +313,11 @@ fn follow_clock(world: &mut World, mut last: Local<Option<(f64, i64)>>) {
     let mut r = world.resource_mut::<Rides>();
     (r.room, r.asked_s, r.inbox) = (None, None, None);
     r.next_ask.clear();
+    // Further: it slept, or was put forward; only the server knows. Back: no
+    // sleep, and the server's time goes on.
+    if off < -CLOCK_JUMP_MS && r.clock_said {
+        r.clock = r.clock.moved(off);
+    }
     crate::rooms::ask_now(world);
 }
 
@@ -565,6 +578,7 @@ fn pump_room(world: &mut World) {
         let sent = received - ((now - since) * 1000.0) as i64;
         let mut r = world.resource_mut::<Rides>();
         r.clock = (r.clock).follow(ServerClock::from_answer(a.now, sent, received));
+        r.clock_said = true;
         if minute(world) != world.resource::<ServerRides>().0.now {
             set_time(world);
         }
@@ -598,16 +612,69 @@ fn follow_card(world: &mut World, mut wanted: Local<bool>) {
     let mut p = world.resource_mut::<ServerRides>();
     let joins = p.bypass_change_detection().0.watch(card, server, now);
     let wants = p.0.wants_its_word();
+    let mut r = world.resource_mut::<Rides>();
+    r.joins_s = joins.then(|| r.joins_s.unwrap_or(now));
     if !std::mem::replace(&mut *wanted, wants)
         && wants
         && let Some(k) = card
     {
-        world.resource_mut::<Rides>().next_ask.remove(&k);
+        r.next_ask.remove(&k);
     }
-    if joins && let Some(mut m) = world.get_resource_mut::<MenuState>() {
-        info!("the planned ride's room is open: joining");
-        m.queue(Action::Click(0));
+}
+
+/// With the menu's input of this frame (`actions`): whether the open card
+/// presses its *Join* now. Whatever the rider pressed comes first, so that
+/// *Do not join* counts to the last moment.
+pub(crate) fn joins_itself(world: &mut World, actions: &[Action]) -> bool {
+    let Some(since) = world.get_resource::<Rides>().and_then(|r| r.joins_s) else {
+        return false;
+    };
+    if open_card(world).is_none() || actions.iter().any(|a| !matches!(a, Action::Hover(_))) {
+        return false;
     }
+    let finger = world
+        .get_resource::<Touches>()
+        .is_some_and(|t| t.iter().next().is_some() || t.any_just_released());
+    let mouse = world
+        .get_resource::<ButtonInput<MouseButton>>()
+        .is_some_and(|m| m.pressed(MouseButton::Left) || m.just_released(MouseButton::Left));
+    let now = crate::now(world);
+    if (finger || mouse) && now - since < PRESS_WAIT_S {
+        return false;
+    }
+    world.resource_mut::<Rides>().joins_s = None;
+    if !world.resource_mut::<ServerRides>().0.join_now() {
+        return false;
+    }
+    info!("the planned ride's room is open: joining");
+    world.resource_mut::<Rides>().question_s = Some(now + JOIN_QUIET_S);
+    true
+}
+
+/// The question about the trainer has just come by itself: a press meant for
+/// the card does not answer it.
+pub(crate) fn question_just_came(world: &World) -> bool {
+    menu_page(world) == Some(Page::NoTrainer)
+        && world
+            .get_resource::<Rides>()
+            .and_then(|r| r.question_s)
+            .is_some_and(|t| crate::now(world) < t)
+}
+
+/// *Do not join* and its opposite count in the frame of the press, not when
+/// the console runs its lines. Whether `line` is one of them.
+pub(crate) fn pressed_wait(world: &mut World, line: &str) -> bool {
+    let on = match line.strip_prefix(WAIT_COMMAND).map(str::trim) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return false,
+    };
+    if let Some(mut p) = world.get_resource_mut::<ServerRides>()
+        && let Err(e) = p.0.join_by_itself(on)
+    {
+        debug!("{line}: {e}");
+    }
+    true
 }
 
 /// *Add to my calendar*.

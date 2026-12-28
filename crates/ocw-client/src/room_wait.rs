@@ -261,6 +261,14 @@ impl ServerClock {
         client_ms + self.offset_ms
     }
 
+    /// The computer's clock was put `ms` further (less than 0: back): the
+    /// server's time stays.
+    pub fn moved(self, ms: i64) -> ServerClock {
+        ServerClock {
+            offset_ms: self.offset_ms - ms,
+        }
+    }
+
     /// The clock after another answer: each says it a little differently, by
     /// how long it was under way. A countdown does not jump for that; a
     /// difference over a second is a clock that was put right.

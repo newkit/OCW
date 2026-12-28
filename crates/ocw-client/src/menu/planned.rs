@@ -46,6 +46,12 @@ pub const JOIN_AFTER_S: f64 = 3.0;
 /// A room found open this long after the ride's start is not joined by itself
 /// (ms): the computer slept, nobody waits any more.
 const TOO_LATE_MS: i64 = 10 * 60_000;
+/// The room is still not open this long after its time (ms): the card does
+/// not say "Opening …" any more.
+const LATE_MS: i64 = 5 * 60_000;
+/// So many answers in a row that know nothing of the ride (a proxy's error,
+/// a server that has just started) do not end the wait of the open card.
+const ODD_ANSWERS: u32 = 2;
 /// Characters of a reason the server gives.
 const REASON_CHARS: usize = 90;
 /// The label of the row that saves the calendar file.
@@ -117,8 +123,10 @@ struct RoomSaid {
     of: Option<RoomAnswer>,
     /// The last answer: the room is open (`true`: and full).
     open: Option<bool>,
-    /// The last question had no answer.
+    /// The last question had no answer, or an odd one.
     lost: bool,
+    /// The odd answers since the last good one ([`ODD_ANSWERS`]).
+    odd: u32,
 }
 
 /// The open card that waits for its ride's room.
@@ -134,6 +142,8 @@ struct Wait {
     /// The room is open since (the app's s), and the seconds left.
     open_s: Option<f64>,
     left: u32,
+    /// The ride began [`TOO_LATE_MS`] ago: nothing is promised any more.
+    late: bool,
     /// It has joined, or will not any more.
     done: bool,
 }
@@ -368,8 +378,21 @@ impl Planned {
     /// What the join info of the ride's room said ([`Self::room_wanted`]);
     /// `full`: of an open one.
     pub fn room_said(&mut self, key: u32, reply: &Reply, full: bool) {
+        let waiting = self.waiting(key).is_some();
         let s = self.said.entry(key).or_default();
         (s.open, s.lost) = (None, false);
+        let was = s.of.as_ref().and_then(|a| a.state);
+        if let Reply::Room(a) = reply
+            && a.state.unwrap_or(RoomState::Unknown) == RoomState::Unknown
+            && was == Some(RoomState::Planned)
+            && waiting
+            && s.odd < ODD_ANSWERS
+        {
+            s.odd += 1;
+            s.lost = true;
+            return;
+        }
+        s.odd = 0;
         match reply {
             Reply::Open => s.open = Some(full),
             // (What was known of the ride stays.)
@@ -435,7 +458,8 @@ impl Planned {
     pub fn ask_again_ms(&self, key: u32, server_ms: UnixMs, jitter: f64) -> u64 {
         let minute = (60_000.0 * (0.9 + 0.2 * jitter.clamp(0.0, 1.0))) as u64;
         let open = self.said.get(&key).is_some_and(|s| s.open.is_some());
-        if !self.waits(key) || open {
+        let late = self.wait.as_ref().is_some_and(|w| w.late);
+        if !self.waits(key) || open || late {
             return minute;
         }
         if self.disagrees(key) {
@@ -463,14 +487,13 @@ impl Planned {
     pub fn counts_me(&self, key: u32) -> bool {
         self.wait
             .as_ref()
-            .is_some_and(|w| w.key == key && !w.stopped && !w.done)
+            .is_some_and(|w| w.key == key && !w.stopped && !w.late && !w.done)
     }
 
     /// Each frame: the card on the screen (`None`: none, or not in the start
-    /// room), the server's time and the app's (s). Whether that card joins
-    /// its room now: *Join* is its first row then. Once for each time the
-    /// card is opened, only after it has counted down, never into a full
-    /// room.
+    /// room), the server's time and the app's (s). Whether that card is to join
+    /// its room now ([`Self::join_now`]). Only after it has counted down,
+    /// never into a full room.
     pub fn watch(&mut self, card: Option<u32>, server_ms: UnixMs, app_s: f64) -> bool {
         let Some(key) = card else {
             self.wait = None;
@@ -496,7 +519,8 @@ impl Planned {
         }
         if !open {
             w.open_s = None;
-            w.counting = w.told && live;
+            w.late = server_ms >= starts + TOO_LATE_MS;
+            w.counting = w.told && live && !w.late;
             return false;
         }
         let since = match w.open_s {
@@ -514,8 +538,23 @@ impl Planned {
         }
         let left = JOIN_AFTER_S - (app_s - since);
         (w.counting, w.open_s, w.left) = (false, Some(since), left.ceil().max(1.0) as u32);
-        w.done = left <= 0.0;
-        w.done
+        // (To the millisecond: the frame does not hang on a rounding.)
+        left < 0.001
+    }
+
+    /// The open card joins, once for each time it is opened: from now on
+    /// *Join* is its first row. `false`: it does not join after all.
+    pub fn join_now(&mut self) -> bool {
+        let Some(key) = self.wait.as_ref().map(|w| w.key) else {
+            return false;
+        };
+        let can = self.can_join(key);
+        let w = self.wait.as_mut().filter(|w| !w.done && !w.stopped);
+        let Some(w) = w.filter(|w| can && w.open_s.is_some()) else {
+            return false;
+        };
+        w.done = true;
+        true
     }
 
     /// The open card is about to join by the list of open rooms alone, which
@@ -579,9 +618,17 @@ impl Planned {
             RoomState::Planned | RoomState::Unknown => return None,
         };
         let why = a.reason.as_deref().map(ocw_render::font::readable);
-        Some(match why.filter(|w| !w.is_empty()) {
-            Some(w) => format!("{says}: {}.", cut(&w, REASON_CHARS).trim_end_matches('.')),
-            None => format!("{says}."),
+        let why = why.as_deref().unwrap_or_default().trim();
+        let ends = |s: &str| s.ends_with(['.', '!', '?', '…']);
+        Some(if why.is_empty() {
+            format!("{says}.")
+        } else if why.starts_with("This ride") && ends(why) {
+            // (The server's own sentence says it all.)
+            cut(why, REASON_CHARS)
+        } else {
+            let why = cut(why, REASON_CHARS);
+            let stop = if ends(&why) { "" } else { "." };
+            format!("{says}: {why}{stop}")
         })
     }
 
@@ -907,7 +954,23 @@ impl Planned {
             return Some(format!("opens {clock}, {}", self.away(at)));
         }
         // (Its time has come, and the server still says "planned".)
-        (a.state == Some(RoomState::Planned)).then(|| format!("opens {clock}, any moment"))
+        (a.state == Some(RoomState::Planned)).then(|| {
+            if self.overdue(at) {
+                format!("not open yet, due {clock}")
+            } else {
+                format!("opens {clock}, any moment")
+            }
+        })
+    }
+
+    /// Whether a room that should have opened `at` is long awaited.
+    fn overdue(&self, at: UnixMs) -> bool {
+        let now = if self.wait.is_some() {
+            self.clock
+        } else {
+            self.now
+        };
+        now >= at + LATE_MS
     }
 
     /// The large line of the open card: "Opens in 12:34".
@@ -918,8 +981,8 @@ impl Planned {
         }
         Some(match self.answer(key)?.opens_at {
             Some(at) if at > self.clock => format!("Opens in {}", countdown(at - self.clock)),
-            Some(_) => "Opening …".into(),
-            None => "Not open yet".into(),
+            Some(at) if !self.overdue(at) => "Opening …".into(),
+            _ => "Not open yet".into(),
         })
     }
 
@@ -931,10 +994,12 @@ impl Planned {
         if w.open_s.is_some() {
             return vec!["The room is open.".into()];
         }
-        let does = if w.stopped {
-            "You join by hand then."
-        } else {
-            "It joins by itself then."
+        let at = self.answer(key).and_then(|a| a.opens_at);
+        let does = match (w.stopped, at.is_none_or(|t| self.overdue(t))) {
+            (true, false) => "You join by hand then.",
+            (false, false) => "It joins by itself then.",
+            (true, true) => "You join by hand once open.",
+            (false, true) => "It joins by itself once open.",
         };
         let who = if self.said.get(&key).is_some_and(|s| s.lost) {
             "No answer, trying again …".into()

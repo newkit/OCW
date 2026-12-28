@@ -679,8 +679,11 @@ fn the_open_card_waits() {
         assert!(!p.watch(Some(key(7)), opens + 3_500, 93.5));
         assert_eq!(p.big(key(7)).unwrap(), "Joining in 1 s");
         assert!(p.watch(Some(key(7)), opens + 4_000, 94.0));
+        assert_eq!(first(&p), DO_NOT_JOIN, "until it joins");
+        assert!(p.join_now());
         assert_eq!(first(&p), open_rooms::JOIN);
         assert!(!p.watch(Some(key(7)), opens + 4_020, 94.1), "once");
+        assert!(!p.join_now());
         // Closed again, by the list: its own old word does not hold it open.
         p.set_rooms(rooms(&[("ride-7", 3, false)]));
         p.set_rooms(rooms(&[]));

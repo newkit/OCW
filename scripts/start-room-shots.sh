@@ -34,7 +34,7 @@
 #        away, a full room) |
 #        planned-video (a video: from the list over the page to a day and one of its rides) |
 #        wait (waiting for a planned ride's room on its card: over an hour
-#        before, counting down, stopped, and each other end; OCW_SHOTS_SIZES: only the count in those windows) |
+#        before, counting down, stopped, long due, and each other end; OCW_SHOTS_SIZES: only the count in those windows) |
 #        wait-last (the last seconds and the opening) | wait-video (a video as the screen shows it, in real
 #        time: the last half minute, the room opens, the ride) |
 #        load (how long a route loads beside a free ride at its start, new
@@ -379,6 +379,7 @@ for scene in "${SCENES[@]}"; do
       LIST=$(waits open 4500) room wait-far 20 ada "${open[@]}" --at "$(shot 12.6 list-beside)" --at "$(shot 18 far)"
       LIST=$(waits open 760) room wait-count 24 bea "${open[@]}" --at "$(shot 16 count)" --at "16.5=menu select" \
         --at "$(shot 18 stopped)"
+      LIST=$(waits late -360) room wait-late 20 cy "${open[@]}" --at "$(shot 18 late)"
       for what in full moved cancelled failed ended gone offline; do
         LIST=$(waits "$what" 28) room "wait-$what" 66 dee "${open[@]}" --at "$(shot 64 "end-$what")"
       done ;;

@@ -15,7 +15,8 @@ STATE/id/rides/N.ics, and join.json?room=ride-N says when a room opens
 `wait-WHAT-T` (stage 8) has one ride somebody waits for; T is a moment in
 Unix seconds. WHAT `open` and `full`: its room opens at T. `moved`,
 `cancelled`, `failed`, `ended`, `gone` and `offline`: it would open five
-minutes after T, and at T that happens to it. Two others wait too. With
+minutes after T, and at T that happens to it. `late`: it should
+have opened at T and never does. Two others wait too. With
 UPSTREAM (the join info of a real server on this computer that has the room
 ride-51) an `open` one can be joined.
 
@@ -111,7 +112,7 @@ def waited(state):
     """WHAT, whether T has come, the ride of the list and when its room opens."""
     _, what, at = state.split("-")
     come = time.time() >= int(at)
-    opens = int(at) if what in ("open", "full") else int(at) + 300
+    opens = int(at) if what in ("open", "full", "late") else int(at) + 300
     if what == "moved" and come:
         opens += 1800
     return what, come, {"id": 51, "title": WAIT_TITLE, "starts_at": opens + 900, "world": "Liechtenstein",
@@ -200,8 +201,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "starts_at": ride["starts_at"] * 1000, "title": WAIT_TITLE}
         if come and what in ("cancelled", "failed", "ended"):
             said["state"] = what
-            if what != "ended":
-                said["reason"] = {"cancelled": "the leader is ill", "failed": "its world did not load"}[what]
+            # (The real server's own sentences.)
+            said["reason"] = {"cancelled": "This ride was cancelled by the organiser.",
+                              "failed": "This ride's room did not open.",
+                              "ended": "This ride is over \u2013 thank you for riding!"}[what]
         if come and what == "gone":
             said = {"room": "ride-51", "state": "unknown", "now": said["now"]}
         tokens.update(p[5:] for p in query.split("&") if p.startswith("wait="))

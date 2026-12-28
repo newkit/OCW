@@ -275,11 +275,13 @@ fn the_open_card_counts_down_and_joins_by_itself() {
     wait(&mut t.app, 10.0);
     assert_eq!(t.big(), "Opening …");
     t.stays("the room is not open");
+    let listed = t.rooms.asked();
     t.host.says(Said::Open { full: false });
     until(&mut t.app, "the notice", |w| {
         let v = w.resource::<MenuView>();
         v.emphasis == ["Joining in 3 s"] && v.text[0] == "The room is open."
     });
+    assert!(t.rooms.asked() > listed, "the list of rooms is asked too");
     assert_eq!(t.view().items[0], "Do not join", "it can be stopped still");
     wait(&mut t.app, 2.5);
     assert_eq!((t.joined(), t.big()), (0, "Joining in 1 s".into()));
@@ -343,6 +345,97 @@ fn one_press_stops_it() {
             done(&dir);
         }
     }
+}
+
+/// The frames (20 ms) from the notice until *Do not join* has gone.
+fn frames_to_the_join(t: &mut Test) -> usize {
+    until(&mut t.app, "the notice", notice);
+    let mut n = 0;
+    while t.view().items.first().is_some_and(|i| i == "Do not join") {
+        frames(&mut t.app, 1);
+        n += 1;
+        assert!(n < 300, "it does not join");
+    }
+    n
+}
+
+fn notice(w: &World) -> bool {
+    w.resource::<MenuView>().emphasis == ["Joining in 3 s"]
+}
+
+/// A press on *Do not join* counts as long as the row is on the screen: in
+/// each of the last frames before the join, on every device, and also with
+/// the mouse button or the finger still down when the time is over.
+#[test]
+fn a_press_in_the_last_frames_stops_it() {
+    let dir = temp("wait-last-frames");
+    let mut t = test(&dir, 5 * MIN);
+    t.open_card();
+    t.opens(false);
+    let n = frames_to_the_join(&mut t);
+    assert!((145..=155).contains(&n), "{n}");
+    wait(&mut t.app, 1.0);
+    assert_eq!(t.joined(), 1);
+    done(&dir);
+    for via in [Via::Keys, Via::Pad, Via::Touch] {
+        let dir = temp(&format!("wait-last-frames-{via:?}"));
+        let mut t = test(&dir, 5 * MIN);
+        let mut hand = Driver::new(&mut t.app, via);
+        for before in (1..=6).rev() {
+            let what = format!("{via:?}, {before} frames before");
+            t.app
+                .world_mut()
+                .resource_mut::<MenuState>()
+                .queue(Action::Show(Page::Room));
+            t.rooms.now(info(&[]));
+            let opens = t.host.now() + 5 * MIN;
+            t.plan(opens);
+            run(&mut t.app, &["planned.ask"]);
+            wait(&mut t.app, 2.0);
+            t.open_card();
+            assert!(!t.big().is_empty(), "{what}");
+            t.opens(false);
+            until(&mut t.app, "the notice", notice);
+            frames(&mut t.app, n - before);
+            assert_eq!(t.view().items[0], "Do not join", "{what}");
+            assert_eq!(t.joined(), 0, "{what}");
+            hand.select(&mut t.app, 0);
+            t.stays(&what);
+            assert_eq!(t.view().items[0], "Join", "{what}");
+        }
+        done(&dir);
+    }
+    // The button goes down before the time is over, and up after it.
+    let dir = temp("wait-last-frames-held");
+    let mut t = test(&dir, 5 * MIN);
+    t.open_card();
+    t.opens(false);
+    until(&mut t.app, "the notice", notice);
+    frames(&mut t.app, n - 3);
+    let button = |t: &mut Test, down: bool| {
+        let mut m = (t.app.world_mut()).resource_mut::<ButtonInput<MouseButton>>();
+        if down {
+            m.press(MouseButton::Left);
+        } else {
+            m.release(MouseButton::Left);
+        }
+    };
+    button(&mut t, true);
+    frames(&mut t.app, 10);
+    assert_eq!((t.joined(), t.view().items[0].as_str()), (0, "Do not join"));
+    button(&mut t, false);
+    point(&mut t.app, MenuPointerEvent::Click(0));
+    t.stays("released on Do not join");
+    done(&dir);
+    // One that stays down (it lies elsewhere) holds it up for a second.
+    let dir = temp("wait-last-frames-rests");
+    let mut t = test(&dir, 5 * MIN);
+    t.open_card();
+    t.opens(false);
+    button(&mut t, true);
+    let m = frames_to_the_join(&mut t);
+    assert!((45..=60).contains(&(m - n)), "{n} {m}");
+    done(&dir);
 }
 
 /// Only the open card: not the row in the list, not the wall, not a card
@@ -460,6 +553,14 @@ fn without_a_trainer_it_asks_first() {
     until(&mut t.app, "the question", |w| {
         w.resource::<MenuState>().menu.page() == Some(Page::NoTrainer)
     });
+    // It came by itself: a press meant for *Do not join* does not answer it.
+    let mut hand = Driver::new(&mut t.app, Via::Keys);
+    for _ in 0..4 {
+        hand.select(&mut t.app, 0);
+        point(&mut t.app, MenuPointerEvent::Click(1));
+        assert_eq!(page(&t.app), Some(Page::NoTrainer));
+        assert_eq!(t.joined(), 0);
+    }
     wait(&mut t.app, 30.0);
     assert_eq!(t.joined(), 0);
     no_ride(&t.app);
@@ -468,7 +569,6 @@ fn without_a_trainer_it_asks_first() {
     // The rider's own press asks again, and the answer rides.
     point(&mut t.app, MenuPointerEvent::Click(0));
     assert_eq!(page(&t.app), Some(Page::NoTrainer));
-    let mut hand = Driver::new(&mut t.app, Via::Keys);
     assert!(hand.pick(&mut t.app, "Ride with the test rider"));
     wait(&mut t.app, 2.0);
     assert_eq!(t.joined(), 1);
@@ -476,14 +576,30 @@ fn without_a_trainer_it_asks_first() {
 }
 
 /// Cancelled, failed and over: the countdown gives way to the reason, and
-/// the room is not joined.
+/// the room is not joined. The first three are what the hosting service
+/// says, whole sentences: nothing is said twice.
 #[test]
 fn the_ends_are_said() {
     for (state, why, says) in [
         (
             "cancelled",
-            Some("the leader is ill"),
-            "This ride is cancelled: the leader is ill.",
+            Some("This ride was cancelled by the organiser."),
+            "This ride was cancelled by the organiser.",
+        ),
+        (
+            "failed",
+            Some("This ride's room did not open."),
+            "This ride's room did not open.",
+        ),
+        (
+            "ended",
+            Some("This ride is over – thank you for riding!"),
+            "This ride is over – thank you for riding!",
+        ),
+        (
+            "cancelled",
+            Some("Too much snow!"),
+            "This ride is cancelled: Too much snow!",
         ),
         ("cancelled", None, "This ride is cancelled."),
         (
@@ -493,7 +609,7 @@ fn the_ends_are_said() {
         ),
         ("ended", None, "This ride is over."),
     ] {
-        let dir = temp(&format!("wait-end-{state}-{}", why.is_some()));
+        let dir = temp(&format!("wait-end-{state}-{}", says.len()));
         let mut t = test(&dir, 3 * MIN);
         t.open_card();
         assert!(!t.big().is_empty());
@@ -580,6 +696,67 @@ fn offline_it_counts_on_and_tries_again() {
     done(&dir);
 }
 
+/// Its room does not open: after five minutes the card says so, and ten
+/// minutes after the start it promises nothing any more, as it would not
+/// join. *Join* is there when the room opens after all.
+#[test]
+fn a_room_that_never_opens() {
+    let dir = temp("wait-overdue");
+    let mut t = test(&dir, 2 * MIN);
+    t.open_card();
+    wait(&mut t.app, 6.0 * 60.0);
+    assert_eq!(t.big(), "Opening …");
+    assert!(t.says("opens 10:02, any moment"), "{:?}", t.view().text);
+    wait(&mut t.app, 90.0);
+    assert_eq!(t.big(), "Not open yet");
+    assert!(t.says("It joins by itself once open."));
+    assert!(t.says("not open yet, due 10:02"), "{:?}", t.view().text);
+    // 24 min after its time, 9 after the start: it still would.
+    wait(&mut t.app, 18.0 * 60.0);
+    assert_eq!(t.view().items[0], "Do not join");
+    wait(&mut t.app, 90.0);
+    let v = t.view();
+    assert!(v.emphasis.is_empty(), "{:?}", v.emphasis);
+    assert_eq!(v.status, "Its room is not open.");
+    assert!(!t.says("by itself"));
+    assert_eq!(v.items, ["Add to my calendar", "Back"]);
+    let asked = t.host.asked();
+    wait(&mut t.app, 300.0);
+    let after = t.host.asked();
+    assert!(
+        (4..=7).contains(&(after.len() - asked.len())),
+        "once a minute"
+    );
+    assert_eq!(after.last().unwrap().1, ROOM, "not counted as waiting");
+    t.opens(false);
+    t.stays("much too late");
+    assert_eq!(t.view().items[0], "Join");
+    done(&dir);
+}
+
+/// An odd answer or two (a proxy's error, a server that has just started)
+/// shortly before the opening do not end the wait.
+#[test]
+fn an_odd_answer_does_not_end_the_wait() {
+    let dir = temp("wait-odd");
+    let mut t = test(&dir, 2 * MIN);
+    t.open_card();
+    let to_go = t.left() as f64;
+    wait(&mut t.app, to_go - 4.0);
+    let asked = t.host.asked().len();
+    t.host.says(Said::NoSuchRoom);
+    until(&mut t.app, "the odd answer", |w| {
+        w.resource::<Hosted>().asked().len() > asked
+    });
+    frames(&mut t.app, 3);
+    assert!(t.big().starts_with("Opens in"), "{}", t.big());
+    assert_eq!(t.view().items[0], "Do not join");
+    t.opens(false);
+    wait(&mut t.app, 8.0);
+    assert_eq!(t.joined(), 1);
+    done(&dir);
+}
+
 /// The countdown is the server's: a computer three hours off, one whose
 /// clock is put right meanwhile, and one that slept.
 #[test]
@@ -601,6 +778,14 @@ fn the_servers_clock_counts() {
     assert!((t.left() - left(&t)).abs() <= 1, "{}", t.big());
     assert!(t.left() < 600);
     assert!(t.host.asked().len() > asked);
+    // Put back without a network: no sleep, the count goes on.
+    t.host.says(Said::Nothing);
+    t.rooms.now(Answer::Refused);
+    t.app.world_mut().resource_mut::<Wrong>().0 = -2 * HOUR;
+    wait(&mut t.app, 20.0);
+    assert!((t.left() - left(&t)).abs() <= 1, "{}", t.big());
+    let opens = NOW + 30 * MIN;
+    t.plan(opens);
     // Asleep until long after the start: nobody waits any more.
     t.host.0.lock().unwrap().now += 2 * HOUR;
     t.opens(false);
