@@ -54,5 +54,24 @@ road and building clearances. Rejected reaches retain the original
 geometry. Covered reaches have no exposed surface. Only natural channels
 at least 2 m and under 8 m wide are candidates for the new bed.
 
+## Fitting small ponds
+
+The same diagnostic reports a pond's OSM ID, area, water level and
+triangle count. It uses the standing water level solver to supply one
+elevation for the pond and connected channel ends. Run the synthetic
+geometry checks with `cargo test --locked -p ocw-worldgen --lib water::pond`.
+
+The pond mesh keeps every bank segment and island. The bed meets the
+level surface at each shoreline vertex and slopes down into the pond
+by half the distance from shore, to a maximum depth of 1.5 m. This is
+an estimate for drawing the bed. The surface and bed use the same
+horizontal triangles, including small ponds between terrain samples.
+
+The pilot accepts outlines up to 256 m across each axis and 2,048 bank
+samples. Flowing, seasonal and engineered water, invalid rings, missing
+levels and protected banks retain their previous treatment. Inspect
+the reported exceptions before testing a tile. The diagnostic itself
+does not replace terrain or water in a published world.
+
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 via [Geofabrik](https://download.geofabrik.de/europe/germany/baden-wuerttemberg/karlsruhe-regbez.html).

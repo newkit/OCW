@@ -2,6 +2,7 @@
 //! elevation grids. The tile supplies the coordinate frame. Larger DTMs
 //! allow the solver to follow a whole reach across the tile border.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use ocw_world::grid::files::read_tile;
@@ -9,6 +10,7 @@ use ocw_worldgen::areas::AreaData;
 use ocw_worldgen::dem::{Dem, GridTile};
 use ocw_worldgen::water::channel::Survey;
 use ocw_worldgen::water::network::Network;
+use ocw_worldgen::water::{WaterLevels, extract_water};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -23,17 +25,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     dem.finish();
     let projection = pkg.projection();
     let network = Network::from_areas(&data, &controls, &projection);
-    let profiles = network.profiles(&Survey {
-        ground: &|p| {
-            if dem.grids.is_empty() {
-                pkg.surface_height(p[0], p[1])
-            } else {
-                let (lat, lon) = projection.unproject(p);
-                dem.elevation(lat, lon)
+    let ground = |p: [f64; 2]| {
+        if dem.grids.is_empty() {
+            pkg.surface_height(p[0], p[1])
+        } else {
+            let (lat, lon) = projection.unproject(p);
+            dem.elevation(lat, lon)
+        }
+    };
+    let bodies = extract_water(&data, &projection);
+    let heights: BTreeMap<_, _> = WaterLevels::new(&bodies, 5., &ground)
+        .solved(5.)
+        .lakes
+        .into_iter()
+        .collect();
+    let mut anchors = BTreeMap::new();
+    for basin in &network.basins {
+        let level = heights.get(&basin.id).copied().flatten();
+        match basin.pond(level, |_, _| false) {
+            Ok(pond) => {
+                let area = pond.area_m2();
+                println!(
+                    "Basin {} {:.2} m², {:.2} m level, {} rings, {} triangles",
+                    pond.id,
+                    area,
+                    pond.level,
+                    pond.rings.len(),
+                    pond.triangles.len()
+                );
+                for &id in &basin.connections {
+                    anchors.insert(id, pond.level);
+                }
             }
-        },
+            Err(reason) => println!("Basin {} keep original ({reason:?})", basin.id),
+        }
+    }
+    let profiles = network.profiles(&Survey {
+        ground: &ground,
         // Inspect the longitudinal profile before fitting banks to roads.
-        level: &|_| None,
+        level: &|id| anchors.get(&id).copied(),
         blocked: &|_, _, _| false,
     });
     println!(

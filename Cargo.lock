@@ -7168,6 +7168,7 @@ dependencies = [
  "osmpbf",
  "serde",
  "serde_json",
+ "spade",
  "tempfile",
  "thiserror 2.0.21",
  "tiff",

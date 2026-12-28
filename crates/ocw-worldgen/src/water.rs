@@ -40,6 +40,7 @@ use crate::projection::Projection;
 
 pub mod channel;
 pub mod network;
+pub mod pond;
 
 /// Spacing of the level samples along a river (m).
 pub const RIVER_STEP_M: f64 = 10.0;
