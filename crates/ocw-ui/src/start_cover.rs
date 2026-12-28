@@ -203,6 +203,18 @@ impl StartCover {
         }
     }
 
+    /// What a ride's cover still waits for, in plain words (the loading
+    /// strip's step); `ready`: the ride's scene is there.
+    pub fn waits_for(&self, ready: bool) -> &'static str {
+        if !ready {
+            "taking you to the start"
+        } else if self.warming || self.gate.undrawn || self.gate.compiling {
+            "preparing the picture"
+        } else {
+            "almost there"
+        }
+    }
+
     /// Covered now.
     pub fn covered(&self) -> bool {
         self.opened.is_none()
@@ -301,7 +313,76 @@ impl Plugin for StartCoverPlugin {
                 .in_set(StartCoverSet)
                 .after(ocw_render::workshop::WorkshopDrawSet),
         );
-        app.add_systems(Update, hold_key_help.after(StartCoverSet));
+        app.add_systems(
+            Update,
+            (hold_key_help, begin_ride, warm_ahead).after(StartCoverSet),
+        );
+    }
+}
+
+/// The room is seen this long before the ride's pipelines are compiled (s).
+const WARM_AHEAD_S: f64 = 1.5;
+
+/// The ride's render pipelines are compiled while the rider is in the start
+/// room (spec 3.2.8 stage 10), once in an app's life: off the frame's
+/// thread, the room goes on.
+fn warm_ahead(world: &mut World, mut seen_s: Local<f64>, mut done: Local<bool>) {
+    use ocw_render::tiles_ahead::{self, WarmAhead};
+    if *done {
+        return;
+    }
+    let Some(warm) = world.get_resource::<ocw_render::warmup::PipelineWarmup>() else {
+        return;
+    };
+    let on = world.get_resource::<WarmAhead>().is_some_and(|o| o.0);
+    let finished = on && warm.done;
+    let cover = world.get_resource::<StartCover>();
+    let in_room = crate::room::in_room(world)
+        && cover.is_some_and(|c| c.cover == CoverFor::Workshop && !c.covered());
+    if on && (finished || !in_room) {
+        // (A ride came first: its cover does the rest.)
+        *done = true;
+        tiles_ahead::warm_ahead(world, false);
+        return;
+    }
+    if !in_room {
+        return;
+    }
+    *seen_s += (world.get_resource::<Time>()).map_or(0.0, |t| t.delta_secs_f64());
+    if *seen_s >= WARM_AHEAD_S && !on {
+        tiles_ahead::warm_ahead(world, true);
+    }
+}
+
+/// The ride begins when the rider sees it (spec 3.2.8 stage 10): with the
+/// first frame without a ride's cover the client's clock and recording
+/// start, and the server lets the rider go.
+fn begin_ride(world: &mut World) {
+    if holds_ride(world) {
+        return;
+    }
+    let Some(access) = world.get_resource::<crate::RideAccess>().copied() else {
+        return;
+    };
+    let Some(waits) = (access.client)(world).map(|c| c.waits_at_start()) else {
+        return;
+    };
+    let now = world
+        .get_resource::<Time>()
+        .map_or(0.0, |t| t.elapsed_secs_f64());
+    let message = (access.client_mut)(world).and_then(|mut c| {
+        // (Looked at every frame: no change unless there is one.)
+        let c = c.bypass_change_detection();
+        if waits {
+            c.begin_ride(now);
+        }
+        c.ready_message()
+    });
+    if let Some(bytes) = message {
+        (access.send)(world, bytes);
+    }
+    if waits {
+        info!("the ride begins: the rider sees it");
     }
 }
 
@@ -334,6 +415,11 @@ fn step_cover(
     nodes: Query<Entity, With<CoverNode>>,
     gpu: Option<Res<crate::quality::QualityContext>>,
     warmup: Option<ResMut<ocw_render::warmup::PipelineWarmup>>,
+    ahead: Option<Res<ocw_render::tiles_ahead::WarmAhead>>,
+    (access, whereabouts): (
+        Option<Res<crate::room::RoomAccess>>,
+        Option<Res<crate::room::Whereabouts>>,
+    ),
 ) {
     let Some(mut cover) = cover else {
         for e in &nodes {
@@ -360,7 +446,15 @@ fn step_cover(
     // The pipeline warm-up (10G *Pipelines under the cover*): from the
     // first frame of a ride's cover; the cover waits for it.
     if let Some(mut w) = warmup {
-        let wanted = cover.cover == CoverFor::Ride && was;
+        // Each ride's own start: what the start room compiled ahead
+        // ([`warm_ahead`]) is done at once, what its scene needs besides is
+        // still waited for.
+        if cover.cover == CoverFor::Ride && was && cover.frames == 0 {
+            *w = default();
+        }
+        let ahead = ahead.is_some_and(|a| a.0);
+        let ready = ready || ahead;
+        let wanted = cover.cover == CoverFor::Ride && was || ahead;
         if w.wanted != wanted {
             w.wanted = wanted;
         }
@@ -404,6 +498,14 @@ fn step_cover(
                     CoverNode,
                 ))
                 .with_children(|c| {
+                    // Out of the start room the loading strip goes on over
+                    // the cover ([`crate::room::follow_load`]).
+                    if cover.cover == CoverFor::Ride
+                        && (access.is_some_and(|a| *a == crate::room::RoomAccess::Home)
+                            || whereabouts.is_some_and(|w| *w == crate::room::Whereabouts::Room))
+                    {
+                        return;
+                    }
                     c.spawn((
                         Text::new(match cover.cover {
                             CoverFor::Workshop => "Opening the workshop …",

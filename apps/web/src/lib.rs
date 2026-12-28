@@ -1732,6 +1732,8 @@ pub fn start() {
         deep_link::DeepLink::new(open, back, account_start.callback.is_some())
     });
     let world = config.world.clone();
+    let covered = !query.split(['?', '&']).any(|kv| kv == "cover=0");
+    config.waits = covered && deep.is_none();
     let mut app = app_with_settings(config, settings, settings_warnings);
     app.insert_resource(account_start)
         .add_plugins(account::WebAccountPlugin);
@@ -1743,7 +1745,7 @@ pub fn start() {
     } else {
         ocw_ui::start_cover::CoverFor::Ride
     };
-    if !query.split(['?', '&']).any(|kv| kv == "cover=0") {
+    if covered {
         app.insert_resource(ocw_ui::start_cover::StartCover::new(cover));
     }
     if let Some(d) = deep {

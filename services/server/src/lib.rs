@@ -142,6 +142,9 @@ pub struct ServerConfig {
     pub bots: u32,
     /// Where on the route everyone starts, in metres.
     pub start_m: f64,
+    /// A ride alone (the in-process local servers): while the app still
+    /// loads it (`Hello.holds_start`) rider and bots wait, without a limit.
+    pub starts_when_seen: bool,
     /// The most riders at once (`ocw-server --max-riders`); a Hello beyond
     /// it is refused as `full`. `None`: no limit.
     pub max_riders: Option<usize>,
@@ -377,6 +380,10 @@ impl std::fmt::Debug for Credits {
 }
 
 pub use ocw_protocol::ClockAccess;
+
+/// How long a rider whose app still loads the ride is held at the start of
+/// a ride with others ([`v1::Hello`] `holds_start`, spec 3.2.8 stage 10).
+pub const START_HOLD_S: f64 = 120.0;
 
 /// The system's real UTC instant (Unix ms).
 /// The salt of the live aircraft's address hashes (spec 18E T10): new
@@ -2021,6 +2028,10 @@ impl GameServer {
                     .set_roundabout_exit(rider, exit, seed, Some(r.from_step));
                 None
             }
+            (C::Ready(_), Some(rider)) => {
+                self.session.release_start(rider);
+                None
+            }
             (C::UTurn(u), Some(rider)) => {
                 let from = (
                     f64::from(u.distance_cm) / 100.0,
@@ -2367,6 +2378,13 @@ impl GameServer {
             self.session.carry_damage(rider, condition, parts);
         }
         self.riders.insert(conn, rider);
+        // The rider does not see the ride yet (spec 3.2.8 stage 10): alone
+        // the whole ride waits, with others only this rider, not for ever.
+        if hello.holds_start && !resumed {
+            let alone = self.config.starts_when_seen;
+            self.session
+                .hold_start(rider, (!alone).then_some(START_HOLD_S));
+        }
         // The place the rider picked (spec 4.7.5 *A start picked in a
         // room*); a rider taken over keeps theirs.
         if let Some(place) = hello.start_at.as_ref().filter(|_| !resumed) {
@@ -2462,6 +2480,7 @@ impl GameServer {
             route_edges: self.sent_route.clone(),
             starts_at_place: self.starts_at_place(),
             roundabout_exits: true,
+            holds_start: self.session.start_held(rider),
         })
     }
 
@@ -3931,6 +3950,7 @@ fn new_session(course: Course, config: &ServerConfig) -> Session {
     session.set_chaotic_bots(config.chaotic_bots);
     session.set_weather_physics(config.weather_physics);
     session.set_damage(config.damage);
+    session.set_bots_wait_for_start(config.starts_when_seen);
     session
 }
 
@@ -4010,6 +4030,7 @@ mod tests {
             roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
+            holds_start: false,
         })))
     }
 
@@ -4040,6 +4061,7 @@ mod tests {
                 roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
+                holds_start: false,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -6664,6 +6686,7 @@ mod tests {
                 roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
+                holds_start: false,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

@@ -312,9 +312,17 @@ struct Rider {
     damage_changed: bool,
     /// Restarts of the ride ([`Session::restart_rider`]).
     restarts: u32,
+    /// Waits at the start until its client shows the ride, at the latest
+    /// until this tick ([`Session::hold_start`]).
+    start_hold: Option<u64>,
 }
 
 impl Rider {
+    /// Waits for its client at `tick` ([`Session::hold_start`]).
+    fn held(&self, tick: u64) -> bool {
+        self.start_hold.is_some_and(|until| tick <= until)
+    }
+
     /// Autodrive holds the rider where they are now (after a crash, a
     /// bump, a stop): the offset from the riding line that is their
     /// lateral offset. Leaning riders keep leaning.
@@ -525,6 +533,8 @@ pub struct Session {
     riders: BTreeMap<RiderId, Rider>,
     tick: u64,
     next_id: u32,
+    /// [`Session::set_bots_wait_for_start`].
+    bots_wait_for_start: bool,
     /// Where riders start on the route, in metres.
     start_m: f64,
     /// How far the start formation's front is moved forward so its last
@@ -566,6 +576,7 @@ impl Session {
             plan: None,
             riders: BTreeMap::new(),
             tick: 0,
+            bots_wait_for_start: false,
             next_id: 1,
             start_m: 0.0,
             front_shift_m: 0.0,
@@ -1210,6 +1221,7 @@ impl Session {
                 damage: crate::damage::Damage::fresh(),
                 damage_changed: false,
                 restarts: 0,
+                start_hold: None,
             },
         );
         self.join_held_field(id);
@@ -2325,6 +2337,7 @@ impl Session {
             .flatten();
         let net = self.free.as_ref().map(|(n, _)| n.clone());
         let mut joins: Vec<(RiderId, crate::offroad::Join)> = Vec::new();
+        let bots_wait = self.bots_wait_for_start && self.riders.values().any(|r| r.held(tick));
         for (id, rider) in &mut self.riders {
             let d = rider.state.distance;
             // The rider's own weather (W6 (b)), else the session's.
@@ -2346,6 +2359,14 @@ impl Session {
                 rider.state.speed = 0.0;
                 continue;
             }
+            if rider.held(tick) || (bots_wait && matches!(rider.control, Control::Bot { .. })) {
+                // The client still loads the ride: at the start place,
+                // passed through by the others.
+                rider.state.speed = 0.0;
+                rider.joined_tick = tick;
+                continue;
+            }
+            rider.start_hold = None;
             if let Some(t) = rider.off_road.take() {
                 // Off the road (spec §14 Phase 13A): pushes since the last
                 // tick folded into the track, then one tick on the terrain.
@@ -2830,6 +2851,36 @@ impl Session {
             .collect()
     }
 
+    /// Rider `id` waits where it is until [`Self::release_start`], at most
+    /// `limit_s` (`None`: no limit): its client still loads the ride
+    /// behind its loading picture (spec 3.2.8 stage 10). The countdown and
+    /// the time of an event run on; the others ride through the waiting
+    /// rider.
+    pub fn hold_start(&mut self, id: RiderId, limit_s: Option<f64>) {
+        let until = limit_s.map_or(u64::MAX, |s| self.tick + (s / SIM_DT) as u64);
+        if let Some(r) = self.riders.get_mut(&id) {
+            r.start_hold = Some(until);
+        }
+    }
+
+    /// The ride of `id` begins: its client shows it.
+    pub fn release_start(&mut self, id: RiderId) {
+        if let Some(r) = self.riders.get_mut(&id) {
+            r.start_hold = None;
+        }
+    }
+
+    /// Whether `id` waits for its client.
+    pub fn start_held(&self, id: RiderId) -> bool {
+        self.riders.get(&id).is_some_and(|r| r.held(self.tick))
+    }
+
+    /// The bots wait with a held rider (a ride alone: they start
+    /// together).
+    pub fn set_bots_wait_for_start(&mut self, on: bool) {
+        self.bots_wait_for_start = on;
+    }
+
     /// Current state of all riders.
     pub fn snapshot(&self) -> Vec<RiderSnapshot> {
         self.riders
@@ -3117,6 +3168,57 @@ mod tests {
         let id = s.add_rider("a", RiderProfile::default());
         let len = Route::test_loop().length();
         assert_eq!(s.teleport(id, len + 100.0), Some(len + 100.0));
+    }
+
+    /// Spec 3.2.8 stage 10: a rider whose app still loads the ride stands
+    /// at the start, whatever they pedal, until the app says it is shown –
+    /// at the latest at the limit; the others ride on.
+    #[test]
+    fn a_rider_who_still_loads_waits_at_the_start() {
+        let steps = |s: &mut Session, sec: f64| {
+            for _ in 0..(f64::from(ocw_core::SIM_TICK_HZ) * sec) as usize {
+                s.step();
+            }
+        };
+        let mut s = Session::new(ending_route());
+        let a = s.add_rider("Ada", RiderProfile::default());
+        let b = s.add_rider("Bea", RiderProfile::default());
+        let bot = s.add_bot("bot", 200.0);
+        pedal(&mut s, a, 250.0);
+        pedal(&mut s, b, 250.0);
+        s.hold_start(a, Some(30.0));
+        let at = s.rider_state(a).unwrap().distance;
+        steps(&mut s, 10.0);
+        let st = s.rider_state(a).unwrap();
+        assert!(s.start_held(a));
+        assert_eq!((st.distance, st.speed), (at, 0.0));
+        assert!(s.rider_state(b).unwrap().distance > at + 20.0);
+        assert!(s.rider_state(bot).unwrap().distance > at + 20.0);
+        s.release_start(a);
+        steps(&mut s, 5.0);
+        assert!(!s.start_held(a));
+        assert!(s.rider_state(a).unwrap().distance > at + 5.0);
+        // An app that never says it: off at the limit.
+        let c = s.add_rider("Cid", RiderProfile::default());
+        pedal(&mut s, c, 250.0);
+        s.hold_start(c, Some(30.0));
+        steps(&mut s, 29.0);
+        assert_eq!(s.rider_state(c).unwrap().speed, 0.0);
+        steps(&mut s, 5.0);
+        assert!(!s.start_held(c));
+        assert!(s.rider_state(c).unwrap().speed > 1.0);
+        // A ride alone: the bots wait too, and there is no limit.
+        let mut s = Session::new(ending_route());
+        s.set_bots_wait_for_start(true);
+        let a = s.add_rider("Ada", RiderProfile::default());
+        let bot = s.add_bot("bot", 200.0);
+        let at = s.rider_state(bot).unwrap().distance;
+        s.hold_start(a, None);
+        steps(&mut s, 200.0);
+        assert_eq!(s.rider_state(bot).unwrap().distance, at);
+        s.release_start(a);
+        steps(&mut s, 5.0);
+        assert!(s.rider_state(bot).unwrap().distance > at + 3.0);
     }
 
     /// Hearts (spec §14 Phase 4, 4E): 1 per 10 kJ of the accepted work

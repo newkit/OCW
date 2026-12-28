@@ -2638,4 +2638,66 @@ mod tests {
             "no zone steered"
         );
     }
+
+    /// The page's ride begins with its first picture (spec 3.2.8 stage 10):
+    /// however long the loading screen stands, the clock is at 0 and the
+    /// rider at the start then – on the test server's page it was 12 s and
+    /// 23 km/h downhill.
+    #[test]
+    fn the_ride_begins_when_the_loading_screen_goes() {
+        use bevy::time::TimeUpdateStrategy;
+        use ocw_ui::start_cover::{CoverFor, StartCover};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(20),
+            ))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            // The ground round the rider is not drawn yet.
+            .insert_resource(ocw_render::package::GroundMissing(true))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    waits: true,
+                    ..SessionConfig::default()
+                },
+            })
+            .add_plugins(crate::ui::WebUiPlugin::default());
+        let now = |app: &App| {
+            let v = app.world().resource::<RideView>();
+            let c = &app.world().resource::<Session>().0.client;
+            (v.elapsed_s, c.state().distance, c.state().speed)
+        };
+        for _ in 0..600 {
+            app.update();
+        }
+        let c = &app.world().resource::<Session>().0.client;
+        assert!(c.rider_id().is_some(), "joined behind the picture");
+        // (Riders are placed one behind the other.)
+        let start = now(&app).1;
+        assert!(start <= 5.0, "at the start: {start} m");
+        assert_eq!(now(&app), (0.0, start, 0.0), "12 s behind the picture");
+        app.world_mut()
+            .resource_mut::<ocw_render::package::GroundMissing>()
+            .0 = false;
+        for _ in 0..600 {
+            app.update();
+            if !app.world().resource::<StartCover>().covered() {
+                break;
+            }
+        }
+        assert!(!app.world().resource::<StartCover>().covered());
+        let (t, s, _) = now(&app);
+        assert!(
+            t < 0.1 && s < start + 0.1,
+            "the first picture: {t} s, {s} m"
+        );
+        for _ in 0..500 {
+            app.update();
+        }
+        let (t, s, v) = now(&app);
+        assert!((9.5..10.2).contains(&t), "{t} s after 10 s");
+        assert!(s > start + 5.0 && v > 1.0, "{s} m, {v} m/s");
+    }
 }

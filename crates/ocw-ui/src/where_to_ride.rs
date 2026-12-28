@@ -278,17 +278,42 @@ fn ride(world: &mut World) -> Result<String, String> {
         };
         return crate::places::go_in(world, &c.place, room.as_deref());
     };
-    let spec = info.route_spec(r).ok_or("no map where it starts")?;
-    let line = match &r.from {
-        Source::Map { .. } => format!("ride.switch --world \"{spec}\" --route \"{}\"", r.name),
-        Source::File { path, .. } => {
-            format!("ride.switch --world \"{spec}\" --route-gpx \"{path}\"")
-        }
-    };
+    let line = route_line(&info, r).ok_or("no map where it starts")?;
     crate::places::remember(world, &c.place);
     info!(route = %r.shown(), %line, "ride a route from the start room");
     world.resource_mut::<ConsoleState>().queue(line);
     Ok(r.shown())
+}
+
+/// The console line that rides route `r`.
+fn route_line(info: &WhereInfo, r: &RouteHere) -> Option<String> {
+    let spec = info.route_spec(r)?;
+    Some(match &r.from {
+        Source::Map { .. } => format!("ride.switch --world \"{spec}\" --route \"{}\"", r.name),
+        Source::File { path, .. } => {
+            format!("ride.switch --world \"{spec}\" --route-gpx \"{path}\"")
+        }
+    })
+}
+
+/// The ride *Ride* of the open card would start alone, as its console line
+/// (spec 3.2.8 stage 10: it is prepared meanwhile). `None`: no card is
+/// open, it cannot be ridden, or it is a ride with others.
+pub fn next_ride(world: &World) -> Option<String> {
+    if open_page(world) != Some(Page::PlaceCard) {
+        return None;
+    }
+    let info = info(world);
+    info.ride_now().ok()?;
+    let c = info.chosen.as_ref().filter(|c| c.with == Company::Alone)?;
+    match &c.route {
+        Some(r) => route_line(&info, r),
+        None => {
+            let p = info.pick.as_ref()?;
+            let same = (p.lat, p.lon) == (c.place.lat, c.place.lon);
+            same.then(|| p.ride_line())?
+        }
+    }
 }
 
 /// What the pages show, made anew.

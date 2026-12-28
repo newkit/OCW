@@ -12,7 +12,7 @@
 //! left-over: a third load waits until one of the two has ended.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -29,9 +29,16 @@ pub struct Step {
 pub struct Progress {
     step: Arc<Mutex<Step>>,
     cancelled: Arc<AtomicBool>,
+    /// The most road blocks may take (bytes; 0: no limit): a load nobody
+    /// pressed for ([`super::ahead`]).
+    limit: Arc<AtomicU64>,
 }
 
 impl Progress {
+    pub fn set_limit(&self, bytes: Option<u64>) {
+        self.limit.store(bytes.unwrap_or(0), Ordering::Relaxed);
+    }
+
     pub fn now(&self) -> Step {
         self.step.lock().expect("not poisoned").clone()
     }
@@ -79,7 +86,18 @@ pub fn step(text: &str) {
 
 /// The road blocks of a streamed world: the bytes read of those wanted;
 /// all read, they are joined into one network (nothing to count).
+///
+/// A load with a limit ([`Progress::set_limit`]) that wants more ends here,
+/// before the first one is fetched.
 pub fn blocks(b: &ocw_worldstore::stream::grid::BlockProgress) {
+    NOW.with(|n| {
+        if let Some(p) = n.borrow().as_ref() {
+            let most = p.limit.load(Ordering::Relaxed);
+            if most > 0 && b.wanted_bytes > most {
+                p.cancel();
+            }
+        }
+    });
     if b.done > 0 && b.done == b.wanted.len() {
         return step("preparing the roads");
     }

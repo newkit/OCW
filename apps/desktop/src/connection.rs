@@ -201,6 +201,8 @@ pub fn rider_hello(world: &mut World) -> Vec<u8> {
         .with_damage(damage);
     client.set_access_token(crate::account::access_token(world));
     client.set_roundabout_exit(ocw_ui::roundabout::exit_at_start(world));
+    // The course still has to load: not off without the rider.
+    client.wait_at_start();
     ocw_client::join::probe_hello(&client.hello())
 }
 
@@ -265,6 +267,10 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         Some(pw) => client.with_zone_frames(ocw_world::ride_frame::ZoneFrames::of(&pw.set)),
         None => client,
     };
+    let mut client = client;
+    if ocw_ui::start_cover::holds_ride(world) {
+        client.wait_at_start();
+    }
     let rules = world
         .get_resource::<crate::collisions::CollisionSettings>()
         .copied()
@@ -331,6 +337,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         let config = ocw_server::ServerConfig {
             bots: h.bots,
             allow_dev_commands: false,
+            starts_when_seen: false,
             clock_access: conditions,
             weather_access: conditions,
             world_access: ocw_server::ClockAccess::Host,

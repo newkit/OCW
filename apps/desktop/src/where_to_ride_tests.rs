@@ -26,6 +26,7 @@ use crate::ride::tests::list_of;
 use crate::ride::{Pending, RoutesDirFor};
 use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
+use crate::there_and_back_tests::in_sight;
 use crate::walk_tests::{app_built, app_with, temp};
 
 const ROUTE: &str = "Strip climb";
@@ -743,7 +744,8 @@ fn a_route_is_not_ridden_in_the_others_room() {
 #[test]
 fn the_route_leaves_the_globe_with_its_card() {
     let dir = temp("where-route-leaves");
-    let app = app_built(&dir, &["--start-room"], |_| ());
+    let mut app = app_built(&dir, &["--start-room"], |_| ());
+    app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
     let (mut app, _site, dir) = room_of(app, dir);
     let mut hand = Driver::new(&mut app, Via::Keys);
     open_page(&mut app, &mut hand);
@@ -770,7 +772,7 @@ fn the_route_leaves_the_globe_with_its_card() {
     assert!(card_page(&app) && route_on_globe(&app));
     assert!(hand.pick(&mut app, "Ride"));
     assert!(hand.pick(&mut app, "Ride with the test rider"));
-    until(&mut app, "the ride", riding);
+    until(&mut app, "the ride", in_sight);
     app.world_mut()
         .resource_mut::<MenuState>()
         .queue(Action::OpenSub(Sub::Worlds));

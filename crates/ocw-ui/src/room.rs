@@ -37,6 +37,7 @@ use ocw_render::menu::ListRow;
 use ocw_world::Route;
 
 use crate::menu::MenuState;
+use crate::start_cover::{CoverFor, RideReady, StartCover};
 use crate::workshop::WorkshopState;
 use crate::workshop::camera::View;
 
@@ -86,6 +87,8 @@ pub struct RoomPages {
     /// The ride being loaded while the rider is in the room (the app sets
     /// it every frame).
     pub loading: Option<LoadStrip>,
+    /// The ride left for, as its strip named it.
+    pub place: String,
     /// Why the last ride did not start.
     pub failed: String,
     /// Whether the ride would be saved if it ended now (the app sets it
@@ -244,11 +247,14 @@ pub(crate) fn page_text(world: &World, page: Page) -> Option<Vec<String>> {
 /// it (the head of the menu's input). The question of a world's unknown key
 /// stays on top.
 pub(crate) fn follow_load(world: &mut World) {
-    let loading = in_room(world)
-        && world
-            .get_resource::<RoomPages>()
-            .is_some_and(|p| p.loading.is_some());
     let ends = ends_in_room(world);
+    let loading = if in_room(world) {
+        world
+            .get_resource::<RoomPages>()
+            .is_some_and(|p| p.loading.is_some())
+    } else {
+        ends && under_cover(world)
+    };
     let list = in_room(world).then(|| list_now(world));
     // The ride that waits for its trainer goes on once it is there.
     let trainer = trainer(world);
@@ -273,6 +279,29 @@ pub(crate) fn follow_load(world: &mut World) {
         (false, Some(Page::LoadingRide)) => m.queue(Action::Hide(Page::LoadingRide)),
         (false, _) => {}
     }
+}
+
+/// Out of the room, the strip goes on over the ride's cover until the ride
+/// is in sight (spec 3.2.8 stage 10): what the ride waits for, and *Cancel*.
+/// A trainer it waits for has its own page.
+fn under_cover(world: &mut World) -> bool {
+    let step = world
+        .get_resource::<StartCover>()
+        .filter(|c| c.cover == CoverFor::Ride && c.covered())
+        .map(|c| c.waits_for(world.get_resource::<RideReady>().is_none_or(|r| r.0)));
+    let Some(mut p) = world.get_resource_mut::<RoomPages>() else {
+        return false;
+    };
+    let now = step.filter(|_| p.waiting.is_none()).map(|step| LoadStrip {
+        place: p.place.clone(),
+        step: step.into(),
+        fraction: None,
+    });
+    let on = now.is_some();
+    if p.loading != now {
+        p.loading = now;
+    }
+    on
 }
 
 /// The rider's trainer now.
@@ -550,10 +579,13 @@ pub fn enter_ride(world: &mut World) -> bool {
     world.insert_resource(Whereabouts::Ride);
     world.insert_resource(RoomAccess::Home);
     if let Some(mut p) = world.get_resource_mut::<RoomPages>() {
-        p.loading = None;
+        p.place = p.loading.take().map(|l| l.place).unwrap_or_default();
         p.note = None;
     }
-    if let Some(mut m) = world.get_resource_mut::<MenuState>() {
+    // (The strip stays, over the ride's cover: [`under_cover`].)
+    if let Some(mut m) = world.get_resource_mut::<MenuState>()
+        && m.menu.page() != Some(Page::LoadingRide)
+    {
         m.menu.hide();
     }
     // Its trainer is on the way: the ride waits for it under its cover.

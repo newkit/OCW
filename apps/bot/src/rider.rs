@@ -186,6 +186,7 @@ impl BotRider {
             roundabout_exit: 0,
             start_at: None,
             rides_earth: true,
+            holds_start: false,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

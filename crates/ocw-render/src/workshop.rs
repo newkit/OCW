@@ -1890,6 +1890,7 @@ fn ride_window(
     view: Res<WorkshopView>,
     mut scene: ResMut<Scene>,
     mut cams: Query<&mut Camera, With<FollowCamera>>,
+    warm: Option<Res<crate::tiles_ahead::WarmAhead>>,
 ) {
     if !scene.open {
         return;
@@ -1900,7 +1901,7 @@ fn ride_window(
         scene.since_frame = 0.0;
     }
     for mut c in &mut cams {
-        let want = view.ride_window && due;
+        let want = view.ride_window && due || warm.as_deref().is_some_and(|w| w.0);
         if c.is_active != want {
             c.is_active = want;
         }

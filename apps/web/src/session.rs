@@ -120,6 +120,9 @@ pub struct SessionConfig {
     /// `return=` as written (checked at the start against the page's and
     /// the accounts server's origins, [`crate::deep_link::resolve_return`]).
     pub return_to: Option<String>,
+    /// The page shows its loading screen first: the ride begins when that
+    /// goes (spec 3.2.8 stage 10).
+    pub waits: bool,
 }
 
 impl Default for SessionConfig {
@@ -154,6 +157,7 @@ impl Default for SessionConfig {
             start_at: None,
             open: None,
             return_to: None,
+            waits: false,
         }
     }
 }
@@ -294,6 +298,9 @@ impl WebSession {
         // server that sends vehicles anyway is ignored here.
         client.set_road_vehicles_shown(false);
         client.set_roundabout_exit(config.roundabout_exit);
+        if config.waits {
+            client.wait_at_start();
+        }
         if let Some(remote) = &config.remote {
             client.set_access_token(config.access_token.clone());
             client.set_room(config.room.clone());

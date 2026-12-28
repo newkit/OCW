@@ -39,6 +39,8 @@ mod recording;
 mod ride_file;
 // World → Regions' downloader (spec 4.7.4 R-2).
 #[cfg(test)]
+mod first_sight_tests;
+#[cfg(test)]
 mod open_rooms_tests;
 #[cfg(test)]
 mod planned_rides_tests;
@@ -1012,6 +1014,8 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
+        // The likely next ride is loaded in the start room (3.2.8 stage 10).
+        .insert_resource(ride::ahead::LoadsAhead)
         // The streamed world (spec 4.7.4 S-1).
         .add_plugins(world_stream::WorldStreamPlugin)
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).

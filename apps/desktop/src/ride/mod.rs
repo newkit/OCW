@@ -28,6 +28,7 @@
 //! route files are not offered to a shared ride.
 
 pub mod again;
+pub(crate) mod ahead;
 pub mod catalog;
 pub mod choice;
 pub mod gpx_host;
@@ -41,6 +42,7 @@ pub mod retired;
 pub mod room;
 pub mod setup;
 pub mod streamed;
+mod tiles;
 pub mod world;
 
 use ocw_render::hud::Units;
@@ -642,6 +644,7 @@ impl Plugin for RidePlugin {
         streamed::build(app);
         host::build(app);
         again::build(app);
+        ahead::build(app);
         room::build(app);
         gpx_host::build(app);
         library::build(app);
@@ -1063,10 +1066,44 @@ fn start_load(
         off_the_server(&mut new);
     }
     let what = choice.describe();
+    // Loaded ahead while the rider was in the start room?
+    let (done, got, progress) = match ahead::take(world, &new) {
+        Some(l) => l,
+        None => {
+            let (done, progress) = spawn_load(world, new, || Ok(None))?;
+            (done, None, progress)
+        }
+    };
+    let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    let joins = follow
+        .as_ref()
+        .is_some_and(|f| matches!(f.then, Then::Join | Then::Follow));
+    let place = streamed::strip_label(world, &choice, joins).unwrap_or_else(|| shown.clone());
+    world.resource_mut::<Pending>().0 = Some(Load {
+        done: Mutex::new(done),
+        follow,
+        place,
+        progress,
+        got: Mutex::new(got),
+        covered: 0,
+    });
+    world.resource_mut::<Loading>().0 = Some(format!("Loading {shown} ..."));
+    info!("ride switch: loading {what}");
+    Ok(format!("loading {what}"))
+}
+
+/// Loads the ride of `new` on a thread; `may` runs there first: the most
+/// it may fetch (bytes), or why it does not load.
+fn spawn_load(
+    world: &World,
+    new: Args,
+    may: impl FnOnce() -> Result<Option<u64>, String> + Send + 'static,
+) -> Result<(Receiver<Loaded>, progress::Progress), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let progress = progress::Progress::default();
     let gate = world.resource::<progress::Gate>().clone();
     let loader = world.get_resource::<LoaderFor>().cloned();
+    let looks = ocw_render::tiles_ahead::Looks::of(world);
     let p = progress.clone();
     std::thread::Builder::new()
         .name("ocw-ride-load".into())
@@ -1075,32 +1112,20 @@ fn start_load(
                 return;
             };
             let result = progress::with(&p, || {
-                let r = match &loader {
+                p.set_limit(may()?);
+                let mut setup = match &loader {
                     Some(l) => (l.0)(&new),
                     None => setup::build(&new),
-                };
-                progress::step(LOADED);
-                r
+                }?;
+                progress::go_on()?;
+                tiles::build(looks.as_ref(), &mut setup);
+                Ok(setup)
             });
+            progress::with(&p, || progress::step(LOADED));
             let _ = tx.send((new, result));
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
-    let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
-    let joins = follow
-        .as_ref()
-        .is_some_and(|f| matches!(f.then, Then::Join | Then::Follow));
-    let place = streamed::strip_label(world, &choice, joins).unwrap_or_else(|| shown.clone());
-    world.resource_mut::<Pending>().0 = Some(Load {
-        done: Mutex::new(rx),
-        follow,
-        place,
-        progress,
-        got: Mutex::default(),
-        covered: 0,
-    });
-    world.resource_mut::<Loading>().0 = Some(format!("Loading {shown} ..."));
-    info!("ride switch: loading {what}");
-    Ok(format!("loading {what}"))
+    Ok((rx, progress))
 }
 
 /// Applies a loaded switch (or reports why it failed; the ride goes on).
@@ -1426,7 +1451,7 @@ fn clear_view(world: &mut World) {
 /// The session rebuild (see the module docs), in one frame; `keep_link`:
 /// join again on the remote server's connection (the server switched the
 /// world).
-fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_link: bool) {
+fn apply_switch_with(world: &mut World, mut args: Args, mut setup: RideSetup, keep_link: bool) {
     // 1. The old ride is over (none out of the start room, spec 3.2.8).
     if ocw_ui::room::in_room(world) {
         room::cover(world);
@@ -1455,6 +1480,7 @@ fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_l
     // 2. The new course.
     let route = setup.route.clone();
     let terrain = setup.terrain_base.clone();
+    let tiles = setup.tiles.take();
     insert_setup(world, setup);
     world.resource_mut::<CurrentRide>().switched = true;
     let free_ride = world.contains_resource::<FreeRideSetup>();
@@ -1489,6 +1515,9 @@ fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_l
         rec.recorder = RideRecorder::new(name);
     }
     ocw_render::rebuild_scene(world);
+    if let Some(t) = tiles {
+        ocw_render::tiles_ahead::give(world, t);
+    }
     refresh_catalog(world);
 }
 

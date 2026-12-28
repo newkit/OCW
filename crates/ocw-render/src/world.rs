@@ -46,6 +46,30 @@ pub struct FlatOverlay;
 /// Sky color, also used for the distance fog.
 pub const SKY: Color = Color::srgb(0.62, 0.78, 0.95);
 
+/// The scene's directional light (the start room's warm-up has one too,
+/// [`crate::tiles_ahead`]).
+pub(crate) fn sun(quality: crate::quality::QualityPreset) -> impl Bundle {
+    (
+        SceneEntity,
+        crate::sky::Sun,
+        DirectionalLight {
+            illuminance: 12_000.0,
+            shadow_maps_enabled: true,
+            // A bit more bias than the default: the coarse terrain triangles
+            // otherwise shadow themselves in flickering stripes.
+            shadow_depth_bias: 0.04,
+            shadow_normal_bias: 2.5,
+            ..default()
+        },
+        Transform::from_xyz(300.0, 600.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
+        // High: four cascades over 250 m with generous overlap – more
+        // shadow-map texels per metre near the rider, softer cascade
+        // transitions; fewer for lower quality presets (spec §14 Phase 10
+        // B7, `quality`).
+        quality.cascades(),
+    )
+}
+
 pub(crate) fn spawn_world(
     mut commands: Commands,
     view: Res<RideView>,
@@ -63,25 +87,7 @@ pub(crate) fn spawn_world(
     let route = &view.route;
 
     // Sun: placed and coloured by the sky state (`sky.rs`, spec §14 Phase 9).
-    commands.spawn((
-        SceneEntity,
-        crate::sky::Sun,
-        DirectionalLight {
-            illuminance: 12_000.0,
-            shadow_maps_enabled: true,
-            // A bit more bias than the default: the coarse terrain triangles
-            // otherwise shadow themselves in flickering stripes.
-            shadow_depth_bias: 0.04,
-            shadow_normal_bias: 2.5,
-            ..default()
-        },
-        Transform::from_xyz(300.0, 600.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
-        // High: four cascades over 250 m with generous overlap – more
-        // shadow-map texels per metre near the rider, softer cascade
-        // transitions; fewer for lower quality presets (spec §14 Phase 10
-        // B7, `quality`).
-        quality.map(|q| q.0).unwrap_or_default().cascades(),
-    ));
+    commands.spawn(sun(quality.map(|q| q.0).unwrap_or_default()));
 
     // With a world package, terrain, roads and trees are streamed from it
     // (package.rs); the route only adds its centre line and the start arch.

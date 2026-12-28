@@ -52,8 +52,16 @@ message ClientMessage {
     // pressed (spec 2.2.1 *Off the roundabout*). Only to servers whose
     // Welcome says roundabout_exits; older servers drop the unknown message.
     RoundaboutChoice roundabout = 27;
+    // The rider sees the ride now (spec 3.2.8 stage 10): ends the wait at
+    // the start asked for with Hello.holds_start. Only to servers whose
+    // Welcome says holds_start; older servers drop the unknown message.
+    RideReady ready = 28;
   }
 }
+
+// The client's loading picture is gone: the ride begins. Reliable, no
+// answer; without a wait it does nothing.
+message RideReady {}
 
 // Which exit of a roundabout a rider in free ride takes who presses
 // nothing (spec 2.2.1 *Off the roundabout*, setting
@@ -778,6 +786,11 @@ message Hello {
   // An older server ignores it and takes every rider straight on
   // (Welcome.roundabout_exits is false there).
   RoundaboutExit roundabout_exit = 22;
+  // The client still loads the ride behind a picture (spec 3.2.8 stage 10):
+  // the server leaves the rider standing at the start until RideReady, at
+  // most 2 minutes. Events and the others go on. Older servers ignore it:
+  // the rider rolls from the join on. Not for a rider who rejoins.
+  bool holds_start = 23;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1814,6 +1827,9 @@ message Welcome {
   // (Hello.roundabout_exit, RoundaboutChoice). False from older servers:
   // straight on for everyone, and the client predicts and shows that.
   bool roundabout_exits = 39;
+  // The rider waits at the start until RideReady, as Hello.holds_start
+  // asked. False from older servers and without the question.
+  bool holds_start = 40;
 }
 
 enum ClockMode {

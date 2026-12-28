@@ -69,6 +69,7 @@ fn hello(name: &str) -> Vec<u8> {
         roundabout_exit: 0,
         start_at: None,
         rides_earth: false,
+        holds_start: false,
     })))
 }
 
