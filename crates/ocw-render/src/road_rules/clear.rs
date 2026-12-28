@@ -499,7 +499,7 @@ fn terrain(
     tunnels: &Tagged,
     tubes: &Tubes<'_>,
     p: &Profile<'_>,
-    ground: &TileGround<'_>,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
     cuts: &mut Cuts,
 ) -> Vec<Hit> {
     let mut out = Vec::new();
@@ -512,7 +512,7 @@ fn terrain(
             if seen.contains(&cell) || !(c.keep)(Vec3::new(q.x, y, q.y)) {
                 return;
             }
-            let Some(h) = ground.height(f64::from(q.x), f64::from(q.y)) else {
+            let Some(h) = ground(f64::from(q.x), f64::from(q.y)) else {
                 return;
             };
             let (h, up) = (h as f32, h as f32 - y);
@@ -743,6 +743,15 @@ pub(crate) fn clear(
         }
     }
     let bodies = structures.clone();
+    // The ground as drawn: the tile's, and the earth over the tunnels' ends.
+    let earth: Vec<crate::portal_earth::Earth> = (tubes.iter().zip(&structures))
+        .map(|((ei, _), t)| crate::portal_earth::earth(pkg, *ei, t))
+        .filter(|e| !e.is_empty())
+        .collect();
+    let drawn_ground = |x: f64, z: f64| {
+        let e = earth.iter().filter_map(|e| e.height(x, z));
+        ground.height(x, z).map(|g| e.fold(g, f64::max))
+    };
     let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect());
     let mut cuts = Cuts {
         pkg,
@@ -753,7 +762,7 @@ pub(crate) fn clear(
     report(
         TERRAIN,
         key,
-        terrain(c, &roads, &inside_of, &p, &ground, &mut cuts),
+        terrain(c, &roads, &inside_of, &p, &drawn_ground, &mut cuts),
         &plain("terrain"),
         out,
     );
@@ -1014,10 +1023,23 @@ pub(crate) fn clear(
 /// m² of the road, `other`: the way), as both apps draw it (all tiles, or
 /// `tiles`), the largest place of each class first.
 pub fn measure_clear(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
+    let mut l = super::measure_each(pkg, &[clear_sweep(pkg, tiles)]);
+    sorted(l.pop().unwrap_or_default())
+}
+
+/// [`measure_clear`] as one of several sweeps; its report [`sorted`].
+pub(super) fn clear_sweep<'a>(
+    pkg: &'a WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> super::Sweep<'a> {
     let parked = parked_cars(pkg);
-    let mut r = super::measure_with(pkg, tiles, &|c, pj, out| {
+    super::Sweep::new(tiles, move |c, pj, out| {
         clear(pkg, c, pj, parked.as_ref(), out);
-    });
+    })
+}
+
+/// The largest place of each class first.
+pub(super) fn sorted(mut r: RuleReport) -> RuleReport {
     r.findings
         .sort_by(|a, b| a.key.cmp(b.key).then(b.value.total_cmp(&a.value)));
     r

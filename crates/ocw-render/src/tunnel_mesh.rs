@@ -414,7 +414,7 @@ impl Lamp {
 }
 
 /// The point of `axis` at `s` (interpolated).
-fn axis_point_at(axis: &[AxisPoint], s: f64) -> AxisPoint {
+pub(crate) fn axis_point_at(axis: &[AxisPoint], s: f64) -> AxisPoint {
     let i = axis.partition_point(|p| p.s < s).clamp(1, axis.len() - 1);
     let (a, b) = (axis[i - 1], axis[i]);
     let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0) as f32;
@@ -1117,7 +1117,7 @@ fn bare(samples: &[AxisSample], a: f64, b: f64, boxed: bool) -> bool {
 const SHELL_COVER_M: f64 = 0.5;
 /// The tube's outside lies this far outside its inside (m): just over the
 /// terrain's cut, so that it does not stand up through a road on the tunnel.
-const SHELL_M: f32 = 0.06;
+pub(crate) const SHELL_M: f32 = 0.06;
 /// How deep walls, frames and floors in front of a portal reach below the
 /// road (m).
 const FOOT_M: f32 = 0.6;
@@ -1164,7 +1164,7 @@ fn shell_segment(m: &mut MeshArrays, a: &AxisPoint, b: &AxisPoint, boxed: bool, 
 
 /// [`vault_profile`] `by` metres farther out, down to [`FOOT_M`] below the
 /// road.
-fn outer_profile(half: f32, by: f32, boxed: bool) -> Vec<(f32, f32)> {
+pub(crate) fn outer_profile(half: f32, by: f32, boxed: bool) -> Vec<(f32, f32)> {
     let mut p: Vec<(f32, f32)> = vault_profile(half, boxed)
         .into_iter()
         .map(|(l, h)| (l * (half + by) / half, h))

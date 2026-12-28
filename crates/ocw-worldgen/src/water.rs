@@ -620,7 +620,19 @@ pub fn level_water_with(
     stats
 }
 
-/// One level for a lake: the median DEM height at the grid points inside it.
+/// The middle half of the heights inside a water area lies within this (m)
+/// where the elevation model has measured the water itself.
+const FLAT_M: f64 = 0.5;
+/// Where it has not, the water stands no higher than all but this share of
+/// its bank.
+const LOW_BANK: f64 = 0.1;
+
+/// One level for a lake: the median DEM height at the grid points inside
+/// it, where the model shows a level surface there. A pond on a slope
+/// (mapped over ground the model has as a slope, a tank or a pool cut into
+/// it) has a median metres over its lower bank: the water would stand there
+/// as a sheet in the air, over the path at its foot (Liechtenstein: 5.5 m;
+/// Tenerife's water tanks: up to 11 m). It lies as high as its low bank.
 fn lake_level(lake: &Lake, spacing: f64, ground: &impl Fn([f64; 2]) -> Option<f64>) -> Option<f64> {
     let mut hs = Vec::new();
     let b = lake.bbox;
@@ -637,16 +649,42 @@ fn lake_level(lake: &Lake, spacing: f64, ground: &impl Fn([f64; 2]) -> Option<f6
         }
         z += spacing;
     }
-    if hs.is_empty() {
-        // Smaller than a grid cell: its first point.
-        return lake
-            .rings
-            .first()
-            .and_then(|r| r.first())
-            .and_then(|&p| ground(p));
-    }
     hs.sort_by(f64::total_cmp);
-    Some(hs[hs.len() / 2])
+    let share = |v: &[f64], t: f64| v[((v.len() - 1) as f64 * t).round() as usize];
+    let median = (!hs.is_empty()).then(|| hs[hs.len() / 2]);
+    if hs.len() >= 4 && share(&hs, 0.75) - share(&hs, 0.25) <= FLAT_M {
+        return median;
+    }
+    let mut bank: Vec<f64> = lake
+        .rings
+        .iter()
+        .flat_map(|r| along(r, spacing))
+        .filter_map(ground)
+        .collect();
+    bank.sort_by(f64::total_cmp);
+    let low = (!bank.is_empty()).then(|| share(&bank, LOW_BANK));
+    match (median, low) {
+        (Some(m), Some(l)) => Some(m.min(l)),
+        // (Smaller than a grid cell: its bank alone.)
+        (m, l) => m.or(l),
+    }
+}
+
+/// Points along the closed line `ring`, at most `step` apart.
+fn along(ring: &[[f64; 2]], step: f64) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for w in ring.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / step).ceil().max(1.0) as usize;
+        out.extend((0..n).map(|k| {
+            let t = k as f64 / n as f64;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        }));
+    }
+    if out.is_empty() {
+        out.extend(ring.first());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -977,5 +1015,42 @@ mod tests {
             ("water", "lake")
         ])));
         assert!(!is_river_surface(&t(&[("natural", "water")])));
+    }
+
+    /// A square pond, 40 m a side.
+    fn pond() -> Lake {
+        let r = vec![
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [0.0, 40.0],
+            [0.0, 0.0],
+        ];
+        Lake {
+            osm_id: 7,
+            bbox: bbox(r.iter()),
+            rings: vec![r],
+        }
+    }
+
+    /// 47.10 N 9.52 E, Liechtenstein, and Tenerife's tanks: a pond mapped
+    /// on ground the model has as a slope stood at its median, metres over
+    /// the path at its low side.
+    #[test]
+    fn a_pond_on_a_slope_lies_as_high_as_its_low_bank() {
+        let slope = |p: [f64; 2]| Some(500.0 + 0.3 * p[0]);
+        let l = lake_level(&pond(), 5.0, &slope).unwrap();
+        assert!((500.0..=501.0).contains(&l), "{l}");
+    }
+
+    /// Where the model has the water itself its level stays, whatever the
+    /// bank does: a dam with lower ground behind it, a spike.
+    #[test]
+    fn a_lake_the_model_shows_level_keeps_its_level() {
+        let flat = |p: [f64; 2]| {
+            let inside = (1.0..39.0).contains(&p[0]) && (1.0..39.0).contains(&p[1]);
+            Some(if inside { 500.0 } else { 495.0 })
+        };
+        assert_eq!(lake_level(&pond(), 5.0, &flat), Some(500.0));
     }
 }

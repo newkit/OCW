@@ -664,24 +664,6 @@ impl PackageHoles {
     }
 }
 
-/// Runs `f` on every item on up to `workers` threads, results in order.
-#[cfg(not(target_arch = "wasm32"))]
-fn on_cores<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    if items.len() < 2 || workers < 2 {
-        return items.iter().map(f).collect();
-    }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|s| {
-        let hs: Vec<_> = items
-            .chunks(chunk)
-            .map(|c| s.spawn(|| c.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        hs.into_iter()
-            .flat_map(|h| h.join().expect("hole measure worker"))
-            .collect()
-    })
-}
-
 /// Measures the holes of `pkg`'s road surface as the renderer draws it
 /// (spec 4.8.10 W2b (6), I14): each tile meshed by
 /// [`crate::package::tile_road_meshes`] with the package's stored junction
@@ -695,10 +677,11 @@ pub fn measure_package(
     pkg: &ocw_world::WorldPackage,
     tiles: Option<&std::collections::BTreeSet<TileKey>>,
 ) -> PackageHoles {
+    use crate::road_rules::on_cores;
     use std::collections::BTreeMap;
 
     let size = f64::from(pkg.tile_size_m);
-    let junctions = crate::junction_mesh::PackageJunctions::new(pkg);
+    let mut junctions = crate::junction_mesh::PackageJunctions::new(pkg);
     let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
     for k in pkg.tiles.keys() {
         if tiles.is_none_or(|t| t.contains(k)) {
@@ -715,7 +698,8 @@ pub fn measure_package(
         Option<([f32; 2], f32)>,
         Vec<([f32; 3], f32)>,
     );
-    let mesh = |k: &TileKey| -> (TileKey, Meshed) {
+    type Junctions = Option<crate::junction_mesh::PackageJunctions>;
+    let mesh = |k: &TileKey, junctions: &Junctions| -> (TileKey, Meshed) {
         let mut index = SurfaceIndex::new();
         let (mut inv, mut fold, mut mixed) = (0.0, None, Vec::new());
         if let Some(tile) = pkg.tiles.get(k) {
@@ -739,7 +723,15 @@ pub fn measure_package(
     };
     let mut out = PackageHoles::default();
     let mut meshed: HashMap<TileKey, Meshed> = HashMap::new();
+    let mut swept = 0;
     for (&z, keys) in &rows {
+        // The junctions keep all they work out: new ones now and then.
+        if swept >= crate::road_rules::drawn::BATCH_TILES {
+            drop(junctions.take());
+            junctions = crate::junction_mesh::PackageJunctions::new(pkg);
+            swept = 0;
+        }
+        swept += keys.len();
         // Only the rows round this one stay meshed (memory).
         meshed.retain(|k, _| k.z >= z - 1);
         let mut need: Vec<TileKey> = keys
@@ -749,7 +741,7 @@ pub fn measure_package(
             .collect();
         need.sort_by_key(|k| (k.z, k.x));
         need.dedup();
-        for (k, m) in on_cores(&need, workers, mesh) {
+        for (k, m) in on_cores(&need, workers, |k| mesh(k, &junctions)) {
             meshed.insert(k, m);
         }
         let probe = |k: &TileKey| -> (f64, usize, Vec<PackageSample>) {

@@ -465,6 +465,40 @@ fn a_verge_ends_at_the_lane_beside_it() {
     assert_eq!(t.reach(from(3.5, 1.5), right, 3.0, &ground), 3.0);
 }
 
+/// A lane runs beside the street through the same opening, 1.3 m higher and
+/// overlapping it: neither way's wall stands on the other's lane (Tenerife,
+/// the garage of way 1243716303: the tunnel's wall stood in the lane that
+/// goes down beside it).
+#[test]
+fn an_openings_wall_does_not_stand_on_the_lane_beside() {
+    let mut pkg = world(&Shape::default());
+    let (dir, right) = along(&Shape::default());
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let mid = Vec3::new(AT[0] as f32, LOWER_Y as f32, AT[1] as f32);
+    let at = |l: f32| {
+        let q = mid + dir * l + right * 3.4;
+        [f64::from(q.x), f64::from(q.z)]
+    };
+    let first = g.vertices.len() as u32;
+    g.vertices.extend([at(-30.0), at(30.0)]);
+    let mut lane = g.edges[ocw_world::passages::fixture::BEFORE].clone();
+    lane.id = ocw_world::graph::EdgeId(99);
+    lane.osm_way = 99;
+    lane.from = ocw_world::graph::VertexId(first);
+    lane.to = ocw_world::graph::VertexId(first + 1);
+    lane.points = vec![at(-30.0), at(30.0)];
+    lane.width_m = 3.5;
+    lane.profile = vec![LOWER_Y + 1.3; 13];
+    g.edges.push(lane);
+    pkg.graph = Some(std::sync::Arc::new(g));
+    let (r, n) = measure_passages(&pkg, None);
+    assert!(n >= 2, "{n} passages");
+    let walls: Vec<_> = (r.findings.iter())
+        .filter(|f| f.key == CLOSED && f.note.contains("opening's wall"))
+        .collect();
+    assert!(walls.is_empty(), "{walls:?}");
+}
+
 /// A square's edge over the street that a bridge's deck carries for a part
 /// only: the opening goes on to where the bridge has it (Tenerife and
 /// Andorra: a wall 5.8 m high stood in the lane beside the bridge's deck).

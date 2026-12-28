@@ -62,9 +62,9 @@ use std::path::Path;
 use crate::clear_cmd::Clear;
 use crate::fences_cmd::Fences;
 use ocw_render::junction_mesh::PackageJunctions;
-use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages};
-use ocw_render::portal_rules::{self, GAP, ON_ROAD, measure_portals};
-use ocw_render::road_rules::{RuleFinding, RuleReport, Who, measure_concrete, measure_walls};
+use ocw_render::passages::{CLOSED, FORK, LOW, NO_GAP, TUBES};
+use ocw_render::portal_rules::{self, GAP, ON_ROAD};
+use ocw_render::road_rules::{AllRules, RuleFinding, RuleReport, Who, measure_all, sweep_log};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
 use ocw_world::graph::{Edge, RoadGraph};
@@ -389,13 +389,18 @@ fn surface(c: &StructureConflict) -> String {
 }
 
 /// Measures `pkg`: the bridges' structures, then the road dress's walls.
-pub fn measure(pkg: &WorldPackage) -> Walls {
+pub fn measure(pkg: &WorldPackage) -> (Walls, Clear) {
     let bridges = pkg.bridges.as_ref();
-    let (passages, passage_count) = measure_passages(pkg, None);
-    let (portals, portal_count) = measure_portals(pkg, None);
-    let dress = measure_walls(pkg, None);
-    let concrete = measure_concrete(pkg, None);
+    let AllRules {
+        passages: (passages, passage_count),
+        portals: (portals, portal_count),
+        walls: dress,
+        concrete,
+        clear,
+        beside,
+    } = measure_all(pkg);
     // (After the sweeps: each has its own.)
+    sweep_log("swept, now the reasons");
     let pj = PackageJunctions::new(pkg);
     let roads = pj.as_ref().zip(pkg.graph.as_deref());
     let reasons = |r: &RuleReport| {
@@ -404,22 +409,27 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
         })
     };
     let (why, why_concrete) = (reasons(&dress), reasons(&concrete));
-    Walls {
+    sweep_log("the bridges' structures");
+    let structures = structure_conflicts(pkg);
+    sweep_log("fences and crossings");
+    let walls = Walls {
         passages,
         passage_count,
         portals,
         portal_count,
-        structures: structure_conflicts(pkg),
+        structures,
         dress,
         why,
         why_concrete,
         concrete,
         bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
         clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
-        beside: roads.map_or_else(Vec::new, |(pj, g)| pj.set.ledge_stretches(g)),
+        beside,
         fences: crate::fences_cmd::measure(pkg.obstacles.as_ref()),
         ..close_crossings(pkg)
-    }
+    };
+    sweep_log("done");
+    (walls, Clear(clear))
 }
 
 /// The crossings of `pkg`'s roads without a shared vertex (separated by
@@ -506,8 +516,12 @@ fn passages_line(w: &Walls) -> String {
 
 /// The line of the tunnels' portals.
 fn portals_line(w: &Walls) -> String {
+    let bare = (w.portals.findings.iter()).filter(|f| f.key == portal_rules::BARE);
+    let (before, now, worst) = bare.fold((0, 0.0, 0.0f32), |a, f| {
+        (a.0 + f.samples, a.1 + f.value, a.2.max(f.value))
+    });
     format!(
-        "tunnel portals: {} with a gap, {} with something over the road, of {}; {} with another tunnel's tube in the road (listed)",
+        "tunnel portals: {} with a gap, {} with something over the road, of {}; {} with another tunnel's tube in the road (listed); bare tube behind the frames: {now:.0} m² (at most {worst:.0} at one), {before} m² over the terrain alone",
         w.portals_of(GAP),
         w.portals_of(ON_ROAD),
         w.portal_count,
@@ -745,12 +759,11 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
 pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
     let pkg = crate::read_world(world);
     let t = std::time::Instant::now();
-    let w = measure(&pkg);
+    let (w, clear) = measure(&pkg);
     print!(
         "{}",
         report_text(&world.display().to_string(), &pkg, &w, list)
     );
-    let clear = Clear::measure(&pkg);
     print!("{}", clear.text(&pkg, list));
     println!("  checked in {:.1} s", t.elapsed().as_secs_f64());
     if report_only {
@@ -800,13 +813,12 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
 /// a road is refused (exit 1) with its first cases.
 pub fn enforce(world: &Path) {
     let pkg = crate::read_world(world);
-    let clear = Clear::measure(&pkg);
+    let (w, clear) = measure(&pkg);
     if clear.failing() > 0 {
         eprint!("{}", clear.text(&pkg, 10));
         obstructed(world, &clear);
     }
     print!("  {}", clear.text(&pkg, 0));
-    let w = measure(&pkg);
     if !w.fails(false) {
         println!(
             "  walls on roads: no bridge structure ({} bridges), no road dress wall with room beside the road; without (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles; {}",
@@ -841,8 +853,8 @@ pub fn enforce(world: &Path) {
 /// The walls on roads (I25) and the barriers in barriers (I23) as lint
 /// findings, for the build's last check.
 pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
-    Clear::measure(pkg).lint(pkg, r);
-    let w = measure(pkg);
+    let (w, clear) = measure(pkg);
+    clear.lint(pkg, r);
     println!("{}", w.fences.line());
     w.fences.findings(r);
     // (A deck lower than the headroom is the heights' `crossing.clearance`
@@ -1076,7 +1088,7 @@ mod tests {
             points: vec![[20.0, 900.0], [80.0, 900.0]],
         });
         pkg.obstacles = Some(o);
-        let mut w = measure(&pkg);
+        let (mut w, _) = measure(&pkg);
         assert_eq!((w.fences.read.len(), w.fences.stored.len()), (0, 1));
         assert!(!w.fails(false));
         assert!(report_text("w", &pkg, &w, 9).contains("1 (fence in gate 1) as stored"));
@@ -1110,7 +1122,7 @@ mod tests {
     fn a_closed_underpass_fails_the_package() {
         use ocw_world::passages::fixture::{Shape, world};
         let pkg = world(&Shape::default());
-        let mut w = measure(&pkg);
+        let (mut w, _) = measure(&pkg);
         assert_eq!(w.passage_count, 1);
         assert!(!w.fails(false), "{}", report_text("w", &pkg, &w, 9));
         w.passages
@@ -1188,7 +1200,7 @@ mod tests {
     fn walls_between_roads_are_beside_them_or_listed_with_the_reason() {
         use ocw_world::junction::ledge::fixture::{Shape, world};
         let pkg = world(&Shape::default());
-        let w = measure(&pkg);
+        let (w, _) = measure(&pkg);
         assert!(
             w.dress.findings.is_empty(),
             "{}",
@@ -1196,12 +1208,16 @@ mod tests {
         );
         assert!(!w.fails(true), "{}", report_text("w", &pkg, &w, 9));
         assert!(w.beside.iter().any(|s| !s.no_room && s.given_m > 1.0));
+        // Found tile by tile: the same as over the whole graph.
+        let pj = PackageJunctions::new(&pkg).unwrap();
+        let whole = pj.set.ledge_stretches(pkg.graph.as_deref().unwrap());
+        assert_eq!(w.beside, whole);
         let close = Shape {
             apart_m: 3.0,
             ..Shape::default()
         };
         let pkg = world(&close);
-        let w = measure(&pkg);
+        let (w, _) = measure(&pkg);
         let text = report_text("w", &pkg, &w, 9);
         assert!(!w.dress.findings.is_empty(), "{text}");
         assert!(w.why.iter().any(|w| w.0 == Why::NoRoom), "{text}");

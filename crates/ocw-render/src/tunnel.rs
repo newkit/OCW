@@ -349,6 +349,53 @@ struct Structure {
     sections: Vec<ocw_world::tunnels::Section>,
     mouths: Vec<ocw_world::tunnels::mouth::Mouth>,
     entities: Vec<Entity>,
+    earth: Vec<EarthPiece>,
+}
+
+/// The earth over a tunnel's ends ([`crate::portal_earth`]) in one tile:
+/// drawn with the tile's own terrain material, so as soon as the tile is
+/// there, and again with the new one when the tile is built again.
+struct EarthPiece {
+    tile: crate::package::TileId,
+    mesh: Handle<Mesh>,
+    drawn: Option<(Entity, AssetId<crate::ground::TerrainMaterial>)>,
+}
+
+impl EarthPiece {
+    fn update(&mut self, commands: &mut Commands, tiles: &crate::package::TileStreamer) {
+        let Some(material) = tiles.terrain.get(&self.tile) else {
+            return;
+        };
+        match &mut self.drawn {
+            Some((_, id)) if *id == material.id() => {}
+            Some((e, id)) => {
+                commands
+                    .entity(*e)
+                    .try_insert(MeshMaterial3d(material.clone()));
+                *id = material.id();
+            }
+            None => {
+                let e = commands
+                    .spawn((
+                        SceneEntity,
+                        Mesh3d(self.mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                    ))
+                    .id();
+                self.drawn = Some((e, material.id()));
+            }
+        }
+    }
+}
+
+impl Structure {
+    /// Every entity of it.
+    fn all(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.entities
+            .iter()
+            .copied()
+            .chain(self.earth.iter().filter_map(|p| p.drawn.map(|d| d.0)))
+    }
 }
 
 /// A tunnel of a package's road graph as both apps draw it (and the checks
@@ -703,6 +750,7 @@ type NearTunnel = (
     (usize, usize),
     PackageTunnel,
     Vec<ocw_world::tunnels::OverCrossing>,
+    crate::portal_earth::Earth,
 );
 
 /// The package's tunnels near `at` (home metres) that `have` lacks: those
@@ -758,7 +806,8 @@ fn package_tunnels_near(
                     })
                     .collect()
             };
-            out.push(((mi, ei as usize), t.framed(&m.frame), decks));
+            let earth = crate::portal_earth::earth(pkg, ei, &t);
+            out.push(((mi, ei as usize), t.framed(&m.frame), decks, earth));
         }
     }
     out
@@ -877,6 +926,7 @@ fn update_tunnels(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    tiles: Option<Res<crate::package::TileStreamer>>,
 ) {
     let Some(local) = view.local() else {
         return;
@@ -914,13 +964,13 @@ fn update_tunnels(
         tunnels.structures.retain(|_, st| {
             let keep = structure_near(st, here2, DROP_M);
             if !keep {
-                for e in &st.entities {
-                    commands.entity(*e).try_despawn();
+                for e in st.all() {
+                    commands.entity(e).try_despawn();
                 }
             }
             keep
         });
-        for (key, tunnel, decks) in
+        for (key, tunnel, decks, earth) in
             package_tunnels_near(&pkg.set, here2, NEAR_M, &tunnels.structures)
         {
             let width = tunnel.width;
@@ -947,6 +997,42 @@ fn update_tunnels(
                     width as f32,
                 );
             }
+            let member = pkg.set.members().get(key.0);
+            let (by_tile, face) = match member.and_then(|x| Some((x, x.package()?))) {
+                Some((x, p)) => {
+                    let framed = |mut a: crate::package::MeshArrays| {
+                        for v in &mut a.positions {
+                            let q = x.frame.apply([f64::from(v[0]), f64::from(v[2])]);
+                            (v[0], v[2]) = (q[0] as f32, q[1] as f32);
+                        }
+                        for v in &mut a.normals {
+                            let q = x.frame.turn([f64::from(v[0]), f64::from(v[2])]);
+                            (v[0], v[2]) = (q[0] as f32, q[1] as f32);
+                        }
+                        a
+                    };
+                    let parts: Vec<_> = earth
+                        .by_tile(f64::from(p.tile_size_m))
+                        .into_iter()
+                        .map(|(k, a)| (k, framed(a)))
+                        .collect();
+                    (parts, framed(earth.face))
+                }
+                None => Default::default(),
+            };
+            m.lit.append(face);
+            let earth = by_tile
+                .into_iter()
+                .map(|(tile, mut a)| {
+                    // (As the tiles' own terrain: one pipeline.)
+                    a.drop_white();
+                    EarthPiece {
+                        tile: (key.0, tile),
+                        mesh: meshes.add(a.mesh()),
+                        drawn: None,
+                    }
+                })
+                .collect();
             let entities = spawn_meshes(&mut commands, &mut meshes, &mats, m);
             tunnels.structures.insert(
                 key,
@@ -955,8 +1041,14 @@ fn update_tunnels(
                     sections,
                     mouths,
                     entities,
+                    earth,
                 },
             );
+        }
+        if let Some(tiles) = tiles.as_deref() {
+            for p in tunnels.structures.values_mut().flat_map(|s| &mut s.earth) {
+                p.update(&mut commands, tiles);
+            }
         }
         // The old tubes along the track are not needed.
         for (_, es) in tunnels.tubes.drain() {

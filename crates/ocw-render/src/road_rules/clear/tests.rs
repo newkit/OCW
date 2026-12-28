@@ -470,7 +470,7 @@ fn the_ground_is_settled_on_a_tunnels_floor_but_not_over_it() {
         let tile = pkg.tiles.get_mut(&KEY).expect("the tile");
         tile.heights.fill((LOWER_Y + up) as f32);
         let [x, z] = street(&shape, 0.0, 0.0).map(f64::from);
-        let buried = crate::road_rules::drawn::buried(&pkg, 0.05, true)
+        let buried = crate::road_rules::drawn::buried(&pkg, None, 0.05, true)
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5);
         // What is left where it is does not lie on the road as drawn.
@@ -503,7 +503,7 @@ fn the_ground_cut_away_before_a_portal_is_not_settled() {
         tile.heights.fill((LOWER_Y + 2.0) as f32);
         // The tunnel begins 8 m before the crossing.
         let [x, z] = street(&shape, -11.0, 0.0).map(f64::from);
-        crate::road_rules::drawn::buried(&pkg, 0.05, true)
+        crate::road_rules::drawn::buried(&pkg, None, 0.05, true)
             .iter()
             .any(|p| (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5)
     };
@@ -544,7 +544,7 @@ fn a_bend_inside_a_tunnel_is_under_its_roof() {
         });
         pkg.graph = Some(std::sync::Arc::new(g));
         let near = |p: [f64; 3]| (p[0] - mid[0]).hypot(p[2] - mid[1]) < 3.0;
-        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+        let l = crate::road_rules::drawn::in_and_out(&pkg, None, &|p, _| {
             near(p) && (p[1] - LOWER_Y).abs() < 0.5
         });
         assert!(l.len() > 50);
@@ -572,7 +572,7 @@ fn the_road_before_a_portal_is_open_up_to_it() {
             pkg.graph = Some(std::sync::Arc::new(g));
         }
         let [x, z] = street(&shape, along, 0.0).map(f64::from);
-        let l = crate::road_rules::drawn::in_and_out(&pkg, &|p, _| {
+        let l = crate::road_rules::drawn::in_and_out(&pkg, None, &|p, _| {
             (p[0] - x).hypot(p[2] - z) < 0.4 && (p[1] - LOWER_Y).abs() < 0.5
         });
         l.iter().map(|x| x.1).collect::<Vec<_>>()
@@ -607,7 +607,7 @@ fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
     let sets = std::sync::Mutex::new(BTreeSet::new());
     let swept = |batch: usize| {
         sets.lock().expect("sets").clear();
-        let l = drawn::swept_by(&pkg, batch, &|key, pj| {
+        let l = drawn::swept_by(&pkg, None, batch, &|key, pj| {
             assert!(pj.is_some());
             sets.lock().expect("sets").insert((key.x, key.z));
             Box::new(|_, _| true)
@@ -623,8 +623,20 @@ fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
         t.heights.fill((LOWER_Y + 1.0) as f32);
     }
     let found = |batch: usize| {
-        let detect: &super::super::Detect<'_> = &|c, pj, out| clear(&pkg, c, pj, None, out);
-        let r = super::super::measure_by(&pkg, None, batch, detect);
+        let sweep = || super::super::Sweep::new(None, |c, pj, out| clear(&pkg, c, pj, None, out));
+        let only = BTreeSet::from([KEY]);
+        let one = super::super::Sweep::new(Some(&only), |c, pj, out| {
+            clear(&pkg, c, pj, None, out);
+        });
+        // (Two in one sweep, one of them on one tile only.)
+        let mut l = super::super::measure_by(&pkg, batch, &[one, sweep()]);
+        let r = l.pop().expect("a report");
+        assert_eq!(l[0].tiles, 1);
+        let own: Vec<_> = (r.findings.iter()).filter(|f| f.tile == KEY).collect();
+        assert_eq!(
+            format!("{own:?}"),
+            format!("{:?}", l[0].findings.iter().collect::<Vec<_>>())
+        );
         assert_eq!(r.tiles, 3);
         assert!(r.findings.iter().any(|f| f.key == TERRAIN));
         format!("{:?}", r.findings)
@@ -642,7 +654,7 @@ fn a_sweep_in_batches_and_one_point_a_triangle_tell_the_same() {
     };
     let (all, few) = (
         drawn::points(&pkg, &|_| true),
-        drawn::touched(&pkg, &|_| true),
+        drawn::touched(&pkg, None, &|_| true),
     );
     assert_eq!(triangles(&all), triangles(&few));
     assert!(few.len() * 20 < all.len(), "{} of {}", few.len(), all.len());

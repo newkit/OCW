@@ -388,7 +388,12 @@ fn filter_run(
     // Stretches (from, to metres along the run) on bridges and tunnels.
     let mut structures: Vec<(f64, f64)> = Vec::new();
     let mut total = 0.0;
-    let (mut max_grade, mut sigma) = (f64::INFINITY, f64::INFINITY);
+    let mut sigma = f64::INFINITY;
+    // The grade limit of each road by where it ends along the run. A path
+    // has none, also where the road it goes on as has one: with one limit
+    // for the whole run a path climbing at 45 % before a road was held to
+    // 30 % and stood up to 45 m over its hillside, and lifted the road.
+    let mut limits: Vec<(f64, f64)> = Vec::with_capacity(run.len());
     for &(e, fwd) in run {
         let e = &graph.edges[e];
         let mut pts = e.points.clone();
@@ -402,7 +407,7 @@ fn filter_run(
             structures.push((total, total + e.length_m()));
         }
         total += e.length_m();
-        max_grade = max_grade.min(grade_or_inf(e.class));
+        limits.push((total, grade_or_inf(e.class)));
         sigma = sigma.min(smoothing_sigma_m(e.class));
     }
     let samples = sample_along(&poly, PROFILE_STEP_M, false);
@@ -460,10 +465,17 @@ fn filter_run(
     // No clipping and integrating along a whole road (that drifts off the
     // terrain): local grade limit, light smoothing for the gradient changes,
     // local limit again.
-    let local = limit_grade_locally(&target, len, start_h, end_h, max_grade);
+    let d = distances(raw.len(), len);
+    let at_most = |i: usize| {
+        let mid = (d[i] + d[i + 1]) / 2.0;
+        limits
+            .iter()
+            .find(|l| mid <= l.0)
+            .map_or(f64::INFINITY, |l| l.1)
+    };
+    let local = limit_grade_within(&target, len, start_h, end_h, at_most);
     let soft = gaussian(&local, CHANGE_SIGMA_M / PROFILE_STEP_M);
-    let h = limit_grade_locally(&soft, len, start_h, end_h, max_grade);
-    let d = distances(h.len(), len);
+    let h = limit_grade_within(&soft, len, start_h, end_h, at_most);
     let at = |s: f64| {
         if h.len() < 2 {
             return h[0];
@@ -507,6 +519,18 @@ pub fn limit_grade_locally(
     end: f64,
     max_grade: f64,
 ) -> Vec<f64> {
+    limit_grade_within(target, length, start, end, |_| max_grade)
+}
+
+/// [`limit_grade_locally`] with a limit for each interval between two
+/// samples (infinite: none).
+fn limit_grade_within(
+    target: &[f64],
+    length: f64,
+    start: f64,
+    end: f64,
+    max_grade: impl Fn(usize) -> f64,
+) -> Vec<f64> {
     let n = target.len();
     let mut h = target.to_vec();
     if n < 2 {
@@ -522,12 +546,13 @@ pub fn limit_grade_locally(
     }
     h[0] = start;
     h[n - 1] = end;
+    let most: Vec<f64> = (0..n - 1).map(max_grade).collect();
     for _ in 0..2000 {
         let mut worst = 0.0f64;
         for i in 0..n - 1 {
             let run = (d[i + 1] - d[i]).max(1e-9);
             let dh = h[i + 1] - h[i];
-            let excess = dh.abs() - max_grade * run;
+            let excess = dh.abs() - most[i] * run;
             if excess <= 1e-9 {
                 continue;
             }
@@ -1143,6 +1168,56 @@ mod tests {
         // Ends meet the junction heights.
         assert!((out[0].as_ref().unwrap().last().unwrap() - vertex_h[1]).abs() < 1e-9);
         assert!((out[1].as_ref().unwrap()[0] - vertex_h[2]).abs() < 1e-9);
+    }
+
+    /// Liechtenstein, way 1093732641 (47.1055 N 9.6212 E), and Andorra, way
+    /// 705831381 (42.5730 N 1.4790 E): a path climbing at 45 % goes on as a
+    /// level road. One grade limit for the whole run held the path to the
+    /// road's 30 %: it stood 45 m over its hillside, and the road's end 35 m.
+    #[test]
+    fn a_steep_path_going_on_as_a_road_stays_on_its_hillside() {
+        use ocw_world::graph::{Edge, EdgeId, VertexId};
+        let v = [[0.0, 0.0], [400.0, 0.0], [900.0, 0.0]];
+        let edge = |id: u32, a: usize, b: usize, class: RoadClass| Edge {
+            id: EdgeId(u64::from(id)),
+            from: VertexId(a as u32),
+            to: VertexId(b as u32),
+            points: vec![v[a], v[b]],
+            class,
+            name: None,
+            width_m: class.default_width_m(),
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
+            boundary: false,
+            osm_way: i64::from(id),
+            profile: vec![],
+        };
+        let g = RoadGraph {
+            vertices: v.to_vec(),
+            edges: vec![
+                edge(1, 0, 1, RoadClass::Path),
+                edge(2, 1, 2, RoadClass::Secondary),
+            ],
+            boundary_vertices: Default::default(),
+        };
+        let ground = |x: f64| 1000.0 + 0.45 * (400.0 - x).max(0.0);
+        let mut h = vec![ground(0.0), ground(400.0), ground(900.0)];
+        let out = filter_through_roads(&g, &|p: [f64; 2]| Some(ground(p[0])), &mut h);
+        assert!((h[1] - 1000.0).abs() < 8.0, "the road's end at {}", h[1]);
+        let path = out[0].as_ref().unwrap();
+        for (k, y) in path.iter().enumerate() {
+            let off = y - ground(k as f64 * PROFILE_STEP_M);
+            assert!(off.abs() < 10.0, "{off:.1} m off at sample {k}");
+        }
+        // The road keeps its limit.
+        let road = out[1].as_ref().unwrap();
+        let steep = road
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs() / PROFILE_STEP_M);
+        assert!(steep.fold(0.0, f64::max) < MAX_GRADE + 1e-6);
     }
 
     #[test]

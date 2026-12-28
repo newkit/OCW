@@ -5499,8 +5499,14 @@ impl JunctionSet {
     /// the wall between them and what is missing ([`ledge::stretches`]).
     pub fn ledge_stretches(&self, g: &RoadGraph) -> Vec<ledge::Stretch> {
         (0..g.edges.len())
-            .flat_map(|ei| ledge::stretches(&g.edges[ei], ei, &self.ledge_needs(g, ei)))
+            .flat_map(|ei| self.ledge_stretches_of(g, ei))
             .collect()
+    }
+
+    /// [`Self::ledge_stretches`] of edge `ei`.
+    pub fn ledge_stretches_of(&self, g: &RoadGraph, ei: usize) -> Vec<ledge::Stretch> {
+        let needs = self.ledge_needs(g, ei);
+        (g.edges.get(ei)).map_or_else(Vec::new, |e| ledge::stretches(e, ei, &needs))
     }
 
     /// How far the drawn edges of edge `ei` move in for the walls beside it

@@ -14,7 +14,8 @@ use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::water_lines::{WaterLine, WaterLines};
 use ocw_worldgen::road_places;
 
-use crate::{PackageArgs, SourceArgs, settle_under_drawn_roads};
+use crate::ground_marks::Marks;
+use crate::{PackageArgs, SourceArgs, settle_changed, settle_under_drawn_roads};
 
 const KEY: TileKey = TileKey { x: 0, z: 0 };
 const N: usize = 201;
@@ -244,6 +245,33 @@ fn ground_raised_after_the_settling_is_laid_under_the_road_again() {
     assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
 
+/// Only what changed is settled again (Tenerife, 2026-12-27: an hour of
+/// sweeps over the whole island for the ends of some tunnels): nothing
+/// without a change, and a change where it is, with the same result.
+#[test]
+fn only_the_tiles_that_changed_are_settled_again() {
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    let mut had = Marks::default();
+    let all = settle_changed(&mut pkg, &mut had);
+    assert!(all[0].contains("in 1 of 1 tiles"), "{}", all[0]);
+    let none = settle_changed(&mut pkg, &mut had);
+    assert!(none[0].contains("in 0 of 1 tiles"), "{}", none[0]);
+    // Far from any other tile: its neighbours alone are looked at.
+    let mut wide = pkg.clone();
+    let far = TileKey { x: 5, z: 5 };
+    wide.tiles.insert(far, pkg.tiles[&KEY].clone());
+    assert_eq!(had.changed(&wide).into_iter().collect::<Vec<_>>(), [far]);
+    // Raised somewhere: as if all were settled.
+    for h in &mut pkg.tiles.get_mut(&KEY).expect("the tile").heights {
+        *h += 0.3;
+    }
+    let mut whole = pkg.clone();
+    settle_changed(&mut pkg, &mut had);
+    settle_under_drawn_roads(&mut whole);
+    assert_eq!(pkg.tiles[&KEY].heights, whole.tiles[&KEY].heights);
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
 /// The ground in front of a portal is cut away when drawn as far as it lies
 /// over the road: laid under a road crossing there it ends sooner, and what
 /// lies behind the crossing is settled too, on a tunnel's way in a cutting
@@ -315,6 +343,24 @@ fn the_steps_after_the_package_lay_the_ground_under_the_roads() {
     crate::tunnels(&before, Some(after("tunnels")), &[], true, None);
     let pkg = crate::read_package(&after("tunnels"));
     assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
+/// Two ways under a road that the walls beside them closed (2026-12-27): a
+/// path and a trunk road with a square beside them, whose verge and wall ran
+/// straight on between two of its points over the bend of the way.
+#[test]
+fn nothing_beside_a_way_under_a_road_stands_in_it() {
+    for (name, text) in [
+        ("path", include_str!("fixtures/path-corner.txt")),
+        ("roundabout", include_str!("fixtures/roundabout.txt")),
+    ] {
+        let (r, n) = ocw_render::passages::measure_passages(&cut_out(text), None);
+        assert!(n > 0, "{name}: no passages");
+        let closed: Vec<&RuleFinding> = (r.findings.iter())
+            .filter(|f| f.key == ocw_render::passages::CLOSED)
+            .collect();
+        assert!(closed.is_empty(), "{name}: {closed:?}");
+    }
 }
 
 /// A protobuf field with its bytes.

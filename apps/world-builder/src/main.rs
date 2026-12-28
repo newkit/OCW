@@ -43,6 +43,7 @@ mod earth_cmd;
 mod earth_publish;
 mod fences_cmd;
 mod grid_cmd;
+mod ground_marks;
 mod holes_cmd;
 mod incremental_cmd;
 mod junction_steps_cmd;
@@ -2921,6 +2922,7 @@ fn prepared_graph(
     // with the stage that wrote a profile last; the build's own graph only.
     let check = |what: &'static str, g: &ocw_world::graph::RoadGraph| {
         if log {
+            trace_ways(what, g);
             // Timed on its own: the invariant checks are part of the pass.
             stage(&format!("check after {what}"), || {
                 quality_cmd::graph_stage(what, g)
@@ -2989,7 +2991,12 @@ fn prepared_graph(
         let clearances = stage("crossings: clearance rows", || {
             let cs = ocw_worldgen::plan_check::plan_crossings(&graph);
             let headroom = ocw_worldgen::clearance::of_osm(&graph, osm);
-            ocw_worldgen::clearance::of_crossings(&graph, &cs, &headroom)
+            let mut rows = ocw_worldgen::clearance::of_crossings(&graph, &cs, &headroom);
+            // A deck over the side of a way it does not cross.
+            rows.extend(ocw_worldgen::clearance::of_overhangs(
+                &graph, &cs, &headroom,
+            ));
+            rows
         });
         if log {
             let by = |lo: f64, hi: f64| {
@@ -3506,6 +3513,36 @@ fn package_time_zone(given: Option<String>, origin: (f64, f64)) -> Result<String
     ocw_sky::Zone::get(&zone).map(|z| z.id().to_owned())
 }
 
+/// Prints the heights of the ways of `OCW_TRACE_WAYS` (OSM ids, commas)
+/// after a road-height stage: which one moved a way off its terrain.
+fn trace_ways(what: &str, g: &ocw_world::graph::RoadGraph) {
+    let Ok(ways) = std::env::var("OCW_TRACE_WAYS") else {
+        return;
+    };
+    let ways: Vec<i64> = ways
+        .split(',')
+        .filter_map(|w| w.trim().parse().ok())
+        .collect();
+    for (i, e) in g.edges.iter().enumerate() {
+        if ways.contains(&e.osm_way) {
+            let n = e.profile.len();
+            let step = (n / 24).max(1);
+            let h: Vec<String> = (0..n)
+                .filter(|k| k % step == 0 || k + 1 == n)
+                .map(|k| format!("{:.1}", e.profile[k]))
+                .collect();
+            println!(
+                "trace {what}: w{} edge {i} v{} -> v{} {:.0} m: {}",
+                e.osm_way,
+                e.from.0,
+                e.to.0,
+                e.length_m(),
+                h.join(" ")
+            );
+        }
+    }
+}
+
 /// Stops the build when a way that is no bridge, tunnel or detected deck
 /// lies far from its terrain (spec 4.3 *Roads stay at their terrain*,
 /// [`ocw_worldgen::terrain_check`]).
@@ -3740,6 +3777,33 @@ const SETTLE_ROUNDS: usize = 6;
 /// cut where they cross one. After the junctions are stored; again after
 /// any step that raises the ground. Returns the report's lines.
 fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
+    settle_changed(pkg, &mut ground_marks::Marks::default())
+}
+
+/// [`settle_under_drawn_roads`] where something changed since `had` was
+/// taken (nowhere yet: everywhere); `had` is then what it left.
+fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Marks) -> Vec<String> {
+    // Again where the water got a bank: the ground raised there is kept off
+    // the roads as any other.
+    const BANK_ROUNDS: usize = 6;
+    let mut out = Vec::new();
+    let mut shores = std::collections::HashSet::new();
+    for _ in 0..BANK_ROUNDS {
+        let (lines, banks) = settle_once(pkg, had, &mut shores);
+        out.extend(lines);
+        if !banks {
+            break;
+        }
+    }
+    out
+}
+
+/// One look of [`settle_changed`]: its lines, and whether it raised a bank.
+fn settle_once(
+    pkg: &mut ocw_world::WorldPackage,
+    had: &mut ground_marks::Marks,
+    shores: &mut std::collections::HashSet<ocw_worldgen::water_under_roads::Cell>,
+) -> (Vec<String>, bool) {
     use ocw_render::road_rules::drawn;
     use ocw_worldgen::water_under_roads as wr;
     let t = Instant::now();
@@ -3748,9 +3812,15 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
     // beside it the cut can end sooner (Andorra, 2026-12-26: 44 m² of ground
     // came out on the road of way 124674263).
     let mut s = ocw_worldgen::clean::SettleStats::default();
+    let mut tiles = had.changed(pkg);
+    let mut looked = tiles.clone();
     for round in 0..SETTLE_ROUNDS {
-        let ground = drawn::buried(pkg, 0.05, round == 0);
-        let r = ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &ground);
+        *had = ground_marks::Marks::of(pkg);
+        let ground = drawn::buried(pkg, Some(&tiles), 0.05, round == 0);
+        let r = ocw_worldgen::clean::settle_terrain_in(pkg, 0.05, &ground, Some(&tiles));
+        // The next round looks only where this one laid the ground.
+        tiles = had.changed(pkg);
+        looked.extend(&tiles);
         s.violations += r.violations;
         s.vertices_lowered += r.vertices_lowered;
         s.max_lowered_m = s.max_lowered_m.max(r.max_lowered_m);
@@ -3759,14 +3829,18 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
         }
     }
     let mut out = vec![format!(
-        "clean: terrain settled under the roads as drawn: {} samples poked through, {} vertices lowered (up to {:.2} m)",
-        s.violations, s.vertices_lowered, s.max_lowered_m
+        "clean: terrain settled under the roads as drawn in {} of {} tiles: {} samples poked through, {} vertices lowered (up to {:.2} m)",
+        looked.len(),
+        pkg.tiles.len(),
+        s.violations,
+        s.vertices_lowered,
+        s.max_lowered_m
     )];
     let shared: &ocw_world::WorldPackage = pkg;
     let streams = wr::StreamCells::new(shared);
     // A lake over a tunnel stays; a stream running into its mouth does not
     // (one over its roof lies higher than any road's profile).
-    let wet = drawn::in_and_out(shared, &|p, roof| {
+    let wet = drawn::in_and_out(shared, Some(&looked), &|p, roof| {
         streams.holds(p) || (roof.is_none() && wr::grid_water_over(shared, p))
     });
     let open: Vec<[f64; 3]> = (wet.iter().filter(|w| w.1.is_none()))
@@ -3774,6 +3848,24 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
         .collect();
     let wet: Vec<[f64; 3]> = wet.into_iter().map(|w| w.0).collect();
     let w = wr::lower_water_under_roads(pkg, &open);
+    *had = ground_marks::Marks::of(pkg);
+    // Every grid point left out, for looking at them (`x,z,level,over`).
+    if let Some(path) = std::env::var_os("OCW_WATER_LEFT_OUT") {
+        let l: String = (w.left_out.iter())
+            .map(|o| {
+                format!(
+                    "{:.0},{:.0},{:.2},{:.2}\n",
+                    o.at[0], o.at[1], o.level_m, o.over_m
+                )
+            })
+            .collect();
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::write(&path, old + &l);
+    }
+    let bank = (!w.left_out.is_empty()).then(|| {
+        let near = roads_beside(pkg, &w.left_out);
+        wr::bank_beside_roads(pkg, &w.left_out, &near)
+    });
     let c = wr::cut_streams_at_roads(pkg, &wet);
     out.push(format!(
         "clean: water kept off the roads as drawn: {} samples covered by lakes and rivers, {} levels lowered (up to {:.2} m), {} left out; {} stretches of streams cut under roads ({:.0} m), {:.0} m narrowed beside one; {:.1} s",
@@ -3788,14 +3880,60 @@ fn settle_under_drawn_roads(pkg: &mut ocw_world::WorldPackage) -> Vec<String> {
     ));
     if !w.left_out.is_empty() {
         let worst: Vec<String> = (w.left_out.iter().take(10))
-            .map(|(p, over)| format!("{:.0},{:.0} ({over:.1} m)", p[0], p[1]))
+            .map(|l| format!("{:.0},{:.0} ({:.1} m)", l.at[0], l.at[1], l.over_m))
             .collect();
         out.push(format!(
             "clean: water levels too high for the road beside them (the water ends before it), the worst at x,z: {}",
             worst.join("; ")
         ));
     }
-    out
+    if let Some(b) = &bank {
+        out.push(format!(
+            "clean: a bank between that water and the road: {} vertices raised (up to {:.1} m), {} more left dry, {} cells without water coloured as the ground beside",
+            b.raised, b.max_raised_m, b.dry, b.recoloured
+        ));
+    }
+    let s = wr::close_shores(pkg, shores, &roads_beside);
+    if let Some(path) = std::env::var_os("OCW_WATER_LEFT_OUT") {
+        let l: String = (s.dry.iter())
+            .map(|d| format!("{:.0},{:.0},{:.2},{:.1},dry\n", d[0], d[1], d[2], d[3]))
+            .collect();
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::write(&path, old + &l);
+    }
+    out.push(format!(
+        "clean: shores: the water ended in the air at {} grid points, now at {}; {} vertices of filled beds dug out, {} raised to a shore (up to {:.1} m), {} left dry, {} cells without water coloured as the ground beside",
+        s.floating, s.left, s.deepened, s.raised, s.max_raised_m, s.dry.len(), s.recoloured
+    ));
+    (out, s.raised > 0 || bank.is_some_and(|b| b.raised > 0))
+}
+
+/// The drawn roads round the water taken away (`left_out`), a point every
+/// metre: what its bank is measured from.
+fn roads_beside(
+    pkg: &ocw_world::WorldPackage,
+    left_out: &[ocw_worldgen::water_under_roads::LeftOut],
+) -> Vec<[f64; 3]> {
+    use ocw_world::package::TileKey;
+    let reach = ocw_worldgen::water_under_roads::bank_reach_m(pkg);
+    let size = f64::from(pkg.tile_size_m);
+    let cell = |x: f64, z: f64| ((x / reach).floor() as i64, (z / reach).floor() as i64);
+    let mut near = std::collections::HashSet::new();
+    let mut tiles = std::collections::BTreeSet::new();
+    for l in left_out {
+        let c = cell(l.at[0], l.at[1]);
+        near.extend((-1..=1).flat_map(|i| (-1..=1).map(move |k| (c.0 + i, c.1 + k))));
+        for (a, b) in [
+            (-reach, -reach),
+            (reach, -reach),
+            (-reach, reach),
+            (reach, reach),
+        ] {
+            tiles.insert(TileKey::containing([l.at[0] + a, l.at[1] + b], size));
+        }
+    }
+    let want = |p: [f64; 3]| near.contains(&cell(p[0], p[2]));
+    ocw_render::road_rules::drawn::thinned(pkg, Some(&tiles), 1.0, &want)
 }
 
 /// How often the ground is shaped round the tunnels and settled under the
@@ -3819,7 +3957,18 @@ fn drawn_near_tunnels(pkg: &ocw_world::WorldPackage) -> Vec<[f64; 3]> {
     if near.is_empty() {
         return Vec::new();
     }
-    ocw_render::road_rules::drawn::touched(pkg, &|p| near.contains(&cell(p[0], p[2])))
+    let size = f64::from(pkg.tile_size_m);
+    let tiles = (near.iter())
+        .flat_map(|&(i, k)| {
+            // (A tile's strips reach a little over its border.)
+            [(-0.5, -0.5), (1.5, -0.5), (-0.5, 1.5), (1.5, 1.5)].map(|(a, b)| {
+                let at = [(i as f64 + a) * CELL_M, (k as f64 + b) * CELL_M];
+                ocw_world::package::TileKey::containing(at, size)
+            })
+        })
+        .collect();
+    let want = |p: [f64; 3]| near.contains(&cell(p[0], p[2]));
+    ocw_render::road_rules::drawn::touched(pkg, Some(&tiles), &want)
 }
 
 /// What a piece takes from its region's roads file besides the graph
@@ -4694,9 +4843,10 @@ fn package(args: PackageArgs) {
     }
     // The ground and the water under the roads as drawn: the rounded
     // corners and the places are known only now.
+    let mut settled = ground_marks::Marks::default();
     if clean {
         area_report.extend(stage("settle under the drawn roads", || {
-            settle_under_drawn_roads(&mut pkg)
+            settle_changed(&mut pkg, &mut settled)
         }));
     }
     // The bridges' railings, abutments, piers and arches against the
@@ -4774,6 +4924,7 @@ fn package(args: PackageArgs) {
     stage("write", || {
         std::fs::write(&out, &bytes).expect("write package")
     });
+    settled.note(&out);
     let strips: usize = pkg.tiles.values().map(|t| t.roads.len()).sum();
     println!(
         "{name}: {} tiles ({} m grid), {} road strips from {} edges ({:.0} km), {:.1} MB, {:.1} s (terrain {terrain_s:.1} s)",
@@ -6090,6 +6241,9 @@ fn tunnels(
         // Laying the ground under a square at a tunnel's mouth can bare the
         // tube beside it: shaped again on that ground, its road is open
         // there or in a box. Nothing changes once no tube is bare.
+        // (Where the package step noted its ground as settled, only what
+        // the shaping changes.)
+        let mut had = ground_marks::Marks::noted(world, &pkg);
         for round in 1..=TUNNEL_ROUNDS {
             let st = stage("shape terrain", || {
                 let drawn = drawn_near_tunnels(&pkg);
@@ -6111,7 +6265,7 @@ fn tunnels(
             // A mound raised beside a road slopes over it between the
             // grid's vertices.
             let lines = stage("settle under the drawn roads", || {
-                settle_under_drawn_roads(&mut pkg)
+                settle_changed(&mut pkg, &mut had)
             });
             lines.iter().for_each(|l| println!("{l}"));
             let bare = tn::check(&pkg, &tags).len();
@@ -6133,6 +6287,7 @@ fn tunnels(
             eprintln!("{}: {e}", path.display());
             std::process::exit(1);
         });
+        had.note(&path);
         if path != world {
             dist::carry_manifest(world, &path);
         }

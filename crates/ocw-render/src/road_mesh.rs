@@ -1627,6 +1627,36 @@ fn side_dress_run(
                 shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
             }
         }
+        // Between two rows the verge or wall runs straight on, over the
+        // corner of a lane that bends there (a path round a square's edge,
+        // Tenerife 125676009): both rows end where it would lie on it.
+        for i in 0..n - 1 {
+            if d.decks[i] || d.decks[i + 1] {
+                continue;
+            }
+            let (a, b) = (shoulders[i].width, shoulders[i + 1].width);
+            let mut most = f32::INFINITY;
+            for f in [0.25, 0.5, 0.75] {
+                let w = a + (b - a) * f;
+                let out = outs[i].lerp(outs[i + 1], f).normalize_or_zero();
+                if w > LEDGE_OFF_M && out != Vec3::ZERO {
+                    let free = t.reach(tops[i].lerp(tops[i + 1], f), out, w, ctx.ground);
+                    if free < w - LEDGE_OFF_M {
+                        most = most.min(free);
+                    }
+                }
+            }
+            for j in [i, i + 1] {
+                if most >= shoulders[j].width {
+                    continue;
+                }
+                if ledges[j] {
+                    shoulders[j].width = most.max(LEDGE_MIN_M);
+                } else {
+                    shoulders[j] = shoulder_sized(tops[j], outs[j], ctx.ground, 0.0, Some(most));
+                }
+            }
+        }
     }
     if banks != [false; 2] {
         let mut s = vec![0.0f32; n];
