@@ -86,7 +86,7 @@ impl ServerCourse {
 /// Welcome: without one in `at` the middle of its road blocks stands in.
 /// `None`: not the earth, or `at` names no earth folder.
 pub fn earth_spec(at: &str, servers: bool, grid: &ocw_protocol::v1::WorldGridId) -> Option<String> {
-    use ocw_worldstore::stream::grid::{IndexKind, earth, source_of, start_suffix};
+    use ocw_worldstore::stream::grid::{IndexKind, earth, source_of, start_suffix, version_spec};
     if !grid.earth {
         return None;
     }
@@ -95,7 +95,10 @@ pub fn earth_spec(at: &str, servers: bool, grid: &ocw_protocol::v1::WorldGridId)
     let dir = earth::earth_dir(&src);
     let is_earth = match src.kind {
         IndexKind::EarthVersion => true,
-        // A per-region grid's root is `…/grid/<version>/root.json`.
+        // The server's own address may name any folder, only not a
+        // per-region grid's `…/grid/<version>/root.json`; the ride's here
+        // must be an earth folder's.
+        IndexKind::Root if servers => version_spec(at, &grid.version).is_none(),
         IndexKind::Root => dir.trim_end_matches(['/', '\\']).ends_with("earth"),
         IndexKind::Latest | IndexKind::Unsigned => false,
     };
@@ -612,6 +615,13 @@ mod tests {
             (e - 540_000.0).abs() < 1.0 && (n - 5_228_000.0).abs() < 1.0,
             "{mid}"
         );
+        // The server's address counts whatever its folder is called.
+        let other = "https://h.invalid/e/root.json#47.1,9.5";
+        assert_eq!(
+            earth_spec(other, true, &grid).as_deref(),
+            Some("https://h.invalid/e/versions/2026.12.21.3.json#47.100000,9.500000")
+        );
+        assert_eq!(earth_spec(other, false, &grid), None);
         // Not an earth folder, not the earth.
         assert_eq!(
             earth_spec(

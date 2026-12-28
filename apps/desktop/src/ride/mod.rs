@@ -3831,6 +3831,47 @@ pub(crate) mod tests {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
             thread.join().unwrap();
         }
+        // A map that really differs is still refused, and the ride here
+        // goes on: the server's version with other content than the files
+        // site's, and the same root with another road graph.
+        let mut other_root = grid.clone();
+        other_root.root_sha256[0] ^= 1;
+        let (other_course, ..) = ocw_server::worlds::load_course_from(
+            &format!(
+                "{}/root.json{}",
+                folder.display(),
+                start_suffix(andorra.0, andorra.1)
+            ),
+            ocw_server::worlds::CourseRoute::Free,
+            &opts,
+            false,
+            1,
+            true,
+            None,
+        )
+        .unwrap();
+        let ocw_server::Course::FreeRide { net: other_net, .. } = other_course else {
+            panic!("a free ride");
+        };
+        for (net, says, why) in [
+            (net.clone(), other_root, "differs"),
+            (other_net, grid.clone(), "its road graph is not the same"),
+        ] {
+            let (addr, fp, stop, thread) = world_server(net, Some(says));
+            let spec = &elsewhere[0];
+            ride_at(&mut app, spec);
+            let link = format!(
+                "join \"ocw://127.0.0.1:{}?cert={fp}&world=grid/32n/vaduz\"",
+                addr.port()
+            );
+            let e = join(&mut app, &link).expect_err(why);
+            assert!(e.contains(why) && e.contains("Open rooms"), "{e}");
+            let args = app.world().resource::<Args>();
+            assert_eq!(args.world.as_deref(), Some(spec.as_str()), "{why}");
+            assert!(args.server.is_none(), "{why}");
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            thread.join().unwrap();
+        }
         let _ = std::fs::remove_dir_all(&rides);
     }
 
