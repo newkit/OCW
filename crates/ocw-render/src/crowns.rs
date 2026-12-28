@@ -20,7 +20,8 @@
 //!
 //! **The flat sides.** A slow change of light and direction over 1 – 2 m
 //! (`crown.wesl`'s `clump`) runs over their edges, which makes these less
-//! seen; the outline stays.
+//! seen; the outline stays. It is about half of what the patterns cost:
+//! Medium leaves it out ([`crate::quality::QualityPreset::crown_waves`]).
 //!
 //! **One texture** holds all of a picture: brightness, slopes and roughness.
 //! On the desktop it is a layer of the bark's array, in the browser a pack
@@ -161,14 +162,22 @@ pub fn mode(level: &QualityPreset, switch: CrownSwitch, browser: bool) -> Option
 }
 
 /// Puts the patterns into the tree material's numbers: `have` which pictures
-/// there are, in the array after `before` others.
-pub fn put(look: &mut BarkLook, mode: Vec4, have: [bool; CROWN_IDS.len()], before: usize) {
+/// there are, in the array after `before` others; `waves` whether the slow
+/// change is drawn too ([`crate::quality::QualityPreset::crown_waves`]).
+pub fn put(
+    look: &mut BarkLook,
+    mode: Vec4,
+    have: [bool; CROWN_IDS.len()],
+    before: usize,
+    waves: bool,
+) {
+    let waves = f32::from(u8::from(waves));
     look[LOOK] = mode;
     let mut slot = before;
     for (i, have) in have.into_iter().enumerate() {
         if have {
             slot += 1;
-            look[FIRST_LAYER + 1 + i] = Vec4::new(SIZES_M[i], PATTERN_LIGHT, 0.0, slot as f32);
+            look[FIRST_LAYER + 1 + i] = Vec4::new(SIZES_M[i], PATTERN_LIGHT, waves, slot as f32);
         }
     }
 }

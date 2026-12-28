@@ -62,8 +62,11 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
 // basic model draws at radius `r` over the band `band` (0 all close, 1 all
 // basic).
 fn close_share(foot: vec2<f32>, r: f32, band: f32) -> f32 {
-    let b = max(band, 1e-3);
-    return clamp((distance(foot, world.close.xy) - (r - b)) / b, 0.0, 1.0);
+    let d = distance(foot, world.close.xy);
+    if band <= 0.0 {
+        return select(0.0, 1.0, d >= r);
+    }
+    return clamp((d - (r - band)) / band, 0.0, 1.0);
 }
 
 // How much of the tree the basic model draws; 1 without a close model.

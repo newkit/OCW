@@ -161,11 +161,15 @@ fn only_the_trees_in_the_band_are_tested() {
     // A bare crown is tested wherever it is drawn.
     assert_eq!(path_of(&at(200.0), 0.4, false, eye, &g, 0.0), Tested);
     assert_eq!(path_of(&at(30.0), 0.4, false, eye, &g, 0.0), Hidden);
-    // The shadows change over at their own radius.
+    // The shadows change over at their own radius,
     let shadow = |d: f32| [false, true].map(|c| shadow_path_of(&at(d), 1.0, c, &g, 0.0));
-    assert_eq!(shadow(35.0), [Hidden, Solid]);
-    assert_eq!(shadow(38.0), [Tested, Tested]);
-    assert_eq!(shadow(41.0), [Solid, Hidden]);
+    // at once: every tree casts one of its two models, and none is tested.
+    for d in [35.0, 39.0, 39.999] {
+        assert_eq!(shadow(d), [Hidden, Solid], "{d}");
+    }
+    for d in [40.0, 40.001, 41.0] {
+        assert_eq!(shadow(d), [Solid, Hidden], "{d}");
+    }
     // The lens does not matter there.
     assert_eq!(shadow(5.0), [Hidden, Solid]);
 }
@@ -444,6 +448,9 @@ fn how(app: &App, e: Entity) -> (bool, Option<f32>) {
     let twin = w.get::<Twin>(e).map(|t| {
         assert_eq!(w.get::<ChildOf>(t.0).unwrap().parent(), e);
         assert_eq!(w.get::<Mesh3d>(t.0), w.get::<Mesh3d>(e), "the same mesh");
+        // The solid one casts for all of its trees: no shadow drawn twice.
+        assert!(w.get::<NotShadowCaster>(t.0).is_some());
+        assert!(w.get::<NotShadowCaster>(e).is_none());
         let m = of(t.0);
         assert!(!m.extension.solid && m.extension.close_side.w == 1.0);
         m.extension.close_side.x

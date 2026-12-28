@@ -209,10 +209,15 @@ pub struct QualityPreset {
     /// where they fade to the plain colour (from, to; m); `None`: plain.
     /// Low draws them in the browser only ([`crown_fade_on`]).
     pub crown_pattern: Option<[f32; 2]>,
+    /// … with the slow change of light over the crowns' flat sides
+    /// (`crown.wesl`'s `clump`): in a dense forest at 1080p it costs a weak
+    /// card as much as all the rest of the pattern.
+    pub crown_waves: bool,
 }
 
-/// The crowns' patterns on a desktop, and on a phone.
+/// The crowns' patterns on High, on Medium, and on a phone.
 pub const CROWN_FADE_M: [f32; 2] = [110.0, 250.0];
+pub const CROWN_FADE_MEDIUM_M: [f32; 2] = [60.0, 150.0];
 pub const CROWN_FADE_PHONE_M: [f32; 2] = [40.0, 100.0];
 
 /// Where `preset` fades the crowns' patterns out in the `browser` or on the
@@ -298,6 +303,7 @@ impl QualityPreset {
                 ground_plants_m: 15.0,
                 bark: true,
                 crown_pattern: Some(CROWN_FADE_M),
+                crown_waves: true,
             },
             QualityLevel::Medium => Self {
                 level,
@@ -323,7 +329,8 @@ impl QualityPreset {
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
                 ground_plants_m: 12.0,
                 bark: true,
-                crown_pattern: Some(CROWN_FADE_M),
+                crown_pattern: Some(CROWN_FADE_MEDIUM_M),
+                crown_waves: false,
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -361,6 +368,7 @@ impl QualityPreset {
                 bark: false,
                 // (The PC in front of the headset; not measured yet.)
                 crown_pattern: Some([60.0, 150.0]),
+                crown_waves: true,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -390,6 +398,7 @@ impl QualityPreset {
                 ground_plants_m: 0.0,
                 bark: false,
                 crown_pattern: Some(CROWN_FADE_PHONE_M),
+                crown_waves: true,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -421,6 +430,7 @@ impl QualityPreset {
                 ground_plants_m: 0.0,
                 bark: false,
                 crown_pattern: None,
+                crown_waves: true,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
             // of 2026-12-09: 5 fps with Low, the far plants 170 MB / 3.7 M
@@ -457,6 +467,7 @@ impl QualityPreset {
                 ground_plants_m: 0.0,
                 bark: false,
                 crown_pattern: None,
+                crown_waves: true,
             },
         }
     }

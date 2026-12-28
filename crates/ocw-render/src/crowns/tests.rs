@@ -193,7 +193,8 @@ fn a_fronds_leaflets_have_their_size() {
     }
 }
 
-/// Where the patterns fade: 250 m on a desktop, 100 m on a phone; plain on
+/// Where the patterns fade: 250 m on High, 150 m on Medium, 100 m on a phone
+/// (their slow change on all of them but Medium); plain on
 /// the desktop's Low and in the headsets.
 #[test]
 fn the_levels_fade_the_patterns() {
@@ -207,7 +208,7 @@ fn the_levels_fade_the_patterns() {
     };
     for browser in [false, true] {
         assert_eq!(to(QualityLevel::High, browser), Some(250.0));
-        assert_eq!(to(QualityLevel::Medium, browser), Some(250.0));
+        assert_eq!(to(QualityLevel::Medium, browser), Some(150.0));
         assert_eq!(to(QualityLevel::Quest1, browser), None);
         assert_eq!(to(QualityLevel::Headset, browser), None);
         assert!(to(QualityLevel::Vr, browser).unwrap() < 250.0);
@@ -215,6 +216,10 @@ fn the_levels_fade_the_patterns() {
     assert_eq!(to(QualityLevel::Low, true), Some(100.0));
     assert_eq!(to(QualityLevel::Low, false), None);
     assert_eq!((CROWN_FADE_M[1], CROWN_FADE_PHONE_M[1]), (250.0, 100.0));
+    for l in [QualityLevel::High, QualityLevel::Vr, QualityLevel::Low] {
+        assert!(QualityPreset::of(l).crown_waves, "{l:?}");
+    }
+    assert!(!QualityPreset::of(QualityLevel::Medium).crown_waves);
     // Half and off by the switch, on where the level has none.
     let high = QualityPreset::of(QualityLevel::High);
     let half = mode(&high, CrownSwitch(Some(50)), false).unwrap();
@@ -274,7 +279,7 @@ fn the_console_sets_the_strength_of_the_trees_pattern() {
     assert_eq!(l[LOOK], Vec4::new(1.0, 110.0, 250.0, RELIEF));
     assert_eq!(
         l[LEAF + 1],
-        Vec4::new(2.4, PATTERN_LIGHT, 0.0, 9.0),
+        Vec4::new(2.4, PATTERN_LIGHT, 1.0, 9.0),
         "after 8 barks"
     );
     assert_eq!(l[NEEDLE + 1], Vec4::ZERO, "not in this library");
@@ -285,6 +290,16 @@ fn the_console_sets_the_strength_of_the_trees_pattern() {
     assert_eq!(look(&mut app, "plants.crown_pattern auto")[LOOK].x, 1.0);
     let before = look(&mut app, "plants.crown_pattern 900");
     assert_eq!(before[LOOK].x, 1.0, "refused");
+    // Medium: nearer trees, without the slow change; back on High with it.
+    let level = |app: &mut App, l| {
+        app.insert_resource(RenderQuality(QualityPreset::of(l)));
+        let l = look(app, "");
+        (l[LOOK].y, l[LOOK].z, l[LEAF + 1].z, l[LEAF + 1].w)
+    };
+    let medium = level(&mut app, QualityLevel::Medium);
+    assert_eq!(medium, (60.0, 150.0, 0.0, 9.0));
+    let high = level(&mut app, QualityLevel::High);
+    assert_eq!(high, (110.0, 250.0, 1.0, 9.0));
 }
 
 /// `crown.wesl`'s `waves`.

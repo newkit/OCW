@@ -41,7 +41,8 @@ struct SeeThroughFade {
     // the relief; [layer] its picture's mean colour, w its place in the
     // array + 1 (0: none). The crowns' patterns (`crowns::put`): [LOOK] x
     // the strength, y / z the fade out, w the relief; [layer] x the
-    // picture's width (m), y its mean brightness, w as the bark's.
+    // picture's width (m), y its mean brightness, z with the slow change
+    // (1) or without, w as the bark's.
     bark: array<vec4<f32>, 16>,
 }
 
@@ -282,7 +283,11 @@ fn fragment(
             let face = saturate(3.0 * abs(dot(n, pbr_input.V)));
             let xy = (a.gb * 2.0 - 1.0) * leaves.w * t * face;
             if crown::projected(layer) {
-                let slow = crown::clump(p);
+                var slow = vec4<f32>(0.0);
+                // (About half of what the pattern costs: not on Medium.)
+                if l.z > 0.5 {
+                    slow = crown::clump(p);
+                }
                 let px = sqrt(max(dot(dp1, dp1), dot(dp2, dp2)));
                 let light = max(1.0 + (a.r / l.y - 1.0) * crown::contrast(layer, px), 0.15);
                 colour *= max(mix(1.0, light * (1.0 + slow.w), t), 0.0);

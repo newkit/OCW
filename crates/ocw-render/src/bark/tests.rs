@@ -531,14 +531,14 @@ fn a_missing_picture_leaves_its_trees_plain() {
     let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
     means[1] = None;
     let bark = layers(means, &mut Assets::default());
-    let l = look(Some(&bark), true, None);
+    let l = look(Some(&bark), true, None, true);
     assert_eq!(l[0].x, 1.0);
     assert_eq!(l[1], Vec4::new(0.2, 0.1, 0.05, 1.0));
     assert_eq!(l[2], Vec4::ZERO, "beech");
     assert_eq!(l[3].w, 2.0, "pine: the second picture there is");
     assert_eq!(l[BARK_IDS.len()].w, BARK_IDS.len() as f32 - 1.0);
-    assert_eq!(look(None, true, None), [Vec4::ZERO; 16]);
-    assert_eq!(look(Some(&bark), false, None), [Vec4::ZERO; 16]);
+    assert_eq!(look(None, true, None, true), [Vec4::ZERO; 16]);
+    assert_eq!(look(Some(&bark), false, None, true), [Vec4::ZERO; 16]);
 }
 
 /// Through the app: the tree materials take the pictures when the library
