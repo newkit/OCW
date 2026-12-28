@@ -32,9 +32,8 @@ pub const SENSOR_NOTE: &str =
     "Pair it: it connects, shows its heart rate to check, and is kept for the next start.";
 /// Without the ANT+ network key or a stick: where the how-to is.
 pub const ANT_HOW_TO: &str = "README";
-/// The browser without Web Bluetooth (Safari and every browser on iOS use
-/// WebKit, which has none; Firefox has none either).
-pub const NO_WEB_BLUETOOTH: &str = "none in Safari, iOS, Firefox";
+/// A missing chooser can also mean the extension has no site permission.
+pub const NO_WEB_BLUETOOTH: &str = "unavailable (Safari setup in Devices)";
 
 /// A sensor that sent nothing for this long is *lost* (s).
 pub const LOST_AFTER_S: u32 = 5;

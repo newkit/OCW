@@ -170,7 +170,11 @@ class Run:
         self.exceptions = []
         self.cdp.call("Page.navigate", {"url": url})
         self.log(f"navigate {url}")
-        ok = self.wait("the ride", lambda j: j.get("joined"), 60)
+        # A cold renderer can spend several seconds compiling pipelines
+        # after joining. Start the device deadlines once the ride draws,
+        # as in the WebKit test. Keep the 60 s startup deadline.
+        ok = self.wait("the rendered ride", lambda j: j.get("joined") and self.cdp.eval(
+            "window.ocwFrames > 10 && document.getElementById('ocw-status')?.hidden"), 60)
         return ok is not None
 
     def fake_writes(self, key="trainer"):
@@ -317,18 +321,17 @@ def hr_mode(r, url):
     """Settings -> Devices -> Heart rate in the browser (spec 3.4.2)."""
     from web_ui_test import KEYS
 
-    def key(name, times=1):
+    def key(name):
         code, vk, text = KEYS[name]
-        for _ in range(times):
-            down = {"type": "keyDown", "key": name, "code": code,
-                    "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
-            if text:
-                down["text"] = text
-            r.cdp.call("Input.dispatchKeyEvent", down)
-            r.pump(0.12)
-            r.cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": name, "code": code,
-                                                  "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})
-            r.pump(0.12)
+        for kind in ("keyDown", "keyUp"):
+            event = {"type": kind, "key": name, "code": code,
+                     "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+            if text and kind == "keyDown":
+                event["text"] = text
+            r.cdp.call("Input.dispatchKeyEvent", event)
+            # A slow frame can swallow the release between two Down taps.
+            r.cdp.eval("new Promise(resolve => requestAnimationFrame(resolve))", await_promise=True)
+            r.pump(0)
 
     def menu():
         raw = r.cdp.eval("window.ocw && window.ocw.menu ? window.ocw.menu() : ''")
@@ -350,8 +353,15 @@ def hr_mode(r, url):
         items = m.get("items", [])
         at = next((i for i, it in enumerate(items) if it.startswith(prefix)), None)
         if at is None:
-            return False
-        key("ArrowDown", (at - m.get("focused", 0)) % len(items))
+            return r.check(f"menu contains {prefix}", False, json.dumps(items))
+        current = m["focused"]
+        while current != at:
+            key("ArrowDown")
+            current = (current + 1) % len(items)
+            m = wait_menu(lambda m: m.get("focused") == current)
+            if m.get("focused") != current:
+                return r.check(f"menu moves to row {current} on the way to {prefix}", False,
+                               json.dumps(m))
         return True
 
     def items():
@@ -372,7 +382,8 @@ def hr_mode(r, url):
     # Traffic under World).
     key("Escape")
     m = wait_menu(lambda m: m.get("items"))
-    focus("Settings")
+    if not focus("Settings"):
+        return
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Settings")
     its = m.get("items", [])
@@ -380,13 +391,15 @@ def hr_mode(r, url):
             "Devices" in its and "Display" in its
             and not any(i.startswith("Heart-rate sensor") or "traffic" in i.lower() for i in its),
             json.dumps(its))
-    focus("Devices")
+    if not focus("Devices"):
+        return
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Devices")
     r.check("Devices has the Trainer, Heart rate and Steering rows",
             all(any(i.startswith(x) for i in items()) for x in ("Trainer", "Heart rate", "Steering")),
             json.dumps(items()))
-    focus("Heart rate")
+    if not focus("Heart rate"):
+        return
     r.pump(0.4)
     r.shot("hr-settings")
     key("Enter")
@@ -403,7 +416,8 @@ def hr_mode(r, url):
     r.check("Discover lists the chooser row", any(i.startswith("Choose a Bluetooth strap") for i in items()),
             json.dumps(items()))
     r.shot("hr-discover")
-    focus("Choose a Bluetooth strap")
+    if not focus("Choose a Bluetooth strap"):
+        return
     key("Enter")
     j = r.wait("the paired strap", lambda j: j.get("hr_paired")
                and any(d["as"] == "hr" and d["heart_rate_bpm"] == 142 for d in j["devices"]), 15)
@@ -553,7 +567,13 @@ def emulation_mode(r, url):
     subs = [o for o in ops if o.startswith("subscribe")]
     r.check("subscriptions reach the device", len(subs) >= 2, f"{subs}")
     first = [w[0] for w in writes]
-    r.check("Wahoo control writes leave: unlock, SIM mode, grade", first[:3] == [0x20, 0x43, 0x46], f"{first}")
+    # The protocol sets wind before grade when the ride starts with
+    # non-zero wind. Check both legal sequences, including packet sizes.
+    grade = 3 if first[2:3] == [0x47] else 2
+    r.check("Wahoo control writes leave: unlock, SIM mode, optional wind, grade",
+            first[:2] == [0x20, 0x43] and first[grade:grade + 1] == [0x46]
+            and writes[0] == [0x20, 0xee, 0xfc] and len(writes[1]) == 7
+            and all(len(w) == 3 for w in writes[2:grade + 1]), f"{first}")
     r.summary["emulation"] = {"ops": ops, "writes": writes}
     r.shot("emulation")
 
@@ -636,14 +656,16 @@ def main():
     stats = {}
     httpd = tw.web_serve().server(a.dir, stats=stats)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    # Few bots, a gentle virtual power (the device's must show), FTP for ERG.
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/?bots=2&power=120&name=Web+BLE"
+    # Keep these local rides independent of public account discovery.
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/?auth=off&bots=2&power=120&name=Web+BLE"
 
     w, h = a.size.split("x")
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     flags = [
         "--headless=new", "--remote-debugging-pipe", f"--user-data-dir={profile}",
         "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        "--disable-background-networking",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
         "--no-proxy-server", "--password-store=basic",
         f"--window-size={w},{h}", "--hide-scrollbars", "--mute-audio",
         # No real microphone either (spec 11.4): a fake capture device.
