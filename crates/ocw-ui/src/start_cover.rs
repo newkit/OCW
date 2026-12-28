@@ -358,12 +358,10 @@ fn warm_ahead(world: &mut World, mut seen_s: Local<f64>, mut done: Local<bool>) 
 /// first frame without a ride's cover the client's clock and recording
 /// start, and the server lets the rider go.
 fn begin_ride(world: &mut World) {
-    if holds_ride(world) {
-        return;
-    }
     let Some(access) = world.get_resource::<crate::RideAccess>().copied() else {
         return;
     };
+    let covered = holds_ride(world);
     let Some(waits) = (access.client)(world).map(|c| c.waits_at_start()) else {
         return;
     };
@@ -373,6 +371,9 @@ fn begin_ride(world: &mut World) {
     let message = (access.client_mut)(world).and_then(|mut c| {
         // (Looked at every frame: no change unless there is one.)
         let c = c.bypass_change_detection();
+        if covered {
+            return c.still_loading_message(now);
+        }
         if waits {
             c.begin_ride(now);
         }
@@ -381,7 +382,7 @@ fn begin_ride(world: &mut World) {
     if let Some(bytes) = message {
         (access.send)(world, bytes);
     }
-    if waits {
+    if waits && !covered {
         info!("the ride begins: the rider sees it");
     }
 }

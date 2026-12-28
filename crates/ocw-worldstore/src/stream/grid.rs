@@ -855,6 +855,7 @@ const PART_TRIES: u32 = 3;
 /// the whole block against its SHA-256; nothing here is trusted.
 pub async fn get_block<F: RangeFetch>(fetch: &F, url: &str, size: u64) -> Result<Vec<u8>, String> {
     if size <= super::BLOCK_PARTS_OVER {
+        fetch.sized(url, size);
         return get_all(fetch, url).await;
     }
     let mut out = Vec::with_capacity(size as usize);

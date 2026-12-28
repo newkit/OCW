@@ -1070,7 +1070,7 @@ fn start_load(
     let (done, got, progress) = match ahead::take(world, &new) {
         Some(l) => l,
         None => {
-            let (done, progress) = spawn_load(world, new, || Ok(None))?;
+            let (done, progress) = spawn_load(world, new, progress::Progress::default())?;
             (done, None, progress)
         }
     };
@@ -1092,15 +1092,14 @@ fn start_load(
     Ok(format!("loading {what}"))
 }
 
-/// Loads the ride of `new` on a thread; `may` runs there first: the most
-/// it may fetch (bytes), or why it does not load.
+/// Loads the ride of `new` on a thread, which says how far it is in
+/// `progress`.
 fn spawn_load(
     world: &World,
     new: Args,
-    may: impl FnOnce() -> Result<Option<u64>, String> + Send + 'static,
+    progress: progress::Progress,
 ) -> Result<(Receiver<Loaded>, progress::Progress), String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let progress = progress::Progress::default();
     let gate = world.resource::<progress::Gate>().clone();
     let loader = world.get_resource::<LoaderFor>().cloned();
     let looks = ocw_render::tiles_ahead::Looks::of(world);
@@ -1112,7 +1111,6 @@ fn spawn_load(
                 return;
             };
             let result = progress::with(&p, || {
-                p.set_limit(may()?);
                 let mut setup = match &loader {
                     Some(l) => (l.0)(&new),
                     None => setup::build(&new),
@@ -3193,6 +3191,56 @@ pub(crate) mod tests {
 
     /// Ride → Host a ride: the app's own server takes another rider over
     /// QUIC; the host sees them; Stop rides on alone.
+    /// A guest whose app still loads the ride waits alone (spec 3.2.8 stage
+    /// 10): the host and the bots of a hosted ride go on.
+    #[test]
+    fn a_guest_who_still_loads_holds_nobody_else() {
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        let (mut app, dir) = app("host-late-guest");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        run(&mut app, "host.plan world 0");
+        run(&mut app, "host.plan route loop");
+        run(&mut app, "host.plan bots 1");
+        run(&mut app, &format!("host start --port {port}"));
+        assert!(update_until(&mut app, |w| w
+            .contains_resource::<host::Hosting>()
+            && client(w).rider_id().is_some()));
+        let links = app.world().resource::<host::Hosting>().links.clone();
+        let link = ocw_protocol::join::JoinLink::parse(&links[0]).unwrap();
+        let trust = ServerTrust::Pinned(
+            ocw_server::net::tls::parse_fingerprint(link.cert.as_deref().unwrap()).unwrap(),
+        );
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let guest =
+            NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+        let mut late = crate::client::ClientCore::new(
+            Route::test_loop(),
+            "Bea Climber".to_string(),
+            ocw_core::RiderProfile::default(),
+        );
+        late.wait_at_start();
+        guest.send(ocw_client::join::probe_hello(&late.hello()));
+        let at = |w: &World, bot: bool| {
+            (w.resource::<RideView>().riders.iter())
+                .find(|r| !r.is_local && (r.name != "Bea Climber") == bot)
+                .map(|r| (r.state.distance, r.state.speed))
+        };
+        assert!(update_until(&mut app, |w| at(w, false).is_some()
+            && at(w, true).is_some()));
+        let (bot, _) = at(app.world(), true).unwrap();
+        assert!(update_until(&mut app, |w| at(w, true)
+            .is_some_and(|(d, _)| d > bot + 10.0)));
+        assert_eq!(at(app.world(), false).unwrap().1, 0.0, "the guest waits");
+        drop(guest);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn hosts_a_ride_and_stops() {
         use ocw_server::net::{ClientOptions, NetClient, ServerTrust};

@@ -61,7 +61,11 @@ message ClientMessage {
 
 // The client's loading picture is gone: the ride begins. Reliable, no
 // answer; without a wait it does nothing.
-message RideReady {}
+message RideReady {
+  // Not yet: the ride still loads (a slow line). The server goes on
+  // holding the rider, up to its limit for the whole wait.
+  bool still_loading = 1;
+}
 
 // Which exit of a roundabout a rider in free ride takes who presses
 // nothing (spec 2.2.1 *Off the roundabout*, setting
@@ -788,7 +792,8 @@ message Hello {
   RoundaboutExit roundabout_exit = 22;
   // The client still loads the ride behind a picture (spec 3.2.8 stage 10):
   // the server leaves the rider standing at the start until RideReady, at
-  // most 2 minutes. Events and the others go on. Older servers ignore it:
+  // most 2 minutes after the hello or the last RideReady.still_loading and
+  // 15 minutes in all. Events and the others go on. Older servers ignore it:
   // the rider rolls from the join on. Not for a rider who rejoins.
   bool holds_start = 23;
 }

@@ -52,6 +52,10 @@ pub trait RangeFetch {
     fn damaged(&self, _url: &str) -> bool {
         false
     }
+
+    /// The whole file at `url`, asked for next, has so many bytes: for a
+    /// source that may fetch only so much (`http::Unasked`).
+    fn sized(&self, _url: &str, _bytes: u64) {}
 }
 
 impl<F: RangeFetch> RangeFetch for &F {
@@ -67,6 +71,9 @@ impl<F: RangeFetch> RangeFetch for &F {
     fn damaged(&self, url: &str) -> bool {
         (**self).damaged(url)
     }
+    fn sized(&self, url: &str, bytes: u64) {
+        (**self).sized(url, bytes);
+    }
 }
 
 impl<F: RangeFetch> RangeFetch for std::sync::Arc<F> {
@@ -81,6 +88,9 @@ impl<F: RangeFetch> RangeFetch for std::sync::Arc<F> {
     }
     fn damaged(&self, url: &str) -> bool {
         (**self).damaged(url)
+    }
+    fn sized(&self, url: &str, bytes: u64) {
+        (**self).sized(url, bytes);
     }
 }
 

@@ -4,28 +4,32 @@
 //! ([`take`]); any other ride drops it.
 //!
 //! **What it may load** (setting `worlds.prepare`): the card's ride from
-//! the map server too, at most [`MOST_MB`] – more waits for the press –,
-//! the last ride only from the files on this computer; `kept`: both only
-//! from those; `off`: nothing. One ride is held at a time, no sound, no
+//! the map server too, at most [`MOST_MB`] for all cards until the next
+//! press on *Ride*, whatever it is (roads, tiles, lists); the last ride only
+//! from the files on this computer; `kept`: both only from those; `off`:
+//! nothing. What would need more waits where it is, and the press lets it
+//! go on ([`ocw_worldstore::http::Unasked`]). One ride is held at a time, no sound, no
 //! session, no recording: what [`super::setup::build`] gives and the tiles
 //! round its start ([`super::tiles`]).
 
-use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use ocw_client::menu::streamed::OPEN_COMMAND;
 use ocw_render::console::split_line;
+use ocw_worldstore::http::Unasked;
 use ocw_worldstore::stream::grid::source_of;
 use ocw_worldstore::world_list::StartAt;
 
-use super::choice::{RideChoice, SwitchArgs, WorldMode};
+use super::choice::{RideChoice, SwitchArgs};
 use super::{Loaded, Pending, progress};
 use crate::Args;
 
 /// Setting: what is loaded before the press.
 pub const PREPARE_KEY: &str = "worlds.prepare";
-/// The most it fetches for a card nobody pressed *Ride* on (MB).
+/// The most that is fetched between two presses on *Ride* (MB).
 pub const MOST_MB: u64 = 16;
 /// The ride on the card stays the same this long before it is loaded (s).
 const REST_S: f64 = 0.8;
@@ -49,6 +53,31 @@ pub(crate) struct Ahead {
     failed: Option<String>,
     /// In the room since.
     room_s: Option<f64>,
+    /// What may still be fetched (bytes).
+    left: Budget,
+}
+
+/// [`MOST_MB`], less what was fetched since the last press.
+struct Budget(Arc<AtomicU64>);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU64::new(MOST_MB * 1_000_000)))
+    }
+}
+
+#[cfg(test)]
+impl Ahead {
+    /// Another budget than [`MOST_MB`], for a small map (bytes).
+    pub(crate) fn may_fetch(&mut self, bytes: u64) {
+        self.left = Budget(Arc::new(AtomicU64::new(bytes)));
+    }
+
+    /// A load runs / is done.
+    pub(crate) fn state(&self) -> (bool, bool) {
+        let done = self.now.as_ref().is_some_and(|h| h.got.is_some());
+        (self.now.is_some() && !done, done)
+    }
 }
 
 struct Held {
@@ -58,6 +87,8 @@ struct Held {
     done: Mutex<Receiver<Loaded>>,
     progress: progress::Progress,
     got: Option<Loaded>,
+    /// It may ask the map server.
+    fetches: bool,
 }
 
 impl Drop for Held {
@@ -83,15 +114,23 @@ pub(super) fn take(
     new: &Args,
 ) -> Option<(Receiver<Loaded>, Option<Loaded>, progress::Progress)> {
     let mut a = world.get_resource_mut::<Ahead>()?;
+    a.left = Budget::default();
     let mut held = a.now.take()?;
     a.seen = None;
     if held.key != key(new) || held.progress.is_cancelled() {
         info!("start room: another ride than the one prepared");
         return None;
     }
+    // One that failed is loaded again.
+    if held.got.is_none() {
+        held.got = held.done.get_mut().expect("not poisoned").try_recv().ok();
+    }
+    if held.got.as_ref().is_some_and(|g| g.1.is_err()) {
+        return None;
+    }
     info!(ready = held.got.is_some(), "start room: the prepared ride");
     let progress = std::mem::take(&mut held.progress);
-    progress.set_limit(None);
+    progress.ask();
     let (_, empty) = std::sync::mpsc::channel();
     let done = std::mem::replace(&mut held.done, Mutex::new(empty));
     Some((
@@ -135,6 +174,9 @@ fn follow(world: &mut World) {
         return;
     };
     let mut a = world.resource_mut::<Ahead>();
+    if mode != "on" && a.now.as_ref().is_some_and(|h| h.fetches) {
+        a.now = None;
+    }
     if a.now.as_ref().is_some_and(|h| h.line == line) || a.failed.as_ref() == Some(&line) {
         return;
     }
@@ -221,45 +263,30 @@ fn choice_of(world: &World, line: &str) -> Result<RideChoice, String> {
 /// Begins to load `line`; `fetches`: also from the map server.
 fn begin(world: &mut World, line: &str, fetches: bool) -> Result<(), String> {
     let choice = choice_of(world, line)?;
-    let RideChoice::World { world: spec, mode } = &choice else {
+    let RideChoice::World { world: spec, .. } = &choice else {
         return Err("a test route".into());
     };
-    let kept = match source_of(spec) {
-        Some(s) => Some((s.start.ok_or("no start place")?, spec.clone())),
-        None => None,
-    };
-    let route = !matches!(mode, WorldMode::FreeRide { .. });
-    let args = world.resource::<Args>();
-    let mut new = args.clone();
+    if source_of(spec).is_some_and(|s| s.start.is_none()) {
+        return Err("no start place".into());
+    }
+    let mut new = world.resource::<Args>().clone();
     choice.apply_to(&mut new);
     let key = key(&new);
-    let look = args.clone();
-    // Only files of this computer, or not too much.
-    let may = move || -> Result<Option<u64>, String> {
-        let Some(((lat, lon), spec)) = kept else {
-            return Ok(None);
-        };
-        let here = crate::world_stream::on_device(&look).and_then(|d| {
-            if route {
-                d.route(&spec, lat, lon)
-            } else {
-                d.free_ride(&spec, lat, lon)
-            }
-        });
-        match here {
-            Ok(()) => Ok(None),
-            Err(_) if fetches => Ok(Some(MOST_MB * 1_000_000)),
-            Err(e) => Err(format!("not on this computer: {e}")),
-        }
+    let may = if fetches {
+        Unasked::at_most(world.resource::<Ahead>().left.0.clone())
+    } else {
+        Unasked::files_only()
     };
     info!("start room: preparing {}", choice.describe());
-    let (done, progress) = super::spawn_load(world, new, may)?;
+    let progress = progress::Progress::unasked(may);
+    let (done, progress) = super::spawn_load(world, new, progress)?;
     world.resource_mut::<Ahead>().now = Some(Held {
         key,
         line: line.to_owned(),
         done: Mutex::new(done),
         progress,
         got: None,
+        fetches,
     });
     Ok(())
 }

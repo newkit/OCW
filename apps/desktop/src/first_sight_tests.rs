@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use ocw_client::menu::model::Page;
 use ocw_ui::menu::MenuState;
 use ocw_ui::room::RoomPages;
-use ocw_ui::start_cover::StartCover;
+use ocw_ui::start_cover::{CoverFor, StartCover};
 
 use crate::connection::ClientState;
 use crate::recording::Recording;
@@ -42,6 +42,19 @@ fn the_ride_begins_with_its_first_picture() {
     let line = town(&dir);
     run(&mut app, &[&line]);
     until(&mut app, "the ride's client", riding);
+    // *Ride again* brings its workout, and S is pressed at once.
+    run(
+        &mut app,
+        &["workout start --example short-demo", "strava.record start"],
+    );
+    let strava = |w: &World| {
+        w.resource::<crate::strava::recording::StravaRec>()
+            .0
+            .samples()
+    };
+    let workout = |w: &World| w.resource::<ocw_render::RideView>().workout.clone();
+    let first_step = workout(app.world());
+    assert!(first_step.is_some(), "{}", log(&app));
     let mut under = 0;
     let at = |w: &World| {
         let c = &w.resource::<ClientState>().0;
@@ -52,6 +65,10 @@ fn the_ride_begins_with_its_first_picture() {
         )
     };
     while covered(app.world()) {
+        if under < 250 {
+            // (A slow computer: 5 s.)
+            app.insert_resource(StartCover::new(CoverFor::Ride));
+        }
         frames(&mut app, 1);
         under += 1;
         assert!(under < 5000, "{}", log(&app));
@@ -59,9 +76,11 @@ fn the_ride_begins_with_its_first_picture() {
             assert_eq!(at(app.world()), (0.0, 0.0, 0.0), "under the cover");
             let r = &app.world().resource::<Recording>().recorder;
             assert!(r.records().is_empty(), "recorded under the cover");
+            assert_eq!(strava(app.world()), 0, "recorded for Strava");
+            assert_eq!(workout(app.world()), first_step, "the workout stands");
         }
     }
-    assert!(under > 10, "there was a cover");
+    assert!(under > 250, "there was a cover");
     // The first picture.
     let (t, s, _) = at(app.world());
     assert!(t < 0.2, "the clock stands at {t} s");
@@ -72,6 +91,12 @@ fn the_ride_begins_with_its_first_picture() {
     let (t, ..) = at(app.world());
     let r = app.world().resource::<Recording>().recorder.duration_s();
     assert!((t - r).abs() < 1.5, "clock {t} s, recorded {r} s");
+    assert!(strava(app.world()) >= 2);
+    assert_ne!(workout(app.world()), first_step);
+    // A restart on a server: the clock begins again too.
+    app.world_mut().resource_mut::<crate::Args>().server = Some("127.0.0.1:47800".into());
+    run(&mut app, &["ride.restart"]);
+    until(&mut app, "the clock at the start", |w| at(w).0 < 1.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -164,6 +189,21 @@ fn the_last_ride_is_loaded_before_the_press() {
         app.world().resource::<ClientState>().0.course_name(),
         "Test Hills"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hello of a join says that its course still has to load: the server
+/// leaves the rider at the start.
+#[test]
+fn a_join_asks_to_be_held() {
+    use ocw_protocol::v1::client_message::Msg;
+    let dir = temp("sight-hello");
+    let mut app = room(&dir);
+    let hello = crate::connection::rider_hello(app.world_mut());
+    match ocw_protocol::decode_client(&hello) {
+        Ok(Msg::Hello(h)) => assert!(h.holds_start && h.world.is_none()),
+        other => panic!("{other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

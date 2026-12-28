@@ -6,7 +6,7 @@
 //! in which the window stood still. [`build`] does that work on the thread
 //! that loads the ride, with the same system on a small world of its own;
 //! [`give`] hands the finished meshes to the ride's first frame. A tile
-//! built for another season, another material library or another world is
+//! built for another season, other settings of the picture or another world is
 //! not used: that frame builds it then, as before.
 
 use std::sync::Arc;
@@ -97,11 +97,22 @@ impl Looks {
             observed: seasons.observed,
         })
     }
+
+    /// Whether the plants are drawn the same now: the rider may have
+    /// changed the picture's settings since. (The material library and the
+    /// season are the streamer's own question.)
+    fn same_plants(&self, world: &World) -> bool {
+        self.quality == world.get_resource().copied()
+            && self.thinning == world.get_resource().copied()
+            && self.observed
+                == (world.get_resource::<crate::season::SeasonCache>()).and_then(|s| s.observed)
+    }
 }
 
 /// The built tiles of one ride's start.
 pub struct TilesAhead {
     streamer: TileStreamer,
+    looks: Looks,
     set: Arc<ocw_world::world_set::WorldSet>,
 }
 
@@ -158,6 +169,7 @@ pub fn build(looks: &Looks, world: &PackageWorld, at: [f64; 3], sky: ocw_sky::Sk
     streamer.keep_built();
     TilesAhead {
         streamer,
+        looks: looks.clone(),
         set: world.set.clone(),
     }
 }
@@ -195,7 +207,9 @@ pub fn give(world: &mut World, ahead: TilesAhead) {
     let same = world
         .get_resource::<PackageWorld>()
         .is_some_and(|w| Arc::ptr_eq(&w.set, &ahead.set));
-    if same && let Some(mut s) = world.get_resource_mut::<TileStreamer>() {
+    if same && !ahead.looks.same_plants(world) {
+        info!("the tiles round the start are built anew: the picture's settings changed");
+    } else if same && let Some(mut s) = world.get_resource_mut::<TileStreamer>() {
         *s = ahead.streamer;
     }
 }

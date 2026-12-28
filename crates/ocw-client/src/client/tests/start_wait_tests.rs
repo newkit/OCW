@@ -98,6 +98,60 @@ fn a_joining_rider_is_held_but_not_for_ever() {
     assert!(server_state(&h).distance > start + 10.0);
 }
 
+/// A slow line: an app that says it still loads is held on, but not for
+/// ever; its first picture lets the rider go.
+#[test]
+fn a_slow_first_join_is_held_while_it_loads() {
+    let mut h = Harness::with(together(), waiting());
+    let start = server_state(&h).distance;
+    let load = |h: &mut Harness, s: u32| {
+        let mut said = 0;
+        for _ in 0..s {
+            h.ride(250.0, 1.0);
+            if let Some(m) = h.client.still_loading_message(h.time_s) {
+                h.send(&m);
+                said += 1;
+            }
+        }
+        said
+    };
+    let said = load(&mut h, 400);
+    assert!((18..=21).contains(&said), "{said} messages");
+    assert_eq!(server_state(&h).distance, start, "six minutes and more");
+    assert_eq!(h.client.state().distance, start);
+    load(&mut h, ocw_server::START_HOLD_MOST_S as u32 - 380);
+    assert!(server_state(&h).distance > start + 10.0, "not for ever");
+
+    let mut h = Harness::with(together(), waiting());
+    load(&mut h, 200);
+    seen(&mut h);
+    assert_eq!(h.client.still_loading_message(h.time_s + 60.0), None);
+    h.ride(250.0, 5.0);
+    assert!(server_state(&h).distance > start + 5.0);
+    // Late news of the load never holds a rider who rides.
+    h.send(&crate::client::still_loading());
+    h.ride(250.0, 1.0);
+    assert!(h.client.state().speed > 1.0);
+}
+
+/// A rider who comes back into the session goes on riding: not held again.
+#[test]
+fn a_rider_who_rejoins_is_not_held() {
+    let mut h = Harness::with(together(), waiting());
+    seen(&mut h);
+    h.ride(250.0, 10.0);
+    let (id, at) = (h.client.rider_id().unwrap(), server_state(&h).distance);
+    // (The app shows its loading picture again.)
+    h.client.wait_at_start();
+    h.conn = h.server.connect();
+    let hello = h.client.hello();
+    h.send(&hello);
+    assert_eq!(h.client.rider_id(), Some(id), "the same rider");
+    assert!(!h.server.session().start_held(id));
+    h.ride(250.0, 5.0);
+    assert!(server_state(&h).distance > at + 5.0);
+}
+
 /// An older server does not know the wait: the rider rolls there as
 /// before, and nothing is sent it would not know; the ride's clock still
 /// begins with the picture.
@@ -123,6 +177,7 @@ fn an_older_server_is_left_alone() {
     assert!((h.client.state().distance - truth).abs() < 1.0);
     assert!(h.client.begin_ride(h.time_s));
     assert_eq!(h.client.ready_message(), None);
+    assert_eq!(h.client.still_loading_message(h.time_s), None);
     assert_eq!(h.client.ride_time_s(h.time_s + 3.0, 99.0), 3.0);
 }
 

@@ -196,6 +196,74 @@ pub struct HttpConfig {
     /// cancelled load, spec 3.2.8). No request starts, and a body being
     /// read ends at its next piece.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Set: a load the rider did not press for, with what it may fetch.
+    pub unasked: Option<Unasked>,
+}
+
+/// What a load may fetch before the rider asks for it (spec 3.2.8 stage
+/// 10): so many bytes, or nothing. A request that would need more waits
+/// until the rider asks ([`Unasked::ask`]) or [`HttpConfig::stop`] is set;
+/// it never fails for it, so a load taken over goes on where it is.
+#[derive(Debug, Clone)]
+pub struct Unasked {
+    asked: Arc<AtomicBool>,
+    /// The bytes left, shared by all loads between two presses. `None`:
+    /// only the files on this computer.
+    left: Option<Arc<AtomicU64>>,
+}
+
+impl Unasked {
+    /// Fetches what `left` (bytes) still allows.
+    pub fn at_most(left: Arc<AtomicU64>) -> Self {
+        Self {
+            asked: Arc::default(),
+            left: Some(left),
+        }
+    }
+
+    /// Reads only what is on this computer.
+    pub fn files_only() -> Self {
+        Self {
+            asked: Arc::default(),
+            left: None,
+        }
+    }
+
+    /// The rider asked for it: no limit any more.
+    pub fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Whether the small files are read as kept here instead of asked for
+    /// again (`latest`, the manifests).
+    pub fn reads_kept(&self) -> bool {
+        self.left.is_none() && !self.asked()
+    }
+
+    fn pay(&self, bytes: u64) -> bool {
+        self.asked()
+            || self.left.as_ref().is_some_and(|l| {
+                l.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    n.checked_sub(bytes)
+                })
+                .is_ok()
+            })
+    }
+
+    /// Waits until `bytes` may be fetched.
+    fn wait(&self, bytes: u64, config: &HttpConfig) -> Result<(), NetError> {
+        while !self.pay(bytes) {
+            if config.stopped() {
+                return Err(NetError::Refused(STOPPED.into()));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
 }
 
 /// What a request answers once [`HttpConfig::stop`] is set.
@@ -212,6 +280,7 @@ impl Default for HttpConfig {
                 .collect(),
             max_redirects: 5,
             stop: None,
+            unasked: None,
         }
     }
 }
@@ -227,6 +296,7 @@ impl HttpConfig {
             backoff: vec![Duration::from_millis(50), Duration::from_millis(100)],
             max_redirects: 5,
             stop: None,
+            unasked: None,
         }
     }
 
@@ -283,6 +353,8 @@ pub struct Answer {
     pub etag: Option<String>,
     /// For 206: the first byte (`Content-Range`).
     pub range_start: Option<u64>,
+    /// The body's length, when the server says it.
+    pub len: Option<u64>,
     /// The final URL (after redirects).
     pub url: String,
     pub body: Box<dyn Read + Send>,
@@ -382,12 +454,14 @@ fn send(
             return Err(NetError::Down(format!("{url}: HTTP status {status}")));
         }
         let etag = header("etag");
+        let len = header("content-length").and_then(|v| v.parse().ok());
         let range_start = header("content-range").and_then(|v| content_range_start(&v));
         let body = resp.into_body().into_reader();
         return Ok(Answer {
             status,
             etag,
             range_start,
+            len,
             url,
             body: match &config.stop {
                 Some(stop) => Box::new(UntilStopped {
@@ -440,6 +514,8 @@ pub struct HttpRangeFetch {
     agent: ureq::Agent,
     config: HttpConfig,
     etags: Mutex<HashMap<String, String>>,
+    /// The sizes known of whole files ([`RangeFetch::sized`]).
+    sizes: Mutex<HashMap<String, u64>>,
     /// (prefix of a URL, the same file's prefix elsewhere).
     mirrors: Mutex<Vec<(String, String)>>,
     /// URLs whose chunks failed their hash twice: served by the mirror.
@@ -478,6 +554,7 @@ impl HttpRangeFetch {
             agent: agent(&config),
             config,
             etags: Mutex::default(),
+            sizes: Mutex::default(),
             mirrors: Mutex::default(),
             damaged: Mutex::default(),
             health: Mutex::default(),
@@ -591,14 +668,38 @@ impl HttpRangeFetch {
         let tag = range
             .as_ref()
             .and_then(|_| self.etags.lock().expect("not poisoned").get(url).cloned());
-        let mut a = request(
-            &self.agent,
-            &self.config,
-            url,
-            range.clone(),
-            false,
-            tag.as_deref(),
-        )?;
+        let limit = match &range {
+            Some(r) => r.end - r.start,
+            None => crate::stream::MAX_BLOCK_BYTES,
+        };
+        let ask = || {
+            request(
+                &self.agent,
+                &self.config,
+                url,
+                range.clone(),
+                false,
+                tag.as_deref(),
+            )
+        };
+        let unasked = self.config.unasked.as_ref().filter(|u| !u.asked());
+        let known = match range {
+            Some(_) => Some(limit),
+            None => self.sizes.lock().expect("not poisoned").remove(url),
+        };
+        if let Some(u) = unasked {
+            u.wait(known.unwrap_or(0), &self.config)?;
+        }
+        let mut a = ask()?;
+        // (Of the small lists only the answer says how long they are.)
+        if let Some(u) = unasked
+            && known.is_none()
+            && !u.pay(a.len.unwrap_or(limit))
+        {
+            drop(a);
+            u.wait(u64::MAX, &self.config)?;
+            a = ask()?;
+        }
         headers(a.status);
         if let Some(t) = &a.etag {
             self.etags
@@ -613,10 +714,6 @@ impl HttpRangeFetch {
             self.etags.lock().expect("not poisoned").remove(url);
             return Err(NetError::Changed(url.into()));
         }
-        let limit = match &range {
-            Some(r) => r.end - r.start,
-            None => crate::stream::MAX_BLOCK_BYTES,
-        };
         let mut body = Vec::new();
         a.body
             .by_ref()
@@ -699,6 +796,12 @@ impl RangeFetch for HttpRangeFetch {
         self.health.lock().expect("not poisoned").failures == 0
     }
 
+    fn sized(&self, url: &str, bytes: u64) {
+        if self.config.unasked.is_some() {
+            (self.sizes.lock().expect("not poisoned")).insert(url.into(), bytes);
+        }
+    }
+
     fn damaged(&self, url: &str) -> bool {
         if self.mirror_of(url).is_none() {
             return false;
@@ -742,6 +845,60 @@ mod tests {
             resource_kind("https://example.test/x?where=/objects/abc", true),
             "other"
         );
+    }
+
+    /// Spec 3.2.8 stage 10: a load nobody pressed for fetches at most what
+    /// it may, over all its requests and all such loads together; what
+    /// needs more waits for the press or the stop, and never fails.
+    #[test]
+    fn an_unasked_load_waits_with_what_is_too_much() {
+        let site = RangeServer::memory([("a".to_string(), vec![7u8; 1000])]);
+        let url = format!("{}/a", site.url());
+        let left = Arc::new(AtomicU64::new(1500));
+        let load = || {
+            let (unasked, stop) = (Unasked::at_most(left.clone()), Arc::<AtomicBool>::default());
+            let h = Arc::new(HttpRangeFetch::new(HttpConfig {
+                unasked: Some(unasked.clone()),
+                stop: Some(stop.clone()),
+                ..HttpConfig::fast(HostList::local_only())
+            }));
+            (h, unasked, stop)
+        };
+        let waits = |h: &Arc<HttpRangeFetch>, range: Option<Range<u64>>| {
+            let (h, url) = (h.clone(), url.clone());
+            let t = std::thread::spawn(move || h.get_blocking(&url, range));
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!t.is_finished(), "it waits");
+            t
+        };
+        let (h, unasked, _) = load();
+        assert_eq!(h.get_blocking(&url, None).unwrap().body.len(), 1000);
+        assert_eq!(h.get_blocking(&url, Some(0..400)).unwrap().body.len(), 400);
+        // (A whole file of a known size is not even begun.)
+        let before = site.log().len();
+        h.sized(&url, 1000);
+        let (part, whole) = (waits(&h, Some(0..101)), waits(&h, None));
+        assert_eq!(site.log().len(), before);
+        assert_eq!(h.received.load(Ordering::Relaxed), 1400);
+        // Another load has no more of its own.
+        let (other, _, stop) = load();
+        let t = waits(&other, Some(0..101));
+        stop.store(true, Ordering::Relaxed);
+        assert!(t.join().unwrap().unwrap_err().contains(STOPPED));
+        assert!(other.online(), "a stop is no outage");
+        unasked.ask();
+        assert_eq!(part.join().unwrap().unwrap().body.len(), 101);
+        assert_eq!(whole.join().unwrap().unwrap().body.len(), 1000);
+        // Only this computer's files: not one request.
+        let before = site.log().len();
+        let files = Arc::new(HttpRangeFetch::new(HttpConfig {
+            unasked: Some(Unasked::files_only()),
+            ..HttpConfig::fast(HostList::local_only())
+        }));
+        let t = waits(&files, None);
+        assert_eq!(site.log().len(), before);
+        files.config().unasked.as_ref().unwrap().ask();
+        assert_eq!(t.join().unwrap().unwrap().body.len(), 1000);
     }
 
     /// A request never accepts a compressed body: GitHub Pages answers a

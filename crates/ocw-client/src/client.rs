@@ -30,6 +30,7 @@ mod start_wait;
 mod steer_device;
 mod steer_log;
 mod sync;
+pub use start_wait::{STILL_LOADING_EVERY_S, still_loading};
 pub use sync::SyncStats;
 
 /// Minimum time between steering messages while the target changes.

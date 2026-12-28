@@ -6618,7 +6618,7 @@ mod tests {
         let last = *holed.tiles.keys().next_back().unwrap();
         holed.tiles.remove(&last);
         for (what, pkg) in [("whole", bumpy_row(0..3)), ("a tile missing", holed)] {
-            let first_frame = |same: Option<bool>| {
+            let first_frame = |same: Option<bool>, thinned: bool| {
                 let mut app = stream_app(pkg.clone());
                 app.init_resource::<crate::season::SeasonCache>();
                 app.finish();
@@ -6635,20 +6635,27 @@ mod tests {
                     let sky = ocw_sky::Sky::at(0, &ocw_sky::Zone::utc(), (47.0, 9.0), 0.0);
                     let t = build(&looks, &world, [100.0, 5.0, 50.0], sky);
                     ahead = t.len();
+                    if thinned {
+                        w.insert_resource(PlantThinning(2));
+                    }
                     give(w, t);
                     let given = w.resource::<TileStreamer>().built_ahead();
-                    assert_eq!(given, if same { ahead } else { 0 }, "{what}");
+                    let taken = same && !thinned;
+                    assert_eq!(given, if taken { ahead } else { 0 }, "{what}");
                 }
                 let mut r = Racer::new(w);
                 r.frame(w);
                 (ahead, tiles(&mut app))
             };
-            let (_, without) = first_frame(None);
+            let (_, without) = first_frame(None, false);
             assert!(without.1 > 0, "{what}");
-            let (ahead, with) = first_frame(Some(true));
+            let (ahead, with) = first_frame(Some(true), false);
             assert!(ahead > 0, "{what}: nothing built ahead");
             assert_eq!(with, without, "{what}");
-            assert_eq!(first_frame(Some(false)).1, without, "{what}: another world");
+            let other = first_frame(Some(false), false).1;
+            assert_eq!(other, without, "{what}: another world");
+            // (The settings changed meanwhile: built anew.)
+            first_frame(Some(true), true);
         }
     }
 }

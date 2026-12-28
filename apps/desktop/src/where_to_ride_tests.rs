@@ -950,3 +950,152 @@ fn the_room_asks_for_the_maps_only_with_the_public_server_on() {
     assert_eq!(asked.load(Ordering::Relaxed), 2, "the page");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Counts the app's loads, which are otherwise its own.
+fn counted(app: &mut App) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let n = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+    let c = n.clone();
+    app.insert_resource(crate::ride::LoaderFor(std::sync::Arc::new(
+        move |args: &Args| {
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::ride::setup::build(args)
+        },
+    )));
+    n
+}
+
+/// Runs the app for `s` real seconds.
+fn wait(app: &mut App, s: f64) {
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs_f64() < s {
+        frames(app, 1);
+    }
+}
+
+/// The bytes of roads and tiles the map server sent (a list too long is
+/// asked for and dropped unread: the server counts it whole).
+fn sent(site: &RangeServer) -> u64 {
+    (site.log().iter())
+        .filter(|l| !l.path.ends_with(".json") && !l.path.ends_with("latest"))
+        .map(|l| l.bytes)
+        .sum()
+}
+
+/// Spec 3.2.8 stage 10: with a card open the app fetches no more than it
+/// may, tiles and all; what is missing then waits for the press, which
+/// goes on with the same load instead of failing.
+#[test]
+fn a_card_fetches_only_so_much_before_the_press() {
+    use crate::ride::ahead::{Ahead, LoadsAhead};
+    use std::sync::atomic::Ordering::SeqCst;
+    let state = |w: &World| w.resource::<Ahead>().state();
+    // What the ride needs, and what the card itself reads.
+    let cost = |name: &str, may: Option<u64>| {
+        let (mut app, site, dir) = room(name);
+        let loads = counted(&mut app);
+        let mut hand = Driver::new(&mut app, Via::Keys);
+        open_page(&mut app, &mut hand);
+        assert!(hand.pick(&mut app, "Vaduz"));
+        wait(&mut app, 1.5);
+        let card = sent(&site);
+        if let Some(b) = may {
+            app.world_mut().resource_mut::<Ahead>().may_fetch(b);
+        }
+        app.insert_resource(LoadsAhead);
+        if may.is_none() {
+            until(&mut app, "the prepared ride", |w| state(w).1);
+        } else {
+            until(&mut app, "a load", |w| state(w).0);
+            wait(&mut app, 2.0);
+            assert_eq!(state(app.world()), (true, false), "it waits");
+        }
+        let bytes = sent(&site) - card;
+        assert_eq!(loads.load(SeqCst), 1);
+        if let Some(may) = may {
+            // Another card has only what this one left: one budget. (The
+            // card itself reads the roads round its point first.)
+            app.world_mut().remove_resource::<LoadsAhead>();
+            assert!(hand.pick(&mut app, "Back"));
+            press(&mut app, on_road(9_000.0));
+            wait(&mut app, 1.5);
+            let card = sent(&site);
+            app.insert_resource(LoadsAhead);
+            until(&mut app, "the other card's load", |_| {
+                loads.load(SeqCst) == 2
+            });
+            wait(&mut app, 2.0);
+            let both = bytes + sent(&site) - card;
+            assert!(both <= may, "{both} of {may} bytes for two cards");
+        }
+        let n = loads.load(SeqCst);
+        run(&mut app, &["place.ride"]);
+        assert_eq!(rides(&mut app).len(), 1);
+        assert_eq!(loads.load(SeqCst), n, "the same load");
+        let _ = std::fs::remove_dir_all(&dir);
+        bytes
+    };
+    let whole = cost("ahead-whole", None);
+    // In the roads, and in the tiles.
+    for (name, part) in [("ahead-roads", 0.1), ("ahead-tiles", 0.8)] {
+        let may = (whole as f64 * part) as u64;
+        let bytes = cost(name, Some(may));
+        assert!(
+            bytes <= may,
+            "{name}: {bytes} of {may} bytes ({whole} in all)"
+        );
+    }
+}
+
+/// `kept`, and the last ride with every setting: not one request to the map
+/// server before the press, also when some of the ride's files are gone –
+/// and the press fetches them.
+#[test]
+fn a_ride_read_from_the_kept_files_asks_the_server_for_nothing() {
+    use crate::ride::ahead::{Ahead, LoadsAhead};
+    let (mut app, site, dir) = room("ahead-kept");
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    open_page(&mut app, &mut hand);
+    assert!(hand.pick(&mut app, "Vaduz"));
+    frames(&mut app, 3);
+    run(&mut app, &["place.route \"Strip climb\""]);
+    run(&mut app, &["place.ride"]);
+    rides(&mut app);
+    // (The route's corridor comes behind the ride.)
+    wait(&mut app, 1.5);
+    end_ride(&mut app);
+    let cache = {
+        let args = app.world().resource::<Args>();
+        crate::worlds::load_options(args)
+            .unwrap()
+            .cache
+            .root()
+            .to_path_buf()
+    };
+    let kept: Vec<_> = crate::room_tests::files(&cache.join("stream"))
+        .into_iter()
+        .filter(|f| !f.ends_with(".meta") && !f.ends_with(".json"))
+        .collect();
+    assert!(kept.len() > 3, "{kept:?}");
+    wait(&mut app, 1.0);
+    let before = site.log().len();
+    app.insert_resource(LoadsAhead);
+    until(&mut app, "the last ride prepared", |w| {
+        w.resource::<Ahead>().state().1
+    });
+    assert_eq!(site.log()[before..], [], "asked before the press");
+    // All of it but the lists is gone: it waits, and asks for nothing.
+    run(&mut app, &["set worlds.prepare off"]);
+    frames(&mut app, 3);
+    for f in &kept {
+        std::fs::remove_file(f).unwrap();
+    }
+    run(&mut app, &["set worlds.prepare kept"]);
+    until(&mut app, "a load", |w| w.resource::<Ahead>().state().0);
+    wait(&mut app, 2.0);
+    assert_eq!(app.world().resource::<Ahead>().state(), (true, false));
+    assert_eq!(site.log()[before..], [], "asked before the press");
+    run(&mut app, &["ride.again"]);
+    rides(&mut app);
+    assert!(site.log().len() > before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

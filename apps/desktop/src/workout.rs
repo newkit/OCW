@@ -136,7 +136,8 @@ fn drive_workout(
     mut console: ResMut<ConsoleState>,
 ) {
     let ftp = ftp_w(&args, riders.and_then(|r| r.riding.ftp_w));
-    if client.0.rider_id().is_some() {
+    // (It begins with the ride's first picture, spec 3.2.8 stage 10.)
+    if client.0.rider_id().is_some() && !client.0.waits_at_start() {
         let lines = workouts.0.update(
             time.delta_secs_f64(),
             // The legs' power with a trainer (the keys' part only adds

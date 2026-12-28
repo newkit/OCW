@@ -385,6 +385,9 @@ pub use ocw_protocol::ClockAccess;
 /// How long a rider whose app still loads the ride is held at the start of
 /// a ride with others ([`v1::Hello`] `holds_start`, spec 3.2.8 stage 10).
 pub const START_HOLD_S: f64 = 120.0;
+/// The longest hold of an app that says it still loads
+/// (`RideReady.still_loading`): 52 MB of roads take 7 min at 1 Mbit/s.
+pub const START_HOLD_MOST_S: f64 = 900.0;
 
 /// The system's real UTC instant (Unix ms).
 /// The salt of the live aircraft's address hashes (spec 18E T10): new
@@ -2050,8 +2053,12 @@ impl GameServer {
                     .set_roundabout_exit(rider, exit, seed, Some(r.from_step));
                 None
             }
-            (C::Ready(_), Some(rider)) => {
-                self.session.release_start(rider);
+            (C::Ready(r), Some(rider)) => {
+                if r.still_loading {
+                    (self.session).renew_start(rider, START_HOLD_S, START_HOLD_MOST_S);
+                } else {
+                    self.session.release_start(rider);
+                }
                 None
             }
             (C::UTurn(u), Some(rider)) => {

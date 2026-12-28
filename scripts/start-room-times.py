@@ -8,6 +8,10 @@ with a graphics card.
       each case on new folders (no map files, no compiled shaders), a second
       ride of the same app start, and a new start of the app with the files
       kept; writes OUT/CASE-N-{new,kept}.log and OUT/times.json
+  start-room-times.py unasked EARTH_SITE OUT [--app PATH] [--cases a,b]
+      what the map server sends while a card is open and nobody presses
+      *Ride*, on new folders, with worlds.prepare = on and off; over the
+      16 MB of the setting: exit 1
   start-room-times.py report OUT [BEFORE_OUT] [--check]
       the medians as a table; with --check they are held against
       tests/start-room-times.json (over the limit: exit 1)
@@ -45,6 +49,7 @@ CASES = {
 # The room's start.
 ROOM_AT = "28.41494,-16.54869"
 CARD_S, LOOK_S, RIDE_S = 9.0, 6.0, 30.0
+MOST_MB = 16.0  # ocw-desktop's ride::ahead::MOST_MB
 ANSI = re.compile("\x1b\\[[0-9;]*m")
 
 
@@ -90,6 +95,7 @@ class SlowLine(threading.Thread):
         super().__init__(daemon=True)
         self.rate, self.delay = mbit * 1e6 / 8, rtt_ms / 1000
         self.free_at = 0.0
+        self.bytes = 0
 
     def run(self):
         asyncio.run(self.serve())
@@ -100,6 +106,7 @@ class SlowLine(threading.Thread):
                 while data := await src.read(16384):
                     now = time.monotonic()
                     if paced:
+                        self.bytes += len(data)
                         self.free_at = max(now, self.free_at) + len(data) / self.rate
                         await asyncio.sleep(max(0.0, self.free_at - now))
                     else:
@@ -148,6 +155,20 @@ wait $p
 """
 
 
+def unasked(a):
+    a.mbit, a.rtt_ms, a.runs, a.first = 1e5, 0, 1, 1
+    a.cases = a.cases or "vaduz-free,puerto-free,puerto-teide"
+    a.unasked = {}
+    run(a)
+    bad = False
+    for case, mb in a.unasked.items():
+        more = mb["on"] - mb["off"]
+        bad |= more > MOST_MB
+        print(f"{case}: {mb['on']:.1f} MB, without preparing {mb['off']:.1f} MB: {more:.1f} MB more")
+    if bad:
+        sys.exit(f"more than {MOST_MB} MB unasked")
+
+
 def run(a):
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
@@ -172,7 +193,8 @@ def run(a):
         wait_http(f"http://127.0.0.1:{PORT}/worlds/earth/root.json")
         port = PORT
         if a.mbit:
-            SlowLine(a.mbit, a.rtt_ms).start()
+            line = SlowLine(a.mbit, a.rtt_ms)
+            line.start()
             port = SLOW_PORT
             time.sleep(0.5)
         env["OCW_WORLD_CATALOGUE"] = f"http://127.0.0.1:{port}/worlds/catalogue.json"
@@ -182,6 +204,14 @@ def run(a):
             listed = room_server(site, port, work, out, bins, procs)
         for n in range(a.first, a.first + a.runs):
             for case in cases:
+                if hasattr(a, "unasked"):
+                    for prepare in ("on", "off"):
+                        folders(work, port, listed, prepare)
+                        before = line.bytes
+                        look = ride_lines(case, CARD_S)[:-1]
+                        start(env, work, out, f"{case}-{prepare}", CARD_S + 20, look, site)
+                        a.unasked.setdefault(case, {})[prepare] = (line.bytes - before) / 1e6
+                    continue
                 folders(work, port, listed)
                 again = ride_lines(case, CARD_S) + [f"{CARD_S + LOOK_S + RIDE_S:.1f}=ride.end"]
                 second = CARD_S + LOOK_S + RIDE_S + 9
@@ -215,12 +245,12 @@ def room_server(site, port, work, out, bins, procs):
     return f"http://127.0.0.1:{http}/join.json"
 
 
-def folders(work, port, listed):
+def folders(work, port, listed, prepare="on"):
     shutil.rmtree(os.path.join(work, "run"), ignore_errors=True)
     os.makedirs(os.path.join(work, "run", "config"))
     with open(os.path.join(work, "run", "config", "ocw.toml"), "w") as f:
         f.write(f'[settings.net]\npublic_server = "{listed}"\n'
-                f'[settings.worlds]\nextra_hosts = "127.0.0.1:{port}"\n')
+                f'[settings.worlds]\nextra_hosts = "127.0.0.1:{port}"\nprepare = "{prepare}"\n')
     with open(os.path.join(work, "run", "config", "riders.toml"), "w") as f:
         f.write('active = "Bea Climber"\n\n[[rider]]\nname = "Bea Climber"\nweight_kg = 61.0\n'
                 'height_cm = 171.0\nbike = "road-aero"\nframe_color = "#1565C0"\n'
@@ -313,6 +343,12 @@ def main():
     r.add_argument("--mbit", type=float)
     r.add_argument("--rtt-ms", type=float, default=30)
     r.set_defaults(f=run)
+    r = s.add_parser("unasked")
+    r.add_argument("site")
+    r.add_argument("out")
+    r.add_argument("--app")
+    r.add_argument("--cases")
+    r.set_defaults(f=unasked)
     r = s.add_parser("report")
     r.add_argument("out")
     r.add_argument("before", nargs="?")

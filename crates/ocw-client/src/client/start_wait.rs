@@ -27,6 +27,20 @@ pub(crate) struct StartWait {
     when: When,
     /// The server holds the rider and was not told yet.
     held: bool,
+    /// When it last heard that the ride still loads (game time, s).
+    said_s: Option<f64>,
+}
+
+/// How often the server hears that the ride still loads (s): well within
+/// the time after which it lets a silent app's rider go.
+pub const STILL_LOADING_EVERY_S: f64 = 20.0;
+
+/// The ride is not to be seen yet: the server goes on holding the rider.
+/// Only to one whose Welcome holds ([`v1::Welcome`] `holds_start`).
+pub fn still_loading() -> Vec<u8> {
+    encode(&ocw_protocol::client_message(C::Ready(v1::RideReady {
+        still_loading: true,
+    })))
 }
 
 impl StartWait {
@@ -61,6 +75,17 @@ impl ClientCore {
         waited
     }
 
+    /// The message that renews the server's hold while the picture is not
+    /// there, every [`STILL_LOADING_EVERY_S`] (ask every frame).
+    pub fn still_loading_message(&mut self, now_s: f64) -> Option<Vec<u8>> {
+        let s = &mut self.start;
+        let due = (s.said_s).is_none_or(|t| now_s - t >= STILL_LOADING_EVERY_S);
+        (s.waits() && s.held && due).then(|| {
+            s.said_s = Some(now_s);
+            still_loading()
+        })
+    }
+
     /// The message that ends the server's hold, once (ask every frame; it
     /// is due only after the Welcome).
     pub fn ready_message(&mut self) -> Option<Vec<u8>> {
@@ -72,12 +97,13 @@ impl ClientCore {
     }
 
     /// The ride time at `now_s` for a session that is `session_s` old: from
-    /// the moment the rider saw the ride.
+    /// the moment the rider saw the ride, or from the session's new begin
+    /// after that (a restart on a server).
     pub fn ride_time_s(&self, now_s: f64, session_s: f64) -> f64 {
         match self.start.when {
             When::AtOnce => session_s,
             When::Waits => 0.0,
-            When::Began(at) => (now_s - at).max(0.0),
+            When::Began(at) => (now_s - at).min(session_s).max(0.0),
         }
     }
 

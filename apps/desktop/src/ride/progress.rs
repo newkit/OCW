@@ -8,13 +8,15 @@
 //! A load that runs cannot be stopped from outside: *Cancel* sets
 //! [`Progress::cancel`], the app takes no result any more, and the load
 //! gives up at its next check ([`go_on`]) – over the network at once: its
-//! requests carry [`stop`]. [`Gate`] keeps it at one such
+//! requests carry [`http`]. [`Gate`] keeps it at one such
 //! left-over: a third load waits until one of the two has ended.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use ocw_worldstore::http::{HttpConfig, Unasked};
 
 /// What the load does now.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -29,14 +31,24 @@ pub struct Step {
 pub struct Progress {
     step: Arc<Mutex<Step>>,
     cancelled: Arc<AtomicBool>,
-    /// The most road blocks may take (bytes; 0: no limit): a load nobody
-    /// pressed for ([`super::ahead`]).
-    limit: Arc<AtomicU64>,
+    /// A load nobody pressed for ([`super::ahead`]): what it may fetch.
+    unasked: Option<Unasked>,
 }
 
 impl Progress {
-    pub fn set_limit(&self, bytes: Option<u64>) {
-        self.limit.store(bytes.unwrap_or(0), Ordering::Relaxed);
+    /// Of a load nobody pressed for.
+    pub fn unasked(may: Unasked) -> Self {
+        Self {
+            unasked: Some(may),
+            ..Self::default()
+        }
+    }
+
+    /// The rider pressed *Ride*: the load goes on without a limit.
+    pub fn ask(&self) {
+        if let Some(u) = &self.unasked {
+            u.ask();
+        }
     }
 
     pub fn now(&self) -> Step {
@@ -86,18 +98,7 @@ pub fn step(text: &str) {
 
 /// The road blocks of a streamed world: the bytes read of those wanted;
 /// all read, they are joined into one network (nothing to count).
-///
-/// A load with a limit ([`Progress::set_limit`]) that wants more ends here,
-/// before the first one is fetched.
 pub fn blocks(b: &ocw_worldstore::stream::grid::BlockProgress) {
-    NOW.with(|n| {
-        if let Some(p) = n.borrow().as_ref() {
-            let most = p.limit.load(Ordering::Relaxed);
-            if most > 0 && b.wanted_bytes > most {
-                p.cancel();
-            }
-        }
-    });
     if b.done > 0 && b.done == b.wanted.len() {
         return step("preparing the roads");
     }
@@ -119,11 +120,30 @@ pub fn go_on() -> Result<(), String> {
     if off { Err(CANCELLED.into()) } else { Ok(()) }
 }
 
-/// Set once the rider cancels the load of this thread: for its network
-/// requests (`HttpConfig::stop`). They stay with the ride's stream; a load
-/// whose ride came is not cancelled any more.
-pub fn stop() -> Option<Arc<AtomicBool>> {
-    NOW.with(|n| n.borrow().as_ref().map(|p| p.cancelled.clone()))
+/// The network of this thread's load: its requests end once the rider
+/// cancels it, and before the press they fetch no more than they may. They
+/// stay with the ride's stream; a load whose ride came is not cancelled any
+/// more.
+pub fn http() -> HttpConfig {
+    NOW.with(|n| {
+        let n = n.borrow();
+        HttpConfig {
+            stop: n.as_ref().map(|p| p.cancelled.clone()),
+            unasked: n.as_ref().and_then(|p| p.unasked.clone()),
+            ..HttpConfig::default()
+        }
+    })
+}
+
+/// Whether nobody pressed for this thread's load yet: it may wait for the
+/// press as long as the rider is in the room.
+pub fn unasked() -> bool {
+    NOW.with(|n| {
+        let n = n.borrow();
+        n.as_ref()
+            .and_then(|p| p.unasked.as_ref())
+            .is_some_and(|u| !u.asked())
+    })
 }
 
 /// What a cancelled load answers (nobody reads it).
@@ -186,7 +206,7 @@ mod tests {
     fn the_step_is_the_loading_threads_own() {
         let p = Progress::default();
         step("nobody listens");
-        assert!(stop().is_none());
+        assert!(http().stop.is_none() && http().unasked.is_none());
         assert_eq!(p.now(), Step::default());
         with(&p, || {
             step("preparing the roads");
@@ -211,7 +231,7 @@ mod tests {
             assert_eq!(p.now().text, "preparing the roads");
             assert_eq!(p.now().fraction, None);
             assert!(go_on().is_ok());
-            let stop = stop().unwrap();
+            let stop = http().stop.unwrap();
             assert!(!stop.load(Ordering::Relaxed));
             p.cancel();
             assert!(stop.load(Ordering::Relaxed));

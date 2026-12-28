@@ -1463,7 +1463,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "worlds.prepare",
         kind: Kind::Choice(&["on", "kept", "off"]),
         default: "on",
-        description: "Load the likely next ride while you are still in the start room (desktop; spec 3.2.8): on = the ride of the open place card, with at most 16 MB from the map server, and the last ride from the files on this computer; kept = both only from the files on this computer, nothing is downloaded before you press Ride (for a metered connection); off = nothing",
+        description: "Load the likely next ride while you are still in the start room (desktop; spec 3.2.8): on = the ride of the open place card, with at most 16 MB from the map server until you press Ride, and the last ride from the files on this computer; kept = both only from the files on this computer, nothing is downloaded before you press Ride (for a metered connection); off = nothing",
         scope: Scope::Live,
         apply: Apply::App,
     },

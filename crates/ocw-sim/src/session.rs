@@ -313,14 +313,14 @@ struct Rider {
     /// Restarts of the ride ([`Session::restart_rider`]).
     restarts: u32,
     /// Waits at the start until its client shows the ride, at the latest
-    /// until this tick ([`Session::hold_start`]).
-    start_hold: Option<u64>,
+    /// until this tick; held since the second one ([`Session::hold_start`]).
+    start_hold: Option<(u64, u64)>,
 }
 
 impl Rider {
     /// Waits for its client at `tick` ([`Session::hold_start`]).
     fn held(&self, tick: u64) -> bool {
-        self.start_hold.is_some_and(|until| tick <= until)
+        self.start_hold.is_some_and(|(until, _)| tick <= until)
     }
 
     /// Autodrive holds the rider where they are now (after a crash, a
@@ -2966,7 +2966,21 @@ impl Session {
     pub fn hold_start(&mut self, id: RiderId, limit_s: Option<f64>) {
         let until = limit_s.map_or(u64::MAX, |s| self.tick + (s / SIM_DT) as u64);
         if let Some(r) = self.riders.get_mut(&id) {
-            r.start_hold = Some(until);
+            r.start_hold = Some((until, self.tick));
+        }
+    }
+
+    /// The client of `id`, who is held, still loads: `limit_s` from now on,
+    /// at most `most_s` since [`Self::hold_start`].
+    pub fn renew_start(&mut self, id: RiderId, limit_s: f64, most_s: f64) {
+        let ticks = |s: f64| (s / SIM_DT) as u64;
+        let now = self.tick;
+        if let Some(r) = self.riders.get_mut(&id)
+            && r.held(now)
+            && let Some((until, since)) = &mut r.start_hold
+        {
+            let new = (now + ticks(limit_s)).min(*since + ticks(most_s));
+            *until = new.max(*until);
         }
     }
 
