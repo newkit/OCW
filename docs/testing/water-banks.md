@@ -106,8 +106,14 @@ are native and read once per process.
   `--perf-log "$PWD/$output/perf"` to save it once after the measured
   window. This also removes the per-pass GPU timestamps. Compare
   frame times in this repeat and keep the original GPU measurements.
-  At exit the screenshot can compile its own pipeline and stall the
-  last frames.
+* To isolate GPU timing overhead, keep `--perf-log` and add
+  `--gpu-times off` on both builds. A screenshot at exit can compile
+  its own pipeline and stall the last frames. For a separate run
+  without that capture, replace both screenshot options with
+  `--at '88=quit'`. Check the full-run verdict again. The pilot still
+  compiled pipelines after warm-up without the screenshot, including
+  on low quality. A smooth 20–80 second window alone cannot rule out
+  these stalls.
 * Inspect the Rennbach at 48.793538, 8.417463 and pond 912451858 at
   48.792294, 8.421385. Check for blue ground outside the mapped water,
   visible cuts at the shore, vegetation on roads, suspended stones and
