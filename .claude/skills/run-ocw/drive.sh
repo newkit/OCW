@@ -168,7 +168,7 @@ hdr_check() {
 world_check() {
   local prev="" spec="" a
   for a in "${APP_ARGS[@]}"; do
-    case $a in --server|--join|--start-room|--server=*|--join=*) return 0 ;; --world=*) spec=${a#--world=} ;; esac
+    case $a in --server|--join|--server=*|--join=*) return 0 ;; --world=*) spec=${a#--world=} ;; esac
     [ "$prev" = "--world" ] && spec=$a
     prev=$a
   done
