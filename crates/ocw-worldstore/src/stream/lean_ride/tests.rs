@@ -98,6 +98,38 @@ fn look(o: &mut Opened, now_s: f64, x: f64) -> (Option<Arc<RoadNetwork>>, f64) {
     }
 }
 
+#[test]
+fn idle_polls_and_unchanged_replies_leave_the_renderer_alone() {
+    let mut o = open("stationary", 500.0, 3);
+    let p = [500.0, made_up::ROAD_Z];
+    if let Some(n) = look(&mut o, 0.0, p[0]).0 {
+        o.net = n;
+    }
+    let before = o.ride.stats().changes;
+    for now in [CHECK_S, 2.0 * CHECK_S] {
+        assert!(o.ride.look_due(now));
+        o.ride.step(now, &[p], &BTreeSet::new());
+        assert!(o.ride.busy());
+        assert!(!o.ride.look_due(now));
+        let start = std::time::Instant::now();
+        while o.ride.busy() {
+            o.ride.apply_with(|| panic!("no blocks changed"), &o.net);
+            assert!(start.elapsed().as_secs() < 20);
+            std::thread::yield_now();
+        }
+        assert!(!o.ride.look_due(now));
+        for _ in 0..120 {
+            assert!(
+                o.ride
+                    .apply_with(|| panic!("no outstanding look"), &o.net)
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(o.ride.stats().changes, before);
+    let _ = std::fs::remove_dir_all(&o.dir);
+}
+
 /// A 49 km ride east across the seven blocks with at most 3 held: the
 /// blocks ahead come before the rider reaches their line (a live road
 /// 3 km ahead at every step), the blocks behind go, the road under the

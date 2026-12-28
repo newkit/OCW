@@ -51,3 +51,16 @@ What we took from them for T1 / T2:
 - **Wetland:** damp green moss and grass (ambientCG Ground 037), not mud.
 - **Roads:** grey asphalt, worn asphalt where OSM says `smoothness` is
   intermediate or worse; forest roads are `track` with gravel.
+
+## Shutters and front doors (realism plan TX29a, 2026-12-23)
+
+Read from the photos above, for `shutter_kinds` and `door_kinds` in
+`assets/building-styles.toml` (spec 4.6 *Shutters and doors*):
+
+- **Sasbachwalden:** solid shutters in dark green, two panels in a frame,
+  with a heart cut out of the upper panel, beside white windows with a cross
+  bar. So the region has the kind `heart`, and its green stays.
+- **Freiburg:** the old town's small windows have shutters too; how they are
+  made cannot be seen from the Münsterplatz. Slats are our guess.
+- **Front doors** cannot be made out in any photo of the board; the panelled
+  door with two panes is a guess.

@@ -403,6 +403,60 @@ class NoSound(unittest.TestCase):
 
         self.assertEqual(asyncio.run(go()), ([wb.MUTE_JS], [wb.MUTE_JS]))
 
+    def test_a_picture_of_the_loading_page_asks_without_an_error(self):
+        # test-web-light and test-web-first-screen take pictures while the
+        # wasm loads: window.ocw is there, its functions throw.
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.skipTest("no node")
+
+        def ask(ocw):
+            js = "globalThis.window = {ocw: %s}; console.log(JSON.stringify(eval(%s)))" % (
+                ocw, json.dumps(wb.PICTURE_LIGHT_JS))
+            return json.loads(subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(ask("undefined"), "")
+        self.assertEqual(ask("{}"), "")
+        self.assertEqual(ask("{pictureLight() { let wasm; return wasm.__wbindgen_free(); }}"), "")
+        self.assertEqual(ask("{pictureLight: () => 'x'}"), "x")
+
+    def test_pictures_wait_for_the_rides_light(self):
+        import contextlib
+        import io
+        now = [0.0]
+        answers = ['', '{"ready": false, "line": "filling"}', '{"ready": false, "line": "filling"}',
+                   '{"ready": true}']
+
+        def sleep(s):
+            now[0] += s
+        kw = {"sleep": sleep, "clock": lambda: now[0]}
+        # A page without it, and an answer that is no JSON: at once.
+        self.assertTrue(wb.wait_light(lambda js: answers[0], **kw))
+        self.assertEqual(now[0], 0.0)
+        left = answers[1:]
+        self.assertTrue(wb.wait_light(lambda js: left.pop(0), **kw))
+        self.assertEqual((left, now[0]), ([], 0.5))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertFalse(wb.wait_light(lambda js: answers[1], limit_s=5, **kw))
+        self.assertIn("picture without the light grid: not there after 5 s (filling)", said.getvalue())
+        self.assertAlmostEqual(now[0], 5.5)
+
+        class Page:
+            log = []
+
+            def screenshot(self, path):
+                self.log.append(path)
+
+            def evaluate(self, js):
+                self.log.append("asked")
+                return answers[3]
+
+        class Context:
+            def new_page(self):
+                return Page()
+        wb.lit_pictures(Context()).new_page().screenshot("a.png")
+        self.assertEqual(Page.log, ["asked", "a.png"])
+
     def test_start_browser_always_mutes_chromium(self):
         flags = tw.chromium_flags("/p", 640, 480)
         self.assertIn("--mute-audio", flags)
@@ -791,6 +845,32 @@ class PreviewXrSite(unittest.TestCase):
                                 "--xr-build", os.path.join(root, "xr")], capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("GitHub Pages: 1 GB", r.stderr)
+
+    def test_pages_leaves_the_textures_out_and_our_site_may_be_larger(self):
+        with tempfile.TemporaryDirectory() as root:
+            web, xr = os.path.join(root, "web"), os.path.join(root, "xr")
+            self.build(web, ["index.html", "ocw_web_bg.wasm", "ocw_web_webgl2_bg.wasm"])
+            self.build(xr, ["index.html", "ocw_web_webxr_bg.wasm"])
+            os.makedirs(os.path.join(web, "materials"))
+            Path(web, "materials", "index.json").write_text(json.dumps({"files": [{"file": "road.bin"}]}))
+            for f in ("CREDITS.md", "road.bin"):
+                Path(web, "materials", f).write_text("x")
+            self.release(os.path.join(root, "rel"))
+            with_set, _ = self.run_site(root, "--xr-build", xr)
+            without, _ = self.run_site(root, "--xr-build", xr, "--no-materials")
+            self.assertIn("materials/road.bin", self.files(with_set))
+            for page in ("", "xr/"):
+                key = json.loads(Path(with_set, page, "config.json").read_text())["materials"]
+                self.assertEqual(key, "../materials/" if page else "materials/")
+                self.assertNotIn("materials", json.loads(Path(without, page, "config.json").read_text()))
+            self.assertFalse([f for f in self.files(without) if f.startswith("materials/")])
+        repo = HERE.parent
+        pages = (repo / ".github/workflows/web-preview.yml").read_text()
+        self.assertIn("scripts/web-preview-site.py --no-materials --crates", pages)
+        self.assertNotIn("--max-mb", pages)
+        make = (repo / "Makefile").read_text()
+        self.assertIn("--max-mb $(PREVIEW_MAX_MB)", make)
+        self.assertRegex(make, r"(?m)^PREVIEW_MAX_MB \?= 1[1-9]\d\d$")
 
 
 class VrSiteWithTheServer(unittest.TestCase):

@@ -71,6 +71,8 @@ use crate::connection::{ClientState, Link as ServerLink};
 use crate::known_devices::{self, KnownDevice, KnownDevices};
 use crate::trainer::{TrainerControl, TrainerMode};
 
+mod diagnostics;
+
 /// Starts a Bluetooth device backend (id, name).
 pub type Connector = Box<dyn Fn(&str, &str) -> Result<DeviceHandle, DeviceError> + Send + Sync>;
 /// Scans for up to the duration (blocking, on the scan thread), reporting
@@ -1369,7 +1371,9 @@ fn poll_devices(
     wheel_setting: Option<Res<ocw_ui::settings::UserSettings>>,
     units: Option<Res<Units>>,
     mut from_room: Local<bool>,
+    mut samples: Local<diagnostics::Samples>,
 ) {
+    let recording = ocw_diagnostics::attached().map(|r| (r, Instant::now()));
     let first_of_ride = client.is_some() && std::mem::take(&mut *from_room);
     *from_room = client.is_none();
     if first_of_ride && let Some(c) = client.as_mut() {
@@ -1383,6 +1387,9 @@ fn poll_devices(
     let mut events = Vec::new();
     for (i, r) in devices.running().iter().enumerate() {
         for e in r.handle.events.try_iter() {
+            if let Some((recording, _)) = recording {
+                samples.received(recording, r.id.as_deref(), &e);
+            }
             events.push((i, r.handle.name.clone(), e));
         }
     }
@@ -1644,6 +1651,9 @@ fn poll_devices(
         let line = format!("{name} replaces the virtual trainer");
         console.print(line.clone());
         devices.info.push_message(line);
+    }
+    if let Some((recording, started)) = recording {
+        samples.report(recording, started, &mut devices);
     }
 }
 

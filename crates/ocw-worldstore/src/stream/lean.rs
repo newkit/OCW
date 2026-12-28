@@ -600,6 +600,23 @@ impl LeanGrid {
         if active == st.active {
             return;
         }
+        // A rare change of active tiles can take much longer than a game
+        // tick. Time it here, including when every file was prefetched.
+        #[cfg(feature = "ocw-diagnostics")]
+        let mut trace = ocw_diagnostics::attached().map(|rec| {
+            let now = std::time::Instant::now();
+            (rec, now, now, BTreeMap::new(), st.stats.clone())
+        });
+        #[cfg(feature = "ocw-diagnostics")]
+        let mut mark = |name: &'static str| {
+            if let Some((_, _, last, times, _)) = &mut trace {
+                let now = std::time::Instant::now();
+                times.insert(name, now.duration_since(*last).as_micros());
+                *last = now;
+            }
+        };
+        #[cfg(not(feature = "ocw-diagnostics"))]
+        let mut mark = |_: &'static str| {};
         let need = self.ring_of(&active, 1);
         // Drop what is not needed any more.
         let gone: Vec<TileKey> = st
@@ -633,7 +650,9 @@ impl LeanGrid {
                 }
             }
             st.stats.stalls += late.len() as u64;
+            mark("plan and evict");
             reads.extend(self.read_files(&late));
+            mark("read missing files");
             for (key, read) in reads {
                 match read.and_then(|bytes| self.decode(&mut st.streamed, key, &bytes)) {
                     Ok(tile) => {
@@ -648,12 +667,28 @@ impl LeanGrid {
                 }
             }
             st.stats.load_ms += t0.elapsed().as_secs_f64() * 1000.0;
+            mark("decode tiles");
+        } else {
+            mark("plan and evict");
         }
         st.active = active;
         st.stats.resident = st.loaded.len();
         st.stats.peak_resident = st.stats.peak_resident.max(st.loaded.len());
         st.stats.active = st.active.len();
-        self.fill_maps(st);
+        self.fill_maps(st, &mut mark);
+        mark("release");
+        #[cfg(feature = "ocw-diagnostics")]
+        if let Some((rec, start, end, times, before)) = trace {
+            rec.event(
+                "tile_change",
+                serde_json::json!({
+                    "elapsed_us": end.duration_since(start).as_micros(),
+                    "phase_us": times, "active": st.stats.active, "resident": st.stats.resident,
+                    "loaded": st.stats.loads - before.loads, "dropped": st.stats.drops - before.drops,
+                    "late": st.stats.stalls - before.stalls, "failed": st.stats.failed - before.failed,
+                }),
+            );
+        }
     }
 
     /// Each missing tile's bytes: the stream part (record and details)
@@ -704,7 +739,7 @@ impl LeanGrid {
     }
 
     /// The maps of the riders' physics for the active tiles.
-    fn fill_maps(&self, st: &State) {
+    fn fill_maps(&self, st: &State, mut mark: impl FnMut(&'static str)) {
         let active: Vec<TileKey> = st.active.iter().copied().collect();
         let tiles_of = |keys: &mut dyn Iterator<Item = &TileKey>| -> Vec<Tile> {
             keys.filter_map(|k| st.loaded.get(k).cloned()).collect()
@@ -712,6 +747,7 @@ impl LeanGrid {
         // The active tiles with the per-tile parts of their ring: what a
         // tile's map entry reads, as in the whole zone.
         let pkg = st.streamed.package(tiles_of(&mut active.iter()));
+        mark("assemble active tiles");
         let p = &self.parts;
         p.ground.retain(|k| pkg.tiles.contains_key(&k));
         p.ground.add_package_tiles(&pkg);
@@ -721,12 +757,15 @@ impl LeanGrid {
                 p.road_feel.add_tile(t);
             }
         }
+        mark("ground and road feel");
         p.obstacles.sync_streamed_details(&pkg);
         p.leaves.sync_streamed(&pkg);
+        mark("obstacles and leaves");
         // The street lamps and the trees off the road look at the ring's
         // tiles too: the package of every tile in memory (asked only for
         // the active ones).
         let wide = Arc::new(st.streamed.package(tiles_of(&mut st.loaded.keys())));
+        mark("assemble surrounding tiles");
         let none: &[u32] = &[];
         p.obstacles.sync_streamed_lamps(&active, |key| {
             let edges = ocw_world::lamps::ring_edges(key, |k| {
@@ -735,9 +774,11 @@ impl LeanGrid {
             let space = ocw_world::lamps::LampSpace::new(&wide, key, &edges, st.junctions.as_ref());
             ocw_world::lamps::tile_lamps(&wide, key, &space)
         });
+        mark("street lamps");
         if let Some(w) = &p.woods {
             w.set_package(wide.clone());
         }
+        mark("woods");
     }
 }
 

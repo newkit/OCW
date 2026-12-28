@@ -113,7 +113,7 @@ impl Other {
             strip: Some(Rank::strip(g, o)).filter(|r| *r < mine),
             cum: cumulative_lengths(&x.points),
             places: js
-                .places_along(g, o)
+                .places_along(o)
                 .map(|(i, s0, s1)| (js.place_rank(g, i), i, s0, s1))
                 .filter(|p| p.0 < mine)
                 .collect(),
@@ -298,7 +298,7 @@ impl RoadNetwork {
             Over::Patch(v) => {
                 let (g, js) = (&self.graph, &self.junctions);
                 let patch = js.patch(g, *v)?;
-                match js.patch_place(g, patch.vertex) {
+                match js.patch_place(patch.vertex) {
                     Some(i) => on_place(js.place_surface(g, i)?.as_ref()),
                     None => {
                         for &t in &patch.triangles {
@@ -362,7 +362,7 @@ impl RoadNetwork {
         }
         let [m0, m1] = js.mouths(g, o);
         let (mut from, end) = (m0, self.geometry(o).length() - m1);
-        let mut runs: Vec<[f64; 2]> = js.place_runs(g, o).iter().map(|r| [r.s0, r.s1]).collect();
+        let mut runs: Vec<[f64; 2]> = js.place_runs(o).iter().map(|r| [r.s0, r.s1]).collect();
         runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
         let mut out = Vec::new();
         for [a, b] in runs {
@@ -393,7 +393,7 @@ impl RoadNetwork {
                 }
                 // Its own strip only: elsewhere a junction or place is
                 // drawn, looked at as such.
-                if js.place_runs(g, *o).iter().any(|r| s >= r.s0 && s <= r.s1) {
+                if js.place_run_at(*o, s).is_some() {
                     return None;
                 }
                 let [m0, m1] = js.mouths(g, *o);

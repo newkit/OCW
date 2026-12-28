@@ -75,7 +75,11 @@ fn with_places() -> WorldPackage {
     let g = p.graph.clone().unwrap();
     let mut j = (**p.junctions.as_ref().unwrap()).clone();
     let mut ix = (**j.index.as_ref().unwrap()).clone();
-    ix.places = RUNS.iter().map(|r| band(&g, r.0, r.1, r.2)).collect();
+    ix.places = RUNS
+        .iter()
+        .map(|r| band(&g, r.0, r.1, r.2))
+        .collect::<Vec<_>>()
+        .into();
     // A surface at vertex 5, the end of road 4 (its last piece).
     let patch = StoredPatch {
         arms: vec![StoredArm {
@@ -94,7 +98,7 @@ fn with_places() -> WorldPackage {
         holes: Vec::new(),
         painted: Vec::new(),
     };
-    ix.rules = vec![(1, StoredRule::Mitre), (5, StoredRule::Patch(patch))];
+    ix.rules = vec![(1, StoredRule::Mitre), (5, StoredRule::Patch(patch))].into();
     j.index = Some(Arc::new(ix));
     p.junctions = Some(Arc::new(j));
     WorldPackage::from_bytes(&p.to_bytes()).unwrap()
@@ -104,7 +108,7 @@ fn with_places() -> WorldPackage {
 /// open run ends on the mouth rows' middles (`whole`: every mouth has one,
 /// no road's other piece is missing). Returns the places' centres.
 fn check(g: &RoadGraph, ix: &JunctionIndex, whole: bool) -> Vec<[f64; 2]> {
-    for p in &ix.places {
+    for p in ix.places.iter() {
         let mut open = Vec::new();
         for m in &p.members {
             let e = &g.edges[m.edge as usize];
@@ -173,15 +177,17 @@ fn places_on_a_cut_road_lie_where_the_whole_road_had_them() {
     assert_eq!(over.members[0].open, [true, false]);
     assert_eq!(over.members[1].open, [false, true]);
     // The surface at the road's end names the piece that ends there.
-    let (v, r) = ix
+    let rule = ix
         .rules
         .iter()
         .find(|r| matches!(r.1, StoredRule::Patch(_)))
         .unwrap();
-    let StoredRule::Patch(p) = r else {
+    let (v, StoredRule::Patch(p)) = &*rule else {
         unreachable!()
     };
     assert_eq!(g.edges[p.arms[0].edge as usize].to.0, *v);
+    // Only the records on cut roads are held decoded.
+    assert!(ix.places.is_packed() && ix.rules.is_packed());
 }
 
 /// The rider's blocks: whichever is loaded first, alone or with others, a

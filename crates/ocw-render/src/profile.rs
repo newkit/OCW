@@ -60,8 +60,12 @@ impl Category {
         match kind {
             "terrain" | "water" => Self::Terrain,
             "far terrain" | "far view" => Self::Far,
-            "roads" | "road overlays" | "bridges" | "lamps" | "obstacles" => Self::Roads,
-            "plants near" | "plants far" | "plants close" | "ground detail" => Self::Plants,
+            "roads" | "road overlays" | "road walls" | "bridges" | "lamps" | "obstacles" => {
+                Self::Roads
+            }
+            "plants near" | "plants far" | "plants close" | "ground detail" | "ground plants" => {
+                Self::Plants
+            }
             k if k.starts_with("houses") => Self::Buildings,
             _ => Self::Other,
         }
@@ -267,6 +271,7 @@ mod tests {
             ("houses mid", Category::Buildings),
             ("plants far", Category::Plants),
             ("ground detail", Category::Plants),
+            ("ground plants", Category::Plants),
             ("other", Category::Other),
         ] {
             assert_eq!(Category::of_kind(kind), want, "{kind}");

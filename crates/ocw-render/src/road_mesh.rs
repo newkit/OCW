@@ -7,7 +7,8 @@
 //! Every vertex carries what `road.wesl` needs:
 //! - `uv` = (across, along) in metres: across from the road's centre (+
 //!   right of the strip's direction), along the road edge's arc length
-//!   (dashes, wear and textures run on across tiles);
+//!   (dashes, wear and textures run on across tiles); on a verge its
+//!   place on the ground (spec 4.6 step 6 *Texture in bends*);
 //! - `uv_b.x` = layer + 8 · [`Kind`] + 64 · extra (cycle lanes, track),
 //!   `uv_b.y` = the strip's lines code ([`MarkCode::lines_code`]); an
 //!   overlay's `uv_b.y` is its crossing kind + 4 · half;
@@ -47,6 +48,8 @@ pub const OVERLAY_LIFT_M: f32 = 0.012;
 /// Overlays reach this far beyond their painted length (the filtered
 /// edges of the paint).
 pub const OVERLAY_MARGIN_M: f32 = 0.25;
+use crate::road_far::{SideRows, StripRows};
+use ocw_world::junction::rank::Rank;
 use ocw_world::road_dress::SIDEWALK_FALL;
 
 /// What a vertex belongs to (`uv_b.x / 8 % 8` in the shader).
@@ -224,9 +227,47 @@ impl RoadContext<'_> {
 pub struct RoadMeshes {
     pub roads: MeshArrays,
     pub overlays: MeshArrays,
-    /// The roads as drawn from afar ([`far_road_mesh`]; only the tiles'
+    /// The roads as drawn from afar ([`crate::road_far`]; only the tiles'
     /// meshes have them, `package::tile_road_meshes`).
     pub far: MeshArrays,
+    /// Where the strips lie in `roads` until the seams are stitched (what
+    /// `far` is made from).
+    pub(crate) rows: Vec<StripRows>,
+    /// How far along their road the triangles lie whose texture was laid
+    /// anew ([`edge_along`], [`lay_square`]).
+    pub(crate) passed: Passed,
+}
+
+/// Index ranges of a road mesh, ascending, and how far along its road each
+/// lies (m): where the texture's along coordinate does not say it. A road
+/// over itself keeps the stretch passed first (`one_surface::settle`), and
+/// the next tile counts by the road, not by the texture.
+pub(crate) type Passed = Vec<(std::ops::Range<usize>, f32)>;
+
+impl RoadMeshes {
+    /// Makes `far` from `roads`: before anything moves or cuts triangles of
+    /// `roads` (`one_surface::settle`, `road_seams::stitch`). `own`: per
+    /// triangle of `roads` its owner, an index into `ranks`; returns those of
+    /// `far`'s.
+    pub(crate) fn make_far(&mut self, own: &[u32], ranks: &[Rank]) -> Vec<u32> {
+        let (far, own) = crate::road_far::far_mesh(&self.roads, &self.rows, own, ranks);
+        self.far = far;
+        self.rows = Vec::new();
+        own
+    }
+
+    /// `m`'s roads and overlays after these.
+    pub(crate) fn append(&mut self, m: Self) {
+        let (v, i) = (self.roads.positions.len(), self.roads.indices.len());
+        self.rows
+            .extend(m.rows.into_iter().map(|r| r.moved(v as u32, i)));
+        self.passed.extend(
+            (m.passed.into_iter()).map(|(span, along)| (span.start + i..span.end + i, along)),
+        );
+        self.roads.append(m.roads);
+        self.overlays.append(m.overlays);
+        self.far.append(m.far);
+    }
 }
 
 pub use ocw_world::junction::MAX_MITRE;
@@ -316,29 +357,50 @@ fn outer_fan(
     };
     // Polar road coordinates: across grows with the radius (tyre tracks
     // and wear run round the bend), along with the arc (no rings of the
-    // surface's noise).
-    code(m, c, [0.0, v]);
+    // surface's noise). The centre has a vertex per piece, with the along
+    // coordinate of the piece's middle: with one for all, the far pieces
+    // of a wide fan were sheared over the whole arc's length.
+    let mut arc = 0.0;
+    let mut last = a.with_y(0.0);
     for k in 0..=pieces {
         let t = k as f32 / pieces as f32;
         let ang = aa + span * t;
         let r = ra + (rb - ra) * t;
         let y = a.y + (b.y - a.y) * t;
         let q = Vec3::new(c.x + r * ang.cos(), y, c.z + r * ang.sin());
-        code(m, q, [u_rim, v + (span * t).abs() * r]);
+        // The rim's own length: where the road's width changes at the
+        // corner it runs out as well as round.
+        arc += last.distance(q.with_y(0.0));
+        last = q.with_y(0.0);
+        code(m, q, [u_rim, v + arc]);
     }
+    let painted = {
+        let extra = decode_b(look.b[0]).2;
+        MarkCode::decode(look.b[1] as u32, extra).painted()
+    };
     for k in 0..pieces {
-        let (i, j) = (base + 1 + k, base + 2 + k);
+        let (i, j) = (base + k, base + k + 1);
+        let mid = 0.5 * (m.uvs[i as usize][1] + m.uvs[j as usize][1]);
+        let centre = m.positions.len() as u32;
+        code(m, c, [0.0, mid]);
         let (pc, pi, pj) = (
-            Vec3::from(m.positions[base as usize]),
+            Vec3::from(m.positions[centre as usize]),
             Vec3::from(m.positions[i as usize]),
             Vec3::from(m.positions[j as usize]),
         );
         // Up-facing: negative 2D cross product in (x, z).
         let d = (pi.xz() - pc.xz()).perp_dot(pj.xz() - pc.xz());
         if d < 0.0 {
-            m.indices.extend([base, i, j]);
+            m.indices.extend([centre, i, j]);
         } else {
-            m.indices.extend([base, j, i]);
+            m.indices.extend([centre, j, i]);
+        }
+        // The rim lies further out than the road is wide, or the ground is
+        // steep.
+        if !painted {
+            let rim = (pj - pi).with_y(0.0);
+            let from = m.indices.len() - 3;
+            lay_flat(m, from..from + 3, [f64::from(rim.x), f64::from(rim.z)]);
         }
     }
 }
@@ -481,6 +543,7 @@ pub(crate) fn open_joints(
     let mut of = |s: &RoadStrip| -> Vec<StripEnd> {
         strip_mesh(
             &mut scratch,
+            (&mut Vec::new(), &mut Vec::new()),
             s,
             ctx,
             &Default::default(),
@@ -577,143 +640,6 @@ pub(crate) fn vertex(
     m.colors.push([colour[0], colour[1], colour[2], half]);
     m.uvs.push(uv);
     m.uvs_b.push(b);
-}
-
-/// The far roads' simplification (spec 14I, the `headset` quality): a
-/// strip's points are kept where the road leaves a straight line between
-/// the kept ones by more than this (m, across or up).
-pub const FAR_ROAD_TOLERANCE_M: f32 = 2.0;
-/// … and at least every this many metres (the shading of long straights).
-pub const FAR_ROAD_MAX_STEP_M: f32 = 150.0;
-/// The far roads lie this far above the drawn surface's height: between
-/// the kept points the simplified line may dip under the terrain (it is
-/// settled only 5 cm below the road), at 1 km or more nobody sees the lift.
-pub const FAR_ROAD_LIFT_M: f32 = 0.3;
-
-/// The points of a line kept within `tol` (Douglas–Peucker in 3D) and at
-/// most `max_step` apart: indices, the first and the last always.
-pub fn simplified(p: &[Vec3], tol: f32, max_step: f32) -> Vec<usize> {
-    let n = p.len();
-    if n <= 2 {
-        return (0..n).collect();
-    }
-    let mut keep = vec![false; n];
-    keep[0] = true;
-    keep[n - 1] = true;
-    let mut stack = vec![(0usize, n - 1)];
-    while let Some((a, b)) = stack.pop() {
-        if b <= a + 1 {
-            continue;
-        }
-        let (pa, pb) = (p[a], p[b]);
-        let d = pb - pa;
-        let len2 = d.length_squared();
-        let mut worst = (0.0f32, a);
-        for (i, q) in p.iter().enumerate().take(b).skip(a + 1) {
-            let t = if len2 > 0.0 {
-                ((*q - pa).dot(d) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let e = (*q - (pa + d * t)).length();
-            if e > worst.0 {
-                worst = (e, i);
-            }
-        }
-        if worst.0 > tol || len2 > max_step * max_step {
-            let m = if worst.0 > 0.0 { worst.1 } else { (a + b) / 2 };
-            keep[m] = true;
-            stack.push((a, m));
-            stack.push((m, b));
-        }
-    }
-    (0..n).filter(|&i| keep[i]).collect()
-}
-
-/// The roads of a tile as drawn from afar (spec 14I, the `headset`
-/// quality's road level of detail, `quality::QualityPreset::road_near_m`):
-/// the carriageway alone – no shoulders, kerbs, walls, skirts or
-/// overlays – along the strips' points simplified within
-/// [`FAR_ROAD_TOLERANCE_M`], with the same vertex data as the near mesh
-/// (the road material draws both). A few per cent of the near mesh's
-/// triangles.
-///
-/// `narrowed`: per strip its points and edges where a wall stands beside it
-/// (spec 4.8.6; [`ocw_world::junction::JunctionSet::narrowed`]): the same
-/// edges as near, so the road does not change its width with the distance.
-pub fn far_road_mesh(
-    strips: &[RoadStrip],
-    narrowed: &[Option<ocw_world::junction::Shaped>],
-    ctx: &RoadContext<'_>,
-) -> MeshArrays {
-    far_road_mesh_owned(strips, narrowed, ctx).0
-}
-
-/// [`far_road_mesh`] and each triangle's strip.
-pub fn far_road_mesh_owned(
-    strips: &[RoadStrip],
-    narrowed: &[Option<ocw_world::junction::Shaped>],
-    ctx: &RoadContext<'_>,
-) -> (MeshArrays, Vec<u32>) {
-    let mut own: Vec<u32> = Vec::new();
-    let mut m = MeshArrays::default();
-    let lift = Vec3::Y * (crate::ROAD_SURFACE_LIFT_M + FAR_ROAD_LIFT_M);
-    for (si, s) in strips.iter().enumerate() {
-        if s.points.len() < 2 {
-            continue;
-        }
-        let shaped = narrowed.get(si).and_then(Option::as_ref);
-        let points = shaped.map_or(&s.points, |sh| &sh.points);
-        let up = |q: &[f32; 3]| Vec3::from(*q) + lift;
-        let all: Vec<Vec3> = points.iter().map(up).collect();
-        let mut kept = simplified(&all, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
-        if let Some(sh) = shaped {
-            for k in 0..2 {
-                let edge: Vec<Vec3> = sh.rows.iter().map(|r| up(&r[k])).collect();
-                kept.extend(simplified(&edge, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M));
-            }
-            kept.sort_unstable();
-            kept.dedup();
-        }
-        let p: Vec<Vec3> = kept.iter().map(|&i| all[i]).collect();
-        let half = s.width_m / 2.0;
-        let layer = s.surface.code();
-        let code = MarkCode::of(&s.dress, s.class, s.surface, &s.condition);
-        let b = [
-            code_b(layer, Kind::Surface, code.extra_code()),
-            code.lines_code() as f32,
-        ];
-        let far = ctx.colour(layer, {
-            let c = crate::package::road_colour(s.class, s.surface);
-            [c[0], c[1], c[2]]
-        });
-        let base = m.positions.len() as u32;
-        let mut along = s.dress.start_m;
-        for i in 0..p.len() {
-            if i > 0 {
-                along += (p[i] - p[i - 1]).length();
-            }
-            let (r, mitre) = mitred_right(&p, i);
-            for (k, side) in [-half, half].into_iter().enumerate() {
-                let at = match shaped {
-                    Some(sh) => up(&sh.rows[kept[i]][k]),
-                    None => p[i] + r * side * mitre,
-                };
-                vertex(&mut m, at, Vec3::Y, far, half, [side, along], b);
-            }
-        }
-        for i in 0..p.len() as u32 - 1 {
-            let (l0, r0, l1, r1) = (
-                base + 2 * i,
-                base + 2 * i + 1,
-                base + 2 * i + 2,
-                base + 2 * i + 3,
-            );
-            m.indices.extend([l0, r0, l1, r0, r1, l1]);
-            own.extend([si as u32; 2]);
-        }
-    }
-    (m, own)
 }
 
 /// Quads between two vertex rows of `n` vertices each, starting at `a` and
@@ -822,7 +748,7 @@ fn meshes_owned(
     let ways = match ctx.clip {
         Some(c) => c.ways,
         None => {
-            own_ways = strip_carriageways(strips, rows);
+            own_ways = strip_carriageways(strips, rows, 0);
             &own_ways
         }
     };
@@ -867,9 +793,18 @@ fn meshes_owned(
             ..*ctx
         };
         ends.extend(
-            strip_mesh(&mut out.roads, sm, ctx, trim, r, band, caps)
-                .into_iter()
-                .flatten(),
+            strip_mesh(
+                &mut out.roads,
+                (&mut out.rows, &mut out.passed),
+                sm,
+                ctx,
+                trim,
+                r,
+                band,
+                caps,
+            )
+            .into_iter()
+            .flatten(),
         );
         if fade {
             let points: Vec<[f32; 2]> = dead.iter().flatten().copied().collect();
@@ -913,13 +848,180 @@ pub(crate) fn strip_edges(s: &RoadStrip, rows: Option<&Rows>) -> Vec<[Vec3; 2]> 
     edges
 }
 
+/// Carriageway stretched more than this many times gets its texture laid
+/// anew (spec 4.6 step 6 *Texture in bends*).
+pub(crate) const STRETCH_MOST: f32 = 2.0;
+
+/// How far a triangle stretches its texture at worst: metres of road
+/// drawn with one metre of the texture (`None`: a sliver, less than 1 cm
+/// wide).
+pub(crate) fn stretched(p: [Vec3; 3], uv: [[f32; 2]; 3]) -> Option<f32> {
+    let q = uv.map(Vec2::from);
+    let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+    let nrm = e1.cross(e2);
+    let longest = e1.length().max(e2.length()).max(p[1].distance(p[2]));
+    if nrm.length() < 0.01 * longest || longest <= 0.0 {
+        return None;
+    }
+    // The texture coordinates' gradient in the triangle's plane, and
+    // its smaller singular value.
+    let x = e1.normalize();
+    let y = nrm.normalize().cross(x);
+    let gx = (q[1] - q[0]) / e1.length();
+    let gy = (q[2] - q[0] - gx * e2.dot(x)) / e2.dot(y);
+    let (tr, det) = (gx.length_squared() + gy.length_squared(), gx.perp_dot(gy));
+    let least = (tr / 2.0 - (tr * tr / 4.0 - det * det).max(0.0).sqrt()).max(0.0);
+    Some(1.0 / least.sqrt().max(1e-6))
+}
+
+/// The texture coordinates of the triangle `p` laid down in its own plane,
+/// a metre per metre: `mid` at its middle, the along coordinate growing
+/// along `dir` (x, z). For the triangles of junction surfaces and places
+/// that the frame of the road's line would stretch ([`STRETCH_MOST`]):
+/// outside a bend within the line, where many points have the same nearest
+/// point on it, and on the steep ground between two roads.
+pub(crate) fn laid_flat(p: [Vec3; 3], mid: [f64; 2], dir: [f64; 2]) -> [[f32; 2]; 3] {
+    let mut nrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+    if nrm.y < 0.0 {
+        nrm = -nrm;
+    }
+    let ahead = Vec3::new(dir[0] as f32, 0.0, dir[1] as f32).normalize_or(Vec3::X);
+    let v = (ahead - nrm * nrm.dot(ahead)).normalize_or(Vec3::Y);
+    let u = v.cross(nrm);
+    let c = (p[0] + p[1] + p[2]) / 3.0;
+    p.map(|q| {
+        [
+            (mid[0] + f64::from((q - c).dot(u))) as f32,
+            (mid[1] + f64::from((q - c).dot(v))) as f32,
+        ]
+    })
+}
+
+/// The corners and texture coordinates of the triangle at `m.indices[k..]`.
+fn triangle(m: &MeshArrays, k: usize) -> ([Vec3; 3], [[f32; 2]; 3]) {
+    let t: [usize; 3] = std::array::from_fn(|c| m.indices[k + c] as usize);
+    (t.map(|i| Vec3::from(m.positions[i])), t.map(|i| m.uvs[i]))
+}
+
+/// Whether that triangle stretches its texture ([`STRETCH_MOST`]).
+fn streaked(m: &MeshArrays, k: usize) -> bool {
+    let (p, uv) = triangle(m, k);
+    stretched(p, uv).is_some_and(|s| s > STRETCH_MOST)
+}
+
+/// Lays the stretched ones of the triangles `span` of `m` down in their own
+/// plane ([`laid_flat`]), along `dir` (x, z). Only where no lines are
+/// painted: the across coordinate changes.
+pub(crate) fn lay_flat(m: &mut MeshArrays, span: std::ops::Range<usize>, dir: [f64; 2]) {
+    for k in span.step_by(3) {
+        if !streaked(m, k) {
+            continue;
+        }
+        let (p, uv) = triangle(m, k);
+        let mid = [0, 1].map(|c| f64::from(uv[0][c] + uv[1][c] + uv[2][c]) / 3.0);
+        for (c, uv) in laid_flat(p, mid, dir).into_iter().enumerate() {
+            let i = m.indices[k + c];
+            let j = recoded(m, i, m.uvs_b[i as usize][0]);
+            m.uvs[j as usize] = uv;
+            m.indices[k + c] = j;
+        }
+    }
+}
+
+/// Lays the texture of the carriageway between two rows (the triangles
+/// `span` of `m`) square to the road where one of them stretches it
+/// ([`STRETCH_MOST`]): the along coordinate of every point is that of the
+/// centre line beside it – `at` with `along`, going on along `dir`. The
+/// rows of a sharp bend lie askew to the road, and with one along
+/// coordinate for a whole row the texture was sheared. The across
+/// coordinate stays: painted lines keep their place across the road. Along
+/// it the dashes of edge and lane lines may begin elsewhere there, by as far
+/// as the row lies askew (the centre line's only where a row's middle is not
+/// on it). What is
+/// stretched across as well – a path nearly as steep as a wall where it
+/// meets a higher road, a row far wider than its road – is laid down in its
+/// own plane ([`laid_flat`]), where the road has no painted lines.
+fn lay_square(
+    m: &mut MeshArrays,
+    span: std::ops::Range<usize>,
+    at: Vec3,
+    along: f32,
+    dir: Vec3,
+    painted: bool,
+) {
+    if dir == Vec3::ZERO || !span.clone().step_by(3).any(|k| streaked(m, k)) {
+        return;
+    }
+    let mut made: Vec<(u32, u32)> = Vec::new();
+    for k in span.clone() {
+        let i = m.indices[k];
+        let j = made.iter().find(|x| x.0 == i).map(|x| x.1);
+        m.indices[k] = j.unwrap_or_else(|| {
+            let j = recoded(m, i, m.uvs_b[i as usize][0]);
+            m.uvs[j as usize][1] = along + (Vec3::from(m.positions[i as usize]) - at).dot(dir);
+            made.push((i, j));
+            j
+        });
+    }
+    if !painted {
+        lay_flat(m, span, [f64::from(dir.x), f64::from(dir.z)]);
+    }
+}
+
+/// The least texture a metre of a road's edge gets (m) before it is laid
+/// anew ([`edge_along`]) …
+pub(crate) const EDGE_LEAST: f32 = 0.5;
+/// … and what it gets then where the strip has room for it.
+const EDGE_WANTED: f32 = 0.6;
+
+/// The along texture coordinate of one edge of a strip (spec 4.6 step 6
+/// *Texture in bends*): the centre line's length `along`, but where the
+/// edge runs much longer than the centre line – round the outside of a
+/// bend, most of all between two points a few centimetres apart whose rows
+/// point different ways – the stretch of rows round that place shares its
+/// length evenly. With the centre line's length alone, 1.4 cm of cobbles
+/// were drawn over 1 m of road there (Vaduz, 2026-12-25). The strip's ends
+/// keep theirs: the next strip or junction surface goes on from them.
+pub(crate) fn edge_along(edge: &[Vec3], along: &[f32]) -> Vec<f32> {
+    let n = edge.len();
+    let mut v = along.to_vec();
+    let mut cum = vec![0.0f32; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + edge[i].distance(edge[i - 1]);
+    }
+    let share = |v: &[f32], a: usize, b: usize| (v[b] - v[a]) / (cum[b] - cum[a]).max(1e-6);
+    for i in 1..n {
+        if cum[i] - cum[i - 1] < 1e-3 || share(&v, i - 1, i) >= EDGE_LEAST {
+            continue;
+        }
+        let (mut a, mut b) = (i - 1, i);
+        while share(&v, a, b) < EDGE_WANTED && (a > 0 || b + 1 < n) {
+            // The nearer row first.
+            let before = (a > 0).then(|| cum[a] - cum[a - 1]);
+            let after = (b + 1 < n).then(|| cum[b + 1] - cum[b]);
+            match (before, after) {
+                (Some(l), Some(r)) if l <= r => a -= 1,
+                (Some(_), None) => a -= 1,
+                _ => b += 1,
+            }
+        }
+        let (va, each) = (v[a], share(&v, a, b));
+        for k in a + 1..b {
+            v[k] = va + each * (cum[k] - cum[a]);
+        }
+    }
+    v
+}
+
 /// The carriageways of `strips` (owners: their indices), for cutting
-/// back the side dress ([`Clip`]).
+/// back the side dress ([`Clip`]); with room for `more` triangles.
 pub fn strip_carriageways(
     strips: &[RoadStrip],
     rows: &[Option<&Rows>],
+    more: usize,
 ) -> crate::carriageways::Carriageways {
     let mut c = crate::carriageways::Carriageways::default();
+    c.reserve(more + strips.iter().map(|s| 2 * s.points.len()).sum::<usize>());
     for (i, s) in strips.iter().enumerate() {
         if s.points.len() >= 2 {
             c.add_edges(&strip_edges(s, rows.get(i).copied().flatten()), i as u32);
@@ -958,8 +1060,10 @@ fn wedge(m: &mut MeshArrays, a: u32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn strip_mesh(
     m: &mut MeshArrays,
+    (laid, passed): (&mut Vec<StripRows>, &mut Passed),
     s: &RoadStrip,
     ctx: &RoadContext<'_>,
     trim: &[[Option<f32>; 2]; 2],
@@ -995,8 +1099,24 @@ fn strip_mesh(
         .iter()
         .map(|e| (e[1] - e[0]).with_y(0.0).normalize_or_zero())
         .collect();
+    let alongs = [0, 1].map(|k| {
+        let edge: Vec<Vec3> = edges.iter().map(|e| e[k]).collect();
+        edge_along(&edge, &along)
+    });
     // The carriageway.
     let base = m.positions.len() as u32;
+    let surface_from = m.indices.len();
+    let mut note = |m: &MeshArrays, from: usize, i: u32| {
+        let span = from..m.indices.len();
+        let by_texture = |k: usize| {
+            let (_, uv) = triangle(m, k);
+            uv[0][1].min(uv[1][1]).min(uv[2][1])
+        };
+        let at = along[i as usize];
+        if (span.clone().step_by(3)).any(|k| (by_texture(k) - at).abs() > 5e-4) {
+            passed.push((span, at));
+        }
+    };
     for i in 0..n {
         for (k, side) in [-half, half].into_iter().enumerate() {
             vertex(
@@ -1005,17 +1125,32 @@ fn strip_mesh(
                 Vec3::Y,
                 far,
                 half,
-                [side, along[i]],
+                [side, alongs[k][i]],
                 [code_b(layer, Kind::Surface, extra), lines],
             );
         }
     }
     for i in 0..n as u32 - 1 {
         let q = [edges[i as usize], edges[i as usize + 1]];
+        let from = m.indices.len();
+        let ahead = (p[i as usize + 1] - p[i as usize]).normalize_or_zero();
+        let square = |m: &mut MeshArrays| {
+            let span = from..m.indices.len();
+            lay_square(
+                m,
+                span,
+                p[i as usize],
+                along[i as usize],
+                ahead,
+                code.painted(),
+            );
+        };
         if rows.is_some()
             && ((q[1][1] - q[1][0]).length() - (q[0][1] - q[0][0]).length()).abs() > WEDGE_M
         {
             wedge(m, base + 2 * i);
+            square(m);
+            note(m, from, i);
             continue;
         }
         let (l0, r0, l1, r1) = (
@@ -1025,7 +1160,10 @@ fn strip_mesh(
             base + 2 * i + 3,
         );
         m.indices.extend([l0, r0, l1, r0, r1, l1]);
+        square(m);
+        note(m, from, i);
     }
+    let surface_span = surface_from..m.indices.len();
     let surface = SurfaceLook {
         far,
         half,
@@ -1064,6 +1202,7 @@ fn strip_mesh(
     // dead ends' caps go on from them).
     let mut end_kerbs = [[(0.0f32, 0.0f32); 2]; 2];
     let mut sidewalks = [false; 2];
+    let mut sides = Vec::with_capacity(2);
     for (si, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         // A path along the road (J7): its sidewalk reaches the path's far
         // edge there (not in a junction zone without a junction surface).
@@ -1142,7 +1281,8 @@ fn strip_mesh(
             .collect();
         end_kerbs[si] = [kerbs[0], kerbs[n - 1]];
         sidewalks[si] = sidewalk;
-        side_dress(
+        let from = m.indices.len();
+        let rows = side_dress(
             m,
             &SideDress {
                 side,
@@ -1150,7 +1290,7 @@ fn strip_mesh(
                 sidewalk,
                 edge: &edge,
                 out: &out,
-                along: &along,
+                along: &alongs[si],
                 kerbs: &kerbs,
                 decks: &decks,
                 narrow: &narrow,
@@ -1159,6 +1299,15 @@ fn strip_mesh(
             &look,
             ctx,
         );
+        sides.push((rows, from..m.indices.len()));
+    }
+    if let [(Some(l), ls), (Some(r), rs)] = &sides[..] {
+        laid.push(StripRows {
+            n: n as u32,
+            surface: base,
+            sides: [l.clone(), r.clone()],
+            spans: [surface_span, ls.clone(), rs.clone()],
+        });
     }
     // The round caps at dead ends: the carriageway without its lines,
     // the kerb, sidewalk and verge round it.
@@ -1256,25 +1405,27 @@ pub(crate) struct SideDress<'a> {
 
 /// The kerb, sidewalk, lip, shoulder and skirt (or retaining wall) beside a
 /// carriageway edge – over a way passing under it the deck's face instead
-/// ([`RoadContext::passages`]).
+/// ([`RoadContext::passages`]); where its rows lie in `m` (`None`: nothing
+/// drawn, or in stretches beside an opening – such a strip's far mesh is
+/// simplified as the surfaces between the strips are, `crate::road_far`).
 pub(crate) fn side_dress(
     m: &mut MeshArrays,
     d: &SideDress<'_>,
     look: &DressLook,
     ctx: &RoadContext<'_>,
-) {
+) -> Option<SideRows> {
     let runs = ctx.passages.and_then(|t| t.split(d, ctx.deck, ctx.ground));
     let Some(runs) = runs else {
-        side_dress_run(m, d, look, ctx, [false; 2]);
-        return;
+        return side_dress_run(m, d, look, ctx, [false; 2]).map(|(_, rows)| rows);
     };
     for r in &runs {
         if r.over {
             crate::passages::deck_face(m, d, r, look);
-        } else if let Some(ends) = side_dress_run(m, &r.dress(d), look, ctx, r.ends()) {
+        } else if let Some((ends, _)) = side_dress_run(m, &r.dress(d), look, ctx, r.ends()) {
             crate::passages::end_caps(m, d, r, &ends, look);
         }
     }
+    None
 }
 
 /// Beside an opening the bank of the road above comes down to the ground
@@ -1406,7 +1557,7 @@ fn ledge(sh: &mut Shoulder, top: f32, low: f32, verge: f32) -> bool {
 /// edge and the foot of the skirt or wall below it.
 pub(crate) type DressEnd = [Vec3; 3];
 
-/// [`side_dress`] of one stretch; its two ends.
+/// [`side_dress`] of one stretch; its two ends and where its rows lie.
 ///
 /// `banks`: whether an opening ends the stretch at its first / last point:
 /// its verge slopes down to the ground there, the opening's wall with it.
@@ -1416,7 +1567,7 @@ fn side_dress_run(
     look: &DressLook,
     ctx: &RoadContext<'_>,
     banks: [bool; 2],
-) -> Option<[DressEnd; 2]> {
+) -> Option<([DressEnd; 2], SideRows)> {
     let n = d.edge.len();
     if n < 2 {
         return None;
@@ -1430,6 +1581,7 @@ fn side_dress_run(
             d.edge[i] + d.out[i] * w + Vec3::Y * (k + w * SIDEWALK_FALL)
         })
         .collect();
+    let mut walk = None;
     if d.sidewalk {
         // Kerb face (towards the road), then the sidewalk surface; the
         // shader paints the kerb stones' top on its first centimetres.
@@ -1462,6 +1614,7 @@ fn side_dress_run(
             }
         }
         let sb = m.positions.len() as u32;
+        walk = Some(sb);
         for (i, top) in tops.iter().enumerate() {
             let (w, k) = d.kerbs[i];
             let edge = d.edge[i] + Vec3::Y * k;
@@ -1729,27 +1882,35 @@ fn side_dress_run(
             let lip = lip_of(i);
             let e = e0 + side * d.kerbs[i].0;
             let outer = top + out * sh.width;
+            let n = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
             let (q, u, kind, layer, colour, normal) = match row {
-                0 => (top, e, Kind::Wall, KERB_LAYER, look.wall_colour, out),
+                // The step down to the verge is a part of it: in the walls'
+                // brown it was a thin dark line along every road without
+                // kerbs. (Lit as the verge is, whichever way it faces.)
+                0 => (
+                    top,
+                    e,
+                    Kind::Wall,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
+                ),
                 1 => (
                     top.with_y(lip),
                     e + side * 0.03,
                     Kind::Wall,
-                    KERB_LAYER,
-                    look.wall_colour,
-                    out,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
                 ),
-                2 => {
-                    let n = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
-                    (
-                        outer.with_y(sh.outer_y),
-                        e + side * sh.width,
-                        Kind::Shoulder,
-                        look.shoulder_layer,
-                        look.shoulder_colour,
-                        n,
-                    )
-                }
+                2 => (
+                    outer.with_y(sh.outer_y),
+                    e + side * sh.width,
+                    Kind::Shoulder,
+                    look.shoulder_layer,
+                    look.shoulder_colour,
+                    n,
+                ),
                 _ => (
                     outer.with_y(sh.bottom_y),
                     e + side * (sh.width + sh.outer_y - sh.bottom_y),
@@ -1783,7 +1944,33 @@ fn side_dress_run(
             ribbon(m, b, a, nn, both);
         }
     };
-    face(m, r0, r1, false);
+    let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
+    if ledges.contains(&true) {
+        // Beside the top of a wall between two roads it is the wall's.
+        let first = m.positions.len() as u32;
+        for row in [r0, r1] {
+            for i in 0..nn {
+                let v = recoded(m, row + i, wall_code) as usize;
+                let c = look.wall_colour;
+                m.colors[v] = [c[0], c[1], c[2], m.colors[v][3]];
+                m.normals[v] = d.out[i as usize].to_array();
+            }
+        }
+        for i in 0..nn - 1 {
+            let (a, b) = if ledges[i as usize] || ledges[i as usize + 1] {
+                (first + i, first + nn + i)
+            } else {
+                (r0 + i, r1 + i)
+            };
+            if side > 0.0 {
+                ribbon(m, a, b, 2, false);
+            } else {
+                ribbon(m, b, a, 2, false);
+            }
+        }
+    } else {
+        face(m, r0, r1, false);
+    }
     // The shoulder's inner row in its own material.
     let si_row = m.positions.len() as u32;
     for i in 0..n {
@@ -1809,24 +1996,42 @@ fn side_dress_run(
     // the fade's noise, and its kind changed inside it). The verge is
     // shoulder-coded at every point (one profile, decision 2026-12-18);
     // the skirt or wall hangs from a wall-coded copy of its outer row.
-    let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
+    // Where a wall stands out of the ground it is one of stone or concrete
+    // (`road_walls`), with the points beside it, which end its quads.
+    let stands = |i: usize| !d.decks[i] && shoulders[i].wall_m() > crate::road_walls::STANDS_M;
+    let masonry: Vec<bool> = (0..n)
+        .map(|i| (i.saturating_sub(1)..(i + 2).min(n)).any(stands))
+        .collect();
+    let mark = |i: u32, below: f32| {
+        if masonry[i as usize] {
+            crate::road_walls::wall(below)
+        } else {
+            0.0
+        }
+    };
     let r2w = m.positions.len() as u32;
     for i in 0..nn {
-        recoded(m, r2 + i, wall_code);
+        let sh = shoulders[i as usize];
+        let v = recoded(m, r2 + i, wall_code) as usize;
+        m.uvs_b[v][1] = mark(i, 0.0);
+        m.uvs_b[(r3 + i) as usize][1] = mark(i, sh.outer_y - sh.bottom_y);
     }
+    let mut coping = None;
+    let verge_from = m.indices.len();
     if ledges.contains(&true) {
         // The top of a wall between two roads is the wall's own.
-        let coping = m.positions.len() as u32;
+        let top = m.positions.len() as u32;
         for row in [si_row, r2] {
             for i in 0..nn {
                 let v = recoded(m, row + i, wall_code) as usize;
                 let c = look.wall_colour;
                 m.colors[v] = [c[0], c[1], c[2], m.colors[v][3]];
+                m.uvs_b[v][1] = mark(i, 0.0);
             }
         }
         for i in 0..nn - 1 {
             let (a, b) = if ledges[i as usize] && ledges[i as usize + 1] {
-                (coping + i, coping + nn + i)
+                (top + i, top + nn + i)
             } else {
                 (si_row + i, r2 + i)
             };
@@ -1836,18 +2041,98 @@ fn side_dress_run(
                 ribbon(m, b, a, 2, false);
             }
         }
+        coping = Some((top, ledges));
     } else {
         face(m, si_row, r2, false);
     }
+    let verge_to = m.indices.len();
     face(m, r2w, r3, true);
-    Some([0, n - 1].map(|i| {
+    // The verge's texture lies on the ground, not along the edge. (Last:
+    // the walls' copies of its rows keep the edge's coordinates.)
+    let origin = ground_origin(tops[0]);
+    for v in (si_row..si_row + nn).chain(r2..r2 + nn) {
+        let v = v as usize;
+        m.uvs[v] = ground_uv(m.positions[v], origin);
+    }
+    lay_steep(m, verge_from..verge_to);
+    let ends = [0, n - 1].map(|i| {
         let outer = tops[i] + outs[i] * shoulders[i].width;
         [
             tops[i],
             outer.with_y(shoulders[i].outer_y),
             outer.with_y(shoulders[i].bottom_y),
         ]
-    }))
+    });
+    let rows = SideRows {
+        top: r0,
+        verge: [si_row, r2],
+        coping,
+        wall: [r2w, r3],
+        walk,
+    };
+    Some((ends, rows))
+}
+
+/// The pictures of the verges' layers (gravel, earth; `shoulder_layer`)
+/// repeat a whole number of times over this length (m; `materials.toml`):
+/// moved by it, they lie as before.
+const TEXTURE_REPEAT_M: f32 = 6.0;
+
+/// The verge's texture coordinates (spec 4.6 step 6 *Texture in bends*):
+/// its place on the ground, a metre per metre, from `origin`
+/// ([`ground_origin`]). In the road's own coordinates – across, and along
+/// the carriageway's edge – the outer edge got the inner edge's length:
+/// where it runs longer (a verge round a notch or a sharp corner, a
+/// junction's island) the gravel was one long streak (2026-12-25). Gravel
+/// and earth have no direction, and so every verge runs on into the next
+/// one, at junctions, places, dead ends and tiles alike.
+fn ground_uv(p: [f32; 3], origin: Vec2) -> [f32; 2] {
+    [p[0] - origin.x, p[2] - origin.y]
+}
+
+/// Verge triangles steeper than this (the normal's height; 53°) are nearly
+/// walls – a verge cut short at another road or an opening, or falling away
+/// along the road ([`lay_steep`]).
+const STEEP: f32 = 0.6;
+
+/// Lays the texture of the steep ones among the verge triangles `span`
+/// (indices of `m`) down their own slope: from above it would be stretched
+/// down it ([`ground_uv`]). Each is turned flat round the level line through
+/// its highest corner, so it goes on there from the ground above it.
+/// (Triangles of a wall's top between two roads are left alone.)
+fn lay_steep(m: &mut MeshArrays, span: std::ops::Range<usize>) {
+    for at in span.step_by(3) {
+        let t: [u32; 3] = std::array::from_fn(|k| m.indices[at + k]);
+        let code = m.uvs_b[t[0] as usize][0];
+        if decode_b(code).1 != Kind::Shoulder as u8 {
+            continue;
+        }
+        let p = t.map(|i| Vec3::from(m.positions[i as usize]));
+        let mut nrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if nrm.y < 0.0 {
+            nrm = -nrm;
+        }
+        if nrm == Vec3::ZERO || nrm.y >= STEEP {
+            continue;
+        }
+        // The way down, level; a metre of drop needs this much more texture.
+        let down = Vec2::new(nrm.x, nrm.z).normalize_or_zero();
+        let more = (1.0 - nrm.y) / (1.0 - nrm.y * nrm.y).sqrt();
+        let top = p[0].y.max(p[1].y).max(p[2].y);
+        for (k, q) in p.iter().enumerate() {
+            let v = recoded(m, t[k], code);
+            let uv = Vec2::from(m.uvs[v as usize]) + down * (top - q.y) * more;
+            m.uvs[v as usize] = uv.to_array();
+            m.indices[at + k] = v;
+        }
+    }
+}
+
+/// Where the ground coordinates of a verge at `p` count from: near it (far
+/// out in a world the coordinates would be too coarse for the fine stones),
+/// a whole number of repeats away from every other verge's origin.
+fn ground_origin(p: Vec3) -> Vec2 {
+    (Vec2::new(p.x, p.z) / TEXTURE_REPEAT_M).round() * TEXTURE_REPEAT_M
 }
 
 /// A copy of vertex `v` of `m` with the code `code` (its index).
@@ -2193,12 +2478,55 @@ fn crossing_overlays(
     }
 }
 
+/// [`stretched`] of a triangle of `m`.
+#[cfg(test)]
+pub(crate) fn stretch(m: &MeshArrays, t: &[u32; 3]) -> Option<f32> {
+    stretched(
+        t.map(|i| Vec3::from(m.positions[i as usize])),
+        t.map(|i| m.uvs[i as usize]),
+    )
+}
+
+/// The worst [`stretch`] of `m`'s verges, and their area (m²).
+#[cfg(test)]
+pub(crate) fn verge_stretch(m: &MeshArrays) -> (f32, f32) {
+    let (mut worst, mut area) = (0.0f32, 0.0);
+    for t in m.indices.as_chunks::<3>().0 {
+        if decode_b(m.uvs_b[t[0] as usize][0]).1 != Kind::Shoulder as u8 {
+            continue;
+        }
+        if let Some(s) = stretch(m, t) {
+            let q = t.map(|i| Vec3::from(m.positions[i as usize]));
+            worst = worst.max(s);
+            area += (q[1] - q[0]).cross(q[2] - q[0]).length() / 2.0;
+        }
+    }
+    (worst, area)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ocw_world::RoadDress;
     use ocw_world::graph::RoadClass;
     use ocw_world::road_dress::{CentreLine, Crossing, Half};
+
+    /// A bend below Vaduz, two of its points 1.5 cm apart.
+    const VADUZ: [[f32; 3]; 13] = [
+        [-5.164, 559.751, 12.510],
+        [-4.808, 560.008, 9.282],
+        [-4.665, 560.113, 7.984],
+        [-3.498, 560.408, 4.479],
+        [-3.213, 560.481, 3.625],
+        [-0.894, 560.812, 0.244],
+        [-0.673, 560.845, -0.078],
+        [2.508, 561.227, -3.414],
+        [2.518, 561.228, -3.425],
+        [6.714, 561.594, -4.414],
+        [7.382, 561.651, -4.327],
+        [11.205, 561.983, -3.825],
+        [12.163, 562.082, -3.198],
+    ];
 
     fn strip(class: RoadClass, width: f32, y: f32, dress: RoadDress) -> RoadStrip {
         RoadStrip {
@@ -2310,6 +2638,262 @@ mod tests {
         assert_eq!(seen, 2 * WEDGE_COLUMNS);
     }
 
+    /// The cobbled street below Vaduz castle (2026-12-25): two points of
+    /// its centre line lie 1.4 cm apart in a bend, their rows 10° and more
+    /// apart, so that the road's outer edge ran on by 1 m between them with
+    /// 1.4 cm of the texture – a streak of smeared cobbles across the road.
+    /// And a hairpin tighter than its road is wide.
+    #[test]
+    fn no_carriageway_triangle_stretches_its_texture() {
+        let hairpin: Vec<[f32; 3]> = std::iter::once([-12.0, 0.0, -3.0])
+            .chain((0..=8).map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 8.0;
+                [3.0 * a.sin(), 0.0, -3.0 * a.cos()]
+            }))
+            .chain([[-12.0, 0.0, 3.0]])
+            .collect();
+        for (name, points) in [("vaduz", VADUZ.to_vec()), ("hairpin", hairpin)] {
+            let mut s = strip(RoadClass::Secondary, 6.5, 0.0, RoadDress::default());
+            s.points = points;
+            let m = meshes(&[s.clone()], &|_, _| None).roads;
+            let worst = m
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Surface as u8)
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            println!("{name}: stretched {worst:.2} times at worst");
+            assert!(
+                worst < 2.5,
+                "{name}: the texture is stretched {worst} times"
+            );
+            // The strip's ends keep the centre line's length: the next
+            // strip goes on from them.
+            let n = s.points.len();
+            let len: f32 = s
+                .points
+                .windows(2)
+                .map(|w| Vec3::from(w[0]).distance(w[1].into()))
+                .sum();
+            for (v, want) in [(0, 0.0), (1, 0.0), (2 * n - 2, len), (2 * n - 1, len)] {
+                let got = m.uvs[v][1] - s.dress.start_m;
+                assert!((got - want).abs() < 1e-3, "{name} {v}: {got} vs {want}");
+            }
+        }
+    }
+
+    /// The round corner between two strips: also where the road gets wider
+    /// at the corner (a trunk road in Andorra), where its rim lies further
+    /// out than the narrower road reaches, and right round a turn back. With
+    /// painted lines nothing is laid flat afterwards: there the centre
+    /// vertex of each piece alone keeps the far pieces from being sheared,
+    /// and every corner keeps its place across the road.
+    #[test]
+    fn no_round_corner_stretches_its_texture() {
+        let lines = MarkCode {
+            lanes: [1, 1],
+            centre: CentreLine::Dashed,
+            edge_lines: true,
+            ..Default::default()
+        };
+        assert!(lines.painted() && !MarkCode::default().painted());
+        for (ra, rb, half, turn, code) in [
+            (3.75, 3.75, 3.75, 0.8f32, MarkCode::default()),
+            (3.75, 3.75, 3.75, 3.1, MarkCode::default()),
+            (1.75, 3.75, 3.75, 0.05, MarkCode::default()),
+            (2.5, 2.5, 0.9, 0.7, MarkCode::default()),
+            (3.75, 3.75, 3.75, 0.8, lines),
+            (3.75, 3.75, 3.75, 2.0, lines),
+            (3.75, 3.75, 3.75, 3.1, lines),
+            // The rim further out than the lines' road is wide: left
+            // stretched rather than moving a line.
+            (2.5, 2.5, 0.9, 0.7, lines),
+        ] {
+            let mut m = MeshArrays::default();
+            let at = |r: f32, a: f32| Vec3::new(r * a.cos(), 0.0, r * a.sin());
+            let look = SurfaceLook {
+                far: [1.0; 3],
+                half,
+                b: [
+                    code_b(0, Kind::Surface, code.extra_code()),
+                    code.lines_code() as f32,
+                ],
+            };
+            let via = at(1.0, turn / 2.0);
+            let rim = [at(ra, 0.0), at(rb, turn)];
+            outer_fan(&mut m, Vec3::ZERO, rim, via, look, half, 100.0);
+            let worst = (m.indices.as_chunks::<3>().0.iter())
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            let painted = code.painted();
+            println!("{ra} to {rb} m, {turn}, painted {painted}: stretched {worst:.2} times");
+            let kept = painted && ra > half;
+            assert!(
+                kept || (0.9..2.01).contains(&worst),
+                "{ra} {rb} {turn} {painted} {worst}"
+            );
+            if painted {
+                assert!(m.uvs.iter().all(|uv| uv[0] == 0.0 || uv[0] == half));
+            }
+        }
+    }
+
+    /// The round end of a path in a steep slope lies on the ground there:
+    /// its texture goes up the slope.
+    #[test]
+    fn a_dead_end_on_a_slope_does_not_stretch_its_texture() {
+        let mut s = strip(RoadClass::Path, 1.8, 0.0, RoadDress::default());
+        s.surface = RoadSurface::Gravel;
+        let st = style();
+        for rise in [0.0, 1.0, 4.0f32] {
+            let ground = |_: f32, z: f32| Some(rise * (z - 50.0) - 0.1);
+            let ctx = RoadContext {
+                colours: None,
+                ground: &ground,
+                deck: &|_| false,
+                style: &st,
+                dead_ends: &[[100.0, 50.0]],
+                clip: None,
+                passages: None,
+            };
+            let m = road_meshes(std::slice::from_ref(&s), &ctx).roads;
+            let worst = (m.indices.as_chunks::<3>().0.iter())
+                .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Surface as u8)
+                .filter_map(|t| stretch(&m, t))
+                .fold(0.0, f32::max);
+            println!("rising {rise}: stretched {worst:.2} times");
+            assert!(worst < 2.01, "{rise}: {worst}");
+        }
+    }
+
+    /// Where no edge is stretched the texture stays as it was: the centre
+    /// line's length at both edges of every row.
+    #[test]
+    fn a_gentle_bend_keeps_the_centre_lines_length_at_both_edges() {
+        let p: Vec<Vec3> = (0..20)
+            .map(|k| {
+                let a = k as f32 * 0.1;
+                Vec3::new(20.0 * a.sin(), 0.0, 20.0 * a.cos())
+            })
+            .collect();
+        let along: Vec<f32> = (0..20).map(|k| 7.0 + 2.0 * k as f32).collect();
+        for r in [16.0, 24.0] {
+            let edge: Vec<Vec3> = p.iter().map(|q| *q * (r / 20.0)).collect();
+            assert_eq!(edge_along(&edge, &along), along);
+        }
+    }
+
+    /// A verge's texture is stretched nowhere (2026-12-25): outside a
+    /// hairpin and a kink its outer edge runs much longer than the
+    /// carriageway's; and it runs on without a step into the next strip's
+    /// and round a dead end.
+    #[test]
+    fn no_verge_triangle_stretches_its_texture() {
+        let hairpin: Vec<[f32; 3]> = std::iter::once([988.0, 0.0, -3.0])
+            .chain((0..=8).map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 8.0;
+                [1000.0 + 3.0 * a.sin(), 0.0, -3.0 * a.cos()]
+            }))
+            .chain([[988.0, 0.0, 3.0]])
+            .collect();
+        let kink = vec![[988.0, 0.0, 3.0], [980.0, 0.0, 3.0], [975.0, 0.0, 12.0]];
+        let strips = [hairpin, kink].map(|points| RoadStrip {
+            points,
+            ..strip(RoadClass::Residential, 5.0, 0.0, RoadDress::default())
+        });
+        // The ground 1 m below: the verge 1.9 m wide.
+        let ground = |_: f32, _: f32| Some(-1.0f32);
+        let st = style();
+        let m = road_meshes(
+            &strips,
+            &RoadContext {
+                colours: None,
+                ground: &ground,
+                deck: &|_| false,
+                style: &st,
+                dead_ends: &[[975.0, 12.0]],
+                clip: None,
+                passages: None,
+            },
+        )
+        .roads;
+        let (worst, area) = verge_stretch(&m);
+        println!("stretched {worst:.2} times at worst on {area:.0} m²");
+        assert!(area > 50.0, "{area} m² of verge");
+        assert!(worst < 2.0, "the texture is stretched {worst} times");
+        // Where the strips meet, and at the dead end's row, the verges on
+        // both sides show the same spot of the picture.
+        let along = Vec2::new(-5.0, 9.0).normalize();
+        let at_joint = |p: [f32; 3]| {
+            (p[0] - 988.0).abs() < 1e-2 && p[2] > 0.0
+                || (Vec2::new(p[0], p[2]) - Vec2::new(975.0, 12.0))
+                    .dot(along)
+                    .abs()
+                    < 1e-2
+        };
+        let joint: Vec<usize> = (0..m.positions.len())
+            .filter(|&i| decode_b(m.uvs_b[i][0]).1 == Kind::Shoulder as u8)
+            .filter(|&i| at_joint(m.positions[i]))
+            .collect();
+        let mut met = 0;
+        for (k, &i) in joint.iter().enumerate() {
+            assert!(Vec2::from(m.uvs[i]).length() < 60.0, "near its origin");
+            for &j in &joint[..k] {
+                let (p, q) = (m.positions[i], m.positions[j]);
+                if Vec3::from(p).distance(q.into()) < 1e-2 {
+                    let d = (Vec2::from(m.uvs[i]) - Vec2::from(m.uvs[j])) / TEXTURE_REPEAT_M;
+                    assert!((d - d.round()).length() < 5e-3, "{p:?}: a step of {d}");
+                    met += 1;
+                }
+            }
+        }
+        // Two edges each side of two rows.
+        assert!(met >= 8, "{met} points where two verges meet");
+    }
+
+    /// A verge cut short beside a lower road is nearly a wall, and where the
+    /// ground falls away along the road it is steep that way: its texture
+    /// goes down it a metre per metre.
+    #[test]
+    fn a_steep_verge_does_not_stretch_its_texture() {
+        for (w, y) in [(0.2, -1.5), (0.02, -1.2), (0.6, -0.9), (1.9, -1.0f32)] {
+            let mut m = MeshArrays::default();
+            // The lip, then the outer edge; at the far end 1 m lower.
+            for (x, z, y) in [
+                (0.0, 0.0, 0.0),
+                (4.0, 0.0, 0.0),
+                (4.5, 0.0, -1.0),
+                (0.0, w, y),
+                (4.0, w, y),
+                (4.5, w, y - 1.0),
+            ] {
+                let p = Vec3::new(x, y, z);
+                let uv = ground_uv(p.to_array(), Vec2::ZERO);
+                let b = [code_b(2, Kind::Shoulder, 0), 0.0];
+                vertex(&mut m, p, Vec3::Y, [1.0; 3], 2.5, uv, b);
+            }
+            ribbon(&mut m, 0, 3, 3, false);
+            let end = m.indices.len();
+            lay_steep(&mut m, 0..end);
+            let worst = verge_stretch(&m).0;
+            assert!((0.99..1.7).contains(&worst), "{w} m wide: {worst}");
+        }
+    }
+
+    /// Moving a verge's texture by [`TEXTURE_REPEAT_M`] changes nothing.
+    #[test]
+    fn the_verges_layers_repeat_evenly() {
+        let all = ocw_assets::materials::MaterialManifest::shipped().unwrap();
+        for s in RoadSurface::ALL {
+            let id = ocw_assets::materials::ROAD_IDS[shoulder_layer(s) as usize];
+            let size = all.get(id).unwrap().size_m;
+            let n = TEXTURE_REPEAT_M / size;
+            assert!((n - n.round()).abs() < 1e-4, "{id}: {size} m");
+        }
+    }
+
     /// The defect "road above the ground" (Las Cañadas): on a flat plain
     /// with the terrain settled 8 cm below the drawn surface, nothing of
     /// the road edge stands above the terrain beyond the lip: the shoulder
@@ -2365,6 +2949,38 @@ mod tests {
             .count();
         // Only the lip's top row (11 points × 2 sides) is above the lip.
         assert_eq!(walls_above, 22);
+    }
+
+    /// The step from the carriageway down to its verge has the verge's
+    /// colour, layer and light: it was a thin dark brown line along every
+    /// gravel road (2026-12-28).
+    #[test]
+    fn the_step_down_to_the_verge_is_no_dark_line() {
+        let g = |_: f32, _: f32| Some(99.9);
+        let dress = RoadDress::of_class(RoadClass::Track, 4.0);
+        let mut s = strip(RoadClass::Track, 4.0, 100.0, dress);
+        s.surface = RoadSurface::Gravel;
+        let m = meshes(&[s], &g).roads;
+        let look = |v: usize| {
+            let n = m.normals[v].map(|c| (c * 1e4).round());
+            (decode_b(m.uvs_b[v][0]).0, m.colors[v], n)
+        };
+        let top = 100.0 + crate::ROAD_SURFACE_LIFT_M;
+        let kind = |v: usize| decode_b(m.uvs_b[v][0]).1;
+        let verge = (0..m.positions.len())
+            .find(|&v| kind(v) == Kind::Shoulder as u8 && m.positions[v][2] > 50.0)
+            .map(look)
+            .unwrap();
+        let mut steps = 0;
+        for t in m.indices.as_chunks::<3>().0 {
+            let v = t.map(|i| i as usize);
+            let high = v.iter().all(|&v| m.positions[v][1] > top - 0.035);
+            if kind(v[0]) == Kind::Wall as u8 && high && m.positions[v[0]][2] > 50.0 {
+                assert_eq!(v.map(look), [verge; 3]);
+                steps += 1;
+            }
+        }
+        assert_eq!(steps, 20);
     }
 
     /// Ground that drops 3 m (a wall) and 0.5 m (a verge) by turns along
@@ -2751,83 +3367,43 @@ mod tests {
         assert!(meshes(&[cobbles], &flat(-1.0)).overlays.indices.is_empty());
     }
 
-    /// The headset quality's far roads (spec 14I): a winding road on a
-    /// slope keeps within the tolerance of its points, the straight ends
-    /// at most a step apart, and the far mesh is the carriageway alone –
-    /// a small share of the near mesh's triangles, its vertices coded as
-    /// road surface.
+    /// Where a bend lays the texture anew the mesh still says how far along
+    /// the road each triangle lies (`one_surface::settle` and the next tile
+    /// count by it); a straight road needs no word.
     #[test]
-    fn far_roads_are_the_simplified_carriageway() {
-        // A straight line: the ends and a point every step.
-        let line: Vec<Vec3> = (0..=100)
-            .map(|i| Vec3::new(i as f32 * 5.0, 0.0, 0.0))
-            .collect();
-        let kept = simplified(&line, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
-        assert_eq!(kept.first(), Some(&0));
-        assert_eq!(kept.last(), Some(&100));
+    fn a_bend_with_its_own_texture_keeps_its_distance_along_the_road() {
+        let straight = strip(RoadClass::Service, 3.5, 5.0, RoadDress::default());
         assert!(
-            kept.windows(2)
-                .all(|w| line[w[1]].distance(line[w[0]]) <= FAR_ROAD_MAX_STEP_M)
+            meshes(std::slice::from_ref(&straight), &flat(4.0))
+                .passed
+                .is_empty()
         );
-        assert!(kept.len() <= 6, "{kept:?}");
-        // A hairpin road climbing a slope: every dropped point lies within
-        // the tolerance of the kept line.
-        let pts: Vec<[f32; 3]> = (0..400)
-            .map(|i| {
-                let a = i as f32 * 0.05;
-                [a.cos() * 60.0 + i as f32, i as f32 * 0.1, a.sin() * 60.0]
+        let bend = RoadStrip {
+            width_m: 6.5,
+            points: VADUZ.to_vec(),
+            ..straight.clone()
+        };
+        let along: Vec<f32> = (bend.points.windows(2))
+            .scan(bend.dress.start_m, |s, w| {
+                let at = *s;
+                *s += Vec3::from(w[0]).distance(Vec3::from(w[1]));
+                Some(at)
             })
             .collect();
-        let v: Vec<Vec3> = pts.iter().map(|q| Vec3::from(*q)).collect();
-        let kept = simplified(&v, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
-        assert!(kept.len() < v.len() / 3, "{} of {}", kept.len(), v.len());
-        for w in kept.windows(2) {
-            let (a, b) = (v[w[0]], v[w[1]]);
-            for q in &v[w[0]..=w[1]] {
-                let d = b - a;
-                let t = ((*q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-                assert!((*q - (a + d * t)).length() <= FAR_ROAD_TOLERANCE_M + 1e-3);
+        // Behind another strip's mesh the ranges move with it.
+        let mut m = meshes(&[straight], &flat(4.0));
+        let before = m.roads.indices.len();
+        m.append(meshes(&[bend], &flat(4.0)));
+        assert!(!m.passed.is_empty());
+        for (span, at) in &m.passed {
+            assert!(span.start >= before && span.len() % 3 == 0);
+            assert!(along.iter().any(|a| (a - at).abs() < 1e-3), "{at}");
+            for &i in &m.roads.indices[span.clone()] {
+                assert_eq!(
+                    decode_b(m.roads.uvs_b[i as usize][0]).1,
+                    Kind::Surface as u8
+                );
             }
         }
-        let mut s = strip(RoadClass::Secondary, 6.0, 100.0, RoadDress::default());
-        s.points = pts;
-        let st = style();
-        let ground = flat(90.0);
-        let ctx = RoadContext {
-            colours: None,
-            ground: &ground,
-            deck: &|_| false,
-            style: &st,
-            dead_ends: &[],
-            clip: None,
-            passages: None,
-        };
-        let near = road_meshes(std::slice::from_ref(&s), &ctx).roads;
-        let far = far_road_mesh(std::slice::from_ref(&s), &[], &ctx);
-        assert_eq!(
-            far.indices.len() / 6,
-            kept.len() - 1,
-            "two triangles a segment"
-        );
-        assert!(
-            far.indices.len() * 20 < near.indices.len(),
-            "far {} near {}",
-            far.indices.len() / 3,
-            near.indices.len() / 3
-        );
-        assert!(
-            far.uvs_b
-                .iter()
-                .all(|b| decode_b(b[0]).1 == Kind::Surface as u8)
-        );
-        assert_eq!(far.positions.len(), far.colors.len());
-        assert_eq!(far.positions.len(), far.uvs.len());
-        // Lifted above the strip's points.
-        let lowest = far
-            .positions
-            .iter()
-            .map(|p| p[1])
-            .fold(f32::INFINITY, f32::min);
-        assert!(lowest >= FAR_ROAD_LIFT_M - 1e-3, "{lowest}");
     }
 }

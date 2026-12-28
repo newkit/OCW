@@ -107,7 +107,7 @@ fn a_generated_tree_on_a_road_still_fails() {
 fn wide_junction(pkg: &WorldPackage) -> Option<Arc<JunctionData>> {
     let j = pkg.junctions.as_ref()?;
     let mut index = (**j.index.as_ref()?).clone();
-    for (_, r) in &mut index.rules {
+    for (_, r) in index.rules.make_mut() {
         if let StoredRule::Patch(p) = r {
             for pt in &mut p.outline {
                 pt.d = [pt.d[0] * 2.5, pt.d[1] * 2.5];

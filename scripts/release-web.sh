@@ -28,7 +28,11 @@ out=$(cd "$out" && pwd)
 base=OpenCyclingWorld-$version-$sha-web
 
 rm -rf target/web/worlds
+# The browser's texture set (spec 4.6): `make web` puts it into the page only
+# when it is there, and a release's page must have it.
+make materials-web
 make web
+[ -f target/web/materials/index.json ] || { echo "the page has no texture set (target/web/materials/)" >&2; exit 1; }
 root=
 if [ "$with_worlds" = 1 ]; then
   make web-worlds

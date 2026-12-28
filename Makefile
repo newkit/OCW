@@ -92,14 +92,15 @@ APPIMAGETOOL_URL ?= https://github.com/AppImage/appimagetool/releases/download/c
 SCREENSHOT ?= /tmp/ocw.jpg
 SCREENSHOT_WAYLAND ?= /tmp/ocw-wayland.jpg
 VIDEO ?= /tmp/ocw.mp4
+HDR_SHOT_OUT ?= target/hdr-shot
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-latest release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-web-riders-memory test-web-workshop-forward
-	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-light test-web-touch test-web-junction test-web-text-entry test-web-pointer test-web-first-screen test-web-log test-web-console test-web-vr-box test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+.PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-latest release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-ride-phone-regions test-ride-phone-regions-long test-web-riders-memory test-web-workshop-forward
+	clippy check run server materials materials-web deploy-test clean clean-test-output macos-app \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-light test-web-touch test-web-junction test-web-text-entry test-web-pointer test-web-first-screen test-web-log test-web-console test-web-vr-box test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
-	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
+	test-hdr-shot fit-colour compare-looks test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -319,12 +320,20 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_two_pass.py
 	python3 scripts/test_ocw_kiosk_macos.py
 	python3 scripts/test_flash_detect.py
+	python3 scripts/test_hdr_shot.py
+	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
+	python3 scripts/test_compare_looks.py
+	python3 scripts/test_look_diff.py
+	python3 scripts/test_earth_place.py
 	python3 scripts/test_web_xr_start.py
 	python3 scripts/test_web_junction.py
 	python3 scripts/test_web_old_maps.py
 	python3 scripts/test_web_light_rules.py
 	python3 scripts/test_web_log_store.py
 	python3 scripts/test_web_first_vertex.py
+	python3 scripts/test_ocw_profile.py
+	python3 scripts/test_ocw_monitor.py
 
 fmt: ## Format all code
 	$(CARGO) fmt --all
@@ -378,6 +387,15 @@ workshop-web-preview: ## The workshop app's public build into target/web-preview
 test-ride-phone-memory: web ## The full ride app's phone memory (spec 14 Phase 10, 10G *Phone memory budget*): headless WebKit as an iPhone (430 x 932 at 3, WebGL 2) on a short Hills ride - fails above 80 MB of GPU memory (the peak included) or 240 MB of wasm memory; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-ride-phone-memory.py --out test-output/ride-memory --check
 
+test-ride-phone-regions: web ## The streamed worlds' memory on a phone (spec 14 Phase 10, 10G *Where a phone's memory goes*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, and a start in a dense village, a minute each - fails above 240 MB of wasm memory or 80 MB of graphics memory (the peak included) in one of them; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 60 --region liechtenstein --region blackforest --region blackforest-village --region tenerife --materials off --check
+
+test-ride-phone-regions-long: web ## test-ride-phone-regions for 10 minutes in each region, a sample every 10 s (by hand: over half an hour)
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 600 --every 10 --region liechtenstein --region blackforest --region blackforest-village --region tenerife --materials off --check
+
+test-ride-phone-textures: ## The material library's memory on a phone (spec 4.6 *The browser's texture set*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, 3 minutes each - fails when the textures are not drawn, take more than 6 MB, or the ride passes the budget of test-ride-phone-regions with them (make materials-web web first)
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 180 --region liechtenstein --region blackforest --region tenerife --check
+
 test-web-riders-memory: web ## The browser ride's memory per other rider on a phone (spec 14 Phase 10, 10G *Other riders' memory*): headless WebKit as an iPhone 15 (390 x 844 at 3, WebGL 2, Low) with 0, 10, 20, 40 and again 0 in-page bots - fails above 0.6 MB of heap or 0.5 MB of GPU memory per rider at 40, more than 9 full avatars, or memory not given back when they left; samples into test-output/riders-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-web-riders-memory.py --out test-output/riders-memory --check
 
@@ -421,7 +439,7 @@ web-preview-xr: ## The WebXR preview build into target/web-preview-xr/ (spec §1
 	WEB_GPU=webxr WEB_OUT=target/web-preview-xr scripts/build-web.sh --preview
 
 web-preview-site: ## Assemble the preview's site into target/web-preview-site/ (config.json, credits.html, the signed worlds of target/web-preview-worlds/release/ or a downloaded web-preview-worlds release; PREVIEW_WORLDS); with target/web-preview-xr/ (make web-preview-xr) the WebXR build under xr/; with target/web-preview-workshop/ (make workshop-web-preview) the workshop app under workshop/
-	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) --build-id "$(PREVIEW_BUILD_ID)" $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
+	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) --max-mb $(PREVIEW_MAX_MB) --build-id "$(PREVIEW_BUILD_ID)" $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
 
 web-preview-worlds: ## On marge only (the preview's keys): sign the preview's worlds, publish them and upload them to the pre-release web-preview-worlds
 	scripts/publish-preview-worlds.sh --upload
@@ -504,6 +522,9 @@ PREVIEW_WORLDS ?= target/web-preview-worlds/release
 # The build id the page log shows ("page build:", config.json "build"): the commit (OCW_BUILD_ID, which remote.sh and the deploy kit set where there is no .git; else scripts/build-id.sh; else "unknown") and the date. Override: PREVIEW_BUILD_ID=text (no "·").
 PREVIEW_BUILD_ID ?= $(or $(OCW_BUILD_ID),$(shell scripts/build-id.sh),unknown) $(shell date +%F)
 PREVIEW_SITE ?= target/web-preview-site
+# The largest site for our own server (scripts/release-site.sh). GitHub Pages
+# holds 1000 MB: its workflow leaves the texture set out.
+PREVIEW_MAX_MB ?= 1300
 PREVIEW_URL ?=
 WEB_WORLD ?= liechtenstein
 WEB_WORLD_ROUTE ?= vaduz-malbun
@@ -699,11 +720,29 @@ run: ## Start the desktop client (needs a display)
 server: ## Run the headless server for 10 s with 3 test riders
 	$(CARGO) run -p ocw-server -- --bots 3 --seconds 10 --fast
 
+.PHONY: test-profile-live test-monitor-live
+test-monitor-live: ## Check continuous video, live telemetry and replay on loopback under Xvfb
+	$(CARGO) build -p ocw-desktop -p ocw-server
+	env -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=llvmpipe \
+		xvfb-run -a -s '-screen 0 960x540x24' python3 scripts/test_ocw_profile_live.py --video --seconds 120
+
+test-profile-live: ## Attach to both native apps on loopback under Xvfb, then check the offline report
+	$(CARGO) build -p ocw-desktop -p ocw-server
+	env -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=llvmpipe \
+		xvfb-run -a -s '-screen 0 960x540x24' python3 scripts/test_ocw_profile_live.py
+
 test-screenshot: ## Headless smoke test on X11 (Xvfb); writes $(SCREENSHOT)
 	.claude/skills/run-ocw/drive.sh shot $(SCREENSHOT)
 
 test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SCREENSHOT_WAYLAND)
 	.claude/skills/run-ocw/drive.sh shot-wayland $(SCREENSHOT_WAYLAND)
+
+test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255), also through every tonemapper and grade of the fitter; writes $(HDR_SHOT_OUT)
+	mkdir -p $(HDR_SHOT_OUT)
+	python3 scripts/colour_fit.py test-table $(HDR_SHOT_OUT)/table.ktx2
+	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) OCW_HDR_TABLE=$(abspath $(HDR_SHOT_OUT))/table.ktx2 $(CARGO) test -p ocw-render --test hdr_shot_gpu --test colour_look_gpu --test sky_light_gpu -- --ignored --test-threads=1
+	python3 scripts/hdr_shot.py compare $(HDR_SHOT_OUT)/synthetic.ocwhdr
+	python3 scripts/hdr_shot.py compare-all --table BlenderFilmic=$(HDR_SHOT_OUT)/table.ktx2 $(HDR_SHOT_OUT)/chart-*.ocwhdr
 
 test-smoke: test-screenshot test-screenshot-wayland test-relaunch ## Both desktop smoke tests (X11 and Wayland) and the relaunch test
 
@@ -731,8 +770,44 @@ test-perf: ## Frame-rate tests on the fixed scenes (spec 11.4.2 S6): 3 runs each
 	$(CARGO) build --release -p ocw-desktop
 	scripts/test-perf.py --machine $(PERF_MACHINE) $(PERF_ARGS)
 
+test-perf-gpu: ## What the GPU has left (spec 11.4.2 GPU pass times): each scene once for 45 s without the frame cap at 1080p and 1440p, the GPU's ms per pass; waits at most 2 min for a quiet machine, else marks the run; MACHINE=name, PERF_ARGS="--only town"
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --machine $(PERF_MACHINE) --uncapped --size 1920x1080,2560x1440 --runs 1 --seconds 45 --max-wait 120 --beside-work --no-pictures $(PERF_ARGS)
+
+test-colour: ## Colour reference test (spec 11.4.5): the shots the user graded rendered on a GPU machine and measured against the edits; into test-output/colour/RUN/; COLOUR_ARGS="--before DIR --only 'snow-*' --machine M"
+	scripts/test-colour.sh $(COLOUR_ARGS)
+
+compare-looks: ## The colour looks of scripts/colour-looks/ side by side in the game (spec 11.4.5): the graded shots and eight more places on a GPU build machine, the distance to the user's edits, the game against the emulator → test-output/looks/; LOOKS_ARGS="--looks today,tony --sets more"
+	scripts/compare-looks.sh $(LOOKS_ARGS)
+
+fit-colour: ## Fit the colour grade to the user's graded pictures (spec 11.4.5): captures the reference shots on a GPU build machine, fits, scores and draws the previews → test-output/colour-fit/; COLOUR_FIT_ARGS="--reuse RUN" fits again without new captures
+	scripts/fit-colour.sh $(COLOUR_FIT_ARGS)
+
+test-colour-scripts: ## Unit tests of the colour reference test (colour_grade.py; numpy and Pillow for the pixel tests)
+	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
+	python3 scripts/test_compare_looks.py
+
+# The look-regression suite (spec 11.4 *Look suite*, realism plan T3): the
+# fixed shots of scripts/look-shots.toml rendered for two trees on one GPU
+# machine and compared (SSIM, Delta E 2000, the picture statistics, the
+# ride video's flashes); into test-output/look/RUN/. LOOK_ARGS passes more
+# (--only 'bf-*', --x11, --machine leela, --no-video).
+HEAD ?= HEAD
+test-look: ## Look-regression suite (spec 11.4 *Look suite*): BASE=REF (default main) and HEAD=REF (default HEAD) rendered on a GPU machine, compared shot by shot (look_diff.py); into test-output/look/RUN/; LOOK_ARGS=...
+	scripts/test-look.sh --base $(BASE) --head $(HEAD) $(LOOK_ARGS)
+
+test-look-scripts: ## Unit tests of the look suite's scripts (look_diff.py, look_suite.py; numpy for the pixel tests)
+	python3 scripts/test_look_diff.py
+	python3 scripts/test_earth_place.py
+
 test-perf-scripts: ## Unit tests of the frame-rate scripts (perf_baseline.py: medians, majority, bands, baselines)
 	python3 scripts/test_perf_scripts.py
+	python3 scripts/test_bench_summary.py
+	cd scripts && python3 test_perf_ab.py
+
+bench-tick: ## Tick, broadcast and client-view benches (realism plan T4b) on this machine: median / p95 µs at 50 / 200 / 500 riders into test-output/bench/DATE/ (compare: scripts/bench_summary.py compare BEFORE AFTER); BENCH_LABEL=name
+	scripts/bench-tick.sh
 
 perf-baseline: ## Write new baselines (spec 11.4.2 Q7: only when asked, commit them with the reason): MACHINE=name REASON="why" [PERF_ARGS="--only valley"]; 5 runs each
 	@[ -n "$(REASON)" ] || { echo "REASON=\"why the baseline changes\" is needed" >&2; exit 2; }
@@ -785,6 +860,9 @@ wasm screenshot screenshot-wayland smoke video video-wayland:
 
 materials: ## Fetch the material library (pinned CC0 textures → KTX2) into assets/materials/ (spec §4.6)
 	scripts/fetch-materials.sh
+
+materials-web: ## The browser app's texture set (ASTC, ETC2, BC) from the same pins into assets/materials-web/ (spec 4.6); make web and web-preview put it into the page
+	scripts/fetch-materials.sh --web
 
 deploy-test: ## Build on MACHINE (default marge) and deploy for its kiosk (scripts/ocw-kiosk.sh)
 	scripts/deploy-test.sh $(or $(MACHINE),marge)
@@ -843,9 +921,10 @@ dashboard-uninstall: ## Stop and remove the build dashboard user service
 # and the workspace crates in Cargo.lock, commits "Release X.Y.Z" and pushes;
 # build the release binaries from that commit; `make release-publish` tags
 # vX.Y.Z and creates the GitHub release. VERSION_ROOT points the version
-# targets at another checkout (tests). Release tags: vX.Y.Z. A test build of the
-# realism branch is X.Y.Z-realism.N (PART=realism counts N up), above main's
-# numbers; it is never the latest release and main's next number ignores it.
+# targets at another checkout (tests). Release tags: vX.Y.Z. A test build of
+# a branch, like the realism branch's of 2026-12-26, is X.Y.Z-realism.N
+# (PART=realism counts N up), above main's numbers; it is never the latest
+# release and main's next number ignores it.
 VERSION_ROOT ?= $(CURDIR)
 PART ?= patch
 GH_REPO ?= newkit/OCW

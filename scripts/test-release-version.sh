@@ -37,7 +37,7 @@ other=$(lockv serde)
 [ "$(mk version-bump PART=patch)" = "$ma.$((mi+1)).1" ] || fail "patch after minor"
 [ "$(mk version-bump PART=major)" = "$((ma+1)).0.0" ] || fail "major"
 grep -q "^version = \"$((ma+1)).0.0\"" "$tmp/Cargo.toml" || fail "major in Cargo.toml"
-# Test builds of the realism branch: X.(Y+1).0-realism.1, then N counts up.
+# Test builds of a branch (the realism branch had them): X.(Y+1).0-realism.1, then N counts up.
 [ "$(mk version-bump PART=realism)" = "$((ma+1)).1.0-realism.1" ] || fail "realism.1"
 [ "$(mk version)" = "$((ma+1)).1.0-realism.1" ] || fail "realism.1 read back"
 [ "$(lockv ocw-desktop)" = "$((ma+1)).1.0-realism.1" ] || fail "Cargo.lock realism.1"

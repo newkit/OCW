@@ -67,6 +67,10 @@ impl RenderAsset for GpuImage {
         previous_asset: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let had_data = image.data.is_some();
+        // OCW (spec 11.4.2 *Upload pacing*): counted for the frame recorder.
+        if let Some(data) = &image.data {
+            crate::mesh::upload_count::note_image(data.len() as u64);
+        }
         let texture = if let Some(prev) = previous_asset
             && prev.texture_descriptor == image.texture_descriptor
             && (!had_data

@@ -202,6 +202,7 @@ mod tests {
         assert_eq!(style_for(Some("Europe/Vaduz")).id, "ch");
         assert_eq!(style_for(Some("Europe/Zurich")).id, "ch");
         assert_eq!(style_for(Some("Atlantic/Canary")).id, "es");
+        assert_eq!(style_for(Some("Europe/Andorra")).id, "es", "TX1");
         assert_eq!(style_for(Some("Pacific/Auckland")).id, "de");
         // German rules: 12 cm lines, 6 / 12 m outside, 3 / 6 m in towns.
         assert_eq!(s[0].centre, LineSpec::dashed(0.12, 6.0, 12.0));

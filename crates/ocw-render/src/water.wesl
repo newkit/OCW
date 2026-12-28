@@ -6,7 +6,8 @@
 // below 0 where the shore rises out of it: the surface fades out before
 // the shoreline, so the land and the water meet softly), uv.y = the kind
 // (0 lake, 1 river, 2 sea). The sky is the fog's colour (the haze at the
-// horizon as the screen shows it) turning bluer towards the zenith; the
+// horizon as the screen shows it) turning bluer towards the zenith, or
+// where the desktop draws its sky (`world.sky_*`) that sky's own colours; the
 // sun's glint is the PBR light's specular on the rippled normal. Cheap
 // enough for the Quest and WebGL 2: no textures, a few sines and one
 // value noise.
@@ -18,15 +19,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals, fog},
 };
 import ocw_render::terrain_shadow;
-
-struct WaterLook {
-    // x: ripple strength (0 flat), y: wind speed (m/s), z: wind direction
-    // (rad), w: reflection strength.
-    params: vec4<f32>,
-}
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(100)
-var<uniform> water: WaterLook;
+import ocw_render::world_globals::world;
 
 fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
@@ -89,9 +82,9 @@ fn fragment(
     let footprint = length(fwidth(wp.xz));
 
     // Ripples: stronger with wind, calmer on small lakes than on the sea.
-    let wind_dir = vec2<f32>(cos(water.params.z), sin(water.params.z));
+    let wind_dir = vec2<f32>(cos(world.water.z), sin(world.water.z));
     let calm = select(1.0, 1.4, kind > 1.5);
-    let strength = water.params.x * calm * clamp(0.25 + water.params.y / 8.0, 0.25, 1.6);
+    let strength = world.water.x * calm * clamp(0.25 + world.water.y / 8.0, 0.25, 1.6);
     // The ripples in the session's metres (spec 4.7.5 E3 part 2).
     let slope = terrain_shadow::pattern_back(
         ripple_slope(terrain_shadow::pattern_xz(wp.xz), globals.time, terrain_shadow::pattern_dir(wind_dir), footprint),
@@ -129,10 +122,16 @@ fn fragment(
     let up = clamp(r.y, 0.0, 1.0);
     let horizon = fog.base_color.rgb;
     let zenith = horizon * vec3<f32>(0.55, 0.72, 1.05);
-    let sky = mix(horizon, zenith, pow(up, 0.6));
+    var sky = mix(horizon, zenith, pow(up, 0.6));
+    if world.sky_away.w > 0.0 {
+        let towards = dot(r.xz, vec2<f32>(world.sky_sun.w, world.sky_high.w)) / max(length(r.xz), 1e-4);
+        // Half way at 45° from the sun: the glow round a low sun is narrow.
+        let low = mix(world.sky_away.rgb, world.sky_sun.rgb, pow(max(towards, 0.0), 2.0));
+        sky = mix(low, world.sky_high.rgb, pow(up, 0.6));
+    }
     let cos_v = clamp(dot(n, v), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
-    let rgb = mix(lit.rgb, sky, clamp(fresnel * water.params.w, 0.0, 1.0));
+    let rgb = mix(lit.rgb, sky, clamp(fresnel * world.water.w, 0.0, 1.0));
 
     // The shore: a light, broken band of foam on the shallowest water,
     // and the surface fading out where it gets thin, so the bank shows

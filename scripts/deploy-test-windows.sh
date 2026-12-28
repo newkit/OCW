@@ -142,7 +142,7 @@ Copy-Item -Force target\\release\\ocw-desktop.exe, scripts\\ocw-kiosk.ps1, scrip
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path \$st 'materials')
 if (Test-Path assets\\materials\\manifest.toml) {
   New-Item -ItemType Directory -Force (Join-Path \$st 'materials') | Out-Null
-  Copy-Item assets\\materials\\*.ktx2, assets\\materials\\manifest.toml, assets\\materials\\CREDITS.md (Join-Path \$st 'materials')
+  Copy-Item assets\\materials\\*.ktx2, assets\\materials\\*.toml, assets\\materials\\CREDITS.md (Join-Path \$st 'materials')
 }
 \$route = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$(b64 "${OCW_KIOSK_ROUTE-}")'))
 \$a = $args_ps

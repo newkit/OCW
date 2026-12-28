@@ -475,7 +475,7 @@ impl PassageSweep {
             let surfaces = if near.is_empty() {
                 Default::default()
             } else {
-                crate::bridges::deck_surfaces(g, pj, c.key, &strips)
+                crate::bridges::deck_surfaces(g, pj, c.key, &strips, &near)
             };
             let bridges: Vec<Obstacle> = near
                 .iter()

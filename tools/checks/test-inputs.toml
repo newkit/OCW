@@ -67,12 +67,14 @@ ocw-assets = [
     "artwork/logos/**",
     "artwork/textures/**",
     "assets/materials.toml",
+    "assets/plants.toml",
+    "assets/building-styles.toml",
     "assets/parts.toml",
     "assets/parts-sources.toml",
     "crates/ocw-render/assets/fonts/**",
 ]
 ocw-sim = ["assets/parts.toml"]
-ocw-world = ["assets/area-levels.toml"]
+ocw-world = ["assets/area-levels.toml", "assets/building-styles.toml"]
 ocw-render = [
     "artwork/3dmodels/**",
     "artwork/textures/**",

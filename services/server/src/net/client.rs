@@ -220,6 +220,12 @@ impl NetClient {
         s.conn.as_ref().map(|c| c.quic().rtt())
     }
 
+    /// Connection counters sampled by the native diagnostics recorder.
+    pub fn traffic(&self) -> super::Traffic {
+        let shared = self.shared.lock().expect("not poisoned");
+        super::Traffic::sample(shared.conn.iter())
+    }
+
     /// Closes the connection ("client quit") and waits briefly so the
     /// server hears it at once instead of after the idle timeout.
     pub fn close(mut self) {

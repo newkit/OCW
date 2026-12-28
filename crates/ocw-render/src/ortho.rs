@@ -22,7 +22,9 @@
 //!   driveways, parked cars); where the materials have faded to the colour
 //!   map (beyond 350 m) the result is the photo itself. All of it times the
 //!   corridor weight and the view-distance fade. Shadows and cars are toned
-//!   down by the world builder (`ocw_worldgen::corridor::tone`); first
+//!   down by the world builder (`ocw_worldgen::corridor::tone`), and what
+//!   stays blue of wide shadows becomes the colour of dry ground when the
+//!   texture is made ([`ocw_world::ortho::dry_ground`]); first
 //!   renders with the photo replacing the materials from 70 m looked soft
 //!   (0.5 m pixels magnified ten times at a raised camera).
 //! - **Setting** `display.orthophoto on|off` (console `ortho on|off`,
@@ -41,6 +43,7 @@ use ocw_world::ortho::OrthoCorridor;
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use crate::ground::{TerrainLook, TerrainMaterial};
+use crate::hemisphere::PhotoColours;
 use crate::materials::MaterialLibrary;
 use crate::package::{PackageWorld, TileId, TileStreamer};
 
@@ -237,8 +240,9 @@ pub fn tile_texture(
             for (i, p) in img.pixels().enumerate() {
                 let (x, z) = (cx * cpx + i % cpx, cz * cpx + i / cpx);
                 let o = (z * n + x) * 4;
-                rgba[o..o + 3].copy_from_slice(&p.0);
-                for (m, c) in mean.iter_mut().zip(p.0) {
+                let rgb = ocw_world::ortho::dry_ground(p.0);
+                rgba[o..o + 3].copy_from_slice(&rgb);
+                for (m, c) in mean.iter_mut().zip(rgb) {
                     *m += u64::from(c);
                 }
                 count += 1;
@@ -349,11 +353,16 @@ impl Default for OrthoSettings {
     }
 }
 
+/// A built photo: the texture, its pixel size (m), its mean colours.
+type Built = (Image, f32, PhotoColours);
+
 /// The corridor textures of the tiles near the rider.
 #[derive(Resource, Default)]
 pub struct OrthoStreamer {
-    images: HashMap<TileId, (Handle<Image>, f32)>,
-    building: HashMap<TileId, Task<Option<(Image, f32)>>>,
+    /// The texture, its pixel size (m) and its mean colours for the light
+    /// the ground sends back.
+    images: HashMap<TileId, (Handle<Image>, f32, PhotoColours)>,
+    building: HashMap<TileId, Task<Option<Built>>>,
     generation: u64,
     /// The scene they were built for ([`crate::late::SceneGeneration`]): a
     /// new world set counts its generations from 0 again, and its tile ids
@@ -424,6 +433,7 @@ impl Plugin for OrthoPlugin {
 /// materials.
 #[allow(clippy::too_many_arguments)]
 fn stream_ortho(
+    mut commands: Commands,
     world: Res<PackageWorld>,
     view: Res<crate::RideView>,
     tiles: Res<TileStreamer>,
@@ -451,7 +461,7 @@ fn stream_ortho(
         streamer.images.clear();
         streamer.building.clear();
     }
-    let on = settings.enabled && library.is_some();
+    let on = settings.enabled && library.is_some_and(|l| l.corridor);
     let focus = crate::flight_world::stream_focus(&view).map(|f| f.centre);
     // The loaded tiles that want the photo.
     let wanted: Vec<TileId> = match (on, focus) {
@@ -485,7 +495,7 @@ fn stream_ortho(
             let pkg = set.members()[id.0].package()?.clone();
             let c = pkg.look.ortho.as_ref()?;
             match tile_texture(c, id.1, pkg.tile_size_m)? {
-                Ok(t) => Some((ortho_image(&t), c.pixel_m)),
+                Ok(t) => Some((ortho_image(&t), c.pixel_m, PhotoColours::of(&t))),
                 Err(e) => {
                     warn!("orthophoto of tile {} {}: {e}", id.1.x, id.1.z);
                     None
@@ -499,8 +509,8 @@ fn stream_ortho(
         let task = streamer.building.get_mut(&id).expect("key exists");
         if let Some(result) = check_ready(task) {
             streamer.building.remove(&id);
-            if let Some((img, px)) = result {
-                streamer.images.insert(id, (images.add(img), px));
+            if let Some((img, px, means)) = result {
+                streamer.images.insert(id, (images.add(img), px, means));
             }
         }
     }
@@ -516,6 +526,17 @@ fn stream_ortho(
         let Some(mut mat) = terrain.get_mut(handle) else {
             continue;
         };
+        // The light from the ground follows what is drawn.
+        if let Some(mut tile) = tiles
+            .loaded
+            .get(id)
+            .and_then(|&e| commands.get_entity(e).ok())
+        {
+            match want {
+                Some(w) => tile.try_insert(w.2.clone()),
+                None => tile.try_remove::<PhotoColours>(),
+            };
+        }
         let e = &mut mat.extension;
         let (a, b) = settings
             .look
@@ -615,7 +636,7 @@ mod tests {
         w[..5].fill(255);
         let mut chunks = BTreeMap::new();
         chunks.insert((0u8, 0u8), jpeg([200, 30, 30], 50));
-        chunks.insert((1, 0), jpeg([30, 30, 200], 50));
+        chunks.insert((1, 0), jpeg([30, 200, 30], 50));
         let mut tiles = BTreeMap::new();
         tiles.insert(
             TileKey { x: 0, z: 0 },
@@ -642,7 +663,7 @@ mod tests {
         assert_eq!(t.levels.len(), 4);
         let px = |x: usize, z: usize| &t.levels[0][(z * 100 + x) * 4..(z * 100 + x) * 4 + 4];
         assert!(px(10, 2)[0] > 150 && px(10, 2)[2] < 80);
-        assert!(px(70, 2)[2] > 150);
+        assert!(px(70, 2)[1] > 150);
         // Weight: full at z = 0, fading up to the next corner row (25 m).
         assert!(px(10, 0)[3] > 245);
         let mid = px(10, 12)[3];
@@ -650,7 +671,7 @@ mod tests {
         assert_eq!(px(10, 40)[3], 0);
         // No chunk in the upper half: weight 0.
         assert_eq!(px(10, 80)[3], 0);
-        // Mips average in linear light: red and blue halves → purple.
+        // Mips average in linear light: red and green halves → brown.
         let m = &t.levels[3];
         assert_eq!(m.len(), 12 * 12 * 4);
         let bc = compress_bc3(&t);
@@ -662,6 +683,45 @@ mod tests {
             img.texture_descriptor.format,
             TextureFormat::Bc3RgbaUnormSrgb
         );
+    }
+
+    /// The ground beside a shaded forest road was painted blue like a
+    /// stream (Black Forest, 2026-12-28): the photo's blue shadow is not
+    /// blue in the texture the ground is drawn with, at no level; the grass
+    /// beside it is the photo's.
+    #[test]
+    fn a_blue_shadow_in_the_photo_paints_no_water_on_the_ground() {
+        let key = TileKey { x: 0, z: 0 };
+        let chunks = [
+            ((0u8, 0u8), jpeg([40, 52, 63], 50)),
+            ((1, 0), jpeg([89, 100, 73], 50)),
+        ];
+        let c = OrthoCorridor {
+            pixel_m: 1.0,
+            half_width_m: 50.0,
+            chunks: 2,
+            weight_cells: 4,
+            encoding: OrthoEncoding::Jpeg,
+            sources: vec![0],
+            tiles: [(
+                key,
+                OrthoTile {
+                    weights: encode_weights(&[255; 25], 5),
+                    chunks: chunks.into(),
+                },
+            )]
+            .into(),
+        };
+        let t = tile_texture(&c, key, 100.0).unwrap().unwrap();
+        for l in &t.levels {
+            for p in l.as_chunks::<4>().0 {
+                assert!(p[2] < p[0] && p[2] < p[1], "{p:?}");
+            }
+        }
+        let grass = &t.levels[0][(10 * 100 + 70) * 4..][..3];
+        for (got, want) in grass.iter().zip([89u8, 100, 73]) {
+            assert!(got.abs_diff(want) <= 2, "{grass:?}");
+        }
     }
 
     #[test]

@@ -898,6 +898,19 @@ fn view_section(ui: &mut egui::Ui, view: &mut ModelView) {
                     (None, false) => "no lod1 in the file".into(),
                 }
             ));
+            // A bike's close level (spec 14 Phase 15, *Realistic bikes*).
+            if let Some(close) = view.open.as_ref().and_then(|o| o.stats.close_triangles) {
+                let budget = ocw_assets::kinds::close_budget_of(
+                    kind,
+                    view.open.as_ref().map_or("", |o| o.entry.file.as_str()),
+                );
+                ui.label(format!(
+                    "{} level of the near model: {close}{} triangles; the game shows the close level on the nearest bikes within {:.0} m",
+                    if view.shown_close { "Close" } else { "Group" },
+                    budget.map_or(String::new(), |b| format!(" / {b}")),
+                    ocw_render::bike_level::CLOSE_M,
+                ));
+            }
             if !has_bb && kind == Kind::Plant {
                 ui.weak("No billboard in the file yet (15B: later).");
             }

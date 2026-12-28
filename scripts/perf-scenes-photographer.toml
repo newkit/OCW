@@ -1,0 +1,48 @@
+# The fixed scenes of the frame-rate tests (spec 11.4.2 S6, `make test-perf`;
+# the soak of S9, `make test-soak`). Each scene is ridden by
+# scripts/test-perf.py with the app's frame-time recorder on (--perf-log):
+# the same start, time of day, weather, seed, preset and window every run,
+# so a run can be repeated and compared with its baseline
+# (tests/perf-baselines/).
+#
+# Keys:
+#   name         the scene's name (baseline files, --only)
+#   description  what it rides
+#   package      the world package under OCW_WORLD_DATA (default
+#                ~/src/OCW/data); none: the built-in test route
+#   grid         instead of a package: a streamed grid version's folder
+#                (grid.json; ~ expanded), or the variable `grid_env` names
+#   args         ocw-desktop arguments
+#   cmds         console commands at the start (--cmd), again 2 s later
+#                (after the settings' start values)
+#   soak         the soak's timed events: "MINUTE=COMMAND" (S9)
+
+[defaults]
+# Every scene: the virtual trainer, no other riders unless the scene says,
+# fixed time and weather, the dynamic render distance off.
+# --no-audio: test runs never play sound on a real speaker (user rule, 2026-12-05).
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "250", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "weather clear"]
+
+# The photographer's planning measured (realism plan O16; `scripts/test-perf.py
+# --scenes scripts/perf-scenes-photographer.toml`): the perf scenes with the photographer's
+# 20 minutes 20x shorter, so its planning rounds run all through the ride.
+[[scene]]
+name = "photo-hills"
+description = "Hills with four bots, the photographer's time 20x faster"
+args = ["--route", "hills", "--bots", "4", "--photo-time-scale", "20"]
+
+[[scene]]
+name = "photo-forest"
+description = "Forest (Black Forest, Mummelsee from km 7), the photographer's time 20x faster"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--route", "Baden-Baden - Mummelsee", "--bots", "0", "--photo-time-scale", "20"]
+cmds = ["teleport 7"]
+
+[[scene]]
+name = "photo-valley"
+description = "Valley (Tenerife, Masca from km 9), the photographer's time 20x faster"
+package = "tenerife/tenerife.ocwpkg"
+args = ["--route", "Buenavista - Masca - Santiago del Teide", "--bots", "0", "--photo-time-scale", "20"]
+cmds = ["teleport 9"]

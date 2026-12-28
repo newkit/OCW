@@ -52,6 +52,35 @@ fn along(s: &Shape) -> (Vec3, Vec3) {
     (dir, Vec3::new(-dir.z, 0.0, dir.x))
 }
 
+/// The roads drawn from afar (`crate::road_far`) keep the opening: the
+/// carriageway over it is there, no wall stands across the way.
+#[test]
+fn the_far_roads_keep_the_opening() {
+    let s = Shape::default();
+    let pkg = world(&s);
+    let pj = PackageJunctions::new(&pkg).unwrap();
+    // (A tile's work has the ways, too.)
+    let far =
+        crate::package::tile_road_meshes(&pkg, &pkg.tiles[&KEY], &[], None, Some(&pj.fresh())).far;
+    let all: Vec<[Vec3; 3]> = far
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(|i| Vec3::from(far.positions[i as usize])))
+        .collect();
+    let (dir, right) = along(&s);
+    let mid = Vec3::new(AT[0] as f32, LOWER_Y as f32, AT[1] as f32);
+    for up in [1.0, 2.0, 3.5] {
+        for l in [-1.2, 0.0, 1.2] {
+            let from = mid + right * l + Vec3::Y * up - dir * 30.0;
+            assert!(!hits(&walls(&far), from, dir, 60.0), "{up} m up, {l} m");
+        }
+    }
+    let above = mid + Vec3::Y * (GAP_M as f32 + 3.0);
+    assert!(hits(&all, above, Vec3::NEG_Y, 4.0), "the road over it");
+}
+
 /// The regression at the layer the rider saw (Ordino, 2026-12-23): a
 /// short tagged tunnel at a skew under a primary road beside a roundabout.
 /// A rider's sight line through it, at every height and across the whole
@@ -175,7 +204,7 @@ fn the_openings_walls_are_lit_from_their_own_side() {
         [2.0, 0.0, 0.0],
     ]
     .map(Vec3::from);
-    wall_quad(&mut m, v, [[0.0; 2]; 4], [0.5; 3], 2.0);
+    wall_quad(&mut m, v, [0.0; 4], [[0.0; 2]; 4], [0.5; 3], 2.0);
     let mut sides = [0, 0];
     for t in m.indices.as_chunks::<3>().0 {
         let [a, b, c] = t.map(|i| Vec3::from(m.positions[i as usize]));

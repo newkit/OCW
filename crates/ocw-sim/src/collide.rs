@@ -15,8 +15,6 @@
 //! body carries its road's direction there, so corrections go back into
 //! its own (Δs, Δd).
 
-use std::collections::HashMap;
-
 use ocw_core::RiderId;
 use ocw_world::network::splitmix;
 use std::collections::BTreeMap;
@@ -92,8 +90,6 @@ pub const FALLEN_WIDTH_M: f64 = 1.0;
 /// Riders on one route are only tested against neighbours this close
 /// along it (m, 12B).
 pub const NEIGHBOUR_WINDOW_M: f64 = 3.0;
-/// Cell of the spatial hash for world-space checks (m, 12B).
-pub const HASH_CELL_M: f64 = 4.0;
 
 /// Crash thresholds (12B), closing speed along the contact normal (m/s):
 /// rider against rider (9 km/h) …
@@ -555,7 +551,8 @@ pub fn contact(bodies: &[Body], ia: usize, ib: usize, d: [f64; 2]) -> Option<Con
 
 /// Candidate pairs (i < j by index) with the offset from i to j: in the
 /// path frame a sort by `s` and neighbours within [`NEIGHBOUR_WINDOW_M`]
-/// (O(n log n)), in world space a [`HASH_CELL_M`] spatial hash.
+/// (O(n log n)), in world space the same along x or z, whichever the
+/// riders are spread over more.
 pub fn candidates(bodies: &[Body], frame: Frame) -> Vec<(usize, usize, [f64; 2])> {
     let mut out = Vec::new();
     let near = |d: [f64; 2]| dot(d, d) < NEIGHBOUR_WINDOW_M * NEIGHBOUR_WINDOW_M;
@@ -606,31 +603,32 @@ pub fn candidates(bodies: &[Body], frame: Frame) -> Vec<(usize, usize, [f64; 2])
             }
         }
         Frame::World => {
-            let cell = |p: [f64; 2]| {
-                (
-                    (p[0] / HASH_CELL_M).floor() as i64,
-                    (p[1] / HASH_CELL_M).floor() as i64,
-                )
+            // The same sweep across the world, along the axis the riders
+            // are spread over more.
+            let extent = |axis: usize| {
+                let (lo, hi) = bodies
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(lo, hi), b: &Body| {
+                        (lo.min(b.pos[axis]), hi.max(b.pos[axis]))
+                    });
+                hi - lo
             };
-            let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-            for (i, b) in bodies.iter().enumerate() {
-                grid.entry(cell(b.pos)).or_default().push(i);
-            }
-            for (i, b) in bodies.iter().enumerate() {
-                let (cx, cz) = cell(b.pos);
-                for dx in -1..=1 {
-                    for dz in -1..=1 {
-                        let Some(list) = grid.get(&(cx + dx, cz + dz)) else {
-                            continue;
-                        };
-                        for &j in list {
-                            if j > i {
-                                let d = delta(b, &bodies[j], frame);
-                                if near(d) {
-                                    out.push((i, j, d));
-                                }
-                            }
-                        }
+            let axis = usize::from(extent(1) > extent(0));
+            let mut order: Vec<(f64, usize)> = bodies
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.pos[axis], i))
+                .collect();
+            order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            for (k, &(s, i)) in order.iter().enumerate() {
+                for &(s2, j) in &order[k + 1..] {
+                    if s2 - s > NEIGHBOUR_WINDOW_M {
+                        break;
+                    }
+                    let (i, j) = (i.min(j), i.max(j));
+                    let d = delta(&bodies[i], &bodies[j], frame);
+                    if near(d) {
+                        out.push((i, j, d));
                     }
                 }
             }
@@ -1684,6 +1682,32 @@ mod tests {
 
     fn path() -> Frame {
         Frame::Path { loop_m: None }
+    }
+
+    /// Realism plan O11: the sweep across the world finds every close
+    /// pair, in the order of the bodies, whichever way the riders lie.
+    #[test]
+    fn the_sweep_finds_the_pairs_of_all_against_all() {
+        for (wide, deep) in [(60.0, 9.0), (9.0, 60.0), (25.0, 25.0), (0.0, 0.0)] {
+            let bodies: Vec<Body> = (0..150u64)
+                .map(|i| {
+                    let r = splitmix(i);
+                    let at = |shift: u32| ((r >> shift) % 1000) as f64 / 1000.0 - 0.5;
+                    rider(i as u32, at(0) * wide, at(20) * deep, 8.0)
+                })
+                .collect();
+            let mut all = Vec::new();
+            for i in 0..bodies.len() {
+                for j in i + 1..bodies.len() {
+                    let d = delta(&bodies[i], &bodies[j], Frame::World);
+                    if dot(d, d) < NEIGHBOUR_WINDOW_M * NEIGHBOUR_WINDOW_M {
+                        all.push((i, j, d));
+                    }
+                }
+            }
+            assert!(all.len() > 100, "{}", all.len());
+            assert_eq!(candidates(&bodies, Frame::World), all);
+        }
     }
 
     #[test]

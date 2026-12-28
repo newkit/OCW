@@ -42,11 +42,13 @@ mod dist;
 mod earth_cmd;
 mod earth_publish;
 mod fences_cmd;
+mod gradient_cmd;
 mod grid_cmd;
 mod ground_marks;
 mod holes_cmd;
 mod incremental_cmd;
 mod junction_steps_cmd;
+mod light_cmd;
 mod lod_cmd;
 mod parked_cmd;
 mod patch_cmd;
@@ -1544,6 +1546,18 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         top: usize,
     },
+    /// How far a region's solved roads flatten the climbs of its elevation
+    /// data (spec 4.3 *Gradient fidelity*): climbs and steep ramps against
+    /// the raw DEM, what each step of the profile stage does and what a
+    /// smaller smoothing radius on steep roads would give. Measures only;
+    /// `scripts/gradient-check.sh` runs it and makes the tables.
+    #[command(name = "gradient-check")]
+    GradientCheck(gradient_cmd::Args),
+    /// The light's geometry at places of streamed grid worlds (global
+    /// illumination, spec 4.6): their column maps, what these cost, the
+    /// reference light by path tracing and pictures of both.
+    #[command(name = "light-places")]
+    LightPlaces(light_cmd::Args),
     /// The steps between touching roads of a package (spec 4.8.10 W2c,
     /// junction heights): the pairs by what the build does with them, and
     /// with `--before` (a build with `OCW_JUNCTION_HEIGHTS=off`) the steps
@@ -4014,7 +4028,7 @@ fn junctions_of(
         return index;
     }
     let mut i = (*index).clone();
-    i.places = places;
+    i.places = places.into();
     std::sync::Arc::new(i)
 }
 
@@ -7373,6 +7387,8 @@ fn main() {
             radius,
             top,
         } => buildings_cmd::run(&world, legacy, near.as_deref().map(|n| (n, radius)), top),
+        Cmd::GradientCheck(args) => gradient_cmd::run(&args),
+        Cmd::LightPlaces(args) => light_cmd::run(&args),
         Cmd::JunctionSteps {
             world,
             before,
@@ -7767,7 +7783,7 @@ fn main() {
                 // over a storey too.
                 buildings_cmd::enforce(&buildings_cmd::measure(
                     &pkg,
-                    ocw_render::house_site::HouseDrawing::PerSide,
+                    ocw_render::house_check::HouseDrawing::PerSide,
                 ));
             } else {
                 println!("buildings: none");

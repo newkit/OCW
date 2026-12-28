@@ -246,9 +246,19 @@ fn wet_ground_looks_darker_than_dry_ground() {
         let i = ROAD_IDS.iter().position(|r| *r == id).unwrap();
         darker(id, road.sheen[i], road.wet_colour[i / 4][i % 4], 0.87);
     }
-    // The wet asphalt is as dark as it was.
+    // The light that comes back from wet ground is the drawn ground's.
+    use ocw_world::light::weather::{WET_GROUND, WET_ROAD};
+    assert_eq!(WET_GROUND, of("meadow").wet_colour);
+    assert_eq!(WET_ROAD, of("asphalt").wet_colour);
+    // The wet asphalt is as dark as it was, dry it is a road in use; the
+    // worn one, the paint and concrete roads keep the film's 0.55.
     let i = ROAD_IDS.iter().position(|r| *r == "asphalt").unwrap();
-    assert_eq!(road.wet_colour[i / 4][i % 4], 0.55);
+    let asphalt = m.get("asphalt").unwrap().colour.unwrap()[1];
+    let soaked = asphalt * road.wet_colour[i / 4][i % 4];
+    assert!((soaked / 0.0222 - 1.0).abs() < 0.03, "{soaked}");
+    assert_eq!(ROAD_IDS[1], "asphalt_worn");
+    assert_eq!(road.wet_colour[0][1], 0.55);
+    assert!(include_str!("../road.wesl").contains("look.wet_colour[0].y, hard"));
     // The colour map (all there is without textures) darkens as well.
     let look = crate::ground::TerrainLook::default();
     assert_eq!(
@@ -285,7 +295,8 @@ fn the_shaders_take_their_sheen_from_the_table() {
     let road = include_str!("../road.wesl");
     assert!(road.contains(&format!("sheen: array<vec4<f32>, {ROAD_SHEENS}>")));
     assert!(road.contains("rough = mix(max(a.a, sheen.y), rough, t);"));
-    assert!(road.contains("mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet)"));
+    assert!(road.contains("let soaks = mix(look.wet_colour[lay / 4u][lay % 4u],"));
+    assert!(road.contains("let soaked = mix(1.0, soaks, wet);"));
     assert!(road.contains("pbr_input.material.reflectance = vec3<f32>(refl);"));
     let first = ROAD_IDS.len();
     for (i, name) in ["SNOW", "PAINT", "BITUMEN"].iter().enumerate() {
@@ -313,6 +324,7 @@ fn plants_walls_and_ground_detail_are_matt() {
         .init_asset::<SeeThroughMaterial>()
         .init_asset::<crate::water::WaterMaterial>()
         .init_resource::<GroundDetailWet>()
+        .init_resource::<crate::tree_path::TreeMaterials>()
         .insert_resource(dry_view)
         .add_systems(
             Startup,
@@ -347,13 +359,27 @@ fn plants_walls_and_ground_detail_are_matt() {
     app.world_mut().resource_mut::<crate::RideView>().weather = Some(wet);
     app.update();
     let rain = shine(&app);
-    for i in [2, 3] {
-        assert!(
-            rain[i].0 > dry[i].0 && rain[i].1 < dry[i].1,
-            "{:?}",
-            rain[i]
-        );
-    }
+    assert!(
+        rain[3].0 > dry[3].0 && rain[3].1 < dry[3].1,
+        "{:?}",
+        rain[3]
+    );
+    // The solid bits and the real plants shine in their shaders.
+    let detail = app.world().resource::<GroundDetailMaterials>();
+    let plants = app.world().resource::<Assets<SeeThroughMaterial>>();
+    let sway = plants.get(&detail.solid).unwrap().extension.sway;
+    let table = GROUND_DETAIL;
+    assert_eq!(
+        (sway.z, sway.w),
+        (1.0 - table.wet_colour, table.wet_roughness)
+    );
+    let bits = include_str!("../see_through.wesl");
+    let wet = format!(
+        "const WET_BITS_REFLECTANCE: f32 = {};",
+        table.wet_reflectance
+    );
+    assert!(bits.contains(&wet) && bits.contains("vec3<f32>(WET_BITS_REFLECTANCE), wet);"));
+    assert!(include_str!("../ground_plants.wesl").contains("vec3<f32>(plants.wet.z), wet);"));
     app.world_mut().resource_mut::<crate::RideView>().weather = None;
     app.update();
     assert_eq!(shine(&app), dry);

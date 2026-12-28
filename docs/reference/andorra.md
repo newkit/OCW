@@ -59,3 +59,14 @@ No open orthophoto covers Andorra (PNOA and the ICGC's stop at the border,
 the Govern d'Andorra's flights have no open licence), so there are no
 orthophoto crops on this board: the region look comes from the Sentinel-2
 seasonal composites alone.
+
+## Shutters and front doors (realism plan TX29a, 2026-12-23)
+
+Read from the photo of Canillo above (spec 4.6 *Shutters and doors*):
+
+- **Doors:** upright boards, reddish brown, in the rubble wall. So the style
+  `pyrenean` has heavy and boarded doors.
+- **Shutters:** the stone house has none, only small windows in dark wood.
+  Our houses there have them, because the style takes the `alpine` windows.
+  They are drawn as solid boards; whether Andorra's stone houses should lose
+  them needs more than one photo.

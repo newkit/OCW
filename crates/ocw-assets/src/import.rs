@@ -218,6 +218,9 @@ fn merge_by_material(prims: Vec<Primitive>) -> Vec<Primitive> {
             .max()
             .unwrap_or(0);
         q.targets = vec![Vec::new(); n_targets];
+        let has_uv_b = prims
+            .iter()
+            .any(|p| p.material == mat && !p.uvs_b.is_empty());
         for p in prims.iter().filter(|p| p.material == mat) {
             for (k, t) in q.targets.iter_mut().enumerate() {
                 match p.targets.get(k).filter(|t| t.len() == p.positions.len()) {
@@ -236,6 +239,10 @@ fn merge_by_material(prims: Vec<Primitive>) -> Vec<Primitive> {
                 } else {
                     q.colors.extend_from_slice(&p.colors);
                 }
+            }
+            if has_uv_b {
+                q.uvs_b.extend_from_slice(&p.uvs_b);
+                q.uvs_b.resize(base as usize + p.positions.len(), [0.0; 2]);
             }
             if has_uv {
                 if p.uvs.is_empty() {
@@ -312,7 +319,7 @@ pub fn import(
     // The axes: a model lying on its back is refused (15D).
     let mut errors = Vec::new();
     if let Some((lo, hi)) = m.near_bounds()
-        && check::lies_on_its_back(entry.kind, lo, hi)
+        && check::lies_on_its_back(&entry.file, entry.kind, lo, hi)
     {
         errors.push(format!(
             "{}: the model lies on its back ({:.2} m high, {:.2} m deep): export it from Blender with \"+Y up\" (15A), or turn it −90° about X",

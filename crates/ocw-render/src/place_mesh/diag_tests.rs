@@ -224,7 +224,7 @@ fn place_diag_dump() {
             "index": i,
             "centre": p.centre,
             "solved": p.solved(),
-            "drawn": pj.set.place_drawn(&g, i),
+            "drawn": pj.set.place_drawn(i),
             "arms": p.arms,
             "surfaces": p.surfaces,
             "members": p.members.iter().map(|m| json!({
@@ -265,7 +265,7 @@ fn place_diag_dump() {
             "cum": cum,
             "heights": cum.iter().map(|s| e.height_at(*s)).collect::<Vec<_>>(),
             "length": e.length_m(),
-            "runs": pj.set.place_runs(&g, ei).iter().map(|r| json!({
+            "runs": pj.set.place_runs(ei).iter().map(|r| json!({
                 "place": r.place, "member": r.member, "s0": r.s0, "s1": r.s1, "open": r.open,
             })).collect::<Vec<_>>(),
             "end_in_place": [pj.set.end_in_place(&g, ei, 0), pj.set.end_in_place(&g, ei, 1)],
@@ -280,7 +280,7 @@ fn place_diag_dump() {
                 "at": g.vertices[v as usize],
                 "patch": patch.map(|p| json!({
                     "vertex": p.vertex,
-                    "place": pj.set.patch_place(&g, p.vertex),
+                    "place": pj.set.patch_place(p.vertex),
                     "v": p.vertices.iter().map(|q| json!([q[0], q[1], q[2]])).collect::<Vec<_>>(),
                     "t": p.triangles,
                 })),
@@ -489,9 +489,7 @@ fn place_diag_count() {
         lean: true,
         keep_terrain: false,
     };
-    let mut order: Vec<usize> = (0..recs.len())
-        .filter(|&i| pj.set.place_drawn(&g, i))
-        .collect();
+    let mut order: Vec<usize> = (0..recs.len()).filter(|&i| pj.set.place_drawn(i)).collect();
     order.sort_by_key(|&i| {
         let k = TileKey::containing(recs[i].centre, size);
         (k.z, k.x, i)
@@ -599,7 +597,7 @@ fn place_diag_count() {
             if ea.points.len() < 2 {
                 continue;
             }
-            let runs_a = pj.set.place_runs(&g, m.edge as usize);
+            let runs_a = pj.set.place_runs(m.edge as usize);
             for (k, s_m, dir) in [
                 (0usize, f64::from(m.s0), -1.0f64),
                 (1, f64::from(m.s1), 1.0),
@@ -615,7 +613,7 @@ fn place_diag_count() {
                     if eb.points.len() < 2 {
                         continue;
                     }
-                    let runs_b = pj.set.place_runs(&g, mb.edge as usize);
+                    let runs_b = pj.set.place_runs(mb.edge as usize);
                     let (mut metres, mut at_mouth, mut worst, mut at) =
                         (0.0f64, false, 0.0f64, [0.0; 2]);
                     let mut t = 0.0;

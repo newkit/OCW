@@ -47,6 +47,39 @@ pub use server::{
 };
 pub use tls::{ServerIdentity, ServerTrust, WebIdentity};
 
+/// QUIC counters for the currently connected peers, including WebTransport.
+/// A departing peer removes its counters. Never include addresses or payloads.
+#[derive(Default, serde::Serialize)]
+pub struct Traffic {
+    peers: usize,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    rx_datagrams: u64,
+    tx_datagrams: u64,
+    lost_packets: u64,
+    congestion_events: u64,
+    max_rtt_ms: Option<f64>,
+}
+
+impl Traffic {
+    fn sample<'a>(peers: impl Iterator<Item = &'a server::PeerConn>) -> Self {
+        let mut t = Self::default();
+        for peer in peers {
+            let stats = peer.quic().stats();
+            t.peers += 1;
+            t.rx_bytes += stats.udp_rx.bytes;
+            t.tx_bytes += stats.udp_tx.bytes;
+            t.rx_datagrams += stats.udp_rx.datagrams;
+            t.tx_datagrams += stats.udp_tx.datagrams;
+            t.lost_packets += stats.path.lost_packets;
+            t.congestion_events += stats.path.congestion_events;
+            let ms = stats.path.rtt.as_secs_f64() * 1000.;
+            t.max_rtt_ms = Some(ms.max(t.max_rtt_ms.unwrap_or_default()));
+        }
+        t
+    }
+}
+
 use std::net::{SocketAddr, ToSocketAddrs};
 
 /// Default UDP port of the game server (registered range, not assigned by

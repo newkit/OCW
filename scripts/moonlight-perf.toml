@@ -1,0 +1,24 @@
+# What the moon in the light grid costs (spec 4.6.6, realism plan GI5a): the
+# same night rides with the build before and after it.
+#
+#   scripts/test-perf.py --scenes scripts/moonlight-perf.toml --app BUILD --runs 3 --seconds 60 \
+#     --size 2560x1440 --uncapped --beside-work --no-pictures
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--no-audio", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false", "--no-neighbours"]
+cmds = ["view auto off", "weather clear", "traffic air off", "traffic road off"]
+
+[[scene]]
+name = "moon-town"
+description = "Riding through Vaduz under the full moon of 24 November 2026"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "4", "--power", "200"]
+cmds = ["time 2026-11-25 01:00"]
+
+[[scene]]
+name = "moon-dusk"
+description = "The grid's busiest night hour: a whole dusk in a minute, the sun's light and then the moon's"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "4", "--power", "200"]
+cmds = ["time 2026-11-22 16:15", "time speed 100"]

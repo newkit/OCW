@@ -24,14 +24,14 @@ use ocw_world::junction::place::{PieceTag, PlaceRing, PlaceSurface, StoredPlace}
 use ocw_world::junction::placed::station;
 use ocw_world::junction::rank::Rank;
 use ocw_world::junction::wear::WearFrame;
-use ocw_world::junction::{cumulative_lengths, frame_at, strip_along};
+use ocw_world::junction::{JunctionSet, cumulative_lengths, frame_at, strip_along};
 use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode, MarkingStyle};
 use ocw_world::{RoadDress, RoadSurface};
 
 use crate::junction_mesh::{
-    ArmLook, HATCH_CODE, ISLAND_LINE_M, MINI_DISC_CODE, TERRAIN_UNDER_M, TerrainGrid, push_up,
-    vertex,
+    ArmLook, HATCH_CODE, ISLAND_LINE_M, MINI_DISC_CODE, TERRAIN_UNDER_M, TerrainGrid, laid_anew,
+    push_up, vertex,
 };
 use crate::package::MeshArrays;
 use crate::road_mesh::{
@@ -194,7 +194,7 @@ pub fn merge_twin_zebras(mut zs: Vec<PlaceCrossing>) -> Vec<PlaceCrossing> {
 /// is narrower (the whole zebra on the surface). Other kinds pass through.
 pub fn settle_zebras(
     g: &RoadGraph,
-    recs: &[StoredPlace],
+    js: &JunctionSet,
     cs: Vec<PlaceCrossing>,
     style: &MarkingStyle,
 ) -> Vec<PlaceCrossing> {
@@ -212,7 +212,7 @@ pub fn settle_zebras(
                 into_run(g, &mut c, run_len);
             }
             let len = f64::from(style.crossing_length_m(c.kind) + 2.0 * OVERLAY_MARGIN_M);
-            let rec = recs.get(c.place)?;
+            let rec = js.stored_place(c.place)?;
             across_arm(g, rec, &mut c, len).then_some(c)
         })
         .collect()
@@ -666,11 +666,33 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
         );
         k
     };
+    // Triangle `v` where the frame of road `arm` stretches its texture: laid
+    // down in its own plane (spec 4.6 *Texture in bends*); whether it was.
+    let laid = |m: &mut MeshArrays, v: [[f64; 3]; 3], arm: usize, who: usize| -> bool {
+        let q = v.map(|v| [v[0], v[2]]);
+        let p = v.map(|v| Vec3::new(v[0] as f32, v[1] as f32 + lift, v[2] as f32));
+        let Some(uv) = laid_anew(&frame, arm, middle(q), q, p) else {
+            return false;
+        };
+        let (half, far, b) = looks[who];
+        let from = m.positions.len() as u32;
+        for k in 0..3 {
+            let w = frame.weight_in(arm, q[k]) as f32;
+            let fade = crate::road_mesh::WEAR_FADE_CODE * (1.0 - w);
+            vertex(m, p[k], far, half, uv[k], [b[0] - fade, b[1]]);
+        }
+        push_up(m, [from, from + 1, from + 2]);
+        true
+    };
     let mut made: std::collections::HashMap<(u32, usize, usize), u32> =
         std::collections::HashMap::new();
     for t in &d.surface.triangles {
+        let v = t.map(|i| d.surface.vertices[i as usize]);
         let corners = t.map(xz);
         let mut whole = |m: &mut MeshArrays, arm: Option<usize>, who: usize| {
+            if arm.is_some_and(|a| laid(m, v, a, who)) {
+                return;
+            }
             let tri = t.map(|i| {
                 *made
                     .entry((i, arm.unwrap_or(usize::MAX), who))
@@ -679,12 +701,7 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
             push_up(m, tri);
         };
         let Some(ms) = materials.as_ref().filter(|_| !frame.is_empty()) else {
-            let arm = (!frame.is_empty()).then(|| {
-                frame.nearest([
-                    (corners[0][0] + corners[1][0] + corners[2][0]) / 3.0,
-                    (corners[0][1] + corners[1][1] + corners[2][1]) / 3.0,
-                ])
-            });
+            let arm = (!frame.is_empty()).then(|| frame.nearest(middle(corners)));
             whole(m, arm, main);
             continue;
         };
@@ -700,20 +717,28 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
             whole(m, Some(*arm), who(*arm));
             continue;
         }
-        let v = t.map(|i| d.surface.vertices[i as usize]);
         for (p, arm) in parts {
-            let ix: Vec<u32> = p
+            let p: Vec<[f64; 3]> = p
                 .iter()
-                .map(|q| {
-                    let y = plane_at(&v, [q.x, q.y]);
-                    put(m, [q.x, y, q.y], Some(arm), who(arm))
-                })
+                .map(|q| [q.x, plane_at(&v, [q.x, q.y]), q.y])
                 .collect();
-            for k in 1..ix.len().max(2) - 1 {
-                push_up(m, [ix[0], ix[k], ix[k + 1]]);
+            // Each corner once, where a triangle takes it.
+            let mut ix: Vec<Option<u32>> = vec![None; p.len()];
+            for k in 1..p.len().max(2) - 1 {
+                let t = [0, k, k + 1];
+                if laid(m, t.map(|i| p[i]), arm, who(arm)) {
+                    continue;
+                }
+                let t = t.map(|i| *ix[i].get_or_insert_with(|| put(m, p[i], Some(arm), who(arm))));
+                push_up(m, t);
             }
         }
     }
+}
+
+/// The middle of a triangle's corners.
+fn middle(t: [[f64; 2]; 3]) -> [f64; 2] {
+    [0, 1].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0)
 }
 
 /// The height of the plane through `t` at `p` (x, z).

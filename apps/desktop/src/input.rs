@@ -80,7 +80,9 @@ fn steer(
     mut client: ResMut<ClientState>,
     mut upright_pause: Local<f64>,
     mut stick_was_used: Local<bool>,
+    mut last_action: Local<(u64, i8, bool)>,
 ) {
+    let measuring = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let default = ActiveBindings::default();
     let b = bindings.as_deref().unwrap_or(&default);
     let key = |a| b.key_just_pressed(a, &keys);
@@ -123,6 +125,19 @@ fn steer(
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))
         .unwrap_or(0.0);
     let stick_active = stick.abs() >= STICK_DEAD_ZONE;
+    if let Some((r, started)) = measuring {
+        let action = (r.generation(), dir as i8, stick_active);
+        if *last_action != action {
+            *last_action = action;
+            r.event(
+                "action",
+                serde_json::json!({
+                    "control": "steer", "direction": dir, "stick_active": stick_active,
+                    "map_us": started.elapsed().as_micros(),
+                }),
+            );
+        }
+    }
     // Which input steers, for the steering debug log (spec 5.2.1).
     if stick_active {
         client
@@ -166,7 +181,9 @@ fn throttle_and_brake(
     mut ride_pads: Local<ocw_ui::controls::RidePads>,
     bindings: Option<Res<ActiveBindings>>,
     touch_power: Option<ResMut<ocw_ui::touch::TouchPower>>,
+    mut last_action: Local<(u64, bool, bool, bool)>,
 ) {
+    let measuring = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));
     let now = time.elapsed_secs_f64();
     let default = ActiveBindings::default();
     let b = bindings.as_deref().unwrap_or(&default);
@@ -178,12 +195,34 @@ fn throttle_and_brake(
     if let Some(mut t) = touch_power {
         throttle = throttle.or(t.take());
     }
-    let dt = time.delta_secs_f64();
-    let (msgs, virtual_w) = if client.0.god().active() {
-        // The arrows, the pads and the screen are the flight's.
+    // Measure the power control actually applied to the rider. In flight
+    // the ordinary throttles control the flight itself.
+    let flight = client.0.god().active();
+    if flight {
         let pads = pads.iter().map(|(_, p)| p);
-        let rider = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads);
-        key.0.update_in_flight(&mut client.0, rider, dt, now)
+        throttle = ocw_ui::power_keys::flight_throttle_keys(b, &keys, pads);
+    }
+    if let Some((r, started)) = measuring {
+        let up = throttle.up_pressed || throttle.up_held;
+        let down = throttle.down_pressed
+            || throttle.down_held
+            || throttle.slower_pressed
+            || throttle.slower_held;
+        let action = (r.generation(), up, down, flight);
+        if *last_action != action {
+            *last_action = action;
+            r.event(
+                "action",
+                serde_json::json!({
+                    "control": "throttle", "up": up, "down": down, "flight": flight,
+                    "map_us": started.elapsed().as_micros(),
+                }),
+            );
+        }
+    }
+    let dt = time.delta_secs_f64();
+    let (msgs, virtual_w) = if flight {
+        key.0.update_in_flight(&mut client.0, throttle, dt, now)
     } else {
         key.0.update(&mut client.0, throttle, dt, now)
     };

@@ -2224,6 +2224,12 @@ impl TileService {
         let s = self.shared.lock().expect("not poisoned");
         (s.tile_stats, s.prefetch_stats, s.pinned_bytes)
     }
+
+    /// Like `transfer`, but skip a diagnostic sample if the tile thread is busy.
+    pub fn try_transfer(&self) -> Option<(super::load::LoadStats, super::load::LoadStats, u64)> {
+        let s = self.shared.try_lock().ok()?;
+        Some((s.tile_stats, s.prefetch_stats, s.pinned_bytes))
+    }
 }
 
 impl Drop for TileService {
@@ -2751,6 +2757,7 @@ pub(crate) mod tests {
         let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
         let moved = index
             .rules
+            .make_mut()
             .iter_mut()
             .find_map(|(_, r)| match r {
                 StoredRule::Patch(p) => p.outline.first_mut(),

@@ -612,7 +612,7 @@ fn junctions_without_a_surface_of_a_real_package() {
 #[test]
 fn junctions_a_few_metres_apart_share_one_patch() {
     let g = fixtures::dual_carriageway_t();
-    let adj = g.adjacency();
+    let adj = EdgesAt::new(&g, |_| true);
     let direct = try_cluster(&g, &adj, &[0, 1], &[5], None);
     assert!(direct.is_ok(), "{:?}", direct.err());
     let set = JunctionSet::new(&g);
@@ -668,7 +668,7 @@ fn junctions_a_few_metres_apart_share_one_patch() {
 #[test]
 fn a_small_roundabout_is_one_patch() {
     let g = fixtures::small_roundabout();
-    let adj = g.adjacency();
+    let adj = EdgesAt::new(&g, |_| true);
     let alone: Vec<bool> = (0..4).map(|v| try_patch(&g, &adj[v], v).is_ok()).collect();
     let direct = try_cluster(&g, &adj, &[0, 1, 2, 3], &[4, 5, 6, 7], None);
     assert!(direct.is_ok(), "alone {alone:?}: {:?}", direct.err());

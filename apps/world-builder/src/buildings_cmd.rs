@@ -14,9 +14,9 @@
 use std::path::Path;
 use std::time::Instant;
 
+use ocw_render::house_check::{HouseDrawing, measure_package, tile_triangles, with_tile_houses};
 use ocw_render::house_site::{
-    BuriedCount, HouseDrawing, OpeningKind, base_pieces, base_top_over_ground, measure_package,
-    tile_triangles, wall_plans, with_tile_houses,
+    BuriedCount, OpeningKind, base_pieces, base_top_over_ground, wall_plans,
 };
 use ocw_world::WorldPackage;
 use ocw_worldgen::lint::{Case, LintReport, Place};

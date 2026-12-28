@@ -470,7 +470,7 @@ mod tests {
                 f.file
             );
         }
-        assert!(crate::materials::credits_markdown(&m).contains("Oak Wood Planks"));
+        assert!(crate::materials::credits_markdown(&m, &[]).contains("Oak Wood Planks"));
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artwork/textures");
         for (role, path, sha) in FILES {
             let bytes = std::fs::read(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));

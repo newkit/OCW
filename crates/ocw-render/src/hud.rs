@@ -783,7 +783,7 @@ impl LookAhead {
     }
 }
 
-fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
+pub(crate) fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
     let path = view.local().and_then(|l| Some((view.paths.get(&l.id)?, l)));
     let Some((path, local)) = path else {
         if ahead.key.is_some() {

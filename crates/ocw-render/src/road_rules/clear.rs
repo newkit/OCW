@@ -796,7 +796,7 @@ pub(crate) fn clear(
         let surfaces = if own.is_empty() {
             Default::default()
         } else {
-            crate::bridges::deck_surfaces(g, pj, key, &strips)
+            crate::bridges::deck_surfaces(g, pj, key, &strips, &own)
         };
         for b in own {
             let drawn = crate::bridges::drawn_bridge(
@@ -940,7 +940,7 @@ pub(crate) fn clear(
             l.push(Hit { at: b.pos, up, on });
         }
         let mut one = Vec::new();
-        let (solid, _) = crate::ground_detail::meshes(std::slice::from_ref(b), Vec3::ZERO);
+        let (solid, _) = crate::ground_detail::meshes(std::slice::from_ref(b), Vec3::ZERO, false);
         p.mesh(&solid, Vec3::ZERO, FOOT_M, &mut one);
         let name = format!("{} {:.2} m big", b.kind.name(), b.size);
         let class = if b.kind == crate::ground_detail::Kind::Rock {

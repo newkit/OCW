@@ -431,8 +431,8 @@ fn graph_package(mut g: ocw_world::graph::RoadGraph, no_surface: bool) -> WorldP
             flags: 0,
             fingerprint: g.fingerprint(),
             vertex_count: g.vertices.len() as u32,
-            rules: Vec::new(),
-            places: Vec::new(),
+            rules: Default::default(),
+            places: Default::default(),
         };
         pkg.junctions = Some(Arc::new(ocw_world::junction::section::JunctionData {
             index: Some(Arc::new(index)),
@@ -761,31 +761,46 @@ fn there_is_one_surface_and_every_way_rides_it() {
     }
 }
 
-/// The far roads of the headset level (spec 14I) are one surface too: no
-/// plain strip over another one beyond the near distance.
+/// The far roads (spec 4.5 *Roads by distance*) are one surface too: no
+/// carriageway over another one beyond the near distance, and no more verge
+/// under anything than near (two verges at one height are ground on ground;
+/// at most 0.5 % of the ground more, measured 0.34 %).
 #[test]
 fn far_roads_are_one_surface() {
-    use ocw_render::package::tile_road_meshes;
+    use ocw_render::package::{MeshArrays, tile_road_meshes};
     use ocw_render::road_holes::tri_at;
-    for (name, g) in ways_on_ways() {
-        let pkg = graph_package(g, true);
-        let pj = PackageJunctions::new(&pkg);
-        let tile = &pkg.tiles[&TileKey { x: 0, z: 0 }];
-        let far = tile_road_meshes(&pkg, tile, &[], None, pj.as_ref()).far;
-        let tris: Vec<[bevy::math::Vec3; 3]> = (far.indices.as_chunks::<3>().0.iter())
-            .map(|t| t.map(|i| bevy::math::Vec3::from(far.positions[i as usize])))
+    let (lo, hi) = ([400.0, 480.0], [600.0, 520.0]);
+    // Points covered at all and more than once, by whatever it is.
+    let anything = |m: &MeshArrays| {
+        let tris: Vec<[bevy::math::Vec3; 3]> = (m.indices.as_chunks::<3>().0.iter())
+            .map(|t| t.map(|i| bevy::math::Vec3::from(m.positions[i as usize])))
             .collect();
         let (mut on, mut twice) = (0, 0);
         for i in 0..800 {
             for k in 0..160 {
-                let p = Vec2::new(400.13 + 0.25 * i as f32, 480.07 + 0.25 * k as f32);
+                let p = Vec2::new(lo[0] + 0.13 + 0.25 * i as f32, 480.07 + 0.25 * k as f32);
                 let n = tris.iter().filter(|t| tri_at(t, p).is_some()).count();
                 on += usize::from(n > 0);
                 twice += usize::from(n > 1);
             }
         }
+        [on, twice]
+    };
+    for (name, g) in ways_on_ways() {
+        let pkg = graph_package(g, true);
+        let pj = PackageJunctions::new(&pkg);
+        let tile = &pkg.tiles[&TileKey { x: 0, z: 0 }];
+        let m = tile_road_meshes(&pkg, tile, &[], None, pj.as_ref());
+        let ([on, twice], [near_on, near_twice]) = (anything(&m.far), anything(&m.roads));
+        println!("{name}: far {twice} of {on} twice, near {near_twice} of {near_on}");
         assert!(on > 5000, "{name}: {on}");
-        assert!(twice * 200 < on, "{name}: {twice} of {on} twice");
+        assert!(
+            twice * 200 < near_twice * 200 + on,
+            "{name}: {twice} of {on} twice, near {near_twice} of {near_on}"
+        );
+        let [twice, road] = twice_drawn(&[m.far], lo, hi);
+        assert!(road > 500.0, "{name}: {road}");
+        assert!(twice * 200.0 < road, "{name}: {twice} of {road} m² twice");
     }
 }
 
@@ -965,6 +980,15 @@ fn an_open_tunnel_stretch_is_one_surface_with_the_road_beside_it() {
     let [twice, all] = twice_drawn(&[m], [320.0, 494.0], [436.0, 506.0]);
     assert!(all > 700.0, "{all}");
     assert!(twice < 0.5, "{twice} m² of {all} drawn twice");
+    // So it is with the junctions of one piece of work, which are what the
+    // apps draw with, and in the roads as drawn from afar.
+    let work = pj.as_ref().map(PackageJunctions::fresh);
+    let m = ocw_render::package::tile_road_meshes(&pkg, &pkg.tiles[&key], &[], None, work.as_ref());
+    for m in [m.roads, m.far] {
+        let [twice, there] = twice_drawn(&[m], [320.0, 494.0], [436.0, 506.0]);
+        assert!((there - all).abs() < 0.1 * all, "{there} of {all}");
+        assert!(twice < 0.5, "{twice} m² of {there} drawn twice");
+    }
     let r = measure_package(&pkg, None, &[]);
     assert_eq!(count(&r, "road.overlap"), 0, "{:?}", r.findings);
     // The detector looks at the open stretch …

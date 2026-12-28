@@ -65,6 +65,13 @@ grid = "~/ocw-two-pass/blackforest-north-2pass/grid"
 grid_env = "OCW_BF_GRID"
 args = ["--free-ride", "--start", "4950,8560", "--bots", "0", "--power", "400"]
 
+[[scene]]
+name = "weather-ramp"
+description = "A weather change in the forest scene: clear to heavy rain over 20 s from 35 s on (the surfaces get wet, the trees sway more every frame: what the shared values cost, 11.4.2 *World globals*)"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--route", "Baden-Baden - Mummelsee", "--bots", "0", "--at", "35=weather heavy-rain in 20"]
+cmds = ["teleport 7"]
+
 # The soak (S9, `make test-soak`): many km of streaming through Tenerife's
 # long climb, the day running fast through dusk and night, rain, fog and
 # snow, and a world switch to the Black Forest and back.

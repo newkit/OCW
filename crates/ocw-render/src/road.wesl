@@ -2,9 +2,10 @@
 // shader with the road material of each part, the markings and the wear.
 //
 // Vertex data (crate::road_mesh): uv = (across, along) in metres (along
-// the road edge's arc length); uv_b.x = layer + 8 * kind + 64 * extra
-// (kind 0 carriageway, 1 wall, 2 shoulder, 3 kerb, 4 sidewalk, 5 crossing
-// overlay; extra: cycle lanes, track); uv_b.y = the lines code
+// the road edge's arc length; on a verge its place on the ground);
+// uv_b.x = layer + 8 * kind + 64 * extra (kind 0 carriageway, 1 wall,
+// 2 shoulder, 3 kerb, 4 sidewalk, 5 crossing overlay; extra: cycle lanes,
+// track); uv_b.y = the lines code
 // (ocw_world::road_dress::MarkCode) or, on an overlay, its crossing kind +
 // 4 * half; colour = far colour (rgb) and the road's half width over
 // ROAD_HALF_SCALE (alpha; packed in 16 bits, spec 14 Phase 10, 10G);
@@ -39,6 +40,9 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::world_globals::{world, season_snow};
+import ocw_render::wet;
+import ocw_render::maps;
 
 // The vertex colour's alpha is the half width over this (m; ocw-render
 // `package::ROAD_HALF_SCALE`).
@@ -48,6 +52,8 @@ struct RoadLook {
     // x: textured; y, z: fade start, end (m); w: normal strength.
     mode: vec4<f32>,
     sizes: array<vec4<f32>, 2>,
+    // What each layer's picture is multiplied by (`RoadLook::tints`).
+    tints: array<vec4<f32>, 8>,
     // width, dash, gap; w: double-line gap.
     centre: vec4<f32>,
     // width, dash, gap; w: edge line inset.
@@ -88,11 +94,6 @@ struct RoadLook {
     // alligator crack pattern is drawn; y damage drawn up to (m); z the
     // road.damage override (0 auto, 1 … 7 a grade, 8 none).
     detail: vec4<f32>,
-    // The weather: x wetness, y puddles, z snow cover, w wind sway.
-    weather: vec4<f32>,
-    // The season (spec §14 Phase 9, S8): x, y the climatological snow
-    // ramp over the altitude; z on.
-    season: vec4<f32>,
     // How much each layer shines, then lying snow, paint and bitumen
     // (`sheen.rs`, spec 4.6.3 item 7): x, y dry reflectance and least
     // roughness, z, w the wet ones.
@@ -106,6 +107,8 @@ const SHEEN_PAINT: u32 = 8u;
 const SHEEN_BITUMEN: u32 = 9u;
 // Standing water: a mirror (Bevy's default dielectric).
 const WATER_REFLECTANCE: f32 = 0.5;
+// Crossing paint keeps this much of its colour when wet (`wet::PAINT_DARKEN`).
+const WET_PAINT: f32 = 0.72;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> look: RoadLook;
@@ -843,23 +846,18 @@ fn fragment(
     let sheen = look.sheen[lay];
     var refl = sheen.x;
     var rough = sheen.y;
-    // Cotangent frame: T along +u (across), B along +v (along the road).
-    let dp2perp = cross(dp2, geo_n);
-    let dp1perp = cross(geo_n, dp1);
-    var T = dp2perp * duv1.x + dp1perp * duv2.x;
-    var B = dp2perp * duv1.y + dp1perp * duv2.y;
-    let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
-    T = T * inv;
-    B = B * inv;
+    // T towards +u (across), B towards +v (along the road).
+    let strip = maps::along(geo_n, dp1, dp2, duv1, duv2);
+    let T = strip[0];
+    let B = strip[1];
     if look.mode.x > 0.5 && kind != 5u && dist < look.mode.z {
         let s = look.sizes[lay / 4u][lay % 4u];
         let uv = in.uv / s;
         let a = textureSampleGrad(albedo_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s);
-        let nt = textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s).xy * 2.0 - 1.0;
-        // GL normal maps: green up = image up = -v.
-        let nw = normalize(geo_n + look.mode.w * (T * nt.x - B * nt.y));
+        let nt = maps::lean(textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s));
+        let nw = normalize(geo_n + look.mode.w * (strip * nt));
         let t = smoothstep(look.mode.y, look.mode.z, dist);
-        albedo = mix(a.rgb, albedo, t);
+        albedo = mix(a.rgb * look.tints[lay].rgb, albedo, t);
         // The photographed roughness only where it is rougher than the
         // material is outdoors.
         rough = mix(max(a.a, sheen.y), rough, t);
@@ -936,8 +934,10 @@ fn fragment(
         albedo = albedo * (0.94 + 0.12 * vnoise(terrain_shadow::pattern_xz(wp.xz) / 9.0));
         if concrete {
             // Concrete is a lighter, cooler grey than asphalt.
-            let l = dot(albedo, vec3<f32>(0.3, 0.59, 0.11));
-            albedo = mix(albedo, vec3<f32>(1.7 * l + 0.05), 0.75);
+            // (Its tone is the asphalt picture's own, not the tinted one.)
+            let own = albedo / look.tints[lay].rgb;
+            let l = dot(own, vec3<f32>(0.3, 0.59, 0.11));
+            albedo = mix(own, vec3<f32>(1.7 * l + 0.05), 0.75);
         }
     }
     // Unpaved roads (gravel, dirt): two ruts, darker and compacted, the
@@ -946,8 +946,9 @@ fn fragment(
         let d = (abs(u) - 0.8) / 0.28;
         let g = exp(-d * d) * wear;
         albedo = albedo * (1.0 - 0.18 * loose.y * g) * (1.0 + 0.08 * loose.y * (1.0 - g));
+        // Hollows: their sides lean towards the middle.
         let tilt = loose.y * 0.6 * (2.0 * d * g) * sign(u);
-        N = normalize(N + T * tilt);
+        N = normalize(N - T * tilt);
     }
     // Tracks: grass between the wheel ruts.
     if kind == 0u && ((extra >> 4u) & 1u) == 1u {
@@ -971,6 +972,8 @@ fn fragment(
     } else if kind == 1u {
         albedo = albedo * 0.8;
     }
+    // How much of the pixel is a line.
+    var line = 0.0;
     // Markings on the carriageway: on worn roads the paint is worn in
     // flecks and missing on the repaired patches.
     if kind == 0u {
@@ -983,6 +986,7 @@ fn fragment(
         albedo = mix(albedo, look.line_colour.rgb, m.x);
         albedo = mix(albedo, look.cycle_colour.rgb, m.y);
         let cov = max(m.x, m.y);
+        line = cov;
         rough = mix(rough, look.sheen[SHEEN_PAINT].y, cov);
         refl = mix(refl, look.sheen[SHEEN_PAINT].x, cov);
         N = normalize(mix(N, geo_n, cov));
@@ -1096,14 +1100,28 @@ fn fragment(
     // when the puddles fill, water stands in the hollows (the low spots of a
     // noise relief, the worn wheel ruts, the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
-    let wet = look.weather.x;
+    let wet = world.weather.x;
+    // The water film on the surface (`wet::lit`).
+    var film = wet;
+    // Paint and concrete on a road take less water than its asphalt: as the
+    // worn one, which has the plain film.
+    let hard = select(line, 1.0, concrete && kind == 0u && layer <= 1u);
+    let soaks = mix(look.wet_colour[lay / 4u][lay % 4u], look.wet_colour[0].y, hard * f32(layer <= 1u));
+    let soaked = mix(1.0, soaks, wet);
+    if kind == 1u || kind == 5u {
+        // The road's edge (its lip, the skirts) darkens like the road, or it
+        // is a bright line beside it; crossing paint soaks less.
+        // (A wall in the far mesh, `road_walls`: as its near one.)
+        let soak = select(soaked, mix(1.0, WET_PAINT, wet), kind == 5u);
+        albedo = albedo * select(soak, mix(1.0, 0.82, wet), kind == 1u && lines > 0u);
+    }
     if wet > 0.0 && kind != 1u && kind != 5u {
-        albedo = albedo * mix(1.0, look.wet_colour[lay / 4u][lay % 4u], wet);
+        albedo = albedo * soaked;
         rough = mix(rough, sheen.w, wet);
         refl = mix(refl, sheen.z, wet);
         rough = max(rough, wet_rough * (1.0 - hole.cover));
         N = normalize(mix(N, geo_n, wet * 0.6));
-        let pud = look.weather.y;
+        let pud = world.weather.y;
         if pud > 0.0 && (kind == 0u || kind == 4u) {
             var hollow = vnoise(terrain_shadow::pattern_xz(wp.xz) / 3.1) * 0.65 + vnoise(terrain_shadow::pattern_xz(wp.xz) / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
             if kind == 0u {
@@ -1130,12 +1148,13 @@ fn fragment(
             N = normalize(mix(N, geo_n, water));
         }
     }
-    let snow = max(look.weather.z, clamp(look.season.x + look.season.y * wp.y, 0.0, 1.0));
+    let snow = max(world.weather.z, season_snow(wp.y));
     if snow > 0.0 && kind == 2u {
         let s = snow * (0.55 + 0.45 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.8));
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), s);
         rough = mix(rough, look.sheen[SHEEN_SNOW].y, s);
         refl = mix(refl, look.sheen[SHEEN_SNOW].x, s);
+        film = film * (1.0 - s);
     }
     pbr_input.material.base_color = vec4<f32>(albedo, alpha);
     pbr_input.material.perceptual_roughness = clamp(rough, 0.089, 1.0);
@@ -1143,7 +1162,7 @@ fn fragment(
     pbr_input.N = N;
 
     var out: FragmentOutput;
-    out.color = terrain_shadow::lit(pbr_input);
+    out.color = wet::lit(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // Dead ends (spec 4.4 *Dead ends*, ocw-render `road_ends`): an unpaved
     // road fades into the ground over its last 10 m - the fraction of
@@ -1152,12 +1171,14 @@ fn fragment(
     // under it shows; last in the function (no texture sampling after it).
     let fade = clamp((in.uv_b.x - round(in.uv_b.x)) / 0.4, 0.0, 1.0);
     if fade > 0.0 {
-        let q = vec2<f32>(u, v);
+        // A verge has no across: its patches by the ground, its edge as a
+        // verge of middle width.
+        let q = select(vec2<f32>(u, v), terrain_shadow::pattern_xz(wp.xz), kind == 2u);
         // The summed noise clusters round 0.5: spread to about 0 - 1, so
         // the patches give way evenly over the whole fade.
         let raw = vnoise(q * 0.7) * 0.65 + vnoise(q * 2.3 + vec2<f32>(17.0, 3.0)) * 0.35;
         let n = clamp((raw - 0.5) * 2.2 + 0.5, 0.0, 1.0);
-        let edge = clamp(abs(u) / max(half, 0.1), 0.0, 1.5);
+        let edge = select(clamp(abs(u) / max(half, 0.1), 0.0, 1.5), 1.25, kind == 2u);
         if n < fade * 1.15 - 0.1 + 0.45 * edge * fade {
             discard;
         }

@@ -31,6 +31,7 @@ use ocw_world::{TileKey, WorldPackage};
 use crate::flora::{Detail, PlantAt};
 use crate::late::LateCommands;
 use crate::package::{Keep, MeshArrays, TileGround, TreeSite};
+use crate::tree_path::TreeArrays;
 
 /// Chunks per tile side (200 m chunks for 1 km tiles).
 pub const CHUNKS: u32 = 5;
@@ -213,8 +214,9 @@ impl NearPlants {
     /// The near mesh (its arrays no longer than needed). Where a plant
     /// has a close model (spec 4.6.1 T2, the desktop), every vertex carries
     /// its plant's foot in the second texture coordinates
-    /// ([`crate::close_plants::add_feet`]), so the shader can hand the
-    /// plant to its close model near the camera.
+    /// ([`crate::tree_path::encode`]), so the shader can hand the plant to
+    /// its close model near the camera, and to the pipeline that tests its
+    /// pixels where it needs that.
     pub fn build(&self) -> MeshArrays {
         let mut m = MeshArrays::default();
         let feet = self.has_close();
@@ -222,24 +224,25 @@ impl NearPlants {
             let from = m.positions.len();
             crate::flora::plant(&mut m, p.sp, &p.at, &p.look, Detail::Near);
             if feet {
-                if crate::close_plants::has_close(p.sp) {
-                    crate::close_plants::add_feet(&mut m, from, p.at.base);
-                } else {
-                    crate::close_plants::no_feet(&mut m, from);
-                }
+                let close = crate::close_plants::has_close(p.sp);
+                crate::tree_path::add_feet(&mut m, from, p.at.base, close);
             }
         }
         for v in &self.vines {
+            let from = m.positions.len();
             crate::flora::vine_row(&mut m, v.a, v.b, v.height, &v.look, v.colour);
+            if feet {
+                crate::tree_path::add_feet(&mut m, from, (v.a + v.b) / 2.0, false);
+            }
         }
         for c in &self.stands {
+            let from = m.positions.len();
             crate::flora::stand_cell(
                 &mut m, c.centre, c.size, c.ys, c.tops, c.shades, c.open, c.colour,
             );
-        }
-        if feet {
-            let n = m.uvs_b.len();
-            crate::close_plants::no_feet(&mut m, n);
+            if feet {
+                crate::tree_path::add_feet(&mut m, from, c.centre, false);
+            }
         }
         m.shrink_to_fit();
         m
@@ -263,27 +266,6 @@ impl NearPlants {
         self.plants.shrink_to_fit();
         self.vines.shrink_to_fit();
         self.stands.shrink_to_fit();
-    }
-
-    /// The centre of the parts' feet (chunk-relative): about the centre of
-    /// the built mesh's bounding box, from which the visibility range is
-    /// measured (`use_aabb`).
-    pub fn centre(&self) -> Vec3 {
-        let feet = self
-            .plants
-            .iter()
-            .map(|p| p.at.base)
-            .chain(self.vines.iter().map(|v| (v.a + v.b) / 2.0))
-            .chain(self.stands.iter().map(|c| c.centre));
-        let (lo, hi) = feet.fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(lo, hi), q| (lo.min(q), hi.max(q)),
-        );
-        if lo.x.is_finite() {
-            (lo + hi) / 2.0
-        } else {
-            Vec3::ZERO
-        }
     }
 }
 
@@ -311,13 +293,13 @@ pub fn resident_plant_bytes(p: &TilePlants) -> usize {
 }
 
 /// A chunk's near plants on its entity: [`lazy_plants`] gives it its mesh
-/// when a camera comes within `build_m` of `centre` and takes it away
-/// beyond `drop_m`.
+/// when a camera comes within `build_m` of the chunk's origin (its middle
+/// across the ground, from which its visibility range is measured too) and
+/// takes it away beyond `drop_m`.
 #[derive(Component)]
+#[component(on_add = crate::lazy_scan::plants_came, on_remove = crate::lazy_scan::plants_came)]
 pub struct LazyPlants {
     pub plants: std::sync::Arc<NearPlants>,
-    /// [`NearPlants::centre`] (entity-relative).
-    pub centre: Vec3,
     /// Visible up to here (its visibility range's end and a margin): built
     /// at once when nearer.
     pub show_m: f32,
@@ -359,7 +341,6 @@ impl LazyPlants {
         material: Handle<crate::see_through::SeeThroughMaterial>,
     ) -> Self {
         Self {
-            centre: plants.centre(),
             plants,
             show_m: NEAR_FADE_M.end + 20.0,
             build_m: NEAR_BUILD_M,
@@ -383,7 +364,6 @@ impl LazyPlants {
         tree_m: f32,
     ) -> Self {
         let mut l = Self {
-            centre: plants.centre(),
             plants,
             show_m: 0.0,
             build_m: 0.0,
@@ -426,7 +406,6 @@ impl LazyPlants {
         material: Handle<crate::see_through::SeeThroughMaterial>,
     ) -> Self {
         Self {
-            centre: plants.centre(),
             plants: std::sync::Arc::new(plants),
             show_m: DETAIL_FADE_M.end + 20.0,
             build_m: DETAIL_BUILD_M,
@@ -455,7 +434,7 @@ impl LazyPlants {
 
 /// A chunk's near mesh being built on the task pool ([`lazy_plants`]).
 #[derive(Component)]
-pub struct LazyBuild(Task<MeshArrays>);
+pub struct LazyBuild(Task<TreeArrays>);
 
 impl LazyBuild {
     /// Whether its task is done (and the result waits for [`lazy_plants`]).
@@ -468,13 +447,26 @@ impl LazyBuild {
 /// one), the others in the next frames.
 const IN_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
 
+/// What [`lazy_plants`] keeps between frames.
+#[derive(Default)]
+pub struct PlantScan {
+    scan: crate::lazy_scan::Scan<(f32, PlantCap)>,
+    /// The chunks to build ahead, nearest first (as the last pass over all
+    /// chunks saw them).
+    ahead: Vec<(f32, Entity)>,
+    /// Under a cap: the chunks that may keep or get a mesh.
+    allowed: Option<std::collections::HashSet<Entity>>,
+}
+
 /// Builds the near meshes of the chunks near a camera – those in view at
 /// once (in this frame), the others ahead on the task pool,
 /// [`PREBUILD_PER_FRAME`] a frame (nearest first, at most
 /// [`MAX_LAZY_TASKS`] at a time) – and drops the meshes (and builds) far
-/// away ([`LazyPlants`]). The chunks of a rebuilt tile that is still hidden
-/// ([`crate::tile_swap`]) are never built in the frame: the old tile is
-/// drawn until theirs are done.
+/// away ([`LazyPlants`]). All chunks are looked at when a camera has moved,
+/// chunks came or the settings changed ([`crate::lazy_scan`]); the frames
+/// between take finished builds and start waiting ones. The chunks of a
+/// rebuilt tile that is still hidden ([`crate::tile_swap`]) are never built
+/// in the frame: the old tile is drawn until theirs are done.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 pub fn lazy_plants(
     mut commands: Commands,
@@ -485,15 +477,19 @@ pub fn lazy_plants(
         Ref<GlobalTransform>,
         &mut LazyPlants,
         Has<Mesh3d>,
-        Option<&mut LazyBuild>,
+        Has<LazyBuild>,
         Option<&ChildOf>,
     )>,
+    mut tasks: Query<(Entity, &mut LazyBuild)>,
     incoming: Query<&crate::tile_swap::IncomingTile>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     cap: Option<Res<PlantCap>>,
     headroom: Option<Res<crate::package::MemoryHeadroom>>,
+    come: Option<Res<crate::lazy_scan::ChunksCome>>,
+    mut kept: Local<PlantScan>,
     pace: Option<Res<crate::package::TileBuildPace>>,
 ) {
+    let kept = &mut *kept;
     // Near a phone's memory budget no far mesh is built ahead (B7 *A tile
     // crossing on a phone*): the near ones in view still are.
     let far_room = headroom
@@ -506,18 +502,23 @@ pub fn lazy_plants(
         .and_then(|q| q.0.tree_view_m)
         .unwrap_or(f32::INFINITY);
     let eyes = crate::tile_swap::eyes(&cameras);
-    let distance = |g: &GlobalTransform, lazy: &LazyPlants| {
-        crate::tile_swap::nearest(&eyes, g.transform_point(lazy.centre))
-    };
+    let distance = |g: &GlobalTransform| crate::tile_swap::nearest(&eyes, g.translation());
     let hidden = |p: Option<&ChildOf>| p.is_some_and(|p| incoming.contains(p.parent()));
-    // A phone's cap (spec 14 Phase 10 B7 *A tile crossing on a phone*):
-    // only the nearest chunks of each kind that want or have a mesh may
-    // keep or get one. A hidden rebuilt tile's chunks are ranked as they
-    // will be once it is shown – among the others, without the tile it
-    // replaces – and never take the meshes of those that are drawn.
     let cap = cap.as_deref().copied().unwrap_or_default();
-    let allowed: Option<std::collections::HashSet<Entity>> =
-        (cap != PlantCap::default()).then(|| {
+    let pass = kept.scan.due(&eyes, come.map(|c| c.plants), (tree_m, cap));
+    // While a rebuilt tile waits hidden every frame passes, and the one
+    // after it is shown: which chunks may be built at once, and which count
+    // under the cap, changes with it.
+    if !incoming.is_empty() {
+        kept.scan.again();
+    }
+    if pass {
+        // A phone's cap (spec 14 Phase 10 B7 *A tile crossing on a phone*):
+        // only the nearest chunks of each kind that want or have a mesh may
+        // keep or get one. A hidden rebuilt tile's chunks are ranked as they
+        // will be once it is shown – among the others, without the tile it
+        // replaces – and never take the meshes of those that are drawn.
+        kept.allowed = (cap != PlantCap::default()).then(|| {
             let replaced: Vec<Entity> = incoming.iter().map(|t| t.replaces).collect();
             // Those drawn now, and those drawn after the handovers.
             let mut now: Vec<(Entity, (f32, bool, bool))> = Vec::new();
@@ -526,8 +527,8 @@ pub fn lazy_plants(
                 if g.is_added() {
                     continue;
                 }
-                let d = distance(&g, lazy);
-                let wants = (built || task.is_some()) && d <= lazy.drop_m
+                let d = distance(&g);
+                let wants = (built || task) && d <= lazy.drop_m
                     || !built && d <= lazy.build_m.max(lazy.show_m);
                 let c = (e, (d, lazy.far, wants));
                 let new = hidden(parent);
@@ -552,61 +553,77 @@ pub fn lazy_plants(
                 .chain(then.map(|((_, c), _)| c.0))
                 .collect()
         });
-    let mut ahead: Vec<(f32, Entity)> = Vec::new();
-    let mut now = Vec::new();
+    }
+    // The builds under way: taken when done, given up far away.
     let mut busy = 0;
-    for (e, g, mut lazy, built, task, parent) in &mut chunks {
-        if lazy.far && lazy.show_m != tree_m {
-            lazy.far_reach(tree_m);
-        }
-        // Spawned this frame: no global position yet.
-        if g.is_added() {
+    for (e, mut task) in &mut tasks {
+        let Ok((_, g, lazy, ..)) = chunks.get(e) else {
             continue;
+        };
+        let capped = kept.allowed.as_ref().is_some_and(|a| !a.contains(&e));
+        if distance(&g) > lazy.drop_m || capped {
+            commands.entity(e).try_remove::<LazyBuild>();
+        } else if let Some(m) = check_ready(&mut task.0) {
+            // Dropped if a world switch despawns the chunk first (`late`).
+            commands.entity(e).try_remove::<LazyBuild>().late_insert(
+                "plants",
+                (
+                    m.components(&mut meshes, lazy.material.clone(), lazy.kind()),
+                    MeshMaterial3d(lazy.material.clone()),
+                ),
+            );
+        } else {
+            busy += 1;
         }
-        let d = distance(&g, &lazy);
-        let capped = allowed.as_ref().is_some_and(|a| !a.contains(&e));
-        if lazy.capped != capped {
-            lazy.capped = capped;
-        }
-        if let Some(mut task) = task {
-            if d > lazy.drop_m || capped {
-                commands.entity(e).try_remove::<LazyBuild>();
-            } else if let Some(m) = check_ready(&mut task.0) {
-                // Dropped if a world switch despawns the chunk first (`late`).
-                commands.entity(e).try_remove::<LazyBuild>().late_insert(
-                    "plants",
-                    (
-                        Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), lazy.kind())),
-                        MeshMaterial3d(lazy.material.clone()),
-                    ),
-                );
-            } else {
-                busy += 1;
+    }
+    let mut now = Vec::new();
+    if pass {
+        kept.ahead.clear();
+        let mut placeless = false;
+        for (e, g, mut lazy, built, task, parent) in &mut chunks {
+            if lazy.far && lazy.show_m != tree_m {
+                lazy.far_reach(tree_m);
             }
-            continue;
-        }
-        if capped {
-            // Beyond the cap: its mesh goes (the nearer chunks take its
-            // place), none is built.
-            if built {
-                commands.entity(e).try_remove::<(
-                    Mesh3d,
-                    MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                )>();
+            // Spawned this frame: no global position yet.
+            if g.is_added() {
+                placeless = true;
+                continue;
             }
-            continue;
-        }
-        match lazy.step(d, built) {
-            LazyStep::Build if hidden(parent) => ahead.push((d, e)),
-            LazyStep::Build => now.push((d, e, lazy.plants.clone(), lazy.material.clone())),
-            LazyStep::Prebuild => ahead.push((d, e)),
-            LazyStep::Drop => {
-                commands.entity(e).try_remove::<(
-                    Mesh3d,
-                    MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                )>();
+            let capped = kept.allowed.as_ref().is_some_and(|a| !a.contains(&e));
+            if lazy.capped != capped {
+                lazy.capped = capped;
             }
-            LazyStep::Keep => {}
+            if task {
+                continue;
+            }
+            if capped {
+                // Beyond the cap: its mesh goes (the nearer chunks take its
+                // place), none is built.
+                if built {
+                    commands.entity(e).try_remove::<(
+                        Mesh3d,
+                        MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+                    )>();
+                }
+                continue;
+            }
+            let d = distance(&g);
+            match lazy.step(d, built) {
+                LazyStep::Build if hidden(parent) => kept.ahead.push((d, e)),
+                LazyStep::Build => now.push((d, e, lazy.plants.clone(), lazy.material.clone())),
+                LazyStep::Prebuild => kept.ahead.push((d, e)),
+                LazyStep::Drop => {
+                    commands.entity(e).try_remove::<(
+                        Mesh3d,
+                        MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+                    )>();
+                }
+                LazyStep::Keep => {}
+            }
+        }
+        kept.ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if placeless {
+            kept.scan.again();
         }
     }
     // The chunks in view are built in this frame (a teleport, a new tile:
@@ -614,22 +631,26 @@ pub fn lazy_plants(
     // one after the other on the page's thread, the nearest first and the
     // rest in the next frames ([`IN_FRAME`]).
     now.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let built: Vec<MeshArrays> = if pace.is_some_and(|p| p.between_frames) {
+    let built: Vec<TreeArrays> = if pace.is_some_and(|p| p.between_frames) {
         let start = bevy::platform::time::Instant::now();
         let mut out = Vec::new();
         for (_, _, plants, _) in &now {
             if !out.is_empty() && start.elapsed() >= IN_FRAME {
                 break;
             }
-            out.push(plants.build());
+            out.push(TreeArrays::of(plants.build()));
+        }
+        // The rest are looked at again in the next frame.
+        if out.len() < now.len() {
+            kept.scan.again();
         }
         out
     } else {
-        let tasks: Vec<Task<MeshArrays>> = now
+        let tasks: Vec<Task<TreeArrays>> = now
             .iter()
             .map(|(_, _, plants, _)| {
                 let plants = plants.clone();
-                AsyncComputeTaskPool::get().spawn(async move { plants.build() })
+                AsyncComputeTaskPool::get().spawn(async move { TreeArrays::of(plants.build()) })
             })
             .collect();
         tasks.into_iter().map(bevy::tasks::block_on).collect()
@@ -638,31 +659,41 @@ pub fn lazy_plants(
         commands.entity(e).late_insert(
             "plants",
             (
-                Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), "plants near")),
+                m.components(&mut meshes, material.clone(), "plants near"),
                 MeshMaterial3d(material),
             ),
         );
     }
-    ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let room = MAX_LAZY_TASKS.saturating_sub(busy).min(PREBUILD_PER_FRAME);
-    for &(_, e) in ahead.iter().take(room) {
-        if let Ok((_, _, lazy, ..)) = chunks.get(e)
-            && (far_room || !lazy.far)
-        {
-            start_lazy(&mut commands, e, lazy);
+    let room = MAX_LAZY_TASKS
+        .saturating_sub(busy)
+        .min(PREBUILD_PER_FRAME)
+        .min(kept.ahead.len());
+    let mut at = 0;
+    kept.ahead.retain(|&(_, e)| {
+        at += 1;
+        if at > room {
+            return true;
         }
-    }
+        let Ok((_, _, lazy, ..)) = chunks.get(e) else {
+            return false;
+        };
+        if lazy.far && !far_room {
+            return true;
+        }
+        start_lazy(&mut commands, e, lazy);
+        false
+    });
 }
 
 fn start_lazy(commands: &mut Commands, e: Entity, lazy: &LazyPlants) {
     let plants = lazy.plants.clone();
     let far = lazy.far;
     let task = AsyncComputeTaskPool::get().spawn(async move {
-        if far {
+        TreeArrays::of(if far {
             plants.build_far()
         } else {
             plants.build()
-        }
+        })
     });
     commands.entity(e).late_insert("plants", LazyBuild(task));
 }
@@ -676,7 +707,7 @@ pub struct TreeChunk {
     /// The far models (built with the tile; left empty when the far
     /// meshes are built near the camera from the recipes,
     /// [`LazyPlants::far`]).
-    pub far: MeshArrays,
+    pub far: TreeArrays,
     /// The plants with a far model (in `far`, or to be built from `near`).
     pub far_plants: usize,
     /// Trees (grid, mapped and orchard trees) in the chunk.
@@ -876,7 +907,7 @@ pub fn tile_plants_with(
         ch.near.plants.push(NearPlant { sp, at, look });
         if !near_only {
             if build_far {
-                crate::flora::plant(&mut ch.far, sp, &at, &look, Detail::Far);
+                crate::flora::plant(&mut ch.far.mesh, sp, &at, &look, Detail::Far);
             }
             ch.far_plants += 1;
         }
@@ -985,7 +1016,8 @@ pub fn tile_plants_with(
     details.retain(|c| !c.near.is_empty());
     for c in chunks.iter_mut().chain(details.iter_mut()) {
         c.near.shrink_to_fit();
-        c.far.shrink_to_fit();
+        c.far.mesh.shrink_to_fit();
+        c.far = TreeArrays::of(std::mem::take(&mut c.far.mesh));
     }
     TilePlants {
         chunks,
@@ -1963,7 +1995,7 @@ mod tests {
         ));
         let chunks: Vec<Entity> = (0..N)
             .map(|i| {
-                let at = Vec3::new(20.0 + 0.1 * i as f32, 0.0, 0.0) - near.centre();
+                let at = Vec3::new(20.0 + 0.1 * i as f32, 0.0, 0.0);
                 let lazy = LazyPlants::near_shared(near.clone(), Handle::default());
                 let at = GlobalTransform::from_translation(at);
                 app.world_mut().spawn((lazy, at)).id()
@@ -2011,12 +2043,11 @@ mod tests {
                 GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
             ))
             .id();
-        let centre = near.centre();
         let mut spawn = |x: f32| {
             app.world_mut()
                 .spawn((
                     LazyPlants::near(near.clone(), Handle::default()),
-                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0) - centre),
+                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0)),
                 ))
                 .id()
         };
@@ -2061,5 +2092,80 @@ mod tests {
             )));
         app.update();
         assert!(!has(&app, seen) && ahead.iter().all(|e| !has(&app, *e)));
+    }
+
+    /// With the chunks counted (as in the app) a pass over all of them runs
+    /// only when the camera has moved or chunks came (O7) – and still every
+    /// chunk in view has its mesh in every frame of a ride past them, those
+    /// left behind lose theirs, and one that comes under a standing camera
+    /// gets its own.
+    #[test]
+    fn a_ride_past_the_chunks_finds_all_in_time_with_few_passes() {
+        let pkg = worst_tile(47.14, 9.52, LandClass::Forest, None);
+        let m = crate::package::build_tile_meshes(&pkg, TileKey { x: 0, z: 0 }).unwrap();
+        let near = std::sync::Arc::new(m.plants.chunks[0].near.clone());
+        fn camera(app: &mut App, x: f32) {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut GlobalTransform, With<Camera3d>>();
+            for mut g in q.iter_mut(app.world_mut()) {
+                *g = GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0));
+            }
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<crate::see_through::SeeThroughMaterial>()
+            .init_resource::<crate::lazy_scan::ChunksCome>()
+            .add_systems(Update, lazy_plants);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera::default(),
+            GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+        ));
+        let spawn = |app: &mut App, x: f32| {
+            app.world_mut()
+                .spawn((
+                    LazyPlants::near_shared(near.clone(), Handle::default()),
+                    GlobalTransform::from_translation(Vec3::new(x, 2.0, 0.0)),
+                ))
+                .id()
+        };
+        let chunks: Vec<(f32, Entity)> = (0..40)
+            .map(|i| i as f32 * 50.0)
+            .map(|x| (x, spawn(&mut app, x)))
+            .collect();
+        let has = |app: &App, e: Entity| app.world().get::<Mesh3d>(e).is_some();
+        app.update();
+        app.update();
+        // 1 m a frame (60 m/s: a fast flight), 1.2 km.
+        for frame in 0..1200 {
+            let x = frame as f32;
+            camera(&mut app, x);
+            app.update();
+            // Such a frame lasts 16 ms: the builds under way on the task
+            // pool get a part of that (without it a busy machine failed).
+            let w = app.world_mut();
+            if w.query::<&LazyBuild>().iter(w).next().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            for (at, e) in &chunks {
+                let d = (at - x).abs();
+                if d <= NEAR_FADE_M.end {
+                    assert!(has(&app, *e), "at {x} m: the chunk at {at} m has no mesh");
+                }
+                if d > NEAR_DROP_M + crate::lazy_scan::RESCAN_M {
+                    assert!(
+                        !has(&app, *e),
+                        "at {x} m: the chunk at {at} m kept its mesh"
+                    );
+                }
+            }
+        }
+        // Standing: a chunk that comes in view is there two frames later.
+        let new = spawn(&mut app, 1250.0);
+        app.update(); // Just spawned: no position yet.
+        app.update();
+        assert!(has(&app, new));
     }
 }

@@ -4,12 +4,18 @@
 //! renders whatever the app puts into [`RideView`]; it knows nothing about
 //! networking or devices.
 
+/// The pure looks both the renderer and the light geometry use
+/// (`ocw_world::looks`), under their former names here.
+pub use ocw_world::looks::{house_site, house_style, region_look};
+
 pub mod access;
 pub mod aids_hud;
 pub mod air_lights;
 pub mod aircraft;
 pub mod autoshot;
+pub mod bark;
 pub mod barrier_cut;
+pub mod bike_level;
 pub mod bridges;
 pub mod building_material;
 pub mod camera;
@@ -18,8 +24,10 @@ pub mod camera_stick;
 pub mod capture;
 pub mod carriageways;
 pub mod close_plants;
+pub mod colour;
 pub mod completion;
 pub mod console;
+pub mod crowns;
 pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
@@ -34,15 +42,18 @@ pub mod flight_world;
 pub mod flora;
 pub mod flora_files;
 pub mod font;
+pub mod frame_load;
 pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod ground_plants;
 pub mod ground_slopes;
+pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
-pub mod house_site;
-pub mod house_style;
+pub mod hemisphere;
+pub mod house_check;
 pub mod houses;
 pub mod hud;
 pub mod hud_fit;
@@ -52,11 +63,17 @@ pub mod junction;
 pub mod junction_clear;
 pub mod junction_mesh;
 pub mod late;
+pub mod lazy_houses;
+pub mod lazy_scan;
 pub mod lens;
+pub mod light_grid;
+pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
+pub mod material_stream;
 pub mod materials;
 pub mod media;
+pub mod memory;
 pub mod menu;
 pub mod menu_beside;
 pub mod mesh_kind;
@@ -75,6 +92,7 @@ pub mod passages;
 pub mod perf_graph;
 pub mod photo_preview;
 pub mod photographer;
+pub mod picture_gate;
 pub mod place_mesh;
 pub mod platform;
 pub mod portal_earth;
@@ -85,18 +103,23 @@ pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod ragdoll;
-pub mod region_look;
+#[cfg(test)]
+mod real_light_tests;
+#[cfg(test)]
+mod relief;
 pub mod render_counts;
 pub mod ride_line;
 pub mod riders;
 pub mod road_corners;
 pub mod road_ends;
+pub mod road_far;
 pub mod road_holes;
 pub mod road_material;
 pub mod road_mesh;
 pub mod road_rules;
 pub mod road_seams;
 pub mod road_style;
+pub mod road_walls;
 pub mod room_board;
 pub mod room_icons;
 pub mod safe_area;
@@ -107,6 +130,7 @@ pub mod shadow_fit;
 pub mod sharing;
 pub mod sheen;
 pub mod sky;
+pub mod sky_dome;
 pub mod stamp;
 pub mod status_line;
 pub mod status_signs;
@@ -115,6 +139,7 @@ pub mod street_lamps;
 pub mod switches;
 pub mod terrain;
 pub mod terrain_shadow;
+pub mod texture_patch;
 pub mod thumbs;
 pub mod tile_strip;
 pub mod tile_swap;
@@ -124,12 +149,16 @@ pub mod wall_picture;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
 pub mod traffic;
+pub mod tree_path;
 pub mod tunnel;
 pub mod tunnel_cut;
+pub mod tunnel_lamps;
+pub mod tunnel_material;
 pub mod tunnel_mesh;
 pub mod turns;
 pub mod ufo;
 pub mod unicorn;
+pub mod upload_pace;
 pub mod vegetation;
 pub mod voice;
 pub mod voice_panel;
@@ -138,9 +167,12 @@ pub mod water;
 // VR (spec §14 Phase 11 / 14I W2): the bike computer on the bars and the
 // controllers as a gamepad; added by an app only when it has a headset
 // mode (`VrPlugin`; the browser's WebXR build).
+#[cfg(test)]
+mod streamed_roads;
 pub mod vr;
 pub mod weather;
 pub mod webgl;
+pub mod wet;
 #[cfg(test)]
 mod wheel_contact;
 pub mod workout;
@@ -149,6 +181,7 @@ pub mod workshop_decor;
 pub mod workshop_floor;
 pub mod workshop_strip;
 pub mod world;
+pub mod world_globals;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -652,10 +685,25 @@ impl Plugin for OcwRenderPlugins {
         // Q12), used by the far, terrain, road, house, water and
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
+        bevy::shader::load_shader_library!(app, "maps.wesl");
+        bevy::shader::load_shader_library!(app, "structure.wesl");
+        bevy::shader::load_shader_library!(app, "joinery.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
+        // The values every world material shares (11.4.2 *World globals*):
+        // before any of them too.
+        app.add_plugins(world_globals::WorldGlobalsPlugin);
+        // The light around the rider they all read (4.6.6).
+        app.add_plugins((light_grid::LightGridPlugin, picture_gate::PictureGatePlugin));
+        // What the app holds (`perf memory`, the world-switch tests).
+        app.add_plugins(memory::MemoryPlugin);
+        app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
-            see_through::SeeThroughPlugin,
+            (
+                see_through::SeeThroughPlugin,
+                bark::BarkPlugin,
+                crowns::CrownPlugin,
+            ),
             world::WorldPlugin,
             package::PackagePlugin,
             riders::RidersPlugin,
@@ -674,6 +722,8 @@ impl Plugin for OcwRenderPlugins {
         .add_plugins(echo_tag::EchoTagPlugin)
         // The ride frame's rebase at a zone seam (spec 4.7.5 E3 part 2).
         .add_plugins(drawn::DrawnFramePlugin)
+        // The sky where the atmosphere cannot run (realism plan L1).
+        .add_plugins(sky_dome::SkyDomePlugin)
         .add_plugins((
             sky::SkyPlugin,
             night_sky::NightSkyPlugin,
@@ -747,6 +797,10 @@ impl Plugin for OcwRenderPlugins {
             // The 3D views wait for Bevy's mesh bindings (the page log of
             // 2026-12-16: "module not found" at the start).
             shader_ready::ShaderLibraryPlugin,
+            // `shot.hdr`: the picture before the tonemapper (spec 11.4).
+            hdr_shot::HdrShotPlugin,
+            // The colour look of the ride views, `look.*` (spec 11.4.5).
+            colour::ColourPlugin,
         ));
     }
 }

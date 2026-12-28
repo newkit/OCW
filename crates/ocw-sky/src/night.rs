@@ -73,6 +73,64 @@ pub fn moonlight(el: f64, phase_angle_deg: f64) -> Moonlight {
     }
 }
 
+/// The light of a moonless sky's stars on open land as displayed, share of
+/// the daylight ambient.
+pub const STARLIGHT_SHARE: f32 = 0.004;
+/// The same of a town centre's sky ([`sky_glow`]) without clouds; a closed
+/// cover sends twice as much back.
+pub const TOWN_GLOW_SHARE: f32 = 0.02;
+
+/// Where the light of an open sky comes from (scene units, before the
+/// clouds): [`crate::light::Light::ambient`] and [`Moonlight::ambient`] in
+/// their parts, for a renderer that knows which of the sky a place sees.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SkyParts {
+    /// The sun's, by day and in the twilight.
+    pub sun: f32,
+    pub moon: f32,
+    pub stars: f32,
+    /// The towns' lamps ([`GLOW_RGB`]).
+    pub town: f32,
+    /// What the night brightness adds to them: it comes from no side.
+    pub base: f32,
+}
+
+/// The parts for the sun at `sun_el` (°) with its `light`, the `moon`,
+/// light `pollution` (0 – 1) and how much of the sky is clouds (`grey`). On
+/// open land they add up to the two ambient lights, whatever the night
+/// brightness: stars and towns are a part of it, at 0 % they are dark too.
+pub fn sky_parts(
+    sun_el: f64,
+    light: &crate::light::Light,
+    moon: &Moonlight,
+    pollution: f32,
+    grey: f32,
+) -> SkyParts {
+    let gain = 2f32.powf(light.ev100 - crate::light::DAY_EV100);
+    // Only where the night brightness has taken over from the twilight:
+    // they come in its place, nothing gets brighter – and the light beyond
+    // a renderer's reach, which has no more than that, matches.
+    let night = 1.0 - smoothstep(-9.0, -5.5, sun_el) as f32;
+    let share = DAY_AMBIENT * gain * night;
+    let sun = DAY_AMBIENT * crate::light::sky_diffuse(sun_el) as f32;
+    let stars = share * STARLIGHT_SHARE * (1.0 - grey.clamp(0.0, 1.0));
+    let town = share * TOWN_GLOW_SHARE * pollution.clamp(0.0, 1.0) * (1.0 + grey.clamp(0.0, 1.0));
+    let room = (light.ambient - sun).max(0.0);
+    let fits = if stars + town > room {
+        room / (stars + town)
+    } else {
+        1.0
+    };
+    let (stars, town) = (stars * fits, town * fits);
+    SkyParts {
+        sun,
+        moon: moon.ambient,
+        stars,
+        town,
+        base: (room - stars - town).max(0.0),
+    }
+}
+
 /// The faintest star magnitude the eye sees: by the sun's elevation (day
 /// −4.5 – Venus only just –, twilight, night 6.0), less in moonlight (up
 /// to 1.5 magnitudes at a high full moon) and under light pollution (up
@@ -114,6 +172,14 @@ pub fn sky_glow(pollution: f64, el: f64, darkness: f64) -> f64 {
 /// haze, orange-pink.
 pub const GLOW_RGB: [f32; 3] = [1.0, 0.55, 0.28];
 
+/// The towns' light as bright as a light of `rgb`: [`GLOW_RGB`] with its
+/// brightness.
+pub fn glow_like(rgb: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let k = lum(rgb) / lum(GLOW_RGB);
+    GLOW_RGB.map(|c| c * k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +217,49 @@ mod tests {
         assert!(full.lux_space >= full.lux);
         // The moon's skylight adds to the night floor.
         assert!(full.ambient > 0.0 && full.ambient < night.ambient);
+    }
+
+    #[test]
+    fn the_nights_light_in_its_parts() {
+        let floor = crate::light::DEFAULT_NIGHT_FLOOR;
+        let dark = moonlight(-30.0, 180.0);
+        // By day the sun's alone, to the last bit nearly.
+        let day = light(40.0, floor);
+        let p = sky_parts(40.0, &day, &dark, 1.0, 0.0);
+        assert_eq!((p.moon, p.stars, p.town), (0.0, 0.0, 0.0));
+        assert!((p.sun / day.ambient - 1.0).abs() < 1e-6 && p.base < 1e-4 * p.sun);
+        // Whatever the hour, they add up to the ambient lights.
+        // … and the night brightness, from the menu's "realistic darkness" on,
+        // also under a closed cover over a town centre.
+        for floor in [0.0, 0.01, 0.05, floor, 0.3] {
+            for el in -30..=20 {
+                for moon in [dark, moonlight(35.0, 0.0)] {
+                    for (pollution, grey) in [(0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0)] {
+                        let el = f64::from(el);
+                        let l = light(el, floor);
+                        let p = sky_parts(el, &l, &moon, pollution, grey);
+                        let sum = p.sun + p.moon + p.stars + p.town + p.base;
+                        let want = l.ambient + moon.ambient;
+                        assert!(
+                            (sum - want).abs() <= 1e-3 * want,
+                            "{floor} {el}: {p:?}, {want}"
+                        );
+                    }
+                }
+            }
+        }
+        // A dark night: stars, far less than the night brightness; the glow
+        // of a town, more of it under clouds; a full moon more than both.
+        let night = light(-30.0, floor);
+        let country = sky_parts(-30.0, &night, &dark, 0.0, 0.0);
+        assert!(country.stars > 0.0 && country.stars < 0.1 * country.base);
+        assert_eq!((country.town, country.moon), (0.0, 0.0));
+        let town = sky_parts(-30.0, &night, &dark, 1.0, 0.0);
+        let cloudy = sky_parts(-30.0, &night, &dark, 1.0, 1.0);
+        assert!(town.town > town.stars && cloudy.town > 1.5 * town.town);
+        assert_eq!(cloudy.stars, 0.0);
+        let full = sky_parts(-30.0, &night, &moonlight(50.0, 0.0), 1.0, 0.0);
+        assert!(full.moon > full.town + full.stars);
     }
 
     #[test]

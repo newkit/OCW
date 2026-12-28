@@ -2,8 +2,9 @@
 //! app puts into [`crate::RideView::sky`] – the sun's direction, colour and
 //! strength, the ambient light, the camera exposure (auto-exposure from
 //! the light model, eased like an eye), the fog colour, Bevy's physically
-//! based atmosphere (Hillaire 2020; or a plain sky colour,
-//! `display.sky simple`), shadows following the sun; at night the same
+//! based atmosphere (Hillaire 2020: the sunlight through the air and the
+//! haze over the land; off with `display.sky simple`; the sky itself is
+//! [`crate::sky_dome`]), shadows following the sun; at night the same
 //! directional light is the moon (bluish, by phase and height, soft
 //! shadows when it is bright; S2), and the bike lights of every rider
 //! (decision Q3: the default lamps or a fitted light set; every rider's
@@ -41,10 +42,11 @@ pub struct SkyView {
 /// How the sky is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkyMode {
-    /// Bevy's atmosphere (sky, sun disc, aerial perspective; needs compute
-    /// shaders).
+    /// Bevy's atmosphere (the air's haze over the land, the sunlight through
+    /// it; needs compute shaders) under the sky of [`crate::sky_dome`].
     Atmosphere,
-    /// One sky colour from the light model (fallback for weak GPUs).
+    /// The sky of [`crate::sky_dome`] alone: for GPUs without compute
+    /// shaders and weak ones.
     Simple,
 }
 
@@ -91,6 +93,14 @@ pub struct SkySettings {
     /// distance fades into blue and the haze glows towards the sun; `false`
     /// is the distance fog of `legacy_fog` (comparisons).
     pub atmospheric_fog: bool,
+    /// The sky is drawn from the CPU's table ([`crate::sky_dome`],
+    /// `sky.dome on|off`) in every mode; `false` (comparisons): the
+    /// atmosphere's own sky, without one the flat colour of before.
+    pub dome: bool,
+    /// With the atmosphere's own sky (`dome` off): the light model's flat
+    /// colour behind it, which shines through and makes it too bright and
+    /// too pale, as before realism stage L1b (`sky.backing on`, comparisons).
+    pub backing: bool,
 }
 
 impl Default for SkySettings {
@@ -103,6 +113,8 @@ impl Default for SkySettings {
             legacy_fog: true,
             land_haze: 1.0,
             atmospheric_fog: true,
+            dome: true,
+            backing: false,
         }
     }
 }
@@ -198,7 +210,7 @@ pub struct BikeLamp {
 
 /// The current exposure (eased between frames).
 #[derive(Resource, Default)]
-struct ExposureState(Option<f32>);
+pub(crate) struct ExposureState(pub(crate) Option<f32>);
 
 pub struct SkyPlugin;
 
@@ -213,12 +225,14 @@ impl Plugin for SkyPlugin {
                 (
                     detect_atmosphere_support,
                     apply_sky,
+                    crate::hemisphere::update,
                     atmosphere,
                     add_bike_lamps,
                     bike_lamps,
                 )
                     .chain(),
             );
+        crate::hemisphere::register(app);
         register_commands(app);
     }
 }
@@ -304,7 +318,7 @@ type LampAssets = (
 );
 
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-fn apply_sky(
+pub(crate) fn apply_sky(
     view: Option<Res<RideView>>,
     settings: Res<SkySettings>,
     time: Res<Time>,
@@ -327,7 +341,15 @@ fn apply_sky(
     mut commands: Commands,
     support: Res<AtmosphereSupport>,
     quality: Option<Res<crate::quality::RenderQuality>>,
-    air_fog: Option<ResMut<AirFog>>,
+    (air_fog, drawn): (
+        Option<ResMut<AirFog>>,
+        Option<Res<crate::sky_dome::DrawnSky>>,
+    ),
+    (mut hemisphere, feed, pollution): (
+        ResMut<crate::hemisphere::HemisphereLight>,
+        Option<ResMut<crate::light_grid::Feed>>,
+        Option<Res<crate::night_sky::LightPollution>>,
+    ),
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
         return;
@@ -379,9 +401,15 @@ fn apply_sky(
         if transform.rotation != t.rotation {
             transform.rotation = t.rotation;
         }
-        sun.illuminance = key.lux * daylight * direct;
-        sun.color = key.colour;
-        sun.shadow_maps_enabled = key.shadows && daylight > 0.0 && cl.is_none_or(|c| c.shadows);
+        // Written only when they change (realism plan O7), as everything
+        // below: a paused sky in steady weather marks nothing as changed.
+        let lux = key.lux * daylight * direct;
+        let shadows = key.shadows && daylight > 0.0 && cl.is_none_or(|c| c.shadows);
+        if sun.illuminance != lux || sun.color != key.colour || sun.shadow_maps_enabled != shadows {
+            sun.illuminance = lux;
+            sun.color = key.colour;
+            sun.shadow_maps_enabled = shadows;
+        }
         // The atmosphere draws a sun disc at the light: not at the moon
         // (it has its own disc, `night_sky`).
         let want = if key.moon {
@@ -401,8 +429,14 @@ fn apply_sky(
     let ambient_rgb = greyed(light.ambient_rgb, grey, 0.0);
     let ambient_now = (light.ambient + moonlight.ambient) * diffuse;
     if let Some(mut a) = ambient {
-        a.brightness = ambient_now + flash * crate::weather::FLASH_AMBIENT;
-        a.color = linear(ambient_rgb);
+        let brightness = ambient_now + flash * crate::weather::FLASH_AMBIENT;
+        // No alpha: the ride's ambient light, which the sky and the ground
+        // share out (`pbr_ambient.wesl`); other scenes' own light stays flat.
+        let color = linear(ambient_rgb).with_alpha(0.0);
+        if a.brightness != brightness || a.color != color {
+            a.brightness = brightness;
+            a.color = color;
+        }
     }
     // Grey fog and plain sky under clouds, darker in a storm.
     // The fog's colour: with the atmosphere its horizon as drawn (distant
@@ -421,6 +455,23 @@ fn apply_sky(
     let air = settings
         .atmospheric_fog
         .then(|| ocw_sky::haze::haze(sky.sky.sun.elevation_deg, grey));
+    // At sunset and in the dusk the land's haze is the drawn sky's horizon
+    // (as drawn in the last frame), so the hills and the sky beside them
+    // belong together (9B *The desktop's sky*); not in the weather's own
+    // haze and under clouds.
+    let drawn = drawn
+        .and_then(|d| d.0)
+        .filter(|_| atmosphere && settings.fog_override.is_none());
+    let fit = if drawn.is_some() && air.is_some() {
+        crate::sky_dome::horizon_fit(sky.sky.sun.elevation_deg)
+            * land_haze_share(1.0, 0.0, weather_vis, grey)
+    } else {
+        0.0
+    };
+    let air = air.map(|h| match drawn {
+        Some(d) if fit > 0.0 => fitted_haze(h, &d, fit),
+        _ => h,
+    });
     if let Some(mut f) = air_fog {
         let want = AirFog(air.map(|haze| AirHaze {
             haze,
@@ -451,6 +502,13 @@ fn apply_sky(
         ),
         None => light.fog_srgb,
     };
+    let base_fog = match drawn {
+        Some(d) if fit > 0.0 => {
+            let c = linear(d.away.to_array()).to_srgba();
+            mix_linear(base_fog, [c.red, c.green, c.blue], fit)
+        }
+        _ => base_fog,
+    };
     // Over the land a low sun's haze is darker and bluer than the sky's
     // horizon (spec 4.6.3, v6.72): only in a clear, unlimited view – a
     // limited view and the weather's fog keep the sky's colour, the land
@@ -476,7 +534,11 @@ fn apply_sky(
     // model's colour (the clouds' haze is the sky's, not the view's limit).
     let haze_srgb = flashed(greyed(light.fog_srgb, grey, darkness), flash);
     if let Some(mut c) = clear {
-        let want = srgb(haze_srgb);
+        let want = if atmosphere && !settings.backing {
+            behind_atmosphere(haze_srgb, sky.sky.sun.elevation_deg)
+        } else {
+            srgb(haze_srgb)
+        };
         if c.0 != want {
             c.0 = want;
         }
@@ -488,13 +550,61 @@ fn apply_sky(
         target_ev,
         time.delta_secs(),
     );
-    exposure.0 = Some(ev);
+    if exposure.0 != Some(ev) {
+        exposure.0 = Some(ev);
+    }
+    let (key_lux, key_rgb) = if key.moon {
+        (moonlight.lux, Vec3::from(moonlight.rgb))
+    } else {
+        (light.sun_lux, Vec3::from(light.sun_rgb))
+    };
+    // The same ambient light by where it comes from: the sky above, the
+    // ground below (spec 4.6.7).
+    {
+        use crate::hemisphere::{Sources, night_floor, on_level, sky_colour, town_tint};
+        let flat = Vec3::from(ambient_rgb);
+        let sky_rgb = Vec3::from(greyed(sky_colour(light.ambient_rgb), grey, 0.0));
+        let flash = flash * crate::weather::FLASH_AMBIENT;
+        let el = sky.sky.sun.elevation_deg;
+        let pollution = pollution.map_or(0.0, |p| p.0);
+        let parts = ocw_sky::night::sky_parts(el, &light, &moonlight, pollution, grey);
+        let tint = town_tint(&parts, sky_rgb);
+        let want = Some(Sources {
+            flat: flat * (ambient_now + flash),
+            sky: sky_rgb * tint * ambient_now + flat * flash,
+            sun: on_level(key_lux * daylight * direct, key_rgb, key.towards.y),
+            floor: flat * tint * night_floor(settings.night_floor, light.ev100) * diffuse,
+        });
+        if hemisphere.sources != want {
+            hemisphere.sources = want;
+        }
+        // The same for the light grid, which finds the shade of a tunnel
+        // by itself and is too slow for a heap's shadow or a flash.
+        if let (Some(mut feed), Some(s)) = (feed, want) {
+            let turn = grid_rotation(view.as_ref().map_or(0.0, |v| v.grid_north_deg));
+            let sides = [
+                sun_direction(sky.sky.sun.azimuth_deg, el),
+                sun_direction(moon.azimuth_deg, moon.elevation_deg),
+            ]
+            .map(|d| turn * d);
+            let (own, sky_side, base) = crate::light_grid::sky_of(&parts, sky_rgb, diffuse, sides);
+            let want = crate::light_grid::Feed {
+                towards: key.towards,
+                key: crate::light_grid::white(key_lux * cl.map_or(1.0, |c| c.direct), key_rgb),
+                moon: key.moon,
+                sky: own,
+                sky_side,
+                base,
+                overcast: grey,
+                flat: flat * ambient_now,
+                floor: s.floor,
+            };
+            if *feed != want {
+                *feed = want;
+            }
+        }
+    }
     if let Some(scene) = scene.as_deref_mut() {
-        let (key_lux, key_rgb) = if key.moon {
-            (moonlight.lux, Vec3::from(moonlight.rgb))
-        } else {
-            (light.sun_lux, Vec3::from(light.sun_rgb))
-        };
         let want = crate::weather::SceneLight {
             towards: key.towards,
             key_lux: key_lux * daylight,
@@ -541,7 +651,10 @@ fn apply_sky(
             a.aerial_view_lut_max_distance = aerial_m;
         }
         if let Some(mut fog) = fog {
-            fog.color = srgb(fog_srgb);
+            let colour = srgb(fog_srgb);
+            if fog.color != colour {
+                fog.color = colour;
+            }
             if fog.directional_light_color != glow_colour
                 || fog.directional_light_exponent != glow_exponent
             {
@@ -550,12 +663,45 @@ fn apply_sky(
             }
         }
         match cam_exposure {
-            Some(mut x) => x.ev100 = ev,
+            Some(mut x) => {
+                if x.ev100 != ev {
+                    x.ev100 = ev;
+                }
+            }
             None => {
                 commands.entity(e).insert(Exposure { ev100: ev });
             }
         }
     }
+}
+
+/// The haze `h` moved by `fit` (0 … 1) to the drawn sky's horizon: no tint of
+/// its own, no colour added before the others, its glow towards the sun the
+/// sky's.
+fn fitted_haze(
+    h: ocw_sky::haze::Haze,
+    sky: &crate::sky_dome::SkyColours,
+    fit: f32,
+) -> ocw_sky::haze::Haze {
+    let to = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fit);
+    ocw_sky::haze::Haze {
+        inscattering: to(h.inscattering, h.extinction),
+        glow: to(h.glow, (sky.sun - sky.away).max(Vec3::ZERO).to_array()),
+        tint: to(h.tint, [1.0; 3]),
+        ..h
+    }
+}
+
+/// The camera's clear colour behind Bevy's atmosphere. The atmosphere adds
+/// its light to `clear × what the air lets through`, so a bright colour here
+/// shines through its sky: black, but for the night's floor (the light
+/// model's colour, `haze_srgb`), which the atmosphere does not know. Seen
+/// only where the sky dome is not drawn (yet).
+pub fn behind_atmosphere(haze_srgb: [f32; 3], sun_el_deg: f64) -> Color {
+    srgb(scale_linear(
+        haze_srgb,
+        crate::sky_dome::night_share(sun_el_deg),
+    ))
 }
 
 /// The weather's visibility (m) from which the land haze is all there, and
@@ -614,6 +760,22 @@ pub struct KeyLight {
     pub moon: bool,
 }
 
+/// Whether the key light is the moon: from the sun 1° down on (its last limb
+/// is long gone), while the moon is up. The one rule for the light, the
+/// mountains' shadow ([`crate::terrain_shadow`]) and the far forests.
+pub fn moon_is_key(sky: &ocw_sky::Sky) -> bool {
+    sky.sun.elevation_deg <= -1.0 && ocw_sky::light::sun_visible(sky.moon.elevation_deg) > 0.0
+}
+
+/// Towards the key light, by true bearings.
+pub fn key_direction(sky: &ocw_sky::Sky) -> Vec3 {
+    if moon_is_key(sky) {
+        sun_direction(sky.moon.azimuth_deg, sky.moon.elevation_deg)
+    } else {
+        sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg)
+    }
+}
+
 /// The key light for a sky: the sun while it is up (or brighter), else
 /// the moon. With Bevy's atmosphere the light is given above the
 /// atmosphere (it reddens and dims it itself).
@@ -624,8 +786,7 @@ pub fn key_light(
     atmosphere: bool,
 ) -> KeyLight {
     let sun_up = sky.sun.elevation_deg > -1.0;
-    let use_moon = !sun_up && moonlight.lux > 0.0 && moonlight.lux > light.sun_lux;
-    if use_moon {
+    if moon_is_key(sky) {
         let rgb = ocw_sky::night::MOON_RGB;
         let (lux, colour) = if atmosphere {
             (moonlight.lux_space, linear(rgb))
@@ -633,7 +794,7 @@ pub fn key_light(
             (moonlight.lux, linear(moonlight.rgb))
         };
         return KeyLight {
-            towards: sun_direction(sky.moon.azimuth_deg, sky.moon.elevation_deg),
+            towards: key_direction(sky),
             lux,
             colour,
             shadows: moonlight.shadows,
@@ -646,7 +807,7 @@ pub fn key_light(
         (light.sun_lux, linear(light.sun_rgb))
     };
     KeyLight {
-        towards: sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg),
+        towards: key_direction(sky),
         lux,
         colour,
         shadows: light.shadows,
@@ -1159,6 +1320,26 @@ impl GlowMaterials {
     }
 }
 
+/// An avatar's lamps in a frame.
+#[derive(Clone, Copy)]
+struct LampState {
+    look: LampLook,
+    on: bool,
+    /// Where the avatar is.
+    at: GlobalTransform,
+}
+
+/// What [`bike_lamps`] keeps between frames.
+#[derive(Default)]
+struct LampScratch {
+    index: crate::riders::ViewIndex,
+    states: bevy::ecs::entity::EntityHashMap<LampState>,
+    /// The look of the lamps of an avatar without a rider in the view.
+    fallback: Option<LampLook>,
+    /// The last frame found (and left) every lamp dark.
+    dark: bool,
+}
+
 /// Per frame: which riders' lamps are on (each by its own place), which
 /// of them get real lights (the budget), and every lamp's look.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
@@ -1184,54 +1365,69 @@ fn bike_lamps(
         ),
         Without<BikeLamp>,
     >,
+    new_lamps: Query<(), Or<(Added<BikeLamp>, Added<crate::riders::BikeLens>)>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut glows: Local<GlowMaterials>,
+    mut scratch: Local<LampScratch>,
 ) {
-    use std::collections::HashMap;
+    let scratch = &mut *scratch;
     let light = view
         .as_ref()
         .and_then(|v| v.sky.as_ref())
         .map(|s| s.sky.light);
     let sky_on = lamps_on(settings.lights, light.as_ref());
+    let riders = view.as_ref().map_or(&[][..], |v| &v.riders);
     // Each rider by its own place: in a tunnel the lights go on, as
     // cyclists switch them on there (the tunnels are known on the local
     // rider's track: for the riders on it).
-    let on_of: HashMap<ocw_core::RiderId, bool> = view
-        .as_ref()
-        .map(|v| {
-            daylight_at_riders(v, tunnels.as_deref())
-                .map(|(id, daylight)| {
-                    (
-                        id,
-                        rider_lamps_on(settings.lights, light.as_ref(), daylight),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    // Every bike has lamps (Q3, changed 2026-11-19): the fitted light set
-    // (the upgrade) or its default ones, as bright as the part says.
-    let looks: HashMap<ocw_core::RiderId, LampLook> = view
-        .as_ref()
-        .map(|v| {
-            v.riders
-                .iter()
-                .map(|r| (r.id, lamp_look(&bike_lights(r.bike, &r.parts))))
-                .collect()
-        })
-        .unwrap_or_default();
-    let fallback = lamp_look(&default_lights(ocw_core::ProfileId::Road));
-    // The avatar's lamps' look and whether they are on.
-    let state_of = |avatar: Entity| {
-        avatars.get(avatar).ok().map(|(_, a, g)| {
-            (
-                looks.get(&a.id).copied().unwrap_or(fallback),
-                on_of.get(&a.id).copied().unwrap_or(sky_on),
-                a.is_local,
-                *g,
-            )
-        })
+    let local_track = view.as_ref().and_then(|v| {
+        v.local()
+            .map(|l| v.track(l.id) as *const dyn ocw_world::Track)
+    });
+    let on = |v: &RideView, r: &crate::RiderView| {
+        let daylight = match tunnels.as_deref() {
+            Some(t)
+                if !t.stretches.is_empty()
+                    && local_track
+                        .is_some_and(|l| std::ptr::addr_eq(l, v.track(r.id) as *const _)) =>
+            {
+                crate::tunnel::daylight_share(&t.stretches, r.state.distance)
+            }
+            _ => 1.0,
+        };
+        rider_lamps_on(settings.lights, light.as_ref(), daylight)
     };
+    scratch.index.fill(riders);
+    let (index, states) = (&scratch.index, &mut scratch.states);
+    let fallback = *scratch
+        .fallback
+        .get_or_insert_with(|| lamp_look(&default_lights(ocw_core::ProfileId::Road)));
+    // Per avatar: its lamps' look and whether they are on.
+    states.clear();
+    states.extend(avatars.iter().map(|(e, a, g)| {
+        let rider = view
+            .as_deref()
+            .and_then(|v| Some((v, &riders[index.get(a.id)?])));
+        let on = rider.map_or(sky_on, |(v, r)| on(v, r));
+        // Every bike has lamps (Q3, changed 2026-11-19): the fitted light
+        // set (the upgrade) or its default ones, as bright as the part
+        // says (asked only of lamps that are on).
+        let look = match rider {
+            Some((_, r)) if on => lamp_look(&bike_lights(r.bike, &r.parts)),
+            _ => fallback,
+        };
+        let state = LampState { look, on, at: *g };
+        (e, state)
+    }));
+    // By day nothing is on: all lamps and lenses are dark already since
+    // the first such frame (new ones are looked at when they come).
+    let dark = states.values().all(|s| !s.on);
+    if dark && scratch.dark && new_lamps.is_empty() {
+        return;
+    }
+    scratch.dark = dark;
+    let states = &scratch.states;
+    let state_of = |avatar: Entity| states.get(&avatar);
     // The light budget: the own rider's lamps and the nearest others'.
     let camera = cameras
         .iter()
@@ -1246,7 +1442,7 @@ fn bike_lamps(
     let distance = |p: Vec3| camera.map_or(0.0, |c| p.distance(c));
     let candidates: Vec<(Entity, bool, f32)> = avatars
         .iter()
-        .filter(|(_, a, _)| a.id != GHOST_ID && on_of.get(&a.id).copied().unwrap_or(sky_on))
+        .filter(|(e, a, _)| a.id != GHOST_ID && state_of(*e).is_some_and(|s| s.on))
         .map(|(e, a, g)| (e, a.is_local, distance(g.translation())))
         .collect();
     let budget = quality.map_or(crate::quality::QualityPreset::default().rider_lights, |q| {
@@ -1256,11 +1452,11 @@ fn bike_lamps(
     let mut materials = materials;
     for (lamp, mut v, mut t, g, spot, material) in &mut lamps {
         let state = state_of(lamp.avatar);
-        let shown = state.is_some_and(|(_, on, _, ag)| {
-            on && match lamp.kind {
+        let shown = state.is_some_and(|s| {
+            s.on && match lamp.kind {
                 LampKind::Beam | LampKind::RearLight => lit.contains(&lamp.avatar),
                 LampKind::Pool => {
-                    !lit.contains(&lamp.avatar) && distance(ag.translation()) <= POOL_VIEW_M
+                    !lit.contains(&lamp.avatar) && distance(s.at.translation()) <= POOL_VIEW_M
                 }
                 LampKind::FrontGlow | LampKind::RearGlow => true,
             }
@@ -1273,7 +1469,7 @@ fn bike_lamps(
         if *v != want {
             *v = want;
         }
-        let Some((look, _, _, ag)) = state else {
+        let Some(LampState { look, at: ag, .. }) = state else {
             continue;
         };
         if !shown {
@@ -1344,7 +1540,7 @@ fn bike_lamps(
     for (lens, mut m) in &mut lenses {
         let state = state_of(lens.avatar);
         let h = match (state, materials.as_deref_mut()) {
-            (Some((look, true, _, _)), Some(assets)) => glows.get(
+            (Some(LampState { look, on: true, .. }), Some(assets)) => glows.get(
                 assets,
                 if lens.rear { look.rear } else { look.front },
                 GlowKind::Lens,
@@ -1374,7 +1570,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sky.mode")
-            .about("How the sky is drawn: atmosphere (physically based) or simple (one colour; setting display.sky)")
+            .about("How the air is drawn: atmosphere (physically based haze over the land and sunlight) or simple (without; setting display.sky)")
             .arg(Arg::new("mode").value_parser(["atmosphere", "simple"])),
         |world, m| {
             let mut s = world.resource_mut::<SkySettings>();
@@ -1449,6 +1645,32 @@ fn register_commands(app: &mut App) {
                 "atmospheric fog {}",
                 if s.atmospheric_fog { "on" } else { "off" }
             ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("sky.dome")
+            .about("The sky's colours by direction from a small table made on the CPU: on (default), off the atmosphere's own sky, with sky.mode simple one flat colour (comparisons); without an argument: what runs")
+            .arg(Arg::new("mode").value_parser(["on", "off"])),
+        |world, m| {
+            let mut s = world.resource_mut::<SkySettings>();
+            if let Some(mode) = m.get_one::<String>("mode") {
+                s.dome = mode == "on";
+            }
+            Ok(format!("sky dome {}", if s.dome { "on" } else { "off" }))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("sky.backing")
+            .about("What is behind the atmosphere's own sky (sky.mode atmosphere, sky.dome off): off (default) nothing by day, on the flat sky colour that shines through and makes it paler, as before (comparisons); without an argument: what runs")
+            .arg(Arg::new("mode").value_parser(["on", "off"])),
+        |world, m| {
+            let mut s = world.resource_mut::<SkySettings>();
+            if let Some(mode) = m.get_one::<String>("mode") {
+                s.backing = mode == "on";
+            }
+            Ok(format!("sky backing {}", if s.backing { "on" } else { "off" }))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -2181,6 +2403,39 @@ pub(crate) mod tests {
         assert!(!k.moon && k.lux > 10_000.0);
     }
 
+    /// Regression: from 1° to 4° of sun below the horizon the moon was the
+    /// light, but the mountains' shadow and the far forests still had the
+    /// sun's side, so the moonlight came in with a step at 4°.
+    #[test]
+    fn the_mountains_shade_the_light_that_shines() {
+        let zone = ocw_sky::Zone::get("Europe/Vaduz").unwrap();
+        let place = ocw_sky::zone::DEFAULT_PLACE;
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        let (mut suns, mut moons) = (0, 0);
+        // Dusk and night with the moon up, a dawn, and its setting.
+        for (day, from) in [(22, 15), (26, 4), (20, 23)] {
+            let (start, _) = zone.instant((2026, 11, day), (from, 0, 0)).unwrap();
+            for m in 0..300 {
+                let sky = ocw_sky::Sky::at(start + m * 60_000, &zone, place, 0.1);
+                let k = key_light(&sky, &sky.light, &sky.moonlight, false);
+                let what = (sky.sun.elevation_deg, sky.moon.elevation_deg);
+                view.sky = Some(SkyView {
+                    hud: String::new(),
+                    sky,
+                });
+                let shade = crate::terrain_shadow::key_towards(&view).unwrap();
+                assert!((shade - k.towards).length() < 1e-6, "{what:?}");
+                if k.moon {
+                    moons += 1;
+                    assert!(k.lux > 0.0);
+                } else {
+                    suns += 1;
+                }
+            }
+        }
+        assert!(suns > 100 && moons > 100, "{suns} {moons}");
+    }
+
     pub(crate) fn sky_at(elevation_target: &str) -> SkyView {
         let zone = ocw_sky::Zone::get("Europe/Vaduz").unwrap();
         let (ms, _) = zone
@@ -2406,6 +2661,110 @@ pub(crate) mod tests {
                 .iter()
                 .all(|(v, _)| *v == Visibility::Hidden)
         );
+    }
+
+    /// A steady state writes nothing (realism plan O7): under a paused sky,
+    /// with the exposure settled, no light, fog, lamp or camera counts as
+    /// changed – by day and by night –, and the next change is written.
+    #[test]
+    fn a_steady_sky_writes_nothing() {
+        #[derive(Resource, Default)]
+        struct Written(Vec<&'static str>);
+        #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+        fn watch(
+            mut out: ResMut<Written>,
+            sun: Query<(), Or<(Changed<DirectionalLight>, Changed<SunDisk>)>>,
+            fog: Query<(), Changed<DistanceFog>>,
+            exposure: Query<(), Changed<Exposure>>,
+            lamps: Query<
+                (),
+                (
+                    With<BikeLamp>,
+                    Or<(Changed<Visibility>, Changed<Transform>, Changed<SpotLight>)>,
+                ),
+            >,
+            ambient: Res<GlobalAmbientLight>,
+            clear: Res<ClearColor>,
+            state: Res<ExposureState>,
+        ) {
+            out.0.clear();
+            for (what, changed) in [
+                ("sun", !sun.is_empty()),
+                ("fog", !fog.is_empty()),
+                ("exposure", !exposure.is_empty()),
+                ("lamps", !lamps.is_empty()),
+                ("ambient", ambient.is_changed()),
+                ("clear colour", clear.is_changed()),
+                ("exposure state", state.is_changed()),
+            ] {
+                if changed {
+                    out.0.push(what);
+                }
+            }
+        }
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        view.sky = Some(sky_at("noon"));
+        view.riders.push(rider_view(1, &["lights.set"]));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .insert_resource(view)
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(ClearColor::default())
+            .init_resource::<Written>()
+            .add_plugins(crate::console::ConsoleCorePlugin)
+            .add_plugins(SkyPlugin)
+            .add_systems(Last, watch);
+        app.world_mut().resource_mut::<SkySettings>().mode = SkyMode::Simple;
+        app.world_mut()
+            .spawn((Sun, DirectionalLight::default(), Transform::default()));
+        app.world_mut().spawn((
+            FollowCamera,
+            DistanceFog::default(),
+            Transform::default(),
+            GlobalTransform::default(),
+        ));
+        let rider = app
+            .world_mut()
+            .spawn((
+                Avatar {
+                    id: ocw_core::RiderId(1),
+                    is_local: true,
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        anchor(&mut app, rider);
+        for time in ["noon", "night", "noon"] {
+            app.world_mut().resource_mut::<RideView>().sky = Some(sky_at(time));
+            app.update();
+            let first = app.world().resource::<Written>().0.clone();
+            assert!(
+                first.contains(&"sun") && first.contains(&"fog"),
+                "{first:?}"
+            );
+            assert!(first.contains(&"lamps"), "{time}: {first:?}");
+            // The exposure eases for a while.
+            for _ in 0..1200 {
+                app.update();
+            }
+            let still = &app.world().resource::<Written>().0;
+            assert!(still.is_empty(), "{time}: {still:?} written");
+            // Left as the light says.
+            let lit = {
+                let w = app.world_mut();
+                let mut q = w.query::<(&BikeLamp, &Visibility)>();
+                q.iter(w)
+                    .filter(|(l, _)| l.kind != LampKind::Pool)
+                    .all(|(_, v)| (*v == Visibility::Inherited) == (time == "night"))
+            };
+            assert!(lit, "{time}");
+        }
     }
 
     /// The legacy fog is the default (decided by the user 2026-11-17);

@@ -1,0 +1,451 @@
+# Bark on trunks and branches (spec 4.6.1 *Bark*, realism plan TX4a): trunks
+# from close by in their woods, a forest road, an avenue, rain and snow. Each
+# scene takes its pictures in one run, so that place, camera, rider, time
+# and the machine's load are the same: NAME-plain (`plants.bark off`, the wood
+# as before) into test-output/bark/raw/, NAME (`plants.bark on`), and the
+# harness's own at the end:
+#
+#   mkdir -p test-output/bark/raw
+#   OCW_PROFILE=release scripts/render-scenes.sh --scenes scripts/bark-scenes.toml \
+#     --world blackforest-north=PKG --world tenerife=PKG --out test-output/bark/shots
+#
+# The camera stands still on the road (`camera.path key X Y Z HEADING PITCH`),
+# the rider beside the trunk shows its size. Trees nearer than about 4 m to
+# the lens turn see-through. The last two
+# scenes look into the distance, where the trunks are plain.
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+
+[[scene]]
+name = "spruce"
+description = "Black Forest near the Mummelsee: the trunk of a Norway spruce from 6 m, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
+at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:08", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:08", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce.png"]
+shot = 36
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 61.0
+height_cm = 162.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "beech"
+description = "Black Forest near the Mummelsee: the trunk of a beech from 6 m, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech.png"]
+shot = 36
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 64.0
+height_cm = 164.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "birch"
+description = "Black Forest near the Mummelsee: the trunk of a birch from 6 m, white with a dark foot, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18520,-74403"]
+at = ["5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "5=camera.path key 18521.5 746.3 -74390.2 22.0 -20.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:47", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:47", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/birch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/birch.png"]
+shot = 36
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 67.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "scots-pine"
+description = "Black Forest near the Mummelsee: the trunk of a Scots pine from 6 m, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18298,-75060"]
+at = ["5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "5=camera.path key 18300.0 934.5 -75047.1 316.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:58", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:58", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/scots-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/scots-pine.png"]
+shot = 36
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 70.0
+height_cm = 168.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "larch"
+description = "Black Forest near the Mummelsee: the trunk of a larch from 6 m, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=18137,-74861"]
+at = ["5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "5=camera.path key 18139.8 931.3 -74847.6 314.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:53", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:53", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/larch-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/larch.png"]
+shot = 36
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 73.0
+height_cm = 170.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "oak"
+description = "Baden-Baden: the trunk of an oak from 6 m, a rider beside it"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20922,-93248"]
+at = ["5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "5=camera.path key 20931.2 162.8 -93238.2 347.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 14:22", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 14:22", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/oak-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/oak.png"]
+shot = 36
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 76.0
+height_cm = 172.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "canary-pine"
+description = "Tenerife, the wood above La Orotava: the trunk of a Canary pine from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3215,7857"]
+at = ["5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "5=camera.path key -3217.7 1774.5 7870.3 337.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 13:56", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 13:56", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/canary-pine-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/canary-pine.png"]
+shot = 36
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 79.0
+height_cm = 174.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "date-palm"
+description = "Tenerife: the trunk of a date palm from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-7016,-10488"]
+at = ["5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "5=camera.path key -7028.4 268.9 -10483.5 107.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:57", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:57", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/date-palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/date-palm.png"]
+shot = 36
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 82.0
+height_cm = 176.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "palm"
+description = "Tenerife: the trunk of a slender palm from 6 m, a rider beside it"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-4064,-10848"]
+at = ["5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "5=camera.path key -4051.1 305.5 -10851.2 292.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 11:51", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 11:51", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/palm-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/palm.png"]
+shot = 36
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 85.0
+height_cm = 178.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "beech-wet"
+description = "Black Forest near the Mummelsee: the same beech in the rain"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 3.0", "6=camera.path play --seconds 100000", "4=time 2026-06-15 12:42", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:42", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-wet.png"]
+shot = 36
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 88.0
+height_cm = 180.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "spruce-snow"
+description = "Black Forest near the Mummelsee: the same spruce in January, snow on the ground"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17864,-75494"]
+at = ["5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "5=camera.path key 17855.2 1051.0 -75484.5 8.0 3.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:08", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:08", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/spruce-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/spruce-snow.png"]
+shot = 36
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 91.0
+height_cm = 182.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "beech-limbs"
+description = "Black Forest near the Mummelsee: the beech's limbs from below, in winter without leaves"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=17371,-75047"]
+at = ["5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "5=camera.path key 17384.4 973.9 -75045.3 310.0 30.0", "6=camera.path play --seconds 100000", "4=time 2027-01-20 12:42", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2027-01-20 12:42", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/beech-limbs-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/beech-limbs.png"]
+shot = 36
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 94.0
+height_cm = 184.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "avenue"
+description = "Baden-Baden: a road with a row of trees (lime, maple, oak, beech)"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=20960,-93212"]
+at = ["5=camera.path key 20973.0 163.3 -93190.5 326 4", "5=camera.path key 20973.0 163.3 -93190.5 326 4", "6=camera.path play --seconds 100000", "4=time 2026-06-15 10:45", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 10:45", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/avenue-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/avenue.png"]
+shot = 36
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 97.0
+height_cm = 186.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "forest-road"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the forest road"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road.png"]
+shot = 36
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 100.0
+height_cm = 188.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
+
+[[scene]]
+name = "forest-road-wet"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in the rain"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather rain wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather rain wind=0", "11=weather wet=1 puddles=0.5", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-wet-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-wet.png"]
+shot = 36
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 103.0
+height_cm = 190.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+body_build = "medium"
+skin = 1
+shorts_color = "#37474F"
+"""
+
+[[scene]]
+name = "forest-road-snow"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the same forest road in January"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 7", "3=camera.orbit 160 5 6", "3=camera.aim 25 3", "4=time 2027-01-20 12:30", "4.5=time pause", "4.5=weather snow wind=0", "10=time 2027-01-20 12:30", "10.5=time pause", "10.5=weather snow wind=0", "11=weather snowcover=0.8", "24=plants.bark off", "26=screenshot test-output/bark/raw/forest-road-snow-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/forest-road-snow.png"]
+shot = 36
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 106.0
+height_cm = 192.0
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#43A047"
+kit = "chevrons"
+body_build = "medium"
+skin = 5
+shorts_color = "#212121"
+"""
+
+[[scene]]
+name = "road-far"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: single trees and the wood's edge, trunks from 15 to 300 m away"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee"]
+at = ["2=teleport 9", "3=camera.orbit 20 5 6", "3=camera.aim 25 3", "4=time 2026-06-15 12:00", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 12:00", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/road-far-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/road-far.png"]
+shot = 36
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 109.0
+height_cm = 194.0
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+shorts_color = "#EF6C00"
+"""
+
+[[scene]]
+name = "wood-far"
+description = "Tenerife, the wood above La Orotava: Canary pines from 20 to 400 m away"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start=-3214,7865"]
+at = ["5=camera.path key -3214.3 1778.3 7865.3 354 -3", "5=camera.path key -3214.3 1778.3 7865.3 354 -3", "6=camera.path play --seconds 100000", "4=time 2026-06-15 16:30", "4.5=time pause", "4.5=weather clear wind=0", "10=time 2026-06-15 16:30", "10.5=time pause", "10.5=weather clear wind=0", "24=plants.bark off", "26=screenshot test-output/bark/raw/wood-far-plain.png", "27=plants.bark on", "29=screenshot test-output/bark/raw/wood-far.png"]
+shot = 36
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 112.0
+height_cm = 196.0
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "slim"
+skin = 7
+shorts_color = "#4E342E"
+"""
