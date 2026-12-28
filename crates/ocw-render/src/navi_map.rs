@@ -92,11 +92,19 @@ impl Plugin for NaviMapPlugin {
                     crate::navi_bar::draw,
                     crate::navi_screens::draw_screens,
                     crate::navi_screens::draw_top,
-                    update_map,
+                    map_after_look_ahead(),
                 )
                     .chain(),
             );
     }
+}
+
+/// `update_map` after the HUD's look-ahead of the same frame. The route
+/// line is made once per path and choice: made with the look-ahead from
+/// before, it ended at the next junction for up to 400 m.
+fn map_after_look_ahead() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem>
+{
+    update_map.after(crate::hud::update_look_ahead)
 }
 
 /// The map's layout this frame (`fit_device`): the workout panel is
@@ -176,6 +184,8 @@ pub struct NaviMapInfo {
     /// The point the map is drawn round (package metres, x z): the rider
     /// or the unicorn.
     pub centre: [f64; 2],
+    /// The length of the route line drawn ahead of the rider (m).
+    pub route_ahead_m: f64,
     /// The tallest a field screen may grow in the navi's column (UI px;
     /// the Status screen with the damage widget).
     pub max_h: f32,
@@ -1599,6 +1609,11 @@ fn update_map(
         cache.route_lines = lines.lines(&Palette::of(flook.shade));
         cache.route_dirty = true;
         cache.route_passes = route_crosses(&labels.0, &[&lines.ahead, &lines.behind]);
+        info.route_ahead_m = lines
+            .ahead
+            .windows(2)
+            .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
+            .sum();
         cache.route_path = [lines.ahead, lines.behind];
     }
     let route_side = fring.size_texels();
@@ -2795,5 +2810,44 @@ mod tests {
         // The start fills the rings; then a column of tiles at most.
         let later = sent[120..].iter().max().unwrap();
         assert!(*later <= 1 << 20, "{later} bytes in a frame");
+    }
+
+    /// Regression (2026-12-28, seen on the phone): in a free ride the route
+    /// line ended at the next junction, because the map could be drawn
+    /// before the look-ahead of the same frame and then kept that line. It
+    /// goes on past the junction in the first frame of a new path.
+    #[test]
+    fn the_route_line_goes_on_past_the_next_junction() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<NaviMapMaterial>()
+            .init_resource::<LookAhead>();
+        add_logic(&mut app);
+        // The map is added first: only its own order puts it second.
+        app.add_systems(Startup, spawn_device)
+            .add_systems(Update, map_after_look_ahead())
+            .add_systems(Update, crate::hud::update_look_ahead);
+        app.insert_resource(ride_view(10.0));
+        app.world_mut().resource_mut::<NaviMapInfo>().rect = Some([0.0, 0.0, 300.0, 300.0]);
+        app.world_mut().resource_mut::<NaviMapInfo>().map = [260.0, 260.0];
+        for _ in 0..120 {
+            app.update();
+        }
+        let drawn = |app: &App| app.world().resource::<NaviMapInfo>().route_ahead_m;
+        assert!(drawn(&app) > 0.0, "the map is drawn");
+        let net = Arc::new(ocw_world::plan::test_grid());
+        let path = ocw_world::RidePath::start(net, 0, 10.0, true, 10.0, 0);
+        let end = path.end_m();
+        assert!(end < 300.0, "the path itself ends at the junction: {end}");
+        app.world_mut()
+            .resource_mut::<RideView>()
+            .paths
+            .insert(ocw_core::RiderId(1), Arc::new(path));
+        for frame in 0..30 {
+            app.update();
+            let m = drawn(&app);
+            assert!(m > 1000.0, "frame {frame}: {m} m drawn ahead");
+        }
     }
 }
