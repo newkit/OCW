@@ -138,6 +138,11 @@ fn every_pixel_shows_exactly_one_level() {
     }
     // Off (R = 0): everything basic.
     assert_eq!(basic_share(0.0, 0.0, band), 1.0);
+    // Without a band (the shadows) it changes at once, also at radius 0.
+    assert_eq!(SHADOW_BAND_M, 0.0);
+    let shares = [39.99, 40.0, 40.01].map(|d| basic_share(d, 40.0, SHADOW_BAND_M));
+    assert_eq!(shares, [0.0, 1.0, 1.0]);
+    assert_eq!(basic_share(0.0, 0.0, SHADOW_BAND_M), 1.0);
 }
 
 /// A tree keeps its shape when it changes level: the close variant of

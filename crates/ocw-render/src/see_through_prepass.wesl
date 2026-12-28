@@ -87,8 +87,9 @@ fn vertex(vertex_in: Vertex) -> prepass_io::VertexOutput {
 }
 
 // The close level's shadows (spec 4.6.1 T2): the close model casts within
-// the shadow radius, the basic one beyond, in complementary dither pixels
-// (`see_through.wesl`'s `close_hidden` with the shadow radius).
+// the shadow radius, the basic one beyond (`see_through.wesl`'s
+// `close_hidden` with the shadow radius; no band there, so all of a tree's
+// pixels or none).
 fn close_shadow(in: prepass_io::VertexOutput) {
 @if(VERTEX_UVS_B) {
     let share = tree_path::close_share(in.uv_b, world.close.w, see_through.close_side.z);

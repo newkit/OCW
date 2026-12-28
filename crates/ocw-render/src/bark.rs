@@ -550,15 +550,21 @@ pub(crate) fn load_bark(
 }
 
 /// The look for the pictures there are ([`BarkLook`]): `bark` whether the
-/// wood's are drawn, `crowns` how the crowns' are.
-pub fn look(pictures: Option<&BarkLayers>, bark: bool, crowns: Option<Vec4>) -> BarkLook {
+/// wood's are drawn, `crowns` how the crowns' are, `waves` with their slow
+/// change.
+pub fn look(
+    pictures: Option<&BarkLayers>,
+    bark: bool,
+    crowns: Option<Vec4>,
+    waves: bool,
+) -> BarkLook {
     let mut look = [Vec4::ZERO; 16];
     let Some(pictures) = pictures else {
         return look;
     };
     if let Some(mode) = crowns.filter(|_| pictures.crowns.contains(&true)) {
         let before = pictures.means.iter().flatten().count();
-        crate::crowns::put(&mut look, mode, pictures.crowns, before);
+        crate::crowns::put(&mut look, mode, pictures.crowns, before, waves);
     }
     if !bark || pictures.normal.is_none() {
         return look;
@@ -605,7 +611,8 @@ pub(crate) fn sync_bark(
             crowns: [true; CROWN_IDS.len()],
         });
     let pictures = streamed.as_ref().or(pictures.layers.as_ref());
-    let look = look(pictures, on, crate::crowns::mode(&level, *crowns, browser));
+    let crowns = crate::crowns::mode(&level, *crowns, browser);
+    let look = look(pictures, on, crowns, level.crown_waves);
     let drawn = pictures.filter(|_| look != [Vec4::ZERO; 16]);
     let albedo = drawn.map(|b| b.albedo.clone());
     let normal = drawn

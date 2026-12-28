@@ -61,8 +61,11 @@ pub const CLOSE_VARIANTS: usize = 3;
 /// The cross-fade band at the close radius (m): within `R - BAND_M` a
 /// tree is all close, beyond `R` all basic, between dithered.
 pub const BAND_M: f32 = 6.0;
-/// The same band at the shadow radius (m).
-pub const SHADOW_BAND_M: f32 = 4.0;
+/// The same band at the shadow radius (m): none, a tree's shadow changes
+/// its model at once. So no shadow needs the test per pixel, and the twins
+/// ([`crate::tree_path`]) cast none: they made every near tree's shadow
+/// triangles twice.
+pub const SHADOW_BAND_M: f32 = 0.0;
 /// `R` grows only when the target is this much beyond it (m).
 pub const HYSTERESIS_M: f32 = 4.0;
 /// … and then at most this fast (m/s): the band sweeps over the trees.
@@ -267,7 +270,9 @@ pub fn step_radius(r: f32, target: f32, dt: f32) -> f32 {
 /// threshold `t` shows the basic model when `share >= t`, the close one
 /// otherwise.
 pub fn basic_share(d: f32, r: f32, band: f32) -> f32 {
-    let band = band.max(1e-3);
+    if band <= 0.0 {
+        return if d >= r { 1.0 } else { 0.0 };
+    }
     ((d - (r - band)) / band).clamp(0.0, 1.0)
 }
 

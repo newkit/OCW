@@ -20,7 +20,9 @@
 //!   both decides **per tree** which one draws it ([`path_of`]), from the
 //!   same shared values in the same frame, so a tree moves from one to the
 //!   other without a pop, and a tree outside the bands never goes through
-//!   the tested pipeline.
+//!   the tested pipeline. The twin casts no shadow: the solid mesh casts for
+//!   all of its trees, as shadows have no band
+//!   ([`crate::close_plants::SHADOW_BAND_M`]) and no lens.
 //! - A mesh without feet (the far meshes, everything in the browser) is
 //!   drawn whole by one of the two.
 //! - Where a chunk's near and far mesh fade into each other
@@ -37,6 +39,7 @@
 use std::collections::HashMap;
 
 use bevy::camera::visibility::{VisibilityRange, VisibilitySystems};
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::package::MeshArrays;
@@ -709,7 +712,7 @@ pub fn choose(
                     g,
                     range.as_deref(),
                 );
-                commands.entity(t).insert(TwinOf);
+                commands.entity(t).insert((TwinOf, NotShadowCaster));
                 commands.entity(e).try_insert(Twin(t));
             }
             (_, Some(t)) => {
