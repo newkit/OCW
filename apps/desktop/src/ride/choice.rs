@@ -55,7 +55,7 @@ impl RideChoice {
             WorldMode::Gpx(gpx.clone())
         } else if args.graph_route() {
             WorldMode::Route(args.route_name().to_string())
-        } else if args.free_ride {
+        } else if args.free_ride || args.place_alone() {
             let at = args.start_at.map(|(lat, lon)| StartAt::LatLon(lat, lon));
             WorldMode::FreeRide {
                 start: args.start.map(|(x, z)| StartAt::Local([x, z])).or(at),

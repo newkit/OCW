@@ -115,7 +115,9 @@ pub struct WorldOptions {
     /// (`window.ocwPlace`, from the join info's region): the loading
     /// screen's title.
     pub place: Option<String>,
-    /// `?route=`: a route of the package (default: its first; none: free ride).
+    /// `?route=`: a route of the package. Without one: a free ride at the
+    /// place the page names ([`WorldOptions::names_a_place`]), else the
+    /// package's first route, else a free ride.
     pub route: Option<String>,
     /// `?route-from-server=1` (the join info's `route_from_server`): the
     /// server holds the route (a hosted ride's uploaded GPX, a library
@@ -217,12 +219,30 @@ impl WorldOptions {
         }
     }
 
+    /// The page names where the ride starts: `near=`, `at=`, `pick=` or an
+    /// earth's `#LAT,LON`.
+    pub fn names_a_place(&self) -> bool {
+        self.near.is_some()
+            || self.at.is_some()
+            || self.pick.is_some()
+            || ocw_worldstore::stream::grid::source_of(&self.spec)
+                .is_some_and(|s| s.start.is_some())
+    }
+
+    /// The page asks for a free ride: `free=1`, or a place and no route
+    /// (spec 3.2.1 *A place alone is a free ride there*). What is ridden
+    /// ([`Self::own_route_name`]) and which roads are read for it
+    /// ([`Self::roads_to_open`]) both follow this one answer.
+    pub fn rides_free(&self) -> bool {
+        self.free_ride || (self.route.is_none() && self.names_a_place())
+    }
+
     /// The route this page looks up in the package (or the route
     /// library) by name: `?route=`, else the package's first; `None` for a
-    /// free ride and for a route the server holds
+    /// free ride ([`Self::rides_free`]) and for a route the server holds
     /// ([`Self::route_from_server`]: it comes with the Welcome).
     pub fn own_route_name(&self, pkg: &WorldPackage) -> Option<String> {
-        if self.free_ride || self.route_from_server {
+        if self.rides_free() || self.route_from_server {
             return None;
         }
         match &self.route {
@@ -265,8 +285,7 @@ impl WorldOptions {
     /// on the roads loaded). A shared session that names no start (an
     /// older server) loads the whole zone: its start may be anywhere.
     pub fn lean_focus(&self, remote: bool) -> Option<[f64; 2]> {
-        let free = self.free_ride || self.route.is_none();
-        if !self.lean || !free {
+        if !self.lean || !self.rides_free() {
             return None;
         }
         match (self.near, remote) {
@@ -281,10 +300,9 @@ impl WorldOptions {
     /// built*): the graph blocks around that start, unless `near=` names
     /// another place.
     pub fn lean_open(&self, remote: bool) -> Option<Option<[f64; 2]>> {
-        let free = self.free_ride || self.route.is_none();
         let earth_start =
             ocw_worldstore::stream::grid::source_of(&self.spec).is_some_and(|s| s.start.is_some());
-        if self.lean && free && self.near.is_none() && earth_start {
+        if self.lean && self.rides_free() && self.near.is_none() && earth_start {
             return Some(None);
         }
         self.lean_focus(remote).map(Some)
@@ -299,6 +317,8 @@ impl WorldOptions {
             Some(r) if self.lean && !self.free_ride && !self.route_from_server => {
                 RoadsToOpen::Along(r.clone())
             }
+            // The page's own ride of the map alone: its first route.
+            None if self.lean && !remote && !self.route_from_server => RoadsToOpen::AlongFirst,
             _ => RoadsToOpen::Whole,
         }
     }
@@ -307,9 +327,13 @@ impl WorldOptions {
     /// ([`Self::lean_open`], and the place picked for a room).
     pub fn lean_places(&self, remote: bool) -> Option<Vec<ocw_worldstore::stream::grid::LeanAt>> {
         use ocw_worldstore::stream::grid::LeanAt;
-        let mut at = vec![match self.lean_open(remote)? {
-            Some(p) => LeanAt::Local(p),
-            None => LeanAt::Middle,
+        let first = self.lean_open(remote)?;
+        let mut at = vec![match (first, self.at) {
+            // The place [`Self::start_place`] takes: `at=` before the
+            // address's own.
+            (_, Some((lat, lon))) if self.near.is_none() && !remote => LeanAt::LatLon(lat, lon),
+            (Some(p), _) => LeanAt::Local(p),
+            (None, _) => LeanAt::Middle,
         }];
         at.extend(self.pick.map(|(lat, lon)| LeanAt::LatLon(lat, lon)));
         Some(at)
@@ -757,6 +781,9 @@ pub enum RoadsToOpen {
     /// whole zone for a route its list does not have (a library route, an
     /// import).
     Along(String),
+    /// Those along the zone's first route; without a route those around
+    /// where the map starts.
+    AlongFirst,
 }
 
 /// A lean grid ride's zone, its graph part and – for a route ride – that
@@ -794,18 +821,24 @@ where
         )
         .await
         .map(|(g, zone, part)| (g, Some((zone, part, false)))),
-        RoadsToOpen::Along(route) => grid::route_open::open_route(
+        RoadsToOpen::Along(_) | RoadsToOpen::AlongFirst => grid::route_open::open_route(
             fetch,
             spec,
             params,
             store,
             None,
-            Some(route),
+            match roads {
+                RoadsToOpen::Along(route) => Some(route),
+                _ => None,
+            },
             grid::LEAN_GROW_REACH_M,
             on_block,
         )
         .await
-        .map(|o| (o.grid, o.lean.map(|(zone, part, _)| (zone, part, true)))),
+        .map(|o| {
+            let lean = (o.lean).map(|(zone, part, route)| (zone, part, route.is_some()));
+            (o.grid, lean)
+        }),
         RoadsToOpen::Whole => grid::open_base_expecting(fetch, spec, params, store, None, on_block)
             .await
             .map(|g| (g, None)),

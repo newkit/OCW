@@ -434,7 +434,7 @@ console:
 | `gpu=webgpu\|webgl2` | Force the WebGPU or the WebGL 2 build (`webgpu-failed=1` marks the page's own fallback reload) |
 | `origin=LAT,LON` | Give the test route a place on the globe (the GPS line in the HUD, the sun, the FIT track), e.g. `origin=47.13996,9.52151` |
 | `world=ID\|ID@VERSION\|URL` | Stream a world package (below) |
-| `free=1` | With `world=`: a free ride on its road network instead of a route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
+| `free=1` | With `world=`: a free ride on its road network instead of a route; not needed when the link names a place and no route (`world=…/earth/root.json#LAT,LON`, `at=LAT,LON`): that is a free ride there, while a map alone rides its first route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
 | `tiles=1–8`, `keep=2–12` | With `world=`: fetch radius and keep radius in tiles around the rider |
 | `memory-mb=N`, `cache-mb=N`, `cache=0` | With `world=`: memory for loaded tiles, the browser cache's budget, no cache |
 | `reports=1` | The page log gets the app's reports (streaming, meshes, draws, entities) every 2 s, for measuring; without it one when something changed, at most every 10 s. In a ride: `reports on` in the console |
@@ -3231,7 +3231,7 @@ event status | event cancel | event dismiss
 | `--route NAME\|FILE` (with `--world`) | Ride a route of the package by name, or an `ocw-graph-route` file, on the road graph |
 | `--route-gpx PATH` | Ride a GPX track or route, matched onto the `--world` package's roads at the start |
 | `--route-file PATH` | Ride a route file from `world-builder route` (interim format) |
-| `--world PATH\|ID` | World package: a file from `world-builder package`, or a cache id (`europe/liechtenstein`, `ID@VERSION`); with `--route-file`, `--route`, `--route-gpx` or `--free-ride`. Alone it rides the package's first route (section `ROUT`), or a free ride if it has none (the log says which; with `--server` a free ride, as the server's `--world` alone) |
+| `--world PATH\|ID` | World package: a file from `world-builder package`, or a cache id (`europe/liechtenstein`, `ID@VERSION`); with `--route-file`, `--route`, `--route-gpx` or `--free-ride`. Alone it rides the package's first route (section `ROUT`), or a free ride if it has none; with a place alone (`--start`, `--start-at`, an earth's `#LAT,LON`) it is a free ride there (the log says which; with `--server` a free ride, as the server's `--world` alone) |
 | `--fetch-world URL` | Download (or install from a directory) a world package into the cache: URL or path of its `manifest.json`; exits unless `--world` is given |
 | `--list-worlds` | List the world packages in the cache and exit |
 | `--world-cache DIR` | World package cache (default `~/.local/share/ocw/worlds`, or `$OCW_WORLD_CACHE`) |

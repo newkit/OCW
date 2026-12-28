@@ -92,6 +92,8 @@ pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
 pub mod photo_wall;
+#[cfg(test)]
+mod place_link_tests;
 pub mod plugin;
 pub mod profile;
 pub mod reports;
@@ -265,7 +267,7 @@ pub fn ride_options(query: &str, dev_page: bool, level: &str) -> (SessionConfig,
 /// `bots` (0–50), `power` (W), `start` (km), `name`, `ftp` (W, for
 /// workouts), and the world
 /// package (spec §14 Phase 10 B2): `world` (a manifest URL, `ID@VERSION`
-/// or `ID`), `free=1` (a free ride), `tiles` (fetch radius in tiles),
+/// or `ID`), `free=1` (a free ride; a place without a `route` is one too), `tiles` (fetch radius in tiles),
 /// `keep` (keep radius), `memory-mb` (budget of the resident tiles),
 /// `cache-mb` (OPFS budget), `cache=0`. On a development page
 /// (`dev_page`: localhost) also `allow-unsigned=1`, `trust=dev` and

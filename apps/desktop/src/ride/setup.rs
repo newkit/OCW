@@ -60,6 +60,17 @@ pub fn test_route(name: &str) -> Option<Route> {
 /// Loads the ride `args` describes.
 pub fn build(args: &Args) -> Result<RideSetup, String> {
     let choice = RideChoice::from_args(args);
+    // A place without a ride named: a free ride there, so its roads are
+    // read around that place too (`world_stream::lean_start`).
+    let there;
+    let args = if args.place_alone() {
+        let mut a = args.clone();
+        a.free_ride = true;
+        there = a;
+        &there
+    } else {
+        args
+    };
     let (route, terrain_base) = match &args.route_file {
         Some(path) => load_route_file(path)?,
         None => match test_route(args.route_name()) {
@@ -669,6 +680,104 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    /// The browser's links of 2026-12-28 (spec 3.2.1 *A place alone is a
+    /// free ride there*): `--world` with a place and nothing to ride there – the
+    /// earth's `#LAT,LON`, `--start-at`, `--start` – is a free ride at that
+    /// place, on the road blocks around it. It read the whole zone and rode
+    /// the region's first route from its start, or the built-in test route.
+    #[test]
+    fn a_world_with_a_place_alone_is_a_free_ride_there() {
+        use ocw_client::menu::places::distance_km;
+        use ocw_worldstore::stream::made_up::{ROAD_Z, earth};
+        let dir = std::env::temp_dir().join(format!("ocw-place-alone-{}", std::process::id()));
+        let mut pkg = earth::vaduz();
+        let g = pkg.graph.clone().unwrap();
+        pkg.routes = vec![ocw_world::GraphRoute {
+            name: "Vaduz - Malbun".into(),
+            steps: (g.edges.iter())
+                .map(|e| ocw_world::RouteStep::Edge {
+                    id: e.id,
+                    from_m: 0.0,
+                    to_m: e.length_m(),
+                })
+                .collect(),
+            is_loop: false,
+            off_road: Default::default(),
+        }];
+        let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let folder = dir.join("earth");
+        earth::merge(&folder, "vaduz", &pkg, ocw_worldstore::now_unix_s() - 60);
+        let key = dir.join("root.pub.json");
+        std::fs::write(&key, earth::root_key().public().to_json()).unwrap();
+        let root = folder.join("root.json").display().to_string();
+        let at = earth::on_road(&pkg, 30_000.0);
+        let place = ocw_worldstore::stream::grid::start_suffix(at.0, at.1);
+        let lat_lon = format!("{:.6},{:.6}", at.0, at.1);
+        let ride = |world: &str, more: &[&str]| {
+            let cache = dir.join("cache").display().to_string();
+            let key = key.display().to_string();
+            let mut v = vec![
+                "--world",
+                world,
+                "--world-cache",
+                &cache,
+                "--trust-root",
+                &key,
+            ];
+            v.extend(more);
+            build(&args(&v)).unwrap()
+        };
+        // (The strip's own metres are the opened zone's: `--start` there.)
+        let xz = format!("30000,{ROAD_Z}");
+        let there = format!("{root}{place}");
+        let cases: [(&str, &[&str]); 4] = [
+            (&there, &[]),
+            (&there, &["--free-ride"]),
+            (&there, &["--start-at", &lat_lon]),
+            (&root, &["--start-at", &lat_lon]),
+        ];
+        let mut wrong = Vec::new();
+        for (world, more) in cases {
+            let s = ride(world, more);
+            let free = matches!(
+                &s.choice,
+                RideChoice::World {
+                    mode: WorldMode::FreeRide { .. },
+                    ..
+                }
+            );
+            let lean = (s.world.as_ref())
+                .is_some_and(|w| w.stream.as_ref().is_some_and(|s| s.lean.is_some()));
+            let km = s.free.as_ref().map(|f| {
+                let p = f.net.geometry(f.start.edge).point_at(f.start.offset_m);
+                distance_km(f.projection.unproject([p[0], p[2]]), at)
+            });
+            let route = s.free.as_ref().is_some_and(|f| f.plan.is_some());
+            if !free || !lean || route || km.is_none_or(|km| km > 0.3) {
+                wrong.push(format!(
+                    "{world} {more:?}: free {free}, lean {lean}, route {route}, {km:?} km off"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // `--start X,Z` alone: a free ride too (its metres are the zone's).
+        let s = RideChoice::from_args(&args(&["--world", &root, "--start", &xz]));
+        assert!(
+            matches!(
+                s,
+                RideChoice::World {
+                    mode: WorldMode::FreeRide { start: Some(_) },
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+        // A route named beside the place is ridden.
+        let s = ride(&there, &["--route", "Vaduz - Malbun"]);
+        assert!(s.free.unwrap().plan.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Regression: `--world PKG` without a route option rode the built-in

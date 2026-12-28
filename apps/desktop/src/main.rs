@@ -112,16 +112,30 @@ impl Args {
     }
 
     /// `--world` without anything to ride in it (no --route, --route-file,
-    /// --route-gpx, --free-ride or --start): the package's first route, or
-    /// a free ride ([`ride::setup::build`]).
+    /// --route-gpx or --free-ride) and without a place: the package's first
+    /// route, or a free ride ([`ride::setup::build`]).
     pub fn world_alone(&self) -> bool {
+        self.no_ride_named() && !self.names_a_place()
+    }
+
+    /// `--world` with a place and nothing to ride there: a free ride at
+    /// that place (spec 3.2.1 *A place alone is a free ride there*).
+    pub fn place_alone(&self) -> bool {
+        self.no_ride_named() && self.names_a_place()
+    }
+
+    fn no_ride_named(&self) -> bool {
         self.world.is_some()
             && self.route.is_none()
             && self.route_file.is_none()
             && self.route_gpx.is_none()
             && !self.free_ride
-            && self.start.is_none()
-            && self.start_at.is_none()
+    }
+
+    /// `--start`, `--start-at` or an earth's `#LAT,LON`.
+    fn names_a_place(&self) -> bool {
+        let earth = || ocw_worldstore::stream::grid::source_of(self.world.as_deref()?)?.start;
+        self.start.is_some() || self.start_at.is_some() || earth().is_some()
     }
 }
 
@@ -207,7 +221,8 @@ pub struct Args {
     /// (`world-builder gpx` / `route --world`), or an `ocw-graph-route`
     /// file; ridden on the road graph (junction arrows show the route,
     /// another exit leaves it). --world without a route option rides the
-    /// package's first route, or a free ride if it has none.
+    /// package's first route, or a free ride if it has none; with a place
+    /// (--start, --start-at, an earth's #LAT,LON) a free ride there.
     #[arg(long, value_name = "NAME|FILE")]
     pub route: Option<String>,
     /// Ride a GPX track or route (spec §2.7): matched onto the road graph of
@@ -222,7 +237,7 @@ pub struct Args {
     /// --list-worlds). Terrain, all roads and trees are streamed from it
     /// (use together with --route, --route-file, --route-gpx or
     /// --free-ride; alone it rides the package's first route, else a free
-    /// ride). It is verified against its manifest on load (spec §4.7).
+    /// ride; with a place alone a free ride there). It is verified against its manifest on load (spec §4.7).
     #[arg(long, value_name = "PATH|ID")]
     pub world: Option<String>,
     /// The far view's pyramid (spec 4.7.4 S-3b): the `lod.json` (path or

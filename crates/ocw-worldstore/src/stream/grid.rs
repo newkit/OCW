@@ -1408,8 +1408,21 @@ pub async fn open_lean_around<F: RangeFetch, S: super::ChunkStore>(
 ) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
-    let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
+    open_zone_around(fetch, version, zone, keep, places, reach_m, on_block).await
+}
+
+/// [`open_lean_around`] in `zone` of the version read.
+async fn open_zone_around<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    version: GridVersion,
+    zone: ZoneEntry,
+    keep: Option<&S>,
+    places: &[LeanAt],
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&BlockProgress),
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    let base_url = version.base_url.clone();
     // An earth ride without a place: its start (spec 4.7.5 *E4c – built*).
     let mut want = Vec::new();
     for at in places {
