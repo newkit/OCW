@@ -686,7 +686,8 @@ impl Plugin for WorkshopPlugin {
             crate::wall_picture::build::<crate::room_board::Board>(app);
             crate::wall_picture::build::<crate::wall_calendar::Sheet>(app);
         }
-        app.init_resource::<Scene>()
+        app.add_plugins(crate::workshop_page::WorkshopPagePlugin)
+            .init_resource::<Scene>()
             .init_resource::<crate::workshop_strip::TileStripState>()
             // The swiped tile row reads the pointer before the picking
             // turns it into hovers and clicks (4G *A row that swipes*).

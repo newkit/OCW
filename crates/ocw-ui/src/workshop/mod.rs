@@ -42,7 +42,11 @@ pub mod host;
 pub mod input;
 pub mod model;
 pub mod nav;
+pub mod order;
+#[cfg(test)]
+mod order_tests;
 pub mod picker;
+pub mod trial;
 pub mod wallet;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
@@ -85,6 +89,8 @@ pub const LEAVE_DELAY_S: f64 = 0.15;
 pub struct WorkshopState {
     pub wallet: Wallet,
     pub scene: Option<Workshop>,
+    /// The trial page of the simple workshop (`workshop.trial`, 4T).
+    trial: Option<trial::Trial>,
     /// Actions from the console command `workshop`, applied next frame
     /// (public for the apps' tests).
     #[doc(hidden)]
@@ -156,6 +162,7 @@ impl WorkshopState {
         Self {
             wallet,
             scene: None,
+            trial: None,
             queued: Vec::new(),
             mouse: MouseState::default(),
             latch: StickLatch::default(),
@@ -686,6 +693,77 @@ fn register_commands(app: &mut App) {
             s.wallet.grant(&name, n);
             s.save()?;
             Ok(format!("balance {}", hearts(s.wallet.balance(&name))))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::Dev,
+        Command::new("workshop.trial")
+            .about("The simple workshop's trial pages (pictures only; Esc leaves)")
+            .arg(
+                Arg::new("page")
+                    .required(true)
+                    .value_parser(["jersey", "hair", "off"]),
+            )
+            .arg(
+                Arg::new("try")
+                    .long("try")
+                    .help("a jersey's id or a hair style, tried on"),
+            )
+            .arg(
+                Arg::new("sheet")
+                    .long("sheet")
+                    .help("the sheet of the pictures (1 the first)")
+                    .value_parser(clap::value_parser!(usize)),
+            )
+            .arg(
+                Arg::new("more")
+                    .long("more")
+                    .help("with More opened")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new("scroll")
+                    .long("scroll")
+                    .help("the page scrolled down (px)")
+                    .value_parser(clap::value_parser!(f32)),
+            )
+            .arg(
+                Arg::new("after")
+                    .long("after")
+                    .help("the page comes this long after the app's start (s)")
+                    .default_value("0")
+                    .value_parser(clap::value_parser!(f32)),
+            )
+            .arg(
+                Arg::new("hearts")
+                    .long("hearts")
+                    .help("the balance shown and reckoned with")
+                    .default_value("1000")
+                    .value_parser(clap::value_parser!(i64)),
+            ),
+        |world, m| {
+            locked(world)?;
+            let page = m.get_one::<String>("page").expect("required");
+            if page == "off" {
+                world.resource_mut::<WorkshopState>().trial = None;
+                return Ok(String::new());
+            }
+            let hair = page == "hair";
+            let t = trial::Trial {
+                hair,
+                try_on: m
+                    .get_one::<String>("try")
+                    .map(|id| trial::parse_try(hair, id))
+                    .transpose()?,
+                sheet: m.get_one("sheet").copied(),
+                more: m.get_flag("more"),
+                scroll: m.get_one("scroll").copied().unwrap_or(0.0),
+                after: m.get_one("after").copied().unwrap_or(0.0),
+                hearts: m.get_one("hearts").copied().unwrap_or(1000),
+            };
+            open_scene(world, false)?;
+            world.resource_mut::<WorkshopState>().trial = Some(t);
+            Ok(String::new())
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -2295,6 +2373,14 @@ fn workshop_input(
         return;
     }
     let st = &mut *state;
+    if st.trial.is_some() {
+        // Pictures only: Esc leaves them, nothing else is taken.
+        st.queued.clear();
+        if keys.is_some_and(|k| k.just_pressed(KeyCode::Escape)) {
+            st.trial = None;
+        }
+        return;
+    }
     let mut acts = std::mem::take(&mut st.queued);
     let mut dt = dt;
     if let Some(scene) = st.scene.as_mut().filter(|s| s.cam.on_start_flight()) {
@@ -2634,7 +2720,14 @@ fn write_view(
     mut view: ResMut<WorkshopView>,
     decor: Option<Res<decor::WorkshopDecor>>,
     wall: Option<Res<crate::open_rooms::Wall>>,
+    mut trial_page: Option<ResMut<ocw_render::workshop_page::TrialPage>>,
 ) {
+    if let Some(p) = trial_page.as_mut()
+        && (state.scene.is_none() || state.trial.is_none())
+        && p.0.is_some()
+    {
+        p.0 = None;
+    }
     let Some(scene) = &state.scene else {
         if view.open {
             *view = WorkshopView::default();
@@ -2890,7 +2983,7 @@ fn write_view(
         .filter_map(|(it, at)| Some((it.name(scene.stand).to_string(), at?)))
         .collect();
     ROOM_ITEMS.with(|r| *r.borrow_mut() = items);
-    let new = WorkshopView {
+    let mut new = WorkshopView {
         tabs,
         condition,
         open: true,
@@ -2988,6 +3081,11 @@ fn write_view(
         mirror: state.mirror,
         decor: decor.as_ref().and_then(|d| d.view.clone()),
     };
+    if let (Some(t), Some(p)) = (&state.trial, trial_page.as_mut())
+        && time.elapsed_secs() >= t.after
+    {
+        trial::show(t, scene, &ctx, size, &rider.name, &mut new, p);
+    }
     view.set_if_neq(new);
 }
 

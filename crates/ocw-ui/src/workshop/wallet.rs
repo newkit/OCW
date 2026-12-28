@@ -628,6 +628,7 @@ pub struct BikeReceipt {
 
 /// The wallet: every rider's garage and the ledger.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Wallet {
     /// Training mode (spec 3.2.4 Q4, *Ride locally*): every bike and all
     /// gear are free, no hearts are booked or earned ([`UNLIMITED`]).

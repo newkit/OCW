@@ -101,6 +101,8 @@ pub enum RiderShot {
     FaceFront,
     /// The whole rider (base bodies, shapes, jerseys, shorts …).
     Body,
+    /// The chest with both sleeves (jerseys on the simple pages, 4T).
+    Torso,
     /// The hands (gloves).
     Hands,
     /// The legs from the waist to the knees (shorts; 4N Q30 (a)).
@@ -678,6 +680,8 @@ pub fn rider_framing(scale: f32, hunch: f32, shot: RiderShot) -> (Vec3, Vec3) {
         RiderShot::FaceFront => (head, HEAD_SHOT_HALF, from(0.12, 0.05)),
         // Head to thighs: where the shapes and bodies differ.
         RiderShot::Body => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.6, from(0.35, 0.12)),
+        // The collar to the hem, both sleeves.
+        RiderShot::Torso => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.36, from(0.3, 0.1)),
         RiderShot::Hands => (Vec3::new(0.12, 0.86, -0.04) * scale, 0.3, from(0.45, 0.25)),
         // The waist to below the knees: the shorts, tights' legs.
         RiderShot::Legs => (Vec3::new(0.0, 0.74, 0.0) * scale, 0.36, from(0.35, 0.1)),
@@ -1239,6 +1243,7 @@ mod tests {
                 RiderShot::Face,
                 RiderShot::FaceFront,
                 RiderShot::Body,
+                RiderShot::Torso,
                 RiderShot::Hands,
                 RiderShot::Legs,
                 RiderShot::Feet,
@@ -1261,6 +1266,10 @@ mod tests {
                     RiderShot::Body => {
                         assert!(target.y + seen > 1.8 * scale, "the helmet");
                         assert!(target.y - seen < 0.7 * scale, "the thighs");
+                    }
+                    RiderShot::Torso => {
+                        assert!(target.y + seen > 1.5 * scale, "the collar");
+                        assert!(target.y - seen < 0.95 * scale, "the hem");
                     }
                     // The shorts: the waist (about 1.05 m) to the knees
                     // (about 0.5 m), no helmet.

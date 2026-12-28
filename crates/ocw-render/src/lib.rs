@@ -179,6 +179,7 @@ pub mod workout;
 pub mod workshop;
 pub mod workshop_decor;
 pub mod workshop_floor;
+pub mod workshop_page;
 pub mod workshop_strip;
 pub mod world;
 pub mod world_globals;

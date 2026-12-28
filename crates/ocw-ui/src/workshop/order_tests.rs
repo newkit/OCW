@@ -1,0 +1,916 @@
+//! The simple workshop's order against today's workshop (spec 14 Phase 4,
+//! 4T stage 1): every item, colour and setting reachable today is one
+//! choice of one page, on every bike; what is hidden has no choice; what a
+//! press does and the button says.
+
+use std::collections::BTreeSet;
+
+use ocw_assets::parts::{Catalogue, Slot};
+use ocw_client::menu::character::{self as menu_ch, Attr};
+use ocw_core::character::HAIR_STYLES;
+use ocw_core::{Finish, KitCut, ProfileId, Rgb, RiderLook};
+
+use super::bench::{self, BenchPage};
+use super::designer::{DesignPage, Field};
+use super::order::*;
+use super::picker::{self, CharSlot, Free, Kind, MirrorSlot};
+use super::wallet::{Bike, Garage, UNLIMITED, Wallet};
+
+const ANN: &str = "Ann";
+
+fn cat() -> &'static Catalogue {
+    ocw_assets::shipped::catalogue()
+}
+
+/// A new rider's garage.
+fn new_rider() -> Wallet {
+    let mut w = Wallet::in_memory();
+    w.now_unix = Some(1_794_000_000);
+    w.garage(ANN, ProfileId::Road);
+    w
+}
+
+/// A rider who owns one of everything on the bikes it fits, several gear
+/// sets, two spare frames, bikes of the bench, and wears bought kit.
+fn collector() -> Wallet {
+    let mut w = new_rider();
+    w.grant(ANN, 1_000_000);
+    let bikes: Vec<Bike> = w.get(ANN).unwrap().bikes.clone();
+    for p in cat().parts.iter().filter(|p| p.hearts > 0 || p.free) {
+        for b in bikes.iter().filter(|b| super::wallet::fits(p, b)).take(1) {
+            w.buy(cat(), ANN, &b.id, &p.id).unwrap();
+        }
+    }
+    w.buy_bike(cat(), ANN, "frame.gravel.upper", &[]).unwrap();
+    w.buy_bike(
+        cat(),
+        ANN,
+        "frame.road-aero.top",
+        &["wheels.road-carbon.mid".into()],
+    )
+    .unwrap();
+    w
+}
+
+fn here<'a>(g: &'a Garage, bike: &'a Bike, balance: i64) -> Here<'a> {
+    Here {
+        cat: cat(),
+        garage: g,
+        bike,
+        look: RiderLook::default(),
+        balance,
+        access: Access::Open,
+        undo: false,
+        hang_frames: true,
+        tried: None,
+        full_build: false,
+        answers: Answers::default(),
+    }
+}
+
+/// Every choice of the pages shown for `here`, with where it is.
+fn shown(here: &Here) -> Vec<(RowId, GroupId, Choice)> {
+    Tab::ALL
+        .into_iter()
+        .flat_map(|t| rows(here, t))
+        .flat_map(|r| {
+            page(here, r.id)
+                .groups
+                .into_iter()
+                .flat_map(move |g| g.choices.into_iter().map(move |c| (r.id, g.id, c)))
+        })
+        .collect()
+}
+
+/// The choice of the new order a row of today's pickers stands for; empty:
+/// it stands for a whole group (the *free glasses* and the *fixed lens* of
+/// the catalogue are the free choices beside them).
+fn today(kind: &Kind, part: Option<&str>) -> Vec<What> {
+    let p = part.and_then(|id| cat().get(id));
+    match kind {
+        Kind::Paint(c) => vec![What::Paint(*c)],
+        Kind::Free(f) => vec![What::Free(*f)],
+        Kind::Pattern(p) => vec![What::Pattern(*p)],
+        Kind::Design(f) => field(*f),
+        Kind::Page(_) => Vec::new(),
+        Kind::Frameset => vec![What::NewBike(part.unwrap().into()), What::With(false)],
+        Kind::Build(_) => vec![What::NewBike(part.unwrap().into()), What::With(true)],
+        Kind::Spare { item } if p.unwrap().slot == Slot::Frame => vec![What::SpareFrame(*item)],
+        Kind::SellBike(id) => vec![What::Bike(id.clone())],
+        Kind::Equipped { .. } | Kind::Owned { .. } | Kind::Shop | Kind::Spare { .. } => {
+            let p = p.unwrap();
+            match p.slot {
+                Slot::Glasses if p.is_base() => CharSlot::Glasses
+                    .choices()
+                    .into_iter()
+                    .map(What::Free)
+                    .collect(),
+                Slot::Lens if p.is_base() => field(Field::Lens),
+                Slot::Crankset if p.is_base() => vec![What::GearSetsCrank],
+                _ => vec![What::Part(p.id.clone())],
+            }
+        }
+    }
+}
+
+/// Everything a field of today's designer and colour rows can be set to.
+fn field(f: Field) -> Vec<What> {
+    let d = RiderLook::default();
+    match f {
+        Field::Pattern => ocw_core::KitPattern::ALL.map(What::Pattern).into(),
+        Field::Number => (0..=ocw_core::kit::MAX_RACE_NUMBER)
+            .map(What::Number)
+            .collect(),
+        Field::HelmetPattern => vec![What::HelmetDesign(false), What::HelmetDesign(true)],
+        Field::HelmetFinish | Field::ShoeFinish => Finish::ALL.map(|x| What::Finish(f, x)).into(),
+        Field::Cut => KitCut::ALL.map(What::Cut).into(),
+        // Their "standard" is a colour of the palette.
+        Field::First | Field::Helmet => f
+            .swatch_colours()
+            .into_iter()
+            .map(|c| {
+                let own = if f == Field::First {
+                    d.jersey
+                } else {
+                    d.helmet
+                };
+                What::Colour(f, Some(c.unwrap_or(own)))
+            })
+            .collect(),
+        f => f
+            .swatch_colours()
+            .into_iter()
+            .map(|c| What::Colour(f, c))
+            .collect(),
+    }
+}
+
+/// Everything today's workshop, bench and dressing room offer with `bike`
+/// on the stand.
+fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
+    let mut rows = Vec::new();
+    for s in Slot::ALL {
+        rows.extend(picker::rows(cat(), g, bike, s));
+    }
+    let mut out = Vec::new();
+    for m in MirrorSlot::ALL {
+        match m {
+            MirrorSlot::Kit(s) => {
+                rows.extend(picker::kit_rows(cat(), g, s));
+                out.extend(picker::kit_colour_field(s).into_iter().flat_map(field));
+            }
+            MirrorSlot::Char(CharSlot::Glasses) => {
+                rows.extend(picker::glasses_rows(cat(), g));
+                out.extend(field(Field::Lens));
+            }
+            MirrorSlot::Char(c) => rows.extend(picker::free_rows(c)),
+            MirrorSlot::Design(p) => out.extend(p.fields().iter().flat_map(|f| field(*f))),
+            MirrorSlot::Pattern => out.extend(ocw_core::KitPattern::ALL.map(What::Pattern)),
+            // The button "On the bike" beside the rider (stage 3).
+            MirrorSlot::TryOn => {}
+        }
+    }
+    let mut pages = vec![BenchPage::Top];
+    while let Some(p) = pages.pop() {
+        for r in bench::rows(cat(), g, p) {
+            match r.kind {
+                Kind::Page(p) => pages.push(p),
+                // Spare parts of another bike type are on that bike's page.
+                Kind::Spare { .. }
+                    if !super::wallet::fits(cat().get(r.part.as_ref().unwrap()).unwrap(), bike)
+                        && cat().get(r.part.as_ref().unwrap()).unwrap().slot != Slot::Frame => {}
+                _ => rows.push(r),
+            }
+        }
+    }
+    out.extend(rows.iter().flat_map(|r| today(&r.kind, r.part.as_deref())));
+    out.extend(g.bikes.iter().map(|b| What::Bike(b.id.clone())));
+    out
+}
+
+/// The heart of stage 1: on every bike, for a new rider and for one who owns
+/// everything, what today's workshop can choose is on the new pages once;
+/// what is missing has no choice (it is the only one and it is on), or comes
+/// with its gear set (Q7 (a)).
+#[test]
+fn everything_of_today_is_reachable_exactly_once_on_every_bike() {
+    for (who, w) in [("new", new_rider()), ("collector", collector())] {
+        let g = w.get(ANN).unwrap();
+        let kinds: BTreeSet<&str> = g.bikes.iter().map(|b| b.profile().bike().id()).collect();
+        assert_eq!(
+            kinds.len(),
+            ocw_core::BikeType::ALL.len(),
+            "every bike type"
+        );
+        for bike in &g.bikes {
+            for answers in [
+                Answers::default(),
+                Answers {
+                    merged_clothes: true,
+                    ..Answers::default()
+                },
+            ] {
+                let h = Here {
+                    answers,
+                    ..here(g, bike, 1000)
+                };
+                let new = shown(&h);
+                for (i, (row, group, c)) in new.iter().enumerate() {
+                    for (row2, group2, d) in &new[i + 1..] {
+                        assert!(
+                            c.what != d.what,
+                            "{who} {}: {:?} on {row:?} {group:?} and {row2:?} {group2:?}",
+                            bike.id,
+                            c.what
+                        );
+                    }
+                }
+                let has = |x: &What| new.iter().any(|(_, _, c)| c.what == *x);
+                for x in reachable_today(g, bike) {
+                    if has(&x) {
+                        continue;
+                    }
+                    let why = format!("{who} {}: {x:?} is not reachable", bike.id);
+                    match &x {
+                        // The frame's colour: only a pair of glasses has one.
+                        What::Free(Free::GlassesFrame(_)) => {
+                            assert!(picker::worn_glasses(cat(), g).is_none(), "{why}");
+                        }
+                        What::Part(id) => {
+                            let p = cat().get(id).unwrap();
+                            let with_gears = cat().is_included(id)
+                                || (p.is_base() && matches!(p.slot, Slot::Cassette | Slot::Chain));
+                            if !with_gears {
+                                only_one(&h, p.slot, &why);
+                            }
+                        }
+                        What::GearSetsCrank => only_one(&h, Slot::Crankset, &why),
+                        _ => panic!("{why}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `slot` has one item for this bike, and that is on: nothing to choose
+/// (beside the cranks of other gear sets, which come with those).
+fn only_one(h: &Here, slot: Slot, why: &str) {
+    let mut rows = if slot.is_kit() {
+        picker::kit_rows(h.cat, h.garage, slot)
+    } else {
+        picker::rows(h.cat, h.garage, h.bike, slot)
+    };
+    rows.retain(|r| {
+        let p = h.cat.get(r.part.as_ref().unwrap()).unwrap();
+        let gears = slot == Slot::Crankset && (p.is_base() || h.cat.is_included(&p.id));
+        matches!(r.kind, Kind::Equipped { .. }) || !gears
+    });
+    assert_eq!(rows.len(), 1, "{why}");
+    assert!(matches!(rows[0].kind, Kind::Equipped { .. }), "{why}");
+}
+
+/// The other way round: the pages offer nothing today's workshop has not.
+#[test]
+fn the_pages_invent_nothing() {
+    for w in [new_rider(), collector()] {
+        let g = w.get(ANN).unwrap();
+        for bike in &g.bikes {
+            let today = reachable_today(g, bike);
+            for (row, _, c) in shown(&here(g, bike, 1000)) {
+                // (A paint nobody can choose, as it came with the bike, is
+                // there while it is on.)
+                let on = c.status == Status::OnNow;
+                assert!(on || today.contains(&c.what), "{row:?}: {:?}", c.what);
+            }
+        }
+    }
+}
+
+/// What came with a gear set (Q7 (a)): its cassette, chain and crank are
+/// fitted with it, and each of these gear sets is on the Gears page of a
+/// bike.
+#[test]
+fn cassettes_and_chains_come_with_a_gear_set_of_the_page() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    for bike in &g.bikes {
+        let sets: Vec<String> = choices(&here(g, bike, 0), GroupId::Part(Slot::Groupset))
+            .into_iter()
+            .filter_map(|c| match c.what {
+                What::Part(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        for slot in [Slot::Cassette, Slot::Chain, Slot::Crankset] {
+            for p in cat().for_slot(slot, bike.profile().bike()) {
+                let from_a_set = cat().get(&p.id).is_some_and(|p| cat().is_included(&p.id));
+                // (A race chain of a road set fits a gravel bike too; it is
+                // on the page of the bike its gear set fits.)
+                let its_set_fits = cat()
+                    .parts
+                    .iter()
+                    .any(|s| s.includes.contains(&p.id) && s.fits(bike.profile().bike()));
+                if from_a_set && its_set_fits {
+                    assert!(
+                        sets.iter()
+                            .any(|s| cat().get(s).is_some_and(|s| s.includes.contains(&p.id))),
+                        "{} on {}",
+                        p.id,
+                        bike.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Q7 (b) puts them under *More*, for a rider with a second one only.
+#[test]
+fn the_other_answer_to_q7_shows_owned_cassettes_and_chains() {
+    let answers = Answers {
+        loose_drivetrain: true,
+        ..Answers::default()
+    };
+    let cassettes = |w: &Wallet| {
+        let g = w.get(ANN).unwrap();
+        let h = Here {
+            answers,
+            ..here(g, g.active_bike(), 0)
+        };
+        page(&h, RowId::Gears)
+            .under(Fold::More)
+            .find(|g| g.id == GroupId::Part(Slot::Cassette))
+            .map_or(0, |g| g.choices.len())
+    };
+    assert_eq!(cassettes(&new_rider()), 0, "nothing to choose");
+    assert!(cassettes(&collector()) > 2);
+}
+
+/// The menu's character pages have nothing the Rider tab has not.
+#[test]
+fn the_menus_character_tiles_are_on_the_rider_tab() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.active_bike(), 0);
+    let rider = ocw_client::riders::Rider::default();
+    for a in Attr::ALL {
+        let slot = match a {
+            Attr::Base => CharSlot::Body,
+            Attr::Shape => CharSlot::Shape,
+            Attr::FaceShape => CharSlot::Face,
+            Attr::Age => CharSlot::Age,
+            Attr::Skin => CharSlot::Skin,
+            Attr::Glasses => CharSlot::Glasses,
+            Attr::HairStyle => CharSlot::Hair,
+            Attr::HairColour => CharSlot::HairColour,
+            Attr::Moustache => CharSlot::Moustache,
+            Attr::Beard => CharSlot::Beard,
+            Attr::FacialColour => CharSlot::FacialHairColour,
+            Attr::FaceSlider => CharSlot::FaceSlider,
+            Attr::LipColour => CharSlot::Lips,
+            Attr::Eyeliner => CharSlot::Eyeliner,
+            Attr::HairTie => CharSlot::HairTie,
+        };
+        let pages = shown(&h);
+        let on_pages = slot
+            .choices()
+            .into_iter()
+            .filter(|f| pages.iter().any(|(_, _, c)| c.what == What::Free(*f)))
+            .count();
+        assert_eq!(on_pages, menu_ch::tiles(a, &rider).len(), "{a:?}");
+    }
+}
+
+/// What the plan promises of the lists: three tabs, at most seven rows, 20
+/// in all; the folding bike has three, mountain and time trial bikes no
+/// handlebar row; nothing shown is idle.
+#[test]
+fn rows_without_a_choice_are_hidden() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let all: usize = Tab::ALL
+        .iter()
+        .map(|t| t.rows(Answers::default()).len())
+        .sum();
+    assert_eq!(all, 20);
+    for bike in &g.bikes {
+        let h = here(g, bike, 1000);
+        for t in Tab::ALL {
+            assert!(t.rows(Answers::default()).len() <= 7);
+            let there: Vec<RowId> = rows(&h, t).iter().map(|r| r.id).collect();
+            for r in t.rows(Answers::default()) {
+                let p = page(&h, *r);
+                assert!(p.groups.iter().all(|g| !g.is_idle()), "{r:?}");
+                if !there.contains(r) {
+                    // Hidden: every group is one choice, and that is on.
+                    for (id, _) in r.groups(Answers::default()) {
+                        let c = choices(&h, id);
+                        assert!(c.len() < 2, "{} {r:?} {id:?}: {c:?}", bike.id);
+                        assert!(c.iter().all(|c| c.status == Status::OnNow));
+                    }
+                }
+            }
+        }
+        let bikes: Vec<RowId> = rows(&h, Tab::Bike).iter().map(|r| r.id).collect();
+        match bike.profile().bike() {
+            ocw_core::BikeType::Folding => {
+                assert_eq!(bikes, [RowId::MyBikes, RowId::Frame, RowId::Extras]);
+            }
+            ocw_core::BikeType::Mountain | ocw_core::BikeType::TimeTrial => {
+                assert!(!bikes.contains(&RowId::Handlebar), "{bikes:?}");
+            }
+            ocw_core::BikeType::Road => assert_eq!(bikes.len(), 7),
+            ocw_core::BikeType::Gravel => {}
+        }
+        assert_eq!(rows(&h, Tab::Clothes).len(), 7);
+        assert_eq!(rows(&h, Tab::Rider).len(), 6);
+    }
+}
+
+/// A damaged part has its row and its repair even where there is nothing to
+/// choose (the folding bike's wheels).
+#[test]
+fn a_damaged_part_shows_its_row() {
+    use ocw_sim::damage::Part as D;
+    let mut w = new_rider();
+    for id in ["folding", "road"] {
+        let g = w.garage(ANN, ProfileId::Road);
+        let b = g.bikes.iter_mut().find(|b| b.id == id).unwrap();
+        b.condition = D::ALL.map(|p| (p.id().to_string(), 500)).into();
+        let g = w.get(ANN).unwrap();
+        let b = g.bike(id).unwrap();
+        let h = here(g, b, 10_000);
+        for d in D::ALL {
+            let slot = Slot::parse(d.slot()).unwrap();
+            let row = rows(&h, Tab::Bike)
+                .into_iter()
+                .find(|r| {
+                    page(&h, r.id)
+                        .groups
+                        .iter()
+                        .any(|g| g.id == GroupId::Part(slot))
+                })
+                .unwrap_or_else(|| panic!("{id}: no row for {d:?}"));
+            assert!(row.damaged, "{id} {d:?}");
+            let line = format!("workshop.repair {} --bike {id}", d.id());
+            let fixes = repairs(&h, GroupId::Part(slot));
+            assert!(
+                fixes.iter().any(|b| b.does == Does::Run(line.clone())),
+                "{fixes:?}"
+            );
+        }
+        let all = repairs(&h, GroupId::Bikes);
+        assert_eq!(
+            all[0].does,
+            Does::Run(format!("workshop.repair all --bike {id}"))
+        );
+        assert!(all[0].label.starts_with("Repair all · "), "{all:?}");
+        let poor = repairs(&Here { balance: 1, ..h }, GroupId::Bikes);
+        assert_eq!(poor[0].does, Does::Nothing);
+        assert!(poor[0].label.ends_with("♥ short"), "{poor:?}");
+    }
+}
+
+fn find(h: &Here, id: GroupId, part: &str) -> Choice {
+    choices(h, id)
+        .into_iter()
+        .find(|c| c.what == What::Part(part.into()))
+        .unwrap()
+}
+
+/// The plan's table *What a press does*, line by line.
+#[test]
+fn a_press_does_what_the_picture_says() {
+    let mut w = new_rider();
+    w.grant(ANN, 10_000);
+    w.buy(cat(), ANN, "road", "wheels.road-alloy.entry")
+        .unwrap();
+    w.buy(cat(), ANN, "road-climbing", "wheels.road-alloy.mid")
+        .unwrap();
+    w.unequip(ANN, "road", Slot::Wheels).unwrap();
+    let g = w.get(ANN).unwrap();
+    let wheels = GroupId::Part(Slot::Wheels);
+    let h = here(g, g.bike("road").unwrap(), 1000);
+    // On now: nothing.
+    let c = find(&h, wheels, "wheels.road.base");
+    assert_eq!(
+        (word(&h, &c).0.as_str(), press(&h, &c)),
+        ("on now", Press::Nothing)
+    );
+    assert_eq!(button(&h, &c), None);
+    // Yours: on at once.
+    let c = find(&h, wheels, "wheels.road-alloy.entry");
+    let Status::Yours(Some(item)) = c.status else {
+        panic!("{c:?}")
+    };
+    assert_eq!(word(&h, &c).0, "yours");
+    assert_eq!(
+        press(&h, &c),
+        Press::PutOn(format!("workshop.equip {item} --bike road"))
+    );
+    assert_eq!(button(&h, &c), None);
+    // On another bike: shown, the button moves it.
+    let c = find(&h, wheels, "wheels.road-alloy.mid");
+    assert_eq!(word(&h, &c).0, "on Road - climbing");
+    assert_eq!(press(&h, &c), Press::Try);
+    let b = button(&h, &c).unwrap();
+    assert_eq!(b.label, "Move it here");
+    assert!(matches!(b.does, Does::Run(l) if l.starts_with("workshop.equip ")));
+    // A price: tried on, the button buys – asked while there is no undo.
+    let h = Here { balance: 1500, ..h };
+    let c = find(&h, wheels, "wheels.road-carbon.mid");
+    assert_eq!(word(&h, &c), ("1,415 ♥".into(), Tone::Price));
+    assert_eq!(press(&h, &c), Press::Try);
+    let buy = "workshop.buy wheels.road-carbon.mid --bike road".to_string();
+    let b = button(&h, &c).unwrap();
+    assert_eq!(
+        (b.label.as_str(), b.does),
+        ("Buy and fit · 1,415 ♥", Does::Ask(buy.clone()))
+    );
+    let undo = Here { undo: true, ..h };
+    assert_eq!(button(&undo, &c).unwrap().does, Does::Run(buy.clone()));
+    let ask = Here {
+        answers: Answers {
+            always_ask: true,
+            ..Answers::default()
+        },
+        ..undo
+    };
+    assert_eq!(button(&ask, &c).unwrap().does, Does::Ask(buy), "Q3 (b)");
+    let tried = Here {
+        tried: Some(&c.what),
+        ..h
+    };
+    assert_eq!(word(&tried, &c).0, "trying on");
+    // Too dear: tried on, the button says how much is missing.
+    let h = Here { balance: 1000, ..h };
+    assert_eq!(word(&h, &c).1, Tone::Short);
+    assert_eq!(press(&h, &c), Press::Try);
+    let b = button(&h, &c).unwrap();
+    assert_eq!((b.label.as_str(), b.does), ("415 ♥ short", Does::Nothing));
+    // Free: a hat costs nothing, a colour and a hair style neither.
+    let c = find(&h, GroupId::Part(Slot::Helmet), "helmet.red-fedora.entry");
+    assert_eq!(word(&h, &c).0, "free");
+    assert!(matches!(press(&h, &c), Press::PutOn(l) if l.starts_with("workshop.buy helmet.")));
+    let hair = &choices(&h, GroupId::Char(CharSlot::Hair))[1];
+    assert_eq!(
+        press(&h, hair),
+        Press::PutOn("character --hair buzz-cut".into())
+    );
+    // Kit is worn.
+    let c = find(&h, GroupId::Part(Slot::Jersey), "jersey.thermal.mid");
+    assert_eq!(button(&h, &c).unwrap().label, "Buy and wear · 130 ♥");
+    // Training mode: everything is free and on at once.
+    let free = Here {
+        balance: UNLIMITED,
+        ..h
+    };
+    let c = find(&free, wheels, "wheels.road-carbon.top");
+    assert_eq!(word(&free, &c).0, "free");
+    assert!(matches!(press(&free, &c), Press::PutOn(_)));
+}
+
+/// Signed out where an account is needed, and offline: everything can be
+/// looked at, nothing changes, and the button says why.
+#[test]
+fn look_only_changes_nothing() {
+    let w = collector();
+    let g = w.get(ANN).unwrap();
+    for (access, label, does) in [
+        (Access::SignedOut, "Sign in to change", Does::SignIn),
+        (Access::Offline, "Offline: look only", Does::Nothing),
+    ] {
+        let h = Here {
+            access,
+            ..here(g, g.active_bike(), 100_000)
+        };
+        for (_, _, c) in shown(&h) {
+            if matches!(c.what, What::Number(n) if n > 9) {
+                continue;
+            }
+            assert!(!matches!(press(&h, &c), Press::PutOn(_)), "{c:?}");
+            assert_eq!(sell(&h, &c), None);
+            if press(&h, &c) == Press::Try {
+                let b = button(&h, &c).unwrap();
+                assert_eq!((b.label.as_str(), &b.does), (label, &does));
+            }
+        }
+    }
+}
+
+/// Every line a press or a button would run puts that choice on: run on the
+/// wallet, the choice is on now.
+#[test]
+fn the_lines_put_the_choice_on() {
+    let w = collector();
+    let g = w.get(ANN).unwrap().clone();
+    for bike in &g.bikes {
+        let h = here(&g, bike, 1_000_000);
+        for (row, group, c) in shown(&h) {
+            let l = match press(&h, &c) {
+                Press::PutOn(l) => l,
+                Press::Try => match button(&h, &c).unwrap().does {
+                    Does::Run(l) | Does::Ask(l) => l,
+                    d => panic!("{c:?}: {d:?}"),
+                },
+                Press::Nothing | Press::Page => continue,
+            };
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let mut after = w.clone();
+            match words[..] {
+                ["workshop.equip", i, "--bike", b] => {
+                    after.equip(cat(), ANN, b, i.parse().unwrap()).unwrap();
+                }
+                ["workshop.unequip", s, "--bike", b] => {
+                    after.unequip(ANN, b, Slot::parse(s).unwrap()).unwrap();
+                }
+                ["workshop.buy", p, "--bike", b] => {
+                    after.buy(cat(), ANN, b, p).unwrap();
+                }
+                ["bikes.select", b] => {
+                    after.select(ANN, b).unwrap();
+                    assert_eq!(after.get(ANN).unwrap().active, b);
+                    continue;
+                }
+                ["workshop.paint", p, "--bike", b] => {
+                    after.paint(ANN, b, Rgb::parse(p)).unwrap();
+                }
+                // (The look's lines are the designer's and the character's
+                // own, tested there.)
+                _ => continue,
+            }
+            let g2 = after.get(ANN).unwrap();
+            let h2 = here(g2, g2.bike(&bike.id).unwrap(), 0);
+            let now = choices(&h2, group)
+                .into_iter()
+                .find(|d| d.what == c.what)
+                .unwrap();
+            assert_eq!(now.status, Status::OnNow, "{} {row:?}: {l}", bike.id);
+        }
+    }
+}
+
+/// *Standard* is the crank of the bike's gear set, not the stock one.
+#[test]
+fn the_standard_crank_is_the_gear_sets() {
+    let mut w = new_rider();
+    w.grant(ANN, 10_000);
+    w.buy(cat(), ANN, "road", "groupset.road-mech.mid").unwrap();
+    w.buy(cat(), ANN, "road", "crankset.road.power").unwrap();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = choices(&h, GroupId::Part(Slot::Crankset)).remove(0);
+    assert_eq!(
+        (&c.what, c.name.as_str()),
+        (&What::GearSetsCrank, "Standard")
+    );
+    let Press::PutOn(l) = press(&h, &c) else {
+        panic!("{c:?}")
+    };
+    let item: u32 = l.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_eq!(g.item(item).unwrap().part, "crankset.road-endurance.mid");
+}
+
+/// Everything today's workshop sells and hangs is still sold and hung: each
+/// owned item and bike has its *Sell*, one press after the other.
+#[test]
+fn everything_owned_can_be_sold() {
+    let mut w = collector();
+    let mut sold = 0;
+    loop {
+        let g = w.get(ANN).unwrap().clone();
+        let next = g.bikes.iter().find_map(|b| {
+            let h = here(&g, b, 0);
+            shown(&h)
+                .iter()
+                .find_map(|(_, _, c)| match sell(&h, c)?.does {
+                    Does::Ask(l) => Some(l),
+                    d => panic!("selling always asks: {d:?}"),
+                })
+        });
+        let Some(l) = next else { break };
+        match l.split_whitespace().collect::<Vec<_>>()[..] {
+            ["workshop.sell", i] => {
+                w.sell(ANN, i.parse().unwrap()).unwrap();
+            }
+            ["bikes.sell", b] => {
+                w.sell_bike(ANN, b).unwrap();
+            }
+            _ => panic!("{l}"),
+        }
+        sold += 1;
+    }
+    assert!(sold > 40, "{sold}");
+    let g = w.get(ANN).unwrap();
+    assert!(g.items.iter().all(|i| i.paid == 0), "{:?}", g.items);
+    assert_eq!(g.bikes.len(), ProfileId::ALL.len());
+}
+
+/// A new bike: eight framesets, basic or as a full build with its price;
+/// asked, as it cannot be undone; a full wall says so.
+#[test]
+fn a_new_bike_basic_or_full() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let h = Here {
+        undo: true,
+        ..here(g, g.active_bike(), 20_000)
+    };
+    let frames = choices(&h, GroupId::NewBike);
+    assert_eq!(frames.len(), 8);
+    let c = &frames[0];
+    assert_eq!(press(&h, c), Press::Try);
+    let basic = button(&h, c).unwrap();
+    assert!(basic.label.starts_with("Buy this bike · "), "{basic:?}");
+    let full = Here {
+        full_build: true,
+        ..h
+    };
+    let f = &choices(&full, GroupId::NewBike)[0];
+    let Does::Ask(l) = button(&full, f).unwrap().does else {
+        panic!("asks")
+    };
+    assert_eq!(l.matches(" --with ").count(), 2, "{l}");
+    let (Status::Price(a), Status::Price(b)) = (&c.status, &f.status) else {
+        panic!("{c:?} {f:?}")
+    };
+    assert!(b > a);
+    // Without the request in the accounts service: no spare frames.
+    let w = {
+        let mut w = collector();
+        w.unequip(ANN, "road", Slot::Frame).unwrap();
+        w
+    };
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.active_bike(), 0);
+    assert!(!choices(&h, GroupId::SpareFrames).is_empty());
+    let account = Here {
+        hang_frames: false,
+        ..h
+    };
+    assert!(choices(&account, GroupId::SpareFrames).is_empty());
+}
+
+/// The box: what is different against what is on now, nothing where nothing
+/// is, and the note about races only where the speed changes.
+#[test]
+fn the_box_compares_with_what_is_on() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = compare(
+        &h,
+        &find(&h, GroupId::Part(Slot::Wheels), "wheels.road-alloy.mid"),
+    );
+    assert!(
+        c.text.contains(" g lighter · ") && c.text.contains(" % faster "),
+        "{c:?}"
+    );
+    assert!(c.speed);
+    let on = find(&h, GroupId::Part(Slot::Wheels), "wheels.road.base");
+    assert_eq!(compare(&h, &on), Compare::default());
+    let specs = find(&h, GroupId::Part(Slot::Glasses), "glasses.budget.entry");
+    assert_eq!(compare(&h, &specs), Compare::default());
+    for (_, _, c) in shown(&h) {
+        let t = compare(&h, &c).text;
+        assert!(
+            !t.contains("0.0 %") && !t.split(" · ").any(|x| x.starts_with("0 ")),
+            "{c:?}: {t}"
+        );
+    }
+    assert_eq!(bought(false, 1000, 400), "Bought and fitted. 1,000 → 400 ♥");
+}
+
+/// Names: short, no code, no two alike in a group; the rows say what is on.
+#[test]
+fn names_are_short_words() {
+    // A colour nobody named.
+    let mut l = RiderLook {
+        jersey: Rgb(0x123456),
+        ..RiderLook::default()
+    };
+    l.design.second = Some(Rgb(0x223344));
+    let w = collector();
+    let g = w.get(ANN).unwrap();
+    for bike in &g.bikes {
+        let h = Here {
+            look: l,
+            ..here(g, bike, 1000)
+        };
+        for t in Tab::ALL {
+            for r in rows(&h, t) {
+                assert!(!r.now.is_empty() && !r.now.contains('#'), "{r:?}");
+                assert!(r.now.chars().count() <= 34, "{r:?}");
+                for g in page(&h, r.id).groups {
+                    let mut seen = BTreeSet::new();
+                    for c in &g.choices {
+                        let own_bike = matches!(c.what, What::Bike(_));
+                        assert!(
+                            c.name.chars().count() <= if own_bike { 24 } else { 17 },
+                            "{c:?}"
+                        );
+                        assert!(!c.name.contains(['#', '_']), "{c:?}");
+                        assert!(
+                            seen.insert(c.name.clone())
+                                || matches!(c.what, What::SpareFrame(_) | What::Bike(_)),
+                            "{:?} {}: twice",
+                            g.id,
+                            c.name
+                        );
+                        assert_eq!(
+                            c.swatch.is_some(),
+                            g.id.how() == How::Colours && !matches!(c.what, What::Part(_)),
+                            "{c:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let h = here(g, g.active_bike(), 0);
+    let first = &page(&h, RowId::Jersey).groups[2];
+    assert_eq!(first.choices[first.on().unwrap()].name, "Hot pink");
+    let jersey = page(&h, RowId::Jersey);
+    assert_eq!(jersey.more_label().unwrap(), "More: third colour, cut");
+    let hair = page(&h, RowId::Hair);
+    assert_eq!(
+        hair.more_label().unwrap(),
+        "More: fringe, hair tie, grey hair, hairline"
+    );
+}
+
+/// The frame's colour is there with a pair of glasses worn or tried on, not
+/// with the free ones.
+#[test]
+fn the_frame_colour_needs_a_pair() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.active_bike(), 0);
+    let has = |h: &Here| page(h, RowId::Glasses).under(Fold::More).count() == 1;
+    assert!(!has(&h));
+    let pair = What::Part("glasses.retro.mid".into());
+    assert!(has(&Here {
+        tried: Some(&pair),
+        ..h
+    }));
+    let w = collector();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.active_bike(), 0);
+    assert!(has(&h));
+    let none = What::Free(Free::Glasses(0));
+    assert!(!has(&Here {
+        tried: Some(&none),
+        ..h
+    }));
+}
+
+/// The hair's 29 styles are four sheets of eight; the sheet with the
+/// rider's own opens.
+#[test]
+fn the_sheet_with_what_is_on_opens() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let mut look = RiderLook::default();
+    look.character.hair = 26;
+    let h = Here {
+        look,
+        ..here(g, g.active_bike(), 0)
+    };
+    let hair = &page(&h, RowId::Hair).groups[0];
+    assert_eq!(hair.choices.len(), HAIR_STYLES.len());
+    assert_eq!(sheets(hair.choices.len(), 8), 4);
+    assert_eq!(first_sheet(&h, hair, 8), 3);
+    assert_eq!(sheets(0, 8), 1);
+}
+
+/// The designer's pages stay one source: every field has its group.
+#[test]
+fn every_field_of_the_designer_has_a_group() {
+    for p in [DesignPage::Jersey, DesignPage::Kit] {
+        for f in p.fields() {
+            let g = match f {
+                Field::Pattern => GroupId::Design,
+                Field::Number => GroupId::Number,
+                Field::HelmetPattern => GroupId::HelmetDesign,
+                Field::Cut => GroupId::Cut,
+                Field::HelmetFinish | Field::ShoeFinish => GroupId::Finish(*f),
+                f => GroupId::Colour(*f),
+            };
+            let n = Tab::ALL
+                .iter()
+                .flat_map(|t| t.rows(Answers::default()))
+                .flat_map(|r| r.groups(Answers::default()))
+                .filter(|(x, _)| *x == g)
+                .count();
+            assert_eq!(n, 1, "{f:?}");
+        }
+    }
+}
+
+/// The order stays free of the engine, like the picker's rows.
+#[test]
+fn the_order_is_free_of_bevy() {
+    let src = include_str!("order.rs");
+    assert!(!src.contains("use bevy") && !src.contains("bevy::"));
+}
