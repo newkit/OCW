@@ -28,6 +28,12 @@ least 4.5 m above it. A stream under a high bridge stays at its own level.
 On an older tile without culvert cuts the stream can disappear into the
 ground at the road. This check is made once when building the tile mesh.
 
+During generation, the road clearance sweep inspects the stream before
+that correction. This keeps the original defect visible to the builder.
+Run `cargo test --locked -p world-builder --bin world-builder -- roads_free_tests`
+to check that the inspection detects an unbridged crossing and that
+settling the road leaves stream sections on both sides.
+
 The diagnostic checks winding and independently probes the nearest
 up-facing carriageway at each triangle's corners, edge midpoints and
 centre. It allows 1 mm for rounding. A shared point counts for every

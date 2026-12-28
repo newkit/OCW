@@ -1811,9 +1811,44 @@ pub fn build_tile_meshes_with(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> Option<TileMeshes> {
+    build_with_water(pkg, key, keep, look, junctions, WaterPass::Ride)
+}
+
+#[derive(Clone, Copy)]
+enum WaterPass {
+    Ride,
+    Inspect,
+}
+
+/// Inspect the source crossing before the compatibility correction used
+/// when riding older tiles. Otherwise a faulty build could pass the road
+/// sweep solely because the renderer hid a stream below the pavement.
+pub(crate) fn build_tile_for_clearance(
+    pkg: &WorldPackage,
+    key: TileKey,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> Option<TileMeshes> {
+    build_with_water(
+        pkg,
+        key,
+        None,
+        &TileLook::default(),
+        junctions,
+        WaterPass::Inspect,
+    )
+}
+
+fn build_with_water(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    look: &TileLook,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+    water: WaterPass,
+) -> Option<TileMeshes> {
     crate::turns::at_once(async {
         let turn = Turn::none();
-        let roads = tile_road_part(pkg, key, keep, look, junctions, &turn).await?;
+        let roads = tile_road_part(pkg, key, keep, look, junctions, &turn, water).await?;
         build_tile_on_roads(pkg, key, keep, look, roads, &turn).await
     })
 }
@@ -1841,6 +1876,7 @@ async fn tile_road_part(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
     turn: &Turn,
+    water: WaterPass,
 ) -> Option<TileRoadPart> {
     let tile = pkg.tiles.get(&key)?;
     let near = crate::bridges::bridges_near(pkg, key);
@@ -1849,7 +1885,7 @@ async fn tile_road_part(
     turn.pause().await;
     // Fit to the actual pavement before the phone path packs its arrays.
     let mut ribbons = crate::water::ribbon_arrays(pkg, key, keep, &|x, z| pkg.surface_height(x, z));
-    if !ribbons.indices.is_empty() {
+    if matches!(water, WaterPass::Ride) && !ribbons.indices.is_empty() {
         crate::water::under_roads(&mut ribbons, &roads.roads);
         turn.pause().await;
     }
@@ -2512,7 +2548,16 @@ async fn build_tile(
     turn.pause().await;
     let kept = |q: [f64; 2]| set.draws(i, q);
     let keep: Keep = set.has_seams().then_some(&kept);
-    let roads = tile_road_part(&pkg, key, keep, look, junctions.as_ref(), turn).await;
+    let roads = tile_road_part(
+        &pkg,
+        key,
+        keep,
+        look,
+        junctions.as_ref(),
+        turn,
+        WaterPass::Ride,
+    )
+    .await;
     // The surfaces made for this tile go before its houses and plants come.
     drop(junctions);
     turn.pause().await;
