@@ -3810,13 +3810,13 @@ pub(crate) mod tests {
         let ocw_server::Course::FreeRide { net: other_net, .. } = other_course else {
             panic!("a free ride");
         };
+        let spec = &elsewhere[0];
+        ride_at(&mut app, spec);
         for (net, says, why) in [
-            (net.clone(), other_root, "differs"),
+            (net.clone(), other_root, "another version or build"),
             (other_net, grid.clone(), "its road graph is not the same"),
         ] {
             let (addr, fp, stop, thread) = world_server(net, Some(says));
-            let spec = &elsewhere[0];
-            ride_at(&mut app, spec);
             let link = format!(
                 "join \"ocw://127.0.0.1:{}?cert={fp}&world=grid/32n/vaduz\"",
                 addr.port()
