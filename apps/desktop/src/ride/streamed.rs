@@ -598,9 +598,49 @@ fn planned_source() -> PlannedSource {
                     }
                 });
         },
+        subscribed: Some(ocw_ui::planned::SubscribedStore {
+            load: |world| std::fs::read_to_string(subscribed_file(world)?).ok(),
+            save: save_subscribed,
+        }),
         now: None,
         zone: None,
     }
+}
+
+/// The rides subscribed to on this computer, beside the last list.
+const SUBSCRIBED_FILE: &str = "subscribed-rides.json";
+
+fn subscribed_file(world: &World) -> Option<PathBuf> {
+    Some(planned_file(world)?.with_file_name(SUBSCRIBED_FILE))
+}
+
+/// On a thread like the list; of two in a row the later one stays.
+fn save_subscribed(world: &World, text: String) {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    let Some(p) = subscribed_file(world) else {
+        return;
+    };
+    let mine = NEXT.fetch_add(1, Ordering::SeqCst);
+    let write = move || {
+        let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if *last > mine {
+            return;
+        }
+        *last = mine;
+        let dir = p.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let went = dir
+            .map_err(|e| e.to_string())
+            .and_then(|()| ocw_worldstore::stream::disk::write_atomic(&p, text.as_bytes()));
+        if let Err(e) = went {
+            warn!("{}: {e}", p.display());
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("ocw-subscribed".into())
+        .spawn(write);
 }
 
 /// A planned ride's calendar file into the OCW folder's `Calendar`; the same
@@ -632,16 +672,15 @@ fn rooms_source() -> ocw_ui::rooms::RoomsSource {
             )
         },
         joined: super::public::joined,
-        riding: |world, _| {
+        riding: |world, url| {
             let link = crate::reconnect::link(world)?;
             let info = world
                 .get_resource::<ocw_ui::world_list::StreamedWorldsMenu>()?
                 .0
                 .rooms
                 .info
-                .as_ref()?;
-            let server = ocw_protocol::join::JoinLink::parse(&info.link).ok()?;
-            (server.server_spec() == link.server_spec()).then(|| {
+                .as_ref();
+            on_server(link, info.map(|i| i.link.as_str()), url).then(|| {
                 link.room
                     .clone()
                     .unwrap_or_else(|| public::MAIN_ROOM.to_owned())
@@ -649,6 +688,19 @@ fn rooms_source() -> ocw_ui::rooms::RoomsSource {
         },
         // A shared ride on the desktop has its zone's whole graph.
         roads_ready: |_, _, _| true,
+    }
+}
+
+/// Whether `link` leads to the public server: by the join link it gave, or,
+/// before the list of rooms was asked for (a ride from a join link), by the
+/// host its join info is at.
+fn on_server(link: &ocw_protocol::join::JoinLink, given: Option<&str>, url: &str) -> bool {
+    match given {
+        Some(l) => ocw_protocol::join::JoinLink::parse(l)
+            .is_ok_and(|s| s.server_spec() == link.server_spec()),
+        None => public::host_of(url)
+            .trim_matches(['[', ']'])
+            .eq_ignore_ascii_case(&link.host),
     }
 }
 
@@ -675,6 +727,19 @@ pub fn open_for_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ride from a join link: the app knows that it is the public server's
+    /// before it has asked for the open rooms.
+    #[test]
+    fn a_ride_from_a_link_is_on_the_public_server() {
+        let link = |s: &str| ocw_protocol::join::JoinLink::parse(s).expect("a link");
+        let l = link("ocw://rooms.invalid:47800?room=ride-7");
+        let url = "https://rooms.invalid/join.json";
+        assert!(on_server(&l, None, url));
+        assert!(!on_server(&l, None, "https://other.invalid/join.json"));
+        assert!(on_server(&l, Some("ocw://rooms.invalid:47800"), url));
+        assert!(!on_server(&l, Some("ocw://rooms.invalid:47801"), url));
+    }
 
     fn gpx(points: usize) -> String {
         let pts: String = (0..points)

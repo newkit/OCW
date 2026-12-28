@@ -159,6 +159,7 @@ pub fn starts_ride(line: &str) -> bool {
             super::places::GO_COMMAND,
             super::where_to_ride::RIDE_COMMAND,
             super::rooms::JOIN_COMMAND,
+            super::planned::JOIN_RIDE_COMMAND,
             super::gpx_preview::RIDE_COMMAND,
             super::routes::LIBRARY_COMMAND,
             super::gpx_preview::IMPORTED_COMMAND,
@@ -296,6 +297,14 @@ pub fn end_hosted_text(mode: RideMode, keeping: &Keeping) -> Vec<String> {
     let mut out: Vec<String> = disconnected(mode).into_iter().collect();
     out.push("Your server closes with the ride.".into());
     out.push(keeping.line());
+    out
+}
+
+/// The text of the question before a ride is left for another (`ride`: what
+/// is said of that one; spec 3.2.8 stage 9).
+pub fn join_opened_text(ride: String, mode: RideMode, keeping: &Keeping) -> Vec<String> {
+    let mut out = vec![ride];
+    out.extend(end_text(mode, keeping));
     out
 }
 

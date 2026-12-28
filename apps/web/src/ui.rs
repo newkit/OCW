@@ -1352,6 +1352,8 @@ pub fn planned_source() -> ocw_ui::planned::PlannedSource {
         }),
         kept: |_| None,
         keep: |_, _| (),
+        // (The page says itself when a ride's room opens: `room_wait`.)
+        subscribed: None,
         now: None,
         zone: None,
     }

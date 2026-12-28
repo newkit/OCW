@@ -322,6 +322,7 @@ fn pins(
                     TextColor(Color::WHITE),
                     Visibility::Hidden,
                     PinTag,
+                    crate::ride_line::PinnedInWorld,
                 ))
                 .id();
             (beam, tag)

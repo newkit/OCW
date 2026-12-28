@@ -550,6 +550,15 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("hud.photo_preview {}"),
     },
+    // The line for a planned ride the rider subscribed to (spec 3.2.8).
+    SettingDef {
+        key: "display.ride_messages",
+        kind: Kind::Bool,
+        default: "on",
+        description: "Say with a line, a Join button and a soft tone when the room of a planned ride you subscribed to opens, anywhere in the app, also during another ride (off: no line, no tone, and the server is not asked about it)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "display.voice_hud",
         kind: Kind::Choice(&["off", "compact", "full"]),
@@ -1713,6 +1722,8 @@ const NOT_IN_BROWSER: &[&str] = &[
     // The page names its server (config.json, spec 11.5 *Join info*).
     "net.server",
     "net.public_server",
+    // Subscribed rides need the start room (spec 3.2.8).
+    "display.ride_messages",
     // The page names its accounts server (config.json `signin`, `auth=`).
     "account.server",
     "display.fullscreen",

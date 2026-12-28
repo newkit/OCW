@@ -51,6 +51,8 @@ pub struct Day {
     /// How many rides it has, and when the first starts ("10:00").
     pub rides: usize,
     pub first: String,
+    /// The rider subscribed to one of them: a bell in its corner.
+    pub mine: bool,
 }
 
 /// A ride's two lines.
@@ -61,6 +63,8 @@ pub struct NextRide {
     pub name: String,
     /// Its room is open now.
     pub open: bool,
+    /// The rider subscribed to it: a bell before it.
+    pub mine: bool,
 }
 
 impl Sheet {
@@ -141,6 +145,8 @@ const FAINT: u32 = 0xB5AFA0;
 const GREEN: u32 = 0x1F6B45;
 const LINE: u32 = 0xD5CEBD;
 const WHITE: u32 = 0xFFFFFF;
+/// The bell of a subscribed ride on its green day.
+const YELLOW: u32 = 0xFFD23F;
 
 /// The red head's height, and the large month's grid (the face's width is
 /// 1): its left edge, the line under the weekdays and its lower edge.
@@ -241,6 +247,25 @@ fn outline(c: &mut Pen, [l, t, r, b]: [f32; 4], colour: u32, width: f32) {
     c.stroke(&pts, colour, 255, width, false);
 }
 
+/// A bell, `h` high, its middle at (`x`, `y`).
+fn bell(c: &mut Pen, x: f32, y: f32, h: f32, colour: u32) {
+    let at = |u: f32, v: f32| (x + u * h, y + v * h);
+    let mut b = PathBuilder::new();
+    let (px, py) = at(-0.42, 0.3);
+    b.move_to(px, py);
+    let mut curve = |c1: (f32, f32), c2: (f32, f32), to: (f32, f32)| {
+        b.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+    };
+    curve(at(-0.2, 0.1), at(-0.36, -0.42), at(0.0, -0.44));
+    curve(at(0.36, -0.42), at(0.2, 0.1), at(0.42, 0.3));
+    b.close();
+    c.fill(b.finish(), colour);
+    let (cx, cy) = at(0.0, 0.41);
+    c.fill(PathBuilder::from_circle(cx, cy, 0.1 * h), colour);
+    let (cx, cy) = at(0.0, -0.44);
+    c.fill(PathBuilder::from_circle(cx, cy, 0.07 * h), colour);
+}
+
 fn weekday_colour(i: usize) -> u32 {
     if i == 6 { RED } else { 0x6B675C }
 }
@@ -282,6 +307,9 @@ fn large(c: &mut Pen, s: &Sheet) {
             c.centred(&d.number.to_string(), x, y - 0.001 * k, 0.042 * k, 0.1, ink);
             let room = r - l - 0.024;
             c.centred(&day_text(d), x, y + 0.034 * k, 0.037 * k, room, 0xFFE9A8);
+            if d.mine {
+                bell(c, r - 0.021, t + 0.025 * k, 0.03 * k, YELLOW);
+            }
         } else {
             c.centred(&d.number.to_string(), x, y + 0.018, 0.05, 0.1, ink);
         }
@@ -305,6 +333,10 @@ fn small(c: &mut Pen, s: &Sheet) {
         let at = [x + 0.003, y + 0.004, x + w - 0.003, y + h - 0.004];
         if d.rides > 0 {
             boxed(c, at, GREEN);
+        }
+        if d.mine {
+            // (Too small for a bell: a yellow edge at its foot.)
+            boxed(c, [at[0], at[3] - 0.012, at[2], at[3]], YELLOW);
         }
         if d.today {
             outline(c, at, RED, 0.007);
@@ -331,7 +363,12 @@ fn next(c: &mut Pen, s: &Sheet) {
     for (i, n) in s.next.iter().take(NEXT_RIDES).enumerate() {
         let y = y0 + i as f32 * pitch;
         let when = if n.open { GREEN } else { RED };
-        c.at(&n.when, x, y, NEXT_SIZE, NEXT_WIDTH, when);
+        let mut left = x;
+        if n.mine {
+            bell(c, x + 0.03, y - 0.032, 0.066, RED);
+            left += 0.075;
+        }
+        c.at(&n.when, left, y, NEXT_SIZE, NEXT_WIDTH - (left - x), when);
         c.at(&n.name, x, y + 0.1, NEXT_SIZE, NEXT_WIDTH, INK);
         if i == 0 && s.next.len() > 1 {
             let y = y + 0.128;
@@ -364,6 +401,7 @@ mod tests {
             } else {
                 String::new()
             },
+            mine: false,
         });
         Sheet {
             title: "December 2026".into(),
@@ -428,6 +466,33 @@ mod tests {
         assert_eq!(s.lines(), ["December 2026", "12: 10:00"]);
     }
 
+    /// A day with a subscribed ride has a bell in its corner, on the large
+    /// month and the small one, and its line begins with one.
+    #[test]
+    fn a_subscribed_ride_has_a_bell() {
+        for weeks in [4, 5, 6] {
+            let mut s = month(weeks);
+            let day = day_rect(&s, 12).unwrap();
+            let plain = ink(&render(&s, &FONTS), YELLOW, day);
+            s.days[12].mine = true;
+            let marked = ink(&render(&s, &FONTS), YELLOW, day);
+            assert!(marked > plain + 300, "{weeks}: {plain} {marked}");
+        }
+        let mut s = month(5);
+        s.next = vec![NextRide {
+            when: "Sat 10:00".into(),
+            name: "Tuesday ride".into(),
+            ..NextRide::default()
+        }];
+        let small = [0.0, 0.2, 0.42, 1.0];
+        assert_eq!(ink(&render(&s, &FONTS), YELLOW, small), 0);
+        s.days[12].mine = true;
+        s.next[0].mine = true;
+        let p = render(&s, &FONTS);
+        assert!(ink(&p, YELLOW, small) > 400);
+        assert!(ink(&p, RED, [0.46, 0.24, 0.53, 0.36]) > 500);
+    }
+
     /// With rides the month is small and they stand large beside it, any
     /// name inside its line.
     #[test]
@@ -444,6 +509,7 @@ mod tests {
                     when: "Sat 10:00".into(),
                     name: name.into(),
                     open: false,
+                    mine: false,
                 };
                 5
             ];

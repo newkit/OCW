@@ -107,6 +107,7 @@ mod real_light_tests;
 #[cfg(test)]
 mod relief;
 pub mod render_counts;
+pub mod ride_line;
 pub mod riders;
 pub mod road_corners;
 pub mod road_ends;

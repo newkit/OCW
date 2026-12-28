@@ -415,6 +415,8 @@ const ROOM_LINES: &[&str] = &[
     "ride.end room",
     "ride.end room --yes",
     "ride.without-trainer",
+    "planned.subscribe 5 on",
+    "planned.line join",
     // The trainer and the sensors.
     "sim.power 100",
     "sim.power -50",
@@ -558,6 +560,7 @@ const ROOM_SKIP: &[(&str, &str)] = &[
     ("host", "opens a port on the network (LEAVING has it)"),
     ("place.go", "loads a streamed world"),
     ("planned.ask", "fetches the public server's rides"),
+    ("planned.join", "fetches the public server's rooms"),
     ("room.ask", "fetches the public server's rooms"),
     ("room.join", "fetches the public server's rooms"),
     (

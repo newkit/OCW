@@ -125,7 +125,7 @@ fn wall(app: &App) -> CalendarView {
     v.calendar.clone().expect("the calendar on the wall")
 }
 
-fn second(app: &App, row: &str) -> String {
+pub(crate) fn second(app: &App, row: &str) -> String {
     let v = view(app);
     let i = v.items.iter().position(|i| i == row).expect("the row");
     v.list.as_ref().unwrap()[i].second.clone()
@@ -162,7 +162,7 @@ fn the_page_a_card_and_a_day_on_every_device() {
         frames(&mut app, 2);
         let v = view(&app);
         assert_eq!(v.title, "Tuesday ride");
-        assert_eq!(v.items, ["Add to my calendar", "Back"]);
+        assert_eq!(v.items, ["Subscribe", "Add to my calendar", "Back"]);
         assert!(v.text[0].contains("Tue 11:00"), "{:?}", v.text);
         let list = v.companion.unwrap();
         assert!(list.left && list.rows[1].current, "{list:?}");
@@ -358,7 +358,8 @@ fn a_ride_is_joined_once_its_room_is_open() {
         let v = view(&app);
         let has = |v: &MenuView, line: &str| v.text.iter().any(|t| t.contains(line));
         assert!(has(&v, "Room    opens 10:45"), "{:?}", v.text);
-        assert_eq!(v.items, ["Do not join", "Add to my calendar", "Back"]);
+        let rows = ["Do not join", "Subscribe", "Add to my calendar", "Back"];
+        assert_eq!(v.items, rows);
         assert!(hand.pick(&mut app, "Do not join"), "{via:?}");
         frames(&mut app, 2);
         assert_eq!(view(&app).items[0], "Join when it opens");
@@ -537,7 +538,7 @@ fn a_saved_ride_is_moved_and_goes() {
     let v = view(&app);
     assert_eq!(v.status, "New time: it was Tue 11:00.");
     assert!(v.text[0].contains("Tue 14:00"), "{:?}", v.text);
-    assert_eq!(v.text.last().unwrap(), "Add it again for the new time.");
+    assert_eq!(v.text[1], "Add it again for the new time.");
     assert!(add(&mut app).contains("DTSTART:20261229T130000Z"));
     cal.rides(Vec::new());
     run(&mut app, &["planned.ask"]);
@@ -624,10 +625,11 @@ fn a_narrow_window_has_the_list_alone() {
 }
 
 /// 200 rides with the longest names, and the longest card: every page is
-/// whole in every window, a narrow one too, where the list stands alone.
+/// whole in every window, a narrow one too, where the list stands alone. Only
+/// the longest card leaves out its last facts, never what comes first.
 #[test]
 fn many_rides_fit_every_window() {
-    use ocw_render::menu::{PANEL_MAX_VH, page_height_vh};
+    use ocw_render::menu::{PANEL_MAX_VH, fitted_paragraphs, page_height_vh};
     let dir = temp("planned-many");
     let long = "The longest name anybody ever gave to a ride";
     let rides = (0..200)
@@ -642,7 +644,19 @@ fn many_rides_fit_every_window() {
         let v = view(app);
         assert!(v.items.len() <= 7, "{:?}", v.items);
         for aspect in [0.5, 1.0, 4.0 / 3.0, 16.0 / 9.0, 32.0 / 9.0] {
-            let h = page_height_vh(&v, aspect, v.text.len());
+            let n = fitted_paragraphs(&v, aspect);
+            let least = if aspect < 1.0 {
+                3
+            } else {
+                v.text.len().saturating_sub(2)
+            };
+            assert!(
+                v.text.len() < 2 || n >= least,
+                "{} {aspect}: {n} of {:?}",
+                v.title,
+                v.text
+            );
+            let h = page_height_vh(&v, aspect, n);
             assert!(h <= PANEL_MAX_VH, "{} {aspect}: {h} vh", v.title);
         }
     };

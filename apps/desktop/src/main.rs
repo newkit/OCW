@@ -49,6 +49,8 @@ mod planned_wait_tests;
 mod regions;
 mod restart;
 mod ride;
+#[cfg(test)]
+mod ride_line_tests;
 mod riders_page;
 #[cfg(test)]
 mod room_list_tests;

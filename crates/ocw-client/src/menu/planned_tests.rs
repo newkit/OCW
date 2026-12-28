@@ -383,7 +383,7 @@ fn a_saved_ride_that_changes_says_so() {
     to(&mut p, vec![ride(7, "Tuesday ride", 28)]);
     assert_eq!(p.card_status(key(7)), "New time: it was Tue 11:00.");
     let card = p.card(key(7));
-    assert_eq!(card.last().unwrap(), "Add it again for the new time.");
+    assert_eq!(card[1], "Add it again for the new time.");
     assert!(!card.concat().contains(".ics"), "{card:?}");
     // Added again.
     p.file_went(key(7), NOW + 28 * HOUR, path());
@@ -558,9 +558,10 @@ fn the_calendar_file() {
     p.file_went(key(7), starts, Ok(deep));
     let long = p.card(key(7));
     assert_eq!(long.len(), 7);
-    assert!(long[5].starts_with('…') && long[6].ends_with("ocw-ride-7.ics"));
+    // Before the ride's facts: a small window leaves out the last ones.
+    assert!(long[1].starts_with('…') && long[2].ends_with("ocw-ride-7.ics"));
     p.file_went(key(7), starts, Err("no space left".into()));
-    assert!(p.card(key(7)).last().unwrap().contains("no space left"));
+    assert!(p.card(key(7))[1].contains("no space left"));
     assert!(p.card_status(key(7)).starts_with("You can join"));
     p.forget_filed();
     assert_eq!(p.card(key(7)).len(), 5);
@@ -700,4 +701,197 @@ fn the_open_card_waits() {
         says.chars().count() < 130 && !says.contains(['\n', '\u{202e}']),
         "{says}"
     );
+}
+
+fn subscribed(rides: Vec<Value>, id: i64) -> Planned {
+    let mut p = of(rides);
+    (p.can_subscribe, p.tells) = (true, true);
+    p.subscribe(key(id), true).unwrap();
+    p
+}
+
+/// What the ride's room says (`with`: more of the answer).
+fn room_says(state: &str, with: Value) -> Reply {
+    let mut v = json!({"room": "ride-7", "state": state});
+    v.as_object_mut()
+        .unwrap()
+        .extend(with.as_object().unwrap().clone());
+    Reply::from_http(404, &v.to_string(), "")
+}
+
+/// Subscribing: once, only a ride that is there, first in the list, kept and
+/// read again; what cannot be read of a kept file is left out.
+#[test]
+fn a_subscription_is_kept_and_comes_first() {
+    let list = vec![ride(7, "Tuesday ride", 25), ride(8, "Evening spin", 8)];
+    let mut p = of(list.clone());
+    let row = |p: &Planned| labels(p, Page::PlannedRide(key(7)))[0].clone();
+    assert_eq!(row(&p), TO_CALENDAR, "an app that keeps none offers none");
+    p.can_subscribe = true;
+    assert_eq!(row(&p), SUBSCRIBE);
+    assert_eq!(labels(&p, Page::PlannedRides)[0], "Evening spin");
+    p.subscribe(key(7), true).unwrap();
+    assert!(p.subscribe(key(7), true).is_err());
+    assert!(p.subscribe(key(5), true).is_err());
+    assert_eq!(row(&p), UNSUBSCRIBE);
+    assert_eq!(
+        labels(&p, Page::PlannedRides)[..2],
+        ["Tuesday ride", "Evening spin"]
+    );
+    let sheet = p.sheet(None);
+    assert_eq!(sheet.days.iter().filter(|d| d.mine).count(), 1);
+    assert_eq!(
+        sheet.next.iter().map(|n| n.mine).collect::<Vec<_>>(),
+        [false, true],
+        "the wall and the room's list go by the time"
+    );
+    assert_eq!(p.summary(), "next: today 18:00");
+    // Kept, without the server's list.
+    let mut kept = p.subscriptions();
+    kept.as_array_mut().unwrap().extend([
+        json!({"id": "x"}),
+        json!(3),
+        json!({"id": "9", "starts": i64::MAX, "room": "ride-9"}),
+    ]);
+    let mut q = empty();
+    q.reset(true);
+    q.set_subscriptions(&kept);
+    assert_eq!(q.subscriptions(), p.subscriptions());
+    assert_eq!(labels(&q, Page::PlannedRides)[0], "Tuesday ride");
+    assert_eq!(q.day_of(key(7)), p.day_of(key(7)));
+    q.update(parse(&Value::from(list).to_string()).unwrap());
+    assert!(q.is_subscribed(key(7)));
+    p.subscribe(key(7), false).unwrap();
+    assert_eq!(p.subscriptions(), json!([]));
+    assert!(p.subscribe(key(7), false).is_err());
+    assert_eq!(subscribe_line("planned.subscribe 12 on"), Some((12, true)));
+    assert_eq!(subscribe_line("planned.subscribe 12"), None);
+    assert_eq!(subscribe_line("planned.wait on"), None);
+}
+
+/// The questions for a subscribed ride: none before the hour, then few, one
+/// soon after the opening, none when it is over; never all apps at once.
+#[test]
+fn the_server_is_asked_rarely_for_a_subscribed_ride() {
+    let mut p = subscribed(vec![ride(7, "Tuesday ride", 25)], 7);
+    let opens = NOW + 25 * HOUR - 15 * 60_000;
+    let ask = |p: &Planned, now: i64, j: f64| p.subscribed_ask(key(7), false, now, j).unwrap();
+    assert!(ask(&p, NOW, 0.0) >= 23 * HOUR);
+    assert_ne!(ask(&p, NOW, 0.0), ask(&p, NOW, 1.0));
+    // From an hour before to a quarter of an hour after the opening.
+    let (mut now, mut asked) = (opens - HOUR, Vec::new());
+    for i in 0.. {
+        now += ask(&p, now, f64::from(i % 5) / 4.0);
+        if now > opens + 900_000 {
+            break;
+        }
+        asked.push(now - opens);
+    }
+    let before = asked.iter().filter(|t| **t < 0).count();
+    assert!((4..=8).contains(&before), "{asked:?}");
+    let first = asked.iter().find(|t| **t >= 0).unwrap();
+    assert!(*first <= 20_000, "{asked:?}");
+    assert!(asked.len() < 35, "{asked:?}");
+    // A kept time that cannot be is not believed.
+    let mut q = p.clone();
+    let mut kept = q.subscriptions();
+    for opens in [i64::MIN, i64::MAX] {
+        kept[0]["opens"] = opens.into();
+        q.set_subscriptions(&kept);
+        assert_eq!(ask(&q, NOW, 0.5), ask(&p, NOW, 0.5));
+    }
+    // Open: once a minute while the line stands, then every few minutes: the
+    // ride may be moved.
+    p.room_said(key(7), &Reply::Open, false);
+    assert!(ask(&p, opens + 60_000, 0.0) >= 60_000);
+    p.put_away(key(7));
+    assert_eq!(ask(&p, opens + 60_000, 0.0), 300_000);
+    // Moved by a few minutes the room stays open: no new opening, no new line.
+    let on = Around {
+        on: true,
+        ..Around::default()
+    };
+    for (min, comes) in [(3, false), (90, true)] {
+        let mut q = p.clone();
+        q.now = opens + 5 * 60_000;
+        let mut r = ride(7, "Tuesday ride", 25);
+        r["starts_at"] = ((opens / 60_000 + 15 + min) * 60).into();
+        q.update(parse(&Value::from(vec![r]).to_string()).unwrap());
+        q.room_said(key(7), &Reply::Open, false);
+        let line = q.follow_line(on, q.now, 0.0);
+        assert_eq!(line.is_some(), comes, "by {min} min");
+    }
+    let start = opens + 15 * 60_000;
+    let mut q = subscribed(vec![ride(7, "Tuesday ride", 25)], 7);
+    assert_eq!(
+        q.subscribed_ask(key(7), false, start + 601_000, 0.0),
+        None,
+        "too late to join"
+    );
+    q.room_said(key(7), &room_says("cancelled", json!({})), false);
+    assert_eq!(q.subscribed_ask(key(7), false, opens, 0.0), None);
+}
+
+/// The line for its whole life by the server's words.
+#[test]
+fn the_line_of_an_open_room() {
+    let start = NOW + HOUR;
+    let mut p = subscribed(vec![ride(7, "Tuesday ride", 1)], 7);
+    let on = Around {
+        on: true,
+        drawn: true,
+        ..Around::default()
+    };
+    assert_eq!(p.follow_line(on, NOW, 0.0), None);
+    p.room_said(key(7), &Reply::Open, false);
+    let l = p.follow_line(on, start - 14 * 60_000, 1.0).unwrap();
+    assert_eq!(
+        (l.title.as_str(), l.says.as_str(), l.join, l.rings),
+        (
+            "Tuesday ride",
+            "The room is open, it starts in 14 min.",
+            true,
+            true
+        )
+    );
+    p.rang(key(7));
+    assert!(!p.follow_line(on, start, 2.0).unwrap().rings);
+    let l = p.follow_line(on, start + 5 * 60_000, 3.0).unwrap();
+    assert_eq!(l.says, "The ride has started 5 min ago.");
+    // Off, and on again: the same opening, without a second tone.
+    assert_eq!(p.follow_line(Around::default(), start, 4.0), None);
+    assert!(!p.follow_line(on, start, 5.0).unwrap().rings);
+    assert_eq!(p.follow_line(on, start + 600_000, 6.0), None, "too late");
+    // One answer that knows nothing is not its end; a few are.
+    assert!(p.follow_line(on, start, 7.0).is_some());
+    p.room_said(key(7), &room_says("unknown", json!({})), false);
+    assert!(p.follow_line(on, start, 8.0).unwrap().join);
+    for _ in 0..5 {
+        p.room_said(key(7), &room_says("unknown", json!({})), false);
+    }
+    let l = p.follow_line(on, start, 9.0).unwrap();
+    assert_eq!((l.says.as_str(), l.join), ("Its room is closed.", false));
+    assert_eq!(p.follow_line(on, start, 9.0 + END_S), None);
+    // Riding in its room, or its card open: none.
+    for around in [
+        Around {
+            riding: Some("ride-7"),
+            ..on
+        },
+        Around {
+            card: Some(key(7)),
+            ..on
+        },
+    ] {
+        let mut p = subscribed(vec![ride(7, "Tuesday ride", 1)], 7);
+        p.room_said(key(7), &Reply::Open, false);
+        assert_eq!(p.follow_line(around, start, 1.0), None);
+        assert_eq!(p.follow_line(on, start, 2.0), None, "nor after it");
+        // Closed again and moved: the next opening has its line.
+        let later = json!({"now": start, "opens_at": start + HOUR, "starts_at": start + 2 * HOUR});
+        p.room_said(key(7), &room_says("planned", later), false);
+        assert_eq!(p.follow_line(on, start, 3.0), None);
+        p.room_said(key(7), &Reply::Open, false);
+        assert!(p.follow_line(on, start + HOUR, 4.0).unwrap().rings);
+    }
 }

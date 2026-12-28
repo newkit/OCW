@@ -35,13 +35,15 @@ pub enum RowIcon {
     People,
     /// *Download for offline*: an arrow into a tray.
     Download,
+    /// A ride the rider subscribed to: a bell.
+    Bell,
     /// *More*: three dots.
     #[default]
     More,
 }
 
 impl RowIcon {
-    pub const ALL: [RowIcon; 14] = [
+    pub const ALL: [RowIcon; 15] = [
         RowIcon::Again,
         RowIcon::Globe,
         RowIcon::Door,
@@ -55,6 +57,7 @@ impl RowIcon {
         RowIcon::Route,
         RowIcon::People,
         RowIcon::Download,
+        RowIcon::Bell,
         RowIcon::More,
     ];
 }
@@ -210,6 +213,15 @@ pub fn drawing(icon: RowIcon) -> Drawing {
                 &[[2.4, 11.4], [2.4, 15.6], [15.6, 15.6], [15.6, 11.4]],
                 0.9,
             ));
+        }
+        RowIcon::Bell => {
+            ink.push(disc([9.0, 2.5], 1.3));
+            ink.push(disc([9.0, 7.0], 4.4));
+            ink.push(cap([9.0, 7.0], [9.0, 10.0], 4.4));
+            ink.push(tri([4.6, 8.6], [13.4, 8.6], [1.8, 13.2]));
+            ink.push(tri([13.4, 8.6], [16.2, 13.2], [1.8, 13.2]));
+            ink.push(cap([2.4, 13.4], [15.6, 13.4], 0.9));
+            ink.push(disc([9.0, 15.6], 1.6));
         }
         RowIcon::More => {
             for x in [3.4, 9.0, 14.6] {

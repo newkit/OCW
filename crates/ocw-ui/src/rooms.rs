@@ -492,7 +492,7 @@ pub fn join(world: &mut World, room: &str, at: Option<(f64, f64)>) -> Result<Str
 }
 
 /// Why a room was not joined: the start room's page, or a line in the ride.
-fn not_started(world: &mut World, why: String) {
+pub(crate) fn not_started(world: &mut World, why: String) {
     if crate::room::in_room(world) {
         crate::room::failed(world, why);
     } else {
@@ -505,6 +505,11 @@ fn not_started(world: &mut World, why: String) {
 pub fn asking(world: &World) -> Option<String> {
     let j = world.get_resource::<Rooms>()?.joining.as_ref()?;
     matches!(j.step, Step::Asked(_)).then(|| j.name.clone())
+}
+
+/// Whether a room is being joined.
+pub(crate) fn joining(world: &World) -> bool {
+    (world.get_resource::<Rooms>()).is_some_and(|r| r.joining.is_some())
 }
 
 /// The rider cancels: no join goes on.
@@ -573,7 +578,7 @@ fn drive(world: &mut World) {
         }
         Step::Joining => match (source.joined)(world) {
             None => {}
-            Some(Ok(())) => return,
+            Some(Ok(())) => return crate::planned::joined(world, &j.room),
             Some(Err(e)) => return failed(world, &j, e),
         },
         Step::Roads(since) => {

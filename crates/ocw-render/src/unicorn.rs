@@ -1271,6 +1271,7 @@ fn name_tags(
                 TextColor(Color::WHITE),
                 Visibility::Hidden,
                 NameTag,
+                crate::ride_line::PinnedInWorld,
             ))
             .id();
         u.tags.insert(v.id, e);
