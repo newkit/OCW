@@ -373,7 +373,7 @@ fn every_row_works_on_every_device() {
         for (row, leads) in [
             ("Where to ride", Page::Sub(Sub::Worlds)),
             ("Open rooms", Page::Sub(Sub::OpenRooms)),
-            ("Planned rides", Page::Planned),
+            ("Planned rides", Page::Sub(Sub::PlannedRides)),
             ("Trainer & sensors", Page::Sub(Sub::Devices)),
             ("More", Page::RoomMore),
         ] {

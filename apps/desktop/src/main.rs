@@ -40,6 +40,8 @@ mod ride_file;
 // World → Regions' downloader (spec 4.7.4 R-2).
 #[cfg(test)]
 mod open_rooms_tests;
+#[cfg(test)]
+mod planned_rides_tests;
 mod regions;
 mod restart;
 mod ride;
@@ -223,7 +225,7 @@ pub struct Args {
     pub far_view: Option<String>,
     /// A world on a files site listed in World → Change world beside the
     /// packages (spec 4.7.4 *Streaming pilot*): NAME|URL[|ROUTE] – the name
-    /// shown, what --world takes (a grid's `…/grid/latest` or
+    /// shown, what --world takes (a local site's
     /// `…/root.json`, or a package URL) and the route its Ride row starts
     /// (else a free ride). Repeatable; checked when a ride opens it.
     #[arg(long, value_name = "NAME|URL[|ROUTE]")]
@@ -787,6 +789,12 @@ fn main() -> AppExit {
     for w in &loaded.warnings {
         eprintln!("settings: {w}");
     }
+    // A published per-region grid is gone (spec 4.7.5): its place on the
+    // earth, else the app starts without it and says so.
+    let gone = ride::retired::at_the_start(&mut args);
+    if let Some(ride::retired::AtStart::Gone(why)) = &gone {
+        eprintln!("--world: {why}");
+    }
     worlds::handle_cli(&args);
     if let Some(dir) = &args.models
         && !ocw_assets::library::use_folder(dir)
@@ -919,6 +927,7 @@ fn main() -> AppExit {
         // The client prediction runs in FixedUpdate at the same rate as the server tick.
         .insert_resource(Time::<Fixed>::from_hz(f64::from(SIM_TICK_HZ)))
         .insert_resource(args.clone())
+        .insert_resource(start::NotStarted(gone))
         .insert_resource(VersionLabel(build_id().to_string()))
         // In a headset session never more frames than the headset shows
         // (v4.71): `xrWaitFrame` paces the frame loop, but while the

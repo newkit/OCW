@@ -547,7 +547,7 @@ fn resolve(
         return Outcome::Stream(info, root);
     }
     if info.world_grid_version.is_some() {
-        return grid_outcome(url, info, grid_here);
+        return grid_outcome(info, grid_here);
     }
     match public::match_world(&info, installed, &mut sha256_file) {
         WorldMatch::NotNeeded | WorldMatch::Installed(_) => Outcome::Join(info),
@@ -562,14 +562,11 @@ fn resolve(
 /// A server on a grid world (spec 4.7.4 *The join of a grid world*): no
 /// package to find. The grid ridden here when it is the server's version
 /// and root (the join info's `world_grid_version` and `world_sha256`),
-/// else that version streamed from the join info's own site
-/// (`<origin>/worlds/grid/<version>/root.json#<zone>`); the join checks
-/// the loaded root against the server's.
-fn grid_outcome(
-    url: &str,
-    info: JoinInfo,
-    grid_here: Option<&ocw_protocol::v1::WorldGridId>,
-) -> Outcome {
+/// else that version streamed from the address the server names
+/// ([`JoinInfo::grid_root`]; none is guessed); the join checks the loaded
+/// root against the server's. Goes with the release after the last room
+/// on a per-region grid (spec 4.7.5).
+fn grid_outcome(info: JoinInfo, grid_here: Option<&ocw_protocol::v1::WorldGridId>) -> Outcome {
     let version = info.world_grid_version.clone().unwrap_or_default();
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if let Some(g) = grid_here
@@ -583,35 +580,39 @@ fn grid_outcome(
         return Outcome::Join(info);
     }
     let spec = info.world_spec().unwrap_or_default();
-    match info.grid_root_url(url) {
+    match info.grid_root() {
         Some(root) => Outcome::Stream(info, root),
         None => Outcome::Missing {
-            why: format!("the public server rides the grid world {spec}, which is not loaded here"),
+            why: format!(
+                "the public server rides an older map ({spec}) and does not say where it is"
+            ),
             download: None,
-            hint: "ride it from its files site: ocw-desktop --world https://…/worlds/grid/VERSION/root.json --join public".into(),
+            hint: NO_ADDRESS.into(),
         },
     }
 }
+
+/// What to do about a server on a map without an address.
+pub(super) const NO_ADDRESS: &str = "ride somewhere else: World -> Where to ride, or another room";
 
 /// The grid world streamed on join, if it may be (`worlds.streaming` on,
 /// a pinned host); else what to say – a grid is never downloaded whole.
 fn grid_stream(info: JoinInfo, root: String, plan: &JoinWorld) -> Outcome {
     let spec = info.world_spec().unwrap_or_default();
-    let hint = format!("ride it: ocw-desktop --world {root} --join public");
     if plan.streaming.trim() == "off" {
         return Outcome::Missing {
             why: format!(
                 "the public server rides the grid world {spec}, which is streamed, and worlds.streaming is off"
             ),
             download: None,
-            hint: format!("turn worlds.streaming on and {hint}"),
+            hint: "turn worlds.streaming on and join again".into(),
         };
     }
     if let Err(e) = plan.hosts().check(&root) {
         return Outcome::Missing {
             why: format!("the public server rides the grid world {spec}: {e}"),
             download: None,
-            hint: format!("add its host to worlds.extra_hosts, or {hint}"),
+            hint: "add its host to worlds.extra_hosts and join again".into(),
         };
     }
     info!("the server's grid world streams on join from {root}");

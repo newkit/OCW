@@ -628,19 +628,17 @@ mod tests {
         })
     }
 
-    fn bf_zone() -> ListedWorld {
-        let root = r#"{"signed": {"format": 1, "version": "2026.12.18", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101,
-              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        ocw_worldstore::world_list::worlds_of_root(
-            "https://h.invalid/worlds/grid/v1/root.json",
-            root.as_bytes(),
-        )
-        .unwrap()
-        .remove(0)
+    fn earth() -> ListedWorld {
+        use ocw_worldstore::made_up_site::{Region, Site};
+        let blocks = [
+            "32N/432/5392/16",
+            "32N/448/5392/16",
+            "32N/432/5408/16",
+            "32N/448/5408/16",
+        ];
+        Site::earth(&[Region::new("Black Forest", &blocks)])
+            .listed()
+            .remove(0)
     }
 
     fn files() -> Vec<Arc<NameIndex>> {
@@ -726,7 +724,7 @@ mod tests {
     /// About this place.
     #[test]
     fn where_to_ride_rows() {
-        let bf = bf_zone();
+        let bf = earth();
         let mut info = PlacesInfo {
             worlds: vec![bf],
             listed: true,
@@ -782,7 +780,7 @@ mod tests {
     #[test]
     fn recent_near_and_about_pages() {
         let mut info = PlacesInfo {
-            worlds: vec![bf_zone()],
+            worlds: vec![earth()],
             listed: true,
             ..Default::default()
         };

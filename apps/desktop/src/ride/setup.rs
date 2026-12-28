@@ -881,12 +881,14 @@ mod tests {
             projection: None,
         };
         pkg.projection = Some(Projection::Utm(frame));
-        let spec = "https://files.invalid/worlds/grid/v1/root.json#32N";
+        // A package: its start is in the world's metres (a local build's
+        // grid takes the same line).
+        let spec = "https://files.invalid/worlds/pkg/test/forest/4/manifest.json";
         let listed = ListedWorld {
             title: pkg.name.clone(),
-            kind: ListedKind::Grid {
-                version: "v1".into(),
-                zone: "32N".into(),
+            kind: ListedKind::Package {
+                id: "test/forest".into(),
+                version: 4,
             },
             spec: spec.into(),
             bytes: 0,

@@ -137,6 +137,7 @@ impl Plugin for WorldListPlugin {
         crate::where_to_ride::build(app);
         crate::wall_globe::build(app);
         crate::rooms::build(app);
+        crate::planned::build(app);
         app.init_resource::<StreamedWorldsMenu>()
             .init_resource::<Pending>()
             .init_resource::<Said>()
@@ -157,7 +158,7 @@ impl Plugin for WorldListPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 Command::new(OPEN_COMMAND)
-                    .about("Ride a streamed world of the server's list: its URL (a grid zone's root.json#ZONE or a package's manifest.json); --start X,Z or --at LAT,LON: a free ride from the road nearest that point (its metres, or degrees)")
+                    .about("Ride a streamed world of the server's list: its URL (the earth's …/earth/root.json#LAT,LON or a package's manifest.json); --start X,Z or --at LAT,LON: a free ride from the road nearest that point (its metres, or degrees)")
                     .arg(Arg::new("spec").required(true))
                     .arg(
                         Arg::new("start")
@@ -465,6 +466,8 @@ mod tests {
     use ocw_client::menu::model::Action;
     use ocw_client::menu::pages::Page;
     use ocw_client::menu::streamed::{STALE, status_rows};
+    use ocw_worldstore::made_up_site::{Region, Site};
+    use ocw_worldstore::world_list::ListedArea;
     use std::time::Duration;
 
     const URL: &str = "https://files.invalid/worlds/catalogue.json";
@@ -473,31 +476,19 @@ mod tests {
         Err("not in this test".into())
     }
 
-    /// `names` as grids of one block each, side by side.
+    /// The made-up regions, one block each, side by side.
+    const REGIONS: [(&str, &str); 2] = [("Alpha", "32N/400/5408/8"), ("Beta", "32N/408/5408/8")];
+
+    /// The site whose earth has the regions `names`.
     fn site(names: &[&str]) -> Vec<(String, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut versions = Vec::new();
-        for (i, n) in names.iter().enumerate() {
-            let root = format!(
-                r#"{{"signed": {{"format": 1, "version": "{n}", "created_unix_s": 1, "source": "t",
-                "zones": [{{"zone": "32N", "easting0": 0, "northing0": 0, "name": "{n}",
-                  "origin": [48.8, 8.3], "tile_size_m": 1000, "samples": 101,
-                  "blocks": ["32N/{}/5408/8"]}}], "manifests": []}}}}"#,
-                400 + 8 * i
-            );
-            out.push((
-                format!("https://files.invalid/worlds/grid/{n}/root.json"),
-                root.into_bytes(),
-            ));
-            versions.push(format!(
-                r#"{{"path": "{n}/root.json", "created_unix_s": {i}}}"#
-            ));
+        let of = |n: &&str| {
+            let (name, block) = REGIONS.iter().find(|r| r.0 == *n).expect("a region");
+            Region::new(name, &[block])
+        };
+        if names.is_empty() {
+            return Vec::new();
         }
-        out.push((
-            "https://files.invalid/worlds/grid/versions.json".into(),
-            format!(r#"{{"versions": [{}]}}"#, versions.join(",")).into_bytes(),
-        ));
-        out
+        Site::earth(&names.iter().map(of).collect::<Vec<_>>()).files
     }
 
     fn app(step_s: u64) -> App {
@@ -522,9 +513,21 @@ mod tests {
         m.menu.apply(Action::OpenSub(p));
     }
 
-    fn titles(app: &App) -> Vec<String> {
+    /// The regions on the globe, by the land the list covers.
+    fn regions(app: &App) -> Vec<&'static str> {
         let m = &app.world().resource::<StreamedWorldsMenu>().0;
-        m.globe_worlds().iter().map(|w| w.title.clone()).collect()
+        let covers = |block: &str| {
+            let sq: Vec<i32> = (block.split('/').skip(1))
+                .map(|v| v.parse().unwrap())
+                .collect();
+            m.globe_worlds().iter().any(|w| match &w.area {
+                Some(ListedArea::Blocks { blocks, .. }) => blocks.iter().any(|b| b[..] == sq[..]),
+                _ => false,
+            })
+        };
+        (REGIONS.iter().filter(|r| covers(r.1)))
+            .map(|r| r.0)
+            .collect()
     }
 
     /// A region published while Where to ride is open appears on its globe
@@ -542,20 +545,20 @@ mod tests {
         for _ in 0..3 {
             app.update();
         }
-        assert_eq!(titles(&app), ["Alpha"]);
+        assert_eq!(regions(&app), ["Alpha"]);
         app.insert_resource(memory_source(URL, site(&["Alpha", "Beta"]), opened));
         app.update();
-        assert_eq!(titles(&app), ["Alpha"], "not asked again at once");
+        assert_eq!(regions(&app), ["Alpha"], "not asked again at once");
         for _ in 0..(REFRESH_S as usize / 5 + 2) {
             app.update();
             let s = &app.world().resource::<StreamedWorldsMenu>().0.state;
             assert!(matches!(s, ListState::Loaded(_)), "{s:?}");
         }
-        assert_eq!(titles(&app), ["Beta", "Alpha"]);
-        // The globe draws both.
+        assert_eq!(regions(&app), ["Alpha", "Beta"]);
+        // The globe draws them.
         let v = app.world().resource::<crate::globe::GlobeView>();
         if v.shown && v.purpose == crate::globe::GlobePurpose::StartPoint {
-            assert_eq!(app.world().resource::<GlobeMarks>().areas.len(), 2);
+            assert!(!app.world().resource::<GlobeMarks>().areas.is_empty());
         }
         // Closed: no more asking.
         app.world_mut()
@@ -566,7 +569,7 @@ mod tests {
         for _ in 0..30 {
             app.update();
         }
-        assert_eq!(titles(&app), ["Beta", "Alpha"]);
+        assert_eq!(regions(&app), ["Alpha", "Beta"]);
     }
 
     /// Every time the page opens the list is asked for at once, not only the
@@ -587,15 +590,15 @@ mod tests {
             }
         };
         to(&mut app, true);
-        assert_eq!(titles(&app), ["Alpha"]);
+        assert_eq!(regions(&app), ["Alpha"]);
         for (sites, want) in [
-            (vec!["Alpha", "Beta"], vec!["Beta", "Alpha"]),
+            (vec!["Alpha", "Beta"], vec!["Alpha", "Beta"]),
             (vec!["Beta"], vec!["Beta"]),
         ] {
             to(&mut app, false);
             app.insert_resource(memory_source(URL, site(&sites), opened));
             to(&mut app, true);
-            assert_eq!(titles(&app), want);
+            assert_eq!(regions(&app), want);
         }
     }
 
@@ -623,7 +626,7 @@ mod tests {
         for _ in 0..3 {
             app.update();
         }
-        assert_eq!(titles(&app), ["Alpha"]);
+        assert_eq!(regions(&app), ["Alpha"]);
         let rows = status_rows(&app.world().resource::<StreamedWorldsMenu>().0);
         assert_eq!(rows[0].label, STALE);
         assert_eq!(

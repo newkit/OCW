@@ -11,7 +11,7 @@ trusts the web preview's key:
 
     make web-preview-xr
     scripts/test-web-xr.py --dir target/web-preview-xr \\
-        --query 'world=https://ocw-files.newk.it/worlds/grid/NAME/root.json%2332N&free=1&bots=0'
+        --query 'world=https://ocw-files.newk.it/worlds/earth/root.json%2347.141,9.521&free=1&bots=0'
 
 (`make test-web-xr XR_STREAMED=1`; it needs the internet). Headless
 Chromium has no headset, so the page gets the **Immersive Web Emulation

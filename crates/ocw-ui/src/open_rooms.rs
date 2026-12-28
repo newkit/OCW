@@ -11,6 +11,7 @@ use ocw_client::menu::pages::{self as sub, Activate, Row};
 use ocw_client::menu::room::RoomRow;
 use ocw_render::menu::{CompanionRow, ListRow, MenuCompanion, MenuThing, MenuView};
 use ocw_render::room_board::BoardView;
+use ocw_render::wall_calendar::CalendarView;
 use ocw_render::workshop::WorkshopView;
 
 use crate::menu::MenuState;
@@ -21,9 +22,13 @@ use crate::workshop::camera::{Pose, View};
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ServerRooms(pub OpenRooms);
 
-/// The board on the wall now ([`WorkshopView::board`]).
+/// What hangs on the wall now ([`WorkshopView::board`],
+/// [`WorkshopView::calendar`]).
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
-pub(crate) struct Wall(pub BoardView);
+pub(crate) struct Wall {
+    pub board: BoardView,
+    pub calendar: CalendarView,
+}
 
 /// Whether `page` is one of the open rooms'.
 pub(crate) fn is_page(page: Option<Page>) -> bool {
@@ -154,7 +159,7 @@ fn look(open: &OpenRooms, row: &Row) -> ListRow {
 
 /// The things on the wall that are the same as a row of the room's list
 /// (spec 3.2.8), where the still camera shows them: the globe is *Where to
-/// ride*, the board is *Open rooms*.
+/// ride*, the board is *Open rooms*, the calendar is *Planned rides*.
 pub(crate) fn things(world: &World, menu: &Menu) -> Vec<MenuThing> {
     let (Some(s), Some(v)) = (
         world.get_resource::<WorkshopState>(),
@@ -178,6 +183,7 @@ pub(crate) fn things(world: &World, menu: &Menu) -> Vec<MenuThing> {
     [
         (RoomRow::Where, crate::wall_globe::PLACE),
         (RoomRow::Rooms, ocw_render::room_board::PLACE),
+        (RoomRow::Planned, ocw_render::wall_calendar::PLACE),
     ]
     .into_iter()
     .filter_map(|(row, place)| {
@@ -227,11 +233,11 @@ pub(crate) fn follow_wall(
     let focused = menu.is_some_and(|m| m.menu.focused_row() == Some(RoomRow::Rooms));
     if rooms.is_changed() {
         let board = rooms.0.board();
-        if wall.0.board != board {
-            wall.0.board = board;
+        if wall.board.board != board {
+            wall.board.board = board;
         }
     }
-    if wall.0.focused != focused {
-        wall.0.focused = focused;
+    if wall.board.focused != focused {
+        wall.board.focused = focused;
     }
 }

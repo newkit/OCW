@@ -331,7 +331,7 @@ pub struct JoinInfo {
     /// A grid world's version label (`world_grid_version`, spec 4.7.4
     /// S-3c): the server rides that version of the streamed grid
     /// (`world` is `grid/<zone>`, `world_sha256` its root's SHA-256);
-    /// [`JoinInfo::grid_root_url`] says where it is.
+    /// [`JoinInfo::grid_root`] says where it is.
     pub world_grid_version: Option<String>,
     /// The earth root the session rides (spec 4.7.5 *E4c – built*, W7;
     /// named by the server from E4d on, optional until then): its version
@@ -569,25 +569,22 @@ impl JoinInfo {
         Some(format!("{base}/{id}/{version}/manifest.json"))
     }
 
-    /// Where the server's grid world is (spec 4.7.4 *The join of a grid
-    /// world*): `<origin>/worlds/grid/<version>/root.json#<zone>` on the
-    /// origin of the join info `info_url` was fetched from (the files
-    /// site serves the grid beside its join info); `None` for a package
-    /// or a test route.
-    pub fn grid_root_url(&self, info_url: &str) -> Option<String> {
+    /// Where a server that still rides a per-region grid says it is (spec
+    /// 4.7.4 *The join of a grid world*): its `world_manifest`
+    /// (`…/<version>/root.json`) with the zone. `None` for any other
+    /// world, and for a server that names no address: the app looks for no
+    /// published grid itself (spec 4.7.5 *The earth is the only published
+    /// map*). Goes with the release after the last such room.
+    pub fn grid_root(&self) -> Option<String> {
         let version = self.world_grid_version.as_deref()?;
-        let zone = self.world.as_deref().and_then(grid_zone);
-        // The server's own `world_manifest`, when it names a grid's root
-        // (the test server's stop-gap of 2026-12-13): it, with the zone.
-        if let Some(m) = &self.world_manifest
-            && m.ends_with(&format!("/{version}/root.json"))
-        {
-            return Some(match zone {
-                Some(z) => format!("{m}#{z}"),
-                None => m.clone(),
-            });
+        let m = self.world_manifest.as_ref()?;
+        if !m.ends_with(&format!("/{version}/root.json")) {
+            return None;
         }
-        grid_root_url(info_url, version, zone)
+        Some(match self.world.as_deref().and_then(grid_zone) {
+            Some(z) => format!("{m}#{z}"),
+            None => m.clone(),
+        })
     }
 
     /// The earth root the session rides, pinned (spec 4.7.5 *E4c – built*,
@@ -651,24 +648,6 @@ pub fn grid_zone(id: &str) -> Option<String> {
     id.starts_with("grid/")
         .then(|| ocw_world::grid::world_id_zone(id))
         .flatten()
-}
-
-/// A grid version's root on the site of `url` (any URL there: a join
-/// info, a files site's page): `<scheme>://<authority>/worlds/grid/
-/// <version>/root.json`, with `#<zone>` when known (spec 4.7.4 *The join
-/// of a grid world*). `None` for a URL without scheme and host or a
-/// version that is not a version's name.
-pub fn grid_root_url(url: &str, version: &str, zone: Option<String>) -> Option<String> {
-    ocw_world::grid::root::check_version(version).ok()?;
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || !matches!(scheme, "https" | "http") {
-        return None;
-    }
-    let zone = zone.map(|z| format!("#{z}")).unwrap_or_default();
-    Some(format!(
-        "{scheme}://{authority}/worlds/grid/{version}/root.json{zone}"
-    ))
 }
 
 /// A start place of a join info or a room (spec 4.7.5 E6): degrees and
@@ -758,11 +737,6 @@ impl RoomInfo {
             None if self.id == MAIN_ROOM => crate::menu::rooms::MAIN_NAME.into(),
             None => self.id.clone(),
         }
-    }
-
-    /// The grid zone it rides (`32N`).
-    pub fn grid_zone(&self) -> Option<String> {
-        self.world.as_deref().and_then(grid_zone)
     }
 
     fn parse(v: &serde_json::Value) -> Option<Self> {
@@ -1053,7 +1027,6 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(l.earth_root_url("https://h.example.org/join.json"), None);
-        assert!(l.grid_root_url("https://h.example.org/join.json").is_some());
     }
 
     use super::*;
@@ -1392,10 +1365,10 @@ mod tests {
 
     /// Spec 4.7.4 *The join of a grid world*: a server riding a grid
     /// names it `grid/<zone>` with `world_grid_version` and the root's
-    /// SHA-256, no manifest (the test server's join info of 2026-12-13);
-    /// the grid's root is on the join info's own site, with the zone.
+    /// SHA-256; the app takes the address the server gives
+    /// (`world_manifest`), with the zone, and guesses none without it.
     #[test]
-    fn a_grid_worlds_join_info_names_its_root_on_the_same_site() {
+    fn a_grid_worlds_root_is_where_the_server_says() {
         let json = format!(
             r#"{{"webtransport": "https://203.0.113.7:47811", "cert_hashes": ["{FP}"],
                 "world": "grid/32n", "world_sha256": "{SHA}",
@@ -1409,34 +1382,22 @@ mod tests {
             Some("blackforest-north-2pass")
         );
         assert_eq!(i.world_manifest, None);
-        assert_eq!(
-            i.grid_root_url("https://ocw-test.example.org/join.json")
-                .as_deref(),
-            Some("https://ocw-test.example.org/worlds/grid/blackforest-north-2pass/root.json#32N")
-        );
+        assert_eq!(i.grid_root(), None);
         assert_eq!(
             i.world_spec().as_deref(),
             Some("grid/32n, version blackforest-north-2pass")
         );
-        // With the server's `world_manifest` naming the root (the stop-gap
-        // of 2026-12-13): that URL, with the zone.
         let with = JoinInfo::parse(&json.replace(
             "\"world_grid_version\"",
             "\"world_manifest\": \"https://files.example.org/worlds/grid/blackforest-north-2pass/root.json\", \"world_grid_version\"",
         ))
         .unwrap();
         assert_eq!(
-            with.grid_root_url("https://other.example.org/join.json")
-                .as_deref(),
+            with.grid_root().as_deref(),
             Some("https://files.example.org/worlds/grid/blackforest-north-2pass/root.json#32N")
         );
         // A package's join info has no grid; a bad version is dropped.
-        assert_eq!(
-            JoinInfo::parse(&short_id_info())
-                .unwrap()
-                .grid_root_url("https://h/j"),
-            None
-        );
+        assert_eq!(JoinInfo::parse(&short_id_info()).unwrap().grid_root(), None);
         let bad = JoinInfo::parse(&json.replace("blackforest-north-2pass", "../x")).unwrap();
         assert_eq!(bad.world_grid_version, None);
         assert_eq!(grid_zone("grid/33s").as_deref(), Some("33S"));
@@ -1447,11 +1408,6 @@ mod tests {
         assert_eq!(grid_zone("local/grid-32n"), None);
         assert_eq!(grid_zone("grid/"), None);
         assert_eq!(grid_zone("europe/liechtenstein"), None);
-        assert_eq!(grid_root_url("file:///x", "v1", None), None);
-        assert_eq!(
-            grid_root_url("http://127.0.0.1:9/join.json?room=a", "v1", None).as_deref(),
-            Some("http://127.0.0.1:9/worlds/grid/v1/root.json")
-        );
     }
 
     /// Spec 4.7.1 W1 / 4.7.4 Q4 (a): the join info's `world_manifest`

@@ -34,7 +34,6 @@ if [ "${3:-}" = video ]; then
   fresh ride "Ella Tempo" "#F4511E"
   .claude/skills/run-ocw/drive.sh video-wayland "$OUT/$LABEL-ride-from-the-pick.mp4" 8 -- --no-args-file \
     --virtual --bots 2 --no-audio --record false --cmd "set display.quality low" \
-    --world "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json#32N" \
-    --free-ride --start-at 48.7606,8.2702
+    --world "https://ocw-files.newk.it/worlds/earth/root.json#48.7606,8.2702" --free-ride
 fi
 ls -la "$OUT"

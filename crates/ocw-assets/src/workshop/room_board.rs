@@ -25,10 +25,12 @@ pub const BOARD_ROOMS: usize = 4;
 pub const BOARD_NAME_CHARS: usize = 14;
 /// The frame's width, and how far the frame and the ledge stand out from the
 /// wall (m).
-const FRAME: f32 = 0.055;
-const FRAME_DEPTH: f32 = 0.045;
+pub(super) const FRAME: f32 = 0.055;
+pub(super) const FRAME_DEPTH: f32 = 0.045;
 const LEDGE_DEPTH: f32 = 0.085;
-const FACE_DEPTH: f32 = 0.02;
+pub(super) const FACE_DEPTH: f32 = 0.02;
+/// The frame's wood, and its shaded side.
+pub(super) const WOOD: (u32, u32) = (0xD6B07A, 0xB98D55);
 /// The picture's size (px).
 pub const PIXELS: (u32, u32) = (1024, 692);
 
@@ -104,7 +106,7 @@ pub struct BoardModel {
     pub rim: Primitive,
 }
 
-fn primitive(m: Mesh) -> Primitive {
+pub(super) fn primitive(m: Mesh) -> Primitive {
     Primitive {
         material: 0,
         positions: m.s.positions.iter().map(|p| p.to_array()).collect(),
@@ -120,26 +122,9 @@ fn primitive(m: Mesh) -> Primitive {
 pub fn model(l: &Layout) -> BoardModel {
     let at = l.wall_places()[PLACE];
     let half = WALL_OBJECT * 0.5;
-    // Seen from the room +X is on the left; the wall's face looks at −Z.
-    let p = |x: f32, y: f32, out: f32| at + Vec3::new(-x, y, -out);
-    let f = face_size() * 0.5;
-    let mut face = Mesh::default();
-    face.quad(
-        [
-            p(-f.x, f.y, FACE_DEPTH),
-            p(-f.x, -f.y, FACE_DEPTH),
-            p(f.x, -f.y, FACE_DEPTH),
-            p(f.x, f.y, FACE_DEPTH),
-        ],
-        -Vec3::Z,
-        Some([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]),
-        None,
-    );
-    let bar = |m: &mut Mesh, x: f32, y: f32, hx: f32, hy: f32, depth: f32, c: u32| {
-        let h = Vec3::new(hx, hy, depth * 0.5);
-        m.cuboid(p(x, y, depth * 0.5), h, Quat::IDENTITY, c);
-    };
-    let (wood, dark) = (0xD6B07A, 0xB98D55);
+    let bar = |m: &mut Mesh, x, y, hx, hy, depth, c| bar(m, at, x, y, hx, hy, depth, c);
+    let p = |x: f32, y: f32, out: f32| on_wall(at, x, y, out);
+    let (wood, dark) = WOOD;
     let w = FRAME * 0.5;
     let mut frame = Mesh::default();
     for s in [-1.0, 1.0] {
@@ -184,26 +169,51 @@ pub fn model(l: &Layout) -> BoardModel {
     }
     let sponge = Vec3::new(0.055, 0.02, 0.018);
     frame.cuboid(p(0.3, on + 0.02, 0.064), sponge, Quat::IDENTITY, 0xC9A27A);
-    let mut rim = Mesh::default();
-    let r = 0.011;
-    for s in [-1.0, 1.0] {
-        let gold = 0xFFFFFF;
-        bar(
-            &mut rim,
-            s * (half.x + r),
-            0.0,
-            r,
-            half.y + 2.0 * r,
-            0.03,
-            gold,
-        );
-        bar(&mut rim, 0.0, s * (half.y + r), half.x, r, 0.03, gold);
-    }
     BoardModel {
-        face: primitive(face),
+        face: primitive(face(at)),
         frame: primitive(frame),
-        rim: primitive(rim),
+        rim: primitive(rim(at)),
     }
+}
+
+/// The point `x`, `y` of a wall object at `at`, `out` before the wall: seen
+/// from the room +X is on the left; the wall's face looks at −Z.
+pub(super) fn on_wall(at: Vec3, x: f32, y: f32, out: f32) -> Vec3 {
+    at + Vec3::new(-x, y, -out)
+}
+
+/// A box on the wall round `x`, `y`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bar(m: &mut Mesh, at: Vec3, x: f32, y: f32, hx: f32, hy: f32, depth: f32, c: u32) {
+    let h = Vec3::new(hx, hy, depth * 0.5);
+    m.cuboid(on_wall(at, x, y, depth * 0.5), h, Quat::IDENTITY, c);
+}
+
+/// The face with its picture.
+pub(super) fn face(at: Vec3) -> Mesh {
+    let f = face_size() * 0.5;
+    let p = |x: f32, y: f32| on_wall(at, x, y, FACE_DEPTH);
+    let mut face = Mesh::default();
+    face.quad(
+        [p(-f.x, f.y), p(-f.x, -f.y), p(f.x, -f.y), p(f.x, f.y)],
+        -Vec3::Z,
+        Some([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]),
+        None,
+    );
+    face
+}
+
+/// The rim round a wall object.
+pub(super) fn rim(at: Vec3) -> Mesh {
+    let half = WALL_OBJECT * 0.5;
+    let mut rim = Mesh::default();
+    let (r, gold) = (0.011, 0xFFFFFF);
+    for s in [-1.0, 1.0] {
+        let x = s * (half.x + r);
+        bar(&mut rim, at, x, 0.0, r, half.y + 2.0 * r, 0.03, gold);
+        bar(&mut rim, at, 0.0, s * (half.y + r), half.x, r, 0.03, gold);
+    }
+    rim
 }
 
 /// The face's height in the picture's units (its width is 1).
@@ -231,7 +241,7 @@ const FAINT: u32 = 0x93A79B;
 /// Draws `board`; `fonts`: the headings' font first, then the one for the
 /// letters it lacks.
 pub fn render(board: &Board, fonts: &[&[u8]]) -> Pixmap {
-    let mut c = Chalk::new(fonts);
+    let mut c = Pen::new(fonts, PIXELS);
     c.surface();
     let h = height();
     c.centred(&board.title, 0.5, 0.108, TITLE, 0.8, CHALK);
@@ -269,17 +279,17 @@ pub fn render(board: &Board, fonts: &[&[u8]]) -> Pixmap {
 }
 
 /// The picture in the making: x 0 … 1 across, y down.
-struct Chalk<'a> {
-    pm: Pixmap,
+pub(super) struct Pen<'a> {
+    pub(super) pm: Pixmap,
     tf: Transform,
     faces: Vec<ttf_parser::Face<'a>>,
 }
 
-impl<'a> Chalk<'a> {
-    fn new(fonts: &[&'a [u8]]) -> Self {
-        let s = PIXELS.0 as f32;
+impl<'a> Pen<'a> {
+    pub(super) fn new(fonts: &[&'a [u8]], px: (u32, u32)) -> Self {
+        let s = px.0 as f32;
         Self {
-            pm: Pixmap::new(PIXELS.0, PIXELS.1).expect("a picture"),
+            pm: Pixmap::new(px.0, px.1).expect("a picture"),
             tf: Transform::from_scale(s, s),
             faces: fonts
                 .iter()
@@ -297,7 +307,7 @@ impl<'a> Chalk<'a> {
         p
     }
 
-    fn fill(&mut self, path: Option<Path>, c: u32) {
+    pub(super) fn fill(&mut self, path: Option<Path>, c: u32) {
         if let Some(p) = path {
             let paint = Self::paint(c, 255);
             self.pm
@@ -305,7 +315,7 @@ impl<'a> Chalk<'a> {
         }
     }
 
-    fn stroke(&mut self, pts: &[(f32, f32)], c: u32, alpha: u8, width: f32, dash: bool) {
+    pub(super) fn stroke(&mut self, pts: &[(f32, f32)], c: u32, alpha: u8, width: f32, dash: bool) {
         let mut b = PathBuilder::new();
         for (i, (x, y)) in pts.iter().enumerate() {
             if i == 0 {
@@ -368,12 +378,12 @@ impl<'a> Chalk<'a> {
             .collect()
     }
 
-    fn width(&self, s: &str, size: f32) -> f32 {
+    pub(super) fn width(&self, s: &str, size: f32) -> f32 {
         self.glyphs(s).iter().map(|(_, _, a)| a * size).sum()
     }
 
     /// `s` from `x` on the line `y`, narrowed to `max_w` where it is longer.
-    fn at(&mut self, s: &str, x: f32, y: f32, size: f32, max_w: f32, c: u32) {
+    pub(super) fn at(&mut self, s: &str, x: f32, y: f32, size: f32, max_w: f32, c: u32) {
         let glyphs = self.glyphs(s);
         let w: f32 = glyphs.iter().map(|(_, _, a)| a * size).sum();
         if w <= 0.0 {
@@ -396,7 +406,7 @@ impl<'a> Chalk<'a> {
         self.fill(b.finish(), c);
     }
 
-    fn centred(&mut self, s: &str, x: f32, y: f32, size: f32, max_w: f32, c: u32) {
+    pub(super) fn centred(&mut self, s: &str, x: f32, y: f32, size: f32, max_w: f32, c: u32) {
         let w = self.width(s, size).min(max_w);
         self.at(s, x - w * 0.5, y, size, max_w, c);
     }

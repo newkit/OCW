@@ -528,7 +528,7 @@ fn a_failed_load_says_why_in_the_room() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The globe on the wall is the row: a click opens the page, and both of the
+/// The globe on the wall is the row: a click opens the page, and the
 /// wall's things are in the window beside each other.
 #[test]
 fn the_globe_on_the_wall_is_the_row() {
@@ -536,7 +536,7 @@ fn the_globe_on_the_wall_is_the_row() {
     frames(&mut app, 120);
     let v = view(&app);
     let names: Vec<&str> = v.things.iter().map(|t| v.items[t.item].as_str()).collect();
-    assert_eq!(names, ["Where to ride", "Open rooms"]);
+    assert_eq!(names, ["Where to ride", "Open rooms", "Planned rides"]);
     let (globe, board) = (v.things[0].rect, v.things[1].rect);
     assert!(
         globe[0] > board[2] || globe[2] < board[0],
