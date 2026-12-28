@@ -1104,13 +1104,13 @@ fn bike_world(r: vec3<f32>, rough: f32, spread: f32, open: f32) -> vec3<f32> {
     if lights.ambient_color.a > 0.0 {
         // (The lamps are warm; steel in all of their colour looks rusty.)
         let lamp = mix(vec3<f32>(dot(ambient, LUMA)), ambient, 0.35);
-        // Indoors: under the bike a grey mat on a wooden floor, lit in the
-        // middle of the room; a light wall on one side and a dark one on the
+        // Indoors: under the bike a grey mat on a bright wooden floor,
+        // darker towards the walls; a light wall on one side and a dark one on the
         // other, a bright window in the light one; a row of long lamps on
         // either side under the ceiling.
         let down = r.xz / max(-r.y, 0.05);
         let away = length(down);
-        let wood = vec3<f32>(1.25, 1.0, 0.78) * mix(1.0, 0.25, smoothstep(0.9, 3.6 + soft, away));
+        let wood = vec3<f32>(1.80, 1.60, 1.42) * mix(1.0, 0.45, smoothstep(2.0, 5.0 + soft, away));
         let grey = vec3<f32>(0.76, 0.76, 0.77);
         let land = mix(grey, wood, smoothstep(0.62 - 2.0 * soft, 0.72 + 2.0 * soft, away));
         let side = smoothstep(-0.30 - soft, 0.30 + soft, sin(round + 2.2));
@@ -1137,8 +1137,10 @@ fn bike_world(r: vec3<f32>, rough: f32, spread: f32, open: f32) -> vec3<f32> {
     }
     // (What lies round a rider is less green than the meadows: the road.)
     below = 0.8 * mix(vec3<f32>(dot(below, LUMA)), below, 0.35);
-    // Bright over the horizon, deeper above, the mean the hemisphere's.
-    let high = mix(sky * 1.35, sky * 0.72, smoothstep(0.02, 0.85, r.y));
+    // Bright and pale with haze over the horizon, deeper and bluer above,
+    // the mean the hemisphere's (all blue, steel looks lilac).
+    let haze = mix(vec3<f32>(dot(sky, LUMA)), sky, 0.45);
+    let high = mix(haze * 1.35, sky * 0.72, smoothstep(0.02, 0.85, r.y));
     // A ragged line of trees and hills; the ground dark in the bike's own
     // shadow right below.
     let ridge = 0.09 + 0.045 * sin(round * 3.0 + 0.6) + 0.025 * sin(round * 7.0) + 0.012 * sin(round * 19.0);
