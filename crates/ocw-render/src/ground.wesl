@@ -386,6 +386,16 @@ fn fragment(
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
         in.world_normal = mesh_functions::mesh_normal_local_to_world(in.world_normal, in.instance_index);
     }
+    // The second coordinate of the far offset is unused on ordinary
+    // terrain. On a fitted cell, 1 is the shore and >1 the bed.
+    var shore = 0.0;
+@if(VERTEX_UVS_B)
+    shore = in.uv_b.y;
+    // The slope map describes the original height grid. Restore
+    // the normals of the smaller fitted triangles at a wet edge.
+    if shore > 0.0 && look.tile.z > 1.5 {
+        in.world_normal = normalize(mix(in.world_normal, vertex_out.world_normal, smoothstep(0.0, 0.82, shore)));
+    }
     if tunnel_cut_inside(in.world_position.xyz) {
         discard;
     }
@@ -561,6 +571,33 @@ fn fragment(
         }
     }
 
+    // Damp earth and gravel in the existing ground pass, after
+    // the photo and before weather. The bank flecks use the same
+    // session frame and metres-per-pixel filter as the terrain.
+    var submerged = 0.0;
+    if shore > 0.28 && dist < 110.0 {
+        let near = 1.0 - smoothstep(35.0, 110.0, dist);
+        let variation = vnoise(pw * 1.25);
+        let rotated = vec2<f32>(pw.x * 0.8 - pw.y * 0.6, pw.x * 0.6 + pw.y * 0.8);
+        let band = shore + (variation - 0.5) * 0.36;
+        let damp = smoothstep(0.50, 0.92, band) * near;
+        let footprint = max(length(pdx.xz), length(pdy.xz));
+        let grain = 1.0 - smoothstep(0.015, 0.065, footprint);
+        var gravel = 0.5;
+        if grain > 0.0 {
+            let marks = vnoise(rotated * 9.0);
+            let fine = 1.0 - smoothstep(0.008, 0.030, footprint);
+            let fleck = mix(marks, vnoise(pw * 28.0), 0.52 * fine);
+            gravel = mix(gravel, smoothstep(0.14, 0.88, fleck), grain);
+        }
+        let stones = mix(vec3<f32>(0.026, 0.020, 0.017), vec3<f32>(0.143, 0.126, 0.098), gravel);
+        let earth = mix(vec3<f32>(0.040, 0.042, 0.015), stones, smoothstep(0.15, 0.75, variation));
+        let colour = pbr_input.material.base_color.rgb;
+        pbr_input.material.base_color = vec4<f32>(mix(colour, earth, 0.92 * damp), 1.0);
+        roughness = mix(roughness, 0.53, damp);
+        submerged = smoothstep(1.0, 1.15, shore) * near;
+    }
+
     // The weather (spec §14 Phase 9, S4; `ocw_weather::ground`): wet
     // ground darker and glossier (dry it is matt, `sheen.rs`); snow on the
     // ground that faces up (not on cliffs), in patches while it is thin: the
@@ -569,7 +606,7 @@ fn fragment(
     let wx = world.weather;
     var film = wx.x;
     var reflectance = sheen.x;
-    let snow = max(wx.z, season_snow(in.world_position.y));
+    let snow = max(wx.z, season_snow(in.world_position.y)) * (1.0 - submerged);
     if wx.x > 0.0 || snow > 0.0 {
         let gp = pp;
         let up = normalize(in.world_normal).y;

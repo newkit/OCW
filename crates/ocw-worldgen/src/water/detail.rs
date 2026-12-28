@@ -1,0 +1,395 @@
+//! Opt-in detail for the Earth builder. Survey the whole source before
+//! releasing the DEM, then cut complete replacements against the *final*
+//! terrain and roads. All rejected locations keep the original surfaces.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use glam::DVec2;
+use ocw_world::package::{Tile, TileKey, WorldPackage};
+use ocw_world::road_clear::RoadSpace;
+use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+
+use super::WaterLevels;
+use super::channel::{Point, Survey};
+use super::network::Network;
+use super::pond::Pond;
+
+mod cells;
+mod streams;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Skip {
+    Border,
+    Protected,
+    Overlap,
+    Geometry,
+    Budget,
+    Transition,
+}
+
+#[derive(Default, Debug)]
+pub struct Report {
+    pub ponds: usize,
+    pub reaches: usize,
+    pub spans: usize,
+    pub unsolved: usize,
+    pub retained: BTreeMap<Skip, usize>,
+    pub bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    p: DVec2,
+    bed: f64,
+    level: f64,
+    flow: DVec2,
+    station_m: f64,
+    shore_m: f64,
+}
+
+impl Sample {
+    fn interpolate(self, b: Self, t: f64) -> Self {
+        let lerp = |a, b| a + (b - a) * t;
+        Self {
+            p: self.p.lerp(b.p, t),
+            bed: lerp(self.bed, b.bed),
+            level: lerp(self.level, b.level),
+            flow: self.flow.lerp(b.flow, t),
+            station_m: lerp(self.station_m, b.station_m),
+            shore_m: lerp(self.shore_m, b.shore_m),
+        }
+    }
+
+    fn vertex(&self, p: DVec2) -> Vertex {
+        Vertex {
+            bed: [p.x as f32, self.bed as f32, p.y as f32],
+            level: self.level as f32,
+            flow: self.flow.as_vec2().into(),
+            station_m: self.station_m as f32,
+            shore_m: self.shore_m as f32,
+        }
+    }
+}
+
+struct Triangle {
+    vertices: [Sample; 3],
+    surface: Surface,
+}
+
+struct Grid<'a> {
+    pkg: &'a WorldPackage,
+    tile: &'a Tile,
+    origin: DVec2,
+    n: u32,
+    step: f64,
+    size: f64,
+    roads: RoadSpace,
+    kept: &'a HashSet<(i64, i64)>,
+    water: BTreeMap<u32, f32>,
+    // Original ribbon footprints, including the spans that will stay
+    // draped where an adjacent channel receives a real bed.
+    ribbons: BTreeMap<u32, Vec<(usize, usize)>>,
+}
+
+impl<'a> Grid<'a> {
+    fn new(pkg: &'a WorldPackage, tile: &'a Tile, kept: &'a HashSet<(i64, i64)>) -> Self {
+        let size = f64::from(pkg.tile_size_m);
+        let mut grid = Self {
+            pkg,
+            tile,
+            size,
+            kept,
+            n: pkg.samples - 1,
+            step: pkg.spacing_m(),
+            origin: tile.key.origin(size).into(),
+            roads: RoadSpace::for_tile(pkg, tile.key),
+            water: pkg
+                .landuse
+                .as_ref()
+                .and_then(|l| l.tiles.get(&tile.key))
+                .map(|t| t.water.iter().copied().collect())
+                .unwrap_or_default(),
+            ribbons: BTreeMap::new(),
+        };
+        if let Some(lines) = pkg
+            .look
+            .water_lines
+            .as_ref()
+            .and_then(|w| w.tiles.get(&tile.key))
+        {
+            for (id, line) in lines.iter().enumerate() {
+                let rows = ocw_world::water_lines::ribbon_rows(&line.points);
+                for (j, pair) in rows.windows(2).enumerate() {
+                    let mut lo = DVec2::splat(f64::INFINITY);
+                    let mut hi = DVec2::splat(f64::NEG_INFINITY);
+                    for &[x, _, z] in pair.iter().flatten() {
+                        let p = (DVec2::new(f64::from(x), f64::from(z)) - grid.origin) / grid.step;
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                    let [x0, z0] = (lo - 0.001).floor().as_uvec2().to_array();
+                    let [x1, z1] = (hi + 0.001).floor().as_uvec2().to_array();
+                    for z in z0..=z1.min(grid.n - 1) {
+                        for x in x0..=x1.min(grid.n - 1) {
+                            grid.ribbons
+                                .entry(z * grid.n + x)
+                                .or_default()
+                                .push((id, j));
+                        }
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    fn height(&self, x: i32, z: i32) -> f32 {
+        self.tile.heights[z as usize * (self.n + 1) as usize + x as usize]
+    }
+
+    fn protected(&self, x: u32, z: u32) -> bool {
+        // Leave at least one regular cell between the replacement and
+        // every tile boundary. A neighbour need never load to close it.
+        if x == 0 || z == 0 || x + 1 >= self.n || z + 1 >= self.n {
+            return true;
+        }
+        let centre = self.origin + (DVec2::new(f64::from(x), f64::from(z)) + 0.5) * self.step;
+        if self.roads.near(
+            centre.into(),
+            self.step * std::f64::consts::FRAC_1_SQRT_2 + 0.4,
+        ) {
+            return true;
+        }
+        let k = self.tile.key;
+        let i = i64::from(k.x) * i64::from(self.n) + i64::from(x);
+        let j = i64::from(k.z) * i64::from(self.n) + i64::from(z);
+        (i..=i + 1).any(|x| (j..=j + 1).any(|z| self.kept.contains(&(x, z))))
+    }
+
+    // Only the four-corner quads that the renderer actually draws.
+    fn water_quad(&self, cell: u32) -> Option<[f32; 4]> {
+        let stride = self.n + 1;
+        let k = cell + cell / self.n;
+        Some([
+            *self.water.get(&k)?,
+            *self.water.get(&(k + 1))?,
+            *self.water.get(&(k + stride))?,
+            *self.water.get(&(k + stride + 1))?,
+        ])
+    }
+
+    fn area_water(&self, out: &mut WaterTile, pond: Option<f64>) -> Result<(), Skip> {
+        if self.water.is_empty() {
+            return Ok(());
+        }
+        let mut pending = VecDeque::new();
+        for &c in out.cells.keys() {
+            if let Some(levels) = self.water_quad(c) {
+                if pond.is_none_or(|h| levels.iter().any(|&v| (f64::from(v) - h).abs() > 0.05)) {
+                    return Err(Skip::Overlap);
+                }
+                pending.push_back((c, 0));
+            }
+        }
+        // The old pond can extend beyond its actual shore. Cover the
+        // connected apron at the same level with the original ground,
+        // keeping its diagonal. Do not mask a neighbouring water body.
+        while let Some((c, distance)) = pending.pop_front() {
+            for next in [c - 1, c + 1, c - self.n, c + self.n] {
+                if out.cells.contains_key(&next) {
+                    continue;
+                }
+                let Some(levels) = self.water_quad(next) else {
+                    continue;
+                };
+                if levels
+                    .iter()
+                    .any(|&l| (f64::from(l) - pond.unwrap()).abs() > 0.05)
+                {
+                    continue;
+                }
+                let (x, z) = (next % self.n, next / self.n);
+                if distance >= 3 || x == 0 || z == 0 || x + 1 >= self.n || z + 1 >= self.n {
+                    return Err(Skip::Overlap);
+                }
+                let a = out.vertices.len() as u32;
+                for (i, j) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)] {
+                    let h = self.height(i as i32, j as i32);
+                    out.vertices.push(Vertex {
+                        bed: [i as f32 * self.step as f32, h, j as f32 * self.step as f32],
+                        level: h,
+                        flow: [0.; 2],
+                        station_m: 0.,
+                        shore_m: -(self.step as f32),
+                    });
+                }
+                out.cells.insert(
+                    next,
+                    Cell {
+                        replace_area: true,
+                        faces: [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
+                            .map(|indices| Face {
+                                indices,
+                                surface: Surface::Bank,
+                            })
+                            .to_vec(),
+                    },
+                );
+                pending.push_back((next, distance + 1));
+            }
+        }
+        Ok(())
+    }
+
+    fn pond(&self, p: &Pond) -> Result<WaterTile, Skip> {
+        let triangles: Vec<_> = p
+            .triangles
+            .iter()
+            .map(|tri| Triangle {
+                surface: Surface::Pond,
+                vertices: tri.map(|i| {
+                    let v = &p.vertices[i as usize];
+                    Sample {
+                        p: v.point.into(),
+                        bed: p.level - v.depth,
+                        level: p.level,
+                        flow: DVec2::ZERO,
+                        station_m: 0.,
+                        shore_m: v.shore_m,
+                    }
+                }),
+            })
+            .collect();
+        cells::build(self, &triangles, Some(p.level))
+    }
+}
+
+/// A plan only exists when requested. It holds no DEM or OSM borrow.
+pub struct Plan {
+    ponds: Vec<Pond>,
+    streams: streams::Sources,
+    unsolved: usize,
+}
+
+impl Plan {
+    pub fn survey(
+        network: &Network,
+        levels: &WaterLevels<'_>,
+        ground: &dyn Fn(Point) -> Option<f64>,
+        blocked: &dyn Fn(Point, Point, f64) -> bool,
+    ) -> Self {
+        let heights: BTreeMap<_, _> = levels
+            .lakes
+            .iter()
+            .zip(&levels.lake_levels)
+            .map(|(l, h)| (l.osm_id, *h))
+            .collect();
+        let mut anchors = BTreeMap::new();
+        let mut ponds = Vec::new();
+        for basin in &network.basins {
+            let level = heights.get(&basin.id).copied().flatten();
+            if let Ok(pond) = basin.pond(level, |a, b| blocked(a, b, 0.)) {
+                for &id in &basin.connections {
+                    anchors.insert(id, pond.level);
+                }
+                ponds.push(pond);
+            }
+        }
+        ponds.sort_by_key(|p| p.id);
+        let profiles = network.profiles(&Survey {
+            ground,
+            blocked,
+            level: &|id| anchors.get(&id).copied(),
+        });
+        Self {
+            unsolved: profiles.skipped.len() + network.basins.len() - ponds.len(),
+            ponds,
+            streams: streams::Sources::new(network, profiles.reaches),
+        }
+    }
+
+    /// Build only for the regular Earth grid. Apply each independent
+    /// location atomically, retaining both legacy representations.
+    pub fn bake(&self, pkg: &mut WorldPackage, kept: &HashSet<(i64, i64)>) -> Report {
+        pkg.look.water_detail.clear();
+        let mut report = Report {
+            unsolved: self.unsolved,
+            ..Report::default()
+        };
+        if pkg.tile_size_m != 1000.
+            || pkg.samples != ocw_world::grid::GRID_SAMPLES
+            || !matches!(pkg.projection(), ocw_world::geo::Projection::Utm(_))
+        {
+            return report;
+        }
+        let mut by_tile: BTreeMap<TileKey, Vec<&Pond>> = BTreeMap::new();
+        for p in &self.ponds {
+            let key = TileKey::containing(p.vertices[0].point, f64::from(pkg.tile_size_m));
+            by_tile.entry(key).or_default().push(p);
+        }
+        for (&key, tile) in &pkg.tiles {
+            let lines = pkg
+                .look
+                .water_lines
+                .as_ref()
+                .and_then(|l| l.tiles.get(&key));
+            if lines.is_none() && !by_tile.contains_key(&key) {
+                continue;
+            }
+            let g = Grid::new(pkg, tile, kept);
+            let mut out = WaterTile {
+                size_m: pkg.tile_size_m,
+                ..Default::default()
+            };
+            let mut add = |part: Result<WaterTile, Skip>| {
+                let result = part.and_then(|patch| merge(&mut out, patch));
+                match result {
+                    Ok(0) => report.ponds += 1,
+                    Ok(n) => {
+                        report.reaches += 1;
+                        report.spans += n;
+                    }
+                    Err(reason) => *report.retained.entry(reason).or_default() += 1,
+                }
+            };
+            for p in by_tile.get(&key).into_iter().flatten() {
+                add(g.pond(p));
+            }
+            if let Some(lines) = lines {
+                self.streams.add_runs(&g, lines, add);
+            }
+            if !out.cells.is_empty() {
+                debug_assert!(out.check(pkg.samples).is_ok());
+                report.bytes += out.bytes();
+                pkg.look.water_detail.insert(key, Arc::new(out));
+            }
+        }
+        report
+    }
+}
+
+fn merge(out: &mut WaterTile, patch: WaterTile) -> Result<usize, Skip> {
+    if !out.replaced.is_disjoint(&patch.replaced)
+        || patch.cells.keys().any(|k| out.cells.contains_key(k))
+    {
+        return Err(Skip::Overlap);
+    }
+    if out.bytes() + patch.bytes() > ocw_world::water_detail::MAX_BYTES {
+        return Err(Skip::Budget);
+    }
+    let base = out.vertices.len() as u32;
+    let n = patch.replaced.len();
+    out.vertices.extend(patch.vertices);
+    out.replaced.extend(patch.replaced);
+    for (key, mut c) in patch.cells {
+        for f in &mut c.faces {
+            f.indices = f.indices.map(|i| i + base);
+        }
+        out.cells.insert(key, c);
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests;

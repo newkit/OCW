@@ -70,6 +70,69 @@ impl WaterLine {
     }
 }
 
+/// Left bank, centre and right bank at each sample, before lifting the
+/// water to the ground. The renderer and the road clearance check must
+/// agree on the footprint, including the inside of a tight bend.
+pub fn ribbon_rows(points: &[[f32; 4]]) -> Vec<[[f32; 3]; 3]> {
+    use glam::Vec2;
+    // At repeated samples use the incoming and outgoing *non-zero* legs
+    // for both sections. Otherwise the banks pinch to a point at a bend.
+    if points.windows(2).any(|p| p[0] == p[1]) {
+        let mut distinct = points.to_vec();
+        distinct.dedup();
+        let rows = ribbon_rows(&distinct);
+        return points
+            .chunk_by(|a, b| a == b)
+            .zip(rows)
+            .flat_map(|(group, row)| std::iter::repeat_n(row, group.len()))
+            .collect();
+    }
+    let centre = |j: usize| Vec2::new(points[j][0], points[j][2]);
+    let mut rows = Vec::with_capacity(points.len());
+    for (j, p) in points.iter().enumerate() {
+        let c = centre(j);
+        let incoming = c - centre(j.saturating_sub(1));
+        let outgoing = centre((j + 1).min(points.len() - 1)) - c;
+        let mut tangent = incoming + outgoing;
+        // A very short leg following a hairpin can point back through
+        // the section. Bisect its angle instead of weighting by length.
+        if incoming.dot(tangent) < 0.0 || outgoing.dot(tangent) < 0.0 {
+            tangent = incoming.normalize_or_zero() + outgoing.normalize_or_zero();
+        }
+        let edge = tangent.normalize_or_zero().perp() * (0.5 * p[3]);
+        rows.push([c - edge, c, c + edge].map(|v| [v.x, p[1], v.y]));
+    }
+
+    // Where two sections intersect, stop both inner banks at the
+    // intersection. Their shared corner also belongs to the neighbouring
+    // spans. Simply reversing a folded face would draw the water twice.
+    let xz = |p: [f32; 3]| Vec2::new(p[0], p[2]);
+    for j in 1..rows.len() {
+        let (before, after) = rows.split_at_mut(j);
+        let (a, b) = (&mut before[j - 1], &mut after[0]);
+        let delta = xz(b[1]) - xz(a[1]);
+        if delta == Vec2::ZERO {
+            continue;
+        }
+        for bank in [0, 2] {
+            let u = xz(a[bank]) - xz(a[1]);
+            let v = xz(b[bank]) - xz(b[1]);
+            let det = u.perp_dot(v);
+            if det == 0.0 {
+                continue;
+            }
+            let t = delta.perp_dot(v) / det;
+            let s = delta.perp_dot(u) / det;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&s) {
+                let p = xz(a[1]) + u * t;
+                a[bank] = [p.x, a[1][1].max(b[1][1]), p.y];
+                b[bank] = a[bank];
+            }
+        }
+    }
+    rows
+}
+
 /// The rivers and streams of a package, by tile.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WaterLines {

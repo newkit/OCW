@@ -1,0 +1,16 @@
+# Use --data DIR where DIR contains worlds/earth/root.json.
+[[scene]]
+name = "rennbach"
+description = "Rennbach and the Mittelbach junction on the streamed Black Forest pilot"
+args = [
+    "--world", "{data}/worlds/earth/root.json#48.7941133,8.4145829",
+    "--virtual", "--free-ride", "--bots", "0", "--power", "350",
+    "--no-args-file", "--no-audio", "--no-ant", "--name", "Ada Rider",
+    "--account-server", "off", "--record", "false",
+    "--real-weather", "false", "--random-start", "false",
+]
+cmds = [
+    "view auto off", "camera.mode chase", "time 2026-06-20 11:00",
+    "time pause", "weather clear wind=2 gust=2 dir=247.5 temp=16",
+    "traffic road off", "traffic air off", "photographer off",
+]

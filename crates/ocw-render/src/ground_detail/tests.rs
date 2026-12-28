@@ -1029,3 +1029,209 @@ fn nothing_standing_reaches_over_a_lower_road_beside_the_verge() {
     assert_eq!(on, 0);
     assert!(all > 100, "{all} still stand beside the roads");
 }
+
+// A 120 m shore with one bank falling just across a 25 m chunk boundary.
+// Its centre is wet and the far corners still meet the original ground.
+fn with_banks(crossing: bool) -> (WorldPackage, MeshArrays) {
+    use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+    let mut pkg = package(BLACK_FOREST, LandClass::Meadow, flat);
+    if !crossing {
+        pkg.tiles.get_mut(&KEY).unwrap().roads.clear();
+    }
+    let mut patch = WaterTile {
+        size_m: 1000.,
+        ..default()
+    };
+    for col in 24..=36 {
+        for (z, h, shore_m) in [
+            (670., 300., -10.),
+            (675.1, 299.8, 0.),
+            (676.8, 299.3, 1.7),
+            (678.5, 299.8, 0.),
+            (680., 300., -10.),
+        ] {
+            patch.vertices.push(Vertex {
+                bed: [col as f32 * 10., h, z],
+                level: 299.8,
+                flow: [0.; 2],
+                station_m: 0.,
+                shore_m,
+            });
+        }
+        if col > 24 {
+            let mut cell = Cell {
+                replace_area: true,
+                faces: Vec::new(),
+            };
+            for i in 0..4 {
+                let surface = if i == 0 || i == 3 {
+                    Surface::Bank
+                } else {
+                    Surface::Pond
+                };
+                let k = (col - 25) * 5 + i;
+                for indices in [[k, k + 1, k + 5], [k + 5, k + 1, k + 6]] {
+                    cell.faces.push(Face { indices, surface });
+                }
+            }
+            patch.cells.insert(67 * (N - 1) + col - 1, cell);
+        }
+    }
+    patch.check(N).unwrap();
+    let mut ground = terrain(&pkg);
+    crate::water::detail::apply(&patch, N as usize, &mut ground, &mut MeshArrays::default());
+    pkg.look.water_detail.insert(KEY, Arc::new(patch));
+    (pkg, ground)
+}
+
+#[test]
+fn banks_only_dress_drawn_dry_shore_in_the_correct_chunk() {
+    let (pkg, mesh) = with_banks(false);
+    let solid = SolidFootprints::default();
+    let original = terrain(&pkg);
+    assert!(
+        tile_detail(&pkg, KEY, None, &original, &solid, None)
+            .chunks
+            .is_empty()
+    );
+    let detail = tile_detail(&pkg, KEY, None, &mesh, &solid, None);
+    if matches!(std::env::var("OCW_WATER_BANKS").as_deref(), Ok("off" | "0")) {
+        assert!(detail.chunks.is_empty());
+        assert!(mesh.uvs_b.iter().all(|v| v[1] == 0.));
+        return;
+    }
+    assert!(mesh.uvs_b.iter().take((N * N) as usize).all(|v| v[1] == 0.));
+    assert!(mesh.uvs_b.iter().any(|v| v[1] > 1.));
+    assert!(!detail.chunks.is_empty() && detail.chunks.len() < 24);
+    let pkg = Arc::new(pkg);
+    let src = DetailSource {
+        pkg: Arc::downgrade(&pkg),
+        member: 0,
+        tile: detail,
+    };
+    let gather = |p: &Params| {
+        src.tile
+            .chunks
+            .iter()
+            .rev()
+            .flat_map(|c| src.bits(&pkg, c, p))
+            .collect::<Vec<_>>()
+    };
+    let mut all = gather(&Params::FULL);
+    assert_eq!(all, gather(&Params::FULL));
+    assert!((20..400).contains(&all.len()), "{} items", all.len());
+    assert!(all.iter().any(|b| b.kind == Kind::Stalks));
+    assert!(all.iter().any(|b| b.kind == Kind::Rock));
+    assert!(all.iter().any(|b| b.pos.z < 675.));
+    let wet = &pkg.look.water_detail[&KEY];
+    for b in &all {
+        let q = wet.sample(N as usize, b.pos.x, b.pos.z).unwrap();
+        assert!(q.level.is_none());
+        let mut lowest = q.bed;
+        if b.kind == Kind::Rock {
+            for i in 0..8 {
+                let delta =
+                    Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4) * b.kind.reach(b.size);
+                let point = b.pos.xz() + delta;
+                let support = wet.sample(N as usize, point.x, point.y).unwrap();
+                assert!(support.level.is_none(), "rock over open water {b:?}");
+                lowest = lowest.min(support.bed);
+            }
+        }
+        assert!((b.pos.y - lowest).abs() < 0.001, "support under {b:?}");
+        assert!(b.normal.is_normalized() && b.normal.y > 0.8 && !b.road);
+    }
+    let low = gather(&Params {
+        density: 0.25,
+        ..Params::FULL
+    });
+    assert!(!low.is_empty() && low.len() < all.len() && low.iter().all(|b| all.contains(b)));
+    assert!(
+        gather(&Params {
+            density: 0.,
+            ..Params::FULL
+        })
+        .is_empty()
+    );
+    assert!(
+        gather(&Params {
+            snow: true,
+            ..Params::FULL
+        })
+        .iter()
+        .all(|b| b.kind == Kind::Rock)
+    );
+    let ground = TileGround::new(&pkg, KEY, Some(&mesh));
+    let ctx = Ctx {
+        pkg: &pkg,
+        key: KEY,
+        ground: &ground,
+        solid: &solid,
+        season: None,
+        keep: &|_, _| true,
+        roads: src.tile.roads.as_deref(),
+    };
+    let mut whole = tile_bits(&ctx, &Params::FULL);
+    let key = |b: &Bit| (b.pos.x.to_bits(), b.pos.z.to_bits());
+    whole.sort_by_key(key);
+    all.sort_by_key(key);
+    assert_eq!(all, whole);
+    assert!(all.windows(2).all(|w| key(&w[0]) != key(&w[1])));
+    let cover = SolidFootprints::new([(
+        vec![[235., 670.], [365., 670.], [365., 680.], [235., 680.]],
+        310.,
+    )]);
+    assert!(
+        tile_bits(
+            &Ctx {
+                solid: &cover,
+                ..ctx
+            },
+            &Params::FULL
+        )
+        .is_empty()
+    );
+    let clip = Ctx {
+        keep: &|x, _| x < 300.,
+        ..ctx
+    };
+    assert_eq!(
+        tile_bits(&clip, &Params::FULL).len(),
+        whole.iter().filter(|b| b.pos.x < 300.).count()
+    );
+}
+
+#[test]
+fn banks_avoid_crossings_even_when_the_road_has_no_graph() {
+    let (pkg, mesh) = with_banks(true);
+    let ground = TileGround::new(&pkg, KEY, Some(&mesh));
+    let space = ocw_world::road_clear::RoadSpace::for_detail(&pkg, KEY);
+    let ctx = Ctx {
+        pkg: &pkg,
+        key: KEY,
+        ground: &ground,
+        solid: &SolidFootprints::default(),
+        season: None,
+        keep: &|_, _| true,
+        roads: Some(&space),
+    };
+    let near = bits_in(&ctx, [285., 674., 315., 680.], &Params::STANDING);
+    // Compare with the same road, without the bank layer.
+    let old = terrain(&pkg);
+    let dry = TileGround::new(&pkg, KEY, Some(&old));
+    let previous = bits_in(
+        &Ctx {
+            ground: &dry,
+            ..ctx
+        },
+        [285., 674., 315., 680.],
+        &Params::STANDING,
+    );
+    for b in near {
+        if !previous.iter().any(|before| {
+            before.pos.x == b.pos.x && before.pos.z == b.pos.z && before.kind == b.kind
+        }) {
+            assert!((b.pos.x - 300.).abs() > 4.5, "{b:?}");
+        }
+    }
+}

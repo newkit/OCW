@@ -209,6 +209,10 @@ enum Cmd {
         /// Leave out land use and buildings (roads and terrain only).
         #[arg(long)]
         no_areas: bool,
+        /// Pilot detailed streams and small ponds on the 5 m Earth grid.
+        /// Keep the original terrain and water for older clients.
+        #[arg(long, conflicts_with_all = ["no_areas", "no_clean"])]
+        water_detail: bool,
         /// Skip the world cleaning passes (spec §4.8): the package as
         /// before v2.39, e.g. for before/after comparisons.
         #[arg(long)]
@@ -2790,6 +2794,7 @@ fn cut_region(
 
 /// What the cleaning passes take from the OSM areas (spec §4.8).
 struct AreaInputs {
+    network: Option<ocw_worldgen::water::network::Network>,
     data: ocw_worldgen::areas::AreaData,
     areas: Vec<ocw_worldgen::landuse::Area>,
     /// The sea from the coastline (spec §4.6), kept out of `areas`: the
@@ -2808,11 +2813,18 @@ fn read_area_inputs(
     pbfs: &[PathBuf],
     near: &Region,
     proj: &ocw_world::geo::Projection,
+    water_detail: bool,
 ) -> AreaInputs {
     // Each extract thinned as it is read (spec 4.7 *Build memory*), the
     // exact cut to the region after the merge.
-    let mut data = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, load_box(near)).unwrap_or_else(|e| {
+    let (mut data, controls) = stage("read PBF areas", || {
+        use ocw_worldgen::areas::AreaData;
+        let inputs = if water_detail {
+            AreaData::read_water_pbfs_near(pbfs, load_box(near))
+        } else {
+            AreaData::read_pbfs_near(pbfs, load_box(near)).map(|d| (d, Default::default()))
+        };
+        inputs.unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -2845,7 +2857,10 @@ fn read_area_inputs(
     let outlines = stage("bridge outlines", || {
         ocw_worldgen::bridges::bridge_outlines(&data, proj)
     });
+    let network = water_detail
+        .then(|| ocw_worldgen::water::network::Network::from_areas(&data, &controls, proj));
     AreaInputs {
+        network,
         data,
         areas,
         sea,
@@ -3345,7 +3360,7 @@ fn route(args: RouteArgs) {
     let osm = read_osm(&args.src.pbf, &near);
     let dem = load_dem(&args.src, &near);
     // The same cleaning as the package, so the route has its road heights.
-    let inputs = (!args.no_clean).then(|| read_area_inputs(&args.src.pbf, &near, &proj));
+    let inputs = (!args.no_clean).then(|| read_area_inputs(&args.src.pbf, &near, &proj, false));
     let water = inputs
         .as_ref()
         .map(|i| ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines));
@@ -3506,6 +3521,7 @@ struct PackageArgs {
     land_tiles: bool,
     landuse_cells: u32,
     no_areas: bool,
+    water_detail: bool,
     no_clean: bool,
     bbox: Option<Region>,
     origin: Option<(f64, f64)>,
@@ -3984,7 +4000,7 @@ fn solved_roads(
     // raw OSM areas at once, spec 4.7 *Build memory*).
     let inputs = clean.then(|| {
         let mut i = stage("read OSM areas", || {
-            read_area_inputs(&src.pbf, &region, &proj)
+            read_area_inputs(&src.pbf, &region, &proj, false)
         });
         i.data = Default::default();
         i
@@ -4138,6 +4154,7 @@ fn package(args: PackageArgs) {
         land_tiles,
         landuse_cells,
         no_areas,
+        water_detail,
         no_clean,
         bbox,
         origin,
@@ -4151,6 +4168,10 @@ fn package(args: PackageArgs) {
         roads,
         piece_margin_tiles,
     } = args;
+    if water_detail && samples != ocw_world::grid::GRID_SAMPLES {
+        eprintln!("--water-detail requires the 5 m Earth grid");
+        std::process::exit(2);
+    }
     let t = Instant::now();
     quality_cmd::begin_build();
     // A piece on the region's solved roads (spec 4.7.3 Q7 (C), pass 2):
@@ -4185,6 +4206,10 @@ fn package(args: PackageArgs) {
         }
         None => region.projection(),
     };
+    if water_detail && !matches!(proj, ocw_world::geo::Projection::Utm(_)) {
+        eprintln!("--water-detail requires --projection utm or solved UTM roads");
+        std::process::exit(2);
+    }
     let near = context.clone().unwrap_or_else(|| region.clone());
     let mut osm = stage("read OSM roads", || read_osm(&src.pbf, &near));
     // World patches (spec §14 Phase 16 16C): the OSM tags first.
@@ -4201,7 +4226,7 @@ fn package(args: PackageArgs) {
     let ta = Instant::now();
     let mut inputs = (!no_areas || clean).then(|| {
         stage("read OSM areas", || {
-            read_area_inputs(&src.pbf, &near, &proj)
+            read_area_inputs(&src.pbf, &near, &proj, water_detail)
         })
     });
     let read_s = ta.elapsed().as_secs_f64();
@@ -4407,6 +4432,7 @@ fn package(args: PackageArgs) {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
     };
+    let mut detail = None;
     if let (false, Some(i)) = (no_areas, inputs.as_ref()) {
         let tl = Instant::now();
         let ls = stage("land use", || {
@@ -4503,6 +4529,22 @@ fn package(args: PackageArgs) {
                 )
             });
             area_report.push(river_report(&rs));
+            if let Some(network) = &i.network {
+                let plan = stage("water detail survey", || {
+                    // The final cell test also checks the actual settled
+                    // road space and the kept building footprints.
+                    ocw_worldgen::water::detail::Plan::survey(
+                        network,
+                        &levels,
+                        &ground,
+                        &|a, b, r| {
+                            let mid = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+                            [a, mid, b].iter().any(|&p| road_zone.covers(p, r + 0.4))
+                        },
+                    )
+                });
+                detail = Some((plan, kept));
+            }
         }
     }
     // Nothing samples the DEM or the conformed terrain from here on.
@@ -4788,6 +4830,15 @@ fn package(args: PackageArgs) {
     if off > 0 {
         area_report.push(format!(
             "water lines (WATR): {off} parts on tiles outside the package left out"
+        ));
+    }
+    if let Some((plan, kept)) = detail {
+        let w = stage("water detail on settled terrain", || {
+            plan.bake(&mut pkg, &kept)
+        });
+        area_report.push(format!(
+            "water detail (WDET): {} ponds, {} stream runs ({} spans), {} raw bytes in {} tiles, {} unsolved, retained {:?}",
+            w.ponds, w.reaches, w.spans, w.bytes, pkg.look.water_detail.len(), w.unsolved, w.retained
         ));
     }
     // Every invariant on the finished package, the findings and the
@@ -6820,11 +6871,19 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// `world-builder areas`: which OSM areas and waterways shape a point.
 fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
-    let data = ocw_worldgen::areas::AreaData::read_pbf(pbf).unwrap_or_else(|e| {
-        eprintln!("{}: {e}", pbf.display());
-        std::process::exit(1);
-    });
+    let (mut data, controls) =
+        ocw_worldgen::areas::AreaData::read_water_pbf(pbf).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", pbf.display());
+            std::process::exit(1);
+        });
     let proj = ocw_world::geo::Projection::local(lat, lon);
+    // Keep complete ways and multipolygons that meet the search box.
+    // Projecting the water graph of an entire extract for a local query
+    // would otherwise dominate the diagnostic.
+    let margin = radius.max(1.) + 1.;
+    let (s, w) = proj.unproject([-margin, margin]);
+    let (n, e) = proj.unproject([margin, -margin]);
+    data.retain_near((s, w, n, e));
     let local = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
         ring.iter().map(|&(a, b)| proj.project(a, b)).collect()
     };
@@ -6847,6 +6906,8 @@ fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
             );
         }
     }
+    let network = ocw_worldgen::water::network::Network::from_areas(&data, &controls, &proj);
+    let mut printed = std::collections::HashSet::new();
     for (w, pts) in data.waterways() {
         let p: Vec<[f64; 2]> = local(&pts);
         let d = p
@@ -6854,12 +6915,40 @@ fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
             .map(|s| segment_distance([0.0, 0.0], s[0], s[1]))
             .fold(f64::INFINITY, f64::min);
         if d <= radius {
-            println!(
-                "waterway way {} {d:.1} m away, width {:?} m: {}",
-                w.id,
-                ocw_worldgen::landuse::waterway_width(&w.tags),
-                tags(&w.tags)
-            );
+            println!("waterway way {} {d:.1} m away, {}", w.id, tags(&w.tags));
+            if let Some(line) = network.channels.get(&w.id) {
+                println!(
+                    "  width {} m ({}){}",
+                    line.width_m,
+                    if line.measured_width {
+                        "mapped"
+                    } else {
+                        "estimated"
+                    },
+                    if line.covered { ", covered" } else { "" }
+                );
+                for id in &line.nodes {
+                    let node = &network.nodes[id];
+                    if node.anchored()
+                        && node.point[0].hypot(node.point[1]) <= radius
+                        && printed.insert(id)
+                    {
+                        println!(
+                            "  node {id} {:?} → {:?}{}{}",
+                            node.incoming,
+                            node.outgoing,
+                            node.control
+                                .map(|control| format!(" {control:?}"))
+                                .unwrap_or_default(),
+                            if node.ambiguous() {
+                                " (check flow direction)"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
         }
     }
 }
@@ -8074,6 +8163,7 @@ fn main() {
             land_tiles,
             landuse_cells,
             no_areas,
+            water_detail,
             no_clean,
             bbox,
             origin,
@@ -8108,6 +8198,7 @@ fn main() {
                 land_tiles,
                 landuse_cells,
                 no_areas,
+                water_detail,
                 no_clean,
                 bbox,
                 origin,

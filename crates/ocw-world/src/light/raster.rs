@@ -208,7 +208,13 @@ impl ColumnsJob {
                         let [x, z] = grid.at(i * per + a, k * per + b);
                         let lu = |v: f32| ((v * class) as usize).min(t.cells - 1);
                         let l = lu(z) * t.cells + lu(x);
-                        let level = t.water.get(l).copied().unwrap_or(f32::NAN);
+                        let old = t.water.get(l).copied().unwrap_or(f32::NAN);
+                        let level = match t.detail.as_ref().and_then(|d| d.sample(t.n, x, z)) {
+                            Some(s) if s.replace_area || s.level.is_some() => {
+                                s.level.unwrap_or(f32::NAN)
+                            }
+                            _ => old,
+                        };
                         m.point(p, at, colours[l], level, mid);
                     }
                 }

@@ -177,6 +177,7 @@ type Piece = (WorldPackage, (f64, f64, f64, f64));
 fn join(pieces: &[Piece]) -> WorldPackage {
     let mut out = pieces[0].0.clone();
     out.tiles.clear();
+    out.look.water_detail.clear();
     let mut landuse = None;
     let (mut buildings, mut bridges, mut obstacles, mut water_lines, mut strip_edges) =
         (None, None, None, None, None);
@@ -214,6 +215,7 @@ fn join(pieces: &[Piece]) -> WorldPackage {
             c.obstacles.as_ref().map(|o| o.tiles.clone()),
         );
         merge(&mut water_lines, c.look.water_lines.map(|w| w.tiles));
+        out.look.water_detail.extend(c.look.water_detail);
         merge(
             &mut strip_edges,
             c.junctions

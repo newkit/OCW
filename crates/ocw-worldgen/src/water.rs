@@ -38,6 +38,11 @@ use crate::landuse::{SEA_LEVEL_M, SURFACE_MIN_WIDTH_M, WATER_DEPTH_M, classify, 
 use crate::osm::Tags;
 use crate::projection::Projection;
 
+pub mod channel;
+pub mod detail;
+pub mod network;
+pub mod pond;
+
 /// Spacing of the level samples along a river (m).
 pub const RIVER_STEP_M: f64 = 10.0;
 
