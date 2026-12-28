@@ -15,6 +15,9 @@ const ID_TEXT: u16 = 300;
 /// The page's size in dialog units.
 pub const WIDTH: i16 = 330;
 
+const WS_VISIBLE: u32 = 0x1000_0000;
+const STYLE: u32 = 0x80 | 0x0800 | 0x40 | 0x8000_0000 | 0x00C0_0000 | 0x0008_0000 | WS_VISIBLE;
+
 const BUTTON: u16 = 0x80;
 const STATIC: u16 = 0x82;
 const WS_CHILD_VISIBLE: u32 = 0x5000_0000;
@@ -112,8 +115,8 @@ pub fn layout(t: &Text, moved: Option<&str>) -> (Vec<Item>, i16) {
 /// The page as a `DLGTEMPLATEEX` (Segoe UI 9), in 32-bit words: the memory
 /// has to be aligned to four bytes.
 pub fn template(t: &Text, moved: Option<&str>) -> Vec<u32> {
-    // Modal frame, centred, title bar with a close button, own font.
-    const STYLE: u32 = 0x80 | 0x0800 | 0x40 | 0x8000_0000 | 0x00C0_0000 | 0x0008_0000;
+    // Modal frame, centred, title bar with a close button, own font,
+    // visible.
     let (items, height) = layout(t, moved);
     let mut w: Vec<u16> = Vec::new();
     let long = |w: &mut Vec<u16>, v: u32| w.extend([v as u16, (v >> 16) as u16]);
@@ -191,6 +194,7 @@ mod tests {
     fn the_template_has_its_header() {
         let w = template(&ENGLISH, None);
         assert_eq!(w[0], 0xFFFF_0001);
+        assert_ne!(w[3] & WS_VISIBLE, 0, "the page has to be seen");
         assert_eq!(w[4] & 0xFFFF, layout(&ENGLISH, None).0.len() as u32);
     }
 }

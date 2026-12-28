@@ -222,7 +222,8 @@ if ('data' -in $parts) {
             Make-Data
             $r = Start-Quiet $setup "--delete `"$($c[0])`" --upgrading `"`""
             $want = @($c[1] -split ',' | Where-Object { $_ })
-            Same @($r.Code, (Gone-Of)) @(0, $want) "OCWDELETE=$($c[0]) deletes just that"
+            Same $r.Code 0 "OCWDELETE=$($c[0]) ends well"
+            Same (Gone-Of) $want "OCWDELETE=$($c[0]) deletes just that"
             Same (Left-Of) @($sample.Keys | Where-Object { $_ -notin $want }) "  and keeps the rest"
         }
         Make-Data
@@ -264,7 +265,9 @@ public static class OcwWin {
   [DllImport("user32.dll")] static extern bool EnumWindows(Proc p, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Proc p, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  // The window's own style: IsWindowVisible is always false without a desktop.
+  static bool IsShown(IntPtr h) { return (GetWindowLong(h, -16) & 0x10000000) != 0; }
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, StringBuilder s, uint f, uint ms, out IntPtr r);
@@ -277,7 +280,7 @@ public static class OcwWin {
   // Visible windows of a process, biggest first.
   public static IntPtr[] Windows(int pid) {
     var l = new List<IntPtr>();
-    EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) l.Add(h); return true; }, IntPtr.Zero);
+    EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsShown(h)) l.Add(h); return true; }, IntPtr.Zero);
     l.Sort((a, b) => Area(b).CompareTo(Area(a)));
     return l.ToArray();
   }
@@ -285,13 +288,13 @@ public static class OcwWin {
   // "class|enabled|text" of what a window shows.
   public static string[] Texts(IntPtr h) {
     var l = new List<string>(); l.Add("title|True|" + Text(h));
-    EnumChildWindows(h, (c, x) => { if (IsWindowVisible(c)) l.Add(Class(c) + "|" + IsWindowEnabled(c) + "|" + Text(c)); return true; }, IntPtr.Zero);
+    EnumChildWindows(h, (c, x) => { if (IsShown(c)) l.Add(Class(c) + "|" + IsWindowEnabled(c) + "|" + Text(c)); return true; }, IntPtr.Zero);
     return l.ToArray();
   }
   public static bool Click(IntPtr h, string text) {
     bool done = false;
     EnumChildWindows(h, (c, x) => {
-      if (!done && IsWindowVisible(c) && IsWindowEnabled(c) && Class(c).EndsWith("Button") && Text(c).Replace("&", "").StartsWith(text)) { PostMessage(c, 0xF5, IntPtr.Zero, IntPtr.Zero); done = true; }
+      if (!done && IsShown(c) && IsWindowEnabled(c) && Class(c).EndsWith("Button") && Text(c).Replace("&", "").StartsWith(text)) { PostMessage(c, 0xF5, IntPtr.Zero, IntPtr.Zero); done = true; }
       return true; }, IntPtr.Zero);
     return done;
   }
@@ -369,8 +372,9 @@ if ('ask' -in $parts) {
         Make-Data
         $p = Start-Process $setup -PassThru -ArgumentList '--product {00000000-0000-0000-0000-000000000000}'
         try {
-            $h = Wait-Page $p 'Button\|True\|.*(Uninstall|Deinstallieren)$' 30
+            $h = Wait-Page $p '(?m)Button\|True\|&?(Uninstall|Deinstallieren)$' 30
             Check ([bool]$h) 'the uninstall page'
+            if (-not $h) { foreach ($x in [OcwWin]::Windows($p.Id)) { "          a window: $([OcwWin]::Texts($x) -join ' / ')" }; "          ended: $($p.HasExited)" }
             if ($h) {
                 Show-Page $h '6-uninstall'
                 [void][OcwWin]::Click($h, $(if ($de) { 'Fahrten' } else { 'Rides' }))
