@@ -396,8 +396,12 @@ mod tests {
             ocw_render::obstacles::ObstaclesPlugin,
             // `ground_detail` (display.ground_detail).
             ocw_render::ground_detail::GroundDetailCommandPlugin,
-            // `quality` (display.quality).
-            ocw_ui::quality::QualityPlugin,
+            // `quality` (display.quality), `look.vivid`
+            // (display.vivid_color_mode).
+            (
+                ocw_ui::quality::QualityPlugin,
+                ocw_render::colour::ColourPlugin,
+            ),
             // `files.home` (the OCW folder, spec 3.2.4a).
             crate::home::HomePlugin {
                 home: Some(crate::home::Home::under(&dir.join("home"))),
@@ -538,6 +542,51 @@ mod tests {
             app.world().resource::<ConsoleState>().permission,
             Permission::User
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression (spec 14 Phase 9, 9B; realism plan L1b): the desktop's sky
+    /// was pale because the flat sky colour behind Bevy's atmosphere shone
+    /// through. As the rider switches it: whatever `display.sky`, the quality
+    /// and the world are changed to, behind the atmosphere it is black by
+    /// day.
+    #[test]
+    fn nothing_is_behind_the_atmosphere_in_any_setting() {
+        let dir = temp_dir("sky-backing");
+        let mut app = app(&dir);
+        let noon = || {
+            let zone = ocw_sky::Zone::get("Europe/Vaduz").unwrap();
+            let (ms, _) = zone.instant((2026, 6, 21), (13, 23, 0)).unwrap();
+            let sky = ocw_sky::Sky::at(ms, &zone, ocw_sky::zone::DEFAULT_PLACE, 0.1);
+            let mut view = ocw_render::RideView::new(ocw_world::Route::test_loop());
+            view.sky = Some(ocw_render::sky::SkyView {
+                hud: sky.hud_clock(),
+                sky,
+            });
+            view
+        };
+        app.insert_resource(ClearColor::default())
+            .insert_resource(noon());
+        app.update();
+        let clear = |app: &mut App| {
+            app.update();
+            app.world().resource::<ClearColor>().0.to_linear()
+        };
+        let black = |c: LinearRgba| c.red + c.green + c.blue == 0.0;
+        assert!(black(clear(&mut app)), "at the start");
+        for quality in ["low", "medium", "high", "auto"] {
+            run(&mut app, &format!("set display.quality {quality}"));
+            assert!(black(clear(&mut app)), "{quality}");
+            assert_eq!(
+                run(&mut app, "set display.sky simple")[0],
+                "display.sky = simple"
+            );
+            assert!(!black(clear(&mut app)), "{quality}: no atmosphere");
+            run(&mut app, "set display.sky atmosphere");
+            assert!(black(clear(&mut app)), "{quality}: and back");
+            app.insert_resource(noon());
+            assert!(black(clear(&mut app)), "{quality}: another world");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

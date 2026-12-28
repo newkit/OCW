@@ -14,6 +14,7 @@
 //! on the road do not collide with the world (spec 14 Phase 12 K3, Q7).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// A rider's line through a gap keeps this far from either side of it
@@ -135,27 +136,42 @@ impl Gates {
 /// The network's gates, shared by every clone of the network and replaced
 /// as a whole when the live events change.
 #[derive(Debug, Clone, Default)]
-pub struct GateHandle(Arc<RwLock<Arc<Gates>>>);
+pub struct GateHandle(Arc<Shared>);
+
+#[derive(Debug, Default)]
+struct Shared {
+    gates: RwLock<Arc<Gates>>,
+    /// Whether there are any: asked for every rider on every tick, without
+    /// the lock.
+    any: AtomicBool,
+}
 
 impl GateHandle {
     /// The gates now.
     pub fn get(&self) -> Arc<Gates> {
-        match self.0.read() {
+        match self.0.gates.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         }
     }
 
+    /// Whether there are any gates now.
+    pub fn any(&self) -> bool {
+        self.0.any.load(Ordering::Acquire)
+    }
+
     /// Puts `gates` in force; whether they changed.
     pub fn set(&self, gates: Gates) -> bool {
-        let mut w = match self.0.write() {
+        let mut w = match self.0.gates.write() {
             Ok(w) => w,
             Err(p) => p.into_inner(),
         };
         if **w == gates {
             return false;
         }
+        let any = !gates.is_empty();
         *w = Arc::new(gates);
+        self.0.any.store(any, Ordering::Release);
         true
     }
 }

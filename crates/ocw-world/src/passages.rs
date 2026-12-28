@@ -21,7 +21,8 @@
 
 use std::collections::HashMap;
 
-use crate::graph::{Edge, RoadClass, RoadGraph};
+use crate::graph::{Edge, EdgesOf, RoadClass, RoadGraph};
+use crate::junction::slots::EdgesAt;
 use crate::package::TileKey;
 use crate::tunnels::{SectionKind, TunnelSections};
 
@@ -116,7 +117,7 @@ impl Under {
 #[derive(Debug, Clone, Default)]
 pub struct PassageIndex {
     tiles: HashMap<TileKey, Vec<u32>>,
-    adjacency: Vec<Vec<usize>>,
+    adjacency: EdgesAt,
     size: f64,
 }
 
@@ -146,7 +147,7 @@ impl PassageIndex {
         }
         Self {
             tiles,
-            adjacency: g.adjacency(),
+            adjacency: EdgesAt::new(g, |_| true),
             size,
         }
     }
@@ -187,34 +188,79 @@ impl PassageIndex {
         let Some(edges) = self.tiles.get(&key) else {
             return Default::default();
         };
-        let o = key.origin(self.size);
-        let lo = o.map(|v| v - TILE_REACH_M);
-        let hi = o.map(|v| v + self.size + TILE_REACH_M);
-        let ways = LowerWays::new(
+        of_tile(
             g,
             &self.adjacency,
             tunnels,
             which,
-            edges.iter().copied(),
-            lo,
-            hi,
-        );
-        let mut ps = passages(
-            g,
-            &self.adjacency,
-            tunnels,
-            which,
-            edges.iter().copied(),
-            &ways,
-        );
-        ps.retain(|p| {
-            (which == Stretches::All || !p.fork)
-                && p.axis
-                    .iter()
-                    .any(|a| (0..2).all(|k| (lo[k]..=hi[k]).contains(&a.p[k])))
-        });
-        (ways, ps)
+            edges,
+            reach_box(key, self.size),
+        )
     }
+}
+
+/// The box (x, z) of tile `key` with [`TILE_REACH_M`] round it.
+fn reach_box(key: TileKey, size: f64) -> [[f64; 2]; 2] {
+    let o = key.origin(size);
+    [
+        o.map(|v| v - TILE_REACH_M),
+        o.map(|v| v + size + TILE_REACH_M),
+    ]
+}
+
+fn of_tile(
+    g: &RoadGraph,
+    adj: &(impl EdgesOf + ?Sized),
+    tunnels: Option<&TunnelSections>,
+    which: Stretches,
+    edges: &[u32],
+    [lo, hi]: [[f64; 2]; 2],
+) -> (LowerWays, Vec<Passage>) {
+    let ways = LowerWays::new(g, adj, tunnels, which, edges.iter().copied(), lo, hi);
+    let mut ps = passages(g, adj, tunnels, which, edges.iter().copied(), &ways);
+    ps.retain(|p| {
+        (which == Stretches::All || !p.fork)
+            && p.axis
+                .iter()
+                .any(|a| (0..2).all(|k| (lo[k]..=hi[k]).contains(&a.p[k])))
+    });
+    (ways, ps)
+}
+
+/// [`PassageIndex::of_tile`] for one tile of a graph without its index
+/// (the light's geometry): one look over the edges.
+pub fn tile_passages(
+    g: &RoadGraph,
+    tunnels: Option<&TunnelSections>,
+    which: Stretches,
+    key: TileKey,
+    size: f64,
+) -> (LowerWays, Vec<Passage>) {
+    let around = reach_box(key, size);
+    let within = |e: &Edge, m: f64| {
+        e.points.windows(2).any(|w| {
+            (0..2).all(|k| {
+                w[0][k].min(w[1][k]) <= around[1][k] + m && w[0][k].max(w[1][k]) >= around[0][k] - m
+            })
+        })
+    };
+    let mut edges = Vec::new();
+    // The roads round the tile too: whether two are arms of one fork.
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, e) in g.edges.iter().enumerate() {
+        if !within(e, FORK_M) {
+            continue;
+        }
+        if within(e, 0.0) {
+            edges.push(i as u32);
+        }
+        let (a, b) = (e.from.0 as usize, e.to.0 as usize);
+        adj.entry(a).or_default().push(i);
+        if b != a {
+            adj.entry(b).or_default().push(i);
+        }
+    }
+    of_tile(g, &adj, tunnels, which, &edges, around)
 }
 
 /// The carriageways other roads may pass over (see the module).
@@ -284,7 +330,7 @@ impl LowerWays {
     /// `adj`: the edges at each vertex ([`RoadGraph::adjacency`]).
     pub fn new(
         g: &RoadGraph,
-        adj: &[Vec<usize>],
+        adj: &(impl EdgesOf + ?Sized),
         tunnels: Option<&TunnelSections>,
         which: Stretches,
         edges: impl IntoIterator<Item = u32>,
@@ -300,10 +346,8 @@ impl LowerWays {
                 continue;
             }
             let whole = e.length_m();
-            let goes_on = [e.from, e.to].map(|v| {
-                adj.get(v.0 as usize)
-                    .is_some_and(|l| l.iter().any(|&o| o != ei as usize))
-            });
+            let goes_on =
+                [e.from, e.to].map(|v| adj.at(v.0 as usize).iter().any(|&o| o != ei as usize));
             for (from, to, roofed) in stretches(e, tunnels, which) {
                 let mut s0 = 0.0;
                 for w in e.points.windows(2) {
@@ -555,7 +599,7 @@ pub struct Passage {
 /// into the edges that continue it.
 pub fn passages(
     g: &RoadGraph,
-    adj: &[Vec<usize>],
+    adj: &(impl EdgesOf + ?Sized),
     tunnels: Option<&TunnelSections>,
     which: Stretches,
     edges: impl IntoIterator<Item = u32>,
@@ -582,12 +626,7 @@ pub fn passages(
                     (APPROACH_M - (b0 - b), e.to, b0 >= len - 1e-3),
                 ] {
                     if end && short > 0.1 && !over.2 {
-                        for &o in adj
-                            .get(v.0 as usize)
-                            .into_iter()
-                            .flatten()
-                            .filter(|&&o| o != ei as usize)
-                        {
+                        for &o in adj.at(v.0 as usize).iter().filter(|&&o| o != ei as usize) {
                             let at_from = g.edges[o].from == v;
                             on.push((o as u32, at_from, short, over.clone()));
                         }
@@ -676,7 +715,7 @@ fn off_line(p: [f64; 2], line: &[[f64; 2]]) -> f64 {
 /// of one fork: the way between them along the roads is short
 /// ([`FORK_M`]), and its one half runs beside the other half all along,
 /// their carriageways touching.
-fn forks(g: &RoadGraph, adj: &[Vec<usize>], low: u32, s: f64, up: u32) -> bool {
+fn forks(g: &RoadGraph, adj: &(impl EdgesOf + ?Sized), low: u32, s: f64, up: u32) -> bool {
     let (l, u) = (&g.edges[low as usize], &g.edges[up as usize]);
     let (at, _) = crate::tunnels::point_dir(&l.points, s);
     if low == up {
@@ -719,7 +758,7 @@ fn forks(g: &RoadGraph, adj: &[Vec<usize>], low: u32, s: f64, up: u32) -> bool {
             continue;
         }
         dist.insert(v, (d, by));
-        for &e in adj.get(v as usize).into_iter().flatten() {
+        for &e in adj.at(v as usize) {
             let o = &g.edges[e];
             let next = if o.from.0 == v { o.to.0 } else { o.from.0 };
             open.push((d + o.length_m(), next, Some((v, e))));

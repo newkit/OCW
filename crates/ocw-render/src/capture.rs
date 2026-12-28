@@ -42,6 +42,10 @@ pub struct FrameCapture {
 /// one).
 pub struct FrameCapturePlugin(pub FrameCapture);
 
+/// Other readers of the same frame can join a pending capture in Last.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureSet;
+
 impl Plugin for FrameCapturePlugin {
     fn build(&self, app: &mut App) {
         let c = &self.0;
@@ -55,7 +59,7 @@ impl Plugin for FrameCapturePlugin {
             // Last: a screenshot asked for anywhere in the frame (the
             // console's `screenshot` and `--at` in Update, the test runs'
             // chase views in PostUpdate) is seen and shares its frame.
-            .add_systems(Last, capture_frames);
+            .add_systems(Last, capture_frames.in_set(CaptureSet));
     }
 }
 
@@ -209,6 +213,7 @@ fn next_shot(
     first
 }
 
+#[allow(clippy::too_many_arguments)] // a Bevy system
 fn capture_frames(
     mut commands: Commands,
     asked: Query<(Entity, &Screenshot), OtherShot>,
@@ -216,10 +221,21 @@ fn capture_frames(
     mut run: ResMut<CaptureRun>,
     now: Res<MediaNow>,
     label: Option<Res<VersionLabel>>,
+    gate: Option<ResMut<crate::picture_gate::PictureGate>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let meta = ShotMeta::new(&now, label.as_deref());
     let other = next_shot(&mut commands, &asked, &put_off);
+    // The warm-up goes on while its light is not there yet, or another
+    // picture of the run waits for it.
+    if run.action() == CaptureAction::Warmup
+        && let Some(mut gate) = gate
+    {
+        let last = run.plan.action(run.frame + 1) != CaptureAction::Warmup;
+        if gate.holds() || last && !gate.ask() {
+            return;
+        }
+    }
     match run.action() {
         CaptureAction::Warmup => {}
         CaptureAction::Capture(n) => {

@@ -42,6 +42,7 @@ pub mod faces;
 #[cfg(feature = "tools")]
 pub mod fetch;
 pub mod figure;
+pub mod finish;
 pub mod glasses;
 pub mod glb;
 pub mod hair;
@@ -49,6 +50,7 @@ pub mod hair_swing;
 pub mod helmet;
 pub mod hips;
 pub mod import;
+pub mod joinery;
 pub mod kinds;
 pub mod ktx2;
 pub mod library;
@@ -62,18 +64,25 @@ pub mod mouth;
 pub mod neck;
 pub mod oak_floor;
 pub mod parts;
+#[cfg(feature = "tools")]
+pub mod plantbake;
+pub mod plants;
 pub mod pose;
 pub mod posters;
 pub mod props;
 pub mod pylon;
+#[cfg(feature = "tools")]
+pub mod relief;
 pub mod rider;
 pub mod rider_split;
 #[cfg(test)]
 mod shoulder;
 pub mod slots;
 pub mod stable;
+pub mod steps;
 pub mod unicorn;
 pub mod vehicles;
+pub mod web_set;
 pub mod workshop;
 
 use ocw_core::ProfileId;
@@ -142,13 +151,21 @@ pub mod shipped {
             .unwrap_or_else(|e| panic!("shipped model: {e}"))
     }
 
+    /// [`model`] for a file that is only read to build another model from
+    /// it: not kept in the library.
+    fn source_model(id: &str) -> Arc<Model> {
+        crate::library::library()
+            .read(id)
+            .unwrap_or_else(|e| panic!("shipped model: {e}"))
+    }
+
     /// The helmets as parts at the head (spec §14 Phase 15 M3): each
     /// style's file `wear/helmet-*.glb`, its near or far shell.
     fn helmet_parts(detail: crate::rider::Detail) -> Vec<Model> {
         crate::helmet::Helmet::ALL
             .iter()
             .map(|h| {
-                let file = model(crate::kinds::id_of(crate::export::helmet_file(*h)));
+                let file = source_model(crate::kinds::id_of(crate::export::helmet_file(*h)));
                 crate::rider_split::helmet_part(&file, *h, detail)
                     .unwrap_or_else(|| panic!("shipped helmet {h:?}: no {detail:?} shell"))
             })
@@ -162,10 +179,10 @@ pub mod shipped {
     pub fn rider_model() -> &'static Model {
         static M: OnceLock<Model> = OnceLock::new();
         M.get_or_init(|| {
-            let base = model(crate::RIDER_ID);
+            let base = source_model(crate::RIDER_ID);
             let parts: Vec<Arc<Model>> = crate::rider_split::part_files()
                 .iter()
-                .map(|p| model(crate::kinds::id_of(&p.file)))
+                .map(|p| source_model(crate::kinds::id_of(&p.file)))
                 .collect();
             let helmets = helmet_parts(crate::rider::Detail::High);
             let refs: Vec<&Model> = parts
@@ -259,7 +276,7 @@ pub mod shipped {
     pub fn rider_low_model() -> &'static Model {
         static M: OnceLock<Model> = OnceLock::new();
         M.get_or_init(|| {
-            let base = model(crate::RIDER_LOW_ID);
+            let base = source_model(crate::RIDER_LOW_ID);
             let helmets = helmet_parts(crate::rider::Detail::Low);
             let refs: Vec<&Model> = helmets.iter().collect();
             crate::rider_split::merge(&base, &refs)
@@ -295,14 +312,26 @@ pub mod shipped {
 
     /// The bike model of `p`.
     pub fn bike_model(p: ProfileId) -> &'static Model {
-        static M: OnceLock<Vec<Arc<Model>>> = OnceLock::new();
+        static M: OnceLock<Vec<Model>> = OnceLock::new();
         let all = M.get_or_init(|| {
             ProfileId::ALL
                 .iter()
-                .map(|p| model(crate::bike_id(*p)))
+                .map(|p| source_model(crate::bike_id(*p)).split_close().0)
                 .collect()
         });
         &all[index(p)]
+    }
+
+    /// The close level of profile `p`'s bike (the realism plan's bikes,
+    /// BK1): the file's `close_<node>` meshes under empty copies of their
+    /// rig nodes ([`Model::split_close`]); read when the first bike of
+    /// the profile is shown close, `None` for a file without one.
+    pub fn bike_close(p: ProfileId) -> Option<&'static Model> {
+        static M: OnceLock<Vec<OnceLock<Option<Model>>>> = OnceLock::new();
+        let all = M.get_or_init(|| ProfileId::ALL.iter().map(|_| OnceLock::new()).collect());
+        all[index(p)]
+            .get_or_init(|| source_model(crate::bike_id(p)).split_close().1)
+            .as_ref()
     }
 
     fn index(p: ProfileId) -> usize {
@@ -411,7 +440,9 @@ mod tests {
                 assert_eq!(p.material, q.material, "{stale}: {}", x.name);
                 // Positions within a few steps of the writer's 1/65536 m
                 // grid (sin / cos differ in the last bits between
-                // platforms), normals within its 1/32767.
+                // platforms), normals within 0.03 degrees (the bikes'
+                // frames take theirs from the slope of a distance over
+                // 0.25 mm: the same last bits show there more).
                 let far: Vec<(usize, f32)> = p
                     .positions
                     .iter()
@@ -436,7 +467,7 @@ mod tests {
                     .normals
                     .iter()
                     .zip(&q.normals)
-                    .any(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)) > 1e-4);
+                    .any(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)) > 5e-4);
                 assert!(!bent, "{stale}: {} normals", x.name);
             }
         }

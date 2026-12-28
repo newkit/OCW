@@ -244,6 +244,12 @@ pub fn adjusted(world: &World, base: QualityPreset) -> QualityPreset {
         .copied()
         .unwrap_or_default();
     let mut preset = cut.apply(at_distance(world, base));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(limits) = world.get_resource::<crate::quality::ShadowLimits>()
+        && !world.contains_resource::<ocw_render::vr::VrConfig>()
+    {
+        limits.apply(&mut preset);
+    }
     // The flat page of a standalone headset (14I).
     if let Some(ctx) = world.get_resource::<crate::quality::QualityContext>() {
         let setting = world

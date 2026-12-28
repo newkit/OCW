@@ -14,7 +14,11 @@
 #   ocw-net-worker.js (WebTransport read off the render thread, 10G),
 #   ocw-room-wait.js (waiting for a ride's room, spec 6.2),
 #   ocw-old-maps.js (links to maps that are gone, spec 4.7.5),
-#   ocw-junction.js (the junction choice is never covered, spec 2.2.1)
+#   ocw-junction.js (the junction choice is never covered, spec 2.2.1),
+#   materials/ (the material library's texture set, spec 4.6 *The browser's
+#   texture set*: assets/materials-web/, made by
+#   `scripts/fetch-materials.sh --web`; --preview makes it, the other
+#   builds take it when it is there; without it the surfaces stay flat)
 #
 #   scripts/build-web.sh            the `web-release` profile (release, size-optimised)
 #   scripts/build-web.sh --preview  the public preview (B8a, `make web-preview`)
@@ -36,6 +40,8 @@
 #                                          ocw_workshop[_webgl2]_bg.wasm, its
 #                                          index.html, ocw-gpu.js, the logo
 #   WEB_KEEP_NAMES=1                       keep the name section (CPU profiles)
+#   WEB_FEATURES=heap-map                  more features of the app (heap-map:
+#                                          scripts/web-heap-map.py's build)
 #   WEB_OUT=DIR, WEB_WASM_OPT="-O3"        another output directory, other
 #                                          wasm-opt passes (default: -Oz for
 #                                          the preview, -Os otherwise; off:
@@ -155,7 +161,7 @@ for gpu in $gpus; do
   feat=$gpu
   [ "$gpu" = webxr ] && feat=webgl2,webxr
   t1=$(date +%s)
-  cargo build -p "$crate" --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features"
+  cargo build -p "$crate" --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features${WEB_FEATURES:+,$WEB_FEATURES}"
   # Q10 (a): the module uses SIMD (else a stray RUSTFLAGS / config dropped it).
   if [ "$profile" != dev ]; then
     python3 -I scripts/wasm_features.py "$wasm" --require simd128 >/dev/null
@@ -195,16 +201,28 @@ cp apps/web/web/manifest.webmanifest artwork/logos/ocw-256.png artwork/logos/ocw
 # the brand font is never part of the site).
 mkdir -p "$out/fonts"
 cp crates/ocw-render/assets/fonts/Oswald-Bold.ttf "$out/fonts/"
+# The material library's textures: linked where the file system can.
+if [ $preview = 1 ]; then
+  scripts/fetch-materials.sh --web
+fi
+materials_key=
+if [ -f assets/materials-web/index.json ]; then
+  mkdir -p "$out/materials"
+  cp -rl assets/materials-web/. "$out/materials/" 2>/dev/null || cp -r assets/materials-web/. "$out/materials/"
+  materials_key='  "materials": "materials/",\n'
+else
+  echo "note: no assets/materials-web/ (scripts/fetch-materials.sh --web): the page draws flat surfaces"
+fi
 # The page configuration (B8a): the dev server's page keeps every option
 # (no server / voice / sign-in keys); the preview's site assembly
 # (scripts/web-preview-site.py) writes its own with the worlds and rides.
 if [ $preview = 1 ]; then
-  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n  "server": "",\n  "voice": "",\n  "signin": ""\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n'"$materials_key"'  "server": "",\n  "voice": "",\n  "signin": ""\n}\n' > "$out/config.json"
   # Voice with the public server (spec 11.5): the site rides together on
   # it with voice, so the preview needs LiveKit's JS SDK too (required).
   scripts/fetch-livekit-client.sh "$out"
 else
-  printf '{\n  "channel": "dev",\n  "worlds": "worlds/"\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "dev",\n'"$materials_key"'  "worlds": "worlds/"\n}\n' > "$out/config.json"
   # Voice (B5): LiveKit's JS SDK, pinned and hash-checked; without it the
   # page rides on, voice says "unavailable".
   scripts/fetch-livekit-client.sh "$out" ||

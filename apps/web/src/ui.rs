@@ -32,6 +32,7 @@
 //! The downloads go through [`Downloads`]: the page's `window.ocwDownload`
 //! in the browser, a list in the tests.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
@@ -461,6 +462,7 @@ impl Plugin for WebUiPlugin {
                 publish_hud_layout,
                 publish_echo,
                 publish_workshop,
+                publish_picture_light,
             ),
         );
         // The trusted world keys in the page's localStorage (spec §4.7
@@ -771,6 +773,42 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "touch": v.touch,
     })
     .to_string()
+}
+
+/// Whether a picture taken now has its light (`window.ocw.pictureLight()`).
+static PICTURE_LIGHT_JSON: Mutex<String> = Mutex::new(String::new());
+
+/// The page asked since the last frame that looked.
+static PICTURE_LIGHT_ASKED: AtomicBool = AtomicBool::new(false);
+
+pub fn picture_light_json() -> String {
+    PICTURE_LIGHT_ASKED.store(true, Ordering::Relaxed);
+    PICTURE_LIGHT_JSON.lock().expect("not poisoned").clone()
+}
+
+fn publish_picture_light(
+    grid: Option<ResMut<ocw_render::light_grid::GridLight>>,
+    time: Res<Time<Real>>,
+    (mut last, mut waits_s): (Local<Option<(bool, u32)>>, Local<f32>),
+) {
+    let Some(mut grid) = grid else { return };
+    let ready = grid.in_pictures();
+    // Who asks waits for a picture, and asks again.
+    *waits_s = if PICTURE_LIGHT_ASKED.swap(false, Ordering::Relaxed) {
+        1.0
+    } else {
+        *waits_s - time.delta_secs()
+    };
+    grid.hurry(*waits_s > 0.0);
+    // The line some times a second, the answer at once.
+    let n = last.map_or(0, |l| l.1 + 1);
+    if last.is_none_or(|l| l.0 != ready) || n >= 20 {
+        *last = Some((ready, 0));
+        *PICTURE_LIGHT_JSON.lock().expect("not poisoned") =
+            serde_json::json!({"ready": ready, "line": grid.status()}).to_string();
+    } else {
+        *last = Some((ready, n));
+    }
 }
 
 fn publish_workshop(

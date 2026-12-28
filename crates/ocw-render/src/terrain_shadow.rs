@@ -32,6 +32,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use ocw_world::terrain_shadow::{HeightGrid, MAX_SIDE, MIN_CELL_M, ShadowLines, shadow_lines};
 
 use crate::package::PackageWorld;
+use crate::world_globals::{WithGlobals, WorldGlobals};
 
 /// The grid's finest cell (m): 50 m natively; 100 m in the browser,
 /// where the background tasks run on the page's thread (a quarter of the
@@ -46,13 +47,14 @@ pub const CELL_M: f64 = if cfg!(target_arch = "wasm32") {
 /// the sun takes about a minute of the day for it.
 pub const RECOMPUTE_DEG: f32 = 0.25;
 
-/// `terrain_shadow.wesl`'s uniform (binding 120 of each material).
+/// The terrain shadow's part of the world globals ([`crate::world_globals`]).
 #[derive(Clone, Copy, Debug, ShaderType, Reflect, PartialEq)]
 pub struct TerrainShadowUniform {
     /// uv = grid xz · scale.xy + scale.zw.
     pub scale: Vec4,
     /// x on (1) / off (0), y the base height of the texture's lines (m),
-    /// z strength (0 … 1).
+    /// z strength (0 … 1), w what wet surfaces mirror
+    /// ([`crate::wet::Reflection`]).
     pub params: Vec4,
     /// The drawn metres → the metres the texture's grid was built in
     /// ([`frame_vec4`]; spec 4.7.5 E3 part 2): the identity but between a
@@ -85,32 +87,26 @@ pub fn frame_vec4(f: &ocw_world::world_set::Frame) -> Vec4 {
     Vec4::new(c as f32, s as f32, f.offset[0] as f32, f.offset[1] as f32)
 }
 
-/// A material extension with the terrain shadow's bindings (120 – 122).
+/// A material extension with the terrain shadow's texture (bindings 121 –
+/// 122; the transform is in [`crate::world_globals`], 120).
 pub trait TerrainShadowed: MaterialExtension {
-    fn terrain_shadow(&self) -> (&TerrainShadowUniform, &Option<Handle<Image>>);
-    fn set_terrain_shadow(&mut self, u: TerrainShadowUniform, map: Option<Handle<Image>>);
+    fn terrain_shadow_map(&self) -> &Option<Handle<Image>>;
+    fn set_terrain_shadow_map(&mut self, map: Option<Handle<Image>>);
 }
 
-/// Implements [`TerrainShadowed`] for an extension with the fields
-/// `terrain_shadow` and `terrain_shadow_map`.
+/// Implements [`TerrainShadowed`] for an extension with the field
+/// `terrain_shadow_map`.
 #[macro_export]
 macro_rules! terrain_shadowed {
     ($t:ty) => {
         impl $crate::terrain_shadow::TerrainShadowed for $t {
-            fn terrain_shadow(
-                &self,
-            ) -> (
-                &$crate::terrain_shadow::TerrainShadowUniform,
-                &Option<bevy::prelude::Handle<bevy::prelude::Image>>,
-            ) {
-                (&self.terrain_shadow, &self.terrain_shadow_map)
+            fn terrain_shadow_map(&self) -> &Option<bevy::prelude::Handle<bevy::prelude::Image>> {
+                &self.terrain_shadow_map
             }
-            fn set_terrain_shadow(
+            fn set_terrain_shadow_map(
                 &mut self,
-                u: $crate::terrain_shadow::TerrainShadowUniform,
                 map: Option<bevy::prelude::Handle<bevy::prelude::Image>>,
             ) {
-                self.terrain_shadow = u;
                 self.terrain_shadow_map = map;
             }
         }
@@ -139,8 +135,12 @@ pub struct TerrainShadowMap {
     pub uniform: TerrainShadowUniform,
     /// `terrain.shadow off`.
     pub off: bool,
-    /// Counts the changes of the texture or the uniform ([`sync`]).
+    /// What wet surfaces mirror of the ambient light (`wet.reflection`).
+    pub wet: crate::wet::Reflection,
+    /// Counts the changes of the texture or the uniform (the proxy casters).
     pub generation: u64,
+    /// Counts the textures made ([`sync`]).
+    textures: u64,
     /// Milliseconds of the last grid build and line computation (`terrain.shadow`).
     pub grid_ms: f32,
     pub lines_ms: f32,
@@ -195,7 +195,15 @@ impl TerrainShadowMap {
     fn framed(&self, mut u: TerrainShadowUniform) -> TerrainShadowUniform {
         u.grid = frame_vec4(&self.shown_frame);
         u.pattern = frame_vec4(&self.pattern);
+        u.params.w = self.wet.code();
         u
+    }
+
+    /// Sets what wet surfaces mirror (`wet.reflection`, comparisons).
+    pub fn set_wet(&mut self, wet: crate::wet::Reflection) {
+        self.wet = wet;
+        self.uniform = self.framed(self.uniform);
+        self.generation += 1;
     }
 
     /// A grid was built for `key` (none: no terrain). Its lines are made
@@ -218,6 +226,31 @@ impl TerrainShadowMap {
         self.grid = grid.map(Arc::new);
     }
 
+    /// How much of the sun or moon the land around `p` (drawn metres, a point
+    /// at height `y` over it) sees past the mountains: the most of some
+    /// places within [`AROUND_M`]. A rider in the shade of a hill still gets
+    /// the light a sunny slope across the valley sends back.
+    pub fn sun_around(&self, p: [f64; 2], y: f32) -> f32 {
+        let (Some(lines), false) = (&self.lines, self.off) else {
+            return 1.0;
+        };
+        let seen = |q: [f64; 2]| {
+            let q = self.shown_frame.apply(q);
+            let h = self.grid.as_ref().and_then(|g| g.height(q)).unwrap_or(y);
+            lines.sun(q, h)
+        };
+        let mut most = lines.sun(self.shown_frame.apply(p), y);
+        for i in 0..16 {
+            if most >= 1.0 {
+                break;
+            }
+            let (s, c) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
+            let r = if i < 8 { 0.4 * AROUND_M } else { AROUND_M };
+            most = most.max(seen([p[0] + c * r, p[1] + s * r]));
+        }
+        most
+    }
+
     /// The grid now (tests, the console).
     pub fn grid(&self) -> Option<&HeightGrid> {
         self.grid.as_deref()
@@ -229,12 +262,86 @@ impl TerrainShadowMap {
     }
 }
 
+/// Nodes per side of a [`ShadowWindow`] (`pbr_ambient.wesl`).
+pub const WINDOW_NODES: usize = 7;
+
+/// The shadow lines around the rider, for the materials without the texture
+/// ([`crate::hemisphere::scene_globals`]): three cells to each side, 150 m
+/// (300 m in the browser). On the texture's own nodes, so the same point gets the
+/// same answer; beyond them the nearest node counts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowWindow {
+    /// The first node in the drawn metres (x, z).
+    pub origin: Vec2,
+    pub cell_m: f32,
+    /// Height of the line and the penumbra's half height (m), row by row.
+    pub nodes: [[f32; 2]; WINDOW_NODES * WINDOW_NODES],
+}
+
+impl ShadowWindow {
+    /// The nodes of `lines` around `p`; `frame`: the drawn metres → the
+    /// lines' own.
+    pub fn around(lines: &ShadowLines, frame: &ocw_world::world_set::Frame, p: [f64; 2]) -> Self {
+        let half = (WINDOW_NODES / 2) as f64;
+        let c = lines.cell_m;
+        let q = frame.apply(p);
+        let node = [0, 1].map(|a| lines.origin[a] + ((q[a] - lines.origin[a]) / c).round() * c);
+        let mid = frame.inverse().apply(node);
+        let from = [mid[0] - half * c, mid[1] - half * c];
+        // Beyond the world nothing shades (`terrain_sun`).
+        let open = [-1.0e5, ocw_world::terrain_shadow::MIN_SOFT_M as f32];
+        Self {
+            origin: Vec2::new(from[0] as f32, from[1] as f32),
+            cell_m: c as f32,
+            nodes: std::array::from_fn(|n| {
+                let (i, k) = ((n % WINDOW_NODES) as f64, (n / WINDOW_NODES) as f64);
+                lines
+                    .at(frame.apply([from[0] + i * c, from[1] + k * c]))
+                    .unwrap_or(open)
+            }),
+        }
+    }
+
+    /// How much of the sun a point sees past the mountains (0 … 1;
+    /// `sun_past_mountains` in the shader).
+    pub fn sun(&self, p: Vec3) -> f32 {
+        let last = (WINDOW_NODES - 1) as f32;
+        let at = ((Vec2::new(p.x, p.z) - self.origin) / self.cell_m)
+            .clamp(Vec2::ZERO, Vec2::splat(last));
+        let i = at.as_uvec2().min(UVec2::splat(WINDOW_NODES as u32 - 2));
+        let t = at - i.as_vec2();
+        let node = |x: u32, z: u32| {
+            Vec2::from(self.nodes[(i.y + z) as usize * WINDOW_NODES + (i.x + x) as usize])
+        };
+        let a = node(0, 0).lerp(node(1, 0), t.x);
+        let b = node(0, 1).lerp(node(1, 1), t.x);
+        let line = a.lerp(b, t.y);
+        ocw_world::terrain_shadow::visibility(p.y, line.x, line.y)
+    }
+}
+
+impl TerrainShadowMap {
+    /// The shown lines around `p` (drawn metres); `None`: nothing shades.
+    pub fn window(&self, p: [f64; 2]) -> Option<ShadowWindow> {
+        let lines = self.lines.as_deref()?;
+        (self.uniform.params.x > 0.5).then(|| ShadowWindow::around(lines, &self.shown_frame, p))
+    }
+}
+
+/// How far around a place [`TerrainShadowMap::sun_around`] looks (m).
+const AROUND_M: f64 = 300.0;
+
 pub struct TerrainShadowPlugin;
 
 impl Plugin for TerrainShadowPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "terrain_shadow.wesl");
+        crate::wet::register(app);
+        // `lit` tells Bevy's ambient light that it has the sky's already.
+        crate::hemisphere::replace_bevys_ambient_light(app);
         app.init_resource::<TerrainShadowMap>()
+            .init_resource::<crate::world_globals::WorldGlobals>()
+            .init_resource::<crate::light_grid::LightGridUniform>()
             .add_systems(Update, update_map)
             .add_systems(Update, (sun_sees_proxies, update_proxy).after(update_map))
             .add_systems(
@@ -243,28 +350,34 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::ground::GroundExtension>,
                     sync::<crate::far_terrain::FarExtension>,
                     sync::<crate::see_through::SeeThroughFade>,
+                    sync::<crate::ground_plants::GroundPlantFade>,
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
-                    sync::<crate::water::WaterExtension>,
-                ),
+                    (
+                        sync::<crate::water::WaterExtension>,
+                        sync::<crate::tunnel_material::TunnelLit>,
+                    ),
+                    (
+                        share_uniform,
+                        crate::hemisphere::share.after(crate::light_grid::drive),
+                    )
+                        .chain(),
+                )
+                    // The texture (its bind groups) and its transform (in
+                    // the globals) must change in the same frame: the
+                    // touched materials' events go out in this one.
+                    .before(bevy::asset::AssetEventSystems),
             );
         register_command(app);
     }
 }
 
-/// The key light's direction (towards it): the sun, the moon once the sun
-/// is 4° below the horizon and the moon is up (as `sky::key_light`).
+/// The key light's direction (towards it), the sun's or the moon's: the one
+/// `sky::key_light` shines from.
 pub fn key_towards(view: &crate::RideView) -> Option<Vec3> {
     let s = &view.sky.as_ref()?.sky;
     // True bearings in the drawn grid (spec 4.7.5 E3 part 2).
-    Some(
-        crate::sky::grid_rotation(view.grid_north_deg)
-            * if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
-                crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
-            } else {
-                crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
-            },
-    )
+    Some(crate::sky::grid_rotation(view.grid_north_deg) * crate::sky::key_direction(s))
 }
 
 /// The uniform for lines on `lines`' nodes, counted from `base`.
@@ -339,13 +452,17 @@ fn update_map(
 ) {
     let Some(world) = world else {
         if map.grid.is_some() || map.uniform.params.x > 0.0 {
-            let (off, generation) = (map.off, map.generation + 1);
+            let (off, wet, generation) = (map.off, map.wet, map.generation + 1);
+            let textures = map.textures;
             *map = TerrainShadowMap {
                 off,
+                wet,
                 generation,
+                textures,
                 image: map.image.clone(),
                 ..default()
             };
+            map.uniform = map.framed(map.uniform);
         }
         return;
     };
@@ -430,39 +547,43 @@ fn update_map(
             None => images.add(image),
         };
         map.image = Some(handle);
+        map.textures += 1;
         map.shown_frame = map.lines_frame;
         map.uniform = map.framed(uniform_for(&lines, base, !map.off));
         map.generation += 1;
     }
 }
 
-type Ext<E> = ExtendedMaterial<StandardMaterial, E>;
+type Ext<E> = ExtendedMaterial<StandardMaterial, WithGlobals<E>>;
 
-/// Hands the map to every material of kind `E`: all of them when the
-/// texture or the uniform changed (the texture is replaced in place, and a
-/// touched material takes the new one into its bind group), else only new
-/// ones (their copy differs).
+/// Hands the texture's transform to the materials.
+pub(crate) fn share_uniform(map: Res<TerrainShadowMap>, mut globals: ResMut<WorldGlobals>) {
+    globals.shadow = map.uniform;
+}
+
+/// Hands the texture to every material of kind `E`: all of them when a new
+/// one was made (it is replaced in place, and a touched material takes the
+/// new one into its bind group), else only new ones.
 fn sync<E: TerrainShadowed>(
     map: Res<TerrainShadowMap>,
     mats: Option<ResMut<Assets<Ext<E>>>>,
     mut seen: Local<u64>,
 ) {
     let Some(mut mats) = mats else { return };
-    let all = *seen != map.generation;
-    *seen = map.generation;
-    let want = map.uniform;
+    let all = *seen != map.textures;
+    *seen = map.textures;
     let image = map.image.clone();
     let stale: Vec<_> = mats
         .iter()
         .filter(|(_, m)| {
-            let (u, h) = m.extension.terrain_shadow();
-            all || *u != want || h.as_ref().map(|h| h.id()) != image.as_ref().map(|h| h.id())
+            let h = m.extension.terrain_shadow_map();
+            all || h.as_ref().map(|h| h.id()) != image.as_ref().map(|h| h.id())
         })
         .map(|(id, _)| id)
         .collect();
     for id in stale {
         if let Some(mut m) = mats.get_mut(id) {
-            m.extension.set_terrain_shadow(want, image.clone());
+            m.extension.set_terrain_shadow_map(image.clone());
         }
     }
 }

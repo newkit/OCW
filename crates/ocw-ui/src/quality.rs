@@ -74,8 +74,66 @@ impl Default for QualityChoice {
 
 pub struct QualityPlugin;
 
+/// Session-only caps for measuring each shadow cost independently on a
+/// desktop. Keep the preset's other settings, including the near split.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Resource, Debug, Default)]
+pub(crate) struct ShadowLimits {
+    cascades: Option<usize>,
+    distance: Option<f32>,
+    size: Option<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ShadowLimits {
+    pub(crate) fn apply(&self, preset: &mut QualityPreset) {
+        if !matches!(
+            preset.level,
+            QualityLevel::High | QualityLevel::Medium | QualityLevel::Low
+        ) {
+            return;
+        }
+        if let Some(n) = self.cascades {
+            preset.shadow_cascades = preset.shadow_cascades.min(n);
+        }
+        if let Some(m) = self.distance {
+            preset.shadow_distance_m = preset.shadow_distance_m.min(m);
+        }
+        if let Some(px) = self.size {
+            preset.shadow_map_px = preset.shadow_map_px.min(px);
+        }
+    }
+
+    fn command() -> ConsoleCommand {
+        ConsoleCommand::new(
+            Permission::User,
+            Command::new("shadow.limit")
+                .about("Measure shadow costs on desktop. Set caps within the quality preset. Each call replaces the previous caps. Without arguments, restore the preset.")
+                .arg(Arg::new("cascades").long("cascades").value_parser(clap::value_parser!(u32).range(1..=4)))
+                .arg(Arg::new("distance").long("distance").value_name("METRES").value_parser(clap::value_parser!(u32).range(40..=250)))
+                .arg(Arg::new("size").long("size").value_name("TEXELS").value_parser(["1024", "2048", "4096"])),
+            |world, m| {
+                if world.contains_resource::<ocw_render::vr::VrConfig>() || world.resource::<QualityContext>().api != GpuApi::Native {
+                    return Err("shadow.limit is for desktop rides".into());
+                }
+                let limits = Self {
+                    cascades: m.get_one::<u32>("cascades").map(|&n| n as usize),
+                    distance: m.get_one::<u32>("distance").map(|&m| m as f32),
+                    size: m.get_one::<String>("size").and_then(|px| px.parse().ok()),
+                };
+                world.insert_resource(limits);
+                let setting = world.resource::<QualityChoice>().setting;
+                set_quality(world, setting);
+                Ok(describe(world))
+            },
+        )
+    }
+}
+
 impl Plugin for QualityPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.console_command(ShadowLimits::command());
         app.init_resource::<QualityContext>()
             .init_resource::<QualityChoice>()
             .init_resource::<RenderQuality>()
@@ -181,6 +239,19 @@ pub fn shadows_drawn(world: &World, preset: &QualityPreset) -> Result<usize, &'s
     Ok(cap.limit(preset.shadow_map_px))
 }
 
+/// The memory of the card that draws (spec 11.4.2 *The card's memory*):
+/// set by the desktop's reading; missing in a browser and without a renderer.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsCard(pub ocw_client::graphics_memory::GraphicsMemory);
+
+/// Its line with a newline before it; empty without a [`GraphicsCard`].
+pub fn graphics_memory_line(world: &World) -> String {
+    world
+        .get_resource::<GraphicsCard>()
+        .map(|c| format!("\n{}", c.0.line()))
+        .unwrap_or_default()
+}
+
 /// The console's `gpu`: "gpu: WebGL2 – adapter …; quality: …".
 pub fn gpu_text(world: &World) -> String {
     let api = world
@@ -202,7 +273,11 @@ pub fn gpu_text(world: &World) -> String {
         GpuApi::Native => "native".to_string(),
         other => format!("{} (browser build)", other.name()),
     };
-    format!("gpu: {what} – adapter {adapter}\n{}", describe(world))
+    format!(
+        "gpu: {what} – adapter {adapter}{}\n{}",
+        graphics_memory_line(world),
+        describe(world)
+    )
 }
 
 #[cfg(test)]
@@ -261,6 +336,51 @@ mod tests {
             QualityPreset::default()
         );
         assert!(run(&mut desktop, "gpu").contains("gpu: native"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shadow_experiments_change_one_setting_at_a_time_and_respect_the_preset() {
+        let mut desktop = app(QualityContext::default());
+        run(&mut desktop, "quality high");
+        let current = |app: &App| app.world().resource::<RenderQuality>().0;
+        let high = current(&desktop);
+        run(&mut desktop, "shadow.limit --cascades 3");
+        desktop.update();
+        assert_eq!(
+            current(&desktop),
+            QualityPreset {
+                shadow_cascades: 3,
+                ..high
+            }
+        );
+        run(&mut desktop, "shadow.limit --distance 180");
+        assert_eq!(
+            current(&desktop),
+            QualityPreset {
+                shadow_distance_m: 180.0,
+                ..high
+            }
+        );
+        run(&mut desktop, "shadow.limit --size 2048");
+        assert_eq!(
+            current(&desktop),
+            QualityPreset {
+                shadow_map_px: 2048,
+                ..high
+            }
+        );
+        run(&mut desktop, "shadow.limit --cascades 0");
+        assert_eq!(current(&desktop).shadow_map_px, 2048);
+        run(&mut desktop, "shadow.limit");
+        assert_eq!(current(&desktop), high);
+        run(&mut desktop, "quality low");
+        let low = current(&desktop);
+        run(
+            &mut desktop,
+            "shadow.limit --size 4096 --distance 250 --cascades 4",
+        );
+        assert_eq!(current(&desktop), low);
     }
 
     /// The quality line names the shadows as drawn (spec 14 Phase 10,

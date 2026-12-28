@@ -597,3 +597,22 @@ fn counts_are_written_short() {
     assert_eq!(short_count(45_600.0), "45.6 k");
     assert_eq!(short_count(1_234_567.0), "1.23 M");
 }
+
+/// A ring grown as it fills (the browser's) never has room for more than it
+/// keeps (spec 10G *Where a phone's memory goes*).
+#[test]
+fn a_ring_grows_in_steps_up_to_what_it_keeps() {
+    let mut ring = std::collections::VecDeque::<u64>::new();
+    let mut grown = 0;
+    for i in 0..5000 {
+        if ring.len() == 1000 {
+            ring.pop_front();
+        }
+        let before = ring.capacity();
+        room_for_next(&mut ring, 1000);
+        grown += usize::from(ring.capacity() != before);
+        ring.push_back(i);
+        assert!(ring.capacity() <= 1000 && ring.capacity() < ring.len() + 126);
+    }
+    assert_eq!((ring.len(), ring.front(), grown), (1000, Some(&4000), 8));
+}

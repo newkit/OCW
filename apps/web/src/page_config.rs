@@ -33,6 +33,11 @@
 //!   wins over it, and a page without the key takes the built-in default
 //!   (the files site; on localhost `routes/routes.json` beside the page):
 //!   [`PageConfig::library_url`].
+//! - `materials`: the folder of the material library's texture set
+//!   (`ocw-assets materials web`, spec 4.6; relative to the page or an
+//!   `https://` URL). Without the key the page draws flat surfaces; the
+//!   page option `?materials=` turns it off or picks sizes and format
+//!   ([`crate::materials`]).
 //! - `channel` (`dev`, `preview`) and `start` (the start page's rides) are
 //!   the page's own (index.html); the app ignores them and unknown keys.
 //!
@@ -60,6 +65,8 @@ pub struct PageConfig {
     pub signin: Option<String>,
     /// The route library's `routes.json` (`off`: none), `None`: the default.
     pub routes: Option<String>,
+    /// The material library's folder (ends in `/`), `None`: none.
+    pub materials: Option<String>,
 }
 
 impl PageConfig {
@@ -83,7 +90,12 @@ impl PageConfig {
         };
         let worlds = match text("worlds")? {
             Some(w) if w.is_empty() => None,
-            Some(w) => Some(worlds_base(&w)?),
+            Some(w) => Some(folder("worlds", &w)?),
+            None => None,
+        };
+        let materials = match text("materials")? {
+            Some(m) if m.is_empty() => None,
+            Some(m) => Some(folder("materials", &m)?),
             None => None,
         };
         let url = |key: &str| -> Result<Option<String>, String> {
@@ -110,6 +122,7 @@ impl PageConfig {
         };
         Ok(Self {
             routes,
+            materials,
             channel: text("channel")?.unwrap_or_default(),
             worlds,
             server: url("server")?,
@@ -184,6 +197,7 @@ impl PageConfig {
             warnings.push(format!("server={}: ignored ({why})", r.url));
         }
         config.voice_off = self.voice_off(dev_page);
+        config.materials.base = self.materials.clone();
     }
 }
 
@@ -208,9 +222,9 @@ fn routes_url(r: &str) -> Result<String, String> {
     }
 }
 
-/// A worlds base: a relative path (no scheme, no `//`) or an `https://`
-/// URL, ending in `/`.
-fn worlds_base(w: &str) -> Result<String, String> {
+/// A folder (`key` names it): a relative path (no scheme, no `//`) or an
+/// `https://` URL, ending in `/`.
+fn folder(key: &str, w: &str) -> Result<String, String> {
     let ok = if let Some(rest) = w.strip_prefix("https://") {
         !rest.is_empty()
     } else {
@@ -218,7 +232,7 @@ fn worlds_base(w: &str) -> Result<String, String> {
     };
     if !ok {
         return Err(format!(
-            "config.json: worlds {w:?} must be a path relative to the page or an https:// URL"
+            "config.json: {key} {w:?} must be a path relative to the page or an https:// URL"
         ));
     }
     Ok(if w.ends_with('/') {
@@ -285,6 +299,24 @@ mod tests {
         assert!(c.signin_off(false).unwrap().contains(HOSTED_NOTE));
         // On localhost nothing is off.
         assert!(c.multiplayer_off(true).is_none() && c.voice_off(true).is_none());
+    }
+
+    /// The texture set's folder reaches the app's options; without the key
+    /// the page has none.
+    #[test]
+    fn materials_key_names_the_texture_set() {
+        let mut config = crate::SessionConfig::default();
+        let c = PageConfig::parse(r#"{"materials": "materials"}"#).unwrap();
+        c.apply(&mut config, false, &mut Vec::new());
+        assert_eq!(config.materials.base.as_deref(), Some("materials/"));
+        for none in ["{}", r#"{"materials": ""}"#] {
+            PageConfig::parse(none)
+                .unwrap()
+                .apply(&mut config, false, &mut Vec::new());
+            assert_eq!(config.materials.base, None);
+        }
+        assert!(PageConfig::parse(r#"{"materials": "http://x.example/m"}"#).is_err());
+        assert!(PageConfig::parse(r#"{"materials": "//x.example/m"}"#).is_err());
     }
 
     #[test]

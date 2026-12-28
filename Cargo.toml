@@ -12,6 +12,7 @@ members = [
     "apps/world-builder",
     "services/server",
     "crates/ocw-core",
+    "crates/ocw-diagnostics",
     "crates/ocw-sim",
     "crates/ocw-protocol",
     "crates/ocw-devices",
@@ -38,6 +39,7 @@ members = [
     "apps/portrait",
     "crates/ocw-account-api",
     "crates/ocw-test-issuer",
+    "crates/ocw-heap-map",
 ]
 
 [workspace.package]
@@ -49,6 +51,8 @@ publish = false
 
 [workspace.dependencies]
 ocw-core = { path = "crates/ocw-core" }
+ocw-heap-map = { path = "crates/ocw-heap-map" }
+ocw-diagnostics = { path = "crates/ocw-diagnostics" }
 ocw-sim = { path = "crates/ocw-sim" }
 ocw-protocol = { path = "crates/ocw-protocol" }
 ocw-devices = { path = "crates/ocw-devices" }
@@ -113,11 +117,15 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 # orders the console's pass after the UI's (above the HUD), `picking` keeps
 # the pointer over the console from reaching the UI under it.
 bevy_egui = "=0.43.1"
+bytemuck = "1"
 # Ragdoll falls (spec §14 Phase 12C, Q5; chosen by the K2 spike): Avian, the
 # ECS-native physics engine for this Bevy version (MIT OR Apache-2.0; its
 # collision shapes come from parry3d, Apache-2.0). Only in ocw-render, for
 # visuals on the client; builds for wasm32 too.
 avian3d = { version = "=0.8.0", default-features = false, features = ["3d", "parry-f32", "xpbd_joints"] }
+# Counts the allocations of the per-frame benches (a counting allocator needs
+# `unsafe`, which the workspace forbids; tests only).
+stats_alloc = "0.1.10"
 # Bevy's own math and glTF crates (both MIT OR Apache-2.0), for the
 # Bevy-free asset crate ocw-assets (spec §8): no `import` feature (no image
 # decoding, no file access).
@@ -129,6 +137,13 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 # compression (texpresso, MIT), zip reading of pinned archives (MIT).
 ktx2 = "0.5"
 texpresso = { version = "2.0", features = ["rayon"] }
+# The other block formats of the material library (realism plan E1; only
+# `ocw-assets`' tools): BC7 with BC7F of Basis Universal (Apache-2.0), ASTC
+# with Arm's astcenc (Apache-2.0), ETC2 / EAC with etcpak (BSD-3-Clause),
+# built from their C++ sources in the pinned crates (no prebuilt ISPC).
+ctt = { version = "=0.7.0", default-features = false, features = ["encoder-bc7f", "encoder-astcenc", "encoder-etcpak", "rayon"] }
+# Decoders of every block format (pure Rust), for the converter's checks.
+texture2ddecoder = "=0.1.2"
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 raw-window-handle = "0.6"
 # Same major version as Bevy's winit backend (window icon).
@@ -225,6 +240,7 @@ thiserror = "2"
 # tree via bevy_platform): `Instant` / `SystemTime` from the browser.
 web-time = "1.1"
 tracing = "0.1"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 # Sign-in (spec §9.1). base64 (MIT OR Apache-2.0; already in the tree) for
 # JWTs and PKCE in ocw-auth (pure, wasm-safe); form_urlencoded (MIT OR
 # Apache-2.0; url's) for the OAuth forms.
@@ -240,6 +256,16 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # budget and compile log. Unset, it behaves exactly like 0.20.1.
 [patch.crates-io]
 bevy_render = { path = "vendor/bevy_render" }
+# Memory of the app's own machinery (vendor/README.md; spec 14 Phase 10,
+# 10G *Where a phone's memory goes*): archetype edges as boxes, font
+# atlases that start small and grow, mesh allocators' tables as used.
+bevy_ecs = { path = "vendor/bevy_ecs" }
+bevy_text = { path = "vendor/bevy_text" }
+offset-allocator = { path = "vendor/offset-allocator" }
+# One 3D texture of our own in every view (spec 4.6.7): the light grid for
+# riders, vehicles and everything with Bevy's own material. Sun filtering
+# on desktop rides also uses the existing scene globals.
+bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -270,6 +296,11 @@ opt-level = "s"
 lto = "thin"
 debug = false
 strip = "debuginfo"
+
+# The light grid's rays (spec 4.6.6) run on the page's one thread: for speed,
+# not for size (built for size it is 2.5 - 3.5 times slower).
+[profile.web-release.package.ocw-world]
+opt-level = 3
 
 # The public preview of the browser app (`make web-preview`, spec §14
 # Phase 10 B8a): the `web-release` profile for the smallest download –

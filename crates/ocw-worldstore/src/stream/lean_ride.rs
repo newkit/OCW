@@ -221,11 +221,16 @@ impl LeanRide {
         self.jobs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Only gather the client's live edges on frames that need them.
+    pub fn look_due(&self, now_s: f64) -> bool {
+        !self.busy && now_s - self.last_s >= self.check_s
+    }
+
     /// Asks the worker to look at the riders when it is time (`riders`
     /// the app's places, `in_use` the roads its paths are on; the app's
     /// own server's are added). Never waits.
     pub fn step(&mut self, now_s: f64, riders: &[[f64; 2]], in_use: &BTreeSet<usize>) {
-        if self.busy || now_s - self.last_s < self.check_s {
+        if !self.look_due(now_s) {
             return;
         }
         self.last_s = now_s;
@@ -272,46 +277,52 @@ impl LeanRide {
         base: &mut StreamedPackage,
         net: &RoadNetwork,
     ) -> Option<Arc<RoadNetwork>> {
-        let replies: Vec<Reply> = self
+        self.apply_with(|| base, net)
+    }
+
+    /// Like [`Self::apply`], but only ask for mutable access if the worker
+    /// changed the graph. [`super::resident::ResidentTiles::streamed_mut`]
+    /// invalidates the renderer's copy, even when used just to poll.
+    pub fn apply_with<'a>(
+        &mut self,
+        base: impl FnOnce() -> &'a mut StreamedPackage,
+        net: &RoadNetwork,
+    ) -> Option<Arc<RoadNetwork>> {
+        // There is at most one outstanding Look. Rules have no reply.
+        if !self.busy {
+            return None;
+        }
+        let reply = self
             .done
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .try_iter()
-            .collect();
-        if replies.is_empty() {
-            return None;
-        }
+            .try_recv()
+            .ok()?;
+        self.busy = false;
+        self.stats.part = reply.stats;
+        self.stats.failed = reply.failed;
+        let c = reply.change?;
         let t0 = std::time::Instant::now();
-        let mut last = None;
-        for r in replies {
-            self.busy = false;
-            self.stats.part = r.stats;
-            self.stats.failed = r.failed;
-            let Some(c) = r.change else {
-                continue;
-            };
-            for (block, pkg, again) in c.added.iter().map(|(b, p, a)| (b, p, *a)) {
-                if again {
-                    base.restore_block_extras(pkg, block.rect_in(&self.frame));
-                }
+        let base = base();
+        for (block, pkg, again) in &c.added {
+            if *again {
+                base.restore_block_extras(pkg, block.rect_in(&self.frame));
             }
-            for (_, pkg, again) in c.added.into_iter() {
-                if !again && let Err(e) = base.absorb(pkg) {
-                    eprintln!("warning: lean ride: a block's parts not absorbed: {e}");
-                }
-            }
-            if !c.dropped.is_empty() {
-                let gone: Vec<_> = c.dropped.iter().map(|b| b.rect_in(&self.frame)).collect();
-                let held: Vec<_> = c.held.iter().map(|b| b.rect_in(&self.frame)).collect();
-                base.drop_block_extras(&gone, &held, &c.graph);
-            }
-            last = Some((c.graph, c.fresh, c.fingerprint, c.junctions, c.numbering));
         }
-        let (graph, fresh, fp, junctions, numbering) = last?;
-        base.set_part_graph(graph, fp, junctions);
+        for (_, pkg, again) in c.added {
+            if !again && let Err(e) = base.absorb(pkg) {
+                eprintln!("warning: lean ride: a block's parts not absorbed: {e}");
+            }
+        }
+        if !c.dropped.is_empty() {
+            let gone: Vec<_> = c.dropped.iter().map(|b| b.rect_in(&self.frame)).collect();
+            let held: Vec<_> = c.held.iter().map(|b| b.rect_in(&self.frame)).collect();
+            base.drop_block_extras(&gone, &held, &c.graph);
+        }
+        base.set_part_graph(c.graph, c.fingerprint, c.junctions);
         let next = Arc::new(
-            net.regrown_on(fresh, base.base())
-                .with_wire_numbering(Some(numbering)),
+            net.regrown_on(c.fresh, base.base())
+                .with_wire_numbering(Some(c.numbering)),
         );
         self.stats.changes += 1;
         self.stats.peak_blocks = self.stats.peak_blocks.max(self.stats.part.blocks);
@@ -427,7 +438,6 @@ impl Worker {
             let g = self.part.graph();
             let fp = g.fingerprint();
             let junctions = self.part.junctions(&g, fp);
-            let g = Arc::new(g);
             Change {
                 fresh: RoadNetwork::prepared(g.clone()),
                 added,

@@ -18,6 +18,7 @@
 #       AAC 192k, creation time and build from the app's metadata.txt).
 #       Rides 3 s of game time first. Also writes OUT.jpg (last frame), OUT.log.
 #   OCW_CAPTURE_FPS=N records and encodes N fps instead of 25;
+#   OCW_CAPTURE_PNG=1 keeps the last frame as a lossless OUT.png too;
 #   OCW_VIDEO_TIMEOUT=SECONDS (default 1500) ends a video run that hangs.
 #   Every video is checked for flashes (scripts/flash_detect.py, spec 11.4
 #   *Flash check*): a patch that blinks for one or two frames and comes
@@ -40,6 +41,12 @@
 #       advances 1/25 s per frame, so it is not a benchmark). Archived.
 #   drive.sh server [args...]
 #       Run the headless game server, e.g. --bots 3 --seconds 10 --fast.
+#   OCW_HDR=1 (shot, shot-wayland; ocw-desktop): also the picture before the
+#       tonemapper, OUT.ocwhdr (linear 16-bit floats with a JSON header, spec
+#       11.4 *HDR capture*; scripts/hdr_shot.py reads and compares it). OUT
+#       must be a .png; the HUD and the FPS counter are off, so that the two
+#       can be compared. It stays next to OUT and is not archived (30 MB at
+#       1440p). The run fails when the view is not HDR (simple sky).
 #   OCW_SHOT_TIMEOUT=SECONDS (default 300) ends a shot run that hangs.
 #   OCW_APP=PATH runs that ocw-desktop binary (nothing is built, not even
 #   the spike).
@@ -132,10 +139,52 @@ parse_shot_args() {
   if [ $# -gt 0 ] && [ "$1" != "--" ]; then delay=$1; shift; fi
   [ "${1:-}" = "--" ] && shift
   pick_size "$@"
-  APP_ARGS=(--screenshot "$out" --screenshot-delay "$delay" "${FPS_ARGS[@]}" "${SIZE_ARGS[@]}" "$@")
+  HDR_ARGS=()
+  if [ "${OCW_HDR:-0}" = 1 ]; then
+    [[ $out == *.png ]] || { echo "OCW_HDR=1 needs a lossless OUT.png" >&2; exit 2; }
+    hdr=${out%.png}.ocwhdr
+    rm -f "$hdr"
+    HDR_ARGS=(--screenshot-hdr --cmd "hud off"); FPS_ARGS=()
+  fi
+  APP_ARGS=(--screenshot "$out" --screenshot-delay "$delay" "${HDR_ARGS[@]}" "${FPS_ARGS[@]}" "${SIZE_ARGS[@]}" "$@")
   ARCHIVE_APP_ARGS=("$@")
   log="${out%.*}.log"
   rm -f "$out"
+}
+
+# Fails the run when a capture before the tonemapper (`shot.hdr`) has pixels
+# that are not a number or infinite (spec 11.4 *HDR capture*): the app logs
+# how many and where. The files stay, to look at.
+hdr_check() {
+  if sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'HDR capture .*pixels are not finite' >&2; then
+    echo "a material draws pixels that are no light, see $log" >&2
+    exit 1
+  fi
+}
+
+# Fails a run whose map (`--world https://…`) was not loaded: the app then
+# rides its built-in test route, and the pictures show the wrong place
+# (spec 11.4 *Places on the earth*). With a server the server says the map.
+world_check() {
+  local prev="" spec="" a
+  for a in "${APP_ARGS[@]}"; do
+    case $a in --server|--join|--server=*|--join=*) return 0 ;; --world=*) spec=${a#--world=} ;; esac
+    [ "$prev" = "--world" ] && spec=$a
+    prev=$a
+  done
+  case $spec in *://*) ;; *) return 0 ;; esac
+  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qE 'world package |world: a lean ride|world streaming: started with' || {
+    echo "the map $spec was not loaded (the pictures show the built-in route), see $log" >&2
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^--world: |no longer available' >&2 || true
+    exit 1
+  }
+}
+
+# Says when the pictures show the light from before the light grid was there
+# (spec 11.4 *Pictures wait for their light*): the app waits for it, but not
+# for ever.
+light_check() {
+  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'picture without the light grid' >&2 || true
 }
 
 # Checks the result and that the app ran on the expected window system.
@@ -143,15 +192,22 @@ report() {
   local expected=$1 status=$2
   [ "$status" -eq 0 ] || { echo "app failed, see $log" >&2; tail -20 "$log" >&2; exit 1; }
   [ -s "$out" ] || { echo "no screenshot written, see $log" >&2; exit 1; }
+  world_check
   local actual
   actual=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -oE 'window_system="?[a-z0-9]+' | head -1 | cut -d= -f2 | tr -d '"' || true)
   [ "$actual" = "$expected" ] || {
     echo "expected window system '$expected', app reported '${actual:-nothing}'" >&2; exit 1; }
   echo "screenshot:    $out"
+  if [ -n "${hdr:-}" ]; then
+    [ -s "$hdr" ] || { echo "no HDR capture written, see $log" >&2; exit 1; }
+    echo "HDR capture:   $hdr"
+  fi
   echo "log:           $log"
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|rejected|ERROR|panicked" || true
+  light_check
+  hdr_check
 }
 
 # Parses OUT.mp4 [SECONDS] [-- args...] into $out, $seconds, $log, $shot,
@@ -213,7 +269,11 @@ encode_video() {
   [ "$status" -eq 0 ] || { echo "app failed, see $log" >&2; tail -20 "$log" >&2; exit 1; }
   last=$(find "$frames" -name 'frame_*.png' | sort | tail -1)
   [ -n "$last" ] || { echo "no frames captured, see $log" >&2; exit 1; }
+  world_check
   if [ -s "$frames/still.jpg" ]; then cp "$frames/still.jpg" "$shot"; else shot="${out%.*}.png"; cp "$last" "$shot"; fi
+  # OCW_CAPTURE_PNG=1: the last frame also as a lossless OUT.png (the look
+  # suite's stills, spec 11.4 *Look suite*).
+  [ "${OCW_CAPTURE_PNG:-0}" = 1 ] && cp "$last" "${out%.*}.png"
   t0=$(date +%s)
   encode_frames "$frames" "$out" "Open Cycling World"
   echo "encoded in:    $(( $(date +%s) - t0 )) s"
@@ -228,6 +288,8 @@ encode_video() {
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$shot" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|capture finished|rejected|ERROR|panicked" || true
+  light_check
+  hdr_check
 }
 
 # Starts a headless weston; sets $runtime and $socket. Stopped on exit.

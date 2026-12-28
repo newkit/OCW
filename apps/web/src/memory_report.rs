@@ -69,6 +69,7 @@ fn strip_uploaded(t: &mut TileMeshes, parts: &mut BTreeMap<&'static str, usize>)
     take("overlays", &mut t.overlays);
     take("water", &mut t.water);
     take("bridges", &mut t.bridges);
+    take("road walls", &mut t.road_walls);
     take("lamps", &mut t.lamps.poles);
     take("lamps", &mut t.lamps.heads);
     for p in t.houses.near.iter_mut() {
@@ -81,7 +82,11 @@ fn strip_uploaded(t: &mut TileMeshes, parts: &mut BTreeMap<&'static str, usize>)
         take("houses far", &mut p.mesh);
     }
     for c in t.plants.chunks.iter_mut() {
-        take("plants far", &mut c.far);
+        take("plants far", &mut c.far.mesh);
+        // (Built on the desktop, the see-through crowns are apart.)
+        if let Some(thin) = c.far.thin.as_mut() {
+            take("plants far", thin);
+        }
     }
     for c in t.obstacles.chunks.iter_mut() {
         take("obstacles", &mut c.mesh);

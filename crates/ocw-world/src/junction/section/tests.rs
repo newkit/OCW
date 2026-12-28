@@ -97,7 +97,7 @@ fn newer_layouts_kinds_and_fields_are_skipped() {
     b.push(7);
     let read = read_junctions(&b).unwrap();
     assert_eq!(read.rules.len(), 1);
-    assert_eq!(read.rules[0], index.rules[0]);
+    assert_eq!(read.rules.at(0), index.rules.at(0));
     let mut s = Vec::new();
     write_strip_edges(&StripEdges::default(), &mut s);
     s[0] = 9;

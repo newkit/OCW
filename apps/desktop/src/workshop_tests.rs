@@ -873,7 +873,7 @@ fn the_red_fedora_is_picked_free_and_worn() {
     let parts = c.rider_parts(me);
     assert!(parts.contains(&"helmet.red-fedora.entry".to_string()));
     assert_eq!(
-        ocw_render::riders::kit_variants(&parts),
+        ocw_render::riders::kit_variants(parts),
         vec!["helmet-red-fedora".to_string()]
     );
     assert_eq!(
@@ -952,7 +952,7 @@ fn the_cycling_glasses_are_bought_and_worn() {
     let c = &app.world().resource::<ClientState>().0;
     let me = c.rider_id().unwrap();
     assert_eq!(
-        ocw_render::riders::kit_variants(&c.rider_parts(me)),
+        ocw_render::riders::kit_variants(c.rider_parts(me)),
         vec![PAIRS[6].model]
     );
     // Free glasses again: the pair comes off and stays owned.
@@ -993,7 +993,7 @@ fn the_christmas_hat_is_taken_free_and_worn() {
     let me = c.rider_id().unwrap();
     let parts = c.rider_parts(me);
     assert_eq!(
-        ocw_render::riders::kit_variants(&parts),
+        ocw_render::riders::kit_variants(parts),
         vec!["helmet-christmas-hat".to_string()]
     );
 }

@@ -24,14 +24,15 @@
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::{Keep, MeshArrays};
+use crate::world_globals::{WithGlobals, WorldGlobals};
 
 /// The water's material: standard PBR with the water shader.
-pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
+pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExtension>>;
 
 /// Kinds of water (`uv.y`).
 pub const KIND_LAKE: f32 = 0.0;
@@ -45,29 +46,10 @@ pub const RIBBON_LIFT_M: f32 = 0.08;
 /// colour and the softness of its banks).
 pub const STREAM_DEPTH_M: f32 = 0.35;
 
-/// The water material's parameters (`water.wesl` `WaterLook`).
-#[derive(Clone, Copy, Debug, ShaderType, Reflect, PartialEq)]
-pub struct WaterLook {
-    /// x: ripple strength, y: wind (m/s), z: the direction the wind blows
-    /// to (rad, from +x towards +z), w: reflection strength.
-    pub params: Vec4,
-}
-
-impl Default for WaterLook {
-    fn default() -> Self {
-        Self {
-            params: Vec4::new(1.0, 3.0, 0.6, 1.0),
-        }
-    }
-}
-
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct WaterExtension {
-    #[uniform(100)]
-    pub look: WaterLook,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -100,7 +82,7 @@ pub fn water_material() -> WaterMaterial {
             alpha_mode: AlphaMode::Blend,
             ..default()
         },
-        extension: WaterExtension::default(),
+        extension: Default::default(),
     }
 }
 
@@ -120,18 +102,15 @@ impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "water.wesl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+            .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(Update, follow_wind);
     }
 }
 
-/// The ripples follow the weather's wind (changed only when it moves by a
-/// tenth of a m/s or a degree: a changed material is uploaded again).
-fn follow_wind(
-    view: Option<Res<crate::RideView>>,
-    materials: Option<Res<crate::package::PackageMaterials>>,
-    mut water: ResMut<Assets<WaterMaterial>>,
-) {
-    let (Some(view), Some(materials)) = (view, materials) else {
+/// The ripples follow the weather's wind (in steps of a tenth of a m/s and
+/// about a degree).
+pub(crate) fn follow_wind(view: Option<Res<crate::RideView>>, mut globals: ResMut<WorldGlobals>) {
+    let Some(view) = view else {
         return;
     };
     let Some(w) = view.weather.as_ref() else {
@@ -142,14 +121,9 @@ fn follow_wind(
         w.wind_mps,
         w.state.wind_from_deg + view.grid_north_deg as f32,
     );
-    let Some(m) = water.get(&materials.water) else {
-        return;
-    };
-    let now = m.extension.look.params;
-    if ((now.y - want.y).abs() > 0.1 || (now.z - want.z).abs() > 0.02)
-        && let Some(mut m) = water.get_mut(&materials.water)
-    {
-        m.extension.look.params = want;
+    let now = globals.water;
+    if (now.y - want.y).abs() > 0.1 || (now.z - want.z).abs() > 0.02 {
+        globals.water = want;
     }
 }
 

@@ -142,6 +142,7 @@ fn primitive(shape: Shape, material: usize) -> Primitive {
         indices: shape.indices,
         colors: Vec::new(),
         uvs: Vec::new(),
+        uvs_b: Vec::new(),
         targets: Vec::new(),
     }
 }

@@ -308,16 +308,25 @@ pub fn draw(
         let mat = &model.materials[p.material];
         let tint = if mat.name == crown_slot(sp) {
             crown
+        } else if mat.name == "bark" {
+            // (Today's colour, not the file's, like the crown.)
+            bark_colour(sp)
         } else {
             [mat.color[0], mat.color[1], mat.color[2]]
         };
+        // (A palm's fronds have no places in the files.)
+        let pattern = crate::crowns::layer_of(sp)
+            .ok()
+            .filter(|l| *l != crate::crowns::PALM && mat.name == crown_slot(sp))
+            .map_or(0.0, crate::crowns::code);
         let b = m.positions.len() as u32;
         for v in 0..p.positions.len() {
             let pos = at.base + rot * (Vec3::from(p.positions[v]) * s);
             m.positions.push(pos.to_array());
             m.normals.push((rot * Vec3::from(p.normals[v])).to_array());
             let uv = p.uvs.get(v).copied().unwrap_or([pos.y - at.base.y, 0.0]);
-            m.uvs.push([uv[0] * s, uv[1]]);
+            // (No bark: the files' wood is drawn plain.)
+            m.uvs.push([uv[0] * s, pattern]);
             let c = p
                 .colors
                 .get(v)

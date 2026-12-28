@@ -10,11 +10,15 @@
 //!   ground detail, far terrain, vegetation, upload – with their time),
 //! - the pipeline cache's compile log (`ocw_render::switches::take_compiles`),
 //! - estimated update bytes for distinct renderable images and meshes
-//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame,
+//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame (the marker's label
+//!   says *meshes*, *textures* or both),
 //! - the ride: snapshots arrived and own corrections (`ClientCore`'s
 //!   network measure), a jump of the drawn place (teleport, restart), a new
 //!   route or world, the world clock jumping (the time machine), the
 //!   weather's kind changing, the menu opening.
+//!
+//! The GPU's time per pass (spec 11.4.2 *GPU pass times*) is taken only in
+//! an app that adds [`GpuTimesPlugin`] at its start: a perf run.
 //!
 //! The app says what it is with [`PerfContext`] (the desktop's kiosk, a
 //! headset's rate) and how memory is read and a report saved with
@@ -24,9 +28,13 @@ use std::path::PathBuf;
 
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
+use bevy::render::ExtractSchedule;
+use bevy::render::diagnostic::gpu_frames;
 use clap::{Arg, Command};
+use ocw_client::perf::gpu::GpuState;
 use ocw_client::perf::{
-    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions, VrStats,
+    FrameSample, LoadSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions,
+    VrStats,
 };
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::perf_graph::{GRAPH_BARS, PerfGraph};
@@ -78,6 +86,7 @@ impl Default for PerfHost {
 #[derive(Resource, Debug, Clone)]
 pub struct PerfLog {
     pub path: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     next_s: f64,
 }
 
@@ -85,6 +94,7 @@ impl PerfLog {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            #[cfg(not(target_arch = "wasm32"))]
             next_s: LOG_EVERY_S,
         }
     }
@@ -193,6 +203,92 @@ pub fn render_sample(c: &ocw_render::render_counts::RenderCounts) -> RenderSampl
     }
 }
 
+/// Takes the GPU's time per pass with timestamp queries (spec 11.4.2 *GPU
+/// pass times*). They cost a little in every frame, so an app adds it only
+/// when a perf run asks (`--perf-log`, the page's `gputimes=1`), after the
+/// render plugins and [`crate::profile::ProfilePlugin`], which uses the same
+/// queries.
+pub struct GpuTimesPlugin;
+
+impl Plugin for GpuTimesPlugin {
+    fn build(&self, app: &mut App) {
+        use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+        app.init_resource::<Perf>();
+        app.world_mut().resource_mut::<Perf>().rec.gpu.state =
+            GpuState::NotAvailable("nothing is drawn by a GPU here".into());
+        if app.get_sub_app(bevy::render::RenderApp).is_none() {
+            return;
+        }
+        if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+            app.add_plugins(RenderDiagnosticsPlugin);
+        }
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            // The number of the frame being handed to the renderer: its
+            // times come back with it.
+            render.add_systems(
+                ExtractSchedule,
+                |perf: bevy::render::Extract<Option<Res<Perf>>>| {
+                    if let Some(p) = perf.as_ref() {
+                        gpu_frames::set_app_frame(p.rec.current_frame().saturating_sub(1));
+                    }
+                },
+            );
+        }
+        app.add_systems(
+            Last,
+            take_gpu_times
+                .in_set(PerfSet)
+                .after(record_frame)
+                .before(write_log),
+        );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(device) = app
+            .world()
+            .get_resource::<bevy::render::renderer::RenderDevice>()
+        else {
+            return;
+        };
+        let state = gpu_state(device.features());
+        app.world_mut().resource_mut::<Perf>().rec.gpu.state = state;
+    }
+}
+
+/// Whether a device with these features can time its passes.
+pub fn gpu_state(features: bevy::render::settings::WgpuFeatures) -> GpuState {
+    if features.contains(bevy::render::settings::WgpuFeatures::TIMESTAMP_QUERY) {
+        GpuState::On
+    } else {
+        GpuState::NotAvailable("this GPU, driver or browser has no timestamp queries".into())
+    }
+}
+
+fn take_gpu_times(mut perf: ResMut<Perf>) {
+    for f in gpu_frames::take() {
+        perf.rec
+            .gpu_times(f.app_frame, &f.passes, &f.untimed, f.total_ms);
+    }
+}
+
+/// The frame's load as the recorder keeps it.
+pub fn load_sample(l: &ocw_render::frame_load::FrameLoad) -> LoadSample {
+    let mb = |b: u64| (b as f64 / (1024.0 * 1024.0)) as f32;
+    LoadSample([
+        l.main_ms,
+        l.prepare_ms,
+        l.passes_ms,
+        l.alloc_ms,
+        l.meshes as f32,
+        mb(l.mesh_bytes),
+        mb(l.image_bytes),
+        mb(l.slab_bytes),
+        mb(l.slab_copied_bytes),
+        l.entities as f32,
+        l.materials as f32,
+    ])
+}
+
 /// The recorder's systems (Last): what reads its record runs after.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PerfSet;
@@ -215,9 +311,14 @@ impl Plugin for PerfPlugin {
         if !app.is_plugin_added::<ocw_render::render_counts::RenderCountsPlugin>() {
             app.add_plugins(ocw_render::render_counts::RenderCountsPlugin);
         }
+        if !app.is_plugin_added::<ocw_render::frame_load::FrameLoadPlugin>() {
+            app.add_plugins(ocw_render::frame_load::FrameLoadPlugin);
+        }
         app.configure_sets(
             Last,
-            PerfSet.after(ocw_render::render_counts::RenderCountsSet),
+            PerfSet
+                .after(ocw_render::render_counts::RenderCountsSet)
+                .after(ocw_render::frame_load::FrameLoadSet),
         )
         .add_systems(
             Last,
@@ -407,6 +508,10 @@ fn record_frame(world: &mut World) {
         .get_resource::<ocw_render::render_counts::RenderCounts>()
         .map(render_sample)
         .unwrap_or_default();
+    let load = world
+        .get_resource::<ocw_render::frame_load::FrameLoad>()
+        .map(load_sample)
+        .unwrap_or_default();
     let mut perf = world.resource_mut::<Perf>();
     let p = &mut *perf;
     let rec = &mut p.rec;
@@ -418,6 +523,7 @@ fn record_frame(world: &mut World) {
         view_km,
         riders,
         render,
+        load,
         ..FrameSample::default()
     };
     if let Some((cur, markers)) = stream {
@@ -437,8 +543,18 @@ fn record_frame(world: &mut World) {
         rec.mark(MarkerKind::Compile, c.ms, 0.0, Some(&label));
     }
     p.compiles = compiles;
-    if uploads >= UPLOAD_MARK_BYTES {
-        rec.mark(MarkerKind::Upload, 0.0, uploads as f32, None);
+    for (what, ms) in ocw_render::frame_load::take_work() {
+        if ms >= WORK_MARK_MS {
+            rec.mark(MarkerKind::Work, ms, 0.0, Some(what));
+        }
+    }
+    if uploads.total() >= UPLOAD_MARK_BYTES {
+        rec.mark(
+            MarkerKind::Upload,
+            0.0,
+            uploads.total() as f32,
+            Some(uploads.label()),
+        );
     }
     if let Some((snaps, corr, last_m)) = net {
         if let Some(prev) = p.snapshots
@@ -506,15 +622,15 @@ fn record_frame(world: &mut World) {
 
 /// Estimate changed image data and mesh vertex attributes once per asset.
 /// This does not measure GPU traffic or transfer duration.
-fn upload_bytes(world: &mut World) -> usize {
+fn upload_bytes(world: &mut World) -> Uploads {
     world.resource_scope::<Perf, _>(|world, mut perf| {
         let perf = &mut *perf;
         let images = updated_assets(world, &mut perf.images);
         let meshes = updated_assets(world, &mut perf.meshes);
-        let mut total = 0usize;
+        let mut up = Uploads::default();
         if let Some(assets) = world.get_resource::<Assets<Image>>() {
             for id in images {
-                total += assets
+                up.textures += assets
                     .get(id)
                     .filter(|i| {
                         i.asset_usage
@@ -528,7 +644,7 @@ fn upload_bytes(world: &mut World) -> usize {
         // extraction (`try_attributes` fails): nothing to count, no panic.
         if let Some(assets) = world.get_resource::<Assets<Mesh>>() {
             for id in meshes {
-                total += assets
+                up.meshes += assets
                     .get(id)
                     .filter(|m| {
                         m.asset_usage
@@ -538,8 +654,33 @@ fn upload_bytes(world: &mut World) -> usize {
                     .map_or(0, |attrs| attrs.map(|(_, v)| v.get_bytes().len()).sum());
             }
         }
-        total
+        up
     })
+}
+
+/// A frame's estimated uploads (bytes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Uploads {
+    meshes: usize,
+    textures: usize,
+}
+
+impl Uploads {
+    fn total(self) -> usize {
+        self.meshes + self.textures
+    }
+
+    /// What most of the bytes are; both when neither is under a quarter.
+    fn label(self) -> &'static str {
+        let quarter = self.total() / 4;
+        if self.textures < quarter {
+            "meshes"
+        } else if self.meshes < quarter {
+            "textures"
+        } else {
+            "meshes and textures"
+        }
+    }
 }
 
 /// Match Bevy's extract_render_asset. Several edits (e.g. one for each
@@ -624,76 +765,106 @@ fn graph(world: &mut World) {
     }
 }
 
-/// `--perf-log`: the files every [`LOG_EVERY_S`] (on their own thread).
+/// Only one writer may own the two .part files. A periodic save never
+/// waits on a slow disk. An explicit save and shutdown finish in order.
+#[derive(Resource)]
+struct PendingLog(std::thread::JoinHandle<()>);
+
+fn finish_log(world: &mut World) {
+    if let Some(writer) = world.remove_resource::<PendingLog>()
+        && writer.0.join().is_err()
+    {
+        warn!("perf log: writer stopped unexpectedly");
+    }
+}
+
+fn exiting(world: &World) -> bool {
+    world
+        .get_resource::<Messages<AppExit>>()
+        .is_some_and(|m| !m.is_empty())
+}
+
+/// `--perf-log`: the files every [`LOG_EVERY_S`]. Only copy the bounded
+/// ring on the frame. Summarising and building JSON for several thousand
+/// frames caused periodic hitches even with file I/O on another thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn write_log(world: &mut World) {
     let Some(log) = world.get_resource::<PerfLog>() else {
         return;
     };
     let now = world.resource::<Perf>().rec.seconds();
-    if now < log.next_s {
+    if now < log.next_s
+        || exiting(world)
+        || world
+            .get_resource::<PendingLog>()
+            .is_some_and(|w| !w.0.is_finished())
+    {
         return;
     }
     let files = log.files();
+    finish_log(world);
     world.resource_mut::<PerfLog>().next_s = now + LOG_EVERY_S;
-    let perf = perf_json(world);
-    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
+    let (meta, opts) = meta_and_options(world);
+    let rec = world.resource::<Perf>().rec.clone();
+    let writer = std::thread::Builder::new()
+        .name("ocw-perf-log".into())
+        .spawn(move || {
+            let perf = ocw_client::perf::perf_json(&meta, &opts, &rec.summary(&opts));
+            let frames = ocw_client::perf::frames_json(&rec);
+            save_files(files, perf, frames);
+        });
+    match writer {
+        Ok(handle) => world.insert_resource(PendingLog(handle)),
+        Err(e) => {
+            warn!("perf log: cannot start writer: {e}");
+            return;
+        }
+    }
     world
         .resource_mut::<Perf>()
         .rec
         .mark(MarkerKind::Save, 0.0, 0.0, None);
-    save_files(files, perf, frames, false);
 }
+
+#[cfg(target_arch = "wasm32")]
+fn write_log(_: &mut World) {}
 
 /// `--perf-log`: the last files at the app's exit (at once).
 fn exit_log(world: &mut World) {
-    let exiting = world
-        .get_resource::<Messages<AppExit>>()
-        .is_some_and(|m| !m.is_empty());
-    if !exiting {
+    if !exiting(world) {
         return;
     }
+    finish_log(world);
     let Some(log) = world.get_resource::<PerfLog>() else {
         return;
     };
     let files = log.files();
     let perf = perf_json(world);
     let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
-    save_files(files, perf, frames, true);
+    save_files(files, perf, frames);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_files(
-    files: (PathBuf, PathBuf),
-    perf: serde_json::Value,
-    frames: serde_json::Value,
-    now: bool,
-) {
-    let write = move || {
-        let res = (|| -> std::io::Result<()> {
-            if let Some(d) = files.0.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(d)?;
-            }
-            // Written beside and renamed: a reader never sees half a file.
-            for (path, v) in [(&files.1, &frames), (&files.0, &perf)] {
-                let tmp = path.with_extension("json.part");
-                std::fs::write(&tmp, serde_json::to_vec(v).unwrap_or_default())?;
-                std::fs::rename(&tmp, path)?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = res {
-            warn!("perf log {}: {e}", files.0.display());
+fn save_files(files: (PathBuf, PathBuf), perf: serde_json::Value, frames: serde_json::Value) {
+    let res = (|| -> std::io::Result<()> {
+        if let Some(d) = files.0.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d)?;
         }
-    };
-    if now {
-        write();
-    } else {
-        std::thread::spawn(write);
+        // Written beside and renamed: a reader never sees half a file.
+        for (path, v) in [(&files.1, &frames), (&files.0, &perf)] {
+            let tmp = path.with_extension("json.part");
+            std::fs::write(&tmp, serde_json::to_vec(v).unwrap_or_default())?;
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        warn!("perf log {}: {e}", files.0.display());
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_files(_: (PathBuf, PathBuf), _: serde_json::Value, _: serde_json::Value, _: bool) {}
+fn save_files(_: (PathBuf, PathBuf), _: serde_json::Value, _: serde_json::Value) {}
 
 /// RSS and VRAM as last read by the memory thread (native): a read of
 /// amdgpu's sysfs can wake a sleeping GPU and take long, so it is never
@@ -740,25 +911,95 @@ fn read_memory() -> (Option<f64>, Option<f64>) {
             .ok()
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
             .map(|pages| pages * 4096.0 / (1024.0 * 1024.0));
-        // amdgpu's VRAM in use (system-wide: other apps count too).
-        let vram = std::fs::read_dir("/sys/class/drm").ok().and_then(|d| {
-            d.flatten()
-                .filter_map(|e| {
-                    std::fs::read_to_string(e.path().join("device/mem_info_vram_used"))
-                        .ok()?
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                })
-                .map(|b| b / (1024.0 * 1024.0))
-                .reduce(f64::max)
-        });
+        // This process's VRAM from its DRM clients (fdinfo); where the
+        // driver gives none, amdgpu's VRAM in use (system-wide: other apps
+        // count too – on leela the readings moved by 500 MB between two
+        // world switches, 2026-12-22).
+        let vram = process_vram_mb().or_else(system_vram_mb);
         (ram, vram)
     }
     #[cfg(not(target_os = "linux"))]
     {
         (None, None)
     }
+}
+
+/// RSS, this process's VRAM and the GPU's VRAM in use (all apps), MB.
+fn memory_now() -> (Option<f64>, Option<f64>, Option<f64>) {
+    #[cfg(target_os = "linux")]
+    {
+        let (ram, _) = read_memory();
+        (ram, process_vram_mb(), system_vram_mb())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (None, None, None)
+    }
+}
+
+/// The VRAM this process's DRM clients hold (MB; Linux fdinfo:
+/// `drm-resident-vram`, else `drm-memory-vram`, once per client id);
+/// `None` without a DRM client that reports it (lavapipe, old kernels).
+#[cfg(target_os = "linux")]
+fn process_vram_mb() -> Option<f64> {
+    let dir = std::fs::read_dir("/proc/self/fdinfo").ok()?;
+    let infos = dir
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok());
+    drm_vram_bytes(infos).map(|b| b as f64 / (1024.0 * 1024.0))
+}
+
+/// The VRAM of the DRM clients in these fdinfo texts (bytes), each client
+/// id counted once; `None` if none reports VRAM.
+pub fn drm_vram_bytes(infos: impl IntoIterator<Item = String>) -> Option<u64> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = None;
+    for info in infos {
+        let field = |key: &str| {
+            info.lines()
+                .find_map(|l| l.strip_prefix(key).map(str::trim))
+                .map(str::to_owned)
+        };
+        let Some(client) = field("drm-client-id:") else {
+            continue;
+        };
+        let driver = field("drm-driver:").unwrap_or_default();
+        if !seen.insert((driver, client)) {
+            continue;
+        }
+        let Some(v) = field("drm-resident-vram:").or_else(|| field("drm-memory-vram:")) else {
+            continue;
+        };
+        let mut parts = v.split_whitespace();
+        let Some(n) = parts.next().and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        let unit = match parts.next() {
+            Some("KiB") => 1024,
+            Some("MiB") => 1024 * 1024,
+            Some("GiB") => 1024 * 1024 * 1024,
+            _ => 1,
+        };
+        *total.get_or_insert(0) += n * unit;
+    }
+    total
+}
+
+/// amdgpu's VRAM in use (MB; system-wide).
+#[cfg(target_os = "linux")]
+fn system_vram_mb() -> Option<f64> {
+    std::fs::read_dir("/sys/class/drm").ok().and_then(|d| {
+        d.flatten()
+            .filter_map(|e| {
+                std::fs::read_to_string(e.path().join("device/mem_info_vram_used"))
+                    .ok()?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+            .map(|b| b / (1024.0 * 1024.0))
+            .reduce(f64::max)
+    })
 }
 
 /// A report into `<data dir>/ocw/perf/` (the desktop).
@@ -813,8 +1054,8 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), counters [on|off|auto] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows)")
-            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "counters"]))
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto|kinds] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows; kinds: the last frame's triangles / meshes by mesh kind), gpu (the GPU's time per pass, taken in a run with --perf-log)")
+            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory", "counters", "gpu"]))
             .arg(Arg::new("arg")),
         |world, m| {
             let action = m.get_one::<String>("action").map_or("summary", String::as_str);
@@ -837,13 +1078,14 @@ fn register_commands(app: &mut App) {
                 }
                 "save" => {
                     let path = arg.ok_or("perf save PATH")?;
-                    let files = perf_files(std::path::Path::new(path));
-                    let perf = perf_json(world);
-                    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
                     if cfg!(target_arch = "wasm32") {
                         return Err("perf save: no files in the browser (perf report downloads one)".into());
                     }
-                    save_files(files.clone(), perf, frames, true);
+                    finish_log(world);
+                    let files = perf_files(std::path::Path::new(path));
+                    let perf = perf_json(world);
+                    let frames = ocw_client::perf::frames_json(&world.resource::<Perf>().rec);
+                    save_files(files.clone(), perf, frames);
                     Ok(format!("perf: {} and {}", files.0.display(), files.1.display()))
                 }
                 "report" => {
@@ -865,12 +1107,42 @@ fn register_commands(app: &mut App) {
                     };
                     Ok(format!("performance graph {}", if g.show { "on" } else { "off" }))
                 }
+                "memory" => {
+                    // Read now (a console line, not the frame's thread):
+                    // RSS, this process's VRAM and the GPU's (all apps).
+                    let (ram, process, gpu) = memory_now();
+                    let mb = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.0} MB"));
+                    let c = ocw_render::memory::census(world);
+                    let slabs = ocw_render::memory::slab_lines(&ocw_render::memory::slab_uses());
+                    Ok(format!(
+                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}{}\n{slabs}",
+                        mb(ram),
+                        mb(process),
+                        mb(gpu),
+                        ocw_render::memory::census_line(&c),
+                        crate::quality::graphics_memory_line(world)
+                    ))
+                }
+                "gpu" => {
+                    let (_, opts) = meta_and_options(world);
+                    let s = world.resource::<Perf>().rec.summary(&opts);
+                    let g = s.gpu_times.unwrap_or_default();
+                    let passes = g
+                        .passes
+                        .iter()
+                        .map(|(n, p)| format!("\n  {n}: {:.3} ms (max {:.2})", p.mean, p.max));
+                    Ok(format!("{}{}", g.line(), passes.collect::<String>()))
+                }
+                "counters" if arg == Some("kinds") => Ok(format!(
+                    "render counters by kind (triangles/meshes): {}",
+                    ocw_render::render_counts::kinds_line(&ocw_render::render_counts::by_kind(world))
+                )),
                 "counters" => {
                     let asked = match arg {
                         Some("on") => Some(true),
                         Some("off") => Some(false),
                         Some("auto") | None => None,
-                        Some(o) => return Err(format!("perf counters on|off|auto, not {o}")),
+                        Some(o) => return Err(format!("perf counters on|off|auto|kinds, not {o}")),
                     };
                     world.resource_mut::<CountersAsked>().0 = asked;
                     let c = world
@@ -963,6 +1235,28 @@ mod tests {
         assert_eq!((f.s.stream_ms, f.s.stream_jobs), (5.0, 1));
     }
 
+    /// The process's VRAM (spec 11.4.2 S9): the DRM clients' fdinfo, each
+    /// client once (a dup'ed fd repeats its id), resident before the
+    /// older `drm-memory-vram`; files of other kinds and clients without
+    /// VRAM add nothing.
+    #[test]
+    fn vram_is_read_from_the_processs_drm_clients() {
+        let amd = |id: u32, vram: &str| {
+            format!(
+                "pos:\t0\nflags:\t02100002\ndrm-driver:\tamdgpu\ndrm-client-id:\t{id}\ndrm-memory-gtt: \t2048 KiB\n{vram}\n"
+            )
+        };
+        let infos = vec![
+            "pos:\t0\nflags:\t02\nmnt_id:\t15\n".to_string(),
+            amd(7, "drm-memory-vram:\t1024 KiB"),
+            amd(7, "drm-memory-vram:\t1024 KiB"),
+            amd(9, "drm-resident-vram:\t2 MiB\ndrm-memory-vram:\t9 MiB"),
+            "drm-driver:\ti915\ndrm-client-id:\t3\ndrm-total-system0:\t5 MiB\n".to_string(),
+        ];
+        assert_eq!(drm_vram_bytes(infos), Some(3 * 1024 * 1024));
+        assert_eq!(drm_vram_bytes(vec!["pos:\t0\n".to_string()]), None);
+    }
+
     #[test]
     fn the_console_command_starts_stops_and_summarises() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1026,6 +1320,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_perf_log_writes_both_files() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1036,22 +1331,43 @@ mod tests {
         for _ in 0..3 {
             app.update();
         }
+        // A console save to the same folder must finish after the
+        // periodic writer, even when both use frames.json.part.
+        app.world_mut().resource_mut::<PerfLog>().next_s = 0.0;
+        app.update();
+        assert!(app.world().contains_resource::<PendingLog>());
         run_line(
             &mut app,
             &format!("perf save {}", dir.join("x.json").display()),
         );
+        assert!(!app.world().contains_resource::<PendingLog>());
         let perf: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("x.json")).unwrap()).unwrap();
         assert_eq!(perf["schema"], 1);
         let frames: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("frames.json")).unwrap()).unwrap();
         assert!(frames["frames"].as_array().is_some_and(|f| !f.is_empty()));
-        // At the exit.
+        // Start another background save and exit on the next frame.
+        // The last file must include the final frame.
+        app.world_mut().resource_mut::<PerfLog>().next_s = 0.0;
+        app.update();
+        assert!(app.world().contains_resource::<PendingLog>());
         app.world_mut()
             .resource_mut::<Messages<AppExit>>()
             .write(AppExit::Success);
         app.update();
         assert!(dir.join("perf.json").exists());
+        assert!(!app.world().contains_resource::<PendingLog>());
+        let final_frames = std::fs::read(dir.join("frames.json")).unwrap();
+        assert_eq!(
+            final_frames,
+            serde_json::to_vec(&ocw_client::perf::frames_json(
+                &app.world().resource::<Perf>().rec
+            ))
+            .unwrap()
+        );
+        assert!(!dir.join("frames.json.part").exists());
+        assert!(!dir.join("perf.json.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1086,10 +1402,14 @@ mod tests {
         world.write_message(AssetEvent::Added { id: mesh.id() });
         world.write_message(AssetEvent::Modified { id: mesh.id() });
         // One RGBA pixel and three 12-byte positions, each counted once.
-        assert_eq!(upload_bytes(world), 4 + 36);
-        assert_eq!(upload_bytes(world), 0);
+        let up = |meshes, textures| Uploads { meshes, textures };
+        assert_eq!(upload_bytes(world), up(36, 4));
+        assert_eq!(upload_bytes(world), up(0, 0));
         world.write_message(AssetEvent::Modified { id: live.id() });
-        assert_eq!(upload_bytes(world), 4);
+        assert_eq!(upload_bytes(world), up(0, 4));
+        assert_eq!(up(36, 4).label(), "meshes");
+        assert_eq!(up(4, 36).label(), "textures");
+        assert_eq!(up(30, 40).label(), "meshes and textures");
     }
 
     /// A mesh or image kept only for the render world (its data gone from
@@ -1152,6 +1472,32 @@ mod tests {
         );
     }
 
+    /// The GPU's times (spec 11.4.2 *GPU pass times*): not asked for in a
+    /// normal ride, and without a GPU or its timestamp queries the console
+    /// and the files say so.
+    #[test]
+    fn gpu_times_are_asked_for_and_say_when_there_are_none() {
+        use bevy::render::settings::WgpuFeatures;
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app();
+        app.update();
+        let line = |app: &mut App| run_line(app, "perf gpu").join("\n");
+        assert!(line(&mut app).contains("GPU pass times: not asked"));
+        app.add_plugins(GpuTimesPlugin);
+        app.update();
+        app.update();
+        let out = line(&mut app);
+        assert!(out.contains("not available (nothing is drawn"), "{out}");
+        let v = perf_json(app.world());
+        assert_eq!(v["summary"]["gpu_times"]["status"], "not available");
+        assert!(v["summary"]["gpu_times"].get("total").is_none());
+        assert_eq!(gpu_state(WgpuFeatures::TIMESTAMP_QUERY), GpuState::On);
+        assert!(matches!(
+            gpu_state(WgpuFeatures::empty()),
+            GpuState::NotAvailable(_)
+        ));
+    }
+
     /// The render counters (spec 11.4.2 *Render counters*): their entity
     /// sums only while asked for, the frame's counts in the recorder,
     /// `perf counters`.
@@ -1179,6 +1525,11 @@ mod tests {
         assert!(!on(&app));
         assert!(
             out.iter().any(|l| l.contains("render counters off")),
+            "{out:?}"
+        );
+        let out = run_line(&mut app, "perf counters kinds");
+        assert!(
+            out.iter().any(|l| l.contains("render counters by kind")),
             "{out:?}"
         );
         run_line(&mut app, "perf counters auto");

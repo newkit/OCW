@@ -3,7 +3,7 @@
 //! [`ocw_world::lamps`]), drawn from their model files
 //! (`artwork/3dmodels/props/lamp-street-*`, spec §14 Phase 15, 15H MX) and
 //! merged with the package tiles; the heads glow
-//! from dusk to dawn, and a small pool of point lights follows the camera
+//! from dusk to dawn, and a small pool of spot lights follows the camera
 //! to the nearest lamps – the warm light pools on the road, cheap enough
 //! for any GPU (no shadows, a dozen lights). Also the light pollution at
 //! the rider for the night sky ([`crate::night_sky::LightPollution`]).
@@ -22,13 +22,37 @@ use crate::junction_mesh::PackageJunctions;
 use crate::obstacles::{LodCell, LodCells, append};
 use crate::package::{Keep, MeshArrays, TileGround};
 
-/// Point lights in the pool around the camera.
+/// Lights in the pool around the camera.
 pub const LAMP_LIGHTS: usize = 12;
 /// How far from the camera a lamp gets one of them (m).
 pub const LAMP_LIGHT_RANGE_M: f32 = 220.0;
-/// Light of one street lamp (lumens, scene units) and its reach (m).
+/// Light of one street lamp (lumens): a road lamp's flux.
 pub const LAMP_LUMENS: f32 = 3_500.0;
-const LAMP_REACH_M: f32 = 26.0;
+/// Its reach (m): farther out it gives the road under 0.4 lux, and every
+/// pixel in reach costs.
+const LAMP_REACH_M: f32 = 22.0;
+/// A street lamp shines down, not up: its light goes to the half below it,
+/// evenly to the inner angle and down to nothing at the outer one (from
+/// straight down, rad). As a bare bulb it sent half of it into the sky and
+/// up the house fronts, and the road under it had 4 lux where a real one has
+/// 8 to 15.
+const LAMP_INNER: f32 = 1.05;
+const LAMP_OUTER: f32 = 1.45;
+
+/// A lamp's light at full night, facing down (its transform). Bevy spreads a
+/// spot light's lumens over the whole sphere whatever its cone.
+fn lamp_light() -> SpotLight {
+    SpotLight {
+        color: Color::linear_rgb(LAMP_RGB[0], LAMP_RGB[1], LAMP_RGB[2]),
+        intensity: 2.0 * LAMP_LUMENS,
+        range: LAMP_REACH_M,
+        radius: 0.15,
+        inner_angle: LAMP_INNER,
+        outer_angle: LAMP_OUTER,
+        shadow_maps_enabled: false,
+        ..default()
+    }
+}
 /// Warm white of LED and sodium street lights.
 pub const LAMP_RGB: [f32; 3] = [1.0, 0.80, 0.55];
 /// Emissive of a glowing lamp head (physical units, scaled by exposure).
@@ -68,7 +92,7 @@ pub struct TileLamps {
 #[derive(Component, Debug, Clone, Default)]
 pub struct LampSpots(pub Vec<Vec3>);
 
-/// One of the point lights near the camera.
+/// One of the lights near the camera.
 #[derive(Component)]
 pub struct LampLight;
 
@@ -213,15 +237,11 @@ fn setup_lamps(mut commands: Commands, materials: Option<ResMut<Assets<StandardM
     for _ in 0..LAMP_LIGHTS {
         commands.spawn((
             LampLight,
-            PointLight {
-                color: Color::linear_rgb(LAMP_RGB[0], LAMP_RGB[1], LAMP_RGB[2]),
+            SpotLight {
                 intensity: 0.0,
-                range: LAMP_REACH_M,
-                radius: 0.15,
-                shadow_maps_enabled: false,
-                ..default()
+                ..lamp_light()
             },
-            Transform::default(),
+            Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
             Visibility::Hidden,
             NotShadowCaster,
         ));
@@ -229,14 +249,25 @@ fn setup_lamps(mut commands: Commands, materials: Option<ResMut<Assets<StandardM
 }
 
 /// The `n` spots nearest to `camera` within `range` (world positions).
-pub fn nearest_spots(spots: &[Vec3], camera: Vec3, n: usize, range: f32) -> Vec<Vec3> {
-    let mut v: Vec<(f32, Vec3)> = spots
-        .iter()
-        .map(|&p| (p.distance_squared(camera), p))
-        .filter(|(d, _)| *d <= range * range)
-        .collect();
-    v.sort_by(|a, b| a.0.total_cmp(&b.0));
-    v.into_iter().take(n).map(|(_, p)| p).collect()
+pub fn nearest_spots(
+    spots: impl IntoIterator<Item = Vec3>,
+    camera: Vec3,
+    n: usize,
+    range: f32,
+) -> Vec<Vec3> {
+    // The nearest so far, in order: a night in town has thousands of spots
+    // and lights eight. Equally near ones keep the order they came in.
+    let mut near: Vec<(f32, Vec3)> = Vec::with_capacity(n + 1);
+    for p in spots {
+        let d = p.distance_squared(camera);
+        if d > range * range || near.len() == n && near.last().is_none_or(|l| d >= l.0) {
+            continue;
+        }
+        let at = near.partition_point(|x| x.0 <= d);
+        near.insert(at, (d, p));
+        near.truncate(n);
+    }
+    near.into_iter().map(|(_, p)| p).collect()
 }
 
 #[allow(clippy::type_complexity)]
@@ -247,7 +278,7 @@ fn light_lamps(
     // (A rebuilt tile still hidden would light every lamp twice.)
     tiles: Query<(&LampSpots, &GlobalTransform), Without<crate::tile_swap::IncomingTile>>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
-    mut lights: Query<(&mut Transform, &mut PointLight, &mut Visibility), With<LampLight>>,
+    mut lights: Query<(&mut Transform, &mut SpotLight, &mut Visibility), With<LampLight>>,
 ) {
     let night = view
         .as_ref()
@@ -266,11 +297,10 @@ fn light_lamps(
     let camera = cameras.iter().next().map(GlobalTransform::translation);
     let near = match (camera, night > 0.0) {
         (Some(c), true) => {
-            let mut all = Vec::new();
-            for (spots, tf) in &tiles {
-                all.extend(spots.0.iter().map(|p| tf.transform_point(*p)));
-            }
-            nearest_spots(&all, c, LAMP_LIGHTS, LAMP_LIGHT_RANGE_M)
+            let all = tiles
+                .iter()
+                .flat_map(|(spots, tf)| spots.0.iter().map(|p| tf.transform_point(*p)));
+            nearest_spots(all, c, LAMP_LIGHTS, LAMP_LIGHT_RANGE_M)
         }
         _ => Vec::new(),
     };
@@ -280,7 +310,7 @@ fn light_lamps(
                 if tf.translation != p {
                     tf.translation = p;
                 }
-                let want = LAMP_LUMENS * night;
+                let want = lamp_light().intensity * night;
                 if light.intensity != want {
                     light.intensity = want;
                 }
@@ -293,34 +323,69 @@ fn light_lamps(
     }
 }
 
+/// Light pollution goes to a new place's in steps of this much a second: the
+/// night's light has its colour from it.
+const POLLUTION_PER_S: f32 = 0.1;
+
+/// `now` on its way to `goal` after `dt` seconds.
+fn eased(now: f32, goal: f32, dt: f32) -> f32 {
+    now + (goal - now).clamp(-POLLUTION_PER_S * dt, POLLUTION_PER_S * dt)
+}
+
 /// Light pollution at the rider from the home package's buildings,
-/// recomputed when the rider has moved 250 m.
+/// recomputed when the rider has moved 250 m; at once at the start and after
+/// a jump, slowly on a ride.
 fn update_light_pollution(
     view: Option<Res<RideView>>,
     package: Option<Res<crate::package::PackageWorld>>,
     mut pollution: ResMut<crate::night_sky::LightPollution>,
-    mut last: Local<Option<[f64; 2]>>,
+    time: Res<Time>,
+    mut last: Local<Option<([f64; 2], f32)>>,
 ) {
     let (Some(view), Some(package)) = (view, package) else {
         if pollution.0 != 0.0 {
             pollution.0 = 0.0;
         }
+        *last = None;
         return;
     };
     let Some(at) = crate::package::rider_position(&view) else {
         return;
     };
-    if last.is_some_and(|l| (l[0] - at[0]).hypot(l[1] - at[1]) < 250.0) {
-        return;
-    }
-    *last = Some(at);
-    let v = ocw_world::lamps::light_pollution(package.home(), at) as f32;
+    let moved = last.map_or(f64::MAX, |(l, _)| (l[0] - at[0]).hypot(l[1] - at[1]));
+    let goal = match *last {
+        Some((_, goal)) if moved < 250.0 => goal,
+        _ => {
+            let v = ocw_world::lamps::light_pollution(package.home(), at) as f32;
+            *last = Some((at, v));
+            v
+        }
+    };
+    let v = if moved > 1000.0 {
+        goal
+    } else {
+        eased(pollution.0, goal, time.delta_secs())
+    };
     pollution.set_if_neq(crate::night_sky::LightPollution(v));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_towns_glow_comes_slowly_on_a_ride() {
+        let mut v = 0.0;
+        for _ in 0..30 {
+            let next = eased(v, 0.5, 1.0 / 30.0);
+            assert!(next > v && next - v < 0.004);
+            v = next;
+        }
+        assert!((v - 0.1).abs() < 1e-4, "{v}");
+        assert_eq!(eased(0.499, 0.5, 0.1), 0.5);
+        assert_eq!(eased(0.5, 0.5, 0.1), 0.5);
+        assert!(eased(0.5, 0.0, 0.1) < 0.5);
+    }
 
     /// Lamps whose file has a `lod1` (spec 16H Q24 (a)): drawn near up to
     /// 60 m and with their `lod1` beyond, by cell, the light where it was.
@@ -564,9 +629,29 @@ mod tests {
         let spots: Vec<Vec3> = (0..50)
             .map(|i| Vec3::new(i as f32 * 30.0, 6.0, 0.0))
             .collect();
-        let near = nearest_spots(&spots, Vec3::new(400.0, 2.0, 0.0), 4, 220.0);
+        let near = nearest_spots(spots.iter().copied(), Vec3::new(400.0, 2.0, 0.0), 4, 220.0);
         assert_eq!(near.len(), 4);
         assert!(near.iter().all(|p| (p.x - 400.0).abs() <= 50.0), "{near:?}");
-        assert!(nearest_spots(&spots, Vec3::new(0.0, 0.0, 5000.0), 4, 220.0).is_empty());
+        let far = Vec3::new(0.0, 0.0, 5000.0);
+        assert!(nearest_spots(spots.iter().copied(), far, 4, 220.0).is_empty());
+        // As sorting all of them by distance gave: the same, in the same
+        // order, also equally near ones (a grid seen from a crossing).
+        let grid: Vec<Vec3> = (0..400)
+            .map(|i| Vec3::new((i * 7 % 20) as f32 * 20.0, 6.0, (i / 20) as f32 * 20.0))
+            .collect();
+        for eye in [
+            Vec3::new(200.0, 2.0, 200.0),
+            Vec3::new(33.0, 2.0, 351.0),
+            Vec3::new(-90.0, 2.0, 10.0),
+        ] {
+            let mut all: Vec<(f32, Vec3)> = grid
+                .iter()
+                .map(|p| (p.distance_squared(eye), *p))
+                .filter(|(d, _)| *d <= 120.0 * 120.0)
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let sorted: Vec<Vec3> = all.into_iter().take(8).map(|(_, p)| p).collect();
+            assert_eq!(nearest_spots(grid.iter().copied(), eye, 8, 120.0), sorted);
+        }
     }
 }

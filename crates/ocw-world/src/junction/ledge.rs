@@ -666,6 +666,64 @@ pub fn cuts(
     dense.contains(&true).then_some(Cuts { len, at, dense })
 }
 
+/// An edge of a tile with roads at another height beside it.
+#[derive(Debug, Clone)]
+pub struct TileLedge {
+    pub edge: usize,
+    pub cuts: Cuts,
+    pub needs: Vec<Vec<Need>>,
+}
+
+/// The cuts of the edges in and round tile `key` from the road graph alone:
+/// for the light's geometry (cells of 1 m), which has no junctions at hand.
+/// The heights are the roads' own, and no mouth is held whole: at a junction
+/// this differs from [`super::JunctionSet::ledge`] by some metres of taper.
+pub fn tile_ledges(g: &RoadGraph, key: crate::package::TileKey, size: f64) -> Vec<TileLedge> {
+    let lo = key.origin(size);
+    let within = |e: &Edge, m: f64| {
+        e.points.windows(2).any(|w| {
+            (0..2).all(|k| {
+                w[0][k].min(w[1][k]) <= lo[k] + size + m && w[0][k].max(w[1][k]) >= lo[k] - m
+            })
+        })
+    };
+    let mut degree = vec![0usize; g.vertices.len()];
+    let mut near = vec![false; g.edges.len()];
+    for (e, near) in g.edges.iter().zip(&mut near) {
+        degree[e.from.0 as usize] += 1;
+        degree[e.to.0 as usize] += 1;
+        *near = within(e, ON_M);
+    }
+    let grid = EdgeGrid::of(g, |i| near[i]);
+    let roads = Roads {
+        g,
+        grid: &grid,
+        band: &[],
+        degree: &degree,
+        heights: &|e, s, _| super::height(&g.edges[e], s),
+    };
+    let asked = std::cell::RefCell::new(std::collections::HashMap::new());
+    let wants = |e: usize| -> std::sync::Arc<Vec<[f64; 2]>> {
+        let made = asked.borrow().get(&e).cloned();
+        made.unwrap_or_else(|| {
+            let w = std::sync::Arc::new(wants(&roads, e));
+            asked.borrow_mut().insert(e, w.clone());
+            w
+        })
+    };
+    (0..g.edges.len())
+        .filter(|&i| near[i] && within(&g.edges[i], 0.0))
+        .filter_map(|edge| {
+            let needs = needs(&roads, &wants, &|_| Vec::new(), edge);
+            if needs.is_empty() {
+                return None;
+            }
+            let cuts = cuts(&g.edges[edge], &needs, &[Vec::new(), Vec::new()], &[])?;
+            Some(TileLedge { edge, cuts, needs })
+        })
+        .collect()
+}
+
 /// What an edge's needs mean to the way that goes on from its end `v` into
 /// the edge before it: the metres from that end and the sides turned into
 /// the direction of the edge asking (`same`: both run the same way).

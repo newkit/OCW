@@ -111,9 +111,9 @@ impl Kind {
             Kind::Prop => (1_500, Some(300)),
             Kind::Plant => (2_000, Some(200)),
             Kind::Workshop => (10_000, None),
-            // The largest class's (lorry, bus, airliner); the validator
+            // The largest class's (motorbike; far: car, van); the validator
             // checks each file against its class ([`VehicleClass::budget`]).
-            Kind::Vehicle => (3_000, Some(400)),
+            Kind::Vehicle => (9_000, Some(720)),
         }
     }
 
@@ -160,7 +160,7 @@ pub const ROAD_NODES: [&str; 13] = [
 ];
 
 /// A motorbike's nodes: two wheels, one head and one brake lamp, four
-/// indicators, the rider placeholder and the collision box.
+/// indicators, the rider and the collision box.
 pub const MOTORBIKE_NODES: [&str; 10] = [
     "wheel_front",
     "wheel_rear",
@@ -222,10 +222,10 @@ impl VehicleClass {
     /// Triangles near (the file without `lod1`) and in `lod1` (18B).
     pub fn budget(self) -> (usize, usize) {
         match self {
-            VehicleClass::Car | VehicleClass::Van => (2_000, 300),
-            VehicleClass::Lorry | VehicleClass::Bus => (3_000, 400),
-            VehicleClass::Motorbike => (1_500, 250),
-            VehicleClass::Tractor => (2_000, 300),
+            VehicleClass::Car | VehicleClass::Van => (3_800, 720),
+            VehicleClass::Lorry | VehicleClass::Bus => (6_000, 600),
+            VehicleClass::Motorbike => (9_000, 500),
+            VehicleClass::Tractor => (4_800, 450),
             VehicleClass::Airliner => (3_000, 300),
             VehicleClass::SmallPlane | VehicleClass::Glider => (1_500, 200),
             VehicleClass::Helicopter => (2_500, 300),
@@ -306,13 +306,65 @@ pub fn is_close_plant(file: &str) -> bool {
     file.starts_with(CLOSE_PLANTS)
 }
 
+/// The folder of the small plants beside the road (spec 4.6.2 *Real plants
+/// near the camera*): grass, stalks, ferns, low shrubs, drawn instead of
+/// the simple bits of `ocw_render::ground_detail` near the camera.
+pub const GROUND_PLANTS: &str = "flora/ground/";
+
+/// The triangle budget of a ground plant by the function its file name
+/// begins with: grass (stalks and flowers too), ferns, shrubs.
+pub const GROUND_PLANT_BUDGETS: [(&str, usize); 3] =
+    [("grass-", 60), ("fern-", 120), ("shrub-", 200)];
+
+/// Whether `file` is a ground plant's model (`flora/ground/<name>.glb`).
+pub fn is_ground_plant(file: &str) -> bool {
+    file.starts_with(GROUND_PLANTS)
+}
+
+/// Whether `file` is made by tools/plantgen for the levels near the camera
+/// ([`CLOSE_PLANTS`], [`GROUND_PLANTS`]): one level without `lod1`, not in
+/// the browser build.
+pub fn is_near_plant(file: &str) -> bool {
+    is_close_plant(file) || is_ground_plant(file)
+}
+
+/// The triangle budget of a plant file near the camera (`None`: a basic
+/// model, or a ground plant of an unknown function).
+pub fn near_plant_budget(file: &str) -> Option<usize> {
+    if is_close_plant(file) {
+        return Some(CLOSE_PLANT_BUDGET);
+    }
+    let name = file.strip_prefix(GROUND_PLANTS)?;
+    GROUND_PLANT_BUDGETS
+        .iter()
+        .find(|(f, _)| name.starts_with(f))
+        .map(|b| b.1)
+}
+
 /// The triangle budgets (near, `lod1`) of the file `file` of `kind`: the
 /// kind's, or a close plant's (no `lod1`).
 pub fn budget_of(kind: Kind, file: &str) -> (usize, Option<usize>) {
-    if kind == Kind::Plant && is_close_plant(file) {
-        (CLOSE_PLANT_BUDGET, None)
-    } else {
-        kind.budget()
+    match near_plant_budget(file) {
+        Some(near) if kind == Kind::Plant => (near, None),
+        _ => kind.budget(),
+    }
+}
+
+/// The close level's triangle budget of a bike (the realism plan's bikes,
+/// BK1; spec 14 Phase 15, *Realistic bikes*): what the nearest bikes
+/// show – its `close_<node>` meshes and the group meshes of the nodes
+/// without one.
+pub const MAX_TRIANGLES_BIKE_CLOSE: usize = 32_000;
+/// … and the "newk it" bike's, with its livery's letters and logos.
+pub const MAX_TRIANGLES_BIKE_CLOSE_LIVERY: usize = 38_000;
+
+/// The close level's triangle budget of the file `file` of `kind`
+/// (`None`: the kind has no close level).
+pub fn close_budget_of(kind: Kind, file: &str) -> Option<usize> {
+    match kind {
+        Kind::Bike if file == crate::livery::FILE => Some(MAX_TRIANGLES_BIKE_CLOSE_LIVERY),
+        Kind::Bike => Some(MAX_TRIANGLES_BIKE_CLOSE),
+        _ => None,
     }
 }
 
@@ -325,7 +377,7 @@ pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
         return Err("a model file ends in `.glb`".into());
     };
     let parts: Vec<&str> = stem.split('/').collect();
-    let depth = if kind == Kind::Part || is_close_plant(file) {
+    let depth = if kind == Kind::Part || is_near_plant(file) {
         3
     } else {
         2
@@ -334,7 +386,10 @@ pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
         let want = if kind == Kind::Part {
             format!("{}/<slot>/<name>.glb", kind.dir())
         } else if kind == Kind::Plant {
-            format!("{0}/<name>.glb or {0}/close/<name>.glb", kind.dir())
+            format!(
+                "{0}/<name>.glb, {0}/close/<name>.glb or {0}/ground/<name>.glb",
+                kind.dir()
+            )
         } else {
             format!("{}/<name>.glb", kind.dir())
         };
@@ -418,9 +473,9 @@ mod tests {
                 assert!(c.required_nodes().contains(&"col_box"), "{c:?}");
             }
         }
-        assert_eq!(VehicleClass::Car.budget(), (2_000, 300));
-        assert_eq!(VehicleClass::Bus.budget(), (3_000, 400));
-        assert_eq!(VehicleClass::Motorbike.budget(), (1_500, 250));
+        assert_eq!(VehicleClass::Car.budget(), (3_800, 720));
+        assert_eq!(VehicleClass::Bus.budget(), (6_000, 600));
+        assert_eq!(VehicleClass::Motorbike.budget(), (9_000, 500));
         assert_eq!(VehicleClass::Balloon.budget(), (1_000, 150));
         assert_eq!(VehicleClass::Ufo.budget(), (1_500, 200));
         assert!(VehicleClass::parse("tank").is_none());

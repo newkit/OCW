@@ -63,7 +63,7 @@ fn drawn(g: &RoadGraph) -> TileRoads {
     let (rec, _) = solve(g, &js, &surfaces, &p.places[0], &o);
     assert!(rec.solved());
     let mut index = JunctionIndex::of_set(g, &js, 0);
-    index.places = vec![rec];
+    index.places = vec![rec].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let pj = PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()));

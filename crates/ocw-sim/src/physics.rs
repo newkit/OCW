@@ -5,6 +5,29 @@ use ocw_core::{AIR_DENSITY, GRAVITY, RiderProfile};
 /// Fraction of pedal power that reaches the rear wheel on the default
 /// road bike (each profile has its own, `RiderProfile::drivetrain_efficiency`).
 pub const DRIVETRAIN_EFFICIENCY: f64 = 0.976;
+/// Version of the physics model ([`resistance`], [`step`] and the constants
+/// they use). Raise it with every change that moves a steady speed (the
+/// golden table `tests/data/physics-reference.csv` then changes too); the
+/// server sends it in `Welcome.physics_model`.
+pub const MODEL_VERSION: u32 = 1;
+
+/// The model version a `Welcome.physics_model` value means: 0 is a server
+/// older than the field, which rode model 1.
+pub fn model_of_wire(physics_model: u32) -> u32 {
+    physics_model.max(1)
+}
+
+/// The note for a server that rides another physics model than this build
+/// (`theirs` as sent in the Welcome); none when they agree.
+pub fn model_differs_note(theirs: u32) -> Option<String> {
+    let theirs = model_of_wire(theirs);
+    (theirs != MODEL_VERSION).then(|| {
+        format!(
+            "physics differs: the server rides physics model {theirs}, this app {MODEL_VERSION} – speeds may be corrected; update to the server's version"
+        )
+    })
+}
+
 /// Extra mass equivalent of the rotating wheels, in kg.
 pub const WHEEL_INERTIA_MASS_KG: f64 = 0.9;
 /// Below this speed the propulsive force P/v is taken at the end of the

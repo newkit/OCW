@@ -18,6 +18,25 @@ use std::time::{Duration, Instant};
 use crate::{Course, GameServer, ServerConfig};
 use ocw_core::SIM_DT;
 
+/// Local rides share the desktop process. Keep their simulation cost
+/// separate from whole-frame time even on a stepped capture.
+fn local_tick(server: &mut GameServer) -> Vec<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let start = ocw_diagnostics::attached().map(|r| (r, Instant::now()));
+    let messages = server.tick();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((r, started)) = start {
+        r.event(
+            "local_tick",
+            serde_json::json!({
+                "work_us": started.elapsed().as_micros(), "tick": server.session().tick(),
+                "riders": server.session().rider_count(),
+            }),
+        );
+    }
+    messages
+}
+
 /// The configuration of every local server: dev commands and local events
 /// on, the single player is the host (clock, world, god mode).
 pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
@@ -172,7 +191,7 @@ impl LocalServer {
                         }
                     }
                     // One connection: its directed messages are its own.
-                    let out = server.tick();
+                    let out = local_tick(&mut server);
                     let directed = server.take_directed().into_iter().map(|(_, m)| m);
                     for msg in out.into_iter().chain(directed) {
                         if server_tx.send(msg).is_err() {
@@ -258,7 +277,7 @@ impl LocalServer {
                         }
                     }
                     net.pump(&mut server);
-                    let out = server.tick();
+                    let out = local_tick(&mut server);
                     net.broadcast(&server, &out);
                     // The host's own connection gets the same broadcast,
                     // and the messages for it alone (spec §7.1.7 Q9).
@@ -342,7 +361,7 @@ impl SteppedServer {
 
     /// Advances the simulation by one 50 Hz tick.
     pub fn tick(&mut self) {
-        let messages = self.server.tick();
+        let messages = local_tick(&mut self.server);
         self.outbox.extend(messages);
         // One connection: the messages for it alone are its own.
         self.outbox

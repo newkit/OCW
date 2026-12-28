@@ -5,7 +5,7 @@
 //!   rain or fog and in tunnels (daytime running lights otherwise), brake
 //!   lamps from the braking flag, the indicators blinking at 1.5 Hz while
 //!   the vehicle turns or pulls out, a bus's interior lights when its
-//!   headlights are on;
+//!   headlights are on, a driving tractor's amber beacon;
 //! - [`tag`]: the state packed into the instance's tag the vehicle shader
 //!   reads (`vehicle.wesl`: the paint colour and the lamp bits), so every
 //!   vehicle of a model stays in one instanced draw;
@@ -33,6 +33,9 @@ pub const RAIN_LIGHTS_MM_H: f32 = 0.8;
 pub const FOG_LIGHTS_M: f32 = 1500.0;
 /// The indicators' rate (Hz; 60 – 120 a minute by law).
 pub const INDICATOR_HZ: f64 = 1.5;
+/// How often a tractor's beacon flashes (Hz), and which share of it is lit.
+pub const BEACON_HZ: f64 = 1.8;
+const BEACON_LIT: f64 = 0.3;
 
 /// What is lit on one vehicle now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,7 +48,7 @@ pub struct LampState {
     /// The left / right indicators lit in this phase of the blink.
     pub left: bool,
     pub right: bool,
-    /// A bus's lights inside.
+    /// A bus's lights inside; a tractor's beacon in its flash.
     pub interior: bool,
 }
 
@@ -74,7 +77,11 @@ pub fn lamps(scene: &LampScene, v: &VehicleView, in_tunnel: bool, t: f64) -> Lam
         brake: v.braking,
         left,
         right,
-        interior: v.class == VehicleClass::Bus && (scene.dark || in_tunnel),
+        interior: match v.class {
+            VehicleClass::Bus => scene.dark || in_tunnel,
+            VehicleClass::Tractor => (t * BEACON_HZ + phase).fract() < BEACON_LIT,
+            _ => false,
+        },
     }
 }
 
@@ -85,6 +92,14 @@ pub const TAG_BRAKE: u32 = 1 << 26;
 pub const TAG_LEFT: u32 = 1 << 27;
 pub const TAG_RIGHT: u32 = 1 << 28;
 pub const TAG_INTERIOR: u32 = 1 << 29;
+/// The vehicle's variant in the tag's highest two bits ([`variant`]).
+pub const VARIANT_SHIFT: u32 = 30;
+
+/// Which of four a vehicle of look seed `look` is: its number plate, its age
+/// (0: old, its paint dull), a lorry's box colour, how dirty it is.
+pub fn variant(look: u32) -> u32 {
+    ocw_sim::traffic::stand::mix(look, 0x7A6) >> 30
+}
 
 /// The instance tag of a vehicle: its paint (sRGB 0xRRGGBB) in the low 24
 /// bits and its lamps above.
@@ -146,10 +161,23 @@ pub enum Role {
     Brake = 3,
     IndicatorLeft = 4,
     IndicatorRight = 5,
-    /// A bus's windows: lit from inside at night.
+    /// A bus's windows: lit from inside at night. On the tractor's sheet:
+    /// its beacon.
     Interior = 6,
-    /// Metal (rims, chrome).
+    /// Bare metal (chrome, tanks, the engine).
     Metal = 7,
+    Glass = 8,
+    Tyre = 9,
+    Rim = 10,
+    /// Black plastic: bumpers, grilles, the underside.
+    Trim = 11,
+    Plate = 12,
+    /// A lorry's box or curtains.
+    Cargo = 13,
+    /// A bus's destination.
+    Sign = 14,
+    /// Painted in the model's own colour, not the vehicle's.
+    Coat = 15,
 }
 
 impl Role {
@@ -166,7 +194,16 @@ impl Role {
             "light_indicator" if x < 0.0 => Self::IndicatorLeft,
             "light_indicator" => Self::IndicatorRight,
             "glass" if bus => Self::Interior,
-            "chrome" | "rim" | "metal" => Self::Metal,
+            "light_glow" => Self::Interior,
+            "display" => Self::Sign,
+            "glass" => Self::Glass,
+            "chrome" | "metal" => Self::Metal,
+            "rim" => Self::Rim,
+            "tyre" => Self::Tyre,
+            "trim" => Self::Trim,
+            "plate" => Self::Plate,
+            "livery" => Self::Cargo,
+            "body" => Self::Coat,
             _ => Self::Fixed,
         }
     }
@@ -300,6 +337,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tractors_beacon_flashes_by_day_and_night() {
+        let v = VehicleView {
+            class: VehicleClass::Tractor,
+            ..car(false, Indicator::Off)
+        };
+        for dark in [false, true] {
+            let scene = LampScene {
+                dark,
+                precip_mm_h: 0.0,
+                visibility_m: 30_000.0,
+            };
+            let lit: Vec<bool> = (0..5000)
+                .map(|i| lamps(&scene, &v, false, f64::from(i) * 0.001).interior)
+                .collect();
+            let share = lit.iter().filter(|l| **l).count();
+            assert!((1400..1600).contains(&share), "{share}");
+            // Nine flashes in five seconds (well under 3 a second).
+            let starts = lit.windows(2).filter(|w| !w[0] && w[1]).count();
+            assert!((8..=10).contains(&starts), "{starts}");
+            let parked = VehicleView { parked: true, ..v };
+            assert!(!lamps(&scene, &parked, false, 0.0).interior);
+        }
+    }
+
+    #[test]
     fn brake_lamps_and_indicators_blink() {
         let scene = LampScene {
             dark: true,
@@ -367,7 +429,7 @@ mod tests {
     fn roles_from_slots_and_nodes() {
         assert_eq!(Role::of("body", 0.5, "body", false), Role::Paint);
         assert_eq!(Role::of("livery", 0.5, "livery", true), Role::Paint);
-        assert_eq!(Role::of("body", 0.5, "livery", true), Role::Fixed);
+        assert_eq!(Role::of("body", 0.5, "livery", true), Role::Coat);
         assert_eq!(
             Role::of("light_indicator", -0.8, "body", false),
             Role::IndicatorLeft
@@ -377,9 +439,11 @@ mod tests {
             Role::IndicatorRight
         );
         assert_eq!(Role::of("glass", 0.0, "livery", true), Role::Interior);
-        assert_eq!(Role::of("glass", 0.0, "body", false), Role::Fixed);
+        assert_eq!(Role::of("glass", 0.0, "body", false), Role::Glass);
+        assert_eq!(Role::of("light_glow", 0.0, "body", false), Role::Interior);
+        assert_eq!(Role::of("display", 0.0, "livery", true), Role::Sign);
         assert_eq!(Role::of("light_head", -0.5, "body", false), Role::Head);
-        assert_eq!(Role::of("rim", 0.5, "body", false), Role::Metal);
+        assert_eq!(Role::of("rim", 0.5, "body", false), Role::Rim);
     }
 
     #[test]

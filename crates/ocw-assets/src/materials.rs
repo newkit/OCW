@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::licence::{self, Obligation};
+use crate::plants::{PLANT_MANIFEST, PlantManifest};
 
 /// File name of the manifest in the repository (`assets/`).
 pub const SOURCE_MANIFEST: &str = "materials.toml";
@@ -61,15 +62,19 @@ pub const ROAD_IDS: [&str; 7] = [
 
 /// Building materials (Phase 8 T4), in the order of the renderer's
 /// building layers (`ocw_render::house_style::Layer`).
-pub const BUILDING_IDS: [&str; 8] = [
-    "roof_tiles",
+pub const BUILDING_IDS: [&str; 12] = [
+    "roof_barrel",
     "plaster",
     "timber",
-    "roof_slates",
+    "roof_shingles",
     "metal_sheet",
     "brick",
     "stone_wall",
     "concrete",
+    "roof_interlock",
+    "roof_slate",
+    "terrace_tiles",
+    "basalt_wall",
 ];
 
 /// Rider and bike materials (Phase 8 T6), in the order of the gear
@@ -77,6 +82,28 @@ pub const BUILDING_IDS: [&str; 8] = [
 /// carbon weave, the saddle leather. Everything else on riders and bikes
 /// (metals, rubber, lycra, plastics, the patterns) is procedural.
 pub const GEAR_IDS: [&str; 3] = ["jersey_knit", "carbon_weave", "saddle_leather"];
+
+/// Bark (realism plan TX14, TX4a), in the order of the renderer's texture
+/// layers; new ones are appended. They are entries of `assets/plants.toml`
+/// ([`crate::plants`]), not of `materials.toml`: they are made from their
+/// sources, not converted as they are.
+pub const BARK_IDS: [&str; 9] = [
+    "spruce_bark",
+    "beech_bark",
+    "pine_bark",
+    "oak_bark",
+    "birch_bark",
+    "larch_bark",
+    "canary_pine_bark",
+    "date_palm_bark",
+    "slender_palm_bark",
+];
+
+/// Closed crowns' patterns (realism plan TX5), in the order of the
+/// renderer's texture layers; entries of `assets/plants.toml` too. One
+/// picture holds all of a pattern ([`crate::plants::Kind::Pattern`]), so
+/// they have no normals of their own.
+pub const CROWN_IDS: [&str; 3] = ["crown_leaf", "crown_needle", "crown_palm"];
 
 /// Interior materials (spec 14 Phase 4, 4O): the workshop's oak floor. The
 /// renderer draws it from the copy shipped in the binary
@@ -94,16 +121,27 @@ pub enum Group {
     Gear,
     /// Rooms (spec 14 Phase 4, 4O: the workshop's floor).
     Interior,
+    /// Bark ([`BARK_IDS`]).
+    Plant,
+    /// Crowns' patterns ([`CROWN_IDS`]).
+    Crown,
 }
 
 /// One pinned source file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceFile {
     /// A URL, or the member name inside the material's `archive`.
     pub file: String,
     /// SHA-256 of the file's bytes (lowercase hex).
     pub sha256: String,
+}
+
+impl SourceFile {
+    /// No file: the picture is drawn ([`Material::own_work`]).
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// One material.
@@ -128,7 +166,9 @@ pub struct Material {
     /// A pinned archive (zip) whose members the files name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    #[serde(default, skip_serializing_if = "SourceFile::is_none")]
     pub albedo: SourceFile,
+    #[serde(default, skip_serializing_if = "SourceFile::is_none")]
     pub normal: SourceFile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<SourceFile>,
@@ -137,11 +177,28 @@ pub struct Material {
     /// Packed ambient occlusion (R), roughness (G), metalness (B).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<SourceFile>,
+    /// Drawn by our own code instead of made from `albedo`, `normal` and the
+    /// others: the generator and its version ([`crate::joinery`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_work: Option<String>,
+    /// Mean albedo (linear RGB, occlusion applied) as the converter
+    /// computes it: the far colour, also known where no texture is (the
+    /// browser before its textures arrive). `materials fetch` checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean: Option<[f32; 3]>,
+    /// The mean colour the surface is drawn in (linear RGB) where the
+    /// picture's own is wrong for it: the picture gives the detail, this
+    /// the colour ([`Material::picture_tint`]). Without it: `mean`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[f32; 3]>,
 }
 
 impl Material {
-    /// The source files with their role.
+    /// The source files with their role (none: a drawn picture).
     pub fn files(&self) -> Vec<(&'static str, &SourceFile)> {
+        if self.own_work.is_some() {
+            return Vec::new();
+        }
         let mut v = vec![("albedo", &self.albedo), ("normal", &self.normal)];
         for (role, f) in [
             ("roughness", &self.roughness),
@@ -153,6 +210,20 @@ impl Material {
             }
         }
         v
+    }
+
+    /// The mean colour the material is drawn in, near and far, with its
+    /// picture (of mean `mean`) or without.
+    pub fn base_colour(&self, mean: [f32; 3]) -> [f32; 3] {
+        self.colour.unwrap_or(mean)
+    }
+
+    /// What the picture of mean `mean` is multiplied by to be drawn in
+    /// [`Material::base_colour`]: exactly 1 without a `colour`.
+    pub fn picture_tint(&self, mean: [f32; 3]) -> [f32; 3] {
+        self.colour.map_or([1.0; 3], |c| {
+            std::array::from_fn(|k| c[k] / mean[k].max(1e-3))
+        })
     }
 
     /// File names of the converted textures.
@@ -169,11 +240,25 @@ impl Material {
         self.archive.as_deref().unwrap_or(&f.file)
     }
 
+    /// Whether the relief that is too small to be seen from afar goes into
+    /// the roughness of the smaller levels (`convert::rough_levels`): the
+    /// ground, whose blades and pebbles shine one by one and whose slopes
+    /// do not. The roads, houses and fabrics keep their looks.
+    pub fn relief_in_roughness(&self) -> bool {
+        self.group == Group::Ground
+    }
+
     /// What the conversion depends on: a change re-converts the material.
     pub fn stamp(&self) -> String {
         let mut s = format!("converter {} size {}", CONVERTER_VERSION, TEXTURE_SIZE);
         for (role, f) in self.files() {
             s.push_str(&format!("\n{role} {}", f.sha256));
+        }
+        if let Some(by) = &self.own_work {
+            s.push_str(&format!("\n{by}"));
+        }
+        if self.relief_in_roughness() {
+            s.push_str("\nrelief in the roughness 1");
         }
         s.push('\n');
         s
@@ -185,7 +270,8 @@ impl Material {
 pub const TEXTURE_SIZE: u32 = 1024;
 /// Version of the conversion ([`crate::convert`] when built with the
 /// `tools` feature); a change re-converts every material.
-pub const CONVERTER_VERSION: u32 = 1;
+/// (2: the albedo in BC7, realism plan E1.)
+pub const CONVERTER_VERSION: u32 = 2;
 /// KTX2 metadata key of the mean albedo ("r g b", linear).
 pub const META_MEAN: &str = "OCWmeanLinearRGB";
 /// KTX2 metadata key of the material id.
@@ -273,7 +359,7 @@ pub struct MaterialManifest {
     pub regions: Vec<Region>,
 }
 
-fn is_sha256(s: &str) -> bool {
+pub(crate) fn is_sha256(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -293,6 +379,16 @@ impl MaterialManifest {
         } else {
             Err(errors)
         }
+    }
+
+    /// The shipped materials with the shipped plants' ([`BARK_IDS`],
+    /// [`CROWN_IDS`]): what
+    /// an app knows before any texture is loaded.
+    pub fn shipped() -> Result<Self, Vec<String>> {
+        let mut m = Self::parse(SHIPPED)?;
+        let plants = PlantManifest::parse(crate::plants::SHIPPED)?;
+        m.materials.extend(plants.materials());
+        Ok(m)
     }
 
     /// Back to TOML (the library folder's copy).
@@ -334,7 +430,7 @@ impl MaterialManifest {
             }
             for (key, value) in [
                 ("license", &m.license),
-                ("source", &m.source),
+                ("source", m.own_work.as_ref().unwrap_or(&m.source)),
                 ("author", &m.author),
             ] {
                 if value.trim().is_empty() {
@@ -359,10 +455,27 @@ impl MaterialManifest {
             {
                 errors.push(format!("{id}: archive must be an https:// URL"));
             }
+            let given = [&m.albedo, &m.normal].iter().any(|f| !f.is_none())
+                || m.roughness.is_some()
+                || m.arm.is_some();
+            if m.own_work.is_some() && (given || !m.source.is_empty()) {
+                errors.push(format!("{id}: `own_work` has no `source` and no files"));
+            }
             match (&m.roughness, &m.arm) {
+                _ if m.own_work.is_some() => {}
                 (None, None) => errors.push(format!("{id}: needs `roughness` or `arm`")),
                 (Some(_), Some(_)) => errors.push(format!("{id}: `roughness` and `arm` both set")),
                 _ => {}
+            }
+            if m.mean
+                .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                errors.push(format!("{id}: `mean` is no linear colour"));
+            }
+            if m.colour
+                .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                errors.push(format!("{id}: `colour` is no linear colour"));
             }
             if m.ao.is_some() && m.arm.is_some() {
                 errors.push(format!("{id}: `ao` and `arm` both set"));
@@ -494,21 +607,22 @@ pub fn credits(m: &MaterialManifest) -> Vec<Credit> {
             title: x.title.clone(),
             author: x.author.clone(),
             licence: x.license.clone(),
-            source: x.source.clone(),
+            source: x.own_work.as_ref().unwrap_or(&x.source).clone(),
             attribution_required: licence::check(&x.license) == Ok(Obligation::Attribution),
         })
         .collect()
 }
 
 /// `CREDITS.md` of a library folder.
-pub fn credits_markdown(m: &MaterialManifest) -> String {
+pub fn credits_markdown(m: &MaterialManifest, plants: &[Credit]) -> String {
     let mut s = String::from(
         "# Material credits\n\nTiling PBR materials of Open Cycling World (spec §4.6, §13). \
          Converted to KTX2 (resized, compressed, ambient occlusion baked into the albedo) \
-         by `ocw-assets materials fetch` from the pinned sources in `assets/materials.toml`.\n\n\
+         by `ocw-assets materials fetch` from the pinned sources in `assets/materials.toml` \
+         and `assets/plants.toml`.\n\n\
          | Material | Source asset | Author | Licence | Page |\n|---|---|---|---|---|\n",
     );
-    for c in credits(m) {
+    for c in credits(m).iter().chain(plants) {
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
             c.what, c.title, c.author, c.licence, c.source
@@ -577,38 +691,43 @@ impl Library {
 
 /// Loads (and checks) a library folder: the manifest copy and both
 /// textures of every material, all the same size with a full mip chain.
+/// The plants' materials whose textures are there come after them; one
+/// that is missing (a library of before them) is left out.
 pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
+    load_library_of(dir, |_| true)
+}
+
+/// [`load_library`] with the textures of the `wanted` materials only: the
+/// app reads the plants' pictures apart, where they are drawn. The manifest
+/// (and so the credits) is whole. The crowns' patterns are never among the
+/// textures ([`load_crowns`]).
+pub fn load_library_of(
+    dir: &Path,
+    wanted: impl Fn(&Material) -> bool,
+) -> Result<Library, Vec<String>> {
     let text = std::fs::read_to_string(dir.join(LIBRARY_MANIFEST))
         .map_err(|e| vec![format!("{}: {e}", dir.join(LIBRARY_MANIFEST).display())])?;
-    let manifest = MaterialManifest::parse(&text)?;
+    let mut manifest = MaterialManifest::parse(&text)?;
+    if let Ok(text) = std::fs::read_to_string(dir.join(PLANT_MANIFEST)) {
+        let made = |m: &Material| {
+            dir.join(m.albedo_file()).is_file()
+                && (m.group == Group::Crown || dir.join(m.normal_file()).is_file())
+        };
+        let plants = PlantManifest::parse(&text)?.materials();
+        manifest.materials.extend(plants.into_iter().filter(made));
+    }
     let mut errors = Vec::new();
     let mut materials = Vec::new();
-    for m in &manifest.materials {
-        let load = |name: String,
-                    want: crate::ktx2::TexFormat|
-         -> Result<crate::ktx2::Texture, String> {
-            let bytes = std::fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
-            let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            if t.format != want {
-                return Err(format!("{name}: {:?}, expected {want:?}", t.format));
-            }
-            if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
-                || t.levels.len() as u32 != crate::ktx2::full_chain(TEXTURE_SIZE, TEXTURE_SIZE)
-            {
-                return Err(format!(
-                    "{name}: {} × {} with {} levels, expected {TEXTURE_SIZE}² with a full mip chain",
-                    t.width,
-                    t.height,
-                    t.levels.len()
-                ));
-            }
-            Ok(t)
-        };
-        let albedo = load(m.albedo_file(), crate::ktx2::TexFormat::Bc3Srgb);
-        let normal = load(m.normal_file(), crate::ktx2::TexFormat::Bc5);
+    let drawn = |m: &&Material| m.group != Group::Crown && wanted(m);
+    for m in manifest.materials.iter().filter(drawn) {
+        let load = |name: String, want: &[crate::ktx2::TexFormat]| load_texture(dir, &name, want);
+        // BC7; BC3 in a library of before realism plan E1.
+        use crate::ktx2::TexFormat::{Bc3Srgb, Bc5, Bc7Srgb};
+        let albedo = load(m.albedo_file(), &[Bc7Srgb, Bc3Srgb]);
+        let normal = load(m.normal_file(), &[Bc5]);
         match (albedo, normal) {
             (Ok(albedo), Ok(normal)) => {
-                let mean = mean_of(&albedo).unwrap_or([0.2, 0.2, 0.2]);
+                let mean = mean_of(&albedo).or(m.mean).unwrap_or(UNKNOWN_MEAN);
                 materials.push(Loaded {
                     material: m.clone(),
                     albedo,
@@ -633,6 +752,46 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
     }
 }
 
+/// One texture of a library folder: the wanted format and size.
+fn load_texture(
+    dir: &Path,
+    name: &str,
+    want: &[crate::ktx2::TexFormat],
+) -> Result<crate::ktx2::Texture, String> {
+    let bytes = std::fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+    let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    if !want.contains(&t.format) || t.layers != 1 {
+        return Err(format!("{name}: {:?}, expected {want:?}", t.format));
+    }
+    if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
+        || t.levels.len() as u32 != crate::ktx2::full_chain(TEXTURE_SIZE, TEXTURE_SIZE)
+    {
+        return Err(format!(
+            "{name}: {} × {} with {} levels, expected {TEXTURE_SIZE}² with a full mip chain",
+            t.width,
+            t.height,
+            t.levels.len()
+        ));
+    }
+    Ok(t)
+}
+
+/// The crowns' patterns of a library folder, in [`CROWN_IDS`] order; `None`:
+/// not there (a library of before them).
+pub fn load_crowns(dir: &Path) -> [Option<crate::ktx2::Texture>; CROWN_IDS.len()] {
+    CROWN_IDS.map(|id| {
+        let name = format!("{id}.albedo.ktx2");
+        let t = load_texture(dir, &name, &[crate::ktx2::TexFormat::Bc7Srgb]).ok()?;
+        // (Never a plain picture: its colours would be read as slopes.)
+        t.meta(crate::plants::META_PATTERN)
+            .is_some_and(|v| v == crate::plants::PATTERN_LAYOUT)
+            .then_some(t)
+    })
+}
+
+/// The far colour of a material without a known mean.
+pub const UNKNOWN_MEAN: [f32; 3] = [0.2, 0.2, 0.2];
+
 /// The mean albedo stored by the converter.
 pub fn mean_of(t: &crate::ktx2::Texture) -> Option<[f32; 3]> {
     let v: Vec<f32> = t
@@ -649,6 +808,7 @@ pub const SHIPPED: &str = include_str!("../../../assets/materials.toml");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::joinery::SHEET_IDS;
 
     const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -674,6 +834,24 @@ mod tests {
         let back = MaterialManifest::parse(&m.to_toml()).unwrap();
         assert_eq!(back, m);
         assert!(m.missing_layers().contains(&"asphalt"));
+    }
+
+    /// A drawn picture has no files and no page, and says who draws it; its
+    /// version is part of what the conversion depends on.
+    #[test]
+    fn a_drawn_picture_names_its_generator_instead_of_files() {
+        let head = "[[material]]\nid = \"doors\"\nname = \"Doors\"\ngroup = \"building\"\nsize_m = 1.0\n\
+                    license = \"MIT OR Apache-2.0\"\nauthor = \"us\"\n";
+        let own = "own_work = \"joinery, version 1\"\n";
+        let m = MaterialManifest::parse(&format!("{head}{own}")).unwrap();
+        assert!(m.materials[0].files().is_empty());
+        assert!(m.materials[0].stamp().contains("joinery, version 1"));
+        assert_eq!(MaterialManifest::parse(&m.to_toml()).unwrap(), m);
+        assert!(credits(&m)[0].line().contains("joinery, version 1"));
+        // Neither files nor a generator; both.
+        assert!(MaterialManifest::parse(head).is_err());
+        let both = format!("{head}{own}normal = {{ file = \"n.jpg\", sha256 = \"{H}\" }}\n");
+        assert!(MaterialManifest::parse(&both).is_err());
     }
 
     /// Licence validator (spec Phase 8E): entries without licence, source
@@ -726,7 +904,7 @@ mod tests {
                 .iter()
                 .any(|e| e.contains("twice"))
         );
-        assert!(MaterialManifest::parse(&format!("{}\ncolour = 1", entry(OK))).is_err());
+        assert!(MaterialManifest::parse(&format!("{}\ntone = 1", entry(OK))).is_err());
     }
 
     /// The pure part of the fetch: the hash check.
@@ -801,6 +979,7 @@ mod tests {
         assert!(m.missing_layers().is_empty(), "{:?}", m.missing_layers());
         for id in BUILDING_IDS
             .iter()
+            .chain(SHEET_IDS.iter())
             .chain(GEAR_IDS.iter())
             .chain(INTERIOR_IDS.iter())
         {
@@ -809,7 +988,7 @@ mod tests {
         for x in &m.materials {
             let want = if ROAD_IDS.contains(&x.id.as_str()) {
                 Group::Road
-            } else if BUILDING_IDS.contains(&x.id.as_str()) {
+            } else if BUILDING_IDS.contains(&x.id.as_str()) || x.own_work.is_some() {
                 Group::Building
             } else if GEAR_IDS.contains(&x.id.as_str()) {
                 Group::Gear
@@ -819,7 +998,14 @@ mod tests {
                 Group::Ground
             };
             assert_eq!(x.group, want, "{}", x.id);
-            assert_eq!(x.license, "CC0-1.0", "{}", x.id);
+            let drawn = SHEET_IDS.contains(&x.id.as_str());
+            assert_eq!(x.own_work.is_some(), drawn, "{}", x.id);
+            let licence = if drawn {
+                "MIT OR Apache-2.0"
+            } else {
+                "CC0-1.0"
+            };
+            assert_eq!(x.license, licence, "{}", x.id);
         }
         // The volcanic set for Tenerife: lava, ash, black sand.
         let canary = m.region_for(Some("Atlantic/Canary")).expect("Canary set");
@@ -828,9 +1014,116 @@ mod tests {
         assert_eq!(canary.layer("meadow"), "meadow");
         assert!(m.region_for(Some("Europe/Vaduz")).is_none());
         assert!(m.region_for(None).is_none());
-        let md = credits_markdown(&m);
-        assert_eq!(md.matches("| CC0-1.0 |").count(), m.materials.len());
+        let md = credits_markdown(&m, &[]);
+        let photos = m.materials.len() - SHEET_IDS.len();
+        assert_eq!(md.matches("| CC0-1.0 |").count(), photos);
+        assert!(md.contains("| own work | Open Cycling World contributors |"));
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
+    }
+
+    /// The regional roofs and the cracked worn asphalt (realism stage
+    /// TX1): the assets that were looked at, at the size their pages give.
+    #[test]
+    fn the_roof_pictures_are_the_checked_ones() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
+        for (id, asset, size) in [
+            ("roof_interlock", "polyhaven.com/a/clay_roof_tiles_03", 2.6),
+            ("roof_slate", "polyhaven.com/a/grey_roof_tiles_02", 1.5),
+            ("terrace_tiles", "polyhaven.com/a/patio_tiles", 2.15),
+            // The dry stone walls of Tenerife (realism stage TX13).
+            ("basalt_wall", "polyhaven.com/a/rock_wall_08", 1.8),
+            // The barrel tile and, despite its name, wooden shingles.
+            ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
+            ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),
+            // Decided 2026-12-23: worn roads keep the cracked asphalt.
+            ("asphalt_worn", "polyhaven.com/a/asphalt_02", 3.0),
+        ] {
+            let x = m.get(id).expect(id);
+            assert_eq!(x.source, format!("https://{asset}"), "{id}");
+            assert_eq!(x.size_m, size, "{id}");
+        }
+    }
+
+    /// A `colour` is what the surface is drawn in, its picture multiplied
+    /// for it; without one the picture stays as it is.
+    #[test]
+    fn a_colour_tints_the_picture() {
+        let mean = [0.2, 0.1, 0.05];
+        let m = MaterialManifest::parse(&entry(OK)).unwrap();
+        let plain = &m.materials[0];
+        assert_eq!(plain.base_colour(mean), mean);
+        assert_eq!(plain.picture_tint(mean), [1.0; 3]);
+        let text = entry(&format!("{OK}\ncolour = [0.1, 0.1, 0.1]"));
+        let m = MaterialManifest::parse(&text).unwrap();
+        let c = &m.materials[0];
+        assert_eq!(c.base_colour(mean), [0.1; 3]);
+        let t = c.picture_tint(mean);
+        for k in 0..3 {
+            assert!((t[k] * mean[k] - 0.1).abs() < 1e-6);
+        }
+        assert_eq!(c.stamp(), plain.stamp(), "nothing is converted again");
+        assert_eq!(MaterialManifest::parse(&m.to_toml()).unwrap(), m);
+        let bad = entry(&format!("{OK}\ncolour = [1.4, 0.1, 0.1]"));
+        let errs = MaterialManifest::parse(&bad).unwrap_err();
+        assert!(errs[0].contains("`colour`"), "{errs:?}");
+    }
+
+    /// The materials drawn in another colour than their picture's (realism
+    /// stage TX1c) are these and no others; above all not the worn, cracked
+    /// asphalt (decided 2026-12-23: picture, colour and size stay), and not
+    /// meadow and farmland, whose pictures the season colours first.
+    #[test]
+    fn only_the_wrong_pictures_are_tinted() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
+        let tinted = m.materials.iter().filter(|x| x.colour.is_some());
+        let ids: Vec<_> = tinted.map(|x| x.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "forest_floor",
+                "wetland",
+                "lava_rock",
+                "asphalt",
+                "concrete"
+            ]
+        );
+        let worn = m.get("asphalt_worn").unwrap();
+        assert_eq!(worn.mean, Some([0.0929, 0.0915, 0.0815]));
+        assert_eq!(worn.size_m, 3.0);
+        let pins: Vec<_> = worn
+            .files()
+            .iter()
+            .map(|(r, f)| (*r, f.sha256.clone()))
+            .collect();
+        let want = [
+            (
+                "albedo",
+                "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed",
+            ),
+            (
+                "normal",
+                "42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3",
+            ),
+            (
+                "arm",
+                "56bd8e591a3db579846fcb5185f60b0651e0bd4ea85c3529c339e6746243c9cf",
+            ),
+        ];
+        assert_eq!(pins, want.map(|(r, h)| (r, h.to_owned())));
+    }
+
+    /// The ground's relief goes into its roughness from afar; the roads
+    /// (the worn asphalt stays as it is), houses and fabrics are not
+    /// converted again.
+    #[test]
+    fn only_the_ground_gets_rougher_from_afar() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap();
+        for x in &m.materials {
+            let ground = x.group == Group::Ground;
+            assert_eq!(x.relief_in_roughness(), ground, "{}", x.id);
+            assert_eq!(x.stamp().contains("relief in the roughness"), ground);
+        }
+        assert!(m.materials.iter().any(|x| x.relief_in_roughness()));
     }
 
     /// The rider and bike textures (Phase 8 T6) are pinned CC0 sources

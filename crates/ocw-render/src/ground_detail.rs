@@ -57,6 +57,7 @@ use ocw_world::{RoadSurface, TileKey, WorldPackage};
 
 use crate::camera::SolidFootprints;
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use crate::ground_plants::GroundPlant;
 use crate::late::LateCommands;
 use crate::package::{Keep, MeshArrays, TileGround};
 
@@ -79,9 +80,6 @@ const MAX_PER_STEP: u32 = 12;
 pub const BUILD_MARGIN_M: f32 = 30.0;
 /// … and dropped beyond the draw distance and this one.
 pub const DROP_MARGIN_M: f32 = 70.0;
-/// [`lazy_ground`] looks at every chunk only every this many frames while
-/// nothing is being built.
-pub const SCAN_EVERY: u32 = 4;
 /// Chunk meshes being built at a time.
 pub const MAX_TASKS: usize = 6;
 /// Points of a patch's rim.
@@ -231,7 +229,7 @@ impl Kind {
 
     /// Size range (m: the radius of stones and patches, the height of
     /// plants, the length of twigs and leaves).
-    fn size(self) -> (f32, f32) {
+    pub(crate) fn size(self) -> (f32, f32) {
         match self {
             Kind::Gravel => (0.012, 0.03),
             Kind::Pebble => (0.025, 0.08),
@@ -285,6 +283,12 @@ pub struct Bit {
     pub colour: [f32; 3],
     /// On the road surface (spec 4.6.2 Q4; not the edge gravel).
     pub road: bool,
+    /// The real plant drawn instead of it near the camera (spec 4.6.2
+    /// *Real plants near the camera*; `None`: a stone, a leaf …).
+    pub plant: Option<GroundPlant>,
+    /// How much a heather blooms (0 – 1; its [`Self::colour`] has it in):
+    /// the real plant shows it on its tips.
+    pub bloom: f32,
     /// Patches: the rim's points (radius share, height over `pos`, and the
     /// height over `pos` of the inner ring at [`INNER`] of the way).
     pub ring: [[f32; 3]; RING],
@@ -307,6 +311,12 @@ pub struct SeasonFx {
     pub fall: f32,
     /// Climatological snow cover (0 – 1).
     pub snow: f32,
+    /// Meadow flowers in bloom (0 – 1): from late spring to late summer.
+    /// Only the real plants near the camera show them.
+    pub flower: f32,
+    /// Heather in bloom (0 – 1): August and September
+    /// ([`crate::ground_plants::heather_bloom`]).
+    pub heather: f32,
 }
 
 impl SeasonFx {
@@ -324,6 +334,8 @@ impl SeasonFx {
         autumn: 0.0,
         fall: 0.0,
         snow: 0.0,
+        flower: 1.0,
+        heather: 0.0,
     };
 
     pub fn of(day: Option<&SeasonDay>, alt_m: f64) -> Self {
@@ -348,6 +360,8 @@ impl SeasonFx {
             // The same leaf fall as the physics of wet leaves (4.6.2 Q6).
             fall: d.leaf_fall(alt_m),
             snow: d.snow(alt_m),
+            flower: crate::ground_plants::bloom(&d.state(alt_m)),
+            heather: crate::ground_plants::heather_bloom(&d.state(alt_m)),
         }
     }
 }
@@ -634,13 +648,17 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+/// Weathered basalt: the drawn lava rock's colour (`assets/materials.toml`,
+/// 8 % of the light).
+const LAVA_SRGB: [f32; 3] = [0.335, 0.312, 0.287];
+
 /// The stone colours of a region (sRGB): the main rock, a second one,
 /// the second's share.
 pub fn stone_srgb(region: FloraRegion, alt_m: f64) -> ([f32; 3], [f32; 3], f32) {
     match region {
         // Basalt and red scoria; pale pumice in Las Cañadas.
-        FloraRegion::Tenerife if alt_m > 1800.0 => ([0.20, 0.19, 0.18], [0.66, 0.60, 0.48], 0.35),
-        FloraRegion::Tenerife => ([0.19, 0.18, 0.17], [0.38, 0.22, 0.16], 0.3),
+        FloraRegion::Tenerife if alt_m > 1800.0 => (LAVA_SRGB, [0.66, 0.60, 0.48], 0.35),
+        FloraRegion::Tenerife => (LAVA_SRGB, [0.38, 0.22, 0.16], 0.3),
         // Granite and gneiss.
         FloraRegion::BlackForest => ([0.53, 0.50, 0.47], [0.40, 0.38, 0.37], 0.4),
         // Limestone (grey and a warmer grey).
@@ -718,7 +736,20 @@ pub fn colour(k: Kind, p: &Place, s: &SeasonFx, h: f32) -> [f32; 3] {
             let c = crate::season::alpine_grass(straw, 1.0, russet(p), h);
             return c.map(|v| v * shade);
         }
-        Kind::Fern => mix3([0.24, 0.44, 0.15], [0.56, 0.36, 0.16], 1.0 - s.green),
+        // The dark green of the wood they stand in; they turn brown with
+        // the leaves, before the grass.
+        Kind::Fern => mix3(
+            [0.20, 0.32, 0.15],
+            [0.35, 0.28, 0.20],
+            s.fall.max(1.0 - s.green),
+        ),
+        Kind::Shrub if crate::ground_plants::is_heath(p) => {
+            // Heather: a dark grey-green, with its flowers' share in August
+            // and September.
+            let green = mix3([0.20, 0.28, 0.16], [0.28, 0.27, 0.18], 1.0 - s.green);
+            let c = crate::ground_plants::heather_in_bloom(lin3(green), s.heather);
+            return c.map(|v| v * shade);
+        }
         Kind::Shrub => match p.region {
             FloraRegion::Tenerife => [0.44, 0.48, 0.34],
             _ => mix3([0.20, 0.33, 0.14], [0.40, 0.33, 0.20], 1.0 - s.green),
@@ -751,6 +782,12 @@ pub struct Params {
     pub density: f32,
     /// Lying snow: only rocks and shrubs.
     pub snow: bool,
+    /// The plants that have a real model are marked in the mesh (the
+    /// colour's alpha, [`crate::ground_plants::MARK`]), so the shader can
+    /// leave them out where the real ones are drawn. Only for
+    /// [`crate::ground_plants::GroundPlantMaterial`]: in the trees' material
+    /// an alpha below 1 is a see-through crown.
+    pub marked: bool,
     /// Only what stands up ([`Kind::reach`]): for the check of the roads'
     /// clear profile.
     pub standing: bool,
@@ -768,6 +805,7 @@ impl Params {
     pub const FULL: Params = Params {
         density: 1.0,
         snow: false,
+        marked: false,
         standing: false,
     };
     /// All that stands up.
@@ -1126,6 +1164,12 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 continue;
                             }
                             let pos = Vec3::new(at.x, y as f32, at.z);
+                            let plant = crate::ground_plants::plant_of(
+                                kind,
+                                &place,
+                                &fx,
+                                crate::ground_plants::chance(pos, 0),
+                            );
                             out.push(Bit {
                                 kind,
                                 pos,
@@ -1135,6 +1179,11 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 colour: colour(kind, &place, &fx, shade),
                                 ring,
                                 road: false,
+                                plant,
+                                bloom: match plant {
+                                    Some(GroundPlant::Heather) => fx.heather,
+                                    _ => 0.0,
+                                },
                             });
                         }
                     }
@@ -1205,6 +1254,8 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 colour: colour(kind, &place, &fx, shade),
                                 ring: [[0.0; 3]; RING],
                                 road: true,
+                                plant: None,
+                                bloom: 0.0,
                             });
                         }
                     }
@@ -1466,6 +1517,7 @@ pub fn add_bit(solid: &mut MeshArrays, patches: &mut MeshArrays, b: &Bit, origin
                     3,
                     foot,
                     b.colour,
+                    None,
                 );
             }
         }
@@ -1494,11 +1546,17 @@ pub fn add_bit(solid: &mut MeshArrays, patches: &mut MeshArrays, b: &Bit, origin
 }
 
 /// The meshes of `bits` relative to `origin`: the solid one and the
-/// blended patches.
-pub fn meshes(bits: &[Bit], origin: Vec3) -> (MeshArrays, MeshArrays) {
+/// blended patches; `marked`: [`Params::marked`].
+pub fn meshes(bits: &[Bit], origin: Vec3, marked: bool) -> (MeshArrays, MeshArrays) {
     let (mut solid, mut patches) = (MeshArrays::default(), MeshArrays::default());
     for b in bits {
+        let from = solid.colors.len();
         add_bit(&mut solid, &mut patches, b, origin);
+        if marked && b.plant.is_some() {
+            for c in &mut solid.colors[from..] {
+                c[3] = crate::ground_plants::MARK;
+            }
+        }
     }
     solid.shrink_to_fit();
     patches.shrink_to_fit();
@@ -1728,7 +1786,7 @@ impl DetailSource {
         p: &Params,
     ) -> (MeshArrays, MeshArrays, usize) {
         let bits = self.bits(pkg, chunk, p);
-        let (a, b) = meshes(&bits, Vec3::from(chunk.centre));
+        let (a, b) = meshes(&bits, Vec3::from(chunk.centre), p.marked);
         (a, b, bits.len())
     }
 }
@@ -1798,10 +1856,26 @@ pub struct GroundDetailWet(pub f32);
 pub struct BuildKey {
     pub density: f32,
     pub snow: bool,
+    /// Drawn with the real plants near the camera
+    /// ([`crate::ground_plants`]): its plants marked, in their material.
+    pub plants: bool,
+}
+
+impl BuildKey {
+    /// The bits it stands for.
+    pub fn params(self) -> Params {
+        Params {
+            density: self.density,
+            snow: self.snow,
+            marked: self.plants,
+            ..Params::FULL
+        }
+    }
 }
 
 /// A chunk of ground detail on its entity (placed at its centre).
 #[derive(Component)]
+#[component(on_add = crate::lazy_scan::ground_came)]
 pub struct LazyGround {
     pub src: Arc<DetailSource>,
     pub chunk: DetailChunk,
@@ -1820,6 +1894,7 @@ pub struct LazyGround {
 /// 2026-12-26), walked by every pass over the transforms and the changes,
 /// for the few dozen within the preset's 35 m.
 #[derive(Component)]
+#[component(on_add = crate::lazy_scan::ground_came)]
 pub struct GroundChunks {
     src: Arc<DetailSource>,
     far: Vec<DetailChunk>,
@@ -1948,14 +2023,14 @@ pub fn level(
 }
 
 /// Darkens the ground detail and makes it shine while the road is wet
-/// (spec 4.6.2 Q3; [`wet_look`]), like the wet road of Phase 9: the two
-/// materials' colour factor and roughness, changed only when the
-/// (quantized) wetness changes.
+/// (spec 4.6.2 Q3; [`wet_look`]), like the wet road of Phase 9: the blended
+/// patches' colour factor and roughness, changed only when the (quantized)
+/// wetness changes. The solid bits do it in their shader
+/// (`see_through.wesl`, `sway.zw`).
 pub fn wet_ground_detail(
     view: Option<Res<crate::RideView>>,
     materials: Option<Res<GroundDetailMaterials>>,
     mut last: ResMut<GroundDetailWet>,
-    mut solid: ResMut<Assets<crate::see_through::SeeThroughMaterial>>,
     mut blended: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(materials) = materials else {
@@ -1969,11 +2044,6 @@ pub fn wet_ground_detail(
     let (k, rough) = wet_look(wet);
     let reflectance = crate::sheen::GROUND_DETAIL.at(1.0, wet).0;
     let c = Color::linear_rgb(k, k, k);
-    if let Some(mut m) = solid.get_mut(&materials.solid) {
-        m.base.base_color = c;
-        m.base.perceptual_roughness = rough;
-        m.base.reflectance = reflectance;
-    }
     if let Some(mut m) = blended.get_mut(&materials.patches) {
         m.base_color = c;
         m.perceptual_roughness = rough;
@@ -1987,11 +2057,11 @@ pub(crate) fn setup_materials(
     mut blended: ResMut<Assets<StandardMaterial>>,
 ) {
     let base = crate::sheen::GROUND_DETAIL.material();
+    let mut bits = crate::see_through::swaying(crate::see_through::see_through(base.clone()), None);
+    bits.extension.sway.z = WET_DARKEN;
+    bits.extension.sway.w = WET_ROUGHNESS;
     commands.insert_resource(GroundDetailMaterials {
-        solid: solid.add(crate::see_through::swaying(
-            crate::see_through::see_through(base.clone()),
-            None,
-        )),
+        solid: solid.add(bits),
         patches: blended.add(StandardMaterial {
             alpha_mode: AlphaMode::Blend,
             ..base
@@ -1999,30 +2069,48 @@ pub(crate) fn setup_materials(
     });
 }
 
+/// What [`lazy_ground`] keeps between frames.
+#[derive(Default)]
+pub struct GroundScan {
+    scan: crate::lazy_scan::Scan<(BuildKey, f32)>,
+    /// The chunks to build, nearest first (as the last pass over all chunks
+    /// saw them).
+    todo: std::collections::VecDeque<Entity>,
+}
+
 /// Builds the chunks' meshes near a camera on the task pool (nearest
 /// first, at most [`MAX_TASKS`] at a time), again when the preset's share
-/// or the snow changes, and drops them far away.
+/// or the snow changes, and gives them back to their tile's list
+/// ([`GroundChunks`]) far away. All chunks (some 20,000 with the tiles of a
+/// world set, nearly all in the lists) are looked at when a camera has moved,
+/// chunks came or the settings changed ([`crate::lazy_scan`]); the frames
+/// between take finished builds and start waiting ones.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn lazy_ground(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    materials: Option<Res<GroundDetailMaterials>>,
+    (materials, plant_materials, plants): (
+        Option<Res<GroundDetailMaterials>>,
+        Option<Res<crate::ground_plants::GroundPlantMaterials>>,
+        Option<Res<crate::ground_plants::GroundPlants>>,
+    ),
     settings: Res<GroundDetailSettings>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     view: Option<Res<crate::RideView>>,
     world: Option<Res<crate::package::PackageWorld>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    building: Query<(), With<GroundBuild>>,
+    come: Option<Res<crate::lazy_scan::ChunksCome>>,
     hold: Option<Res<crate::late::HoldResults>>,
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
-    mut last: Local<(u32, Option<BuildKey>)>,
+    mut kept: Local<GroundScan>,
     mut chunks: Query<(
         Entity,
         Ref<GlobalTransform>,
-        &mut LazyGround,
-        Option<&mut GroundBuild>,
+        &LazyGround,
+        Has<GroundBuild>,
         Option<&mut VisibilityRange>,
     )>,
+    mut tasks: Query<(Entity, &GlobalTransform, &mut GroundBuild)>,
     homes: Query<(Entity, Ref<GlobalTransform>, &GroundChunks)>,
 ) {
     let Some(materials) = materials else {
@@ -2034,159 +2122,186 @@ pub fn lazy_ground(
         .as_ref()
         .and_then(|v| v.weather.as_ref())
         .is_some_and(|w| w.ground.snow_cover() >= SNOW_HIDES_SMALL);
-    let want = BuildKey { density, snow };
-    // A full pass over the chunks (some 20,000 with the tiles of a world
-    // set, nearly all in the tiles' lists) every [`SCAN_EVERY`] frames while nothing is being built and
-    // nothing changed: at 40 km/h the rider moves less than a metre.
-    last.0 = last.0.wrapping_add(1);
-    if last.1 == Some(want) && building.is_empty() && !last.0.is_multiple_of(SCAN_EVERY) {
-        return;
-    }
-    last.1 = Some(want);
+    let want = BuildKey {
+        density,
+        snow,
+        plants: plant_materials.is_some() && plants.is_some_and(|p| p.range(&preset) > 0.0),
+    };
     let range = detail_range(draw_m);
     let eyes: Vec<Vec3> = cameras
         .iter()
         .filter(|(c, _)| c.is_active)
         .map(|(_, g)| g.translation())
         .collect();
-    let mut todo: Vec<(f32, Entity)> = Vec::new();
-    let mut busy = 0;
-    for (e, g, lazy, task, vr) in &mut chunks {
-        if g.is_added() {
-            continue;
-        }
-        if let Some(mut vr) = vr
-            && *vr != range
-        {
-            *vr = range.clone();
-        }
-        let at = g.translation();
-        let d = eyes
-            .iter()
+    let distance = |at: Vec3| {
+        eyes.iter()
             .map(|p| p.distance(at))
-            .fold(f32::INFINITY, f32::min);
-        if let Some(mut task) = task {
-            if d > draw_m + DROP_MARGIN_M || task.1 != want {
-                commands.entity(e).try_remove::<GroundBuild>();
-            } else if hold.is_none()
-                // A finished chunk waits while this frame's streaming
-                // budget is used up (spec 11.4.2 S4).
-                && (!task.0.is_finished()
-                    || budget.as_deref_mut().is_none_or(|b| {
-                        b.allows(crate::stream_budget::StreamKind::GroundDetail, false)
-                    }))
-                && let Some((solid, patches, n)) = check_ready(&mut task.0)
-            {
-                let started = bevy::platform::time::Instant::now();
-                // The meshes go on the chunk when the commands are applied –
-                // unless a world switch despawned it in between: then the
-                // result is dropped (`late`; it panicked once, 2026-11-27).
-                let key = task.1;
-                let solid = (!solid.indices.is_empty()).then(|| {
-                    (
-                        Mesh3d(crate::mesh_kind::add(
-                            &mut meshes,
-                            solid.mesh(),
-                            "ground detail",
-                        )),
-                        MeshMaterial3d(materials.solid.clone()),
-                    )
-                });
-                let patches = (!patches.indices.is_empty()).then(|| {
-                    (
-                        Mesh3d(crate::mesh_kind::add(
-                            &mut meshes,
-                            patches.mesh(),
-                            "ground detail",
-                        )),
-                        MeshMaterial3d(materials.patches.clone()),
-                        Transform::IDENTITY,
-                        Visibility::default(),
-                        NotShadowCaster,
-                        range.clone(),
-                        GroundPatches,
-                    )
-                });
-                let drawn = (
+            .fold(f32::INFINITY, f32::min)
+    };
+    // The builds under way: taken when done, given up far away or when the
+    // settings changed.
+    let mut busy = 0;
+    let mut given_up = false;
+    for (e, g, mut task) in &mut tasks {
+        let d = distance(g.translation());
+        if d > draw_m + DROP_MARGIN_M || task.1 != want {
+            commands.entity(e).try_remove::<GroundBuild>();
+            given_up = true;
+        } else if hold.is_none()
+            // A finished chunk waits while this frame's streaming
+            // budget is used up (spec 11.4.2 S4).
+            && (!task.0.is_finished()
+                || budget.as_deref_mut().is_none_or(|b| {
+                    b.allows(crate::stream_budget::StreamKind::GroundDetail, false)
+                }))
+            && let Some((solid, patches, n)) = check_ready(&mut task.0)
+        {
+            let started = bevy::platform::time::Instant::now();
+            // The meshes go on the chunk when the commands are applied –
+            // unless a world switch despawned it in between: then the
+            // result is dropped (`late`; it panicked once, 2026-11-27).
+            let key = task.1;
+            let solid = (!solid.indices.is_empty()).then(|| {
+                (
+                    Mesh3d(crate::mesh_kind::add(
+                        &mut meshes,
+                        solid.mesh(),
+                        "ground detail",
+                    )),
+                    match &plant_materials {
+                        Some(m) if key.plants => SolidMaterial::Plants(m.simple.clone()),
+                        _ => SolidMaterial::Trees(materials.solid.clone()),
+                    },
+                )
+            });
+            let patches = (!patches.indices.is_empty()).then(|| {
+                (
+                    Mesh3d(crate::mesh_kind::add(
+                        &mut meshes,
+                        patches.mesh(),
+                        "ground detail",
+                    )),
+                    MeshMaterial3d(materials.patches.clone()),
+                    Transform::IDENTITY,
                     Visibility::default(),
+                    NotShadowCaster,
                     range.clone(),
-                    crate::flight_world::TileDetail,
+                    GroundPatches,
+                )
+            });
+            let drawn = (
+                Visibility::default(),
+                range.clone(),
+                crate::flight_world::TileDetail,
+            );
+            commands.entity(e).late("ground detail", move |ew| {
+                put_ground(ew, key, n, solid, patches, drawn)
+            });
+            if let Some(b) = budget.as_deref_mut() {
+                b.spent(
+                    crate::stream_budget::StreamKind::GroundDetail,
+                    started.elapsed().as_secs_f32() * 1000.0,
+                    false,
                 );
-                commands.entity(e).late("ground detail", move |ew| {
-                    put_ground(ew, key, n, solid, patches, drawn)
-                });
-                if let Some(b) = budget.as_deref_mut() {
-                    b.spent(
-                        crate::stream_budget::StreamKind::GroundDetail,
-                        started.elapsed().as_secs_f32() * 1000.0,
-                        false,
-                    );
-                }
-            } else {
-                busy += 1;
             }
-            continue;
-        }
-        let built = lazy.built.is_some();
-        // Far away: back into its tile's list, its meshes gone.
-        if draw_m <= 0.0 || d > draw_m + DROP_MARGIN_M {
-            let chunk = lazy.chunk.clone();
-            commands
-                .entity(lazy.home)
-                .late("ground detail", move |mut h| {
-                    if let Some(mut list) = h.get_mut::<GroundChunks>() {
-                        list.far.push(chunk);
-                    }
-                });
-            commands.entity(e).try_despawn();
-            continue;
-        }
-        match ground_step(d, draw_m, built, lazy.built == Some(want)) {
-            GroundStep::Build => todo.push((d, e)),
-            GroundStep::Drop | GroundStep::Keep => {}
+        } else {
+            busy += 1;
         }
     }
-    // The tiles' chunks that came near.
-    for (e, at, list) in &homes {
-        // Spawned this frame: no global position yet.
-        if at.is_added() || draw_m <= 0.0 {
-            continue;
-        }
-        let near: Vec<usize> = (0..list.far.len())
-            .filter(|&i| {
-                let p = at.transform_point(Vec3::from(list.far[i].centre));
-                eyes.iter()
-                    .any(|e| e.distance(p) <= draw_m + BUILD_MARGIN_M)
-            })
-            .collect();
-        if !near.is_empty() {
-            commands
-                .entity(e)
-                .late("ground detail", move |h| GroundChunks::wake(h, &near));
-            // They have their places in the next frame: looked at then.
-            last.1 = None;
-        }
+    // (A world whose packages changed may have a chunk's tile again.)
+    let changed = world.as_ref().is_some_and(|w| w.is_changed());
+    if changed {
+        kept.scan.again();
     }
-    todo.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for &(_, e) in todo.iter().take(MAX_TASKS.saturating_sub(busy)) {
-        if let Ok((_, _, lazy, _, _)) = chunks.get(e) {
-            let src = lazy.src.clone();
-            // The tile is no longer resident: nothing to build.
-            let Some(pkg) = src.package(world.as_deref()) else {
+    if kept.scan.due(&eyes, come.map(|c| c.ground), (want, draw_m)) {
+        let mut todo: Vec<(f32, Entity)> = Vec::new();
+        let mut placeless = false;
+        for (e, g, lazy, building, vr) in &mut chunks {
+            if g.is_added() {
+                placeless = true;
                 continue;
-            };
-            let chunk = lazy.chunk.clone();
-            let p = Params {
-                density,
-                snow,
-                ..Params::FULL
-            };
-            let task =
-                AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
-            commands
-                .entity(e)
-                .late_insert("ground detail", GroundBuild(task, want));
+            }
+            if let Some(mut vr) = vr
+                && *vr != range
+            {
+                *vr = range.clone();
+            }
+            if building {
+                continue;
+            }
+            let d = distance(g.translation());
+            // Far away: back into its tile's list, its meshes gone.
+            if draw_m <= 0.0 || d > draw_m + DROP_MARGIN_M {
+                let chunk = lazy.chunk.clone();
+                commands
+                    .entity(lazy.home)
+                    .late("ground detail", move |mut h| {
+                        if let Some(mut list) = h.get_mut::<GroundChunks>() {
+                            list.far.push(chunk);
+                        }
+                    });
+                commands.entity(e).try_despawn();
+                continue;
+            }
+            let built = lazy.built.is_some();
+            match ground_step(d, draw_m, built, lazy.built == Some(want)) {
+                GroundStep::Build => todo.push((d, e)),
+                GroundStep::Drop | GroundStep::Keep => {}
+            }
         }
+        // The tiles' chunks that came near: they have their places in the
+        // next frame and are looked at then.
+        for (e, at, list) in &homes {
+            // Spawned this frame: no global position yet.
+            if at.is_added() {
+                placeless = true;
+                continue;
+            }
+            if draw_m <= 0.0 {
+                continue;
+            }
+            let near: Vec<usize> = (0..list.far.len())
+                .filter(|&i| {
+                    let p = at.transform_point(Vec3::from(list.far[i].centre));
+                    distance(p) <= draw_m + BUILD_MARGIN_M
+                })
+                .collect();
+            if !near.is_empty() {
+                commands
+                    .entity(e)
+                    .late("ground detail", move |h| GroundChunks::wake(h, &near));
+                placeless = true;
+            }
+        }
+        todo.sort_by(|a, b| a.0.total_cmp(&b.0));
+        kept.todo.clear();
+        kept.todo.extend(todo.into_iter().map(|(_, e)| e));
+        if placeless {
+            kept.scan.again();
+        }
+    }
+    // The next pass sees the chunks given up now as waiting.
+    if given_up {
+        kept.scan.again();
+    }
+    while busy < MAX_TASKS
+        && let Some(e) = kept.todo.pop_front()
+    {
+        let Ok((_, _, lazy, ..)) = chunks.get(e) else {
+            continue;
+        };
+        let src = lazy.src.clone();
+        // The tile is no longer resident: nothing to build.
+        let Some(pkg) = src.package(world.as_deref()) else {
+            continue;
+        };
+        busy += 1;
+        let chunk = lazy.chunk.clone();
+        let p = want.params();
+        let task = AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
+        commands
+            .entity(e)
+            .late_insert("ground detail", GroundBuild(task, want));
     }
 }
 
@@ -2228,7 +2343,14 @@ impl Plugin for GroundDetailCommandPlugin {
 type SolidPart = (
     Mesh3d,
     MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+    MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>,
 );
+/// The material of a chunk's solid mesh: the trees', or the ground plants'
+/// where the real ones are drawn near the camera ([`BuildKey::plants`]).
+enum SolidMaterial {
+    Trees(Handle<crate::see_through::SeeThroughMaterial>),
+    Plants(Handle<crate::ground_plants::GroundPlantMaterial>),
+}
 type PatchPart = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
@@ -2245,7 +2367,7 @@ fn put_ground(
     mut ew: EntityWorldMut,
     key: BuildKey,
     bits: usize,
-    solid: Option<SolidPart>,
+    solid: Option<(Mesh3d, SolidMaterial)>,
     patches: Option<PatchPart>,
     drawn: (Visibility, VisibilityRange, crate::flight_world::TileDetail),
 ) {
@@ -2259,8 +2381,14 @@ fn put_ground(
         ew.insert(drawn.1);
     }
     match solid {
-        Some(s) => {
-            ew.insert(s);
+        // One of the two materials, never both (it would be drawn twice).
+        Some((mesh, SolidMaterial::Trees(m))) => {
+            ew.remove::<MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>>();
+            ew.insert((mesh, MeshMaterial3d(m)));
+        }
+        Some((mesh, SolidMaterial::Plants(m))) => {
+            ew.remove::<MeshMaterial3d<crate::see_through::SeeThroughMaterial>>();
+            ew.insert((mesh, MeshMaterial3d(m)));
         }
         None => {
             ew.remove::<SolidPart>();

@@ -84,6 +84,11 @@ impl<'a> CutEdges<'a> {
         out
     }
 
+    /// Whether edge `id` is a piece of a road cut at a block line.
+    pub fn is_cut(&self, id: u64) -> bool {
+        self.by_id.contains_key(&id)
+    }
+
     fn piece(&self, id: u64) -> Option<(&[Option<u32>], u16)> {
         let &(whole, k) = self.by_id.get(&id)?;
         Some((self.pieces.get(&whole)?, k))

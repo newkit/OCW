@@ -71,6 +71,7 @@ use crate::RideView;
 use crate::hud::{HudPanel, LookAhead, ShowHud, Units};
 use crate::navi_unit;
 use crate::safe_area::SafeArea;
+use crate::texture_patch::{TexturePatch, TexturePatchPlugin, TexturePatches};
 
 pub struct NaviMapPlugin;
 
@@ -78,6 +79,9 @@ impl Plugin for NaviMapPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "navi_map.wesl");
         app.add_plugins(UiMaterialPlugin::<NaviMapMaterial>::default());
+        if !app.is_plugin_added::<TexturePatchPlugin>() {
+            app.add_plugins(TexturePatchPlugin);
+        }
         add_logic(app);
         app.add_systems(Startup, (spawn_device, crate::navi_bar::spawn))
             .add_systems(
@@ -88,11 +92,19 @@ impl Plugin for NaviMapPlugin {
                     crate::navi_bar::draw,
                     crate::navi_screens::draw_screens,
                     crate::navi_screens::draw_top,
-                    update_map,
+                    map_after_look_ahead(),
                 )
                     .chain(),
             );
     }
+}
+
+/// `update_map` after the HUD's look-ahead of the same frame. The route
+/// line is made once per path and choice: made with the look-ahead from
+/// before, it ended at the next junction for up to 400 m.
+fn map_after_look_ahead() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem>
+{
+    update_map.after(crate::hud::update_look_ahead)
 }
 
 /// The map's layout this frame (`fit_device`): the workout panel is
@@ -104,6 +116,7 @@ pub struct MapFitSet;
 /// tests with `MinimalPlugins`).
 pub fn add_logic(app: &mut App) {
     app.init_resource::<ShowMap>()
+        .init_resource::<TexturePatches>()
         .init_resource::<MapZoom>()
         .init_resource::<NaviMapLabels>()
         .init_resource::<NaviMapInfo>()
@@ -171,6 +184,8 @@ pub struct NaviMapInfo {
     /// The point the map is drawn round (package metres, x z): the rider
     /// or the unicorn.
     pub centre: [f64; 2],
+    /// The length of the route line drawn ahead of the rider (m).
+    pub route_ahead_m: f64,
     /// The tallest a field screen may grow in the navi's column (UI px;
     /// the Status screen with the damage widget).
     pub max_h: f32,
@@ -480,18 +495,16 @@ impl UiMaterial for NaviMapMaterial {
 
 /// An empty ring texture of `side` texels (sRGB, wrap-around, linear).
 pub fn ring_image(side: u32) -> Image {
-    // Zeroed memory: `Image::new_fill` writes these millions of texels one
-    // by one, at every new look of the map and every streamed tile.
-    let mut img = Image::new(
+    // Only on the GPU and empty: its tiles come as patches ([`slot_patch`]).
+    let mut img = Image::new_uninit(
         Extent3d {
             width: side,
             height: side,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        vec![0; side as usize * side as usize * 4],
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
@@ -532,18 +545,20 @@ pub fn compass_icon() -> Image {
     icon_image(ICON_PX, compass(ICON_PX))
 }
 
-/// Copies a tile's texels into slot `slot` of a ring image's data
-/// (`None`: clears it).
-pub fn write_slot(data: &mut [u8], side: u32, ring: &Ring, slot: usize, tile: Option<&[u8]>) {
-    let (ox, oy) = ring.slot_origin(slot);
-    let row = (TILE_PX * 4) as usize;
-    for y in 0..TILE_PX {
-        let start = (((oy + y) * side + ox) * 4) as usize;
-        let dst = &mut data[start..start + row];
-        match tile {
-            Some(t) => dst.copy_from_slice(&t[(y as usize) * row..(y as usize + 1) * row]),
-            None => dst.fill(0),
-        }
+/// The patch that puts `tile` (`None`: nothing) into its slot of the
+/// ring's texture: 64 KB instead of the whole ring (4 MB at 1024 px; spec
+/// 11.4.2 *Upload pacing*).
+pub fn slot_patch(
+    image: AssetId<Image>,
+    ring: &Ring,
+    slot: usize,
+    tile: Option<Vec<u8>>,
+) -> TexturePatch {
+    TexturePatch {
+        image,
+        at: ring.slot_origin(slot).into(),
+        size: UVec2::splat(TILE_PX),
+        data: tile.unwrap_or_else(|| vec![0; (TILE_PX * TILE_PX * 4) as usize]),
     }
 }
 
@@ -1103,6 +1118,31 @@ impl Look {
     }
 }
 
+/// Draw a changed route on the compute pool. A full ring has at least
+/// 4 × 4 slots. Keep smaller updates (usually a new row) on this thread.
+/// The scoped jobs return in slot order before the map and turn banner
+/// change together. No previous route can arrive in a later frame.
+fn route_tiles(lines: &[MapLine], look: Look, keys: &[(i32, i32)]) -> Vec<Option<Vec<u8>>> {
+    let draw = |&(ix, iz): &(i32, i32)| {
+        let spec = TileSpec {
+            ix,
+            iz,
+            m_per_texel: look.m_per_texel(),
+            density: look.density(),
+        };
+        render_line_tile(lines, &spec)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if keys.len() >= 16
+        && let Some(pool) = bevy::tasks::ComputeTaskPool::try_get()
+        && pool.thread_num() > 1
+    {
+        use bevy::tasks::ParallelSlice;
+        return keys.par_chunk_map(pool, 1, |_, slot| draw(&slot[0]));
+    }
+    keys.iter().map(draw).collect()
+}
+
 struct Buffer {
     look: Look,
     ring: Ring,
@@ -1122,6 +1162,9 @@ struct Cache {
     route_key: Option<(u64, i64, Shade)>,
     route_lines: Vec<MapLine>,
     route_dirty: bool,
+    /// The slots of the route texture with something in them: only these
+    /// are cleared (a new texture is empty).
+    route_filled: Vec<bool>,
     zoom: AutoZoom,
     daylight: Daylight,
     heading: Option<f64>,
@@ -1255,6 +1298,9 @@ fn route_key(view: &RideView) -> Option<u64> {
 }
 
 fn route_lines(view: &RideView, ahead: &LookAhead) -> Option<(u64, RouteLines)> {
+    // Part of the "map route" total. Distinguish the preview from
+    // drawing the tiles when a junction offers several exits.
+    let _work = crate::frame_load::Work::start("map route lines");
     let key = route_key(view)?;
     let local = view.local()?;
     let d = local.state.distance;
@@ -1319,7 +1365,7 @@ fn update_map(
     ahead: Res<LookAhead>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut info: ResMut<NaviMapInfo>,
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut patches): (ResMut<Assets<Image>>, ResMut<TexturePatches>),
     mut materials: ResMut<Assets<NaviMapMaterial>>,
     mut cache: Local<Cache>,
     screen: Query<&MaterialNode<NaviMapMaterial>, With<Screen>>,
@@ -1386,6 +1432,7 @@ fn update_map(
         (Arc::as_ptr(s) as usize, s.generation(), s.tiles_version())
     });
     if cache.source.is_none() || key != now_key {
+        let _work = crate::frame_load::Work::start("map source");
         let before = cache.source.take().map(|s| s.1);
         cache.source = Some(source_of(world.as_deref(), before.as_deref()));
         cache.generation += 1;
@@ -1508,15 +1555,9 @@ fn update_map(
         if stale.is_empty() && missing.is_empty() {
             continue;
         }
-        let Some(mut img) = images.get_mut(&buf.image) else {
-            continue;
-        };
-        let side = buf.ring.size_texels();
-        let Some(data) = img.data.as_mut() else {
-            continue;
-        };
+        let image = buf.image.id();
         for s in stale {
-            write_slot(data, side, &buf.ring, s, None);
+            patches.push(slot_patch(image, &buf.ring, s, None));
         }
         let visible = reach_for(buf, mpp) / f64::from(TILE_PX) + 1.0;
         let rt = buf.ring.tile_at(rider);
@@ -1534,12 +1575,15 @@ fn update_map(
             };
             let tile = render_base_tile(&src, &Palette::of(buf.look.shade), &spec);
             let slot = buf.ring.slot(k);
-            write_slot(data, side, &buf.ring, slot, Some(&tile));
+            patches.push(slot_patch(image, &buf.ring, slot, Some(tile)));
             buf.ring.mark(k);
             drawn += 1;
         }
     }
     info.tiles_drawn += drawn;
+    if drawn > 0 {
+        crate::frame_load::note_work("map tiles", start.elapsed());
+    }
     let mut rev = frame.rev + drawn;
     // Swap when the back buffer has what the map shows.
     if let Some(b) = &cache.back
@@ -1555,6 +1599,7 @@ fn update_map(
     let fring = front.ring.clone();
     let fimage = front.image.clone();
     // The route layer: same ring as the front.
+    let route_work = crate::frame_load::Work::start("map route");
     let rkey = route_key(&view).map(|k| (k, flook.level as i64, flook.shade));
     if rkey.is_some()
         && cache.route_key != rkey
@@ -1564,6 +1609,11 @@ fn update_map(
         cache.route_lines = lines.lines(&Palette::of(flook.shade));
         cache.route_dirty = true;
         cache.route_passes = route_crosses(&labels.0, &[&lines.ahead, &lines.behind]);
+        info.route_ahead_m = lines
+            .ahead
+            .windows(2)
+            .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
+            .sum();
         cache.route_path = [lines.ahead, lines.behind];
     }
     let route_side = fring.size_texels();
@@ -1574,46 +1624,46 @@ fn update_map(
         .is_some_and(|i| i.width() == route_side);
     if !route_ok {
         cache.route_image = Some(images.add(ring_image(route_side)));
+        cache.route_filled = vec![false; (fring.n * fring.n) as usize];
         cache.route_dirty = true;
     }
     if cache.route_dirty || cache.route_ring.as_ref().is_none_or(|r| r.n != fring.n) {
         cache.route_ring = Some(Ring::new(fring.n, fring.m_per_texel));
+        // A full redraw: a new ring misses every slot, and each is written
+        // below (an empty one cleared).
         cache.route_dirty = false;
         rev += 1;
-        // A full redraw: every slot cleared first.
-        if let Some(h) = &cache.route_image
-            && let Some(mut img) = images.get_mut(h)
-            && let Some(d) = img.data.as_mut()
-        {
-            d.fill(0);
-        }
     }
-    if let (Some(rring), Some(h)) = (cache.route_ring.as_mut(), cache.route_image.clone()) {
+    let Cache {
+        route_ring,
+        route_image,
+        route_lines: lines,
+        route_filled: filled,
+        ..
+    } = &mut *cache;
+    if let (Some(rring), Some(h)) = (route_ring.as_mut(), route_image.as_ref()) {
         rring.m_per_texel = fring.m_per_texel;
         let stale = rring.follow(rider);
         let missing = rring.missing(rider);
-        if (!stale.is_empty() || !missing.is_empty())
-            && let Some(mut img) = images.get_mut(&h)
-            && let Some(data) = img.data.as_mut()
-        {
+        if !stale.is_empty() || !missing.is_empty() {
             rev += 1;
-            for s in stale {
-                write_slot(data, route_side, rring, s, None);
-            }
-            for k in missing {
-                let spec = TileSpec {
-                    ix: k.0,
-                    iz: k.1,
-                    m_per_texel: flook.m_per_texel(),
-                    density: flook.density(),
-                };
-                let tile = render_line_tile(&cache.route_lines, &spec);
-                let slot = rring.slot(k);
-                write_slot(data, route_side, rring, slot, tile.as_deref());
-                rring.mark(k);
+        }
+        for s in stale {
+            if std::mem::take(&mut filled[s]) {
+                patches.push(slot_patch(h.id(), rring, s, None));
             }
         }
+        let tiles = route_tiles(lines, flook, &missing);
+        for (k, tile) in missing.into_iter().zip(tiles) {
+            let slot = rring.slot(k);
+            let had = std::mem::replace(&mut filled[slot], tile.is_some());
+            if had || tile.is_some() {
+                patches.push(slot_patch(h.id(), rring, slot, tile));
+            }
+            rring.mark(k);
+        }
     }
+    drop(route_work);
     // The material: the front texture turned heading-up.
     *frame = NaviMapFrame {
         base: fimage.clone(),
@@ -2560,6 +2610,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_full_route_redraw_matches_individual_tiles_in_ring_order() {
+        #[cfg(not(target_arch = "wasm32"))]
+        bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let look = Look {
+            level: 1,
+            shade: Shade::Day,
+            density4: 5,
+            n: 6,
+            generation: 1,
+        };
+        let rider = [-12.0, 6.0];
+        let mut ring = Ring::new(look.n, look.m_per_texel());
+        ring.follow(rider);
+        let keys = ring.missing(rider);
+        let lines = RouteLines {
+            ahead: vec![rider, [150.0, 80.0], [430.0, 100.0]],
+            behind: vec![[-300.0, -240.0], rider],
+            exits: vec![vec![[150.0, 80.0], [90.0, 250.0]]],
+            ..default()
+        }
+        .lines(&Palette::of(look.shade));
+        let tiles = route_tiles(&lines, look, &keys);
+        assert_eq!(tiles.len(), keys.len());
+        assert!(tiles.iter().any(Option::is_none));
+        assert!(tiles.iter().any(Option::is_some));
+        for (tile, key) in tiles.iter().zip(&keys) {
+            let single = route_tiles(&lines, look, std::slice::from_ref(key));
+            assert!(tile == &single[0], "tile {key:?}");
+        }
+    }
+
     /// The route layer: the route around the rider ahead and behind; free
     /// ride adds the other exits of the next junction.
     #[test]
@@ -2662,23 +2744,117 @@ mod tests {
         );
     }
 
-    /// The tile cache writes tiles into their slots and clears stale ones.
+    /// A tile goes to the GPU as its slot alone, an empty one clears it.
     #[test]
     fn tiles_land_in_their_slots() {
         let ring = Ring::new(4, 1.0);
-        let side = ring.size_texels();
-        let mut data = vec![0u8; (side * side * 4) as usize];
         let tile = vec![7u8; (TILE_PX * TILE_PX * 4) as usize];
         let slot = ring.slot((5, -2));
-        write_slot(&mut data, side, &ring, slot, Some(&tile));
-        let (ox, oy) = ring.slot_origin(slot);
-        let at = |x: u32, y: u32| data[((y * side + x) * 4) as usize];
-        assert_eq!(at(ox, oy), 7);
-        assert_eq!(at(ox + TILE_PX - 1, oy + TILE_PX - 1), 7);
-        assert_eq!(at((ox + TILE_PX) % side, oy), 0);
-        write_slot(&mut data, side, &ring, slot, None);
-        assert_eq!(data[((oy * side + ox) * 4) as usize], 0);
+        let id = AssetId::<Image>::default();
+        let p = slot_patch(id, &ring, slot, Some(tile.clone()));
+        assert_eq!(p.at, UVec2::from(ring.slot_origin(slot)));
+        assert_eq!((p.size, p.data), (UVec2::splat(TILE_PX), tile));
+        let p = slot_patch(id, &ring, slot, None);
+        assert_eq!(p.data.len(), (TILE_PX * TILE_PX * 4) as usize);
+        assert!(p.data.iter().all(|b| *b == 0));
+        // The ring has no copy in RAM: nothing uploads it whole.
+        let img = ring_image(ring.size_texels());
+        assert!(img.data.is_none());
         assert_eq!(density4(None, 1.0), 4);
         assert_eq!(density4(None, 3.0), 6, "capped at 1.5 texels per point");
+    }
+
+    fn ride_view(distance: f64) -> RideView {
+        let mut view = RideView::new(Route::test_loop());
+        view.riders.push(local_rider(distance));
+        view
+    }
+
+    /// The map as the app draws it while the rider rides on (spec 11.4.2
+    /// *Upload pacing*): the ring textures are never changed as assets –
+    /// each change sent the whole 4 MB – and once the map is drawn a frame
+    /// sends only the few tiles the ride brings into it.
+    #[test]
+    fn riding_sends_the_maps_new_tiles_not_its_whole_texture() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<NaviMapMaterial>()
+            .init_resource::<TexturePatches>()
+            .init_resource::<LookAhead>();
+        add_logic(&mut app);
+        app.add_systems(Startup, spawn_device)
+            .add_systems(Update, update_map);
+        app.insert_resource(ride_view(100.0));
+        app.world_mut().resource_mut::<NaviMapInfo>().rect = Some([0.0, 0.0, 300.0, 300.0]);
+        app.world_mut().resource_mut::<NaviMapInfo>().map = [260.0, 260.0];
+        let mut sent = Vec::new();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AssetEvent<Image>>>()
+            .get_cursor_current();
+        for i in 0..240 {
+            app.insert_resource(ride_view(100.0 + f64::from(i)));
+            app.update();
+            let p = std::mem::take(&mut app.world_mut().resource_mut::<TexturePatches>().0);
+            sent.push(p.iter().map(|p| p.data.len()).sum::<usize>());
+            let images = app.world().resource::<Assets<Image>>();
+            for e in cursor.read(app.world().resource::<Messages<AssetEvent<Image>>>()) {
+                if let AssetEvent::Modified { id } = e {
+                    let side = images.get(*id).map_or(0, |i| i.width());
+                    assert!(side <= ICON_PX, "a {side} px texture changed whole");
+                }
+            }
+        }
+        assert!(sent.iter().sum::<usize>() > 0, "the map was drawn");
+        // The start fills the rings; then a column of tiles at most.
+        let later = sent[120..].iter().max().unwrap();
+        assert!(*later <= 1 << 20, "{later} bytes in a frame");
+    }
+
+    /// Regression (2026-12-28, seen on the phone): in a free ride the route
+    /// line ended at the next junction, because the map could be drawn
+    /// before the look-ahead of the same frame and then kept that line. It
+    /// goes on past the junction in the first frame of a new path, in
+    /// whichever order the two systems were added.
+    #[test]
+    fn the_route_line_goes_on_past_the_next_junction() {
+        for map_first in [true, false] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<NaviMapMaterial>()
+                .init_resource::<LookAhead>();
+            add_logic(&mut app);
+            app.add_systems(Startup, spawn_device);
+            if map_first {
+                app.add_systems(Update, map_after_look_ahead());
+            }
+            app.add_systems(Update, crate::hud::update_look_ahead);
+            if !map_first {
+                app.add_systems(Update, map_after_look_ahead());
+            }
+            app.insert_resource(ride_view(10.0));
+            app.world_mut().resource_mut::<NaviMapInfo>().rect = Some([0.0, 0.0, 300.0, 300.0]);
+            app.world_mut().resource_mut::<NaviMapInfo>().map = [260.0, 260.0];
+            for _ in 0..120 {
+                app.update();
+            }
+            let drawn = |app: &App| app.world().resource::<NaviMapInfo>().route_ahead_m;
+            assert!(drawn(&app) > 0.0, "the map is drawn");
+            let net = Arc::new(ocw_world::plan::test_grid());
+            let path = ocw_world::RidePath::start(net, 0, 10.0, true, 10.0, 0);
+            let end = path.end_m();
+            assert!(end < 300.0, "the path itself ends at the junction: {end}");
+            app.world_mut()
+                .resource_mut::<RideView>()
+                .paths
+                .insert(ocw_core::RiderId(1), Arc::new(path));
+            for frame in 0..30 {
+                app.update();
+                let m = drawn(&app);
+                assert!(m > 1000.0, "map first {map_first}, frame {frame}: {m} m");
+            }
+        }
     }
 }

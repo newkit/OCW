@@ -272,49 +272,45 @@ pub struct MapLine {
 }
 
 impl MapLine {
-    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        self.points.iter().fold(
-            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
-            |(lo, hi), p| {
-                (
-                    [lo[0].min(p[0]), lo[1].min(p[1])],
-                    [hi[0].max(p[0]), hi[1].max(p[1])],
-                )
-            },
-        )
+    /// Keep the original vertices between the first and last segments
+    /// whose boxes touch the padded tile. An exit can cross the tile
+    /// with both ends outside it. A route can also leave and come back.
+    /// The round caps at the new ends lie beyond the casing and AA fringe.
+    fn tile_path(&self, spec: &TileSpec) -> Option<Path> {
+        let width = self.width + self.casing.map_or(0.0, |(extra, _)| extra.max(0.0));
+        let margin = (0.5 * f64::from(width) + 1.0).max(16.0) * spec.m_per_px();
+        let (lo, hi) = grow(spec.bounds(), margin);
+        let near = |s: &[[f64; 2]]| {
+            let (a, b) = (s[0], s[1]);
+            (a[0] >= lo[0] || b[0] >= lo[0])
+                && (a[0] <= hi[0] || b[0] <= hi[0])
+                && (a[1] >= lo[1] || b[1] >= lo[1])
+                && (a[1] <= hi[1] || b[1] <= hi[1])
+        };
+        let first = self.points.windows(2).position(near)?;
+        let last = self.points.windows(2).rposition(near)?;
+        polyline(spec, &self.points[first..=last + 1])
     }
 }
 
 /// The route layer's tile (premultiplied RGBA, transparent where no line
 /// is); `None`: no line comes near the tile (it stays empty).
 pub fn render_line_tile(lines: &[MapLine], spec: &TileSpec) -> Option<Vec<u8>> {
-    let margin = 16.0 * spec.density * spec.m_per_texel;
-    let near = grow(spec.bounds(), margin);
-    let mut hits: Vec<&MapLine> = lines
+    let mut hits: Vec<_> = lines
         .iter()
-        .filter(|l| {
-            let (lo, hi) = l.bounds();
-            l.points.len() >= 2
-                && hi[0] >= near.0[0]
-                && lo[0] <= near.1[0]
-                && hi[1] >= near.0[1]
-                && lo[1] <= near.1[1]
-        })
+        .filter_map(|line| Some((line, line.tile_path(spec)?)))
         .collect();
     if hits.is_empty() {
         return None;
     }
-    hits.sort_by_key(|l| l.layer);
+    hits.sort_by_key(|(line, _)| line.layer);
     let mut pm = new_pixmap();
     let d = spec.density as f32;
-    let mut layers: Vec<u8> = hits.iter().map(|l| l.layer).collect();
-    layers.dedup();
-    for layer in layers {
-        let group: Vec<_> = hits.iter().filter(|l| l.layer == layer).collect();
-        for l in &group {
-            if let (Some((w, c)), Some(path)) = (l.casing, polyline(spec, &l.points)) {
+    for group in hits.chunk_by(|(a, _), (b, _)| a.layer == b.layer) {
+        for (l, path) in group {
+            if let Some((w, c)) = l.casing {
                 pm.stroke_path(
-                    &path,
+                    path,
                     &paint(c, true),
                     &stroke((l.width + w) * d),
                     Transform::identity(),
@@ -322,16 +318,14 @@ pub fn render_line_tile(lines: &[MapLine], spec: &TileSpec) -> Option<Vec<u8>> {
                 );
             }
         }
-        for l in &group {
-            if let Some(path) = polyline(spec, &l.points) {
-                pm.stroke_path(
-                    &path,
-                    &paint(l.colour, true),
-                    &stroke(l.width * d),
-                    Transform::identity(),
-                    None,
-                );
-            }
+        for (l, path) in group {
+            pm.stroke_path(
+                path,
+                &paint(l.colour, true),
+                &stroke(l.width * d),
+                Transform::identity(),
+                None,
+            );
         }
     }
     Some(pm.take())

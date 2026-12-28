@@ -7,12 +7,25 @@
 use ::ktx2 as k;
 
 /// The texture formats the library uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TexFormat {
     /// BC3 (DXT5) sRGB: albedo in RGB, roughness in alpha (linear).
     Bc3Srgb,
+    /// BC7 sRGB: the same as BC3 at the same size, closer to the source.
+    Bc7Srgb,
     /// BC5: two channels (normal x, y).
     Bc5,
+    /// ASTC 6 × 6 sRGB: albedo and roughness on phones, tablets and
+    /// headsets (realism plan E1).
+    Astc6x6Srgb,
+    /// ASTC 6 × 6 linear: a normal, x in RGB and y in alpha (ASTC has no
+    /// two-channel format; the shaders' `normal_xy` reads both layouts).
+    Astc6x6,
+    /// ETC2 with EAC alpha, sRGB: albedo and roughness where ASTC is
+    /// missing.
+    Etc2Srgb,
+    /// EAC RG11: two channels (normal x, y).
+    EacRg,
     /// Uncompressed RGBA, sRGB (tests, tools).
     Rgba8Srgb,
     /// Uncompressed RGBA, linear.
@@ -20,55 +33,72 @@ pub enum TexFormat {
 }
 
 impl TexFormat {
+    pub const ALL: [TexFormat; 9] = [
+        TexFormat::Bc3Srgb,
+        TexFormat::Bc7Srgb,
+        TexFormat::Bc5,
+        TexFormat::Astc6x6Srgb,
+        TexFormat::Astc6x6,
+        TexFormat::Etc2Srgb,
+        TexFormat::EacRg,
+        TexFormat::Rgba8Srgb,
+        TexFormat::Rgba8,
+    ];
+
     pub fn vk(self) -> k::Format {
         match self {
             TexFormat::Bc3Srgb => k::Format::BC3_SRGB_BLOCK,
+            TexFormat::Bc7Srgb => k::Format::BC7_SRGB_BLOCK,
             TexFormat::Bc5 => k::Format::BC5_UNORM_BLOCK,
+            TexFormat::Astc6x6Srgb => k::Format::ASTC_6x6_SRGB_BLOCK,
+            TexFormat::Astc6x6 => k::Format::ASTC_6x6_UNORM_BLOCK,
+            TexFormat::Etc2Srgb => k::Format::ETC2_R8G8B8A8_SRGB_BLOCK,
+            TexFormat::EacRg => k::Format::EAC_R11G11_UNORM_BLOCK,
             TexFormat::Rgba8Srgb => k::Format::R8G8B8A8_SRGB,
             TexFormat::Rgba8 => k::Format::R8G8B8A8_UNORM,
         }
     }
 
     pub fn from_vk(f: k::Format) -> Option<Self> {
-        [
-            TexFormat::Bc3Srgb,
-            TexFormat::Bc5,
-            TexFormat::Rgba8Srgb,
-            TexFormat::Rgba8,
-        ]
-        .into_iter()
-        .find(|t| t.vk() == f)
+        Self::ALL.into_iter().find(|t| t.vk() == f)
     }
 
-    /// Bytes of one 4 × 4 block (compressed) or one texel.
+    /// Bytes of one block (compressed) or one texel.
     pub fn block_bytes(self) -> usize {
-        match self {
-            TexFormat::Bc3Srgb | TexFormat::Bc5 => 16,
-            TexFormat::Rgba8Srgb | TexFormat::Rgba8 => 4,
-        }
+        if self.is_compressed() { 16 } else { 4 }
     }
 
     pub fn is_compressed(self) -> bool {
-        matches!(self, TexFormat::Bc3Srgb | TexFormat::Bc5)
+        self.block_px() > 1
     }
 
-    /// Bytes of a `w × h` level.
-    pub fn level_bytes(self, w: u32, h: u32) -> usize {
-        let (w, h) = (w.max(1) as usize, h.max(1) as usize);
-        if self.is_compressed() {
-            w.div_ceil(4) * h.div_ceil(4) * self.block_bytes()
-        } else {
-            w * h * self.block_bytes()
+    /// Texels along one side of a block (1: uncompressed). The GPU APIs
+    /// want level 0 to be a multiple of it, so the ASTC set is 768 and
+    /// 384 px, not a power of two.
+    pub fn block_px(self) -> u32 {
+        match self {
+            TexFormat::Astc6x6Srgb | TexFormat::Astc6x6 => 6,
+            TexFormat::Rgba8Srgb | TexFormat::Rgba8 => 1,
+            _ => 4,
         }
+    }
+
+    /// Bytes of a `w × h` level (one layer).
+    pub fn level_bytes(self, w: u32, h: u32) -> usize {
+        let b = self.block_px();
+        w.max(1).div_ceil(b) as usize * h.max(1).div_ceil(b) as usize * self.block_bytes()
     }
 }
 
-/// A 2D texture with its mip chain (level 0 = full size first).
+/// A 2D texture (or texture array) with its mip chain (level 0 = full size
+/// first; a level holds its layers one after the other).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Texture {
     pub format: TexFormat,
     pub width: u32,
     pub height: u32,
+    /// Array layers (1: a plain 2D texture).
+    pub layers: u32,
     pub levels: Vec<Vec<u8>>,
     /// Key/value metadata (written sorted by key, as KTX2 requires).
     pub metadata: Vec<(String, String)>,
@@ -88,14 +118,45 @@ impl Texture {
             .map(|(_, v)| v.as_str())
     }
 
+    /// Bytes of all levels and layers: what the GPU holds.
+    pub fn bytes(&self) -> usize {
+        self.levels.iter().map(Vec::len).sum()
+    }
+
+    /// One array of `textures` (all the same format, size and level
+    /// count), with `metadata`.
+    pub fn stack(textures: &[&Texture], metadata: Vec<(String, String)>) -> Result<Self, String> {
+        let first = textures.first().ok_or("no layers")?;
+        let shape = |t: &Texture| (t.format, t.width, t.height, t.layers, t.levels.len());
+        if first.layers != 1 || textures.iter().any(|t| shape(t) != shape(first)) {
+            return Err("layers differ in size or format".into());
+        }
+        Ok(Self {
+            format: first.format,
+            width: first.width,
+            height: first.height,
+            layers: textures.len() as u32,
+            levels: (0..first.levels.len())
+                .map(|i| {
+                    textures
+                        .iter()
+                        .flat_map(|t| &t.levels[i])
+                        .copied()
+                        .collect()
+                })
+                .collect(),
+            metadata,
+        })
+    }
+
     /// Checks the level sizes against the format.
     pub fn check(&self) -> Result<(), String> {
-        if self.width == 0 || self.height == 0 || self.levels.is_empty() {
+        if self.width == 0 || self.height == 0 || self.layers == 0 || self.levels.is_empty() {
             return Err("empty texture".into());
         }
         for (i, l) in self.levels.iter().enumerate() {
             let (w, h) = self.level_size(i);
-            let want = self.format.level_bytes(w, h);
+            let want = self.format.level_bytes(w, h) * self.layers as usize;
             if l.len() != want {
                 return Err(format!(
                     "level {i} ({w} × {h}) has {} bytes, {:?} needs {want}",
@@ -182,7 +243,7 @@ pub fn write(t: &Texture) -> Result<Vec<u8>, String> {
         pixel_width: t.width,
         pixel_height: t.height,
         pixel_depth: 0,
-        layer_count: 0,
+        layer_count: if t.layers > 1 { t.layers } else { 0 },
         face_count: 1,
         level_count: n as u32,
         supercompression_scheme: None,
@@ -203,7 +264,7 @@ pub fn write(t: &Texture) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
-/// Decodes a KTX2 file written by [`write`] (or any 2D, non-array,
+/// Decodes a KTX2 file written by [`write`] (or any 2D or 2D array,
 /// non-supercompressed KTX2 file in one of the [`TexFormat`]s).
 pub fn read(bytes: &[u8]) -> Result<Texture, String> {
     let r = k::Reader::new(bytes).map_err(|e| format!("KTX2: {e:?}"))?;
@@ -211,8 +272,8 @@ pub fn read(bytes: &[u8]) -> Result<Texture, String> {
     if h.supercompression_scheme.is_some() {
         return Err("KTX2: supercompressed files are not supported".into());
     }
-    if h.layer_count > 1 || h.face_count != 1 || h.pixel_depth > 1 {
-        return Err("KTX2: only plain 2D textures are supported".into());
+    if h.face_count != 1 || h.pixel_depth > 1 {
+        return Err("KTX2: only 2D textures and arrays are supported".into());
     }
     let format = h
         .format
@@ -230,6 +291,7 @@ pub fn read(bytes: &[u8]) -> Result<Texture, String> {
         format,
         width: h.pixel_width,
         height: h.pixel_height.max(1),
+        layers: h.layer_count.max(1),
         levels,
         metadata,
     };
@@ -255,6 +317,7 @@ mod tests {
             format,
             width: size,
             height: size,
+            layers: 1,
             levels,
             metadata: vec![("OCWmaterial".into(), "meadow".into())],
         }
@@ -262,18 +325,16 @@ mod tests {
 
     #[test]
     fn round_trip_every_format() {
-        for f in [
-            TexFormat::Bc3Srgb,
-            TexFormat::Bc5,
-            TexFormat::Rgba8Srgb,
-            TexFormat::Rgba8,
-        ] {
-            let t = texture(f, 64);
+        for f in TexFormat::ALL {
+            assert_eq!(TexFormat::from_vk(f.vk()), Some(f));
+            let size = if f.block_px() == 6 { 96 } else { 64 };
+            let t = texture(f, size);
             assert_eq!(t.levels.len(), 7);
             let b = write(&t).unwrap();
             let back = read(&b).unwrap();
             assert_eq!(back.levels, t.levels, "{f:?}");
-            assert_eq!((back.width, back.height, back.format), (64, 64, f));
+            assert_eq!((back.width, back.height, back.format), (size, size, f));
+            assert_eq!(back.layers, 1);
             assert_eq!(back.meta("OCWmaterial"), Some("meadow"));
             assert_eq!(back.meta("KTXwriter"), Some(WRITER));
         }
@@ -305,6 +366,30 @@ mod tests {
         );
     }
 
+    /// An array (the browser's packs): layers one after the other in each
+    /// level; layers that differ are refused.
+    #[test]
+    fn arrays_round_trip_layer_by_layer() {
+        let (a, mut b) = (
+            texture(TexFormat::Astc6x6, 24),
+            texture(TexFormat::Astc6x6, 24),
+        );
+        b.levels.iter_mut().for_each(|l| l.fill(9));
+        let t = Texture::stack(&[&a, &b], vec![("OCWlayers".into(), "a b".into())]).unwrap();
+        assert_eq!((t.layers, t.levels.len()), (2, 5));
+        assert_eq!(t.bytes(), a.bytes() + b.bytes());
+        let back = read(&write(&t).unwrap()).unwrap();
+        assert_eq!(back.levels, t.levels);
+        assert_eq!((back.layers, back.meta("OCWlayers")), (2, Some("a b")));
+        for (i, l) in back.levels.iter().enumerate() {
+            let n = a.levels[i].len();
+            assert_eq!((&l[..n], &l[n..]), (&a.levels[i][..], &b.levels[i][..]));
+        }
+        assert!(Texture::stack(&[&a, &texture(TexFormat::Astc6x6, 12)], vec![]).is_err());
+        assert!(Texture::stack(&[&a, &texture(TexFormat::Bc5, 24)], vec![]).is_err());
+        assert!(Texture::stack(&[], vec![]).is_err());
+    }
+
     #[test]
     fn bad_textures_are_rejected() {
         let mut t = texture(TexFormat::Bc5, 8);
@@ -318,5 +403,11 @@ mod tests {
         assert_eq!(full_chain(1, 1), 1);
         assert_eq!(TexFormat::Bc3Srgb.level_bytes(2, 2), 16);
         assert_eq!(TexFormat::Bc5.level_bytes(1024, 1024), 1024 * 1024);
+        // ASTC 6 × 6 at 768 px takes what a 4 × 4 format takes at 512 px.
+        assert_eq!(
+            TexFormat::Astc6x6.level_bytes(768, 768),
+            TexFormat::Etc2Srgb.level_bytes(512, 512)
+        );
+        assert_eq!(TexFormat::Astc6x6.level_bytes(3, 3), 16);
     }
 }

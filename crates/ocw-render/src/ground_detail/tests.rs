@@ -850,10 +850,12 @@ fn the_models_stay_low_poly() {
         };
         assert!(v <= budget, "{}: {v} vertices", k.name());
         assert_eq!(s.uvs.len(), s.positions.len(), "{}", k.name());
+        // (No bark: `crate::bark`.)
+        assert!(s.uvs.iter().all(|uv| uv[1] == 0.0), "{}", k.name());
         assert_eq!(p.colors.len(), p.positions.len(), "{}", k.name());
     }
     // A forest road's 25 m chunk: a few thousand vertices.
-    let (solid, patches) = meshes(&all, Vec3::ZERO);
+    let (solid, patches) = meshes(&all, Vec3::ZERO, false);
     let per_m = (solid.positions.len() + patches.positions.len()) as f32 / 1400.0;
     assert!(per_m < 400.0, "{per_m} vertices per metre of road");
 }

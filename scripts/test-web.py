@@ -98,6 +98,8 @@ class Cdp:
         self.shot_checks = []
         self.garbled = []
         self.strict = True
+        # Pictures wait for the ride's light (web_browser.wait_light).
+        self.light_wait = True
 
     def send(self, method, params=None, session=True):
         self.next_id += 1
@@ -147,6 +149,9 @@ class Cdp:
         PATH.garbled only and raises GarbledScreenshot (`strict`) or is
         listed in `garbled`."""
         params = params or {"format": "jpeg", "quality": 90}
+        # Its indirect light first (the limit is over once: not again).
+        if self.light_wait:
+            self.light_wait = web_browser.wait_light(self.eval)
 
         taken = []
 

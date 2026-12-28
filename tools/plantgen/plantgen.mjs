@@ -44,7 +44,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, basename, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createTree, grow, planTreeLODs } from 'threejs-tree-gen'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -237,7 +237,8 @@ const TUBE = [
   [1, 3],
 ]
 
-function tubes(g) {
+// `low`: branches that stay below it are left out (m; 0 for a small shrub).
+function tubes(g, low = 0.6) {
   const grids = g.lodGrids
   const pos = g.attributes.position.array
   const out = []
@@ -257,7 +258,7 @@ function tubes(g) {
     if (length < 1e-4) continue
     // Surface roots and shoots along the ground: below the grass, and
     // they would move the stem base (the origin) off the trunk.
-    if (level > 0 && Math.max(...rings.map((r) => r.c[1])) < 0.6) continue
+    if (level > 0 && Math.max(...rings.map((r) => r.c[1])) < low) continue
     out.push({ level, sides: s, rings, score: length * rings[0].r * rings[0].r, tris: 2 * n * s })
   }
   return out
@@ -955,10 +956,12 @@ function writeGlb({ extras, mats, prims }) {
     const NORMAL = acc(push(f32(p.N), 34962), 'VEC3', n)
     const COLOR_0 = acc(push(f32(p.C), 34962), 'VEC4', n)
     const TEXCOORD_0 = acc(push(f32(p.U), 34962), 'VEC2', n)
+    // The picture coordinates (the ground plants, ground.mjs).
+    const TEXCOORD_1 = p.V ? acc(push(f32(p.V), 34962), 'VEC2', n) : undefined
     const big = n > 65535
     const ib = big ? Buffer.from(new Uint32Array(p.I).buffer) : Buffer.from(new Uint16Array(p.I).buffer)
     accessors.push({ bufferView: push(ib, 34963), componentType: big ? 5125 : 5123, count: p.I.length, type: 'SCALAR' })
-    return { attributes: { COLOR_0, NORMAL, POSITION, TEXCOORD_0 }, indices: accessors.length - 1, material: m }
+    return { attributes: { COLOR_0, NORMAL, POSITION, TEXCOORD_0, TEXCOORD_1 }, indices: accessors.length - 1, material: m }
   })
   const json = {
     accessors,
@@ -1031,4 +1034,7 @@ function main() {
   if (report) writeFileSync(report, JSON.stringify(rows, null, 1) + '\n')
 }
 
-main()
+// (ground.mjs imports the helpers.)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()
+
+export { GENERATOR, add, clamp, cross, dot, keepTubes, kmeans, leafPoints, len, lerp, lumpMesh, lumps, mul, mulberry32, norm, sub, tubes, woodMesh, writeGlb }

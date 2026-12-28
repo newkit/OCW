@@ -90,6 +90,9 @@ pub struct SessionConfig {
     /// The world's memory for this visit (page option `memory`; `None`:
     /// by the device, `crate::memory`).
     pub memory: Option<crate::memory::MemoryMode>,
+    /// The material library's textures (the page configuration's folder,
+    /// the page option `materials`; `crate::materials`).
+    pub materials: crate::materials::MaterialsOptions,
     /// The memory guard's budget in MB (page option `guard-mb`, for tests;
     /// `None`: the memory mode's).
     pub guard_mb: Option<u64>,
@@ -107,6 +110,9 @@ pub struct SessionConfig {
     pub bisect: crate::bisect::Bisect,
     /// `vrprofile=`, `noplants=` … (14I *Profiling*).
     pub profile: ocw_client::profile::Options,
+    /// `gputimes=1`: the recorder also takes the GPU's time per pass (a
+    /// perf run; spec 11.4.2 *GPU pass times*).
+    pub gpu_times: bool,
     /// The join info the page rides together by (`together=1`, spec 11.5)
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
@@ -147,12 +153,14 @@ impl Default for SessionConfig {
             reports: false,
             touch: None,
             memory: None,
+            materials: Default::default(),
             guard_mb: None,
             access_token: None,
             voice_off: None,
             net_reader: Default::default(),
             bisect: Default::default(),
             profile: Default::default(),
+            gpu_times: false,
             join_info: None,
             start_at: None,
             open: None,

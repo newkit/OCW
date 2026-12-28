@@ -844,16 +844,72 @@ pub fn choose_with(
     cond: &Conditions,
     drone_only: bool,
 ) -> Option<Shot> {
-    if covered(scene, spot.rider) {
-        return None;
+    let mut c = Chooser::new(scene, spot, drone_only);
+    c.step(scene, spot, cond, usize::MAX);
+    c.best()
+}
+
+/// [`choose_with`] a few candidates at a time (realism plan O16: the
+/// ride photographer's planning spread over frames where it cannot leave
+/// the frame, in the browser): the same candidates in the same order, so
+/// the same shot however the steps are cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chooser {
+    candidates: Vec<Candidate>,
+    next: usize,
+    drone_only: bool,
+    best: Option<Shot>,
+}
+
+impl Chooser {
+    /// The candidates of `spot` (none when the road there is covered).
+    pub fn new(scene: &dyn PhotoScene, spot: &ShotSpot, drone_only: bool) -> Self {
+        Self {
+            candidates: if covered(scene, spot.rider) {
+                Vec::new()
+            } else {
+                candidates(spot)
+            },
+            next: 0,
+            drone_only,
+            best: None,
+        }
     }
-    let mut best: Option<Shot> = None;
-    for c in candidates(spot) {
-        let Some((person, eye, g)) = place(scene, spot, &c) else {
-            continue;
+
+    /// All candidates scored.
+    pub fn done(&self) -> bool {
+        self.next >= self.candidates.len()
+    }
+
+    /// The best shot so far (the chosen one once [`Self::done`]).
+    pub fn best(&self) -> Option<Shot> {
+        self.best
+    }
+
+    /// Scores up to `n` more candidates; returns how many it took.
+    pub fn step(
+        &mut self,
+        scene: &dyn PhotoScene,
+        spot: &ShotSpot,
+        cond: &Conditions,
+        n: usize,
+    ) -> usize {
+        let mut taken = 0;
+        while taken < n && !self.done() {
+            let c = self.candidates[self.next];
+            self.next += 1;
+            taken += 1;
+            self.score(scene, spot, cond, &c);
+        }
+        taken
+    }
+
+    fn score(&mut self, scene: &dyn PhotoScene, spot: &ShotSpot, cond: &Conditions, c: &Candidate) {
+        let Some((person, eye, g)) = place(scene, spot, c) else {
+            return;
         };
-        if drone_only && person {
-            continue;
+        if self.drone_only && person {
+            return;
         }
         let d = len2([eye[0] - spot.rider[0], eye[2] - spot.rider[2]]);
         let max = if person {
@@ -862,14 +918,14 @@ pub fn choose_with(
             DRONE_MAX_DISTANCE_M
         };
         if !(MIN_DISTANCE_M..=max).contains(&d) || occluded(scene, eye, spot.rider) {
-            continue;
+            return;
         }
         let carrier = if person {
             Carrier::Person { crouch: c.crouch }
         } else {
             match pilot_spot(scene, spot, eye) {
                 Some(pilot) => Carrier::Drone { pilot },
-                None => continue,
+                None => return,
             }
         };
         let factor = if person { 1.0 } else { DRONE_FACTOR };
@@ -880,8 +936,8 @@ pub fn choose_with(
             }
             let mut score = view_score(scene, eye, look, cond, framing);
             score.total *= factor;
-            if best.is_none_or(|b| score.total > b.score.total) {
-                best = Some(Shot {
+            if self.best.is_none_or(|b| score.total > b.score.total) {
+                self.best = Some(Shot {
                     pose: CameraPose {
                         kind: c.kind,
                         carrier,
@@ -894,7 +950,6 @@ pub fn choose_with(
             }
         }
     }
-    best
 }
 
 /// Whether the road at `rider` runs under the ground (a tunnel).
@@ -994,6 +1049,43 @@ mod tests {
             solids: Vec::new(),
             landmarks: Vec::new(),
         }
+    }
+
+    /// The chooser stepped a candidate at a time (or a few) picks the
+    /// very shot `choose_with` picks at once (realism plan O16), for a
+    /// person's shot, a drone's only and a covered road.
+    #[test]
+    fn a_chooser_stepped_picks_the_same_shot() {
+        let cond = Conditions::default();
+        let ridge = tenerife();
+        let bf = black_forest();
+        let bf_spot = spot(bf.ground(0.6, 0.0).unwrap());
+        let cases: [(&dyn PhotoScene, ShotSpot); 3] = [
+            (&ridge, spot(1500.0)),
+            (&bf, bf_spot),
+            (&ridge, spot(1000.0)),
+        ];
+        for (scene, s) in cases {
+            for drone_only in [false, true] {
+                let want = choose_with(scene, &s, &cond, drone_only);
+                for n in [1, 3, 7] {
+                    let mut c = Chooser::new(scene, &s, drone_only);
+                    let mut steps = 0;
+                    while !c.done() {
+                        assert!(c.step(scene, &s, &cond, n) <= n);
+                        steps += 1;
+                    }
+                    assert_eq!(c.best(), want, "{n} a step");
+                    if s.rider[1] > 1100.0 {
+                        assert!(steps > 1, "spread over {steps} steps");
+                    }
+                }
+            }
+        }
+        assert!(choose_with(&ridge, &spot(1500.0), &cond, false).is_some());
+        // Covered (the road under the ground): no candidates at all.
+        let tunnel = Chooser::new(&ridge, &spot(1000.0), false);
+        assert!(tunnel.done() && tunnel.best().is_none());
     }
 
     #[test]

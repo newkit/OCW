@@ -280,6 +280,45 @@ pub enum Level {
     Collision,
 }
 
+/// A near node's place among a bike file's levels of detail (spec 14
+/// Phase 15, *Realistic bikes*): the close level's meshes (`close_<node>`
+/// under a rig node), the group meshes they replace (that rig node's
+/// own), or neither (shown at both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Both,
+    Close,
+    Group,
+}
+
+/// Where node `i`'s own meshes belong among the close and group levels.
+pub fn node_detail(m: &Model, i: usize) -> Detail {
+    use ocw_assets::model::{close_name, is_close_level};
+    if m.under_named(i, is_close_level) {
+        return Detail::Close;
+    }
+    let close = close_name(&m.nodes[i].name);
+    let replaced = m
+        .nodes
+        .iter()
+        .any(|n| n.parent == Some(i) && n.name == close && !n.primitives.is_empty());
+    if replaced {
+        Detail::Group
+    } else {
+        Detail::Both
+    }
+}
+
+/// Whether the near model is shown with its close level (else with the
+/// group level): `near` is the best level a file has, `auto` the game's
+/// rule – the close level within [`ocw_render::bike_level::CLOSE_M`].
+pub fn close_shown(mode: LodMode, distance: f32) -> bool {
+    match mode {
+        LodMode::Auto => distance <= ocw_render::bike_level::CLOSE_M,
+        _ => true,
+    }
+}
+
 /// The level node `i` belongs to.
 pub fn node_level(m: &Model, i: usize) -> Level {
     let mut level = Level::Near;
@@ -446,6 +485,9 @@ pub struct Stats {
     /// The near model's triangles (all but `lod1`, `billboard`, `col_*`).
     pub near_triangles: usize,
     pub lod1_triangles: Option<usize>,
+    /// The close level's triangles (a bike file with one: its close
+    /// meshes and the group meshes of the nodes without one).
+    pub close_triangles: Option<usize>,
     /// The kind's budgets (near, far).
     pub budget: Option<(usize, Option<usize>)>,
     pub bounds: Option<(Vec3, Vec3)>,
@@ -456,7 +498,7 @@ impl Stats {
     pub fn of(m: &Model, kind: Option<Kind>, bytes: usize) -> Self {
         let lod1 = m.node("lod1").map(|l| m.triangles_below(Some(l)));
         let near = (0..m.nodes.len())
-            .filter(|&i| node_level(m, i) == Level::Near)
+            .filter(|&i| node_level(m, i) == Level::Near && node_detail(m, i) != Detail::Close)
             .map(|i| {
                 m.nodes[i]
                     .primitives
@@ -468,10 +510,13 @@ impl Stats {
         Self {
             nodes: m.nodes.len(),
             materials: m.materials.len(),
-            triangles: m.triangles(),
+            // (Without the close level's own meshes: the budgets of the
+            // kinds are the group and far levels'.)
+            triangles: m.triangles() - m.close_only_triangles(),
             vertices: m.vertices(),
             near_triangles: near,
             lod1_triangles: lod1,
+            close_triangles: m.has_close_level().then(|| m.close_triangles()),
             budget: kind.map(Kind::budget),
             bounds: m.near_bounds(),
             file_bytes: bytes,

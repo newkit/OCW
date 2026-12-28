@@ -2815,6 +2815,110 @@ mod hand_tests {
         }
     }
 
+    /// The hands on what the close level draws (hoods, levers, tape, grips;
+    /// spec 14 Phase 15, 15T): in every grip and for a short, a default and
+    /// a tall rider the skin goes no deeper into a part than a hand gives,
+    /// no finger runs through a lever, and the hand lies on what it holds.
+    #[test]
+    fn the_hands_lie_on_the_cockpit() {
+        let near = build(Detail::High);
+        let rig = RiderRig::from_model(&near).unwrap();
+        let mut wrong = Vec::new();
+        for profile in [
+            ProfileId::Road,
+            ProfileId::Gravel,
+            ProfileId::TimeTrial,
+            ProfileId::Mountain,
+            ProfileId::Folding,
+        ] {
+            let bike = crate::shipped::bike_rig(profile);
+            let parts = crate::bikes::drawn_grips(profile);
+            for scale in [0.84f32, 1.0, 1.15] {
+                let body = BodyFit::new(&rig, &bike, scale);
+                let mut grips = vec![("hoods", PoseParams::default())];
+                for (name, set) in [
+                    ("handshake", [1.0f32, 0.0, 0.0]),
+                    ("tops", [0.0, 1.0, 0.0]),
+                    ("drops", [0.0, 0.0, 1.0]),
+                ] {
+                    grips.push((
+                        name,
+                        PoseParams {
+                            handshake: set[0],
+                            tops: set[1],
+                            drops: set[2],
+                            tuck: set[2],
+                            ..Default::default()
+                        },
+                    ));
+                }
+                for (name, params) in grips {
+                    let p = pose(&body.rider, &body.bike, &body.fit, &params);
+                    let m = posed(&near, &p, scale);
+                    let n = m.node(hand::node(p.hand_shapes[1], 1)).unwrap();
+                    let mut least = vec![f32::MAX; parts.len()];
+                    for i in (0..m.nodes.len()).filter(|i| m.is_below(*i, n)) {
+                        let w = m.world(i);
+                        for prim in &m.nodes[i].primitives {
+                            let at =
+                                |i: u32| w.transform_point3(Vec3::from(prim.positions[i as usize]));
+                            // Every triangle's corners, edges and middle.
+                            for t in prim.indices.chunks(3) {
+                                let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+                                for q in [
+                                    a,
+                                    0.5 * (a + b),
+                                    0.5 * (b + c),
+                                    0.5 * (c + a),
+                                    (a + b + c) / 3.0,
+                                ] {
+                                    for (k, (_, t, over)) in parts.iter().enumerate() {
+                                        least[k] = least[k].min(t.distance(q).0 - over);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mm: Vec<String> = parts
+                        .iter()
+                        .zip(&least)
+                        .map(|(p, d)| format!("{} {:.1}", p.0, d * 1e3))
+                        .collect();
+                    println!("{profile:?} {scale} {name}: {}", mm.join(", "));
+                    for ((part, ..), d) in parts.iter().zip(&least) {
+                        // (The hoods are of rubber, and a short rider's fingers
+                        // close all the way round them.)
+                        let most = match *part {
+                            "blade" | "paddle" | "lever" => 0.0010,
+                            "hood" => 0.0075,
+                            _ => 0.0035,
+                        };
+                        if *d < -most {
+                            wrong.push(format!(
+                                "{profile:?} {scale} {name}: {:.1} mm into the {part}",
+                                d * -1e3
+                            ));
+                        }
+                    }
+                    // The hand's shape is one, a tall rider's bigger all round
+                    // than the bar; and laid over a hood its palm is a vault
+                    // that rests on its front and its heel.
+                    let gap = match name {
+                        "hoods" if bike.hood_bodies.is_some() => {
+                            0.0090 + (scale - 1.0).max(0.0) * 0.05
+                        }
+                        _ if scale > 1.0 => 0.0085,
+                        _ => 0.0045,
+                    };
+                    if least.iter().all(|d| *d > gap) {
+                        wrong.push(format!("{profile:?} {scale} {name}: the hand floats"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// The palm's normal (out of its inner face), the palm's centre and
     /// the thumb's tip of hand `side` in shape `shape`, posed (bike frame).
     fn palm_frame(m: &Model, side: usize, shape: HandShape) -> (Vec3, Vec3, Vec3) {

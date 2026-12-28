@@ -377,6 +377,28 @@ fn sample_gpu(world: &mut World) {
     };
     let seen = world.get_resource::<GpuSamples>().and_then(|g| g.seen);
     let mut newest = seen;
+    let (sums, cpu_only) = gpu_times(store, &mut newest);
+    let Some(mut g) = world.get_resource_mut::<GpuSamples>() else {
+        return;
+    };
+    g.cpu_only = cpu_only;
+    if !sums.is_empty() {
+        g.frames += 1;
+        for (group, ms) in sums {
+            *g.passes.entry(group.to_string()).or_default() += ms;
+        }
+    }
+    g.seen = newest;
+}
+
+/// GPU leaf passes in ms since this reader's cursor, and whether only CPU
+/// timings were reported. Independent readers can profile the same run.
+pub fn gpu_times(
+    store: &bevy::diagnostic::DiagnosticsStore,
+    cursor: &mut Option<Instant>,
+) -> (Vec<(&'static str, f64)>, bool) {
+    let seen = *cursor;
+    let mut newest = seen;
     let mut times: Vec<(&str, f64)> = Vec::new();
     let mut cpu = false;
     let mut names: Vec<&str> = Vec::new();
@@ -403,23 +425,22 @@ fn sample_gpu(world: &mut World) {
         .filter(|t| leaf.contains(&t.0))
         .map(|t| (gpu_group(t.0), t.1))
         .collect();
-    let cpu_only = cpu && names.is_empty();
-    let Some(mut g) = world.get_resource_mut::<GpuSamples>() else {
-        return;
-    };
-    g.cpu_only = cpu_only;
-    if !sums.is_empty() {
-        g.frames += 1;
-        for (group, ms) in sums {
-            *g.passes.entry(group.to_string()).or_default() += ms;
-        }
-    }
-    g.seen = newest;
+    *cursor = newest;
+    (sums, cpu && names.is_empty())
 }
 
 pub struct ProfilePlugin {
     pub options: Options,
     pub host: ProfileHost,
+}
+
+/// Optional access to the existing schedule marks for a native recorder.
+/// The main thread just finished the preceding frame. With pipelining,
+/// the render thread supplies its own most recently completed frame.
+#[derive(Resource, Default)]
+pub struct FrameStages {
+    pub ms: Option<[f32; prof::PART_COUNT]>,
+    pub pipelined: bool,
 }
 
 impl Plugin for ProfilePlugin {
@@ -455,8 +476,12 @@ impl Plugin for ProfilePlugin {
             // Timestamp queries cost a little every frame: only when the
             // profile is asked for at the start.
             if mode != Mode::Off && app.get_sub_app(RenderApp).is_some() {
-                app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
-                    .init_resource::<GpuSamples>();
+                use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+                // The perf log's GPU times use it too.
+                if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+                    app.add_plugins(RenderDiagnosticsPlugin);
+                }
+                app.init_resource::<GpuSamples>();
             }
         }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
@@ -511,7 +536,25 @@ fn frame_start(world: &mut World) {
     let marks = world.resource::<Marks>().clone();
     let pipelined = marks.0.pipelined.load(Relaxed);
     let stamps = marks.next_frame();
-    if !world.resource::<Profile>().active {
+    let active = world.resource::<Profile>().active;
+    let mut stages = world.get_resource_mut::<FrameStages>();
+    let mut parts = if !active && stages.is_none() {
+        [0.0; prof::PART_COUNT]
+    } else if pipelined {
+        let rendered = marks
+            .0
+            .rendered
+            .lock()
+            .map_or([0.0; prof::PART_COUNT], |r| *r);
+        pipelined_parts(&stamps, now, &rendered)
+    } else {
+        parts_between(&stamps)
+    };
+    if let Some(output) = stages.as_mut() {
+        output.ms = stamps[0].map(|_| parts);
+        output.pipelined = pipelined;
+    }
+    if !active {
         world.resource_mut::<Profile>().frame_start = None;
         return;
     }
@@ -562,16 +605,6 @@ fn frame_start(world: &mut World) {
     p.compile_ms = compile_ms;
     let Some(start) = start else {
         return;
-    };
-    let mut parts = if pipelined {
-        let rendered = marks
-            .0
-            .rendered
-            .lock()
-            .map_or([0.0; prof::PART_COUNT], |r| *r);
-        pipelined_parts(&stamps, now, &rendered)
-    } else {
-        parts_between(&stamps)
     };
     parts[prof::XR_COPY] = page.copy_ms;
     // `xrWaitFrame` blocks in the first part: that is the headset's pacing.

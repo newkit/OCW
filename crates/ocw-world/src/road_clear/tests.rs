@@ -526,7 +526,8 @@ fn a_plant_on_a_square_beside_the_strips_is_on_the_road() {
         }],
         heights: vec![FLAT_Y; 4],
         ..Default::default()
-    }];
+    }]
+    .into();
     let shape = PlantShape::of(Species::Lime, 1.0);
     let space = RoadSpace::for_structures(&pkg, key);
     let at = |x: f64, z: f64| space.conflict([x, f64::from(FLAT_Y), z], &shape);

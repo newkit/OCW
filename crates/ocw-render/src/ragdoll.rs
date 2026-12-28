@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use avian3d::physics_transform::PhysicsTransformSystems;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use ocw_assets::pose::{bike_nodes, nodes};
@@ -31,6 +32,14 @@ impl Plugin for RagdollPlugin {
         if !app.is_plugin_added::<PhysicsSchedulePlugin>() {
             app.add_plugins(PhysicsPlugins::default());
         }
+        // The physics brings every transform of the scene up to date before
+        // each of its steps: some 23,000 entities, 50 times a second, for
+        // the few bodies of a fall. Without a body nobody reads them before
+        // the frame's own pass does the same (realism plan O7).
+        app.configure_sets(
+            FixedPostUpdate,
+            PhysicsTransformSystems::Propagate.run_if(any_with_component::<RigidBody>),
+        );
         app.init_resource::<Ragdolls>()
             .add_systems(Update, (drive_ragdolls, dress_markers).chain());
     }
@@ -623,6 +632,31 @@ mod tests {
             impulse: [-1.0, 1.5],
             speed: 8.0,
         }
+    }
+
+    /// Without a body in the scene the physics' steps leave the scene's
+    /// transforms to the frame's own pass; with one they bring them up to
+    /// date before each step, as the bodies' places need it (O7).
+    #[test]
+    fn the_physics_steps_update_the_scene_only_for_a_fall() {
+        let mut app = app();
+        app.update();
+        let thing = app
+            .world_mut()
+            .spawn(Transform::from_xyz(1.0, 2.0, 3.0))
+            .id();
+        let at = |app: &App| {
+            app.world()
+                .get::<GlobalTransform>(thing)
+                .unwrap()
+                .translation()
+        };
+        app.world_mut().run_schedule(FixedPostUpdate);
+        assert_eq!(at(&app), Vec3::ZERO, "no fall: nothing done");
+        set_crash(&mut app, Some(crash(0.0, 3.0)));
+        app.world_mut().run_schedule(Update);
+        app.world_mut().run_schedule(FixedPostUpdate);
+        assert_eq!(at(&app), Vec3::new(1.0, 2.0, 3.0), "a fall");
     }
 
     #[test]

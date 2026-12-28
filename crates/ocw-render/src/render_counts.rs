@@ -28,6 +28,10 @@
 //! - *GPU memory* is the vendored `bevy_render`'s sum of the textures and
 //!   buffers the app made (`render_resource::gpu_allocated`).
 //!
+//! - *By kind* ([`by_kind`], `perf counters kinds`): the same sums split by
+//!   what the meshes are ([`crate::mesh_kind`]: "roads", "roads far",
+//!   "terrain", …), made only when asked.
+//!
 //! The entity sums cost a pass over the visible entities a frame, so they
 //! run only while [`RenderCountsOn`] is set (the recorder's log, the
 //! performance graph, `perf counters on`); the draw counts and the memory
@@ -208,6 +212,87 @@ pub fn sum_view<'a>(
         }
     }
     s
+}
+
+/// What one kind of mesh draws in the main view and the shadow maps
+/// ([`by_kind`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KindSum {
+    pub kind: &'static str,
+    pub tris_main: u64,
+    pub meshes_main: u32,
+    pub tris_shadow: u64,
+    pub meshes_shadow: u32,
+}
+
+/// The last frame's sums split by mesh kind ([`crate::mesh_kind`]), the
+/// most triangles (main and shadow) first: where a scene's triangles are.
+/// A pass over every view's visible entities, on request only.
+pub fn by_kind(world: &mut World) -> Vec<KindSum> {
+    let mesh3d = TypeId::of::<Mesh3d>();
+    let mut main: Vec<Entity> = Vec::new();
+    let mut shadow: Vec<Entity> = Vec::new();
+    let mut cameras = world
+        .query_filtered::<(&Camera, &bevy::camera::visibility::VisibleEntities), With<Camera3d>>();
+    for (cam, visible) in cameras.iter(world) {
+        if cam.is_active {
+            main.extend(visible.get(mesh3d).iter().copied());
+        }
+    }
+    for cv in world.query::<&CascadesVisibleEntities>().iter(world) {
+        for list in cv.entities.values().flatten() {
+            shadow.extend(&list.entities);
+        }
+    }
+    for cube in world.query::<&CubemapVisibleEntities>().iter(world) {
+        for list in cube.iter() {
+            shadow.extend(&list.entities);
+        }
+    }
+    let mut spots = world.query_filtered::<&VisibleMeshEntities, Without<Camera>>();
+    for list in spots.iter(world) {
+        shadow.extend(&list.entities);
+    }
+    let mut sums: HashMap<&'static str, KindSum> = HashMap::new();
+    for (list, casts) in [(main, false), (shadow, true)] {
+        for e in list {
+            let Some(id) = world.get::<Mesh3d>(e).map(|m| m.id()) else {
+                continue;
+            };
+            let kind = crate::mesh_kind::kind_of(id);
+            let s = sums
+                .entry(kind)
+                .or_insert_with(|| KindSum { kind, ..default() });
+            let tris = u64::from(triangles_of(id));
+            if casts {
+                s.tris_shadow += tris;
+                s.meshes_shadow += 1;
+            } else {
+                s.tris_main += tris;
+                s.meshes_main += 1;
+            }
+        }
+    }
+    let mut out: Vec<KindSum> = sums.into_values().collect();
+    out.sort_by(|a, b| {
+        (b.tris_main + b.tris_shadow, a.kind).cmp(&(a.tris_main + a.tris_shadow, b.kind))
+    });
+    out
+}
+
+/// [`by_kind`] in one line: `kind triangles/meshes (+ shadow
+/// triangles/meshes)`.
+pub fn kinds_line(sums: &[KindSum]) -> String {
+    sums.iter()
+        .map(|s| {
+            let mut t = format!("{} {}/{}", s.kind, s.tris_main, s.meshes_main);
+            if s.meshes_shadow > 0 {
+                t += &format!(" (+ shadow {}/{})", s.tris_shadow, s.meshes_shadow);
+            }
+            t
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[allow(clippy::type_complexity)] // a Bevy system
@@ -412,5 +497,33 @@ mod tests {
         assert_eq!((c.meshes_main, c.tris_main), (2, 510));
         assert_eq!((c.meshes_shadow, c.tris_shadow), (3, 1010));
         assert_eq!((c.plants_near, c.plants_far, c.plants_close), (25, 0, 0));
+
+        // Split by kind, the most triangles first.
+        crate::mesh_kind::tag(big.id(), "plants near");
+        crate::mesh_kind::tag(small.id(), "roads");
+        let k = by_kind(app.world_mut());
+        assert_eq!(
+            k,
+            [
+                KindSum {
+                    kind: "plants near",
+                    tris_main: 500,
+                    meshes_main: 1,
+                    tris_shadow: 1000,
+                    meshes_shadow: 2,
+                },
+                KindSum {
+                    kind: "roads",
+                    tris_main: 10,
+                    meshes_main: 1,
+                    tris_shadow: 10,
+                    meshes_shadow: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            kinds_line(&k),
+            "plants near 500/1 (+ shadow 1000/2); roads 10/1 (+ shadow 10/1)"
+        );
     }
 }

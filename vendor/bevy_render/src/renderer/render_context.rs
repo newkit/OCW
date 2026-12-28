@@ -152,6 +152,9 @@ struct RenderContextStateInner {
     command_encoder: Option<CommandEncoder>,
     commands: Vec<PendingCommandBuffer>,
     render_device: Option<RenderDevice>,
+    /// OCW patch: the timestamp before the system's raw passes
+    /// (`DiagnosticsRecorder::encoder_mark`).
+    mark: Option<u32>,
 }
 
 impl RenderContextStateInner {
@@ -209,6 +212,14 @@ impl SystemBuffer for RenderContextState {
 
         let inner = &mut *self.0;
 
+        // OCW patch: the end of the system's raw passes.
+        if let Some(mark) = inner.mark.take()
+            && let Some(encoder) = &mut inner.command_encoder
+            && let Some(recorder) = world.get_resource::<DiagnosticsRecorder>()
+        {
+            recorder.end_encoder_mark(encoder, mark);
+        }
+
         inner.flush_encoder();
 
         #[cfg(feature = "trace")]
@@ -258,6 +269,14 @@ impl<'w, 's> RenderContext<'w, 's> {
     /// Returns the current command encoder, creating one if it does not already exist.
     pub fn command_encoder(&mut self) -> &mut CommandEncoder {
         self.ensure_device();
+        // OCW patch: where passes cannot be timed inside, a timestamp before
+        // the system's first raw pass.
+        if self.state.0.mark.is_none()
+            && let Some(recorder) = &self.diagnostics_recorder
+        {
+            let encoder = self.state.command_encoder(self.system_name.as_str());
+            self.state.0.mark = recorder.encoder_mark(encoder);
+        }
         self.state.command_encoder(self.system_name.as_str())
     }
 
@@ -268,6 +287,15 @@ impl<'w, 's> RenderContext<'w, 's> {
     ) -> TrackedRenderPass<'a> {
         self.ensure_device();
 
+        // OCW patch: with a diagnostics recorder the pass is timed at its
+        // boundaries.
+        let timed = match &self.diagnostics_recorder {
+            Some(recorder) if descriptor.timestamp_writes.is_none() => {
+                recorder.tracked_pass(descriptor.label)
+            }
+            _ => None,
+        };
+
         let command_encoder = self.state.0.command_encoder.get_or_insert_with(|| {
             self.render_device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -275,6 +303,15 @@ impl<'w, 's> RenderContext<'w, 's> {
                 })
         });
 
+        // A descriptor of this scope's lifetime: the query set lives here.
+        let mut descriptor = RenderPassDescriptor { ..descriptor };
+        if let Some((query_set, begin, end)) = &timed {
+            descriptor.timestamp_writes = Some(wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(*begin),
+                end_of_pass_write_index: Some(*end),
+            });
+        }
         let render_pass = command_encoder.begin_render_pass(&descriptor);
         let mut pass = TrackedRenderPass::new(&self.render_device, render_pass);
         // OCW patch: the draws counted by the pass's class (`draw_count`).

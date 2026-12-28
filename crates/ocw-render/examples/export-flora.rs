@@ -71,13 +71,14 @@ fn main() -> ExitCode {
     let old = std::fs::read_to_string(&manifest).unwrap_or_default();
     let mut entries: Vec<_> = models.into_iter().map(|(e, _)| e).collect();
     let made = entries.len();
-    // The close models (`flora/close/`, spec 4.6.1 T1) come from
+    // The close models (`flora/close/`, spec 4.6.1 T1) and the ground plants
+    // (`flora/ground/`, 4.6.2) come from
     // tools/plantgen, not from this generator: their entries stay.
     if let Ok(m) = ocw_assets::manifest::Manifest::parse(&old) {
         entries.extend(
             m.assets
                 .into_iter()
-                .filter(|e| ocw_assets::kinds::is_close_plant(&e.file)),
+                .filter(|e| ocw_assets::kinds::is_near_plant(&e.file)),
         );
     }
     let text = match ocw_assets::export::write_manifest(&old, &["flora/"], &entries) {

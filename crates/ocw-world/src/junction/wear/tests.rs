@@ -1,4 +1,4 @@
-use super::super::fixtures::curving_fork;
+use super::super::fixtures::{Road, curving_fork, graph};
 use super::super::{JunctionSet, Patch};
 use super::*;
 use crate::graph::{RoadClass, RoadGraph};
@@ -127,4 +127,39 @@ fn the_wear_fades_where_the_roads_come_together() {
     let f = p.wear_frame();
     assert!(f.weight([0.0, 0.0]) < 1e-9);
     assert!(f.weight([-3.0, 0.0]) > 0.99 && f.weight([3.0, 0.0]) > 0.99);
+}
+
+/// A streamed world cuts its roads at the 8 km lines, but a place's runs
+/// count on the whole road: behind the cut the frame goes on straight, a
+/// metre per metre, also where the whole run lies behind it (the places at
+/// z = -1000 of Liechtenstein, 2026-12-25: their along coordinate stood
+/// still on 1,300 m² of road).
+#[test]
+fn the_frame_goes_on_behind_a_cut_road() {
+    use crate::junction::place::PlaceMember;
+    let v = [[0.0, 0.0], [10.0, 0.0]];
+    let road = Road::straight(&v, 0, 1, RoadClass::Residential, 5.0, |_| 0.0);
+    let g = graph(&v, vec![road]);
+    for (s0, s1) in [(4.0, 25.0), (12.0, 25.0)] {
+        let p = StoredPlace {
+            members: vec![PlaceMember {
+                edge: 0,
+                s0,
+                s1,
+                inner: false,
+                open: [true, false],
+            }],
+            ..Default::default()
+        };
+        for reversed in [false, true] {
+            let f = p.wear_frame(&g, &[reversed]);
+            let sign = if reversed { -1.0 } else { 1.0 };
+            let [u0, v0] = f.uv(0, [12.0, 1.5]);
+            let [u1, v1] = f.uv(0, [21.0, 1.5]);
+            assert!((sign * (v1 - v0) - 9.0).abs() < 1e-6, "{v0} {v1}");
+            assert!((u0 - 1.5 * sign).abs() < 1e-6 && (u1 - u0).abs() < 1e-6);
+            let dir = f.along_dir(0, [15.0, 0.0]);
+            assert!((dir[0] - sign).abs() < 1e-6, "{dir:?}");
+        }
+    }
 }

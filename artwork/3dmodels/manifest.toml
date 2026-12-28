@@ -217,6 +217,206 @@ source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https
 author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
 
 [[asset]]
+file = "flora/ground/fern-fronds-lady-a.glb"
+kind = "plant"
+species = "Lady fern"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/fern-fronds-lady.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Lady Fern, seed 41) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/fern-fronds-lady-b.glb"
+kind = "plant"
+species = "Lady fern"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/fern-fronds-lady.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Lady Fern, seed 42) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/fern-fronds-lady-c.glb"
+kind = "plant"
+species = "Lady fern"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/fern-fronds-lady.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Lady Fern, seed 43) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-stalks-dry-a.glb"
+kind = "plant"
+species = "Dry grass stalks"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-stalks-dry.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Upright Brome, seed 31) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-stalks-dry-b.glb"
+kind = "plant"
+species = "Dry grass stalks"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-stalks-dry.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Upright Brome, seed 32) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-stalks-dry-c.glb"
+kind = "plant"
+species = "Dry grass stalks"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-stalks-dry.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Upright Brome, seed 33) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-tuft-daisy-a.glb"
+kind = "plant"
+species = "Oxeye daisy"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-tuft-daisy.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Oxeye Daisy and Meadow Fescue, seed 21) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-tuft-daisy-b.glb"
+kind = "plant"
+species = "Oxeye daisy"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-tuft-daisy.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Oxeye Daisy and Meadow Fescue, seed 22) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-tuft-meadow-a.glb"
+kind = "plant"
+species = "Grass tuft"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-tuft-meadow.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Meadow Fescue, seed 11) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-tuft-meadow-b.glb"
+kind = "plant"
+species = "Grass tuft"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-tuft-meadow.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Meadow Fescue, seed 12) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/grass-tuft-meadow-c.glb"
+kind = "plant"
+species = "Grass tuft"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/grass-tuft-meadow.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Meadow Fescue, seed 13) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-bilberry-low-a.glb"
+kind = "plant"
+species = "Bilberry"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-bilberry-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Bilberry, seed 51) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-bilberry-low-b.glb"
+kind = "plant"
+species = "Bilberry"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-bilberry-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Bilberry, seed 52) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-bilberry-low-c.glb"
+kind = "plant"
+species = "Bilberry"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-bilberry-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Bilberry, seed 53) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-heather-low-a.glb"
+kind = "plant"
+species = "Common heather"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-heather-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Common Heather, seed 61) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-heather-low-b.glb"
+kind = "plant"
+species = "Common heather"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-heather-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Common Heather, seed 62) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-heather-low-c.glb"
+kind = "plant"
+species = "Common heather"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-heather-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Common Heather, seed 63) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-thicket-low-a.glb"
+kind = "plant"
+species = "Small shrub"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-thicket-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Blackthorn, seed 71) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-thicket-low-b.glb"
+kind = "plant"
+species = "Small shrub"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-thicket-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Blackthorn, seed 72) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/ground/shrub-thicket-low-c.glb"
+kind = "plant"
+species = "Small shrub"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/ground/shrub-thicket-low.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Blackthorn, seed 73) by tools/plantgen, a small plant beside the road (spec 4.6.2 Real plants near the camera)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
 file = "flora/palm-date-canary-a.glb"
 kind = "plant"
 species = "DatePalm"

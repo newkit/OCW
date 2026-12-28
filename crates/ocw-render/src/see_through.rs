@@ -12,16 +12,22 @@
 //! [`with_crown_alpha`]) cast part of theirs. [`keep`] is the CPU twin of the shader, for the tests.
 
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
+use bevy::material::descriptor::RenderPipelineDescriptor;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
 use crate::camera::CameraFocus;
+use crate::world_globals::{WithGlobals, WorldGlobals};
 
 /// A standard material whose fragments fade out near the camera and in
 /// the line of sight to the rider. Use it for see-through objects only.
-pub type SeeThroughMaterial = ExtendedMaterial<StandardMaterial, SeeThroughFade>;
+pub type SeeThroughMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<SeeThroughFade>>;
 
 /// Within this distance of the camera nothing of a see-through object is
 /// drawn (m); it fades in over [`FADE_RAMP_M`] beyond.
@@ -40,9 +46,13 @@ pub struct SeeThroughPlugin;
 
 impl Plugin for SeeThroughPlugin {
     fn build(&self, app: &mut App) {
+        bevy::shader::load_shader_library!(app, "tree_path.wesl");
+        bevy::shader::load_shader_library!(app, "bark.wesl");
+        bevy::shader::load_shader_library!(app, "crown.wesl");
         embedded_asset!(app, "see_through.wesl");
         embedded_asset!(app, "see_through_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SeeThroughMaterial>::default())
+            .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(PostUpdate, update_focus.after(crate::camera::follow));
     }
 }
@@ -50,70 +60,99 @@ impl Plugin for SeeThroughPlugin {
 /// The fade parameters (one uniform, binding 100 after the standard
 /// material's bindings).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, PartialEq)]
+#[bind_group_data(SeeThroughKey)]
 pub struct SeeThroughFade {
-    /// xyz: the camera's focus (the rider's head); w: where the sight fade
-    /// ends before it ([`RIDER_GAP_M`]), negative = no focus (only the
-    /// near fade).
-    #[uniform(100)]
-    pub focus: Vec4,
     /// x: [`NEAR_FADE_M`], y/z: sight radius at the eye/at the focus,
     /// w: [`FADE_RAMP_M`].
     #[uniform(100)]
     pub shape: Vec4,
-    /// The weather (spec §14 Phase 9, S4; [`crate::weather::sync_surfaces`]):
-    /// x / z the wind's direction (scene axes), y how much the trees sway
-    /// (0–1), w snow on the crowns (0–1).
-    #[uniform(100)]
-    pub wind: Vec4,
     /// How the vertex shader finds a vertex's height above the tree's foot
     /// for the sway: x 0 = from uv.x (merged package trees), 1 = the
-    /// mesh's local y plus y (a part of a route tree).
+    /// mesh's local y plus y (a part of a route tree). z, w: a wet road
+    /// darkens it by the share z and gives it the roughness w
+    /// ([`crate::ground_detail::wet_look`]; z 0: not).
     #[uniform(100)]
     pub sway: Vec4,
-    /// The season (spec §14 Phase 9, S8; [`crate::season::surface_uniform`]):
-    /// x, y the climatological snow ramp over the altitude, z on.
-    #[uniform(100)]
-    pub season: Vec4,
-    /// The close level of the plants (spec 4.6.1 T2,
-    /// [`crate::close_plants`]): x, y the camera across the ground (x, z),
-    /// z the close radius, w the shadow radius (m; 0: off).
-    #[uniform(100)]
-    pub close: Vec4,
     /// x: which level this material draws (0 the basic models, 1 the close
     /// ones), y / z the cross-fade bands at the close and the shadow
-    /// radius (m).
+    /// radius (m), w: 1 draws only the trees the solid pipeline leaves out
+    /// ([`crate::tree_path`]).
     #[uniform(100)]
     pub close_side: Vec4,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
+    /// The bark on the wood ([`crate::bark::look`]) and the patterns on the
+    /// crowns ([`crate::crowns::put`]): all 0 = none.
+    #[uniform(100)]
+    pub bark: crate::bark::BarkLook,
+    /// The barks' colours, then the crowns' patterns.
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    pub bark_albedo: Option<Handle<Image>>,
+    #[texture(103, dimension = "2d_array")]
+    pub bark_normal: Option<Handle<Image>>,
+    /// Drawn by the pipeline without any discard ([`crate::tree_path`]).
+    pub solid: bool,
+}
+
+/// The part of the material its pipelines depend on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeeThroughKey {
+    pub solid: bool,
+}
+
+impl From<&SeeThroughFade> for SeeThroughKey {
+    fn from(m: &SeeThroughFade) -> Self {
+        Self { solid: m.solid }
+    }
+}
+
+/// Turns a pipeline of the tree material into the solid one: no test in
+/// either stage's shader, and no fragment shader at all in a pass that only
+/// writes depth (the shadow maps; WebGL 2 needs it there for the depth).
+fn make_solid(d: &mut RenderPipelineDescriptor) {
+    let has = |defs: &[bevy::shader::ShaderDefVal], name: &'static str| {
+        defs.contains(&bevy::shader::ShaderDefVal::from(name))
+    };
+    let set = |defs: &mut Vec<bevy::shader::ShaderDefVal>| {
+        defs.retain(|v| *v != bevy::shader::ShaderDefVal::from("MAY_DISCARD"));
+        defs.push("TREE_SOLID".into());
+    };
+    set(&mut d.vertex.shader_defs);
+    let depth_only = d.fragment.as_ref().is_some_and(|f| {
+        f.targets.is_empty() && !has(&f.shader_defs, "UNCLIPPED_DEPTH_ORTHO_EMULATION")
+    });
+    if depth_only {
+        d.fragment = None;
+    } else if let Some(f) = d.fragment.as_mut() {
+        set(&mut f.shader_defs);
+    }
 }
 
 impl Default for SeeThroughFade {
     fn default() -> Self {
         Self {
-            focus: focus_uniform(None),
             shape: Vec4::new(
                 NEAR_FADE_M,
                 SIGHT_RADIUS_EYE_M,
                 SIGHT_RADIUS_RIDER_M,
                 FADE_RAMP_M,
             ),
-            wind: Vec4::new(1.0, 0.0, 0.0, 0.0),
             sway: Vec4::new(1.0, 0.0, 0.0, 0.0),
-            season: Vec4::ZERO,
-            close: Vec4::ZERO,
             close_side: Vec4::new(
                 0.0,
                 crate::close_plants::BAND_M,
                 crate::close_plants::SHADOW_BAND_M,
                 0.0,
             ),
-            terrain_shadow: Default::default(),
             terrain_shadow_map: None,
+            bark: [Vec4::ZERO; 16],
+            bark_albedo: None,
+            bark_normal: None,
+            solid: false,
         }
     }
 }
@@ -138,6 +177,23 @@ impl MaterialExtension for SeeThroughFade {
                     .with_source("embedded"),
             ),
         )
+    }
+
+    /// The shadows' vertices: without the trees of the other pipeline.
+    fn prepass_vertex_shader() -> ShaderRef {
+        Self::prepass_fragment_shader()
+    }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.solid {
+            make_solid(descriptor);
+        }
+        Ok(())
     }
 
     /// The shadows of see-through crowns ([`with_crown_alpha`]).
@@ -167,7 +223,7 @@ pub fn with_crown_alpha(mut m: SeeThroughMaterial) -> SeeThroughMaterial {
 pub fn see_through(base: StandardMaterial) -> SeeThroughMaterial {
     ExtendedMaterial {
         base,
-        extension: SeeThroughFade::default(),
+        extension: Default::default(),
     }
 }
 
@@ -196,7 +252,8 @@ pub fn sway_offset(height_m: f32, tree_m: f32, amount: f32, phase: f32) -> f32 {
     bend + 0.06 * amount * k * (phase * 4.3).sin()
 }
 
-fn focus_uniform(focus: Option<Vec3>) -> Vec4 {
+/// The focus in [`WorldGlobals::focus`].
+pub(crate) fn focus_uniform(focus: Option<Vec3>) -> Vec4 {
     match focus {
         Some(f) => f.extend(RIDER_GAP_M),
         None => Vec4::new(0.0, 0.0, 0.0, -1.0),
@@ -204,12 +261,12 @@ fn focus_uniform(focus: Option<Vec3>) -> Vec4 {
 }
 
 /// How much of a see-through fragment at `p` is drawn for a camera at
-/// `eye` (0 = none, 1 = all); mirrors `see_through.wesl`.
-pub fn keep(p: Vec3, eye: Vec3, fade: &SeeThroughFade) -> f32 {
+/// `eye` and the focus `focus` ([`WorldGlobals::focus`]; 0 = none, 1 =
+/// all); mirrors `see_through.wesl`.
+pub fn keep(p: Vec3, eye: Vec3, focus: Vec4, fade: &SeeThroughFade) -> f32 {
     let shape = fade.shape;
     let ramp = shape.w.max(1e-3);
     let mut keep = ((p.distance(eye) - shape.x) / ramp).clamp(0.0, 1.0);
-    let focus = fade.focus;
     if focus.w >= 0.0 {
         let to_focus = focus.truncate() - eye;
         let len = to_focus.length();
@@ -229,36 +286,22 @@ pub fn keep(p: Vec3, eye: Vec3, fade: &SeeThroughFade) -> f32 {
     keep
 }
 
-/// Hands the camera focus to every see-through material (also to ones
-/// created after the last change).
-fn update_focus(focus: Res<CameraFocus>, mut materials: ResMut<Assets<SeeThroughMaterial>>) {
-    let f = focus_uniform(focus.0);
-    let stale: Vec<_> = materials
-        .iter()
-        .filter(|(_, m)| m.extension.focus != f)
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale {
-        if let Some(mut m) = materials.get_mut(id) {
-            m.extension.focus = f;
-        }
-    }
+/// Hands the camera focus to the see-through materials.
+pub(crate) fn update_focus(focus: Res<CameraFocus>, mut globals: ResMut<WorldGlobals>) {
+    globals.focus = focus_uniform(focus.0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn focused(focus: Vec3) -> SeeThroughFade {
-        SeeThroughFade {
-            focus: focus_uniform(Some(focus)),
-            ..default()
-        }
+    fn keep(p: Vec3, eye: Vec3, focus: &Option<Vec3>) -> f32 {
+        super::keep(p, eye, focus_uniform(*focus), &SeeThroughFade::default())
     }
 
     #[test]
     fn fades_right_in_front_of_the_lens() {
-        let fade = SeeThroughFade::default();
+        let fade = None;
         let eye = Vec3::new(5.0, 2.0, 5.0);
         assert_eq!(keep(eye + Vec3::X, eye, &fade), 0.0);
         assert_eq!(keep(eye + Vec3::X * NEAR_FADE_M, eye, &fade), 0.0);
@@ -275,7 +318,7 @@ mod tests {
     fn fades_between_the_camera_and_the_rider_only() {
         let eye = Vec3::new(0.0, 3.0, 8.0);
         let head = Vec3::new(0.0, 1.2, -4.0);
-        let fade = focused(head);
+        let fade = Some(head);
         // Half way, on the line of sight: gone; 3 m beside it: drawn.
         let mid = eye.lerp(head, 0.5);
         assert_eq!(keep(mid, eye, &fade), 0.0);
@@ -288,7 +331,7 @@ mod tests {
         let at_rider = head + (eye - head).normalize() * 0.2;
         assert_eq!(keep(at_rider, eye, &fade), 1.0);
         // Without a focus, only the near fade.
-        assert_eq!(keep(mid, eye, &SeeThroughFade::default()), 1.0);
+        assert_eq!(keep(mid, eye, &None), 1.0);
     }
 
     /// Every function the tree shaders call is declared in them, imported
@@ -298,7 +341,10 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 21] = [
+        const BUILT_IN: [&str; 39] = [
+            "abs",
+            "saturate",
+            "select",
             "if",
             "clamp",
             "max",
@@ -320,10 +366,35 @@ mod tests {
             "vec4",
             "vec2",
             "array",
+            "dpdx",
+            "dpdy",
+            "cross",
+            "inverseSqrt",
+            "textureSampleGrad",
+            "u32",
+            "i32",
+            "atan2",
+            "asin",
+            "cos",
+            "round",
+            "fract",
+            "sqrt",
+            "step",
+            // (A condition of two parts.)
+            "VISIBILITY_RANGE_DITHER",
         ];
         let main = include_str!("see_through.wesl");
         let prepass = include_str!("see_through_prepass.wesl");
-        for (file, src) in [("main", main), ("prepass", prepass)] {
+        let paths = include_str!("tree_path.wesl");
+        let bark = include_str!("bark.wesl");
+        let crown = include_str!("crown.wesl");
+        for (file, src) in [
+            ("main", main),
+            ("prepass", prepass),
+            ("paths", paths),
+            ("bark", bark),
+            ("crown", crown),
+        ] {
             let code: String = src
                 .lines()
                 .map(|l| l.split("//").next().unwrap_or(""))
@@ -346,9 +417,13 @@ mod tests {
                     .any(|s| s.trim_start().starts_with("import") && s.contains(name));
                 assert!(declared || imported, "{file}: `{name}` is not declared");
             }
-            assert!(called > 3, "{file}: {called} calls");
+            assert!(
+                called > 3 || file == "bark" || file == "crown",
+                "{file}: {called} calls"
+            );
         }
-        // The same uniform, field by field.
+        // The same uniform, field by field (the shadows leave out the bark
+        // at its end).
         let fields = |src: &str| -> Vec<String> {
             let from = src.find("struct SeeThroughFade {").unwrap();
             let body = &src[from..from + src[from..].find('}').unwrap()];
@@ -358,37 +433,25 @@ mod tests {
                 .collect()
         };
         assert_eq!(fields(main), fields(prepass));
-        assert_eq!(fields(main).len(), 7);
+        assert_eq!(fields(main).len(), 3);
     }
 
     #[test]
-    fn every_see_through_material_gets_the_focus() {
+    fn the_focus_reaches_the_globals() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<SeeThroughMaterial>()
+        app.add_plugins(MinimalPlugins)
             .init_resource::<CameraFocus>()
+            .init_resource::<WorldGlobals>()
             .add_systems(Update, update_focus);
-        let a = app
-            .world_mut()
-            .resource_mut::<Assets<SeeThroughMaterial>>()
-            .add(see_through(StandardMaterial::default()));
         app.update();
-        let materials = app.world().resource::<Assets<SeeThroughMaterial>>();
-        assert_eq!(materials.get(&a).unwrap().extension.focus.w, -1.0);
+        assert_eq!(app.world().resource::<WorldGlobals>().focus.w, -1.0);
         let head = Vec3::new(1.0, 2.0, 3.0);
         app.world_mut().resource_mut::<CameraFocus>().0 = Some(head);
-        let b = app
-            .world_mut()
-            .resource_mut::<Assets<SeeThroughMaterial>>()
-            .add(see_through(StandardMaterial::default()));
         app.update();
-        let materials = app.world().resource::<Assets<SeeThroughMaterial>>();
-        for h in [&a, &b] {
-            assert_eq!(
-                materials.get(h).unwrap().extension.focus,
-                head.extend(RIDER_GAP_M)
-            );
-        }
+        assert_eq!(
+            app.world().resource::<WorldGlobals>().focus,
+            head.extend(RIDER_GAP_M)
+        );
     }
 }
 

@@ -41,3 +41,10 @@ More free photos found: `Teléferico del Teide 01.jpg` (H. Zell, CC BY-SA 3.0),
 - Laurel forest: dense, dark broadleaf trees.
 - Banana terraces and net houses: today these are orchard or farmland.
 - Whitewashed houses with flat roofs.
+
+## Shutters and front doors (realism plan TX29a, 2026-12-23)
+
+The photos of this board show no house close enough to see its windows or its
+door. The style `canary` has no shutters except on farms, and that stays;
+tall double doors with panels are a guess until the board has a photo of a
+street (spec 4.6 *Shutters and doors*).

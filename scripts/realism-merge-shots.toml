@@ -1,0 +1,140 @@
+# A handful of places for the merges of main into `realism` (spec 11.4 *Look
+# suite*), in the look suite's format (scripts/look-shots.toml says what the
+# keys mean): what the two lines of work touch together – vehicles in a
+# town, a forest road, tunnel portals, snow, moonlight, a rider close by.
+#
+#   scripts/test-look.sh --shots scripts/realism-merge-shots.toml --base REF --head REF
+
+[render]
+window = "1920x1080"
+hud = false
+fps = 25
+warmup = 30
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+seed = 20261226
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+place_at = [4, 8]
+
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+[[region]]
+name = "town"
+title = "Vaduz: a street with vehicles in both lanes"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
+start = "-2430,2220"
+date = "2026-06-21"
+camera = "160 8 9"
+at = ["12=traffic.demo street"]
+presets = ["noon", "rain", "rain-night"]
+
+[[region]]
+name = "forest"
+title = "Black Forest north: a road through the forest, along the riding direction"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#48.60480,8.20099"
+start = "-12902,30167"
+date = "2026-06-21"
+camera = "180 7 7"
+presets = ["noon", "rain"]
+
+[[region]]
+name = "portal"
+title = "Andorra: a tunnel's portal, the road bending in front of it"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.57946,1.48062"
+start = "-9685,-4235"
+date = "2026-06-21"
+at = ["16=camera.path key -9699.6 1599.3 -4250.1 315 0", "16.2=camera.path key -9699.6 1599.3 -4250.1 315 0", "16.4=camera.path play --seconds 100000"]
+presets = ["afternoon"]
+
+[[region]]
+name = "portal-skew"
+title = "Andorra: a tunnel that leaves its hill at a skew"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.46955,1.49201"
+start = "-8967,7986"
+date = "2026-06-21"
+at = ["16=camera.path key -8965.1 919.1 7965.2 343 -2", "16.2=camera.path key -8965.1 919.1 7965.2 343 -2", "16.4=camera.path play --seconds 100000"]
+presets = ["afternoon"]
+
+[[region]]
+name = "snow"
+title = "Vaduz in snow"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
+start = "-2430,2220"
+date = "2027-01-20"
+camera = "165 8 9"
+at = ["11=weather snowcover=0.8"]
+presets = ["snowfall"]
+
+[[region]]
+name = "moonlight"
+title = "Andorra: the Envalira road in snow under the full moon"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#42.55221,1.69902"
+start = "8192,-910"
+date = "2027-01-21"
+camera = "200 8 8"
+presets = ["night"]
+
+[[region]]
+name = "rider"
+title = "Liechtenstein: a rider close by"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.13933,9.52184"
+start = "-2430,2220"
+date = "2026-06-21"
+camera = "130 4 2.6"
+presets = ["noon"]
+
+[[region]]
+name = "slope"
+title = "Triesenberg: houses on a slope, each side down to its own ground"
+world = "https://ocw-files.newk.it/worlds/earth/root.json#47.11800,9.54300"
+start = "-809,4580"
+date = "2026-06-21"
+at = ["16=camera.path key -822.3 878 4611.6 300 6", "16.2=camera.path key -822.3 878 4611.6 300 6", "16.4=camera.path play --seconds 100000"]
+presets = ["noon"]
+
+[[preset]]
+name = "noon"
+time = "13:20"
+weather = "clear"
+
+[[preset]]
+name = "afternoon"
+time = "15:00"
+weather = "clear"
+
+[[preset]]
+name = "rain"
+time = "15:00"
+weather = "rain"
+
+# Wet roads and puddles under street lamps.
+[[preset]]
+name = "rain-night"
+time = "23:30"
+weather = "rain"
+
+[[preset]]
+name = "snowfall"
+time = "12:30"
+weather = "snow"
+
+[[preset]]
+name = "night"
+time = "23:30"
+weather = "clear"
+
+# Out of the hill at a skew and on along its open road.
+[video]
+name = "ride-tunnel"
+region = "portal-skew"
+preset = "afternoon"
+camera = "180 7 6"
+seconds = 16
+warmup = 12
+power = 320
+window = "1280x720"

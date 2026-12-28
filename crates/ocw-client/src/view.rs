@@ -40,7 +40,7 @@ pub fn fill(
     // The keys' part on top of a trainer (spec 3.2, 2026-12-12).
     view.key_power_w = client.key_power_on_trainer_w();
     // Interpolate between the last two 50 Hz prediction steps.
-    view.riders = client.view(now, overstep);
+    client.view_into(now, overstep, &mut view.riders);
     // The own Echo rider (spec 7 *Echo bot*): its label and map dot.
     view.echo = client
         .echo_rider()
@@ -76,7 +76,7 @@ pub fn fill(
     // was only on the navi's Status screen, which few riders have open.
     let hint = client.key_hint().map(str::to_owned);
     if client.is_free_ride() {
-        view.paths = client.paths();
+        client.paths_into(&mut view.paths);
         view.junction = client.junction_view();
         // Why ↑ or ↓ does nothing more goes before the ride's own notices:
         // it stays for a moment, "Off the route" for as long as one is off.

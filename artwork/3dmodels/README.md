@@ -22,7 +22,7 @@ share-alike, non-commercial or no-derivatives licences, never brands.
 | `wear/` | `wearable` | helmets, the status signs of spec §2.6 (headphones, VR headset, the X over a muted mouth), the riders' heads and the seven pairs of cycling glasses (`glasses-*`), later caps, worn at an anchor |
 | `parts/<slot>/` | `part` | catalogue parts by workshop slot (later, M3) |
 | `props/` | `prop` | the point obstacles (`bollard-round`, `post-hexagonal`, `pylon-pyramid`, `block-concrete-box`, `gate-swing`, `barrier-lift-arm`, `barrier-cycle-staggered`, `barrier-post-hexagonal` for any other barrier), the street lamps (`lamp-street-arm-main` 8 m, `-road` 6 m, `-path` 4.5 m) – drawn by the game from these files (spec 15H MX); the phone of the status signs (held in the hand: its origin is its centre) |
-| `flora/` | `plant` | at least three shape variants per plant species, each with `lod1` |
+| `flora/` | `plant` | at least three shape variants per plant species, each with `lod1`; `flora/close/` the detailed trees near the camera and `flora/ground/` the small plants beside the road (grass, stalks, ferns, low shrubs), both made by `tools/plantgen` and without `lod1` |
 | `creatures/` | `creature` | the cow of the UFOs' beam scene (`cow-grazing`: the root `cow`, its far model under `lod1`; spec 18E T9); the unicorn (`unicorn-winged`): a node per joint (`body`, `neck`, `head`, `hip_fl` … `knee_hr`, `wing_l`, `wrist_l`, `primaries_l_0` … `_2`, `mane_0` … `_7`, `tail_0` … `_7`) that the game's flight animation turns; the far model under `lod1` on the same joints named `<joint>_lod1` |
 | `workshop/` | `workshop` | the workshop's pieces – stand, workbench, hooks and rail, pegboard, parts shelf, mirror, changing bench, locker, kit rail, window, lamps – and the room's slabs 1 m long (floor, walls, ceiling, skirting) that the game scales to the room; anchors `anchor_clamp`, `anchor_glass`, `anchor_hook`, `anchor_card` |
 | `vehicles/` | `vehicle` | the traffic (spec 14 Phase 18, 18E T6): `car-hatchback`, `car-saloon`, `car-suv`, `van-panel`, `lorry-rigid-box`, `lorry-articulated-box` (the semi-trailer on its node `trailer`), `bus-city`, `motorbike-touring` (with its rider), `tractor-farm`, `airliner-twinjet`, `plane-high-wing`, `glider-sailplane`, `helicopter-light`, `balloon-hot-air`, `ufo-saucer` – generic shapes, no makes or logos, each with `lod1` |
@@ -105,12 +105,22 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   | part | 1 500 | – |
   | prop | 1 500 | 300 |
   | plant | 2 000 | 200 |
+  | plant in `flora/close/` | 2 500 | – |
+  | plant in `flora/ground/`: `grass-…` / `fern-…` / `shrub-…` | 60 / 120 / 200 | – |
   | workshop piece | 10 000 | – |
-  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 2 000 / 3 000 / 1 500 / 2 000 | 300 / 400 / 250 / 300 |
+  | vehicle: car, van / lorry, bus / motorbike (with its rider) / tractor | 3 800 / 6 000 / 9 000 / 4 800 | 720 / 600 / 500 / 450 |
   | vehicle: airliner / small plane, glider / helicopter / balloon / UFO | 3 000 / 1 500 / 2 500 / 1 000 / 1 500 | 300 / 200 / 300 / 150 / 200 |
 
   Textures (later): at most 1024², power of two, embedded. The validator
   warns above 2 MB per file.
+- **Ground plants** (`flora/ground/`, spec 4.6.2 *Real plants near the
+  camera*): made for a bit of ground detail of the size `extras.ocw.size_m`
+  and drawn scaled by the bit's own; slots `leaf` (the bit's colour; its mean
+  shade over the leaves' area is 1), `leaf_core` (the same colour, the dark
+  inside of a shrub), `bark` and `petal` (by their vertex colours). Leaves are
+  single sheets, drawn from both sides, their normals leaning up.
+  `TEXCOORD_0.x` is the height above the ground, `TEXCOORD_1` is kept for
+  pictures: across the part (0 – 1) and along it from its foot to its tip.
 - **Vehicles** (`kind = "vehicle"`, spec 18B *Models*): `extras.ocw.class` is
   one of `car`, `van`, `lorry`, `bus`, `motorbike`, `tractor`, `airliner`,
   `small_plane`, `glider`, `helicopter`, `balloon`, `ufo` – it picks the
@@ -123,14 +133,15 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   aircraft the navigation lights `light_nav_l` (red, left), `light_nav_r`
   (green, right), `light_tail`, `light_beacon`, plus `prop` or `rotor_main`
   and `rotor_tail`; the balloon `light_burner`, the UFO at least eight
-  `light_rim_<n>`; the motorbike its rider placeholder `rider` (the rider's
-  kit slots). Every `light_*` node is a lens drawn only in the lamp slots
+  `light_rim_<n>`; the motorbike its rider `rider` (the slots `jersey`,
+  `accent`, `shorts`, `helmet`, `helmet_detail`, `glove`, `shoe`: the game gives
+  each rider a kit by the vehicle's seed). Every `light_*` node is a lens drawn only in the lamp slots
   `light_head`, `light_brake`, `light_indicator`, `light_nav_red`,
   `light_nav_green`, `light_white`, `light_glow` (the game lights them).
   The paint slot `body` (a bus: `livery`) is the colour the game varies per
-  vehicle; `glass`, `chrome`, `trim`, `plate`, `reflector`, `tyre`, `rim`
-  are the others. The front is +Z in the file like every model; no
-  physics or driving numbers (`mass`, `speed`, `power`, …) in any extras.
+  vehicle; `glass`, `chrome`, `trim`, `plate`, `reflector`, `tyre`, `rim`,
+  `display` (a bus's signs) are the others. The front is +Z in the file like
+  every model; no physics or driving numbers (`mass`, `speed`, `power`, …) in any extras.
 - **Names: function first, then shape:**
   `<folder>/<function>-<shape>[-<detail>][-<variant>].glb`, lower-case ASCII
   letters and digits with hyphens, no colours, no versions. The id of a file

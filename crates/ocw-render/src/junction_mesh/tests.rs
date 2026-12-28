@@ -873,7 +873,123 @@ fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
     let v3 = Arc::new(pkg);
     let c = package_junctions(&v3).expect("junctions");
     assert!(!Arc::ptr_eq(&a, &c));
+    // Asked for by many tasks at once while none is made yet: one is made
+    // (outside the cache's lock) and all get it.
+    let mut again = (*v3).clone();
+    again.graph = Some(Arc::new(g.clone()));
+    let v4 = Arc::new(again);
+    let got: Vec<_> = std::thread::scope(|s| {
+        let asks: Vec<_> = (0..4)
+            .map(|_| s.spawn(|| package_junctions(&v4).expect("junctions")))
+            .collect();
+        asks.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    assert!(got.iter().all(|j| Arc::ptr_eq(j, &got[0])));
+    assert!(!Arc::ptr_eq(&c, &got[0]), "another graph");
     drop((v1, v2, graph));
+}
+
+/// The phone's heap map of 2026-12-23 (spec 10G *Where a phone's memory
+/// goes*): the junction surfaces of every tile ever built stayed in the
+/// package's shared junctions – 95 MB after two minutes in the Black
+/// Forest. A finished tile leaves none behind, and looks as before.
+#[test]
+fn a_finished_tile_leaves_no_junction_surfaces_behind() {
+    use ocw_world::junction::section::{FLAG_SETTLED, JunctionData, JunctionIndex, strip_edges_of};
+    let g = crossing([0.05, -0.04, 0.10, 0.0]);
+    let tiles = tiles(&g).into_iter().map(|(key, roads)| {
+        let tile = ocw_world::package::Tile {
+            key,
+            heights: vec![0.0; 4],
+            roads,
+        };
+        (key, tile)
+    });
+    let mut pkg = WorldPackage {
+        name: "Fixture".into(),
+        origin: (47.0, 9.0),
+        tile_size_m: SIZE as f32,
+        samples: 2,
+        tiles: tiles.collect(),
+        graph: Some(Arc::new(g.clone())),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes: vec![],
+        region: None,
+        time_zone: None,
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: None,
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    let index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
+    pkg.junctions = Some(Arc::new(JunctionData {
+        index: Some(Arc::new(index)),
+        strip_edges: Some(strip_edges_of(&pkg, &g)),
+        mini_roundabouts: None,
+        wire: None,
+    }));
+    let pkg = Arc::new(pkg);
+    let set = ocw_world::WorldSet::new("fixture", pkg.clone());
+    let look = crate::package::TileLook::default();
+    let kept = PackageJunctions::new(&pkg).unwrap();
+    // The start builds adjacent tiles in parallel, sharing only this
+    // batch's lazy junctions. No surface should outlive the road work.
+    let batch = crate::package::JumpJunctions::default();
+    let weak = Arc::downgrade(&batch);
+    let together = std::thread::scope(|scope| {
+        let workers: Vec<_> = pkg
+            .tiles
+            .keys()
+            .copied()
+            .map(|key| {
+                let (batch, set, look) = (batch.clone(), &set, &look);
+                scope.spawn(move || {
+                    let built = crate::turns::at_once(crate::package::build_tile(
+                        set,
+                        (0, key),
+                        look,
+                        &crate::turns::Turn::none(),
+                        Some(batch),
+                    ));
+                    (key, built.unwrap())
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<HashMap<_, _>>()
+    });
+    let together_count = batch.get().unwrap().as_ref().unwrap().set.made();
+    drop(batch);
+    assert!(weak.upgrade().is_none());
+    let mut separate_count = 0;
+    for key in pkg.tiles.keys() {
+        let built = crate::package::build_now(&set, (0, *key), &look).expect("built");
+        let single = kept.fresh();
+        let same = crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&kept))
+            .expect("built");
+        assert_eq!(built.roads.positions, same.roads.positions);
+        assert_eq!(built.roads.positions, together[key].roads.positions);
+        assert_eq!(built.roads.indices, together[key].roads.indices);
+        assert_eq!(built.roads_far.positions, together[key].roads_far.positions);
+        assert_eq!(built.terrain.positions, together[key].terrain.positions);
+        crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&single)).unwrap();
+        separate_count += single.set.made();
+    }
+    assert!(kept.set.made() > 0, "the tiles have junction surfaces");
+    assert_eq!(together_count, kept.set.made());
+    assert!(
+        together_count < separate_count,
+        "{together_count} vs {separate_count}"
+    );
+    let shared = package_junctions(&pkg).expect("junctions");
+    assert_eq!(shared.set.made(), 0, "gone with their tiles");
 }
 
 /// J3: a mini-roundabout (section `JMRB`) gets a disc on its junction
@@ -1143,4 +1259,219 @@ fn junction_mouths_share_their_vertices_with_the_strips() {
         total += open.len();
     }
     assert_eq!(total, 0, "open seams at the junction mouths");
+}
+
+/// The roads as drawn from afar (`crate::road_far`, spec 4.5 *Roads by
+/// distance*) over whole tiles with junctions: wherever the near roads
+/// cover the ground (but for a strip at their edge) the far ones do too –
+/// no hole at a junction, between it and its roads or at the tile border –,
+/// never under the near surface and at most a hand's breadth over it, with
+/// a small part of the triangles.
+#[test]
+fn the_far_roads_cover_the_junctions_without_a_gap() {
+    use crate::road_far::{FAR_EDGE_M, FAR_HEIGHT_M, FAR_LIFT_M};
+    use bevy::math::{Vec2, Vec3Swizzles};
+    let style = MarkingStyle::default();
+    let ground = |_: f32, _: f32| Some(-50.0f32);
+    let ctx = ctx_with(&style, &ground);
+    let (mut near_n, mut far_n) = (0, 0);
+    for (what, g) in [
+        ("crossing", crossing([0.05, -0.04, 0.10, 0.0])),
+        ("T", t_junction(RoadClass::Secondary, 0.0, 0.12)),
+        ("split", split(20.0, 7.0, 6.0, 0.05)),
+        ("sidewalks", fixtures::crossing_with_sidewalks()),
+        ("flat angle", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        ("short link", fixtures::short_link(13.0, 0.3, 45.0)),
+    ] {
+        let pj = PackageJunctions::of_graph(&g, SIZE);
+        let (mut near, mut far) = (Vec::new(), Vec::new());
+        for (key, strips) in tiles(&g) {
+            let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
+            let m = shaped_meshes_as(&t, &ctx, true, true);
+            near_n += m.roads.indices.len() / 3;
+            far_n += m.far.indices.len() / 3;
+            let o = Vec3::new(key.x as f32, 0.0, key.z as f32) * SIZE as f32;
+            let at = |m: &MeshArrays| {
+                crate::road_seams::surface_triangles(m)
+                    .into_iter()
+                    .map(|t| t.map(|p| Vec3::from(p) + o))
+                    .collect::<Vec<_>>()
+            };
+            near.extend(at(&m.roads));
+            far.extend(at(&m.far));
+        }
+        for t in &far {
+            let up = (t[1] - t[0]).xz().perp_dot((t[2] - t[0]).xz());
+            assert!(up < 0.0, "{what}: faces down {t:?}");
+        }
+        // The heights of the surfaces over a point.
+        let over = |tris: &[[Vec3; 3]], q: Vec2| -> Vec<f32> {
+            tris.iter()
+                .filter_map(|[a, b, c]| {
+                    let (ab, ac, aq) = (b.xz() - a.xz(), c.xz() - a.xz(), q - a.xz());
+                    let d = ab.perp_dot(ac);
+                    let (u, v) = (aq.perp_dot(ac) / d, ab.perp_dot(aq) / d);
+                    (u >= -1e-3 && v >= -1e-3 && u + v <= 1.0 + 1e-3)
+                        .then_some(a.y + u * (b.y - a.y) + v * (c.y - a.y))
+                })
+                .collect()
+        };
+        let edge = 2.0 * FAR_EDGE_M;
+        let mut seen = 0;
+        // Points in every near triangle: the junction's are small.
+        for t in &near {
+            for w in [
+                [0.34, 0.33, 0.33],
+                [0.8, 0.1, 0.1],
+                [0.1, 0.8, 0.1],
+                [0.1, 0.1, 0.8],
+            ] {
+                let p = t[0] * w[0] + t[1] * w[1] + t[2] * w[2];
+                let q = p.xz();
+                let inner = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                    .into_iter()
+                    .all(|d| !over(&near, q + d * edge).is_empty());
+                if !inner {
+                    continue;
+                }
+                seen += 1;
+                let n = over(&near, q).into_iter().fold(f32::MIN, f32::max);
+                let f = over(&far, q).into_iter().fold(f32::MIN, f32::max);
+                assert!(f > f32::MIN, "{what}: a hole at {q}");
+                let d = f - n;
+                assert!(
+                    (-0.02..=FAR_LIFT_M + FAR_HEIGHT_M + 0.06).contains(&d),
+                    "{what}: {d} m over the road at {q}"
+                );
+            }
+        }
+        assert!(seen > 100, "{what}: {seen}");
+    }
+    assert!(far_n * 4 < near_n, "{far_n} of {near_n} triangles");
+}
+
+/// Two junctions of Liechtenstein whose surface was half smeared
+/// (2026-12-25; spec 4.6 *Texture in bends*): three road vertices 8 – 10 m
+/// apart in a row share one surface, and past the end of each road's line –
+/// on all the ground between them – the along texture coordinate stood
+/// still. And
+/// a cobbled bend at a vertex, smeared on its outside. The roads leave as
+/// there, straight on for 60 m.
+#[test]
+fn no_junction_triangle_stretches_its_texture() {
+    use RoadClass::{Residential, Service, Unclassified};
+    /// A road: its vertex, the class, its width, a point it runs through,
+    /// whether it starts at the vertex.
+    type Arm = (u32, RoadClass, f64, [f64; 2], bool);
+    let spot = |own: &[[f64; 2]], arms: &[Arm]| {
+        let mut v = own.to_vec();
+        for (i, _, _, to, _) in arms {
+            let from = own[*i as usize];
+            let d = [to[0] - from[0], to[1] - from[1]];
+            let l = d[0].hypot(d[1]);
+            v.push([from[0] + d[0] / l * 60.0, from[1] + d[1] / l * 60.0]);
+        }
+        let mut roads: Vec<fixtures::Road> = arms
+            .iter()
+            .zip(own.len() as u32..)
+            .map(|((i, class, w, _, out), end)| {
+                let (a, b) = if *out { (*i, end) } else { (end, *i) };
+                fixtures::Road::straight(&v, a, b, *class, *w, |_| 0.0)
+            })
+            .collect();
+        for k in 1..own.len() as u32 {
+            let (class, w) = (Unclassified, 3.6);
+            roads.push(fixtures::Road::straight(&v, k - 1, k, class, w, |_| 0.0));
+        }
+        fixtures::graph(&v, roads)
+    };
+    let spots = [
+        (
+            "no through road",
+            3,
+            spot(
+                &[[8.5, -5.0], [0.3, -0.2], [-8.7, 5.2]],
+                &[
+                    (1, Unclassified, 3.6, [-3.1, -5.0], false),
+                    (0, Unclassified, 3.6, [12.6, -7.5], true),
+                    (0, Service, 3.6, [11.0, -0.9], true),
+                    (2, Service, 3.6, [-6.0, 10.3], true),
+                    (2, Residential, 5.0, [-13.0, 7.8], false),
+                ],
+            ),
+        ),
+        (
+            "a through road",
+            3,
+            spot(
+                &[[6.9, -4.1], [0.0, 0.0], [-6.8, 4.1]],
+                &[
+                    (2, Service, 3.6, [-9.3, 0.0], true),
+                    (1, Service, 3.6, [-2.5, -4.0], false),
+                    (0, Unclassified, 3.6, [10.8, -6.5], false),
+                    (0, Service, 3.6, [9.1, -0.1], false),
+                    (2, Unclassified, 3.6, [-10.9, 6.6], true),
+                ],
+            ),
+        ),
+        (
+            "a cobbled bend",
+            1,
+            spot(
+                &[[0.0, 0.0]],
+                &[
+                    (0, Residential, 5.0, [-5.8, -0.6], false),
+                    (0, Residential, 5.0, [1.5, 5.6], false),
+                ],
+            ),
+        ),
+    ];
+    for (name, vertices, g) in spots {
+        let pj = PackageJunctions::of_graph(&g, SIZE);
+        let p = pj.set.patch(&g, 0).expect("a junction surface");
+        assert_eq!(p.members.len(), vertices, "{name}: one surface");
+        let parts = parts(&g);
+        let (_, m) = parts
+            .iter()
+            .find(|(o, _)| matches!(o, Owner::Patch(_)))
+            .expect("the surface drawn");
+        let m = &m.roads;
+        let (mut worst, mut all, mut over) = (0.0f32, 0.0f32, 0.0f32);
+        for t in m.indices.as_chunks::<3>().0 {
+            if decode_b(m.uvs_b[t[0] as usize][0]).1 != Kind::Surface as u8 {
+                continue;
+            }
+            let Some(s) = crate::road_mesh::stretch(m, t) else {
+                continue;
+            };
+            let q = t.map(|i| Vec3::from(m.positions[i as usize]));
+            let area = (q[1] - q[0]).cross(q[2] - q[0]).length() / 2.0;
+            worst = worst.max(s);
+            all += area;
+            over += if s > 2.0 { area } else { 0.0 };
+        }
+        println!("{name}: stretched {worst:.2} times at worst, {over:.2} of {all:.0} m² over 2");
+        assert!(
+            worst < 2.0,
+            "{name}: the texture is stretched {worst} times"
+        );
+        // Nor does the verge round it and beside its roads.
+        let (mut worst, mut all) = (0.0f32, 0.0f32);
+        for (_, m) in &parts {
+            let (s, area) = crate::road_mesh::verge_stretch(&m.roads);
+            worst = worst.max(s);
+            all += area;
+        }
+        println!("{name}: verge stretched {worst:.2} times at worst on {all:.0} m²");
+        assert!(all > 50.0, "{name}: {all} m² of verge");
+        assert!(worst < 2.0, "{name}: the verge is stretched {worst} times");
+        // A through road's texture runs on between its two arms' vertices:
+        // both frames give the ground halfway the same along coordinate.
+        assert_eq!(p.through.is_some(), name == "a through road", "{name}");
+        if let Some([a, b]) = p.through {
+            let f = p.wear_frame();
+            let (va, vb) = (f.uv(a, [0.05, 0.0])[1], f.uv(b, [0.05, 0.0])[1]);
+            assert!((va - vb).abs() < 0.1, "{name}: a step from {va} to {vb}");
+        }
+    }
 }

@@ -15,6 +15,8 @@
 //! ocw-assets materials fetch [--manifest assets/materials.toml] [--out assets/materials]
 //! ocw-assets materials validate [--manifest assets/materials.toml] [DIR]
 //! ocw-assets materials credits [--manifest assets/materials.toml]
+//! ocw-assets materials relief [--manifest assets/materials.toml]
+//! ocw-assets materials domes DIR
 //! ocw-assets materials workshop-floor [--manifest assets/materials.toml] [--out artwork/textures]
 //! ocw-assets parts validate [--file assets/parts.toml] [--sources assets/parts-sources.toml]
 //! ocw-assets parts reprice [--file assets/parts.toml] [--sources assets/parts-sources.toml]
@@ -67,6 +69,10 @@ enum Cmd {
     /// The material library (spec §4.6, Phase 8 T1).
     #[command(subcommand)]
     Materials(MaterialsCmd),
+    /// The plant pictures (bark, leaf and needle sheets, crown patterns;
+    /// spec 4.6 *Plant pictures*).
+    #[command(subcommand)]
+    Plants(PlantsCmd),
     /// The parts catalogue of the workshop (spec §14 Phase 4, 4H, 4I).
     #[command(subcommand)]
     Parts(PartsCmd),
@@ -686,10 +692,13 @@ fn parts(cmd: PartsCmd) -> ExitCode {
 #[derive(Subcommand)]
 enum MaterialsCmd {
     /// Download the pinned sources (cached), check their SHA-256, convert
-    /// them to KTX2 and write the library folder.
+    /// them to KTX2, bake the shipped plant pictures and write the library
+    /// folder.
     Fetch {
         #[arg(long, default_value = "assets/materials.toml")]
         manifest: PathBuf,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
         #[arg(long, default_value = "assets/materials")]
         out: PathBuf,
         /// Download cache (default: $OCW_MATERIAL_CACHE or the user cache).
@@ -699,16 +708,71 @@ enum MaterialsCmd {
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
     },
-    /// Check the manifest (licences, pins) and, if given, a library folder.
+    /// Check the manifests (licences, pins) and, if given, a library folder.
     Validate {
         #[arg(long, default_value = "assets/materials.toml")]
         manifest: PathBuf,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
         dir: Option<PathBuf>,
+    },
+    /// Write the browser app's texture set (`ocw_assets::web_set`): texture
+    /// arrays in ASTC, ETC2 / EAC and BC with an index and checksums.
+    Web {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "assets/materials-web")]
+        out: PathBuf,
+        /// Download cache (default: $OCW_MATERIAL_CACHE or the user cache).
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Only these format families (bc, astc, etc2; comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        families: Vec<String>,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
+        /// Also the plant pictures the app does not draw yet.
+        #[arg(long)]
+        all_plants: bool,
+    },
+    /// How close every block format comes to the sources (PSNR per
+    /// material) and the mean albedos for the manifest.
+    Quality {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Only these material ids (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Which way every source's relief goes (`ocw_assets::relief`): how well
+    /// its green goes up the picture, and its hollows are the dark places.
+    Relief {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
+        #[arg(long)]
+        cache: Option<PathBuf>,
+    },
+    /// Turn a COPY of a library folder into a test of the shaders: every
+    /// material one even colour with round domes for a relief. Run the app
+    /// with OCW_MATERIALS=DIR and a low sun: each dome must be bright on the
+    /// sun's side.
+    Domes { dir: PathBuf },
+    /// Pictures of the shutters and front doors for review
+    /// (`ocw_assets::joinery`), in some houses' colours.
+    Joinery {
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Print the credits (Markdown).
     Credits {
         #[arg(long, default_value = "assets/materials.toml")]
         manifest: PathBuf,
+        #[arg(long, default_value = "assets/plants.toml")]
+        plants: PathBuf,
     },
     /// Write the workshop's oak floor textures shipped in the binary
     /// (`ocw_assets::oak_floor`, spec 14 Phase 4, 4O) from their pins:
@@ -723,6 +787,189 @@ enum MaterialsCmd {
         #[arg(long)]
         cache: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum PlantsCmd {
+    /// Make all the pictures from their pinned sources (cached) into a
+    /// folder, also those the app does not draw yet (`materials fetch` puts
+    /// the others into the material library).
+    Bake {
+        #[arg(long, default_value = "assets/plants.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "target/plants")]
+        out: PathBuf,
+        /// Download cache (default: $OCW_MATERIAL_CACHE or the user cache).
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Only these pictures (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Pictures of them for review, with a 10 cm scale, and a table: mean
+    /// colour, cracks per 10 cm, covered share, fingerprint.
+    Pictures {
+        #[arg(long, default_value = "assets/plants.toml")]
+        manifest: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Check the manifest (licences, pins) and print the credits.
+    Validate {
+        #[arg(long, default_value = "assets/plants.toml")]
+        manifest: PathBuf,
+    },
+}
+
+fn read_plants(path: &std::path::Path) -> Result<ocw_assets::plants::PlantManifest, ExitCode> {
+    std::fs::read_to_string(path)
+        .map_err(|e| vec![format!("{}: {e}", path.display())])
+        .and_then(|t| ocw_assets::plants::PlantManifest::parse(&t))
+        .map_err(|errors| {
+            errors.iter().for_each(|e| eprintln!("error: {e}"));
+            ExitCode::FAILURE
+        })
+}
+
+fn plants(cmd: PlantsCmd) -> ExitCode {
+    let done = |r: Result<(), String>| match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    };
+    match cmd {
+        PlantsCmd::Bake {
+            manifest,
+            out,
+            cache,
+            only,
+        } => {
+            let m = match read_plants(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            let only = (!only.is_empty()).then_some(only.as_slice());
+            done(
+                ocw_assets::plantbake::bake(&m, &out, &cache, only).map(|r| {
+                    println!(
+                        "plants: {} baked, {} up to date; {}",
+                        r.converted.len(),
+                        r.up_to_date.len(),
+                        out.display()
+                    );
+                }),
+            )
+        }
+        PlantsCmd::Pictures {
+            manifest,
+            out,
+            cache,
+            only,
+        } => {
+            let m = match read_plants(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            done(plant_pictures(&m, &out, &cache, &only))
+        }
+        PlantsCmd::Validate { manifest } => match read_plants(&manifest) {
+            Ok(m) => {
+                m.credits()
+                    .iter()
+                    .for_each(|c| println!("ok  {}", c.line()));
+                ExitCode::SUCCESS
+            }
+            Err(c) => c,
+        },
+    }
+}
+
+/// The shutters and doors in some houses' colours, one PNG per sheet.
+fn joinery(out: &std::path::Path) -> Result<(), String> {
+    use ocw_assets::joinery::{SHEET_IDS, bake, cells};
+    let rgb = |v: u32| [v >> 16, v >> 8, v].map(|c| (c & 255) as f32 / 255.0);
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for id in SHEET_IDS {
+        let tones = match id {
+            "doors" => [0x6b4a33, 0x3f5b3a, 0x4a4d50].map(rgb),
+            _ => [0x3d5a3b, 0x553621, 0x8a2f2a].map(rgb),
+        };
+        let path = out.join(format!("{id}.png"));
+        let img = bake::review(id, &tones).ok_or_else(|| format!("no sheet {id}"))?;
+        img.save(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let sheet = bake::Sheet::draw(id).ok_or_else(|| format!("no sheet {id}"))?;
+        for (c, name) in cells(id).iter().enumerate() {
+            println!("{id} {name}: bare {:.4}", sheet.bare(c));
+        }
+        let (p, _) = sheet.maps(ocw_assets::materials::TEXTURE_SIZE)?;
+        println!("{id}: mean {:.4}; {}", p.mean(0), path.display());
+    }
+    Ok(())
+}
+
+fn plant_pictures(
+    m: &ocw_assets::plants::PlantManifest,
+    out: &std::path::Path,
+    cache: &std::path::Path,
+    only: &[String],
+) -> Result<(), String> {
+    use ocw_assets::plantbake::{self, pictures};
+    use ocw_assets::plants::Kind;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (font, _) = poster_font(None);
+    let mut report = ocw_assets::fetch::Report::default();
+    let save = |name: &str, img: &image::RgbImage| {
+        let path = out.join(format!("{name}.png"));
+        img.save(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    println!("picture | mean (linear) | cracks per 10 cm across / along | covered | fingerprint");
+    let mut barks = Vec::new();
+    for p in &m.plants {
+        if !only.is_empty() && !only.contains(&p.id) {
+            continue;
+        }
+        let img = plantbake::paint(m, p, cache, &mut report)?;
+        let l = plantbake::levels(p.kind, &img, 1024);
+        let [r, g, b] = l.mean;
+        let print = plantbake::fingerprint(p, &img, 1024);
+        let covered = l
+            .coverage
+            .map_or("-".into(), |c| format!("{:.0} %", c * 100.0));
+        let cracks = if p.kind == Kind::Bark {
+            let (across, along) = pictures::cracks(p, &img);
+            format!("{across:.1} / {along:.1}")
+        } else {
+            "-".into()
+        };
+        println!(
+            "{} | [{r:.4}, {g:.4}, {b:.4}] | {cracks} | {covered} | {}",
+            p.id,
+            &print[..16]
+        );
+        match p.kind {
+            Kind::Bark => {
+                save(&p.id, &pictures::bark(p, &img, &font))?;
+                barks.push((p, img));
+            }
+            Kind::Sheet => save(&p.id, &pictures::sheet(p, &img, &font))?,
+            Kind::Pattern => save(&p.id, &pictures::pattern(p, &img, &font))?,
+        }
+    }
+    if barks.len() > 1 {
+        let all: Vec<_> = barks.iter().map(|(p, i)| (*p, i)).collect();
+        save("all-trunks", &pictures::trunks(&all, &font))?;
+    }
+    Ok(())
 }
 
 fn read_manifest(
@@ -740,22 +987,29 @@ fn read_manifest(
     })
 }
 
+/// `ocw-assets materials domes`.
+fn domes(dir: &std::path::Path) -> Result<usize, String> {
+    let lib = ocw_assets::materials::load_library(dir).map_err(|e| e.join("\n"))?;
+    ocw_assets::relief::dome_library(&lib.manifest, dir)
+}
+
 fn materials(cmd: MaterialsCmd) -> ExitCode {
     use ocw_assets::materials;
     match cmd {
         MaterialsCmd::Fetch {
             manifest,
+            plants,
             out,
             cache,
             only,
         } => {
-            let m = match read_manifest(&manifest) {
-                Ok(m) => m,
-                Err(c) => return c,
+            let (m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
+                (Ok(m), Ok(p)) => (m, p),
+                (Err(c), _) | (_, Err(c)) => return c,
             };
             let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
             let only = (!only.is_empty()).then_some(only.as_slice());
-            match ocw_assets::fetch::fetch(&m, &out, &cache, only) {
+            match ocw_assets::fetch::fetch(&m, &plants, &out, &cache, only) {
                 Ok(r) => {
                     println!(
                         "materials: {} converted, {} up to date, {:.1} MB downloaded; library {}",
@@ -772,11 +1026,16 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                 }
             }
         }
-        MaterialsCmd::Validate { manifest, dir } => {
-            let m = match read_manifest(&manifest) {
-                Ok(m) => m,
-                Err(c) => return c,
+        MaterialsCmd::Validate {
+            manifest,
+            plants,
+            dir,
+        } => {
+            let (mut m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
+                (Ok(m), Ok(p)) => (m, p),
+                (Err(c), _) | (_, Err(c)) => return c,
             };
+            m.materials.extend(plants.shipped().materials());
             let missing = m.missing_layers();
             if !missing.is_empty() {
                 eprintln!("error: the renderer needs these materials: {missing:?}");
@@ -837,13 +1096,137 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                 }
             }
         }
-        MaterialsCmd::Credits { manifest } => match read_manifest(&manifest) {
-            Ok(m) => {
-                print!("{}", materials::credits_markdown(&m));
+        MaterialsCmd::Web {
+            manifest,
+            out,
+            cache,
+            families,
+            plants,
+            all_plants,
+        } => {
+            let plants = match read_plants(&plants) {
+                Ok(p) if all_plants => p,
+                Ok(p) => p.shipped(),
+                Err(c) => return c,
+            };
+            use ocw_assets::web_set::{Family, Tier};
+            let m = match read_manifest(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let wanted: Vec<Family> = Family::ALL
+                .into_iter()
+                .filter(|f| families.is_empty() || families.iter().any(|n| n == f.name()))
+                .collect();
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            let index = match ocw_assets::web_set::build(&m, &plants, &out, &cache, &wanted) {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mb = |b: u64| b as f64 / 1e6;
+            let total: u64 = index.files.iter().map(|f| f.bytes).sum();
+            println!(
+                "{}: {} files, {:.1} MB",
+                out.display(),
+                index.files.len(),
+                mb(total)
+            );
+            for f in wanted {
+                for t in [Tier::Full, Tier::Phone] {
+                    let packs = [
+                        "ground-default",
+                        "road",
+                        "building",
+                        "gear",
+                        "bark",
+                        "crowns",
+                    ];
+                    let each: Vec<String> = packs
+                        .iter()
+                        .map(|p| format!("{p} {:.1}", mb(index.bytes(&[p], f, t))))
+                        .collect();
+                    println!(
+                        "{:5} {:6} {:5.1} MB a place ({})",
+                        f.name(),
+                        t.name(),
+                        mb(index.bytes(&packs, f, t)),
+                        each.join(", ")
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        MaterialsCmd::Quality {
+            manifest,
+            cache,
+            only,
+        } => {
+            let m = match read_manifest(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            match ocw_assets::fetch::quality(&m, &cache, &only) {
+                Ok(table) => {
+                    print!("{table}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        MaterialsCmd::Relief {
+            manifest,
+            plants,
+            cache,
+        } => {
+            let (mut m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
+                (Ok(m), Ok(p)) => (m, p),
+                (Err(c), _) | (_, Err(c)) => return c,
+            };
+            m.materials.extend(plants.materials());
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            match ocw_assets::relief::report(&m, &cache) {
+                Ok(table) => {
+                    print!("{table}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        MaterialsCmd::Domes { dir } => match domes(&dir) {
+            Ok(n) => {
+                println!("{n} materials of {} are domes now", dir.display());
                 ExitCode::SUCCESS
             }
-            Err(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
         },
+        MaterialsCmd::Joinery { out } => match joinery(&out) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        MaterialsCmd::Credits { manifest, plants } => {
+            let (m, plants) = match (read_manifest(&manifest), read_plants(&plants)) {
+                (Ok(m), Ok(p)) => (m, p.shipped()),
+                (Err(c), _) | (_, Err(c)) => return c,
+            };
+            print!("{}", materials::credits_markdown(&m, &plants.credits()));
+            ExitCode::SUCCESS
+        }
     }
 }
 
@@ -871,6 +1254,7 @@ fn coverage(only_gaps: bool) -> ExitCode {
 fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Materials(m) => materials(m),
+        Cmd::Plants(p) => plants(p),
         Cmd::Parts(p) => parts(p),
         Cmd::Posters { out, font, width } => posters(&out, font, width),
         Cmd::Generate { out, check } | Cmd::Model(ModelCmd::ExportAll { out, check }) => {

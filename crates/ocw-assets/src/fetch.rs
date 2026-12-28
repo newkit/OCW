@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use crate::convert::{self, Plane, SourceMaps};
 use crate::materials::{
-    CREDITS_FILE, LIBRARY_MANIFEST, Material, MaterialManifest, credits_markdown, verify,
+    CREDITS_FILE, LIBRARY_MANIFEST, Material, MaterialManifest, SourceFile, credits_markdown,
+    verify,
 };
+use crate::plants::PlantManifest;
 
 /// What a fetch did.
 #[derive(Debug, Default)]
@@ -106,20 +108,101 @@ pub fn sources(
     cache: &Path,
     report: &mut Report,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let archive = match &m.archive {
+    pinned(&m.id, m.archive.as_deref(), &m.files(), cache, report)
+}
+
+/// The bytes of pinned files, by role: URLs, or members of `archive`. A
+/// normal map that is not of the library's convention is refused
+/// ([`crate::relief`]).
+pub fn pinned(
+    id: &str,
+    archive: Option<&str>,
+    files: &[(&'static str, &SourceFile)],
+    cache: &Path,
+    report: &mut Report,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let out = unread(id, archive, files, cache, report)?;
+    // The one door every normal map comes through.
+    for (_, f) in files.iter().filter(|(role, _)| *role == "normal") {
+        let bytes = &out
+            .iter()
+            .find(|(role, _)| *role == "normal")
+            .expect("read")
+            .1;
+        let map = convert::decode_image(bytes, 3).map_err(|e| format!("{id} normal: {e}"))?;
+        crate::relief::check(&format!("{id} normal"), &f.file, &map)?;
+    }
+    Ok(out)
+}
+
+/// [`pinned`] without a look at what is in the files.
+pub(crate) fn unread(
+    id: &str,
+    archive: Option<&str>,
+    files: &[(&'static str, &SourceFile)],
+    cache: &Path,
+    report: &mut Report,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let archive = match archive {
         Some(url) => Some(download(url, cache, report)?),
         None => None,
     };
     let mut out = Vec::new();
-    for (role, f) in m.files() {
+    for (role, f) in files {
         let bytes = match &archive {
             Some(a) => zip_member(a, &f.file)?,
             None => download(&f.file, cache, report)?,
         };
-        verify(&format!("{} {role} ({})", m.id, f.file), &bytes, &f.sha256)?;
-        out.push((role, bytes));
+        verify(&format!("{id} {role} ({})", f.file), &bytes, &f.sha256)?;
+        out.push((*role, bytes));
     }
     Ok(out)
+}
+
+/// The pictures of `m` at a size: colour (linear) with roughness, and unit
+/// normals; converted from its sources or drawn by our own code.
+pub enum Pictures {
+    Photo(SourceMaps),
+    Drawn(crate::joinery::bake::Sheet),
+}
+
+impl Pictures {
+    pub fn of(m: &Material, cache: &Path, report: &mut Report) -> Result<Self, String> {
+        if let Some(by) = &m.own_work {
+            let now = crate::joinery::bake::own_work();
+            if *by != now {
+                return Err(format!("{}: `own_work` is `{by}`, not `{now}`", m.id));
+            }
+            return crate::joinery::bake::Sheet::draw(&m.id)
+                .map(Self::Drawn)
+                .ok_or_else(|| format!("{}: nothing draws it", m.id));
+        }
+        let files = sources(m, cache, report)?;
+        source_maps(&files)
+            .map(Self::Photo)
+            .map_err(|e| format!("{}: {e}", m.id))
+    }
+
+    pub fn at(&self, px: u32) -> Result<(Plane, Plane), String> {
+        match self {
+            Self::Photo(maps) => Ok((convert::albedo_rough(maps, px), convert::normals(maps, px))),
+            Self::Drawn(sheet) => sheet.maps(px),
+        }
+    }
+}
+
+/// The albedo and roughness texture of `m` from its pictures.
+pub fn encode_colour(
+    m: &Material,
+    colour: &Plane,
+    normals: &Plane,
+    family: crate::web_set::Family,
+) -> Result<crate::ktx2::Texture, String> {
+    if m.relief_in_roughness() {
+        convert::encode_albedo_with_relief(colour, normals, &m.id, family)
+    } else {
+        convert::encode_albedo(colour, &m.id, family)
+    }
 }
 
 /// Decodes the checked source files into the converter's input.
@@ -143,15 +226,103 @@ pub fn source_maps(files: &[(&'static str, Vec<u8>)]) -> Result<SourceMaps, Stri
     })
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// The manifest's `mean` is what the converter computed.
+pub(crate) fn check_mean(
+    id: &str,
+    mean: Option<[f32; 3]>,
+    made: Option<[f32; 3]>,
+) -> Result<(), String> {
+    let (Some(want), Some(got)) = (mean, made) else {
+        return Ok(());
+    };
+    if want.iter().zip(got).all(|(w, g)| (w - g).abs() < 0.002) {
+        return Ok(());
+    }
+    Err(format!(
+        "{id}: `mean` is {want:?}, the textures' is {got:?}: update the manifest"
+    ))
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Fetches and converts every material of `manifest` into `out`.
+/// The formats' PSNR against the sources (dB; albedo / roughness /
+/// normal), per material and on average, and the mean albedos.
+pub fn quality(m: &MaterialManifest, cache: &Path, only: &[String]) -> Result<String, String> {
+    use crate::ktx2::TexFormat as F;
+    use std::fmt::Write;
+    let mut report = Report::default();
+    let columns = [
+        ("bc3 1024", F::Bc3Srgb, 1024),
+        ("bc7 1024", F::Bc7Srgb, 1024),
+        ("bc5 1024", F::Bc5, 1024),
+        ("astc 768", F::Astc6x6Srgb, 768),
+        ("astc-n 768", F::Astc6x6, 768),
+        ("etc2 512", F::Etc2Srgb, 512),
+        ("eac 512", F::EacRg, 512),
+    ];
+    let mut out = String::from("material");
+    for (name, ..) in &columns {
+        let _ = write!(out, " | {name}");
+    }
+    out.push_str(" | mean\n");
+    let mut sums = vec![(0.0f64, 0.0f64); columns.len()];
+    let mut n = 0.0;
+    for mat in &m.materials {
+        if mat.own_work.is_some() || (!only.is_empty() && !only.contains(&mat.id)) {
+            continue;
+        }
+        let maps = source_maps(&sources(mat, cache, &mut report)?)?;
+        let _ = write!(out, "{}", mat.id);
+        for (i, (_, format, px)) in columns.iter().enumerate() {
+            let rgba = if matches!(format, F::Bc5 | F::Astc6x6 | F::EacRg) {
+                convert::stored_normals(&convert::normals(&maps, *px))
+            } else {
+                convert::stored_albedo(&convert::albedo_rough(&maps, *px))
+            };
+            let t = crate::ktx2::Texture {
+                format: *format,
+                width: *px,
+                height: *px,
+                layers: 1,
+                levels: vec![convert::encode_block(*format, &rgba, *px, *px)?],
+                metadata: vec![],
+            };
+            let (c, a) = convert::psnr(&t, &rgba);
+            sums[i].0 += c;
+            sums[i].1 += a.unwrap_or(0.0);
+            match a {
+                Some(a) => write!(out, " | {c:.1} / {a:.1}"),
+                None => write!(out, " | {c:.1}"),
+            }
+            .expect("a string");
+        }
+        let a = convert::albedo_rough(&maps, convert::SIZE);
+        let _ = writeln!(
+            out,
+            " | [{:.4}, {:.4}, {:.4}]",
+            a.mean(0),
+            a.mean(1),
+            a.mean(2)
+        );
+        n += 1.0;
+    }
+    out.push_str("average");
+    for (c, a) in sums {
+        let _ = write!(out, " | {:.1} / {:.1}", c / n, a / n);
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+/// Fetches and converts every material of `manifest` into `out`, and bakes
+/// the shipped ones of `plants`.
 pub fn fetch(
     manifest: &MaterialManifest,
+    plants: &PlantManifest,
     out: &Path,
     cache: &Path,
     only: Option<&[String]>,
@@ -170,21 +341,26 @@ pub fn fetch(
             report.up_to_date.push(m.id.clone());
             continue;
         }
-        let files = sources(m, cache, &mut report)?;
-        let maps = source_maps(&files).map_err(|e| format!("{}: {e}", m.id))?;
-        let size = convert::SIZE;
-        let albedo = convert::encode_albedo(&convert::albedo_rough(&maps, size), &m.id);
-        let normal = convert::encode_normal(&convert::normals(&maps, size), &m.id);
+        let (colour, normals) = Pictures::of(m, cache, &mut report)?.at(convert::SIZE)?;
+        let bc = crate::web_set::Family::Bc;
+        let albedo = encode_colour(m, &colour, &normals, bc)?;
+        let normal = convert::encode_normal(&normals, &m.id, bc)?;
+        check_mean(&m.id, m.mean, crate::materials::mean_of(&albedo))?;
         write_atomic(&out.join(m.albedo_file()), &crate::ktx2::write(&albedo)?)?;
         write_atomic(&out.join(m.normal_file()), &crate::ktx2::write(&normal)?)?;
         write_atomic(&stamp_path, m.stamp().as_bytes())?;
         eprintln!("converted {}", m.id);
         report.converted.push(m.id.clone());
     }
+    let plants = plants.shipped();
+    let baked = crate::plantbake::bake(&plants, out, cache, only)?;
+    report.converted.extend(baked.converted);
+    report.up_to_date.extend(baked.up_to_date);
+    report.downloaded_bytes += baked.downloaded_bytes;
     write_atomic(&out.join(LIBRARY_MANIFEST), manifest.to_toml().as_bytes())?;
     write_atomic(
         &out.join(CREDITS_FILE),
-        credits_markdown(manifest).as_bytes(),
+        credits_markdown(manifest, &plants.credits()).as_bytes(),
     )?;
     Ok(report)
 }
@@ -192,6 +368,23 @@ pub fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A manifest whose far colour is not its textures' is refused.
+    #[test]
+    fn the_manifests_mean_is_checked() {
+        let m = MaterialManifest::parse(crate::materials::SHIPPED).unwrap();
+        let mut m = m.materials[0].clone();
+        m.mean = Some([0.1, 0.2, 0.05]);
+        let check_mean = |m: &Material, made| check_mean(&m.id, m.mean, made);
+        assert!(check_mean(&m, Some([0.1005, 0.2, 0.05])).is_ok());
+        assert!(
+            check_mean(&m, Some([0.12, 0.2, 0.05]))
+                .unwrap_err()
+                .contains("mean")
+        );
+        m.mean = None;
+        assert!(check_mean(&m, Some([0.9, 0.2, 0.05])).is_ok());
+    }
 
     #[test]
     fn cache_names_are_safe_and_distinct() {
