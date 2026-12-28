@@ -24,6 +24,7 @@ use crate::mesh::{Cap, Parts, Ring, Shape};
 use crate::model::{Model, Node};
 use crate::pose::{self, BikeRig, Fit, PoseParams, RiderRig, bike_nodes::*};
 use crate::rider;
+use crate::steps::pause;
 
 pub mod brakes;
 mod cockpit;
@@ -1396,7 +1397,7 @@ pub(crate) fn drawn_grips(profile: ProfileId) -> Vec<(&'static str, surface::Tub
 
 /// The bike's fixed parts at `level`: frame, fork and what is mounted on
 /// them (the bike's own node, and the far model's).
-fn bike_parts(
+async fn bike_parts(
     p: &mut Parts,
     d: &Design,
     kit: &Kit,
@@ -1414,7 +1415,9 @@ fn bike_parts(
     let close = level == Level::Close;
     let sides = if hi { 8 } else { 4 };
     let cluster = f.bb + f.seat_dir * d.top_tube_at;
-    frame::build(p, shape, d, kit, f, frame_slot, level); // Steerer, spacers and stem (the folding bike: a tall chrome
+    frame::build(p, shape, d, kit, f, frame_slot, level);
+    pause().await;
+    // Steerer, spacers and stem (the folding bike: a tall chrome
     // handlepost with its own fold clamp).
     let post_slot = if d.folding { "chrome" } else { "component" };
     if d.folding {
@@ -1423,6 +1426,7 @@ fn bike_parts(
     }
     if close {
         cockpit::stem(p, d, kit, f, shape);
+        pause().await;
     } else {
         p.slot(post_slot).tube(
             f.head_top,
@@ -1467,7 +1471,9 @@ fn bike_parts(
     let derailleur = derailleur::derailleur(d, f);
     if close {
         drivetrain::fixed(p, d, kit, f, shape);
+        pause().await;
         brakes::build(p, d, kit, f, shape, frame_slot);
+        pause().await;
     } else {
         // Two rods from the ring's top and bottom to the cassette's middle
         // cog and to the lower pulley.
@@ -1798,7 +1804,7 @@ pub fn build_with(
     for lod in [rider::Detail::High, rider::Detail::Low] {
         let hi = lod == rider::Detail::High;
         let mut p = Parts::new();
-        bike_parts(&mut p, &d, &kit, &f, &shape, Level::of(lod));
+        crate::steps::finish(bike_parts(&mut p, &d, &kit, &f, &shape, Level::of(lod)));
         if hi {
             p.attach(&mut m, root);
         } else {
@@ -2112,6 +2118,28 @@ fn pedal_at(d: &Design, s: usize) -> Vec3 {
 /// ([`cockpit`]), the saddle on its post ([`seat`]). [`build_file`] hangs it into the file; the game builds a
 /// fitted bike's only when it is first shown close.
 pub fn build_close(profile: ProfileId, rider_model: &Model, variants: &[&str]) -> Model {
+    crate::steps::finish(close_in_steps(profile, rider_model, variants, false))
+}
+
+/// [`build_close`] in steps of about a millisecond at most
+/// ([`crate::steps`]): for the first look at a fitted bike during a ride,
+/// where no frame may wait for the whole of it.
+pub async fn build_close_in_steps(
+    profile: ProfileId,
+    rider_model: &Model,
+    variants: &[&str],
+) -> Model {
+    close_in_steps(profile, rider_model, variants, true).await
+}
+
+/// `slowly`: the frame's nets step by step too (else at once, each on a
+/// thread of its own where there are threads).
+async fn close_in_steps(
+    profile: ProfileId,
+    rider_model: &Model,
+    variants: &[&str],
+    slowly: bool,
+) -> Model {
     let rig = RiderRig::from_model(rider_model).expect("rider rig");
     let (d, kit) = configure(profile, variants);
     let f = Frame::new(&design(profile), &rig);
@@ -2123,34 +2151,43 @@ pub fn build_close(profile: ProfileId, rider_model: &Model, variants: &[&str]) -
         p.attach(m, c);
     };
     let shape = frame::FrameShape::new(frame::lines(profile, kit.newkit_frame), &d, &f);
+    if slowly {
+        frame::prepare(&shape).await;
+    }
+    pause().await;
     let mut p = Parts::new();
-    bike_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
+    bike_parts(&mut p, &d, &kit, &f, &shape, Level::Close).await;
     hang(&mut m, root, p);
     for (name, hub, kind, rear) in [
         (WHEEL_FRONT, f.front_hub, d.front, false),
         (WHEEL_REAR, f.rear_hub, d.rear, true),
     ] {
         let n = m.add(Node::new(name, Some(root), hub));
+        pause().await;
         let mut p = Parts::new();
         wheel::build(&mut p, &d, &kit, kind, hub, rear, Level::Close);
         hang(&mut m, n, p);
     }
     let crank = m.add(Node::new(CRANK, Some(root), f.bb));
+    pause().await;
     let mut p = Parts::new();
     drivetrain::crank(&mut p, &d, &kit, &f);
     hang(&mut m, crank, p);
     for (s, side) in [(0usize, -1.0f32), (1, 1.0)] {
         let at = pedal_at(&d, s);
         let n = m.add(Node::new(PEDAL[s], Some(crank), at));
+        pause().await;
         let mut p = Parts::new();
         small::pedal(&mut p, &d, &kit, f.bb + at, side);
         hang(&mut m, n, p);
     }
     let bar = m.add(Node::new(HANDLEBAR, Some(root), f.bar_clamp));
+    pause().await;
     let mut p = Parts::new();
     cockpit::build(&mut p, &d, &kit, &f, &shape);
     hang(&mut m, bar, p);
     let saddle = m.add(Node::new(SADDLE, Some(root), f.saddle));
+    pause().await;
     let mut p = Parts::new();
     saddle_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
     hang(&mut m, saddle, p);
@@ -2612,6 +2649,44 @@ mod tests {
             })
             .collect();
         (points, scalars, slots)
+    }
+
+    /// Regression (the review of the bikes): a fitted bike's close level
+    /// was built in one go in the frame that first showed it (100 ms and
+    /// more). In steps it is the same bike, and no step is a large part of
+    /// it: a frame can take a few and go on.
+    #[test]
+    fn a_close_bike_built_in_steps_is_the_same_bike() {
+        let rider = std::sync::Arc::new(crate::rider::build(crate::rider::Detail::High));
+        for (profile, v) in [
+            (ProfileId::Gravel, "wheel-gravel-carbon"),
+            (ProfileId::RoadAero, crate::livery::FRAME_VARIANT),
+            (ProfileId::Folding, "computer-large"),
+        ] {
+            let r = rider.clone();
+            let mut steps =
+                crate::steps::Steps::new(
+                    async move { build_close_in_steps(profile, &r, &[v]).await },
+                );
+            let (mut n, mut worst, mut sum) = (0, 0.0f64, 0.0);
+            let m = loop {
+                let t = std::time::Instant::now();
+                let done = steps.step();
+                let t = t.elapsed().as_secs_f64() * 1e3;
+                n += 1;
+                sum += t;
+                worst = worst.max(t);
+                if t > 2.0 {
+                    println!("  step {n}: {t:.1} ms");
+                }
+                if let Some(m) = done {
+                    break m;
+                }
+            };
+            println!("{profile:?} {v}: {sum:.1} ms in {n} steps, the longest {worst:.1} ms");
+            assert!(n >= 9, "{n} steps");
+            assert!(m == build_close(profile, &rider, &[v]), "{profile:?}");
+        }
     }
 
     /// The realistic bikes keep the rig (the realism plan's bikes, every

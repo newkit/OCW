@@ -1262,6 +1262,7 @@ fn size(part: Part, level: Level, off: [f32; 2]) -> Option<Grid> {
         Some(Grid {
             overlap: 0.0045,
             meet: false,
+            sink: 0.0008,
             ..grid(s, r, 1.0)
         })
     };
@@ -1280,6 +1281,7 @@ fn size(part: Part, level: Level, off: [f32; 2]) -> Option<Grid> {
             overlap,
             off,
             meet: false,
+            sink: 0.0,
         })
     };
     match level {
@@ -1328,19 +1330,51 @@ type NetsOf = (u64, u8, [u32; 2]);
 /// each is made once and kept (some 30 kB a frame and level), so that a
 /// field of fitted bikes costs no more than its few frames.
 fn nets(body: &Body, pieces: &[Piece], level: Level, off: [f32; 2]) -> Nets {
-    static KEPT: Mutex<BTreeMap<NetsOf, Nets>> = Mutex::new(BTreeMap::new());
     let key = (body.key(), level as u8, off.map(f32::to_bits));
-    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(n) = kept().get(&key) {
-        return n.clone();
-    }
-    let n = Arc::new(make_nets(body, pieces, level, off));
-    kept().insert(key, n.clone());
+    kept(key).unwrap_or_else(|| keep(key, make_nets(body, pieces, level, off)))
+}
+
+static KEPT: Mutex<BTreeMap<NetsOf, Nets>> = Mutex::new(BTreeMap::new());
+
+fn kept(key: NetsOf) -> Option<Nets> {
+    let list = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    list.get(&key).cloned()
+}
+
+fn keep(key: NetsOf, n: Vec<(Part, Net)>) -> Nets {
+    let n = Arc::new(n);
+    let mut list = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    list.insert(key, n.clone());
     n
 }
 
-fn make_nets(body: &Body, pieces: &[Piece], level: Level, off: [f32; 2]) -> Vec<(Part, Net)> {
-    let todo: Vec<_> = pieces
+/// Makes the close nets of frame and fork, a row of a net at a time
+/// ([`crate::steps`]), so that [`build`] finds them kept.
+pub(super) async fn prepare(shape: &FrameShape) {
+    let (level, off) = (Level::Close, shape.lines.off);
+    for (body, pieces) in [
+        (&shape.frame, &shape.pieces),
+        (&shape.fork, &shape.fork_pieces),
+    ] {
+        let key = (body.key(), level as u8, off.map(f32::to_bits));
+        if kept(key).is_some() {
+            continue;
+        }
+        let mut list = Vec::new();
+        for (part, tube, g, ends) in nets_wanted(pieces, level, off) {
+            list.push((part, Net::new_in_steps(body, tube, g, ends).await));
+        }
+        keep(key, list);
+    }
+}
+
+/// The pieces `level` draws: their tube, its mesh's size and its ends.
+fn nets_wanted(
+    pieces: &[Piece],
+    level: Level,
+    off: [f32; 2],
+) -> Vec<(Part, usize, Grid, [End; 2])> {
+    pieces
         .iter()
         .filter_map(|p| {
             let g = size(p.part, level, off)?;
@@ -1356,11 +1390,16 @@ fn make_nets(body: &Body, pieces: &[Piece], level: Level, off: [f32; 2]) -> Vec<
                 (Part::Head, _) => [End::Hidden, End::Flat(0.0)],
                 _ => p.ends.map(coarse),
             };
-            Some((p, g, ends))
+            Some((p.part, p.tube, g, ends))
         })
-        .collect();
-    let make =
-        |(p, g, ends): &(&Piece, Grid, [End; 2])| (p.part, Net::new(body, p.tube, *g, *ends));
+        .collect()
+}
+
+fn make_nets(body: &Body, pieces: &[Piece], level: Level, off: [f32; 2]) -> Vec<(Part, Net)> {
+    let todo = nets_wanted(pieces, level, off);
+    let make = |&(part, tube, g, ends): &(Part, usize, Grid, [End; 2])| {
+        (part, Net::new(body, tube, g, ends))
+    };
     // Each on a thread of its own where there are threads: a bike that
     // comes into sight does not hold the picture up.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2047,9 +2086,17 @@ mod tests {
                         if !n.out[i] || row == 0 || row + 1 == n.rows {
                             continue;
                         }
-                        let e = body.distance(*p).abs();
-                        off = off.max(e);
-                        assert!(e < 3e-4, "{name} {level:?} {part:?}: {e} off at {p}");
+                        let e = body.distance(*p);
+                        // (These two dive under their neighbour's faces.)
+                        let dives = level == Level::Close
+                            && e < 0.0
+                            && matches!(part, Part::Mount | Part::Dropout);
+                        if dives {
+                            assert!(e > -9e-4, "{name} {part:?}: {e} deep at {p}");
+                            continue;
+                        }
+                        off = off.max(e.abs());
+                        assert!(e.abs() < 3e-4, "{name} {level:?} {part:?}: {e} off at {p}");
                     }
                 }
                 // Away from the joints every face, over all of it nearly all.
@@ -2142,6 +2189,79 @@ mod tests {
             let along = e.normalize().dot(f.steer_dir).abs();
             assert!(along > 0.8, "the border turns off at {a}: {along}");
         }
+    }
+
+    /// Regression (the review of the bikes): the fork's black brake mount
+    /// lay up to 0.12 mm over the pink inside of its blade, whose flat
+    /// faces are a little under the round surface: jagged black patches in
+    /// the pink. Nothing black lies on the pink beyond the mount's own edge.
+    #[test]
+    fn no_other_paint_shows_through_the_forks_pink() {
+        let (_, d, kit, f, shape) = eight().pop().unwrap();
+        let mut p = Parts::new();
+        build(&mut p, &shape, &d, &kit, &f, "frame", Level::Close);
+        let fork = |t: &Tri| {
+            let v = (t.0[0] + t.0[1] + t.0[2]) / 3.0 - f.front_hub;
+            let h = v.dot(-f.steer_dir);
+            (-0.03..0.34).contains(&h) && (v + f.steer_dir * h).with_x(0.0).length() < 0.05
+        };
+        let pink: Vec<Tri> = tris(p.slot(crate::livery::PINK))
+            .into_iter()
+            .filter(fork)
+            .collect();
+        let black: Vec<Tri> = tris(p.slot("frame")).into_iter().filter(fork).collect();
+        assert!(pink.len() > 100 && black.len() > 100);
+        // The fork's other pieces: the mount, the crown, the dropouts.
+        let others: Vec<&Tube> = shape
+            .fork_pieces
+            .iter()
+            .filter(|p| p.part != Part::Blades)
+            .map(|p| &shape.fork.tubes[p.tube])
+            .collect();
+        assert!(others.len() >= 4);
+        let (mut covered, mut near, mut deepest) = (0.0f32, 0.0f32, 0.0f32);
+        let mut at = Vec3::ZERO;
+        for (t, _) in &pink {
+            let cross = (t[1] - t[0]).cross(t[2] - t[0]);
+            let n = cross.normalize_or_zero();
+            const N: usize = 7;
+            let share = 0.5 * cross.length() / (N * (N + 1) / 2) as f32;
+            for i in 0..N {
+                for j in 0..N - i {
+                    let (u, v) = ((i as f32 + 0.33) / N as f32, (j as f32 + 0.33) / N as f32);
+                    let q = t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v;
+                    let over = black
+                        .iter()
+                        .filter(|b| b.0.iter().any(|c| c.distance(q) < 0.04))
+                        .filter_map(|(b, _)| hit(q, n, b))
+                        .filter(|h| (2e-6..0.0015).contains(h))
+                        .fold(0.0, f32::max);
+                    if over == 0.0 {
+                        continue;
+                    }
+                    let edge = others
+                        .iter()
+                        .map(|t| t.distance(q).0)
+                        .fold(f32::MAX, f32::min)
+                        - shape.blades().distance(q).0;
+                    if edge > 0.0012 {
+                        covered += share;
+                        if over > deepest {
+                            (deepest, at) = (over, q - f.front_hub);
+                        }
+                    } else {
+                        near += share;
+                    }
+                }
+            }
+        }
+        println!(
+            "black over pink: {:.2} mm2 (to {:.3} mm, {at}), {:.2} mm2 at the pieces' edges",
+            covered * 1e6,
+            deepest * 1e3,
+            near * 1e6
+        );
+        assert!(covered * 1e6 < 0.5, "{} mm2", covered * 1e6);
     }
 
     /// Seen from outside, a frame shows its outsides: no hole in a joint

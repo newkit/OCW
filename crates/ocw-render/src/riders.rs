@@ -1405,7 +1405,12 @@ struct Library {
     /// The close levels of bikes with fitted parts, built when the first
     /// such bike is shown close; kept while an avatar holds one
     /// ([`CloseParts`]).
-    close: HashMap<(ProfileId, Vec<String>), std::sync::Arc<Model>>,
+    close: HashMap<CloseKey, std::sync::Arc<Model>>,
+    /// The close level being made ready beside the ride, one at a time
+    /// ([`CloseBuild`]).
+    close_build: Option<CloseBuild>,
+    /// The stock bikes whose close level has been read from its file.
+    close_read: Vec<ProfileId>,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
@@ -1440,6 +1445,8 @@ impl Library {
             bike_rigs,
             fitted: HashMap::new(),
             close: HashMap::new(),
+            close_build: None,
+            close_read: Vec::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
             plain_near: HashMap::new(),
@@ -1728,34 +1735,127 @@ impl CloseModel {
     }
 }
 
+/// Which bike a close level is of: its profile and part variants.
+type CloseKey = (ProfileId, Vec<String>);
+
+/// How much of a frame a close level may take where there is one thread
+/// for everything (a browser).
+const CLOSE_BUILD_PER_FRAME: std::time::Duration = std::time::Duration::from_millis(3);
+
+/// A bike's close level while it is made ready – a fitted bike's built
+/// (100 ms and more for the first one on a frame), a stock one's read from
+/// its file: on a background thread, in a browser a few milliseconds a
+/// frame. No frame waits for it; the bike shows its group level until then.
+struct CloseBuild {
+    key: CloseKey,
+    work: CloseWork,
+}
+
+enum CloseWork {
+    Thread(bevy::tasks::Task<Option<CloseModel>>),
+    /// (A cell: the steps are taken by one thread, the library is shared.)
+    Steps(bevy::platform::cell::SyncCell<ocw_assets::steps::Steps<Option<CloseModel>>>),
+}
+
+impl CloseBuild {
+    /// `in_steps`: on this thread, a few steps a [`CloseBuild::poll`].
+    fn start(key: CloseKey, in_steps: bool) -> Self {
+        let (profile, variants) = key.clone();
+        let build = async move {
+            if variants.is_empty() {
+                return ocw_assets::shipped::bike_close(profile).map(CloseModel::Stock);
+            }
+            let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
+            let rider = ocw_assets::shipped::rider_model();
+            let m = ocw_assets::bikes::build_close_in_steps(profile, rider, &ids).await;
+            m.has_close_level()
+                .then(|| CloseModel::Fitted(std::sync::Arc::new(m)))
+        };
+        let work = if in_steps {
+            let steps = ocw_assets::steps::Steps::new(build);
+            CloseWork::Steps(bevy::platform::cell::SyncCell::new(steps))
+        } else {
+            CloseWork::Thread(bevy::tasks::AsyncComputeTaskPool::get().spawn(build))
+        };
+        Self { key, work }
+    }
+
+    /// The close level once it is there (`Some(None)`: the bike has none).
+    fn poll(&mut self) -> Option<Option<CloseModel>> {
+        match &mut self.work {
+            CloseWork::Thread(t) => bevy::tasks::futures::check_ready(t),
+            CloseWork::Steps(s) => {
+                let s = s.get();
+                let start = bevy::platform::time::Instant::now();
+                loop {
+                    if let Some(m) = s.step() {
+                        return Some(m);
+                    }
+                    if start.elapsed() >= CLOSE_BUILD_PER_FRAME {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the library has of a bike's close level.
+enum CloseState {
+    Ready(CloseModel, ModelKey),
+    /// Being made ready, or waiting for its turn: asked for again in the
+    /// next frame.
+    Building,
+    /// The bike has none.
+    None,
+}
+
 impl Library {
     /// The close level of the bike of `profile` with the part `variants`
-    /// (none: the shipped file's, read now if this is its first bike
-    /// shown close; else built now for the first such bike) and its key;
-    /// `None`: the bike has none.
-    fn close_model(
-        &mut self,
-        profile: ProfileId,
-        variants: &[String],
-    ) -> Option<(CloseModel, ModelKey)> {
-        let key = ModelKey::Close(profile, variants.to_vec());
-        if variants.is_empty() {
-            let m = ocw_assets::shipped::bike_close(profile)?;
-            return Some((CloseModel::Stock(m), key));
+    /// (none: the shipped file's); the first such bike shown close starts
+    /// its [`CloseBuild`].
+    fn close_model(&mut self, profile: ProfileId, variants: &[String]) -> CloseState {
+        let key = (profile, variants.to_vec());
+        let model_key = ModelKey::Close(profile, key.1.clone());
+        if let Some(m) = self.close.get(&key) {
+            return CloseState::Ready(CloseModel::Fitted(m.clone()), model_key);
         }
-        let m = self
-            .close
-            .entry((profile, variants.to_vec()))
-            .or_insert_with(|| {
-                let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
-                std::sync::Arc::new(ocw_assets::bikes::build_close(
-                    profile,
-                    ocw_assets::shipped::rider_model(),
-                    &ids,
-                ))
-            })
-            .clone();
-        m.has_close_level().then_some((CloseModel::Fitted(m), key))
+        if variants.is_empty() && self.close_read.contains(&profile) {
+            return match ocw_assets::shipped::bike_close(profile) {
+                Some(m) => CloseState::Ready(CloseModel::Stock(m), model_key),
+                None => CloseState::None,
+            };
+        }
+        let build = self
+            .close_build
+            .get_or_insert_with(|| CloseBuild::start(key.clone(), cfg!(target_arch = "wasm32")));
+        if build.key != key {
+            return CloseState::Building;
+        }
+        let Some(done) = build.poll() else {
+            return CloseState::Building;
+        };
+        self.close_build = None;
+        match done {
+            None => CloseState::None,
+            Some(CloseModel::Stock(m)) => {
+                self.close_read.push(profile);
+                CloseState::Ready(CloseModel::Stock(m), model_key)
+            }
+            Some(CloseModel::Fitted(m)) => {
+                self.close.insert(key, m.clone());
+                CloseState::Ready(CloseModel::Fitted(m), model_key)
+            }
+        }
+    }
+
+    /// Lets go of a finished or half-made close level whose bike does not
+    /// want it any more (`wanted`: those that do), so that the next one
+    /// gets its turn.
+    fn drop_unwanted_build(&mut self, wanted: impl Fn(&CloseKey) -> bool) {
+        if self.close_build.as_ref().is_some_and(|b| !wanted(&b.key)) {
+            self.close_build = None;
+        }
     }
 }
 
@@ -1809,11 +1909,12 @@ pub(crate) fn close_bikes_shown(world: &mut World) -> usize {
 /// Spawns the close level of `levels`' bike under its rig nodes: every
 /// `close_<node>` of the close model with its meshes (the gear shader's
 /// materials of the rig node, as the group meshes have them), and finds
-/// the group meshes they replace. `None`: the bike has no close level.
+/// the group meshes they replace. `None`: there was nothing to spawn.
 #[allow(clippy::too_many_arguments)]
 fn spawn_close(
     commands: &mut Commands,
     lib: &mut Library,
+    (close, key): (CloseModel, ModelKey),
     meshes: &mut Assets<Mesh>,
     mats: &mut Mats,
     levels: &BikeLevels,
@@ -1821,7 +1922,6 @@ fn spawn_close(
     group_parts: &Query<&LodPart, With<Mesh3d>>,
 ) -> Option<CloseParts> {
     use ocw_assets::model::{is_close_level, rig_name};
-    let (close, key) = lib.close_model(levels.profile, &levels.variants)?;
     let model = close.get();
     let list = lib.parts(
         key,
@@ -1946,6 +2046,7 @@ fn bike_levels(
         standard: &mut materials,
         gear: &mut gear_materials,
     };
+    let mut waiting: Vec<CloseKey> = Vec::new();
     for ((_, _, mut levels), (bike, wanted)) in avatars.iter_mut().zip(bikes.iter().zip(wanted)) {
         let wanted = wanted && !levels.none;
         let limit = bike_level::step_limit(levels.limit, wanted, bike.distance, full, dt);
@@ -1970,9 +2071,22 @@ fn bike_levels(
             continue;
         }
         if levels.close.is_none() {
+            let model = match lib.close_model(levels.profile, &levels.variants) {
+                CloseState::Ready(m, key) => (m, key),
+                // Its group level goes on; the fade starts when it is there.
+                CloseState::Building => {
+                    waiting.push((levels.profile, levels.variants.clone()));
+                    continue;
+                }
+                CloseState::None => {
+                    levels.none = true;
+                    continue;
+                }
+            };
             let built = spawn_close(
                 &mut commands,
                 lib,
+                model,
                 &mut meshes,
                 &mut mats,
                 &levels,
@@ -2016,6 +2130,7 @@ fn bike_levels(
         }
         close.applied = Some((step, casts));
     }
+    lib.drop_unwanted_build(|key| waiting.contains(key));
 }
 
 /// `riders.bike_level far`: every avatar shows its far model at any
@@ -3677,6 +3792,26 @@ pub(crate) mod tests {
         frames
     }
 
+    /// Runs until every close level asked for is there (they are made
+    /// ready on another thread, one after the other) and its fade is over.
+    fn levels_settle(app: &mut App) {
+        let mut quiet = 0;
+        for _ in 0..60_000 {
+            app.update();
+            let lib = app.world().resource::<RiderLibrary>().0.as_ref();
+            if lib.is_some_and(|l| l.close_build.is_some()) {
+                quiet = 0;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            } else {
+                quiet += 1;
+                if quiet == 40 {
+                    return;
+                }
+            }
+        }
+        panic!("the close levels never came");
+    }
+
     fn tiers(app: &mut App) -> (usize, usize, usize) {
         let w = app.world_mut();
         let mut q = w.query::<(
@@ -4183,9 +4318,7 @@ pub(crate) mod tests {
                 crate::camera::FollowCamera,
             ))
             .id();
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         // High: three bikes, the nearest (the riders are 1 m apart: the
         // first three), the own one among them.
         let shown = |app: &mut App| -> Vec<u32> {
@@ -4252,9 +4385,7 @@ pub(crate) mod tests {
         app.insert_resource(crate::quality::RenderQuality(
             crate::quality::QualityPreset::of(crate::quality::QualityLevel::Medium),
         ));
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert_eq!(shown(&mut app), vec![1, 2]);
         let e = entities[&RiderId(3)];
         let mut q = app.world_mut().query_filtered::<(
@@ -4280,34 +4411,24 @@ pub(crate) mod tests {
         app.insert_resource(crate::quality::RenderQuality(
             crate::quality::QualityPreset::of(crate::quality::QualityLevel::Low),
         ));
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert_eq!(shown(&mut app), vec![1]);
         app.insert_resource(crate::quality::RenderQuality::default());
         app.insert_resource(crate::webgl::OnWebGl(true));
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert_eq!(shown(&mut app), vec![1], "WebGL 2");
         app.insert_resource(crate::webgl::OnWebGl(false));
         // A measured cap below the level's.
         app.insert_resource(CloseBikeCap(Some(2)));
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert_eq!(shown(&mut app), vec![1, 2]);
         app.insert_resource(CloseBikeCap(None));
         // The console's modes: all, none, the far model.
         app.insert_resource(BikeLevelMode::Close);
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert_eq!(shown(&mut app).len(), 12);
         app.insert_resource(BikeLevelMode::Group);
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         assert!(shown(&mut app).is_empty());
         let mut q = app.world_mut().query_filtered::<(), With<ClosePart>>();
         assert_eq!(q.iter(app.world()).count(), 0, "the close meshes are gone");
@@ -4320,9 +4441,7 @@ pub(crate) mod tests {
             assert_eq!(seen, part.far, "the far model alone");
         }
         app.insert_resource(BikeLevelMode::Auto);
-        for _ in 0..40 {
-            app.update();
-        }
+        levels_settle(&mut app);
         let mut q = app.world_mut().query::<(&LodPart, &VisibilityRange)>();
         assert!(
             q.iter(app.world())
@@ -4338,6 +4457,89 @@ pub(crate) mod tests {
         app.update();
         app.update();
         assert!(shown(&mut app).is_empty());
+    }
+
+    /// Regression (the review of the bikes): a fitted bike's close level
+    /// was built within the frame that first showed it – 100 ms and more.
+    /// It is made ready beside the ride: until it is there the bike shows
+    /// its group level, and one that is not wanted any more is let go.
+    #[test]
+    fn no_frame_waits_for_a_close_bike() {
+        let mut view = RideView::new(Route::test_loop());
+        let mut r = rider(1, ProfileId::Road, true);
+        r.state.distance = 10.0;
+        r.parts = vec!["wheels.road-carbon.top".into()];
+        view.riders.push(r);
+        let mut app = app(view);
+        app.add_plugins(TransformPlugin);
+        settle(&mut app, 10);
+        app.update();
+        let own = app.world().resource::<RiderEntities>().0[&RiderId(1)];
+        let fitted = app.world().get::<BikeLevels>(own).unwrap();
+        assert!(!fitted.variants.is_empty());
+        let at = app.world().get::<GlobalTransform>(own).unwrap();
+        let cam = Transform::from_translation(at.translation());
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), cam, crate::camera::FollowCamera))
+            .id();
+        let building = |app: &App| {
+            let lib = app.world().resource::<RiderLibrary>().0.as_ref().unwrap();
+            lib.close_build.is_some()
+        };
+        let mut frames = 0;
+        while !building(&app) {
+            assert_eq!(close_bikes_shown(app.world_mut()), 0, "built in its frame");
+            app.update();
+            frames += 1;
+            assert!(frames < 5, "the close level is asked for");
+        }
+        assert_eq!(close_bikes_shown(app.world_mut()), 0);
+        let mut close = app.world_mut().query_filtered::<(), With<ClosePart>>();
+        assert_eq!(close.iter(app.world()).count(), 0);
+        let mut group = app.world_mut().query::<(&LodPart, &VisibilityRange)>();
+        assert!(
+            group
+                .iter(app.world())
+                .all(|(p, r)| p.far || *r == near_range()),
+            "the group level is all there"
+        );
+        levels_settle(&mut app);
+        assert_eq!(close_bikes_shown(app.world_mut()), 1);
+        assert!(close.iter(app.world()).count() > 10);
+        // Another bike's is begun, and the camera leaves before it is
+        // there.
+        let lib = app.world_mut().resource_mut::<RiderLibrary>().into_inner();
+        let key = (ProfileId::Folding, vec!["computer-large".to_string()]);
+        lib.0.as_mut().unwrap().close_build = Some(CloseBuild::start(key, false));
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation += Vec3::Y * 60.0;
+        app.update();
+        app.update();
+        assert!(!building(&app), "nobody wants it");
+    }
+
+    /// Where there is one thread for everything (a browser), a close level
+    /// is built a few milliseconds a frame.
+    #[test]
+    fn a_browser_builds_a_close_bike_over_many_frames() {
+        let key = (ProfileId::RoadAero, vec!["wheel-carbon-50".to_string()]);
+        let mut build = CloseBuild::start(key, true);
+        let (mut frames, mut worst) = (0, 0.0f64);
+        let model = loop {
+            let t = std::time::Instant::now();
+            let done = build.poll();
+            worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+            frames += 1;
+            if let Some(m) = done {
+                break m.unwrap();
+            }
+        };
+        println!("{frames} frames, the longest {worst:.1} ms");
+        assert!(frames > 1, "{frames}");
+        assert!(model.get().has_close_level());
     }
 
     /// Every bike type is its shipped model with the rider on it; head

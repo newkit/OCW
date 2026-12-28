@@ -318,11 +318,25 @@ struct Rim {
     wide: f32,
 }
 
+impl Rim {
+    /// Where the cable's housing leaves the adjuster, and to which side.
+    fn cable_end(&self) -> (Vec3, Vec3) {
+        let x = -self.wide * 0.80;
+        let foot = self.place.point(Vec2::new(x, 0.0165), 0.0040);
+        (foot + self.place.up * 0.012, self.place.right * x.signum())
+    }
+}
+
 /// A rim brake: in front of the fork's crown, or behind the seat stays – on
 /// their bridge, or on the stays themselves where the seat tube leaves no
 /// room for one.
 fn rim(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, rear: bool) {
-    let m = Measures::new(d);
+    let r = rim_at(d, f, shape, rear);
+    arms(p, d, &Measures::new(d), &r);
+    cable(p, d, f, shape, &r, rear);
+}
+
+fn rim_at(d: &Design, f: &Frame, shape: &FrameShape, rear: bool) -> Rim {
     let l = shape.lines;
     let hub = if rear { f.rear_hub } else { f.front_hub };
     // The bolt's place on the frame and the way out of it.
@@ -357,13 +371,11 @@ fn rim(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, rear: bool) {
         place
     };
     let high = (at - hub).with_x(0.0).length();
-    let r = Rim {
+    Rim {
         place,
         high,
         wide: wide.max(d.tyre * 0.5 + 0.012),
-    };
-    arms(p, d, &m, &r);
-    cable(p, d, f, shape, &r, rear);
+    }
 }
 
 fn arms(p: &mut Parts, d: &Design, m: &Measures, r: &Rim) {
@@ -489,8 +501,7 @@ fn cable(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, r: &Rim, rear
     // Down from it the bare cable to the other arm.
     p.slot("metal")
         .tube(foot, q(x, -0.004, 0.0040), 0.0008, 0.0008, 4, false);
-    let from = foot + up * 0.012;
-    let side = r.place.right * x.signum();
+    let (from, side) = r.cable_end();
     let hidden = d.bars == Bars::Aero || shape.lines.hug.is_some();
     if hidden {
         let into = if rear {
@@ -514,30 +525,8 @@ fn cable(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, r: &Rim, rear
         return;
     }
     if rear {
-        // Round the seat tube's side to the top tube.
-        let seat = shape.seat_tube();
-        let top = shape.top_tube();
-        let (c, t, y, s) = top.frame(0.16);
-        let x = side.x.signum();
-        // (The folding bike: along its beam.)
-        let into = c - y * (s.r - 0.003) * if d.folding { -1.0 } else { 1.0 };
-        let (sc, _, _, ss) =
-            seat.frame(((into - f.bb).dot(f.seat_dir) / seat.length).clamp(0.1, 0.95));
-        let beside = sc + Vec3::X * x * (ss.a + 0.0045);
-        housing(
-            p.slot("component"),
-            &[
-                from,
-                from + up * 0.020,
-                from.lerp(beside, 0.55) + up * 0.022 + side * 0.006,
-                beside,
-                into - t * 0.030 * t.z.signum() + Vec3::X * x * (s.a + 0.003),
-                into + t * 0.010 * -t.z.signum() + Vec3::X * x * 0.5 * s.a,
-                into,
-            ],
-            0.0022,
-            13,
-        );
+        let path = rear_cable(d, f, shape, r);
+        housing(p.slot("component"), &path, 0.0022, 15);
     } else {
         if d.folding {
             // Up beside the handlepost to the lever.
@@ -577,15 +566,86 @@ fn cable(p: &mut Parts, d: &Design, f: &Frame, shape: &FrameShape, r: &Rim, rear
     }
 }
 
+/// The rear rim brake's cable from its adjuster at `from`: round the seat
+/// tube's side into the top tube (the folding bike: into its beam).
+fn rear_cable(d: &Design, f: &Frame, shape: &FrameShape, r: &Rim) -> Vec<Vec3> {
+    let (from, side) = r.cable_end();
+    let up = r.place.up;
+    let seat = shape.seat_tube();
+    let top = shape.top_tube();
+    let (c, t, y, s) = top.frame(0.16);
+    let x = side.x.signum();
+    let into = c - y * (s.r - 0.003) * if d.folding { -1.0 } else { 1.0 };
+    let at = ((into - f.bb).dot(f.seat_dir) / seat.length).clamp(0.1, 0.95);
+    let (sc, _, front, ss) = seat.frame(at);
+    // The line runs only about its points: two of them beside the tube keep
+    // it out of it.
+    let beside = sc + Vec3::X * x * (ss.a + 0.0065);
+    let ahead = -t * t.z.signum();
+    // Past the outside of the stay, or between the folding bike's wide ones.
+    let out: f32 = if d.folding { -0.012 } else { 0.010 };
+    vec![
+        from,
+        from + up * 0.020 + side * 0.5 * out.min(0.0),
+        from.lerp(beside, 0.55) + up * 0.022 + side * out,
+        beside - front * ss.r,
+        beside + front * ss.f,
+        into - ahead * 0.030 + Vec3::X * x * (s.a + 0.006),
+        into + ahead * 0.010 + Vec3::X * x * 0.5 * s.a,
+        into,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use ocw_core::ProfileId;
 
+    use super::super::surface::{Sweep, oval};
     use super::super::{Level, configure, design, frame, wheel};
     use super::*;
     use crate::mesh::Shape;
     use crate::pose::RiderRig;
     use crate::rider;
+
+    /// Regression (the review of the bikes): the rear rim brake's cable
+    /// went through the seat tube on its way to the top tube. It passes
+    /// beside it, its own thickness away from every tube until it goes in.
+    #[test]
+    fn the_rear_cable_passes_beside_the_seat_tube() {
+        let rig = RiderRig::from_model(&rider::build(rider::Detail::High)).unwrap();
+        let mut seen = 0;
+        for profile in ProfileId::ALL {
+            let (d, kit) = configure(profile, &[]);
+            let f = Frame::new(&design(profile), &rig);
+            let shape = FrameShape::new(frame::lines(profile, kit.newkit_frame), &d, &f);
+            if d.disc_brakes || d.bars == Bars::Aero || shape.lines.hug.is_some() {
+                continue;
+            }
+            let list = rear_cable(&d, &f, &shape, &rim_at(&d, &f, &shape, true));
+            let mut near = (f32::MAX, 0.0);
+            let line = Tube::new(Sweep {
+                path: &list,
+                front: Vec3::X,
+                secs: &[(0.0, oval(1.0, 1.0, 2.0))],
+                k: [0.0; 2],
+            });
+            for i in 0..=200 {
+                let s = i as f32 / 200.0;
+                let q = line.frame(s).0;
+                if q.distance(*list.last().unwrap()) < 0.028 {
+                    break;
+                }
+                let e = shape.frame.distance(q);
+                if e < near.0 {
+                    near = (e, s);
+                }
+            }
+            println!("{profile:?}: cable {:.1} mm from the frame", near.0 * 1e3);
+            assert!(near.0 > 0.0022, "{profile:?}: {near:?}");
+            seen += 1;
+        }
+        assert!(seen >= 3, "{seen}");
+    }
 
     type Built = (String, Design, Kit, Frame, Parts);
 

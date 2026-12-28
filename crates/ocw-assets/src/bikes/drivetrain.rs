@@ -904,52 +904,81 @@ fn front(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, shape: &FrameShape) {
     );
 }
 
+/// How far the chain guard's rear part stays over the chain stay's line
+/// (its half thickness and some air).
+const OVER_STAY: f32 = 0.0130;
+
 /// The folding bike's chain guard: a plate over the ring and the chain's
-/// upper run, open below.
+/// upper run, open below. The drive side's chain stay starts behind the
+/// plate, beside the bracket, and ends in front of it, at the axle: from
+/// where it would cross the plate, the guard's lower edge runs over it.
 fn guard(p: &mut Parts, d: &Design, f: &Frame) {
     let (bb, hub) = (side(f.bb), side(f.rear_hub));
     let r = pitch_radius(ring_teeth(d.rings.0)) + 0.0085;
     let (_, cog) = chain_cog(d);
     let whole = band(&[(bb, r), (hub, cog + 0.0110)], 0.16);
-    // Only what is over a line from under the ring's front to the hub.
-    let (a, b) = (bb + Vec2::new(0.080, -0.030), hub + Vec2::new(0.030, 0.004));
-    let dir = (b - a).normalize();
-    let over = |q: Vec2| -dir.perp_dot(q - a);
+    // Its lower edge, from the front: under the ring's front, over the
+    // stay, over the hub.
+    let over_stay = |x: f32| hub.lerp(bb, x / (bb.x - hub.x)) + Vec2::Y * OVER_STAY;
+    let edge = [
+        bb + Vec2::new(0.094, -0.048),
+        over_stay(0.300),
+        over_stay(-0.060),
+    ];
+    let over = |q: Vec2| {
+        let above = |a: Vec2, b: Vec2| -(b - a).normalize().perp_dot(q - a);
+        above(edge[0], edge[1]).max(above(edge[1], edge[2]))
+    };
     let n = whole.len();
     let mut outline = Vec::new();
     for i in 0..n {
         let (q, next) = (whole[i], whole[(i + 1) % n]);
         let (u, v) = (over(q), over(next));
-        // It ends ahead of the hub.
         if u > 0.0 {
             outline.push(q);
         }
         if (u > 0.0) != (v > 0.0) {
-            outline.push(q + (next - q) * (u / (u - v)));
+            let cut = q + (next - q) * (u / (u - v));
+            outline.push(cut);
+            if u > 0.0 {
+                // From the rear end along the lower edge to its bend.
+                let bend = rounded(&[(cut, 0.0, 1), (edge[1], 0.090, 5), (edge[0], 0.0, 1)]);
+                outline.extend(&bend[1..bend.len() - 1]);
+            }
         }
     }
-    let window = |c: Vec2, w: f32| {
-        rounded(&[
-            (c + Vec2::new(-w, -0.0035), 0.003, 3),
-            (c + Vec2::new(w, -0.0035), 0.003, 3),
-            (c + Vec2::new(w, 0.0035), 0.003, 3),
-            (c + Vec2::new(-w, 0.0035), 0.003, 3),
-        ])
+    // Between the lower edge and the upper one, along the chain.
+    let middle = |x: f32| {
+        let up = (bb.y + r - hub.y - cog - 0.0110) / (bb.x - hub.x);
+        let top = hub.y + cog + 0.0110 + up * x;
+        Vec2::new(hub.x + x, 0.5 * (over_stay(x).y + top))
     };
-    let mid = bb.lerp(hub, 0.55) + Vec2::Y * 0.5 * (r + cog);
+    let (from, to) = (middle(0.150), middle(0.235));
+    let across = (to - from).normalize().perp() * 0.0035;
+    let slot = rounded(&[
+        (from - across, 0.003, 3),
+        (to - across, 0.003, 3),
+        (to + across, 0.003, 3),
+        (from + across, 0.003, 3),
+    ]);
     plate(
         p.slot("chrome"),
         Place::side(Vec3::ZERO),
         &outline,
-        &[window(mid - Vec2::Y * 0.020, 0.040)],
-        [0.0560, 0.0578],
-        [Face::Sharp, Face::Bevel(0.0007)],
+        &[slot, circle(bb, GUARD_HOLE, 24)],
+        GUARD_X,
+        [Face::Sharp, Face::Bevel(0.0014)],
     );
     // Held at the bracket and at the stay.
-    for q in [bb + unit(2.0) * 0.5 * r, hub + Vec2::new(0.085, 0.030)] {
-        screw(p.slot("metal"), at(q, 0.0578), Vec3::X, 0.0046, 0.0014);
+    for q in [bb + unit(2.0) * 0.5 * r, middle(0.085)] {
+        screw(p.slot("metal"), at(q, GUARD_X[1]), Vec3::X, 0.0046, 0.0014);
     }
 }
+
+/// The guard's two faces (m from the bike's middle), and its hole round
+/// the crank's axle.
+const GUARD_X: [f32; 2] = [0.0558, 0.0578];
+const GUARD_HOLE: f32 = 0.0225;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -1045,6 +1074,84 @@ pub(super) mod tests {
             );
             assert!(near.0 > 0.002, "{name}: {near:?}");
         }
+    }
+
+    /// Regression (the review of the bikes): the folding bike's drive side
+    /// chain stay went through its chain guard and ended in the plate in a
+    /// point. The guard keeps clear of the whole frame, of the chain and –
+    /// all the way round – of the cranks.
+    #[test]
+    fn the_chain_guard_goes_through_nothing() {
+        let (r, rig) = rig();
+        let profile = ProfileId::Folding;
+        let (d, kit) = configure(profile, &[]);
+        let f = Frame::new(&design(profile), &rig);
+        let shape = FrameShape::new(frame::lines(profile, kit.newkit_frame), &d, &f);
+        let samples = |positions: &[Vec3], indices: &[u32]| -> Vec<Vec3> {
+            let mut out = Vec::new();
+            for t in indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| positions[t[k] as usize]);
+                let long = a.distance(b).max(b.distance(c)).max(c.distance(a));
+                let n = (long / 0.0015).ceil().max(1.0) as usize;
+                for i in 0..=n {
+                    for j in 0..=n - i {
+                        let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                        out.push(a + (b - a) * u + (c - a) * v);
+                    }
+                }
+            }
+            out
+        };
+        let mut p = Parts::new();
+        guard(&mut p, &d, &f);
+        let plate = p.slot("chrome");
+        let plate = samples(&plate.positions, &plate.indices);
+        let mut near = (f32::MAX, Vec3::ZERO);
+        for q in &plate {
+            let e = shape.frame.distance(*q);
+            if e < near.0 {
+                near = (e, *q);
+            }
+        }
+        println!("frame {:.1} mm from the guard at {}", near.0 * 1e3, near.1);
+        let pins = chain(&d, &f).pins();
+        let links = pins
+            .iter()
+            .flat_map(|c| plate.iter().map(move |q| c.distance(*q)))
+            .fold(f32::MAX, f32::min);
+        println!("chain's middle {:.1} mm from the guard", links * 1e3);
+        // The cranks sweep a turned body: only distance and side count.
+        let m = build_close(profile, &r, &[]);
+        let node = m.node(&crate::model::close_name(CRANK)).unwrap();
+        let ring = |q: Vec3| q.y.hypot_st(q.z);
+        let cranks: Vec<Vec2> = m.nodes[node]
+            .primitives
+            .iter()
+            .flat_map(|p| {
+                let v: Vec<Vec3> = p.positions.iter().map(|q| Vec3::from(*q)).collect();
+                samples(&v, &p.indices)
+            })
+            .map(|q| Vec2::new(ring(q), q.x))
+            .filter(|q| (GUARD_X[0] - 0.004..GUARD_X[1] + 0.004).contains(&q.y))
+            .collect();
+        let turning: Vec<Vec2> = plate
+            .iter()
+            .step_by(3)
+            .map(|q| Vec2::new(ring(*q - f.bb), q.x))
+            .collect();
+        let crank = cranks
+            .iter()
+            .flat_map(|c| turning.iter().map(move |q| (c.distance(*q), *c)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        println!(
+            "cranks {:.2} mm from the guard at {}",
+            crank.0 * 1e3,
+            crank.1
+        );
+        assert!(near.0 > 0.0015, "the frame: {near:?}");
+        assert!(links > 0.0045, "the chain: {links}");
+        assert!(crank.0 > 0.0012, "the cranks: {crank:?}");
     }
 
     /// The cranks pass the chain stays with 4 mm to spare, all the way

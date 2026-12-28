@@ -27,3 +27,8 @@ name = "ab-bikes-bunch-close"
 description = "The same field from 6 m in front of it: the nearest bikes large in the picture"
 args = ["--route", "loop", "--bots", "0", "--power", "0", "--at", "3=event race --km 2 --bots 39 --pen 600",
         "--at", "5=camera.orbit 150 14 6"]
+
+[[scene]]
+name = "ab-bikes-one"
+description = "One rider standing alone, the bike from the side at 3.2 m: what the close bike and its materials cost by themselves"
+args = ["--route", "loop", "--bots", "0", "--power", "0", "--at", "5=camera.orbit 90 4 3.2"]

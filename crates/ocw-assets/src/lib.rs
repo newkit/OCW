@@ -79,6 +79,7 @@ pub mod rider_split;
 mod shoulder;
 pub mod slots;
 pub mod stable;
+pub mod steps;
 pub mod unicorn;
 pub mod vehicles;
 pub mod web_set;

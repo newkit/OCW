@@ -1135,8 +1135,9 @@ fn bike_world(r: vec3<f32>, rough: f32, spread: f32, open: f32) -> vec3<f32> {
         sky = globals.scene[0].rgb;
         below = globals.scene[1].rgb + 0.7 * globals.scene[2].rgb;
     }
-    // (What lies round a rider is less green than the meadows: the road.)
-    below = 0.8 * mix(vec3<f32>(dot(below, LUMA)), below, 0.35);
+    // (What lies round a rider is hardly as green as the meadows: the road.
+    // More of their green makes a chain look like olive brass.)
+    below = 0.8 * mix(vec3<f32>(dot(below, LUMA)), below, 0.12);
     // Bright and pale with haze over the horizon, deeper and bluer above,
     // the mean the hemisphere's (all blue, steel looks lilac).
     let haze = mix(vec3<f32>(dot(sky, LUMA)), sky, 0.45);
