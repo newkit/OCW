@@ -25,6 +25,13 @@ pub const STEP_M: f64 = 250.0;
 /// At most this many points for a junction fan (a dense city's net).
 pub const MAX_FAN_POINTS: usize = 4000;
 
+/// A ride starts only with the ground within this distance of its start (m):
+/// the first view and the road of the first seconds, whichever way it goes.
+pub const FIRST_GROUND_M: f64 = 250.0;
+/// A tile of it that did not come (the network, the server) is asked for
+/// again this long (s); then the ride starts without it and says so.
+pub const FIRST_GROUND_WAIT_S: f64 = 30.0;
+
 /// How far ahead the road is followed at `speed_mps` (m).
 pub fn ahead_m(speed_mps: f64) -> f64 {
     AHEAD_MIN_M.max(speed_mps.max(0.0) * AHEAD_S)
@@ -69,7 +76,7 @@ pub fn corridor_tiles(points: &[[f64; 2]], corridor_m: f64, tile_size_m: f64) ->
 }
 
 /// Distance from `p` to the square of tile `k` (0 inside).
-fn box_distance(k: TileKey, size: f64, p: [f64; 2]) -> f64 {
+pub(super) fn box_distance(k: TileKey, size: f64, p: [f64; 2]) -> f64 {
     let o = k.origin(size);
     let dx = (o[0] - p[0]).max(p[0] - (o[0] + size)).max(0.0);
     let dz = (o[1] - p[1]).max(p[1] - (o[1] + size)).max(0.0);

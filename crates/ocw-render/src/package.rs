@@ -246,6 +246,16 @@ pub const URGENT_SLICE: Duration = Duration::from_millis(400);
 /// so most take longer than this on a slow device).
 pub const RIDE_SLICE: Duration = Duration::from_millis(4);
 
+/// The first view of a ride and the road of its first seconds: the tiles
+/// whose ground comes within this distance of the rider, and those the road
+/// enters within [`FIRST_AHEAD_M`] ahead (m). At a tile's edge or corner
+/// these are two to four; they are built before the others of their ring,
+/// and the start cover waits for them on a phone too, which builds only the
+/// rider's own tile at once ([`TileBuildPace::PHONE`]).
+pub const FIRST_VIEW_M: f64 = 100.0;
+/// The road ahead of [`FIRST_VIEW_M`] (about 15 s at 40 km/h).
+pub const FIRST_AHEAD_M: f64 = 175.0;
+
 /// The ground around the rider is missing after the start or a jump, or
 /// the rider's own tile is, and comes before the frames
 /// ([`TileBuildPace::between_frames`]; the start cover waits for it).
@@ -2752,6 +2762,14 @@ fn stream_tiles(
     streamer.last_position = Some(p);
     let mut rings = wanted_tile_rings(set, &focus);
     within_reach(set, &mut rings, p, &ahead[..ahead_n], reach);
+    // The tiles of the first view come first in their ring.
+    let first_road = road_ahead(&view, FIRST_AHEAD_M);
+    let first: HashSet<TileId> = rings
+        .iter()
+        .map(|&(_, id)| id)
+        .filter(|&id| riding && in_reach(set, id, p, &first_road, FIRST_VIEW_M))
+        .collect();
+    rings.sort_by_key(|(ring, id)| (*ring, !first.contains(id)));
     let wanted: Vec<TileId> = rings.iter().map(|&(_, id)| id).collect();
     if jumped {
         // Work for the old place is dropped (its tiles go below); loaded
@@ -2803,6 +2821,12 @@ fn stream_tiles(
         headroom.map(|h| h.saturating_sub(in_flight)),
         cost,
     );
+    // Without room for the next one only what is on its way is waited for,
+    // else the cover would never go.
+    let waited_for: HashSet<TileId> = first
+        .into_iter()
+        .filter(|id| !refused || start.contains(id) || pending.contains(id))
+        .collect();
     let turns = streamer.turns.clone();
     let turns = pace.between_frames.then_some(&turns);
     for id in start {
@@ -2823,7 +2847,8 @@ fn stream_tiles(
         let placed = urgent_tiles_within(set, p, 0)
             .iter()
             .any(|id| streamer.loaded.contains_key(id));
-        let around = lacking(pace.urgent_ring);
+        let first_view = || (waited_for.iter()).any(|id| !streamer.loaded.contains_key(id));
+        let around = lacking(pace.urgent_ring) || first_view();
         let arriving = (jumped || streamer.arriving) && (around || !placed);
         let missing = around && (arriving || lacking(0));
         streamer.arriving = arriving;
@@ -4472,6 +4497,63 @@ mod tests {
         });
         assert_eq!(drawn_slopes(&app, 1).0, Some(slopes_of(&both, 1)));
         assert_eq!(tile(&app), before, "only its texture is new");
+    }
+
+    /// A phone builds only the rider's own tile at once; at a tile's edge or
+    /// corner the ground beside the rider and the first metres of the road
+    /// are other tiles': the cover hears of the missing ground until those
+    /// are there too, and a tile the memory guard refuses is not waited for
+    /// (the cover would never go).
+    #[test]
+    fn on_a_phone_the_ground_is_missing_until_the_first_view_is_there() {
+        let mut pkg = package();
+        let tile = pkg.tiles[&TileKey { x: 0, z: 0 }].clone();
+        pkg.tiles = (0..8)
+            .map(|x| TileKey { x, z: 0 })
+            .map(|key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        ..tile.clone()
+                    },
+                )
+            })
+            .collect();
+        for room in [true, false] {
+            let mut app = stream_app(pkg.clone());
+            app.world_mut().resource_mut::<RideView>().riders[0]
+                .state
+                .distance = 390.0;
+            app.insert_resource(TileBuildPace {
+                between_frames: true,
+                ..TileBuildPace::PHONE
+            })
+            .insert_resource(MemoryHeadroom((!room).then_some(0)));
+            let loaded = |app: &App| -> Vec<i32> {
+                let s = app.world().resource::<TileStreamer>();
+                let mut v: Vec<i32> = s.loaded.keys().map(|(_, k)| k.x).collect();
+                v.sort_unstable();
+                v
+            };
+            let start = std::time::Instant::now();
+            loop {
+                app.update();
+                if !app.world().resource::<GroundMissing>().0 {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(120), "never there");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let now = loaded(&app);
+            if room {
+                // Its own (3), those within 100 m and the next 175 m of
+                // the road.
+                assert!([2, 3, 4, 5].iter().all(|x| now.contains(x)), "{now:?}");
+            } else {
+                assert_eq!(now, [3], "no room: the rider's own alone");
+            }
+        }
     }
 
     /// Regression (a Quest 3's page log, 2026-12-26: one frame of 11.8 s

@@ -557,7 +557,7 @@ fn the_blended_switches_draw_every_pixel_once() {
         (seed >> 11) as f64 / (1u64 << 53) as f64
     };
     let band = |v: f32, w: f32| (v >= 0.0).then_some((f64::from(v), f64::from(w)));
-    let mut checked = 0;
+    let (mut checked, mut on_ground) = (0, 0);
     for _case in 0..60 {
         // The render distance from 2 to 400 km, the ring 1 – 4 tiles.
         let view = 2_000.0 * 200f64.powf(rnd());
@@ -598,6 +598,12 @@ fn the_blended_switches_draw_every_pixel_once() {
                 }
             }
         }
+        // Their north-west corners.
+        let corners = level0
+            .iter()
+            .map(|(e, n)| to_home.apply(z, f64::from(*e) * 1000.0, f64::from(n + 1) * 1000.0));
+        let ground = crate::lod_blend::GroundMask::new(corners, 1000.0, eye);
+        let blend = LodBlend { ground, ..blend };
         let sub_of = |name: LodName, pe: f64, pn: f64| {
             let q = name.level.size_m() / 4.0;
             let [w, _, _, top] = name.rect_m();
@@ -605,9 +611,14 @@ fn the_blended_switches_draw_every_pixel_once() {
             let sk = (((top - pn) / q).floor() as usize).min(3);
             (sx, sk)
         };
-        for _ in 0..400 {
-            // A point within 1.3 × the render distance (or anywhere).
-            let (pe, pn) = (w + rnd() * (e - w), s + rnd() * (n - s));
+        for i in 0..500 {
+            // A point anywhere, the last hundred around the eye.
+            let (pe, pn) = if i < 400 {
+                (w + rnd() * (e - w), s + rnd() * (n - s))
+            } else {
+                let mut at = |a: f64, lo, hi| (a + (rnd() - 0.5) * 3000.0).clamp(lo, hi);
+                (at(ex, w, e - 1.0), at(en, s + 1.0, n - 1.0))
+            };
             let p = to_home.apply(z, pe, pn);
             let d = (p[0] - eye[0]).hypot(p[1] - eye[1]);
             let noise = rnd();
@@ -635,15 +646,19 @@ fn the_blended_switches_draw_every_pixel_once() {
                     _ => built.contains(&name.child(sx, sk)),
                 };
                 let parent = level != Level::L3 && built.contains(&name.parent());
-                let (near, far) = rect_span(sub_rect(&name, sx, sk, &to_home), eye[0], eye[1]);
+                let rect = sub_rect(&name, sx, sk, &to_home);
+                let (near, far) = rect_span(rect, eye[0], eye[1]);
+                let over = ground.touches(rect);
                 let (visible, v): (bool, FarVariant) =
-                    blended_variant(level, &reach, finer, parent, near, far);
+                    blended_variant(level, &reach, finer, parent, near, far, over);
                 assert_eq!(v.kind, FarKind::of(level));
                 if !visible {
                     continue;
                 }
                 let (lod, out) = blend.far_lod(v);
-                if keep(noise, d, band(lod.z, lod.w), band(out.x, out.y)) {
+                if keep(noise, d, band(lod.z, lod.w), band(out.x, out.y))
+                    && !(v.ground && ground.leaves_out(p, eye, noise))
+                {
                     drawn.push(match level {
                         Level::L1 => "L1",
                         Level::L2 => "L2",
@@ -658,6 +673,13 @@ fn the_blended_switches_draw_every_pixel_once() {
             let hole_free = built.contains(&l2) || reach.l3_m > 0.0;
             if level0.contains(&g) && !built.contains(&l1) {
                 assert!(!drawn.is_empty(), "{drawn:?} at {d:.0} m, {reach:?}");
+                // … but only along the loaded ground's edge: elsewhere,
+                // and always where the rider is, the ground alone.
+                assert!(d > 1.0 || ground.leaves_out(p, eye, noise));
+                if ground.leaves_out(p, eye, noise) {
+                    assert_eq!(drawn, ["level 0"], "at {d:.0} m");
+                    on_ground += 1;
+                }
             } else if hole_free {
                 assert_eq!(
                     drawn.len(),
@@ -669,6 +691,7 @@ fn the_blended_switches_draw_every_pixel_once() {
         }
     }
     assert!(checked > 10_000, "{checked}");
+    assert!(on_ground > 50, "{on_ground}");
 }
 
 /// A ride on `pkg` with the renderer's package systems (the rider 50 m
@@ -722,6 +745,111 @@ fn far_app(pkg: &WorldPackage) -> App {
         .insert_resource(fv)
         .add_plugins(PackagePlugin);
     app
+}
+
+/// What of the far view is drawn at the camera's own place: the squares
+/// under it that are visible and whose material leaves no gap there.
+fn far_over_rider(app: &mut App) -> Vec<LodName> {
+    use ocw_world::lod::blend::keep;
+    let w = app.world_mut();
+    let mut cam = w.query_filtered::<&GlobalTransform, With<FollowCamera>>();
+    let eye = cam.single(w).unwrap().translation();
+    let to_home = ToHome::new(w.resource::<PackageWorld>().set.projection());
+    let ground = w.resource::<crate::lod_blend::LodBlend>().ground;
+    let mut q = w.query::<(&FarViewSub, &Visibility, &MeshMaterial3d<FarMaterial>)>();
+    let materials = w.resource::<Assets<FarMaterial>>();
+    q.iter(w)
+        .filter(|(sub, vis, mat)| {
+            let r = sub_rect(&sub.name, sub.sq.0, sub.sq.1, &to_home);
+            let (near, _) = rect_span(r, f64::from(eye.x), f64::from(eye.z));
+            let look = materials.get(&mat.0).unwrap().extension.look;
+            let band = |a: f32, b: f32| (a >= 0.0).then_some((f64::from(a), f64::from(b)));
+            let (inner, outer) = (
+                band(look.lod.z, look.lod.w),
+                band(look.lod_out.x, look.lod_out.y),
+            );
+            assert!(look.ground.z == 0.0 || (look.ground, look.ground_tiles) == ground.uniform());
+            // At the rider's wheels and 200 m down the road.
+            let eye = [f64::from(eye.x), f64::from(eye.z)];
+            let at = |d: f64| {
+                (0..10).map(|n| f64::from(n) / 10.0).any(|n| {
+                    let p = [eye[0] + d, eye[1]];
+                    let free = look.ground.z > 0.0 && ground.leaves_out(p, eye, n);
+                    keep(n, d, inner, outer) && !free
+                })
+            };
+            near == 0.0 && **vis != Visibility::Hidden && (at(0.0) || at(200.0))
+        })
+        .map(|(sub, _, _)| sub.name)
+        .collect()
+}
+
+/// Regression (the ride page, 2026-12-27, Black Forest north at 48.875640,
+/// 8.406130, three of three starts): the cover went, and the rider sat in
+/// smooth green ground up to the chest, then wholly below it; the road came
+/// 8 – 10 s later. The tile under the rider was drawn all the time – the
+/// far view's L2 square (a 400 m grid) lay over it, metres above the road,
+/// because its L1 tile was not built yet. The far view comes tile by tile,
+/// in any order: at no time does it cover the rider's loaded ground, and
+/// where no ground is loaded it is still drawn. Also 20 m from the end of
+/// the world, where the next tile never comes.
+#[test]
+fn the_far_view_never_covers_the_ground_under_the_rider() {
+    the_ground_stays_free([4_180.0, 4_130.0], 25);
+    the_ground_stays_free([20.0, 4_130.0], 15);
+}
+
+/// The far view's tiles come one by one while the rider is at `eye`, with
+/// `tiles` level-0 tiles around.
+fn the_ground_stays_free(eye: [f64; 2], tiles: usize) {
+    let pkg = package();
+    let src = PackageGround::new(&pkg);
+    let mut app = far_app(&pkg);
+    let l1: Vec<LodName> = l1_of_package(&pkg, z32()).into_iter().collect();
+    let pts = (0..=100)
+        .map(|i| [eye[0] - 50.0 + f64::from(i) * 10.0, 5.0, eye[1]])
+        .collect();
+    let route = ocw_world::Route::from_points("m", "M", pts, false, 6.0).unwrap();
+    let riders = std::mem::take(&mut app.world_mut().resource_mut::<crate::RideView>().riders);
+    let mut view = crate::RideView::new(route);
+    view.riders = riders;
+    app.insert_resource(view);
+    let at = Vec3::new(eye[0] as f32, 8.0, eye[1] as f32);
+    app.world_mut()
+        .spawn((FollowCamera, GlobalTransform::from_translation(at)));
+    // Only the coarse tiles have come.
+    {
+        let mut fv = app.world_mut().resource_mut::<FarView>();
+        fv.clear();
+        for l2 in l1.iter().map(LodName::parent).collect::<HashSet<_>>() {
+            let mut t = LodTile::empty(l2);
+            t.heights.fill(30.0);
+            fv.insert(t);
+        }
+    }
+    let shown = |a: &App| a.world().resource::<FarViewMeshes>().shown_l2;
+    let mut seen = Vec::new();
+    far_until(&mut app, &mut seen, |a| {
+        let s = a.world().resource::<TileStreamer>();
+        s.loaded.len() >= tiles && shown(a) > 0 && !s.builds()
+    });
+    assert_eq!(far_over_rider(&mut app), [], "over the rider's road");
+    assert!(shown(&app) > 0, "drawn where the ground ends");
+    let ground = |a: &App| a.world().resource::<crate::lod_blend::LodBlend>().ground;
+    assert!(ground(&app).covers(eye));
+    // The finer tiles come one after the other.
+    for n in l1 {
+        let t = build_tile(n, &[&src]);
+        app.world_mut().resource_mut::<FarView>().insert(t);
+        let want = app.world().resource::<FarView>().len();
+        far_until(&mut app, &mut seen, |a| {
+            let (l1, l2) = a.world().resource::<FarViewMeshes>().built();
+            l1 + l2 == want
+        });
+        app.update();
+        assert_eq!(far_over_rider(&mut app), [], "after {}", n.name());
+    }
+    assert_eq!(ground(&app), Default::default(), "nothing left out now");
 }
 
 /// The far view's sub-meshes now.
