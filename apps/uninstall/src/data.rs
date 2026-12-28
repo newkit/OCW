@@ -735,9 +735,15 @@ mod tests {
         put(&h.outside.join("Profiles").join("p.toml"), "p");
         link(&h.outside, &ocw);
         let r = delete(&h.f, &Kind::ALL);
+        assert!(!r.refused.is_empty());
         assert!(r.refused.iter().all(|x| *x == Refusal::Link(ocw.clone())));
         assert_eq!(tree(&h.outside).len(), 2);
-        assert!(ocw.exists());
+        // The link itself is still there. Asked of the link and not through
+        // it: in an SSH session Windows follows no junction that a user
+        // without administrator rights made (error 448), so on our build
+        // machine this test shows that links are seen and refused, and the
+        // one on Linux that nothing behind them goes.
+        assert!(is_link(&ocw).unwrap());
     }
 
     #[test]

@@ -142,7 +142,7 @@ class Package(unittest.TestCase):
                     p.write_text(name)
             # Beside them, what must not come along.
             for name in ("assets/materials/.stamp", "assets/materials/fetch.log", "config/fonts/brand/gobold-uplow.otf",
-                         "target/release/ocw-bot.exe", "target/release/ocw-desktop.pdb"):
+                         "target/release/ocw-bot.exe", "target/release/ocw-server.pdb"):
                 p = tree / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("no")
@@ -150,7 +150,7 @@ class Package(unittest.TestCase):
             got = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
             want = {n for n in NEEDED if "*" not in n} | {"materials/grass.ktx2", "materials/asphalt.ktx2"}
             self.assertEqual(got, want)
-            (tree / "target/release/ocw-studio.exe").unlink()
+            (tree / "target/release/ocw-server.exe").unlink()
             with self.assertRaises(FileNotFoundError):
                 stage(tree, out)
         for s in (r"Where-Object { $_ -and $_ -notlike '#*' }", "if ($r.Optional -and -not $VoiceServer) { continue }",

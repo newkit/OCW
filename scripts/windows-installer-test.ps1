@@ -233,6 +233,8 @@ if ('data' -in $parts) {
             Check ($r.Code -ne 0 -and @(Left-Of).Count -eq $sample.Count) "OCWDELETE=$bad deletes nothing"
         }
         # Junctions: the rides folder is one, and one lies inside the worlds.
+        # (Over SSH Windows itself follows none that this account made; then
+        # this shows only that they are seen and handled.)
         $else = Join-Path $Out 'elsewhere'
         New-Item -ItemType Directory -Force -Path $else | Out-Null
         [IO.File]::WriteAllText((Join-Path $else 'precious.fit'), 'precious')
