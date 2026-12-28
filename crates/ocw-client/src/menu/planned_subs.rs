@@ -29,6 +29,9 @@ const USUAL_MS: i64 = 15 * 60_000;
 const NEAR_MS: i64 = 60 * 60_000;
 /// What ends a line is read for this long (s).
 pub const END_S: f64 = 8.0;
+/// A room opens at most this long before its ride (ms); what is kept or said
+/// beyond that is not believed.
+const LONGEST_MS: i64 = 40 * 24 * 60 * 60_000;
 /// Characters of the ride's name in the line.
 const NAME_CHARS: usize = 36;
 
@@ -55,13 +58,15 @@ pub(super) struct Subscription {
     rang: bool,
 }
 
-/// What the line says at its end, and since when (the app's s).
+/// What the line says at its end, since when the rider reads it (the app's s),
+/// and until when it makes sense to say it (the server's ms).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Ending {
     key: u32,
     title: String,
     says: String,
     since_s: Option<f64>,
+    until: UnixMs,
 }
 
 /// What is around the line now.
@@ -73,6 +78,8 @@ pub struct Around<'a> {
     pub riding: Option<&'a str>,
     /// Lines are wanted (`display.ride_messages`).
     pub on: bool,
+    /// A line has a place on the screen: the rider sees it.
+    pub drawn: bool,
 }
 
 /// The line.
@@ -112,13 +119,36 @@ impl Subscription {
     }
 
     /// The server has another start for it.
-    fn moved(&mut self, starts: UnixMs) {
+    fn moved(&mut self, starts: UnixMs, now: UnixMs) {
         self.ride.starts = starts;
-        (self.opens, self.over) = (None, None);
+        (self.opens, self.over, self.open, self.odd) = (None, None, None, 0);
+        self.opens_anew(now);
+    }
+
+    /// An opening still to come has a line of its own, whatever became of the
+    /// last one. (Moved by a few minutes the room just stays open.)
+    fn opens_anew(&mut self, now: UnixMs) {
+        if self.opens_at() > now {
+            (self.away, self.rang) = (false, false);
+        }
     }
 
     fn opens_at(&self) -> UnixMs {
-        self.opens.unwrap_or(self.ride.starts - USUAL_MS)
+        let starts = self.ride.starts;
+        (self.opens)
+            .filter(|t| (starts - LONGEST_MS..=starts).contains(t))
+            .unwrap_or(starts - USUAL_MS)
+    }
+
+    /// What its line says at its end.
+    fn ending(&self, says: String) -> Ending {
+        Ending {
+            key: self.ride.key,
+            title: cut(&self.ride.title, NAME_CHARS),
+            says,
+            since_s: None,
+            until: self.ride.starts + TOO_LATE_MS,
+        }
     }
 
     /// Whether joining its open room still makes sense.
@@ -234,15 +264,12 @@ impl Planned {
                     s.missing = 0;
                     let at = std::mem::replace(&mut s.ride, r.clone()).starts;
                     if at != r.starts {
-                        s.moved(r.starts);
                         // (Its line stands: the list may know before the room.)
-                        if self.shown == Some(r.key) && s.open.take().is_some() {
-                            self.ending = Some(Ending {
-                                key: r.key,
-                                title: cut(&r.title, NAME_CHARS),
-                                says: new_time(&self.zone, r.starts, self.now),
-                                since_s: None,
-                            });
+                        let stood = self.shown == Some(r.key) && s.open.is_some();
+                        s.moved(r.starts, self.now);
+                        if stood {
+                            let says = new_time(&self.zone, r.starts, self.now);
+                            self.ending = Some(s.ending(says));
                         }
                     }
                 }
@@ -265,18 +292,16 @@ impl Planned {
                 RoomState::Planned => {
                     (s.over, s.odd) = (None, 0);
                     let sec = |ms: UnixMs| ms.div_euclid(1000);
+                    let now = a.now.unwrap_or(now);
                     if let Some(at) = a.starts_at.filter(|t| sec(*t) != sec(s.ride.starts)) {
-                        s.moved(at);
+                        s.moved(at, now);
                         ends = Some(new_time(&zone, at, now));
                     } else if s.open.is_some() {
                         ends = Some("Its room is not open yet.".into());
                     }
                     s.open = None;
                     s.opens = a.opens_at.or(s.opens);
-                    if s.opens_at() > a.now.unwrap_or(now) {
-                        // The next opening has a line of its own.
-                        (s.away, s.rang) = (false, false);
-                    }
+                    s.opens_anew(now);
                 }
                 RoomState::Unknown => {
                     s.odd += 1;
@@ -296,14 +321,9 @@ impl Planned {
                 }
             },
         }
-        let title = cut(&s.ride.title, NAME_CHARS);
         if let Some(says) = ends.filter(|_| showing) {
-            self.ending = Some(Ending {
-                key,
-                title,
-                says,
-                since_s: None,
-            });
+            let ending = s.ending(says);
+            self.ending = Some(ending);
         }
     }
 
@@ -317,10 +337,11 @@ impl Planned {
     /// `first`: nothing was asked yet, or the ride was moved.
     ///
     /// Rarely: from an hour before the room opens every ten minutes, at the
-    /// opening within twenty seconds, then while the line shows once a minute.
+    /// opening within twenty seconds, then while the line shows once a minute;
+    /// after it every few minutes, for the ride may still be moved.
     pub fn subscribed_ask(&self, key: u32, first: bool, now: UnixMs, jitter: f64) -> Option<i64> {
         let s = self.sub(key)?;
-        if s.over.is_some() || !s.in_time(now) || (s.open.is_some() && s.away) {
+        if s.over.is_some() || !s.in_time(now) {
             return None;
         }
         let part = |ms: f64| (ms * jitter.clamp(0.0, 1.0)) as i64;
@@ -329,6 +350,8 @@ impl Planned {
             before - NEAR_MS + part(20.0 * 60_000.0)
         } else if first {
             part(5_000.0)
+        } else if s.open.is_some() && s.away {
+            5 * 60_000 + part(3.0 * 60_000.0)
         } else if s.open.is_some() {
             60_000 + part(30_000.0)
         } else if before > 0 {
@@ -352,29 +375,26 @@ impl Planned {
             }
             if s.open == Some(true) && s.calls(now) && around.on {
                 s.away = true;
-                full = Some((s.ride.key, s.ride.title.clone(), s.rang));
+                full = Some(s.ending(if s.rang {
+                    "Its room is full now.".into()
+                } else {
+                    "Its room is open, but full.".into()
+                }));
             }
         }
-        if let Some((key, title, was)) = full {
-            let says = if was {
-                "Its room is full now."
-            } else {
-                "Its room is open, but full."
-            };
-            self.ending = Some(Ending {
-                key,
-                title: cut(&title, NAME_CHARS),
-                says: says.into(),
-                since_s: None,
-            });
+        if full.is_some() {
+            self.ending = full;
         }
         if !around.on {
             (self.shown, self.ending) = (None, None);
             return None;
         }
         if let Some(e) = &mut self.ending {
-            let since = *e.since_s.get_or_insert(app_s);
-            if app_s - since < END_S {
+            // (Its seconds begin when it is seen: there may be no place.)
+            if around.drawn {
+                e.since_s.get_or_insert(app_s);
+            }
+            if e.since_s.map_or(now < e.until, |t| app_s - t < END_S) {
                 self.shown = Some(e.key);
                 return Some(Line {
                     key: e.key,

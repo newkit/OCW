@@ -234,7 +234,7 @@ impl Ride {
         let starts = v.get("starts_at")?.as_i64()?;
         let starts = (946_684_800..4_102_444_800)
             .contains(&starts)
-            .then_some(starts * 1000)?;
+            .then(|| starts * 1000)?;
         let room = v
             .get("join")
             .and_then(Value::as_str)
@@ -1173,7 +1173,7 @@ impl Planned {
             Known::Here if self.subs.iter().any(|s| s.is_news(self)) => {
                 "a ride of yours is off".into()
             }
-            Known::Asking | Known::Here => match self.next().next() {
+            Known::Asking | Known::Here => match self.next().first() {
                 Some(r) if self.can_join(r.key) => "open now: join it".into(),
                 Some(r) if is_open(&self.rooms, &r.room) => "open now, but full".into(),
                 Some(r) => format!("next: {}", self.zone.when(r.starts, self.now)),
@@ -1182,7 +1182,8 @@ impl Planned {
                 None => match self
                     .rides
                     .iter()
-                    .rfind(|r| !is_shut(&self.rooms, r, self.now))
+                    .filter(|r| !is_shut(&self.rooms, r, self.now))
+                    .max_by_key(|r| r.starts)
                 {
                     Some(r) => format!("started {}", self.away(r.starts)),
                     None => "none planned".into(),
@@ -1191,11 +1192,13 @@ impl Planned {
         }
     }
 
-    /// The rides that can still be ridden, soonest first.
-    fn next(&self) -> impl Iterator<Item = &Ride> {
-        self.rides
-            .iter()
-            .filter(|r| r.starts >= self.now || is_open(&self.rooms, &r.room))
+    /// The rides that can still be ridden, soonest first, whether subscribed
+    /// to or not.
+    fn next(&self) -> Vec<&Ride> {
+        let ahead = |r: &&Ride| r.starts >= self.now || is_open(&self.rooms, &r.room);
+        let mut out: Vec<&Ride> = self.rides.iter().filter(ahead).collect();
+        out.sort_by_key(|r| r.starts);
+        out
     }
 
     /// The month (year, month) the calendar shows for a day, moved by
@@ -1255,6 +1258,7 @@ impl Planned {
         }
         out.next = self
             .next()
+            .into_iter()
             .take(NEXT_RIDES)
             .map(|r| {
                 let open = is_open(&self.rooms, &r.room);

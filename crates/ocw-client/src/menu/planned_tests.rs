@@ -742,13 +742,17 @@ fn a_subscription_is_kept_and_comes_first() {
     assert_eq!(sheet.days.iter().filter(|d| d.mine).count(), 1);
     assert_eq!(
         sheet.next.iter().map(|n| n.mine).collect::<Vec<_>>(),
-        [true, false]
+        [false, true],
+        "the wall and the room's list go by the time"
     );
+    assert_eq!(p.summary(), "next: today 18:00");
     // Kept, without the server's list.
     let mut kept = p.subscriptions();
-    kept.as_array_mut()
-        .unwrap()
-        .extend([json!({"id": "x"}), json!(3)]);
+    kept.as_array_mut().unwrap().extend([
+        json!({"id": "x"}),
+        json!(3),
+        json!({"id": "9", "starts": i64::MAX, "room": "ride-9"}),
+    ]);
     let mut q = empty();
     q.reset(true);
     q.set_subscriptions(&kept);
@@ -788,11 +792,35 @@ fn the_server_is_asked_rarely_for_a_subscribed_ride() {
     let first = asked.iter().find(|t| **t >= 0).unwrap();
     assert!(*first <= 20_000, "{asked:?}");
     assert!(asked.len() < 35, "{asked:?}");
-    // Open: once a minute while the line stands, then not any more.
+    // A kept time that cannot be is not believed.
+    let mut q = p.clone();
+    let mut kept = q.subscriptions();
+    for opens in [i64::MIN, i64::MAX] {
+        kept[0]["opens"] = opens.into();
+        q.set_subscriptions(&kept);
+        assert_eq!(ask(&q, NOW, 0.5), ask(&p, NOW, 0.5));
+    }
+    // Open: once a minute while the line stands, then every few minutes: the
+    // ride may be moved.
     p.room_said(key(7), &Reply::Open, false);
     assert!(ask(&p, opens + 60_000, 0.0) >= 60_000);
     p.put_away(key(7));
-    assert_eq!(p.subscribed_ask(key(7), false, opens + 60_000, 0.0), None);
+    assert_eq!(ask(&p, opens + 60_000, 0.0), 300_000);
+    // Moved by a few minutes the room stays open: no new opening, no new line.
+    let on = Around {
+        on: true,
+        ..Around::default()
+    };
+    for (min, comes) in [(3, false), (90, true)] {
+        let mut q = p.clone();
+        q.now = opens + 5 * 60_000;
+        let mut r = ride(7, "Tuesday ride", 25);
+        r["starts_at"] = ((opens / 60_000 + 15 + min) * 60).into();
+        q.update(parse(&Value::from(vec![r]).to_string()).unwrap());
+        q.room_said(key(7), &Reply::Open, false);
+        let line = q.follow_line(on, q.now, 0.0);
+        assert_eq!(line.is_some(), comes, "by {min} min");
+    }
     let start = opens + 15 * 60_000;
     let mut q = subscribed(vec![ride(7, "Tuesday ride", 25)], 7);
     assert_eq!(
@@ -811,6 +839,7 @@ fn the_line_of_an_open_room() {
     let mut p = subscribed(vec![ride(7, "Tuesday ride", 1)], 7);
     let on = Around {
         on: true,
+        drawn: true,
         ..Around::default()
     };
     assert_eq!(p.follow_line(on, NOW, 0.0), None);

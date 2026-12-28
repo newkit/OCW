@@ -82,6 +82,8 @@ pub struct RideLine {
     /// The ride its *Join* was pressed for last.
     asked: Option<u32>,
     chord: bool,
+    /// Until when the question it opened takes no press.
+    question_s: Option<f64>,
     /// The ride to join once the hosted one has ended, and until when.
     then: Option<(u32, f64)>,
 }
@@ -283,16 +285,19 @@ fn presses(world: &mut World) {
         return;
     }
     let buttons = [Button::Join, Button::Away];
+    // (At its end it has no *Join*: that press is still for the line, and does
+    // nothing.)
     let there = |b: &Button| *b == Button::Away || joins;
     let mut pressed = None;
+    let mut taken = false;
     if key {
         let codes = free_keys(world.get_resource::<ActiveBindings>());
         let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
         for (b, code) in buttons.into_iter().zip(codes) {
-            if let Some((_, code)) = code.filter(|_| there(&b))
+            if let Some((_, code)) = code
                 && keys.clear_just_pressed(code)
             {
-                pressed = Some(b);
+                pressed = Some(b).filter(there);
             }
         }
     }
@@ -307,13 +312,14 @@ fn presses(world: &mut World) {
                 continue;
             }
             for (b, on) in buttons.into_iter().zip(on) {
-                if there(&b) && p.just_pressed(on) {
+                if p.just_pressed(on) {
                     p.digital_mut().reset(on);
-                    pressed = Some(b);
+                    taken = true;
+                    pressed = Some(b).filter(there);
                 }
             }
         }
-        world.resource_mut::<RideLine>().chord = pressed.is_some();
+        world.resource_mut::<RideLine>().chord = taken;
     }
     if pressed.is_some() && !quiet {
         world.resource_mut::<RideLine>().pressed = pressed;
@@ -372,6 +378,7 @@ fn follow(world: &mut World) {
         return;
     }
     let now = crate::now(world);
+    let drawn = world.resource::<RideLineBoxes>().body;
     let line = if waits(world) {
         None
     } else {
@@ -386,6 +393,8 @@ fn follow(world: &mut World) {
             card,
             riding: riding.as_deref(),
             on,
+            // (The box is of the last frame's line.)
+            drawn: drawn.is_some() && world.resource::<RideLine>().line.is_some(),
         };
         // (Every frame: nothing on the wall follows from it.)
         let mut p = world.resource_mut::<ServerRides>();
@@ -393,7 +402,6 @@ fn follow(world: &mut World) {
             .0
             .follow_line(around, server, now)
     };
-    let drawn = world.resource::<RideLineBoxes>().body;
     let mut l = world.resource_mut::<RideLine>();
     let l = l.bypass_change_detection();
     let same = |a: &Option<Line>, b: &Option<Line>| match (a, b) {
@@ -412,12 +420,13 @@ fn follow(world: &mut World) {
     if !as_it_was || !still {
         l.quiet_s = now + QUIET_S;
     }
-    if !as_it_was {
-        // (A press for the line before.)
+    if !as_it_was || !still {
+        // (A press for the line before, or for where it was.)
         l.pressed = None;
-        if let Some(n) = &line {
-            info!("planned ride: {} - {}", n.title, n.says);
-        }
+        l.fingers.values_mut().for_each(|on| *on = None);
+    }
+    if let Some(n) = line.as_ref().filter(|_| !as_it_was) {
+        info!("planned ride: {} - {}", n.title, n.says);
     }
     l.drawn = drawn;
     let pressed = l.pressed.take();
@@ -475,6 +484,26 @@ fn show(world: &mut World, line: Option<Line>, hand: Hand) {
     world
         .resource_mut::<RideLineView>()
         .set_if_neq(RideLineView(text));
+}
+
+/// Before the menu's input: the question has come, and is quiet for a moment.
+/// The second half of a double press on *Join* does not end the ride.
+pub(crate) fn prepare(world: &mut World) {
+    let asks = world
+        .get_resource::<MenuState>()
+        .is_some_and(|m| m.menu.page() == Some(Page::JoinOpened));
+    let now = crate::now(world);
+    if let Some(mut l) = world.get_resource_mut::<RideLine>() {
+        let l = l.bypass_change_detection();
+        l.question_s = asks.then(|| l.question_s.unwrap_or(now + QUIET_S));
+    }
+}
+
+pub(crate) fn question_just_came(world: &World) -> bool {
+    world
+        .get_resource::<RideLine>()
+        .and_then(|l| l.question_s)
+        .is_some_and(|t| crate::now(world) < t)
 }
 
 /// What [`Page::JoinOpened`] says: the ride that opens, and what becomes of

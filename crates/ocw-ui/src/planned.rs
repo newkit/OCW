@@ -18,7 +18,7 @@
 //! down by the server's clock and presses its own *Join* ([`joins_itself`]):
 //! the way of a rider's press, with the question about a missing trainer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -140,8 +140,10 @@ struct Rides {
     next_ask: HashMap<u32, f64>,
     /// When the room of each subscribed ride is asked for next (s).
     sub_ask: HashMap<u32, f64>,
-    /// The subscriptions as last kept.
+    /// The subscriptions as last kept, and the numbers of all this app had
+    /// since its start: others in the file are another app's.
     kept_subs: serde_json::Value,
+    had_subs: HashSet<String>,
     /// The server's clock beside the computer's, by its last answers.
     clock: ServerClock,
     clock_said: bool,
@@ -291,7 +293,30 @@ fn follow_url(world: &mut World) {
     }
     // (As it reads back: only what changes is written.)
     let now = world.resource::<ServerRides>().0.subscriptions();
-    world.resource_mut::<Rides>().kept_subs = now;
+    let mut r = world.resource_mut::<Rides>();
+    r.had_subs = numbers(&now).collect();
+    r.kept_subs = now;
+}
+
+/// The numbers of kept rides.
+fn numbers(kept: &serde_json::Value) -> impl Iterator<Item = String> {
+    (kept.as_array().into_iter().flatten()).filter_map(|r| r.get("id")?.as_str().map(str::to_owned))
+}
+
+/// `mine` with the rides another app on this computer has kept meanwhile
+/// (`file`: the server's part of it, `had`: whatever was this app's own).
+fn with_others(
+    mut mine: serde_json::Value,
+    file: Option<&serde_json::Value>,
+    had: &HashSet<String>,
+) -> serde_json::Value {
+    let id = |r: &serde_json::Value| r.get("id")?.as_str().map(str::to_owned);
+    let theirs = file.and_then(|f| f.as_array()).into_iter().flatten();
+    let theirs = theirs.filter(|r| id(r).is_some_and(|i| !had.contains(&i)));
+    if let Some(m) = mine.as_array_mut() {
+        m.extend(theirs.cloned());
+    }
+    mine
 }
 
 /// The subscriptions kept on this device, by server.
@@ -337,7 +362,10 @@ fn keep_subscribed(world: &mut World) {
         return;
     }
     world.resource_mut::<ServerRides>().set_changed();
-    world.resource_mut::<Rides>().kept_subs = now.clone();
+    let mut r = world.resource_mut::<Rides>();
+    r.kept_subs = now.clone();
+    r.had_subs.extend(numbers(&now));
+    let had = r.had_subs.clone();
     let store = world
         .get_resource::<PlannedSource>()
         .and_then(|s| s.subscribed);
@@ -345,6 +373,7 @@ fn keep_subscribed(world: &mut World) {
         return;
     };
     let mut all = all_subscribed(world);
+    let now = with_others(now, all.get(&url), &had);
     if now.as_array().is_some_and(Vec::is_empty) {
         all.remove(&url);
     } else {
