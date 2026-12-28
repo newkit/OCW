@@ -42,6 +42,8 @@ mod ride_file;
 mod open_rooms_tests;
 #[cfg(test)]
 mod planned_rides_tests;
+#[cfg(test)]
+mod planned_wait_tests;
 mod regions;
 mod restart;
 mod ride;

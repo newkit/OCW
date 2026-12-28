@@ -515,6 +515,7 @@ const ROOM_LINES: &[&str] = &[
     "place.with host",
     "place.route none",
     "planned.file 7",
+    "planned.wait off",
     // The riders and the workshop.
     "hearts.grant 500",
     "bikes.buy none",
