@@ -96,7 +96,9 @@ const JOINT_UP_M: f64 = 0.6;
 const PROBE_M: f64 = 0.2;
 /// The terrain's cuts are chosen anew every so many axis points.
 const CUT_CHUNK: usize = 40;
-/// A deck lower than the headroom by no more than this is not listed (m).
+/// A deck lower than the headroom by no more than this is not listed (m),
+/// and one so little under [`RIDER_M`] does not close the way: the drawn
+/// deck lies on its road's surface to within some centimetres.
 const LOW_TOL_M: f64 = 0.05;
 
 /// A drawn triangle that may stand in a passage.
@@ -198,7 +200,8 @@ pub fn sweep(
         // The upper road's own deck hangs there: a matter of the heights.
         // In front of it nothing of its verge or wall has any business.
         let over = ways.over([x, z], a.y, FACE_M);
-        let deck = up >= RIDER_M && (o.2 || over.is_some_and(|y| f64::from(q.y) >= y - DECK_MAX_M));
+        let deck = up >= RIDER_M - LOW_TOL_M
+            && (o.2 || over.is_some_and(|y| f64::from(q.y) >= y - DECK_MAX_M));
         if deck && up >= p.headroom - LOW_TOL_M {
             return;
         }
@@ -296,7 +299,7 @@ pub fn sweep(
             Some(Block {
                 // What hangs a rider's height above the way all along is
                 // the edge of what lies over it: open, but low.
-                key: if key == CLOSED && up >= RIDER_M && part != TERRAIN {
+                key: if key == CLOSED && up >= RIDER_M - LOW_TOL_M && part != TERRAIN {
                     LOW
                 } else {
                     key

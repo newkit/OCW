@@ -104,6 +104,7 @@ impl PackageJunctions {
                 pj.note_surfaces(pkg, e.tiles.iter());
             }
         }
+        pj.set.set_tunnels(g, pkg.look.tunnels.as_ref());
         Some(pj)
     }
 
@@ -430,6 +431,8 @@ pub struct ShapedTile<'a> {
     /// The open and gallery stretches of the tunnels in this tile with
     /// their edges ([`Self::with_tunnels`]) …
     pub open: Vec<(usize, RoadStrip)>,
+    /// … their rows where a wall beside them moves an edge in …
+    pub open_rows: Vec<Option<Vec<[[f32; 3]; 2]>>>,
     /// … and the tile's strips they join.
     pub open_joins: Vec<RoadStrip>,
     /// The lanes of the tunnels under their roofs near this tile: the side
@@ -462,8 +465,16 @@ impl ShapedTile<'_> {
                 .into_iter()
                 .map(move |(e, s)| (e, crate::one_surface::in_tile(&s, k, size).unwrap_or(s)))
                 .filter(|(_, s)| s.points.len() >= 2)
+                .map(|(e, mut s)| {
+                    let moved = pj.set.narrowed(g, e, &s.points, s.width_m / 2.0);
+                    let rows = moved.map(|sh| {
+                        s.points = sh.points;
+                        sh.rows
+                    });
+                    ((e, s), rows)
+                })
         };
-        self.open = strips(key, roads).collect();
+        (self.open, self.open_rows) = strips(key, roads).unzip();
         self.open_joins = crate::road_mesh::meeting(&self.open, roads);
         let lo = [f64::from(key.x) * size, f64::from(key.z) * size];
         let (lo, hi) = (
@@ -492,8 +503,8 @@ impl ShapedTile<'_> {
             }
         }
         for k in around(key) {
-            for (e, s) in strips(k, &[]) {
-                let (mut tris, _) = strip_tris(&s, None, [s.dress.start_m, 1.0]);
+            for ((e, s), rows) in strips(k, &[]) {
+                let (mut tris, _) = strip_tris(&s, rows.as_deref(), [s.dress.start_m, 1.0]);
                 tris.retain(|(v, _)| {
                     [(0, 0), (2, 1)].iter().all(|&(c, i)| {
                         v.iter().any(|q| q[c] >= lo[i]) && v.iter().any(|q| q[c] <= hi[i])
@@ -636,6 +647,7 @@ pub fn shape_tile<'a>(
         },
         round: Vec::new(),
         open: Vec::new(),
+        open_rows: Vec::new(),
         open_joins: Vec::new(),
         roofed: Vec::new(),
     };
@@ -1377,10 +1389,6 @@ fn strip_bands(
     out.iter().any(|r| r[0] > 0.0 || r[1] > 0.0).then_some(out)
 }
 
-/// The lanes in tunnels' tubes among the carriageways: their numbers begin
-/// here.
-const TUBES: u32 = 1 << 30;
-
 /// Every carriageway of a shaped tile – its strips, junction and place
 /// surfaces, the tunnels' open stretches – for cutting back the side dress of the others (spec 4.8.3):
 /// the index, the owner of the first patch and of the first place (the
@@ -1401,9 +1409,9 @@ pub fn tile_carriageways(
         ways.add_mesh(&sf.vertices, &sf.triangles, lift, first_place + k as u32);
     }
     let first_open = first_place + t.places.len() as u32;
-    for (k, (_, s)) in t.open.iter().enumerate() {
+    for (k, ((_, s), rows)) in t.open.iter().zip(&t.open_rows).enumerate() {
         ways.add_edges(
-            &crate::road_mesh::strip_edges(s, None),
+            &crate::road_mesh::strip_edges(s, rows.as_deref()),
             first_open + k as u32,
         );
     }
@@ -1485,6 +1493,7 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
     let first_open = first_place + t.places.len() as u32;
     if !t.open.is_empty() {
         let strips: Vec<RoadStrip> = t.open.iter().map(|o| o.1.clone()).collect();
+        let rows: Vec<_> = t.open_rows.iter().map(Option::as_deref).collect();
         // Their side dress ends at every road of the tile, not at each
         // other's only (a wall over the road beside an underpass, Andorra
         // 1069145054), and at the tunnels beside them in their tubes.
@@ -1492,7 +1501,7 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
         let up = |q: [f32; 3]| Vec3::from(q) + Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
         for (k, lane) in t.roofed.iter().enumerate() {
             let edges: Vec<[Vec3; 2]> = lane.iter().map(|r| r.map(up)).collect();
-            lanes.add_edges(&edges, TUBES + k as u32);
+            lanes.add_edges(&edges, crate::carriageways::TUBES + k as u32);
         }
         let ctx = &RoadContext {
             clip: Some(crate::road_mesh::Clip {
@@ -1501,7 +1510,7 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
             }),
             ..*ctx
         };
-        let (mut m, [o, _]) = crate::road_mesh::road_meshes_owned(&strips, &[], &[], ctx);
+        let (mut m, [o, _]) = crate::road_mesh::road_meshes_owned(&strips, &rows, &[], ctx);
         crate::road_mesh::open_joints(&mut m.roads, &strips, &t.open_joins, ctx);
         let no = crate::road_mesh::NO_STRIP;
         own.extend(o.iter().map(|&k| if k == no { no } else { first_open + k }));

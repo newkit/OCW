@@ -503,6 +503,21 @@ impl TunnelSections {
 }
 
 impl TunnelSections {
+    /// The stretches of tunnel edge `id` under the open sky (no gallery) as
+    /// drawn ([`Self::drawn_spans`]): a road like any other, whose edge can
+    /// give way to a wall beside it ([`crate::junction::ledge`]).
+    pub fn sky_spans(&self, id: u64) -> Vec<(f64, f64)> {
+        let secs = self.edges.get(&id).map_or(&[][..], |s| s);
+        let drawn = self.drawn_spans(id);
+        (secs.iter().filter(|s| s.kind == SectionKind::Open))
+            .flat_map(|s| {
+                (drawn.iter())
+                    .map(|d| (d.0.max(s.from), d.1.min(s.to)))
+                    .filter(|d| d.1 > d.0)
+            })
+            .collect()
+    }
+
     /// [`Self::surface_spans`] as drawn: beside a tube or a box they begin
     /// at its portal, [`COLLAR_M`] out of its stretch – the tube has its own
     /// floor up to there, and two surfaces at one height flicker.

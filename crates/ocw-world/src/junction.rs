@@ -3330,6 +3330,9 @@ pub struct JunctionSet {
     /// … and how far its drawn edges move in for the wall between them
     /// (spec 4.8.6, [`ledge`]); made at their first use.
     ledges: Vec<OnceLock<Option<Arc<ledge::Cuts>>>>,
+    /// The tunnels with their stretches under the open sky: roads for
+    /// the walls beside them ([`Self::set_tunnels`]).
+    open: Arc<ledge::Open>,
     /// The stored places' lookups (spec 4.8.10 W2c (2b-3)): the ridden
     /// height on a place's surface ([`JunctionSet::place_height`]); made at
     /// its first use.
@@ -3356,6 +3359,7 @@ impl Clone for JunctionSet {
             ledge_wants: self.ledge_wants.clone(),
             ledge_needs: self.ledge_needs.clone(),
             ledges: self.ledges.clone(),
+            open: self.open.clone(),
             places: self.places.clone(),
         }
     }
@@ -3392,8 +3396,30 @@ impl JunctionSet {
             ledge_wants: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
             ledge_needs: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
             ledges: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            open: Default::default(),
             places: OnceLock::new(),
         }
+    }
+
+    /// Takes the sections of the tunnels of `g`: where they lie under the
+    /// open sky their edges, too, move in for the wall beside them (an open
+    /// stretch 1.5 m under the twin carriageway beside it had that one's
+    /// wall in its lane, Andorra 182549287).
+    pub fn set_tunnels(&mut self, g: &RoadGraph, t: Option<&crate::tunnels::TunnelSections>) {
+        let open = |t: &crate::tunnels::TunnelSections| -> ledge::Open {
+            (g.edges.iter().enumerate())
+                .filter(|(_, e)| e.tunnel && t.edges.contains_key(&e.id.0))
+                .map(|(i, e)| (i, t.sky_spans(e.id.0)))
+                .collect()
+        };
+        let open = t.map(open).unwrap_or_default();
+        if *self.open == open {
+            return;
+        }
+        self.open = Arc::new(open);
+        self.ledge_wants.iter_mut().for_each(|s| drop(s.take()));
+        self.ledge_needs.iter_mut().for_each(|s| drop(s.take()));
+        self.ledges.iter_mut().for_each(|s| drop(s.take()));
     }
 
     /// The road surface plan makes its surfaces only at the vertices of
@@ -5419,6 +5445,19 @@ impl JunctionSet {
         if m[0] > 0.0 {
             whole.push((0.0, m[0]));
         }
+        // A tunnel's tubes and galleries.
+        if g.edges[ei].tunnel {
+            let mut from = 0.0;
+            for &(a, b) in self.open.get(&ei).into_iter().flatten() {
+                if a > from + 1e-3 {
+                    whole.push((from, a));
+                }
+                from = b;
+            }
+            if l > from + 1e-3 {
+                whole.push((from, l));
+            }
+        }
         if m[1] > 0.0 {
             whole.push((l - m[1], l));
         }
@@ -5478,6 +5517,7 @@ impl JunctionSet {
                 grid: self.grid(g),
                 band: &self.side,
                 degree: &self.degree,
+                open: &self.open,
                 heights: &drawn,
             };
             let whole = |e: usize| self.drawn_whole(g, e);

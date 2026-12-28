@@ -880,6 +880,10 @@ impl RoadNetwork {
             .filter(|w| w.keys.len() == self.graph.vertices.len());
         let mut n = self.with_junction_index(index);
         n.tunnels = pkg.look.tunnels.clone().map(std::sync::Arc::new);
+        if n.tunnels.is_some() {
+            let set = std::sync::Arc::make_mut(&mut n.junctions);
+            set.set_tunnels(&n.graph, n.tunnels.as_deref());
+        }
         match wire {
             Some(w) => n.with_wire_numbering(Some(w)),
             None => n,

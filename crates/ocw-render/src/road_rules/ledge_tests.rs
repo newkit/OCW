@@ -113,6 +113,58 @@ fn no_wall_stands_in_the_lane_of_either_road() {
     }
 }
 
+/// Andorra, 42.4698 N 1.4920 E (2026-12-28): the lower carriageway is an open
+/// stretch of a tunnel. Its edge did not give way, and the upper one's wall
+/// stood in its lane.
+#[test]
+fn an_open_stretch_of_a_tunnel_gives_way_to_the_wall_beside_it() {
+    use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
+    let mut pkg = world(&Shape::default());
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let mut t = TunnelSections::default();
+    let sec = |from, to, kind| Section { from, to, kind };
+    for (e, l) in [
+        (LOWER[0], vec![sec(0.0, 200.0, SectionKind::Open)]),
+        (
+            LOWER[1],
+            vec![
+                sec(0.0, 100.0, SectionKind::Open),
+                sec(100.0, 200.0, SectionKind::Bored),
+            ],
+        ),
+    ] {
+        g.edges[e].tunnel = true;
+        t.edges.insert(g.edges[e].id.0, l);
+    }
+    pkg.graph = Some(std::sync::Arc::new(g));
+    pkg.look.tunnels = Some(t);
+    let w = dress(&meshes(&pkg).roads);
+    let net = RoadNetwork::new(pkg.graph.clone().unwrap()).with_package_junctions(&pkg);
+    let mut x = 384.0;
+    while x < 590.0 {
+        let (e, at) = if x < 500.0 {
+            (LOWER[0], x - 300.0)
+        } else {
+            (LOWER[1], x - 500.0)
+        };
+        let r = net.edge_span(e, at);
+        // (Whole again up to the portal.)
+        assert!(x > 580.0 || r.left + r.right < 6.7, "{x}: {r:?}");
+        for k in 0..=8 {
+            let l = -(r.left - 0.1) + (r.left + r.right - 0.2) * f64::from(k) / 8.0;
+            let from = Vec3::new(x as f32, LOWER_Y as f32 + 0.4, (LOWER_Z + l) as f32);
+            assert!(!hits(&w, from, Vec3::X, 4.0), "a wall at {x}, {l} m");
+        }
+        x += 4.0;
+    }
+    // In its tube the lane is whole: there the upper road gives way alone
+    // (Tenerife 24331330: the verge of the open stretch beside the tube).
+    let r = net.edge_span(LOWER[1], 130.0);
+    assert_eq!((r.left, r.right), (3.5, 3.5));
+    let r = net.edge_span(UPPER, 315.0);
+    assert!((r.left + r.right - 5.7).abs() < 0.1, "{r:?}");
+}
+
 #[test]
 fn the_wall_stands_between_them_without_a_gap() {
     for s in shapes() {
