@@ -24,9 +24,11 @@ ride, `dev.junction N`): the arrows are where the app draws them, and a real
 tap on each of 2 to 6 changes the choice.
 
 The page alone is part of `make test-unit` and of every merge check on its
-Linux machine (merge_check.py EXTRA_A); without Playwright (`make
-deps-webkit`; GitHub's CI and the small builders have none) it is skipped and
-says so. OCW_NEED_PLAYWRIGHT=1 makes that a failure.
+Linux machine (merge_check.py EXTRA_A). Without Playwright (`make
+deps-webkit`; GitHub's CI and the small builders have none), and where one of
+the browsers cannot start for want of system libraries (leela's WebKit), it is
+skipped and says so: the merge check then runs it on another machine
+(OCW_SKIP_EXIT). OCW_NEED_PLAYWRIGHT=1 makes a skip a failure.
 """
 import argparse
 import http.server
@@ -381,7 +383,8 @@ class Run:
     def go(self):
         from playwright.sync_api import sync_playwright
         sys.path.insert(0, str(HERE))
-        from web_browser import MUTE_FLAGS, find, mute_browser
+        from web_browser import MUTE_FLAGS, find, mute_browser, not_here, skipped
+        missing_here = []
         if self.a.app:
             ws = load("web_serve", "web-serve.py")
             missing = ws.missing_build(self.a.app, ["ocw-gpu.js", "ocw_web_webgl2_bg.wasm"])
@@ -395,17 +398,27 @@ class Run:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.root = f"http://127.0.0.1:{httpd.server_address[1]}/"
         with sync_playwright() as pw:
-            for engine in self.a.engines.split(","):
+            def launch(engine):
                 if engine == "webkit":
-                    browser = mute_browser(pw.webkit.launch())
-                else:
-                    soft = self.a.software or not self.a.app
-                    gl = (["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if soft
-                          else ["--enable-features=Vulkan", "--use-angle=vulkan"])
-                    browser = mute_browser(pw.chromium.launch(executable_path=find(), args=[
-                        "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
-                        "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
-                        *gl, *MUTE_FLAGS]))
+                    return mute_browser(pw.webkit.launch())
+                soft = self.a.software or not self.a.app
+                gl = (["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if soft
+                      else ["--enable-features=Vulkan", "--use-angle=vulkan"])
+                return mute_browser(pw.chromium.launch(executable_path=find(), args=[
+                    "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
+                    "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
+                    *gl, *MUTE_FLAGS]))
+
+            for engine in self.a.engines.split(","):
+                try:
+                    browser = launch(engine)
+                except Exception as e:  # noqa: BLE001
+                    why = not_here(e)
+                    if not why:
+                        raise
+                    missing_here.append(f"{engine} cannot start here ({why})")
+                    print(f"test_web_junction: {missing_here[-1]}")
+                    continue
                 if not self.a.app:
                     self.blind(browser, engine)
                 for screen in self.a.screens.split(","):
@@ -415,6 +428,8 @@ class Run:
                         self.check(f"{engine} {screen}: the run finished", False, f"{e!r}\n" + "\n".join(self.said[-12:]))
                 browser.close()
         print(f"test_web_junction: {self.n} checks, {len(self.bad)} failed")
+        if missing_here and not self.bad:
+            return skipped("test_web_junction", "; ".join(missing_here))
         return 1 if self.bad else 0
 
 
@@ -432,8 +447,9 @@ def main():
         if VENV.exists() and not os.environ.get("OCW_IN_VENV"):
             sys.exit(subprocess.call([str(VENV), str(Path(__file__).resolve()), *sys.argv[1:]],
                                      env={**os.environ, "OCW_IN_VENV": "1"}))
-        print("test_web_junction: no Playwright here (make deps-webkit): SKIPPED, the page was not tested")
-        sys.exit(1 if os.environ.get("OCW_NEED_PLAYWRIGHT") == "1" else 0)
+        sys.path.insert(0, str(HERE))
+        from web_browser import skipped
+        sys.exit(skipped("test_web_junction", "no Playwright here (make deps-webkit)"))
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
     sys.exit(Run(a).go())

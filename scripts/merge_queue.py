@@ -23,7 +23,8 @@ or leela while marge is out) and a branch waits, it starts `run-batch`:
     (detached: the next batch does not wait for the clean-up);
     a push refused because main moved: the landing commit is dropped,
     origin/main merged, the batch checked again;
-  * a check that ran out of disk space (merge_check exit 75) is no failure:
+  * a check that ran out of disk space, or had a step no available machine
+    can run (merge_check exit 75), is no failure:
     it runs once more, on a machine with room (OCW_DISK_FULL names the full
     ones); again 75, the batch ends `machine-problem`, its branches go back
     to the queue and the dashboard waits before the next batch;
@@ -483,6 +484,22 @@ def full_machines(log: Path) -> list:
                    for m in l[len(merge_check.MACHINE_PROBLEM):].split()})
 
 
+def machine_reason(log: Path) -> str:
+    steps = not_run_steps(log)
+    if steps:
+        return "no available machine can run " + ", ".join(steps)
+    return "disk full or short of memory: free space on the build machines"
+
+
+def not_run_steps(log: Path) -> list:
+    """The steps merge_check named as run on no machine in its log."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    return sorted({s for l in lines if l.startswith(merge_check.NOT_RUN) for s in l[len(merge_check.NOT_RUN):].split()})
+
+
 def check_with_retry(ctx: Ctx, wt: Path, batch: dict, tag: str) -> str:
     """"pass", "fail" or "machine". The merge check, and once more when it
     fails (a flaky test: the second run repeats only the units without a
@@ -502,7 +519,7 @@ def check_with_retry(ctx: Ctx, wt: Path, batch: dict, tag: str) -> str:
         if rc == merge_check.EXIT_MACHINE:
             machines = full_machines(log)
             full.update(machines)
-            ctx.queue.event("machine-problem", batch=batch["id"], reason="disk full or short of memory", machines=machines,
+            ctx.queue.event("machine-problem", batch=batch["id"], reason=machine_reason(log), machines=machines,
                             again=not retried, log=str(log), branches=branches)
             if retried:
                 return "machine"
@@ -699,7 +716,7 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
             batch["state"] = "machine-problem"
             _set_state(q, batch["merged"], "waiting")
             q.event("batch-requeued", batch=n, branches=batch["merged"],
-                    reason="the check ran out of disk space twice: free space on the build machines")
+                    reason="twice no result of the check: " + machine_reason(Path(batch["check_logs"][-1])))
             _remove_worktree(ctx, wt, batch["branch"])
             return
         if result == "fail":

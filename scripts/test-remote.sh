@@ -7,15 +7,17 @@
 # diff) and the build log's cargo numbers (scripts/build_profile.py, also its own unit tests).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+root=$PWD
 fail=0
 check() { if [ "$1" = "$2" ]; then echo "ok   $3"; else echo "FAIL $3 (got $1, want $2)"; fail=1; fi; }
 
 # The remote shell function, as remote.sh joins it into one line.
 fn=$(awk '/^read -r -d .. slot_fifo/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | tr '\n' ' ')
 [ -n "$fn" ] || { echo "FAIL: slot_fifo not found in remote.sh"; exit 1; }
-ocw_d=$(mktemp -d)
+ocw_tmp=$(mktemp -d); ocw_d=$ocw_tmp/ocw-tasks; mkdir "$ocw_d"
+eval "$(grep -v '^#' scripts/remote-tasks.sh)"
 sleep 60 & live=$!
-trap 'kill $live 2>/dev/null || true; rm -rf "$ocw_d"' EXIT
+trap 'kill $live 2>/dev/null || true; rm -rf "$ocw_tmp"' EXIT
 ocw_t0=1000
 ocw_f=$ocw_d/$$-1000.json
 eval "$fn"
@@ -128,6 +130,7 @@ s=$(mktemp -d)
   h1=$(profile_hash)
   sed -i 's/lto = true/lto = false/' "$snap_dir/tree/Cargo.toml"
   check "$(profile_hash)" "$h1" "profile: a release-profile change does not count"
+  tasks_sh="ocw_tmp=$s; $(grep -v '^#' "$root/scripts/remote-tasks.sh")"
   os=linux SSH=(bash) target=-c repo=$s/machine checkout_dir=OCW-test-profile-$$ machine=testbox log_root=$s/log
   mkdir -p "$repo/target/debug" "$repo/target/release"; echo x >"$repo/target/debug/a"
   profile_check 1 2>/dev/null
@@ -581,9 +584,11 @@ print(json.dumps({"machines": [{"name": n, "online": True, "enabled": True, "que
   bg=""
   trap 'for p in $bg; do kill $p 2>/dev/null || true; done; rm -rf "$d"' EXIT
   sh_of() { awk -v n="$1" '$0 ~ "^read -r -d .. " n " " { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh; }
-  eval "$(sh_of mem_sh)"
-  ocw_d=$d/tasks ocw_f=$d/tasks/own.json ocw_proc=$d/proc ocw_light=0 ocw_mmin=-1 ocw_msp=10 ocw_mpm=10
-  mkdir -p "$d/tasks" "$d/proc/pressure"
+  tasks_sh=$(grep -v '^#' scripts/remote-tasks.sh)
+  eval "$tasks_sh"; eval "$(sh_of mem_sh)"
+  ln -s "$d/ocw-tasks" "$d/tasks"  # the tests' short name of the folder
+  ocw_tmp=$d ocw_f=$d/tasks/own.json ocw_proc=$d/proc ocw_light=0 ocw_mmin=-1 ocw_msp=10 ocw_mpm=10
+  mkdir -p "$d/ocw-tasks" "$d/proc/pressure"
   meminfo() { # TOTAL_GB AVAILABLE_GB SWAP_GB SWAPFREE_GB PSI
     awk -v t="$1" -v a="$2" -v s="$3" -v f="$4" 'BEGIN { k = 1048576; printf "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: %d kB\nSwapFree: %d kB\n", t * k, a * k, s * k, f * k }' >"$d/proc/meminfo"
     printf 'some avg10=90.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=%s avg60=0.00 avg300=0.00 total=1\n' "$5" >"$d/proc/pressure/memory"
@@ -628,8 +633,8 @@ EOF
 
   # The wait itself: slot_wait with the flock slots and the marker, moved
   # into the scratch directory.
-  prelude="$(sh_of marker_sh; sh_of slot_take_flock; sh_of slot_fifo; sh_of mem_sh; sh_of slot_wait)"
-  prelude=${prelude//\/tmp\/ocw-tasks/$d/tasks}; prelude=${prelude//\/tmp\/ocw-build-slot-/$d/slot-}; prelude=${prelude//@SLOTS@/1}
+  prelude="ocw_tmp=$d; $tasks_sh $(sh_of marker_sh; sh_of slot_take_flock; sh_of slot_fifo; sh_of mem_sh; sh_of slot_wait)"
+  prelude=${prelude//@SLOTS@/1}
   waiter() { # NAME LIGHT WAIT_MIN: writes $d/NAME.got once it has the slot
     bash -c "ocw_meta='\"light\":$2'; ocw_proc=$d/proc ocw_mpoll=0.2; $prelude
       ocw_q=; ocw_light=$2; ocw_mmin=-1; ocw_msp=10; ocw_mpm=10; ocw_mwait=$3; ocw_slot; ocw_mark running \$ocw_n; echo \$ocw_n >$d/$1.got; sleep 1" 2>"$d/$1.err" &
@@ -641,7 +646,7 @@ EOF
     until_file "$d/heavy.err" || true
     check "$(grep -c '^remote.sh: this machine is short of memory (1.0 GB of memory free, 6.0 GB needed): waiting until there is room, at most 5 min$' "$d/heavy.err")" 1 "hold: says why it waits"
     check "$(cat "$d"/tasks/*.json | grep -c '"state":"waiting".*"hold":"memory","why":"1.0 GB of memory free, 6.0 GB needed"')" 1 "hold: the marker says so"
-    check "$(flock -n "$d/slot-1.lock" true && echo free)" free "hold: no slot is held meanwhile"
+    check "$(flock -n "$d/ocw-build-slot-1.lock" true && echo free)" free "hold: no slot is held meanwhile"
     sleep 1.1
     waiter light 1 5; l=$!; bg="$bg $l"
     check "$(until_file "$d/light.got" && cat "$d/light.got")/$([ -e "$d/heavy.got" ] || echo waits)" 1/waits "hold: a light run passes it"
@@ -653,7 +658,7 @@ EOF
     meminfo 30 1 0 0 0
     rc=0; waiter gone 0 0; wait $! || rc=$?
     check "$rc/$(grep -c '^remote.sh: gave up: still short of memory after 0 min' "$d/gone.err")/$([ -e "$d/gone.got" ] || echo not-run)" 75/1/not-run "hold: ends with exit 75 and a message after the longest wait"
-    check "$(find "$d/tasks" -name '*.json' | wc -l | tr -d ' ')" 0 "hold: no marker left"
+    check "$(find "$d/ocw-tasks" -name '*.json' | wc -l | tr -d ' ')" 0 "hold: no marker left"
   fi
 
   # Settings, light commands, world builds.
@@ -699,13 +704,13 @@ if [ "$(uname)" = Linux ] && command -v setsid >/dev/null && command -v setpriv 
 (
   d=$(mktemp -d)
   trap 'for f in "$d"/pid.*; do [ -e "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null || true; done; rm -rf "$d"' EXIT
-  mkdir -p "$d/bin" "$d/home/.cargo" "$d/config" "$d/tree" "$d/plain" "$d/tasks"
+  mkdir -p "$d/bin" "$d/home/.cargo" "$d/config" "$d/tree" "$d/plain"
   : >"$d/home/.cargo/env"
   cat >"$d/bin/ssh" <<EOF
 #!/bin/bash
 while [ \$# -gt 0 ]; do case "\$1" in -i | -p | -o | -l) shift 2 ;; -*) shift ;; *) break ;; esac; done
 shift
-cmd="\$*"; cmd=\${cmd//\/tmp\/ocw-tasks/$d/tasks}; cmd=\${cmd//\/tmp\/ocw-build-slot-/$d/slot-}
+cmd="\$*"; cmd=\${cmd//ocw_tmp=\/tmp;/ocw_tmp=$d;}
 export HOME=$d/home OCW_WATCH_S=0.3
 [ -e $d/no-systemd ] && export PATH=$d/plain:\$PATH
 setsid -w bash -c "\$cmd"
@@ -725,6 +730,7 @@ EOF
     if [ $mode = plain ]; then : >"$d/no-systemd"; else rm -f "$d/no-systemd"; fi
     rc=0; out=$(R 'echo "it'"'"'s $((1 + 1))"; cat; exit 7' 2>"$d/err") || rc=$?
     check "$out/$rc" "it's 2/7" "run ($mode): output, quoting and exit code"
+    check "$(R 'v=1; false | true; echo "${PIPESTATUS[0]}${v}${none:-3}$v"' 2>/dev/null)" 1131 "run ($mode): the command's own variables reach its shell"
     check "$(grep -c 'no user systemd on this machine: the job runs without a memory ceiling' "$d/err")" "$([ $mode = plain ] && echo 1 || echo 0)" "run ($mode): a missing ceiling is said once"
     check "$(R 'grep SigIgn /proc/self/status' 2>/dev/null | tr -d '\t ')" "SigIgn:$(sed -n 's/^SigIgn:[ \t]*//p' /proc/self/status)" "run ($mode): the job ignores no signal it did not before"
     R 'nohup sleep 100 >/dev/null 2>&1 & echo $! >'"$d/pid.d" >/dev/null 2>&1
@@ -738,9 +744,9 @@ EOF
       sleep 0.3
       before=$(alive)
       kill -$sig $client; wait $client 2>/dev/null || true
-      for _ in $(seq 160); do [ "$(alive)" = 0 ] && [ -z "$(find "$d/tasks" -name '*.json')" ] && break; sleep 0.1; done
+      for _ in $(seq 160); do [ "$(alive)" = 0 ] && [ -z "$(find "$d/ocw-tasks" -name '*.json')" ] && break; sleep 0.1; done
       check "$before/$(alive)" 3/0 "client gone ($mode, $sig): the run's whole process tree ends"
-      check "$(find "$d/tasks" -name '*.json' | wc -l | tr -d ' ')/$(flock -n "$d/slot-1.lock" true && echo free)" 0/free "client gone ($mode, $sig): marker and slot are free"
+      check "$(find "$d/ocw-tasks" -name '*.json' | wc -l | tr -d ' ')/$(flock -n "$d/ocw-build-slot-1.lock" true && echo free)" 0/free "client gone ($mode, $sig): marker and slot are free"
     done
     if [ $mode = scope ]; then
       rc=0; OCW_REMOTE_MEM_MAX=60M R 'python3 -c "
@@ -979,7 +985,7 @@ if command -v flock >/dev/null; then
     hold 3; h3=$!; hold 1; h1=$!
     trap 'kill $h1 $h3 ${h2:-} 2>/dev/null; rm -rf "$sl"' EXIT
     for _ in $(seq 50); do [ -e "$sl/held-1" ] && [ -e "$sl/held-3" ] && break; sleep 0.1; done
-    eval "$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | sed "s|/tmp/ocw-build-slot-|$sl/ocw-build-slot-|g")"
+    eval "$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh)"; ocw_tmp=$sl
     first() { (for s in $1; do ocw_take "$s" && { echo "$s"; exit 0; }; done; echo none); }
     check "$(first "1 2")" 2 "lowered slots: a new run takes the free slot 2 of 1..2"
     hold 2; h2=$!
@@ -989,6 +995,75 @@ if command -v flock >/dev/null; then
     check "$(first "1 2")" none "lowered slots: the old slot-3 run ends normally, nothing changes for 1..2"
     kill $h1 2>/dev/null; wait $h1 2>/dev/null || true
     check "$(first "1 2")" 1 "lowered slots: a freed slot 1 is taken"
+    [ "$fail" = 0 ]
+  ) || fail=1
+fi
+
+# Two build accounts on one machine (spec 11.2; 2026-12-28: the other one's
+# lock of slot 1 and its /tmp/ocw-tasks gave "Permission denied", no task file
+# was written and the dashboard saw no job there). Another account's file is a
+# read-only one here, and ocw_own is told who owns what.
+if command -v flock >/dev/null && [ "$(id -u)" != 0 ]; then
+  (
+    d=$(mktemp -d); bg=""
+    trap 'for p in $bg; do kill $p 2>/dev/null || true; done; chmod -R u+w "$d"; rm -rf "$d"' EXIT
+    sh_of() { awk -v n="$1" '$0 ~ "^read -r -d .. " n " " { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh; }
+    fns="$(grep -v '^#' scripts/remote-tasks.sh)
+ocw_own() { case \"\$1\" in *theirs* | $d/*/ocw-tasks | $d/*/ocw-tasks/*) [ -e $d/shared-is-ours ] ;; *) [ -O \"\$1\" ] ;; esac; };"
+    fns=${fns//\\\"/\"}; fns=${fns//\\\$/\$}
+    run() { # TMP CODE: with remote.sh's functions, /tmp being TMP
+      bash -c "ocw_tmp=$1; $fns
+$(sh_of slot_take_flock)
+$(sh_of slot_fifo)
+$2"; }
+    mode() { stat -c %a "$1"; }
+
+    # locks
+    t=$d/locks; mkdir "$t"; : >"$t/ocw-build-slot-1.lock"; chmod 444 "$t/ocw-build-slot-1.lock"
+    check "$(run "$t" 'ocw_take 1 && echo got; flock -n $ocw_tmp/ocw-build-slot-1.lock true || echo held' 2>&1 | tr '\n' ' ')" "got held " "accounts: another one's read-only lock file is locked all the same"
+    (exec 9<"$t/ocw-build-slot-1.lock"; flock -n 9 && : >"$t/held"; exec sleep 30) & bg="$bg $!"
+    for _ in $(seq 50); do [ -e "$t/held" ] && break; sleep 0.1; done
+    check "$(run "$t" 'ocw_take 1; echo $?; ocw_take merge; echo $?' 2>&1 | tr '\n' ' ')" "1 0 " "accounts: a slot the other one holds is taken for us; the merge slot has a lock of its own"
+    check "$(mode "$t/ocw-build-slot-merge.lock")" 666 "accounts: a new lock file is for every account"
+    echo keep >"$t/precious"; ln -s "$t/precious" "$t/ocw-build-slot-2.lock"; ln -s "$t/nowhere" "$t/ocw-build-slot-3.lock"; mkfifo "$t/ocw-build-slot-4.lock"
+    check "$(run "$t" 'for s in 2 3 4 2; do ocw_take $s; echo $?; done' 2>"$d/err" | tr '\n' ' ')$(cat "$t/precious")$([ -e "$t/nowhere" ] || echo -none)" "2 2 2 2 keep-none" "accounts: a lock that is a symlink or no file is left out, nothing is written through it"
+    check "$(grep -c 'cannot be used (a symlink, no plain file or not readable): slot left out' "$d/err")" 3 "accounts: and said once for each"
+    waits=$(sh_of slot_wait)
+    rc=0; run "$t" "ocw_mem() { :; }; ${waits//@SLOTS@/2 3} ocw_t0=1; ocw_f=x; ocw_mark() { :; }; ocw_slot; echo ran" >"$d/out" 2>"$d/err" || rc=$?
+    check "$rc/$(cat "$d/out")/$(grep -c 'gave up: no lock file of a build slot can be used' "$d/err")" 75//1 "accounts: no usable lock at all: ends with exit 75, nothing is run"
+
+    # the task folder
+    t=$d/new; mkdir "$t"; : >"$d/shared-is-ours"
+    check "$(run "$t" ocw_tasks_dir)/$(mode "$t/ocw-tasks")" "$t/ocw-tasks/1777" "accounts: a new task folder is for every account, like /tmp"
+    chmod 755 "$t/ocw-tasks"
+    check "$(run "$t" ocw_tasks_dir)/$(mode "$t/ocw-tasks")" "$t/ocw-tasks/1777" "accounts: our own folder of an older remote.sh is opened to the others"
+    rm "$d/shared-is-ours"; chmod 555 "$t/ocw-tasks"
+    check "$(run "$t" ocw_tasks_dir)/$(mode "$t/ocw-tasks")/$(mode "$t/ocw-tasks-$(id -u)")" "$t/ocw-tasks-$(id -u)/555/755" "accounts: the other one's folder is left alone, ours lies beside it"
+    t=$d/links; mkdir "$t" "$t/elsewhere"; ln -s "$t/elsewhere" "$t/ocw-tasks"; ln -s "$t/elsewhere" "$t/ocw-tasks-$(id -u)"
+    check "$(run "$t" 'ocw_tasks_dir || echo none')" none "accounts: never a folder behind a symlink"
+    t=$d/twice; mkdir "$t" "$t/ocw-tasks" "$t/ocw-tasks-77" "$t/ocw-tasks-other"
+    for f in ocw-tasks/1-1 ocw-tasks-77/2-1 ocw-tasks-other/3-1; do echo '{}' >"$t/$f.json"; done; ln -s "$t/ocw-tasks/1-1.json" "$t/ocw-tasks-77/4-1.json"
+    check "$(run "$t" ocw_tasks_ls | sed 's|.*/||' | sort | tr '\n' ' ')" "1-1.json 2-1.json " "accounts: the task files of all are read, no symlinks"
+
+    # a whole prelude beside a folder and a lock of the other account
+    t=$d/run; mkdir "$t" "$t/ocw-tasks"; : >"$t/ocw-build-slot-1.lock"; chmod 444 "$t/ocw-build-slot-1.lock"
+    echo '{"state":"running"}' >"$t/ocw-tasks/999999999-1.json"; chmod 555 "$t/ocw-tasks"
+    check "$(run "$t" "ocw_meta='\"slots\":2,\"share\":1'; $(sh_of marker_sh)
+      ocw_take 1; ocw_mark running 1; cat \$ocw_tmp/ocw-tasks-*/*.json | grep -c '\"state\":\"running\",\"slot\":1'; stat -c %a \$ocw_f" 2>&1 | tr '\n' ' ')" "1 644 " "accounts: a run beside them writes its task file, without an error"
+    check "$(find "$t" -name '*.json' | sed "s|$t/||")" ocw-tasks/999999999-1.json "accounts: ours is gone after the run, the other's dead one is not ours to delete"
+    chmod 755 "$t/ocw-tasks"
+
+    # whose turn it is
+    t=$d/turn; mkdir "$t" "$t/ocw-tasks" "$t/ocw-tasks-77"
+    sleep 30 & live=$!; bg="$bg $live"
+    turn() { # FOLDER MARKER_FIELDS QUEUE: does a waiting run of ours with 2 slots leave the slot to it?
+      rm -f "$t"/ocw-tasks*/*.json; echo "{\"pid\":$live,\"state\":\"waiting\",\"start\":5,\"hold\":\"\",$2}" >"$t/$1/$live-5.json"
+      run "$t" "ocw_f=x/9-9.json; ocw_t0=9; ocw_ns=2; ocw_q=$3; ocw_older && echo theirs-first || echo ours"; }
+    check "$(turn ocw-tasks '"slots":2,"q":"","share":1' '')" theirs-first "turn: an older run of the other account goes first"
+    check "$(turn ocw-tasks '"slots":2,"q":""' '')" ours "turn: not one of an older remote.sh, which cannot open our lock files"
+    check "$(turn ocw-tasks '"slots":1,"q":"","share":1' '')" ours "turn: not one that tries fewer slots"
+    check "$(turn ocw-tasks '"slots":1,"q":"merge","share":1' merge)" theirs-first "turn: in the one merge slot the older merge check goes first"
+    check "$(turn ocw-tasks-77 '"slots":1,"q":""' '')" theirs-first "turn: our own older runs always do"
     [ "$fail" = 0 ]
   ) || fail=1
 fi
@@ -1149,9 +1224,9 @@ EOS
   # group ends the niced child and removes the marker.
   if [ "$(uname)" = Linux ] && command -v setsid >/dev/null; then
     machine=lowlin os=linux priority=low prio_nice=10
-    d=$c/tasks; mkdir -p "$d"
+    d=$c/ocw-tasks; mkdir -p "$d"
     msh=$(awk '/^read -r -d .. marker_sh/ { p = 1; next } p && /^EOF/ { exit } p' scripts/remote.sh | tr '\n' ' ')
-    msh=${msh//\/tmp\/ocw-tasks/$d}
+    msh="ocw_tmp=$c; $(grep -v '^#' scripts/remote-tasks.sh | tr '\n' ' ') $msh"
     want_ni=$(($(nice) + 10)); [ "$want_ni" -gt 19 ] && want_ni=19  # a build machine may run this test niced itself
     run_sh="ocw_meta='\"slots\":1'; $msh ocw_mark running 1; sleep 60 & echo \$! >$c/child; wait \$!"
     setsid bash -c "$(prio_wrap "$run_sh")" </dev/null >/dev/null 2>&1 &
@@ -1180,10 +1255,10 @@ if command -v flock >/dev/null; then
     { echo "FAIL slot: remote.sh does not close fd 9 for the job"; fail=1; }
   take=$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | tr '\n' ' ')
   sl=$(mktemp -d)
-  take=${take//\/tmp\/ocw-build-slot-/$sl/s-}
+  take="ocw_tmp=$sl; $take"
   bash -c "$take ocw_take 1 && { sleep 300 &
 disown; } 9>&-" >/dev/null 2>&1
-  if flock -n "$sl/s-1.lock" true; then echo "ok   slot: free after the job ended, though its daemon lives on"
+  if flock -n "$sl/ocw-build-slot-1.lock" true; then echo "ok   slot: free after the job ended, though its daemon lives on"
   else echo "FAIL slot: a daemon kept the slot lock"; fail=1; fi
   pkill -f 'sleep 300' -P 1 2>/dev/null || true
   rm -rf "$sl"

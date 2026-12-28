@@ -10,7 +10,8 @@ one and one that does not answer: the address the page rides on with, and what
 its card says and links. The rules themselves are tested in Node
 (test_web_scripts.py); this is the page around them. Part of `make test-unit`
 and of every merge check; without Playwright (`make deps-webkit`) it is
-skipped and says so (OCW_NEED_PLAYWRIGHT=1 makes that a failure).
+skipped and says so, like without a Chromium that starts; the merge check then
+runs it on another machine (OCW_NEED_PLAYWRIGHT=1 makes that a failure).
 """
 import argparse
 import functools
@@ -75,7 +76,7 @@ def answer(site, route):
 def run(shots):
     sys.path.insert(0, str(HERE))
     from playwright.sync_api import sync_playwright
-    from web_browser import MUTE_FLAGS, find, mute_browser
+    from web_browser import MUTE_FLAGS, find, mute_browser, not_here, skipped
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(WEB)))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}/"
@@ -83,7 +84,12 @@ def run(shots):
                          "start": [{"title": "An old ride", "query": CASES[0][1][1:]}]})
     bad = 0
     with sync_playwright() as pw:
-        browser = mute_browser(pw.chromium.launch(executable_path=find(), args=["--no-proxy-server", *MUTE_FLAGS]))
+        try:
+            browser = mute_browser(pw.chromium.launch(executable_path=find(), args=["--no-proxy-server", *MUTE_FLAGS]))
+        except Exception as e:  # noqa: BLE001
+            if not not_here(e):
+                raise
+            return skipped("test_web_old_maps", f"chromium cannot start here ({not_here(e)})")
         for name, query, site, rides, head, links in CASES:
             pg = browser.new_page(viewport={"width": 1280, "height": 800})
             errors = []
@@ -129,8 +135,9 @@ def main():
         if VENV.exists() and not os.environ.get("OCW_IN_VENV"):
             sys.exit(subprocess.call([str(VENV), str(Path(__file__).resolve()), *sys.argv[1:]],
                                      env={**os.environ, "OCW_IN_VENV": "1"}))
-        print("test_web_old_maps: no Playwright here (make deps-webkit): SKIPPED, the page was not tested")
-        sys.exit(1 if os.environ.get("OCW_NEED_PLAYWRIGHT") == "1" else 0)
+        sys.path.insert(0, str(HERE))
+        from web_browser import skipped
+        sys.exit(skipped("test_web_old_maps", "no Playwright here (make deps-webkit)"))
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
     sys.exit(run(a.shots))
