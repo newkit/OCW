@@ -1641,13 +1641,21 @@ mod tests {
 
     /// A world app (B2) over an in-memory server and OPFS stand-in.
     fn world_app(store: std::sync::Arc<ocw_worldstore::stream::MemoryStore>) -> App {
-        use crate::world::tests::{driver, options, server};
+        world_app_on(crate::world::tests::server(), store)
+    }
+
+    /// [`world_app`] on the files site `site`.
+    fn world_app_on(
+        site: ocw_worldstore::stream::MemoryFetch,
+        store: std::sync::Arc<ocw_worldstore::stream::MemoryStore>,
+    ) -> App {
+        use crate::world::tests::{driver, options};
         let opts = options();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
             .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
             .insert_resource(RideView::new(ocw_world::Route::test_hills()))
-            .insert_resource(driver(server(), store, &opts))
+            .insert_resource(driver(site, store, &opts))
             .add_plugins(WebSessionPlugin {
                 config: SessionConfig {
                     world: Some(opts),
@@ -2506,6 +2514,112 @@ mod tests {
         let p = &s.shared.lock().unwrap().progress;
         assert_eq!(p.stats.network_bytes, 0, "{p:?}");
         assert!(p.stats.cache_chunks > 0);
+    }
+
+    /// Regression (the review of the report of 2026-12-27): the files site
+    /// answered the tile under the rider with 503, the ride began all the
+    /// same, and the rider sat in the coarse ground without a word. Now the
+    /// loading screen stays and says so while the tile is asked for again;
+    /// after `FIRST_GROUND_WAIT_S` the ride begins, the HUD says what is
+    /// missing, and the line goes when the tile comes. A tile that is not
+    /// there at all (404) is not waited for, and takes no other tile of its
+    /// batch with it.
+    #[test]
+    fn the_start_waits_for_the_ground_under_the_rider() {
+        use crate::world::{NO_GROUND_AT_ALL_NOTE, NO_GROUND_NOTE, WorldStream};
+        use bevy::time::TimeUpdateStrategy;
+        use ocw_worldstore::stream::schedule::FIRST_GROUND_WAIT_S;
+        let own = ocw_world::TileKey { x: 0, z: 0 };
+        // The file and the place in it of the tile under the start.
+        let place = || {
+            let url = "worlds/test/strip/2/strip.ocwpkg";
+            let site = crate::world::tests::server();
+            let m: serde_json::Value =
+                serde_json::from_slice(&site.files["worlds/test/strip/2/manifest.json"]).unwrap();
+            let chunk = m["signed"]["files"][0]["chunks"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{m}"))
+                .iter()
+                .find(|c| c["name"] == "tile 0,0")
+                .unwrap()["offset"]
+                .as_u64()
+                .unwrap();
+            (site, url, chunk + 1)
+        };
+        let run = |status: u16, times: u32| {
+            let (site, url, at) = place();
+            let refuse = site.refuse.clone();
+            let mut app = world_app_on(site, Default::default());
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ));
+            // The world's base comes, then its tiles are asked for.
+            while app.world().resource::<WorldStream>().resident.is_none() {
+                app.update();
+            }
+            refuse
+                .lock()
+                .unwrap()
+                .insert((url.into(), at), (status, times));
+            app
+        };
+        let here = |app: &App| {
+            let r = app.world().resource::<WorldStream>().resident.as_ref();
+            r.is_some_and(|r| r.is_resident(own))
+        };
+        // How long the start took (s), and whether the screen said why.
+        let start = |app: &mut App| {
+            let (mut frames, mut said) = (0, false);
+            while !app.world().resource::<WorldStream>().started {
+                app.update();
+                frames += 1;
+                assert!(frames < 2000, "the start hangs");
+                let s = app.world().resource::<WorldStream>();
+                said |= s.screen.iter().any(|l| l.contains("trying again"));
+            }
+            (f64::from(frames) * 0.05, said)
+        };
+        let note = |app: &App| app.world().resource::<RideView>().notice.clone();
+        // Away for two tries: the ride begins on its ground.
+        let mut app = run(503, 3);
+        let (took, said) = start(&mut app);
+        assert!(here(&app) && said, "{took} s");
+        assert!(took < 15.0, "{took} s");
+        // Away for long: it begins at the limit, with the note, and the
+        // tile comes in the ride.
+        let mut app = run(503, 40);
+        let (took, _) = start(&mut app);
+        assert!(
+            (FIRST_GROUND_WAIT_S..FIRST_GROUND_WAIT_S + 5.0).contains(&took),
+            "{took} s"
+        );
+        assert!(!here(&app));
+        let mut frames = 0;
+        while note(&app).as_deref() != Some(NO_GROUND_NOTE) {
+            app.update();
+            frames += 1;
+            assert!(frames < 200, "{:?}", note(&app));
+        }
+        while !here(&app) {
+            app.update();
+            frames += 1;
+            assert!(frames < 2000);
+        }
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_ne!(note(&app).as_deref(), Some(NO_GROUND_NOTE));
+        // Not on the site: no wait for it, the others are there.
+        let mut app = run(404, u32::MAX);
+        let (took, _) = start(&mut app);
+        assert!(took < 5.0, "{took} s");
+        let s = app.world().resource::<WorldStream>();
+        assert_eq!(s.failed.iter().copied().collect::<Vec<_>>(), [own]);
+        assert_eq!(s.resident.as_ref().unwrap().len(), 9);
+        for _ in 0..100 {
+            app.update();
+        }
+        assert_eq!(note(&app).as_deref(), Some(NO_GROUND_AT_ALL_NOTE));
     }
 
     /// A ride in a world starts with the saved `ride.roundabout_exit` (spec

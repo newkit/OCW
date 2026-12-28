@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import merge_check as mc  # noqa: E402
@@ -547,6 +548,103 @@ class DiskFullVerdictTest(unittest.TestCase):
         # the words in a passing step's output decide nothing
         self.assertEqual(self.verdict(marge=self.run_of(1, ("lint/fmt", 0, full), ("lint/clippy", 101, "E0308")))[0], 1)
         self.assertEqual(self.verdict(marge=self.run_of(0, ("lint/fmt", 0, full)))[0], 0)
+
+
+class SkippedStepTest(unittest.TestCase):
+    """A step its machine cannot run is no pass (2026-12-28: paris' skip of web-junction was
+    recorded as one, leela's WebKit without its system libraries failed the check)."""
+
+    ALL = {"tests-a": [("tests", "true"), ("web-junction", "J"), ("web-light", "L")]}
+
+    def result(self, machine, *steps, exit=0):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        log = Path(d.name) / "run.log"
+        log.write_text("log of %s\n" % machine)
+        return {"machine": machine, "parts": sorted({s.split("/")[0] for s, _ in steps}), "exit": exit, "seconds": 1,
+                "steps": [{"step": s, "exit": x, "seconds": 1} for s, x in steps], "texts": {}, "log": str(log)}
+
+    def status(self, **load):
+        return {n: {"online": True, "enabled": True, "disk_free": 10 ** 12, "queue": {"used": u, "waiting": 0}} for n, u in load.items()}
+
+    def rerun(self, results, answers, status):
+        """answers: machine -> the exit of every step there (None: nothing was run). -> [(machine, steps)]"""
+        ran = []
+
+        def run(machine, name, parts):
+            ran.append((machine, parts[name]))
+            x = answers[machine]
+            return self.result(machine, *([] if x is None else [("%s/%s" % (name, n), x) for n, _ in parts[name]]),
+                               exit=0 if x in (0, mc.SKIPPED) else 1)
+        with mock.patch("builtins.print"):
+            mc.rerun_skipped(results, self.ALL, run, lambda: status, lambda n: True)
+        return ran
+
+    def test_the_real_script_reports_a_skip_and_goes_on(self):
+        s = mc.script([("tests-a/web-junction", "echo $OCW_SKIP_EXIT; exit 77"), ("tests-a/tests", "true")])
+        r = subprocess.run(["bash", "-c", s], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[0]), (0, "77"))
+        self.assertEqual([x["exit"] for x in mc.parse_steps(r.stdout)], [77, 0])
+        # 77 of a step that cannot be skipped is a failure
+        self.assertEqual(subprocess.run(["bash", "-c", mc.script([("tests-a/tests", "exit 77")])], capture_output=True).returncode, 1)
+        self.assertEqual(self.verdict({"m": self.result("m", ("tests-a/tests", 77), exit=1)}), 1)
+        # Node tests: what needs no Node.js runs there, and its failure is one
+        for cmd, want in (("true", 77), ("false", 1)):
+            s = mc.step_command("tests-a/web-light", cmd)
+            self.assertEqual(subprocess.run(["/bin/bash", "-c", s], env={"PATH": "/nowhere"}, capture_output=True).returncode, want)
+
+    def verdict(self, results):
+        return mc.verdict(mc.part_rows(results), results)[0]
+
+    def test_every_need_has_its_step_and_hosts(self):
+        self.assertEqual(set(mc.NEEDS) - {n for n, _ in mc.EXTRA_A + mc.EXTRA_B}, set())
+        self.assertEqual(set(mc.NEEDS.values()), set(mc.NEED_HOSTS) & set(mc.NEED_TEXT))
+
+    def test_the_step_runs_again_on_a_machine_that_can(self):
+        res = {"leela": self.result("leela", ("tests-a/tests", 0), ("tests-a/web-junction", 77), ("tests-a/web-light", 0)),
+               "macos": self.result("macos", ("lint/fmt", 0))}
+        self.assertEqual(self.verdict(res), mc.EXIT_MACHINE, "a skip alone is no pass")
+        ran = self.rerun(res, {"macos": 0}, self.status(marge=2, macos=0, leela=1))
+        self.assertEqual(ran, [("macos", [("web-junction", "J")])], "the least busy one, only that step")
+        self.assertEqual(self.verdict(res), 0)
+        rows = {(r["part"], r["machine"]): r["exit"] for r in mc.part_rows(res)}
+        self.assertEqual(rows, {("tests-a", "leela"): 0, ("lint", "macos"): 0, (mc.RERUN_PART, "macos"): 0})
+        self.assertIn("log of macos\n\nlog of macos", Path(res["macos"]["log"]).read_text())
+
+    def test_a_failure_there_is_a_failure(self):
+        res = {"leela": self.result("leela", ("tests-a/web-junction", 77))}
+        self.rerun(res, {"marge": 1}, self.status(marge=0))
+        self.assertEqual(self.verdict(res), 1)
+
+    def test_nobody_can_is_never_a_pass(self):
+        res = {"paris": self.result("paris", ("tests-a/web-junction", 77), ("tests-a/web-light", 77))}
+        ran = self.rerun(res, {"marge": None, "macos": 77, "leela": 0}, self.status(marge=0, macos=0, leela=3))
+        self.assertEqual([(m, [n for n, _ in s]) for m, s in ran],
+                         [("marge", ["web-junction"]), ("macos", ["web-junction"]), ("marge", ["web-light"]), ("leela", ["web-light"])])
+        self.assertEqual(mc.skipped_steps(res), {"web-junction": ["paris", "macos"]})
+        self.assertEqual(self.verdict(res), mc.EXIT_MACHINE)
+        self.assertEqual(self.rerun({"paris": self.result("paris", ("tests-a/web-junction", 77))}, {}, self.status(paris=0)), [])
+        # a test that failed elsewhere in the check stays a failure
+        res["marge"] = self.result("marge", ("tests-b/tests", 101), exit=1)
+        self.assertEqual(self.verdict(res), 1)
+
+    def test_disabled_and_offline_machines_are_not_asked(self):
+        st = self.status(marge=0, macos=0)
+        st["marge"]["enabled"] = False
+        self.assertEqual(mc.rerun_hosts("browser", st, set(), lambda n: True), ["macos"])
+        st["macos"]["online"] = False
+        self.assertEqual(mc.rerun_hosts("browser", st, set(), lambda n: True), [])
+
+    def test_the_browser_tests_say_what_is_missing(self):
+        import web_browser as wb
+        said = "BrowserType.launch: \n║ Host system is missing dependencies to run browsers. ║\n║     sudo playwright install-deps ║"
+        self.assertEqual(wb.not_here(said), "the system lacks its libraries")
+        self.assertEqual(wb.not_here("BrowserType.launch: Executable doesn't exist at ~/x"), "it is not installed")
+        self.assertIsNone(wb.not_here("Timeout 30000ms exceeded"))
+        for env, want in (({}, 0), ({"OCW_SKIP_EXIT": "77"}, 77), ({"OCW_SKIP_EXIT": "77", "OCW_NEED_PLAYWRIGHT": "1"}, 1)):
+            with mock.patch.dict(os.environ, env), mock.patch("builtins.print") as p:
+                self.assertEqual(wb.skipped("t", "why"), want)
+                self.assertIn("SKIPPED", p.call_args[0][0])
 
 
 class LandingSlotTest(unittest.TestCase):

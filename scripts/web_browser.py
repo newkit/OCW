@@ -35,6 +35,9 @@ import urllib.request
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# What Playwright says of a browser this machine does not have or cannot
+# start for want of system libraries. Any other error is a failure.
+NOT_HERE = ("host system is missing dependencies", "error while loading shared libraries", "executable doesn't exist")
 PINS = os.path.join(HERE, "browsers.json")
 SYSTEM = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")
 MARKER = "ocw-browser.json"
@@ -52,6 +55,28 @@ def platform_key(system=None, machine=None):
     arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)
     osname = {"linux": "linux", "darwin": "mac", "windows": "win"}.get(system)
     return f"{osname}-{arch}" if osname and arch else None
+
+
+def not_here(error):
+    """Why the browser is not available on this machine, from the error of
+    its launch; None: the launch failed for another reason."""
+    text = str(error)
+    low = text.lower()
+    if NOT_HERE[2] in low:
+        return "it is not installed"
+    if any(w in low for w in NOT_HERE):
+        return "the system lacks its libraries"
+    return None
+
+
+def skipped(test, why):
+    """The end of a test whose browser is not available here: says so and
+    returns the exit code – 0, OCW_SKIP_EXIT (merge_check.py: the step runs
+    again on a machine that can), or 1 with OCW_NEED_PLAYWRIGHT=1."""
+    print(f"{test}: {why}: SKIPPED, the page was not tested")
+    if os.environ.get("OCW_NEED_PLAYWRIGHT") == "1":
+        return 1
+    return int(os.environ.get("OCW_SKIP_EXIT") or 0)
 
 
 def cache_root():

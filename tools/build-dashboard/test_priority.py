@@ -179,11 +179,12 @@ class RealSnippetTest(unittest.TestCase):
     def run_snippet(self, level, tasks):
         script = pa.snippet("linux", level, None)
         out = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
-                             env=dict(os.environ, OCW_TASKS_DIR=str(tasks)), timeout=30).stdout
+                             env=dict(os.environ, OCW_TASKS_TMP=str(tasks.parent)), timeout=30).stdout
         return pa.parse_output(out)
 
     def test_marked_job_changes_and_others_do_not(self):
-        tasks = Path(tempfile.mkdtemp())
+        tasks = Path(tempfile.mkdtemp()) / "ocw-tasks"
+        tasks.mkdir()
         # the job: a shell with a child, like a run's shell and its cargo
         job = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & wait"])
         other = subprocess.Popen(["sleep", "60"])

@@ -64,6 +64,11 @@ while another has room (--machines is taken as given). A failed check whose
 every failed part ran out of disk space exits 75 (a machine problem, not a
 test failure; the merge queue runs it once more elsewhere).
 
+A step its machine cannot run (NEEDS: a browser that does not start there,
+no Node.js) counts as not run, never as passed: it is said, and the step runs
+again on a machine that can (marge, the Mac or leela; rerun_skipped). Where
+none can, the check ends with 75 and records no pass of the tree.
+
 --nightly (stage 2, P2 (c); scripts/check-nightly.sh runs it at origin/main):
 the full check without skipping, on the least busy of marge, leela and
 ocw-ibg-build (on equal load the `heavy = true` machine; both test halves there) plus the Mac's parts (lint, wasm) when it is online, in
@@ -130,6 +135,17 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("ocw-monitor", "python3 scripts/test_ocw_monitor.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
+# Steps that need something not every machine has. Without it the step ends
+# with SKIPPED (scripts/web_browser.py, OCW_SKIP_EXIT): that is no pass, and
+# rerun_skipped() runs the step again on a machine that has it.
+NEEDS = {"web-junction": "browser", "web-old-maps": "browser", "web-xr-start": "node", "web-light": "node",
+         "web-log-store": "node", "web-first-vertex": "node"}
+NEED_TEXT = {"browser": "a browser that starts (Playwright with WebKit, the pinned Chromium)", "node": "Node.js"}
+# Who has it: Playwright's WebKit does not start on leela (missing system
+# libraries), the Mac has no Node.js, the small and the headless builders neither.
+NEED_HOSTS = {"browser": ("marge", "macos"), "node": ("marge", "leela")}
+SKIPPED = 77
+RERUN_PART = "elsewhere"
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:
@@ -162,6 +178,8 @@ DISK_FULL = re.compile(r"No space left on device|not enough space on the disk|(?
 MEMORY_SHORT = re.compile(r"^remote\.sh: gave up: still short of memory", re.M)
 # The line the merge queue reads the full machines from.
 MACHINE_PROBLEM = "merge-check: machine-problem disk-full:"
+# The line it reads the steps from that no machine could run (exit 75 too).
+NOT_RUN = "merge-check: machine-problem not-run:"
 
 SPEC_LINT = ("python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
              " && python3 scripts/spec_version.py lint SPECIFICATION.md")
@@ -288,10 +306,23 @@ def profile_step(name: str) -> str:
             "\"${CARGO_TARGET_DIR:-target}\" $ocw_s %s; } 2>/dev/null || true" % name)
 
 
+def step_command(name: str, cmd: str) -> str:
+    """The step's command; one with NEEDS says SKIPPED where it cannot run
+    (a step of node tests runs what needs no Node.js there all the same)."""
+    need = NEEDS.get(name.rsplit("/", 1)[-1])
+    if need == "browser":
+        return "export OCW_SKIP_EXIT=%d; %s" % (SKIPPED, cmd)
+    if need == "node":
+        return ("%s || exit 1; command -v node >/dev/null 2>&1 || command -v nodejs >/dev/null 2>&1 || "
+                "{ echo 'merge-check: no Node.js on this machine: not tested here'; exit %d; }" % (cmd, SKIPPED))
+    return cmd
+
+
 def script(steps: list, sweep: bool = False) -> str:
     """One POSIX shell command (bash on Linux, zsh on the Mac) running the
     steps in order, each in a subshell (so `exit` ends only the step),
-    printing "@@step PART/NAME RC SECONDS" after each; exit 1 if one failed.
+    printing "@@step PART/NAME RC SECONDS" after each; exit 1 if one failed
+    (a step with NEEDS that ended with SKIPPED did not: part_rows() has it).
     sweep (a warm checkout, spec 11.2 *Warm checkouts stay small*): a stamp
     before the first step, and after the last one (all parts of this
     machine are done, a failed step too) the artifacts of target/ that none
@@ -301,7 +332,9 @@ def script(steps: list, sweep: bool = False) -> str:
         out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s stamp target; } || true" % SWEEP)
     for name, cmd in steps:
         out.append("ocw_s=$(date +%%s); ( %s ); ocw_x=$?; echo \"@@step %s $ocw_x $(($(date +%%s) - ocw_s))\"; "
-                   "[ $ocw_x = 0 ] || ocw_rc=1; %s" % (cmd, name, profile_step(name)))
+                   "[ $ocw_x = 0 ] %s|| ocw_rc=1; %s"
+                   % (step_command(name, cmd), name,
+                      "|| [ $ocw_x = %d ] " % SKIPPED if name.rsplit("/", 1)[-1] in NEEDS else "", profile_step(name)))
     if sweep:
         out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s sweep target; } || true" % SWEEP)
     out.append("exit $ocw_rc")
@@ -660,11 +693,17 @@ def merge_slot_free(status, candidates, me: str, exclude=()) -> list:
     return free[len(older):]
 
 
-WAIT_MARKER_SH = (
-    "d=/tmp/ocw-tasks; mkdir -p $d; t=$(date +%s); f=$d/$$-$t.json; trap 'rm -f $f $f.tmp' EXIT HUP TERM INT; "
+def tasks_sh() -> str:
+    """Where the task files are: the functions remote.sh uses, in one line."""
+    lines = (ROOT / "scripts" / "remote-tasks.sh").read_text().splitlines()
+    return "ocw_tmp=/tmp; " + " ".join(l for l in lines if l and not l.startswith("#"))
+
+
+WAIT_MARKER_SH = tasks_sh() + (
+    " d=$(ocw_tasks_dir) || exit 0; umask 022; set -o noclobber; t=$(date +%s); f=$d/$$-$t.json; trap 'rm -f $f $f.tmp' EXIT HUP TERM INT; "
     "printf '{\"v\":1,\"pid\":%s,\"state\":\"waiting\",\"slot\":null,\"start\":%s,\"since\":%s,\"hold\":\"\","
     "\"slots\":0,\"checkout\":\"merge-check-wait\",\"branch\":\"BRANCH\",\"command\":\"merge-check: waits for the first free "
-    "merge slot of CANDS\",\"label\":\"merge check BRANCH: waiting for the merge lane\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
+    "merge slot of CANDS\",\"label\":\"merge check BRANCH: waiting for the merge lane\",\"kind\":\"merge\",\"q\":\"merge\",\"share\":1,\"os\":\"linux\"}\n' $$ $t $t >$f; "
     "cat >/dev/null")  # ends (and the trap removes the marker) when the local ssh closes its stdin
 
 
@@ -753,10 +792,11 @@ class Claims:
 
 
 def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict,
-                checkout=None, merge_slot=None):
+                checkout=None, merge_slot=None, sweep=None):
     """`merge`: a merge check (merge slot, warm checkout, target sweep). `merge_slot` overrides only
     the slot: True for a merge's docs-only landing check, which takes the merge slot but must not
-    sweep the warm checkout's target/ (it builds nothing, so the sweep would empty it)."""
+    sweep the warm checkout's target/ (it builds nothing, so the sweep would empty it).
+    `sweep` overrides only the sweep."""
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
     env = dict(os.environ)
     env.pop("OCW_REMOTE_DIR", None)
@@ -770,7 +810,7 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     log = logdir / ("%s-%s.log" % (tag, machine))
     t0 = time.time()
     with open(log, "w") as f:
-        rc = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "run", script(steps, sweep=bool(merge or checkout))],
+        rc = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "run", script(steps, sweep=bool(merge or checkout) if sweep is None else sweep)],
                             cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     secs = round(time.time() - t0)
     text = log.read_text(errors="replace")
@@ -784,6 +824,80 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
                         "runner": "nextest" if "merge-check: cargo-nextest not installed" not in text
                         and any(p.startswith("tests") for p in names) else None}
     print("merge-check: %s finished (%s) in %s: exit %d" % (machine, ", ".join(names), fmt(secs), rc), flush=True)
+
+
+def skipped_steps(results: dict) -> dict:
+    """"PART/STEP" -> the machines that skipped it, of the steps that ran on none."""
+    skip, ran = {}, set()
+    for m, r in results.items():
+        for st in r["steps"]:
+            step = st["step"].split("/", 1)[1]
+            if step in NEEDS and st["exit"] == SKIPPED:
+                skip.setdefault(step, []).append(m)
+            else:
+                ran.add(step)
+    return {s: ms for s, ms in skip.items() if s not in ran}
+
+
+def rerun_hosts(need: str, status, tried, enabled=remote_enabled) -> list:
+    """The machines that have `need`, least busy first: enabled, online, not
+    tried yet; one with a low disk only when no other is left."""
+    out = []
+    for i, n in enumerate(NEED_HOSTS[need]):
+        m = (status or {}).get(n)
+        if n in tried or status is not None and (not m or not m.get("online") or m.get("enabled") is False):
+            continue
+        if enabled(n):
+            out.append((disk_room.low(n, status), load(m) if m else 0, i, n))
+    return [n for *_, n in sorted(out)]
+
+
+def rerun_skipped(results: dict, all_parts: dict, run, status_fn=None, enabled=remote_enabled) -> None:
+    """Run every step again that its machine had to skip (NEEDS), on one that
+    can: run(machine, part name, {part name: steps}) -> that run's result, added
+    to `results`. What is skipped there too goes to the next; what nobody can
+    run stays skipped (unrun_steps(), verdict())."""
+    commands = {n: c for steps in all_parts.values() for n, c in steps}
+    tried = {}
+    while True:
+        todo = skipped_steps(results)
+        for s, ms in todo.items():
+            tried.setdefault(NEEDS[s], set()).update(ms)
+        status = (status_fn or dashboard_status)() if todo else None
+        for need in sorted({NEEDS[s] for s in todo}):
+            hosts = rerun_hosts(need, status, tried[need], enabled)
+            if hosts:
+                break
+        else:
+            return
+        host, names = hosts[0], sorted(s for s in todo if NEEDS[s] == need)
+        tried[need].add(host)
+        print("merge-check: %s could not run on %s (it needs %s): running it on %s"
+              % (", ".join(names), ", ".join(sorted({m for s in names for m in todo[s]})), NEED_TEXT[need], host), flush=True)
+        got = run(host, RERUN_PART, {RERUN_PART: [(s, commands[s]) for s in names]})
+        if got["steps"]:
+            add_result(results, got)
+        else:  # not reachable, short of memory, …: no test result
+            print("merge-check: nothing was run on %s (exit %s), log %s" % (host, got["exit"], got["log"]), flush=True)
+
+
+def add_result(results: dict, new: dict) -> None:
+    """A second run's result on a machine that may already have one."""
+    old = results.get(new["machine"])
+    if old is None:
+        results[new["machine"]] = new
+        return
+    old["parts"] = old["parts"] + [p for p in new["parts"] if p not in old["parts"]]
+    # a step run there again (a flaky connection) replaces nothing: each step runs once per machine
+    old["steps"] = old["steps"] + new["steps"]
+    old["texts"] = {**(old.get("texts") or {}), **(new.get("texts") or {})}
+    old["seconds"] = (old["seconds"] or 0) + (new["seconds"] or 0)
+    old["exit"] = old["exit"] or new["exit"]
+    try:
+        with open(old["log"], "a") as f:
+            f.write("\n" + Path(new["log"]).read_text(errors="replace"))
+    except (KeyError, OSError):
+        pass
 
 
 def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdir, tag, results, claims=None) -> tuple:
@@ -967,15 +1081,20 @@ def fmt(s) -> str:
     return "%d:%02d:%02d" % (s // 3600, s % 3600 // 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
 
 
+def step_skipped(st: dict) -> bool:
+    return st["exit"] == SKIPPED and st["step"].rsplit("/", 1)[-1] in NEEDS
+
+
 def part_rows(results: dict) -> list:
     """(part, machine, exit, seconds) per part from the step lines; a part
-    without step lines (sync failed, run killed) takes the run's exit."""
+    without step lines (sync failed, run killed) takes the run's exit. A
+    skipped step keeps its exit (SKIPPED) and does not fail its part."""
     rows = []
     for m, r in results.items():
         for p in r["parts"]:
             st = [s for s in r["steps"] if s["step"].split("/")[0] == p]
             if st:
-                rows.append({"part": p, "machine": m, "exit": max(s["exit"] for s in st),
+                rows.append({"part": p, "machine": m, "exit": max(0 if step_skipped(s) else s["exit"] for s in st),
                              "seconds": sum(s["seconds"] for s in st),
                              "steps": [dict(s, step=s["step"].split("/", 1)[1]) for s in st]})
             else:
@@ -993,7 +1112,7 @@ def disk_full_parts(rows: list, results: dict) -> set:
         if r["exit"] == 0:
             continue
         res = results[r["machine"]]
-        failed = ["%s/%s" % (r["part"], s["step"]) for s in r["steps"] if s["exit"] != 0]
+        failed = ["%s/%s" % (r["part"], s["step"]) for s in r["steps"] if s["exit"] != 0 and not step_skipped(s)]
         text = "\n".join((res.get("texts") or {}).get(k, "") for k in failed) if failed else run_log(res)
         if DISK_FULL.search(text) or not r["steps"] and MEMORY_SHORT.search(text):
             out.add((r["part"], r["machine"]))
@@ -1009,7 +1128,8 @@ def run_log(res: dict) -> str:
 
 def verdict(rows: list, results: dict):
     """(exit code, full parts, full machines): 0 passed, EXIT_MACHINE when
-    every failure is a full disk or a machine short of memory, else 1."""
+    every failure is a full disk or a machine short of memory, or nothing
+    failed and a step ran on no machine (skipped_steps), else 1."""
     full = disk_full_parts(rows, results)
     failed = {(r["part"], r["machine"]) for r in rows if r["exit"] != 0}
     # a run that failed although its parts passed counts on its own
@@ -1017,7 +1137,7 @@ def verdict(rows: list, results: dict):
     lone_full = {m for m in lone if DISK_FULL.search(run_log(results[m]))}
     machines = sorted({m for _, m in full} | lone_full)
     if rows and not failed and not lone:
-        return 0, full, machines
+        return EXIT_MACHINE if skipped_steps(results) else 0, full, machines
     if machines and failed == full and lone == lone_full:
         return EXIT_MACHINE, full, machines
     return 1, full, machines
@@ -1183,6 +1303,14 @@ def check(a) -> int:
         t.join()
     if claims:
         claims.close()
+    def again(machine, name, steps):
+        # in the same kind of checkout and slot as the rest; no sweep: it builds
+        # nothing, so the sweep would empty a warm target/
+        got = {}
+        run_machine(machine, [name], steps, merge, logdir, tag + "-again", got, checkout, sweep=False)
+        return got[machine]
+
+    rerun_skipped(results, all_parts, again)
     wall = round(time.time() - t0)
     rows = part_rows(results)
     rc, full, full_machines = verdict(rows, results)
@@ -1192,7 +1320,8 @@ def check(a) -> int:
         state = "ok" if r["exit"] == 0 else "MACH" if (r["part"], r["machine"]) in full else "FAIL"
         print("  %-9s %-12s %-5s %8s   %s" % (r["part"], r["machine"], state,
                                              fmt(r["seconds"]) if r["seconds"] is not None else "?",
-                                             "  ".join("%s %s%s" % (s["step"], fmt(s["seconds"]), "" if s["exit"] == 0 else " FAIL")
+                                             "  ".join("%s %s%s" % (s["step"], fmt(s["seconds"]), "" if s["exit"] == 0 else
+                                                                      " NOT RUN HERE" if step_skipped(s) else " FAIL")
                                                        for s in r["steps"])))
     for m, r in results.items():
         if r["exit"] != 0:
@@ -1204,7 +1333,13 @@ def check(a) -> int:
             continue
         print("  MACHINE PROBLEM: %s's disk is full (no space left)%s: not a test failure – free space there"
               % (m, " in " + ", ".join(parts_full) if parts_full else ""))
-    if rc == EXIT_MACHINE:
+    unrun = skipped_steps(results)
+    for s in sorted(unrun):
+        print("  NOT RUN: %s ran on no machine: it needs %s; %s cannot, and none of %s is available and can"
+              % (s, NEED_TEXT[NEEDS[s]], ", ".join(unrun[s]), ", ".join(NEED_HOSTS[NEEDS[s]])))
+    if unrun:
+        print("%s %s" % (NOT_RUN, " ".join(sorted(unrun))))
+    if rc == EXIT_MACHINE and full_machines:
         print("%s %s" % (MACHINE_PROBLEM, " ".join(full_machines)))
     print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else
                                   "NOT CHECKED (machine problem, exit %d)" % rc if rc == EXIT_MACHINE else "FAIL"))
@@ -1240,7 +1375,7 @@ def check(a) -> int:
     if not a.only:
         rec = {"tree": tree, "exit": rc, "kind": kind, "base": base, "why": why, "head": head, "branch": branch,
                "dirty": dirty, "merge": merge, "time": now,
-               "seconds": wall, "parts": rows, "disk_full": full_machines,
+               "seconds": wall, "parts": rows, "disk_full": full_machines, "not_run": sorted(unrun),
                "runs": [{k: v for k, v in r.items() if k not in ("steps", "texts")} for r in results.values()]}
         print("  record: %s" % write_record(rec, rdir))
     return rc

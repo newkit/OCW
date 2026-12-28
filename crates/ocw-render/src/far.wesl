@@ -38,6 +38,9 @@ struct FarLook {
     lod: vec4<f32>,
     // xy: the band it fades out over (its own, where the coarser level is).
     lod_out: vec4<f32>,
+    // The loaded level-0 tiles it leaves the ground to (`on_ground`).
+    ground: vec4<f32>,
+    ground_tiles: vec4<u32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -99,7 +102,9 @@ fn fragment(
 ) -> FragmentOutput {
     // The cross-fade with the finer and the coarser level (Q12).
     let gd = lod_blend::ground_distance(in.world_position.xyz);
-    if !lod_blend::keep(lod_blend::noise(in.position.xy), gd, far.lod.zw, far.lod_out.xy) {
+    let dither = lod_blend::noise(in.position.xy);
+    if !lod_blend::keep(dither, gd, far.lod.zw, far.lod_out.xy)
+        || lod_blend::on_ground(in.world_position.xz, gd, dither, far.ground, far.ground_tiles) {
         discard;
     }
     var pbr_input = pbr_input_from_standard_material(in, is_front);

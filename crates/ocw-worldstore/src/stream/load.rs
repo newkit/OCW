@@ -84,6 +84,9 @@ impl<F: RangeFetch> RangeFetch for std::sync::Arc<F> {
     }
 }
 
+/// [`MemoryFetch::refuse`].
+pub type Refusals = std::sync::Arc<Mutex<BTreeMap<(String, u64), (u16, u32)>>>;
+
 /// Files served from memory with range support (tests; the web app's
 /// native tests). Can damage the bytes of a range a number of times, or
 /// ignore ranges like a server without them.
@@ -95,6 +98,10 @@ pub struct MemoryFetch {
     /// Flip a byte at this absolute file offset in the next N responses
     /// that contain it: (url, offset) → N.
     pub corrupt: Mutex<BTreeMap<(String, u64), u32>>,
+    /// Answer the next N requests for a range with this absolute file
+    /// offset with an HTTP status: (url, offset) → (status, N). (Shared, so
+    /// a test sets it while a driver holds the fetch.)
+    pub refuse: Refusals,
     /// Answer every request with the whole file (200).
     pub ignore_ranges: bool,
 }
@@ -143,6 +150,17 @@ impl RangeFetch for MemoryFetch {
                 body: Vec::new(),
             });
         };
+        let mut refuse = self.refuse.lock().expect("not poisoned");
+        for ((u, at), (status, n)) in refuse.iter_mut() {
+            if u == url && *n > 0 && range.as_ref().is_some_and(|r| r.contains(at)) {
+                *n -= 1;
+                return Ok(HttpResponse {
+                    status: *status,
+                    body: Vec::new(),
+                });
+            }
+        }
+        drop(refuse);
         let (status, start, mut body) = match range {
             Some(r) if !self.ignore_ranges => {
                 let end = (r.end as usize).min(data.len());

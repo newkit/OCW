@@ -253,6 +253,9 @@ pub struct StreamDriver<F, S> {
     /// The base is known already (a grid's joined blocks, spec 4.7.4
     /// S-3a): the driver only serves tiles.
     known_base: bool,
+    /// The next requests are fetched one by one: one of them failed its
+    /// whole batch (a missing or damaged file, a server error).
+    singly: usize,
 }
 
 impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
@@ -283,6 +286,7 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             pinned: None,
             was_online: true,
             known_base: false,
+            singly: 0,
         }
     }
 
@@ -752,7 +756,12 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
     async fn tiles_step(&mut self, shared: &Mutex<StreamShared>) -> bool {
         let batch: Vec<(TileKey, usize)> = {
             let mut s = shared.lock().expect("not poisoned");
-            let n = s.requests.len().min(self.config.batch_tiles.max(1));
+            let most = match self.singly {
+                0 => self.config.batch_tiles.max(1),
+                _ => 1,
+            };
+            self.singly = self.singly.saturating_sub(1);
+            let n = s.requests.len().min(most);
             s.requests.drain(..n).collect()
         };
         if batch.is_empty() {
@@ -821,6 +830,13 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
                     StreamError::Status(_, code) if *code >= 500 => format!("{OFFLINE}{e}"),
                     _ => e.to_string(),
                 };
+                // One bad file is one missing tile, not a batch of them
+                // (an answer of the server; not a network that is away).
+                if batch.len() > 1 && !matches!(e, StreamError::Transport(_)) {
+                    self.singly = batch.len();
+                    s.requests.splice(0..0, batch);
+                    return true;
+                }
                 for (key, _) in batch {
                     s.arrived.push((key, Err(msg.clone())));
                 }
@@ -1317,7 +1333,7 @@ mod tests {
     }
 
     /// A tile damaged on the server: refetched, then reported as an
-    /// error for its batch; the base and other tiles are unaffected.
+    /// error; the base and the other tiles of its batch are unaffected.
     #[test]
     fn a_damaged_tile_on_the_server_is_reported() {
         let (fetch, _) = server();
@@ -1333,14 +1349,17 @@ mod tests {
         let tiles = tile_chunks(&base.file);
         let (k, i) = tiles.iter().next().map(|(k, i)| (*k, *i)).unwrap();
         let c = &base.file.chunks[i];
-        fetch.corrupt_at(&base.file_url, c.offset + 3, 5);
+        fetch.corrupt_at(&base.file_url, c.offset + 3, 9);
         {
             let mut s = shared.lock().unwrap();
-            s.requests = vec![(k, i)];
+            // In one batch with its neighbours, which come all the same.
+            s.requests = tiles.iter().map(|(k, i)| (*k, *i)).collect();
             s.progress.tiles_wanted = 1;
         }
         run(&mut d, &shared);
         let s = shared.lock().unwrap();
+        assert!(tiles.len() > 1 && s.arrived.len() == tiles.len());
+        assert!(s.arrived[1..].iter().all(|(_, r)| r.is_ok()));
         let (key, r) = &s.arrived[0];
         assert_eq!(*key, k);
         let e = r.as_ref().unwrap_err();

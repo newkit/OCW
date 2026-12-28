@@ -1097,7 +1097,7 @@ pub fn page_height_rows_vh(
 }
 
 /// The height of a narrow panel of the start room (vh): its title, the
-/// status (who rides), a card's text, the rows, the hint.
+/// status (who rides), a card's large line and text, the rows, the hint.
 fn list_height_vh(view: &MenuView, paragraphs: usize, min_row_vh: f32) -> f32 {
     let w = LIST_CONTENT_VH;
     let lines = |s: &str, font: f32| {
@@ -1112,6 +1112,7 @@ fn list_height_vh(view: &MenuView, paragraphs: usize, min_row_vh: f32) -> f32 {
     2.0 * (PANEL_PAD_Y_VH + PANEL_BORDER_VH)
         + lines(&view.title, LIST_TITLE_VH)
         + lines(&view.status, LIST_HINT_VH)
+        + lines(&view.emphasis.join("\n"), EMPHASIS_VH)
         + lines(&text, LIST_HINT_VH)
         + lines(&view.hint, LIST_HINT_VH)
         + 2.0 * LIST_MARGIN_VH

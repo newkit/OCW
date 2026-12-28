@@ -33,6 +33,10 @@
 #        planned-changed (a saved ride that moves, one more than a week
 #        away, a full room) |
 #        planned-video (a video: from the list over the page to a day and one of its rides) |
+#        wait (waiting for a planned ride's room on its card: over an hour
+#        before, counting down, stopped, long due, and each other end; OCW_SHOTS_SIZES: only the count in those windows) |
+#        wait-last (the last seconds and the opening) | wait-video (a video as the screen shows it, in real
+#        time: the last half minute, the room opens, the ride) |
 #        load (how long a route loads beside a free ride at its start, new
 #        and with its files kept; an earth site)
 #
@@ -66,7 +70,7 @@ W=$(mktemp -d "${OCW_SCRATCH_DIR:-$HOME/.cache}/ocw-room-shots.XXXXXX")
 PIDS=()
 # The open rooms of the room's board: made up.
 ROOMS_PORT=${OCW_SHOTS_ROOMS_PORT:-47933}
-python3 scripts/fake-rooms.py "$ROOMS_PORT" >/dev/null 2>&1 & PIDS+=($!)
+python3 scripts/fake-rooms.py "$ROOMS_PORT" "http://127.0.0.1:$((HOST_PORT + 2))/join.json" >/dev/null 2>&1 & PIDS+=($!)
 ROOMS=http://127.0.0.1:$ROOMS_PORT
 trap 'kill "${PIDS[@]}" 2>/dev/null || true; rm -rf "$W"' EXIT
 index=grid/latest; [ -z "$EARTH" ] || index=worlds/earth/root.json
@@ -146,6 +150,11 @@ local_only() {
   fi
 }
 shot() { echo "$1=screenshot $OUT/$2.jpg"; }
+
+# waits WHAT S: a list with one planned ride to which that happens in S s;
+# open: from the room's list to its card.
+waits() { echo "$ROOMS/wait-$1-$(($(date +%s) + $2))/join.json"; }
+open=(--at "9=menu down" --at "9.4=menu down" --at "9.8=menu down" --at "10.4=menu select" --at "13=menu select")
 
 for scene in "${SCENES[@]}"; do
   echo "== $scene"
@@ -362,6 +371,36 @@ for scene in "${SCENES[@]}"; do
         --at "14.5=menu down" --at "16.5=menu up" --at "17.1=menu up" --at "17.7=menu up" --at "19=menu select" \
         --at "21=menu down" --at "22.5=menu select" --at "25=menu select" --at "28=menu back"
       local_only "$OUT/planned.log" ;;
+    wait)
+      for size in ${OCW_SHOTS_SIZES:-}; do
+        LIST=$(waits open 760) OCW_SIZE=$size room "wait-$size" 20 bea "${open[@]}" --at "$(shot 18 "count-$size")"
+      done
+      [ -z "${OCW_SHOTS_SIZES:-}" ] || continue
+      LIST=$(waits open 4500) room wait-far 20 ada "${open[@]}" --at "$(shot 12.6 list-beside)" --at "$(shot 18 far)"
+      LIST=$(waits open 760) room wait-count 24 bea "${open[@]}" --at "$(shot 16 count)" --at "16.5=menu select" \
+        --at "$(shot 18 stopped)"
+      LIST=$(waits late -360) room wait-late 20 cy "${open[@]}" --at "$(shot 18 late)"
+      for what in full moved cancelled failed ended gone offline; do
+        LIST=$(waits "$what" 28) room "wait-$what" 66 dee "${open[@]}" --at "$(shot 64 "end-$what")"
+      done ;;
+    wait-last)
+      a=()
+      for i in $(seq 0 19); do a+=(--at "$(shot "$((22 + i / 2)).$((i % 2 * 5))" "last-$(printf %02d "$i")")"); done
+      LIST=$(waits open 32) room wait-last 38 cy "${open[@]}" "${a[@]}" ;;
+    wait-video)
+      cargo build -q --release -p ocw-server
+      J=$((HOST_PORT + 2)) B="47.1410,9.5209"
+      "$bin/ocw-server" --listen "127.0.0.1:$HOST_PORT" --webtransport "127.0.0.1:$((HOST_PORT + 3))" --join-http "127.0.0.1:$J" \
+        --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$W/tls" --bots 3 \
+        --world "$SITE/grid/latest#$B" --world-manifest-url "http://127.0.0.1:$PORT/grid/<grid-version>/root.json" \
+        --room "ride-51=#$B,Vaduz" >"$OUT/wait-server.log" 2>&1 & PIDS+=($!)
+      for _ in $(seq 240); do
+        curl -fsS "http://127.0.0.1:$J/join.json" 2>/dev/null | grep -q '"state": *"open"' && break; sleep 0.5
+      done
+      mkdir -p "$OUT/video"
+      LIST=$ROOMS/wait-open-$(($(date +%s) + 40))/join.json room wait-video 80 ada --video-dir "$OUT/video" \
+        --at "9=video start" --at "10=menu down" --at "10.8=menu down" --at "11.6=menu down" --at "13=menu select" --at "16=menu select" \
+        --at "70=video stop" ;;
     load)
       python3 scripts/start-room-loads.py lines "$SITE/worlds/earth/root.json" "http://127.0.0.1:$PORT/worlds/earth/versions" >"$W/load.txt"
       for n in $(seq "${OCW_SHOTS_LOADS:-2}"); do
