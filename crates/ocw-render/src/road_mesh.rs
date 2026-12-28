@@ -233,7 +233,16 @@ pub struct RoadMeshes {
     /// Where the strips lie in `roads` until the seams are stitched (what
     /// `far` is made from).
     pub(crate) rows: Vec<StripRows>,
+    /// How far along their road the triangles lie whose texture was laid
+    /// anew ([`edge_along`], [`lay_square`]).
+    pub(crate) passed: Passed,
 }
+
+/// Index ranges of a road mesh, ascending, and how far along its road each
+/// lies (m): where the texture's along coordinate does not say it. A road
+/// over itself keeps the stretch passed first (`one_surface::settle`), and
+/// the next tile counts by the road, not by the texture.
+pub(crate) type Passed = Vec<(std::ops::Range<usize>, f32)>;
 
 impl RoadMeshes {
     /// Makes `far` from `roads`: before anything moves or cuts triangles of
@@ -252,6 +261,9 @@ impl RoadMeshes {
         let (v, i) = (self.roads.positions.len(), self.roads.indices.len());
         self.rows
             .extend(m.rows.into_iter().map(|r| r.moved(v as u32, i)));
+        self.passed.extend(
+            (m.passed.into_iter()).map(|(span, along)| (span.start + i..span.end + i, along)),
+        );
         self.roads.append(m.roads);
         self.overlays.append(m.overlays);
         self.far.append(m.far);
@@ -531,7 +543,7 @@ pub(crate) fn open_joints(
     let mut of = |s: &RoadStrip| -> Vec<StripEnd> {
         strip_mesh(
             &mut scratch,
-            &mut Vec::new(),
+            (&mut Vec::new(), &mut Vec::new()),
             s,
             ctx,
             &Default::default(),
@@ -777,9 +789,18 @@ fn meshes_owned(
             ..*ctx
         };
         ends.extend(
-            strip_mesh(&mut out.roads, &mut out.rows, sm, ctx, trim, r, band, caps)
-                .into_iter()
-                .flatten(),
+            strip_mesh(
+                &mut out.roads,
+                (&mut out.rows, &mut out.passed),
+                sm,
+                ctx,
+                trim,
+                r,
+                band,
+                caps,
+            )
+            .into_iter()
+            .flatten(),
         );
         if fade {
             let points: Vec<[f32; 2]> = dead.iter().flatten().copied().collect();
@@ -1038,7 +1059,7 @@ fn wedge(m: &mut MeshArrays, a: u32) {
 #[allow(clippy::too_many_arguments)]
 fn strip_mesh(
     m: &mut MeshArrays,
-    laid: &mut Vec<StripRows>,
+    (laid, passed): (&mut Vec<StripRows>, &mut Passed),
     s: &RoadStrip,
     ctx: &RoadContext<'_>,
     trim: &[[Option<f32>; 2]; 2],
@@ -1081,6 +1102,17 @@ fn strip_mesh(
     // The carriageway.
     let base = m.positions.len() as u32;
     let surface_from = m.indices.len();
+    let mut note = |m: &MeshArrays, from: usize, i: u32| {
+        let span = from..m.indices.len();
+        let by_texture = |k: usize| {
+            let (_, uv) = triangle(m, k);
+            uv[0][1].min(uv[1][1]).min(uv[2][1])
+        };
+        let at = along[i as usize];
+        if (span.clone().step_by(3)).any(|k| (by_texture(k) - at).abs() > 5e-4) {
+            passed.push((span, at));
+        }
+    };
     for i in 0..n {
         for (k, side) in [-half, half].into_iter().enumerate() {
             vertex(
@@ -1114,6 +1146,7 @@ fn strip_mesh(
         {
             wedge(m, base + 2 * i);
             square(m);
+            note(m, from, i);
             continue;
         }
         let (l0, r0, l1, r1) = (
@@ -1124,6 +1157,7 @@ fn strip_mesh(
         );
         m.indices.extend([l0, r0, l1, r0, r1, l1]);
         square(m);
+        note(m, from, i);
     }
     let surface_span = surface_from..m.indices.len();
     let surface = SurfaceLook {
@@ -2433,6 +2467,23 @@ mod tests {
     use ocw_world::graph::RoadClass;
     use ocw_world::road_dress::{CentreLine, Crossing, Half};
 
+    /// A bend below Vaduz, two of its points 1.5 cm apart.
+    const VADUZ: [[f32; 3]; 13] = [
+        [-5.164, 559.751, 12.510],
+        [-4.808, 560.008, 9.282],
+        [-4.665, 560.113, 7.984],
+        [-3.498, 560.408, 4.479],
+        [-3.213, 560.481, 3.625],
+        [-0.894, 560.812, 0.244],
+        [-0.673, 560.845, -0.078],
+        [2.508, 561.227, -3.414],
+        [2.518, 561.228, -3.425],
+        [6.714, 561.594, -4.414],
+        [7.382, 561.651, -4.327],
+        [11.205, 561.983, -3.825],
+        [12.163, 562.082, -3.198],
+    ];
+
     fn strip(class: RoadClass, width: f32, y: f32, dress: RoadDress) -> RoadStrip {
         RoadStrip {
             class,
@@ -2550,21 +2601,6 @@ mod tests {
     /// And a hairpin tighter than its road is wide.
     #[test]
     fn no_carriageway_triangle_stretches_its_texture() {
-        let vaduz = [
-            [-5.164, 559.751, 12.510],
-            [-4.808, 560.008, 9.282],
-            [-4.665, 560.113, 7.984],
-            [-3.498, 560.408, 4.479],
-            [-3.213, 560.481, 3.625],
-            [-0.894, 560.812, 0.244],
-            [-0.673, 560.845, -0.078],
-            [2.508, 561.227, -3.414],
-            [2.518, 561.228, -3.425],
-            [6.714, 561.594, -4.414],
-            [7.382, 561.651, -4.327],
-            [11.205, 561.983, -3.825],
-            [12.163, 562.082, -3.198],
-        ];
         let hairpin: Vec<[f32; 3]> = std::iter::once([-12.0, 0.0, -3.0])
             .chain((0..=8).map(|k| {
                 let a = std::f32::consts::PI * k as f32 / 8.0;
@@ -2572,7 +2608,7 @@ mod tests {
             }))
             .chain([[-12.0, 0.0, 3.0]])
             .collect();
-        for (name, points) in [("vaduz", vaduz.to_vec()), ("hairpin", hairpin)] {
+        for (name, points) in [("vaduz", VADUZ.to_vec()), ("hairpin", hairpin)] {
             let mut s = strip(RoadClass::Secondary, 6.5, 0.0, RoadDress::default());
             s.points = points;
             let m = meshes(&[s.clone()], &|_, _| None).roads;
@@ -3285,5 +3321,45 @@ mod tests {
             half: Half::Both,
         }];
         assert!(meshes(&[cobbles], &flat(-1.0)).overlays.indices.is_empty());
+    }
+
+    /// Where a bend lays the texture anew the mesh still says how far along
+    /// the road each triangle lies (`one_surface::settle` and the next tile
+    /// count by it); a straight road needs no word.
+    #[test]
+    fn a_bend_with_its_own_texture_keeps_its_distance_along_the_road() {
+        let straight = strip(RoadClass::Service, 3.5, 5.0, RoadDress::default());
+        assert!(
+            meshes(std::slice::from_ref(&straight), &flat(4.0))
+                .passed
+                .is_empty()
+        );
+        let bend = RoadStrip {
+            width_m: 6.5,
+            points: VADUZ.to_vec(),
+            ..straight.clone()
+        };
+        let along: Vec<f32> = (bend.points.windows(2))
+            .scan(bend.dress.start_m, |s, w| {
+                let at = *s;
+                *s += Vec3::from(w[0]).distance(Vec3::from(w[1]));
+                Some(at)
+            })
+            .collect();
+        // Behind another strip's mesh the ranges move with it.
+        let mut m = meshes(&[straight], &flat(4.0));
+        let before = m.roads.indices.len();
+        m.append(meshes(&[bend], &flat(4.0)));
+        assert!(!m.passed.is_empty());
+        for (span, at) in &m.passed {
+            assert!(span.start >= before && span.len() % 3 == 0);
+            assert!(along.iter().any(|a| (a - at).abs() < 1e-3), "{at}");
+            for &i in &m.roads.indices[span.clone()] {
+                assert_eq!(
+                    decode_b(m.roads.uvs_b[i as usize][0]).1,
+                    Kind::Surface as u8
+                );
+            }
+        }
     }
 }

@@ -1532,11 +1532,12 @@ fn drawn(
         let mut own = out.make_far(&own, &ranks);
         if settle {
             let round = crate::road_far::lifted(&t.round);
-            crate::one_surface::settle(&mut out.far, &mut own, &ranks, &round);
+            crate::one_surface::settle(&mut out.far, &mut own, &ranks, &round, &[]);
         }
     }
     if settle {
-        settled = crate::one_surface::settle(&mut out.roads, &mut own, &ranks, &t.round);
+        let passed = std::mem::take(&mut out.passed);
+        settled = crate::one_surface::settle(&mut out.roads, &mut own, &ranks, &t.round, &passed);
     }
     Drawn {
         meshes: out,
