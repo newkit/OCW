@@ -219,8 +219,8 @@ impl PhotoSums {
             let k = ((z0 + row) * cells / n).min(cells - 1) * cells;
             for (col, p) in line.as_chunks::<3>().0.iter().enumerate() {
                 let s = &mut self.sums[k + ((x0 + col) * cells / n).min(cells - 1)];
-                for (sum, v) in s.iter_mut().zip(p) {
-                    *sum += self.table[usize::from(*v)];
+                for (sum, v) in s.iter_mut().zip(dry_ground(*p)) {
+                    *sum += self.table[usize::from(v)];
                 }
                 s[3] += 1;
             }
@@ -462,6 +462,39 @@ pub fn quantise_weights(w: &[f32]) -> Vec<u8> {
     w.iter()
         .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
         .collect()
+}
+
+/// What the photo's blue pixels become: the hue of dry, bare ground (sRGB)
+/// and its brightness ([`dry_ground`]).
+const DRY_GROUND: [i32; 3] = [97, 97, 84];
+const DRY_GROUND_LUMA: i32 = 95;
+
+/// A pixel of the photo as the colour of dry ground. Ground is never blue,
+/// but the photo of it is where a wood or a slope shades it: only the blue
+/// sky lights it there, and where the shadow is wider than the builder's
+/// local mean (`ocw_worldgen::corridor::tone`) its cast stays, a band
+/// beside the road that looks like water. So from a blue 0.95 times the
+/// mean of red and green on, the pixel turns to [`DRY_GROUND`] at its own
+/// brightness, wholly from 1.1 times on. Every other colour stays, and the
+/// water is drawn over the ground, not taken from the photo. Whole numbers:
+/// the same on every platform.
+pub fn dry_ground(c: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = c.map(i32::from);
+    let rg = r + g;
+    if 40 * b <= 19 * rg {
+        return c;
+    }
+    let t = ((40 * b - 19 * rg) * 256 / (3 * rg).max(1)).min(256);
+    let y = (299 * r + 587 * g + 114 * b) / 1000;
+    let at = |v: i32, ground: i32| {
+        let to = ground * y / DRY_GROUND_LUMA;
+        (v + (to - v) * t / 256).clamp(0, 255) as u8
+    };
+    [
+        at(r, DRY_GROUND[0]),
+        at(g, DRY_GROUND[1]),
+        at(b, DRY_GROUND[2]),
+    ]
 }
 
 /// A chunk's pixels (RGB bytes), `px` × `px`.
@@ -750,6 +783,61 @@ pub(crate) mod tests {
         // Another size than the tile says is refused.
         c.pixel_m = 0.25;
         assert!(c.cell_colours(key, 16.0, 4).unwrap().is_err());
+    }
+
+    /// Dry ground is never the colour of water: the photo's blue shadows
+    /// beside a forest road (Baden-Baden - Mummelsee, km 7.2, looked like a
+    /// stream along the road) become ground of the same brightness, ground
+    /// colours stay to the bit.
+    #[test]
+    fn dry_ground_is_never_blue() {
+        let luma = |c: [u8; 3]| {
+            let [r, g, b] = c.map(f32::from);
+            0.299 * r + 0.587 * g + 0.114 * b
+        };
+        let ratio = |c: [u8; 3]| 2.0 * f32::from(c[2]) / (f32::from(c[0]) + f32::from(c[1]));
+        // Measured there, and the bluest of the region.
+        for c in [
+            [40, 52, 63],
+            [42, 56, 68],
+            [59, 67, 72],
+            [71, 123, 141],
+            [14, 152, 192],
+        ] {
+            let d = dry_ground(c);
+            assert!(ratio(d) < 0.95, "{c:?} → {d:?}");
+            assert!(d[0] >= d[2], "{c:?} → {d:?}");
+            assert!((luma(d) - luma(c)).abs() < 3.0, "{c:?} → {d:?}");
+        }
+        // Grass, straw, forest floor, sand, warm grey.
+        for c in [
+            [94, 99, 72],
+            [160, 150, 100],
+            [89, 100, 73],
+            [200, 180, 120],
+            [100, 101, 95],
+            [0, 0, 0],
+        ] {
+            assert_eq!(dry_ground(c), c);
+        }
+        // Every colour: never bluer than grey, and no step from one to the next.
+        for r in (0..=255u8).step_by(5) {
+            for g in (0..=255u8).step_by(5) {
+                let mut last = dry_ground([r, g, 0]);
+                for b in 1..=255u8 {
+                    let d = dry_ground([r, g, b]);
+                    if u16::from(r) + u16::from(g) >= 60 {
+                        assert!(ratio(d) <= 1.0, "{:?} → {d:?}", [r, g, b]);
+                    }
+                    if u16::from(r) + u16::from(g) >= 120 {
+                        for (a, z) in last.iter().zip(d) {
+                            assert!(a.abs_diff(z) <= 12, "{last:?} → {d:?}");
+                        }
+                    }
+                    last = d;
+                }
+            }
+        }
     }
 
     /// Spec 4.7.4 S-1: the desktop finds each tile's record in the section
