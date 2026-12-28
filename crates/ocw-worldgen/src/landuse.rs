@@ -194,11 +194,20 @@ pub fn classify(tags: &Tags) -> Option<LandClass> {
 /// Width of a waterway line in metres (`width` tag or a default by type);
 /// `None` for lines that are not drawn (dams, weirs, underground).
 pub fn waterway_width(tags: &Tags) -> Option<f64> {
-    if tags.get("tunnel").is_some_and(|v| v != "no")
-        || tags.get("location").is_some_and(|v| v == "underground")
-    {
+    if covered_waterway(tags) {
         return None;
     }
+    channel_width(tags).map(|(width, _)| width)
+}
+
+pub(crate) fn covered_waterway(tags: &Tags) -> bool {
+    tags.get("tunnel").is_some_and(|v| v != "no")
+        || tags.get("location").is_some_and(|v| v == "underground")
+}
+
+/// Nominal metres and whether the width came from a usable OSM tag.
+/// A covered run still connects the two open ends of a channel.
+pub(crate) fn channel_width(tags: &Tags) -> Option<(f64, bool)> {
     let width = tags
         .get("width")
         .and_then(|w| crate::buildings::parse_length(w))
@@ -211,10 +220,11 @@ pub fn waterway_width(tags: &Tags) -> Option<f64> {
         // Bächle run along every old-town street): drawn at least a cell
         // diagonal wide they covered whole towns in water. Only those
         // tagged as wide channels are drawn.
-        "ditch" | "drain" => return width.filter(|w| *w >= MIN_DRAIN_WIDTH_M),
+        "ditch" | "drain" => return width.filter(|w| *w >= MIN_DRAIN_WIDTH_M).map(|w| (w, true)),
         _ => return None,
     };
-    Some(width.filter(|w| *w >= 0.3).unwrap_or(default))
+    let width = width.filter(|w| *w >= 0.3);
+    Some((width.unwrap_or(default), width.is_some()))
 }
 
 /// Ditches and drains narrower than this (or without a `width`) are left

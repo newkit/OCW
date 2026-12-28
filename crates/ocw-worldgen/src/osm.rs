@@ -637,6 +637,45 @@ pub(crate) mod tests {
             block
         }
 
+        /// A stream with a weir (plain node) and a ford (dense node).
+        pub fn waterway() -> Vec<u8> {
+            let mut table = Vec::new();
+            for s in [
+                "", "waterway", "stream", "weir", "ford", "yes", "seasonal", "winter",
+            ] {
+                bytes(&mut table, 1, s.as_bytes());
+            }
+            let mut b = Vec::new();
+            bytes(&mut b, 1, &table);
+            let mut group = |field, data: &[u8]| {
+                let mut g = Vec::new();
+                bytes(&mut g, field, data);
+                bytes(&mut b, 2, &g);
+            };
+            let mut n = Vec::new();
+            for (field, value) in [(1, 21), (8, 480_000_000), (9, 80_000_000)] {
+                key(&mut n, field, 0);
+                varint(&mut n, zigzag(value));
+            }
+            packed(&mut n, 2, [1]);
+            packed(&mut n, 3, [3]);
+            group(1, &n);
+            let mut dense = Vec::new();
+            for (field, value) in [(1, 22), (8, 480_000_100), (9, 80_000_000)] {
+                packed(&mut dense, field, [zigzag(value)]);
+            }
+            packed(&mut dense, 10, [4, 5, 0]);
+            group(2, &dense);
+            let mut w = Vec::new();
+            key(&mut w, 1, 0);
+            varint(&mut w, 42);
+            packed(&mut w, 2, [1, 6]);
+            packed(&mut w, 3, [2, 7]);
+            packed(&mut w, 8, [zigzag(21), zigzag(1)]);
+            group(3, &w);
+            b
+        }
+
         /// The file: per block a BlobHeader (length-prefixed) and a raw Blob.
         pub fn file(blocks: &[Vec<u8>]) -> Vec<u8> {
             let mut out = Vec::new();

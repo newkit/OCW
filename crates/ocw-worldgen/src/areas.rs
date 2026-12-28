@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::osm::{OsmError, Tags, Way};
+use crate::water::network::{Control, Controls};
 
 /// Keys whose ways or relations are read as areas or water lines.
 const AREA_KEYS: [&str; 8] = [
@@ -35,6 +36,7 @@ pub fn kept_key(k: &str) -> bool {
         || matches!(
             k,
             "height" | "min_height" | "width" | "area" | "tunnel" | "location" | "layer" | "name"
+                | "intermittent" | "seasonal" | "embankment" | "tidal" | "lock" | "ford" | "barrier"
                 // What grows on fields and plantations (VEGE, spec §14 Phase 8 T8).
                 | "crop" | "produce" | "trees"
         )
@@ -81,7 +83,14 @@ impl AreaData {
     /// Reads the areas from a PBF in three passes: relations (to know
     /// their member ways), ways, nodes.
     pub fn read_pbf(path: &Path) -> Result<Self, OsmError> {
-        Self::read_pbf_with(path, Self::read_relations(path)?)
+        Self::read_pbf_with(path, Self::read_relations(path)?, None)
+    }
+
+    /// Also collect the tagged waterway nodes in the existing node pass.
+    pub fn read_water_pbf(path: &Path) -> Result<(Self, Controls), OsmError> {
+        let mut controls = Controls::new();
+        let data = Self::read_pbf_with(path, Self::read_relations(path)?, Some(&mut controls))?;
+        Ok((data, controls))
     }
 
     /// The first pass of [`AreaData::read_pbf`]: the multipolygon
@@ -119,7 +128,11 @@ impl AreaData {
     }
 
     /// The ways and nodes of [`AreaData::read_pbf`] for its `relations`.
-    fn read_pbf_with(path: &Path, relations: Vec<Relation>) -> Result<Self, OsmError> {
+    fn read_pbf_with(
+        path: &Path,
+        relations: Vec<Relation>,
+        controls: Option<&mut Controls>,
+    ) -> Result<Self, OsmError> {
         use crate::osm::par_elements;
         let members: HashSet<i64> = relations
             .iter()
@@ -147,11 +160,29 @@ impl AreaData {
             .values()
             .flat_map(|w| w.nodes.iter().copied())
             .collect();
+        // Keep the large node list the same size as the ordinary import.
+        // Only the rare control nodes need a separate entry or a lock.
+        let controls = controls.map(std::sync::Mutex::new);
+        let record = |id, control: Option<Control>| {
+            if let (Some(mark), Some(map)) = (control, controls.as_ref()) {
+                map.lock()
+                    .unwrap()
+                    .entry(id)
+                    .and_modify(|m| *m = (*m).max(mark))
+                    .or_insert(mark);
+            }
+        };
         let found = par_elements(path, |el, out| match el {
             osmpbf::Element::Node(n) if needed.contains(&n.id()) => {
+                if controls.is_some() {
+                    record(n.id(), Control::from_tags(n.tags()));
+                }
                 out.push((n.id(), (n.lat(), n.lon())));
             }
             osmpbf::Element::DenseNode(n) if needed.contains(&n.id()) => {
+                if controls.is_some() {
+                    record(n.id(), Control::from_tags(n.tags()));
+                }
                 out.push((n.id(), (n.lat(), n.lon())));
             }
             _ => {}
@@ -187,6 +218,26 @@ impl AreaData {
         paths: &[std::path::PathBuf],
         bounds: (f64, f64, f64, f64),
     ) -> Result<Self, String> {
+        Self::read_near(paths, bounds, None)
+    }
+
+    /// The same bounded merge, retaining the control nodes of the surviving
+    /// ways. This does not require re-reading the extract for each tile.
+    pub fn read_water_pbfs_near(
+        paths: &[std::path::PathBuf],
+        bounds: (f64, f64, f64, f64),
+    ) -> Result<(Self, Controls), String> {
+        let mut controls = Controls::new();
+        let data = Self::read_near(paths, bounds, Some(&mut controls))?;
+        controls.retain(|id, _| data.nodes.contains_key(id));
+        Ok((data, controls))
+    }
+
+    fn read_near(
+        paths: &[std::path::PathBuf],
+        bounds: (f64, f64, f64, f64),
+        mut controls: Option<&mut Controls>,
+    ) -> Result<Self, String> {
         let err = |p: &std::path::PathBuf, e: OsmError| format!("{}: {e}", p.display());
         let relations = paths
             .iter()
@@ -199,7 +250,8 @@ impl AreaData {
             .collect();
         let mut out = Self::default();
         for (p, rels) in paths.iter().zip(relations) {
-            let mut d = Self::read_pbf_with(p, rels).map_err(|e| err(p, e))?;
+            let mut d =
+                Self::read_pbf_with(p, rels, controls.as_deref_mut()).map_err(|e| err(p, e))?;
             d.retain_candidates(bounds, &members);
             out.merge(d);
         }

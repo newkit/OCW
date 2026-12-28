@@ -6809,11 +6809,19 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// `world-builder areas`: which OSM areas and waterways shape a point.
 fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
-    let data = ocw_worldgen::areas::AreaData::read_pbf(pbf).unwrap_or_else(|e| {
-        eprintln!("{}: {e}", pbf.display());
-        std::process::exit(1);
-    });
+    let (mut data, controls) =
+        ocw_worldgen::areas::AreaData::read_water_pbf(pbf).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", pbf.display());
+            std::process::exit(1);
+        });
     let proj = ocw_world::geo::Projection::local(lat, lon);
+    // Keep complete ways and multipolygons that meet the search box.
+    // Projecting the water graph of an entire extract for a local query
+    // would otherwise dominate the diagnostic.
+    let margin = radius.max(1.) + 1.;
+    let (s, w) = proj.unproject([-margin, margin]);
+    let (n, e) = proj.unproject([margin, -margin]);
+    data.retain_near((s, w, n, e));
     let local = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
         ring.iter().map(|&(a, b)| proj.project(a, b)).collect()
     };
@@ -6836,6 +6844,8 @@ fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
             );
         }
     }
+    let network = ocw_worldgen::water::network::Network::from_areas(&data, &controls, &proj);
+    let mut printed = std::collections::HashSet::new();
     for (w, pts) in data.waterways() {
         let p: Vec<[f64; 2]> = local(&pts);
         let d = p
@@ -6843,12 +6853,40 @@ fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
             .map(|s| segment_distance([0.0, 0.0], s[0], s[1]))
             .fold(f64::INFINITY, f64::min);
         if d <= radius {
-            println!(
-                "waterway way {} {d:.1} m away, width {:?} m: {}",
-                w.id,
-                ocw_worldgen::landuse::waterway_width(&w.tags),
-                tags(&w.tags)
-            );
+            println!("waterway way {} {d:.1} m away, {}", w.id, tags(&w.tags));
+            if let Some(line) = network.channels.get(&w.id) {
+                println!(
+                    "  width {} m ({}){}",
+                    line.width_m,
+                    if line.measured_width {
+                        "mapped"
+                    } else {
+                        "estimated"
+                    },
+                    if line.covered { ", covered" } else { "" }
+                );
+                for id in &line.nodes {
+                    let node = &network.nodes[id];
+                    if node.anchored()
+                        && node.point[0].hypot(node.point[1]) <= radius
+                        && printed.insert(id)
+                    {
+                        println!(
+                            "  node {id} {:?} → {:?}{}{}",
+                            node.incoming,
+                            node.outgoing,
+                            node.control
+                                .map(|control| format!(" {control:?}"))
+                                .unwrap_or_default(),
+                            if node.ambiguous() {
+                                " (check flow direction)"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
         }
     }
 }
