@@ -55,7 +55,12 @@ pub type KeepFn =
 
 /// The base chunks [`StreamConfig::slice_bytes`] may fetch in slices: the
 /// sections `ocw_world::package::BaseDecoder` reads as they come.
-pub const SLICED_SECTIONS: &[&str] = &["section LUSE", "section SEAS", "section WATR"];
+pub const SLICED_SECTIONS: &[&str] = &[
+    "section LUSE",
+    "section SEAS",
+    "section WATR",
+    "section WDET",
+];
 
 /// The base is fetched and decoded in batches of about this many bytes
 /// (a section larger than this comes alone).

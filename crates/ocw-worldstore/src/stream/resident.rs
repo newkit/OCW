@@ -406,7 +406,14 @@ impl ResidentTiles {
                 key.x, key.z, tile.key.x, tile.key.z
             ));
         }
-        self.sizes.insert(key, tile.approx_bytes());
+        let water = self
+            .package
+            .base()
+            .look
+            .water_detail
+            .get(&key)
+            .map_or(0, |d| d.resident_bytes());
+        self.sizes.insert(key, tile.approx_bytes() + water);
         self.tiles.insert(key, tile);
         self.loaded_total += 1;
         self.dirty = true;

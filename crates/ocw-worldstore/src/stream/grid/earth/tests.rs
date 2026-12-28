@@ -709,3 +709,167 @@ fn the_desktop_opens_an_earth_world_from_its_files() {
     assert!(!id.blocks.is_empty());
     assert!(w.package.graph.is_some());
 }
+
+#[test]
+fn detailed_water_uses_the_signed_tile_and_leaves_with_it() {
+    use crate::stream::resident::{Residency, ResidentTiles};
+    use ocw_world::package::TileKey;
+    use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+
+    let mut pkg = alpha(false);
+    let key = TileKey { x: 1, z: 1 };
+    let step = pkg.tile_size_m / (pkg.samples - 1) as f32;
+    let vertices = [[0., 0.], [step, 0.], [0., step], [step, step]]
+        .map(|[x, z]| Vertex {
+            bed: [x, 111., z],
+            level: 111.25,
+            flow: [0.; 2],
+            station_m: 0.,
+            shore_m: 0.5,
+        })
+        .to_vec();
+    let faces = [[0, 2, 1], [1, 2, 3]]
+        .map(|indices| Face {
+            indices,
+            surface: Surface::Pond,
+        })
+        .to_vec();
+    let detail = WaterTile {
+        size_m: pkg.tile_size_m,
+        vertices,
+        cells: BTreeMap::from([(
+            0,
+            Cell {
+                replace_area: true,
+                faces,
+            },
+        )]),
+        replaced: Default::default(),
+    };
+    detail.check(pkg.samples).unwrap();
+    pkg.look.water_detail.insert(key, detail.clone().into());
+    let mut e = Earth::default();
+    let pin = e.merge("alpha", &pkg, NOW);
+    let f = e.fetch();
+    let spec = spec_at("root.json", at(&pkg, 1500., 1500.));
+    let (g, _, _) = lean(&f, &spec, None, Some(pin)).unwrap();
+    assert!(g.version.trust.is_trusted());
+    assert!(g.base.package.base().look.water_detail.is_empty());
+    let all: Vec<usize> = (0..g.base.file.chunks.len()).collect();
+    let load = |f: &MemoryFetch, indices: &[usize]| {
+        let gf = g.fetch(f);
+        ready(load_chunks(
+            &gf,
+            None::<&ChunkCache<MemoryStore>>,
+            &g.base.manifest,
+            &g.base.file,
+            &g.base.file_url,
+            indices,
+            RangeParams::default(),
+            &mut |_, _| {},
+        ))
+    };
+    let (chunks, _) = load(&f, &all).unwrap();
+    let wet = chunks
+        .iter()
+        .find(|c| c.bytes.windows(4).any(|p| p == b"WDET"))
+        .unwrap();
+    // Corruption of the optional section is still corruption of the
+    // requested, hash-pinned part. It cannot be accepted as a fallback.
+    let mut broken = e.fetch();
+    let file = broken
+        .files
+        .values_mut()
+        .find(|b| b.windows(4).any(|w| w == b"WDET"))
+        .unwrap();
+    let i = file.windows(4).position(|w| w == b"WDET").unwrap();
+    file[i + 12] ^= 1;
+    assert!(load(&broken, &[wet.index]).is_err());
+    let mut resident = ResidentTiles::new(
+        g.base.package,
+        &g.base.file,
+        Residency {
+            fetch_radius: 0,
+            keep_radius: 0,
+            ..Default::default()
+        },
+    );
+    for _ in 0..2 {
+        assert_eq!(resident.update([1500., 1500.]), vec![(key, wet.index)]);
+        resident.arrive(key, &wet.bytes).unwrap();
+        let tile = resident.take_package().unwrap();
+        assert_eq!(WaterTile::of(&tile, key), Some(&detail));
+        assert_eq!(resident.resident_bytes(), tile.tile_bytes());
+        resident.update([9500., 9500.]);
+        assert!(!resident.is_resident(key));
+        assert_eq!(resident.resident_bytes(), 0);
+        assert!(resident.streamed().base().look.water_detail.is_empty());
+    }
+}
+
+/// Optional local Earth import from docs/testing/water-detail.md. The
+/// generated files and test signature exist only in the in-memory site.
+#[test]
+#[ignore = "requires OCW_WATER_PILOT pointing to a local 5 m UTM build"]
+fn a_detailed_water_pilot_survives_both_arrival_orders() {
+    use crate::stream::resident::{Residency, ResidentTiles};
+    use ocw_world::water_detail::WaterTile;
+
+    let input = std::env::var_os("OCW_WATER_PILOT").expect("set OCW_WATER_PILOT");
+    let pkg = WorldPackage::from_bytes(&std::fs::read(input).unwrap()).unwrap();
+    let (&centre, _) = pkg.look.water_detail.first_key_value().expect("a wet tile");
+    let start = centre.origin(f64::from(pkg.tile_size_m)).map(|v| v + 500.);
+    let mut earth = Earth::default();
+    let pin = earth.merge("pilot", &pkg, NOW);
+    let fetch = earth.fetch();
+    let spec = spec_at("root.json", at(&pkg, start[0], start[1]));
+    let (g, _, _) = lean(&fetch, &spec, None, Some(pin)).unwrap();
+    assert!(g.version.trust.is_trusted());
+    let mut resident = ResidentTiles::new(
+        g.base.package.clone(),
+        &g.base.file,
+        Residency {
+            fetch_radius: 8,
+            keep_radius: 8,
+            ..Default::default()
+        },
+    );
+    let gf = g.fetch(&fetch);
+    let cache = ready(ChunkCache::open(MemoryStore::default(), 64 << 20));
+    for reverse in [false, true] {
+        let mut wanted = resident.update(start);
+        assert!(wanted.len() >= 2);
+        let indices: Vec<_> = wanted.iter().map(|&(_, i)| i).collect();
+        let before = object_requests(&fetch).len();
+        let (chunks, _) = ready(load_chunks(
+            &gf,
+            Some(&cache),
+            &g.base.manifest,
+            &g.base.file,
+            &g.base.file_url,
+            &indices,
+            RangeParams::default(),
+            &mut |_, _| {},
+        ))
+        .unwrap();
+        if reverse {
+            assert_eq!(object_requests(&fetch).len(), before, "cold second read");
+            wanted.reverse();
+        } else {
+            assert!(object_requests(&fetch).len() > before);
+        }
+        for (key, index) in wanted {
+            let chunk = chunks.iter().find(|c| c.index == index).unwrap();
+            resident.arrive(key, &chunk.bytes).unwrap();
+        }
+        let decoded = resident.take_package().unwrap();
+        assert_eq!(decoded.look.water_detail.len(), pkg.look.water_detail.len());
+        for (&key, original) in &pkg.look.water_detail {
+            assert_eq!(WaterTile::of(&decoded, key), Some(original.as_ref()));
+        }
+        assert_eq!(resident.resident_bytes(), decoded.tile_bytes());
+        resident.update([start[0] + 50_000., start[1]]);
+        assert_eq!(resident.resident_bytes(), 0);
+        assert!(resident.streamed().base().look.water_detail.is_empty());
+    }
+}

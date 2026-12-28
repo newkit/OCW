@@ -32,6 +32,7 @@ use crate::package::{Keep, MeshArrays};
 use crate::world_globals::{WithGlobals, WorldGlobals};
 
 mod crossings;
+pub(crate) mod detail;
 pub use crossings::under_roads;
 
 /// The water's material: standard PBR with the water shader.
@@ -157,6 +158,16 @@ pub fn ribbon_arrays(
     keep: Keep,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> MeshArrays {
+    ribbon_arrays_except(pkg, key, keep, ground, None)
+}
+
+pub(crate) fn ribbon_arrays_except(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
+) -> MeshArrays {
     let mut m = MeshArrays::default();
     let Some(lines) = pkg
         .look
@@ -166,7 +177,7 @@ pub fn ribbon_arrays(
     else {
         return m;
     };
-    for l in lines {
+    for (line, l) in lines.iter().enumerate() {
         let n = l.points.len();
         if n < 2 {
             continue;
@@ -191,6 +202,9 @@ pub fn ribbon_arrays(
             }
         }
         for j in 0..n - 1 {
+            if detail.is_some_and(|t| t.replaced.contains(&[line as u32, j as u32])) {
+                continue;
+            }
             let mid = [
                 f64::from(l.points[j][0] + l.points[j + 1][0]) / 2.0,
                 f64::from(l.points[j][2] + l.points[j + 1][2]) / 2.0,

@@ -1,0 +1,482 @@
+//! Optional WDET v1. A tile owns complete replacements for a sparse set of
+//! terrain cells. Their water uses the same horizontal triangles. The
+//! original terrain, area water and WATR remain intact for other readers.
+//! Coordinates are metres from the corner of the tile, including when a
+//! streamed tile is moved into the current drawing frame.
+//!
+//! Little endian: version u8, tile count u32. Each record starts with
+//! key x,z (i32), payload bytes (u32), then one raw DEFLATE stream.
+//! Unwanted records can be skipped without inflation. The output is
+//! bounded independently of the size declared in the record header.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::package::{Bytes, TileKey, WorldPackage};
+
+pub const TAG: &[u8; 4] = b"WDET";
+pub(crate) const VERSION: u8 = 1;
+/// Limit the decoded record, and allow for DEFLATE's overhead on an
+/// incompressible input in the wire limit.
+pub const MAX_BYTES: usize = 8 << 20;
+pub(crate) const MAX_RECORD_BYTES: usize = MAX_BYTES + MAX_BYTES / 16;
+pub type Details = BTreeMap<TileKey, Arc<WaterTile>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex {
+    /// Local x, bed elevation, local z.
+    pub bed: [f32; 3],
+    pub level: f32,
+    /// Downstream velocity for the visual effect, in m/s.
+    pub flow: [f32; 2],
+    pub station_m: f32,
+    /// Distance from shore, positive under water.
+    pub shore_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Surface {
+    Bank = 0,
+    Pond = 1,
+    Stream = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face {
+    pub indices: [u32; 3],
+    pub surface: Surface,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cell {
+    /// Suppress the grid's old water here, including its shore apron.
+    pub replace_area: bool,
+    pub faces: Vec<Face>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaterTile {
+    pub size_m: f32,
+    pub vertices: Vec<Vertex>,
+    /// Ground cell number, z * (samples - 1) + x.
+    pub cells: BTreeMap<u32, Cell>,
+    /// (Line index in this tile, index of first point of the span).
+    pub replaced: BTreeSet<[u32; 2]>,
+}
+
+/// A point on a complete replacement cell, in metres.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sample {
+    pub bed: f32,
+    pub level: Option<f32>,
+    pub replace_area: bool,
+}
+
+impl WaterTile {
+    /// Interpolate exactly the faces used for drawing. Lighting, object
+    /// placement and the builder's inspection use the same local bed.
+    pub fn sample(&self, n: usize, x: f32, z: f32) -> Option<Sample> {
+        let n = n.checked_sub(1)? as u32;
+        let s = self.size_m / n as f32;
+        if x < 0. || z < 0. || x >= self.size_m || z >= self.size_m {
+            return None;
+        }
+        let cell = self.cells.get(&((z / s) as u32 * n + (x / s) as u32))?;
+        let p = glam::DVec2::new(f64::from(x), f64::from(z));
+        for face in &cell.faces {
+            let v = face.indices.map(|i| self.vertices[i as usize]);
+            let [a, b, c] = v.map(|v| glam::DVec2::new(f64::from(v.bed[0]), f64::from(v.bed[2])));
+            let area = (b - a).perp_dot(c - a);
+            let u = (p - a).perp_dot(c - a) / area;
+            let w = (b - a).perp_dot(p - a) / area;
+            if u.min(w).min(1. - u - w) >= -1e-8 {
+                let at = |[a, b, c]: [f32; 3]| a + (b - a) * u as f32 + (c - a) * w as f32;
+                return Some(Sample {
+                    bed: at(v.map(|v| v.bed[1])),
+                    level: (face.surface != Surface::Bank).then(|| at(v.map(|v| v.level))),
+                    replace_area: cell.replace_area,
+                });
+            }
+        }
+        None
+    }
+
+    /// Approximate decoded size for the resident tile budget, including
+    /// allocation capacity and an allowance for tree nodes.
+    pub fn resident_bytes(&self) -> u64 {
+        let n = size_of::<Self>()
+            + self.vertices.capacity() * size_of::<Vertex>()
+            + self
+                .cells
+                .values()
+                .map(|c| size_of::<Cell>() + 24 + c.faces.capacity() * size_of::<Face>())
+                .sum::<usize>()
+            + self.replaced.len() * 24;
+        n as u64
+    }
+
+    /// Exact uncompressed payload bytes, excluding the key and length.
+    pub fn bytes(&self) -> usize {
+        16 + 32 * self.vertices.len()
+            + self.replaced.len() * 8
+            + self
+                .cells
+                .values()
+                .map(|c| 9 + 13 * c.faces.len())
+                .sum::<usize>()
+    }
+
+    /// Check once at generation and decode. A broken replacement must not
+    /// be capable of punching a hole in the fallback terrain.
+    pub fn check(&self, samples: u32) -> Result<(), String> {
+        let n = samples
+            .checked_sub(1)
+            .filter(|n| (1..=65535).contains(n))
+            .ok_or("invalid WDET grid")?;
+        if self.cells.is_empty()
+            || self.bytes() > MAX_BYTES
+            || !self.size_m.is_finite()
+            || self.size_m <= 0.
+        {
+            return Err("invalid WDET tile".into());
+        }
+        let step = f64::from(self.size_m) / f64::from(n);
+        for v in &self.vertices {
+            if !v
+                .bed
+                .into_iter()
+                .chain(v.flow)
+                .chain([v.level, v.station_m, v.shore_m])
+                .all(f32::is_finite)
+                || v.flow[0].hypot(v.flow[1]) > 10.
+                || v.bed[1].abs() > 12_000.
+                || v.level.abs() > 12_000.
+            {
+                return Err("invalid WDET vertex".into());
+            }
+        }
+        let mut wet = false;
+        for (&key, cell) in &self.cells {
+            if key >= n * n || cell.faces.is_empty() {
+                return Err("invalid WDET cell".into());
+            }
+            let x = f64::from(key % n) * step;
+            let z = f64::from(key / n) * step;
+            let mut area = 0.;
+            let mut edges = BTreeSet::new();
+            for face in &cell.faces {
+                let mut p = [[0.; 2]; 3];
+                for (i, dst) in face.indices.iter().zip(&mut p) {
+                    let v = self.vertices.get(*i as usize).ok_or("invalid WDET index")?;
+                    let [dx, h, dz] = v.bed;
+                    let a = f64::from(dx) - x;
+                    let b = f64::from(dz) - z;
+                    if a.min(b) < -0.0001 || a.max(b) > step + 0.0001 {
+                        return Err("WDET vertex outside cell".into());
+                    }
+                    if face.surface != Surface::Bank {
+                        wet = true;
+                        if !(0.0..=3.0).contains(&(v.level - h)) {
+                            return Err("invalid WDET depth".into());
+                        }
+                    }
+                    *dst = [a, b];
+                }
+                let [a, b, c] = p;
+                let twice = (b[1] - a[1]) * (c[0] - a[0]) - (c[1] - a[1]) * (b[0] - a[0]);
+                if twice <= 0. {
+                    return Err("invalid WDET winding".into());
+                }
+                area += 0.5 * twice;
+                let [a, b, c] = face.indices;
+                for e in [(a, b), (b, c), (c, a)] {
+                    if !edges.insert(e) {
+                        return Err("duplicate WDET edge".into());
+                    }
+                }
+            }
+            // In an oriented tiling every interior edge occurs once each
+            // way. Area alone would accept a doubled half and a hole.
+            for &(a, b) in &edges {
+                if edges.contains(&(b, a)) {
+                    continue;
+                }
+                let [p, q] = [a, b].map(|i| self.vertices[i as usize].bed);
+                let boundary = |dim: usize, base: f64| {
+                    let v = f64::from(p[dim]) - base;
+                    p[dim] == q[dim] && (v.abs() < 0.0001 || (v - step).abs() < 0.0001)
+                };
+                if !boundary(0, x) && !boundary(2, z) {
+                    return Err("open WDET edge".into());
+                }
+            }
+            if (area - step * step).abs() > 0.0001 * step * step {
+                return Err("incomplete WDET cell".into());
+            }
+        }
+        if !wet {
+            return Err("empty WDET surface".into());
+        }
+        Ok(())
+    }
+
+    /// All dependent line spans must still exist on the same tile.
+    pub fn of(pkg: &WorldPackage, key: TileKey) -> Option<&Self> {
+        let w = pkg.look.water_detail.get(&key)?;
+        let lines = pkg
+            .look
+            .water_lines
+            .as_ref()
+            .and_then(|l| l.tiles.get(&key));
+        (w.size_m == pkg.tile_size_m
+            && w.replaced.iter().all(|&[line, span]| {
+                lines
+                    .and_then(|l| l.get(line as usize))
+                    .is_some_and(|l| (span as usize) < l.points.len().saturating_sub(1))
+            }))
+        .then_some(w)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.extend(self.size_m.to_le_bytes());
+        out.extend((self.vertices.len() as u32).to_le_bytes());
+        for v in &self.vertices {
+            for x in v
+                .bed
+                .into_iter()
+                .chain([v.level])
+                .chain(v.flow)
+                .chain([v.station_m, v.shore_m])
+            {
+                out.extend(x.to_le_bytes());
+            }
+        }
+        out.extend((self.cells.len() as u32).to_le_bytes());
+        for (k, c) in &self.cells {
+            out.extend(k.to_le_bytes());
+            out.push(u8::from(c.replace_area));
+            out.extend((c.faces.len() as u32).to_le_bytes());
+            for f in &c.faces {
+                out.push(f.surface as u8);
+                for i in f.indices {
+                    out.extend(i.to_le_bytes());
+                }
+            }
+        }
+        out.extend((self.replaced.len() as u32).to_le_bytes());
+        for [line, span] in &self.replaced {
+            out.extend(line.to_le_bytes());
+            out.extend(span.to_le_bytes());
+        }
+    }
+
+    fn read(b: &[u8], samples: u32) -> Result<Self, String> {
+        let mut r = Bytes::new(b);
+        let mut tile = WaterTile {
+            size_m: r.f32()?,
+            ..Self::default()
+        };
+        for _ in 0..r.u32()? {
+            tile.vertices.push(Vertex {
+                bed: [r.f32()?, r.f32()?, r.f32()?],
+                level: r.f32()?,
+                flow: [r.f32()?, r.f32()?],
+                station_m: r.f32()?,
+                shore_m: r.f32()?,
+            });
+        }
+        for _ in 0..r.u32()? {
+            let k = r.u32()?;
+            let replace_area = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err("invalid WDET mask".into()),
+            };
+            let mut faces = Vec::new();
+            for _ in 0..r.u32()? {
+                let surface = match r.u8()? {
+                    0 => Surface::Bank,
+                    1 => Surface::Pond,
+                    2 => Surface::Stream,
+                    _ => return Err("invalid WDET surface".into()),
+                };
+                faces.push(Face {
+                    indices: [r.u32()?, r.u32()?, r.u32()?],
+                    surface,
+                });
+            }
+            if faces.is_empty()
+                || tile
+                    .cells
+                    .insert(
+                        k,
+                        Cell {
+                            replace_area,
+                            faces,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err("invalid WDET cell record".into());
+            }
+        }
+        for _ in 0..r.u32()? {
+            if !tile.replaced.insert([r.u32()?, r.u32()?]) {
+                return Err("duplicate WDET span".into());
+            }
+        }
+        r.finish("WDET record")?;
+        tile.check(samples)?;
+        Ok(tile)
+    }
+}
+
+pub(crate) fn write(tiles: &Details) -> Vec<u8> {
+    let mut out = vec![VERSION];
+    out.extend((tiles.len() as u32).to_le_bytes());
+    for (key, tile) in tiles {
+        out.extend(key.x.to_le_bytes());
+        out.extend(key.z.to_le_bytes());
+        let mut raw = Vec::with_capacity(tile.bytes());
+        tile.write(&mut raw);
+        debug_assert_eq!(raw.len(), tile.bytes());
+        let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
+        out.extend((compressed.len() as u32).to_le_bytes());
+        out.extend(compressed);
+    }
+    out
+}
+
+pub(crate) fn read(b: &[u8], samples: u32) -> Result<Details, String> {
+    let mut r = Bytes::new(b);
+    let mut tiles = Details::new();
+    if r.u8()? != VERSION {
+        return Ok(tiles);
+    }
+    for _ in 0..r.u32()? {
+        let key = TileKey {
+            x: r.i32()?,
+            z: r.i32()?,
+        };
+        let size = r.u32()? as usize;
+        if size > MAX_RECORD_BYTES {
+            return Err("oversized WDET record".into());
+        }
+        let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(r.take(size)?, MAX_BYTES)
+            .map_err(|_| "invalid or oversized WDET data")?;
+        let tile = WaterTile::read(&raw, samples)?;
+        if tiles.insert(key, Arc::new(tile)).is_some() {
+            return Err("duplicate WDET tile".into());
+        }
+    }
+    r.finish("WDET section")?;
+    Ok(tiles)
+}
+
+#[cfg(test)]
+pub(crate) fn fixture(size_m: f32, samples: u32) -> Arc<WaterTile> {
+    let step = size_m / (samples - 1) as f32;
+    let vertices = [[0., 0.], [step, 0.], [0., step], [step, step]]
+        .map(|[x, z]| Vertex {
+            bed: [x, 10., z],
+            level: 10.25,
+            flow: [0., 0.],
+            station_m: 0.,
+            shore_m: 0.5,
+        })
+        .to_vec();
+    let faces = [[0, 2, 1], [1, 2, 3]]
+        .map(|indices| Face {
+            indices,
+            surface: Surface::Pond,
+        })
+        .to_vec();
+    Arc::new(WaterTile {
+        size_m,
+        vertices,
+        cells: BTreeMap::from([(
+            0,
+            Cell {
+                replace_area: true,
+                faces,
+            },
+        )]),
+        replaced: BTreeSet::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const KEY: TileKey = TileKey { x: 5, z: -2 };
+
+    #[test]
+    fn records_are_bounded_versioned_and_cut_on_whole_tiles() {
+        let detail = fixture(1000., 201);
+        let tiles = Details::from([
+            (KEY, detail.clone()),
+            (TileKey { x: 6, z: -2 }, detail.clone()),
+        ]);
+        let mut b = write(&tiles);
+        assert!(b.len() < 5 + 2 * (12 + detail.bytes()));
+        assert_eq!(read(&b, 201).unwrap(), tiles);
+        for n in 0..b.len() {
+            assert!(read(&b[..n], 201).is_err());
+        }
+        let mut filter = crate::package::TileRecordFilter::new(*TAG, BTreeSet::from([KEY]));
+        for part in b.chunks(3) {
+            filter.push(part).unwrap();
+        }
+        let cut = filter.finish().unwrap();
+        assert_eq!(read(&cut, 201).unwrap(), Details::from([(KEY, detail)]));
+        b[0] = 255;
+        assert!(read(&b, 201).unwrap().is_empty());
+        let mut filter = crate::package::TileRecordFilter::new(*TAG, BTreeSet::from([KEY]));
+        filter.push(&[255, 0, 0]).unwrap();
+        filter.push(&[1, 2, 3]).unwrap();
+        assert!(read(&filter.finish().unwrap(), 201).unwrap().is_empty());
+        b[0] = VERSION;
+        b[13..17].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut filter = crate::package::TileRecordFilter::new(*TAG, BTreeSet::new());
+        assert!(filter.push(&b[..17]).is_err());
+        assert!(read(&b, 201).is_err());
+    }
+
+    #[test]
+    fn reject_invalid_or_oversized_deflate_before_reading_vertices() {
+        let compressed = miniz_oxide::deflate::compress_to_vec(&vec![0; MAX_BYTES + 1], 1);
+        for payload in [&[0xff][..], &compressed] {
+            let mut section = vec![VERSION];
+            section.extend(1u32.to_le_bytes());
+            section.extend(KEY.x.to_le_bytes());
+            section.extend(KEY.z.to_le_bytes());
+            section.extend((payload.len() as u32).to_le_bytes());
+            section.extend(payload);
+            assert_eq!(
+                read(&section, 201).unwrap_err(),
+                "invalid or oversized WDET data"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_beds_never_hide_the_original_terrain() {
+        let check = |edit: fn(&mut WaterTile)| {
+            let mut tile = (*fixture(1000., 201)).clone();
+            edit(&mut tile);
+            let b = write(&Details::from([(KEY, Arc::new(tile))]));
+            assert!(read(&b, 201).is_err());
+        };
+        check(|t| t.vertices[0].level = f32::NAN);
+        check(|t| t.vertices[2].bed[1] = 15.);
+        check(|t| t.vertices[1].bed[0] = 5.2);
+        check(|t| t.cells.get_mut(&0).unwrap().faces[0].indices.swap(0, 2));
+        check(|t| t.cells.get_mut(&0).unwrap().faces[0].indices[1] = u32::MAX);
+        check(|t| t.cells.get_mut(&0).unwrap().faces.truncate(1));
+        check(|t| {
+            let faces = &mut t.cells.get_mut(&0).unwrap().faces;
+            faces[1] = faces[0];
+        });
+    }
+}

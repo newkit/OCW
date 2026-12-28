@@ -150,6 +150,7 @@ pub struct TileShapes {
     pub(crate) far: Option<Vec<[u8; 3]>>,
     /// Water level per land-use cell (NaN: no water); empty without water.
     pub(crate) water: Vec<f32>,
+    pub(crate) detail: Option<std::sync::Arc<crate::water_detail::WaterTile>>,
     pub(crate) strips: Vec<Strip>,
     pub(crate) houses: Vec<House>,
     pub(crate) spans: Vec<Span>,
@@ -349,6 +350,8 @@ impl TileShapes {
             near: vec![[105, 120, 80]],
             far: None,
             water: Vec::new(),
+            detail: crate::water_detail::WaterTile::of(pkg, key)
+                .and_then(|_| pkg.look.water_detail.get(&key).cloned()),
             strips: Vec::new(),
             houses: Vec::new(),
             spans: Vec::new(),
@@ -368,6 +371,10 @@ impl TileShapes {
             + self.near.capacity() * 3
             + self.far.as_ref().map_or(0, |f| f.capacity() * 3)
             + self.water.capacity() * 4
+            + self
+                .detail
+                .as_ref()
+                .map_or(0, |d| d.resident_bytes() as usize)
             + self.strips.capacity() * std::mem::size_of::<Strip>()
             + self.houses.capacity() * std::mem::size_of::<House>()
             + houses
@@ -388,6 +395,9 @@ impl TileShapes {
     /// The drawn terrain's height at (x, z) from the tile's corner
     /// ([`WorldPackage::surface_height`]).
     pub fn height(&self, x: f32, z: f32) -> f32 {
+        if let Some(s) = self.detail.as_ref().and_then(|d| d.sample(self.n, x, z)) {
+            return s.bed;
+        }
         let last = (self.n - 1) as f32;
         let s = self.size / last;
         let (fx, fz) = ((x / s).clamp(0.0, last), (z / s).clamp(0.0, last));
@@ -547,12 +557,20 @@ impl TileShapes {
         // The rivers' and streams' ribbons.
         let water = bytes3(surfaces::water_colour());
         let lines = pkg.look.water_lines.as_ref();
-        for l in lines
+        for (i, l) in lines
             .and_then(|w| w.tiles.get(&self.key))
             .into_iter()
             .flatten()
+            .enumerate()
         {
-            for w in l.points.windows(2) {
+            for (j, w) in l.points.windows(2).enumerate() {
+                if self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.replaced.contains(&[i as u32, j as u32]))
+                {
+                    continue;
+                }
                 self.strips.push(Strip {
                     a: local([w[0][0], w[0][1], w[0][2]], o),
                     b: local([w[1][0], w[1][1], w[1][2]], o),

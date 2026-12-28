@@ -16,7 +16,7 @@ pub const MAX_ADJUSTMENT_M: f64 = 0.75;
 /// Maximum drop per horizontal metre away from a mapped fall.
 const MAX_GRADE: f64 = 0.30;
 /// The water surface sits just below the surrounding ground.
-const INSET_M: f64 = 0.10;
+pub(super) const INSET_M: f64 = 0.10;
 /// Distance between the wet edge and the top of the bank.
 pub const MARGIN_M: f64 = 0.55;
 
@@ -211,7 +211,7 @@ impl Network {
     }
 }
 
-fn downhill(
+pub(super) fn downhill(
     raw: &[f64],
     distance: &[f64],
     ends: [Option<f64>; 2],

@@ -39,6 +39,7 @@ use crate::osm::Tags;
 use crate::projection::Projection;
 
 pub mod channel;
+pub mod detail;
 pub mod network;
 pub mod pond;
 

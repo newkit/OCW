@@ -1094,6 +1094,7 @@ pub struct TileGround<'a> {
     pkg: &'a WorldPackage,
     /// The tile's terrain mesh (its grid's vertices) and its origin.
     mesh: Option<(&'a MeshArrays, [f64; 2])>,
+    bed: Option<&'a ocw_world::water_detail::WaterTile>,
 }
 
 impl<'a> TileGround<'a> {
@@ -1101,10 +1102,13 @@ impl<'a> TileGround<'a> {
     /// tile's terrain grid; `None`: the package's terrain).
     pub fn new(pkg: &'a WorldPackage, key: TileKey, mesh: Option<&'a MeshArrays>) -> Self {
         let n = pkg.samples as usize;
+        let bed = mesh
+            .filter(|m| m.positions.len() > n * n)
+            .and_then(|_| ocw_world::water_detail::WaterTile::of(pkg, key));
         let mesh = mesh
-            .filter(|m| n >= 2 && m.positions.len() == n * n)
+            .filter(|m| n >= 2 && (m.positions.len() == n * n || bed.is_some()))
             .map(|m| (m, key.origin(f64::from(pkg.tile_size_m))));
-        Self { pkg, mesh }
+        Self { pkg, mesh, bed }
     }
 
     /// The drawn ground's height at local (x, z).
@@ -1114,6 +1118,12 @@ impl<'a> TileGround<'a> {
         };
         let n = self.pkg.samples as usize;
         let s = self.pkg.spacing_m();
+        if let Some(v) = self
+            .bed
+            .and_then(|t| t.sample(n, (x - o[0]) as f32, (z - o[1]) as f32))
+        {
+            return Some(f64::from(v.bed));
+        }
         let (fx, fz) = ((x - o[0]) / s, (z - o[1]) / s);
         let last = (n - 1) as f64;
         if !(0.0..=last).contains(&fx) || !(0.0..=last).contains(&fz) {
@@ -1650,6 +1660,16 @@ pub fn water_arrays_kept(
     lu: &LandUseTile,
     keep: Keep,
 ) -> MeshArrays {
+    water_arrays_except(pkg, tile, lu, keep, None)
+}
+
+fn water_arrays_except(
+    pkg: &WorldPackage,
+    tile: &Tile,
+    lu: &LandUseTile,
+    keep: Keep,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
+) -> MeshArrays {
     let mut m = MeshArrays::default();
     if lu.water.is_empty() {
         return m;
@@ -1688,7 +1708,12 @@ pub fn water_arrays_kept(
                 vertex[(k + 1) * n + i],
                 vertex[(k + 1) * n + i + 1],
             );
-            if [a, b, c, d].contains(&u32::MAX) || !cell_kept(keep, o, f64::from(s), i, k) {
+            if [a, b, c, d].contains(&u32::MAX)
+                || !cell_kept(keep, o, f64::from(s), i, k)
+                || detail
+                    .and_then(|w| w.cells.get(&((k * (n - 1) + i) as u32)))
+                    .is_some_and(|c| c.replace_area)
+            {
                 continue;
             }
             m.indices.extend([a, c, b, b, c, d]);
@@ -1859,6 +1884,7 @@ fn build_with_water(
 pub(crate) struct TileRoadPart {
     roads: crate::road_mesh::RoadMeshes,
     ribbons: MeshArrays,
+    detail: Option<std::sync::Arc<ocw_world::water_detail::WaterTile>>,
     walls: MeshArrays,
     terrain: MeshArrays,
     lamps: crate::street_lamps::TileLamps,
@@ -1886,7 +1912,16 @@ async fn tile_road_part(
     let mut roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
     turn.pause().await;
     // Fit to the actual pavement before the phone path packs its arrays.
-    let mut ribbons = crate::water::ribbon_arrays(pkg, key, keep, &|x, z| pkg.surface_height(x, z));
+    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    turn.pause().await;
+    let detail = crate::water::detail::active(pkg, key, keep, &terrain);
+    let mut ribbons = crate::water::ribbon_arrays_except(
+        pkg,
+        key,
+        keep,
+        &|x, z| pkg.surface_height(x, z),
+        detail.as_deref(),
+    );
     if matches!(water, WaterPass::Ride) && !ribbons.indices.is_empty() {
         crate::water::under_roads(&mut ribbons, &roads.roads);
         turn.pause().await;
@@ -1905,8 +1940,6 @@ async fn tile_road_part(
         }
     }
     turn.pause().await;
-    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
-    turn.pause().await;
     // The lamps stand on the ground as drawn (spec 4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
     let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
@@ -1917,6 +1950,7 @@ async fn tile_road_part(
     Some(TileRoadPart {
         roads,
         ribbons,
+        detail,
         walls,
         terrain,
         lamps,
@@ -1936,9 +1970,10 @@ async fn build_tile_on_roads(
 ) -> Option<TileMeshes> {
     let TileRoadPart {
         roads,
-        ribbons,
+        mut ribbons,
+        detail,
         walls,
-        terrain,
+        mut terrain,
         lamps,
         bridges,
     } = part;
@@ -1977,6 +2012,12 @@ async fn build_tile_on_roads(
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
     let slopes = crate::ground_slopes::TileSlopes::of_tile(pkg, key, tile, &terrain.positions);
     turn.pause().await;
+    // The slope texture needs the regular grid. Everything standing on
+    // the banks below must instead follow the finished bed.
+    if let Some(patch) = &detail {
+        crate::water::detail::apply(patch, pkg.samples as usize, &mut terrain, &mut ribbons);
+        turn.pause().await;
+    }
     // The plants, the fields' stands and the obstacles stand on the ground
     // as drawn, like the lamps (spec 4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
@@ -2068,7 +2109,7 @@ async fn build_tile_on_roads(
         roads_far: roads.far,
         water: {
             let mut w = lu.map_or_else(MeshArrays::default, |(lu, _)| {
-                water_arrays_kept(pkg, tile, lu, keep)
+                water_arrays_except(pkg, tile, lu, keep, detail.as_deref())
             });
             crate::water::append(&mut w, ribbons);
             w
@@ -4265,6 +4306,100 @@ mod tests {
             }],
         )]));
         p
+    }
+
+    #[test]
+    fn detailed_water_and_its_bed_replace_both_fallbacks_together() {
+        use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let key = TileKey { x: 0, z: 0 };
+        let mut p = landuse_package();
+        let line = WaterLine {
+            width_m: 2.,
+            points: vec![[70., 3., 15., 2.], [80., 3., 15., 2.]],
+        };
+        p.look.water_lines = Some(WaterLines::from_lines(&[line], 100.));
+        let old = build_tile_meshes(&p, key).unwrap();
+        let vertices = [[70., 10.], [80., 10.], [70., 20.], [80., 20.], [75., 15.]]
+            .map(|[x, z]| Vertex {
+                bed: [x, if x == 75. { 2.7 } else { 3. }, z],
+                level: 3.,
+                flow: [0.5, 0.],
+                station_m: x,
+                shore_m: 1.,
+            })
+            .to_vec();
+        let faces = [[0, 2, 4], [2, 3, 4], [3, 1, 4], [1, 0, 4]]
+            .map(|indices| Face {
+                indices,
+                surface: Surface::Stream,
+            })
+            .to_vec();
+        let patch = WaterTile {
+            size_m: 100.,
+            vertices,
+            cells: BTreeMap::from([(
+                17,
+                Cell {
+                    replace_area: true,
+                    faces,
+                },
+            )]),
+            replaced: [[0, 0]].into(),
+        };
+        patch.check(11).unwrap();
+        p.look.water_detail.insert(key, Arc::new(patch));
+        let m = build_tile_meshes(&p, key).unwrap();
+        // One six-index grid cell and a twelve-index ribbon out, four
+        // new triangles in each mesh. The road strip stays unchanged.
+        assert_eq!(m.terrain.indices.len(), old.terrain.indices.len() + 6);
+        assert_eq!(m.water.indices.len(), old.water.indices.len() - 6);
+        assert_eq!(m.roads.positions, old.roads.positions);
+        assert_eq!(m.roads.indices, old.roads.indices);
+        for arrays in [&m.terrain, &m.water] {
+            let n = arrays.positions.len();
+            assert_eq!(n, arrays.colors.len());
+            assert_eq!(n, arrays.uvs.len());
+            assert_eq!(n, arrays.normals.len());
+            assert!(arrays.indices.iter().all(|&i| (i as usize) < n));
+        }
+        assert_eq!(m.terrain.positions.len(), m.terrain.uvs_b.len());
+        let g = TileGround::new(&p, key, Some(&m.terrain));
+        assert!((g.height(75., 15.).unwrap() - 2.7).abs() < 0.001);
+        assert_eq!(g.height(55., 15.), Some(5.5));
+        let lean = build_tile_meshes_look(
+            &p,
+            key,
+            None,
+            &TileLook {
+                lean: true,
+                ..default()
+            },
+        )
+        .unwrap();
+        assert_eq!(lean.water.places(), m.water.places());
+        assert_eq!(lean.terrain.places(), m.terrain.places());
+        let west = |q: [f64; 2]| q[0] < 65.;
+        let cut = build_tile_meshes_kept(&p, key, Some(&west)).unwrap();
+        assert_eq!(cut.terrain.positions.len(), old.terrain.positions.len());
+        // A later client cut at a formerly dry corner must disable
+        // the whole patch. The matching mesh still accepts it.
+        let mut terrain = terrain_arrays(&p, &p.tiles[&key]);
+        let corner = &mut terrain.positions[11 + 7];
+        let saved = p.look.water_detail[&key].clone();
+        let tile = Arc::make_mut(p.look.water_detail.get_mut(&key).unwrap());
+        tile.vertices[0].shore_m = -10.;
+        tile.vertices[0].bed[1] = corner[1];
+        tile.vertices[0].level = corner[1];
+        assert!(crate::water::detail::active(&p, key, None, &terrain).is_some());
+        terrain.positions[11 + 7][1] -= 0.1;
+        assert!(crate::water::detail::active(&p, key, None, &terrain).is_none());
+        p.look.water_detail.insert(key, saved);
+        // Missing dependencies keep the entire original terrain and area.
+        p.look.water_lines = None;
+        let without = build_tile_meshes(&p, key).unwrap();
+        assert_eq!(without.terrain.indices, old.terrain.indices);
+        assert_eq!(without.water.indices.len(), old.water.indices.len() - 12);
     }
 
     #[test]

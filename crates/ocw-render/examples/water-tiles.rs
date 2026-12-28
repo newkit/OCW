@@ -7,7 +7,7 @@ use std::time::Instant;
 use bevy::math::{Vec2, Vec3};
 use ocw_render::bridges::bridges_near;
 use ocw_render::junction_mesh::PackageJunctions;
-use ocw_render::package::{MeshArrays, tile_road_meshes, water_arrays};
+use ocw_render::package::{MeshArrays, build_tile_meshes, tile_road_meshes, water_arrays};
 use ocw_render::road_holes::SurfaceIndex;
 use ocw_render::road_seams::surface_triangles;
 use ocw_render::water::{ribbon_arrays, under_roads};
@@ -40,9 +40,14 @@ fn close_to_road(mesh: &MeshArrays, index: &SurfaceIndex) -> usize {
         .count()
 }
 
+fn invalid_face(&[a, b, c]: &[Vec3; 3]) -> bool {
+    let up = (b - a).cross(c - a).y;
+    !up.is_finite() || up <= 0.
+}
+
 fn main() -> Result<(), String> {
     let (mut tiles, mut streams, mut areas, mut invalid) = (0, 0, 0, 0);
-    let (mut before, mut after) = (0, 0);
+    let (mut before, mut after, mut detailed) = (0, 0, 0);
     let mut times = Vec::new();
     for path in io::stdin().lock().lines() {
         let path = path.map_err(|e| e.to_string())?;
@@ -61,16 +66,14 @@ fn main() -> Result<(), String> {
         areas += area.indices.len() / 3;
         let bad = faces(&mesh)
             .chain(faces(&area))
-            .filter(|&[a, b, c]| {
-                let up = (b - a).cross(c - a).y;
-                !up.is_finite() || up <= 0.
-            })
+            .filter(invalid_face)
             .count();
         if bad > 0 {
             eprintln!("{} has {bad} invalid faces", head.tile.name());
             invalid += bad;
         }
-        if mesh.indices.is_empty() {
+        let detail = pkg.look.water_detail.get(&key);
+        if mesh.indices.is_empty() && detail.is_none() {
             continue;
         }
         let near = bridges_near(&pkg, key);
@@ -81,6 +84,30 @@ fn main() -> Result<(), String> {
         pavement.indices = (0..pavement.positions.len() as u32).collect();
         let mut index = SurfaceIndex::new();
         index.add(&pavement);
+        if let Some(detail) = detail {
+            // Validate the actual combined mesh as well as both fallback
+            // surfaces. In particular WDET can occur without a ribbon.
+            let drawn = build_tile_meshes(&pkg, key).ok_or("tile build failed")?;
+            if drawn.terrain.positions.len() != tile.heights.len() + detail.vertices.len() {
+                return Err(format!(
+                    "{} fell back to the original ground",
+                    head.tile.name()
+                ));
+            }
+            let bad = faces(&drawn.water).filter(invalid_face).count();
+            let close = close_to_road(&drawn.water, &index);
+            println!(
+                "{} detail with {} cells, {} water triangles, {bad} invalid, {close} close samples",
+                head.tile.name(),
+                detail.cells.len(),
+                drawn.water.indices.len() / 3
+            );
+            invalid += bad;
+            detailed += close;
+        }
+        if mesh.indices.is_empty() {
+            continue;
+        }
         before += close_to_road(&mesh, &index);
         let start = Instant::now();
         under_roads(&mut mesh, &roads);
@@ -105,7 +132,7 @@ fn main() -> Result<(), String> {
             times[times.len() * 95 / 100]
         );
     }
-    if invalid > 0 || after > 0 {
+    if invalid > 0 || after > 0 || detailed > 0 {
         return Err("Check the listed tiles".into());
     }
     Ok(())
