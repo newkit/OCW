@@ -6179,6 +6179,7 @@ mod tests {
                 sha256: vec![b ^ 0x55; 32],
             }],
             earth: false,
+            start: None,
         };
         let mut server = world_server(ClockAccess::Host);
         assert!(join(&mut server).1.world_grid.is_none(), "a package");
