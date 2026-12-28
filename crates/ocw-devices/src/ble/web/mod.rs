@@ -539,6 +539,11 @@ pub(crate) mod fake {
                     CONTROL,
                 ),
                 ch(
+                    uuids::FITNESS_MACHINE_SERVICE,
+                    sig(uuids::FITNESS_MACHINE_STATUS),
+                    NOTIFY,
+                ),
+                ch(
                     uuids::CYCLING_POWER_SERVICE,
                     sig(uuids::CYCLING_POWER_MEASUREMENT),
                     NOTIFY,
@@ -782,6 +787,7 @@ mod tests {
                 uuids::FITNESS_MACHINE_FEATURE,
                 uuids::INDOOR_BIKE_DATA,
                 uuids::FITNESS_MACHINE_CONTROL_POINT,
+                uuids::FITNESS_MACHINE_STATUS,
             ]
         );
         rt().block_on(async {
@@ -893,6 +899,55 @@ mod tests {
             let (end, _) = tokio::join!(device, script);
             assert_eq!(end, RunEnd::Shutdown);
             assert!(gate.status().is_none());
+        });
+    }
+
+    #[test]
+    fn a_guarded_trainer_never_reclaims_control_from_another_app() {
+        let mut fake = FakeDevice::ftms_trainer();
+        fake.access = Some(runner::TrainerAccess::new(true));
+        let gate = fake.trainer_access().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (events, received) = mpsc::channel();
+        rt().block_on(async {
+            let device = run_device(&fake, &rx, &events, &TokioTimer, AGAIN, "guarded");
+            let script = async {
+                ms(150).await;
+                fake.notify(uuids::INDOOR_BIKE_DATA, &BIKE_DATA);
+                ms(150).await;
+                for (characteristic, denial) in [
+                    (uuids::FITNESS_MACHINE_CONTROL_POINT, &[0x80, 5, 5][..]),
+                    (uuids::FITNESS_MACHINE_STATUS, &[0xff][..]),
+                ] {
+                    let token = gate.status().unwrap().token;
+                    let start = fake.control_writes().len();
+                    assert!(gate.set_allowed(token, true));
+                    ms(150).await;
+                    tx.send(DeviceCommand::SetTargetPower(101.)).unwrap();
+                    ms(300).await;
+                    let before = fake.control_writes();
+                    assert_eq!(&before[start..], &[vec![0], vec![7], vec![5, 101, 0]]);
+                    fake.notify(characteristic, denial);
+                    ms(150).await;
+                    assert!(gate.status().unwrap().refused);
+                    received.try_iter().for_each(drop);
+                    fake.notify(uuids::INDOOR_BIKE_DATA, &BIKE_DATA);
+                    tx.send(sim(0.03)).unwrap();
+                    ms(300).await;
+                    let status = gate.status().unwrap();
+                    assert!(status.ready && !status.allowed);
+                    assert!(!gate.set_allowed(token, true));
+                    assert_eq!(fake.control_writes(), before);
+                    assert!(
+                        received
+                            .try_iter()
+                            .any(|e| matches!(e, DeviceEvent::Power { .. }))
+                    );
+                }
+                tx.send(DeviceCommand::Shutdown).unwrap();
+            };
+            let (end, _) = tokio::join!(device, script);
+            assert_eq!(end, RunEnd::Shutdown);
         });
     }
 

@@ -123,6 +123,17 @@ pub async fn run<L: GattLink, T: Timer>(
             }
         }
     }
+    // A second controller can take over without dropping the link.
+    // Older trainers may only report this on the control point.
+    if access.is_some()
+        && can_control
+        && control == uuids::FITNESS_MACHINE_CONTROL_POINT
+        && available.contains(&uuids::FITNESS_MACHINE_STATUS)
+        && let Err(e) = link.subscribe(uuids::FITNESS_MACHINE_STATUS).await
+    {
+        tracing::warn!("could not monitor FTMS control permission: {e}");
+        can_control = false;
+    }
     let _connection = access.map(|a| a.connect(can_control));
     if access.is_some() {
         // The supervisor also collects targets during a reconnect pause.
@@ -172,6 +183,14 @@ pub async fn run<L: GattLink, T: Timer>(
                 Some((c, value)) => {
                     if c == control {
                         tracing::debug!(?value, "control point response");
+                    }
+                    // The shared protocol normally asks for control again.
+                    // A guarded trainer must instead wait for a fresh tap.
+                    if let Some(a) = access
+                        && control == uuids::FITNESS_MACHINE_CONTROL_POINT
+                        && a.revoke_if_lost(c, &value)
+                    {
+                        continue;
                     }
                     let out = protocol.on_notification(c, &value, started.elapsed());
                     io.apply(&mut protocol, out).await;

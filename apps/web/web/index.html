@@ -2700,7 +2700,7 @@
           const c = d.control, name = esc(deviceLabel(d));
           if (!c) return `<div>${name} · Readings only. Trainer control unavailable.</div>`;
           const note = c.allowed ? "Resistance control allowed for this connection."
-            : c.refused ? "Control was refused. Readings only."
+            : c.refused ? "Trainer control was refused or lost. Readings only."
             : c.ready ? "Readings only. Allow OCW to change resistance for hills and workouts?"
             : "Readings only. Waiting for fresh trainer power.";
           const action = c.allowed ? "Stop trainer control" : "Allow trainer control";

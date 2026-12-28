@@ -161,11 +161,13 @@
     d._char(ftms, U.feature, { read: true }, () => [0x02, 0x40, 0, 0, 0x08, 0x20, 0, 0]);
     const bike = d._char(ftms, U.bike, { notify: true });
     const control = d._char(ftms, U.control, { write: true, indicate: true });
-    d._char(ftms, U.status, { notify: true });
+    const status = d._char(ftms, U.status, { notify: true });
+    if (first) state.loseControl = () => status._emit([0xff]);
     d._written = (c, bytes) => {
       if (c !== control) return;
       const op = bytes[0];
-      if (state.refuse && op === 0) {
+      if ((state.refuse && op === 0) || (state.denyNextTarget && op === 0x05)) {
+        if (op === 0x05) state.denyNextTarget = false;
         state.indications.push([op, 0x05]);
         control._emit([0x80, op, 0x05]);
         return;

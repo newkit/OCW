@@ -415,6 +415,7 @@ impl WebGatt for JsGatt {
         let c = self.char(index)?;
         let sink = self.sink.clone();
         let access = self.access.clone();
+        let characteristic = crate::gatt::uuids::short_of(&c.char_uuid());
         let listener: Listener = Closure::new(move |e: JsValue| {
             if access.as_ref().is_some_and(|a| !a.visible()) {
                 return;
@@ -423,6 +424,13 @@ impl WebGatt for JsGatt {
                 .and_then(|t| Reflect::get(&t, &"value".into()))
                 .map(|v| bytes_of(&v))
                 .unwrap_or_default();
+            // The runner may still be awaiting a write with an earlier
+            // success indication queued. Close the gate before it resumes.
+            if let (Some(a), Some(n)) = (&access, characteristic)
+                && a.revoke_if_lost(n, &value)
+            {
+                return;
+            }
             if let Some(tx) = sink.borrow().as_ref() {
                 let _ = tx.unbounded_send(GattEvent::Value { index, value });
             }

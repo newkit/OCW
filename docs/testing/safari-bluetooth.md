@@ -36,7 +36,14 @@ number beside each power reading matches its control button and that
 only the approved trainer receives commands.
 Inspect the FTMS writes and indications as well as telemetry. A rejected
 control request must leave readings available. Check both an in-session
-drop and a full reload. Check the existing Chromium tests separately,
+drop and a full reload. Also simulate losing permission with the link
+still up. Both an FTMS Control Not Permitted response to a target and a
+[Control Permission Lost status](https://files.bluetooth.com/wp-content/uploads/dlm_uploads/2024/10/FTMS.TS_.p6.pdf#page=51)
+must leave readings live and stop automatic control requests. Test this
+even with a successful indication queued behind a pending write. If a
+trainer advertises the status characteristic but the subscription fails,
+it stays read-only. Devices without it can still report a denial on
+the control point. Check the existing Chromium tests separately,
 including Wahoo control and restoration of the previous target.
 
 ## Physical device checks

@@ -673,9 +673,10 @@ Physical iPhones, iPads and the extension still need a ride test.
    before tapping it. The numbers can change after a reload.
    **Stop trainer control** stops new commands. The trainer may keep
    its last setting. Selecting the trainer as a power meter, switching
-   trainers, disconnecting, suspending the tab, losing power data for
-   five seconds or having a control request refused clears permission. After a
-   reconnect, check the readings and opt in again if desired.
+   trainers, disconnecting, suspending the tab or losing power data for
+   five seconds clears permission. If the trainer refuses or withdraws
+   control, OCW keeps showing readings and waits for you to opt in again.
+   This also applies when another app takes control during a ride.
 
 See [Safari Bluetooth checks](docs/testing/safari-bluetooth.md) for
 the test procedure and outstanding hardware checks.

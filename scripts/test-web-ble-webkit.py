@@ -141,6 +141,25 @@ def ride(page, root, out):
     shot("control")
     print("PASS  Refusal leaves readings live, approved SIM and ERG receive indications", flush=True)
 
+    # Another controller can take over while power stays live. Check both
+    # a denied target and an unsolicited FTMS Control Permission Lost.
+    page.evaluate(f"{FAKE}.denyNextTarget = true; window.ocw.console('erg.target 101')")
+    wait("f.indications.some(([op, result]) => op === 5 && result === 5)")
+    wait("d.devices.some(t => t.control?.refused && t.control.ready && !t.control.allowed)")
+    page.wait_for_timeout(1200)
+    assert page.evaluate(f"{FAKE}.indications.at(-1)") == [5, 5]
+    approve()
+    wait("d.rider_power_w === 101 && f.indications.at(-1)[1] === 1")
+    n = page.evaluate(f"{FAKE}.writes.length")
+    page.evaluate(f"{FAKE}.loseControl(); window.ocw.console('erg.target 102')")
+    wait("d.devices.some(t => t.control?.refused && t.control.ready && !t.control.allowed)")
+    page.wait_for_timeout(1200)
+    assert page.evaluate(f"{FAKE}.writes.length") == n
+    assert page.evaluate(f"{FAKE}.connects.trainer") == 1
+    approve()
+    wait("d.rider_power_w === 102")
+    print("PASS  A denied target or lost permission requires a fresh tap without reconnecting", flush=True)
+
     page.evaluate(f"{FAKE}.drop('trainer', 300)")
     n = page.evaluate(f"{FAKE}.writes.length")
     wait("f.connects.trainer === 2 && d.devices.some(t => t.control?.ready && !t.control.allowed)")
@@ -166,24 +185,29 @@ def ride(page, root, out):
     assert page.evaluate(f"{FAKE}.writes.length") == n
     print("PASS  Drop and foreground return clear consent, no duplicate listeners or replay", flush=True)
 
-    # Deliver the FTMS control indication, but withhold completion of
-    # the browser write until the rider has withdrawn this grant.
-    page.evaluate("""() => {
-        const f = window.__ocwFakeBle;
-        f.holdWrite = new Promise(resolve => { f.finishWrite = resolve; });
-    }""")
-    approve()
-    wait(f"f.writes.length === {n + 1} && f.indications.length === f.writes.length")
-    assert page.evaluate(f"{FAKE}.writes.at(-1).bytes[0]") == 0
-    stop()
-    page.evaluate(f"{FAKE}.power = 143; {FAKE}.finishWrite(); delete {FAKE}.holdWrite")
-    wait("d.devices.some(t => t.control?.ready && !t.control.allowed && t.power_w === 143)")
-    n += 1
-    assert page.evaluate(f"{FAKE}.writes.length") == n
+    # A success indication can be queued before the write completes. Neither
+    # a rider stop nor a subsequent trainer revocation may let it start SIM.
+    for withdrawal in ("rider", "trainer"):
+        page.evaluate("""() => {
+            const f = window.__ocwFakeBle;
+            f.holdWrite = new Promise(resolve => { f.finishWrite = resolve; });
+        }""")
+        approve()
+        wait(f"f.writes.length === {n + 1} && f.indications.length === f.writes.length")
+        assert page.evaluate(f"{FAKE}.writes.at(-1).bytes[0]") == 0
+        if withdrawal == "rider":
+            stop()
+        else:
+            page.evaluate(f"{FAKE}.loseControl()")
+            wait("d.devices.some(t => t.control?.refused && !t.control.allowed)")
+        page.evaluate(f"{FAKE}.power = 143; {FAKE}.finishWrite(); delete {FAKE}.holdWrite")
+        wait("d.devices.some(t => t.control?.ready && !t.control.allowed && t.power_w === 143)")
+        n += 1
+        assert page.evaluate(f"{FAKE}.writes.length") == n
     approve()
     wait(f"f.writes.length > {n} + 2")
     assert page.evaluate(f"{FAKE}.writes.slice({n}, {n + 3}).map(w => w.bytes[0])") == [0, 7, 17]
-    print("PASS  Stop during a pending FTMS write requires a fresh control request", flush=True)
+    print("PASS  Stop or permission loss during a pending FTMS write cancels follow-up commands", flush=True)
 
     stop()
     n = page.evaluate(f"{FAKE}.writes.length")

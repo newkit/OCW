@@ -7,6 +7,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use web_time::Instant;
 
+use crate::gatt::{ftms, uuids};
+
+/// FTMS can withdraw control between commands (Fitness Machine Status,
+/// 0xff) or reject a command with Control Not Permitted. Other status
+/// changes, such as a new target power, do not revoke the rider's grant.
+fn permission_lost(characteristic: u16, value: &[u8]) -> bool {
+    match characteristic {
+        uuids::FITNESS_MACHINE_STATUS => value.first() == Some(&0xff),
+        uuids::FITNESS_MACHINE_CONTROL_POINT => ftms::ControlResponse::parse(value)
+            .is_ok_and(|r| r.result == ftms::ResultCode::ControlNotPermitted),
+        _ => false,
+    }
+}
+
 /// A guarded reading older than this cannot authorize resistance changes.
 pub const STALE_AFTER: Duration = Duration::from_secs(5);
 static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -139,11 +153,22 @@ impl TrainerAccess {
         }
     }
 
+    /// Consume explicit denials before the protocol can try to reclaim control.
+    pub(crate) fn revoke_if_lost(&self, characteristic: u16, value: &[u8]) -> bool {
+        if !permission_lost(characteristic, value) {
+            return false;
+        }
+        self.refused();
+        true
+    }
+
     pub(super) fn refused(&self) {
         let mut s = self.state.lock().expect("not poisoned");
         if s.status.allowed {
             s.reset();
             s.status.refused = true;
+            drop(s);
+            tracing::warn!("trainer control refused or lost; waiting for rider approval");
         }
     }
 }
@@ -159,6 +184,19 @@ impl Drop for Connection<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_permission_loss_withdraws_control_between_targets() {
+        let cp = uuids::FITNESS_MACHINE_CONTROL_POINT;
+        let status = uuids::FITNESS_MACHINE_STATUS;
+        assert!(permission_lost(cp, &[0x80, 5, 5]));
+        assert!(permission_lost(status, &[0xff]));
+        assert!(!permission_lost(cp, &[0x80, 5, 1]));
+        assert!(!permission_lost(cp, &[0x80, 5]));
+        assert!(!permission_lost(status, &[0x08, 0xff, 0]));
+        assert!(!permission_lost(status, &[]));
+        assert!(!permission_lost(uuids::INDOOR_BIKE_DATA, &[0xff]));
+    }
 
     #[test]
     fn permission_requires_fresh_telemetry_and_expires_even_if_the_page_slept() {
