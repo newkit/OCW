@@ -437,36 +437,6 @@ fn around(k: TileKey) -> impl Iterator<Item = TileKey> {
     })
 }
 
-/// The road surface of the tunnels' open stretches in tile `key`: not among
-/// the tile's own strips the road rules look at.
-fn tunnel_roads(pkg: &WorldPackage, key: TileKey) -> Vec<[Vec3; 3]> {
-    let ground = |x: f32, z: f32| {
-        pkg.surface_height(f64::from(x), f64::from(z))
-            .map(|h| h as f32)
-    };
-    let ctx = crate::road_mesh::RoadContext {
-        colours: None,
-        ground: &ground,
-        deck: &|_| false,
-        style: crate::road_style::style_for(pkg.time_zone.as_deref()),
-        dead_ends: &[],
-        clip: None,
-        passages: None,
-    };
-    pkg.tiles
-        .get(&key)
-        .and_then(|t| crate::package::tunnel_road_meshes(pkg, t, &ctx))
-        .map_or_else(Vec::new, |m| {
-            m.roads
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|x| x.map(|i| Vec3::from(m.roads.positions[i as usize])))
-                .collect()
-        })
-}
-
 /// Casts the rays at every portal of `pkg` (all tiles, or `tiles`): a
 /// finding ([`GAP`]) per portal with a gap, and how many portals there are.
 pub fn measure_portals(
@@ -521,13 +491,6 @@ pub(crate) fn portal_sweep<'a>(
         return None;
     }
     let ground = move |x: f64, z: f64| pkg.surface_height(x, z);
-    let roads: HashMap<TileKey, Vec<[Vec3; 3]>> = keys
-        .iter()
-        .flat_map(|k| around(*k))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|k| (k, tunnel_roads(pkg, k)))
-        .collect();
     let mut earths: HashMap<u32, crate::portal_earth::Earth> = HashMap::new();
     for &(i, _) in portals.values().flatten() {
         let (t, _) = &all.drawn[&i];
@@ -583,6 +546,7 @@ pub(crate) fn portal_sweep<'a>(
                     }
                 }
             }
+            // (With the tunnels' own open stretches.)
             let mut surface: Vec<[Vec3; 3]> = Vec::new();
             c.near.tris_in(mid - r, mid + r, |t| {
                 tris.push(t.v);
@@ -590,17 +554,6 @@ pub(crate) fn portal_sweep<'a>(
                     surface.push(t.v);
                 }
             });
-            let own = tris.len();
-            for k in around(c.key) {
-                tris.extend(
-                    roads
-                        .get(&k)
-                        .into_iter()
-                        .flatten()
-                        .filter(|v| v.iter().any(|v| v.xz().distance(mid) < r)),
-                );
-            }
-            surface.extend(&tris[own..]);
             let e = &g.edges[i as usize];
             let [before, bare] = crate::portal_earth::bare_m2(pkg, t, m, &earths[&i]);
             if before.max(bare) >= BARE_LEAST_M2 {

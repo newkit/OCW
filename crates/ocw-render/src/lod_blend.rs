@@ -36,6 +36,9 @@ use crate::package::{PackageWorld, StreamRadius, TileId, TileStreamer};
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct LodBlend {
     pub reach: Reach,
+    /// The level-0 tiles around the eye that are there, while a far square
+    /// over them lacks its finer level (else none).
+    pub ground: GroundMask,
     /// `far.blend off`: the hard switches of before (comparisons): no
     /// geomorph, no cross-fade, square boundaries.
     pub off: bool,
@@ -51,10 +54,111 @@ impl Default for LodBlend {
     fn default() -> Self {
         Self {
             reach: Reach::new(None, LEVEL0_M),
+            ground: GroundMask::default(),
             off: false,
             l1_override_m: None,
             clear_air: false,
         }
+    }
+}
+
+/// Level-0 tiles in a row of a [`GroundMask`]: the eye's and five to each
+/// side (a ride has three at most; a high flight's outermost are left out).
+pub const GROUND_TILES: i32 = 11;
+/// How far a coarse square reaches in over the loaded ground's edge, as a
+/// share of the distance from the eye: from … to by the pixel's noise, so
+/// it fades and no gap shows between the two surfaces. At the rider's
+/// wheels it is nothing.
+pub const GROUND_EDGE: [f64; 2] = [0.02, 0.15];
+
+/// Which level-0 tiles around the eye are drawn (spec 4.7.4 *The far view
+/// leaves the rider's ground free*): a far square whose finer level has not
+/// come leaves the pixels over them out. `far.wesl` has the same test
+/// (`lod_blend::on_ground`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GroundMask {
+    /// The north-west corner of the first tile (home metres).
+    pub origin: [f64; 2],
+    /// A tile's side (m; 0: no tile).
+    pub size: f64,
+    /// A bit per tile, row by row.
+    pub bits: [u32; 4],
+}
+
+impl GroundMask {
+    /// The tiles with their north-west corner at `corners` (home metres,
+    /// all on one lattice of `size`; one that is not is left out) around
+    /// `eye`.
+    pub fn new(corners: impl IntoIterator<Item = [f64; 2]>, size: f64, eye: [f64; 2]) -> Self {
+        let mut corners = corners.into_iter().peekable();
+        let Some(&first) = corners.peek().filter(|_| size > 0.0) else {
+            return Self::default();
+        };
+        let half = f64::from(GROUND_TILES / 2);
+        let origin =
+            [0, 1].map(|i| first[i] + (((eye[i] - first[i]) / size).floor() - half) * size);
+        let mut out = Self {
+            origin,
+            size,
+            bits: [0; 4],
+        };
+        for c in corners {
+            let at = [0, 1].map(|i| (c[i] - origin[i]) / size);
+            if at.iter().any(|v| (v - v.round()).abs() * size > 1.0) {
+                continue;
+            }
+            if let Some(n) = Self::index(at.map(|v| v.round() as i32)) {
+                out.bits[n / 32] |= 1 << (n % 32);
+            }
+        }
+        out
+    }
+
+    fn index(at: [i32; 2]) -> Option<usize> {
+        let within = |v| (0..GROUND_TILES).contains(&v);
+        (within(at[0]) && within(at[1])).then_some((at[1] * GROUND_TILES + at[0]) as usize)
+    }
+
+    /// Whether a tile lies at `p` (home metres).
+    pub fn covers(&self, p: [f64; 2]) -> bool {
+        self.size > 0.0
+            && Self::index([0, 1].map(|i| ((p[i] - self.origin[i]) / self.size).floor() as i32))
+                .is_some_and(|n| self.bits[n / 32] >> (n % 32) & 1 == 1)
+    }
+
+    /// Whether a tile overlaps `rect` (x0, z0, x1, z1).
+    pub fn touches(&self, rect: [f64; 4]) -> bool {
+        let tiles = GROUND_TILES * GROUND_TILES;
+        self.size > 0.0
+            && (0..tiles as usize).any(|n| {
+                let at = [n as i32 % GROUND_TILES, n as i32 / GROUND_TILES];
+                let [x, z] = [0, 1].map(|i| self.origin[i] + f64::from(at[i]) * self.size);
+                self.bits[n / 32] >> (n % 32) & 1 == 1
+                    && x < rect[2]
+                    && x + self.size > rect[0]
+                    && z < rect[3]
+                    && z + self.size > rect[1]
+            })
+    }
+
+    /// Whether a coarse square leaves out its pixel with `noise` at `p`,
+    /// seen from `eye`: a tile is there and at the edge's width to every
+    /// side ([`GROUND_EDGE`]).
+    pub fn leaves_out(&self, p: [f64; 2], eye: [f64; 2], noise: f64) -> bool {
+        let d = (p[0] - eye[0]).hypot(p[1] - eye[1]);
+        let o = d * (GROUND_EDGE[0] + (GROUND_EDGE[1] - GROUND_EDGE[0]) * noise);
+        [[0.0, 0.0], [o, 0.0], [-o, 0.0], [0.0, o], [0.0, -o]]
+            .iter()
+            .all(|q| self.covers([p[0] + q[0], p[1] + q[1]]))
+    }
+
+    /// The mask as `far.wesl` takes it (the side 0: off).
+    pub fn uniform(&self) -> (Vec4, UVec4) {
+        let [x, z] = self.origin;
+        (
+            Vec4::new(x as f32, z as f32, self.size as f32, 0.0),
+            UVec4::from_array(self.bits),
+        )
     }
 }
 
@@ -107,6 +211,19 @@ impl LodBlend {
         let outer = band(on && v.outer, own);
         (Vec4::new(morph.x, morph.y, inner.x, inner.y), outer)
     }
+
+    /// Sets the far material's blend for a variant.
+    fn set_look(&self, look: &mut crate::far_terrain::FarLook, v: FarVariant) {
+        let (lod, out) = self.far_lod(v);
+        look.lod = lod;
+        look.lod_out = Vec4::new(out.x, out.y, 0.0, 0.0);
+        let ground = if v.ground && !self.off {
+            self.ground
+        } else {
+            GroundMask::default()
+        };
+        (look.ground, look.ground_tiles) = ground.uniform();
+    }
 }
 
 /// The render distance the fog shows now (eased; `far_terrain::package_view`
@@ -147,9 +264,12 @@ pub struct FarVariant {
     pub kind: FarKind,
     pub inner: bool,
     pub outer: bool,
+    /// The finer far level is missing, level-0 tiles are there: the square
+    /// leaves the ground they cover to them ([`LodBlend::ground`]).
+    pub ground: bool,
 }
 
-/// The far material's variants (at most 16), their uniforms kept with
+/// The far material's variants (at most 20), their uniforms kept with
 /// [`LodBlend`].
 #[derive(Resource, Default)]
 pub struct FarVariants {
@@ -170,9 +290,7 @@ impl FarVariants {
             .entry(v)
             .or_insert_with(|| {
                 let mut m = far_material();
-                let (lod, out) = blend.far_lod(v);
-                m.extension.look.lod = lod;
-                m.extension.look.lod_out = Vec4::new(out.x, out.y, 0.0, 0.0);
+                blend.set_look(&mut m.extension.look, v);
                 assets.add(m)
             })
             .clone()
@@ -275,9 +393,7 @@ pub(crate) fn sync_far_variants(
     variants.synced = Some(*blend);
     for (v, h) in &variants.map {
         if let Some(mut m) = assets.get_mut(h) {
-            let (lod, out) = blend.far_lod(*v);
-            m.extension.look.lod = lod;
-            m.extension.look.lod_out = Vec4::new(out.x, out.y, 0.0, 0.0);
+            blend.set_look(&mut m.extension.look, *v);
         }
     }
 }
@@ -406,6 +522,43 @@ mod tests {
         assert!(lib.contains("import bevy_pbr::render::mesh_view_bindings::view;"));
     }
 
+    /// The loaded tiles, one by one: only the missing one's ground stays
+    /// to the coarse square, also with the eye right beside it, and the
+    /// shader has the same numbers.
+    #[test]
+    fn the_ground_mask_leaves_out_exactly_the_loaded_tiles() {
+        let corners = |gap: [i32; 2]| {
+            (-3..=3)
+                .flat_map(|x| (-3..=3).map(move |z| [x, z]))
+                .filter(move |k| *k != gap)
+                .map(|k| k.map(|v| f64::from(v) * 1000.0 + 250.0))
+        };
+        // The eye 20 m from the missing tile's edge.
+        let eye = [1230.0, 700.0];
+        let m = GroundMask::new(corners([1, 0]), 1000.0, eye);
+        assert_eq!(m.bits.iter().map(|b| b.count_ones()).sum::<u32>(), 48);
+        for noise in [0.0, 0.5, 0.99] {
+            assert!(m.leaves_out(eye, eye, noise), "under the eye");
+            assert!(m.leaves_out([1100.0, 700.0], eye, noise));
+            assert!(!m.leaves_out([1251.0, 700.0], eye, noise), "the gap");
+            assert!(!m.leaves_out([1750.0, 700.0], eye, noise), "the gap");
+            assert!(m.leaves_out([2900.0, 700.0], eye, noise), "beyond it");
+            assert!(!m.leaves_out([5000.0, 700.0], eye, noise), "never loaded");
+        }
+        assert!(m.touches([1300.0, 300.0, 9000.0, 900.0]));
+        assert!(!m.touches([1300.0, 300.0, 2200.0, 900.0]), "the gap alone");
+        assert!(!m.touches([4300.0, 0.0, 9000.0, 900.0]));
+        // Nothing loaded, or a tile off the lattice.
+        let none = GroundMask::new([], 1000.0, eye);
+        assert!(!none.covers(eye) && !none.touches([-1e6, -1e6, 1e6, 1e6]));
+        let odd = GroundMask::new([[0.0, 0.0], [1400.0, 0.0]], 1000.0, [500.0, 500.0]);
+        assert!(odd.covers([500.0, 500.0]) && !odd.covers([1500.0, 500.0]));
+        let src = include_str!("lod_blend.wesl");
+        assert!(src.contains(&format!("const GROUND_TILES: i32 = {GROUND_TILES};")));
+        let [a, b] = GROUND_EDGE;
+        assert!(src.contains(&format!("mix({a:?}, {b:?}, n)")));
+    }
+
     /// The shader's constant is the CPU's curvature (spec 4.7.4 Q12).
     #[test]
     fn the_shader_curves_like_the_formula() {
@@ -445,7 +598,12 @@ mod tests {
             b.terrain_lod(true),
             Vec4::new(1_700.0, 2_000.0, 1_700.0, 2_000.0)
         );
-        let v = |kind, inner, outer| FarVariant { kind, inner, outer };
+        let v = |kind, inner, outer| FarVariant {
+            kind,
+            inner,
+            outer,
+            ground: false,
+        };
         let (lod, out) = b.far_lod(v(FarKind::L1, true, true));
         assert_eq!(lod, Vec4::new(25_500.0, 30_000.0, 1_700.0, 2_000.0));
         assert_eq!(out, Vec2::new(25_500.0, 30_000.0));
@@ -456,6 +614,22 @@ mod tests {
         assert_eq!(lod, Vec4::new(-1.0, -1.0, 102_000.0, 120_000.0));
         let (lod, _) = b.far_lod(v(FarKind::Package, true, false));
         assert_eq!(lod, Vec4::new(-1.0, -1.0, 1_700.0, 2_000.0));
+        // The finer level is missing over loaded ground: only that
+        // variant's material has the tiles.
+        let covered = LodBlend {
+            ground: GroundMask::new([[0.0, 0.0]], 1000.0, [500.0, 500.0]),
+            ..b
+        };
+        let bare = FarVariant {
+            ground: true,
+            ..v(FarKind::L2, false, false)
+        };
+        for (v, size) in [(bare, 1000.0), (v(FarKind::L2, false, false), 0.0)] {
+            let mut look = crate::far_terrain::FarLook::default();
+            covered.set_look(&mut look, v);
+            assert_eq!(look.ground.z, size);
+            assert_eq!(look.ground_tiles != UVec4::ZERO, size > 0.0);
+        }
         // Within 120 km: no L3, L2 does not morph.
         let near = LodBlend {
             reach: Reach::new(Some(60_000.0), 2_000.0),

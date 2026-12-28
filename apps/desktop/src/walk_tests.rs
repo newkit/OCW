@@ -301,6 +301,8 @@ const RIDE_ONLY: &[&str] = &[
     "EndRide ",
     "Sub(WorldHome)",
     "Sub(PlacesNear)",
+    "Sub(PlacesFeatured)",
+    "Sub(PlacesRecent)",
     "Sub(PlaceInfo)",
     "Sub(Weather",
     "Sub(Routes)",
@@ -343,7 +345,9 @@ fn walk_in_the_room(via: Via) {
         Page::Room,
         Page::RoomMore,
         Page::Sub(ocw_client::menu::pages::Page::OpenRooms),
-        Page::Planned,
+        Page::Sub(ocw_client::menu::pages::Page::Worlds),
+        Page::Sub(ocw_client::menu::pages::Page::PlacesMore),
+        Page::Sub(ocw_client::menu::pages::Page::PlannedRides),
     ] {
         if !w.reached.contains(&p) {
             fails.push(format!("{p:?} not reached by {via:?}"));
@@ -507,6 +511,10 @@ const ROOM_LINES: &[&str] = &[
     "world list",
     "world info",
     "world.pick 47.14 9.52",
+    "place.card \"Vaduz\" 47.14 9.52",
+    "place.with host",
+    "place.route none",
+    "planned.file 7",
     // The riders and the workshop.
     "hearts.grant 500",
     "bikes.buy none",
@@ -548,6 +556,7 @@ const ROOM_SKIP: &[(&str, &str)] = &[
     ("files.home", "a folder dialog"),
     ("host", "opens a port on the network (LEAVING has it)"),
     ("place.go", "loads a streamed world"),
+    ("planned.ask", "fetches the public server's rides"),
     ("room.ask", "fetches the public server's rooms"),
     ("room.join", "fetches the public server's rooms"),
     (

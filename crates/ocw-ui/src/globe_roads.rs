@@ -40,7 +40,28 @@ use crate::world_list::StreamedWorldsMenu;
 /// with the answer.
 pub trait BlockFetch: Send + Sync + 'static {
     fn request(&self, ask: BlockAsk, jobs: BlockJobs);
+
+    /// Where a route of a listed world runs (spec 3.2.8 stage 6), into
+    /// `to`. An app that shows no routes has no answer.
+    fn route(&self, _ask: RouteAsk, to: RouteInbox) {
+        if let Ok(mut g) = to.lock() {
+            *g = Some(Err("this app draws no routes".into()));
+        }
+    }
 }
+
+/// A route of a listed world: its world, name, and the graph block it
+/// starts in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteAsk {
+    pub spec: String,
+    pub name: String,
+    pub block: String,
+}
+
+/// Where the line of a route comes to.
+pub type RouteInbox = std::sync::Arc<std::sync::Mutex<Option<Result<RouteLine, String>>>>;
+pub use ocw_worldstore::stream::grid::route_line::RouteLine;
 
 /// The app's block fetcher.
 #[derive(Resource)]
@@ -247,42 +268,11 @@ mod tests {
     use ocw_client::client::ClientCore;
     use ocw_client::globe::GlobeCamera;
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
-    use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
-    use ocw_world::grid::{names, root};
     use ocw_world::manifest::{TrustStore, UnsignedPolicy};
     use ocw_worldstore::globe_blocks::BlockSource;
+    use ocw_worldstore::made_up_site::Site;
     use ocw_worldstore::stream::grid::IndexParams;
     use ocw_worldstore::stream::{MemoryFetch, MemoryStore, made_up};
-
-    const SITE: &str = "https://files.invalid/worlds/grid/";
-
-    /// The server's site: the made-up strip as a grid version (blocks,
-    /// tiles, root and block manifests, name files) and its `latest`.
-    fn site() -> Vec<(String, Vec<u8>)> {
-        let pkg = made_up::package(400.0, 1);
-        let (zone, files) = grid_files(&pkg).unwrap();
-        let index = GridIndex {
-            format: INDEX_FORMAT,
-            version: "v1".into(),
-            source: pkg.name.clone(),
-            zones: vec![zone],
-        };
-        let mut built = root::build(Some(&index), None, "v1", 1).unwrap();
-        let named = names::build(&made_up::frame(), pkg.graph.as_deref(), pkg.places.as_ref());
-        built.add_names(&named);
-        let base = format!("{SITE}v1/");
-        let mut out: Vec<(String, Vec<u8>)> = files
-            .into_iter()
-            .chain(built.files.clone())
-            .map(|(p, b)| (format!("{base}{p}"), b))
-            .collect();
-        out.push((format!("{SITE}latest"), b"v1".to_vec()));
-        out.push((
-            format!("{base}root.json"),
-            root::to_unsigned_json(&built.root).into_bytes(),
-        ));
-        out
-    }
 
     type Asked = Arc<Mutex<Vec<String>>>;
     type Held = Arc<Mutex<Vec<(BlockAsk, BlockJobs)>>>;
@@ -350,7 +340,9 @@ mod tests {
     /// (Liechtenstein's grid on another site), the server's list and its
     /// files from memory.
     fn app(hold: bool) -> (App, Asked, Held) {
-        let files = site();
+        // The server's site: the made-up strip as its earth (blocks,
+        // tiles, name files).
+        let files = Site::strip().files;
         let asked = Arc::new(Mutex::new(Vec::new()));
         let held = Arc::new(Mutex::new(Vec::new()));
         let blocks = MemBlocks {

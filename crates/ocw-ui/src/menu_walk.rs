@@ -139,7 +139,7 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::LoadingRide | Page::NotStarted => App("a ride loaded from the start room"),
         // The start room's own pages (`ocw_ui::room`; walked in the desktop's
         // `room_list_tests`).
-        Page::Room | Page::RoomMore | Page::Planned => App("the start room"),
+        Page::Room | Page::RoomMore => App("the start room"),
         Page::NoTrainer | Page::WaitTrainer => App("a ride from the start room without a trainer"),
         Page::Captures => only_browser("the desktop saves files"),
         Page::WorkshopLocked => only_browser("the desktop's workshop is a scene"),
@@ -256,6 +256,11 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::Join => Walk,
         P::OpenRooms => App("the start room"),
         P::OpenRoom(_) => Data("an open room of the public server"),
+        P::PlannedRides => App("the start room"),
+        P::PlannedDays | P::PlannedDay(_) | P::PlannedRide(_) => {
+            Data("a planned ride of the public server")
+        }
+        P::PlacesMore | P::PlaceCard | P::PlaceRoutes => App("the start room"),
         P::HostWorld | P::HostRoute | P::HostTime | P::HostWeather | P::HostOptions => {
             only_desktop("the desktop hosts rides")
         }
@@ -387,6 +392,13 @@ pub fn all_pages() -> Vec<Page> {
         P::Join,
         P::OpenRooms,
         P::OpenRoom(0),
+        P::PlannedRides,
+        P::PlannedDays,
+        P::PlannedDay(20_000),
+        P::PlannedRide(0),
+        P::PlacesMore,
+        P::PlaceCard,
+        P::PlaceRoutes,
         P::HostWorld,
         P::HostRoute,
         P::HostTime,
@@ -424,7 +436,6 @@ pub fn all_pages() -> Vec<Page> {
         Page::NotStarted,
         Page::Room,
         Page::RoomMore,
-        Page::Planned,
         Page::NoTrainer,
         Page::WaitTrainer,
         Page::ConfirmSwitch,

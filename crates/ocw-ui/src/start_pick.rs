@@ -153,10 +153,31 @@ pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
         marks.snapped = snapped;
         marks.built = p.rideable();
     }
-    let text = p.bar_text(crate::settings::units(world));
+    let text = bar_of(world, &p);
     world.resource_mut::<GlobeView>().bar = Some(text);
     world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(p.clone());
     p
+}
+
+/// The globe's line about a picked point.
+pub(crate) fn bar_of(world: &World, p: &StartPick) -> String {
+    let text = p.bar_text(crate::settings::units(world));
+    if crate::room::in_room(world) {
+        in_the_room(&text)
+    } else {
+        text
+    }
+}
+
+/// The bar's line in the start room: the place's card has the button and
+/// names the map, so "Earth: start on X (…) - Ride from here" is
+/// "Start on X (…)".
+fn in_the_room(text: &str) -> String {
+    let text = text.trim_end_matches(" - Ride from here");
+    match text.split_once(": start on ") {
+        Some((_, at)) => format!("Start on {at}"),
+        None => text.to_owned(),
+    }
 }
 
 /// The globe's clicks (start points) become picks (on Where to ride;
@@ -167,7 +188,12 @@ fn take_picks(world: &mut World) {
     }
     let picks = std::mem::take(&mut world.resource_mut::<GlobeView>().picks);
     for (lat, lon) in picks {
-        pick_at(world, lat, lon);
+        if crate::room::in_room(world) {
+            // A point pressed in the start room opens its card.
+            crate::where_to_ride::pressed(world, lat, lon);
+        } else {
+            pick_at(world, lat, lon);
+        }
     }
 }
 
@@ -217,6 +243,10 @@ fn frame_on_open(world: &mut World, mut state: Local<Option<(GlobeCamera, bool)>
     let showing = world
         .get_resource::<GlobeView>()
         .is_some_and(|v| v.shown && v.purpose == GlobePurpose::StartPoint);
+    // On the room's other pages the globe follows the place.
+    if showing && crate::room::in_room(world) && !on_page(world) {
+        return;
+    }
     if !showing || !on_page(world) {
         *state = None;
         return;
@@ -380,6 +410,8 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_world::geo::{Projection, UtmFrame, UtmZone};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+    use ocw_worldstore::made_up_site::{Region, Site};
+    use ocw_worldstore::stream::grid::start_suffix;
     use std::sync::Arc;
 
     #[derive(Resource)]
@@ -403,21 +435,7 @@ mod tests {
     }
 
     fn site() -> Vec<(String, Vec<u8>)> {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        vec![
-            (
-                "https://files.invalid/worlds/grid/latest".into(),
-                b"v1".to_vec(),
-            ),
-            (
-                "https://files.invalid/worlds/grid/v1/root.json".into(),
-                root.as_bytes().to_vec(),
-            ),
-        ]
+        Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"])]).files
     }
 
     fn opened(
@@ -502,7 +520,7 @@ mod tests {
         let (lat, lon) = frame().unproject([1380.0, 300.0]);
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
         assert!(said.contains("Hauptstrasse"), "{said}");
-        assert!(said.contains("--start 1380,300"), "{said}");
+        assert!(said.contains(&start_suffix(lat, lon)), "{said}");
         let m = app.world().resource::<StreamedWorldsMenu>().0.clone();
         let p = m.pick.clone().unwrap();
         let rows = pick_rows(&p, &Default::default());
@@ -537,6 +555,19 @@ mod tests {
         assert!(app.world().resource::<GlobeMarks>().snapped.is_none());
     }
 
+    /// The start room's card has the button and names the map.
+    #[test]
+    fn the_globes_line_in_the_room() {
+        assert_eq!(
+            in_the_room("Earth: start on Hauptstrasse (48.8 N, 8.2 E) - Ride from here"),
+            "Start on Hauptstrasse (48.8 N, 8.2 E)"
+        );
+        assert_eq!(
+            in_the_room("Not built yet (1 N, 2 E)"),
+            "Not built yet (1 N, 2 E)"
+        );
+    }
+
     /// Offline after the list was loaded: picks still find the zone (the
     /// last list is kept for the globe); never loaded: nothing told.
     #[test]
@@ -552,7 +583,7 @@ mod tests {
         assert!(matches!(m.state, ListState::Failed(_)), "{:?}", m.state);
         let (lat, lon) = frame().unproject([1380.0, 300.0]);
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
-        assert!(said.contains("--start 1380,300"), "{said}");
+        assert!(said.contains(&start_suffix(lat, lon)), "{said}");
         app.world_mut().resource_mut::<StreamedWorldsMenu>().0 = Default::default();
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
         assert!(said.contains("not loaded"), "{said}");

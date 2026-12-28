@@ -319,6 +319,22 @@ pub enum Page {
     OpenRooms,
     /// One of them ([`super::open_rooms::key_of`] its id): its card.
     OpenRoom(u32),
+    /// The start room's *Where to ride* (spec 3.2.8 stage 6; rows from
+    /// `menu::where_to_ride`): the places its list has no room for,
+    PlacesMore,
+    /// ... the card of the chosen place,
+    PlaceCard,
+    /// ... and the routes that start near it.
+    PlaceRoutes,
+    /// The start room's *Planned rides* (spec 3.2.8 stage 7; rows from
+    /// `menu::planned`): the rides the public server has planned,
+    PlannedRides,
+    /// ... the days that have some,
+    PlannedDays,
+    /// ... the rides of one (days since 1970-01-01 of the computer's clock),
+    PlannedDay(i32),
+    /// ... and one ride's card ([`super::open_rooms::key_of`] its number).
+    PlannedRide(u32),
     /// Ride → Host a ride (rows from `crate::host`): the world …
     HostWorld,
     /// … the route or free ride …
@@ -492,6 +508,15 @@ impl Page {
             Self::OpenRooms => "Open rooms",
             // The room's name: from the app.
             Self::OpenRoom(_) => "Room",
+            Self::PlacesMore => "More places",
+            // The place's name: from the app.
+            Self::PlaceCard => "Place",
+            Self::PlaceRoutes => "Routes",
+            Self::PlannedRides => "Planned rides",
+            Self::PlannedDays => "Choose a day",
+            // The day and the ride's name: from the app.
+            Self::PlannedDay(_) => "Planned rides",
+            Self::PlannedRide(_) => "Ride",
             Self::HostWorld => "Host a ride: world",
             Self::HostRoute => "Host a ride: route",
             Self::HostTime => "Host a ride: date and time",
@@ -711,6 +736,11 @@ impl Page {
             Self::HeartRateScan => Some(Self::HeartRate),
             Self::HeartRateSensor(_) => Some(Self::HeartRateScan),
             Self::OpenRoom(_) => Some(Self::OpenRooms),
+            Self::PlacesMore | Self::PlaceCard => Some(Self::Worlds),
+            Self::PlaceRoutes => Some(Self::PlaceCard),
+            Self::PlannedDays | Self::PlannedDay(_) | Self::PlannedRide(_) => {
+                Some(Self::PlannedRides)
+            }
             Self::HostRoute => Some(Self::HostWorld),
             Self::HostTime => Some(Self::HostRoute),
             Self::HostWeather => Some(Self::HostTime),
@@ -937,6 +967,10 @@ impl Page {
             Self::AntAccess => &[super::devices::ANT_ACCESS_NOTE],
             // Their text is the server's (`menu::open_rooms`).
             Self::OpenRooms | Self::OpenRoom(_) => &[],
+            Self::PlacesMore | Self::PlaceCard | Self::PlaceRoutes => &[],
+            Self::PlannedRides | Self::PlannedDays | Self::PlannedDay(_) | Self::PlannedRide(_) => {
+                &[]
+            }
             Self::Join => &[
                 "Paste or type the link the host shares (ocw://HOST:PORT?cert=...). Your ride goes on until the shared one is ready.",
             ],
@@ -1240,7 +1274,7 @@ pub enum Activate {
 pub const DRESSING_ROOM_LINE: &str = "workshop.dress character";
 
 /// One row of a page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     pub label: String,
     /// The current value, if the row has one.
@@ -1901,6 +1935,13 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::Join
         | Page::OpenRooms
         | Page::OpenRoom(_)
+        | Page::PlacesMore
+        | Page::PlaceCard
+        | Page::PlaceRoutes
+        | Page::PlannedRides
+        | Page::PlannedDays
+        | Page::PlannedDay(_)
+        | Page::PlannedRide(_)
         | Page::HostWorld
         | Page::HostRoute
         | Page::HostTime

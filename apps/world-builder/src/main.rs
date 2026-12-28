@@ -1445,6 +1445,12 @@ enum Cmd {
         /// Print this many of the largest places per class.
         #[arg(long, default_value_t = 5)]
         top: usize,
+        /// Exit 1 when one of these classes is found (`road.overlap,…`):
+        /// the build driver runs it on the cut grid (spec 4.8.10 R3,
+        /// v-next: what a rider streams, not only the pieces it is cut
+        /// from).
+        #[arg(long, value_delimiter = ',')]
+        gate: Vec<String>,
     },
     /// Roads continuous across a UTM-zone border (spec 4.8.10 W2c (6),
     /// R4): every road crossing between the package and its neighbour in
@@ -1519,10 +1525,15 @@ enum Cmd {
     /// 4.8.10 W2b (6), I14): every tile meshed by the renderer's own road
     /// and junction meshing and probed on a 0.25 m grid; prints the places
     /// (area, place, road) and the summary. Exits 1 if a place is larger
-    /// than 0.25 m² (not with `--invariants report`).
+    /// than 0.25 m² (not with `--invariants report`). `--world` may be a
+    /// zone of a grid version (`…/grid.json#32N`).
     Holes {
         #[arg(long)]
         world: PathBuf,
+        /// Only the places the cut of ways lying on each other to one
+        /// surface opened (4.8.10 R3): they alone are shown and fail.
+        #[arg(long)]
+        opened: bool,
         /// Only these tiles (`x,z;x,z…`).
         #[arg(long)]
         tiles: Option<String>,
@@ -7338,7 +7349,8 @@ fn main() {
             across,
             csv,
             top,
-        } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top),
+            gate,
+        } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top, &gate),
         Cmd::ZoneSeams {
             world,
             across,
@@ -7350,7 +7362,8 @@ fn main() {
             tiles,
             csv,
             top,
-        } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
+            opened,
+        } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top, opened),
         Cmd::BuildingsOnRoads {
             world,
             pbf,

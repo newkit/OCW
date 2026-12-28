@@ -74,6 +74,72 @@ impl ServerCourse {
     }
 }
 
+/// The address to open the server's earth `grid` at (its
+/// `Welcome.world_grid`; spec 4.7.5 *A join opens the earth at the
+/// session's place*): the earth folder of `at`, the server's version, at
+/// the place where the server opened it. The roads of an earth ride are
+/// read around the place it is opened at, and the join compares their
+/// blocks: the same version opened elsewhere is another road graph.
+///
+/// `servers`: `at` came from the server (its join info, its link), so the
+/// place in it is the session's. An older server names no place in its
+/// Welcome: without one in `at` the middle of its road blocks stands in.
+/// `None`: not the earth, or `at` names no earth folder.
+pub fn earth_spec(at: &str, servers: bool, grid: &ocw_protocol::v1::WorldGridId) -> Option<String> {
+    use ocw_worldstore::stream::grid::{IndexKind, earth, source_of, start_suffix, version_spec};
+    if !grid.earth {
+        return None;
+    }
+    ocw_world::grid::root::check_version(&grid.version).ok()?;
+    let src = source_of(at)?;
+    let dir = earth::earth_dir(&src);
+    let is_earth = match src.kind {
+        IndexKind::EarthVersion => true,
+        // The server's own address may name any folder, only not a
+        // per-region grid's `…/grid/<version>/root.json`; the ride's here
+        // must be an earth folder's.
+        IndexKind::Root if servers => version_spec(at, &grid.version).is_none(),
+        IndexKind::Root => dir.trim_end_matches(['/', '\\']).ends_with("earth"),
+        IndexKind::Latest | IndexKind::Unsigned => false,
+    };
+    if !is_earth {
+        return None;
+    }
+    let (lat, lon) = (grid.start.as_ref())
+        .map(|p| (f64::from(p.lat_e6) / 1e6, f64::from(p.lon_e6) / 1e6))
+        .or(src.start.filter(|_| servers))
+        .or_else(|| middle_of_blocks(grid))?;
+    let file = earth::version_url(&dir, &grid.version);
+    Some(format!("{file}{}", start_suffix(lat, lon)))
+}
+
+/// The middle (degrees) of the road block nearest the middle of all of
+/// `grid`'s.
+fn middle_of_blocks(grid: &ocw_protocol::v1::WorldGridId) -> Option<(f64, f64)> {
+    let blocks: Vec<_> = (grid.blocks.iter())
+        .filter_map(|b| ocw_world::grid::GridBlock::parse(&b.name))
+        .collect();
+    let mid = |b: &ocw_world::grid::GridBlock| {
+        let half = f64::from(b.size) * 500.0;
+        [
+            f64::from(b.e_km) * 1000.0 + half,
+            f64::from(b.n_km) * 1000.0 + half,
+        ]
+    };
+    let n = blocks.len().max(1) as f64;
+    let [e, no] = blocks
+        .iter()
+        .map(mid)
+        .fold([0.0, 0.0], |a, m| [a[0] + m[0] / n, a[1] + m[1] / n]);
+    let off = |b: &ocw_world::grid::GridBlock| {
+        let m = mid(b);
+        (m[0] - e).hypot(m[1] - no)
+    };
+    let b = (blocks.iter()).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+    let m = mid(b);
+    Some(b.zone.inverse(m[0], m[1]))
+}
+
 /// Why a join failed (the current ride goes on).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinFailure {
@@ -493,6 +559,81 @@ mod tests {
             }),
             ..Default::default()
         })))
+    }
+
+    /// Spec 4.7.5 *A join opens the earth at the session's place*: never at
+    /// the place of the ride here.
+    #[test]
+    fn the_earth_is_opened_where_the_server_opened_it() {
+        let block = |name: &str| v1::GridBlockRef {
+            name: name.into(),
+            sha256: vec![1; 32],
+        };
+        let mut grid = v1::WorldGridId {
+            version: "2026.12.21.3".into(),
+            root_sha256: vec![2; 32],
+            zone: "32N".into(),
+            blocks: vec![
+                block("32N/536/5216/8"),
+                block("32N/536/5224/8"),
+                block("32N/536/5232/8"),
+            ],
+            earth: true,
+            start: Some(v1::EarthStart {
+                lat_e6: 47_141_000,
+                lon_e6: 9_521_000,
+            }),
+        };
+        let want = "https://h.invalid/worlds/earth/versions/2026.12.21.3.json#47.141000,9.521000";
+        for at in [
+            "https://h.invalid/worlds/earth/root.json",
+            "https://h.invalid/worlds/earth/root.json#42.5,1.5",
+            "https://h.invalid/worlds/earth/versions/2026.12.21.1.json#42.5,1.5",
+        ] {
+            for servers in [true, false] {
+                assert_eq!(
+                    earth_spec(at, servers, &grid).as_deref(),
+                    Some(want),
+                    "{at}"
+                );
+            }
+        }
+        // An older server names no place: the one its address names, else
+        // the middle of its road blocks – not the ride's here.
+        grid.start = None;
+        let here = "/maps/earth/root.json#42.500000,1.500000";
+        assert_eq!(
+            earth_spec(here, true, &grid).as_deref(),
+            Some("/maps/earth/versions/2026.12.21.3.json#42.500000,1.500000")
+        );
+        let mid = earth_spec(here, false, &grid).unwrap();
+        let (_, _, at) = ocw_worldstore::stream::grid::split_suffix(&mid);
+        let (e, n) = ocw_world::geo::UtmZone::parse("32N")
+            .unwrap()
+            .forward(at.unwrap().0, at.unwrap().1);
+        assert!(
+            (e - 540_000.0).abs() < 1.0 && (n - 5_228_000.0).abs() < 1.0,
+            "{mid}"
+        );
+        // The server's address counts whatever its folder is called.
+        let other = "https://h.invalid/e/root.json#47.1,9.5";
+        assert_eq!(
+            earth_spec(other, true, &grid).as_deref(),
+            Some("https://h.invalid/e/versions/2026.12.21.3.json#47.100000,9.500000")
+        );
+        assert_eq!(earth_spec(other, false, &grid), None);
+        // Not an earth folder, not the earth.
+        assert_eq!(
+            earth_spec(
+                "https://h.invalid/worlds/grid/v1/root.json#32N",
+                true,
+                &grid
+            ),
+            None
+        );
+        assert_eq!(earth_spec("/maps/li.ocwpkg", false, &grid), None);
+        grid.earth = false;
+        assert_eq!(earth_spec(here, true, &grid), None);
     }
 
     #[test]

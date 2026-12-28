@@ -6910,6 +6910,7 @@ dependencies = [
  "bevy",
  "clap",
  "dirs",
+ "iana-time-zone",
  "js-sys",
  "ocw-account-api",
  "ocw-assets",

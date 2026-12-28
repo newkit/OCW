@@ -38,6 +38,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod ground_slopes;
 pub mod heart;
 pub mod heart_hud;
 pub mod house_site;
@@ -67,6 +68,7 @@ pub mod navi_unit;
 pub mod net_overlay;
 pub mod night_sky;
 pub mod obstacles;
+pub mod one_surface;
 pub mod ortho;
 pub mod package;
 pub mod passages;
@@ -75,10 +77,10 @@ pub mod photo_preview;
 pub mod photographer;
 pub mod place_mesh;
 pub mod platform;
-// The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod portal_earth;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod portal_rules;
+// The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
 pub mod portrait;
 pub mod profile;
 pub mod quality;
@@ -116,6 +118,8 @@ pub mod thumbs;
 pub mod tile_strip;
 pub mod tile_swap;
 pub mod touch_hud;
+pub mod wall_calendar;
+pub mod wall_picture;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
 pub mod traffic;

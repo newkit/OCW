@@ -49,6 +49,10 @@ ocw-devices.workspace = true
 ocw-auth.workspace = true
 ocw-fit.workspace = true
 
+# The name of the computer's time zone (*Planned rides*, spec 3.2.8): with it
+# "CET" can be said. The one chrono uses, on every system and in the browser.
+iana-time-zone = "0.1.65"
+
 # The app icon (`app_icon`, native only): window icon, desktop entry.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit.workspace = true

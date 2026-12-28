@@ -57,7 +57,10 @@ pub mod http;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod load;
-// The name index of the grid worlds for the globe (spec 4.7.5 E4).
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod made_up_site;
+// The name index of the streamed worlds for the globe (spec 4.7.5 E4).
 pub mod names;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
@@ -65,8 +68,11 @@ pub mod neighbours;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod region_http;
 pub mod regions;
-// The route library of the files site (spec 2.7, 4.7.1 *Routes*).
+// The published per-region grids of before (spec 4.7.5): their places are
+// on the earth.
+pub mod retired;
 pub mod retry;
+// The route library of the files site (spec 2.7, 4.7.1 *Routes*).
 pub mod route_library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;

@@ -144,6 +144,9 @@ pub struct MenuView {
     /// Things in the room that are the same as a row: a click or tap on one
     /// counts on its row.
     pub things: Vec<MenuThing>,
+    /// Places in the room beside the page that are no row of it: the days of
+    /// the wall calendar and its arrows ([`MenuPointerEvent::Spot`]).
+    pub spots: Vec<MenuSpot>,
     /// Drawn over a ride's cover (the page of the ride that waits for its
     /// trainer, spec 3.2.8).
     pub over_cover: bool,
@@ -348,6 +351,14 @@ impl MenuView {
     }
 }
 
+/// A place in the room to press ([`MenuView::spots`]): its box as a
+/// [`MenuThing`]'s, and whether a ring is drawn round it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MenuSpot {
+    pub rect: [f32; 4],
+    pub ring: bool,
+}
+
 /// The unicorn marker's size (vh; the impostor picture's 4 : 3).
 const UNICORN_MARK_VH: (f32, f32) = (4.4, 3.3);
 
@@ -371,6 +382,8 @@ pub enum MenuPointerEvent {
     /// Row `i` of the list beside a card ([`MenuView::companion`]) was
     /// clicked.
     Beside(usize),
+    /// A place in the room ([`MenuView::spots`]) was clicked.
+    Spot(usize),
 }
 
 /// A finished touch moved by (`dx`, `dy`) px in a window `width` px wide:
@@ -484,6 +497,7 @@ fn quick_taps(
                 MenuPointerEvent::Click(_)
                     | MenuPointerEvent::Step(..)
                     | MenuPointerEvent::Beside(_)
+                    | MenuPointerEvent::Spot(_)
             )
         })
     };
@@ -513,7 +527,7 @@ pub fn tap_at(boxes: &MenuBoxes, p: Vec2) -> Option<MenuPointerEvent> {
             let (e, at) = boxes.beside.iter().rev().find(|(_, r)| inside(r))?;
             // (A card that is a target as a whole is its own panel.)
             let under = boxes.panels.iter().any(|r| inside(r) && r != at);
-            let thing = matches!(e, MenuPointerEvent::Click(_));
+            let thing = matches!(e, MenuPointerEvent::Click(_) | MenuPointerEvent::Spot(_));
             (!(thing && under)).then_some(*e)
         })
 }
@@ -595,7 +609,9 @@ fn measure_menu(
         }
     }
     layers.sort_by_key(|(l, e, _)| match e {
-        MenuPointerEvent::Beside(i) | MenuPointerEvent::Click(i) => (*l, *i),
+        MenuPointerEvent::Beside(i) | MenuPointerEvent::Click(i) | MenuPointerEvent::Spot(i) => {
+            (*l, *i)
+        }
         _ => (*l, 0),
     });
     out.beside = layers.into_iter().map(|(_, e, r)| (e, r)).collect();
@@ -835,6 +851,22 @@ pub fn docked_panel_px(width: f32, height: f32) -> f32 {
     let vh = height / 100.0 * scale;
     ((PANEL_WIDTH_VH.min(PANEL_MAX_VW * aspect) + DOCK_MARGIN_VH) * vh).min(width)
 }
+
+/// The room the start room's panels take at the left edge (logical px): the
+/// list, and in a wide window the card beside it.
+pub fn room_panels_px(width: f32, height: f32) -> f32 {
+    let vh = height / 100.0;
+    let list = LIST_LEFT_VH + ROOM_LIST_WIDTH_VH;
+    let beside = if crate::menu_beside::fits(width / height.max(1.0)) {
+        crate::menu_beside::GAP_VH + ROOM_LIST_WIDTH_VH
+    } else {
+        0.0
+    };
+    (list + beside) * vh
+}
+
+/// The start room's list from the window's left edge (vh).
+const LIST_LEFT_VH: f32 = 2.0;
 
 fn panel_content_vh(panel_vh: f32, aspect: f32) -> f32 {
     panel_vh.min(PANEL_MAX_VW * aspect) - 2.0 * (PANEL_PAD_X_VH + PANEL_BORDER_VH)
@@ -1323,7 +1355,7 @@ fn fit_rows(
 pub(crate) const PANEL: Color = Color::srgba(0.02, 0.03, 0.05, 0.88);
 pub(crate) const ROW: Color = Color::srgba(1.0, 1.0, 1.0, 0.07);
 pub(crate) const ROW_FOCUSED: Color = Color::srgba(1.0, 0.78, 0.24, 0.22);
-pub(crate) const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
+pub const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 pub(crate) const TEXT: Color = Color::WHITE;
 pub(crate) const DIM: Color = Color::srgb(0.78, 0.8, 0.84);
 /// The text of a dimmed row (it does nothing).
@@ -2324,7 +2356,7 @@ fn draw_menu(
     if node.justify_content != justify {
         node.justify_content = justify;
         node.padding = if view.side || view.list.is_some() {
-            UiRect::left(vh(2.0))
+            UiRect::left(vh(LIST_LEFT_VH))
         } else if view.dock_right {
             UiRect::right(vh(DOCK_MARGIN_VH))
         } else {

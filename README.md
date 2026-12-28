@@ -5318,7 +5318,7 @@ At every start of the app the kiosk:
 
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
-3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version. A streamed world (`grid/…`) has no package: the link then names the address the app streams it from (`world=https://…/root.json#28N`, or the pinned earth root), and `room=ID` for a room;
+3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version. A streamed world (`grid/…`) has no package: the link then names the address the app streams it from (`world=https://…/earth/versions/VERSION.json#LAT,LON`, the pinned earth root), and `room=ID` for a room;
 4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only echo bots for riders who turn the voice echo test on: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
 Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk app is built with `voice` (where clang 21 is installed).
@@ -5351,9 +5351,9 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 ```bash
 /var/tmp/ocw/ocw-kiosk.sh dry-run
 # server mode: remote (settings from kiosk*.env: OCW_KIOSK_SERVER OCW_KIOSK_REMOTE)
-# join link: ocw://…?cert=…&world=https%3A%2F%2Focw-files.newk.it%2Fworlds%2Fgrid%2F…%2Froot.json%2328N
+# join link: ocw://…?cert=…&world=https%3A%2F%2Focw-files.newk.it%2Fworlds%2Fearth%2Fversions%2F…%2328.304460%2C-16.566470
 # room: main
-# world: grid/28n/tenerife -> streamed from https://ocw-files.newk.it/worlds/grid/…/root.json#28N
+# world: grid/28n/tenerife -> streamed from https://ocw-files.newk.it/worlds/earth/versions/….json#28.304460,-16.566470
 # app command:
 #   OCW_ARGS_FILE=~/.local/state/ocw/remote.args /var/tmp/ocw/ocw-desktop --join 'ocw://…'
 /var/tmp/ocw/ocw-kiosk.sh status                 # server mode: remote, the last join link

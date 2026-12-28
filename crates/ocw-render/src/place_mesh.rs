@@ -17,10 +17,13 @@
 
 use std::sync::Arc;
 
+use bevy::math::DVec2;
 use bevy::prelude::*;
-use ocw_world::graph::{RoadClass, RoadGraph};
+use ocw_world::graph::{Edge, RoadClass, RoadGraph};
 use ocw_world::junction::place::{PieceTag, PlaceRing, PlaceSurface, StoredPlace};
 use ocw_world::junction::placed::station;
+use ocw_world::junction::rank::Rank;
+use ocw_world::junction::wear::WearFrame;
 use ocw_world::junction::{cumulative_lengths, frame_at, strip_along};
 use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode, MarkingStyle};
@@ -335,21 +338,237 @@ fn across_arm(g: &RoadGraph, rec: &StoredPlace, c: &mut PlaceCrossing, len: f64)
     true
 }
 
-/// The main member of a place: the highest class, then the lowest edge.
-fn main_member(rec: &StoredPlace, g: &RoadGraph) -> usize {
+/// Asphalt, cobbles or paving: a surface that was laid.
+pub fn paved(s: RoadSurface) -> bool {
+    matches!(
+        s,
+        RoadSurface::Asphalt | RoadSurface::WornAsphalt | RoadSurface::Paving
+    )
+}
+
+/// The main member of a place: a paved one before an unpaved one, then the
+/// biggest road ([`Rank`]) – never by an edge's number, which differs from
+/// one loading of the world to the next (R3, v-next: a tarmac junction
+/// read as gravel because a track had the lower number).
+fn main_member(rec: &StoredPlace, g: &RoadGraph, looks: &[ArmLook]) -> usize {
     (0..rec.members.len())
         .min_by_key(|&i| {
             let e = rec.members[i].edge as usize;
-            (g.edges.get(e).map(|x| x.class), e)
+            (
+                looks.get(i).is_none_or(|l| !paved(l.surface)),
+                (e < g.edges.len()).then(|| Rank::strip(g, e)),
+            )
         })
         .unwrap_or(0)
 }
 
+/// The ground of a junction surface or place between a paved road and an
+/// unpaved one (R3, v-next): the paved road's carriageway stays whole and
+/// the gravel begins at its edge, as it does on the ground – not at the
+/// junction's mouth, metres out on the track.
+pub(crate) struct Materials {
+    /// Per road: paved.
+    paved: Vec<bool>,
+    /// Its half width (m).
+    half: Vec<f64>,
+    /// The paved roads' carriageways, a loop per piece of centre line and
+    /// per bend.
+    quads: Vec<[DVec2; 4]>,
+}
+
+/// A corner between a paved and an unpaved road is the unpaved one's up to
+/// this much farther from it (m).
+const SOFT_REACH_M: f64 = 1.0;
+/// Where that line runs over a triangle, it follows it in steps of this (m).
+const SOFT_STEP_M: f64 = 1.0;
+
+impl Materials {
+    /// Of roads (paved, half width, centre line); `None` where all are
+    /// paved or none is.
+    pub(crate) fn new(roads: &[(bool, f64, Vec<[f64; 2]>)]) -> Option<Self> {
+        if roads.iter().all(|r| r.0) || !roads.iter().any(|r| r.0) {
+            return None;
+        }
+        let mut quads: Vec<[DVec2; 4]> = Vec::new();
+        // The ground a road turns over at `p`, from direction `d` to `e`.
+        let turn = |p: DVec2, d: DVec2, e: DVec2, half: f64| -> Option<[DVec2; 4]> {
+            let (cos, sin) = (d.dot(e), d.perp_dot(e));
+            if cos < 0.1 || sin.abs() < 1e-4 {
+                return None;
+            }
+            // The outer side: the edges go on until they meet.
+            let r = |d: DVec2| DVec2::new(-d.y, d.x) * half * -sin.signum();
+            let (a, b) = (r(d), r(e));
+            Some([p, p + a, p + (a + b) / (1.0 + cos), p + b])
+        };
+        // The paved roads' ends: (point, direction out of the road, half).
+        let mut ends: Vec<(DVec2, DVec2, f64)> = Vec::new();
+        for (_, half, line) in roads.iter().filter(|r| r.0) {
+            let mut before: Option<DVec2> = None;
+            let mut last = None;
+            for w in line.windows(2) {
+                let (a, b) = (DVec2::from(w[0]), DVec2::from(w[1]));
+                let d = (b - a).normalize_or_zero();
+                if d == DVec2::ZERO {
+                    continue;
+                }
+                let r = DVec2::new(-d.y, d.x) * *half;
+                quads.push([a - r, a + r, b + r, b - r]);
+                match before {
+                    Some(e) => quads.extend(turn(a, e, d, *half)),
+                    None => ends.push((a, -d, *half)),
+                }
+                before = Some(d);
+                last = Some((b, d, *half));
+            }
+            ends.extend(last);
+        }
+        // Two of them that are one road through the junction.
+        for (i, &(p, d, h)) in ends.iter().enumerate() {
+            for &(q, e, k) in &ends[i + 1..] {
+                if p.distance(q) < 0.05 {
+                    quads.extend(turn(p, d, -e, h.min(k)));
+                }
+            }
+        }
+        for q in &mut quads {
+            if (q[1] - q[0]).perp_dot(q[2] - q[0]) > 0.0 {
+                q.reverse();
+            }
+        }
+        Some(Self {
+            paved: roads.iter().map(|r| r.0).collect(),
+            half: roads.iter().map(|r| r.1).collect(),
+            quads,
+        })
+    }
+
+    /// The parts of triangle `t`, each with the road of `frame` whose
+    /// surface it has.
+    pub(crate) fn parts(&self, frame: &WearFrame, t: [[f64; 2]; 3]) -> Vec<(Vec<DVec2>, usize)> {
+        let mut t = t.map(DVec2::from);
+        if (t[1] - t[0]).perp_dot(t[2] - t[0]) > 0.0 {
+            t.swap(1, 2);
+        }
+        let mid = |p: &[DVec2]| -> [f64; 2] { (p.iter().sum::<DVec2>() / p.len() as f64).into() };
+        let on = |paved: bool, c: [f64; 2]| {
+            frame
+                .nearest_of(c, |i| self.paved.get(i) == Some(&paved))
+                .unwrap_or(0)
+        };
+        // From the road's edge (negative: on it).
+        let edge =
+            |i: usize, c: [f64; 2]| frame.off(i, c) - self.half.get(i).copied().unwrap_or(0.0);
+        // Negative where the ground off the paved roads is theirs still.
+        let soft = |c: DVec2| {
+            let c = c.into();
+            edge(on(true, c), c).max(0.0) + SOFT_REACH_M - edge(on(false, c), c).max(0.0)
+        };
+        // Far from every unpaved road: whole.
+        let (c, r) = {
+            let c = mid(&t);
+            let r = t.iter().map(|q| q.distance(c.into())).fold(0.0, f64::max);
+            (c, r)
+        };
+        if edge(on(false, c), c) > edge(on(true, c), c) + SOFT_REACH_M + 2.0 * r {
+            return vec![(t.to_vec(), on(true, c))];
+        }
+        let mut out = Vec::new();
+        let mut rest = vec![t.to_vec()];
+        for q in &self.quads {
+            let mut next = Vec::with_capacity(rest.len() + 2);
+            for p in rest {
+                if let Some(i) = crate::one_surface::minus(p, q, &mut next) {
+                    let c = mid(&i);
+                    out.push((i, on(true, c)));
+                }
+            }
+            rest = next;
+        }
+        // The rest along the line between the two, not by whole triangles
+        // (teeth of tarmac in the gravel).
+        for p in rest {
+            let mut gravel = Vec::new();
+            along_line(p, &soft, &mut |p, hard| {
+                if hard {
+                    let c = mid(&p);
+                    out.push((p, on(true, c)));
+                } else {
+                    gravel.push(p);
+                }
+            });
+            // Two unpaved roads: halfway between their edges, a line too.
+            for p in gravel {
+                let i = on(false, mid(&p));
+                let j = p.iter().map(|&q| on(false, q.into())).find(|&j| j != i);
+                let Some(j) = j else {
+                    out.push((p, i));
+                    continue;
+                };
+                let f = |q: DVec2| frame.off(j, q.into()) - frame.off(i, q.into());
+                along_line(p, &f, &mut |p, other| {
+                    out.push((p, if other { j } else { i }));
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Cuts the convex `p` along the line where `f` is 0 (it changes by at most
+/// 2 a metre), in steps of [`SOFT_STEP_M`]; whole where the line does not
+/// cross it. `out`: the pieces, each with whether `f` is negative there.
+fn along_line(p: Vec<DVec2>, f: &dyn Fn(DVec2) -> f64, out: &mut dyn FnMut(Vec<DVec2>, bool)) {
+    let v: Vec<f64> = p.iter().map(|&q| f(q)).collect();
+    let (mut long, mut ab) = (0.0f64, (p[0], p[0]));
+    for (i, a) in p.iter().enumerate() {
+        for b in &p[i + 1..] {
+            if a.distance(*b) > long {
+                (long, ab) = (a.distance(*b), (*a, *b));
+            }
+        }
+    }
+    let hard = v[0] < 0.0;
+    if v.iter().all(|v| (*v < 0.0) == hard)
+        && (long <= SOFT_STEP_M || v.iter().all(|v| v.abs() > 2.0 * long))
+    {
+        return out(p, hard);
+    }
+    if long > SOFT_STEP_M {
+        let (m, d) = (0.5 * (ab.0 + ab.1), ab.1 - ab.0);
+        let (a, b) = crate::one_surface::split(&p, m, m + DVec2::new(-d.y, d.x));
+        let mut parts = Vec::new();
+        for q in [a, b] {
+            if q.len() >= 3 {
+                along_line(q, f, &mut |q, h| parts.push((q, h)));
+            }
+        }
+        if let Some(h) = parts.first().map(|x| x.1)
+            && parts.iter().all(|x| x.1 == h)
+        {
+            return out(p, h);
+        }
+        for (q, h) in parts {
+            out(q, h);
+        }
+        return;
+    }
+    for hard in [false, true] {
+        let s = if hard { -1.0 } else { 1.0 };
+        let (q, _) = crate::one_surface::where_not_negative(&p, |q| s * f(q));
+        if q.len() >= 3 && crate::one_surface::width(&q) > 0.003 {
+            out(q, hard);
+        }
+    }
+}
+
 /// A place's surface (spec 4.8.10 W2c (2b-4)): the drawn triangles at
 /// their heights, in the main member's layer and colour, uv in its frame
-/// (across, along), no lines (the members' lines are overlays).
+/// (across, along), no lines (the members' lines are overlays). Where a
+/// paved and an unpaved road meet, each part of it has its own road's
+/// surface ([`Materials`]).
 pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &RoadContext<'_>) {
-    let main = main_member(d.rec, g);
+    let main = main_member(d.rec, g, &d.looks);
     let Some(look) = d.looks.get(main) else {
         return;
     };
@@ -371,18 +590,6 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
     } else {
         strip_along(e, sm)
     };
-    let half = (0.5 * e.width_m) as f32;
-    let layer = look.surface.code();
-    let far = ctx.colour(layer, {
-        let c = crate::package::road_colour(look.class, look.surface);
-        [c[0], c[1], c[2]]
-    });
-    let code = MarkCode::of(&look.dress, look.class, look.surface, &look.condition);
-    let b = [
-        code_b(layer, Kind::Surface, code.plain_extra_code()),
-        // No lines, the road's damage seed.
-        (code.lines_code() & !((1 << 12) - 1)) as f32,
-    ];
     let lift = crate::ROAD_SURFACE_LIFT_M;
     // The wear (grass between a track's ruts, ruts, tyre tracks) follows
     // the centre line of the member nearest each triangle and fades where
@@ -392,28 +599,62 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
     // that plane frame.
     let reversed: Vec<bool> = d.looks.iter().map(|l| l.reversed).collect();
     let frame = d.rec.wear_frame(g, &reversed);
+    // The members the frame has a line for, in its order.
+    let lined: Vec<usize> = (0..d.rec.members.len())
+        .filter(|&i| {
+            g.edges
+                .get(d.rec.members[i].edge as usize)
+                .is_some_and(|e| e.points.len() >= 2)
+        })
+        .collect();
+    let roads: Vec<(bool, f64, Vec<[f64; 2]>)> = lined
+        .iter()
+        .map(|&i| {
+            let mb = &d.rec.members[i];
+            let e = &g.edges[mb.edge as usize];
+            let hard = d.looks.get(i).is_some_and(|l| paved(l.surface));
+            (
+                hard,
+                0.5 * e.width_m,
+                run_line(e, f64::from(mb.s0), f64::from(mb.s1)),
+            )
+        })
+        .collect();
+    let materials = Materials::new(&roads);
+    // The look of the main member's surface, or of member `who`'s.
+    let looks: Vec<(f32, [f32; 3], [f32; 2])> = (0..d.rec.members.len())
+        .map(|i| {
+            let k = d.looks.get(i).unwrap_or(look);
+            let e = g.edges.get(d.rec.members[i].edge as usize);
+            let layer = k.surface.code();
+            let c = crate::package::road_colour(k.class, k.surface);
+            let code = MarkCode::of(&k.dress, k.class, k.surface, &k.condition);
+            (
+                e.map_or(0.0, |e| (0.5 * e.width_m) as f32),
+                ctx.colour(layer, [c[0], c[1], c[2]]),
+                [
+                    code_b(layer, Kind::Surface, code.plain_extra_code()),
+                    // No lines, the road's damage seed.
+                    (code.lines_code() & !((1 << 12) - 1)) as f32,
+                ],
+            )
+        })
+        .collect();
     let xz = |i: u32| {
         let v = d.surface.vertices[i as usize];
         [v[0], v[2]]
     };
-    let mut made: std::collections::HashMap<(u32, usize), u32> = std::collections::HashMap::new();
-    let mut push = |m: &mut MeshArrays, i: u32, arm: Option<usize>| -> u32 {
-        let key = (i, arm.unwrap_or(usize::MAX));
-        if let Some(&k) = made.get(&key) {
-            return k;
-        }
-        let v = d.surface.vertices[i as usize];
+    let put = |m: &mut MeshArrays, v: [f64; 3], arm: Option<usize>, who: usize| -> u32 {
+        let q = [v[0], v[2]];
         let (uv, w) = match arm {
-            Some(a) => {
-                let uv = frame.uv(a, xz(i));
-                (uv, frame.weight_in(a, xz(i)) as f32)
-            }
+            Some(a) => (frame.uv(a, q), frame.weight_in(a, q) as f32),
             None => {
-                let q = [v[0] - c[0], v[2] - c[1]];
+                let q = [q[0] - c[0], q[1] - c[1]];
                 let u = q[0] * r[0] + q[1] * r[1];
                 ([u, v0 + rho * (q[0] * f[0] + q[1] * f[1])], 1.0)
             }
         };
+        let (half, far, b) = looks[who];
         let k = m.positions.len() as u32;
         vertex(
             m,
@@ -423,20 +664,84 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
             [uv[0] as f32, uv[1] as f32],
             [b[0] - crate::road_mesh::WEAR_FADE_CODE * (1.0 - w), b[1]],
         );
-        made.insert(key, k);
         k
     };
+    let mut made: std::collections::HashMap<(u32, usize, usize), u32> =
+        std::collections::HashMap::new();
     for t in &d.surface.triangles {
-        let arm = (!frame.is_empty()).then(|| {
-            let c = t
+        let corners = t.map(xz);
+        let mut whole = |m: &mut MeshArrays, arm: Option<usize>, who: usize| {
+            let tri = t.map(|i| {
+                *made
+                    .entry((i, arm.unwrap_or(usize::MAX), who))
+                    .or_insert_with(|| put(m, d.surface.vertices[i as usize], arm, who))
+            });
+            push_up(m, tri);
+        };
+        let Some(ms) = materials.as_ref().filter(|_| !frame.is_empty()) else {
+            let arm = (!frame.is_empty()).then(|| {
+                frame.nearest([
+                    (corners[0][0] + corners[1][0] + corners[2][0]) / 3.0,
+                    (corners[0][1] + corners[1][1] + corners[2][1]) / 3.0,
+                ])
+            });
+            whole(m, arm, main);
+            continue;
+        };
+        let parts = ms.parts(&frame, corners);
+        // A paved part has the main road's surface, an unpaved one its own
+        // road's.
+        let who = |arm: usize| {
+            if roads[arm].0 { main } else { lined[arm] }
+        };
+        if let [(p, arm)] = &parts[..]
+            && p.len() == 3
+        {
+            whole(m, Some(*arm), who(*arm));
+            continue;
+        }
+        let v = t.map(|i| d.surface.vertices[i as usize]);
+        for (p, arm) in parts {
+            let ix: Vec<u32> = p
                 .iter()
-                .map(|&i| xz(i))
-                .fold([0.0; 2], |a, q| [a[0] + q[0] / 3.0, a[1] + q[1] / 3.0]);
-            frame.nearest(c)
-        });
-        let tri = t.map(|i| push(m, i, arm));
-        push_up(m, tri);
+                .map(|q| {
+                    let y = plane_at(&v, [q.x, q.y]);
+                    put(m, [q.x, y, q.y], Some(arm), who(arm))
+                })
+                .collect();
+            for k in 1..ix.len().max(2) - 1 {
+                push_up(m, [ix[0], ix[k], ix[k + 1]]);
+            }
+        }
     }
+}
+
+/// The height of the plane through `t` at `p` (x, z).
+pub(crate) fn plane_at(t: &[[f64; 3]; 3], p: [f64; 2]) -> f64 {
+    let [a, b, c] = t.map(|q| DVec2::new(q[0], q[2]));
+    let p = DVec2::from(p);
+    let d = (b - a).perp_dot(c - a);
+    if d.abs() < 1e-12 {
+        return t[0][1];
+    }
+    let w1 = (p - a).perp_dot(c - a) / d;
+    let w2 = (b - a).perp_dot(p - a) / d;
+    (1.0 - w1 - w2) * t[0][1] + w1 * t[1][1] + w2 * t[2][1]
+}
+
+/// Edge `e`'s centre line from `s0` to `s1` (m).
+fn run_line(e: &Edge, s0: f64, s1: f64) -> Vec<[f64; 2]> {
+    let cum = cumulative_lengths(&e.points);
+    let mut out = vec![frame_at(&e.points, &cum, s0).0];
+    out.extend(
+        e.points
+            .iter()
+            .zip(&cum)
+            .filter(|(_, c)| **c > s0 + 1e-6 && **c < s1 - 1e-6)
+            .map(|(q, _)| *q),
+    );
+    out.push(frame_at(&e.points, &cum, s1).0);
+    out
 }
 
 /// The ring's points' indices into the drawn surface's vertices (the
@@ -529,7 +834,7 @@ fn mouth_kerb(g: &RoadGraph, d: &PlaceDraw<'_>, mouth: usize, q: [f64; 2]) -> Op
 /// the joining strip's own kerb – going on into it, or lowered to the road
 /// there where the strip has none.
 pub fn place_outline(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &RoadContext<'_>) {
-    let main = main_member(d.rec, g);
+    let main = main_member(d.rec, g, &d.looks);
     let Some(look) = d.looks.get(main) else {
         return;
     };

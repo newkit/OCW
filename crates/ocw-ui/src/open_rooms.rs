@@ -11,6 +11,7 @@ use ocw_client::menu::pages::{self as sub, Activate, Row};
 use ocw_client::menu::room::RoomRow;
 use ocw_render::menu::{CompanionRow, ListRow, MenuCompanion, MenuThing, MenuView};
 use ocw_render::room_board::BoardView;
+use ocw_render::wall_calendar::CalendarView;
 use ocw_render::workshop::WorkshopView;
 
 use crate::menu::MenuState;
@@ -21,9 +22,13 @@ use crate::workshop::camera::{Pose, View};
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ServerRooms(pub OpenRooms);
 
-/// The board on the wall now ([`WorkshopView::board`]).
+/// What hangs on the wall now ([`WorkshopView::board`],
+/// [`WorkshopView::calendar`]).
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
-pub(crate) struct Wall(pub BoardView);
+pub(crate) struct Wall {
+    pub board: BoardView,
+    pub calendar: CalendarView,
+}
 
 /// Whether `page` is one of the open rooms'.
 pub(crate) fn is_page(page: Option<Page>) -> bool {
@@ -153,14 +158,10 @@ fn look(open: &OpenRooms, row: &Row) -> ListRow {
 }
 
 /// The things on the wall that are the same as a row of the room's list
-/// (spec 3.2.8): the board of open rooms, where the still camera shows it.
+/// (spec 3.2.8), where the still camera shows them: the globe is *Where to
+/// ride*, the board is *Open rooms*, the calendar is *Planned rides*.
 pub(crate) fn things(world: &World, menu: &Menu) -> Vec<MenuThing> {
-    let row = menu
-        .room_rows()
-        .iter()
-        .position(|r| *r == Some(RoomRow::Rooms));
-    let (Some(item), Some(s), Some(v)) = (
-        row,
+    let (Some(s), Some(v)) = (
         world.get_resource::<WorkshopState>(),
         world.get_resource::<WorkshopView>(),
     ) else {
@@ -178,10 +179,20 @@ pub(crate) fn things(world: &World, menu: &Menu) -> Vec<MenuThing> {
         fov: v.fov_y,
     };
     let layout = ocw_assets::workshop::layout(v.bikes.len());
-    board_rect(&pose, scene.aspect, &layout)
-        .map(|rect| MenuThing { rect, item })
-        .into_iter()
-        .collect()
+    let rows = menu.room_rows();
+    [
+        (RoomRow::Where, crate::wall_globe::PLACE),
+        (RoomRow::Rooms, ocw_render::room_board::PLACE),
+        (RoomRow::Planned, ocw_render::wall_calendar::PLACE),
+    ]
+    .into_iter()
+    .filter_map(|(row, place)| {
+        Some(MenuThing {
+            item: rows.iter().position(|r| *r == Some(row))?,
+            rect: place_rect(&pose, scene.aspect, &layout, place)?,
+        })
+    })
+    .collect()
 }
 
 /// Where the board is in the window (shares of it: left, top, right,
@@ -191,8 +202,18 @@ pub fn board_rect(
     aspect: f32,
     layout: &ocw_assets::workshop::Layout,
 ) -> Option<[f32; 4]> {
+    place_rect(pose, aspect, layout, ocw_render::room_board::PLACE)
+}
+
+/// Where one of the wall's places is in the window.
+pub fn place_rect(
+    pose: &Pose,
+    aspect: f32,
+    layout: &ocw_assets::workshop::Layout,
+    place: usize,
+) -> Option<[f32; 4]> {
     use ocw_assets::workshop::WALL_OBJECT;
-    let at = layout.wall_places()[ocw_render::room_board::PLACE];
+    let at = layout.wall_places()[place];
     let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for (x, y) in [(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)] {
         let p = at + Vec3::new(x * WALL_OBJECT.x, y * WALL_OBJECT.y, 0.0);
@@ -212,11 +233,11 @@ pub(crate) fn follow_wall(
     let focused = menu.is_some_and(|m| m.menu.focused_row() == Some(RoomRow::Rooms));
     if rooms.is_changed() {
         let board = rooms.0.board();
-        if wall.0.board != board {
-            wall.0.board = board;
+        if wall.board.board != board {
+            wall.board.board = board;
         }
     }
-    if wall.0.focused != focused {
-        wall.0.focused = focused;
+    if wall.board.focused != focused {
+        wall.board.focused = focused;
     }
 }

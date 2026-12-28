@@ -56,6 +56,8 @@ pub struct RoomList {
     pub public: bool,
     /// What its rooms are now (`super::open_rooms`): "4 rooms, 6 riders".
     pub rooms: String,
+    /// What its planned rides are now (`super::planned`): "next: Sat 10:00".
+    pub planned: String,
 }
 
 /// What *Ride again* repeats.
@@ -83,7 +85,7 @@ pub enum RoomRow {
 }
 
 impl RoomRow {
-    /// The small second line of its row. What stages 5 to 9 bring is not
+    /// The small second line of its row. What stages 8 and 9 bring is not
     /// promised here.
     pub fn second(self, l: &RoomList) -> String {
         let s = match self {
@@ -96,7 +98,8 @@ impl RoomRow {
             Self::Rooms if l.public && !l.rooms.is_empty() => return l.rooms.clone(),
             Self::Rooms if l.public => "public server, or a link",
             Self::Rooms => "with a link",
-            Self::Planned => "not in the app yet",
+            Self::Planned if !l.planned.is_empty() => return l.planned.clone(),
+            Self::Planned => "on the public server",
             Self::Workshop => "bike, clothes, rider",
             Self::Trainer => match &l.trainer {
                 TrainerNow::Missing => "none chosen yet",
@@ -154,6 +157,7 @@ pub fn starts_ride(line: &str) -> bool {
             RIDE_AGAIN,
             super::streamed::OPEN_COMMAND,
             super::places::GO_COMMAND,
+            super::where_to_ride::RIDE_COMMAND,
             super::rooms::JOIN_COMMAND,
             super::gpx_preview::RIDE_COMMAND,
             super::routes::LIBRARY_COMMAND,

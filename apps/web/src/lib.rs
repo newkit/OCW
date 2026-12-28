@@ -1771,6 +1771,8 @@ pub fn start() {
     app.insert_resource(ui::world_list_source(page.join_info(), trust));
     // Riding with others at a picked place (3.2.1).
     app.insert_resource(ui::rooms_source(page.join_info().map(str::to_owned)));
+    // Its planned rides (3.2.8).
+    app.insert_resource(ui::planned_source());
     // Its globe's place and road names (spec 4.7.5 E4).
     app.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
         browser::FarViewFetch,

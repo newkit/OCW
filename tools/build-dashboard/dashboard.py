@@ -57,6 +57,7 @@ import merge_queue_runner
 import priority_apply
 import server_log
 import spec_questions
+from task_files import TASKS_SH
 
 HERE = Path(__file__).resolve().parent
 # The dashboard's version (README.md, "Versions"): bump it with every change
@@ -64,7 +65,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.34.0"
+VERSION = "1.35.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -401,10 +402,11 @@ echo @@ticks2; ticks
 echo @@stat2; head -n 1 /proc/stat
 echo @@ps; ps -eo pid=,ppid=,uid=,etimes=,rss=,args= | cut -c1-2000
 echo @@cwd; find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null
-echo @@tasks; find /tmp/ocw-tasks/ -name '*.json' -exec cat {} \; -exec echo \; 2>/dev/null
+@TASKS@
+echo @@tasks; ocw_tasks_ls | while IFS= read -r f; do sed -n '1{/^{/p;}' "$f" 2>/dev/null; done
 echo @@slots
 for f in /tmp/ocw-build-slot-*.lock; do
-  [ -e "$f" ] || continue
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
   printf '%s %s :' "${f##*/}" "$(stat -c %i "$f")"
   command -v fuser >/dev/null && fuser "$f" 2>/dev/null
   echo
@@ -427,7 +429,8 @@ echo @@dfsrc; df -Pk @SRC@ 2>/dev/null | tail -n 1
 echo @@cpu; top -l 2 -n 0 -s 1 | grep 'CPU usage' | tail -n 1
 echo @@ps; ps -axo pid=,ppid=,uid=,etime=,rss=,args= | cut -c1-2000
 echo @@pcpu; ps -axo pid=,%cpu=
-echo @@tasks; find /tmp/ocw-tasks/ -name '*.json' -exec cat {} \; -exec echo \; 2>/dev/null
+@TASKS@
+echo @@tasks; ocw_tasks_ls | while IFS= read -r f; do sed -n '1{/^{/p;}' "$f" 2>/dev/null; done
 echo @@slots
 for d in $(find /tmp/ -maxdepth 1 -name 'ocw-build-slot-*.d' 2>/dev/null); do echo "${d##*/} $(cat $d/pid 2>/dev/null)"; done
 echo @@cwd
@@ -653,7 +656,7 @@ def memory_notes(m: dict) -> list:
 def posix_script(script: str, repo_path: str) -> str:
     """A poll script with @SRC@ = the directory holding the checkouts."""
     parent = repo_path.rstrip("/").rsplit("/", 1)[0] if "/" in repo_path.rstrip("/") else "~"
-    return script.replace("@SRC@", janitor._sh_path(parent))
+    return script.replace("@SRC@", janitor._sh_path(parent)).replace("@TASKS@", TASKS_SH)
 
 
 def parse_etime(s: str):
@@ -715,11 +718,12 @@ def parse_proc_locks(lines: list) -> dict:
 def parse_slot_lines(lines: list) -> list:
     out = []
     for l in lines:
-        m = re.match(r"(ocw-build-slot-(\d+)\.lock)\s+(\d+)\s*:(.*)$", l)
+        m = re.match(r"(ocw-build-slot-(\d+|merge)\.lock)\s+(\d+)\s*:(.*)$", l)
         if m:
             pids = [int(p) for p in re.findall(r"\d+", m.group(4))]
-            out.append({"slot": int(m.group(2)), "inode": int(m.group(3)), "pids": pids})
-    return sorted(out, key=lambda s: s["slot"])
+            slot = m.group(2) if m.group(2) == "merge" else int(m.group(2))
+            out.append({"slot": slot, "inode": int(m.group(3)), "pids": pids})
+    return sorted(out, key=lambda s: (s["slot"] == "merge", s["slot"]))
 
 
 def parse_bluetooth(lines: list) -> list:
@@ -828,11 +832,21 @@ def marker_label(m: dict, repo_path: str, home=None) -> str:
     return lab or m.get("dir") or m.get("branch") or "other"
 
 
-def live_markers(markers: list, now, procs_by_pid=None, alive=None, repo_path="~/src/OCW", home=None):
+# What is added to the checkout's name for the jobs of another build account
+# (spec 11.2 *Two build accounts on one machine*): its "main" is not ours.
+OTHER_ACCOUNT = " (second account)"
+
+
+def _foreign(p, uid) -> bool:
+    return p is not None and uid is not None and p.get("uid") not in (None, uid)
+
+
+def live_markers(markers: list, now, procs_by_pid=None, alive=None, repo_path="~/src/OCW", home=None, uid=None):
     """(live markers with label/elapsed, number of stale ones). Liveness comes
     from the process list (Linux/macOS: procs_by_pid) or from per-marker
     `alive`/`pstart` values checked on the machine (Windows: alive dict
-    pid -> (alive, pstart))."""
+    pid -> (alive, pstart)). uid: the build user's; a run of another
+    account's process says so in its label and branch."""
     live, stale = [], 0
     for m in markers:
         if alive is not None:
@@ -844,7 +858,9 @@ def live_markers(markers: list, now, procs_by_pid=None, alive=None, repo_path="~
         if marker_stale(m, ok, pstart):
             stale += 1
             continue
-        live.append(dict(m, label=marker_label(m, repo_path, home),
+        other = OTHER_ACCOUNT if _foreign((procs_by_pid or {}).get(m["pid"]), uid) else ""
+        live.append(dict(m, label=marker_label(m, repo_path, home) + other,
+                         branch=m["branch"] + other if m.get("branch") else m.get("branch"),
                          # running: since it got its slot; waiting: since it started
                          elapsed=max(0, now - (m["since"] if m["state"] == "running" else m["start"]))
                          if now is not None else None))
@@ -899,7 +915,10 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
     are all. extra_waiting: labels of waiting runs without a marker (older
     remote.sh blocked in `flock 9`), or dicts with label and elapsed)."""
     holders = {m["slot"]: m["label"] for m in markers if m["state"] == "running" and m["slot"]}
-    for sl, lab in (held or {}).items():
+    held = dict(held or {})
+    merge_held = "merge" in held
+    merge_holder = held.pop("merge", None)
+    for sl, lab in held.items():
         if not holders.get(sl):
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
@@ -919,7 +938,12 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
     mrun = [m for m in markers if m.get("kind") == "merge" and m["state"] == "running"]
     mwait = sorted((m for m in markers if m.get("kind") == "merge" and m["state"] == "waiting"), key=lambda m: m["start"])
     first = min(mrun, key=lambda m: m["since"]) if mrun else None
-    merge_slot = {"busy": first is not None, "branch": (first.get("branch") or first["label"]) if first else None,
+    # Held on the machine without a marker (a run that could not write one).
+    merge_held = merge_held and first is None
+    if merge_held:
+        merge = [merge_holder or "other"]
+    merge_slot = {"busy": first is not None or merge_held,
+                  "branch": (first.get("branch") or first["label"]) if first else merge_holder,
                   "since": first["since"] if first else None, "elapsed": first.get("elapsed") if first else None,
                   "waiting": [{"branch": m.get("branch") or m["label"], "since": m["start"], "elapsed": m.get("elapsed")}
                               for m in mwait]}
@@ -1079,8 +1103,9 @@ def _shorten(cmd: str, n: int = 90) -> str:
     return cmd if len(cmd) <= n else cmd[: n - 1] + "…"
 
 
-def build_tasks(procs: list, repo_path: str, home=None, self_pid=None, fallback=None, queued_pids=()) -> dict:
-    """Groups classified processes by checkout. Returns
+def build_tasks(procs: list, repo_path: str, home=None, self_pid=None, fallback=None, queued_pids=(), uid=None) -> dict:
+    """Groups classified processes by checkout (another build account's
+    apart: uid is the build user's). Returns
     {"groups": [...], "kiosk_proc": proc|None, "waiting": [labels]}."""
     by_pid = {p["pid"]: p for p in procs}
     # Drop the poll's own shell and its children.
@@ -1106,6 +1131,8 @@ def build_tasks(procs: list, repo_path: str, home=None, self_pid=None, fallback=
             parent = by_pid.get(p["ppid"])
             if parent is not None and parent["pid"] != p["pid"]:
                 lab = label(parent, depth + 1)
+        if lab and lab != "kiosk" and _foreign(p, uid) and not lab.endswith(OTHER_ACCOUNT):
+            lab += OTHER_ACCOUNT
         own[p["pid"]] = lab
         return lab
 
@@ -1234,7 +1261,7 @@ def _int0(lines):
 def parse_linux(text: str, machine_repo: str = "~/src/OCW", slots: int = OS_DEFAULT_SLOTS["linux"]) -> dict:
     s = parse_sections(text)
     home = (s.get("home") or [None])[0]
-    uid = int(s["home"][1]) if len(s.get("home", [])) > 1 and s["home"][1].strip().isdigit() else None
+    uid = _int0(s.get("home", [])[1:])
     self_pid = int(s["self"][0]) if s.get("self") and s["self"][0].strip().isdigit() else None
     out: dict = {"home": home}
     try:
@@ -1261,9 +1288,9 @@ def parse_linux(text: str, machine_repo: str = "~/src/OCW", slots: int = OS_DEFA
         p["cpu"] = cpu.get(p["pid"])
     markers, out["stale_markers"] = live_markers(
         parse_marker_lines(s.get("tasks", [])), _int0(s.get("now")),
-        {p["pid"]: p for p in procs}, repo_path=machine_repo, home=home)
+        {p["pid"]: p for p in procs}, repo_path=machine_repo, home=home, uid=uid)
     tasks = build_tasks(procs, machine_repo, home, self_pid,
-                        queued_pids={m["pid"] for m in markers if m["state"] == "waiting"})
+                        queued_pids={m["pid"] for m in markers if m["state"] == "waiting"}, uid=uid)
     out["tasks"] = merge_tasks(markers, tasks["groups"])
     waiting_pids = {m["pid"] for m in markers if m["state"] == "waiting"}
     held = held_flock_slots(parse_slot_lines(s.get("slots", [])), parse_proc_locks(s.get("locks", [])),

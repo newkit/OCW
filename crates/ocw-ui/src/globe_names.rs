@@ -243,8 +243,11 @@ fn name_the_pick(world: &mut World, mut last: Local<LastNamed>) {
             }
             info!(lat = p.lat, lon = p.lon, bar = %named.bar_text(ocw_render::hud::Units::Metric), "start point named from the name index");
             world.resource_mut::<GlobeMarks>().snapped = Some((lat, lon));
-            world.resource_mut::<GlobeView>().bar =
-                Some(named.bar_text(ocw_render::hud::Units::Metric));
+            let bar = crate::start_pick::bar_of(world, &named);
+            world.resource_mut::<GlobeView>().bar = Some(bar);
+            // The same point picked again (a place's card after its row) is
+            // named again.
+            *last = None;
             world.resource_mut::<StreamedWorldsMenu>().0.pick = Some(named);
         }
         NearRoad::None => {}
@@ -311,8 +314,9 @@ mod tests {
     use ocw_world::geo::{UtmFrame, UtmZone};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
     use ocw_world::grid::names;
-    use ocw_world::grid::root::{BuiltRoot, RootManifest, RootZone, to_unsigned_json};
     use ocw_world::places::{OsmElement, Place, PlaceKind, Places, place_rank};
+    use ocw_worldstore::made_up_site::{Region, Site};
+    use ocw_worldstore::stream::grid::start_suffix;
 
     fn frame() -> UtmFrame {
         UtmFrame {
@@ -342,8 +346,8 @@ mod tests {
         }
     }
 
-    /// The server's site: a grid root (one zone, not ridden by the app)
-    /// with its name files.
+    /// The server's site: its earth (one zone, not ridden by the app) with
+    /// its name files.
     fn site() -> Vec<(String, Vec<u8>)> {
         let graph = RoadGraph {
             vertices: Vec::new(),
@@ -380,46 +384,7 @@ mod tests {
             place("Bea Dorf", PlaceKind::Village, [3000.0, 1000.0], None),
         ]);
         let files = names::build(&frame(), Some(&graph), Some(&places));
-        let mut built = BuiltRoot {
-            root: RootManifest {
-                format: 1,
-                min_app: None,
-                version: "v1".into(),
-                created_unix_s: 1,
-                source: "t".into(),
-                zones: vec![RootZone {
-                    zone: "32N".into(),
-                    easting0: 454_000.0,
-                    northing0: 5_414_000.0,
-                    name: "Black Forest (north, Karlsruhe)".into(),
-                    origin: (48.877, 8.373),
-                    tile_size_m: 1000.0,
-                    samples: 101,
-                    blocks: vec!["32N/448/5408/16".into()],
-                    routes: Vec::new(),
-                }],
-                manifests: Vec::new(),
-                lod: None,
-                names: Vec::new(),
-            },
-            files: Vec::new(),
-        };
-        built.add_names(&files);
-        let base = "https://files.invalid/worlds/grid/v1/";
-        let mut out: Vec<(String, Vec<u8>)> = built
-            .files
-            .into_iter()
-            .map(|(p, b)| (format!("{base}{p}"), b))
-            .collect();
-        out.push((
-            "https://files.invalid/worlds/grid/latest".into(),
-            b"v1".to_vec(),
-        ));
-        out.push((
-            format!("{base}root.json"),
-            to_unsigned_json(&built.root).into_bytes(),
-        ));
-        out
+        Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"]).with_names(files)]).files
     }
 
     fn no_client(_: &World) -> Option<&ClientCore> {
@@ -481,7 +446,7 @@ mod tests {
         let mut app = app();
         let (lat, lon) = frame().unproject([1380.0, 300.0]);
         let said = run(&mut app, &format!("world.pick {lat} {lon}"));
-        assert!(said.contains("--start 1380,300"), "{said}");
+        assert!(said.contains(&start_suffix(lat, lon)), "{said}");
         for _ in 0..4 {
             app.update();
         }
@@ -508,8 +473,17 @@ mod tests {
             (on[0] - 1500.0).abs() < 1.0 && (on[1] - 300.0).abs() < 1.0,
             "{on:?}"
         );
-        // The ride still starts from the picked point's metres.
-        assert!(p.ride_line().unwrap().contains("--start 1380,300"));
+        // The ride still starts from the picked point.
+        assert!(p.ride_line().unwrap().contains(&start_suffix(lat, lon)));
+        // The same point picked again (a place's card after its row in the
+        // list) has the road's name too.
+        run(&mut app, &format!("world.pick {lat} {lon}"));
+        for _ in 0..4 {
+            app.update();
+        }
+        let p = app.world().resource::<StreamedWorldsMenu>().0.pick.clone();
+        let rows = pick_rows(&p.unwrap(), &Default::default());
+        assert_eq!(rows[0].value.as_deref(), Some("Hauptstrasse, 120 m off"));
     }
 
     /// The globe asks for the names of what it shows: the places level

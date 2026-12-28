@@ -37,6 +37,7 @@ pub mod library;
 pub mod pages;
 pub mod progress;
 pub mod public;
+pub mod retired;
 pub mod room;
 pub mod setup;
 pub mod streamed;
@@ -120,14 +121,14 @@ pub struct RideCatalog(pub Catalog);
 /// `follow`: the server switched the world (join again on its link,
 /// check the package's hash).
 #[derive(Resource, Default)]
-struct Pending(Option<Load>);
+pub(crate) struct Pending(pub(crate) Option<Load>);
 
 /// A ride being loaded ([`Pending`]).
-struct Load {
+pub(crate) struct Load {
     done: Mutex<Receiver<Loaded>>,
     follow: Option<Follow>,
     /// What is loaded, for the start room's strip.
-    place: String,
+    pub(crate) place: String,
     progress: progress::Progress,
     /// What it gave, while the ride's cover comes up over the room.
     got: Mutex<Option<Loaded>>,
@@ -170,10 +171,6 @@ struct Follow {
 enum Then {
     /// The host switched the world: join again on the same connection.
     Follow,
-    /// The session's grid version (spec 4.7.4 S-3e): the server's session
-    /// goes on, so the client joins again on a new connection (a second
-    /// hello on the old one is ignored).
-    Rejoin,
     /// Ride → Join: ride on the probe's server ([`join`]).
     Join,
     /// Ride → Host a ride: ride on the hosted server ([`host`]).
@@ -328,12 +325,17 @@ pub(crate) fn discovery(
 }
 
 /// The worlds of `--streamed-world` (spec 4.7.4 *Streaming pilot*); a
-/// malformed one is left out with a warning.
+/// malformed one and a published per-region grid (gone, spec 4.7.5) are
+/// left out with a warning.
 pub(crate) fn streamed_worlds(args: &Args) -> Vec<ocw_worldstore::discover::StreamedWorld> {
     args.streamed_world
         .iter()
         .filter_map(
             |t| match ocw_worldstore::discover::StreamedWorld::parse(t) {
+                Ok(w) if ocw_worldstore::retired::is_published_grid(&w.url) => {
+                    warn!("--streamed-world {t}: {}", ocw_worldstore::retired::GONE);
+                    None
+                }
                 Ok(w) => Some(w),
                 Err(e) => {
                     warn!("--streamed-world {e}");
@@ -631,11 +633,7 @@ impl Plugin for RidePlugin {
             // runs (a ground-detail mesh was inserted into a despawned
             // chunk once, 2026-11-27; spec 3.2.1 *World switch and
             // streaming*).
-            .init_resource::<SessionVersionTried>()
-            .add_systems(
-                PreUpdate,
-                (follow_world_change, follow_session_version, finish_switch),
-            )
+            .add_systems(PreUpdate, (follow_world_change, finish_switch))
             .add_systems(Update, refresh_on_menu_open);
         register_commands(app);
         world::register_commands(app);
@@ -672,6 +670,10 @@ pub fn begin_switch(world: &mut World, choice: RideChoice) -> Result<String, Str
 /// [`begin_switch`]; `again`: the line that starts it once the world's key
 /// is trusted.
 fn begin_switch_as(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
+    let choice = match retired::place(world, choice, retired::Hint::default(), &again)? {
+        retired::Placed::Ride(c) => c,
+        retired::Placed::Asked(said) => return Ok(said),
+    };
     if let Some(asked) = may_begin(world, &choice, again)? {
         return Ok(asked);
     }
@@ -687,6 +689,10 @@ fn begin_switch_as(world: &mut World, choice: RideChoice, again: String) -> Resu
 /// ride has loaded, and stays when it does not load. `again`: the line that
 /// starts it once the world's key is trusted.
 pub fn begin_alone(world: &mut World, choice: RideChoice, again: String) -> Result<String, String> {
+    let choice = match retired::place(world, choice, retired::Hint::default(), &again)? {
+        retired::Placed::Ride(c) => c,
+        retired::Placed::Asked(said) => return Ok(said),
+    };
     if let Some(asked) = may_begin(world, &choice, again)? {
         return Ok(asked);
     }
@@ -985,69 +991,6 @@ fn follow_world_change(world: &mut World) {
     }
 }
 
-/// The session's grid version this client already tried to load (its
-/// root's SHA-256): a failed load is not tried again on every rejoin.
-#[derive(Resource, Default)]
-pub struct SessionVersionTried(pub Option<Vec<u8>>);
-
-/// Joined a session that rides another version of the same grid world
-/// (spec 4.7.4 S-3e, S-3c deviation 3): a world streamed from a files
-/// site (`…/grid/latest` or `…/grid/<version>/root.json`) loads the
-/// session's version from the same site – its root by the hash the
-/// server named (a tile shared by both versions comes from the cache) –
-/// and joins again on a new connection (the session goes on; a second
-/// hello on the old one is ignored). A world from this computer's
-/// files keeps the note only (the rider opens the session's version).
-fn follow_session_version(world: &mut World) {
-    let Some(client) = world.get_resource::<ClientState>() else {
-        return;
-    };
-    let (Some(ours), Some(theirs)) = (client.0.world_grid(), client.0.server_grid()) else {
-        return;
-    };
-    if ours.root_sha256 == theirs.root_sha256 || theirs.root_sha256.is_empty() {
-        return;
-    }
-    if world.resource::<Pending>().0.is_some()
-        || world.resource::<SessionVersionTried>().0.as_deref() == Some(&theirs.root_sha256)
-    {
-        return;
-    }
-    let theirs = theirs.clone();
-    let args = world.resource::<Args>();
-    let Some(spec) = args
-        .world
-        .as_deref()
-        .and_then(|w| crate::world_stream::session_version_spec(w, &theirs.version))
-    else {
-        return;
-    };
-    let choice = match RideChoice::from_args(args) {
-        RideChoice::World { mode, .. } => RideChoice::World {
-            world: spec.clone(),
-            mode,
-        },
-        _ => return,
-    };
-    world.resource_mut::<SessionVersionTried>().0 = Some(theirs.root_sha256.clone());
-    let follow = Follow {
-        name: format!("world version {}", theirs.version),
-        sha256: theirs.root_sha256.clone(),
-        graph_hash: None,
-        then: Then::Rejoin,
-        hint: None,
-    };
-    let msg = match start_load(world, choice, Some(follow)) {
-        Ok(_) => format!(
-            "world version: riding the session's version {} from {spec}",
-            theirs.version
-        ),
-        Err(e) => format!("world version: cannot load the session's version: {e}"),
-    };
-    info!("{msg}");
-    world.resource_mut::<ConsoleState>().print(msg);
-}
-
 /// The host's world change waiting for the trust dialog.
 #[derive(Resource, Default)]
 pub struct PendingFollow(pub Option<ocw_protocol::v1::WorldChange>);
@@ -1143,10 +1086,14 @@ fn start_load(
         })
         .map_err(|e| format!("cannot start loading: {e}"))?;
     let shown = streamed::place_label(world, &choice).unwrap_or_else(|| what.clone());
+    let joins = follow
+        .as_ref()
+        .is_some_and(|f| matches!(f.then, Then::Join | Then::Follow));
+    let place = streamed::strip_label(world, &choice, joins).unwrap_or_else(|| shown.clone());
     world.resource_mut::<Pending>().0 = Some(Load {
         done: Mutex::new(rx),
         follow,
-        place: streamed::route_label(&choice).unwrap_or_else(|| shown.clone()),
+        place,
         progress,
         got: Mutex::default(),
         covered: 0,
@@ -1230,8 +1177,10 @@ fn finish_switch(world: &mut World) {
                 (
                     args,
                     Err(format!(
-                        "your copy of {} differs from the server's (another version: its road graph is not the same); install the package version the server rides",
-                        f.name
+                        "your copy of {} differs from the server's (another version: its road graph is not the same); {}",
+                        f.name,
+                        (f.hint.as_deref())
+                            .unwrap_or("install the package version the server rides")
                     )),
                 )
             }
@@ -1620,6 +1569,12 @@ pub fn import_gpx_with(
     opts: &ocw_world::gpx_import::ImportOptions,
     grid: Option<String>,
 ) -> Result<String, String> {
+    if grid
+        .as_deref()
+        .is_some_and(ocw_worldstore::retired::is_published_grid)
+    {
+        return Err(ocw_worldstore::retired::GONE.into());
+    }
     if let Some(specs) = grid_import_specs(world, grid) {
         return import_gpx_on_grid(world, file, dir, ride, opts, &specs);
     }
@@ -1809,7 +1764,7 @@ fn register_commands(app: &mut App) {
             .arg(
                 Arg::new("grid")
                     .long("grid")
-                    .help("Match it onto this streamed grid world (root.json / grid.json / grid/latest with #ZONE; default: the grid ridden now, else the grids kept here)"),
+                    .help("Match it onto this streamed world (the earth's root.json#LAT,LON, or a local build's root.json / grid.json with #ZONE; default: the one ridden now, else those kept here)"),
             )
             .arg(
                 Arg::new("name")
@@ -1870,6 +1825,7 @@ pub(crate) mod tests {
     use ocw_world::Route;
 
     use super::*;
+    use ocw_worldstore::made_up_site::{CATALOGUE, Region, Site};
 
     /// The desktop's ride plugins without a window, on the test loop,
     /// recording into a temporary directory.
@@ -2204,23 +2160,9 @@ pub(crate) mod tests {
         use ocw_client::menu::rooms::{ALONE, WITH_OTHERS};
         let (mut app, _) = app("join-room");
         assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Made-up Forest", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
         app.insert_resource(ocw_ui::world_list::memory_source(
-            "https://files.invalid/worlds/catalogue.json",
-            vec![
-                (
-                    "https://files.invalid/worlds/grid/latest".into(),
-                    b"v1".to_vec(),
-                ),
-                (
-                    "https://files.invalid/worlds/grid/v1/root.json".into(),
-                    root.as_bytes().to_vec(),
-                ),
-            ],
+            CATALOGUE,
+            streamed_site_bf(),
             streamed::open_for_tests,
         ));
         run(&mut app, "world.list-refresh");
@@ -3456,17 +3398,19 @@ pub(crate) mod tests {
     /// Spec 4.7.4 *The join of a grid world*, at the app's layer (11.4.3
     /// T4): the user's bug of 2026-12-13 – the test server rides the
     /// streamed grid and its join info names `world: grid/32n`,
-    /// `world_grid_version` and the root's SHA-256, no manifest; the join
-    /// failed with "which is not installed here". Here a made-up signed
-    /// grid on a local files site (`/worlds/grid/<version>/…` beside the
-    /// join info) and an in-memory server riding it:
-    /// 1. `join public` streams the version from the join info's own site
-    ///    (`…/worlds/grid/<version>/root.json#32N`) and joins;
+    /// `world_grid_version` and the root's SHA-256; the join failed with
+    /// "which is not installed here". Rooms on such grids are joined until
+    /// they are gone (4.7.5 *The earth is the only published map*). Here a
+    /// made-up signed grid on a local files site and an in-memory server
+    /// riding it:
+    /// 0. without an address in the join info nothing is guessed: said;
+    /// 1. `join public` streams the version from the address the join info
+    ///    gives (`world_manifest`) and joins;
     /// 2. a rider who already rides that grid joins a plain link
     ///    (`world=grid/32n`, no URL) with it – no catalogue entry;
     /// 3. a server on another build of the version (another root) is
-    ///    refused, saying the version and where to ride it; without
-    ///    streaming the failure names the grid's URL, never an empty `#`.
+    ///    refused, saying the version; a link that does not say where the
+    ///    map is fails plainly.
     #[test]
     fn joins_a_server_on_a_grid_world() {
         use ocw_client::join::JoinState;
@@ -3557,9 +3501,18 @@ pub(crate) mod tests {
                 "world": "grid/32n", "world_sha256": "{root_sha}",
                 "world_grid_version": "{version}"}}"#
         );
-        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
-            move |_: &str| Ok(info.clone()),
-        )));
+        let named = info.replacen(
+            '{',
+            &format!(
+                "{{\"world_manifest\": \"{}/worlds/grid/{version}/root.json\", ",
+                site.url()
+            ),
+            1,
+        );
+        let serve = |info: String| {
+            public::PublicFetcher(std::sync::Arc::new(move |_: &str| Ok(info.clone())))
+        };
+        app.insert_resource(serve(info));
         let join_info = format!("{}/join.json", site.url());
         app.insert_resource(settings_with(&[(
             ocw_client::public::SETTING,
@@ -3568,6 +3521,18 @@ pub(crate) mod tests {
         let grid_url = format!("{}/worlds/grid/{version}/root.json#32N", site.url());
         let joined = |w: &World| matches!(join_state(w), JoinState::Joined { .. });
         let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // 0. No address: said, and nothing asked of the site.
+        run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| {
+                let log = w.resource::<ConsoleState>().log().join("\n");
+                log.contains("does not say where it is")
+            }),
+            "{}",
+            log_of(&app)
+        );
+        assert!(site.log().is_empty(), "{:?}", site.log());
+        app.insert_resource(serve(named));
         // 1. The public join streams the server's grid version and joins.
         run(&mut app, "join public");
         assert!(
@@ -3583,7 +3548,7 @@ pub(crate) mod tests {
         assert_eq!(client(app.world()).world_grid(), Some(&grid));
         assert!(
             site.log().iter().any(|l| l.path.ends_with("root.json")),
-            "the root came from the join info's site"
+            "the root came from the address in the join info"
         );
         // 2. Riding that grid, a plain link (no URL, the link of the
         // join info's `join`) joins with it.
@@ -3625,9 +3590,11 @@ pub(crate) mod tests {
         other.root_sha256 = vec![0xee; 32];
         let (addr, fp, stop, thread) = world_server(net.clone(), Some(other));
         let port = addr.port();
+        let world = grid_url.replace(':', "%3A").replace('/', "%2F");
+        let world = world.replace('#', "%23");
         run(
             &mut app,
-            &format!("join \"ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n\""),
+            &format!("join \"ocw://127.0.0.1:{port}?cert={fp}&world={world}\""),
         );
         assert!(update_until(&mut app, |w| matches!(
             join_state(w),
@@ -3639,8 +3606,7 @@ pub(crate) mod tests {
         };
         assert!(
             failed.contains("differs from the server's")
-                && failed.contains(&format!("version {version} (root eeeeeeee…)"))
-                && failed.contains("--world https://"),
+                && failed.contains(&format!("version {version} (root eeeeeeee…)")),
             "{failed}"
         );
         assert!(
@@ -3649,7 +3615,7 @@ pub(crate) mod tests {
         );
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         thread.join().unwrap();
-        // Another version without streaming: said with the grid's URL.
+        // Another version, by a link without an address.
         let course = ocw_client::join::ServerCourse {
             world: Some(("Streamtown".into(), net.fingerprint())),
             free_ride: true,
@@ -3661,22 +3627,208 @@ pub(crate) mod tests {
                 zone: "32N".into(),
                 blocks: Vec::new(),
                 earth: false,
+                start: None,
             }),
             ..Default::default()
         };
-        app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
         let link = ocw_protocol::join::JoinLink::parse("ocw://localhost?world=grid/32n").unwrap();
         let why = join::course_choice_for(app.world_mut(), &link, &course)
             .unwrap_err()
             .message();
         assert!(
-            why.contains(
-                "grid world Streamtown (grid/32n, version fictional-3pass (root abababab…))"
-            ) && why.contains("/worlds/grid/fictional-3pass/root.json#32N")
+            why.contains("Streamtown (grid/32n, version fictional-3pass (root abababab…))")
                 && why.contains(&format!("you ride grid/32n, version {version}"))
-                && !why.contains("#)"),
+                && why.contains("ask its host for a new link"),
             "{why}"
         );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Spec 4.7.5 *A join opens the earth at the session's place*, at the
+    /// app's layer (11.4.3 T4): from a review of 2026-12-27, an app and a
+    /// server on the same earth version, the join refused with "your copy
+    /// of … differs from the server's (… its road graph is not the same)".
+    /// The roads of an earth ride are read around the place it was opened
+    /// at, and the app joined with the earth it rode, opened at its own
+    /// place. Here a made-up earth with three places on a local files site
+    /// and a server at the first: joined out of a ride off the earth, out
+    /// of rides at the two other places (one in the server's zone), and by
+    /// a plain link, also of a server that names no place in its Welcome
+    /// (up to 0.2.17).
+    #[test]
+    fn joins_an_earth_server_whatever_place_of_the_earth_is_ridden() {
+        use ocw_client::join::JoinState;
+        use ocw_worldstore::stream::grid::start_suffix;
+        use ocw_worldstore::stream::made_up::{self, earth};
+        let (mut app, rides) = app("join-earth");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let files = rides.join("site");
+        let folder = files.join("worlds/earth");
+        let now = ocw_worldstore::now_unix_s() - 60;
+        // 130 km north of Vaduz: the same zone, no built land between.
+        let mut north = made_up::frame();
+        north.northing0 += 130_000.0;
+        let north = earth::strip_at("Made-up northern strip", north, "Europe/Vaduz");
+        earth::merge(&folder, "andorra", &earth::andorra(), now);
+        earth::merge(&folder, "north", &north, now + 1);
+        let (version, sha) = earth::merge(&folder, "vaduz", &earth::vaduz(), now + 2);
+        let root = rides.join("earth-root.pub.json");
+        std::fs::write(&root, earth::root_key().public().to_json()).unwrap();
+        {
+            let mut args = app.world_mut().resource_mut::<Args>();
+            args.trust_root.push(root);
+            args.random_start = Some(false);
+        }
+        let site = ocw_worldstore::serve::RangeServer::dir(&files, "127.0.0.1:0").unwrap();
+        let at = earth::on_road(&earth::vaduz(), 6000.0);
+        let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
+        let (course, change, _) = ocw_server::worlds::load_course_from(
+            &format!("{}/root.json{}", folder.display(), start_suffix(at.0, at.1)),
+            ocw_server::worlds::CourseRoute::Free,
+            &opts,
+            false,
+            1,
+            true,
+            None,
+        )
+        .unwrap();
+        let grid = change.grid.clone().expect("the earth");
+        assert!(grid.earth);
+        let ocw_server::Course::FreeRide { net, .. } = course else {
+            panic!("a free ride");
+        };
+        let earth_url = format!("{}/worlds/earth", site.url());
+        let pinned = format!(
+            "{earth_url}/versions/{version}.json{}",
+            start_suffix(at.0, at.1)
+        );
+        let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        let join = |app: &mut App, line: &str| -> Result<(), String> {
+            run(app, line);
+            assert!(update_until(app, |w| matches!(
+                join_state(w),
+                JoinState::Joined { .. } | JoinState::Failed { .. }
+            )));
+            if let JoinState::Failed { why, .. } = join_state(app.world()) {
+                return Err(why.message());
+            }
+            assert!(update_until(app, |w| client(w).rider_id().is_some()));
+            assert!(on_the_server(app.world()));
+            let n = client(app.world()).stats().snapshots;
+            assert!(update_until(app, |w| client(w).stats().snapshots > n + 3));
+            assert_eq!(client(app.world()).world_version_note(), None);
+            run(app, "leave");
+            assert!(update_until(app, |w| {
+                matches!(join_state(w), JoinState::Idle) && w.resource::<Args>().server.is_none()
+            }));
+            Ok(())
+        };
+        let ride_at = |app: &mut App, spec: &str| {
+            run(app, &format!("ride.switch --world \"{spec}\" --free-ride"));
+            assert!(
+                update_until(app, |w| {
+                    w.resource::<Args>().world.as_deref() == Some(spec)
+                        && client(w).rider_id().is_some()
+                }),
+                "{}",
+                log_of(app)
+            );
+        };
+        let andorra = earth::on_road(&earth::andorra(), 3000.0);
+        let north = earth::on_road(&north, 3000.0);
+        let elsewhere = [
+            format!(
+                "{earth_url}/versions/{version}.json{}",
+                start_suffix(andorra.0, andorra.1)
+            ),
+            format!("{earth_url}/root.json{}", start_suffix(north.0, north.1)),
+        ];
+        for older in [false, true] {
+            let mut says = grid.clone();
+            if older {
+                says.start = None;
+            }
+            let (addr, fp, stop, thread) = world_server(net.clone(), Some(says));
+            let port = addr.port();
+            // The server's join info, as `ocw-server` on the earth writes it.
+            let info = serde_json::json!({
+                "join": format!("ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n/vaduz"),
+                "world": "grid/32n/vaduz",
+                "world_sha256": sha.to_string(),
+                "earth_version": version,
+                "earth_root_sha256": sha.to_string(),
+                "earth_root": format!("{earth_url}/root.json"),
+                "start": {"lat": at.0, "lon": at.1, "name": "Vaduz"},
+            })
+            .to_string();
+            app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
+                move |_: &str| Ok(info.clone()),
+            )));
+            let join_info = format!("{}/join.json", site.url());
+            app.insert_resource(settings_with(&[(
+                ocw_client::public::SETTING,
+                join_info.as_str(),
+            )]));
+            run(&mut app, "ride.switch --route loop");
+            assert!(update_until(&mut app, |w| {
+                w.resource::<Args>().world.is_none() && client(w).rider_id().is_some()
+            }));
+            assert_eq!(join(&mut app, "join public"), Ok(()), "off the earth");
+            for spec in &elsewhere {
+                let what = format!("older server: {older}, riding {spec}");
+                ride_at(&mut app, spec);
+                assert_eq!(join(&mut app, "join public"), Ok(()), "{what}");
+                let here = app.world().resource::<Args>().world.clone();
+                assert_eq!(here.as_deref(), Some(pinned.as_str()), "{what}");
+                ride_at(&mut app, spec);
+                let link =
+                    format!("join \"ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n/vaduz\"");
+                assert_eq!(join(&mut app, &link), Ok(()), "a plain link, {what}");
+            }
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            thread.join().unwrap();
+        }
+        // A map that really differs is still refused, and the ride here
+        // goes on: the server's version with other content than the files
+        // site's, and the same root with another road graph.
+        let mut other_root = grid.clone();
+        other_root.root_sha256[0] ^= 1;
+        let (other_course, ..) = ocw_server::worlds::load_course_from(
+            &format!(
+                "{}/root.json{}",
+                folder.display(),
+                start_suffix(andorra.0, andorra.1)
+            ),
+            ocw_server::worlds::CourseRoute::Free,
+            &opts,
+            false,
+            1,
+            true,
+            None,
+        )
+        .unwrap();
+        let ocw_server::Course::FreeRide { net: other_net, .. } = other_course else {
+            panic!("a free ride");
+        };
+        let spec = &elsewhere[0];
+        ride_at(&mut app, spec);
+        for (net, says, why) in [
+            (net.clone(), other_root, "another version or build"),
+            (other_net, grid.clone(), "its road graph is not the same"),
+        ] {
+            let (addr, fp, stop, thread) = world_server(net, Some(says));
+            let link = format!(
+                "join \"ocw://127.0.0.1:{}?cert={fp}&world=grid/32n/vaduz\"",
+                addr.port()
+            );
+            let e = join(&mut app, &link).expect_err(why);
+            assert!(e.contains(why) && e.contains("Open rooms"), "{e}");
+            let args = app.world().resource::<Args>();
+            assert_eq!(args.world.as_deref(), Some(spec.as_str()), "{why}");
+            assert!(args.server.is_none(), "{why}");
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            thread.join().unwrap();
+        }
         let _ = std::fs::remove_dir_all(&rides);
     }
 
@@ -3973,7 +4125,7 @@ pub(crate) mod tests {
         }
         let log = run(
             &mut app,
-            "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride",
+            "ride.switch --world \"https://files.invalid/worlds/earth/root.json#47.141,9.521\" --free-ride",
         );
         assert!(log.contains("cannot switch to a streamed world"), "{log}");
         assert!(!log.contains("to ride root.json"), "{log}");
@@ -4072,8 +4224,8 @@ pub(crate) mod tests {
 
     /// The world list of a test site on this computer (`…/worlds/`), read
     /// from it with the app's trusted keys.
-    fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
-        use ocw_worldstore::world_list::{Answer, ListCache, ListFetch, ListTrust};
+    pub(crate) fn list_of(app: &App, site: &str) -> ocw_ui::world_list::WorldListSource {
+        use ocw_worldstore::world_list::{ListCache, ListFetch, ListTrust};
         let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
         let url = format!("{site}/worlds/catalogue.json");
         ocw_ui::world_list::WorldListSource {
@@ -4086,28 +4238,37 @@ pub(crate) mod tests {
                     now_unix_s: opts.now_unix_s,
                     policy: ocw_world::manifest::UnsignedPolicy::Refuse,
                 };
-                let got = ListFetch::with(&url, trust, ListCache::default())
-                    .run(|u| get_local(u).map_or(Answer::Missing, Answer::Body));
+                let got = ListFetch::with(&url, trust, ListCache::default()).run(get_local);
                 *inbox.lock().unwrap() = Some(got);
             }),
         }
     }
 
     /// GET of a file of a test site (`http://127.0.0.1:…`).
-    fn get_local(url: &str) -> Option<Vec<u8>> {
+    fn get_local(url: &str) -> ocw_worldstore::world_list::Answer {
+        use ocw_worldstore::world_list::Answer;
         use std::io::{Read, Write};
-        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
-        let mut s = std::net::TcpStream::connect(host).ok()?;
-        write!(
-            s,
-            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        )
-        .ok()?;
-        let mut all = Vec::new();
-        s.read_to_end(&mut all).ok()?;
-        let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
-        all.starts_with(b"HTTP/1.1 200")
-            .then(|| all[end + 4..].to_vec())
+        let got = || -> std::io::Result<Vec<u8>> {
+            let at = url.strip_prefix("http://").and_then(|u| u.split_once('/'));
+            let (host, path) = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+            let mut s = std::net::TcpStream::connect(host)?;
+            write!(
+                s,
+                "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)?;
+            Ok(all)
+        };
+        let all = match got() {
+            Ok(all) => all,
+            Err(e) => return Answer::Failed(e.to_string()),
+        };
+        match all.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(end) if all.starts_with(b"HTTP/1.1 200") => Answer::Body(all[end + 4..].to_vec()),
+            Some(_) => Answer::Missing,
+            None => Answer::Failed("no answer".into()),
+        }
     }
 
     /// The menu's *Change the ride?* is open for a start alone in a shared
@@ -4176,25 +4337,25 @@ pub(crate) mod tests {
     fn a_start_picked_on_the_globe_in_a_shared_ride_rides_there_alone() {
         for as_host in [true, false] {
             let (mut app, rides) = app(if as_host { "pick-host" } else { "pick-guest" });
-            let (site, spec, _) = grid_site(&mut app, &rides, "fictional-pick");
-            app.insert_resource(list_of(&app, &site.url()));
+            let (_site, spec) = earth_site(&mut app, &rides);
             let _shared = share(&mut app, as_host);
             let at = pick_beside_the_road(&mut app);
             ride_now(&mut app);
-            rides_alone_near(&mut app, &spec, at, 0.2);
+            rides_alone_near(
+                &mut app,
+                &format!("{spec}#{:.6},{:.6}", at.0, at.1),
+                at,
+                0.2,
+            );
             let _ = std::fs::remove_dir_all(&rides);
         }
     }
 
-    /// In the menu: a point of [`grid_site`]'s zone, 20 m beside its road,
-    /// picked on the globe, and *Ride from here*.
+    /// In the menu: a point 20 m beside the road of [`earth_site`], picked on the globe, and *Ride from here*.
     fn pick_beside_the_road(app: &mut App) -> (f64, f64) {
-        let at = ocw_world::geo::UtmFrame {
-            zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
-            easting0: 766_000.0,
-            northing0: 5_232_000.0,
-        }
-        .unproject([7000.0, 520.0]);
+        use ocw_worldstore::stream::made_up::earth;
+        let (lat, lon) = earth::on_road(&earth::vaduz(), 3000.0);
+        let at = (lat + 0.00018, lon);
         run(app, "menu worlds");
         assert!(update_until(app, list_loaded));
         let said = run(app, &format!("world.pick {} {}", at.0, at.1));
@@ -4212,8 +4373,7 @@ pub(crate) mod tests {
     #[test]
     fn a_start_picked_while_reconnecting_takes_its_line_off_the_screen() {
         let (mut app, rides) = app("pick-reconnecting");
-        let (site, spec, _) = grid_site(&mut app, &rides, "fictional-reconnect");
-        app.insert_resource(list_of(&app, &site.url()));
+        let (_site, spec) = earth_site(&mut app, &rides);
         let shared = share(&mut app, true);
         drop(shared);
         let line = |w: &World| w.resource::<connection::LinkNotice>().0.clone();
@@ -4225,7 +4385,12 @@ pub(crate) mod tests {
         );
         let at = pick_beside_the_road(&mut app);
         ride_now(&mut app);
-        rides_alone_near(&mut app, &spec, at, 0.2);
+        rides_alone_near(
+            &mut app,
+            &format!("{spec}#{:.6},{:.6}", at.0, at.1),
+            at,
+            0.2,
+        );
         for _ in 0..5 {
             app.update();
         }
@@ -4233,25 +4398,34 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// A made-up earth (the strip near Vaduz) on a local files site, trusted
+    /// and listed by `app`: the site and its version's address.
+    fn earth_site(
+        app: &mut App,
+        rides: &std::path::Path,
+    ) -> (ocw_worldstore::serve::RangeServer, String) {
+        use ocw_worldstore::stream::made_up::earth;
+        let files = rides.join("site");
+        let folder = files.join("worlds/earth");
+        let now = ocw_worldstore::now_unix_s();
+        earth::merge(&folder, "vaduz", &earth::vaduz(), now - 60);
+        let root = rides.join("earth-root.pub.json");
+        std::fs::write(&root, earth::root_key().public().to_json()).unwrap();
+        app.world_mut().resource_mut::<Args>().trust_root.push(root);
+        let site = ocw_worldstore::serve::RangeServer::dir(&files, "127.0.0.1:0").unwrap();
+        app.insert_resource(list_of(app, &site.url()));
+        let version = earth::read_root(&folder).unwrap().0.version;
+        let spec = format!("{}/worlds/earth/versions/{version}.json", site.url());
+        (site, spec)
+    }
+
     /// The same for a featured place on the earth, whose spec names the
     /// place itself (`VERSION.json#LAT,LON`).
     #[test]
     fn a_featured_place_in_a_shared_ride_rides_there_alone() {
-        use ocw_worldstore::stream::made_up::earth;
         for as_host in [true, false] {
             let (mut app, rides) = app(if as_host { "earth-host" } else { "earth-guest" });
-            let files = rides.join("site");
-            earth::merge(
-                &files.join("worlds/earth"),
-                "vaduz",
-                &earth::vaduz(),
-                ocw_worldstore::now_unix_s() - 60,
-            );
-            let root = rides.join("earth-root.pub.json");
-            std::fs::write(&root, earth::root_key().public().to_json()).unwrap();
-            app.world_mut().resource_mut::<Args>().trust_root.push(root);
-            let site = ocw_worldstore::serve::RangeServer::dir(&files, "127.0.0.1:0").unwrap();
-            app.insert_resource(list_of(&app, &site.url()));
+            let (_site, spec) = earth_site(&mut app, &rides);
             let _shared = share(&mut app, as_host);
             run(&mut app, "menu worlds");
             assert!(update_until(&mut app, list_loaded));
@@ -4261,20 +4435,11 @@ pub(crate) mod tests {
             focus_at(&mut app, row);
             menu(&mut app, "select");
             ride_now(&mut app);
-            let version = earth::read_root(&files.join("worlds/earth"))
-                .unwrap()
-                .0
-                .version;
             let place = ocw_client::menu::places::featured()
                 .into_iter()
                 .find(|p| p.name == "Vaduz")
                 .unwrap();
-            let spec = format!(
-                "{}/worlds/earth/versions/{version}.json#{:.6},{:.6}",
-                site.url(),
-                place.lat,
-                place.lon
-            );
+            let spec = format!("{spec}#{:.6},{:.6}", place.lat, place.lon);
             // The made-up strip's road runs about 2 km north of the town.
             rides_alone_near(&mut app, &spec, (place.lat, place.lon), 3.0);
             let _ = std::fs::remove_dir_all(&rides);
@@ -4353,8 +4518,9 @@ pub(crate) mod tests {
         assert_eq!(label(&spec, None).as_deref(), Some("12.5000 S, 8.2500 E"));
         let grid = "https://files.invalid/worlds/grid/v1/root.json#32N";
         let at = StartAt::Local([7000.0, 520.0]);
-        assert_eq!(label(grid, Some(at)).as_deref(), Some("the picked start"));
-        assert_eq!(label(grid, None).as_deref(), Some("the streamed world"));
+        // A map nobody listed.
+        assert_eq!(label(grid, Some(at)).as_deref(), Some("The map"));
+        assert_eq!(label(grid, None).as_deref(), Some("The map"));
         assert_eq!(label("/kiosk/bf.ocwpkg", None), None);
         let _ = std::fs::remove_dir_all(&rides);
     }
@@ -5867,51 +6033,26 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The test site's root of the streamed-world tests: a grid version
-    /// with one zone.
+    /// The server's site of the streamed-world tests: its earth has one
+    /// block.
     fn streamed_site() -> Vec<(String, Vec<u8>)> {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 0, "northing0": 0,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.8, 8.3],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/400/5360/16"]}],
-            "manifests": []}}"#;
-        vec![
-            (
-                "https://files.invalid/worlds/grid/latest".into(),
-                b"v1\n".to_vec(),
-            ),
-            (
-                "https://files.invalid/worlds/grid/v1/root.json".into(),
-                root.as_bytes().to_vec(),
-            ),
-        ]
+        Site::earth(&[Region::new("Black Forest", &["32N/400/5360/16"])]).files
     }
 
-    /// [`streamed_site`] with the Black Forest north's frame and a block
-    /// around its origin (start points are located in its metres).
+    /// [`streamed_site`] with the block around 48.88 N, 8.37 E.
     fn streamed_site_bf() -> Vec<(String, Vec<u8>)> {
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
-            "manifests": []}}"#;
-        vec![
-            (
-                "https://files.invalid/worlds/grid/latest".into(),
-                b"v1\n".to_vec(),
-            ),
-            (
-                "https://files.invalid/worlds/grid/v1/root.json".into(),
-                root.as_bytes().to_vec(),
-            ),
-        ]
+        site_bf().files
+    }
+
+    fn site_bf() -> Site {
+        Site::earth(&[Region::new("Black Forest", &["32N/448/5408/16"])])
     }
 
     /// Spec 3.2.1 *Start point on the globe* at the menu layer (11.4.3
     /// T4): Change world shows the globe beside it (start points, not
     /// regions); a point picked in the server's zone gives *Start point*
     /// and *Ride from here*, which asks and then switches to a free ride
-    /// from that point (`ride.switch … --free-ride --start X,Z`); a point
+    /// from that point (`ride.switch --world …#LAT,LON --free-ride`); a point
     /// outside is *Not built yet* with nothing to ride; Tab gives the
     /// globe the keys and its hint says so; focusing a world's row flies
     /// the globe to it.
@@ -5940,15 +6081,9 @@ pub(crate) mod tests {
             !items.iter().any(|i| i.starts_with(RIDE_FROM_HERE)),
             "{items:?}"
         );
-        // Inside: 3 km east and 2 km north of the zone's origin.
-        let frame = ocw_world::geo::UtmFrame {
-            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
-            easting0: 454_000.0,
-            northing0: 5_414_000.0,
-        };
-        let (lat, lon) = frame.unproject([3000.0, -2000.0]);
-        let said = run(&mut app, &format!("world.pick {lat} {lon}"));
-        assert!(said.contains("--start 3000,-2000"), "{said}");
+        // Inside.
+        let said = run(&mut app, "world.pick 48.895 8.414");
+        assert!(said.contains("#48.895000,8.414000"), "{said}");
         app.update();
         let items = menu_items(&app);
         assert!(
@@ -5976,25 +6111,18 @@ pub(crate) mod tests {
         app.update();
         assert_eq!(
             app.world().resource::<streamed::Opened>().0,
-            [
-                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start 3000,-2000"
-            ]
+            [format!(
+                "ride.switch --world \"{}#48.895000,8.414000\" --free-ride",
+                site_bf().spec()
+            )]
         );
         let _ = std::fs::remove_dir_all(&rides);
     }
 
-    /// The map server of 2026-12-21: an old package of Andorra in the
-    /// catalogue, `grid/latest` naming the Black Forest, `versions.json`
-    /// naming both grids.
-    fn live_site() -> Vec<(String, Vec<u8>)> {
-        let root = |v: &str, name: &str, zone: &str, e0: i32, n0: i32, blocks: &str| {
-            format!(
-                r#"{{"signed": {{"format": 1, "version": "{v}", "created_unix_s": 1, "source": "t",
-                "zones": [{{"zone": "{zone}", "easting0": {e0}, "northing0": {n0},
-                  "name": "{name}", "origin": [42.5, 1.5], "tile_size_m": 1000, "samples": 101,
-                  "blocks": [{blocks}]}}], "manifests": []}}}}"#
-            )
-        };
+    /// The map server of 2026-12-21, on its earth: an old package of
+    /// Andorra in the catalogue, the earth with Andorra and the Black
+    /// Forest.
+    fn live_site() -> Site {
         let z = "0".repeat(64);
         let catalogue = format!(
             r#"{{"signed": {{"format": 1, "generated_unix_s": 9, "worlds": [
@@ -6003,50 +6131,31 @@ pub(crate) mod tests {
                   "package": {{"path": "pkg/a.ocwpkg", "size": 1, "sha256": "{z}"}},
                   "manifest": {{"path": "pkg/a.json", "size": 1, "sha256": "{z}"}}}}]}}}}"#
         );
-        let bf = root(
-            "bf",
-            "Black Forest",
-            "32N",
-            454_000,
-            5_414_000,
-            "\"32N/448/5408/16\"",
-        );
-        let ad = root(
-            "ad",
-            "Andorra",
-            "31N",
-            378_000,
-            4_708_000,
-            "\"31N/368/4696/8\", \"31N/376/4696/8\", \"31N/368/4704/8\", \"31N/376/4704/8\"",
-        );
-        let versions = r#"{"versions": [{"version": "bf", "created_unix_s": 2, "path": "bf/root.json"},
-            {"version": "ad", "created_unix_s": 1, "path": "ad/root.json"}]}"#;
-        [
-            ("catalogue.json", catalogue.as_str()),
-            ("grid/latest", "bf\n"),
-            ("grid/versions.json", versions),
-            ("grid/bf/root.json", &bf),
-            ("grid/ad/root.json", &ad),
-        ]
-        .map(|(p, b)| {
-            (
-                format!("https://files.invalid/worlds/{p}"),
-                b.as_bytes().to_vec(),
-            )
-        })
-        .to_vec()
+        let andorra = [
+            "31N/368/4696/8",
+            "31N/376/4696/8",
+            "31N/368/4704/8",
+            "31N/376/4704/8",
+        ];
+        let mut site = Site::earth(&[
+            Region::new("Black Forest", &["32N/448/5408/16"]),
+            Region::new("Andorra", &andorra),
+        ]);
+        site.files.push((CATALOGUE.into(), catalogue.into_bytes()));
+        site
     }
 
     /// The report of 2026-12-21 (Andorra: "random start"; the Black
     /// Forest: "does nothing") where the rider saw it: a click, a tap and
     /// Enter on the globe pick the point, *Ride from here* takes the
-    /// focus, and Enter, Enter start the ride at that point of the grid –
+    /// focus, and Enter, Enter start the ride at that point of the earth –
     /// in both regions.
     #[test]
     fn a_pick_by_mouse_touch_or_keys_starts_the_ride_there() {
         use bevy::input::touch::{TouchInput, TouchPhase};
         use ocw_ui::globe::GlobeView;
         let (mut app, rides) = app("live-pick");
+        let site = live_site();
         ocw_ui::globe::input_plugin(&mut app);
         app.add_message::<TouchInput>()
             .init_resource::<Touches>()
@@ -6054,7 +6163,7 @@ pub(crate) mod tests {
             .add_systems(PreUpdate, bevy::input::touch::touch_screen_input_system)
             .insert_resource(ocw_ui::world_list::memory_source(
                 "https://files.invalid/worlds/catalogue.json",
-                live_site(),
+                site.files.clone(),
                 streamed::open_for_tests,
             ));
         let window = app
@@ -6067,13 +6176,10 @@ pub(crate) mod tests {
                 bevy::window::PrimaryWindow,
             ))
             .id();
-        let places = [
-            ("ad", "31N", 42.5450, 1.5150, [378_000.0, 4_708_000.0]),
-            ("bf", "32N", 48.8800, 8.4000, [454_000.0, 5_414_000.0]),
-        ];
+        let places = [("andorra", 42.5450, 1.5150), ("forest", 48.8800, 8.4000)];
         let mut rode = 0;
         for how in ["mouse", "touch", "tap", "keys"] {
-            for (v, zone, lat, lon, [e, n]) in places {
+            for (v, lat, lon) in places {
                 run(&mut app, "menu worlds");
                 assert!(update_until(&mut app, list_loaded));
                 // The app moves the globe itself when the page opens.
@@ -6160,21 +6266,12 @@ pub(crate) mod tests {
                 assert_eq!(opened.len(), rode, "{what}: {opened:?}");
                 let line = opened.last().unwrap();
                 let start = line
-                    .strip_prefix(&format!(
-                        "ride.switch --world \"https://files.invalid/worlds/grid/{v}/root.json#{zone}\" --free-ride --start "
-                    ))
+                    .strip_prefix(&format!("ride.switch --world \"{}#", site.spec()))
+                    .and_then(|l| l.strip_suffix("\" --free-ride"))
                     .unwrap_or_else(|| panic!("{what}: {line}"));
-                let (x, z) = crate::parse_xz(start).unwrap();
-                let p = ocw_world::geo::UtmFrame {
-                    zone: ocw_world::geo::UtmZone::parse(zone).unwrap(),
-                    easting0: e,
-                    northing0: n,
-                }
-                .project(lat, lon);
-                assert!(
-                    (x - p[0]).hypot(z - p[1]) < 100.0,
-                    "{what}: {line}, not {p:?}"
-                );
+                let at = crate::parse_lat_lon(start).unwrap();
+                let off = ocw_client::menu::places::distance_km(at, (lat, lon));
+                assert!(off < 0.1, "{what}: {line}, {off} km off");
             }
         }
         let _ = std::fs::remove_dir_all(&rides);
@@ -6188,7 +6285,7 @@ pub(crate) mod tests {
         let (mut app, rides) = app("says-why");
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            live_site(),
+            live_site().files,
             streamed::open,
         ));
         let said = |app: &App| {
@@ -6368,35 +6465,27 @@ pub(crate) mod tests {
     /// opening Where to ride fetches the list of what is built (here from
     /// memory) but lists no world; a featured place names its region as a
     /// hint only, asks "Change the ride?" and, on OK, rides from the road
-    /// nearest it (`place.go` → `world.open URL --start X,Z` →
-    /// `ride.switch --world URL --free-ride --start X,Z`).
+    /// nearest it (`place.go` → `world.open URL#LAT,LON` →
+    /// `ride.switch --world URL#LAT,LON --free-ride`).
     #[test]
     fn where_to_ride_rides_from_a_featured_place_not_a_world() {
         let (mut app, rides) = app("streamed-worlds");
-        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
-              "tile_size_m": 1000, "samples": 101,
-              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
-            "manifests": []}}"#;
+        let blocks = [
+            "32N/432/5392/16",
+            "32N/448/5392/16",
+            "32N/432/5408/16",
+            "32N/448/5408/16",
+        ];
+        let site = Site::earth(&[Region::new("Black Forest", &blocks)]);
         app.insert_resource(ocw_ui::world_list::memory_source(
-            "https://files.invalid/worlds/catalogue.json",
-            vec![
-                (
-                    "https://files.invalid/worlds/grid/latest".into(),
-                    b"v1\n".to_vec(),
-                ),
-                (
-                    "https://files.invalid/worlds/grid/v1/root.json".into(),
-                    root.as_bytes().to_vec(),
-                ),
-            ],
+            CATALOGUE,
+            site.files.clone(),
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
         assert!(update_until(&mut app, list_loaded));
         app.update();
-        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(app.world(), "Earth"));
         assert!(!listed(app.world(), "No world"));
         run(&mut app, "menu places-featured");
         app.update();
@@ -6416,17 +6505,188 @@ pub(crate) mod tests {
             app.world().resource::<ConsoleState>().log().join("\n")
         );
         assert!(
-            log.contains("opening https://files.invalid/worlds/grid/v1/root.json#32N"),
+            log.contains(&format!("opening {}#48.760600,8.239800", site.spec())),
             "{log}"
         );
         let opened = app.world().resource::<streamed::Opened>().0.clone();
-        assert_eq!(opened.len(), 1, "{opened:?}");
-        assert!(
-            opened[0].starts_with(
-                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start "
-            ),
-            "{opened:?}"
+        assert_eq!(
+            opened,
+            [format!(
+                "ride.switch --world \"{}#48.760600,8.239800\" --free-ride",
+                site.spec()
+            )]
         );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// What an older app left that names a published per-region grid opens
+    /// its place on the earth (spec 4.7.5 *The earth is the only published
+    /// map*): the kept last ride with its workout, by where it was joined or
+    /// the name of its place; a console line; `world.open`. Unknown: said on
+    /// the screen, the ride goes on.
+    #[test]
+    fn what_an_older_app_left_opens_the_earth() {
+        use ocw_worldstore::retired::GONE;
+        let (mut app, rides) = app("older-app");
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            CATALOGUE,
+            streamed_site_bf(),
+            streamed::open,
+        ));
+        let (tx, loads) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        app.insert_resource(LoaderFor(std::sync::Arc::new(move |args: &Args| {
+            let _ = tx
+                .lock()
+                .unwrap()
+                .send((args.world.clone(), args.route.clone()));
+            Err("made-up offline".into())
+        })));
+        let old = "https://files.invalid/worlds/grid/v1/root.json#32N";
+        // What the next load opens.
+        let next = |app: &mut App| {
+            let got = loads.recv_timeout(Duration::from_secs(60)).expect("a load");
+            assert!(update_until(app, |w| w.resource::<Loading>().0.is_none()));
+            got
+        };
+        // The earth of the server the app uses.
+        let list = streamed::list_url(app.world());
+        let earth = |lat: f64, lon: f64| {
+            let url = ocw_worldstore::retired::on_the_earth(&list, (lat, lon));
+            assert!(url.contains("/worlds/earth/root.json#"), "{url}");
+            (Some(url), None)
+        };
+        let last = |again: &str, place: &str, alone: Option<String>| again::LastRide {
+            again: again.into(),
+            place: place.into(),
+            alone,
+            ..default()
+        };
+        let line = format!("ride.switch --world \"{old}\" --free-ride");
+        for (ride, cmd, at) in [
+            (last(&line, "Vaduz", None), "ride.again", (47.141, 9.5209)),
+            (
+                last("room.join forest 48.8 8.3", "The map", Some(line.clone())),
+                "ride.again --alone",
+                (48.8, 8.3),
+            ),
+        ] {
+            app.world_mut()
+                .resource_mut::<again::LastRides>()
+                .set_last(ride);
+            run(&mut app, cmd);
+            assert_eq!(next(&mut app), earth(at.0, at.1), "{cmd}");
+        }
+        run(&mut app, &format!("{line} --at 48.9,8.4"));
+        assert_eq!(next(&mut app), earth(48.9, 8.4));
+        run(&mut app, &format!("world.open \"{old}\" --at 48.9,8.4"));
+        assert_eq!(next(&mut app), earth(48.9, 8.4));
+        // Nobody knows where these were.
+        let log = run(&mut app, &line);
+        assert!(log.lines().last().unwrap().contains(GONE), "{log}");
+        run(&mut app, &format!("world.open \"{old}\" --start 1,2"));
+        app.update();
+        let said = app.world().resource::<RideView>().app_message.clone();
+        assert!(
+            said.as_deref().is_some_and(|m| m.contains(GONE)),
+            "{said:?}"
+        );
+        assert!(loads.try_recv().is_err(), "nothing was loaded");
+        assert!(client(app.world()).rider_id().is_some(), "still riding");
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// *Ride again* pressed before the world list is there (spec 4.7.5
+    /// *The earth is the only published map*): an old route ride waits for
+    /// the list instead of being called gone, starts when it comes, and a
+    /// server that does not answer is said as that.
+    #[test]
+    fn an_old_route_ride_waits_for_the_world_list() {
+        use ocw_ui::world_list::Inbox;
+        let (mut app, rides) = app("older-app-early");
+        let asked: std::sync::Arc<Mutex<Option<Inbox>>> = Default::default();
+        let inbox = asked.clone();
+        let mut source = ocw_ui::world_list::offline_source(CATALOGUE, streamed::open);
+        source.fetch =
+            std::sync::Arc::new(move |_, i| *inbox.lock().expect("not poisoned") = Some(i));
+        app.insert_resource(source);
+        let (tx, loads) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        app.insert_resource(LoaderFor(std::sync::Arc::new(move |args: &Args| {
+            let _ = tx
+                .lock()
+                .unwrap()
+                .send((args.world.clone(), args.route.clone()));
+            Err("made-up offline".into())
+        })));
+        let last = |app: &mut App, route: &str| {
+            let again = format!(
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --route \"{route}\""
+            );
+            app.world_mut()
+                .resource_mut::<again::LastRides>()
+                .set_last(again::LastRide {
+                    again,
+                    place: route.into(),
+                    ..default()
+                });
+        };
+        let said = |w: &World, what: &str| {
+            let m = w.resource::<RideView>().app_message.clone();
+            m.is_some_and(|m| m.contains(what))
+        };
+        let answer = |a: Result<ocw_worldstore::world_list::WorldList, String>| {
+            let i = asked
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the list was asked for");
+            *i.lock().unwrap() = Some(a);
+        };
+        last(&mut app, "Listed climb");
+        run(&mut app, "ride.again");
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            retired::asking(app.world()).as_deref(),
+            Some("Listed climb")
+        );
+        assert!(!said(app.world(), ocw_worldstore::retired::GONE));
+        assert!(loads.try_recv().is_err());
+        answer(Err("no route to host".into()));
+        assert!(update_until(&mut app, |w| said(w, retired::NO_ANSWER)));
+        assert_eq!(retired::asking(app.world()), None);
+        // Once more: now it answers.
+        run(&mut app, "ride.again");
+        let site = Site::earth(&[
+            Region::new("Made-up Forest", &["32N/448/5408/16"]).with_route(
+                "Listed climb",
+                (48.8, 8.3),
+                (48.9, 8.4),
+            ),
+        ]);
+        answer(Ok(ocw_worldstore::world_list::WorldList {
+            worlds: site.listed(),
+            ..default()
+        }));
+        assert!(update_until(&mut app, |w| w
+            .resource::<Loading>()
+            .0
+            .is_some()));
+        let (world, route) = loads.recv_timeout(Duration::from_secs(60)).unwrap();
+        let world = world.unwrap();
+        assert!(world.contains("/worlds/earth/root.json#48.8"), "{world}");
+        assert_eq!(route.as_deref(), Some("Listed climb"));
+        assert!(update_until(&mut app, |w| w
+            .resource::<Loading>()
+            .0
+            .is_none()));
+        // The list is there and has it not.
+        last(&mut app, "Nobody's climb");
+        let log = run(&mut app, "ride.again");
+        assert!(log.contains(ocw_worldstore::retired::GONE), "{log}");
+        assert!(loads.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&rides);
     }
 
@@ -6459,7 +6719,7 @@ pub(crate) mod tests {
         menu(&mut app, "select");
         assert!(update_until(&mut app, list_loaded));
         app.update();
-        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(app.world(), "Earth"));
         assert!(!listed(
             app.world(),
             ocw_client::menu::streamed::UNREACHABLE

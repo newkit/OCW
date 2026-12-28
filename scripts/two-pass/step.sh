@@ -267,6 +267,13 @@ case $ACTION in
       step "$D" grid "$CAP_PIECE" "$WB" grid --roads "$ROADS" --name "$TITLE" "${args[@]}" \
         --out "$VD" --version "$V"
       ln -sfn "site/grid/$V" "$OUT/grid"
+      # No road on another road in what is streamed (spec 4.8.10 R3): the
+      # cut grid joined as the apps join it, not only its pieces.
+      for z in $(python3 -c 'import json,sys; print(*[z["zone"] for z in json.load(open(sys.argv[1]))["zones"]])' "$VD/grid.json"); do
+        step "$D" "road-rules-$z" "$CAP_PIECE" "$WB" road-rules --world "$VD/grid.json#$z" --gate road.overlap --top 10
+        # And no road gone where the smaller of two ways was cut back.
+        step "$D" "holes-$z" "$CAP_PIECE" "$WB" holes --world "$VD/grid.json#$z" --opened --top 10
+      done
       # A partial version shows the far view built before the pieces.
       if [ -n "$PARTIAL" ] && [ -f "$OUT/far/lod.json" ]; then
         cp -al "$OUT/far/lod" "$OUT/far/lod.json" "$VD/"

@@ -120,26 +120,22 @@ impl FittingRoom {
     }
 }
 
-/// Whether `room` rides in the world a pick of `spec` opens: the earth
-/// (its spec names a start) or the same grid zone – whichever version: the
-/// join opens the room's.
+/// Whether `room` rides in the world a pick of `spec` opens: the earth (its
+/// spec names a start) – whichever version: the join opens the room's.
 fn same_world(room: &RoomInfo, spec: &str) -> bool {
-    match split_suffix(spec) {
-        (_, _, Some(_)) => room.earth,
-        (_, Some(zone), None) => {
-            !room.earth
-                && room
-                    .grid_zone()
-                    .is_some_and(|z| z.eq_ignore_ascii_case(&zone))
-        }
-        _ => false,
-    }
+    room.earth && split_suffix(spec).2.is_some()
 }
 
 /// The room to ride in at (lat, lon), where a ride alone opens `spec`.
 pub fn fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Option<FittingRoom> {
-    let info = rooms.info.as_ref()?;
-    info.open_rooms()
+    all_fitting(rooms, spec, lat, lon).into_iter().next()
+}
+
+/// Every room that fits there, the one of [`fitting`] first.
+pub fn all_fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Vec<FittingRoom> {
+    let open = rooms.info.as_ref().map(JoinInfo::open_rooms);
+    let mut out: Vec<FittingRoom> = open
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|r| {
             let own = rooms.riding.as_deref() == Some(r.id.as_str());
@@ -163,13 +159,15 @@ pub fn fitting(rooms: &RoomsNow, spec: &str, lat: f64, lon: f64) -> Option<Fitti
                 id: r.id,
             })
         })
-        .min_by(|a, b| {
-            b.riders
-                .unwrap_or(0)
-                .cmp(&a.riders.unwrap_or(0))
-                .then(a.distance_km.total_cmp(&b.distance_km))
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.riders
+            .unwrap_or(0)
+            .cmp(&a.riders.unwrap_or(0))
+            .then(a.distance_km.total_cmp(&b.distance_km))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
 }
 
 /// `room.join ID LAT LON`.
@@ -291,7 +289,8 @@ mod tests {
 
     const EARTH: &str =
         "https://h.invalid/worlds/earth/versions/2026.12.21.3.json#47.141000,9.521000";
-    const GRID: &str = "https://h.invalid/worlds/grid/v1/root.json#32N";
+    /// A world the rider picks in its own metres (a package, a local build).
+    const LOCAL: &str = "https://h.invalid/worlds/pkg/test/valley/4/manifest.json";
     const HERE: (f64, f64) = (47.1410, 9.5210);
 
     /// A room `km` north of [`HERE`] on the earth.
@@ -351,20 +350,15 @@ mod tests {
             id_of(vec![with(ok(), "start", serde_json::Value::Null)], EARTH),
             None
         );
-        // Another world: a grid's room for a pick on the earth and the
-        // other way round, another zone.
-        assert_eq!(id_of(vec![ok()], GRID), None);
-        let grid = |zone: &str| {
-            serde_json::json!({
-                "id": "g", "title": "g", "state": "open", "riders": 1, "world": zone,
-                "world_grid_version": "v2", "start": {"lat": HERE.0, "lon": HERE.1},
-            })
-        };
-        assert!(id_of(vec![grid("grid/32n")], GRID).is_some());
-        assert_eq!(id_of(vec![grid("grid/31n")], GRID), None);
-        assert_eq!(id_of(vec![grid("grid/32n")], EARTH), None);
+        // Another world: a room on a per-region grid of before is never a
+        // place of the earth.
+        let grid = serde_json::json!({
+            "id": "g", "title": "g", "state": "open", "riders": 1, "world": "grid/32n",
+            "world_grid_version": "v2", "start": {"lat": HERE.0, "lon": HERE.1},
+        });
+        assert_eq!(id_of(vec![grid], EARTH), None);
         // A package's pick (no room of a package fits).
-        assert_eq!(id_of(vec![ok()], "https://h.invalid/x/manifest.json"), None);
+        assert_eq!(id_of(vec![ok()], LOCAL), None);
     }
 
     /// Several: the most riders first, then the nearest.
@@ -495,18 +489,18 @@ mod tests {
             "?name=Ada&world=old&near=1,2&server=x&at=3,4",
             "tuesday",
             HERE,
-            Some((GRID, Some(StartAt::Local([1500.0, -20.0])))),
+            Some((LOCAL, Some(StartAt::Local([1500.0, -20.0])))),
         );
         assert_eq!(
             q,
-            "?name=Ada&together=1&room=tuesday&pick=47.141000,9.521000&alone=world%3Dhttps%253A%252F%252Fh.invalid%252Fworlds%252Fgrid%252Fv1%252Froot.json%252332N%26free%3D1%26near%3D1500%2C-20"
+            "?name=Ada&together=1&room=tuesday&pick=47.141000,9.521000&alone=world%3Dhttps%253A%252F%252Fh.invalid%252Fworlds%252Fpkg%252Ftest%252Fvalley%252F4%252Fmanifest.json%26free%3D1%26near%3D1500%2C-20"
         );
         // Its ride alone is the pick's own.
         assert_eq!(
             alone_query(&q),
             Some(page_query_at(
                 "?name=Ada",
-                GRID,
+                LOCAL,
                 Some(StartAt::Local([1500.0, -20.0]))
             ))
         );
@@ -518,7 +512,7 @@ mod tests {
         );
         assert!(room_query("", "main", HERE, None).starts_with("?together=1&pick="));
         // A later pick alone leaves all of it behind.
-        let q = page_query_at(&q, GRID, Some(StartAt::LatLon(1.0, 2.0)));
+        let q = page_query_at(&q, LOCAL, Some(StartAt::LatLon(1.0, 2.0)));
         assert!(q.starts_with("?name=Ada&world="), "{q}");
         assert!(!q.contains("pick=") && !q.contains("alone=") && !q.contains("room="));
     }

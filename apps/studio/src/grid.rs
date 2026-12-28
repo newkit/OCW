@@ -56,7 +56,8 @@ pub const START_TIMEOUT_S: f64 = 120.0;
 
 /// `spec` names a grid version: on this computer (a folder with
 /// `root.json`, `latest` or `grid.json`, or one of those files) or on a
-/// files site (`https://…/root.json`, `…/grid/latest`), with `#ZONE`.
+/// files site (`https://…/root.json`, the earth's with `#LAT,LON`), with
+/// `#ZONE`.
 pub fn is_grid(spec: &str) -> bool {
     if is_url(spec) {
         return ocw_worldstore::stream::grid::is_grid_url(spec);
@@ -83,6 +84,9 @@ pub struct GridLoaded {
 /// this computer; over HTTP the tiles already in the cache).
 pub fn load(spec: &str, settings: &LoadSettings) -> Result<GridLoaded, String> {
     use ocw_worldstore::stream::file;
+    if ocw_worldstore::retired::is_published_grid(spec) {
+        return Err(ocw_worldstore::retired::GONE.into());
+    }
     let opts = settings.options()?;
     let params = OpenParams {
         far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
@@ -1257,6 +1261,16 @@ pub(crate) mod tests {
         assert!(!is_grid("data/pilot/liechtenstein.ocwpkg"));
         assert!(!is_grid("test/mini@3"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A published per-region grid is gone (spec 4.7.5): said at once.
+    #[test]
+    fn a_published_grid_is_not_opened() {
+        let e = load(
+            "https://example.invalid/worlds/grid/latest#32N",
+            &LoadSettings::default(),
+        );
+        assert_eq!(e.err().as_deref(), Some(ocw_worldstore::retired::GONE));
     }
 
     #[test]

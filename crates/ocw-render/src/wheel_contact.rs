@@ -713,6 +713,11 @@ enum JunctionBounds {
     Centre,
     /// Both printed only (the path on the drawn surface still asserted).
     Printed,
+    /// The arms part in height on each other's ground (drawn as a step
+    /// there): the path leads from one to the other (R3), never jumping and
+    /// never farther from what is drawn than half of 0.45 m; the tyres are
+    /// not measured.
+    Parting,
 }
 
 /// Riders through junction surfaces (spec §4.8.8 J1c): on the synthetic
@@ -728,7 +733,7 @@ enum JunctionBounds {
 /// from the vertex printed only. The road surface plan's surfaces (spec
 /// 4.8.10 W2: a T junction at 10°) are held to the same bounds; a fork of
 /// 3° (W2b's following surface), one of 1° (no surface: its arms lie on
-/// each other, their heights W3's) and the turn back at a T of 170° (the
+/// each other, their heights W3's: held to have no jump) and the turn back at a T of 170° (the
 /// U-turn loop) are printed only (the path on the drawn surface asserted).
 ///
 /// One test per junction (`tyres_touch_the_junction_surfaces_*`), so they
@@ -786,6 +791,17 @@ fn tyres_touch_the_junction_surface(
                 .height_near(p[0] as f32, p[2] as f32, p[1] as f32 + lift)
                 .expect("road under the path");
             let dh = (p[1] as f32 + lift - drawn).abs();
+            if bounds == JunctionBounds::Parting {
+                assert!(dh < 0.23, "{label} exit {k}: {dh} m off at {d}");
+                for i in 0..10 {
+                    let at = |s: f64| path.sample(s).position[1];
+                    let s = d + 0.05 * f64::from(i);
+                    let step = (at(s + 0.05) - at(s)).abs();
+                    assert!(step < 0.03, "{label} exit {k}: a step of {step} m at {s}");
+                }
+                d += 0.5;
+                continue;
+            }
             // 4 mm: the corners between a main road's edge and a side
             // road curve (J3), the path's points lie 0.5 m apart.
             assert!(
@@ -857,7 +873,7 @@ junction_tests! {
     /// different grades all the way – no surface, their heights the joint
     /// solve's (W3, I5 / I6).
     tyres_touch_the_junction_surfaces_fork_1:
-        "no surface: fork 1°", fixtures::fork(1.0), Printed;
+        "no surface: fork 1°", fixtures::fork(1.0), Parting;
     /// Printed only: the turn back into a side road at 170°, which rides
     /// the path's U-turn loop over the plan's surface (17 mm on the centre
     /// line, like the hairpin's corner beside it).

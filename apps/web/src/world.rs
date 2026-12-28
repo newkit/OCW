@@ -970,7 +970,21 @@ pub struct WorldStream {
     /// "Preparing the roads …" was put on the screen (the base is taken
     /// the frame after).
     roads_shown: bool,
+    /// The ground at the start did not come: since when it is asked for
+    /// again (s), how often, and when next.
+    ground_wait: Option<(f64, u32, f64)>,
+    /// Since when (s) the ride is on a tile that is not here, and the line
+    /// that says so.
+    off_ground: Option<(f64, &'static str)>,
 }
+
+/// The HUD's line while the map tile under the rider is missing in a ride
+/// (only the coarse far view is there; spec 4.7.4 *Loading*).
+pub const NO_GROUND_NOTE: &str = "The map here has not loaded yet – trying again";
+/// … where the tile is broken or not on the server: nothing to try again.
+pub const NO_GROUND_AT_ALL_NOTE: &str = "The map here could not be loaded";
+/// … after this long (s): the next tile is usually there at once.
+const NO_GROUND_AFTER_S: f64 = 2.0;
 
 /// A lean grid ride: the part of the zone's graph the ride has, and the
 /// blocks asked for.
@@ -1029,7 +1043,88 @@ impl WorldStream {
             routes: Vec::new(),
             lean: None,
             roads_shown: false,
+            ground_wait: None,
+            off_ground: None,
         }
+    }
+
+    /// Whether the ride may start: nothing is on its way any more and the
+    /// ground at its start is here. A tile of it that did not come (the
+    /// network, a server error) is asked for again, up to
+    /// `FIRST_GROUND_WAIT_S`; one that is broken or not there is not
+    /// waited for (`failed`; the loading screen has said so).
+    fn ground_ready(&mut self, now: f64, console: Option<&mut ConsoleState>) -> bool {
+        use ocw_worldstore::stream::schedule::{FIRST_GROUND_M, FIRST_GROUND_WAIT_S};
+        let (Some(r), Some(ride)) = (self.resident.as_mut(), self.pending.as_ref()) else {
+            return false;
+        };
+        let start = ride.start;
+        let lost = |r: &ResidentTiles| {
+            let mut near = r.lacking_near(start, FIRST_GROUND_M);
+            near.retain(|k| !self.failed.contains(k));
+            near
+        };
+        let over = |since: f64| now - since >= FIRST_GROUND_WAIT_S && !r.is_empty();
+        let done = match self.ground_wait {
+            // A request that never answers holds the start no longer.
+            Some((since, ..)) if over(since) => {
+                let line = "The map at the start did not load: the ride begins without it, it is asked for again on the way";
+                warn!("world: {line}");
+                if let Some(c) = console {
+                    c.print(line);
+                }
+                true
+            }
+            _ if r.pending() > 0 => return false,
+            _ => !r.is_empty() && lost(r).is_empty(),
+        };
+        if done {
+            if self.ground_wait.take().is_some() {
+                self.shared.lock().expect("not poisoned").progress.step = None;
+            }
+            return true;
+        }
+        let pause = |n| ocw_worldstore::retry::pause(n).as_secs_f64().min(4.0);
+        let Some((since, asked, at)) = self.ground_wait else {
+            self.ground_wait = Some((now, 1, now + pause(1)));
+            warn!("world: the ground at the start did not come, asked for again");
+            self.shared.lock().expect("not poisoned").progress.step =
+                Some("The map at the start did not load, trying again …".into());
+            return false;
+        };
+        if now >= at {
+            self.ground_wait = Some((since, asked + 1, now + pause(asked + 1)));
+            // (Nothing at all came: the whole ring.)
+            let again = match r.is_empty() {
+                true => r.update_ahead(start, &[]),
+                false => {
+                    let lost = lost(r);
+                    r.ask(&lost)
+                }
+            };
+            self.request(again);
+        }
+        false
+    }
+
+    /// Notes whether the tile under `p` is here (each streaming step).
+    fn watch_ground(&mut self, now: f64, p: Option<[f64; 2]>) {
+        let note = p.zip(self.resident.as_ref()).and_then(|(p, r)| {
+            let k = r.tile_at(p);
+            (!r.is_resident(k) && r.has_tile(k)).then(|| match self.failed.contains(&k) {
+                true => NO_GROUND_AT_ALL_NOTE,
+                false => NO_GROUND_NOTE,
+            })
+        });
+        let since = self.off_ground.map_or(now, |(s, _)| s);
+        self.off_ground = note.map(|n| (since, n));
+    }
+
+    /// [`NO_GROUND_NOTE`] or [`NO_GROUND_AT_ALL_NOTE`], when it is due.
+    pub fn ground_note(&self, now: f64) -> Option<&'static str> {
+        self.off_ground
+            .filter(|(since, _)| self.started && now - since >= NO_GROUND_AFTER_S)
+            .map(|(_, note)| note)
     }
 
     /// The loading failed (the screen says why).
@@ -1315,6 +1410,19 @@ fn take_arrived(stream: &mut WorldStream, console: Option<&mut ConsoleState>) {
     }
 }
 
+/// [`WorldStream::ground_note`] on the HUD, unless a nearer message is
+/// shown (as the desktop's offline note).
+fn ground_note(time: Res<Time>, stream: Option<Res<WorldStream>>, view: Option<ResMut<RideView>>) {
+    let (Some(s), Some(mut view)) = (stream, view) else {
+        return;
+    };
+    if let Some(note) = s.ground_note(time.elapsed_secs_f64())
+        && view.notice.is_none()
+    {
+        view.notice = Some(note.into());
+    }
+}
+
 /// The tile streaming for the renderer's ring of near tiles `ring` (the
 /// render distance, 10G): fetch one ring more, keep three more – the
 /// page's own policy (`?…` options) as the most (ring 2: the default 3 /
@@ -1409,10 +1517,10 @@ pub fn stream_world(world: &mut World) {
         });
     }
     if !stream.started {
-        let ready = stream
-            .resident
-            .as_ref()
-            .is_some_and(|r| r.pending() == 0 && !r.is_empty());
+        let ready = {
+            let mut console = world.get_resource_mut::<ConsoleState>();
+            stream.ground_ready(now, console.as_deref_mut())
+        };
         if ready && let Some(ride) = stream.pending.take() {
             start_ride(world, &mut stream, ride, now);
         }
@@ -1428,6 +1536,7 @@ pub fn stream_world(world: &mut World) {
             .map_or(ocw_render::package::STREAM_RADIUS, |r| r.0);
         let policy = residency_for(stream.options.residency, ring);
         let centre = focus.as_ref().map(|f| f.centre);
+        stream.watch_ground(now, centre);
         if let Some(c) = centre {
             stream.last_centre = centre;
             *RIDER_AT.lock().expect("not poisoned") = Some(c);
@@ -1897,7 +2006,8 @@ pub struct WebWorldPlugin {
 impl Plugin for WebWorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()))
-            .add_systems(PreUpdate, stream_world);
+            .add_systems(PreUpdate, stream_world)
+            .add_systems(Update, ground_note.after(ocw_ui::ViewExtrasSet));
         // The route library of the page's world (spec 2.7 Q1 (a)).
         if let Some(url) = &self.options.library {
             app.insert_resource(crate::routes::WebRouteLibrary::new(

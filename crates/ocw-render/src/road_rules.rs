@@ -10,10 +10,13 @@
 //! (carriageway, kerb, sidewalk, crossing overlay). The detectors then probe
 //! that tagged surface from above:
 //!
-//! - **I18 `road.overlap`** (R3, R6): a strip's carriageway sample lying on
-//!   another road's drawn carriageway (another edge's strip, or a junction
-//!   surface the strip is not an arm of) within [`ON_DY_M`]; the same road
-//!   going on at a joint of two strips is not counted. Area (m²).
+//! - **I18 `road.overlap`** (R3, R6; v-next): ground covered twice at one
+//!   height ([`overlap`]): every drawn triangle of a carriageway, a verge or
+//!   a side path's band against every other, whoever drew them – strips,
+//!   the round ends and fans, junction surfaces, places, a road over
+//!   itself. Area (m²). **`road.overlap.apart`**: two carriageways over
+//!   each other farther apart than one height and too near for a way
+//!   through (listed, 4.8.6 Q2).
 //! - **I19 `junction.mouth_step`, `road.end_step`** (R1, R2): at each end
 //!   of a strip the drawn height just past its end row (the junction
 //!   surface or road it meets, within [`STEP_REACH_M`]) against its own
@@ -76,6 +79,9 @@ pub mod clear;
 pub mod drawn;
 pub mod sliver;
 pub use sliver::{SLIVER_M, slivers};
+
+pub mod overlap;
+pub use overlap::overlaps;
 
 /// Samples this far apart (m).
 pub const STEP_M: f32 = 0.25;
@@ -164,10 +170,6 @@ impl Who {
             _ => None,
         }
     }
-
-    fn is_road(self) -> bool {
-        matches!(self, Who::Edge(_) | Who::Loose(..))
-    }
 }
 
 /// One drawn triangle with who drew it and what it is.
@@ -233,7 +235,12 @@ impl Tagged {
 
     /// Adds every triangle of `m`, the `i`-th drawn by `who(i)`.
     pub fn add(&mut self, m: &MeshArrays, who: impl Fn(usize) -> Who) {
-        for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
+        self.add_first(m, m.indices.len() / 3, who);
+    }
+
+    /// [`Self::add`] of the first `n` triangles.
+    pub fn add_first(&mut self, m: &MeshArrays, n: usize, who: impl Fn(usize) -> Who) {
+        for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate().take(n) {
             let v = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]));
             let kind = m
                 .uvs_b
@@ -407,12 +414,16 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
     let near = crate::bridges::bridges_near(pkg, key);
     let deck = |p: [f32; 3]| crate::bridges::on_deck(&near, p);
     let passages = pj.and_then(|pj| crate::passages::TilePassages::of_tile(pkg, pj, key));
+    let dead_ends = match (pj, pkg.graph.as_ref()) {
+        (Some(_), Some(g)) => crate::road_ends::tile_dead_ends(g, key, f64::from(pkg.tile_size_m)),
+        _ => Vec::new(),
+    };
     let ctx = RoadContext {
         colours: None,
         ground: &ground,
         deck: &deck,
         style,
-        dead_ends: &[],
+        dead_ends: &dead_ends,
         clip: None,
         passages: passages.as_ref(),
     };
@@ -426,6 +437,13 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                 f64::from(pkg.tile_size_m),
                 &tile.roads,
                 style,
+            )
+            .with_tunnels(
+                pj,
+                key,
+                f64::from(pkg.tile_size_m),
+                &tile.roads,
+                pkg.look.tunnels.as_ref(),
             );
             out = shaped_roads(g, pj, t, &ctx, key);
         }
@@ -467,14 +485,11 @@ pub fn shaped_roads(
     let mut out = TileRoads::default();
     let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
     let rows: Vec<Option<&Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
-    let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
-    // Cut back at each other as drawn (spec 4.8.3).
-    let (ways, first_patch, first_place) = crate::junction_mesh::tile_carriageways(&t, &rows);
-    let with = |own: u32| RoadContext {
-        clip: Some(crate::road_mesh::Clip { ways: &ways, own }),
-        ..*ctx
-    };
-    let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, &with(u32::MAX));
+    // As drawn: one surface everywhere (R3). `OCW_ROADS_UNSETTLED`: the
+    // makers' own meshes lying on each other (the count without
+    // `one_surface`, for comparisons).
+    let settle = std::env::var_os("OCW_ROADS_UNSETTLED").is_none();
+    let drawn = crate::junction_mesh::drawn_tile(&t, ctx, settle);
     let who: Vec<Who> = t
         .owners
         .iter()
@@ -485,17 +500,33 @@ pub fn shaped_roads(
             Owner::Strip(_) => loose(i),
         })
         .collect();
-    for (k, mesh) in [&m.roads, &m.overlays].into_iter().enumerate() {
-        let o = &own[k];
-        out.index.add(mesh, |ti| match o.get(ti).copied() {
-            Some(NO_STRIP) | None => Who::Joint,
-            Some(s) => who.get(s as usize).copied().unwrap_or(Who::Joint),
+    let whose = |o: u32| -> Who {
+        if o == NO_STRIP {
+            Who::Joint
+        } else if o >= drawn.first[2] {
+            t.open
+                .get((o - drawn.first[2]) as usize)
+                .map_or(Who::Joint, |s| Who::Edge(s.0 as u32))
+        } else if o >= drawn.first[1] {
+            t.places
+                .get((o - drawn.first[1]) as usize)
+                .map_or(Who::Joint, |d| Who::Place(d.index as u32))
+        } else if o >= drawn.first[0] {
+            t.patches
+                .get((o - drawn.first[0]) as usize)
+                .map_or(Who::Joint, |p| Who::Patch(p.0.vertex))
+        } else {
+            who.get(o as usize).copied().unwrap_or(Who::Joint)
+        }
+    };
+    out.index.add(&drawn.meshes.roads, |ti| {
+        drawn.own.get(ti).map_or(Who::Joint, |&o| whose(o))
+    });
+    out.index
+        .add_first(&drawn.meshes.overlays, drawn.overlay_own.len(), |ti| {
+            whose(drawn.overlay_own[ti])
         });
-    }
-    for (k, (p, looks)) in t.patches.iter().enumerate() {
-        let mut pm = MeshArrays::default();
-        crate::junction_mesh::patch_mesh(&mut pm, p, looks, &with(first_patch + k as u32));
-        out.index.add(&pm, |_| Who::Patch(p.vertex));
+    for (p, _) in &t.patches {
         out.index
             .arms
             .insert(p.vertex, p.arms.iter().map(|a| a.edge).collect());
@@ -514,12 +545,8 @@ pub fn shaped_roads(
     // The places drawn here (W2c (2b-4)): their surface and the
     // dress along their outline; their rings as outlines (I21)
     // and their kerbed islands (I20).
-    for (k, d) in t.places.iter().enumerate() {
+    for d in &t.places {
         let who = Who::Place(d.index as u32);
-        let mut pm = MeshArrays::default();
-        crate::place_mesh::place_mesh(&mut pm, g, d, ctx);
-        crate::place_mesh::place_outline(&mut pm, g, d, &with(first_place + k as u32));
-        out.index.add(&pm, |_| who);
         out.index.places.insert(
             d.index as u32,
             d.rec.members.iter().map(|m| m.edge as usize).collect(),
@@ -573,6 +600,7 @@ pub fn shaped_roads(
     // The openings of the ways passing under (spec 4.8.6).
     if let Some(p) = ctx.passages {
         let mut pm = MeshArrays::default();
+        let (ways, _, _) = crate::junction_mesh::tile_carriageways(&t, &rows);
         crate::passages::opening_mesh(&mut pm, p, &ways, ctx);
         out.index.add(&pm, |_| Who::Joint);
     }
@@ -687,8 +715,9 @@ pub struct RuleFinding {
 }
 
 /// Every key the detectors report, in the order of part 7.
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 17] = [
     "road.overlap",
+    "road.overlap.apart",
     "junction.mouth_step",
     "road.end_step",
     "kerb.on_road",
@@ -837,45 +866,6 @@ fn strip_point(s: &DrawnStrip, i: usize, t: f32, u: f32) -> (Vec2, f32) {
     (c.xz() + right * u, c.y)
 }
 
-/// Samples on `s`'s carriageway every [`STEP_M`] along and across, inside
-/// its edges and ends: `f(point with the strip's drawn height, along from
-/// the strip's start, across)`.
-fn carriageway_samples(s: &DrawnStrip, mut f: impl FnMut(Vec3, f32, f32)) {
-    let p = &s.strip.points;
-    if p.len() < 2 {
-        return;
-    }
-    let half = s.strip.width_m / 2.0 - EDGE_MARGIN_M;
-    if half <= 0.0 {
-        return;
-    }
-    let lift = crate::ROAD_SURFACE_LIFT_M;
-    let across = (2.0 * half / STEP_M).ceil().max(1.0) as i32;
-    let mut along0 = 0.0;
-    for i in 0..p.len() - 1 {
-        let len = Vec3::from(p[i]).xz().distance(Vec3::from(p[i + 1]).xz());
-        if len < 1e-4 {
-            continue;
-        }
-        let steps = (len / STEP_M).ceil().max(1.0) as i32;
-        let t0 = if i == 0 { 0.05 / len } else { 0.0 };
-        let t1 = if i == p.len() - 2 {
-            1.0 - 0.05 / len
-        } else {
-            1.0
-        };
-        for k in 0..=steps {
-            let t = t0 + (t1 - t0) * k as f32 / steps as f32;
-            for j in 0..=across {
-                let u = -half + 2.0 * half * j as f32 / across as f32;
-                let (q, y) = strip_point(s, i, t, u);
-                f(Vec3::new(q.x, y + lift, q.y), along0 + t * len, u);
-            }
-        }
-        along0 += len;
-    }
-}
-
 /// The detectors' context: the tile's own roads, its neighbourhood, which
 /// points belong to the tile.
 pub struct Ctx<'a> {
@@ -919,54 +909,6 @@ impl Ctx<'_> {
             (_, Who::Place(i)) => !self.near.is_member(i, me.edge()),
             (Who::Place(i), _) => !self.near.is_member(i, other.edge()),
             _ => !self.joints.going_on(me, other, p, reach),
-        }
-    }
-}
-
-/// I18: strips lying on other roads' surfaces.
-pub fn overlaps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
-    let mut hits = Vec::new();
-    for s in &c.own.strips {
-        let me = s.who;
-        let reach = s.strip.width_m * 2.0;
-        carriageway_samples(s, |q, _, _| {
-            if !(c.keep)(q) {
-                return;
-            }
-            let mut other = None;
-            c.near.each_at(q.xz(), |t, h| {
-                if other.is_some()
-                    || t.kind != Kind::Surface as u8
-                    || (h - q.y).abs() > ON_DY_M
-                    // Each overlap between two strips once (from the
-                    // lower `Who`); a junction surface has no samples.
-                    || (t.who.is_road() && t.who < me)
-                {
-                    return;
-                }
-                if c.foreign(me, t.who, q.xz(), reach) {
-                    other = Some(t.who);
-                }
-            });
-            if other.is_some() {
-                hits.push(Hit {
-                    at: q,
-                    who: me,
-                    other,
-                });
-            }
-        });
-    }
-    for (h, n) in group(&hits) {
-        let area = n as f32 * STEP_M * STEP_M;
-        if area > AREA_MIN_M2 {
-            out.push(c.finding(
-                "road.overlap",
-                h,
-                n,
-                area,
-                format!("{:?} on {:?}", h.who, h.other.unwrap_or(Who::Joint)),
-            ));
         }
     }
 }
@@ -2297,7 +2239,7 @@ pub fn measure_package(
     let mut out = measure_with(pkg, tiles, |c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
         let k = &c.key;
         let o = k.origin(size);
-        overlaps(c, f);
+        overlaps(c, o, size, f);
         end_steps(c, f);
         kerbs(c, f);
         kerb_ends(c, f);

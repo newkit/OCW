@@ -37,6 +37,7 @@ pub mod keyed;
 pub mod names;
 pub mod part;
 pub mod pieces;
+mod refit;
 pub mod root;
 pub mod routes;
 #[cfg(test)]

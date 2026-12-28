@@ -138,6 +138,14 @@ pub fn in_room(world: &World) -> bool {
     world.get_resource::<Whereabouts>() == Some(&Whereabouts::Room)
 }
 
+/// Whether the room's list is what the rider sees.
+pub(crate) fn list_open(world: &World) -> bool {
+    in_room(world)
+        && world
+            .get_resource::<MenuState>()
+            .is_some_and(|m| m.menu.page() == Some(ocw_client::menu::model::Page::Room))
+}
+
 /// The view of the room: a placeholder route, nobody on it, nothing of it
 /// drawn.
 pub fn room_view() -> RideView {
@@ -286,6 +294,7 @@ fn list_now(world: &World) -> RoomList {
         .unwrap_or_default();
     list.trainer = trainer(world);
     list.rooms = crate::open_rooms::summary(world);
+    list.planned = crate::planned::summary(world);
     list
 }
 
@@ -349,11 +358,12 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
                 } else if !home && *was_home && page == Page::Room {
                     hide = true;
                 } else {
-                    // The board of open rooms large beside its pages; the
-                    // question about the trainer over a room's card leaves
-                    // the camera there.
+                    // The board of open rooms and the calendar large beside
+                    // their pages; the question about the trainer over a
+                    // card leaves the camera there.
                     let view = match page {
                         p if crate::open_rooms::is_page(Some(p)) => View::Rooms,
+                        p if crate::planned::is_page(Some(p)) => View::Planned,
                         Page::NoTrainer if home => w.view(),
                         _ => View::Home,
                     };

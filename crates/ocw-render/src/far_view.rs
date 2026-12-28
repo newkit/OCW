@@ -36,6 +36,12 @@
 //!   where the finer level wholly covers it (nearer than its band) or the
 //!   coarser one does (beyond its own reach). `far.blend off` keeps the
 //!   hard switches by whole squares of before.
+//! - **A coarse square never lies over the ground the rider stands on**
+//!   (v-next): a square whose finer far level has not come yet is drawn in
+//!   its place – but its 400 m grid passes metres above a road in a cut or
+//!   a valley. So its pixels over the loaded level-0 tiles around the eye
+//!   are left out ([`crate::lod_blend::GroundMask`]), tile by tile, with a
+//!   dithered edge.
 //!
 //! The app fills [`FarView`] with the tiles around the rider (the loader in
 //! `ocw_ui::far_view`); `far.view on|off` compares with today's far
@@ -57,7 +63,7 @@ use ocw_world::package::TileKey;
 use crate::camera::FollowCamera;
 use crate::far_terrain::{FarGrid, FarMaterial, FarPoint, far_grid_arrays, far_material};
 use crate::materials::MaterialLibrary;
-use crate::package::{MeshArrays, PackageMaterials, PackageWorld, TileLook, TileStreamer};
+use crate::package::{MeshArrays, PackageMaterials, PackageWorld, TileId, TileLook, TileStreamer};
 
 /// The pyramid's tiles the app has loaded around the rider, and the
 /// switches of `far.view`.
@@ -443,7 +449,9 @@ pub fn blended_sub(
 /// Whether a far view's sub-square is drawn and with which material (spec
 /// 4.7.4 Q12): `finer` – the finer level is there over it, `parent_built`
 /// – its coarser tile has meshes (L3 counts only while the render distance
-/// reaches beyond L2); `near` / `far` its distances from the eye.
+/// reaches beyond L2); `near` / `far` its distances from the eye;
+/// `on_ground`: loaded level-0 tiles lie in the square – an L2 or L3
+/// square whose finer level is missing leaves their ground to them.
 pub fn blended_variant(
     level: Level,
     reach: &ocw_world::lod::Reach,
@@ -451,6 +459,7 @@ pub fn blended_variant(
     parent_built: bool,
     near: f64,
     far: f64,
+    on_ground: bool,
 ) -> (bool, crate::lod_blend::FarVariant) {
     let coarser = level != Level::L3 && parent_built && (level != Level::L2 || reach.l3_m > 0.0);
     let st = blended_sub(level, reach, finer, coarser, near, far);
@@ -460,8 +469,35 @@ pub fn blended_variant(
             kind: crate::lod_blend::FarKind::of(level),
             inner: st.inner,
             outer: st.outer,
+            ground: level != Level::L1 && !finer && on_ground,
         },
     )
+}
+
+/// The loaded level-0 tiles around `eye` (home metres) of the `members` on
+/// the grid ([`crate::lod_blend::GroundMask`]).
+fn ground_mask(
+    set: &WorldSet,
+    members: &[(usize, ocw_world::geo::UtmFrame)],
+    loaded: impl Iterator<Item = TileId>,
+    eye: [f64; 2],
+) -> crate::lod_blend::GroundMask {
+    let size_of = |i: usize| {
+        let pkg = set.members()[i].package();
+        pkg.map(|p| f64::from(p.tile_size_m))
+    };
+    let Some(size) = members.iter().find_map(|(i, _)| size_of(*i)) else {
+        return Default::default();
+    };
+    // (In a fixed order: the mask changes only with the tiles.)
+    let mut ids: Vec<TileId> = loaded
+        .filter(|(i, _)| members.iter().any(|(m, _)| m == i) && size_of(*i) == Some(size))
+        .collect();
+    ids.sort();
+    let corners = ids
+        .iter()
+        .map(|(i, k)| set.members()[*i].frame.apply(k.origin(size)));
+    crate::lod_blend::GroundMask::new(corners, size, eye)
 }
 
 /// One drawn sub-square.
@@ -894,7 +930,7 @@ pub(crate) fn far_view_visibility(
     streamer: Res<TileStreamer>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
     mut vis: Query<(&mut Visibility, &mut MeshMaterial3d<FarMaterial>), With<FarViewSub>>,
-    blend: Option<Res<crate::lod_blend::LodBlend>>,
+    mut lod_blend: Option<ResMut<crate::lod_blend::LodBlend>>,
     mut variants: Option<ResMut<crate::lod_blend::FarVariants>>,
     mut far_materials: Option<ResMut<Assets<FarMaterial>>>,
     mut coarse: Option<ResMut<crate::lod_blend::CoarseUnder>>,
@@ -911,7 +947,7 @@ pub(crate) fn far_view_visibility(
     let Some(eye) = cameras.iter().next().map(|g| g.translation()) else {
         return;
     };
-    let blend = blend.as_deref().copied().unwrap_or_default();
+    let mut blend = lod_blend.as_deref().copied().unwrap_or_default();
     let reach = blend.reach;
     let (ex, ez) = (f64::from(eye.x), f64::from(eye.z));
     // The level-0 tiles drawn, of the members on the grid.
@@ -941,6 +977,29 @@ pub(crate) fn far_view_visibility(
     let mut pyramid = HashSet::new();
     let (mut l1, mut l2, mut l3, mut under) = (0, 0, 0, 0);
     let mut changes: Vec<(Entity, bool, FarVariant)> = Vec::new();
+    // The level-0 tiles that are there, only while a square over them lacks
+    // its finer level (else none: the uniforms stay as they are).
+    let loaded = streamer.loaded.keys().copied();
+    let mask = ground_mask(set, &grid_members, loaded, [ex, ez]);
+    let gap = |n: &LodName, b: &Built| {
+        n.level != Level::L1
+            && mask.touches(b.rect)
+            && b.subs.iter().any(|s| {
+                !built(&n.child(s.sq.0, s.sq.1))
+                    && mask.touches(sub_rect(n, s.sq.0, s.sq.1, &to_home))
+            })
+    };
+    let ground = if fv.built.iter().any(|(n, b)| gap(n, b)) {
+        mask
+    } else {
+        Default::default()
+    };
+    if blend.ground != ground {
+        blend.ground = ground;
+        if let Some(b) = lod_blend.as_deref_mut() {
+            b.ground = ground;
+        }
+    }
     if blend.off {
         // The hard switches of before: L1 tiles with meshes in range (with
         // hysteresis), or under a drawn level-0 tile; L2 squares where
@@ -981,6 +1040,7 @@ pub(crate) fn far_view_visibility(
                     kind: FarKind::of(n.level),
                     inner: false,
                     outer: false,
+                    ground: false,
                 };
                 changes.push((s.entity, show, v));
             }
@@ -994,8 +1054,11 @@ pub(crate) fn far_view_visibility(
                     Level::L1 => level0(&n.grid_tile(sx, sk)),
                     _ => built(&n.child(sx, sk)),
                 };
-                let (near, far) = rect_span(sub_rect(n, sx, sk, &to_home), ex, ez);
-                let (visible, v) = blended_variant(n.level, &reach, finer, parent_built, near, far);
+                let rect = sub_rect(n, sx, sk, &to_home);
+                let (near, far) = rect_span(rect, ex, ez);
+                let over = !finer && n.level != Level::L1 && ground.touches(rect);
+                let (visible, v) =
+                    blended_variant(n.level, &reach, finer, parent_built, near, far, over);
                 if n.level == Level::L1 {
                     if let Some(id) = level0_id(&n.grid_tile(sx, sk)) {
                         pyramid.insert(id);

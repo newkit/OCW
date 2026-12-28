@@ -9,6 +9,12 @@
 //! places and writes them as CSV. A tile whose road meshes have triangles
 //! of mixed vertex codes (cut open by the shader's dead-end fade, bug
 //! 2026-12-18) is a `road.holes` finding as well.
+//!
+//! Since the smaller of two ways ends at the bigger one's edge (R3, v-next)
+//! ground may go missing there as well as lie double: the holes that cut
+//! opened are told apart, and `holes --opened` fails for them alone. PKG may
+//! be a zone of a cut grid (`…/grid.json#32N`): `scripts/two-pass/step.sh`
+//! checks what riders stream this way.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -36,11 +42,13 @@ pub fn summary(h: &PackageHoles, secs: f64) -> String {
     let found: Vec<&HolePlace> = h.findings().collect();
     let big: f32 = found.iter().map(|p| p.area_m2).sum();
     format!(
-        "road holes (I14, the drawn meshes): {} places above {TOLERANCE_M2} m² ({big:.1} m²), {:.1} m² in all over {:.1} km of strips ({:.3} m²/km), {} step samples, {:.1} m² culled carriageway, {} triangles of mixed vertex codes in {} tiles; {} tiles in {secs:.1} s",
+        "road holes (I14, the drawn meshes): {} places above {TOLERANCE_M2} m² ({big:.1} m²), {:.1} m² in all over {:.1} km of strips ({:.3} m²/km), opened by the cut to one surface {} ({:.1} m²), {} step samples, {:.1} m² culled carriageway, {} triangles of mixed vertex codes in {} tiles; {} tiles in {secs:.1} s",
         found.len(),
         h.area_m2(),
         h.km,
         f64::from(h.area_m2()) / h.km.max(1e-9),
+        h.opened_findings().count(),
+        h.opened_findings().map(|p| p.area_m2).sum::<f32>(),
         h.steps(),
         h.inverted_m2,
         h.mixed.iter().map(|m| m.1).sum::<usize>(),
@@ -119,8 +127,12 @@ pub fn parse_tiles(s: &str) -> Result<BTreeSet<TileKey>, String> {
 }
 
 /// `world-builder holes`: the places of a package, the largest first.
-pub fn run(world: &Path, tiles: Option<&str>, csv: Option<&PathBuf>, top: usize) {
-    let pkg = crate::read_package(world);
+/// `opened`: fails only where the cut to one surface opened one.
+pub fn run(world: &Path, tiles: Option<&str>, csv: Option<&PathBuf>, top: usize, opened: bool) {
+    let pkg = crate::lod_cmd::read_world(world).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
     let tiles = tiles.map(|t| {
         parse_tiles(t).unwrap_or_else(|e| {
             eprintln!("--tiles: {e}");
@@ -129,7 +141,8 @@ pub fn run(world: &Path, tiles: Option<&str>, csv: Option<&PathBuf>, top: usize)
     });
     let h = measure(&pkg, tiles.as_ref());
     let proj = pkg.projection();
-    for p in h.places.iter().take(top) {
+    let shown = if opened { &h.opened } else { &h.places };
+    for p in shown.iter().take(top) {
         let (lat, lon) = proj.unproject([p.at[0], p.at[2]]);
         println!(
             "  {:.2} m² at ({:.1}, {:.1}) {lat:.5},{lon:.5}: {}",
@@ -172,6 +185,14 @@ pub fn run(world: &Path, tiles: Option<&str>, csv: Option<&PathBuf>, top: usize)
             "  {n} triangles of mixed vertex codes ({area:.2} m²) in tile {},{}, the first at ({:.1}, {:.1})",
             k.x, k.z, at[0], at[2]
         );
+    }
+    if opened {
+        let n = h.opened_findings().count();
+        if n > 0 {
+            eprintln!("{n} places with no road where two ways were made one (4.8.10 R3, I14)");
+            std::process::exit(1);
+        }
+        return;
     }
     let n = h.findings().count() + h.mixed.len();
     if n > 0 && crate::quality_cmd::mode() != ocw_worldgen::findings::Mode::Report {

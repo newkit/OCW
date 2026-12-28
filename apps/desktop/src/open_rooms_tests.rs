@@ -24,11 +24,11 @@ use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
 use crate::walk_tests::{app_built, app_with, temp};
 
-const URL: &str = "https://rooms.invalid/join.json";
+pub(crate) const URL: &str = "https://rooms.invalid/join.json";
 
 /// What the server from memory does.
 #[derive(Clone)]
-enum Answer {
+pub(crate) enum Answer {
     Info(String),
     Status(u16),
     Said(u16, String),
@@ -42,14 +42,18 @@ enum Answer {
 type State = (Answer, Vec<String>, Option<TextInbox>);
 
 #[derive(Clone)]
-struct Server(Arc<Mutex<State>>);
+pub(crate) struct Server(Arc<Mutex<State>>);
 
 impl Server {
-    fn now(&self, a: Answer) {
+    pub(crate) fn now(&self, a: Answer) {
         self.0.lock().unwrap().0 = a;
     }
-    fn asked(&self) -> usize {
+    pub(crate) fn asked(&self) -> usize {
         self.0.lock().unwrap().1.len()
+    }
+    /// The addresses asked so far.
+    pub(crate) fn urls(&self) -> Vec<String> {
+        self.0.lock().unwrap().1.clone()
     }
     /// The last question is answered after all.
     fn answers_late(&self, a: Answer) {
@@ -60,7 +64,7 @@ impl Server {
 }
 
 /// The app's rooms come from a server from memory (the app's own join).
-fn serve(app: &mut App, answer: Answer) -> Server {
+pub(crate) fn serve(app: &mut App, answer: Answer) -> Server {
     let server = Server(Arc::new(Mutex::new((answer, Vec::new(), None))));
     let s = server.clone();
     let mut source = app.world().resource::<RoomsSource>().clone();
@@ -87,13 +91,13 @@ fn serve(app: &mut App, answer: Answer) -> Server {
     server
 }
 
-fn room(id: &str, title: &str, riders: usize, full: bool) -> serde_json::Value {
+pub(crate) fn room(id: &str, title: &str, riders: usize, full: bool) -> serde_json::Value {
     serde_json::json!({"id": id, "title": title, "state": "open", "riders": riders,
         "full": full, "any_start": true,
         "start": {"lat": 47.14, "lon": 9.52, "name": "Vaduz"}})
 }
 
-fn info(rooms: &[serde_json::Value]) -> Answer {
+pub(crate) fn info(rooms: &[serde_json::Value]) -> Answer {
     Answer::Info(
         serde_json::json!({
             "webtransport": "https://203.0.113.7:47801",
@@ -118,13 +122,13 @@ fn board(app: &App) -> BoardView {
     v.board.clone().expect("the board on the wall")
 }
 
-fn camera(app: &App) -> Option<View> {
+pub(crate) fn camera(app: &App) -> Option<View> {
     let s = app.world().resource::<WorkshopState>();
     s.scene.as_ref().map(|w| w.view())
 }
 
 /// Lets `s` seconds pass, a quarter of one per frame.
-fn wait(app: &mut App, s: f64) {
+pub(crate) fn wait(app: &mut App, s: f64) {
     let step = |ms| TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms));
     app.insert_resource(step(250));
     frames(app, (s * 4.0) as usize);
@@ -139,7 +143,7 @@ fn open_page(app: &mut App) {
     assert_eq!(page(app), Some(Page::Sub(Sub::OpenRooms)));
 }
 
-fn point(app: &mut App, e: MenuPointerEvent) {
+pub(crate) fn point(app: &mut App, e: MenuPointerEvent) {
     app.world_mut().resource_mut::<MenuPointer>().0.push(e);
     frames(app, 3);
 }
@@ -302,8 +306,11 @@ fn the_board_is_the_row() {
     // The still camera: where the board is in the window, right of the list.
     wait(&mut app, 2.0);
     let v = view(&app);
-    let t = v.things[0];
-    assert_eq!(v.items[t.item], "Open rooms");
+    let on_wall = |v: &MenuView| {
+        let t = v.things.iter().find(|t| v.items[t.item] == "Open rooms");
+        *t.expect("the board is pressed as its row")
+    };
+    let t = on_wall(&v);
     assert!(t.rect[0] > 0.3 && t.rect[2] < 1.0, "{t:?}");
     app.world_mut()
         .resource_mut::<MenuState>()
@@ -336,7 +343,7 @@ fn the_board_is_the_row() {
     assert!(app.world().resource::<WorkshopView>().moving);
     assert!(view(&app).things.is_empty(), "{:?}", view(&app).things);
     wait(&mut app, 2.0);
-    assert_eq!(view(&app).things, [t]);
+    assert_eq!(on_wall(&view(&app)), t);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

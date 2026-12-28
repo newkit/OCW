@@ -125,7 +125,7 @@ pub struct ImportedRoute {
 }
 
 /// What will be hosted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostPlan {
     /// Index into the world list (0: the first entry).
     pub world: usize,
@@ -151,6 +151,21 @@ pub struct HostPlan {
     /// A route imported from a GPX file (*Import GPX …*): listed on the
     /// route page of its world; chosen, `route` is its file.
     pub imported: Option<ImportedRoute>,
+    /// A place of the start room's globe instead of a world of the list
+    /// (`host.here`, spec 3.2.8 stage 6); choosing a world clears it.
+    pub here: Option<HostHere>,
+}
+
+/// The place a ride is hosted at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostHere {
+    /// For the summary.
+    pub label: String,
+    /// The world, and where in it a free ride starts (lat, lon).
+    pub spec: String,
+    pub at: (f64, f64),
+    /// One of its routes; `None`: a free ride.
+    pub route: Option<String>,
 }
 
 impl Default for HostPlan {
@@ -168,6 +183,7 @@ impl Default for HostPlan {
             upnp: true,
             voice: true,
             imported: None,
+            here: None,
         }
     }
 }
@@ -185,6 +201,9 @@ impl HostPlan {
 
     /// The route (or free ride) for people.
     pub fn route_label(&self) -> String {
+        if let Some(h) = &self.here {
+            return h.route.clone().unwrap_or_else(|| "free ride".to_owned());
+        }
         if let Some(i) = self.imported_chosen() {
             return i.name.clone();
         }
@@ -195,12 +214,14 @@ impl HostPlan {
     pub fn imported_chosen(&self) -> Option<&ImportedRoute> {
         self.imported
             .as_ref()
+            .filter(|_| self.here.is_none())
             .filter(|i| i.world == self.world && self.route.as_deref() == Some(i.file.as_str()))
     }
 
     /// Chooses a route imported from a GPX file on world `world` (spec
     /// 2.7 *GPX routes for hosted rides*): `file` is the saved route file.
     pub fn set_imported(&mut self, world: usize, name: &str, file: &str) {
+        self.here = None;
         self.world = world;
         self.route = Some(file.to_owned());
         self.imported = Some(ImportedRoute {
@@ -264,6 +285,7 @@ impl HostPlan {
                     format!("no world {n} (0–{})", worlds.len().saturating_sub(1))
                 })?;
                 self.world = n;
+                self.here = None;
                 // The route of the new world: its first, else free ride.
                 self.route = if w.free_ride && w.spec.is_some() {
                     None
@@ -274,6 +296,7 @@ impl HostPlan {
             }
             "route" => {
                 let w = self.world_of(worlds).ok_or("no world to host")?;
+                self.here = None;
                 if value == "free" {
                     if !w.free_ride {
                         return Err(format!("{} has no road graph for a free ride", w.label));
@@ -484,7 +507,7 @@ pub fn rows(page: Page, plan: &HostPlan, worlds: &[HostWorld], sign_in: bool) ->
             .enumerate()
             .map(|(i, w)| Row {
                 label: w.label.clone(),
-                value: if i == plan.world {
+                value: if i == plan.world && plan.here.is_none() {
                     Some("chosen".to_owned())
                 } else {
                     w.detail.clone()
@@ -625,7 +648,11 @@ pub fn rows(page: Page, plan: &HostPlan, worlds: &[HostWorld], sign_in: bool) ->
         Page::HostSummary => vec![
             info_row(
                 "World",
-                world.map_or_else(|| "none".into(), |w| short(&w.label, 26)),
+                match (&plan.here, world) {
+                    (Some(h), _) => short(&h.label, 26),
+                    (None, Some(w)) => short(&w.label, 26),
+                    (None, None) => "none".into(),
+                },
             ),
             info_row("Route", short(&plan.route_label(), 26)),
             info_row("Time", plan.time_label()),
@@ -1143,14 +1170,15 @@ mod tests {
         assert_eq!(net.port_list()[1], "UDP 47801 (game, browsers)");
     }
 
-    /// The world page offers the streamed grid worlds with their routes
+    /// The world page offers the streamed worlds (a local build's grid here)
+    /// with their routes
     /// (spec 4.7.4) and the test routes – never a package; the default
     /// plan hosts the first grid on its pinned version.
     #[test]
     fn the_wizard_offers_grid_worlds_and_their_routes_not_packages() {
         use ocw_worldstore::grids::{GridWorld, listing};
         let kept = GridWorld::opened(
-            "https://files.invalid/worlds/grid/latest",
+            "http://127.0.0.1:9/grid/latest",
             "Fictional Valley",
             "2026.12.14",
             "32N",
@@ -1175,7 +1203,7 @@ mod tests {
         p.apply(&["world", "0"], &w).unwrap();
         assert_eq!(
             p.world_of(&w).unwrap().spec.as_deref(),
-            Some("https://files.invalid/worlds/grid/2026.12.14/root.json#32N"),
+            Some("http://127.0.0.1:9/grid/2026.12.14/root.json#32N"),
             "hosted on the version its routes belong to"
         );
         assert_eq!(

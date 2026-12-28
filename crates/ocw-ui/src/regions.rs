@@ -78,14 +78,14 @@ impl RegionDownloads {
 pub fn with_globe(page: Page) -> bool {
     matches!(
         page,
-        Page::Regions | Page::RegionLevel(_) | Page::RegionReady | Page::Worlds | Page::OfflineArea
-    )
+        Page::Regions | Page::RegionLevel(_) | Page::RegionReady | Page::OfflineArea
+    ) || ocw_client::menu::where_to_ride::is_page(page)
 }
 
 /// What the globe beside `page` picks.
 pub fn globe_purpose(page: Page) -> crate::globe::GlobePurpose {
     match page {
-        Page::Worlds => crate::globe::GlobePurpose::StartPoint,
+        p if ocw_client::menu::where_to_ride::is_page(p) => crate::globe::GlobePurpose::StartPoint,
         Page::OfflineArea => crate::globe::GlobePurpose::Area,
         _ => crate::globe::GlobePurpose::Regions,
     }
@@ -228,6 +228,7 @@ fn place_globe(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ours: Local<bool>,
     text: Option<Res<crate::text_entry::TextEntry>>,
+    place: Option<Res<crate::room::Whereabouts>>,
 ) {
     let Some(mut view) = view else { return };
     // The on-screen arrows over the place search (a touch without a
@@ -258,10 +259,24 @@ fn place_globe(
         .iter()
         .next()
         .map_or((1280.0, 720.0), |w| (w.width(), w.height()));
-    let free = w - ocw_render::menu::docked_panel_px(w, h);
+    let room = place.is_some_and(|p| *p == crate::room::Whereabouts::Room)
+        && ocw_client::menu::where_to_ride::is_page(page);
     // A phone in portrait: the panel takes the width, no globe.
-    let shown = free >= w * 0.25;
-    let rect = shown.then_some([0.0, 0.0, free.floor(), h]);
+    let (shown, rect) = if room {
+        // Right of the panels, as a picture on the room's wall.
+        let taken = ocw_render::menu::room_panels_px(w, h);
+        let edge = (h * 0.04).round();
+        let free = w - taken - 2.0 * edge;
+        let shown = free >= (h * 0.35).max(w * 0.25);
+        (
+            shown,
+            shown.then_some([(taken + edge).round(), edge, free.floor(), h - 2.0 * edge]),
+        )
+    } else {
+        let free = w - ocw_render::menu::docked_panel_px(w, h);
+        let shown = free >= w * 0.25;
+        (shown, shown.then_some([0.0, 0.0, free.floor(), h]))
+    };
     if view.shown != shown || view.rect != rect {
         view.shown = shown;
         view.rect = rect;

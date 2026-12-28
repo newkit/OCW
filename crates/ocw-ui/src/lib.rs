@@ -86,6 +86,7 @@ pub mod offline_area;
 pub mod pad_rest;
 pub mod photographer;
 pub mod places;
+pub mod planned;
 pub mod power_keys;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
@@ -125,7 +126,9 @@ pub mod trust;
 pub mod ufo;
 pub mod view_distance;
 pub mod vr_log;
+pub mod wall_globe;
 pub mod weather;
+pub mod where_to_ride;
 // World → Change world's streamed worlds from the server (both apps,
 // spec 3.2.1).
 pub mod world_list;

@@ -2958,7 +2958,8 @@ fn write_view(
         // The start room: the mouse has the ‹ Back button too.
         back_by_mouse: state.room && state.active == ActiveInput::Mouse,
         wall_lights: state.room,
-        board: wall.filter(|_| state.room).map(|w| w.0.clone()),
+        board: (wall.as_ref().filter(|_| state.room)).map(|w| w.board.clone()),
+        calendar: (wall.as_ref().filter(|_| state.room)).map(|w| w.calendar.clone()),
         // "‹ Workshop" at the left edge of the dressing room (the user's
         // iPhone, 2026-12-02): not during the fly-in, and not over an
         // upright phone's picker (its own Back first).

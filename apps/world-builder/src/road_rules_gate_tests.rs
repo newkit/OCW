@@ -2,9 +2,10 @@
 //! measured as the build's last check measures it (`road_rules_cmd::check`
 //! on the meshes both apps draw, then `findings::check_report`) – a plain
 //! road passes, a planted barrier on the road or on the sidewalk (I23)
-//! fails the build like a plant on a road (I1) or a hole (I14), and the
-//! rules still open (4.8.10 Q11: roads on roads, steps, kerbs and sidewalks
-//! on the road, cut crossings) are reported and fail only a strict build.
+//! fails the build like a plant on a road (I1) or a hole (I14), a road on a
+//! road does too (R3, I18; v-next), and the rules still open (4.8.10 Q11:
+//! steps, kerbs and sidewalks on the road, cut crossings) are reported and
+//! fail only a strict build.
 
 use std::collections::BTreeMap;
 
@@ -193,7 +194,7 @@ fn sidewalks_off_a_barrier_on_the_road_still_fails_the_build() {
 }
 
 #[test]
-fn the_open_road_rules_are_reported_and_fail_a_strict_build() {
+fn a_road_on_a_road_fails_the_build_the_open_rules_a_strict_one() {
     // Strips lying on each other (I18, I22 lines), a side street ending
     // 0.5 m above the road (I19), a zebra past its strip's end (I22),
     // kerbs and sidewalks of a crossing road on it (I20).
@@ -225,7 +226,9 @@ fn the_open_road_rules_are_reported_and_fail_a_strict_build() {
     cross.dress.sidewalk_m = [2.0, 2.0];
     let pkg = package(vec![main_road(), b, side, zebra, cross], vec![]);
     let c = gate(&pkg, Mode::Fail);
-    assert!(c.failure.is_none(), "{:?}", c.failure);
+    // Roads on roads fail every build (v-next); nothing else here does.
+    let (class, text) = c.failure.clone().expect("roads on roads");
+    assert_eq!(class, "road_overlap", "{text}");
     for name in [
         "road_overlap",
         "end_step",
@@ -248,7 +251,7 @@ fn the_open_road_rules_are_reported_and_fail_a_strict_build() {
             c.counts
         );
     }
-    // Every class found is an open one.
+    // Every other class found is an open one.
     for key in ROAD_RULES_OPEN {
         assert!(classify(key).is_some(), "{key}");
     }

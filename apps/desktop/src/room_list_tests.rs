@@ -373,7 +373,7 @@ fn every_row_works_on_every_device() {
         for (row, leads) in [
             ("Where to ride", Page::Sub(Sub::Worlds)),
             ("Open rooms", Page::Sub(Sub::OpenRooms)),
-            ("Planned rides", Page::Planned),
+            ("Planned rides", Page::Sub(Sub::PlannedRides)),
             ("Trainer & sensors", Page::Sub(Sub::Devices)),
             ("More", Page::RoomMore),
         ] {
@@ -658,7 +658,10 @@ fn a_cancelled_ride_again_leaves_no_workout() {
         let (loads, go) = crate::there_and_back_tests::slow(&mut app);
         to_the_list(&mut app);
         run(&mut app, &["ride.again"]);
-        assert_eq!(loads.started.load(Ordering::SeqCst), 1);
+        // (The load starts on its own thread.)
+        until(&mut app, "the load", |_| {
+            loads.started.load(Ordering::SeqCst) == 1
+        });
         if cancelled {
             run(&mut app, &["ride.cancel"]);
         }
@@ -668,6 +671,10 @@ fn a_cancelled_ride_again_leaves_no_workout() {
                 w.resource::<MenuState>().menu.page() == Some(Page::NotStarted)
             });
         }
+        // The first load has taken the error: the next one is not sent it.
+        until(&mut app, "the load's end", |w| {
+            w.resource::<crate::ride::progress::Gate>().running() == 0
+        });
         frames(&mut app, 5);
         no_ride(&app);
         go.send(Ok(())).unwrap();

@@ -75,6 +75,13 @@ impl DiskStore {
         Ok(self.dir.join(name))
     }
 
+    /// Whether the file `name` is here with `size` bytes (it is not read).
+    pub fn has(&self, name: &str, size: u64) -> bool {
+        self.path(name)
+            .and_then(|p| p.metadata().map_err(|e| e.to_string()))
+            .is_ok_and(|m| m.is_file() && m.len() == size)
+    }
+
     /// Bytes of the chunk files here (not the index, not the kept copies
     /// of manifests).
     pub fn bytes_on_disk(&self) -> u64 {

@@ -4,7 +4,10 @@
 """
 
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -442,9 +445,9 @@ class ArtStatusTest(unittest.TestCase):
         self.assertIn("renderArt(st.art)", page)
 
 
-def marker(pid, start, state="running", slot=None, checkout="OCW", command="cargo test"):
+def marker(pid, start, state="running", slot=None, checkout="OCW", command="cargo test", branch="b", **more):
     return json.dumps({"v": 1, "pid": pid, "state": state, "slot": slot, "start": start,
-                       "checkout": checkout, "branch": "b", "command": command, "os": "linux"})
+                       "checkout": checkout, "branch": branch, "command": command, "os": "linux", **more})
 
 
 class MarkerTest(unittest.TestCase):
@@ -670,6 +673,50 @@ class CpuTest(unittest.TestCase):
                          [("main", "cargo build --release", 100), ("fix-x", "cargo clippy", 50)])
         q = d.parse_linux(text, "~/src/OCW", slots=3)["queue"]
         self.assertEqual((q["used"], q["total"]), (2, 3))
+
+    def test_a_second_build_account(self):
+        # Its runs count, named apart: its "main" and its branches are not ours.
+        ps = ("    100       1  1002   400   3000 bash -c x; cd ~/src/OCW && . ~/.cargo/env && export A=1 && cargo test\n"
+              "    200       1  1003   300   3000 bash -c x; cd ~/src/OCW && . ~/.cargo/env && export A=1 && cargo build\n"
+              "    201     200  1003   290  20000 /home/other/.cargo/bin/cargo build\n"
+              "    300       1  1003    90   3000 bash -c x; cd ~/src/OCW-merge && . ~/.cargo/env && export A=1 && true\n")
+        head = "@@home\n/home/claude\n1002\n@@now\n2000\n@@ps\n" + ps
+        tasks = ("@@tasks\n" + marker(100, 1600, slot=1) + "\n" + marker(200, 1700, slot=2) + "\n"
+                 + marker(300, 1910, "waiting", checkout="OCW-merge", kind="merge", branch="merge/batch-1") + "\n")
+        out = d.parse_linux(head + tasks + "@@end\n", "~/src/OCW")
+        self.assertEqual([(t["checkout"], t["state"], t["slot"]) for t in out["tasks"] if t["source"] == "marker"],
+                         [("main", "running", 1), ("main (second account)", "running", 2),
+                          ("merge (second account)", "waiting", None)])
+        q = out["queue"]
+        self.assertEqual((q["used"], q["waiting"]), (2, 1))
+        self.assertEqual([w["branch"] for w in q["merge_slot"]["waiting"]], ["merge/batch-1 (second account)"])
+
+    def test_locks_held_without_a_task_file(self):
+        # A run that could write none (2026-12-28) still holds its lock, the merge slot's too.
+        text = ("@@home\n/home/claude\n1002\n@@now\n2000\n@@ps\n@@slots\nocw-build-slot-1.lock 51 :\n"
+                "ocw-build-slot-2.lock 52 :\nocw-build-slot-merge.lock 53 :\n"
+                "@@locks\n1: FLOCK  ADVISORY  WRITE 9 00:19:51 0 EOF\n2: FLOCK  ADVISORY  WRITE 8 00:19:53 0 EOF\n@@end\n")
+        q = d.parse_linux(text, "~/src/OCW")["queue"]
+        self.assertEqual((q["used"], q["total"], q["merge"], q["merge_slot"]["busy"]), (1, 2, ["other"], True))
+        q = d.parse_linux(text.replace("00:19:53", "00:19:99"), "~/src/OCW")["queue"]
+        self.assertEqual((q["merge"], q["merge_slot"]["busy"]), ([], False))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux poll script")
+    def test_the_poll_reads_the_task_files_of_every_account(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            for name in ("ocw-tasks", "ocw-tasks-77", "ocw-tasks-other"):
+                (t / name).mkdir()
+            (t / "ocw-tasks" / "1-1.json").write_text(marker(1, 1) + "\n")
+            (t / "ocw-tasks-77" / "2-1.json").write_text(marker(2, 1) + "\n@@slots\nmade up\n")
+            (t / "ocw-tasks-other" / "3-1.json").write_text(marker(3, 1) + "\n")
+            (t / "ocw-tasks-77" / "4-1.json").symlink_to(t / "ocw-tasks" / "1-1.json")
+            script = d.posix_script(d.LINUX_SCRIPT, "~/src/OCW")
+            part = script[script.index("ocw_tmp="):script.index("echo @@slots")]
+            out = subprocess.run(["sh", "-c", part], capture_output=True, text=True, env=dict(os.environ, OCW_TASKS_TMP=str(t))).stdout
+        self.assertEqual(sorted(m["pid"] for m in d.parse_marker_lines(out.splitlines())), [1, 2])
+        self.assertNotIn("made up", out)
+        self.assertNotIn("@TASKS@", script + d.posix_script(d.MACOS_SCRIPT, "~/src/OCW"))
 
     def test_macos_parse_with_slots_and_queue(self):
         text = ("@@self\n50\n@@home\n/Users/ocw\n501\n@@sysctl\n8\n17179869184\n@@now\n2000\n"
