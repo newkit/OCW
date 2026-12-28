@@ -272,6 +272,34 @@ fn only_the_tiles_that_changed_are_settled_again() {
     assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
 
+/// Water that only dries up in the last look leaves nothing to look at (the
+/// tunnels' step swept all of Tenerife again for five grid points,
+/// 2026-12-28).
+#[test]
+fn water_drying_up_leaves_no_tile_to_settle_again() {
+    use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    settle_under_drawn_roads(&mut pkg);
+    // A sheet 10 m over the ground, far from the path.
+    let heights = &pkg.tiles[&KEY].heights;
+    let water: Vec<(u32, f32)> = (20..26)
+        .flat_map(|k| (20..26).map(move |i| k * N + i))
+        .map(|at| (at as u32, heights[at] + 10.0))
+        .collect();
+    let t = LandUseTile {
+        classes: vec![LandClass::Meadow; 4],
+        water,
+    };
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(KEY, t)].into(),
+    });
+    let mut had = Marks::default();
+    settle_changed(&mut pkg, &mut had);
+    assert!(pkg.landuse.as_ref().unwrap().tiles[&KEY].water.is_empty());
+    assert!(had.changed(&pkg).is_empty());
+}
+
 /// The ground in front of a portal is cut away when drawn as far as it lies
 /// over the road: laid under a road crossing there it ends sooner, and what
 /// lies behind the crossing is settled too, on a tunnel's way in a cutting

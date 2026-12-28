@@ -258,7 +258,9 @@ pub fn bank_beside_roads(
         let Some(h) = ground(pkg, v, step) else {
             continue;
         };
-        if to > h && far < shore + 2.0 * crest {
+        // (No mound: where more is missing the water dries up, as at any
+        // shore, [`close_shores`]; a tank in Tenerife got a bank of 12.8 m.)
+        if to > h && to - h <= SHORE_MAX_M && far < shore + 2.0 * crest {
             st.raised += 1;
             st.max_raised_m = st.max_raised_m.max(to - h);
             changed.insert(v);

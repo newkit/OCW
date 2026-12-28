@@ -3792,6 +3792,9 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
         let (lines, banks) = settle_once(pkg, had, &mut shores);
         out.extend(lines);
         if !banks {
+            // (The last look may have dried up some water, which puts
+            // nothing on a road.)
+            *had = ground_marks::Marks::of(pkg);
             break;
         }
     }

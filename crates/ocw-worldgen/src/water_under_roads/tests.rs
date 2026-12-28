@@ -590,3 +590,33 @@ fn a_pond_without_a_bed_gets_one_but_not_under_a_road() {
     assert!(h(20.0) <= 400.0 - BED_UNDER_M && h(80.0) <= 400.0 - BED_UNDER_M);
     assert!((47..=53).all(|x| h(f64::from(x)) == 400.0));
 }
+
+/// A tank whose level stands 9 m over the road at its foot (Tenerife,
+/// 2026-12-28): no mound that high between them, the water goes instead.
+#[test]
+fn no_bank_is_a_mound() {
+    let key = TileKey { x: 0, z: 0 };
+    let mut pkg = world();
+    let water = (0..N * N)
+        .filter(|i| i % N >= 11)
+        .map(|i| (i, 409.0))
+        .collect();
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(
+            key,
+            LandUseTile {
+                classes: vec![LandClass::Water; 4],
+                water,
+            },
+        )]
+        .into(),
+    });
+    let path = road(52.0, 400.05);
+    let st = lower_water_under_roads(&mut pkg, &path);
+    assert!(!st.left_out.is_empty());
+    let b = bank_beside_roads(&mut pkg, &st.left_out, &path);
+    assert_eq!(b.raised, 0, "{b:?}");
+    let s = close_shores(&mut pkg, &mut HashSet::new(), &|_, _| path.clone());
+    assert!(s.left == 0 && s.max_raised_m <= SHORE_MAX_M, "{s:?}");
+}
