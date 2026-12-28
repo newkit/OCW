@@ -585,6 +585,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     // `route=` it names is never a reason for the load to fail.
     if let Some(w) = world.as_mut() {
         w.shared = remote.is_some();
+        w.open_at_own_place();
     }
     config.world = world;
     config.room = room_option(&pairs);

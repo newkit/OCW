@@ -237,7 +237,8 @@ pub struct Args {
     /// --list-worlds). Terrain, all roads and trees are streamed from it
     /// (use together with --route, --route-file, --route-gpx or
     /// --free-ride; alone it rides the package's first route, else a free
-    /// ride; with a place alone a free ride there). It is verified against its manifest on load (spec §4.7).
+    /// ride; with a place alone a free ride there). It is verified against
+    /// its manifest on load (spec §4.7).
     #[arg(long, value_name = "PATH|ID")]
     pub world: Option<String>,
     /// The far view's pyramid (spec 4.7.4 S-3b): the `lod.json` (path or
@@ -331,7 +332,9 @@ pub struct Args {
     #[arg(long, value_name = "X,Z", value_parser = parse_xz, allow_hyphen_values = true)]
     pub start: Option<(f64, f64)>,
     /// Free ride start: the road nearest LAT,LON degrees (a place in a
-    /// world whose metres are not known before it is open).
+    /// world whose metres are not known before it is open; on the earth, in
+    /// any of its regions). Without a road within 3 km the ride does not
+    /// load.
     #[arg(long, value_name = "LAT,LON", value_parser = parse_lat_lon, allow_hyphen_values = true, conflicts_with = "start")]
     pub start_at: Option<(f64, f64)>,
     /// The start was picked in the app (a ride switch): without a road

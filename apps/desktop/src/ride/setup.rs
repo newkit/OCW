@@ -71,6 +71,16 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     } else {
         args
     };
+    let from_there;
+    let args = match crate::world_stream::spec_at_start(args) {
+        Some(world) => {
+            let mut a = args.clone();
+            a.world = Some(world);
+            from_there = a;
+            &from_there
+        }
+        None => args,
+    };
     let (route, terrain_base) = match &args.route_file {
         Some(path) => load_route_file(path)?,
         None => match test_route(args.route_name()) {
@@ -477,9 +487,11 @@ fn free_ride_setup(
         });
     }
     let place = start_place(args, pkg);
-    // A start picked in the app is where the ride starts, or it does not
-    // load: never a road far away.
-    if let Some(p) = place.filter(|_| args.start_picked)
+    // A start picked in the app or named in degrees is where the ride
+    // starts, or it does not load: never a road far away. (`--start X,Z` on
+    // the command line takes the nearest road; a server says its own.)
+    let named = args.start.is_none() && args.server.is_none();
+    if let Some(p) = place.filter(|_| args.start_picked || named)
         && net.nearest_within(p, START_REACH_M).is_none()
     {
         return Err(NO_ROAD_NEAR.into());
@@ -690,6 +702,7 @@ mod tests {
     #[test]
     fn a_world_with_a_place_alone_is_a_free_ride_there() {
         use ocw_client::menu::places::distance_km;
+        use ocw_worldstore::stream::grid;
         use ocw_worldstore::stream::made_up::{ROAD_Z, earth};
         let dir = std::env::temp_dir().join(format!("ocw-place-alone-{}", std::process::id()));
         let mut pkg = earth::vaduz();
@@ -774,6 +787,51 @@ mod tests {
             ),
             "{s:?}"
         );
+        // In another region than the one the earth opens by itself (its
+        // first: Andorra): there, not on the nearest road of that region,
+        // 700 km away, without a word (2026-12-28).
+        let two = dir.join("two");
+        let now = ocw_worldstore::now_unix_s();
+        let mut andorra = earth::andorra();
+        andorra.routes = pkg.routes.clone();
+        let andorra = ocw_world::WorldPackage::from_bytes(&andorra.to_bytes()).unwrap();
+        earth::merge(&two, "andorra", &andorra, now - 60);
+        earth::merge(&two, "vaduz", &pkg, now - 59);
+        let root2 = two.join("root.json").display().to_string();
+        let folder2 = two.display().to_string();
+        let a = earth::on_road(&andorra, 1_500.0);
+        let in_andorra = format!("{root2}{}", grid::start_suffix(a.0, a.1));
+        let km_off = |s: &RideSetup| {
+            let f = s.free.as_ref().expect("a free ride");
+            let p = f.net.geometry(f.start.edge).point_at(f.start.offset_m);
+            distance_km(f.projection.unproject([p[0], p[2]]), at)
+        };
+        let first = ride(&root2, &["--free-ride"]);
+        assert!(km_off(&first) > 500.0, "the earth opens in Andorra");
+        for world in [&root2, &folder2, &in_andorra] {
+            for more in [
+                &["--start-at", &lat_lon][..],
+                &["--free-ride", "--start-at", &lat_lon],
+            ] {
+                let km = km_off(&ride(world, more));
+                assert!(km < 0.3, "{world} {more:?}: {km} km off");
+            }
+        }
+        // No road near the place: said, never another place.
+        let (cache, key) = (dir.join("cache"), key.display().to_string());
+        let cache = cache.display().to_string();
+        let off = pkg.projection().unproject([30_000.0, ROAD_Z + 5_000.0]);
+        let off = format!("{:.6},{:.6}", off.0, off.1);
+        let v = [
+            "--world",
+            &root2,
+            "--world-cache",
+            &cache,
+            "--trust-root",
+            &key,
+        ];
+        let e = build(&args(&[&v[..], &["--start-at", &off]].concat())).err();
+        assert_eq!(e.as_deref(), Some(NO_ROAD_NEAR));
         // A route named beside the place is ridden.
         let s = ride(&there, &["--route", "Vaduz - Malbun"]);
         assert!(s.free.unwrap().plan.is_some());

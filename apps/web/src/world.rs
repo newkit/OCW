@@ -237,6 +237,27 @@ impl WorldOptions {
         self.free_ride || (self.route.is_none() && self.names_a_place())
     }
 
+    /// The place in degrees the page's own free ride starts at, named by an
+    /// option (`pick=`, or `at=` without `near=`: the order of
+    /// [`Self::start_place`]). `None` on a server: its ride's start rules.
+    fn own_place(&self, remote: bool) -> Option<(f64, f64)> {
+        let at = self.at.filter(|_| self.near.is_none());
+        (self.pick.or(at)).filter(|_| !remote && self.rides_free())
+    }
+
+    /// An earth is opened around the place its address names, else around
+    /// its default start: the page's own place goes into the address, or
+    /// its land would not be read (spec 3.2.1 *A place alone is a free ride
+    /// there*).
+    pub fn open_at_own_place(&mut self) {
+        use ocw_worldstore::stream::grid;
+        if let Some((lat, lon)) = self.own_place(self.shared)
+            && grid::is_grid_url(&self.spec)
+        {
+            self.spec = grid::spec_from(&self.spec, lat, lon);
+        }
+    }
+
     /// The route this page looks up in the package (or the route
     /// library) by name: `?route=`, else the package's first; `None` for a
     /// free ride ([`Self::rides_free`]) and for a route the server holds
@@ -328,12 +349,13 @@ impl WorldOptions {
     pub fn lean_places(&self, remote: bool) -> Option<Vec<ocw_worldstore::stream::grid::LeanAt>> {
         use ocw_worldstore::stream::grid::LeanAt;
         let first = self.lean_open(remote)?;
-        let mut at = vec![match (first, self.at) {
-            // The place [`Self::start_place`] takes: `at=` before the
-            // address's own.
-            (_, Some((lat, lon))) if self.near.is_none() && !remote => LeanAt::LatLon(lat, lon),
-            (Some(p), _) => LeanAt::Local(p),
-            (None, _) => LeanAt::Middle,
+        // The place [`Self::start_place`] takes, before the address's own.
+        if let Some((lat, lon)) = self.own_place(remote) {
+            return Some(vec![LeanAt::LatLon(lat, lon)]);
+        }
+        let mut at = vec![match first {
+            Some(p) => LeanAt::Local(p),
+            None => LeanAt::Middle,
         }];
         at.extend(self.pick.map(|(lat, lon)| LeanAt::LatLon(lat, lon)));
         Some(at)

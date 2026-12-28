@@ -356,6 +356,16 @@ pub fn start_suffix(lat: f64, lon: f64) -> String {
     format!("{ZONE_SEP}{lat:.6},{lon:.6}")
 }
 
+/// Grid `spec` opened from (`lat`, `lon`) instead of the start its suffix
+/// names: an earth reads only the land around its start, so the place a
+/// ride starts at has to be in the spec. A zone named stays.
+pub fn spec_from(spec: &str, lat: f64, lon: f64) -> String {
+    match split_suffix(spec) {
+        (path, None, _) => format!("{path}{}", start_suffix(lat, lon)),
+        _ => spec.to_string(),
+    }
+}
+
 /// `…/root.json`, `…/grid.json` or `…/grid/latest`, each with an optional
 /// `#ZONE`; `None` for anything else (a package).
 pub fn source_of(spec: &str) -> Option<GridSource> {

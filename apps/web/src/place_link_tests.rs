@@ -24,14 +24,14 @@ const ROUTE: &str = "Vaduz - Malbun";
 /// A place 1.4 km along the road, in the block the route starts in.
 const NEAR_X: f64 = 1_500.0;
 
-/// The strip near Vaduz, its route (none: no route) along the whole road.
-fn strip(route: bool) -> ocw_world::WorldPackage {
-    let mut pkg = earth::vaduz();
+/// The made-up strip `pkg` with route `route` (none: no route) along its
+/// whole road.
+fn strip(mut pkg: ocw_world::WorldPackage, route: Option<&str>) -> ocw_world::WorldPackage {
     let g = pkg.graph.clone().expect("a graph");
     pkg.routes = Vec::new();
-    if route {
+    if let Some(name) = route {
         pkg.routes.push(ocw_world::GraphRoute {
-            name: ROUTE.into(),
+            name: name.into(),
             steps: (g.edges.iter())
                 .map(|e| RouteStep::Edge {
                     id: e.id,
@@ -58,11 +58,19 @@ fn files_below(dir: &Path, url: &str, out: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
-/// The files site with the earth of [`strip`].
+/// The files site with an earth of the strip near Vaduz.
 fn site(name: &str, route: bool) -> Vec<(String, Vec<u8>)> {
+    let vaduz = strip(earth::vaduz(), route.then_some(ROUTE));
+    site_of(name, &[("vaduz", vaduz)])
+}
+
+/// The files site with the earth of `regions`.
+fn site_of(name: &str, regions: &[(&str, ocw_world::WorldPackage)]) -> Vec<(String, Vec<u8>)> {
     let dir = std::env::temp_dir().join(format!("ocw-place-link-{name}-{}", std::process::id()));
     let now = ocw_server::unix_now_ms() / 1000;
-    earth::merge(&dir, "vaduz", &strip(route), now - 60);
+    for (i, (region, pkg)) in regions.iter().enumerate() {
+        earth::merge(&dir, region, pkg, now - 60 + i as i64);
+    }
     let mut files = Vec::new();
     files_below(&dir, ROOT.trim_end_matches("/root.json"), &mut files);
     let _ = std::fs::remove_dir_all(&dir);
@@ -159,6 +167,61 @@ fn a_link_with_only_a_place_is_a_free_ride_there() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A place in another region than the one the address opens by itself
+/// (none named: the earth's first region; or another place in it): the
+/// place in the option is the start, so its land is read. It said "No road
+/// within 3 km of the start point" on the earth of 2026-12-28 (Andorra
+/// opened, `at=` in Vaduz).
+#[test]
+fn a_place_in_another_region_is_ridden_there() {
+    let files = site_of(
+        "regions",
+        &[
+            ("andorra", strip(earth::andorra(), Some("Ada's Andorra"))),
+            ("vaduz", strip(earth::vaduz(), Some(ROUTE))),
+        ],
+    );
+    let (vaduz, andorra) = (on_road(NEAR_X), earth::on_road(&earth::andorra(), NEAR_X));
+    let said = |at: (f64, f64)| format!("{:.6}%2C{:.6}", at.0, at.1);
+    let (v, a) = (said(vaduz), said(andorra));
+    // The map alone opens in Andorra.
+    let app = page(&files, &format!("?world={ROOT}")).unwrap();
+    assert_eq!(route_of(&app).as_deref(), Some("Ada's Andorra"));
+    let mut wrong = Vec::new();
+    for (q, at) in [
+        (format!("?world={ROOT}&at={v}"), vaduz),
+        (format!("?world={ROOT}&at={v}&free=1"), vaduz),
+        (format!("?world={ROOT}&at={a}"), andorra),
+        (format!("?world={ROOT}%23{a}&at={v}"), vaduz),
+        (format!("?world={ROOT}%23{v}&at={a}"), andorra),
+        // A place picked, riding alone: before every other place, as the
+        // ride's start takes it.
+        (format!("?world={ROOT}&pick={v}"), vaduz),
+        (format!("?world={ROOT}%23{a}&at={a}&pick={v}"), vaduz),
+    ] {
+        match page(&files, &q) {
+            Err(e) => wrong.push(format!("{q}: {e}")),
+            Ok(app) => {
+                let km = distance_km(ocw_ui::places::here(app.world()).unwrap(), at);
+                let (held, all) = blocks(&app);
+                if km > 0.3 || route_of(&app).is_some() || held >= all {
+                    let r = route_of(&app);
+                    wrong.push(format!("{q}: {km:.1} km off, {r:?}, {held}/{all} blocks"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A named route's address stays, and so does a server's: its ride
+    // starts where the server says.
+    let spec = |q: &str| crate::parse_query(q, true).0.world.unwrap().spec;
+    let here = format!("{ROOT}#{:.6},{:.6}", andorra.0, andorra.1);
+    let q = format!("?world={ROOT}%23{a}&at={v}&route=somewhere");
+    assert_eq!(spec(&q), here);
+    let q = format!("?world={ROOT}%23{a}&pick={v}&server=https%3A%2F%2F203.0.113.7%3A47801");
+    assert_eq!(spec(&q), here);
 }
 
 /// The page's own link of this kind: *Leave* in an earth room whose ride

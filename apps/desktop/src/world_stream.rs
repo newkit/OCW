@@ -416,6 +416,31 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
     Ok(o)
 }
 
+/// `spec` names a grid version (on a files site or this computer).
+fn is_grid(spec: &str) -> bool {
+    if is_url(spec) {
+        ocw_worldstore::stream::grid::is_grid_url(spec)
+    } else {
+        ocw_worldstore::stream::file::grid_spec(spec).is_some()
+    }
+}
+
+/// `--world` as a free ride from `--start-at` opens it: an earth reads only
+/// the land around the place its spec names (else around its default
+/// start), so the start goes into the spec (spec 3.2.1 *A place alone is a
+/// free ride there*). `None`: as given.
+pub fn spec_at_start(args: &crate::Args) -> Option<String> {
+    let spec = args.world.as_deref()?;
+    let (lat, lon) = args.start_at?;
+    (args.free_ride
+        && args.start.is_none()
+        && !args.graph_route()
+        && args.route_file.is_none()
+        && args.server.is_none()
+        && is_grid(spec))
+    .then(|| ocw_worldstore::stream::grid::spec_from(spec, lat, lon))
+}
+
 /// Where a desktop ride on a grid zone opens lean (spec 4.7.5 E2 part 2:
 /// only the graph blocks around its start, the next ones as the rider
 /// nears them, at most 16): a free ride from a start place known before
@@ -425,11 +450,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
 pub fn lean_start(args: &crate::Args, spec: &str) -> Option<ocw_worldstore::stream::grid::LeanAt> {
     use ocw_worldstore::stream::grid::LeanAt;
     let off = std::env::var("OCW_DESKTOP_LEAN").is_ok_and(|v| v == "0");
-    let grid = if is_url(spec) {
-        ocw_worldstore::stream::grid::is_grid_url(spec)
-    } else {
-        ocw_worldstore::stream::file::grid_spec(spec).is_some()
-    };
+    let grid = is_grid(spec);
     // An earth ride's start (`#LAT,LON`, spec 4.7.5 *E4c – built*) is a
     // start place too: the blocks around it.
     let earth_start =

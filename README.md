@@ -434,7 +434,7 @@ console:
 | `gpu=webgpu\|webgl2` | Force the WebGPU or the WebGL 2 build (`webgpu-failed=1` marks the page's own fallback reload) |
 | `origin=LAT,LON` | Give the test route a place on the globe (the GPS line in the HUD, the sun, the FIT track), e.g. `origin=47.13996,9.52151` |
 | `world=ID\|ID@VERSION\|URL` | Stream a world package (below) |
-| `free=1` | With `world=`: a free ride on its road network instead of a route; not needed when the link names a place and no route (`world=…/earth/root.json#LAT,LON`, `at=LAT,LON`): that is a free ride there, while a map alone rides its first route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
+| `free=1` | With `world=`: a free ride on its road network instead of a route; not needed when the link names a place and no route (`world=…/earth/root.json#LAT,LON`, `at=LAT,LON`): that is a free ride there, in any region of the earth (`at=` wins over the address's `#LAT,LON`), while a map alone rides its first route (Delete / Q and Page Down / E, the D-pad or a tap on the fan choose the exit; otherwise the junctions take their default exit) |
 | `tiles=1–8`, `keep=2–12` | With `world=`: fetch radius and keep radius in tiles around the rider |
 | `memory-mb=N`, `cache-mb=N`, `cache=0` | With `world=`: memory for loaded tiles, the browser cache's budget, no cache |
 | `reports=1` | The page log gets the app's reports (streaming, meshes, draws, entities) every 2 s, for measuring; without it one when something changed, at most every 10 s. In a ride: `reports on` in the console |
