@@ -1817,12 +1817,14 @@ pub fn build_tile_meshes_with(
 #[derive(Clone, Copy)]
 enum WaterPass {
     Ride,
+    #[cfg(not(target_arch = "wasm32"))]
     Inspect,
 }
 
 /// Inspect the source crossing before the compatibility correction used
 /// when riding older tiles. Otherwise a faulty build could pass the road
 /// sweep solely because the renderer hid a stream below the pavement.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn build_tile_for_clearance(
     pkg: &WorldPackage,
     key: TileKey,
