@@ -7,6 +7,11 @@
 //! the server does not answer, never in a ride, and nobody with
 //! `net.public_server` off. The ride whose card is seen is asked for once a
 //! minute more: when its room opens.
+//!
+//! **Waiting (stage 8):** the open card of a ride whose room opens within the
+//! hour asks as the browser's page does ([`ocw_client::room_wait`]), counts
+//! down by the server's clock and presses its own *Join* ([`follow_card`]):
+//! the way of a rider's press, with the question about a missing trainer.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,11 +21,14 @@ use clap::{Arg, Command};
 use ocw_client::menu::model::{Action, Menu, Page};
 use ocw_client::menu::open_rooms::{PAGE_EVERY_S, RowLook, WALL_EVERY_S, ask_after};
 use ocw_client::menu::pages::{self as sub, Activate, Row};
-use ocw_client::menu::planned::{self as model, ASK_COMMAND, FILE_COMMAND, Known, Planned};
+use ocw_client::menu::planned::{
+    self as model, ASK_COMMAND, FILE_COMMAND, Known, Planned, WAIT_COMMAND,
+};
 use ocw_client::menu::planned_file::readable_file;
 use ocw_client::menu::planned_time::LocalZone;
 use ocw_client::menu::room::RoomRow;
-use ocw_client::room_wait::{Reply, poll_url};
+use ocw_client::public::JoinInfo;
+use ocw_client::room_wait::{Reply, ServerClock, poll_url};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::menu::{CompanionRow, ListRow, MenuCompanion, MenuSpot, MenuView};
 use ocw_render::wall_calendar::{Sheet, arrow_rects, day_rect, on_face};
@@ -38,11 +46,17 @@ const REOPEN_S: f64 = 5.0;
 /// app makes its own then.
 const NO_ANSWER_S: f64 = 20.0;
 const FILE_S: f64 = 6.0;
-/// When a ride's room opens is asked for again after this (s), for a ride
-/// that had the focus this long.
-const ROOM_EVERY_S: f64 = 60.0;
+/// When a ride's room opens is asked for a ride that had the focus this long
+/// (s), and an answer that takes longer than this does not come.
 const REST_S: f64 = 0.6;
-/// How long *Join* that came by itself takes no press (s), as a room's.
+const NO_ROOM_ANSWER_S: f64 = 8.0;
+/// Between two frames the computer's clock went this much (ms) further or
+/// less than the app: it slept, or its clock was put right. A frame this
+/// long (s) is a sleep the app's own clock counts.
+const CLOCK_JUMP_MS: i64 = 2_000;
+const ASLEEP_S: f64 = 5.0;
+/// How long a first row that came by itself takes no press (s), as a room's
+/// *Join*.
 const JOIN_QUIET_S: f64 = 0.6;
 /// A window at least this wide has room for the calendar beside the page:
 /// its days can be pressed.
@@ -80,6 +94,15 @@ struct Filing {
     since_s: f64,
 }
 
+/// The question for a ride's room on its way: since when (s), and whether
+/// this app was counted by it among those who wait.
+struct Asked {
+    key: u32,
+    inbox: TextInbox,
+    since_s: f64,
+    counted: bool,
+}
+
 /// The fetches under way and what the rider looks at.
 #[derive(Resource, Default)]
 struct Rides {
@@ -89,14 +112,18 @@ struct Rides {
     failed: u32,
     /// The join info of the server asked (the outer `None`: not looked yet).
     url: Option<Option<String>>,
-    /// The ride whose room was asked for, and when each was.
-    room: Option<(u32, TextInbox, f64)>,
-    rooms_asked: HashMap<u32, f64>,
+    /// The ride whose room was asked for, and when each is asked for next.
+    room: Option<Asked>,
+    next_ask: HashMap<u32, f64>,
+    /// The server's clock beside the computer's, by its last answers.
+    clock: ServerClock,
+    /// This app among those who wait: any text, new for each run.
+    token: String,
     /// The ride with the focus, since when.
     rest: Option<(u32, f64)>,
     file: Option<Filing>,
-    /// The open card, whether it had *Join*, and until when that is quiet.
-    card: Option<(u32, bool)>,
+    /// The open card, its first row, and until when a new one is quiet.
+    card: Option<(u32, String)>,
     quiet_s: Option<f64>,
     /// The month beside the page: the day it follows, and how many months the
     /// rider turned it from there.
@@ -116,11 +143,13 @@ pub(crate) fn build(app: &mut App) {
             Update,
             (
                 follow_url,
+                follow_clock,
                 tick,
                 ask,
                 pump,
                 ask_room,
                 pump_room,
+                follow_card,
                 pump_file,
                 look,
                 follow_wall,
@@ -152,6 +181,27 @@ pub(crate) fn build(app: &mut App) {
                         .value_parser(clap::value_parser!(u32)),
                 ),
             |world, m| file(world, m.get_one::<u32>("ride").copied().unwrap_or(0)),
+        ))
+        .console_command(ConsoleCommand::new(
+            Permission::User,
+            Command::new(WAIT_COMMAND)
+                .about(
+                    "Whether the open card of a planned ride joins by itself when its room opens",
+                )
+                .arg(
+                    Arg::new("by_itself")
+                        .required(true)
+                        .value_parser(["on", "off"]),
+                ),
+            |world, m| {
+                let on = m.get_one::<String>("by_itself").is_some_and(|v| v == "on");
+                world.resource_mut::<ServerRides>().0.join_by_itself(on)?;
+                Ok(if on {
+                    "joins by itself when the room opens".into()
+                } else {
+                    "does not join by itself".into()
+                })
+            },
         ));
 }
 
@@ -186,6 +236,7 @@ fn follow_url(world: &mut World) {
     });
     *world.resource_mut::<Rides>() = Rides {
         url: Some(url.clone()),
+        token: format!("{:016x}", random_bits()),
         ..default()
     };
     set_time(world);
@@ -197,14 +248,64 @@ fn follow_url(world: &mut World) {
     }
 }
 
-/// The time to the minute (Unix ms).
-fn minute(world: &World) -> i64 {
-    let set = world.get_resource::<PlannedSource>().and_then(|s| s.now);
-    let now = match set {
+/// The computer's time (Unix ms).
+fn computers_ms(world: &World) -> i64 {
+    match world.get_resource::<PlannedSource>().and_then(|s| s.now) {
         Some(f) => f(world),
         None => (ocw_render::stamp::wall_unix_s() * 1000.0) as i64,
-    };
+    }
+}
+
+/// The time by the server's clock, where it has said it (Unix ms).
+fn server_ms(world: &World) -> i64 {
+    let clock = world.resource::<Rides>().clock;
+    clock.server_now(computers_ms(world))
+}
+
+/// The same to the minute.
+fn minute(world: &World) -> i64 {
+    let now = server_ms(world);
     now - now.rem_euclid(60_000)
+}
+
+fn random_bits() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return (js_sys::Math::random() * u64::MAX as f64) as u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::hash::BuildHasher;
+        // (Its keys are the system's random numbers.)
+        std::hash::RandomState::new().hash_one(0_u8)
+    }
+}
+
+/// 0 – 1: so that not all apps ask in the same second.
+fn jitter() -> f64 {
+    random_bits() as f64 / u64::MAX as f64
+}
+
+/// The computer slept, or its clock was put right: nothing under way counts,
+/// and what is seen is asked for at once.
+fn follow_clock(world: &mut World, mut last: Local<Option<(f64, i64)>>) {
+    let (app, wall) = (
+        world
+            .get_resource::<Time<Real>>()
+            .map_or(0.0, |t| t.elapsed_secs_f64()),
+        computers_ms(world),
+    );
+    let Some((app0, wall0)) = last.replace((app, wall)) else {
+        return;
+    };
+    let by_app = app - app0;
+    let off = (wall - wall0) - (by_app * 1000.0) as i64;
+    if off.abs() <= CLOCK_JUMP_MS && by_app <= ASLEEP_S {
+        return;
+    }
+    debug!("the computer's clock jumped: asking the server again");
+    let mut r = world.resource_mut::<Rides>();
+    (r.room, r.asked_s, r.inbox) = (None, None, None);
+    r.next_ask.clear();
+    crate::rooms::ask_now(world);
 }
 
 /// The time and its zone.
@@ -248,7 +349,7 @@ fn tick(world: &mut World) {
     }
     let mut p = world.resource_mut::<ServerRides>();
     if let Some(r) = new_rooms {
-        p.0.rooms = r;
+        p.0.set_rooms(r);
     }
     if forget {
         p.0.forget_filed();
@@ -333,7 +434,14 @@ fn pump(world: &mut World) {
                 set_time(world);
                 debug!(rides = rides.len(), "the server's planned rides");
                 world.resource_mut::<Rides>().failed = 0;
-                world.resource_mut::<ServerRides>().0.update(rides);
+                let mut p = world.resource_mut::<ServerRides>();
+                p.0.update(rides);
+                // A moved ride's room says its new time.
+                let moved: Vec<u32> = (p.0.rides().iter().map(|r| r.key))
+                    .filter(|k| !p.0.has_said(*k))
+                    .collect();
+                let mut r = world.resource_mut::<Rides>();
+                moved.iter().for_each(|k| _ = r.next_ask.remove(k));
                 keep(world, &text);
             }
             Err(e) => no_list(world, &e, true),
@@ -377,13 +485,28 @@ fn ride_seen(menu: &Menu) -> Option<u32> {
     }
 }
 
+/// The ride whose card is open on the screen, in the start room.
+fn open_card(world: &World) -> Option<u32> {
+    match menu_page(world)? {
+        Page::Sub(sub::Page::PlannedRide(k)) if crate::room::in_room(world) => Some(k),
+        _ => None,
+    }
+}
+
 /// Asks when the room of the ride that is looked at opens.
-fn ask_room(world: &mut World) {
+fn ask_room(world: &mut World, mut opened: Local<Option<u32>>) {
     let now = crate::now(world);
     let seen = world
         .get_resource::<MenuState>()
         .and_then(|m| ride_seen(&m.menu));
+    let card = open_card(world);
     let mut r = world.resource_mut::<Rides>();
+    // A card that opens asks at once: from now on it is counted.
+    if std::mem::replace(&mut *opened, card) != card
+        && let Some(k) = card
+    {
+        r.next_ask.remove(&k);
+    }
     let Some(key) = seen else {
         r.rest = None;
         return;
@@ -392,44 +515,99 @@ fn ask_room(world: &mut World) {
         r.rest = Some((key, now));
     }
     let rested = r.rest.is_some_and(|(_, t)| now - t >= REST_S);
-    let recent = r
-        .rooms_asked
-        .get(&key)
-        .is_some_and(|t| now - t < ROOM_EVERY_S);
-    if !rested || recent || r.room.is_some() || !crate::room::in_room(world) {
+    let due = r.next_ask.get(&key).is_none_or(|t| now >= *t);
+    if !rested || !due || r.room.is_some() || !crate::room::in_room(world) {
         return;
     }
-    let room = world.resource::<ServerRides>().0.room_wanted(key);
-    let url = room.and_then(|room| Some(poll_url(&join_info(world)?, room, None)));
+    let r = world.resource::<Rides>();
+    let p = &world.resource::<ServerRides>().0;
+    let counted = card == Some(key) && p.counts_me(key);
+    let token = counted.then_some(r.token.as_str());
+    let url = p
+        .room_wanted(key)
+        .and_then(|room| Some(poll_url(&join_info(world)?, room, token)));
     let Some(inbox) = url.and_then(|u| fetch(world, u)) else {
         return;
     };
-    let mut r = world.resource_mut::<Rides>();
-    r.room = Some((key, inbox, now));
-    r.rooms_asked.insert(key, now);
+    world.resource_mut::<Rides>().room = Some(Asked {
+        key,
+        inbox,
+        since_s: now,
+        counted,
+    });
 }
 
 fn pump_room(world: &mut World) {
     let now = crate::now(world);
-    let Some((key, inbox, since)) = &world.resource::<Rides>().room else {
+    let Some(asked) = &world.resource::<Rides>().room else {
         return;
     };
-    let (key, late) = (*key, now - since > NO_ANSWER_S);
-    let got = take(Some(inbox));
-    if got.is_none() && !late {
-        return;
-    }
+    let (key, since, counted) = (asked.key, asked.since_s, asked.counted);
+    let got = match take(Some(&asked.inbox)) {
+        None if now - since <= NO_ROOM_ANSWER_S => return,
+        None => Err("no answer in time".into()),
+        Some(got) => got,
+    };
     world.resource_mut::<Rides>().room = None;
-    let Some(Ok((status, text))) = got else {
-        return;
+    let (reply, full) = match got {
+        Ok((status, text)) => {
+            let full = JoinInfo::parse(&text).is_ok_and(|i| i.full);
+            (Reply::from_http(status, &text, ""), full)
+        }
+        Err(e) => (Reply::network_error(&e), false),
     };
-    let reply = Reply::from_http(status, &text, "");
+    if let Reply::Room(a) = &reply
+        && a.now.is_some()
+    {
+        // (How long it was under way, by the app: the computer's clock may
+        // have been put right meanwhile.)
+        let received = computers_ms(world);
+        let sent = received - ((now - since) * 1000.0) as i64;
+        let mut r = world.resource_mut::<Rides>();
+        r.clock = (r.clock).follow(ServerClock::from_answer(a.now, sent, received));
+        if minute(world) != world.resource::<ServerRides>().0.now {
+            set_time(world);
+        }
+    }
+    let server = server_ms(world);
+    let mut p = world.resource_mut::<ServerRides>();
+    p.0.room_said(key, &reply, full);
+    let mut again = p.0.ask_again_ms(key, server, jitter()) as f64 / 1000.0;
+    if p.0.counts_me(key) && !counted {
+        // Asked beside the list, just before the card was opened.
+        again = again.min(1.0);
+    }
+    let moved = p.0.disagrees(key);
+    let mut r = world.resource_mut::<Rides>();
+    r.next_ask.insert(key, now + again);
     if reply == Reply::Open {
         // It has just opened: the list of rooms has it.
         crate::rooms::ask_now(world);
-        return;
+    } else if moved && r.asked_s.is_none_or(|t| now - t > REOPEN_S) {
+        // The list of rides has its new time.
+        r.asked_s = None;
     }
-    world.resource_mut::<ServerRides>().0.room_said(key, &reply);
+}
+
+/// The open card counts down, and joins when its ride's room is open: it
+/// presses its *Join*, once.
+fn follow_card(world: &mut World, mut wanted: Local<bool>) {
+    let card = open_card(world);
+    let (server, now) = (server_ms(world), crate::now(world));
+    // (Every frame: nothing on the wall follows from it.)
+    let mut p = world.resource_mut::<ServerRides>();
+    let joins = p.bypass_change_detection().0.watch(card, server, now);
+    let wants = p.0.wants_its_word();
+    if !std::mem::replace(&mut *wanted, wants)
+        && wants
+        && let Some(k) = card
+    {
+        world.resource_mut::<Rides>().next_ask.remove(&k);
+    }
+    if joins && let Some(mut m) = world.get_resource_mut::<MenuState>() {
+        info!("the planned ride's room is open: joining");
+        m.queue(Action::Click(0));
+    }
 }
 
 /// *Add to my calendar*.
@@ -499,15 +677,16 @@ fn save(world: &mut World, (key, starts): (u32, i64), name: &str, text: &str) {
     p.0.file_went(key, starts, went);
 }
 
-/// Before the menu's input: *Join* that has just come to the open card is
-/// quiet for a moment.
+/// Before the menu's input: a first row that has just come to the open card
+/// in the place of another (*Join*, *Do not join*) is quiet for a moment.
 pub(crate) fn prepare(world: &mut World) {
     let Some(page) = menu_page(world) else { return };
     let now = crate::now(world);
     let card = match page {
-        Page::Sub(sub::Page::PlannedRide(k)) => world
-            .get_resource::<ServerRides>()
-            .map(|r| (k, r.0.can_join(k))),
+        Page::Sub(p @ sub::Page::PlannedRide(k)) => {
+            let first = rows(world, p).into_iter().next();
+            Some((k, first.map(|r| r.label).unwrap_or_default()))
+        }
         _ => None,
     };
     let Some(mut r) = world.get_resource_mut::<Rides>() else {
@@ -516,11 +695,8 @@ pub(crate) fn prepare(world: &mut World) {
     if r.card == card {
         return;
     }
-    match (r.card, card) {
-        (Some((a, false)), Some((b, true))) if a == b => r.quiet_s = Some(now + JOIN_QUIET_S),
-        (_, Some((_, true))) => {}
-        _ => r.quiet_s = None,
-    }
+    let same = matches!((&r.card, &card), (Some((a, _)), Some((b, _))) if a == b);
+    r.quiet_s = same.then_some(now + JOIN_QUIET_S);
     r.card = card;
 }
 
@@ -654,7 +830,9 @@ pub(crate) fn dress(world: &World, menu: &Menu, view: &mut MenuView) {
     view.title = title(p, page);
     if let sub::Page::PlannedRide(key) = page {
         view.status = p.card_status(key);
-        view.text = p.card(key);
+        view.emphasis = p.big(key).into_iter().collect();
+        view.text = p.wait_text(key);
+        view.text.extend(p.card(key));
         let list = menu.under(&|p| crate::menu::sub_rows(world, p));
         if let Some(list) = list.filter(|l| is_page(l.page())) {
             let looks = drawn(p, &list);

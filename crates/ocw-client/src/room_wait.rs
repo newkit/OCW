@@ -1,7 +1,8 @@
 //! Waiting for a hosted ride's room (spec 6.2 *Rooms*, *Waiting for a
 //! ride's room*; decisions R2 – R5 of 2026-12-16), Bevy-free and shared by
-//! the browser page (mirrored in `apps/web/web/ocw-room-wait.js`) and,
-//! later, the desktop app.
+//! the browser page (mirrored in `apps/web/web/ocw-room-wait.js`) and the
+//! start room's cards of planned rides (`crate::menu::planned`, spec 3.2.8
+//! stage 8).
 //!
 //! A join link (`?together=1&room=ride-7`) may be opened before the ride's
 //! room is open – rooms open 15 min before the start. The server's join
@@ -17,7 +18,8 @@
 //!   page left open polls once at `opens_at − 1 h` ([`poll_delay_ms`]);
 //! - [`Phase::Live`]: the last hour: "Room opens in 12:34", "Start 18:00 ·
 //!   in 27:34", "3 riders waiting" (R5 (b)); polls every 30 s, in the last
-//!   60 s every 2 s with jitter, and joins by itself on the first 200 (R2);
+//!   60 s (spread over its first 5 s) every 2 s with jitter, and joins by
+//!   itself on the first 200 (R2);
 //! - the end states, each a clear card: ended (with the results), cancelled,
 //!   failed (with the reason), unknown – and only a real network failure
 //!   ([`Reply::Unreachable`]: no answer, 5xx) says the server cannot be
@@ -47,6 +49,9 @@ pub const FAST_JITTER_MS: f64 = 1_000.0;
 pub const LATE_FAST_MS: i64 = 120_000;
 /// The late polls.
 pub const LATE_POLL_MS: f64 = 10_000.0;
+/// The first poll of the last minute is spread over this long: else all who
+/// wait would ask in the same second.
+pub const FAST_SPREAD_MS: f64 = 5_000.0;
 /// The far page's one poll at `opens_at − 1 h` is spread over this long.
 pub const FAR_JITTER_MS: f64 = 30_000.0;
 /// The longest a text from the server is shown (characters).
@@ -255,6 +260,17 @@ impl ServerClock {
     pub fn server_now(self, client_ms: i64) -> i64 {
         client_ms + self.offset_ms
     }
+
+    /// The clock after another answer: each says it a little differently, by
+    /// how long it was under way. A countdown does not jump for that; a
+    /// difference over a second is a clock that was put right.
+    pub fn follow(self, new: ServerClock) -> ServerClock {
+        if (new.offset_ms - self.offset_ms).abs() > 1_000 {
+            new
+        } else {
+            self
+        }
+    }
 }
 
 /// Where the waiting page is.
@@ -304,7 +320,8 @@ pub fn phase(reply: &Reply, server_now: i64) -> Phase {
 
 /// When to fetch the join info again (ms from now, the moment the reply
 /// came), `jitter` in [0, 1): far → at `opens_at − 1 h` (spread over 30 s);
-/// live → every 30 s ± 10 %, but not past the start of the last minute;
+/// live → every 30 s ± 10 %, but not past the start of the last minute (and
+/// 5 s, spread);
 /// the last minute and two minutes after `opens_at` → 1.5 – 2.5 s; later
 /// still planned → 10 s ± 10 %; `None` for every other phase.
 pub fn poll_delay_ms(reply: &Reply, server_now: i64, jitter: f64) -> Option<u64> {
@@ -326,7 +343,7 @@ pub fn poll_delay_ms(reply: &Reply, server_now: i64, jitter: f64) -> Option<u64>
                 (rem - LIVE_BEFORE_MS) as f64 + j * FAR_JITTER_MS
             } else if rem > FAST_WINDOW_MS {
                 around(POLL_MS)
-                    .min((rem - FAST_WINDOW_MS) as f64)
+                    .min((rem - FAST_WINDOW_MS) as f64 + j * FAST_SPREAD_MS)
                     .max(1_000.0)
             } else if rem > -LATE_FAST_MS {
                 FAST_POLL_MS + j * FAST_JITTER_MS
@@ -904,6 +921,12 @@ mod tests {
             (c.big.as_str(), c.small.as_str()),
             ("Room opening …", "Start 18:27 · started")
         );
+        // The next answers differ by their way: the countdown is steady.
+        let near = |ms| ServerClock {
+            offset_ms: clock.offset_ms + ms,
+        };
+        assert_eq!(clock.follow(near(900)), clock);
+        assert_eq!(clock.follow(near(-1_001)), near(-1_001));
         // Without the clock the client's own is used.
         assert_eq!(ServerClock::from_answer(None, 5, 9).offset_ms, 0);
     }
@@ -953,9 +976,12 @@ mod tests {
         assert_eq!(at(30 * MIN, 0.0), 27_000);
         assert_eq!(at(30 * MIN, 0.5), 30_000);
         assert_eq!(at(30 * MIN, 0.999_999), 33_000);
-        // Not past the last minute's start.
-        assert_eq!(at(70_000, 0.5), 10_000);
-        assert_eq!(at(60_500, 0.5), 1_000);
+        // Not past the last minute's start, which is not everybody's same
+        // second.
+        assert_eq!(at(70_000, 0.0), 10_000);
+        assert_eq!(at(70_000, 0.5), 12_500);
+        assert_eq!(at(60_500, 0.0), 1_000);
+        assert_eq!(at(60_500, 0.999_999), 5_500);
         // The last minute and two after: 1.5 – 2.5 s.
         for rem in [60_000, 30_000, 1, 0, -60_000, -119_999] {
             for j in [0.0, 0.3, 0.999_999] {

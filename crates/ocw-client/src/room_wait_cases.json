@@ -159,6 +159,42 @@
     },
     {
       "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440480000, \"starts_at\": 1797441380000, \"waiting\": 3}",
+        "client_now": 1797440399985,
+        "jitter": 0.5,
+        "received": 1797440399990,
+        "room": "ride-7",
+        "sent": 1797440399980,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: the first poll of the last minute is spread",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens in 1:20",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:16 · in 16:20",
+          "waiting": "3 riders waiting"
+        },
+        "poll_ms": 22500,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
         "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797444000000, \"starts_at\": 1797444900000, \"waiting\": 1}",
         "client_now": 1797440400000,
         "jitter": 0.5,
@@ -225,7 +261,7 @@
           "small": "Start 18:16 · in 16:10",
           "waiting": "3 riders waiting"
         },
-        "poll_ms": 9800,
+        "poll_ms": 14750,
         "server_now": 1797440400200
       }
     },
