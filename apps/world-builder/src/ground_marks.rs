@@ -12,9 +12,21 @@ use std::path::{Path, PathBuf};
 use ocw_world::WorldPackage;
 use ocw_world::package::TileKey;
 
-/// A mark per tile, of all that the settling depends on.
+/// So near a border (m) a change concerns the tile beyond it too: the ground
+/// in front of a portal is cut up to 60 m on.
+const BORDER_M: f64 = 65.0;
+
+/// Marks per tile, of all that the settling depends on: of its middle and of
+/// the parts within [`BORDER_M`] of its borders, by [`part`].
 #[derive(Debug, Clone, Default, PartialEq, Hash)]
-pub struct Marks(BTreeMap<TileKey, u64>);
+pub struct Marks(BTreeMap<TileKey, [u64; 9]>);
+
+/// Which of a tile's 3 x 3 parts grid vertex `i` of `n` by `n` is in, the
+/// border parts `edge` vertices wide.
+fn part(i: usize, n: usize, edge: usize) -> usize {
+    let of = |k: usize| usize::from(k >= edge) + usize::from(k + edge >= n);
+    3 * of(i / n) + of(i % n)
+}
 
 impl Marks {
     pub fn of(pkg: &WorldPackage) -> Self {
@@ -38,26 +50,34 @@ impl Marks {
                 }
             }
         }
+        let n = pkg.samples as usize;
+        let edge = (BORDER_M / pkg.spacing_m()).ceil() as usize + 1;
         let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
         let marks = ocw_worldgen::par::map(&keys, ocw_worldgen::par::threads(), |k| {
-            let mut h = hasher();
-            for y in &pkg.tiles[k].heights {
-                y.to_bits().hash(&mut h);
+            let mut parts: [_; 9] = std::array::from_fn(|_| hasher());
+            for (i, y) in pkg.tiles[k].heights.iter().enumerate() {
+                y.to_bits().hash(&mut parts[part(i, n, edge)]);
             }
             for (i, l) in (pkg.landuse.iter())
                 .filter_map(|l| l.tiles.get(k))
                 .flat_map(|t| &t.water)
             {
-                (i, l.to_bits()).hash(&mut h);
+                (i, l.to_bits()).hash(&mut parts[part(*i as usize, n, edge)]);
             }
-            cuts.get(k).hash(&mut h);
-            h.finish()
+            parts.map(|mut h| {
+                cuts.get(k).hash(&mut h);
+                h.finish()
+            })
         });
         Self(keys.into_iter().zip(marks).collect())
     }
 
+    /// (With the program's own mark: another builder may draw the roads
+    /// another way.)
     fn digest(&self) -> String {
         let mut h = hasher();
+        let exe = std::env::current_exe().and_then(std::fs::metadata);
+        (exe.ok().map(|m| (m.len(), m.modified().ok()))).hash(&mut h);
         self.hash(&mut h);
         format!("{:016x}", h.finish())
     }
@@ -82,23 +102,31 @@ impl Marks {
     }
 
     /// The tiles of `pkg` whose roads must be looked at again: those changed
-    /// since these marks and the ones beside them (the vertices of a border
-    /// are both's, and the ground in front of a portal is cut up to 60 m
-    /// on).
+    /// since these marks, and the ones beside them where it changed near
+    /// their border ([`BORDER_M`]).
     pub fn changed(&self, pkg: &WorldPackage) -> BTreeSet<TileKey> {
         let now = Self::of(pkg);
-        (now.0.iter())
-            .filter(|(k, m)| self.0.get(k) != Some(m))
-            .flat_map(|(k, _)| {
-                (-1..=1).flat_map(move |x| {
-                    (-1..=1).map(move |z| TileKey {
-                        x: k.x + x,
-                        z: k.z + z,
-                    })
-                })
-            })
-            .filter(|k| now.0.contains_key(k))
-            .collect()
+        let mut out = BTreeSet::new();
+        for (k, m) in &now.0 {
+            let had = self.0.get(k);
+            for (i, m) in m.iter().enumerate() {
+                if had.is_some_and(|h| h[i] == *m) {
+                    continue;
+                }
+                // (A corner part concerns the tiles beside it as well.)
+                let to = |d: usize| if d == 0 { -1..=0 } else { 0..=d as i32 - 1 };
+                for z in to(i / 3) {
+                    for x in to(i % 3) {
+                        out.insert(TileKey {
+                            x: k.x + x,
+                            z: k.z + z,
+                        });
+                    }
+                }
+            }
+        }
+        out.retain(|k| now.0.contains_key(k));
+        out
     }
 }
 

@@ -173,3 +173,66 @@ fn the_tiles_share_the_earth_out() {
         assert!(m.normals.iter().all(|n| n[1] > 0.0));
     }
 }
+
+/// Two tunnels beside each other, one still open where the other is in its
+/// tube (ways 123531462 and 24331330, Santa Cruz de Tenerife): the verge of
+/// the open one ends at the other's lane.
+#[test]
+fn an_open_stretchs_verge_ends_at_the_tunnel_beside_it() {
+    // How far over the other's lane (its edge at z = `beside`) the open one's
+    // dress lies, the ground `up` over the road there.
+    let over_lane = |up: f32, beside: f64| {
+        let mut pkg = world(&Shape::default());
+        let (n, sp) = (pkg.samples as usize, pkg.spacing_m());
+        for (key, tile) in &mut pkg.tiles {
+            let o = key.origin(f64::from(pkg.tile_size_m));
+            for (i, h) in tile.heights.iter_mut().enumerate() {
+                if o[0] + (i % n) as f64 * sp < 400.0 {
+                    *h += up;
+                }
+            }
+        }
+        let g = Arc::make_mut(pkg.graph.as_mut().unwrap());
+        let y = g.edges[TUNNEL].height_at(10.0).unwrap();
+        let mut other = g.edges[TUNNEL].clone();
+        other.id.0 = 9999;
+        other.width_m = 4.0;
+        other.points = vec![[370.0, beside + 2.0], [470.0, beside + 2.0]];
+        other.profile = vec![y; 21];
+        g.edges.push(other);
+        let tube = tn::Section {
+            from: 0.0,
+            to: 100.0,
+            kind: SectionKind::Bored,
+        };
+        let sections = pkg.look.tunnels.as_mut().unwrap();
+        sections.edges.insert(9999, vec![tube]);
+        let pj = crate::junction_mesh::PackageJunctions::new(&pkg);
+        let key = TileKey { x: 0, z: 0 };
+        let look = Default::default();
+        let m = crate::package::build_tile_meshes_with(&pkg, key, None, &look, pj.as_ref());
+        let r = m.unwrap().roads;
+        let over = y + f64::from(crate::ROAD_SURFACE_LIFT_M - crate::carriageways::CLEAR_M);
+        let mut most = 0.0f64;
+        for t in r.indices.as_chunks::<3>().0 {
+            let v = t.map(|i| Vec3::from(r.positions[i as usize]));
+            for k in 0..=20 {
+                for l in 0..=20 - k {
+                    let (a, b) = (k as f32 / 20.0, l as f32 / 20.0);
+                    let q = v[0] + (v[1] - v[0]) * a + (v[2] - v[0]) * b;
+                    if (385.0..395.0).contains(&q.x) && q.z < 508.0 && f64::from(q.y) > over {
+                        most = most.max(f64::from(q.z) - beside);
+                    }
+                }
+            }
+        }
+        most
+    };
+    for up in [-0.6, -0.2, 0.2, 0.4, 1.5] {
+        let most = over_lane(up, 503.4);
+        assert!(
+            most < 0.1,
+            "ground {up} m over the road: {most} m of the lane"
+        );
+    }
+}

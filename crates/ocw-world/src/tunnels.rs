@@ -523,6 +523,31 @@ impl TunnelSections {
     }
 }
 
+/// The carriageway of tunnel edge `e` where it runs in a tube or a box, as
+/// rows of [left, right] edges: another road's verge ends there as at any
+/// road (it reached 0.2 m into the lane of the tunnel beside it, Santa Cruz
+/// de Tenerife, 2026-12-28).
+pub fn roofed_lanes(e: &crate::graph::Edge, sections: &[Section]) -> Vec<Vec<[[f32; 3]; 2]>> {
+    let half = e.width_m / 2.0;
+    (sections.iter().filter(|s| mouth::roofed(s.kind)))
+        .map(|s| {
+            let n = ((s.to - s.from) / STEP_M).ceil().max(1.0) as usize;
+            (0..=n)
+                .filter_map(|k| {
+                    let at = s.from + (s.to - s.from) * k as f64 / n as f64;
+                    let (p, d) = point_dir(&e.points, at);
+                    let y = e.height_at(at)?;
+                    Some(
+                        [-half, half].map(|l| {
+                            [(p[0] - d[1] * l) as f32, y as f32, (p[1] + d[0] * l) as f32]
+                        }),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The road strips of the open and gallery stretches of every tunnel edge
 /// of `graph` that lie in tile `key` (world metres, like the package's
 /// strips): the client draws them with the package's road meshes and

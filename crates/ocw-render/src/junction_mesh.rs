@@ -432,6 +432,9 @@ pub struct ShapedTile<'a> {
     pub open: Vec<(usize, RoadStrip)>,
     /// … and the tile's strips they join.
     pub open_joins: Vec<RoadStrip>,
+    /// The lanes of the tunnels under their roofs near this tile: the side
+    /// dress of the open stretches ends at them too.
+    pub roofed: Vec<Vec<[[f32; 3]; 2]>>,
 }
 
 impl ShapedTile<'_> {
@@ -467,6 +470,27 @@ impl ShapedTile<'_> {
             lo.map(|v| (v - ROUND_M) as f32),
             lo.map(|v| (v + size + ROUND_M) as f32),
         );
+        let mut tunnels: Vec<u32> = (around(key).chain([key]))
+            .filter_map(|k| pj.tunnel_tiles.get(&k))
+            .flatten()
+            .copied()
+            .collect();
+        tunnels.sort_unstable();
+        tunnels.dedup();
+        let near = |r: &[[f32; 3]; 2]| {
+            [(0, 0), (2, 1)]
+                .iter()
+                .all(|&(c, i)| r[0][c].max(r[1][c]) >= lo[i] && r[0][c].min(r[1][c]) <= hi[i])
+        };
+        for &e in tunnels.iter().filter(|_| !self.open.is_empty()) {
+            let e = &g.edges[e as usize];
+            let l = t.edges.get(&e.id.0).map_or(&[][..], Vec::as_slice);
+            for lane in ocw_world::tunnels::roofed_lanes(e, l) {
+                let lanes = lane.chunk_by(|a, b| near(a) && near(b));
+                self.roofed
+                    .extend(lanes.filter(|l| l.len() > 1).map(<[_]>::to_vec));
+            }
+        }
         for k in around(key) {
             for (e, s) in strips(k, &[]) {
                 let (mut tris, _) = strip_tris(&s, None, [s.dress.start_m, 1.0]);
@@ -613,6 +637,7 @@ pub fn shape_tile<'a>(
         round: Vec::new(),
         open: Vec::new(),
         open_joins: Vec::new(),
+        roofed: Vec::new(),
     };
     let placed = pj.set.has_places();
     // The look of each edge from its strip here (the patches' arms).
@@ -1352,8 +1377,12 @@ fn strip_bands(
     out.iter().any(|r| r[0] > 0.0 || r[1] > 0.0).then_some(out)
 }
 
+/// The lanes in tunnels' tubes among the carriageways: their numbers begin
+/// here.
+const TUBES: u32 = 1 << 30;
+
 /// Every carriageway of a shaped tile – its strips, junction and place
-/// surfaces – for cutting back the side dress of the others (spec 4.8.3):
+/// surfaces, the tunnels' open stretches – for cutting back the side dress of the others (spec 4.8.3):
 /// the index, the owner of the first patch and of the first place (the
 /// strips are `0..`).
 pub fn tile_carriageways(
@@ -1371,7 +1400,14 @@ pub fn tile_carriageways(
         let sf = &d.surface;
         ways.add_mesh(&sf.vertices, &sf.triangles, lift, first_place + k as u32);
     }
-    let first_round = first_place + t.places.len() as u32;
+    let first_open = first_place + t.places.len() as u32;
+    for (k, (_, s)) in t.open.iter().enumerate() {
+        ways.add_edges(
+            &crate::road_mesh::strip_edges(s, None),
+            first_open + k as u32,
+        );
+    }
+    let first_round = first_open + t.open.len() as u32;
     for (k, rows) in t.lower_round.iter().enumerate() {
         let up = |q: [f32; 3]| Vec3::from(q) + Vec3::Y * lift;
         let edges: Vec<[Vec3; 2]> = rows.iter().map(|r| r.map(up)).collect();
@@ -1449,6 +1485,22 @@ pub fn drawn_tile(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, settle: bool) -> Dr
     let first_open = first_place + t.places.len() as u32;
     if !t.open.is_empty() {
         let strips: Vec<RoadStrip> = t.open.iter().map(|o| o.1.clone()).collect();
+        // Their side dress ends at every road of the tile, not at each
+        // other's only (a wall over the road beside an underpass, Andorra
+        // 1069145054), and at the tunnels beside them in their tubes.
+        let mut lanes = ways.clone();
+        let up = |q: [f32; 3]| Vec3::from(q) + Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+        for (k, lane) in t.roofed.iter().enumerate() {
+            let edges: Vec<[Vec3; 2]> = lane.iter().map(|r| r.map(up)).collect();
+            lanes.add_edges(&edges, TUBES + k as u32);
+        }
+        let ctx = &RoadContext {
+            clip: Some(crate::road_mesh::Clip {
+                ways: &lanes,
+                own: first_open,
+            }),
+            ..*ctx
+        };
         let (mut m, [o, _]) = crate::road_mesh::road_meshes_owned(&strips, &[], &[], ctx);
         crate::road_mesh::open_joints(&mut m.roads, &strips, &t.open_joins, ctx);
         let no = crate::road_mesh::NO_STRIP;

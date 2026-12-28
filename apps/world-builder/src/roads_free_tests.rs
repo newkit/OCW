@@ -261,6 +261,22 @@ fn only_the_tiles_that_changed_are_settled_again() {
     let far = TileKey { x: 5, z: 5 };
     wide.tiles.insert(far, pkg.tiles[&KEY].clone());
     assert_eq!(had.changed(&wide).into_iter().collect::<Vec<_>>(), [far]);
+    // A change in a tile's middle is its own, near a border the next one's
+    // too.
+    let mut row = pkg.clone();
+    let next = TileKey {
+        x: KEY.x + 1,
+        z: KEY.z,
+    };
+    row.tiles.insert(next, pkg.tiles[&KEY].clone());
+    let was = Marks::of(&row);
+    let changed = |i: usize| {
+        let mut row = row.clone();
+        row.tiles.get_mut(&KEY).expect("the tile").heights[100 * N + i] += 0.1;
+        was.changed(&row).into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(changed(100), [KEY]);
+    assert_eq!(changed(195), [KEY, next]);
     // Raised somewhere: as if all were settled.
     for h in &mut pkg.tiles.get_mut(&KEY).expect("the tile").heights {
         *h += 0.3;

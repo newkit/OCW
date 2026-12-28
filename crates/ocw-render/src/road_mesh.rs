@@ -815,6 +815,10 @@ fn meshes_owned(
     // The other carriageways the side dress is cut back at (spec 4.8.3):
     // the caller's, or these strips'.
     let own_ways;
+    // (The first strip's number among them: its caller's, if it has one.)
+    let first = ctx
+        .clip
+        .map_or(0, |c| if c.own == NO_STRIP { 0 } else { c.own });
     let ways = match ctx.clip {
         Some(c) => c.ways,
         None => {
@@ -858,7 +862,7 @@ fn meshes_owned(
         let ctx = &RoadContext {
             clip: Some(Clip {
                 ways,
-                own: i as u32,
+                own: first + i as u32,
             }),
             ..*ctx
         };
@@ -1642,9 +1646,12 @@ fn side_dress_run(
                 shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
             }
         }
-        // Between two rows the verge or wall runs straight on, over the
-        // corner of a lane that bends there (a path round a square's edge,
-        // Tenerife 125676009): both rows end where it would lie on it.
+    }
+    // Between two rows the verge or wall runs straight on, over the corner
+    // of a lane that bends there (a path round a square's edge, Tenerife
+    // 125676009) or comes nearer (a twin tunnel's, 24331330): both rows end
+    // where it would lie on it.
+    if ctx.passages.is_some() || ctx.clip.is_some() {
         for i in 0..n - 1 {
             if d.decks[i] || d.decks[i + 1] {
                 continue;
@@ -1655,7 +1662,14 @@ fn side_dress_run(
                 let w = a + (b - a) * f;
                 let out = outs[i].lerp(outs[i + 1], f).normalize_or_zero();
                 if w > LEDGE_OFF_M && out != Vec3::ZERO {
-                    let free = t.reach(tops[i].lerp(tops[i + 1], f), out, w, ctx.ground);
+                    let top = tops[i].lerp(tops[i + 1], f);
+                    let mut free = ctx.passages.map_or(w, |t| t.reach(top, out, w, ctx.ground));
+                    if let Some(c) = ctx.clip.filter(|_| !ledges[i] && !ledges[i + 1]) {
+                        let lip = top.y - SHOULDER_STEP_M;
+                        let y = shoulders[i].outer_y.lerp(shoulders[i + 1].outer_y, f);
+                        let dress = |t: f32| lip + (y - lip) * (t / w).min(1.0);
+                        free = free.min(c.ways.reach(c.own, top, out, w, &dress));
+                    }
                     if free < w - LEDGE_OFF_M {
                         most = most.min(free);
                     }

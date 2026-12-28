@@ -1223,6 +1223,16 @@ impl Station {
         self.ground.iter().map(|(x, w)| ground_over(x, l) * w).sum()
     }
 
+    /// The highest ground the wall holds back there: before a portal on a
+    /// steep slope the ground falls so far within a metre that between the
+    /// plane and the next station it would be no ground to hold (a crack
+    /// beside the frame, Tenerife 2026-12-28).
+    fn beside(&self, l: f32) -> f32 {
+        (self.ground.iter().filter(|(_, w)| *w > 0.0))
+            .map(|(x, _)| ground_over(x, l))
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
     /// From where beside the middle the floor is drawn: the road's edge, or
     /// the middle where there is no road.
     fn edge(&self) -> f32 {
@@ -1238,11 +1248,11 @@ impl Station {
     /// where the ground lies lower than the road.
     fn wall_top(&self, side: f32) -> f32 {
         let h = self.at.half();
-        let at = self.over(side * h);
-        let g = at.max(self.over(side * (h + WING_WALL_T_M)));
+        let at = self.beside(side * h);
+        let g = at.max(self.beside(side * (h + WING_WALL_T_M)));
         if g > 0.0 {
             // Higher where the ground behind it climbs steeply.
-            let slope = (at - self.over(side * h / 2.0)).max(0.0) / (h / 2.0);
+            let slope = (at - self.beside(side * h / 2.0)).max(0.0) / (h / 2.0);
             let limit = self.limit[usize::from(side > 0.0)].max(g + OVER_MIN_M);
             (g + WING_WALL_OVER_M + slope * WING_WALL_T_M).min(limit)
         } else {
@@ -1771,6 +1781,42 @@ mod tests {
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
             |(lo, hi), p| (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p))),
         )
+    }
+
+    /// A path's portal on a steep slope (way 121082551, Tenerife): the ground
+    /// lies 1.1 m over the road beside the plane and 2.5 m under it a metre
+    /// on. The wall at the frame's front holds back what is over the road
+    /// right behind it, though it would be under it on the line between the
+    /// two.
+    #[test]
+    fn the_wall_beside_a_portal_holds_ground_that_falls_off_in_front() {
+        let x = |s: f64, over: f64| AxisSample {
+            s,
+            p: [s, 0.0],
+            road_y: 100.0,
+            dir: [1.0, 0.0],
+            half: 1.9,
+            cover: [-1.0f64, -0.5, 0.0, 0.5, 1.0]
+                .map(|l| over - tn::roof_height(l * 1.9, 1.9) - tn::LINING_M),
+            centre: over,
+            side: [over; 2],
+        };
+        let (plane, on) = (x(0.0, 1.1), x(1.0, -2.5));
+        let first = Station {
+            at: road_point(&plane),
+            s: 0.6,
+            ground: [(plane, 0.4), (on, 0.6)],
+            road: true,
+            drop: 0.0,
+            limit: [f32::INFINITY; 2],
+        };
+        assert!(first.over(1.9) < 0.0);
+        assert!((first.wall_top(1.0) - (1.1 + WING_WALL_OVER_M)).abs() < 0.01);
+        let next = Station {
+            ground: [(on, 1.0), (plane, 0.0)],
+            ..first
+        };
+        assert!(next.wall_top(1.0) <= 0.0, "no wall where the ground is low");
     }
 
     #[test]
