@@ -36,13 +36,25 @@ fn setup(
     // material. The last one has no UV1, like an old Earth tile.
     world.water = Vec4::new(0., 0., 0., 1.);
     let material = materials.add(water_material());
-    for (i, velocity) in [Some(1.), Some(-1.), Some(0.), None]
-        .into_iter()
-        .enumerate()
+    // The second tile has a different origin and frame. Its local -Z
+    // current must turn towards world -X, without adding the offset.
+    let turned = Transform::from_xyz(32., 0., 48.)
+        .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+    for (i, (pose, velocity)) in [
+        (Transform::IDENTITY, Some([1., 0.])),
+        (turned, Some([0., -1.])),
+        (Transform::IDENTITY, Some([0., 0.])),
+        (Transform::IDENTITY, None),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut m = MeshArrays::default();
+        let local_from_world = pose.to_matrix().inverse();
         for [x, z] in [[-4., 0.], [4., 0.], [-4., 1.], [4., 1.]] {
-            m.positions.push([x, 0., z + i as f32 - 2.]);
+            let point = Vec3::new(x, 0., z + i as f32 - 2.);
+            m.positions
+                .push(local_from_world.transform_point3(point).to_array());
             m.normals.push([0., 1., 0.]);
             m.colors.push([1.; 4]);
             // The original foam animation only shows in shallow
@@ -55,13 +67,14 @@ fn setup(
                 [0.4, KIND_RIVER]
             });
             if let Some(v) = velocity {
-                m.uvs_b.push([v, 0.]);
+                m.uvs_b.push(v);
             }
         }
         m.indices = vec![0, 2, 1, 1, 2, 3];
         commands.spawn((
             Mesh3d(meshes.add(m.mesh())),
             MeshMaterial3d(material.clone()),
+            pose,
             RenderLayers::layer(LAYER),
         ));
     }
