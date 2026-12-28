@@ -28,6 +28,9 @@ Both loss of permission and resuming a tab must leave control disabled.
 While away, revoke only the trainer's grant and check that the strap
 keeps its existing listener. Check that five seconds without power
 readings clears the displayed watts and cadence and ends control.
+Return a permission list captured before a new pairing and verify that
+the new device stays connected. Tap Stop during a pending FTMS write
+and check that its completion cannot start a second command.
 Inspect the FTMS writes and indications as well as telemetry. A rejected
 control request must leave readings available. Check both an in-session
 drop and a full reload. Check the existing Chromium tests separately,

@@ -94,10 +94,28 @@ def ride(page, root, out):
     page.evaluate(f"{FAKE}.reject = null; delete navigator.bluetooth.getAvailability")
     pair("hr")
     wait("d.devices.some(s => s.heart_rate_bpm === 142) && d.virtual")
+    # A permission list requested on foreground return can predate the
+    # rider's next choice. Keep its snapshot until the trainer is live.
+    open_panel()
+    page.evaluate("""() => {
+        const bt = navigator.bluetooth, f = window.__ocwFakeBle;
+        const list = bt.getDevices;
+        bt.getDevices = () => {
+            bt.getDevices = list;
+            const snapshot = list.call(bt);
+            return new Promise(resolve => { f.finishList = () => resolve(snapshot); });
+        };
+        window.ocw.refreshBluetooth(false);
+        window.ocw.refreshBluetooth(true);
+    }""")
+    wait("!!f.finishList")
     pair("trainer")
     wait("d.devices.length === 2 && d.rider_power_w === 321 && d.devices.some(t => t.cadence_rpm === 88)")
+    page.evaluate(f"{FAKE}.finishList()")
     page.evaluate(f"{FAKE}.hr = 147; {FAKE}.power = 137; {FAKE}.cadence = 76")
     wait("d.devices.some(s => s.heart_rate_bpm === 147) && d.devices.some(t => t.power_w === 137 && t.cadence_rpm === 76)")
+    assert page.evaluate(f"{FAKE}.connects") == {"trainer": 1, "hr": 1}
+    print("PASS  A delayed permission list cannot undo a newer selection", flush=True)
     assert page.evaluate(f"{FAKE}.activation") == [True] * 4
     assert page.evaluate(f"{FAKE}.writes.length") == 0
     page.locator('button[data-control][data-allow="true"]:enabled').wait_for()
@@ -145,8 +163,25 @@ def ride(page, root, out):
     assert page.evaluate(f"{FAKE}.writes.length") == n
     print("PASS  Drop and foreground return clear consent, no duplicate listeners or replay", flush=True)
 
+    # Deliver the FTMS control indication, but withhold completion of
+    # the browser write until the rider has withdrawn this grant.
+    page.evaluate("""() => {
+        const f = window.__ocwFakeBle;
+        f.holdWrite = new Promise(resolve => { f.finishWrite = resolve; });
+    }""")
+    approve()
+    wait(f"f.writes.length === {n + 1} && f.indications.length === f.writes.length")
+    assert page.evaluate(f"{FAKE}.writes.at(-1).bytes[0]") == 0
+    stop()
+    page.evaluate(f"{FAKE}.power = 143; {FAKE}.finishWrite(); delete {FAKE}.holdWrite")
+    wait("d.devices.some(t => t.control?.ready && !t.control.allowed && t.power_w === 143)")
+    n += 1
+    assert page.evaluate(f"{FAKE}.writes.length") == n
     approve()
     wait(f"f.writes.length > {n} + 2")
+    assert page.evaluate(f"{FAKE}.writes.slice({n}, {n + 3}).map(w => w.bytes[0])") == [0, 7, 17]
+    print("PASS  Stop during a pending FTMS write requires a fresh control request", flush=True)
+
     stop()
     n = page.evaluate(f"{FAKE}.writes.length")
     page.wait_for_timeout(1300)

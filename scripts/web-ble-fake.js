@@ -71,6 +71,8 @@
       const bytes = bytesOf(v);
       state.writes.push({ t: now(), device: this._device._key, uuid: this.uuid, bytes });
       setTimeout(() => this._device._written(this, bytes), 20);
+      // The indication can arrive while the browser's write is still pending.
+      if (state.holdWrite) await state.holdWrite;
     }
     async writeValueWithoutResponse(v) { return this.writeValueWithResponse(v); }
     async writeValue(v) { return this.writeValueWithResponse(v); }
