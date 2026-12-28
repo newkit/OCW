@@ -339,7 +339,7 @@ class Recording(unittest.TestCase):
         emit(0, "frame", dt_ms=1000)
         emit(1000000, "world_update", frame=2, published=True, publish_us=11000,
              receive_us=0, plan_us=0, elapsed_us=11000,
-             publication=dict(build_us=5000, worker_us=21000, ground_us=1000, details_us=2000,
+             publication=dict(build_us=5000, queue_us=9000, worker_us=21000, ground_us=1000, details_us=2000,
                               swap_us=3000, tiles=22))
         emit(1000001, "frame", frame=2, dt_ms=30, main_ms=19, light_bytes=1024)
         emit(1010000, "frame", frame=3, dt_ms=10, main_ms=4, light_bytes=0)
@@ -360,6 +360,7 @@ class Recording(unittest.TestCase):
         self.assertEqual(result["metrics"]["published_main_ms"]["max"], 19)
         self.assertEqual(result["metrics"]["publish_details_ms"]["max"], 2)
         self.assertEqual(result["metrics"]["publish_worker_ms"]["max"], 21)
+        self.assertEqual(result["metrics"]["publish_queue_ms"]["max"], 9)
         self.assertEqual(result["metrics"]["publish_ms"]["max"], 12)
         self.assertEqual(result["metrics"]["dt_ms"]["p99"], 40)
         report = Report(folder)

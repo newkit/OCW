@@ -763,7 +763,8 @@ fn there_is_one_surface_and_every_way_rides_it() {
 
 /// The far roads (spec 4.5 *Roads by distance*) are one surface too: no
 /// carriageway over another one beyond the near distance, and no more verge
-/// under anything than near (two verges at one height are ground on ground).
+/// under anything than near (two verges at one height are ground on ground;
+/// at most 0.5 % of the ground more, measured 0.34 %).
 #[test]
 fn far_roads_are_one_surface() {
     use ocw_render::package::{MeshArrays, tile_road_meshes};
@@ -794,7 +795,7 @@ fn far_roads_are_one_surface() {
         println!("{name}: far {twice} of {on} twice, near {near_twice} of {near_on}");
         assert!(on > 5000, "{name}: {on}");
         assert!(
-            twice * 100 < near_twice * 100 + 2 * on,
+            twice * 200 < near_twice * 200 + on,
             "{name}: {twice} of {on} twice, near {near_twice} of {near_on}"
         );
         let [twice, road] = twice_drawn(&[m.far], lo, hi);

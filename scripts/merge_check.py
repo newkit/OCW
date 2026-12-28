@@ -102,7 +102,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TESTS_A = [
     "ocw-desktop", "ocw-render", "ocw-portrait", "ocw-spike", "world-builder", "ocw-worldgen",
     "ocw-assets", "ocw-fit", "ocw-voice", "ocw-xr-openxr", "ocw-winres", "ocw-bridge",
-    "ocw-test-issuer", "ocw-auth", "ocw-account-api", "ocw-map",
+    "ocw-test-issuer", "ocw-auth", "ocw-account-api", "ocw-map", "ocw-diagnostics", "ocw-heap-map",
 ]
 TESTS_B = [
     "ocw-web", "ocw-workshop", "ocw-studio", "ocw-ui", "ocw-client", "ocw-server", "ocw-bot",
@@ -118,12 +118,15 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("hdr-shot", "python3 scripts/test_hdr_shot.py"),
            ("colour-grade", "python3 scripts/test_colour_grade.py"),
            ("colour-fit", "python3 scripts/test_colour_fit.py"),
+           ("compare-looks", "python3 scripts/test_compare_looks.py"),
            ("look-diff", "python3 scripts/test_look_diff.py"),
            ("web-xr-start", "python3 scripts/test_web_xr_start.py"),
            ("web-junction", "python3 scripts/test_web_junction.py"),
            ("web-light", "python3 scripts/test_web_light_rules.py"),
            ("web-log-store", "python3 scripts/test_web_log_store.py"),
            ("web-first-vertex", "python3 scripts/test_web_first_vertex.py"),
+           ("ocw-profile", "python3 scripts/test_ocw_profile.py"),
+           ("ocw-monitor", "python3 scripts/test_ocw_monitor.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]

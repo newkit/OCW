@@ -1266,6 +1266,9 @@ pub(crate) fn tile_road_meshes_as(
             if let Some(m) = tunnel_road_meshes(pkg, tile, &ctx) {
                 meshes.append(m);
             }
+            // Without junctions or a road graph nobody knows which way is
+            // the bigger one: the near roads are not cut, and the far ones
+            // stay what the near ones are.
             meshes.make_far(&[], &[]);
             meshes
         }

@@ -8,8 +8,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -407,6 +409,55 @@ class Monitoring(unittest.TestCase):
             self.assertEqual(ok.status, 200)
             self.assertNotIn(secret.encode(), ok.read())
         self.assertEqual(self.request("/", headers={"Authorization": basic+"!"}, tls=context).status, 401)
+
+    @unittest.skipUnless(os.name == "posix", "interrupts the recorder")
+    def test_a_crashed_app_leaves_its_replay_at_the_same_address(self):
+        root = self.root / "traces"
+        root.mkdir(mode=0o700)
+        endpoint = root / "desktop-42-13.json"
+        endpoint.write_text(json.dumps(dict(schema=1, role="desktop", pid=42, started_us=13,
+                                            max_video_fps=0)))
+        endpoint.chmod(0o600)
+        out = (self.root / "monitor.log").open("w+")
+        self.stack.callback(out.close)
+        tool = subprocess.Popen([sys.executable, "-u", Path(__file__).with_name("ocw_profile.py"),
+                                 "monitor", root, "--port", "0"], stdout=out, stderr=out)
+        self.stack.callback(tool.wait)
+        self.stack.callback(tool.kill)
+
+        def until(read):
+            deadline = time.monotonic() + 30
+            while not (found := read()):
+                self.assertLess(time.monotonic(), deadline, Path(out.name).read_text())
+                self.assertIsNone(tool.poll(), Path(out.name).read_text())
+                time.sleep(.05)
+            return found
+
+        lease = until(lambda: next(root.glob("*.attach"), None))
+        request = until(lambda: lease.read_bytes().endswith(b"}") and json.loads(lease.read_bytes()))
+        desktop = root / request["session"] / "desktop"
+        desktop.mkdir()
+        at = time.time_ns() // 1000
+        (desktop / "events.jsonl").write_text("".join(
+            json.dumps(dict(at_us=at, kind=kind, data=data)) + "\n"
+            for kind, data in (("start", {"pid": 42}), ("frame", {"dt_ms": 17}))))
+        self.port = int(until(lambda: re.search(r"Monitor at http://127\.0\.0\.1:(\d+)/",
+                                                Path(out.name).read_text()))[1])
+        until(lambda: "Attached to" in Path(out.name).read_text())
+        # The app is gone: no end event, no heartbeat any more.
+        os.utime(endpoint, (time.time() - 60,) * 2)
+
+        def replay():
+            data = json.loads(self.request("/snapshot.json").read())
+            return None if data["live"] else data
+
+        until(lambda: "Lost an app" in Path(out.name).read_text())
+        data = until(replay)
+        self.assertTrue(data["summary"]["incomplete"])
+        self.assertTrue(data["rows"])
+        self.assertEqual(self.request("/replay.zip").status, 200)
+        tool.send_signal(signal.SIGINT)
+        self.assertEqual(tool.wait(timeout=20), 1)
 
     def test_bad_options(self):
         command = [sys.executable, Path(__file__).with_name("ocw_profile.py"), "monitor", self.root]

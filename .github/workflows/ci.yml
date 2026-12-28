@@ -67,6 +67,8 @@ jobs:
         run: OCW_NEED_NODE=1 python3 scripts/test_web_log_store.py
       - name: The pages set the corner that counts, no shader needs another one, with Node.js (part of make test-unit)
         run: OCW_NEED_NODE=1 python3 scripts/test_web_first_vertex.py
+      - name: The diagnostics recorder and its live monitor (part of make test-unit)
+        run: python3 scripts/test_ocw_profile.py && python3 scripts/test_ocw_monitor.py
       - name: Kiosk script with a fake app (make test-kiosk)
         run: scripts/test-kiosk.sh
       - name: Multiplayer over loopback QUIC, ocw-server + ocw-bot (make test-multiplayer-local)

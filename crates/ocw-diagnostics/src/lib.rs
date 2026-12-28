@@ -34,8 +34,17 @@ impl Role {
     }
 }
 
+/// The wall clock, as the recorder's `clock_us`.
+fn clock_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
+}
+
 struct State {
     start: Instant,
+    /// The wall clock at arming: what names this process, no time base.
     started_us: u64,
     tx: SyncSender<Entry>,
     generation: AtomicU64,
@@ -67,6 +76,20 @@ struct Entry {
 }
 
 impl State {
+    fn new(tx: SyncSender<Entry>, started_us: u64) -> Self {
+        Self {
+            start: Instant::now(),
+            started_us,
+            tx,
+            generation: AtomicU64::new(0),
+            frame_ms: AtomicU32::new(0),
+            video_fps: AtomicU32::new(0),
+            video_size: AtomicU32::new(0),
+            dropped: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+        }
+    }
+
     fn elapsed_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
     }
@@ -113,20 +136,7 @@ pub fn arm(dir: Option<&Path>, role: Role) -> Option<Guard> {
 
 fn start(dir: &Path, role: Role) -> io::Result<Guard> {
     let (tx, rx) = sync_channel(512);
-    let state = State {
-        start: Instant::now(),
-        started_us: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64,
-        tx,
-        generation: AtomicU64::new(0),
-        frame_ms: AtomicU32::new(0),
-        video_fps: AtomicU32::new(0),
-        video_size: AtomicU32::new(0),
-        dropped: AtomicU64::new(0),
-        stop: AtomicBool::new(false),
-    };
+    let state = State::new(tx, clock_us());
     let endpoint = worker::Endpoint::new(dir, role, &state)?;
     STATE
         .set(state)

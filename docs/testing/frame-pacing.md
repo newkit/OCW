@@ -138,7 +138,9 @@ timings. Keep video off for the frame-time comparison.
   frame it picks up that view, updates ground, obstacles and leaves, then
   hands the data to the ride and renderer. These four main-thread times
   are in microseconds under `publication`. The worker time (`worker_us`)
-  is reported separately and excluded from `publish_us`. An idle poll
+  and the wait for a free worker before it (`queue_us`; no tiles are taken
+  in or asked for until the view is there) are reported separately and
+  excluded from `publish_us`. An idle poll
   has no phase data.
 - `light_show_ms` is part of `light_step_ms`. On desktop both are worker
   times. Each of the `light_blended` probes has six directions. Compare

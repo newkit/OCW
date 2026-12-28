@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,43 @@ def video_check(out, processes):
     finally:
         http.close()
     return int(match[1])
+
+
+def keep(out, video):
+    """The pictures (never the logs) to test-output/, as drive.sh archives them."""
+    if os.environ.get("OCW_TEST_OUTPUT") == "off":
+        return
+    top = Path(__file__).resolve().parent.parent
+    root = Path(os.environ.get("OCW_TEST_OUTPUT") or top / "test-output")
+    day, clock = time.strftime("%Y-%m-%d"), time.strftime("%H:%M:%S")
+    sha = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=top, capture_output=True,
+                         text=True).stdout.strip() or "nogit"
+    mode = "monitor-live" if video else "profile-live"
+    stem = f"{clock.replace(':', '')}-{sha}-{mode}"
+    (root / day).mkdir(parents=True, exist_ok=True)
+    saved = []
+    frames = sorted(out.glob("diagnostics/*/desktop/frames/*.jpg"), key=lambda p: int(p.name.split("-")[0]))
+    # Four spread over the recording, the last one among them.
+    some = [frames[(i + 1) * len(frames) // 4 - 1] for i in range(4)] if len(frames) >= 4 else frames
+    for i, path in enumerate([*some, *out.glob("end.jpg")]):
+        name = f"{stem}-{path.name if path.name == 'end.jpg' else f'frame{i + 1}.jpg'}"
+        shutil.copyfile(path, root / day / name)
+        saved.append(name)
+    if video and shutil.which("ffmpeg"):
+        name = stem + ".mp4"
+        made = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", "12",
+                               "-c:v", "mjpeg", "-i", "-", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                               root / day / name], input=b"".join(p.read_bytes() for p in frames))
+        if made.returncode == 0:
+            saved.append(name)
+    index = root / "index.md"
+    if not index.exists():
+        index.write_text("# OCW test output\n\n| Date | Time | Commit | Mode | Window system | App arguments | Files |\n"
+                         "|---|---|---|---|---|---|---|\n")
+    with index.open("a") as f:
+        links = " ".join(f"[{n[len(stem) + 1:]}]({day}/{n})" for n in saved)
+        f.write(f"| {day} | {clock} | {sha} | {mode} | x11 | the app as the diagnostics recorder saw it | {links} |\n")
+    print(f"Pictures in {root / day}/{stem}*", flush=True)
 
 
 def run(args, out, stack):
@@ -207,3 +245,4 @@ if __name__ == "__main__":
     print(f"Test output in {output}", flush=True)
     with ExitStack() as cleanup:
         run(options, output, cleanup)
+    keep(output, options.video)

@@ -227,6 +227,11 @@ fn remember(e: Entry, history: &mut VecDeque<Entry>) {
 
 struct Session<'a> {
     state: &'a State,
+    /// UTC in microseconds at the process's monotonic zero, taken when the
+    /// recorder attached: the monotonic clock does not count the time a
+    /// computer slept and does not follow a corrected system clock, so the
+    /// time of arming would put the events beside the recorder's own.
+    epoch_us: u64,
     generation: u64,
     dir: PathBuf,
     events: File,
@@ -259,6 +264,7 @@ impl<'a> Session<'a> {
         }
         let mut s = Self {
             state,
+            epoch_us: super::clock_us().saturating_sub(state.elapsed_us()),
             generation,
             events: create(&dir.join("events.jsonl"))?,
             logs: request
@@ -307,7 +313,7 @@ impl<'a> Session<'a> {
 
     fn write(&mut self, elapsed_us: u64, kind: &str, data: Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(&json!({
-            "at_us": self.state.started_us + elapsed_us, "uptime_us": elapsed_us,
+            "at_us": self.epoch_us + elapsed_us, "uptime_us": elapsed_us,
             "kind": kind, "data": data
         }))?;
         line.push(b'\n');
@@ -318,7 +324,7 @@ impl<'a> Session<'a> {
 
     fn log(&mut self, elapsed_us: u64, message: &str) -> io::Result<()> {
         if let Some(log) = self.logs.as_mut() {
-            let at = self.state.started_us + elapsed_us;
+            let at = self.epoch_us + elapsed_us;
             let line = format!("{at} {message}\n");
             log.write_all(line.as_bytes())?;
             self.bytes += line.len() as u64;
@@ -433,6 +439,74 @@ impl<'a> Session<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The computer slept for an hour (or its clock was set) between the
+    /// app's start and the recording: the recorder's timeline starts at the
+    /// wall clock of the attachment, and so must every event and log line.
+    #[test]
+    fn a_recording_after_a_sleep_is_on_the_recorders_clock() {
+        let hour = 3_600_000_000;
+        let dir = std::env::temp_dir().join(format!("ocw-diag-sleep-{}", std::process::id()));
+        let (tx, rx) = std::sync::mpsc::sync_channel(512);
+        // Armed an hour ago by the wall clock, just now by the monotonic one.
+        let state = State::new(tx, super::super::clock_us() - hour);
+        let endpoint = Endpoint::new(&dir, Role::Desktop, &state).expect("an endpoint");
+        let name = "a".repeat(24);
+        let session = dir.canonicalize().expect("the root").join(&name);
+        create_dir(&session, false).expect("the recorder's folder");
+        let request = endpoint.request.clone();
+        let until = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(20), "no answer");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        state.send(0, state.elapsed_us(), Payload::Log("before".into()));
+        let attached = super::super::clock_us();
+        std::thread::scope(|threads| {
+            threads.spawn(|| endpoint.run(&state, rx));
+            let lease = json!({
+                "started_us": state.started_us, "session": name, "frame_ms": 0,
+                "logs": true, "limit_mib": 1,
+            });
+            // (Whole at once: a half-written lease would be no lease.)
+            let part = dir.join("lease");
+            fs::write(&part, lease.to_string()).expect("a lease");
+            fs::rename(&part, &request).expect("the lease in place");
+            until(&|| state.generation.load(Ordering::Acquire) != 0);
+            let generation = state.generation.load(Ordering::Acquire);
+            state.send(
+                generation,
+                state.elapsed_us(),
+                Payload::Event("frame", json!({"dt_ms": 17})),
+            );
+            let events = session.join("desktop/events.jsonl");
+            until(&|| fs::read_to_string(&events).is_ok_and(|t| t.contains("\"frame\"")));
+            state.stop.store(true, Ordering::Release);
+        });
+        let done = super::super::clock_us();
+        let near = attached - 5_000_000..=done + 5_000_000;
+        let events = fs::read_to_string(session.join("desktop/events.jsonl")).expect("events");
+        let mut kinds = Vec::new();
+        for line in events.lines() {
+            let e: Value = serde_json::from_str(line).expect("an event");
+            let at = e["at_us"].as_u64().expect("a time");
+            assert!(
+                near.contains(&at),
+                "{} us off: {line}",
+                at.abs_diff(attached)
+            );
+            kinds.push(e["kind"].as_str().expect("a kind").to_owned());
+        }
+        assert!(kinds.iter().any(|k| k == "frame"), "{kinds:?}");
+        assert_eq!(kinds.last().map(String::as_str), Some("end"));
+        let log = fs::read_to_string(session.join("desktop/app.log")).expect("the log");
+        let (at, text) = log.trim_end().split_once(' ').expect("a log line");
+        assert_eq!(text, "before");
+        assert!(near.contains(&at.parse().expect("a time")), "{log}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_a_bounded_request_for_this_process_is_valid() {

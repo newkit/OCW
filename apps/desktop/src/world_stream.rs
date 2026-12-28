@@ -100,7 +100,8 @@ pub struct DesktopStream {
     pub resident: Arc<ResidentTiles>,
     /// One immutable resident view being copied on the task pool. The
     /// tile service keeps receiving arrivals while this holds a reader.
-    view_task: Option<bevy::tasks::Task<(WorldPackage, std::time::Duration)>>,
+    /// With how long it waited for the pool and how long the copy took.
+    view_task: Option<bevy::tasks::Task<(WorldPackage, [std::time::Duration; 2])>>,
     service: TileService,
     net: Option<Arc<RoadNetwork>>,
     road_feel: Option<Arc<ocw_world::road_feel::RoadFeelMap>>,
@@ -1403,14 +1404,14 @@ pub fn stream_world(world: &mut World) {
     let before = s.stats.published;
     let mut publication = None;
     if let Some(task) = s.view_task.as_mut() {
-        if let Some((pkg, worker)) = bevy::tasks::futures::check_ready(task) {
+        if let Some((pkg, [queued, worker])) = bevy::tasks::futures::check_ready(task) {
             s.view_task = None;
             let built = elapsed();
             ocw_ui::world_stream::ground_tiles(s.ground.as_deref(), &pkg);
             let ground = elapsed();
             ocw_ui::world_stream::detail_tiles(s.net.as_deref(), &pkg);
             let details = elapsed();
-            publication = Some((built, ground, details, pkg.tiles.len(), worker));
+            publication = Some((built, ground, details, pkg.tiles.len(), [queued, worker]));
             let pkg = Arc::new(pkg);
             s.lamp_pkg = Some(pkg.clone());
             ocw_ui::world_stream::publish(
@@ -1428,12 +1429,13 @@ pub fn stream_world(world: &mut World) {
         let keep = s.resident.policy.keep_radius;
         if let Some(build) = ResidentTiles::take_package_job(&mut s.resident, c, keep) {
             s.last_publish_s = now;
+            let asked = std::time::Instant::now();
             s.view_task = Some(
                 bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(
                     async move {
                         let start = std::time::Instant::now();
                         let pkg = build();
-                        (pkg, start.elapsed())
+                        (pkg, [start - asked, start.elapsed()])
                     },
                 ),
             );
@@ -1493,9 +1495,10 @@ pub fn stream_world(world: &mut World) {
         };
         // Measure the stages only on a real publication. Keep the final
         // swap separate: it can also release the previous resident view.
-        let phases = publication.map(|(built, ground, details, count, worker)| {
+        let phases = publication.map(|(built, ground, details, count, [queued, worker])| {
             serde_json::json!({
                 "build_us": built.saturating_sub(planned).as_micros(),
+                "queue_us": queued.as_micros(),
                 "worker_us": worker.as_micros(),
                 "ground_us": ground.saturating_sub(built).as_micros(),
                 "details_us": details.saturating_sub(ground).as_micros(),

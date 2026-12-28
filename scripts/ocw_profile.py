@@ -247,7 +247,9 @@ def record(args, monitor=None):
         print(report.status())
         print(f"Open {(folder / 'report.html').resolve().as_uri()}")
     if failed:
-        raise ValueError("Incomplete recording. Inspect the remaining data with the report command")
+        error = ValueError("Incomplete recording. Inspect the remaining data with the report command")
+        error.interrupted = stop
+        raise error
     if "limit" in report.ends.values():
         print("Reached a recording size limit.", file=sys.stderr)
     if manifest.get("gpu_counters") and not report.counts["desktop"]["gpu_process"]:
@@ -256,6 +258,26 @@ def record(args, monitor=None):
         print("No images arrived. Check the desktop window and allow time for GPU readback.",
               file=sys.stderr)
     return stop
+
+
+def monitor_app(args, service):
+    """Record, then keep the replay at the same address until Ctrl-C. An app
+    that crashed ends the recording, not the page: its last seconds are what
+    a viewer needs then. The exit code still tells."""
+    try:
+        if record(args, service):
+            return
+    except (OSError, ValueError) as e:
+        if service.feed is None or getattr(e, "interrupted", False):
+            raise
+        print(f"ocw-profile: {e}\nThe replay stays at the same address. Ctrl-C to stop.",
+              file=sys.stderr, flush=True)
+        try:
+            service.wait()
+        except KeyboardInterrupt:
+            pass
+        raise
+    service.wait()
 
 
 def capture_options(capture):
@@ -344,9 +366,9 @@ def main():
             with Monitor(args) as service:
                 if args.command == "serve":
                     service.start(args.session)
-                elif record(args, service):
-                    return
-                service.wait()
+                    service.wait()
+                else:
+                    monitor_app(args, service)
         except KeyboardInterrupt:
             pass
     elif args.command == "pacing":
