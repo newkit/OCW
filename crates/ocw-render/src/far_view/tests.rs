@@ -598,20 +598,12 @@ fn the_blended_switches_draw_every_pixel_once() {
                 }
             }
         }
-        // How far the level-0 tiles cover the ground around the eye: to the
-        // nearest one missing.
-        let mut ground_m = f64::INFINITY;
-        for dn in -ring - 1..=ring + 1 {
-            for de in -ring - 1..=ring + 1 {
-                let (e, n) = (te + de, tn + dn);
-                if !level0.contains(&(e, n)) {
-                    let (e, n) = (f64::from(e) * 1000.0, f64::from(n) * 1000.0);
-                    let r = [e, n, e + 1000.0, n + 1000.0];
-                    ground_m = ground_m.min(rect_span(r, ex, en).0);
-                }
-            }
-        }
-        let blend = LodBlend { ground_m, ..blend };
+        // Their north-west corners.
+        let corners = level0
+            .iter()
+            .map(|(e, n)| to_home.apply(z, f64::from(*e) * 1000.0, f64::from(n + 1) * 1000.0));
+        let ground = crate::lod_blend::GroundMask::new(corners, 1000.0, eye);
+        let blend = LodBlend { ground, ..blend };
         let sub_of = |name: LodName, pe: f64, pn: f64| {
             let q = name.level.size_m() / 4.0;
             let [w, _, _, top] = name.rect_m();
@@ -654,15 +646,19 @@ fn the_blended_switches_draw_every_pixel_once() {
                     _ => built.contains(&name.child(sx, sk)),
                 };
                 let parent = level != Level::L3 && built.contains(&name.parent());
-                let (near, far) = rect_span(sub_rect(&name, sx, sk, &to_home), eye[0], eye[1]);
+                let rect = sub_rect(&name, sx, sk, &to_home);
+                let (near, far) = rect_span(rect, eye[0], eye[1]);
+                let over = ground.touches(rect);
                 let (visible, v): (bool, FarVariant) =
-                    blended_variant(level, &reach, finer, parent, near, far, ground_m);
+                    blended_variant(level, &reach, finer, parent, near, far, over);
                 assert_eq!(v.kind, FarKind::of(level));
                 if !visible {
                     continue;
                 }
                 let (lod, out) = blend.far_lod(v);
-                if keep(noise, d, band(lod.z, lod.w), band(out.x, out.y)) {
+                if keep(noise, d, band(lod.z, lod.w), band(out.x, out.y))
+                    && !(v.ground && ground.leaves_out(p, eye, noise))
+                {
                     drawn.push(match level {
                         Level::L1 => "L1",
                         Level::L2 => "L2",
@@ -677,9 +673,11 @@ fn the_blended_switches_draw_every_pixel_once() {
             let hole_free = built.contains(&l2) || reach.l3_m > 0.0;
             if level0.contains(&g) && !built.contains(&l1) {
                 assert!(!drawn.is_empty(), "{drawn:?} at {d:.0} m, {reach:?}");
-                // … but never where the rider is: there the ground alone.
-                if d < Reach::band(ground_m).0 {
-                    assert_eq!(drawn, ["level 0"], "at {d:.0} m of {ground_m:.0}");
+                // … but only along the loaded ground's edge: elsewhere,
+                // and always where the rider is, the ground alone.
+                assert!(d > 1.0 || ground.leaves_out(p, eye, noise));
+                if ground.leaves_out(p, eye, noise) {
+                    assert_eq!(drawn, ["level 0"], "at {d:.0} m");
                     on_ground += 1;
                 }
             } else if hole_free {
@@ -757,6 +755,7 @@ fn far_over_rider(app: &mut App) -> Vec<LodName> {
     let mut cam = w.query_filtered::<&GlobalTransform, With<FollowCamera>>();
     let eye = cam.single(w).unwrap().translation();
     let to_home = ToHome::new(w.resource::<PackageWorld>().set.projection());
+    let ground = w.resource::<crate::lod_blend::LodBlend>().ground;
     let mut q = w.query::<(&FarViewSub, &Visibility, &MeshMaterial3d<FarMaterial>)>();
     let materials = w.resource::<Assets<FarMaterial>>();
     q.iter(w)
@@ -769,8 +768,16 @@ fn far_over_rider(app: &mut App) -> Vec<LodName> {
                 band(look.lod.z, look.lod.w),
                 band(look.lod_out.x, look.lod_out.y),
             );
+            assert!(look.ground.z == 0.0 || (look.ground, look.ground_tiles) == ground.uniform());
             // At the rider's wheels and 200 m down the road.
-            let at = |d| (0..10).any(|n| keep(f64::from(n) / 10.0, d, inner, outer));
+            let eye = [f64::from(eye.x), f64::from(eye.z)];
+            let at = |d: f64| {
+                (0..10).map(|n| f64::from(n) / 10.0).any(|n| {
+                    let p = [eye[0] + d, eye[1]];
+                    let free = look.ground.z > 0.0 && ground.leaves_out(p, eye, n);
+                    keep(n, d, inner, outer) && !free
+                })
+            };
             near == 0.0 && **vis != Visibility::Hidden && (at(0.0) || at(200.0))
         })
         .map(|(sub, _, _)| sub.name)
@@ -784,24 +791,30 @@ fn far_over_rider(app: &mut App) -> Vec<LodName> {
 /// far view's L2 square (a 400 m grid) lay over it, metres above the road,
 /// because its L1 tile was not built yet. The far view comes tile by tile,
 /// in any order: at no time does it cover the rider's loaded ground, and
-/// where no ground is loaded it is still drawn.
+/// where no ground is loaded it is still drawn. Also 20 m from the end of
+/// the world, where the next tile never comes.
 #[test]
 fn the_far_view_never_covers_the_ground_under_the_rider() {
+    the_ground_stays_free([4_180.0, 4_130.0], 25);
+    the_ground_stays_free([20.0, 4_130.0], 15);
+}
+
+/// The far view's tiles come one by one while the rider is at `eye`, with
+/// `tiles` level-0 tiles around.
+fn the_ground_stays_free(eye: [f64; 2], tiles: usize) {
     let pkg = package();
     let src = PackageGround::new(&pkg);
     let mut app = far_app(&pkg);
     let l1: Vec<LodName> = l1_of_package(&pkg, z32()).into_iter().collect();
-    // The rider in the middle of the package's ground, near a tile's edge.
-    let mid = [4_130.0, 4_130.0];
     let pts = (0..=100)
-        .map(|i| [mid[0] + f64::from(i) * 10.0, 5.0, mid[1]])
+        .map(|i| [eye[0] - 50.0 + f64::from(i) * 10.0, 5.0, eye[1]])
         .collect();
     let route = ocw_world::Route::from_points("m", "M", pts, false, 6.0).unwrap();
     let riders = std::mem::take(&mut app.world_mut().resource_mut::<crate::RideView>().riders);
     let mut view = crate::RideView::new(route);
     view.riders = riders;
     app.insert_resource(view);
-    let at = Vec3::new(mid[0] as f32 + 50.0, 8.0, mid[1] as f32);
+    let at = Vec3::new(eye[0] as f32, 8.0, eye[1] as f32);
     app.world_mut()
         .spawn((FollowCamera, GlobalTransform::from_translation(at)));
     // Only the coarse tiles have come.
@@ -818,15 +831,12 @@ fn the_far_view_never_covers_the_ground_under_the_rider() {
     let mut seen = Vec::new();
     far_until(&mut app, &mut seen, |a| {
         let s = a.world().resource::<TileStreamer>();
-        s.loaded.len() >= 25 && shown(a) > 0 && !s.builds()
+        s.loaded.len() >= tiles && shown(a) > 0 && !s.builds()
     });
     assert_eq!(far_over_rider(&mut app), [], "over the rider's road");
     assert!(shown(&app) > 0, "drawn where the ground ends");
-    let cover = app
-        .world()
-        .resource::<crate::lod_blend::LodBlend>()
-        .ground_m;
-    assert!((1_000.0..3_000.0).contains(&cover), "{cover}");
+    let ground = |a: &App| a.world().resource::<crate::lod_blend::LodBlend>().ground;
+    assert!(ground(&app).covers(eye));
     // The finer tiles come one after the other.
     for n in l1 {
         let t = build_tile(n, &[&src]);
@@ -839,11 +849,7 @@ fn the_far_view_never_covers_the_ground_under_the_rider() {
         app.update();
         assert_eq!(far_over_rider(&mut app), [], "after {}", n.name());
     }
-    let cover = app
-        .world()
-        .resource::<crate::lod_blend::LodBlend>()
-        .ground_m;
-    assert_eq!(cover, 0.0, "nothing to leave out any more");
+    assert_eq!(ground(&app), Default::default(), "nothing left out now");
 }
 
 /// The far view's sub-meshes now.

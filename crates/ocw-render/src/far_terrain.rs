@@ -53,6 +53,12 @@ pub struct FarLook {
     /// xy: the band it fades out over (its own, where the coarser level
     /// is under it).
     pub lod_out: Vec4,
+    /// The loaded level-0 tiles it leaves the ground to, where its finer
+    /// level is missing (`crate::lod_blend::GroundMask`): xy the first
+    /// tile's corner, z a tile's side (0: off) …
+    pub ground: Vec4,
+    /// … and a bit per tile.
+    pub ground_tiles: UVec4,
 }
 
 impl Default for FarLook {
@@ -62,6 +68,8 @@ impl Default for FarLook {
             sun: Vec4::new(0.0, 1.0, 0.0, FAR_BACKLIGHT_OPEN),
             lod: Vec4::splat(-1.0),
             lod_out: Vec4::new(-1.0, -1.0, 0.0, 0.0),
+            ground: Vec4::ZERO,
+            ground_tiles: UVec4::ZERO,
         }
     }
 }
