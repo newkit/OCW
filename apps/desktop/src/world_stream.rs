@@ -144,6 +144,8 @@ pub struct DesktopStream {
 pub struct RemoteState {
     /// Chunks of the route's corridor queued for the disk cache.
     pub prefetch_chunks: usize,
+    /// They wait for the ride's first frame.
+    pub prefetch: Vec<usize>,
     /// The HUD's note while offline ("Offline – the world is cached for
     /// 8.4 km ahead").
     pub note: Option<String>,
@@ -375,8 +377,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
         pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
         http: HttpRangeFetch::new(HttpConfig {
             hosts,
-            stop: progress::stop(),
-            ..HttpConfig::default()
+            ..progress::http()
         }),
     };
     let params = OpenParams {
@@ -492,8 +493,7 @@ pub fn open_lean(
             pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
             http: HttpRangeFetch::new(HttpConfig {
                 hosts,
-                stop: progress::stop(),
-                ..HttpConfig::default()
+                ..progress::http()
             }),
         };
         ocw_worldstore::stream::file::open_grid_http_lean_at(
@@ -622,6 +622,10 @@ pub fn route_points(
     }
 }
 
+/// The tiles round the start loaded before the press on *Ride* (rings; spec
+/// 3.2.8 stage 10): the nine that are meshed.
+const UNASKED_RING: i32 = 1;
+
 /// Loads the tiles the ride needs first – the fetch ring around `start`
 /// and the corridor of `ahead` – waiting for them (the ride is being
 /// prepared; no frame waits), and returns the stream with the first
@@ -643,20 +647,32 @@ pub fn start(
     let ahead_tiles = corridor_tiles(ahead, CORRIDOR_M, size);
     let chunks = ocw_worldstore::stream::plan::tile_chunks(&opened.base.file);
     // From a files site: the whole route's corridor into the disk cache,
-    // behind the tiles the ride asks for (spec 4.7.4 *Prefetch* 3).
+    // behind the tiles the ride asks for (spec 4.7.4 *Prefetch* 3), once
+    // the ride is there ([`stream_world`]).
     let remote = opened.url.as_ref().map(|_| {
         let wanted = ocw_worldstore::stream::schedule::prefetch_chunks(
             &corridor_tiles(&parts.route_points, CORRIDOR_M, size),
             &chunks,
         );
-        let n = wanted.len();
-        service.prefetch(wanted);
         RemoteState {
-            prefetch_chunks: n,
+            prefetch_chunks: wanted.len(),
+            prefetch: wanted,
             ..RemoteState::default()
         }
     });
-    let first = resident.update_ahead(start, &ahead_tiles);
+    let mut first = resident.update_ahead(start, &ahead_tiles);
+    if progress::unasked() {
+        // Before the press only what the first picture shows near by; the
+        // ride's first frame asks for the rest, as it does on the road.
+        let here = TileKey::containing(start, size);
+        first.retain(|(k, _)| {
+            let near = k.ring(here) <= UNASKED_RING;
+            if !near {
+                resident.failed(*k);
+            }
+            near
+        });
+    }
     let wanted = first.len();
     service.request(&first);
     let t0 = std::time::Instant::now();
@@ -744,7 +760,7 @@ fn wait_first(
     ortho: Option<&ocw_worldstore::stream::file::OrthoFile>,
     failed: &mut BTreeSet<TileKey>,
 ) -> Result<(), String> {
-    let t0 = std::time::Instant::now();
+    let mut t0 = std::time::Instant::now();
     let mut orthos_waiting = first
         .iter()
         .filter(|(k, _)| ortho.is_some_and(|o| o.has(*k)))
@@ -770,6 +786,10 @@ fn wait_first(
                 Ok(t) => resident.arrive_ortho(k, t),
                 Err(e) => warn!("orthophoto of tile {},{}: {e}", k.x, k.z),
             }
+        }
+        if progress::unasked() {
+            // (It may wait for the press.)
+            t0 = std::time::Instant::now();
         }
         if t0.elapsed().as_secs_f64() > START_TIMEOUT_S {
             return Err(format!(
@@ -1327,6 +1347,9 @@ pub fn stream_world(world: &mut World) {
     let Some(mut s) = world.remove_resource::<DesktopStream>() else {
         return;
     };
+    if let Some(r) = s.remote.as_mut().filter(|r| !r.prefetch.is_empty()) {
+        s.service.prefetch(std::mem::take(&mut r.prefetch));
+    }
     // 1. What came. A tile the files site could not send (offline) is
     // asked for again later; only a broken one is given up.
     let trace = ocw_diagnostics::attached().map(|r| (r, std::time::Instant::now()));

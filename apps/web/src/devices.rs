@@ -574,7 +574,8 @@ impl WebDevices {
     /// the workout (it sets the mode) then SIM / ERG from the road. The
     /// command for every device and the virtual trainer, if one is due.
     pub fn control(&mut self, dt_s: f64, now_s: f64, client: &ClientCore) -> Option<DeviceCommand> {
-        if client.rider_id().is_some() {
+        // (It begins with the ride's first picture, spec 3.2.8 stage 10.)
+        if client.rider_id().is_some() && !client.waits_at_start() {
             let lines =
                 self.workout
                     .update(dt_s, client.own_power_w(), self.ftp_w, &mut self.trainer);
@@ -1092,6 +1093,12 @@ mod tests {
             .load(ocw_client::workout::example("short-demo").unwrap())
             .unwrap();
         d.workout.start().unwrap();
+        // It stands until the ride is in sight.
+        let mut covered = joined_client();
+        covered.wait_at_start();
+        let stands = d.workout.panel(250.0);
+        d.control(5.0, 0.2, &covered);
+        assert_eq!(d.workout.panel(250.0), stands);
         d.control(0.02, 0.2, &client);
         assert!(
             matches!(d.trainer.mode(), TrainerMode::Erg { .. }),

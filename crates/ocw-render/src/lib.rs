@@ -142,6 +142,7 @@ pub mod texture_patch;
 pub mod thumbs;
 pub mod tile_strip;
 pub mod tile_swap;
+pub mod tiles_ahead;
 pub mod touch_hud;
 pub mod wall_calendar;
 pub mod wall_picture;

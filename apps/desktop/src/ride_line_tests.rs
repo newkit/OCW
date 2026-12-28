@@ -202,6 +202,8 @@ fn subscribe_and_unsubscribe_on_every_device() {
         hand.select(&mut t.app, 0);
         assert_eq!(view(&t.app).items[0], "Unsubscribe", "{what}");
         assert!(rides(&t.app).is_subscribed(key_of("7")), "{what}");
+        // (The wall is drawn from the frame before or this one.)
+        frames(&mut t.app, 1);
         let sheet = |t: &Test| {
             let v = t.app.world().resource::<WorkshopView>();
             v.calendar.clone().expect("the calendar").sheet

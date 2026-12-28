@@ -227,6 +227,16 @@ fn show_load(world: &mut World) {
 /// its next check and nobody takes its result; a join's connection and a
 /// host start's port and services are closed.
 fn cancel(world: &mut World) -> Result<String, String> {
+    // Loaded, but not in sight yet: nothing of it was ridden.
+    if !in_room(world)
+        && ocw_ui::room::ends_in_room(world)
+        && world
+            .get_resource::<StartCover>()
+            .is_some_and(|c| c.cover == CoverFor::Ride && c.covered())
+    {
+        to_room(world, ToRoom::default());
+        return Ok("cancelled".into());
+    }
     if !in_room(world) || strip(world).is_none() {
         return Err("no ride is being loaded in the start room".into());
     }

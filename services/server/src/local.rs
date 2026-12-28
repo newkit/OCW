@@ -44,6 +44,7 @@ pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
         allow_dev_commands: true,
         bots,
         start_m,
+        starts_when_seen: true,
         allow_local_events: true,
         voice: None,
         // The single player is the host (spec §14 Phase 9, 9D).
@@ -485,6 +486,7 @@ mod tests {
                 roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
+                holds_start: false,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -532,6 +534,7 @@ mod tests {
             roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
+            holds_start: false,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -584,6 +587,7 @@ mod tests {
             roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
+            holds_start: false,
         })))
     }
 

@@ -28,6 +28,7 @@ use ocw_ui::workshop::camera::{START_FLIGHT_S, View};
 use crate::connection::ClientState;
 use crate::devices::DeviceIo;
 use crate::room_tests::{no_ride, run};
+use crate::there_and_back_tests::in_sight;
 use crate::walk_tests::{app_built, app_with, temp};
 
 /// Updates until the flight at the start is over and the list is open and
@@ -234,6 +235,7 @@ fn a_late_skip_does_not_start_a_ride() {
     for click in [false, true] {
         let dir = temp(&format!("list-late-{click}"));
         let mut app = app_with(&dir, &["--start-room"]);
+        app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
         while page(&app).is_none() {
             app.update();
         }
@@ -242,7 +244,7 @@ fn a_late_skip_does_not_start_a_ride() {
         no_ride(&app);
         frames(&mut app, 16);
         press(&mut app, click);
-        until(&mut app, "the first ride", riding);
+        until(&mut app, "the first ride", in_sight);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -368,6 +370,7 @@ fn every_row_works_on_every_device() {
     for via in [Via::Keys, Via::Pad, Via::Touch] {
         let dir = temp(&format!("list-rows-{via:?}"));
         let mut app = app_with(&dir, &["--start-room"]);
+        app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
         to_the_list(&mut app);
         let mut hand = Driver::new(&mut app, via);
         for (row, leads) in [
@@ -449,7 +452,7 @@ fn every_row_works_on_every_device() {
         no_ride(&app);
         // The first ride: one press.
         assert!(hand.pick(&mut app, "First ride"));
-        until(&mut app, "the first ride", riding);
+        until(&mut app, "the first ride", in_sight);
         assert_eq!(page(&app), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,0 +1,30 @@
+{
+ "_": "Limits of scripts/start-room-times.py report --check: seconds from the press on Ride to the ride in sight, about 1.6 times the means measured on marge on 2026-12-28.",
+ "seen_s": {
+  "vaduz-free": {
+   "new": 5.0,
+   "kept": 2.9,
+   "second": 1.6
+  },
+  "vaduz-malbun": {
+   "new": 4.2,
+   "kept": 2.6,
+   "second": 1.5
+  },
+  "puerto-free": {
+   "new": 3.4,
+   "kept": 4.8,
+   "second": 1.5
+  },
+  "puerto-teide": {
+   "new": 9.3,
+   "kept": 2.9,
+   "second": 1.6
+  },
+  "room": {
+   "new": 9.2,
+   "kept": 2.8,
+   "second": 2.4
+  }
+ }
+}

@@ -1263,6 +1263,7 @@ pub fn run(args: &Args, extras: Extras) {
     let (voice, services) = voice_setup(&args);
     let public_ip = services.as_ref().and_then(|s| s.status().public_ip);
     let base_config = ServerConfig {
+        starts_when_seen: false,
         allow_dev_commands: args.dev_commands,
         photo_gap_s: Some(ocw_world::photo_share::GAP_S / args.photo_time_scale.max(1.0)),
         bots: args.bots,
