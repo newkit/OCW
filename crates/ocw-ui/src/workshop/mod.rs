@@ -2449,7 +2449,7 @@ pub fn panel_owns(a: &Act) -> bool {
     )
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: one parameter per resource
 fn workshop_input(
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,

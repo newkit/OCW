@@ -1403,7 +1403,7 @@ fn the_race_number_is_changed_with_the_pointer_alone() {
 fn the_race_number_is_typed_on_the_keyboard() {
     let mut app = app();
     let n = open_number(&mut app);
-    assert_eq!(view(&app).page_focus.map(|f| f.0).is_some(), true);
+    assert_eq!(view(&app).page_focus, Some((n, true)));
     for k in [KeyCode::Digit4, KeyCode::Numpad2, KeyCode::Digit7] {
         tap(&mut app, k);
     }
@@ -1819,8 +1819,7 @@ fn a_part_of_another_bike_is_moved_by_its_button_only() {
     open_page(&mut app, "tyres");
     let on = |app: &App, bike: &str| {
         let g = garage(app);
-        let id = g.equipped(bike, Slot::Tyres).map(|i| i.part.clone());
-        id
+        g.equipped(bike, Slot::Tyres).map(|i| i.part.clone())
     };
     let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
     assert_eq!(word, "other bike");

@@ -469,7 +469,7 @@ impl Poses<'_> {
             let dir = (orbit.eye(stand) - stand).normalize_or(Vec3::Z);
             match shot {
                 Shot::Part(at) => (at, at + dir * 1.7, Vec2::new(0.42, 0.42)),
-                _ => (stand, stand + dir * 2.6, Vec2::new(1.0, 0.62)),
+                _ => (stand, stand + dir * 2.6, Vec2::new(1.1, 0.62)),
             }
         };
         let d = eye.distance(subject);

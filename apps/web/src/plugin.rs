@@ -1287,12 +1287,13 @@ mod tests {
         // Signed out everything can be looked at, nothing changed (4T): the
         // button says why, a line is refused.
         run(&mut app, "workshop open");
-        run(&mut app, "workshop.page tyres --choose tyres.road.training");
-        frames(&mut app, 3);
+        run(&mut app, "workshop.page helmet --choose helmet.light.top");
+        // (Pressed once the camera has arrived.)
+        frames(&mut app, 400);
         let page = app.world().resource::<ocw_render::workshop::WorkshopView>();
         let page = page.page.clone().expect("the page opens");
         assert_eq!(page.buy.unwrap().buttons[0].label, "Sign in to change");
-        assert!(run(&mut app, "workshop.buy tyres.road.training").contains("log in to customize"));
+        assert!(run(&mut app, "workshop.buy helmet.light.top").contains("log in to customize"));
         run(&mut app, "workshop close");
         // Signed in (the page's redirect sign-in needs a browser).
         let mut a = crate::account::WebAccount::default();
