@@ -86,6 +86,10 @@ pub struct Scene<'a> {
     pub volumes: Vec<Volume>,
     /// Their mouths, with their tunnel's edge: a ray may leave through any.
     pub mouths: Vec<(u32, Mouth)>,
+    /// The carriageways of the other ways beside them, up to their headroom:
+    /// where one lies in the open in a tunnel's side, that is open too
+    /// ([`crate::tunnel_clear`]).
+    pub lanes: crate::tunnel_clear::Cutter,
     pub ground: &'a dyn Fn(f64, f64) -> Option<f64>,
 }
 
@@ -199,7 +203,9 @@ impl Scene<'_> {
                 (Place::Tube | Place::Cut, Place::Ground) => {
                     open = open.or(Some((Leak::Ground, p, t)));
                 }
-                (Place::Tube, Place::Air) if !self.at_mouth(p) => {
+                (Place::Tube, Place::Air)
+                    if !self.at_mouth(p) && !self.lanes.holds(p.as_dvec3(), 0.2) =>
+                {
                     open = open.or(Some((Leak::Tube, p, t)));
                 }
                 (Place::Ground, Place::Air) => return open.map(|x| (x.0, x.1)),
@@ -651,6 +657,9 @@ pub(crate) fn portal_sweep<'a>(
                     .iter()
                     .flat_map(|(i, (t, _))| t.mouths.iter().map(|m| (**i, m.clone())))
                     .collect(),
+                lanes: crate::tunnel_clear::Cutter::roads_of(
+                    near.iter().map(|(_, (t, _))| &t.rooms),
+                ),
                 ground: &ground,
             };
             let (gaps, rays) = scene.gaps(t, m);

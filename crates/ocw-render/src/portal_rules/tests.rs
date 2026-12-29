@@ -67,6 +67,7 @@ fn a_gap_is_found() {
                 &t.mouths,
             ),
             mouths: t.mouths.iter().map(|m| (i, m.clone())).collect(),
+            lanes: crate::tunnel_clear::Cutter::new(&t.rooms.lanes, 0.0),
             ground: &ground,
         }
     };

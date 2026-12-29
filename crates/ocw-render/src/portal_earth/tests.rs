@@ -338,6 +338,73 @@ fn a_tube_without_a_hill_is_covered_from_end_to_end() {
     assert!((1..=2).contains(&n), "{n} over each other");
 }
 
+/// The walls beside the frame are lit from the side they face, to the left
+/// and to the right: the material turns a normal round by the side of the
+/// triangle that is seen, and one of the two was black (Steg; Tenerife way
+/// 1154534472, 2026-12-28).
+#[test]
+fn both_walls_beside_the_frame_face_the_light() {
+    let mut sides = [0, 0];
+    for (name, s) in shapes() {
+        let pkg = pulled_down(&s);
+        let face = earth(&pkg, None, TUNNEL as u32, &tunnel(&pkg)).face;
+        for t in face.indices.as_chunks::<3>().0 {
+            let p = t.map(|i| Vec3::from(face.positions[i as usize]));
+            let n = Vec3::from(face.normals[t[0] as usize]);
+            let up = (p[1] - p[0]).cross(p[2] - p[0]);
+            assert!(up.dot(n) >= 0.0, "{name}: {p:?} faces {n}");
+            sides[usize::from(p[0].z > 500.0)] += 1;
+        }
+    }
+    assert!(sides.iter().all(|n| *n > 20), "{sides:?}");
+}
+
+/// Between two of its points under the ground the earth's end came out where
+/// the terrain dips: a gap with a black shadow, a metre long (Steg; Tenerife
+/// way 27375517, 2026-12-28).
+#[test]
+fn the_earths_end_lies_under_the_ground_all_along() {
+    let mut ends = 0;
+    for (name, s) in shapes() {
+        let mut pkg = pulled_down(&s);
+        // A rough slope: every other grid point lower.
+        let n = pkg.samples as usize;
+        for t in pkg.tiles.values_mut() {
+            for (i, y) in t.heights.iter_mut().enumerate() {
+                if (i % n + i / n) % 2 == 1 {
+                    *y -= 1.2;
+                }
+            }
+        }
+        let e = earth(&pkg, None, TUNNEL as u32, &tunnel(&pkg));
+        let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+        for t in e.whole.as_chunks::<3>().0 {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        for ((a, b), _) in edges.into_iter().filter(|x| x.1 == 1) {
+            let p = [a, b].map(|i| Vec3::from(e.positions[i as usize]));
+            let over = |q: Vec3| {
+                let g = pkg.surface_height(f64::from(q.x), f64::from(q.z));
+                f64::from(q.y) - g.unwrap()
+            };
+            // (At the frame, and beside the tube's bare part, it ends open.)
+            if p.iter()
+                .any(|q| over(*q) > 0.02 || (q.z - 500.0).abs() < 6.5)
+            {
+                continue;
+            }
+            ends += 1;
+            for k in 1..8 {
+                let o = over(p[0].lerp(p[1], k as f32 / 8.0));
+                assert!(o < 0.01, "{name}: {o} m over the ground at {p:?}");
+            }
+        }
+    }
+    assert!(ends > 100, "{ends}");
+}
+
 /// [`rims`] sees an end in the air: the earth of a gentle hill over the
 /// terrain of a cliff.
 #[test]

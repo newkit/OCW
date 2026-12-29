@@ -1475,3 +1475,52 @@ fn no_junction_triangle_stretches_its_texture() {
         }
     }
 }
+
+/// The paint of an island (hatching, line): per triangle its corners.
+fn painted(ring: &[[f64; 2]]) -> [Vec<[Vec2; 3]>; 2] {
+    let mut m = MeshArrays::default();
+    paint_island(&mut m, ring, [0.0; 2], [1.0; 3], &|q| {
+        Some(Vec3::new(q[0] as f32, 0.0, q[1] as f32))
+    });
+    [HATCH_CODE, MINI_DISC_CODE].map(|code| {
+        (m.indices.as_chunks::<3>().0.iter())
+            .filter(|t| m.uvs_b[t[0] as usize][1] == code)
+            .map(|t| t.map(|i| Vec3::from(m.positions[i as usize]).xz()))
+            .collect()
+    })
+}
+
+/// Two carriageways that do not quite touch leave a gap a hand to half a
+/// metre wide with a jagged edge: its edge lines crossed each other and lay
+/// beside it, a torn white line along the avenue (Andorra la Vella, Avinguda
+/// de Tarragona, 2026-12-28). A wide enough one keeps its lines inside.
+#[test]
+fn a_gap_between_carriageways_is_no_torn_line() {
+    let gap = |w: f64| {
+        let n = 12;
+        let mut ring: Vec<[f64; 2]> = (0..=n)
+            .map(|k| [f64::from(k), if k % 2 == 0 { 0.0 } else { 0.2 }])
+            .collect();
+        ring.extend((0..=n).rev().map(|k| [f64::from(k), w + 0.1]));
+        ring
+    };
+    let [hatch, line] = painted(&gap(0.3));
+    assert!(hatch.is_empty() && line.is_empty());
+    // A long wedge: 1.6 m at its wide end, nothing at the other.
+    for ring in [
+        vec![[0.0, 0.0], [20.0, 0.0], [20.0, 1.6]],
+        vec![[20.0, 1.6], [20.0, 0.0], [0.0, 0.0]],
+    ] {
+        let [hatch, line] = painted(&ring);
+        assert!(!hatch.is_empty() && !line.is_empty());
+        for q in line.iter().flatten() {
+            assert!(
+                q.y > -1e-3 && q.y < 0.08 * q.x + 1e-3 && q.x < 20.001,
+                "{q}"
+            );
+        }
+        let area = |t: &[Vec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() / 2.0;
+        let line: f32 = line.iter().map(area).sum();
+        assert!((4.3..5.1).contains(&line), "{line} m² of line");
+    }
+}

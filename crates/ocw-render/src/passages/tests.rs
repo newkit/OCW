@@ -307,6 +307,71 @@ fn the_terrain_is_cut_out_of_the_opening() {
     assert!(!inside((mid + right * 5.0).with_y(102.0), &cut));
 }
 
+/// Beside the street the land rises steeply: the terrain is cut a little
+/// into the walls, and over a wall as high as the ground at its face one
+/// looked through the slit at the sky (Vaduz, the street under the bridge
+/// of way 243055703, 2026-12-28). Whatever way one looks from the street,
+/// nothing meets the ground from its cut side.
+#[test]
+fn a_low_wall_reaches_the_ground_behind_it() {
+    let s = Shape {
+        angle_deg: 90.0,
+        ..Shape::default()
+    };
+    let mut pkg = world(&s);
+    let (d, t) = (s.dir(), pkg.tiles.get_mut(&KEY).unwrap());
+    for (i, h) in t.heights.iter_mut().enumerate() {
+        let q = [
+            (i % 201) as f64 * 5.0 - AT[0],
+            (i / 201) as f64 * 5.0 - AT[1],
+        ];
+        let lat = (q[1] * d[0] - q[0] * d[1]).abs();
+        if (q[0] * d[0] + q[1] * d[1]).abs() < 6.0 {
+            *h = (LOWER_Y - 0.08 + (lat - 1.5).max(0.0)).min(LOWER_Y + s.gap_m - 0.08) as f32;
+        }
+    }
+    let m = roads(&pkg);
+    let tris: Vec<[Vec3; 3]> = (m.indices.as_chunks::<3>().0.iter())
+        .map(|t| t.map(|i| Vec3::from(m.positions[i as usize])))
+        .collect();
+    let pj = PackageJunctions::new(&pkg).unwrap();
+    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    let t = TilePassages::of_tile(&pkg, &pj, KEY).unwrap();
+    let cut = TunnelCut::new(&cuts(&t, &ground));
+    let (dir, right) = along(&s);
+    let mut cuts_seen = 0;
+    for i in -30..=30 {
+        for (side, up, k) in
+            (0..40).flat_map(|k| [(-1.0, 1.6, k), (1.0, 1.6, k), (-1.0, 3.5, k), (1.0, 3.5, k)])
+        {
+            let eye = Vec3::new(AT[0] as f32, LOWER_Y as f32 + up, AT[1] as f32)
+                + dir * (i as f32 * 0.37);
+            let look = (right * side + dir * (k % 5) as f32 * 0.3
+                - Vec3::Y * (up - k as f32 * 0.06) / 3.0)
+                .normalize();
+            let mut before = false;
+            for n in 0..600 {
+                let q = eye + look * (n as f32 * 0.01);
+                let Some(h) = ground(f64::from(q.x), f64::from(q.z)) else {
+                    break;
+                };
+                let under = f64::from(q.y) < h;
+                let open = under && inside(q, &cut);
+                cuts_seen += usize::from(open);
+                if under && !open {
+                    assert!(
+                        !before || hits(&tris, eye, look, eye.distance(q) + 0.01),
+                        "from {eye} along {look} the ground opens at {q}"
+                    );
+                    break;
+                }
+                before = open;
+            }
+        }
+    }
+    assert!(cuts_seen > 100, "{cuts_seen}: no cut looked into");
+}
+
 /// The check says what stands in a passage, and only then.
 #[test]
 fn the_check_finds_a_wall_across_the_way_and_nothing_in_an_open_one() {

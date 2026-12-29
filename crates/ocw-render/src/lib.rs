@@ -152,6 +152,7 @@ pub mod wall_picture;
 pub mod traffic;
 pub mod tree_path;
 pub mod tunnel;
+pub mod tunnel_clear;
 pub mod tunnel_cut;
 pub mod tunnel_lamps;
 pub mod tunnel_material;

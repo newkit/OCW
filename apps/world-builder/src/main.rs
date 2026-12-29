@@ -3820,6 +3820,17 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
             break;
         }
     }
+    // Where the water is gone for good the ground is filled up again, and
+    // kept off the roads as any other.
+    let f = ocw_worldgen::water_under_roads::fill_dried(pkg, &mut shores, &roads_beside);
+    if f.raised > 0 {
+        out.push(format!(
+            "clean: beds of water that dried up filled back to the land round them: {} vertices raised (up to {:.1} m, {:.0} m³)",
+            f.raised, f.max_raised_m, f.volume_m3
+        ));
+        out.extend(settle_once(pkg, had, &mut shores, false).0);
+        *had = ground_marks::Marks::of(pkg);
+    }
     out
 }
 

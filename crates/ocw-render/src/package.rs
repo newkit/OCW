@@ -955,14 +955,23 @@ pub fn tile_splat(
     mix: &crate::ground::ClassMix,
 ) -> Splat {
     let n = i64::from(cells);
+    let classes: Vec<_> = (0..9)
+        .map(|i| {
+            let k = TileKey {
+                x: key.x + i % 3 - 1,
+                z: key.z + i / 3 - 1,
+            };
+            let (lu, kc) = tile_landuse(pkg, k).filter(|x| x.1 == cells)?;
+            let tile = pkg.tiles.get(&k)?;
+            Some(ocw_world::looks::ground_map::ground_classes(
+                pkg, tile, lu, kc,
+            ))
+        })
+        .collect();
     let class = |c: i64, r: i64| {
         let (dx, dz) = (c.div_euclid(n), r.div_euclid(n));
-        let k = TileKey {
-            x: key.x + dx as i32,
-            z: key.z + dz as i32,
-        };
-        let (lu, kc) = tile_landuse(pkg, k)?;
-        (kc == cells).then(|| lu.classes[(r.rem_euclid(n) * n + c.rem_euclid(n)) as usize])
+        let of = classes[((dz + 1) * 3 + dx + 1) as usize].as_ref()?;
+        Some(of[(r.rem_euclid(n) * n + c.rem_euclid(n)) as usize])
     };
     // The alpine ground above the region's tree line (v6.58).
     let tree_line = ocw_world::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1).tree_line_m();
@@ -4998,11 +5007,12 @@ mod tests {
         assert_eq!((map.size, map.levels), (20, 5));
         assert_eq!(map.data.len(), (400 + 100 + 25 + 4 + 1) * 4);
         let texel = |c: usize, r: usize| &map.data[(r * 20 + c) * 4..(r * 20 + c) * 4 + 3];
-        // Forest is darker than meadow; the pond is blue.
+        // Forest is darker than meadow; the pond lies under the ground
+        // here: its cells are meadow.
         let sum = |t: &[u8]| t.iter().map(|&v| u32::from(v)).sum::<u32>();
         assert!(sum(texel(2, 15)) < sum(texel(12, 15)));
         let pond = texel(15, 2);
-        assert!(pond[2] > pond[0]);
+        assert!(pond[1] > pond[0] && pond[0] > pond[2], "{pond:?}");
         // Water: 4 × 4 grid cells, flat at 3 m.
         assert_eq!(m.water.indices.len(), 16 * 6);
         assert!(m.water.positions.iter().all(|q| q[1] == 3.0));
@@ -5011,6 +5021,70 @@ mod tests {
             assert!((b - a).cross(c - a).y > 0.0);
         }
         assert!(!m.houses.is_empty());
+    }
+
+    /// Dry ground was painted blue where a pond had dried up, on a canal's
+    /// banks and round every shore (Tenerife 15438,-12318; Liechtenstein's
+    /// canal; the Valira, 2026-12-28): the map calls those cells water.
+    #[test]
+    fn no_ground_is_blue() {
+        let key = TileKey { x: 0, z: 0 };
+        let mut p = landuse_package();
+        // The north half of the pond (z under 20 m) has a bed, the south
+        // half's rises through it; and a river runs through the west, its
+        // mapped area wider than its water.
+        let t = p.tiles.get_mut(&key).unwrap();
+        for (i, h) in t.heights.iter_mut().enumerate() {
+            *h = if i / 11 < 2 { 1.0 } else { 5.0 };
+        }
+        let lu = p.landuse.as_mut().unwrap().tiles.get_mut(&key).unwrap();
+        for r in 10..20 {
+            for c in 2..6 {
+                lu.classes[r * 20 + c] = LandClass::Water;
+            }
+        }
+        let river = ocw_world::water_lines::WaterLine {
+            width_m: 6.0,
+            points: vec![[20.0, 4.0, 50.0, 6.0], [20.0, 4.0, 100.0, 6.0]],
+        };
+        p.look.water_lines = Some(ocw_world::water_lines::WaterLines::from_lines(
+            &[river],
+            100.0,
+        ));
+        for look in [TileLook::default(), {
+            let means = [[0.2, 0.25, 0.1]; crate::ground::GROUND_LAYERS];
+            let mix = crate::ground::default_mix();
+            let palette = crate::ground::class_palette(&means, &mix, |_| [1.0; 3]);
+            TileLook {
+                palette: Some(palette.into_iter().map(|(_, c)| c).collect()),
+                ..TileLook::default()
+            }
+        }] {
+            let m = build_tile_meshes_with(&p, key, None, &look, None).unwrap();
+            let map = m.colour_map.unwrap();
+            for t in map.data.chunks(4) {
+                assert!(t[2] < t[0].max(t[1]), "a blue texel: {t:?}");
+            }
+            // The dry half is meadow as the land beside it, the wet one a bed.
+            let texel = |c: usize, r: usize| {
+                let t = &map.data[(r * 20 + c) * 4..(r * 20 + c) * 4 + 3];
+                [t[0], t[1], t[2]].map(i32::from)
+            };
+            let off = |a: [i32; 3], b: [i32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).max();
+            assert!(off(texel(16, 6), texel(12, 6)) < Some(24));
+            assert!(off(texel(15, 1), texel(12, 1)) > Some(24));
+            // Beside the river's water: forest, as the land west of it.
+            assert!(off(texel(2, 15), texel(1, 15)) < Some(24));
+            // The materials say the same: no gravel and sand there.
+            if let Some(s) = m.splat {
+                let sand = |c: usize, r: usize| {
+                    let i = r * 21 + c;
+                    [s.a[i], s.b[i]].concat()[crate::ground::SAND]
+                };
+                assert!(sand(16, 1) > 100);
+                assert_eq!(sand(16, 6), 0);
+            }
+        }
     }
 
     /// With a material library (spec §4.6, Phase 8 T2): splat weights at

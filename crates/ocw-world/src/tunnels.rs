@@ -563,6 +563,55 @@ pub fn roofed_lanes(e: &crate::graph::Edge, sections: &[Section]) -> Vec<Vec<[[f
         .collect()
 }
 
+/// The points (x, height, z) of the strip that carries tunnel edge `e`'s
+/// road from `from` to `to`, each with where it lies along the edge: every
+/// [`crate::graph::PROFILE_STEP_M`], the edge's vertices kept. Empty for a
+/// span shorter than half a metre.
+pub fn span_points(e: &crate::graph::Edge, from: f64, to: f64) -> Vec<(f64, [f64; 3])> {
+    let len = e.length_m();
+    let (from, to) = (from.clamp(0.0, len), to.clamp(0.0, len));
+    if to - from < 0.5 {
+        return Vec::new();
+    }
+    // The edge's polyline with its arc length, every ≤ 5 m.
+    let mut along: Vec<([f64; 2], f64)> = vec![(e.points[0], 0.0)];
+    let mut acc = 0.0;
+    for w in e.points.windows(2) {
+        let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        let n = (d / crate::graph::PROFILE_STEP_M).ceil().max(1.0) as usize;
+        for k in 1..=n {
+            let f = k as f64 / n as f64;
+            along.push((
+                [
+                    w[0][0] + (w[1][0] - w[0][0]) * f,
+                    w[0][1] + (w[1][1] - w[0][1]) * f,
+                ],
+                acc + d * f,
+            ));
+        }
+        acc += d;
+    }
+    let at = |s: f64| -> [f64; 3] {
+        let i = along.partition_point(|q| q.1 < s).clamp(1, along.len() - 1);
+        let (a, b) = (along[i - 1], along[i]);
+        let f = ((s - a.1) / (b.1 - a.1).max(1e-9)).clamp(0.0, 1.0);
+        let p = [
+            a.0[0] + (b.0[0] - a.0[0]) * f,
+            a.0[1] + (b.0[1] - a.0[1]) * f,
+        ];
+        [p[0], e.height_at(s).unwrap_or(0.0), p[1]]
+    };
+    let mut pts: Vec<(f64, [f64; 3])> = vec![(from, at(from))];
+    for q in along
+        .iter()
+        .filter(|q| q.1 > from + 0.05 && q.1 < to - 0.05)
+    {
+        pts.push((q.1, [q.0[0], e.height_at(q.1).unwrap_or(0.0), q.0[1]]));
+    }
+    pts.push((to, at(to)));
+    pts
+}
+
 /// The road strips of the open and gallery stretches of every tunnel edge
 /// of `graph` that lie in tile `key` (world metres, like the package's
 /// strips): the client draws them with the package's road meshes and
@@ -610,47 +659,11 @@ pub fn surface_strips_of(
             continue;
         }
         let len = e.length_m();
-        // The edge's polyline with its arc length, every ≤ 5 m.
-        let mut along: Vec<([f64; 2], f64)> = vec![(e.points[0], 0.0)];
-        let mut acc = 0.0;
-        for w in e.points.windows(2) {
-            let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-            let n = (d / crate::graph::PROFILE_STEP_M).ceil().max(1.0) as usize;
-            for k in 1..=n {
-                let f = k as f64 / n as f64;
-                along.push((
-                    [
-                        w[0][0] + (w[1][0] - w[0][0]) * f,
-                        w[0][1] + (w[1][1] - w[0][1]) * f,
-                    ],
-                    acc + d * f,
-                ));
-            }
-            acc += d;
-        }
-        let at = |s: f64| -> [f64; 3] {
-            let i = along.partition_point(|q| q.1 < s).clamp(1, along.len() - 1);
-            let (a, b) = (along[i - 1], along[i]);
-            let f = ((s - a.1) / (b.1 - a.1).max(1e-9)).clamp(0.0, 1.0);
-            let p = [
-                a.0[0] + (b.0[0] - a.0[0]) * f,
-                a.0[1] + (b.0[1] - a.0[1]) * f,
-            ];
-            [p[0], e.height_at(s).unwrap_or(0.0), p[1]]
-        };
         for (from, to) in spans {
-            let (from, to) = (from.clamp(0.0, len), to.clamp(0.0, len));
-            if to - from < 0.5 {
+            let pts = span_points(e, from, to);
+            if pts.is_empty() {
                 continue;
             }
-            let mut pts: Vec<(f64, [f64; 3])> = vec![(from, at(from))];
-            for q in along
-                .iter()
-                .filter(|q| q.1 > from + 0.05 && q.1 < to - 0.05)
-            {
-                pts.push((q.1, [q.0[0], e.height_at(q.1).unwrap_or(0.0), q.0[1]]));
-            }
-            pts.push((to, at(to)));
             // Runs in this tile, one point of overlap into the neighbours.
             let inside: Vec<bool> = pts
                 .iter()

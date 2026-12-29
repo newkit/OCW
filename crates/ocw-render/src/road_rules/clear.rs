@@ -52,6 +52,12 @@ pub const WATER: &str = "clear.water";
 pub const BUILDING: &str = "clear.building";
 pub const BRIDGE: &str = "clear.bridge";
 pub const TUNNEL: &str = "clear.tunnel";
+/// The same on the lane of another way than the tunnel's own, those it goes
+/// on as and those that meet it at its portal.
+pub const TUNNEL_OTHER: &str = "clear.tunnel.other";
+/// The road on a tunnel's floor over another way: two carriageways over each
+/// other, the class of `road_rules::overlap`.
+pub const APART: &str = "road.overlap.apart";
 /// Plants, ground detail and objects inside a tunnel's roofed stretches,
 /// from wall to wall and portal to portal (the tube is wider and higher
 /// than the way's profile, and `plants-check` leaves its road out).
@@ -75,9 +81,23 @@ pub const NARROWED: &str = "clear.narrowed";
 pub const VEHICLE: &str = "clear.vehicle";
 
 /// Every class, in the report's order.
-pub const KEYS: [&str; 15] = [
-    TERRAIN, WATER, BUILDING, BRIDGE, TUNNEL, IN_TUNNEL, LAMP, POST, LINE, DETAIL, VERGE, PLANT,
-    DRESS, NARROWED, VEHICLE,
+pub const KEYS: [&str; 16] = [
+    TERRAIN,
+    WATER,
+    BUILDING,
+    BRIDGE,
+    TUNNEL,
+    TUNNEL_OTHER,
+    IN_TUNNEL,
+    LAMP,
+    POST,
+    LINE,
+    DETAIL,
+    VERGE,
+    PLANT,
+    DRESS,
+    NARROWED,
+    VEHICLE,
 ];
 
 /// The profile starts this far above the drawn surface (m; as the
@@ -98,6 +118,8 @@ const ON_M: f32 = 0.3;
 const DRESS_MAX_UP_M: f32 = 2.2;
 /// The tunnels' roads are cut this fine along (m).
 const TUNNEL_STEP_M: f64 = 2.0;
+/// A square or joint this near a tunnel's end is where its road goes on (m).
+const AT_END_M: f64 = 15.0;
 /// A line obstacle's mesh reaches this far from its line (m).
 const LINE_REACH_M: f32 = 0.6;
 
@@ -325,6 +347,17 @@ fn report(
             ),
         });
     }
+}
+
+/// Whether a tunnel's part `h` stands on one of `mine`, its own way and those
+/// it goes on as or that meet it at an end, or on a square or joint at one of
+/// the ends of its line `points`.
+fn of_its_own(mine: &[u32], points: &[[f64; 2]], h: &Hit) -> bool {
+    if let Who::Edge(e) = h.on {
+        return mine.contains(&e);
+    }
+    let near = |q: &[f64; 2]| (q[0] - f64::from(h.at.x)).hypot(q[1] - f64::from(h.at.z)) < AT_END_M;
+    points.first().is_some_and(near) || points.last().is_some_and(near)
 }
 
 /// The terrain's cuts near a tile (its tunnels' portals, the openings
@@ -820,15 +853,48 @@ pub(crate) fn clear(
         }
     }
 
-    let mut hits = Vec::new();
-    let mut seen = HashSet::new();
-    for (_, tube) in &tubes {
+    // Its walls, vault and frames, and the floor beside its road; the road
+    // on its floor is a carriageway over another one.
+    let (mut hits, mut apart) = (Vec::new(), Vec::new());
+    let (mut seen, mut seen_road) = (HashSet::new(), HashSet::new());
+    let ways = pkg.graph.as_deref().map(|g| {
+        let all: Vec<u32> = tubes.iter().map(|x| x.0).collect();
+        (g, ocw_world::tunnels::mouth::goes_on(g, &all))
+    });
+    for ((ei, tube), t) in tubes.iter().zip(&bodies) {
+        let own = t.carriageway();
+        let mut here = Vec::new();
         for t in tube.indices.as_chunks::<3>().0 {
             let t = t.map(|i| Vec3::from(tube.positions[i as usize]));
-            p.tri(&t, FOOT_M, &mut seen, &|q, _| (c.keep)(q), &mut hits);
+            let floor = own.is_floor(t.map(|v| v.as_dvec3()));
+            // (Its road, with the closed edge where the floor is cut.)
+            let road = |q: Vec3| {
+                let q = q.as_dvec3();
+                floor && own.is_road(q) || own.is_slab(q)
+            };
+            let wall = |q: Vec3, _| (c.keep)(q) && !road(q);
+            p.tri(&t, FOOT_M, &mut seen, &wall, &mut here);
+            let on = |q: Vec3, _| (c.keep)(q) && road(q);
+            p.tri(&t, FOOT_M, &mut seen_road, &on, &mut apart);
         }
+        if let Some((g, next)) = ways.as_ref().filter(|_| !here.is_empty()) {
+            let mut mine: Vec<u32> = vec![*ei];
+            mine.extend(crate::tunnel_clear::meet_at_ends(g, *ei).map(|x| x.0));
+            let on = next.get(ei).into_iter().flatten().flatten();
+            mine.extend(on.flat_map(|n| n.chain()).map(|x| x.0));
+            let ends = &g.edges[*ei as usize].points;
+            let (own, other): (Vec<Hit>, Vec<Hit>) =
+                (here.into_iter()).partition(|h| of_its_own(&mine, ends, h));
+            here = own;
+            let way = g.edges[*ei as usize].osm_way;
+            let what = |_: &Hit| format!("the wall or portal of the tunnel of way {way}");
+            report(TUNNEL_OTHER, key, other, &what, out);
+        }
+        hits.extend(here);
     }
     report(TUNNEL, key, hits, &plain("a tunnel's wall or portal"), out);
+    let road = plain("the road of another tunnel");
+    report(APART, key, apart, &road, out);
     let mut in_tunnel: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
 
     let mut hits = Vec::new();

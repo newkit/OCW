@@ -4,6 +4,7 @@
 //! Phase 9 S8). The renderer's colour maps are made of it, and the light
 //! geometry ([`crate::light`]) takes the ground's reflectance from it.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ocw_sky::season::SeasonDay;
@@ -38,6 +39,148 @@ pub fn land_colour(class: LandClass) -> [f32; 3] {
 }
 
 const ROCK: [f32; 3] = [0.5, 0.48, 0.44];
+
+/// The bed of the lakes and rivers as ground (sRGB): silt and gravel, as the
+/// water's shader shows it through shallow water. Never the water's own blue
+/// ([`land_colour`], for maps and the far view, which draw no water over it):
+/// the colour map is blended between its cells, and the shore of every
+/// water would be painted blue beside it.
+pub const WATER_BED: [f32; 3] = [0.36, 0.35, 0.28];
+
+/// A cell is looked at in so many places per side for water drawn over it.
+const WET_SPOTS: usize = 3;
+
+/// The land classes of a tile as the ground is drawn in: a cell the map
+/// has as water that shows none – its pond dried up beside a lower road, the
+/// bank of a canal rises through it, the course of a river lies beside its
+/// mapped area – takes the class of the nearest land. Cells with water over
+/// them keep theirs.
+pub fn ground_classes<'a>(
+    pkg: &WorldPackage,
+    tile: &Tile,
+    lu: &'a LandUseTile,
+    cells: u32,
+) -> Cow<'a, [LandClass]> {
+    let n = cells as usize;
+    let water: Vec<usize> = (0..lu.classes.len().min(n * n))
+        .filter(|&i| lu.classes[i] == LandClass::Water)
+        .collect();
+    if water.is_empty() {
+        return Cow::Borrowed(&lu.classes);
+    }
+    let wet = Wet::new(pkg, tile, lu);
+    let step = 1.0 / n as f64;
+    let mut dry: Vec<usize> = (water.into_iter())
+        .filter(|&i| {
+            let at = |c: usize, k: usize| (c as f64 + (k as f64 + 0.5) / WET_SPOTS as f64) * step;
+            !(0..WET_SPOTS).any(|a| (0..WET_SPOTS).any(|b| wet.at([at(i % n, a), at(i / n, b)])))
+        })
+        .collect();
+    if dry.is_empty() {
+        return Cow::Borrowed(&lu.classes);
+    }
+    // Ring by ring from the land inwards, over what is under water too.
+    let mut land: Vec<Option<LandClass>> = (lu.classes.iter())
+        .map(|c| (*c != LandClass::Water).then_some(*c))
+        .collect();
+    let mut ring: Vec<usize> = (0..land.len()).filter(|&i| land[i].is_some()).collect();
+    let mut out = lu.classes.clone();
+    while !dry.is_empty() && !ring.is_empty() {
+        let mut next = Vec::new();
+        for i in ring {
+            let (c, r) = (i % n, i / n);
+            let beside = [
+                (c > 0).then(|| i - 1),
+                (c + 1 < n).then(|| i + 1),
+                (r > 0).then(|| i - n),
+                (r + 1 < n).then(|| i + n),
+            ];
+            for j in beside.into_iter().flatten() {
+                if land.get(j) == Some(&None) {
+                    land[j] = land[i];
+                    next.push(j);
+                }
+            }
+        }
+        dry.retain(|&i| match land[i] {
+            Some(c) => {
+                out[i] = c;
+                false
+            }
+            None => true,
+        });
+        ring = next;
+    }
+    Cow::Owned(out)
+}
+
+/// Where water is drawn on a tile: the lakes' and rivers' areas on its grid
+/// and the rivers' and streams' ribbons.
+struct Wet<'a> {
+    heights: &'a [f32],
+    level: Vec<f32>,
+    /// Vertices per side.
+    n: usize,
+    /// The ribbons' pieces: from, to (fractions of the tile) and half their
+    /// widths.
+    ribbons: Vec<[[f64; 3]; 2]>,
+}
+
+impl<'a> Wet<'a> {
+    fn new(pkg: &WorldPackage, tile: &'a Tile, lu: &LandUseTile) -> Self {
+        let n = pkg.samples as usize;
+        let mut level = vec![f32::NAN; n * n];
+        for &(i, l) in &lu.water {
+            if let Some(v) = level.get_mut(i as usize) {
+                *v = l;
+            }
+        }
+        let size = f64::from(pkg.tile_size_m);
+        let o = tile.key.origin(size);
+        let lines = pkg.look.water_lines.as_ref();
+        let ribbons = lines
+            .and_then(|w| w.tiles.get(&tile.key))
+            .into_iter()
+            .flatten()
+            .flat_map(|l| l.points.windows(2))
+            .map(|w| {
+                [w[0], w[1]].map(|p| {
+                    let [x, _, z, wide] = p.map(f64::from);
+                    [(x - o[0]) / size, (z - o[1]) / size, wide / 2.0 / size]
+                })
+            })
+            .collect();
+        Self {
+            heights: &tile.heights,
+            level,
+            n,
+            ribbons,
+        }
+    }
+
+    /// Whether water shows at `q` (fractions of the tile, 0 … 1).
+    fn at(&self, q: [f64; 2]) -> bool {
+        let last = self.n - 1;
+        let [x, z] = q.map(|v| (v * last as f64).clamp(0.0, last as f64));
+        let (i, k) = ((x as usize).min(last - 1), (z as usize).min(last - 1));
+        let (tx, tz) = ((x - i as f64) as f32, (z - k as f64) as f32);
+        let mix = |v: &[f32]| {
+            let row = |k: usize| v[k * self.n + i] * (1.0 - tx) + v[k * self.n + i + 1] * tx;
+            row(k) * (1.0 - tz) + row(k + 1) * tz
+        };
+        // (Without a level at one of the corners no water: NaN.)
+        if self.heights.len() == self.level.len() && mix(&self.level) > mix(self.heights) {
+            return true;
+        }
+        self.ribbons.iter().any(|[a, b]| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-18);
+            let t = (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0);
+            let off = (a[0] + d[0] * t - q[0]).hypot(a[1] + d[1] * t - q[1]);
+            off < a[2] + (b[2] - a[2]) * t
+        })
+    }
+}
 
 /// How much of the canopy colour lies over a forest cell of the colour map
 /// (the ground between the far trees and beyond their range: forest, not
@@ -89,7 +232,8 @@ impl SatelliteMap {
 pub struct GroundColours<'a> {
     pkg: &'a WorldPackage,
     tile: &'a Tile,
-    lu: &'a LandUseTile,
+    /// The classes the ground is drawn in ([`ground_classes`]).
+    classes: Cow<'a, [LandClass]>,
     cells: u32,
     palette: Option<&'a [[f32; 3]]>,
     satellite: Option<&'a SatelliteMap>,
@@ -120,7 +264,7 @@ impl<'a> GroundColours<'a> {
         Self {
             pkg,
             tile,
-            lu,
+            classes: ground_classes(pkg, tile, lu, cells),
             cells,
             palette,
             satellite,
@@ -146,7 +290,7 @@ impl<'a> GroundColours<'a> {
         let Self {
             pkg,
             tile,
-            lu,
+            ref classes,
             cells,
             palette,
             satellite,
@@ -161,7 +305,7 @@ impl<'a> GroundColours<'a> {
         let size = f64::from(pkg.tile_size_m);
         let o = tile.key.origin(size);
         let cs = size / f64::from(cells);
-        let class = lu.classes[r * n + c];
+        let class = classes[r * n + c];
         let (x, z) = (o[0] + (c as f64 + 0.5) * cs, o[1] + (r as f64 + 0.5) * cs);
         let slope = match (
             pkg.height(x - 2.0, z),
@@ -174,6 +318,9 @@ impl<'a> GroundColours<'a> {
             }
             _ => 0.0,
         };
+        if class == LandClass::Water {
+            return (WATER_BED, u8::MAX);
+        }
         let flat = |c: LandClass| {
             super::region_look::stone_grey(
                 c,
@@ -211,7 +358,7 @@ impl<'a> GroundColours<'a> {
             colour = std::array::from_fn(|j| colour[j] + (stone[j] - colour[j]) * k);
         }
         let alpha = summer.map_or(255u8, |m| (m * 250.0f32).round() as u8);
-        if !matches!(class, LandClass::Water | LandClass::Glacier) {
+        if class != LandClass::Glacier {
             let rock = palette.map_or(ROCK, |_| flat(LandClass::Rock));
             let t = match palette {
                 // As the shader turns steep ground into rock.
@@ -246,9 +393,7 @@ impl<'a> GroundColours<'a> {
                 colour = std::array::from_fn(|j| colour[j] + (canopy[j] - colour[j]) * cover);
             }
         }
-        if let Some(sat) = satellite
-            && class != LandClass::Water
-        {
+        if let Some(sat) = satellite {
             let (u, v) = ((c as f64 + 0.5) / n as f64, (r as f64 + 0.5) / n as f64);
             let russet = match (season, alt) {
                 (Some(day), Some(h)) if super::ground::turns_alpine(class) => {

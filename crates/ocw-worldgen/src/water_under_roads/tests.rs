@@ -701,6 +701,29 @@ fn a_pond_comes_down_before_it_dries_up() {
     assert!(path.iter().all(|p| !grid_water_over(&pkg, *p)));
 }
 
+/// What dries up leaves no hollow, but the ground filled in rises over no
+/// road beside it; a second fill does nothing.
+#[test]
+fn a_dried_bed_is_filled_but_not_over_a_road() {
+    let mut pkg = pond(16.0, 0.0);
+    let path = road(50.0, 399.6);
+    let mut mem = Shores::default();
+    mem.note_beds(&pkg);
+    let t = (pkg.landuse.as_mut().unwrap().tiles).get_mut(&TileKey { x: 0, z: 0 });
+    t.unwrap().water.clear();
+    let st = fill_dried(&mut pkg, &mut mem, &|_, _| path.clone());
+    assert!(st.raised > 20 && st.max_raised_m > 0.8, "{st:?}");
+    let h = |x: f64| pkg.surface_height(x, 50.0).unwrap();
+    assert!((399.4..399.56).contains(&h(50.0)), "{}", h(50.0));
+    assert!(
+        (path.iter().filter(|p| (p[2] - 50.0).abs() < 11.0))
+            .all(|p| pkg.surface_height(p[0], p[2]).unwrap() < p[1])
+    );
+    assert!(h(38.0) > 399.6, "{}", h(38.0));
+    let again = fill_dried(&mut pkg, &mut mem, &|_, _| path.clone());
+    assert_eq!(again, FillStats::default());
+}
+
 /// A tank far over the road does not sink into a pit, and one corner over a
 /// path is no reason to bring a big pond down.
 #[test]

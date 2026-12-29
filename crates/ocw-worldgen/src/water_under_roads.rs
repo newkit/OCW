@@ -105,6 +105,7 @@ pub fn lower_water_under_roads(
     mem: &mut Shores,
     beside: RoadsBeside,
 ) -> LevelStats {
+    mem.note_beds(pkg);
     let ponds = lower_ponds_over(pkg, roads, mem, beside);
     LevelStats {
         ponds,
@@ -385,6 +386,31 @@ pub struct Shores {
     round: HashSet<Cell>,
     /// By how much the water at a vertex was brought down (m).
     fallen: HashMap<Cell, f64>,
+    /// The vertices with water before the first look: where none is left in
+    /// the end, its bed is filled up ([`fill_dried`]).
+    beds: Option<HashSet<Cell>>,
+}
+
+impl Shores {
+    fn note_beds(&mut self, pkg: &WorldPackage) {
+        if self.beds.is_some() {
+            return;
+        }
+        let step = i64::from(pkg.samples) - 1;
+        let beds = (pkg.landuse.iter().flat_map(|lu| &lu.tiles))
+            .flat_map(|(key, t)| {
+                // (The sea keeps its bed.)
+                t.water.iter().filter(|w| w.1 > 0.0).map(move |w| {
+                    let at = i64::from(w.0);
+                    (
+                        i64::from(key.x) * step + at % (step + 1),
+                        i64::from(key.z) * step + at / (step + 1),
+                    )
+                })
+            })
+            .collect();
+        self.beds = Some(beds);
+    }
 }
 
 /// Brings the small waters down that stand too high at the vertices `high`
@@ -786,6 +812,7 @@ fn filled_beds(pkg: &WorldPackage) -> Vec<(Cell, f64)> {
 /// road points round the given vertices ([`bank_beside_roads`]). `mem`: what
 /// the calls for one world remember.
 pub fn close_shores(pkg: &mut WorldPackage, mem: &mut Shores, roads: RoadsBeside) -> ShoreStats {
+    mem.note_beds(pkg);
     let mut st = ShoreStats::default();
     let sp = pkg.spacing_m();
     let step = i64::from(pkg.samples) - 1;
@@ -961,6 +988,111 @@ pub fn close_shores(pkg: &mut WorldPackage, mem: &mut Shores, roads: RoadsBeside
     }
     st.left = floating_shores(pkg).len();
     st.recoloured = recolour_all_dry(pkg);
+    st
+}
+
+/// What [`fill_dried`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FillStats {
+    /// Vertices raised, by how much at most (m) and over how much ground
+    /// (m³).
+    pub raised: usize,
+    pub max_raised_m: f64,
+    pub volume_m3: f64,
+}
+
+/// The ground over a dried bed is found to this (m), in so many rounds at
+/// most.
+const FILL_TOL_M: f64 = 0.001;
+const FILL_ROUNDS: usize = 4000;
+
+/// Fills the beds of the waters that dried up back to the land round them:
+/// the bed was dug for water ([`WATER_DEPTH_M`], and again with every level
+/// that came down before it was given up after all), and without any the
+/// ground kept a hollow of up to 3.4 m (Tenerife, 2026-12-28, beside the road
+/// at 15438, -12318). The new ground is a skin stretched over the bed from
+/// the land round it (the level, where water is left beside it); it lies
+/// under every road beside it and hardly rises at a house. Ground is only
+/// ever raised. After the last look at the shores: what is filled is no bed
+/// any more, so a second call does nothing.
+pub fn fill_dried(pkg: &mut WorldPackage, mem: &mut Shores, roads: RoadsBeside) -> FillStats {
+    let mut st = FillStats::default();
+    let sp = pkg.spacing_m();
+    let step = i64::from(pkg.samples) - 1;
+    let mut dry: Vec<Cell> = (mem.beds.take().unwrap_or_default().into_iter())
+        .filter(|v| water_level(pkg, v.0, v.1).is_none() && ground(pkg, *v, step).is_some())
+        .collect();
+    mem.beds = Some(HashSet::new());
+    if dry.is_empty() {
+        return st;
+    }
+    dry.sort_unstable();
+    let places: Vec<LeftOut> = dry.iter().map(|v| left_at(*v, sp)).collect();
+    let near = Near::new(roads(pkg, &places), CREST_CELLS * sp);
+    let houses = houses(pkg);
+    let index: HashMap<Cell, usize> = dry.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+    let was: Vec<f64> = (dry.iter())
+        .map(|v| ground(pkg, *v, step).expect("looked at above"))
+        .collect();
+    let cap: Vec<f64> = (dry.iter().zip(&was))
+        .map(|(v, h)| {
+            let house = match houses.contains(v) {
+                true => h + HOUSE_MAX_M,
+                false => f64::INFINITY,
+            };
+            near.of([v.0 as f64 * sp, v.1 as f64 * sp])
+                .map(|(p, _)| p[1] - UNDER_M)
+                .fold(house, f64::min)
+                .max(*h)
+        })
+        .collect();
+    // Of each vertex its neighbours: another dry one, or the land's height.
+    let beside: Vec<Vec<Result<usize, f64>>> = (dry.iter())
+        .map(|v| {
+            [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .map(|(i, k)| (v.0 + i, v.1 + k))
+                .filter_map(|c| match index.get(&c) {
+                    Some(i) => Some(Ok(*i)),
+                    None => {
+                        let h = ground(pkg, c, step)?;
+                        Some(Err(
+                            water_level(pkg, c.0, c.1).map_or(h, |l| h.max(l + SHORE_OVER_M))
+                        ))
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let mut to = was.clone();
+    for _ in 0..FILL_ROUNDS {
+        let mut moved = 0.0f64;
+        for i in 0..to.len() {
+            let n = beside[i].len();
+            if n == 0 {
+                continue;
+            }
+            let sum: f64 = (beside[i].iter())
+                .map(|b| b.map_or_else(|h| h, |j| to[j]))
+                .sum();
+            let h = (sum / n as f64).clamp(was[i], cap[i]);
+            moved = moved.max((h - to[i]).abs());
+            to[i] = h;
+        }
+        if moved < FILL_TOL_M {
+            break;
+        }
+    }
+    for ((v, was), to) in dry.iter().zip(was).zip(to) {
+        let up = to - was;
+        if up < 0.01 {
+            continue;
+        }
+        st.raised += 1;
+        st.max_raised_m = st.max_raised_m.max(up);
+        st.volume_m3 += up * sp * sp;
+        crate::clean::set_vertex(pkg, v.0, v.1, to as f32);
+    }
     st
 }
 
