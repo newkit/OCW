@@ -67,9 +67,33 @@ pub(crate) fn frames(app: &mut App, n: usize) {
     }
 }
 
+/// How long a test waits for something at most: 60 s for what a thread does,
+/// and 5000 frames (100 s of the app's time) for what the app does. Both have
+/// to be over: a slow machine draws few frames in a minute, a fast one many.
+/// What only the app's time brings waits with `planned_wait_tests::hears`.
+pub(crate) struct Patience {
+    since: Instant,
+    frames: u32,
+}
+
+impl Patience {
+    pub(crate) fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            frames: 0,
+        }
+    }
+
+    /// Whether one more frame is waited for.
+    pub(crate) fn one_more(&mut self) -> bool {
+        self.frames += 1;
+        self.frames <= 5000 || self.since.elapsed() < Duration::from_secs(60)
+    }
+}
+
 pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
-    let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(60) {
+    let mut patience = Patience::new();
+    while patience.one_more() {
         app.update();
         if done(app.world()) {
             return;
@@ -83,7 +107,7 @@ pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
         .get_resource::<ClientState>()
         .map(|c| c.0.device_power_w());
     panic!(
-        "not within 60 s: {what}\npage {:?}\n{}, {power:?} W\n{log}",
+        "not within 60 s and 5000 frames: {what}\npage {:?}\n{}, {power:?} W\n{log}",
         page(app),
         v.status
     );
