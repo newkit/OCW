@@ -331,6 +331,36 @@ fn the_split_keeps_every_triangle(m: MeshArrays) {
     assert!(before == after);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn worker_upload_preserves_both_tree_paths() {
+    let m = MeshArrays {
+        positions: (0..6).map(|i| [i as f32, 1.0, 0.0]).collect(),
+        normals: vec![[0.0, 1.0, 0.0]; 6],
+        colors: (0..6)
+            .map(|i| [0.2, 0.5, 0.3, if i < 3 { 1.0 } else { 0.5 }])
+            .collect(),
+        uvs: vec![[0.0, 1.0]; 6],
+        indices: (0..6).collect(),
+        ..Default::default()
+    };
+    let direct = TreeArrays::of(m.clone());
+    let worker = TreeArrays::for_upload(m);
+    assert_eq!(direct.info, worker.info);
+    assert_eq!(worker.vertices(), 6);
+    let check = |a: MeshArrays, b: MeshArrays| {
+        assert!(b.packed.is_some());
+        let (a, b) = (a.mesh(), b.mesh());
+        assert_eq!(
+            a.create_packed_vertex_buffer_data(),
+            b.create_packed_vertex_buffer_data()
+        );
+        assert_eq!(a.get_index_buffer_bytes(), b.get_index_buffer_bytes());
+    };
+    check(direct.mesh, worker.mesh);
+    check(direct.thin.unwrap(), worker.thin.unwrap());
+}
+
 /// The start compiles both pipelines for every layout the tiles' trees
 /// have (`warmup::SPECIMENS`), so the first tree that comes to the other
 /// one does not stop the picture.
