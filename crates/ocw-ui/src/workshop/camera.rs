@@ -453,7 +453,10 @@ impl Poses<'_> {
                 Shot::Hands => (head - 0.78 * s, 0.42 * s, 2.4),
                 Shot::Legs => (head * 0.45, 0.5 * s, 2.6),
                 Shot::Feet => (0.22, 0.34, 2.2),
-                _ => (head * 0.53, head * 0.66, 3.0),
+                // (A phone's low free area is at the lens's upper edge, which
+                // draws things longer: a little more room over the head.)
+                _ if free.y < 1.0 => (head * 0.6, head * 0.78, 3.0),
+                _ => (head * 0.53, head * 0.68, 3.0),
             };
             let (feet, _) = self.layout.mirror_rider();
             // (A low free area from further back: the lens stays narrow,
@@ -472,6 +475,9 @@ impl Poses<'_> {
                 _ => (stand, stand + dir * 2.6, Vec2::new(1.1, 0.62)),
             }
         };
+        // The room ends behind a camera far back: framed from where it can
+        // stand, or the head is over the upper edge on a phone.
+        let eye = self.layout.keep_eye_inside(eye, subject);
         let d = eye.distance(subject);
         let half = half * self.zoom;
         let tan = (half.y / free.y).max(half.x / free.x / aspect) / d;

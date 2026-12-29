@@ -7,7 +7,7 @@
 //! moves over the page as it is shown ([`Workshop::panel_view`]), so keys
 //! and pad reach whatever the pointer reaches.
 
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 use ocw_assets::parts::{Part, Slot};
 use ocw_assets::rider::HELMET_OFF;
 use ocw_core::RiderLook;
@@ -182,6 +182,14 @@ fn tab_of(row: RowId) -> Tab {
         .into_iter()
         .find(|t| t.rows(answers()).contains(&row))
         .unwrap_or(Tab::Bike)
+}
+
+/// The front wheel's middle: its dot sits on the rim, half way between
+/// ahead and up; the rear hub is as high as the front one.
+pub(super) fn front_hub(rim: Vec3, rear: Vec3) -> Vec3 {
+    let up = rim.y - rear.y;
+    let ahead = (rim - rear).with_y(0.0).normalize_or_zero();
+    rim - Vec3::Y * up - ahead * up
 }
 
 /// What the small pictures of a group frame.
@@ -365,7 +373,10 @@ impl Workshop {
                 // sprockets and the crank.)
                 let at = |s: Slot| ctx.anchors.iter().find(|a| a.0 == s).map(|a| a.1);
                 let seen = |s: Slot| match s {
-                    Slot::Tyres => at(Slot::Wheels),
+                    Slot::Wheels | Slot::Tyres => match (at(Slot::Wheels), at(Slot::Cassette)) {
+                        (Some(rim), Some(rear)) => Some(front_hub(rim, rear)),
+                        _ => at(s),
+                    },
                     Slot::Groupset => match (at(Slot::Cassette), at(Slot::Crankset)) {
                         (Some(a), Some(b)) => Some((a + b) * 0.5),
                         _ => at(s),

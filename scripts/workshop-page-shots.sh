@@ -45,8 +45,6 @@ shot() { # NAME WxH RIDER... -- LINE...
   while [ "$1" != -- ]; do rider+=("$1"); shift; done; shift
   [ "$WANT" = "  " ] || [[ "$WANT" == *" $name "* ]] || return 0
   while [ $# -gt 0 ]; do lines+=(--cmd "$1"); shift; done
-shot "jersey-side" 844x390 "${BEA[@]}" -- "$RICH" "workshop.page jersey"
-shot "list-bike-side" 844x390 "${CARL[@]}" -- "$RICH" "workshop.page bike"
   rider_file "$CONFIG/$name" "${rider[@]:0:3}"
   OCW_CONFIG_DIR="$CONFIG/$name" OCW_DATA_DIR="$CONFIG/$name" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "${OCW_SHOTS_DELAY:-55}" -- \

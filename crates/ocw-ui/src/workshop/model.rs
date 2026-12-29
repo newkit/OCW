@@ -2960,7 +2960,8 @@ pub(crate) mod tests {
         let (pts, _) = world.ctx_points(&w);
         world.step(&mut w, &[Act::Activate(pts[wheels].unwrap())]);
         world.settle(&mut w);
-        let anchor = world.anchors[wheels].1;
+        let rear = world.anchors.iter().find(|a| a.0 == Slot::Cassette);
+        let anchor = super::super::pages::front_hub(world.anchors[wheels].1, rear.unwrap().1);
         let legs = Vec3::new(0.0, 0.0, 0.0) + world.layout.mirror_rider().0;
         for (size, mid) in [
             (Vec2::new(1920.0, 1080.0), Vec2::new(0.502, 0.0)),
@@ -2972,6 +2973,16 @@ pub(crate) mod tests {
             assert_eq!(w.view(), View::Page(Shot::Part(anchor)));
             let n = (w.pose(&world.layout).project(size.x / size.y, anchor)).unwrap();
             assert!((n - mid).length() < 0.02, "{size}: {n} not at {mid}");
+            // The whole rider, helmet and shoes, is in the free area.
+            world.step(&mut w, &[Act::OpenTab(super::super::order::Tab::Clothes)]);
+            world.settle(&mut w);
+            for y in [0.0, 1.85] {
+                let n = (w.pose(&world.layout))
+                    .project(size.x / size.y, legs + Vec3::Y * y)
+                    .unwrap();
+                let low = if size.y > size.x { 0.24 } else { -1.0 };
+                assert!(n.y < 1.0 && n.y > low, "{size}: {y} m at {n}");
+            }
             // The rider's legs: their middle there, turned by a drag.
             world.step(&mut w, &[Act::OpenRow(RowId::Shorts, None)]);
             world.settle(&mut w);

@@ -187,7 +187,7 @@ def main():
                 page = s.get("page") or {}
                 if page.get("title") != "Jersey":
                     return None
-                names = [n for n, _ in page.get("targets") or []]
+                names = page.get("targets") or {}
                 mark = page.get("mark")
                 return mark if mark in names and mark.startswith("value:") else None
 
